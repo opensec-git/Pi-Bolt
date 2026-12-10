@@ -93,3 +93,7 @@ Read [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTI
 ## License
 
 MIT
+
+### Google AI Ultra plan sign-in
+
+Set both `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET` to use your Google-approved Desktop app client. Pi-Bolt does not ship pi's client. See [OAuth Providers](../ai/README.md#oauth-providers).

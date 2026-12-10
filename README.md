@@ -491,6 +491,10 @@ tests/aot/run.sh                    # engine tests
   by Arihant Deva, an independent write-up with its own measurements
   ([#253](https://github.com/opensec-git/Pi-Bolt/issues/253)).
 
+### Google AI Ultra plan sign-in
+
+Google approved pi's OAuth client for pi only. Before signing in, set `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET` to the ID and secret of a Google-approved Desktop app client registered for Pi-Bolt. If either is missing or blank, login stops before opening the browser. See [OAuth Providers](packages/ai/README.md#oauth-providers).
+
 ## License
 
 MIT. Release executables include Bun (MIT), JavaScriptCore (LGPL-2.0 and BSD), ICU (Unicode License) and Pi (MIT); see

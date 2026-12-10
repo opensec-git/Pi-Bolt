@@ -224,6 +224,25 @@ export CLOUDFLARE_ACCOUNT_ID=...
 
 The account ID can also be stored in the credential's `env` object.
 
+### Google AI Ultra plan
+
+Use Gemini models on your Google AI Ultra plan. Google approved pi's OAuth client for pi only. Before signing in, set `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET` to the ID and secret of a Google-approved Desktop app client registered for Pi-Bolt. If either is missing or blank, login stops before opening the browser.
+
+1. Run `/login google-ai-ultra`, or `/login`, **Sign in with an account**, **Google AI Ultra plan**.
+2. In the browser, continue with the Google account that has the AI Ultra plan and allow access.
+3. Pi shows "Google AI Ultra plan connected". Pick a model with `/model`.
+
+Models: Gemini 4 Hydrogen, Gemini 4 Neon, Gemini 4 Carbon and Gemini 3.5 Flash-Lite.
+
+Good to know:
+
+- The plan includes a monthly allowance for Gemini models in Pi, shared by all four models. When it is used up, Pi stops and shows Google's message, with the reset time when Google sends one. Use a Gemini API key until then.
+- Google ends the sign-in after 7 days. Pi then asks you to run `/login` again.
+- Requests on the plan follow Google's [Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services): Google may log and review prompts and responses.
+- To use a Gemini API key instead, choose **Google** under API keys in `/login`, or set `GEMINI_API_KEY`. Those requests are billed to the key.
+
+See Google's guide: https://ai.dev/connect
+
 ### Google Vertex AI
 
 Use a Google Cloud API key:
