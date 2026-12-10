@@ -10,6 +10,7 @@ import {
 	getBuiltinImageModels,
 	getBuiltinModels,
 	getBuiltinProviders,
+	googleAiUltraProvider,
 } from "../src/providers/all.ts";
 import { getModelListing } from "../src/providers/model-listing.ts";
 import type { AnyModel, ModelType } from "../src/types.ts";
@@ -21,6 +22,12 @@ const providerIds = readdirSync(dataDir)
 	.sort();
 
 const built = () => MODEL_CATALOGS.filter((catalog) => catalog.isBuilt()).map((catalog) => catalog.provider);
+
+/** Every provider with a catalog: the built-in ones and google-ai-ultra, which an app adds with its own Google client. */
+const catalogProviders = () => [
+	...builtinProviders(),
+	googleAiUltraProvider({ clientId: "test-client", clientSecret: "test-secret" }),
+];
 
 /** The records as they were built before catalogs were lazy: from the data file, at module load. */
 function eagerRecords(providerId: string): Record<ModelType, Record<string, object>> {
@@ -58,7 +65,7 @@ describe("lazy model catalogs", () => {
 	});
 
 	it("lists each provider's chat models by name as getModels() returns them", () => {
-		for (const provider of builtinProviders()) {
+		for (const provider of catalogProviders()) {
 			const listing = getModelListing(provider);
 			if (!listing) throw new Error(`${provider.id} has no listing`);
 			const models = provider.getModels();
@@ -91,13 +98,16 @@ describe("lazy model catalogs", () => {
 	});
 
 	it("gives each provider the models of its catalog, every model with the provider's id", () => {
-		for (const provider of builtinProviders()) {
+		for (const provider of catalogProviders()) {
 			const all = provider.getAllModels?.() ?? provider.getModels();
 			const eager = eagerRecords(provider.id);
-			// Each type's models in catalog order, the types in the order chat, image, classifier.
-			const types = (["chat", "image", "classifier"] as const).filter((type) =>
-				all.some((model) => (model as { type?: unknown }).type === type),
-			);
+			// Each type's models in catalog order, the types in the order the provider lists them (Radius, as upstream:
+			// chat, classifier, image).
+			const types: ModelType[] = [];
+			for (const model of all) {
+				const type = (model as { type: ModelType }).type;
+				if (!types.includes(type)) types.push(type);
+			}
 			const expected: AnyModel[] = types.flatMap((type) => Object.values(eager[type]) as AnyModel[]);
 			expect(all).toEqual(expected);
 			for (const model of all) expect(model.provider).toBe(provider.id);

@@ -5,7 +5,6 @@ import { openAIResponsesApi } from "../api/openai-responses.lazy.ts";
 import { typesafeSystemOneApi } from "../api/typesafe-system-one.lazy.ts";
 import { envApiKeyAuth } from "../auth/helpers.ts";
 import { createProvider, type Provider } from "../models.ts";
-import type { ClassifierModel } from "../types.ts";
 import { withCatalogListing } from "./model-listing.ts";
 import { OPENCODE_GO_MODEL_CATALOG } from "./opencode-go.catalog.generated.ts";
 import { withOpenCodeSessionHeader } from "./opencode-headers.ts";
@@ -21,8 +20,7 @@ export function opencodeGoProvider(): Provider<OpenCodeGoApi> {
 			get models() {
 				return [
 					...Object.values(OPENCODE_GO_MODEL_CATALOG.chat()),
-					// (The catalog's type has no classifier entries while its data lists none: typed here.)
-					...(Object.values(OPENCODE_GO_MODEL_CATALOG.classifier()) as ClassifierModel<"typesafe-system-one">[]),
+					...Object.values(OPENCODE_GO_MODEL_CATALOG.classifier()),
 				];
 			},
 			api: {
