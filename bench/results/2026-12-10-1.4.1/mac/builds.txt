@@ -1,0 +1,16 @@
+date: 2026-12-10T05:49:17Z
+host: Darwin 27.2.0 arm64
+cpu: Apple M5, 10 cores, 16 GB
+power: Battery Power
+load: 1.50 1.73 3.07
+build 1.4.0: the bolt-v1.4.0 release archive pi-bolt-darwin-arm64.tar.xz, pi-bolt-darwin-arm64/pi
+  version: 1.7.0 (Pi-Bolt 1.4.0, darwin-arm64, JIT off)
+  sha256 pi: d8a3cfa5ef7167095368ec8db726c9501b9033e99fe820a370a91c413e9504ac
+  sha256 pi-bin: f926b0a203fa16dc495153b38b0d62fc142e8783b35d73933f625218c1a911c2
+build 1.4.1: built from release/1.4.1 at a0444b71a on the bolt-v1.4.0 runtime, pi
+  version: 1.9.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: 726302beb241723a8b3e523ffb3171707fc1d3db8ccd8e63ff7a3f1c69bfa6d1
+  sha256 pi-bin: 313a467d8c2e374f42551fd24bdcda1e6bb8902c9e3dda11de81ac3f6906b7a8
+steps: startup modes session restored idle special grep bigtree codemode standard
+grep tree: packages/ of a0444b71a (git archive), 4105 files
+big tree: a0444b71a (git archive) with its node_modules and built dist/ and generated catalog modules, without the .gitignore files outside node_modules, 53979 files

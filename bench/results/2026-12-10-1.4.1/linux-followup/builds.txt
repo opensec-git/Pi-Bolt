@@ -1,0 +1,16 @@
+date: 2026-12-10T06:17:52Z
+host: Linux 7.0.0-15-generic x86_64
+load: 5.22 4.07 4.21
+build 1.4.0: the bolt-v1.4.0 release archive pi-bolt-linux-x64.tar.xz, pi-bolt-linux-x64/pi-start
+  version: 1.7.0 (Pi-Bolt 1.4.0, linux-x64, JIT off)
+  sha256 pi: aec3d3dd535d58903b61996c634caffa09003a879d5d2c1c848ce725c812edb7
+build 1.4.1: built from release/1.4.1 at a0444b71a on the bolt-v1.4.0 runtime, pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: 7f4d486eff62ee043357a1363a2a00467791ffb1f6aaad6c0c388b68da4c4b0f
+build 1.4.1-profile-a47c1b715: as 1.4.1, with --profile profiles/pi-1.9.0 of a47c1b715 (before the Windows heap order), pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: 122d21077fa0097575e8afd5983beab7aa2ac15a22cd817f24a518941b53e206
+build 1.4.1-profile-1.7.0: as 1.4.1, with --profile profiles/pi-1.7.0 (1.4.0's profile), pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: c1bd5a92985d5a638f76bd87c9dc0cc39b3e3cfb980a0ef2b215ed80c1aa42a8
+steps: nested preview, 4 calls of nested.py (6 pairs each) in the orders 0123, 3210, 1302, 2031

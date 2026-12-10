@@ -1,0 +1,11 @@
+date: 2026-12-10T06:18:03Z
+host: Darwin 27.2.0 arm64
+load: 1.61 1.71 2.51
+power: Battery Power
+build 1.4.0: the bolt-v1.4.0 release archive pi-bolt-darwin-arm64.tar.xz, pi-bolt-darwin-arm64/pi
+  version: 1.7.0 (Pi-Bolt 1.4.0, darwin-arm64, JIT off)
+  sha256 pi-bin: f926b0a203fa16dc495153b38b0d62fc142e8783b35d73933f625218c1a911c2
+build 1.4.1: built from release/1.4.1 at a0444b71a on the bolt-v1.4.0 runtime, pi
+  version: 1.9.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi-bin: 313a467d8c2e374f42551fd24bdcda1e6bb8902c9e3dda11de81ac3f6906b7a8
+steps: nested preview, 4 calls of nested.py (6 pairs each) in the orders 01, 10, 01, 10

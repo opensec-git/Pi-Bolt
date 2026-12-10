@@ -1,0 +1,12 @@
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7280555333333334, "wall_ms_per_prompt": 7.26317937951535, "private_mib": 49.9, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8315147166666668, "wall_ms_per_prompt": 7.597829222989579, "private_mib": 52.1, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8447753499999995, "wall_ms_per_prompt": 7.657961764683326, "private_mib": 49.5, "round": 1}
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.249667183333333, "wall_ms_per_prompt": 8.219210182627043, "private_mib": 48.9, "round": 1}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8817316000000006, "wall_ms_per_prompt": 7.345593930222094, "private_mib": 49.8, "round": 0}
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.9172814499999995, "wall_ms_per_prompt": 7.899338348458211, "private_mib": 48.8, "round": 0}
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.9063762666666673, "wall_ms_per_prompt": 7.868666683013241, "private_mib": 47.7, "round": 1}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.762503583333334, "wall_ms_per_prompt": 7.614890617939333, "private_mib": 50.9, "round": 1}
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.6932828499999997, "wall_ms_per_prompt": 7.230700350676973, "private_mib": 49.7, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.87156165, "wall_ms_per_prompt": 7.656421799523135, "private_mib": 45.2, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8682933500000005, "wall_ms_per_prompt": 7.711265779410799, "private_mib": 52.3, "round": 1}
+{"build": "1.4.0", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7917477, "wall_ms_per_prompt": 7.680481276474893, "private_mib": 50.7, "round": 1}

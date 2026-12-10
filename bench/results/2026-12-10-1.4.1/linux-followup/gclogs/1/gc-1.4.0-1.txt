@@ -1,0 +1,5 @@
+[GC<0x200500100108>: starting 0.032889ms]
+Requesting GC because bytes allocated this cycle: 17097345 exceed bytes allowed: 16777216 normal bytes: 3033573 oversized bytes: 14063772 last oversized: 1638844
+[GC<0x200500100108>: START M 8686kb => EdenCollection, ca=16696.625977kb h=8348.312988kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=0 b=29 i#1:N<CsMsrShStDMsm(29)SrbBcs> tp=0.300000ms 53+29 v=689kb (C:384 M:0 P1:303) o=3 b=29 92+15 v=1412kb (C:802 M:0 P1:609) o=5 b=29 486+0 v=2000kb (C:1093 M:0 P1:907) o=6 b=29 i#2:N<AoWsO>Pbc tp=0.300000ms 261+0 v=2035kb (C:1125 M:0 P1:909) o=6 b=29 i#3:P<AoOWsShMsrCsMsm(0)BcsSrbStDCbDomo>Pbc => 8086kb, p=1.398883ms (max 1.398883), cycle 1.394957ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.050315ms]
