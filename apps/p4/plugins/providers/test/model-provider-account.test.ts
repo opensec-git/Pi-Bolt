@@ -9,14 +9,18 @@ import { afterEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	ModelProviderV1,
 	type P4Principal,
 	type PluginFacet,
 	type Provider,
+	type ProviderId,
 } from "@earendil-works/p4/v1";
+import { ids } from "@earendil-works/p4/v1/testing";
 import { fauxProvider } from "@earendil-works/p4/v1/worker";
 import { collected } from "../../../test/until.ts";
 import { ModelProviderAccount, ModelProviderStore, ModelProviderTypes } from "../contract.server.ts";
 import { modelInfo } from "../model-provider-account.ts";
+import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 
 let s: ProvidersServer | undefined;
@@ -53,7 +57,7 @@ describe("the account", () => {
 					facet: defineFacet((_host, self) =>
 						self.contribute(ModelProviderTypes, [
 							{
-								id: "test-gated",
+								providerType: own.providerType("test-gated"),
 								name: "Gated",
 								load: async () => {
 									loads++;
@@ -67,13 +71,16 @@ describe("the account", () => {
 			],
 		);
 		const store = await s.host.get(ModelProviderStore, {}, context);
-		await store.create({ thing: "t1", provider: "test-gated", credential: KEY }, context);
+		const thing = await s.thing();
+		await store.create({ provider: thing, providerType: own.providerType("test-gated"), credential: KEY }, context);
 		const before = loads;
 		gate = open.promise;
 		let account: unknown;
-		const read = s.host.get(ModelProviderAccount, { thing: "t1", provider: "test-gated" }, context).then((ref) => {
-			account = ref.account.value;
-		});
+		const read = s.host
+			.get(ModelProviderAccount, { provider: thing, providerType: own.providerType("test-gated") }, context)
+			.then((ref) => {
+				account = ref.account.value;
+			});
 		await turns();
 		assert.equal(account, undefined, "not live while its provider loads");
 		assert.equal(loads, before + 1);
@@ -81,7 +88,7 @@ describe("the account", () => {
 		await read;
 		const small = provider.getModels().filter(({ id }) => id === "small");
 		assert.deepEqual(account, {
-			provider: "test-gated",
+			providerType: "test-gated",
 			providerName: "Gated",
 			models: [JSON.parse(JSON.stringify(small[0]))],
 			infos: small.map(modelInfo),
@@ -91,16 +98,18 @@ describe("the account", () => {
 	it("is null for a thing without a row of its provider, and for a provider no plugin contributes", async () => {
 		const other = fauxProvider({ provider: "test-other", models: [{ id: "small" }] }).provider;
 		s = await providersServer([
-			{ flow: "test.gated", provider },
-			{ flow: "test.other", provider: other },
+			{ flow: own.flow("test.gated"), provider },
+			{ flow: own.flow("test.other"), provider: other },
 		]);
 		const store = await s.host.get(ModelProviderStore, {}, context);
-		await store.create({ thing: "t1", provider: "test-gated", credential: KEY }, context);
-		const read = async (thing: string, of: string) =>
-			(await s!.host.get(ModelProviderAccount, { thing, provider: of }, context)).account.value;
-		assert.equal(await read("t2", "test-gated"), null);
-		assert.equal(await read("t1", "test-other"), null);
-		assert.notEqual(await read("t1", "test-gated"), null);
+		const thing = await s.thing();
+		await store.create({ provider: thing, providerType: own.providerType("test-gated"), credential: KEY }, context);
+		const read = async (provider: ProviderId, providerType: string) =>
+			(await s!.host.get(ModelProviderAccount, { provider, providerType: own.providerType(providerType) }, context))
+				.account.value;
+		assert.equal(await read(ids.thing("no-row", ModelProviderV1), "test-gated"), null);
+		assert.equal(await read(thing, "test-other"), null);
+		assert.notEqual(await read(thing, "test-gated"), null);
 	});
 
 	it("copies no model outside its cut, and shares its provider's definitions with the other accounts", async () => {
@@ -122,18 +131,29 @@ describe("the account", () => {
 				},
 			],
 		};
-		s = await providersServer([{ flow: "test.counted", provider: counted }]);
+		s = await providersServer([{ flow: own.flow("test.counted"), provider: counted }]);
 		const store = await s.host.get(ModelProviderStore, {}, context);
-		await store.create({ thing: "t1", provider: "test-counted", credential: KEY }, context);
-		await store.create({ thing: "t2", provider: "test-counted", credential: KEY }, context);
+		const things = [await s.thing(), await s.thing()];
+		for (const thing of things) {
+			await store.create(
+				{ provider: thing, providerType: own.providerType("test-counted"), credential: KEY },
+				context,
+			);
+		}
 		const [one, two] = await Promise.all(
-			["t1", "t2"].map(
+			things.map(
 				async (thing) =>
-					(await s!.host.get(ModelProviderAccount, { thing, provider: "test-counted" }, context)).account.value,
+					(
+						await s!.host.get(
+							ModelProviderAccount,
+							{ provider: thing, providerType: own.providerType("test-counted") },
+							context,
+						)
+					).account.value,
 			),
 		);
 		assert.deepEqual(
-			one?.infos.map(({ id }) => id),
+			one?.infos.map(({ model }) => model),
 			["small"],
 		);
 		assert.equal(reads, 0, "the large model, cut away, was copied");
@@ -153,14 +173,20 @@ describe("the account", () => {
 		const other = (): PluginFacet<P4Principal> => ({
 			name: "test-other",
 			facet: defineFacet((_host, self) =>
-				self.contribute(ModelProviderTypes, [{ id: "test-other", name: "Other", load: async () => provider }]),
+				self.contribute(ModelProviderTypes, [
+					{ providerType: own.providerType("test-other"), name: "Other", load: async () => provider },
+				]),
 			),
 		});
-		s = await providersServer([{ flow: "test.counted", provider: counted }], [other()]);
+		s = await providersServer([{ flow: own.flow("test.counted"), provider: counted }], [other()]);
 		const store = await s.host.get(ModelProviderStore, {}, context);
-		await store.create({ thing: "t1", provider: "test-counted", credential: KEY }, context);
+		const thing = await s.thing();
+		await store.create({ provider: thing, providerType: own.providerType("test-counted"), credential: KEY }, context);
 		await s.host.root(async (ctx) => {
-			const account = await ctx.get(ModelProviderAccount, { thing: "t1", provider: "test-counted" });
+			const account = await ctx.get(ModelProviderAccount, {
+				provider: thing,
+				providerType: own.providerType("test-counted"),
+			});
 			assert.notEqual(account.account.value, null);
 			const before = catalogs;
 			await s!.w.reload("test-other", context, other().facet);
@@ -170,11 +196,15 @@ describe("the account", () => {
 	});
 
 	it("lets its provider's shared models go with the registry's entry", async () => {
-		s = await providersServer([{ flow: "test.gated", provider }]);
+		s = await providersServer([{ flow: own.flow("test.gated"), provider }]);
 		const store = await s.host.get(ModelProviderStore, {}, context);
-		await store.create({ thing: "t1", provider: "test-gated", credential: KEY }, context);
+		const thing = await s.thing();
+		await store.create({ provider: thing, providerType: own.providerType("test-gated"), credential: KEY }, context);
 		const kept = await s.host.root(async (ctx) => {
-			const account = await ctx.get(ModelProviderAccount, { thing: "t1", provider: "test-gated" });
+			const account = await ctx.get(ModelProviderAccount, {
+				provider: thing,
+				providerType: own.providerType("test-gated"),
+			});
 			return new WeakRef(account.account.value!.infos[0]!);
 		}, context);
 		await s.close();

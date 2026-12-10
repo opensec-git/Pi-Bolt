@@ -6,6 +6,7 @@ const fixture = fileURLToPath(new URL("./fixtures/stdio-server.mjs", import.meta
 const stubborn = fileURLToPath(new URL("./fixtures/stubborn-server.mjs", import.meta.url));
 const exitingParent = fileURLToPath(new URL("./fixtures/exiting-parent-server.mjs", import.meta.url));
 const detachedHolder = fileURLToPath(new URL("./fixtures/detached-holder-server.mjs", import.meta.url));
+const exitingWrapper = fileURLToPath(new URL("./fixtures/exiting-wrapper-server.mjs", import.meta.url));
 
 function isAlive(pid: number): boolean {
 	try {
@@ -146,6 +147,33 @@ describe("StdioTransport", () => {
 				expect(closed).toBe(true);
 				expect(Date.now() - startedAt).toBeLessThan(5_000);
 				expect(closeEvents).toBe(1);
+			} finally {
+				try {
+					process.kill(helper as number, "SIGKILL");
+				} catch {}
+			}
+		},
+		10_000,
+	);
+	it.skipIf(process.platform === "win32")(
+		"kills the children of a server that exited on its own, before any close",
+		async () => {
+			const transport = new StdioTransport({ command: process.execPath, args: [exitingWrapper] });
+			let closed = false;
+			transport.onClose(() => {
+				closed = true;
+			});
+			await transport.start();
+			let helper: number | undefined;
+			await waitFor(() => {
+				const match = /helper (\d+)/.exec(transport.stderr);
+				if (match) helper = Number(match[1]);
+				return helper !== undefined;
+			});
+			expect(helper).toBeTypeOf("number");
+			try {
+				expect(await waitFor(() => closed)).toBe(true);
+				expect(await waitFor(() => !isAlive(helper as number))).toBe(true);
 			} finally {
 				try {
 					process.kill(helper as number, "SIGKILL");

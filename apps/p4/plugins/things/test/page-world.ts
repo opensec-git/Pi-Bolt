@@ -1,23 +1,33 @@
 // The components' page tests' world: a test server with the components probe, a workspace Team right below Pi, the
-// page's person (the owner, a member put into Team, or a guest of Team) with the workspace ticks a case names, the
-// holds the page sends (counted from its link frames), and the data a case writes through the real things store as
-// server code (things, people, groups, switches, ticks), which the things layer's World serves to the page's lists,
-// `Locate` and `WhoMay` as it serves them in a Pi.
+// page's person (the owner, a person with the role in Team a case names, or a guest of Team by an invite), the holds
+// the page sends (counted from its link frames), and the data a case writes through the real things store as server
+// code (things, people, groups, switches, roles), which the things layer's World serves to the page's lists and
+// `Locate` as it serves them in a Pi.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { it } from "node:test";
 import {
+	type CallerKey,
 	type Context,
 	BACKGROUND_CONTEXT as context,
+	type GroupId,
+	type KindName,
 	NotesKind,
 	type Party,
+	type PersonId,
 	type Reference,
+	type Role,
+	type Rung,
 	type Source,
+	type ThingId,
+	type ThingOrWorkspaceId,
+	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import {
 	type Browser,
 	DESKTOP,
+	ids,
 	type OpenedPage,
 	openPage,
 	PHONE,
@@ -25,114 +35,110 @@ import {
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../contract.server.ts";
-import type { Item } from "../contract.ts";
-import type { Without } from "../workspace.ts";
+import { asThing, asWorkspace, callerKeyOf, type Item } from "../contract.ts";
+import { NO_PARENT } from "../tables.ts";
 
 /** Who writes the world's rows. */
-const BY: Source = { kind: "plugin", plugin: "test" };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** The probe a component test loads unless it names others. */
 const PROBE = ["test/plugins/things-probe"];
 
-/** Who a component test's page is signed in as: the owner, a member put into Team, or a guest of Team (by an invite). */
-export type Role = "owner" | "member" | "guest";
+/**
+ * Who a component test's page is signed in as: the owner, a person with that role in Team, or a guest of Team (by a
+ * Viewer invite).
+ */
+export type PagePerson = "owner" | "guest" | Rung;
 
 /** One hold the page sent: its contract and its params (as the frame carries them). */
 export type SentHold = { readonly id: number; readonly contract: string; readonly params: string };
 
 /**
  * The writes a page test makes as server code, each through the real things store, which the World serves to the
- * page's lists, `Locate` and `WhoMay` as it serves them in a Pi; a write that names no workspace writes in the default
- * one, a tick that names no party gives the default party.
+ * page's lists and `Locate` as it serves them in a Pi; a write that names no workspace writes in the default one.
  */
 export type StoreWrites = {
 	/** Runs `write` with the things store, as the server. */
 	store<T>(write: (store: Reference<typeof ThingsStore>, ctx: Context) => Promise<T>): Promise<T>;
-	/**
-	 * Makes a thing named `name` of `kind` (notes by default) in `workspace`, with its kind's default ticks but those
-	 * `without` names (`{ everyone: "all" }`: only the owner let in); answers its id.
-	 */
-	thing(
-		name: string,
-		options?: { readonly kind?: string; readonly workspace?: string; readonly without?: Without },
-	): Promise<string>;
-	/** Makes a person named `name`, put into `workspace`; answers their id. */
-	person(name: string, workspace?: string): Promise<string>;
-	/** Makes a group named `name` that owners manage, put into `workspace`; answers its id. */
-	group(name: string, workspace?: string): Promise<string>;
+	/** Makes a thing named `name` of `kind` (notes by default) in `workspace`, by the server (no maker's row). */
+	thing(name: string, options?: { readonly kind?: KindName; readonly workspace?: WorkspaceId }): Promise<ThingId>;
+	/** Makes a person named `name`, an Editor in `workspace`; answers their id. */
+	person(name: string, workspace?: WorkspaceId): Promise<PersonId>;
+	/** Makes a group named `name` that owners manage, an Editor in `workspace`; answers its id. */
+	group(name: string, workspace?: WorkspaceId): Promise<GroupId>;
 	/** Makes a workspace of `kind` (a plain one by default) named `name` right below `parent`; answers its id. */
-	workspace(name: string, parent: string, kind?: string): Promise<string>;
-	/** Puts `party` into `workspace`. */
-	putIn(party: Party, workspace: string): Promise<void>;
-	/** Takes `party` out of `workspace`. */
-	takeOut(party: Party, workspace: string): Promise<void>;
-	/** Hides `item` in `workspace`: its switch there turned off. */
-	hide(item: Item, workspace?: string): Promise<void>;
-	/** Gives `party` tick `tick` on `thing` in `workspace`, or withholds it with `gives` false. */
-	tick(
-		thing: string,
-		tick: string,
-		options?: { readonly party?: Party; readonly workspace?: string; readonly gives?: boolean },
+	workspace(name: string, parent: WorkspaceId, kind?: KindName): Promise<WorkspaceId>;
+	/**
+	 * Sets `party`'s row in `workspace`, or on `thing` there, to `role` (`none` included); `undefined` removes the row.
+	 */
+	role(
+		party: Party,
+		role: Role | undefined,
+		where?: { readonly workspace?: WorkspaceId; readonly thing?: ThingId },
 	): Promise<void>;
+	/** Hides `item` in `workspace`: its switch there turned off. */
+	hide(item: Item, workspace?: WorkspaceId): Promise<void>;
 	/** Renames `target`, a thing or a workspace. */
-	rename(target: string, name: string): Promise<void>;
+	rename(target: ThingOrWorkspaceId, name: string): Promise<void>;
 };
 
-/** The writes on `page`'s server: `workspace` where a write names none, `party` where a tick names none. */
-export function storeWrites(
-	page: OpenedPage,
-	defaults: { readonly workspace: string; readonly party: Party },
-): StoreWrites {
+/** The writes on `page`'s server: `workspace` where a write names none. */
+export function storeWrites(page: OpenedPage, defaults: { readonly workspace: WorkspaceId }): StoreWrites {
 	const store: StoreWrites["store"] = (write) =>
 		page.server.host.root(async (ctx) => write(await ctx.get(ThingsStore, {}), ctx), context);
 	const here = defaults.workspace;
 	return {
 		store,
-		thing: (name, { kind = NotesKind.name, workspace = here, without } = {}) =>
-			store((s, ctx) => s.make({ kind, name, workspace, input: {}, by: BY, without }, ctx)),
+		thing: (name, { kind = NotesKind.name, workspace = here } = {}) =>
+			store((s, ctx) => s.make({ kind, name, workspace, input: {}, by: BY }, ctx)),
 		person: (name, workspace = here) =>
 			store(async (s, ctx) => {
 				const person = await s.createPerson({ name, madeBy: BY }, ctx);
-				await s.putParty({ workspace, party: { kind: "person", person }, source: BY }, ctx);
+				await s.setRole({ workspace, party: { kind: "person", person }, role: "editor", source: BY, by: BY }, ctx);
 				return person;
 			}),
 		group: (name, workspace = here) =>
 			store(async (s, ctx) => {
-				const group = await s.makeGroup({ name, managedBy: { kind: "people" }, outside: false }, ctx);
-				await s.putParty({ workspace, party: { kind: "group", group }, source: BY }, ctx);
+				const group = await s.makeGroup({ name, managedBy: { kind: "people" } }, ctx);
+				await s.setRole({ workspace, party: { kind: "group", group }, role: "editor", source: BY, by: BY }, ctx);
 				return group;
 			}),
-		workspace: (name, parent, kind = "things.plain") =>
+		workspace: (name, parent, kind = ids.kind("pi.things.plain")) =>
 			store((s, ctx) => s.makeWorkspace({ kind, workspace: parent, name, input: {}, by: BY }, ctx)),
-		putIn: async (who, workspace) => {
-			await store((s, ctx) => s.putParty({ workspace, party: who, source: BY }, ctx));
-		},
-		takeOut: async (who, workspace) => {
-			await store((s, ctx) => s.removeParty({ workspace, party: who }, ctx));
+		role: async (party, role, { workspace = here, thing } = {}) => {
+			const on = thing === undefined ? {} : { thing };
+			await store((s, ctx) =>
+				role === undefined
+					? s.unsetRole({ workspace, party, ...on }, ctx)
+					: s.setRole({ workspace, party, role, source: BY, by: BY, ...on }, ctx),
+			);
 		},
 		hide: async (item, workspace = here) => {
 			await store((s, ctx) => s.setSwitch({ workspace, item, shown: false }, ctx));
 		},
-		tick: async (thing, tick, { party = defaults.party, workspace = here, gives = true } = {}) => {
-			await store((s, ctx) => s.setTicks({ source: BY, ticks: [{ workspace, thing, party, tick, gives }] }, ctx));
-		},
 		rename: async (target, name) => {
-			await store((s, ctx) => s.rename({ thing: target, name }, ctx));
+			await store(async (s, ctx) => {
+				// An id names a thing or a workspace, never both: the workspace's line decides.
+				const [line] = (await s.workspaces.one.page({ workspace: asWorkspace(target) }, 1, ctx)).items;
+				return line === undefined
+					? s.rename({ thing: asThing(target), name }, ctx)
+					: s.renameWorkspace({ workspace: line.workspace, name }, ctx);
+			});
 		},
 	};
 }
 
-/** A component test's world: its writes write in Team and give the page's person. */
+/** A component test's world: its writes write in Team. */
 export type PageWorld = StoreWrites & {
 	readonly page: OpenedPage;
 	/** Team, the workspace the person is in. */
-	readonly team: string;
+	readonly team: WorkspaceId;
 	/** Pi, the root. */
-	readonly pi: string;
+	readonly pi: WorkspaceId;
 	/** The page's person as a party. */
 	readonly party: Party;
-	/** The page's caller key (`callerKey`). */
-	readonly caller: string;
+	/** The page's caller key. */
+	readonly callerKey: CallerKey;
 	/** Waits until `selector` matches, then whether `expression` holds is the caller's to check. */
 	shows(selector: string): Promise<void>;
 	/** Whether `selector` matches nothing. */
@@ -149,61 +155,51 @@ export type PageWorld = StoreWrites & {
 };
 
 /**
- * A world whose page is signed in as `role` (a member by default): the owner (every tick by the owner route), a member
- * `name` put into Team, or a guest of Team (redeeming a guest invite); given Team's workspace ticks `ticks` besides.
+ * A world whose page is signed in `as` (an Editor of Team by default): the owner (Admin at Pi), a person `name` with
+ * that role in Team, or a guest of Team (redeeming a Viewer invite).
  */
 export async function pageWorld(
 	options: {
 		readonly name?: string;
-		readonly role?: Role;
-		readonly ticks?: readonly string[];
+		readonly as?: PagePerson;
 		readonly viewport?: Viewport;
 		readonly colorScheme?: "light" | "dark";
 		/** The test plugins in place of the components probe (one of them the page's root). */
 		readonly plugins?: readonly string[];
 	} = {},
 ): Promise<PageWorld> {
-	let team = "";
-	let pi = "";
-	let party: Party = { kind: "everyone" };
+	let team = ids.workspace("");
+	let pi = ids.workspace("");
+	let party: Party | undefined;
 	const page = await openPage(
 		{
 			plugins: options.plugins ?? PROBE,
-			leaveOut: ["chrome"],
+			leaveOut: ["chrome", "home"],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
 					const store = await rctx.get(ThingsStore, {});
-					pi = (await store.workspaces.children.page({ parent: "" }, 1, ctx)).items[0]!.workspace;
+					pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
 					team = await store.makeWorkspace(
-						{ kind: "things.plain", workspace: pi, name: "Team", input: {}, by: BY },
+						{ kind: ids.kind("pi.things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
 						ctx,
 					);
 					const name = options.name ?? "Anna";
-					const id = await personAs(store, options.role ?? "member", team, name, ctx);
+					const id = await personAs(store, options.as ?? "editor", team, name, ctx);
 					party = { kind: "person", person: id };
-					const ticks = options.ticks ?? [];
-					if (ticks.length > 0)
-						await store.setTicks(
-							{
-								source: BY,
-								ticks: ticks.map((tick) => ({ workspace: team, thing: team, party, tick, gives: true })),
-							},
-							ctx,
-						);
-					return { kind: "person", id, name } as const;
+					return { kind: "person", person: id, name } as const;
 				}, ctx),
 		},
 		context,
 	);
 	return {
-		...storeWrites(page, { workspace: team, party }),
+		...storeWrites(page, { workspace: team }),
 		page,
 		team,
 		pi,
-		party,
-		caller: `person:${page.as.id}`,
+		party: party!,
+		callerKey: callerKeyOf({ kind: "person", person: page.as.person }),
 		recordFrames: () => recordFrames(page),
 		holds: () => sentHolds(page),
 		shows: (selector) => page.browser.wait(`document.querySelector(${JSON.stringify(selector)}) !== null`),
@@ -216,31 +212,31 @@ export async function pageWorld(
 	};
 }
 
-/** The page's person for `role`: the machine's owner, a member put into `team` by name, or a guest of `team`. */
+/** The page's person `as`: the machine's owner, a person with that role in `team`, or a guest of `team`. */
 async function personAs(
 	store: Reference<typeof ThingsStore>,
-	role: Role,
-	team: string,
+	as: PagePerson,
+	team: WorkspaceId,
 	name: string,
 	ctx: Context,
-): Promise<string> {
-	switch (role) {
+): Promise<PersonId> {
+	switch (as) {
 		case "owner":
 			return (await store.machineOwner({}, ctx)).person;
-		case "member": {
-			const id = await store.createPerson({ name, madeBy: BY }, ctx);
-			await store.putParty({ workspace: team, party: { kind: "person", person: id }, source: BY }, ctx);
-			return id;
-		}
 		case "guest": {
 			const owner = (await store.machineOwner({}, ctx)).person;
-			const link = await store.createInvite(
-				{ workspace: team, name, role: "guest", by: { kind: "person", person: owner } },
+			const { link } = await store.createInvite(
+				{ workspace: team, role: "viewer", by: { kind: "person", person: owner } },
 				ctx,
 			);
-			const redeemed = await store.redeemInvite({ link }, ctx);
+			const redeemed = await store.redeemInvite({ link, name }, ctx);
 			if (redeemed.kind !== "made") throw new Error(`a guest invite redeemed as ${redeemed.kind}`);
 			return redeemed.person;
+		}
+		default: {
+			const party = { kind: "person", person: await store.createPerson({ name, madeBy: BY }, ctx) } as const;
+			await store.setRole({ workspace: team, party, role: as, source: BY, by: BY }, ctx);
+			return party.person;
 		}
 	}
 }
@@ -257,13 +253,14 @@ export async function recordFrames(page: Paged): Promise<void> {
 }
 
 /**
- * One frame the page's links sent: a hold (its id, contract and params), a release (its hold's id), a call (its id), or
- * another kind.
+ * One frame the page's links sent: a hold (its id, contract and params), a release (its hold's id), a call (its id), a
+ * follow (its hold's id), or another kind.
  */
 export type SentFrame =
 	| { readonly kind: "hold"; readonly id: number; readonly contract: string; readonly params: string }
 	| { readonly kind: "release"; readonly id: number }
 	| { readonly kind: "call"; readonly id: number }
+	| { readonly kind: "follow"; readonly id: number }
 	| { readonly kind: "other" };
 
 /** The frames `page` sent since `recordFrames` (those the gate let go), in order. */
@@ -330,26 +327,29 @@ window.releaseGate = (count) => {
 
 /**
  * Chord's binary link codec (`packages/chord/src/link/binary.ts`), as far as counting needs it: a frame's first byte
- * is its kind (its index in `KINDS`: hold 1, release 2, call 3) with flags in its three high bits (an origin, a trace,
- * old work), and the next field of a hold, a release and a call is an id (the hold's; the call's), an unsigned LEB128
- * varint. A hold goes on with its contract's name (a length-prefixed string), its version (a varint), its fingerprint
- * (`FINGERPRINT` bytes) and its params (a part: its length doubled, plus one when deflated, then its text).
+ * is its kind (its index in `KINDS`: hold 1, release 2, call 3, follow 19) with flags in its three high bits (an
+ * origin, a trace, old work), and the next field of a hold, a release, a call and a follow is an id (the hold's; the
+ * call's), an unsigned LEB128 varint. A hold goes on with its contract's name (a length-prefixed string), its version
+ * (a varint), its fingerprint (`FINGERPRINT` bytes) and its params (a part: its length doubled, plus one when
+ * deflated, then its text).
  */
 const KIND_BITS = 0x1f;
 const HOLD = 1;
 const RELEASE = 2;
 const CALL = 3;
+const FOLLOW = 19;
 const FINGERPRINT = 8;
 
 /**
- * One frame read: a release's and a call's id; a hold's id, its contract's name and its params as JSON, read field by
- * field (any byte of an id, a version or a fingerprint may look like text).
+ * One frame read: a release's, a call's and a follow's id; a hold's id, its contract's name and its params as JSON,
+ * read field by field (any byte of an id, a version or a fingerprint may look like text).
  */
 function frameOf(bytes: Uint8Array): SentFrame {
 	const kind = (bytes[0] ?? 0) & KIND_BITS;
 	const [id, afterId] = varint(bytes, 1);
 	if (kind === RELEASE) return { kind: "release", id };
 	if (kind === CALL) return { kind: "call", id };
+	if (kind === FOLLOW) return { kind: "follow", id };
 	if (kind !== HOLD) return { kind: "other" };
 	const [nameLength, nameAt] = varint(bytes, afterId);
 	const [, afterVersion] = varint(bytes, nameAt + nameLength);
@@ -373,8 +373,8 @@ function varint(bytes: Uint8Array, at: number): readonly [number, number] {
 	return [value, next];
 }
 
-/** The roles every component case runs as. */
-const ROLES: readonly Role[] = ["owner", "member", "guest"];
+/** Who every component case runs as: the owner, an Editor of Team, a guest of Team (a Viewer). */
+const AS: readonly PagePerson[] = ["owner", "editor", "guest"];
 
 /** How a page is drawn: its viewport and the system's colour scheme. */
 export type Look = { readonly viewport: Viewport; readonly colorScheme: "light" | "dark" };
@@ -388,20 +388,16 @@ export const LOOKS: readonly Look[] = [
 ];
 
 /**
- * The test matrix of a component (testing.md, "Every case"): `check` on a world of its own for each role (owner,
- * member, guest) at each width, light and dark, one `it` each; every case ends with a screenshot (`SHOTS`) and with
+ * The test matrix of a component (testing.md, "UI tests"): `check` on a world of its own for each page person (owner,
+ * Editor, guest) at each width, light and dark, one `it` each; every case ends with a screenshot (`SHOTS`) and with
  * nothing logged as an error by the page or reported by the server.
  */
-export function onEveryPage(
-	component: string,
-	check: (w: PageWorld, role: Role) => Promise<void>,
-	options: { readonly ticks?: readonly string[] } = {},
-): void {
-	for (const role of ROLES)
+export function onEveryPage(component: string, check: (w: PageWorld, role: PagePerson) => Promise<void>): void {
+	for (const role of AS)
 		for (const { viewport, colorScheme } of LOOKS) {
 			const look = `${viewport.phone ? "phone" : "desktop"}, ${colorScheme}`;
 			it(`${component} as the ${role} (${look})`, async () => {
-				const w = await pageWorld({ role, viewport, colorScheme, ticks: options.ticks });
+				const w = await pageWorld({ as: role, viewport, colorScheme });
 				try {
 					await check(w, role);
 					await w.page.browser.screenshot(join(SHOTS, `${component}-${role}-${look.replace(", ", "-")}.png`));

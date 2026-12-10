@@ -264,7 +264,7 @@ host). The workers component (§23) does this.
 | Call | Meaning |
 | --- | --- |
 | `createHost<P>({ address?, principal?, ...options })` | with an address: addressable, serves only objects placed there, acts as `principal` on its own host; without: a client. `P` is the app's principal type |
-| `load([{ name, facet }], context)` | facets with their plugin names (the plugin's `package.json` name, npm style: an invalid name is a programming error, `load` throws before it changes anything; a duplicate is refused and listed in `failed`); runs every facet's setup, publishes all of them in one batch (types and registries served, registries composed once, contributions; requests waiting for the publication are placed after it; a registry with contributions and no provider is reported `registry_undeclared`), then waits for the start barrier (section 21: the first outcomes of its host-lifetime objects, slice 7a); a plugin whose setup throws is left out and reported (`load` resolves with `{ failed: [{ plugin, error }] }`, decision "Per plugin at startup and reload"); runs once. Loaders are adapters; base code passes its core facet the same way |
+| `load([{ name, facet }], context)` | facets with their plugin names (the plugin's folder path in its root, `acme-suite/polls`: an invalid name is a programming error, `load` throws before it changes anything; a duplicate is refused and listed in `failed`); runs every facet's setup, publishes all of them in one batch (types and registries served, registries composed once, contributions; requests waiting for the publication are placed after it; a registry with contributions and no provider is reported `registry_undeclared`), then waits for the start barrier (section 21: the first outcomes of its host-lifetime objects, slice 7a); a plugin whose setup throws is left out and reported (`load` resolves with `{ failed: [{ plugin, error }] }`, decision "Per plugin at startup and reload"); runs once. Loaders are adapters; base code passes its core facet the same way |
 | `reload([{ name, facet }], context)` | the complete new plugin set after `load` (a facet passed as the same object is an unchanged plugin): staging, then one commit, then every object of a changed or removed plugin takes its fate; resolves with a report (a plugin whose new code fails keeps its old code, listed in `failed`); an invalid plugin name throws before anything changes; one at a time (section 21, slice 7b) |
 | `connect(link, { principal, trusted?, codec? }, context)` | the link to the parent, at most one open; once it closed (a drop), `connect` takes the next, and every remote reference over the parent is held again on it. `principal` = who the parent is |
 | `accept(link, { principal, trusted?, codec? }, context)` | a link from a child; holds and calls on it act as `principal` |
@@ -385,7 +385,8 @@ host.route(Session, {
   `allow(null)` or `deny(reason)`. Before its first allow a hold is `loading` and **nothing is resolved or
   forwarded** for its principal (a `resolve` already running for another principal finishes). **`deny`:** the
   principal's holds to that address show `failed { denied }`; the relay releases them upstream and rejects their
-  calls in flight and waiting `forbidden/revoked`; a hold of this host's own drops its replicas. A later allow
+  calls in flight and waiting `forbidden/revoked`; a hold of this host's own keeps its replicas as its references'
+  last values (§7, "A reference that goes away"). A later allow
   shows them `loading` at once (the caller has access again: not "no access" through the fence and a host's
   start) and forwards them again (the fence, "Relays"). A decision is told only when nothing it reads changed
   while it was settled (a settle is asynchronous: a denial arriving in it is never answered with the allow read
@@ -450,20 +451,83 @@ host.route(Session, {
   run, find it silent and close theirs past `close` (a stall shorter than `close − ping` is sure to close nothing): their
   holders wait `loading`, never live with an old value, until a new link holds them again (a page's connection
   reconnects).
-- **Flow control: an ack-clocked window per origin** (owner, 2026-10-23; per origin 2026-10-24). Per (link, origin), at
-  most **K = 2** of the provider's own `bound` and `state` messages are unacknowledged; only these two kinds count
-  (everything else is control, a consumer's `follow` included, never queued behind them; `event` messages have a window of their own, below). The consumer sends `ack` (with the message's origin) after
-  applying each, after its batch; an `ack` crossing nothing in flight is ignored. While the window is full:
-  - each touched hold member keeps its ops in its **pending queue** (section 11: raw, never mutated, folded through
-    the leaf index, at most 10,000 ops, then only "replace with the current value"); when an `ack` frees a slot, one
-    `state` message carries every waiting hold's entry, its members' pending ops encoded once (or `[["r", value]]`
-    after an overflow), all reflecting the latest commit, still atomic for the consumer. So a slow consumer gets
-    coarser updates, never stale ones (measured: a `bufferedAmount` cap alone left state 9.4 s old behind kernel and
-    proxy buffers; acks kept it 0.0 s old);
-  - a hold that binds waits for a slot; its snapshot and subscription are taken in one synchronous step when its
-    `bound` is sent; bindings and waiting state take turns when both wait, so neither starves;
-  - a hold whose object leaves `live` while its `bound` waits goes back to pending (D1, owner, 2026-10-24; built in
-    slice 7b with the reload, which makes a live object leave `live`); so does a bound one, unbound (§7, §22);
+- **Flow control: an ack-clocked window per origin** (owner, 2026-10-23; per origin 2026-10-24; a hold's first `bound`
+  past it, decision "Answers go past the window", 2026-12-03). Per (link, origin), at most **K = 2** of the provider's
+  own `bound` and `state` messages are unacknowledged; past it go only a hold's first `bound`, a call's answer, and the
+  one waiting-state message each of them sends first (below). Only these two kinds count (everything else is control,
+  a consumer's `follow` included, never queued behind them; `event` messages have a window of their own, below). The
+  consumer sends `ack` (with the message's origin) after applying each, after its batch; an `ack` crossing nothing in
+  flight is ignored.
+  - **A hold's first `bound` is its answer.** It answers a `hold` message the consumer sent, and goes at once, past the
+    window: at the end of the turn in which the hold's object went live for it (one microtask per turn, no timer), in
+    one message with every hold of the origin that binds for the first time in that turn (a page's holds of objects
+    live already arrive in one turn, a publication wakes several, an object going live binds all its holds of the
+    origin), after the origin's waiting state (one `state` message first, as before a call's answer); counted and
+    acknowledged like any other message (once, in order, its binding fence the same), so the window opens again only
+    when fewer than K are in flight. A hold that names its follows (`hold.follows`, ERNDL-1242) gets those members'
+    values in its first `bound`. Whether a binding is a hold's first is decided where its `hold` arrives and holds for
+    the hold's life; a `hold` a relay marks `rebind` ("Relays") had its answer downstream, so its binding is a
+    rebinding. A relay forwards a first `bound` after its own waiting state for the origin, as it forwards a call's
+    answer ("Relays").
+  - **Everything else waits for a slot:** commits' `state`, rebindings (a `bound` after the first: a reload's restart,
+    a failure, an admission's change, a relay's `rebind` re-hold) and the first values of members followed later (fresh
+    starts, §22); waiting ops fold in the pending queues, waiting rebindings share one `bound`, and rebindings and
+    waiting state take turns when both wait.
+  - **Invariants**, each pinned by a test (`test/remote/provider.test.ts` unless named):
+    1. **Order.** Nothing that goes past the window overtakes the waiting state: a first `bound` and a call's answer go
+       after the origin's waiting state, at the provider and at each relay that forwards them, so an answer never shows
+       a commit whose ops for another hold of the consumer still wait. Messages under the window keep their turns (a
+       rebinding that has the turn may show a commit before an older hold's waiting state does). Tests: "sends a first
+       bound after the waiting state of the commit it shows: no commit torn across two holds", "answers a hold that
+       binds while the window is full at once, after the waiting state", the call's-answer tests ("an answer after its
+       state"), relay.test.ts "forwards a worker's first bound after the relay's own waiting state" and "forwards a
+       rebinding's bound without the relay's waiting state".
+    2. **Bound.** Per hop (the provider, and each relay that forwards), past the window go at most one first-binding
+       `bound` and one waiting-state message per turn's group of first bindings, and one waiting-state message per call
+       answer: at most two messages per `hold` the consumer sent and did not mark `rebind`, each in one group; calls are
+       at most N. Every other `bound` and `state` is under K. A hold's wire input (params, follow set, the `rebind`
+       flag) is checked before any work for it; the answer adds no state per member and none past the turn (one set
+       entry per hold until its turn's end). A relay marks every upstream re-hold of a hold whose first `bound` it
+       forwarded, even empty, from the link it is held on or a denial released it on (a readmission and the path's next
+       link), so one `hold` of a client buys one answer; a `bound` from another link answers an earlier hold of the id.
+       Tests: "answers holds that bind in five turns without an ack: every bound in one round trip, the window counting
+       them", "binds a hold a relay marked a rebinding as a push", "keeps rebindings under the window: a reload's
+       restarted objects wait for a slot", route-admission.test.ts "marks the re-hold of an answered hold a rebinding,
+       and holds one never answered again as a first hold", "keeps a second readmission of the same tab hold under the
+       window", "spends a hold's first answer even when the relay forwards it empty: every readmission after is a
+       rebinding" and relay.test.ts "spends no replacement's first answer on a stale bound: the id held anew on another
+       worker still gets the waiting state first".
+    3. **Fairness.** The pushes keep the window and its turns: K = 2, folding, waiting rebindings sharing one `bound`,
+       rebindings and state taking turns; an answer only counts as in flight, it never takes a waiting push's turn and
+       holds no push back beyond its own unacknowledged messages. Tests: the window's tests ("holds at most two
+       unacknowledged bound and state messages…", "ignores acks that cross nothing", the overflow), "lets a rebinding
+       that waits take turns with waiting state", "lets a follow's first rows wait under the window like any state",
+       "never starves a waiting rebinding while acks arrive…".
+    4. **Linear cost.** Per message the provider's work is linear in the message, the holds it names and the origin's
+       pending calls: no step walks wire input against earlier input; an `ack` takes one entry off the senders FIFO and,
+       for a relayed `bound`, passes once over the pending calls whatever the number of holds it bound; a turn's answers
+       cost one set entry per hold and one microtask. Tests: "schedules one answer microtask per turn, however often
+       holds come and go in it", hold.test.ts "inspects O(N) for two follows of N members on a hold not yet bound" and
+       "reads none of the previous set when a follow adds a member on a hold waiting to rebind", relay.test.ts "rejects
+       the waiting calls of a group's holds in one pass when its bound is acknowledged", route-admission.test.ts "walks
+       nothing on an ack after a readmission".
+
+    Why: the window keeps what a slow consumer has not read out of transport buffers, where it would go stale, and
+    folds the commits that wait; holding back a hold's first `bound` folds nothing (the consumer waits for it) and cost
+    a round trip per K holds: picking a workspace waited two, a deep link three, of 451 and 768 ms at a 100 ms round
+    trip.
+  - while the window is full, each touched hold member keeps its ops in its **pending queue** (section 11: raw, never
+    mutated, folded through the leaf index, at most 10,000 ops, then only "replace with the current value"); when an
+    `ack` frees a slot, one `state` message carries every waiting hold's entry, its members' pending ops encoded once
+    (or `[["r", value]]` after an overflow), all reflecting the latest commit, still atomic for the consumer. So a slow
+    consumer gets coarser updates, never stale ones (measured: a `bufferedAmount` cap alone left state 9.4 s old behind
+    kernel and proxy buffers; acks kept it 0.0 s old);
+  - **bindings:** a hold's snapshot and subscription are taken in one synchronous step when its `bound` is sent; a
+    rebinding waits for a slot (now when one is free and nothing waits), waiting rebindings share one `bound`, and they
+    and the waiting state take turns when both wait, so neither starves;
+  - a hold whose object leaves `live` while its `bound` waits (for its turn's end or for a slot) goes back to pending
+    (owner, 2026-10-24; built in slice 7b with the reload, which makes a live object leave `live`); so does a bound
+    one, unbound (§7, §22);
   - **a call's answer follows its state** (decision "A call's answer follows its state", owner, 2026-11-05): before
     the provider sends a call's `result` or `error` (its own, or one it forwards as a relay), it sends the origin's
     waiting state (every hold with pending ops, one `state` message), past the window if it is full. So when the call
@@ -475,8 +539,9 @@ host.route(Session, {
     (once, in order; the window opens only when fewer than K are in flight again); there is at most one per answer, and
     its consumer acknowledges it before it sends the call that answer frees a slot for, so running calls and messages
     past the window stay within N per origin together. Nothing extra is sent when nothing waits (the common path: a
-    free window sent the commit's `state` already). Bindings waiting for a slot are not sent past it: their `bound`
-    carries the latest state when it goes (a hold rebinding after a restart's old attempt ended shows its old values until then).
+    free window sent the commit's `state` already). Rebindings waiting for a slot are not sent past it: their `bound`
+    carries the latest state when it goes (a hold rebinding after a restart's old attempt ended shows its old values
+    until then).
     Not covered: changes committed after the answer (a method that returns before its effect lands) or on another host
     that does not relay the answer.
   Not built, by decision: a byte window, credit messages, snapshot admission or debt, an adapter `backlog()` API,
@@ -545,13 +610,23 @@ drops, folds or resets.
   it, and a lost link forwards under the current decision on the next one. **The fence relies on `resolve`
   returning the link to the final provider that serves the address,** as the route contract requires: an
   intermediate relay would answer the `ping` before the final provider's old replies have drained through it.
+  **A re-hold is marked a rebinding** (decision "Answers go past the window"): once a `bound` for a relayed hold came
+  from the link it is held on, or on which a denial released it (its fence's record), and was forwarded downstream,
+  even empty (its entry filtered: the hold was denied while the `bound` travelled, and its provider spent the answer
+  all the same), every later upstream `hold` of it (a route admitting it again, the path's next link) carries
+  `rebind`, and the provider binds it as a rebinding, under its window. A `bound` naming the id from another link
+  answers an earlier hold of the id, released (the downstream held the id anew elsewhere), and marks nothing. The
+  relay holds nothing back and keeps one boolean per relayed hold beside its fence; it forwards a `rebind` its own
+  downstream sent.
 - **Nothing is parsed:** the relay routes by the hold's address and authorizes it; params, arguments, results,
   snapshots and ops travel as opaque parts. Cost per message: decode the envelope, swap the origin, encode the
   envelope; parts copied once into the outgoing buffer.
 - **What the relay keeps:** per relayed hold, its upstream link and its original `hold` message (params copied once),
   which routes `call`, `abort`, `retry` and `release` upstream at once and holds again on the next link; per
   downstream origin, the FIFO of the sender of each `bound`/`state` message in flight, its event tickets, the set of
-  upstream links it relayed to, and per upstream link the queue of its relayed calls past that link's window.
+  upstream links it relayed to, and per upstream link the queue of its relayed calls past that link's window; per
+  relayed hold also whether a `bound` that answers it was forwarded downstream, even empty (its re-holds are marked
+  `rebind`).
 - **Forwarding up:** `hold`, `call`, `abort`, `retry`, `release` with the origin's number; a hold waiting for its
   route is sent when the link exists; a `release` before that drops it. With no upstream link a call is answered
   `unavailable` (it crossed the `loading` notice). **Relays honour each upstream window** (decision "Call windows only
@@ -574,12 +649,16 @@ drops, folds or resets.
   with its own origin (none for a tab), ids and parts unchanged. **A link answers only for what was relayed over it**
   (owner, 2026-10-24): every entry of a `bound` or `state`, every `failed`, `loading` and `gone` by its hold, every
   `result` and `error` by its call is checked against the relay's table; an answer for a hold or call not relayed over
-  the link it came from is dropped (Q1: also one crossing a release). A `bound` or `state` left with some entries is
-  forwarded with those; left with none, it is acknowledged to that link at once. A message for an origin from a link
-  the origin relayed nothing to is ignored whole. A `result` or `error` forwarded goes after the relay's own waiting
+  the link it came from is dropped (Q1: also one crossing a release). A `bound` or `state` is forwarded with the entries
+  left, also with none, its sender kept in the FIFO (decision "Answers go past the window", as for events below): an
+  `ack` the relay sent for it at once would credit the upstream's oldest message of the origin, another sender's when
+  the upstream is itself a relay (whose provider would then push past its window), so the downstream's acks, in order,
+  stay the only credit. A message for an origin from a link the origin relayed nothing to is ignored whole. A `result`
+  or `error` forwarded, and a `bound` that carries its downstream hold's first binding, go after the relay's own waiting
   state for that origin (the rule above: a worker's answer whose effect the worker pushed to the server arrives after
   that server state); the upstream host sent its own waiting state before its answer, and the relay forwarded that at
-  once.
+  once. A `bound` of rebindings only (holds answered already, or whose `hold` came marked `rebind`) is forwarded as
+  it comes.
 - **Events** (decision "Events: fire-and-forget members"): a relay forwards an upstream `event` message at once, never
   dropping it for congestion. A link answers only for what was relayed over it: entries of holds not relayed over the
   link they came from (released, rebound, from an old upstream link) are filtered out and the message is forwarded with
@@ -587,10 +666,10 @@ drops, folds or resets.
   message itself: an early ack of a filtered message would consume an upstream ticket of an earlier message still
   unconsumed downstream (two senders behind an upstream relay), so the downstream's acks, in order, stay the only credit.
 - **Acks:** the relay forwards each upstream `bound`/`state` at once and returns its `ack` to the upstream link that
-  sent it when the downstream acknowledges it (the senders FIFO). A tab served by W workers may have 2W messages in
-  flight (plus the relay's own 2), each worker's window bounding its own. A slow tab stalls only its origin at each
-  worker; other tabs are other origins. Measured: a slow tab through the relay catches up like a direct one (a 60 s
-  stall: 0.38 s, 23.7 KiB at 64 KiB/s; before the rework, 24 s and three full snapshots).
+  sent it when the downstream acknowledges it (the senders FIFO). A tab served by W workers may have 2W pushes in flight
+  (plus the relay's own 2) and the first `bound`s of its holds, each worker's window bounding its own. A slow tab stalls
+  only its origin at each worker; other tabs are other origins. Measured: a slow tab through the relay catches up like a
+  direct one (a 60 s stall: 0.38 s, 23.7 KiB at 64 KiB/s; before the rework, 24 s and three full snapshots).
 - **Upstream drop:** the relay sends `loading { hold }` downstream for every relayed hold on the dropped link, fails
   their relayed calls in flight or waiting for its window `unavailable` (never resent), re-resolves and holds again upstream from the kept
   message (same id, same origin); the new `bound` is forwarded. Acks for messages of the dropped link still in flight
@@ -775,7 +854,10 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   at runtime (its own fingerprint, with the contract's ticks and what they give, is what a reload's staging compares).
   `evolve`'s `admission(schema)` replaces it (the last edit of a version). `local` types have none. Section 6.
 - **Names** (owner, 2026-10-27): object type names, host kind names, document (`defineDocument`) and job (`defineJob`)
-  names use `[a-z0-9@/._~-]`, lowercase, checked at declaration (they become SQL table names in the store, joined with `:`).
+  names use `[a-z0-9@/._-]`, lowercase, checked at declaration (they become SQL table names in the store, joined with `:`;
+  no `~`, so an app may delimit names and ids made of them with it: decisions "Names lose `~`"). A plugin's own name
+  is no declared name: it is its folder's path in its root (segments `[A-Za-z0-9._-]`), the host's key for the plugin,
+  never stored; the names a plugin declares are the app's to make (decision "A plugin is a folder of a repository").
 - **Keyed state members** (owner, 2026-10-26; `local` contracts only): `members: { notes: keyed(NoteSchema) }`; the
   provider returns a keyed document handle; a consumer on the same host takes `ref.notes.at(key)` in its factory (a
   counted pin: the key stays loaded while the consumer lives) or `ref.notes.watch(key, ctx)`/`get(key, ctx)` anywhere;
@@ -874,7 +956,9 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   of string literals, constraints allowed (`str({ pattern })`, `int({ min: 0 })`); no defaults, optional, nested or
   unknown fields. Checked for every caller with one compiled closed-object pi-schema check (a missing or extra field
   fails `invalid/params`). The identity key is the field values in declared order, each escaped, joined with `|`.
-  Params are never copied or frozen: the object keeps the caller's object, immutable by convention.
+  Params are never copied or frozen: the object keeps the caller's object, immutable by convention. A branded field
+  (`str<WorkspaceId>()`, any string or number subtype, §27 "Schema helpers") is a `str()` in every respect but its
+  type: `ParamsOf` gives the brand, so a swapped id is a type error, and the fingerprint is the plain field's.
 - **Arguments (R7, Q12, Q15):** always validated with the provider's schema, whoever the caller is (trusted code is
   not type-checked code: plugins are bundled without type checks), never with a schema a peer sent; object schemas are
   closed (`obj()` sets `additionalProperties: false`), so an unknown field fails `invalid/args` instead of being
@@ -1102,14 +1186,16 @@ host.serve(Transcript, (params, principal, { mode, granted }, self) => ({ title,
   sources `accept` their previous version.**
 - **A rebuild keeps the admission's requests** until a later attempt's admission bound its own: a source held only
   by admissions never ends across a rebuild.
-- **What a denial removes.** The denied object's references and replicas hold no value: a read throws `forbidden`,
-  a watch gets one `failed` call, `ref.granted` is empty and its given members are gone, a derive over a member fails as a member until the
-  next allow; over a link the consumer drops its replicas. **Data already delivered to application code is not
-  retracted** (a `WatchHandle`'s `value`, a rendered value, a method's answer): a UI hides what `ref.state` says is
-  denied.
-- **A failed admitted object follows its admission** (code review 1): an object whose factory broke, or that
-  failed live, still shows a denial at once, `failed { denied }` in place of its failure, with no value kept and
-  its holders out of presence; its failed factory is not run for that. Another allowed value retries it, as a
+- **What a denial keeps** (ERNDL-1536; decisions.md, "A reference that goes away keeps its last state"; it
+  replaced "a denial keeps no value"). Access withdrawn is a failure like any other for the denied object's
+  references: their sync reads keep the last state (member values, `ref.granted` and its given members, the last
+  grant), a watch gets one `failed` call and stays open, a derive over a member computes on its last value, and calls
+  reject (`forbidden`, `forbidden/revoked` for those in flight). Over a link the consumer keeps its replicas, unbound.
+  The next allow binds again: fresh values (a watch's next value whole) and the new grant. Nothing new arrives while
+  denied (the provider released the hold); what arrived is out anyway. A UI hides what `ref.state` says is denied.
+- **A failed admitted object follows its admission** (code review 1): an object whose factory broke, or that failed
+  live, still shows a denial at once, `failed { denied }` in place of its failure, its references keeping their last
+  values and its holders out of presence; its failed factory is not run for that. Another allowed value retries it, as a
   wake signal does; a source that fails meanwhile changes nothing.
 - **Dependents** of a denied object show `denied` and heal with it (the parked table above). `ref.retry()` on a
   denied object only passes on to the admission's failed dependencies.
@@ -1226,24 +1312,24 @@ location are dropped.
   §3). A type not served where it goes is `failed { waiting }` (§3; slice 7a), reported `unbound_long` after 5 s. Its `granted` is empty until its first binding (slice 3b, slice 15). A UI holds and shows
   `ref.state`; code that needs the object now gets it, with the patience it passes. There is no `state: false` option
   (C8) and no `optional` flag.
-- **Given members on a reference** (slice 15 §1.4, D149): a remote reference has its plain members always and
-  `granted`, the set of names its binding was given (its ticks and the members they give). A given member is the
-  member (the same object each time) while the binding granted it, else `undefined`; until the reference was first
-  live or denied every given member is there, so a factory wires a `self.get` dependency that has not bound yet (its
-  reads and calls fail `forbidden` once it binds without the grant). `granted` is the reference's own: the grant of the
-  last binding it saw live, at the reference's version (review round 2); kept while it loads, waits or fails, emptied
-  by a denial, empty before the first. **An older consumer's grant** (decision "Ticks across versions"; ERNDL-1358) is
-  its version's names, by one rule: **a tick of its version counts as granted only when every member it gives there is;
-  a member removed since counts as granted when a tick that gave it is granted.** In full: a tick of its version when
-  every tick it became (`tickMapping`, §27) is granted (a rename reads back under its old name, a split only when all
-  its targets are granted, a removed tick never) and every member it gives at that version (through the ticks it gives
-  too) is granted, so a member moved to another tick takes the tick away from a holder without that tick (v1's `work`
-  gave `exec`, v2's `run` gives it: a v1 holder granted `work` alone has neither); its version's given members by name
-  under the current grant; and a given member removed since through the ticks of its version so granted that gave it (it
-  is in no current grant; the provider's replacement or mapping serves it, §27). `grantedAt` in `contracts/contract.ts`,
-  one set per version and grant, kept weakly; the same on this host and over a link, where the provider sends it
-  (`bound.granted`) and decodes the hold's calls by it, and the call's own grant check reads it. Member availability for
-  an older consumer is this set, by name. In the types given members are optional
+- **Given members on a reference** (slice 15 §1.4): a remote reference has its plain members always and `granted`, the
+  set of names its binding was given (its ticks and the members they give). A given member is the member (the same
+  object each time) while the binding granted it, else `undefined`; until the reference was first live or denied every
+  given member is there, so a factory wires a `self.get` dependency that has not bound yet (its reads and calls fail
+  `forbidden` once it binds without the grant). `granted` is the reference's own: the grant of the last binding it saw
+  live, at the reference's version (review round 2); kept while it loads, waits, fails or is denied and once it ended
+  (its last state, below), empty before the first. **An older consumer's grant** (decision "Ticks across versions";
+  ERNDL-1358) is its version's names, by one rule: **a tick of its version counts as granted only when every member it
+  gives there is; a member removed since counts as granted when a tick that gave it is granted.** In full: a tick of its
+  version when every tick it became (`tickMapping`, §27) is granted (a rename reads back under its old name, a split
+  only when all its targets are granted, a removed tick never) and every member it gives at that version (through the
+  ticks it gives too) is granted, so a member moved to another tick takes the tick away from a holder without that tick
+  (v1's `work` gave `exec`, v2's `run` gives it: a v1 holder granted `work` alone has neither); its version's given
+  members by name under the current grant; and a given member removed since through the ticks of its version so granted
+  that gave it (it is in no current grant; the provider's replacement or mapping serves it, §27). `grantedAt` in
+  `contracts/contract.ts`, one set per version and grant, kept weakly; the same on this host and over a link, where the
+  provider sends it (`bound.granted`) and decodes the hold's calls by it, and the call's own grant check reads it.
+  Member availability for an older consumer is this set, by name. In the types given members are optional
   (`if (ref.add) await ref.add(args, ctx)`). A UI reads a held reference through its binding (`useLive`,
   `TuiScope.live`, §23), which follows the reference's state and its `granted`.
 - **References are the only indirection** (owner, 2026-10-29; supersedes 6a's member source per object and 7b's
@@ -1260,12 +1346,14 @@ location are dropped.
   watches wait for its first values. A member the new binding lacks is not a failed reference: it fails (`forbidden` for a
   given one; reads throw it, watches get one `failed` call) until a later binding brings it back. Keyed watches and pins
   re-pin on each new instance the same way (a key keeps its last value until the new instance has loaded it); a
-  dependent's factory pin is still loaded before the dependent goes live. Once hydrated, a reference has last values for every state member of its binding, read or not: when it
-  detaches it takes them at its version from the outgoing instance (through that instance's mapping for an older
-  version), keeping no node of it. After a `failed` call, the next good value arrives as `[["r", value]]` even when
-  unchanged; a watch opened while failed starts at the last value and gets the failure once. No source, mapping,
+  dependent's factory pin is still loaded before the dependent goes live. Once hydrated, a reference has last values
+  for every state member of its binding, read or not (a followed member while followed; one its hold declared, for its
+  life): when it detaches it takes them at its version from the outgoing instance (through that instance's mapping for
+  an older version), keeping no node of it. After a `failed` call, the next good value arrives as `[["r", value]]` even
+  when unchanged; a watch opened while failed starts at the last value and gets the failure once. No source, mapping,
   document handle or pin of an instance outlives it through a reference: a detached reference keeps only plain last
-  values and its failure; releasing it drops them and its bindings; stopping a keyed watch drops its pin. A host-keyed member of a
+  values and its failure; an ended one drops its bindings and keeps such plain values (below, "A reference that goes
+  away"); stopping a keyed watch drops its pin. A host-keyed member of a
   reference (§5) takes addresses of its kind, checked and turned into canonical keys before its reads and pins. Derives over a failed reference member compute on its last value (a contribution built on it stays); only the
   member's own watches get the `failed` call, and `ref.state` shows the failure (owner, 2026-10-29). A re-exposed member is
   the re-exposing object's reference member, followed the same way. Over a link the same rule: the replica keeps its
@@ -1303,20 +1391,55 @@ location are dropped.
   Events need no hydration (an event-only contract binds live). An event member is not a `Watchable`: no derive or
   `on` source, no state member.
 - **Followed members on a reference** (ERNDL-1242): a reference's member of a followed member has a value only while
-  something follows it through that reference (a watch, a derive someone follows, a hold re-exposing it); otherwise
-  its reads throw `not_ready` (its start is `none`) and it keeps no last value, also of a failure (a detach takes last
-  values of the members followed then; one with no value yet keeps nothing). It does not count for hydration:
-  `host.get` resolves without it. `watch` on it follows it and resolves once its value arrived (`openWhenValued`: one
-  run of the reads behind it on this host, one round trip over a link), or rejects with its first failure, never
-  letting go of it in between. Getting or losing its value by its followers alone marks the derives over it (in a
-  batch of their own). On this host the reference's follow is the provider member's follow (a derive's sources, a
-  reader resumed), and its object counts it (section 11, "Object-level demand"). Over a link the consumer's
-  `RemoteObject` counts, per followed member, the references following it; the set (indexes into the version's sorted
-  state members) is named by each `hold` (`follows`, with the set's number) and, after a change, by a `follow` message
-  a microtask later when it differs from the set last sent (an unfollow and a follow in one turn send nothing); each
-  set sent has the next number (the fence, section 22). A reference of a version that has the member plain while its
-  object's version has it followed (§27) is the version's promise: its object follows the member for the reference's
-  life, and the reference is hydrated (`live`, `get`) once the member has its first outcome. Section 22 has the wire.
+  something follows it through that reference (a watch, a derive someone follows, a hold re-exposing it); otherwise its
+  reads throw `not_ready` (its start is `none`) and it keeps no last value, also of a failure (a detach, a denial and an
+  end take last values of the members followed then; one with no value yet keeps nothing). It does not count for
+  hydration, unless the hold declared it (`follow`, below): `host.get` resolves without it. `watch` on it follows it and
+  resolves once its value arrived (`openWhenValued`: one run of the reads behind it on this host, one round trip over a
+  link), or rejects with its first failure, never letting go of it in between. Getting or losing its value by its
+  followers alone marks the derives over it (in a batch of their own). On this host the reference's follow is the
+  provider member's follow (a derive's sources, a reader resumed), and its object counts it (section 11, "Object-level
+  demand"). Over a link the consumer's `RemoteObject` counts, per followed member, the references following it; the set
+  (indexes into the version's sorted state members) is named by each `hold` (`follows`, with the set's number) and,
+  after a change, by a `follow` message a microtask later when it differs from the set last sent (an unfollow and a
+  follow in one turn send nothing); each set sent has the next number (the fence, section 22). A reference of a version
+  that has the member plain while its object's version has it followed (§27) is the version's promise: its object
+  follows the member for the reference's life, and the reference is hydrated (`live`, `get`) once the member has its
+  first outcome. Section 22 has the wire.
+- **A hold's follow set** (ERNDL-1476): `host.hold(Type, params, context, { follow })` and `host.get` (`HoldOptions<C>`)
+  name the followed members (`listOf`, `whileFollowed`) the holder reads, `FollowedName<C>`, or `"all"`. Problem:
+  `watch` on a reference that is not live yet waits for its first values before it follows, so a page holding a notebook
+  and watching its list sent `hold`, waited for `bound`, then sent `follow` and waited again; and a lease taken right
+  after the hold still sent its `follow` as a frame of its own, which an ordered link may deliver after the provider
+  answered the hold, so the reference went live without the list. The declared members are followed through the
+  reference for its life from before it is placed, as a lease (below) would follow them: the `hold` names them
+  (`hold.follows`) and its object counts them as any followed member (section 11). **When the holder binds the object's
+  live instance at the object's own version and fingerprint** (the common case: no restart draining, no older version
+  read through a mapping), its first answer waits for them: the reference is hydrated (`ref.state` live, getters, its
+  dependents) only once each declared member has its first outcome (a value or a failure; a member its grant lacks
+  counts), so its first live state carries them, and over a link the provider's `bound` waits the same way and carries
+  them. **Otherwise** (a restart's old instance draining, a rollback, an older version read through a mapping) it binds
+  as without a follow set: the members follow on the instance it binds and come by their own start. On the object's own
+  host the reference is then live at once, its declared members reading `not_ready` until their start. Over a link they
+  come a round trip later (a fresh start after the `bound`), and there a reference with a follow set is still never live
+  without its declared members: a consumer's reference whose `bound` lacked a declared member it was granted (and one
+  joining a bound shared hold, which sends its set as a `follow`) shows `loading` until that member's replica has its
+  first outcome, the other references staying live. ERNDL-1490 takes up holders bound outside the common case. The wait
+  observes the members as a dependent and ends at their first outcome, or when their instance detaches (the one point
+  every path retiring an instance goes through: a restart, a failed successor, a live failure, a denial or readmission,
+  the object's end; the holders asked again of what was shown when it was sealed or cut): nothing subscribes or computes
+  for it; once hydrated, a state read checks no member again until another instance or binding (a restart, a rebind;
+  another holder's first outcome on the same one changes nothing). A declared member's source keeps its last value when
+  the reference detaches. A name that is no followed member of the contract throws `invalid/member` at once, holding
+  nothing. Nothing derives a set: the holder declares what it reads.
+- **Follows added later** (ERNDL-1476): `followMembers(ref, members | "all")` takes a lease following more followed
+  members of a held reference by name until the returned call (once) or the reference's release, at once, also before
+  its binding (its names then join the hold's). A member added so to a live reference arrives by its own fresh start;
+  the reference stays live meanwhile. The lease reaches its sources weakly: kept after the release, it keeps nothing
+  alive, and its call then changes nothing. The names are untyped (`C` cannot be inferred from `Reference<C>`):
+  `FollowedName<C>` types them where the contract is known, and a name that is no followed member throws
+  `invalid/member`; an ended reference throws its end (it follows nothing any more). A page's held objects take one for
+  the names a later holder adds to a reference held with a smaller set.
 - **Remote references of one host share a hold** (decision "References share one wire hold", owner, 2026-11-09 and
   2026-11-12): an eligible reference to a remote object this host holds for the same type, version, fingerprint,
   params, address (the one its placement computed) and caller (its principal's JSON as the wire carries it, and its
@@ -1346,7 +1469,32 @@ location are dropped.
 | object loading or restarting | park until live | readable (`loading`) |
 | unbound (not served, another version) or parked on a failed dependency | reject at once with the cause | `failed { waiting }` (slice 7a) |
 | object `failed` | reject at once with the cause | `failed` with cause and `retryAt` |
-| denied (slice 14) | reject at once with `forbidden` | none: reference members and replicas hold no value; what application code already has stays with it |
+| denied (slice 14) | reject at once with `forbidden` (`forbidden/revoked` for those in flight) | the last state: values and the last grant (one `failed` call to watches), until the next allow binds again |
+| ended (released, its object ended, revoked, `gone`, its host closed) | reject at once with the end's error | the last state, for good (below) |
+
+- **A reference that goes away keeps its last state** (ERNDL-1536; decisions.md, "A reference that goes away keeps its
+  last state"). Problem: a thing deleted, unlinked or no longer shared, a release, a host closing, each made every sync
+  read of a reference throw, so one gone thing failed a whole render or an agent's turn. The rule, for a denial and
+  every end alike: **sync reads keep the last state, async work rejects, events stop, `ref.state` says why**, and the
+  holder's code decides when to let go. `ref.member.value`, `ref.granted`, a given-member getter (by the last grant) and
+  `at(key).value` answer what a read gave when the reference was denied or ended: each state member of its binding, read
+  before or not, as its binding had it then (a pointer, no copy; a derive already computed is not computed again). A
+  member that never had a value (the reference was never live; a followed member nothing followed then) throws the end's
+  error, a member failed on its own then (not granted, its derive threw) its own error, also when the last grant it saw
+  live lacks it (a handle taken before the grant, and a derive over it, read alike; no value of an earlier grant is
+  handed out; a reference never live has no grant to lack it). On an ended reference `watch`, `on`, `followMembers`,
+  calls, keyed `get`/`watch` and a member's source (what a derive, routine or re-exposure follows) acquire, not read:
+  they reject, or throw, with the end's error (on a denied one a watch opens at the last value and gets the denial once,
+  calls reject `forbidden`). An ended reference keeps those values and its grant and nothing else of its target (no
+  source, instance, replica, contract or batch): its binding takes them once at the end, before it lets go, and its
+  sources keep those same values for the derives still reading them, never read again (a release takes them before its
+  object can end with it; an object over a link ends its references before it drops its replicas, which they read
+  through what it shows, as references on its host read its sealed instance; held keys end with them before their
+  `at(key)` pins go). Memory: one map entry per member (and per pinned key) for as long as the reference object is kept.
+  A derive of a live object over a dependency that ended computes on the dependency's last value, as over a link, and
+  the object stays live (R18 after live); a watch through such a re-exposure ends with the dependency (as before), a new
+  one opens at the last value and never moves. An admission over a reference that ends fails closed: the end marks what
+  reads it, and the dependency check finds it ended.
 
 - A failed reference stays alive: while held, Chord retries a `transient` failure per the backoff and wakes a
   `waiting` one at the event it waits for; `ref.retry()` tries at once (a Retry button; over a link the `retry
@@ -1695,7 +1843,9 @@ host.serve(DraftStore, (_, self) => {               // local, empty params: may 
   claims"): a table by its SQL name `"<owner>:<table>"`, documents by `(owner, namespace)`; an object claims under its
   type, `StoreStorage.open(store, owner, ctx)` under `owner` (two harnesses on one store under two names are fine).
 - **Tables in a transaction (owner, 2026-10-26):** the table handle first, keys as objects with exactly the key
-  columns, reads async, writes synchronous and buffered like a draft's ops (checked and staged, no I/O; written in the
+  columns, each typed as its column (`KeyOf`: a brand kept, a `host(...)` column's an address), so a swapped or plain
+  value where a branded key column belongs is a type error in `tx.get`, `update`, `delete`, `table.get` and a cache's
+  lookups (ERNDL-1537); reads async, writes synchronous and buffered like a draft's ops (checked and staged, no I/O; written in the
   commit step or dropped on failure); no write shorthands on the handle:
 
   ```ts
@@ -2675,16 +2825,18 @@ written ran 2,000 list runs on the server, sent about 296 KB to the agent's host
 The rule: a followed member (`listOf`, `whileFollowed`, section 5) runs only while something follows it.
 
 - **Followers.** Every JSON source counts what follows it: its watches, its subscribers (a hold over a link, a
-  reference's member passing a watch through) and the sources that follow it on someone's behalf. A derive followed
-  follows each JSON source it reads (it lets go of them, and of the last good value a watch opened while it is failed
-  would start at, when nothing follows it); a reference's member follows the instance member it is bound to (a move
-  moves the follow); a reader follows its arguments' source while it reads; an admission follows its decision for the
-  decision's life (a decision over a followed member with no value yet loads, keeping the last decision). Only 0↔1
-  changes travel (an admission's decision is followed only when it got a reference to a contract with followed
-  members: any other follows nothing). In a version with followed members the object follows its plain members and the readers (own
-  queries included) no followed member alone reads for the attempt's life (section 6), so everything unmarked runs as
-  before. A version without followed members follows nothing at all and arms no reader (D134): with decision 138's
-  rule (below) nothing of it can reach a list or a followed member.
+  reference's member passing a watch through), a hold's declared follow set and a reference's follow leases (`follow`,
+  `followMembers`, section 7) and the sources that follow it on someone's behalf. A derive followed follows each JSON
+  source it reads (it lets go of them, and of the last good value a watch opened while it is failed would start at, when
+  nothing follows it); a reference's member follows the instance member it is bound to (a move moves the follow); a
+  reader follows its arguments' source while it reads; an admission follows its decision for the decision's life (a
+  decision over a followed member with no value yet loads, keeping the last decision). Only 0↔1 changes travel (an
+  admission's decision is followed only when it got a reference to a contract with followed members: any other follows
+  nothing). In a version with followed members the object follows its plain members and the readers (own queries
+  included) no followed member alone reads for the attempt's life (section 6), so everything unmarked runs as before. A
+  version without followed members follows nothing at all and arms no reader (decision "Followed members", paying no
+  follows where nothing is followed): with decision 138's rule (below) nothing of it can reach a list or a followed
+  member.
 - **Availability is part of a source's state.** A source's start is a value, a failure (with its last good value) or
   `none`: no value because nothing follows it or it has not run yet (`valueless` asks for `none`, nothing is thrown to
   find out). Framed sources, derives and reference members keep what their watches have as none, a value or a failure
@@ -2716,17 +2868,18 @@ The rule: a followed member (`listOf`, `whileFollowed`, section 5) runs only whi
   is the reader's own code. The owner's own `self.query` of such
   a version loads at the reader step when something follows it then (a failure of that first load fails the
   activation `broken`, as before), else when followed.
-- **Object-level demand.** An object counts, per followed member of its current version, the holders that demand it:
-  a reference whose member source something follows, a hold whose consumer follows it (bound or waiting for a slot),
-  and every holder of an older version that has the member plain (§27: that version's promise, for the holder's life).
-  Whichever attempt the object runs follows the member's source while its count is above 0: a restart's successor
-  opens what its holders read before they move (a hold waiting for a window slot keeps a list's loaded end), and lets
-  go when the last holder left, also while it activates: a read nothing follows any more is not waited for, an own
-  query's first load included (a failure it still meets is reported), and a reader its holders let go of during the
-  reader step lets go of its arguments too, so a reader that only those arguments read is let go of with it; a check
-  is given up on at the drop itself (not when the drop reaches its wait), and then opens no further reader and
-  installs no wake (calls behind the gate go on). A holder of such an
-  older version is hydrated once those members have their first outcome: until then its reference shows `loading`
+- **Object-level demand.** An object counts, per followed member of its current version, the holders that demand it: a
+  reference whose member source something follows, a hold whose consumer follows it (bound, or waiting to send its
+  `bound`), every holder of an older version that has the member plain (§27: that version's promise, for the holder's
+  life), and every reference whose hold declared the member (section 7, "A hold's follow set": it follows it for its
+  life). Whichever attempt the object runs follows the member's source while its count is above 0: a restart's successor
+  opens what its holders read before they move (a hold waiting for a window slot keeps a list's loaded end), and lets go
+  when the last holder left, also while it activates: a read nothing follows any more is not waited for, an own query's
+  first load included (a failure it still meets is reported), and a reader its holders let go of during the reader step
+  lets go of its arguments too, so a reader that only those arguments read is let go of with it; a check is given up on
+  at the drop itself (not when the drop reaches its wait), and then opens no further reader and installs no wake (calls
+  behind the gate go on). A holder of such an older version, and in section 7's common case a holder whose hold declared
+  members, is hydrated once those members have their first outcome: until then its reference shows `loading`
   (`ref.state`, getters, the dependencies of the objects that declared it) and a hold sends no `bound`; its event
   members tap the instance when it goes live, from the counter then (nothing emitted before is replayed). Waiting for
   that outcome observes the member (as a dependent) and follows nothing, so a getter cancelled meanwhile leaves the
@@ -3302,11 +3455,11 @@ reads it synchronously in a factory. Platform bindings the host owns (a Durable 
 objects whose `self.open` returns the binding and whose `close` does nothing. A long-lived native from the host is a
 host-lifetime object in a core facet (the Durable harness, section 24).
 
-**Core vs. plugin is decided by where the code lives:** base code (`src/`, imported statically by the start code under
-a fixed name such as `@app/core`, not switchable, a change restarts the host) or a plugin directory (found by listing,
-loaded through loader D, named by its `package.json`, switchable, a change reloads it). Core is what the app always
-needs and everything builds on (harness, catalog, access, session location); optional features are plugins (code
-mode is a plugin). Both use exactly the same primitives.
+**Core vs. plugin is decided by where the code lives:** base code (`src/`, imported statically by the start code under a
+fixed name such as `@app/core`, not switchable, a change restarts the host) or a plugin folder (found by listing, loaded
+through loader D, named by its folder's path in its root, switchable, a change reloads it). Core is what the app always
+needs and everything builds on (harness, catalog, access, session location); optional features are plugins (code mode is
+a plugin). Both use exactly the same primitives.
 
 ---
 
@@ -3628,84 +3781,98 @@ Order: the server, then every running worker by the same rules, then the clients
   `chord/plugins` (`src/node/plugins/`, Node-side; the kernel stays portable and takes facets however they
   were made: static imports in tests and Durable Objects work the same). Reloads stay explicit: the watcher marks,
   never applies.
-- **A plugin** is a directory with a `package.json` (its `name` is the plugin's name, npm style) and one file per facet
-  kind the app names; plugins come from roots found by directory listing (no source parsing; the first root wins a
-  duplicate name). Dependencies between plugins resolve by contract name at runtime; names are prefixed
-  (`<plugin>.<name>`; tools `<plugin>_<name>`). A plugin carries the contracts it was written against (decision "Contracts come from where the
-  plugin's code came from"): plugins that change together import each other by relative path within a root
-  (copied into the importer's script); others take contracts as an npm dependency at a fixed version (built in slice 12,
-  which removed slice 10's imports by plugin name).
+- **A plugin** is a folder of a repository in one of the app's roots, with one file per facet kind the app names
+  (decision "A plugin is a folder of a repository"). A root whose own `package.json` has `chord.plugins` is one
+  repository; else every folder at its top is one (a top folder `@scope` holds repositories, as `node_modules` does); a
+  root whose own `package.json` can't be read is reported, none of its folders taken under another rule. A repository is
+  the folders its `chord.plugins` lists (a glob following links inside it), or, without the list, one plugin whose facet
+  files are at its top or in `src/`; no `package.json` per plugin. Chord names a plugin by its folder's path inside its
+  root (`notes`, `acme-suite/polls`): builds, marks, reload reports and installs know it by that; found by directory
+  listing (no source parsing; the first root wins a path). How plugins name what they declare is the app's (p4:
+  `plugin("<name>")`); dependencies between plugins resolve by contract name at runtime. A plugin carries the contracts
+  it was written against (decision "Contracts come from where the plugin's code came from"): plugins of one root import
+  each other's files by relative path (copied into the importer's script); others take contracts as an npm dependency at
+  a fixed version (built in slice 12, which removed slice 10's imports by plugin name).
 - **Loader D:** one esbuild script per facet (its own files, copied files of other plugins, its npm `dependencies`
-  inlined; host packages, `chord.external` packages and Node builtins external, passed in at evaluation); each facet kind is defined once, `kinds: { <kind>: { platform: "node" | "browser", hostPackages } }` (slice 11); evaluated with
+  inlined; host packages, `chord.external` packages and Node builtins external, passed in at evaluation); each facet
+  kind is defined once, `kinds: { <kind>: { platform: "node" | "browser", hostPackages } }` (slice 11); evaluated with
   `vm.Script` under a stable filename per (plugin, kind, digest); no module map: old generations are reclaimed by the
-  GC; V8's compilation cache turned off when the component is created. `pluginFile(path)` resolves a file of the
-  calling facet's own plugin. The runtime that loads shipped scripts on a host (`createPluginRuntime`, a worker's)
-  reports what the host runs, `runs(host)`: each loaded plugin's script digest as of its last settled load or reload,
-  never a reload still pending (§23, decision "A worker says what it runs"). A plugin's dependencies are installed into its directory (`installDependencies`, as
-  coding-agent does: `--omit=dev --legacy-peer-deps --ignore-scripts`). esbuild is an optional peer dependency.
+  GC; V8's compilation cache turned off when the component is created. `pluginFile(path)` resolves a file of the calling
+  facet's own plugin, so a facet is bound to its plugin's directory: the runtime that loads shipped scripts on a host
+  (`createPluginRuntime`, a worker's) keeps a loaded facet at a reload only when the plugin's script has the same digest
+  and comes from the same directory (`plugin.dir`; decision "A facet is bound to its plugin's directory"): the same
+  script shipped from another root (the root that won the plugin's path lost its copy) is evaluated again, a changed
+  plugin, so `pluginFile` names the new directory. The content digest stays the script's own (no checkout path in it).
+  The runtime reports what the host runs, `runs(host)`: each loaded plugin's script digest and directory as of its last
+  settled load or reload, never a reload still pending (§23, decision "A worker says what it runs"). A plugin's
+  dependencies are those of the nearest `package.json` at or above its facet files inside its repository, installed
+  once at its install top
+  (`installDependencies`, as coding-agent does: `--omit=dev --legacy-peer-deps --ignore-scripts`; the install top is the
+  workspace top listing that `package.json`, matched as npm matches `workspaces`, else its own folder), so plugins
+  sharing a `package.json` share one install. What is installed for a plugin is its package's hash (its bytes, with its
+  install top's when that is another file): every discovery compares it, so other bytes (a first `package.json` too) ask
+  for an install without an event, and an install counts the bytes its own discovery read, a later edit asking again; an
+  install rebuilds every facet whose build bundled a package from that top. esbuild is an optional peer dependency.
 - **The reload loop:** a watcher marks plugins dirty from the files each facet used (a copied contract dirties every
   user; "Builds staying current" below; a plugin whose build fails stays dirty until an apply ships a successful build)
-  and names changes of base code (the app restarts its hosts):
-  `base` is content-compared (p3 step 0a), the files, in order (empty when none), that differ from the bytes a running
-  base artifact read (each base bundle hashes what its loader hands esbuild; the server's own code is recorded after the
-  start by bundling its entry, nothing written or run), are gone, or are source files new in a base directory (ones the
-  start's inventory lacks, whatever a base bundle's record names), each named once; compared once when its watch starts,
-  at each event and at each sweep (reads of one path in order, the latest deciding), so a rewrite with the same bytes or
-  a change and its revert leave no mark. The list is kept from those comparisons and never sweeps on its own
-  (ERNDL-1315): following the marks reads nothing, a page shows "restart needed" with the files live, and a revert whose
-  event was lost stays named until the next sweep (an apply's, `changedBase`'s). It is one array, kept until a
-  comparison makes a file enter or leave it: a change of plugin marks only publishes marks with the same `base`, and a
-  comparison that leaves the list as it was publishes nothing, also one that changes only why a file is named (new in a
-  base directory, and now also differing from a record). The identity holds on the watcher's host; a follower over a
-  link gets a new array with every frame.
-  **Every save before an apply counts** (D136, D154, D172, D179, D191, D207, D210): events are not relied on alone
-  (one may not be delivered yet when the apply starts, a watch may have failed, an event may be lost), and no timestamp
-  is trusted either. The watcher keeps what each reader read of every file it tracks: each file a build used (each
-  reader's hash: every facet that read it; a reader's hash goes with that reader, a file with its last), the recorded
-  base files (each record's hash), and what it last saw of each directory of its trees: missing, not listed yet (no
-  descriptor to list it), or listed (its identity, inode and birth time, and its entries with their kind, a link entry
-  with its target (`readlink`: a link unlinked and made again elsewhere, which may reuse its inode, is another); a
-  directory is never listed through a link: a link where a tracked directory was is that directory gone); a tree's own
-  directory stays tracked while it is missing, so it is seen coming back. Nothing under `node_modules` or `.git` is
-  tracked, listed or read: a build's files there (a plugin linked into `node_modules`), base paths given there, and
-  those directories in a
-  tree; a dependency changes by an install. A root is installed only when the app marks it (`{ path, installed: true }`:
-  shipped with the app, changed only by an upgrade, which restarts; D26, D210); Chord infers nothing from a path, and
-  every other root is source. Installed is the app's flag; the packaged app (ERNDL-732 Desktop app, installer and code
-  signing) passes it for its shipped root. An installed root's plugins are never tracked, as they are never watched.
-  What discovery reads (`package.json` files, a package's `chord.plugins`, a checkout's folders, a root's links) is not
-  tracked at all (D191, as D172 did for files): every build (an apply's, a reload's) runs discovery again in full over
-  the roots but the installed ones (each listed once, its first complete listing kept) and takes its result: whatever
-  discovery would find, a build finds, for any layout. A plugin that builds otherwise now is built again with its new
-  record: its files moved, or another root wins it with the same files (its import rules and `load`'s requiredness are
-  that root's; what its facets hold for the sweeps follows the root, D207); a directory plugin whose `package.json` has
-  other bytes asks for an install, and one that became a single-file plugin loses its install mark (it has no manifest
-  to install from). Discovery follows the sweep's rules (D207): each of its calls takes a descriptor of the watcher's
-  limiter under the build's context and the component's close (no call starts after the close, and a caller waiting for
-  the discovery stops at once); a call that finds no descriptor is no answer, never a missing entry or an invalid
-  manifest: the root it was listing keeps its last complete listing whole (its path goes into the `compare_failed`
-  report) and the plugin-set mark (`set`) stays until a discovery reads every root (the change it stands for may be in
-  that root), and a discovery of a root with no complete listing yet fails (the next use tries again); a facet file gone
-  since a kept listing fails its build, the plugin keeping its loaded facet. First uses at once share one first
-  discovery. It costs about 2 ms per build for p3's plugin root (19 plugins), 4
-  ms for p2's built-in root (48), 8 ms for a root of 100 plugins (`benchmarks.md`). An apply (`Plugins.apply`) first
-  reads and hashes every tracked file (in 64 KiB steps, so the event loop turns between steps of a large file) and lists
-  every tracked directory, one read per path (about 21 µs per file: an apply over the page's 251 base files and 20
-  plugins about 9 ms, their discovery again included, 3,000 files about 62 ms; a large file about 0.7 ms per MiB, its
-  longest event-loop turn about 0.06 ms; about 100 B kept per tracked file of a build; `benchmarks.md`), and marks what
-  changed as its event would have: a directory's entries that came, went, are another kind (a file now a directory) or
-  another link, a directory gone or replaced, a file whose bytes are not the ones one of its readers got (a same-bytes
-  save rebuilds nothing; a reader still on older bytes is rebuilt whatever another reader read since, also one whose
-  file was saved during its build after the build read it). A base file's read is its comparison, both ways (a revert
-  clears its mark), also for a file a plugin reads; every known base file is compared, an addition too (removed again,
-  it is no longer new). A directory new to the watcher (appeared, replaced, or found in a listing) is listed in the same
-  sweep through the same limiter, recursively, and tracked with that listing, the one that named its files to compare: a
-  file saved there after it is new to the next sweep; one gone before it could be listed (a new one, or a tracked one
-  its own listing finds gone while its parent's names it) is left out of its parent's listing, so one made there later
-  is new (nothing is kept for it; a file or link of that name stays). What a sweep saw becomes what was last seen only
-  after its changes were marked: an aborted or closed sweep marks, tracks and consumes nothing, and a query beside a
-  sweep that has not marked yet sees the change too. Reads go through one limiter per watcher, at most 8 open at once
-  (reads run on libuv's threadpool, 4 threads by default: more in flight adds no throughput while each holds a
+  and names changes of base code (the app restarts its hosts): `base` is content-compared (p3 step 0a), the files, in
+  order (empty when none), that differ from the bytes a running base artifact read (each base bundle hashes what its
+  loader hands esbuild; the server's own code is recorded after the start by bundling its entry, nothing written or
+  run), are gone, or are source files new in a base directory (ones the start's inventory lacks, whatever a base
+  bundle's record names), each named once; compared once when its watch starts, at each event and at each sweep (reads
+  of one path in order, the latest deciding), so a rewrite with the same bytes or a change and its revert leave no mark.
+  The list is kept from those comparisons and never sweeps on its own (ERNDL-1315): following the marks reads nothing, a
+  page shows "restart needed" with the files live, and a revert whose event was lost stays named until the next sweep
+  (an apply's, `changedBase`'s). It is one array, kept until a comparison makes a file enter or leave it: a change of
+  plugin marks only publishes marks with the same `base`, and a comparison that leaves the list as it was publishes
+  nothing, also one that changes only why a file is named (new in a base directory, and now also differing from a
+  record). The identity holds on the watcher's host; a follower over a link gets a new array with every frame. **Every
+  save before an apply counts**: events are not relied on alone (one may not be delivered yet when the apply starts, a
+  watch may have failed, an event may be lost), and no timestamp is trusted either. The watcher keeps what each reader
+  read of every file it tracks: each file a build used (each reader's hash: every facet that read it; a reader's hash
+  goes with that reader, a file with its last), the recorded base files (each record's hash), and what it last saw of
+  each directory of its trees: missing, not listed yet (no descriptor to list it), or listed (its identity, inode and
+  birth time, and its entries with their kind, a link entry with its target (`readlink`: a link unlinked and made again
+  elsewhere, which may reuse its inode, is another); a directory is never listed through a link: a link where a tracked
+  directory was is that directory gone); a tree's own directory stays tracked while it is missing, so it is seen coming
+  back. Nothing under `node_modules` or `.git` is tracked, listed or read: a build's files there (a plugin linked into
+  `node_modules`), base paths given there, and those directories in a tree; a dependency changes by an install. A root
+  is installed only when the app marks it (`{ path, installed: true }`: shipped with the app, changed only by an
+  upgrade, which restarts); Chord infers nothing from a path, and every other root is source. Installed is the app's
+  flag; the packaged app (ERNDL-732 Desktop app, installer and code signing) passes it for its shipped root. An
+  installed root's plugins are never tracked, as they are never watched. What discovery reads (`package.json` files, a
+  package's `chord.plugins`, a checkout's folders, a root's links) is not tracked at all: every build (an apply's, a
+  reload's) runs discovery again in full over the roots but the installed ones (each listed once, its first complete
+  listing kept) and takes its result: whatever discovery would find, a build finds, for any layout. A plugin that builds
+  otherwise now is built again with its new record: its files moved, or another root wins it with the same files (its
+  import rules and `load`'s requiredness are that root's; what its facets hold for the sweeps follows the root); a
+  directory plugin whose `package.json` has other bytes asks for an install (every plugin using that `package.json`),
+  and one that became a single-file plugin loses its install mark (it has no manifest to install from). Discovery
+  follows the sweep's rules: each of its calls takes a descriptor of the watcher's limiter under the build's context and
+  the component's close (no call starts after the close, and a caller waiting for the discovery stops at once); a call
+  that finds no descriptor is no answer, never a missing entry or an invalid manifest: the root it was listing keeps its
+  last complete listing whole (its path goes into the `compare_failed` report) and the plugin-set mark (`set`) stays
+  until a discovery reads every root (the change it stands for may be in that root), and a discovery of a root with no
+  complete listing yet fails (the next use tries again); a facet file gone since a kept listing fails its build, the
+  plugin keeping its loaded facet. First uses at once share one first discovery. It costs about 2 ms per build for p3's
+  plugin root (19 plugins), 4 ms for p2's built-in root (48), 8 ms for a root of 100 plugins (`benchmarks.md`). An apply
+  (`Plugins.apply`) first reads and hashes every tracked file (in 64 KiB steps, so the event loop turns between steps of
+  a large file) and lists every tracked directory, one read per path (about 21 µs per file: an apply over the page's 251
+  base files and 20 plugins about 9 ms, their discovery again included, 3,000 files about 62 ms; a large file about 0.7
+  ms per MiB, its longest event-loop turn about 0.06 ms; about 100 B kept per tracked file of a build; `benchmarks.md`),
+  and marks what changed as its event would have: a directory's entries that came, went, are another kind (a file now a
+  directory) or another link, a directory gone or replaced, a file whose bytes are not the ones one of its readers got
+  (a same-bytes save rebuilds nothing; a reader still on older bytes is rebuilt whatever another reader read since, also
+  one whose file was saved during its build after the build read it). A base file's read is its comparison, both ways (a
+  revert clears its mark), also for a file a plugin reads; every known base file is compared, an addition too (removed
+  again, it is no longer new). A directory new to the watcher (appeared, replaced, or found in a listing) is listed in
+  the same sweep through the same limiter, recursively, and tracked with that listing, the one that named its files to
+  compare: a file saved there after it is new to the next sweep; one gone before it could be listed (a new one, or a
+  tracked one its own listing finds gone while its parent's names it) is left out of its parent's listing, so one made
+  there later is new (nothing is kept for it; a file or link of that name stays). What a sweep saw becomes what was last
+  seen only after its changes were marked: an aborted or closed sweep marks, tracks and consumes nothing, and a query
+  beside a sweep that has not marked yet sees the change too. Reads go through one limiter per watcher, at most 8 open
+  at once (reads run on libuv's threadpool, 4 threads by default: more in flight adds no throughput while each holds a
   descriptor; every path is still read, 8 at a time; a read still waiting when the apply's context or the watcher ends
   is dropped, one admitted after it starts nothing, one under way stops at its next step, a listing starts no step after
   it; a file's read ends at a read of nothing, or at a short read once the size `fstat` gave is in: a small file in one
@@ -3714,27 +3881,25 @@ Order: the server, then every running worker by the same rules, then the clients
   that cannot be what ran differs; one that finds no descriptor (the process is out of them elsewhere) is no answer: the
   path keeps its marks, is read again at the next sweep (a new base file too) or event; a directory new to the watcher
   that could not be listed is tracked unlisted and listed by the next sweep (never taken for an empty one); every such
-  path of a sweep is reported in one report (`PluginsError` `compare_failed`).
-  `changedBase(context)` sweeps the base paths, waits for the comparisons it and the events started (bounded by its
-  context and the close) and names the files: what an app answers as "restart needed" (decision "A base change answers
-  restart needed": no base is rebuilt or restarted live, any base change is applied by a restart), the same array the
-  marks' `base` holds once its comparisons ended; an apply answers them too (`restartNeeded`, after its own sweep). At
-  the close it has three cases: closed while its sweep runs, it rejects with the close's reason (the close ends a sweep
-  under way); closed after its sweep, its wait for the comparisons under way ends and it answers what the comparisons
-  that finished before the close found (one still reading is dropped); called once closed, it answers what the watcher
-  knew at its close, reading nothing. An apply closed before its rollout runs no step; a build or a discovery ending
-  after the close leaves nothing tracked. A file a base read and a plugin uses marks both (an API re-exporting plugin
-  files). Every comparison reads without blocking: a pipe put where a file was
-  never holds it (it differs). One exception, latched: a file of the server's own code whose timestamps show an edit
-  after the process started is recorded as differing whatever its bytes, since Node may have loaded other bytes than the
-  scan read; `base` names it until the next restart, even when its bytes are restored (the exact rule:
-  `src/node/app/README.md`, "Plugins").
-  That rule alone trusts the file system's timestamps: an edit in that window whose timestamps do not show it (a coarse
-  or skewed clock) goes unseen there. A root the app marks installed (D210) and a plugin it links are discovered once
-  and built, never watched. A build is per plugin (a failed one keeps its old code); `rollout` runs the app's steps in
-  order (server, workers, clients; decision "Slice 7b's open points" (3)). A reload control (a button, a CLI, an agent
-  tool) is the app's. One base bundle per surface (host packages and the app runtime) is an app's startup optimization,
-  the web's in slice 11.
+  path of a sweep is reported in one report (`PluginsError` `compare_failed`). `changedBase(context)` sweeps the base
+  paths, waits for the comparisons it and the events started (bounded by its context and the close) and names the files:
+  what an app answers as "restart needed" (decision "A base change answers restart needed": no base is rebuilt or
+  restarted live, any base change is applied by a restart), the same array the marks' `base` holds once its comparisons
+  ended; an apply answers them too (`restartNeeded`, after its own sweep). At the close it has three cases: closed while
+  its sweep runs, it rejects with the close's reason (the close ends a sweep under way); closed after its sweep, its
+  wait for the comparisons under way ends and it answers what the comparisons that finished before the close found (one
+  still reading is dropped); called once closed, it answers what the watcher knew at its close, reading nothing. An
+  apply closed before its rollout runs no step; a build or a discovery ending after the close leaves nothing tracked. A
+  file a base read and a plugin uses marks both (an API re-exporting plugin files). Every comparison reads without
+  blocking: a pipe put where a file was never holds it (it differs). One exception, latched: a file of the server's own
+  code whose timestamps show an edit after the process started is recorded as differing whatever its bytes, since Node
+  may have loaded other bytes than the scan read; `base` names it until the next restart, even when its bytes are
+  restored (the exact rule: `src/node/app/README.md`, "Plugins"). That rule alone trusts the file system's timestamps:
+  an edit in that window whose timestamps do not show it (a coarse or skewed clock) goes unseen there. A root the app
+  marks installed and a plugin it links are discovered once and built, never watched. A build is per plugin (a failed
+  one keeps its old code); `rollout` runs the app's steps in order (server, workers, clients; decision "Slice 7b's open
+  points" (3)). A reload control (a button, a CLI, an agent tool) is the app's. One base bundle per surface (host
+  packages and the app runtime) is an app's startup optimization, the web's in slice 11.
 - Project plugins, trust, snapshots, scopes and npm/git package installs: `apps/p2/docs/plugin-loading.md` (still the
   reference for those; not in 7c).
 
@@ -3745,12 +3910,15 @@ Decisions "Contracts come from where the plugin's code came from", "Plugins impo
 rule underneath: a plugin carries what it was written against, never the running app's newest file.
 
 - **What a plugin may import:** its own files; the app's versioned API (`@acme/app/v3`, never Chord directly: Chord is
-  not a host package plugins may name; the API re-exports the Chord surface the app supports); its npm `dependencies`
-  (bundled at the installed version); other plugins' contract files: by relative path within one repository
-  (`../notes/contract.ts`, the same commit holds both sides), by package name across repositories (`@bob/notes`,
-  `@bob/notes/web`, pinned by an npm version or a git ref `github:bob/notes#<commit>`; a plugin inside a
-  multi-plugin repository through a dependency on the whole repository, by path into it or its `exports`). A package
-  lists the plugins it provides in `chord.plugins` (as pi's manifest). One facet imports one API version only.
+  not a host package plugins may name; the API re-exports the Chord surface the app supports); the npm `dependencies` of
+  the importing file's nearest `package.json` inside its repository (bundled at the installed version); any other file
+  of its root by relative path (another plugin's contract, a repository's `shared/`, another repository's of the same
+  root, also one linked into the root from elsewhere, whose files count as the root's: a copy; a link on the way
+  pointing elsewhere rebuilds the importer); another repository's files through npm (`@bob/notes`, `@bob/notes/web`,
+  pinned by an npm version or a git ref `github:bob/notes#<commit>`; a plugin inside a multi-plugin repository through a
+  dependency on the whole repository, by path into it or its `exports`). A repository lists its plugin folders in
+  `chord.plugins` (as pi's manifest). One facet imports one API version only. Everything a plugin imports is its own
+  copy, but the host packages (decision "A plugin is a folder of a repository").
 - **Builds staying current** (ERNDL-1292, D113, D122): a build records the files it read and copied, and a change of any
   of them dirties the plugin; the next apply rebuilds it on every host. An edit of a copied contract dirties every
   importer, and a directory removed or replaced in place dirties everything a build used beneath it. A change made
@@ -3772,18 +3940,22 @@ rule underneath: a plugin carries what it was written against, never the running
   The process runs one Chord: an older API version is a layer over today's, re-exporting Chord's compatibility module
   for its previous API while Chord keeps one; contracts bind through `accepts` whatever Chord runs.
 - **Split by host kind:** the API has a shared module and per-kind modules (`/v3/web`, `/v3/tui`, `/v3/server`,
-  `/v3/worker`); a plugin's contract files mirror it (`contract.ts`, `contract.web.tsx`, `contract.tui.ts`, ...). A
-  contract file mentions native things only through `import type`. The build checks every import by the file it
-  resolves to: a per-kind file or module only for its kind, a package the kind does not provide refused. A token or
+  `/v3/worker`); a plugin's contract files mirror it by convention (`contract.ts`, `contract.web.tsx`,
+  `contract.tui.ts`, ...). A contract file mentions native things only through `import type`. The build checks the API
+  modules by kind (a per-kind module only for its kind's facets) and a browser build refuses Node builtins; file names
+  carry no rule (the host-kind import check is removed: decision "A plugin is a folder of a repository"). A token or
   `local` contract used on one kind lives in that kind's file. Shared UI between plugins: an imported file (inlined,
   frozen at the importer's build) or a registry entry (one live instance).
 - **Base code** is the API modules, bootstrap (hosts, store, components such as `createHttp` and `createWorkers`, which
   take settings and process values and return facets) and one start-data facet serving process values as core
   objects. Every implementation, the harness and core registry providers included, is a plugin; the app's own root is
   required (a failure at startup stops the app).
-- **Single-file plugins:** `<name>.<kind>.ts(x)` at a root's top, grouped by name, no `package.json`, importing only the
-  API; a directory of the same name replaces it as the same plugin.
-- **Installs** from git (a branch, tag or commit cloned into a root) or npm. **Builds** are one esbuild call per facet
+- **Single-file plugins:** `<name>.<kind>.ts(x)` at the top of a root that is no repository, grouped by name, no
+  `package.json`, importing only the API; a folder of the same name replaces it as the same plugin.
+- **Installs** from git (a branch, tag or commit cloned into `<root>/<repository>`) or npm (`<root>/<name>`,
+  `<root>/@scope/name`): a repository with all its plugins, checked as discovery checks one (overlaps included), its
+  dependencies once per install top; never into a root that is one repository (its own `package.json` lists its
+  plugins: a folder put there would be no plugin). **Builds** are one esbuild call per facet
   from source (TS, TSX, JS, JSON, CSS, assets and WASM by URL); plugins bring no build hooks.
 - **`testPlugin(dir, { kind, modules, stubs, start?, principal? }, ctx)`:** the plugin built as in production on an
   in-memory host and store, its dependencies served by stub facets, contributions to registries collected for the
@@ -3808,11 +3980,11 @@ touches several holds), so remote consumers never see a torn commit. Consumers a
 validation, no clone of snapshots or ops.
 
 - **The protocol version** travels in `hello`; hosts of different versions refuse each other (a web page reloads for
-  a newer server). Error reasons and message kinds are part of it. `PROTOCOL_VERSION` is 4 since D149 (D181: a
-  `bound`'s `granted` indexes a version's ticks and given members), 3 since ERNDL-1242 (the `follow` message,
-  `hold.follows`, a `state` entry's `fresh`), 2 since slice 15 (owner, 2026-11-26: p2 is deployed, and a variant-era
-  host must be refused at its `hello`, not fail at its first `bound`). Every message or reason change, and a change of
-  what an index means, bumps it.
+  a newer server). Error reasons and message kinds are part of it. `PROTOCOL_VERSION` is 5 since ERNDL-1477
+  (`hold.rebind`: a relay's re-hold, bound as a push), 4 since a `bound`'s `granted` indexed a version's ticks and
+  given members, 3 since ERNDL-1242 (the `follow` message, `hold.follows`, a `state` entry's `fresh`), 2 since slice
+  15 (owner, 2026-11-26: p2 is deployed, and a variant-era host must be refused at its `hello`, not fail at its first
+  `bound`). Every message or reason change, and a change of what an index means, bumps it.
 - **One typed `Message`** (owner, 2026-10-22, "Wire protocol"): a pi-schema schema `MESSAGE`, a tagged union over
   `kind`, from which the protocol types derive; every decoded message is checked against it (compiled once) unless
   the link is trusted (section 3). Kinds:
@@ -3820,7 +3992,7 @@ validation, no clone of snapshots or ops.
   | Kind | Direction | Fields |
   | --- | --- | --- |
   | `hello` | both, first | `protocol`, `incarnation`, `calls?` (the call window N; absent: none, a trusted link's; the binary codec writes 0) |
-  | `hold` | to provider | `origin?`, `hold`, `type`, `version`, `fingerprint`, `params` (part), `address`, `principal?`, `incarnation?`, `chain?` (activation chain, Q5), `limit?` (decoded size limit, 4b), `follows?` (`{ members, n }`: the followed members its consumer follows, indexes into the version's sorted state members, and the set's number; ERNDL-1242) |
+  | `hold` | to provider | `origin?`, `hold`, `type`, `version`, `fingerprint`, `params` (part), `address`, `principal?`, `incarnation?`, `chain?` (activation chain, Q5), `limit?` (decoded size limit, 4b), `follows?` (`{ members, n }`: the followed members its consumer follows, indexes into the version's sorted state members, and the set's number; ERNDL-1242), `rebind?` (`true`: a relay's re-hold of a hold whose first `bound` it forwarded downstream, even empty, which the provider binds as a push under the window, section 3; ERNDL-1477; taken from any link: from a child it only makes that hold's own binding a push) |
   | `follow` | to provider | `origin?`, `hold`, `members`: the whole set `follows` names, now, and `n`, its number (ERNDL-1242); control, outside the window; relays forward it and keep it for a re-hold |
   | `revoke` | parent to child (route link) | the revocation value (4b) |
   | `release` | to provider | `origin?`, `hold` |
@@ -3850,24 +4022,26 @@ validation, no clone of snapshots or ops.
   67 B for one paddle sample) and flags an event `ack` in the kind byte (`0x20`, its count following, so a state ack
   stays one byte); the text codec writes `["E", [[hold, member, at, value]…]]` (wrapped with its origin as any message)
   and `["a", events]`. Every bound hold receives all its granted events (no subscription message); a consumer
-  without listeners drops them on arrival, unparsed.
+  without listeners drops them on arrival, unparsed. A hold's `rebind` is a bit of its optional-fields byte in the
+  binary codec (no byte more) and a trailing `true` after its follow set in the text codec (ERNDL-1477).
 - **Parts are opaque** (slice 4a): `params`, `args`, `value`, snapshot values and ops are a `Part` (JSON text at the
   origin, its UTF-8 bytes once a binary codec received it). A part is parsed only where it is owned, right when its
   message is handled (the provider parses params and arguments, the consumer results, snapshots and ops), so a relay
   forwards it unparsed and a malformed part is still a protocol error. A message naming an unknown id is ignored
   before its parts are parsed. The text codec re-serializes parts at decode (one parse per part per hop, accepted for
   a debugging codec).
-- **Names travel as indexes** into the hold's bound version (the binding's state members, methods and event members, each sorted; the granted names
-  sorted). A reload that no longer accepts that version unbinds its holds first (`failed { waiting }`, slice 7b).
-  **Bindings are fenced per acknowledgement** (slice 14: an admission may rebind a hold several times before the
-  first `ack`): a hold keeps one fence per unacknowledged `bound` and decodes a call by what its consumer had
-  applied when it sent it, the names before the oldest `bound` it has not acknowledged; a call sent after the
-  consumer was told a failure is refused with it. A fence goes with the `ack` of its `bound`, so a consumer that
-  only reads state keeps none. A consumer that receives `failed { denied }` drops the hold's
-  replicas. **Every call made before its caller learnt of the denial is answered `forbidden/revoked`** (owner,
-  2026-11-15): in flight, still waiting for a call-window slot (at the consumer, or at a relay for its upstream
-  window), or crossing the `failed` on the wire; whether it had got a slot is congestion, not access. A call first
-  made after the denial meets the denied reference and gets its plain `forbidden`. `PROTOCOL_VERSION` stays 1.
+- **Names travel as indexes** into the hold's bound version (the binding's state members, methods and event members,
+  each sorted; the granted names sorted). A reload that no longer accepts that version unbinds its holds first
+  (`failed { waiting }`, slice 7b). **Bindings are fenced per acknowledgement** (slice 14: an admission may rebind a
+  hold several times before the first `ack`): a hold keeps one fence per unacknowledged `bound` and decodes a call by
+  what its consumer had applied when it sent it, the names before the oldest `bound` it has not acknowledged; a call
+  sent after the consumer was told a failure is refused with it. A fence goes with the `ack` of its `bound`, so a
+  consumer that only reads state keeps none. A consumer that receives `failed { denied }` keeps the hold's replicas as
+  its references' last values (§7, "A reference that goes away"), unbound until a later `bound`. **Every call made
+  before its caller learnt of the denial is answered `forbidden/revoked`** (owner, 2026-11-15): in flight, still waiting
+  for a call-window slot (at the consumer, or at a relay for its upstream window), or crossing the `failed` on the wire;
+  whether it had got a slot is congestion, not access. A call first made after the denial meets the denied reference and
+  gets its plain `forbidden`. `PROTOCOL_VERSION` stays 1.
 - **Checks by layer:** the codec's structural decode, the `MESSAGE` envelope (skipped on trusted links), the bound
   version (ids, indexes, order), then the owners (`checkParams`, `checkArgs`, Delta's decoder).
 - **Unknown ids are ignored on both sides (Q1):** they are normal races (a `result` crossing an `abort`, a `call`
@@ -3882,42 +4056,55 @@ validation, no clone of snapshots or ops.
 - **Encoders:** each member of a hold has its own Delta encoder and decoder (path interning end to end between
   provider and consumer), restarted with every snapshot. Two holds of the same principal (two tabs) encode the same
   ops separately (O(change) each). A part is encoded once at its origin; relays never re-encode it.
-- **Sending:** one `state` message per commit per link and origin while the window has a slot; otherwise the ops wait
-  in the members' pending queues and leave as one message when an `ack` frees a slot, or before a call's `result` or
+- **Sending:** one `state` message per commit per link and origin while the window has a slot; otherwise the ops wait in
+  the members' pending queues and leave as one message when an `ack` frees a slot, or before a call's `result` or
   `error` of that origin, past the window (section 3, "a call's answer follows its state"; a relay sends its own before
-  each answer it forwards). No message kind or field changes. Events go at the event flush (section 11), within the
-  origin's event window (section 3); a consumer consumes an `event` message once its parts are inflated and parsed and
-  its entries delivered or deliberately dropped (no listener, an unknown or released hold, a part over the limit) and
+  each answer it forwards). A hold's first `bound` goes at the end of the turn it bound in, past the window after the
+  origin's waiting state, with the origin's other first bindings of that turn; a rebinding's when a slot is free
+  (section 3, "A hold's first `bound` is its answer"). Events go at the event flush (section 11), within the origin's
+  event window (section 3); a consumer consumes an `event` message once its parts are inflated and parsed and its
+  entries delivered or deliberately dropped (no listener, an unknown or released hold, a part over the limit) and
   acknowledges it then (`ack { events }`); an index outside the bound version is a protocol error. A value nothing
-  listens to (an unknown hold, one not live, a member without subscriptions) is dropped unopened: neither inflated
-  (the consumer resolves the index and the interest before it schedules an asynchronous inflate) nor parsed.
+  listens to (an unknown hold, one not live, a member without subscriptions) is dropped unopened: neither inflated (the
+  consumer resolves the index and the interest before it schedules an asynchronous inflate) nor parsed.
 - **Relays** read and rewrite only envelopes (section 3, "Relays").
 - **Followed members on the wire** (ERNDL-1242): a hold subscribes a followed member of its version only while its
   consumer follows it (its `hold.follows`, then each `follow`), a plain one always (a version where the member is plain
   keeps it subscribed, and the hold's `bound` waits until such a member, followed in the instance's version, has its
-  first outcome: section 27). `bound` carries a followed member only when followed and valued then; one followed with
-  no value yet (a paused list runs now), and one followed after the binding, starts *fresh*: its first entry (a
-  `[["r", value]]` when it has a value, else its first frame or failure) lists it in `fresh`, encoded by a new encoder.
-  An unfollow unsubscribes it and drops its queued ops, failure, retirement and encoder (a state with nothing left for
-  any hold is not sent). The consumer drops a replica's value and decoder when the `follow` that leaves it out is sent,
-  and from then on drops the member's ops and failures unopened (a deflated part is never inflated) until an entry
-  that starts it fresh for a set it is followed under; a followed member missing from `bound` is no protocol error.
-  **The fence is exact by numbers:** the consumer numbers its follow sets per hold (`hold.follows { members, n }`, each
-  `follow` the next `n`); the provider echoes, per fresh member, the number of the set it had applied when it started
-  it (`fresh: [{ member, n }]`), and in `bound` the number of the set it applied last before the snapshot
-  (`follows`). The consumer keeps, per followed member, the number of the set that started it (`startedAt`), and takes
-  a fresh start, or a `bound` snapshot of the member, only when the echoed number is that one or later: the provider
-  had applied the set that started it, and the member stayed followed since. A start made for an earlier set (the
-  member was unfollowed and followed again meanwhile: A's first answer arriving after B's follow), a snapshot made
-  before the set, and an old fresh failure are dropped. A relay keeps the latest `{ members, n }` with its kept hold,
-  so an upstream re-hold carries the consumer's own number and its echoes still name the consumer's sets (which is why
-  the rule is "that set or later", not "exactly that set"). Members whose follow did not change keep decoding as they
-  were. Why a fence and not "the next `r`": each member's encoder interns paths across messages, so a consumer that
-  skipped ops would decode later ones wrongly, an older `r` still in flight would show a stale value, and the first
-  answer of a cancelled follow could start a later one at the wrong value. The fresh value rides the member's pending
-  queue under the window like any state. Follow indexes are checked where they arrive, once the hold's object is known
-  (a `hold.follows`, a `follow` before or after the bind): one naming no followed member of the hold's version is a
-  protocol error (reported, the link closes).
+  first outcome: section 27). A reference held with a follow set (section 7, "A hold's follow set") names it in its
+  first `hold`, and in section 7's common case (the hold binds the live instance at its object's own version and
+  fingerprint) the hold's `bound` waits likewise until each member its consumer follows when it binds (from the hold, or
+  by a `follow` that arrived while it waited, which re-evaluates the wait: one that drops members may let it bind) and
+  is granted has its first outcome, so the `bound` carries them; a wait on an instance ends when that instance detaches
+  (section 7). Outside it the hold binds at once and those members start fresh after the `bound` (a round trip later),
+  the consumer's reference staying `loading` until each has one. Which instance a hold binds is the `binds` rule,
+  version and fingerprint: a restart's open old attempt while it binds them, else the object's own provider when it
+  does; a `follow`'s indexes, at the hold and later, are read off that one version (a bound hold's own), and it sends
+  for a member that instance's `memberAt(member, version)`, its mapping for an older version also while it drains. A
+  failure the hold told while pending is not told again (its object tells its holders at the seal and again when it
+  stopped changing). The consumer's reference is live only once each has one (a joiner of a bound hold: its replica's).
+  `bound` carries a followed member only when followed and valued then; one followed with no value yet (a paused list
+  runs now), and one followed after the binding, starts *fresh*: its first entry (a `[["r", value]]` when it has a
+  value, else its first frame or failure) lists it in `fresh`, encoded by a new encoder. An unfollow unsubscribes it and
+  drops its queued ops, failure, retirement and encoder (a state with nothing left for any hold is not sent). The
+  consumer drops a replica's value and decoder when the `follow` that leaves it out is sent, and from then on drops the
+  member's ops and failures unopened (a deflated part is never inflated) until an entry that starts it fresh for a set
+  it is followed under; a followed member missing from `bound` is no protocol error. **The fence is exact by numbers:**
+  the consumer numbers its follow sets per hold (`hold.follows { members, n }`, each `follow` the next `n`); the
+  provider echoes, per fresh member, the number of the set it had applied when it started it (`fresh: [{ member, n }]`),
+  and in `bound` the number of the set it applied last before the snapshot (`follows`). The consumer keeps, per followed
+  member, the number of the set that started it (`startedAt`), and takes a fresh start, or a `bound` snapshot of the
+  member, only when the echoed number is that one or later: the provider had applied the set that started it, and the
+  member stayed followed since. A start made for an earlier set (the member was unfollowed and followed again meanwhile:
+  A's first answer arriving after B's follow), a snapshot made before the set, and an old fresh failure are dropped. A
+  relay keeps the latest `{ members, n }` with its kept hold, so an upstream re-hold carries the consumer's own number
+  and its echoes still name the consumer's sets (which is why the rule is "that set or later", not "exactly that set").
+  Members whose follow did not change keep decoding as they were. Why a fence and not "the next `r`": each member's
+  encoder interns paths across messages, so a consumer that skipped ops would decode later ones wrongly, an older `r`
+  still in flight would show a stale value, and the first answer of a cancelled follow could start a later one at the
+  wrong value. The fresh value rides the member's pending queue under the window like any state. Follow indexes are
+  checked where they arrive, once the hold's object is known (a `hold.follows`, a `follow` before or after the bind):
+  one naming no followed member of the hold's version is a protocol error (reported, the link closes).
 - **Size limits per part (R2, Q2; slice 4b):** limits apply to each part (an event's value too: an oversized one is
   dropped where it is parsed and counted, its hold stays bound), configurable per
   link, checked from the part's length before it is parsed or inflated; the decoded limit is enforced in the one
@@ -3938,21 +4125,22 @@ validation, no clone of snapshots or ops.
   reference. The
   WebSocket's `maxPayload` stays only the transport's hard cap (e.g. 64 MiB; code 1009 closes the connection).
   Defaults for client WebSockets: 16 MiB on the wire and 64 MiB decoded per part; none on IPC.
-- **Compression at the origin** (owner, 2026-10-19; slice 4b): a JSON part above a threshold (e.g. 16 KiB) is
-  compressed once by a host with a synchronous compressor when it encodes it (`createHost({ compression })`, Node's
-  zlib adapter in a Node-only subpath), whatever the link (IPC included), only if it shrinks (an event's value too,
-  encoded once per representation for every hold and link); hold params are never
-  compressed; byte segments stay raw; the codec is in the part's envelope (the text codec tags every part, so no JSON
-  value is reserved); relays forward it compressed; the end that owns it inflates it. Option (b) (owner, 2026-10-24):
-  hosts without a compressor (browsers) send uncompressed and inflate asynchronously (`DecompressionStream`), holding
-  later messages of that link in order (bounded by the window and N; acks go out after apply). **Child links refuse
-  compressed parts** (protocol error): honest clients never send them, and a 65 KB part could inflate to 64 MiB on the
-  server; so asynchronous inflate happens only on a host receiving from its parent or a route. Because a host cannot
-  tell whether its parent sees it as a child (a tab) or over a route (a worker), call arguments sent up a parent link
-  are never compressed; results and state going up are. Compressed hold params are a protocol error on every link.
-  The asynchronous inflate runs one part at a time; the queue behind it is bounded by the sending peer's window and N,
-  so only a misbehaving parent or route peer could grow it (accepted: those are the app's own hosts). The adapter reports "too large"
-  and "corrupt" as a tagged result. Limits and the threshold count bytes. No per-link compression.
+- **Compression at the origin** (owner, 2026-10-19; slice 4b): a JSON part above a threshold (e.g. 16 KiB) is compressed
+  once by a host with a synchronous compressor when it encodes it (`createHost({ compression })`, Node's zlib adapter in
+  a Node-only subpath), whatever the link (IPC included), only if it shrinks (an event's value too, encoded once per
+  representation for every hold and link); hold params are never compressed; byte segments stay raw; the codec is in the
+  part's envelope (the text codec tags every part, so no JSON value is reserved); relays forward it compressed; the end
+  that owns it inflates it. Option (b) (owner, 2026-10-24): hosts without a compressor (browsers) send uncompressed and
+  inflate asynchronously (`DecompressionStream`), holding later messages of that link in order (bounded by the window, N
+  and the first `bound`s of the host's own holds; acks go out after apply). **Child links refuse compressed parts**
+  (protocol error): honest clients never send them, and a 65 KB part could inflate to 64 MiB on the server; so
+  asynchronous inflate happens only on a host receiving from its parent or a route. Because a host cannot tell whether
+  its parent sees it as a child (a tab) or over a route (a worker), call arguments sent up a parent link are never
+  compressed; results and state going up are. Compressed hold params are a protocol error on every link. The
+  asynchronous inflate runs one part at a time; the queue behind it is bounded by the sending peer's window, N and the
+  first `bound`s of this host's own holds, so only a misbehaving parent or route peer could grow it (accepted: those are
+  the app's own hosts). The adapter reports "too large" and "corrupt" as a tagged result. Limits and the threshold count
+  bytes. No per-link compression.
 - **Trace carriers (R5; slice 9)** are an optional field `trace` of `call` and `hold`: an adapter's string record of at
   most 8 keys, keys and values of at most 256 characters of printable ASCII (keys without spaces; W3C's headers and
   Chord's adapters fit); past the bounds, with a control character or not a string record, the message fails `MESSAGE`
@@ -4117,9 +4305,9 @@ never the load after `started` (Q4, amended by decision "One start timer covers 
 `stop`, `retry`, `step(name)`, `close`; `workerMain(fn, { hostPackages, redact, onError })` is the child's side
 (`fn({ address, start, parent, plugins, onClose }, ctx)`, `plugins` a `WorkerPlugins` evaluating the shipped scripts,
 closers in reverse order). One live worker per address (`processLock`: an abstract socket on Linux, a named pipe on
-Windows, a socket file elsewhere that fails closed when stale, the stale file cleared by the component before a start
-and after a child's exit by a signal, decision "Stale lock files are cleared by the starter"; a start waits for a
-draining old holder without polling).
+Windows, an exclusive flock on a directory per name on macOS and the BSDs, each freed by the kernel when its holder
+exits, decision "Process locks are kernel locks on macOS and the BSDs"; a start waits for a draining old holder
+without polling).
 
 - **The worker base** (decision "Workers start from the base code the server booted with"): `entry` and the base code it
   imports are bundled once by esbuild at `workers.build()` (the kit: right after the server listens, as it builds the
@@ -4144,11 +4332,12 @@ draining old holder without polling).
   that wants them mapped passes the flag in `execArgv`, at that cost. `execArgv` and `env` apply to every fork as before (modules an `--import` names load from disk at each fork).
   The files live in one private temporary directory (0700, written again into a new one when a cleaner removed one of
   them), removed at `close`. The worker's side alone is `@earendil-works/chord/workers/child` (`workerMain`,
-  `processLock`, and what an app's own runner uses to work as the component does: the crossing of errors and reports
-  over the control channel, `crossed`, `uncrossed`, `crossedReport`, `uncrossedReport`, and the rollout's comparison
-  of what a worker runs with a set, `startSetOf`, `sameStart` (a starting worker by its start set, D144) and `runsAll`
-  (a ready one by what it says); such a runner's process link is the root's `TellingLink`, which tells who closed it,
-  ERNDL-1309): a worker entry importing it loads no esbuild. Plugins are unaffected: workers evaluate the server's
+  `processLock`, `processLockState`, and what an app's own runner uses to work as the component does: the crossing of
+  errors and reports over the control channel, `crossed`, `uncrossed`, `crossedReport`, `uncrossedReport`, and the
+  rollout's comparison of what a worker runs with a set, `startSetOf`, `sameStart` (a starting worker by its start set,
+  D144) and `runsAll` (a ready one by what it says); such a runner's process link is the root's `TellingLink`, which
+  tells who closed it, ERNDL-1309): a worker entry importing it loads no esbuild. Plugins are unaffected: workers
+  evaluate the server's
   built scripts. Cost: a build at start (the kit's test worker 55-100 ms, p2's session worker 215-250 ms, 4.2 MB of
   code); a fork then loads the entry and its static chunks (the kit's test worker 60 ms instead of 360 ms from source,
   p2's 350 ms instead of 760 ms; on a phone, splitting and the child entry took p2's fork from 690 to 301 loaded
@@ -4194,31 +4383,33 @@ draining old holder without polling).
   complete sets (`createPluginRuntime`, no esbuild); `workers.step(name)` ships a rollout's set to every worker that
   does not run it (D12: `{ kind: "reloaded", host, report } | { kind: "stopped", host } | { kind: "failed", host,
   error }` per worker shipped to). **What a worker runs decides** (decision "A worker says what it runs; the rollout
-  decides at its turn", ERNDL-1296): the runtime's `runs(host)` is each loaded plugin's name and the digest of the
-  script its facet came from, as of its last settled load or reload (a plugin whose new code failed keeps its loaded
-  digest, one never loaded has none, a reload aborted past its commit gives what the commit applied; a reload still
-  pending shows the earlier set, decision "A worker says what it runs"); `workerMain` sends it with `ready`, `reloaded` and
-  `reload_failed`, so it is known also after a reload that threw. Each address's rollouts take turns in the order they
-  arrived, whatever its start's phase (a rollout reserves its turn when it arrives, D164), one reload outstanding at a
-  time; at its turn a rollout ships the set unless the worker runs exactly it. From `ready` on that is what the worker
-  said (the same plugins at the same digests; a plugin whose build failed is never run, so after `ready` a set with a
-  failed build ships every time): a set it runs only in part (a plugin that failed at its start or at a reload) ships
-  again, a rollout back to an earlier set after a reload in part ships it, and a set it runs ships nothing and lists
-  nothing. A rollout never waits for a starting worker's `ready` (D144, after review): before `ready` the worker is
-  decided from its start message's builds (the same plugins, each script at its digest, each failed build the same
-  build, so an unchanged set ships nothing, also with a failed build in it; else the reload goes at once and the
-  worker applies it after `ready`, as before this change), so a worker that starts in part is retried by the next
-  rollout after its `ready`. A worker forked whose start has not recorded its set yet (its read may hold an older set
-  than the rollout's) is decided once it started. A reload a starting worker loses its link before answering ends at
-  the loss (`failed`, "its link is gone"), not at its exit, and a retried address's entry keeps its start's own error,
-  also when the server dropped the link before `ready`. A start a rollout recovers loads that rollout's set, so its
-  entry reports that load (D150); a later rollout that finds it before its fork takes its turn at once and decides
-  once the start started, from its start message (the start timer bounds the wait); any other start before its fork
-  is not listed, since it has not read its set yet and reads the newest when it forks. A failure whose start still
-  unwinds (published before the route settled that start's rejection) is recovered once that start settled, with a
-  new start, never joined (D164); a new hold's resolve of a failed address throws its failure synchronously, so no
-  rejection of it unwinds for a recovery to land in (D176). Before `ready` a
-  starting worker keeps only its start set's digests and failed builds, never the builds' sources.
+  decides at its turn", ERNDL-1296): the runtime's `runs(host)` is each loaded plugin's name and the script its facet
+  came from, its digest and the plugin directory its evaluation bound (ERNDL-1548), as of its last settled load or
+  reload (a plugin whose new code failed keeps its loaded script, one never loaded has none, a reload aborted past its
+  commit gives what the commit applied; a reload still pending shows the earlier set, decision "A worker says what it
+  runs"); `workerMain` sends it with `ready`, `reloaded` and `reload_failed`, so it is known also after a reload that
+  threw. Each address's rollouts take turns in the order they arrived, whatever its start's phase (a rollout reserves
+  its turn when it arrives), one reload outstanding at a time; at its turn a rollout ships the set unless the worker
+  runs exactly it. From `ready` on that is what the worker said (the same plugins at the same digests from the same
+  directories: the same script from another root ships, its `pluginFile` binds another directory; a plugin whose build
+  failed is never run, so after `ready` a set with a failed build ships every time): a set it runs only in part (a
+  plugin that failed at its start or at a reload) ships again, a rollout back to an earlier set after a reload in part
+  ships it, and a set it runs ships nothing and lists nothing. A rollout never waits for a starting worker's `ready` (it
+  decides without `ready`, which nothing bounds once the worker connected): before `ready` the worker is decided from
+  its start message's builds (the same plugins, each script at its digest from its directory, each failed build the same
+  build, so an unchanged set ships nothing, also with a failed build in it; else the reload goes at once and the worker
+  applies it after `ready`, as before this change), so a worker that starts in part is retried by the next rollout after
+  its `ready`. A worker forked whose start has not recorded its set yet (its read may hold an older set than the
+  rollout's) is decided once it started. A reload a starting worker loses its link before answering ends at the loss
+  (`failed`, "its link is gone"), not at its exit, and a retried address's entry keeps its start's own error, also when
+  the server dropped the link before `ready`. A start a rollout recovers loads that rollout's set, so its entry reports
+  that load; a later rollout that finds it before its fork takes its turn at once and decides once the start started,
+  from its start message (the start timer bounds the wait); any other start before its fork is not listed, since it has
+  not read its set yet and reads the newest when it forks. A failure whose start still unwinds (published before the
+  route settled that start's rejection) is recovered once that start settled, with a new start, never joined; a new
+  hold's resolve of a failed address throws its failure synchronously, so no rejection of it unwinds for a recovery to
+  land in. Before `ready` a starting worker keeps only its start set's digests with their directories and failed builds,
+  never the builds' sources.
 
 ### The app kit (`chord/app`; slice 13)
 
@@ -4330,7 +4521,9 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   client kind built on the server from the app's entry (content-hashed; packages resolved with the server process's
   conditions unless the app gives its own, so a page runs the Chord source the server runs; the fonts, images and
   WebAssembly its stylesheets name are files under `assets/`, named by their content; built in the base child, which a
-  surface's `close()` or its context's abort kills); at page load the kind's
+  surface's `close()` or its context's abort kills, or taken from a harness's build memo: decision "A build memo for
+  test harnesses", a base kept for a test process's life by its request, under the harness's contract that the
+  checkout does not change meanwhile); at page load the kind's
   current plugin set as one combined file named by its hash, later changed plugins one script each, each a script that
   registers itself (no eval); new scripts apply in place (`host.reload` in the page), their stylesheets (named by their
   content) loaded before and each plugin left with the stylesheet of the code it runs; pages learn of them through an
@@ -4365,18 +4558,18 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   choice), the system preference chooses between them; a page writes the active theme as CSS variables on `:root`
   (`--<role>`, its `web` extras), a terminal looks a role up (`terminalColor`: true colour or the nearest of 256).
   Plugins scope their CSS with CSS modules.
-- `chord/react`: `HostProvider`, `useHold`, `useWatch`, `useRegistry(R)` (`R` may be `undefined`: no value; a value
-  read for another registry or host is never shown after `R` or the host changes), `useRefState`,
-  `useEvents(member, listener)`
-  (an event member subscribed while mounted, below "Channels"), and `usePageState(key, initial)`:
-  `useState`'s pair kept by the page's host under a key, so a component remounted by a plugin reload (a new function)
-  keeps it (§21, "UI on client hosts"). `useLive(ref)` (slice 15 §1.5): the reference while it is live, and
-  while it loads again after it last settled live (a rebind for another `granted`, a link drop: the tools stay up,
-  calls park; the reference's own history, not what a render read),
+- `chord/react`: `HostProvider`, `useHold`, `useWatch`, `useRegistry(R)` (`R` may be `undefined`: no value; a value read
+  for another registry or host is never shown after `R` or the host changes), `useRefState`,
+  `useEvents(member, listener)` (an event member subscribed while mounted, below "Channels"), and
+  `usePageState(key, initial)`: `useState`'s pair kept by the page's host under a key, so a component remounted by a
+  plugin reload (a new function) keeps it (§21, "UI on client hosts"). `useWatch` of an ended or denied reference's
+  member gives its last value (§7, "A reference that goes away"); `useLive` says it is gone. `useLive(ref)` (slice 15
+  §1.5): the reference while it is live, and while it loads again after it last settled live (a rebind for another
+  `granted`, a link drop: the tools stay up, calls park; the reference's own history, not what a render read),
   `undefined` otherwise (no reference, its first load, failed or denied, ended); it re-renders when that changes and
-  when its `granted` changes, so given members come and go in the same render as the grant (a held reference
-  binds after the first render, an admission's other allowed value rebinds it while the component is mounted, §6).
-  The terminal's is `TuiScope.live(ref)`, a reader. `useWatch(undefined)` and `useEvents(undefined, …)` do nothing.
+  when its `granted` changes, so given members come and go in the same render as the grant (a held reference binds after
+  the first render, an admission's other allowed value rebinds it while the component is mounted, §6). The terminal's is
+  `TuiScope.live(ref)`, a reader. `useWatch(undefined)` and `useEvents(undefined, …)` do nothing.
 - `chord/tui/launcher`: a Node client connecting with a token, always running the downloaded code (the app's terminal
   entry on `chord/tui`) in a sandbox (decision "The terminal's sandbox is a child process": a child process on pipes
   with an empty environment, `--permission` granting nothing and no SQLite; the builtin allowlist and a frozen
@@ -4679,12 +4872,14 @@ const accepted = checkAccepts(NotesV2, {
   order, each checked against the draft as it stands; at the end of a version its ticks are checked against its
   members (every name exists, no cycle) and the names against the history (a name is a member or a tick, never both).
 - **A member that becomes followed or plain** (`e.state("list", listOf(Note))`, `e.state("list", arr(Note))`;
-  ERNDL-1242) is an edit, with a mapping like any changed state member (the identity when the shape stays): the
-  provider reads each consumer's version from its hold, and a version where the member is plain keeps it subscribed.
-  That version's promise is the member's value: its object follows the member for each such holder's life (a hold,
-  bound or waiting, or a reference on the provider's host; section 11, "Object-level demand"), and the holder is
-  hydrated (a hold's `bound`, a reference's `live`) only once the member has its first outcome, also when it joins an
-  object whose member is paused. No new base: unlike grants, following has no refusal per version.
+  ERNDL-1242) is an edit, with a mapping like any changed state member (the identity when the shape stays): the provider
+  reads each consumer's version from its hold, and a version where the member is plain keeps it subscribed. That
+  version's promise is the member's value: its object follows the member for each such holder's life (a hold, bound or
+  waiting, or a reference on the provider's host; section 11, "Object-level demand"), and the holder is hydrated (a
+  hold's `bound`, a reference's `live`) only once the member has its first outcome, also when it joins an object whose
+  member is paused. A hold's declared follow set (section 7) waits the same way only in its common case (the live
+  instance at the object's own version and fingerprint); during a drain, a rollback or through a mapping it binds as a
+  plain follow (ERNDL-1490 takes these up). No new base: unlike grants, following has no refusal per version.
 - **Ticks across versions** (D149, D153; `contracts/ticks.ts`): `tickMapping(contract, fromVersion)` maps tick names
   written at an older version (a stored grant row, the things layer's) to the current version's: each tick of that
   version to the ticks it became (itself, its new name, a split's targets, `[]` when removed); a name the map lacks was
@@ -4753,6 +4948,22 @@ const accepted = checkAccepts(NotesV2, {
   rejected; bytes are a `{ type: "bytes" }` data marker. Schemas are deep-copied into a private history (never frozen; immutable by convention).
 - **Schema helpers:** `str num int bool nul lit oneOf union obj arr map opt bytes unknown` and `type Static`; the state
   member marks `listOf(Row)` and `whileFollowed(schema)` (section 5).
+- **Brands** (ERNDL-1537): `Brand<B, N>` is `B` (`string` or `number`) told apart by name `N` in the types only, and
+  `str<T>()`, `int<T>()`, `num<T>()` take any subtype `T` of `string` or `number`: a `Brand` (`type WorkspaceId =
+  Brand<string, "workspace">; const WorkspaceId = str<WorkspaceId>()`), another library's brand (Durable's ids:
+  `int<EntryId>()`), or a literal union, which is the author's promise, not a check (`oneOf` checks). The schema is the
+  plain one: the same JSON, the same check (bounds, patterns and defaults kept), the same normal form, so a contract, a
+  table, a `json(...)` column or a document fingerprints as with the plain helper, and adding or changing a brand bumps
+  no version. `Static` carries the type through params, state, methods, events, lists, columns, rows and query
+  conditions, so a value of one brand where another belongs is a type error: a key object takes each key column's
+  own type, and `eq`, `ne`, `lt`, `lte`, `gt`, `gte` and `inArray` infer from the column alone (`NoInfer` on the value),
+  so a parent brand, another brand or a plain string where a branded column is compared is refused and a sub-brand
+  passes; compare as the wider type by naming it (`inArray<ThingId>(r.machine, things)`). A brand's
+  names are keys of one type-level tag record, so brands stack: `WorkspaceId & Brand<string, "session">` is both (a
+  sub-brand: it passes as a `WorkspaceId`, not the reverse). A brand is a promise, not a check: nothing tells a branded
+  value apart at run time, so an app makes each brand's values in one place, with one cast, and reads the rest back
+  typed through its schemas. The branded overload is each helper's last, so `ReturnType<typeof str>` names it: name
+  `StringSchema`, `IntegerSchema` or `NumberSchema` instead (each with an optional type parameter).
 - Chord wraps state mappings as a derive and diffs per object and version (section 22); members an old consumer does not know do
   not appear.
 ---

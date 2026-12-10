@@ -2,24 +2,29 @@
 // target opens in when no app draws it (its workspace's `info`, or `Locate`'s row for a thing, person or group; the
 // registries of views) and answers the order's pick (`view-order.ts`); `useViewChoices(target, where)` answers the View
 // menu's list from the same facts, Settings last for a workspace or a thing. Every input is followed live, so a view
-// registered or gone, an Opens with changed or a revoke re-decides at once. Hooks only: the base bundle carries this
-// file through `/v1/web`.
+// registered or gone, an Opens with changed or a revoke re-decides at once. From a thing's row the same order picks the
+// view its opener names (`useOpenThing`), and the page host holds the view an address names while `Locate` decides
+// (`useAskedThingHold`). Hooks only: the base bundle carries this file through `/v1/web`.
 
-import { type MessageData, withTicks } from "@earendil-works/p4/v1";
-import { type Target, useRegistry, useWatch } from "@earendil-works/p4/v1/web";
+import type { Contract, KindName, MessageData, TableItem, ThingId, ViewId, WorkspaceId } from "@earendil-works/p4/v1";
+import { type Follow, type Target, useRegistry, useViewHost, useWatch } from "@earendil-works/p4/v1/web";
+import { useMemo } from "react";
 import { useLocate } from "./lists-page.ts";
 import { locatedThing } from "./locate.ts";
 import { locateOf } from "./path-rows.ts";
 import {
 	type HostedThingProps,
+	type InterfaceViewSet,
 	InterfaceViews,
 	type OwnView,
+	type ThingPage,
 	ThingPages,
 	thingHoldOf,
 	useThingHold,
 	WorkspacePages,
 } from "./thing-page.ts";
 import {
+	openedView,
 	orderParty,
 	orderThing,
 	orderWorkspace,
@@ -42,10 +47,10 @@ import { Workspace } from "./workspace.ts";
 
 /** A view the order picked for a target, by what it shows: a workspace's, a thing's, a person's, a group's. */
 export type Shown =
-	| { readonly of: "workspace"; readonly entry: WorkspaceEntry }
-	| { readonly of: "thing"; readonly entry: HostedEntry<HostedThingProps> }
-	| { readonly of: "person"; readonly entry: PersonEntry }
-	| { readonly of: "group"; readonly entry: GroupEntry };
+	| { readonly kind: "workspace"; readonly entry: WorkspaceEntry }
+	| { readonly kind: "thing"; readonly entry: HostedEntry<HostedThingProps> }
+	| { readonly kind: "person"; readonly entry: PersonEntry }
+	| { readonly kind: "group"; readonly entry: GroupEntry };
 
 /**
  * Which view a target opens in: loading, denied (not present there; a thing the reader isn't let in on), a view, the
@@ -61,9 +66,9 @@ export type ViewPick =
 /** Where a view order resolves, and the view asked for there (the address's, a tab's), if any. */
 type ViewAsked = { readonly where: Where; readonly asked?: string | undefined };
 
-/** One entry of the View menu: a view by id and title, or the Settings face. */
+/** One of a target's view choices (Opens with's list): a view by id and title, or the Settings face. */
 export type ViewChoice =
-	| { readonly kind: "view"; readonly view: string; readonly title: MessageData }
+	| { readonly kind: "view"; readonly view: ViewId; readonly title: MessageData }
 	| { readonly kind: "settings" };
 
 /** Which view `target` opens in `where`, `asked` (the address's or a tab's view) where it is offered (see the head). */
@@ -77,28 +82,30 @@ export function useViewOrder(target: Target | undefined, options: ViewAsked): Vi
 			return facts.manages ? SETTINGS : DENIED;
 		case "workspace": {
 			const ordered = orderWorkspace(facts.facts, options.where);
-			return ordered.kind === "view" ? { kind: "view", shown: { of: "workspace", entry: ordered.entry } } : ordered;
+			return ordered.kind === "view"
+				? { kind: "view", shown: { kind: "workspace", entry: ordered.entry } }
+				: ordered;
 		}
 		case "thing": {
 			const ordered = orderThing(facts.facts);
-			return ordered.kind === "view" ? { kind: "view", shown: { of: "thing", entry: ordered.entry } } : ordered;
+			return ordered.kind === "view" ? { kind: "view", shown: { kind: "thing", entry: ordered.entry } } : ordered;
 		}
 		case "person": {
 			const ordered = orderParty(facts.facts);
-			return ordered.kind === "view" ? { kind: "view", shown: { of: "person", entry: ordered.entry } } : ordered;
+			return ordered.kind === "view" ? { kind: "view", shown: { kind: "person", entry: ordered.entry } } : ordered;
 		}
 		case "group": {
 			const ordered = orderParty(facts.facts);
-			return ordered.kind === "view" ? { kind: "view", shown: { of: "group", entry: ordered.entry } } : ordered;
+			return ordered.kind === "view" ? { kind: "view", shown: { kind: "group", entry: ordered.entry } } : ordered;
 		}
 	}
 }
 
 /**
- * The View menu of `target` in `where`: the views it offers, each once (a workspace: its kind's own, the all-workspace
+ * The view choices of `target` in `where` (Opens with's list): the views it offers, each once (a workspace: its kind's own, the all-workspace
  * views offered on its kind, those offered on every kind; a thing: its kind's, its interface's; a person or group:
- * theirs), then Settings for a workspace or a thing (a bare row's only choice, for a Manage ticks holder); `undefined`
- * while loading or denied.
+ * theirs), then Settings for a workspace or a thing (a bare row's only choice, for one who manages it there: Move,
+ * Hide or Share); `undefined` while loading or denied.
  */
 export function useViewChoices(target: Target | undefined, where: Where): readonly ViewChoice[] | undefined {
 	const facts = useFacts(target, undefined);
@@ -122,7 +129,7 @@ export function useViewChoices(target: Target | undefined, where: Where): readon
 type Facts =
 	| { readonly kind: "loading" }
 	| { readonly kind: "denied" }
-	/** A thing's bare row (not let in): its Settings face (Who may only) for a Manage ticks holder there, else denied. */
+	/** A thing's bare row (not let in): its Settings face for one who manages it there (Move, Hide, Share), else denied. */
 	| { readonly kind: "bare"; readonly manages: boolean }
 	| { readonly kind: "workspace"; readonly facts: WorkspaceFacts }
 	| { readonly kind: "thing"; readonly facts: ThingFacts }
@@ -148,7 +155,7 @@ const SETTINGS = { kind: "settings" } as const;
 function useFacts(owner: Target | undefined, asked: string | undefined): Facts {
 	const located = useLocate(owner === undefined || owner.kind === "workspace" ? undefined : locateOf(owner));
 	const bare = owner?.kind === "thing" && locatedThing(located)?.letIn === false;
-	// A workspace owner's own workspace; a bare row's, whose Manage ticks decide its Settings face.
+	// A workspace owner's own workspace; a bare row's, whose workspace ticks there decide its Settings face.
 	const workspace = owner?.kind === "workspace" || bare ? owner.workspace : undefined;
 	const hold = thingHoldOf(useThingHold(Workspace, workspace === undefined ? undefined : { workspace }));
 	const info = useWatch(hold.kind === "ready" && owner?.kind === "workspace" ? hold.ref.info : undefined);
@@ -169,7 +176,8 @@ function useFacts(owner: Target | undefined, asked: string | undefined): Facts {
 				kind: "workspace",
 				facts: {
 					asked,
-					opensWith: info.view,
+					// An app Opens with draws the page (the app order's), not one of the workspace's views.
+					opensWith: openedView(info.opensWith),
 					kind: info.kind,
 					wide,
 					own,
@@ -182,15 +190,11 @@ function useFacts(owner: Target | undefined, asked: string | undefined): Facts {
 			if (row === undefined) return DENIED;
 			if (!row.letIn) {
 				if (hold.kind === "loading") return LOADING;
-				return { kind: "bare", manages: hold.kind === "ready" && withTicks(hold.ref, "manageTicks") !== undefined };
+				// A bare row is only a manager's (Move, Hide or Share on it there: the management listing).
+				return { kind: "bare", manages: hold.kind === "ready" };
 			}
 			if (thingPages === undefined || shared === undefined) return LOADING;
-			const own = thingPages.get(row.kind)?.value.views ?? [];
-			const sets = row.implements === "" ? [] : (shared.get(row.implements) ?? []);
-			return {
-				kind: "thing",
-				facts: { asked, opensWith: row.view, own, shared: sets.flatMap(({ value }) => value.views) },
-			};
+			return { kind: "thing", facts: thingFactsOf(row, asked, thingPages, shared) };
 		}
 		case "person":
 			if (located.kind !== "ready") return located;
@@ -201,6 +205,79 @@ function useFacts(owner: Target | undefined, asked: string | undefined): Facts {
 			if (groups === undefined) return LOADING;
 			return { kind: "group", facts: { asked, views: [...groups.values()].map(({ value }) => value) } };
 	}
+}
+
+/** What a thing's row tells the order: its kind, the interface it implements (`""`: none) and its Opens with. */
+export type ThingRowFacts = {
+	readonly kind: KindName;
+	readonly implements: string;
+	readonly view: ViewId | null;
+	/** `false`: a management row (the reader isn't let in on it): it opens its Settings face. */
+	readonly letIn?: boolean;
+};
+
+/** The order's facts for a thing of `row`'s facts, `asked` the address's view: its kind's views and its interface's. */
+function thingFactsOf(
+	row: ThingRowFacts,
+	asked: string | undefined,
+	thingPages: ReadonlyMap<string, TableItem<ThingPage>>,
+	shared: ReadonlyMap<string, readonly TableItem<InterfaceViewSet>[]>,
+): ThingFacts {
+	const own = thingPages.get(row.kind)?.value.views ?? [];
+	const sets = row.implements === "" ? [] : (shared.get(row.implements) ?? []);
+	return { asked, opensWith: row.view, own, shared: sets.flatMap(({ value }) => value.views) };
+}
+
+/**
+ * Opens a thing through the nearest view host from its row (`workspace` the row's list's): in the view the order picks
+ * from the row's facts, so the address names it (`?view=`) and the page host shows it at once, its hold leaving with
+ * `Locate`, which still decides; the Settings face where the order picks it, and for a management row (not let in:
+ * every row a reader sees opens for them, its Settings with the actions they have). While the registries load, the
+ * plain target (the host resolves it).
+ */
+export function useOpenThing(): (workspace: WorkspaceId, thing: ThingId, row: ThingRowFacts) => void {
+	const host = useViewHost();
+	const thingPages = useRegistry(ThingPages);
+	const shared = useRegistry(InterfaceViews);
+	return (workspace, thing, row) => {
+		const target: Target = { kind: "thing", workspace, thing };
+		if (row.letIn === false) {
+			host.openTarget(target, SETTINGS);
+			return;
+		}
+		if (thingPages === undefined || shared === undefined) {
+			host.openTarget(target);
+			return;
+		}
+		const ordered = orderThing(thingFactsOf(row, undefined, thingPages, shared));
+		host.openTarget(target, ordered.kind === "view" ? { kind: "view", view: ordered.entry.view } : SETTINGS);
+	};
+}
+
+/**
+ * What the page host holds for an address's thing view while `Locate` decides: the view's kind's contract, its follow
+ * set.
+ */
+export type AskedThingHold = { readonly contract: Contract; readonly follow: Follow<Contract> | undefined };
+
+/**
+ * The hold of the kind's view `asked` names (an address's `?view=`), found among every kind's views (view ids carry
+ * their plugin's name), indexed once per registry value: what the page host holds while the thing is not located yet,
+ * so the view's hold leaves with `Locate` and the confirmed view finds it held; `undefined` for none (an interface's
+ * view holds through its interface), or while the registry loads.
+ */
+export function useAskedThingHold(asked: string | undefined): AskedThingHold | undefined {
+	const thingPages = useRegistry(ThingPages);
+	const byView = useMemo(() => {
+		const index = new Map<string, AskedThingHold>();
+		for (const { value } of thingPages?.values() ?? []) {
+			for (const { view } of value.views) {
+				if (!index.has(view)) index.set(view, { contract: value.contract, follow: value.follows.get(view) });
+			}
+		}
+		return index;
+	}, [thingPages]);
+	return asked === undefined ? undefined : byView.get(asked);
 }
 
 /** A workspace kind's own views as entries: its own, and each all-workspace view it names that is registered. */
@@ -215,7 +292,7 @@ function ownViews(
 	});
 }
 
-/** A view entry as a View menu choice. */
-function choice(entry: { readonly view: string; readonly title: MessageData }): ViewChoice {
+/** A view entry as a view choice. */
+function choice(entry: { readonly view: ViewId; readonly title: MessageData }): ViewChoice {
 	return { kind: "view", view: entry.view, title: entry.title };
 }

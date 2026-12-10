@@ -1,4 +1,4 @@
-// A party's label as the things layer's lists show it (target §14; the people lists, the picker, Who may's lines), read
+// A party's label as the things layer's lists show it (target §14; Share's list, the picker, invite links), read
 // by key from the World's caches (no names are kept: the cached rows hold them), under the hidden-names rule: a
 // session's agent is named by its session only for a reader present in that session, else it has no label (`""`,
 // `unnamed`: the page says "an agent" in its own words). The World routes a change of a label to the sources showing
@@ -16,7 +16,7 @@ export type Label = { readonly label: string; readonly unnamed: boolean; readonl
 /**
  * Party `party`'s label for reader `who` (see the file's head): a person's or a group's name, a session's agent by the
  * session's name for a reader present in that session (a keyed presence check), else unnamed; `undefined` for a party
- * that is gone (and for Everyone here and the Agents, which have none).
+ * that is gone.
  */
 export function labelOf(
 	r: { readonly rules: AccessRules; readonly c: Caches },
@@ -33,14 +33,12 @@ export function labelOf(
 			if (line === undefined) return undefined;
 			return r.rules.presentAt(party.session, who) ? labelled(line) : UNNAMED;
 		}
-		default:
-			return undefined;
 	}
 }
 
 const UNNAMED: Label = { label: "", unnamed: true, sort: "" };
 
-/** A named record's label: its name and its folded name. */
-function labelled(row: { readonly name: string; readonly sort: string } | undefined): Label | undefined {
+/** A named record's label (a person's, a group's, a session's line): its name and its folded name. */
+export function labelled(row: { readonly name: string; readonly sort: string } | undefined): Label | undefined {
 	return row === undefined ? undefined : { label: row.name, unnamed: false, sort: row.sort };
 }

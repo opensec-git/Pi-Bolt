@@ -2344,3 +2344,36 @@ value (from `host.get` to its watch's value), a row put in and taken out in fron
 all 30), and the heap one more list object adds. Run from `packages/chord` through `heavy.sh bench`:
 `node --conditions=source --experimental-strip-types --expose-gc test/bench/ordered-list.ts whole 10000 30` (and
 `whole-sql`); its times come from the first daily run on main.
+
+## Answers past the window (2026-12-03; ERNDL-1477)
+
+A hold's first `bound` goes past the flow-control window (design §3, "A hold's first `bound` is its answer"). What
+changes is round trips, not work: no timing bench was run for it (benches run once a day on main).
+
+**Round trips spent waiting for an `ack`**, counted from the frame timelines of perf-open (2026-12-03: p4's page opens
+recorded on main 74d028fd6 at a 100 ms round trip; every wait is the third message of a wave arriving one round trip
+after the first two) and from the tests that send no ack (`test/remote/provider.test.ts`, "a hold's first bound past the
+window"; `hold.test.ts`, "fresh starts and the window"; `relay.test.ts`, "answers through a relay"). The follows' first
+rows still wait under the window when the page sends its follows after the binding; with ERNDL-1476's follow sets in the
+`hold` they ride the first `bound`:
+
+| Open | Waves past two messages | Waits before | Waits after (follows sent later / in the hold) |
+| --- | --- | --- | --- |
+| a workspace from the switcher (6 holds, 4 follows) | bindings: bound at 216, 232, 317 ms; first rows: 335, 421, 437 ms | 2 | 1 / 0 |
+| a cold deep link (11 holds, 5 follows) | the page's holds, the view's holds, the lists' first rows | 3 | 1 / 0 |
+| cold Home (5 holds) | bound at 1,232, 1,239, 1,335 ms | 1 | 0 / 0 |
+| five holds bound in five turns, no ack (test) | 5 bounds | 3 (the 3rd, 4th, 5th each after an ack) | 0 |
+| three boards held with their follows, no ack (test) | 3 bounds, each with its list's rows | 1 | 0 |
+
+At Mario's 35 ms round trip, with the follow sets in the hold, that is about 70 ms off a workspace open and 105 ms off
+a deep link; on mobile data (50 to 100 ms or more) proportionally more.
+
+**What else moves:** a first binding is sent at the end of its turn (a microtask) with the origin's other first
+bindings of that turn, after the origin's waiting state (a message more only while state waits), not synchronously in
+the turn it bound in: `links.ts`, `relay.ts`, `shared-holds.ts` and `state-binding.ts` time holds to live and may show
+that microtask; a burst of holds of live objects is one `bound` and one `ack` instead of one each. A served hold keeps
+one field more (whether its first `bound` went: about 8 B, `hold-heap.ts`); a provider side three (the turn's first
+bindings, whether their microtask is scheduled, and the function it runs); a relayed hold one (whether a `bound` that
+answers it was forwarded downstream). A re-hold's
+`rebind` is a bit of the hold's flags byte: no byte more. Pushes are as before: the throttled tab of `relay.ts` folds
+its commits exactly as it did. Their numbers come from the first daily run on main.

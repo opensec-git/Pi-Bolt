@@ -1,81 +1,35 @@
-// The app switcher's entries (target §21 "The chrome"; Mario's rule: every app the reader can reach, the path's first):
-// first Pi itself for a reader present at Pi (an owner, anyone put in there), a link to its own address naming no app
-// or view (on a fresh Pi, with no app to reach yet, the one way to it from the page); then the apps, grouped: one group
-// per anchored app under its title, an entry per workspace of its root kind the reader reaches, named by the workspace
-// (those on the current path first, then the rest from `app-reach.tsx`); and one group of the global apps. The groups
-// of the anchored apps with a root on the current path come first, then the global apps, then the other anchored apps.
-// Each entry carries its address, so a link holds its real destination:
-// - a global app: the current path with `?app=` (with no path, as on a denied or loading page or at home, home with
-//   `?app=`);
-// - an anchored app at the nearest workspace of its root kind on the current path (the root it draws there): the
-//   current path with `?app=`; at another, outer one of that kind: that workspace's address with `?app=` where the
-//   reader is present in it, none where inert (it would draw rooted at the nearer one; it is listed where another of
-//   the reader's roots reaches it drawing rooted at it);
-// - an anchored app at a root reached elsewhere: where that root opens (its address, or the reader's own root below an
-//   inert one), with `?app=`.
-// The trigger names the app drawing the page (an anchored one by its root's name, a global one by its title), else the
-// highest workspace of the path the reader is present in, Home at home with no app, else "Apps". At home an owner
-// (`DefaultApp`'s `set`) gets "Use as home for everyone" for the global app home shows, while another one, or none, is
-// the default.
+// The app switcher's entries (target §21 "The chrome"): every listed app (`appView`'s `listed`), in plugin order, named
+// by its title, the home launcher among them (Pi's settings are reached as any place's: its ⚙; the start app is Pi's
+// settings' own; Home itself is the switcher's π). Each entry carries its address, so a link holds its real
+// destination: the current path with `?app=` (with no path, as on a denied or loading page or at home, home with
+// `?app=`), whatever Opens with says on the path: a view of this place in that app, until the next navigation (a move
+// from it goes where moves go, `appOfMove`: a place opens in its own app). The trigger names only an app: the one drawing the
+// page by its title, Home at home with no app, else "Apps" (a page no app draws). `useSwitcherEntries` is the entries
+// alone (the app tiles' too). What it reads are page-wide holds (the `Apps` registry): opening it fetches nothing.
 
-import { type Context, DefaultApp, type PathRow, type Reference, withTicks } from "@earendil-works/p4/v1";
+import type { PathRow } from "@earendil-works/p4/v1";
 import {
 	Apps,
 	homePath,
-	type LiveRef,
 	type PageShown,
 	type RegisteredApp,
+	type RegisteredApps,
 	type Target,
 	targetPath,
-	useHeld,
-	useLive,
 	useMessages,
 	useMessageText,
 	useRegistry,
-	useWatch,
-	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { useMemo } from "react";
-import { useReached } from "./app-reach.tsx";
 import { messages } from "./messages.ts";
-import type { ReachedRoot } from "./reach-store.ts";
 
-/** One entry: a global app, or an anchored app at one of its roots; `path` is where choosing it goes. */
-export type SwitcherEntry =
-	| { readonly kind: "global"; readonly app: RegisteredApp; readonly path: string; readonly key: string }
-	| {
-			readonly kind: "root";
-			readonly app: RegisteredApp;
-			readonly root: Pick<ReachedRoot, "id" | "name">;
-			readonly path: string;
-			readonly key: string;
-	  };
+/** One entry: an app, and `path`, where choosing it goes. */
+export type SwitcherEntry = { readonly app: RegisteredApp; readonly path: string };
 
-/** An anchored app's entry at one of its roots. */
-type RootEntry = Extract<SwitcherEntry, { readonly kind: "root" }>;
-
-/** A group of entries: the global apps, or one anchored app's roots. */
-export type SwitcherGroup =
-	| { readonly kind: "global"; readonly entries: readonly SwitcherEntry[]; readonly key: string }
-	| {
-			readonly kind: "app";
-			readonly app: RegisteredApp;
-			readonly entries: readonly SwitcherEntry[];
-			readonly key: string;
-	  };
-
-/** Pi's entry: its name and its own address. */
-export type PiEntry = { readonly name: string; readonly path: string };
-
-/**
- * The switcher of `page`: its trigger's text, Pi's entry (none for a reader not present at Pi), its groups, and an
- * owner's call that makes home's app everyone's.
- */
+/** The switcher of `page`: its trigger's text and its entries. */
 export type Switcher = {
 	readonly current: string;
-	readonly pi: PiEntry | undefined;
-	readonly groups: readonly SwitcherGroup[];
-	readonly setHome: ((context: Context) => Promise<null>) | undefined;
+	readonly entries: readonly SwitcherEntry[];
 };
 
 /** The switcher of `page` (see the file's head). */
@@ -83,135 +37,48 @@ export function useSwitcher(page: PageShown): Switcher {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const apps = useRegistry(Apps);
-	const reached = useReached();
+	// An app whose plugin left (an uninstall) is gone from the registry, its texts with it, before the page host
+	// draws what comes in its place: named as no app until then.
+	const gone = page.kind === "app" && apps !== undefined && !apps.byId.has(page.app.app);
+	return {
+		current: gone ? t("apps") : currentOf(page, t("home"), t("apps"), text),
+		entries: useSwitcherEntries(page),
+	};
+}
+
+/** The switcher's entries at `page` (see the file's head). */
+export function useSwitcherEntries(page: PageShown): readonly SwitcherEntry[] {
+	const apps = useRegistry(Apps);
 	const path = page.kind === "app" || page.kind === "target" ? page.path : NO_PATH;
 	const target = page.kind === "app" || page.kind === "target" ? page.target : undefined;
-	const groups = useMemo(
-		() =>
-			apps === undefined
-				? []
-				: groupsOf(
-						[...apps.byId.values()].map(({ value }) => value),
-						path,
-						target,
-						reached,
-					),
-		[apps, path, target, reached],
-	);
-	return {
-		current: currentOf(page, t("home"), t("apps"), text),
-		pi: usePiEntry(),
-		groups,
-		setHome: useSetHome(page),
-	};
+	return useMemo(() => (apps === undefined ? NO_ENTRIES : entriesOf(apps, path, target)), [apps, path, target]);
 }
 
 const NO_PATH: readonly never[] = [];
 
-/** Pi's entry for a reader present at Pi; none while Pi's hold loads, and for a reader who holds it inert. */
-function usePiEntry(): PiEntry | undefined {
-	// The chrome's `PiHold` (`web.tsx`) holds Pi for the page's life: this is that reference.
-	const held = useWorkspace();
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	return useMemo(
-		() =>
-			info?.present === true
-				? { name: info.name, path: targetPath([info.id], { kind: "workspace", workspace: info.id }) }
-				: undefined,
-		[info],
-	);
-}
+const NO_ENTRIES: readonly never[] = [];
 
-/** The groups for `apps` (in plugin order) at `path` showing `target` (none: no path), with what is `reached`. */
-function groupsOf(
-	apps: readonly RegisteredApp[],
-	path: readonly PathRow[],
-	target: Target | undefined,
-	reached: readonly ReachedRoot[],
-): SwitcherGroup[] {
-	const ids = path.map(({ id }) => id);
-	const appAt = (app: RegisteredApp) =>
-		target === undefined ? homePath([], app.app) : targetPath(ids, target, { kind: "app", app: app.app });
-	const global: SwitcherEntry[] = apps
-		.filter(({ root }) => root === undefined)
-		.map((app) => ({ kind: "global", app, path: appAt(app), key: `app:${app.app}` }));
-	const onPath: SwitcherGroup[] = [];
-	const elsewhere: SwitcherGroup[] = [];
-	for (const app of apps) {
-		if (app.root === undefined) continue;
-		const here = onPathEntries(app, path, appAt(app));
-		// Only the roots listed here are left out there: an inert outer root left out here (it would draw rooted at the
-		// nearer one) is listed where another of the reader's roots reaches it drawing rooted at it.
-		const listed = new Set(here.map(({ root }) => root.id));
-		const there = reached
-			.filter(({ id, kind }) => kind === app.root && !listed.has(id))
-			.map((root) =>
-				rootEntry(app, root, targetPath(root.opens, workspaceOf(root.opens), { kind: "app", app: app.app })),
-			);
-		const entries = [...here, ...there];
-		if (entries.length === 0) continue;
-		(here.length > 0 ? onPath : elsewhere).push({ kind: "app", app, entries, key: `group:${app.app}` });
+/** The entries for `apps` (in plugin order) at `path` showing `target` (none: no path). */
+function entriesOf(apps: RegisteredApps, path: readonly PathRow[], target: Target | undefined): SwitcherEntry[] {
+	const ids = path.map(({ workspace }) => workspace);
+	const entries: SwitcherEntry[] = [];
+	for (const { value: app } of apps.byId.values()) {
+		// An app not listed is reached another way.
+		if (!app.listed) continue;
+		const choice = { kind: "app", app: app.app } as const;
+		entries.push({ app, path: target === undefined ? homePath([], choice) : targetPath(ids, target, choice) });
 	}
-	const globals: SwitcherGroup[] =
-		global.length === 0 ? [] : [{ kind: "global", entries: global, key: "group:global" }];
-	return [...onPath, ...globals, ...elsewhere];
-}
-
-/**
- * Anchored `app`'s entries at its roots on `path` (see the file's head): the nearest one keeps the path (`current`),
- * an outer present one opens itself, an outer inert one is left out.
- */
-function onPathEntries(app: RegisteredApp, path: readonly PathRow[], current: string): RootEntry[] {
-	const nearest = path.findLastIndex(({ kind }) => kind === app.root);
-	return path.flatMap((row, at) => {
-		if (row.kind !== app.root) return [];
-		if (at === nearest) return [rootEntry(app, row, current)];
-		if (!row.present) return [];
-		const ids = path.slice(0, at + 1).map(({ id }) => id);
-		return [rootEntry(app, row, targetPath(ids, workspaceOf(ids), { kind: "app", app: app.app }))];
-	});
-}
-
-/** The workspace target at the end of `ids`. */
-function workspaceOf(ids: readonly string[]): Target {
-	return { kind: "workspace", workspace: ids.at(-1)! };
-}
-
-/** An anchored app's entry at `root`, going to `path`. */
-function rootEntry(app: RegisteredApp, root: Pick<ReachedRoot, "id" | "name">, path: string): RootEntry {
-	return { kind: "root", app, root: { id: root.id, name: root.name }, path, key: `root:${app.app}:${root.id}` };
+	return entries;
 }
 
 /** The trigger's text for `page` (see the file's head). */
 function currentOf(page: PageShown, home: string, apps: string, text: ReturnType<typeof useMessageText>): string {
 	switch (page.kind) {
-		case "app": {
-			const root = page.root === null ? undefined : page.path.find(({ id }) => id === page.root);
-			return root?.name ?? text(page.app.title);
-		}
-		case "target":
-			return page.path.find(({ present }) => present)?.name ?? apps;
+		case "app":
+			return text(page.app.title);
 		case "nothing":
 			return home;
 		default:
 			return apps;
 	}
-}
-
-/**
- * At home, the call that makes the global app home shows the install's default: only for a holder of `DefaultApp`'s
- * `set` (an owner), and only while another app, or none, is the default.
- */
-function useSetHome(page: PageShown): Switcher["setHome"] {
-	const app =
-		page.kind === "app" && page.target === undefined && page.app.root === undefined ? page.app.app : undefined;
-	// The things plugin holds `DefaultApp` for the page's life: this is that reference.
-	const held = useHeld(DefaultApp, app === undefined ? undefined : {});
-	// Live while its grant stands, a new grant rendering again (the owner flag given or taken). Remote: it has
-	// `granted`.
-	const live = useLive(held as (Reference<typeof DefaultApp> & LiveRef) | undefined);
-	const current = useWatch(held?.app);
-	const setter = held !== undefined && live !== undefined ? withTicks(held, "set") : undefined;
-	if (setter === undefined || app === undefined || current === undefined || current === app) return undefined;
-	return (context) => setter.setApp({ app }, context);
 }
