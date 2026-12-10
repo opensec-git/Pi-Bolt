@@ -13,6 +13,7 @@ import type { DEEPSEEK_CLASSIFIER_MODELS, DEEPSEEK_IMAGE_MODELS, DEEPSEEK_MODELS
 import type { FIREWORKS_CLASSIFIER_MODELS, FIREWORKS_IMAGE_MODELS, FIREWORKS_MODELS } from "./providers/fireworks.models.ts";
 import type { GITHUB_COPILOT_CLASSIFIER_MODELS, GITHUB_COPILOT_IMAGE_MODELS, GITHUB_COPILOT_MODELS } from "./providers/github-copilot.models.ts";
 import type { GOOGLE_CLASSIFIER_MODELS, GOOGLE_IMAGE_MODELS, GOOGLE_MODELS } from "./providers/google.models.ts";
+import type { GOOGLE_AI_ULTRA_CLASSIFIER_MODELS, GOOGLE_AI_ULTRA_IMAGE_MODELS, GOOGLE_AI_ULTRA_MODELS } from "./providers/google-ai-ultra.models.ts";
 import type { GOOGLE_VERTEX_CLASSIFIER_MODELS, GOOGLE_VERTEX_IMAGE_MODELS, GOOGLE_VERTEX_MODELS } from "./providers/google-vertex.models.ts";
 import type { GROQ_CLASSIFIER_MODELS, GROQ_IMAGE_MODELS, GROQ_MODELS } from "./providers/groq.models.ts";
 import type { HUGGINGFACE_CLASSIFIER_MODELS, HUGGINGFACE_IMAGE_MODELS, HUGGINGFACE_MODELS } from "./providers/huggingface.models.ts";
@@ -56,6 +57,7 @@ import { DEEPSEEK_MODEL_CATALOG } from "./providers/deepseek.catalog.generated.t
 import { FIREWORKS_MODEL_CATALOG } from "./providers/fireworks.catalog.generated.ts";
 import { GITHUB_COPILOT_MODEL_CATALOG } from "./providers/github-copilot.catalog.generated.ts";
 import { GOOGLE_MODEL_CATALOG } from "./providers/google.catalog.generated.ts";
+import { GOOGLE_AI_ULTRA_MODEL_CATALOG } from "./providers/google-ai-ultra.catalog.generated.ts";
 import { GOOGLE_VERTEX_MODEL_CATALOG } from "./providers/google-vertex.catalog.generated.ts";
 import { GROQ_MODEL_CATALOG } from "./providers/groq.catalog.generated.ts";
 import { HUGGINGFACE_MODEL_CATALOG } from "./providers/huggingface.catalog.generated.ts";
@@ -101,6 +103,7 @@ export const MODELS: {
 	readonly "fireworks": typeof FIREWORKS_MODELS;
 	readonly "github-copilot": typeof GITHUB_COPILOT_MODELS;
 	readonly "google": typeof GOOGLE_MODELS;
+	readonly "google-ai-ultra": typeof GOOGLE_AI_ULTRA_MODELS;
 	readonly "google-vertex": typeof GOOGLE_VERTEX_MODELS;
 	readonly "groq": typeof GROQ_MODELS;
 	readonly "huggingface": typeof HUGGINGFACE_MODELS;
@@ -168,6 +171,9 @@ export const MODELS: {
 	},
 	get "google"() {
 		return GOOGLE_MODEL_CATALOG.chat();
+	},
+	get "google-ai-ultra"() {
+		return GOOGLE_AI_ULTRA_MODEL_CATALOG.chat();
 	},
 	get "google-vertex"() {
 		return GOOGLE_VERTEX_MODEL_CATALOG.chat();
@@ -277,6 +283,7 @@ export const IMAGE_MODELS: {
 	readonly "fireworks": typeof FIREWORKS_IMAGE_MODELS;
 	readonly "github-copilot": typeof GITHUB_COPILOT_IMAGE_MODELS;
 	readonly "google": typeof GOOGLE_IMAGE_MODELS;
+	readonly "google-ai-ultra": typeof GOOGLE_AI_ULTRA_IMAGE_MODELS;
 	readonly "google-vertex": typeof GOOGLE_VERTEX_IMAGE_MODELS;
 	readonly "groq": typeof GROQ_IMAGE_MODELS;
 	readonly "huggingface": typeof HUGGINGFACE_IMAGE_MODELS;
@@ -344,6 +351,9 @@ export const IMAGE_MODELS: {
 	},
 	get "google"() {
 		return GOOGLE_MODEL_CATALOG.image();
+	},
+	get "google-ai-ultra"() {
+		return GOOGLE_AI_ULTRA_MODEL_CATALOG.image();
 	},
 	get "google-vertex"() {
 		return GOOGLE_VERTEX_MODEL_CATALOG.image();
@@ -453,6 +463,7 @@ export const CLASSIFIER_MODELS: {
 	readonly "fireworks": typeof FIREWORKS_CLASSIFIER_MODELS;
 	readonly "github-copilot": typeof GITHUB_COPILOT_CLASSIFIER_MODELS;
 	readonly "google": typeof GOOGLE_CLASSIFIER_MODELS;
+	readonly "google-ai-ultra": typeof GOOGLE_AI_ULTRA_CLASSIFIER_MODELS;
 	readonly "google-vertex": typeof GOOGLE_VERTEX_CLASSIFIER_MODELS;
 	readonly "groq": typeof GROQ_CLASSIFIER_MODELS;
 	readonly "huggingface": typeof HUGGINGFACE_CLASSIFIER_MODELS;
@@ -520,6 +531,9 @@ export const CLASSIFIER_MODELS: {
 	},
 	get "google"() {
 		return GOOGLE_MODEL_CATALOG.classifier();
+	},
+	get "google-ai-ultra"() {
+		return GOOGLE_AI_ULTRA_MODEL_CATALOG.classifier();
 	},
 	get "google-vertex"() {
 		return GOOGLE_VERTEX_MODEL_CATALOG.classifier();
@@ -630,6 +644,7 @@ export const MODEL_CATALOGS = [
 	FIREWORKS_MODEL_CATALOG,
 	GITHUB_COPILOT_MODEL_CATALOG,
 	GOOGLE_MODEL_CATALOG,
+	GOOGLE_AI_ULTRA_MODEL_CATALOG,
 	GOOGLE_VERTEX_MODEL_CATALOG,
 	GROQ_MODEL_CATALOG,
 	HUGGINGFACE_MODEL_CATALOG,

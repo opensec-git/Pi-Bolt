@@ -84,7 +84,7 @@ extension point: one plugin defines it, others contribute. A **rollout** applies
 Start without plugins. One host, one object that keeps notes:
 
 ```ts
-import { createHost, defineFacet, defineState, local, method, obj, arr, str } from "@earendil-works/chord";
+import { createHost, defineFacet, defineDocument, local, method, obj, arr, str } from "@earendil-works/chord";
 
 const NoteList = obj({ items: arr(str()) });          // one schema, used by the contract and the document
 
@@ -99,12 +99,12 @@ const Notes = local("notes.store", {
 });
 
 // the document the object stores (its own version: storage can change without changing the contract)
-const NotesDoc = defineState("notes", { schema: NoteList, version: 1, initial: () => ({ items: [] }) });
+const NotesDoc = defineDocument("notes", { schema: NoteList, version: 1, initial: () => ({ items: [] }) });
 
 // the facet: which types this host serves, and how to make each object
 const facet = defineFacet((host) => {
 	host.serve(Notes, (_params, self) => {
-		const doc = self.state(NotesDoc);
+		const doc = self.document(NotesDoc);
 		return {
 			list: doc,
 			add: async ({ text }, ctx) => self.tx(async (tx) => { (await tx.draft(doc)).items.push(text); }, ctx),
@@ -142,7 +142,7 @@ no npm name makes `load` throw.
 A factory builds an object from a handful of parts, each declared with one call on `self`. The notes object grows to
 show all of them.
 
-**Documents** hold the object's data: `self.state(NotesDoc)` gives a handle whose `.value` is the current data. Data
+**Documents** hold the object's data: `self.document(NotesDoc)` gives a handle whose `.value` is the current data. Data
 changes only in a **transaction**: `self.tx(fn, ctx)` runs `fn` with `tx`, and `await tx.draft(handle)` gives a
 mutable copy of the document's data; whatever you change on it is committed at once when `fn` returns, or not at all
 if it throws.
@@ -154,7 +154,7 @@ add: async ({ text }, ctx) => self.tx(async (tx) => {
 }, ctx),
 ```
 
-Documents live in memory unless they are **persisted**: `defineState(..., { persist: true, checkpointWhen })` keeps
+Documents live in memory unless they are **persisted**: `defineDocument(..., { persist: true, checkpointWhen })` keeps
 one in the host's **store** (a SQLite file the app opens and gives to `createHost({ store })`), loaded when the
 object activates. For many records with queries, an object declares a **table**:
 
@@ -257,13 +257,14 @@ export const Notes = remote("notes", {
 	params: { project: str() },
 	hostAddress: ({ project }) => Project({ id: project }),   // where an object of these params lives
 	state: { list: NoteList },
-	methods: { add: grantable(method(obj({ text: str() }))) },   // only for callers whose admission grants it
+	methods: { add: method(obj({ text: str() })) },
+	ticks: { edit: { gives: ["add"] } },   // `add` only for callers whose admission grants `edit`
 });
 ```
 
-Two things are new. A `remote` type can be used from any host, and some of its members can be **grantable**: a
-caller has them only if the type's admission granted them (`add` for the project's editors; a guest reads the list
-without it). And `hostAddress` says where its objects live; it is the whole routing story.
+Two things are new. A `remote` type can be used from any host, and it declares **ticks**, what its admission may
+grant: a member a tick gives is there for a caller only if the admission granted that tick (`edit`, which gives `add`,
+for the project's editors; a guest reads the list without it). And `hostAddress` says where its objects live; it is the whole routing story.
 
 A tab asks for `Notes { project: "p1" }`. Its host computes the address,
 `Project(p1)`, and sends the request to its parent, the server. The server has a **route** for `Project`: it starts (or
@@ -378,7 +379,7 @@ panels, a selection, a tab-local cache:
 ```ts
 // plugins/notes/web.tsx: the web facet serves a local type, and contributes a panel
 export default defineFacet((host, self) => {
-	host.serve(NoteDraft, (_params, self) => ({ text: self.state(DraftDoc) }));   // lives in this tab only
+	host.serve(NoteDraft, (_params, self) => ({ text: self.document(DraftDoc) }));   // lives in this tab only
 	self.contribute(Panels, { title: "Notes", Component: NotesPanel });
 });
 ```
@@ -489,10 +490,10 @@ export default defineFacet((host) => {
 	host.serve(
 		Notes,
 		({ project }, principal, admitted, self) => {
-			const doc = self.state(NotesDoc);
+			const doc = self.document(NotesDoc);
 			return { list: doc, add: async ({ text }, ctx) => /* … */ };   // `add` reaches only callers granted it
 		},
-		{ admit: (_params, principal) => constant(principal.kind === "guest" ? allow({}) : allow({ granted: ["add"] })) },
+		{ admit: (_params, principal) => constant(principal.kind === "guest" ? allow({}) : allow({ granted: ["edit"] })) },
 	);
 });
 ```
@@ -950,10 +951,10 @@ which opens it read-only and offers only the read interface (`findTraces`, `getT
 | `createHost<P>({ address?, principal?, store?, onError })` | a host: addressable with an address, else a client |
 | `host.load([{ name, facet }], ctx)` / `host.reload(...)` | publish facets / apply a new plugin set |
 | `host.get(Type, params, ctx)` / `host.hold(...)` | a live reference / a reference at once that follows its object |
-| `local(name, { version, params, members })` / `remote(name, { version, params, hostAddress, state, methods, events, flags })` | contracts |
-| `grantable(member)`, `flags: { name: label }`; `host.serve(Type, factory, { admit })` with `allow({ granted })` / `deny(reason, message?)` | what each caller may use |
+| `local(name, { version, params, members })` / `remote(name, { version, params, hostAddress, state, methods, events, ticks })` | contracts |
+| `ticks: { name: { label?, gives? } }`, `evolve`'s tick edits, `tickMapping`; `host.serve(Type, factory, { admit })` with `allow({ granted })` / `deny(reason, message?)` | what each caller may use |
 | `defineFacet((host, self) => …)`, `host.serve(Type, factory)`, `self.contribute(R, value)` | a facet |
-| factory `self`: `state`, `derive`, `get`, `registry`, `open`, `on`, `onLive`, `job`, `tx` | an object's parts |
+| factory `self`: `document`, `derive`, `get`, `registry`, `open`, `on`, `onLive`, `job`, `tx` | an object's parts |
 | `createPlugins({ roots, api, kinds, onError }, ctx)` | the plugins component |
 | `plugins.load(host, { kind, core, modules }, ctx)`, `build(names)`, `rollout(steps, built)` | load, build, roll out |
 | `plugins.installPlugin(source, root, ctx)`, `testPlugin(dir, options, ctx)` | install a plugin, test one alone |

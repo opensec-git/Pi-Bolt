@@ -1,0 +1,15 @@
+date: 2026-12-10T05:49:11Z
+host: Linux 7.0.0-15-generic x86_64
+cpu: AMD EPYC 9355P 32-Core Processor, 64 threads
+load: 2.97 3.15 3.20
+build 1.4.0: the bolt-v1.4.0 release archive pi-bolt-linux-x64.tar.xz, pi-bolt-linux-x64/pi-start
+  version: 1.7.0 (Pi-Bolt 1.4.0, linux-x64, JIT off)
+  sha256 pi: aec3d3dd535d58903b61996c634caffa09003a879d5d2c1c848ce725c812edb7
+  sha256 pi-start: 0ab7b951bdc87f015c2b52d68f74332f06d3975e31f5ca036d4700032f69958b
+build 1.4.1: built from release/1.4.1 at a0444b71a on the bolt-v1.4.0 runtime, pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: 7f4d486eff62ee043357a1363a2a00467791ffb1f6aaad6c0c388b68da4c4b0f
+  sha256 pi-start: 02c22cb71a9af544ca4d4f845a12e6b5597d89acb674adee9ddfa2b9ad8ee43c
+steps: startup modes session restored idle special grep bigtree codemode standard
+grep tree: packages/ of a0444b71a (git archive), 4105 files
+big tree: a0444b71a (git archive) with its node_modules and built dist/ and generated catalog modules, without the .gitignore files outside node_modules, 54010 files

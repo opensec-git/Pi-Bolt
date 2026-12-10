@@ -15,6 +15,7 @@ import {
 	realpath,
 	rename,
 	rm,
+	stat,
 	writeFile,
 } from "node:fs/promises";
 import { homedir, constants as osConstants, tmpdir } from "node:os";
@@ -241,8 +242,10 @@ function isLegacyWslBashPath(path: string): boolean {
 // newlines (#12340), so `bash -c <command>` can run only part of a command. The command goes in
 // an environment variable instead, which arrives whole or not at all. The runner drops the
 // variable before the command runs so child processes do not inherit it, and fails if it is
-// missing, for callers that still append the command to `args`.
-const WINDOWS_ENV_COMMAND_RUNNER = `__pi_command=\${${SHELL_COMMAND_ENV_VAR}?pi: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}; unset ${SHELL_COMMAND_ENV_VAR}; eval "$__pi_command"`;
+// missing, for callers that still append the command to `args`. The `unset` shares the
+// command's first line, so `$LINENO` and error line numbers match `bash -c`; `--` keeps a
+// command that starts with `-` from being read as an option of `eval`.
+const WINDOWS_ENV_COMMAND_RUNNER = `: "\${${SHELL_COMMAND_ENV_VAR}?pi: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}"; eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`;
 
 function getBashShellConfig(shell: string): ShellConfig {
 	if (isLegacyWslBashPath(shell)) return { shell, args: ["-s"], commandTransport: "stdin" };
@@ -252,12 +255,12 @@ function getBashShellConfig(shell: string): ShellConfig {
 	return { shell, args: ["-c"] };
 }
 
-// Other custom shells keep argv. The WindowsApps alias is a WSL launcher, which does not pass
-// Windows environment variables into Linux.
+// Other custom shells keep argv. Launchers under WindowsApps (the `bash.exe` alias and its
+// package directories) start WSL, which does not receive Windows environment variables.
 function isWindowsBashPath(path: string): boolean {
-	const normalized = win32.normalize(path).toLowerCase();
-	const name = win32.basename(normalized);
-	return (name === "bash.exe" || name === "bash") && win32.basename(win32.dirname(normalized)) !== "windowsapps";
+	const segments = win32.normalize(path).toLowerCase().split("\\");
+	const name = segments.pop();
+	return (name === "bash.exe" || name === "bash") && !segments.includes("windowsapps");
 }
 
 async function getShellConfig(customShellPath?: string): Promise<Result<ShellConfig, ExecutionError>> {
@@ -1128,6 +1131,38 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			return err(toFileError(error, resolved));
 		} finally {
 			await file?.close().catch(() => undefined);
+		}
+	}
+
+	async flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+		const resolved = resolvePath(this.cwd, path);
+		const signal = context.abortSignal;
+		const aborted = abortResult<void>(signal, resolved);
+		if (aborted) return aborted;
+		let directory: Awaited<ReturnType<typeof openFile>> | undefined;
+		try {
+			if (process.platform === "win32") {
+				// Windows flushes a handle only with write access, and opens a file that way too: check the kind first.
+				if (!(await stat(resolved)).isDirectory()) {
+					return err(new FileError("not_directory", "Not a directory", resolved));
+				}
+				directory = await openFile(resolved, "r+");
+				// Again on the handle: the path may have changed since.
+				if (!(await directory.stat()).isDirectory()) {
+					return err(new FileError("not_directory", "Not a directory", resolved));
+				}
+			} else {
+				// POSIX opens a directory read-only only. O_DIRECTORY refuses anything else at the open itself: without it
+				// a FIFO would block the open until a writer came.
+				directory = await openFile(resolved, constants.O_RDONLY | constants.O_DIRECTORY);
+			}
+			await directory.sync();
+			const afterSyncAbort = abortResult<void>(signal, resolved);
+			return afterSyncAbort ?? ok(undefined);
+		} catch (error) {
+			return err(toFileError(error, resolved));
+		} finally {
+			await directory?.close().catch(() => undefined);
 		}
 	}
 

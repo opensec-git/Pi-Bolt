@@ -23,7 +23,7 @@ export {
 } from "./connection.ts";
 export { formatNumber, formatTime } from "./format.ts";
 export { createLanguage, type Language, type MessagesReport } from "./language.ts";
-export { LoadedFacets, type Prepared, type SetEntry } from "./loaded.ts";
+export { LoadedFacets, type LoadedScript, type Prepared, type SetEntry } from "./loaded.ts";
 export { LocaleChoice, localeChoiceFacet } from "./locale-choice.ts";
 export {
 	type Catalog,
@@ -33,7 +33,9 @@ export {
 	type MessageArgs,
 	type Messages,
 	type MessagesOf,
+	type MessagesSource,
 	type MessageValue,
+	renderMessage,
 	type Translator,
 } from "./messages.ts";
 export {
@@ -44,7 +46,7 @@ export {
 	type RegisteredScript,
 	registeredSource,
 } from "./registered.ts";
-export { type ScriptEntry, ScriptSet, type ScriptsContract, TuiScripts, WebScripts } from "./scripts.ts";
+export { type ScriptEntry, ScriptSet, type ScriptsContract, ScriptsState, TuiScripts, WebScripts } from "./scripts.ts";
 export { ThemeChoice, themeChoiceFacet } from "./theme-choice.ts";
 export {
 	activeTheme,

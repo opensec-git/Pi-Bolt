@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -26,9 +26,10 @@ describe.skipIf(process.platform === "win32")("session file modes", () => {
 
 		const custom = join(root, "custom", "sessions");
 		const session = SessionManager.create(join(root, "project"), custom);
-		expect(mode(custom)).toBe(0o700);
 		session.appendMessage(userMsg("hi"));
 		session.appendMessage(assistantMsg("hello"));
+		// The folder is made when the first transcript is written.
+		expect(mode(custom)).toBe(0o700);
 		const file = session.getSessionFile()!;
 		expect(mode(file)).toBe(0o600);
 
@@ -59,6 +60,7 @@ describe.skipIf(process.platform === "win32")("session file modes", () => {
 		const dir = join(root, "sessions");
 		const other = join(dir, "notes.txt");
 		const session = SessionManager.create(root, dir);
+		mkdirSync(dir, { recursive: true });
 		writeFileSync(other, "mine", { mode: 0o644 });
 		session.appendMessage(userMsg("hi"));
 		session.appendMessage(assistantMsg("hello"));

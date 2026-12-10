@@ -195,6 +195,47 @@ describe("pi auth login", () => {
 		expect(terminal.lines.some((line) => line.startsWith("Logged in to Login Test."))).toBe(true);
 	});
 
+	async function runUltraLogin(clientId: string | undefined, clientSecret: string | undefined) {
+		vi.stubEnv("PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID", clientId);
+		vi.stubEnv("PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET", clientSecret);
+		const modelRuntime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null });
+		const terminal = scriptedTerminal(["https://example.test/cancel"]);
+		const code = await run(["google-ai-ultra"], modelRuntime, terminal);
+		return { code, terminal };
+	}
+
+	test.each([
+		["missing", undefined, undefined],
+		["whitespace-only", ["local", "client"].join("-"), " \t "],
+	] as const)("rejects %s Google AI Ultra settings before opening the browser", async (_case, id, secret) => {
+		const { code, terminal } = await runUltraLogin(id, secret);
+		expect(code).toBe(1);
+		expect(terminal.opened).toEqual([]);
+		expect(terminal.errors[0]).toContain("PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID");
+		expect(terminal.errors[0]).toContain("PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET");
+		expect(terminal.errors[0]).toContain(
+			"Google approved pi's OAuth client for pi only; Pi-Bolt needs its own registered client",
+		);
+	});
+
+	test("uses the configured Google AI Ultra client ID in the authorize URL", async () => {
+		const id = ["local", "client"].join("-");
+		const { terminal } = await runUltraLogin(id, ["local", "secret"].join("-"));
+		expect(terminal.opened).toHaveLength(1);
+		expect(new URL(terminal.opened[0]).searchParams.get("client_id")).toBe(id);
+	});
+
+	test("reports the sign-in with the provider's own text", async () => {
+		const { modelRuntime } = await setup({
+			oauth: { ...bothMethods.oauth!, signedInLabel: "Login Test plan connected" },
+		});
+		const terminal = scriptedTerminal(["the-code"]);
+		expect(await run([PROVIDER_ID], modelRuntime, terminal)).toBe(0);
+		expect(terminal.lines.some((line) => line.startsWith("Login Test plan connected. Credentials saved to"))).toBe(
+			true,
+		);
+	});
+
 	test("lists several other sign-in methods", async () => {
 		const { modelRuntime } = await setup({
 			oauth: {

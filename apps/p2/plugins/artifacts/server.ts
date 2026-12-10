@@ -33,7 +33,6 @@ import { type RouteHandler, Routes, serverOf } from "@p2/app/v1/server";
 import { Catalog, SessionCopied } from "../sessions/contract.ts";
 import {
 	ARTIFACT_ID,
-	ARTIFACTS_WORKER,
 	ArtifactPage,
 	Artifacts,
 	EditArgsSchema,
@@ -84,8 +83,8 @@ const ArtifactStoreHost = local("p2.artifact-store", {
 export default defineFacet((host) => {
 	serveNative(host, PagesNative);
 	host.serve(ArtifactStoreHost, (_params, self) => {
-		const artifacts = self.state(ArtifactsState);
-		const states = self.state(StatesState);
+		const artifacts = self.document(ArtifactsState);
+		const states = self.document(StatesState);
 		const store = new ArtifactStore({
 			artifacts,
 			states,
@@ -163,11 +162,7 @@ export default defineFacet((host) => {
 		{
 			// The session's worker does what its agent's tools do; viewers list and read, people who may send also remove.
 			admit: grantBy((principal, { session }) =>
-				worksOn(principal, session)
-					? ARTIFACTS_WORKER
-					: editsIn(principal, session)
-						? ["artifacts", "remove"]
-						: ["artifacts"],
+				worksOn(principal, session) ? ["worker"] : editsIn(principal, session) ? ["editor"] : ["viewer"],
 			),
 		},
 	);
@@ -218,7 +213,7 @@ export default defineFacet((host) => {
 				setState: ({ state: next }, ctx) => store.setState({ session, id, state: next }, ctx),
 			};
 		},
-		{ admit: grantBy((principal, { session }) => (editsIn(principal, session) ? ["setState"] : [])) },
+		{ admit: grantBy((principal, { session }) => (editsIn(principal, session) ? ["editor"] : [])) },
 	);
 
 	// A copy of a session (clone, fork) takes its artifacts along: its history's cards show them.

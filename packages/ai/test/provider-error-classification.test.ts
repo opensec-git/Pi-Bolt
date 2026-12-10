@@ -14,9 +14,8 @@ describe("retry classification", () => {
 	it.each([
 		// #12605: a gateway's failed relay of the upstream stream.
 		"upstream_error: upstream SSE stream failed",
-		// #12622: Gemini's malformed finish reasons on google-generative-ai and google-vertex, as on OpenRouter (#12407).
+		// #12622: Gemini's transient malformed-response stop on google-generative-ai and google-vertex.
 		"Provider stopped with: MALFORMED_RESPONSE",
-		"Provider stopped with: MALFORMED_FUNCTION_CALL",
 		// #10656: DashScope's token throttle, sent as 429 insufficient_quota.
 		DASHSCOPE_THROTTLE,
 		"429 Allocated quota exceeded, please increase your quota limit.",

@@ -11,7 +11,7 @@ import {
 	forEachCodec,
 	grantOf,
 	loaded,
-	NOTES_EDITOR,
+	NOTES_GRANTED,
 	Notes,
 	rawParent,
 	rawProvider,
@@ -166,17 +166,17 @@ forEachCodec(() => {
 			expect(notes.state.value).toMatchObject({ kind: "failed", retryAt: 2_000 });
 		});
 
-		it("granted: empty before the first binding, the last binding's while loading or failed (slice 15 §1.4)", async () => {
+		it("granted: empty before the first binding, the last binding's while loading or failed and once ended (slice 15 §1.4)", async () => {
 			const { client, peer } = await rawProvider();
 			const notes = client.hold(Notes, { session: "S1" }, context);
 			// Before its first binding every member is there (slice 15 §1.4).
 			expect([grantOf(notes), typeof notes.add]).toEqual([[], "function"]);
 			await bindNext(peer, [{ text: "a" }]);
 			await transported();
-			expect(grantOf(notes)).toEqual(NOTES_EDITOR);
+			expect(grantOf(notes)).toEqual(NOTES_GRANTED);
 			peer.close();
 			await transported();
-			expect([grantOf(notes), notes.count.value]).toEqual([NOTES_EDITOR, 1]);
+			expect([grantOf(notes), notes.count.value]).toEqual([NOTES_GRANTED, 1]);
 			expect(notes.add).toBeTypeOf("function");
 			const next = await rawParent(client);
 			const { hold } = await next.next("hold");
@@ -184,12 +184,13 @@ forEachCodec(() => {
 			next.send({ kind: "failed", hold, cause: { kind: "broken", error: { kind: "chord", error } } });
 			await transported();
 			expect(notes.state.value).toMatchObject({ kind: "failed", retryAt: undefined });
-			expect(grantOf(notes)).toEqual(NOTES_EDITOR);
+			expect(grantOf(notes)).toEqual(NOTES_GRANTED);
 			// Its replica's last value stays readable while the hold is failed (rule 5).
 			expect(notes.count.value).toBe(1);
 			notes.release();
-			expect(() => notes.granted).toThrow("app.notes: released");
-			expect(() => notes.add).toThrow("app.notes: released");
+			// Its last state: the grant, its given members (functions that reject) and its values.
+			expect([grantOf(notes), notes.count.value]).toEqual([NOTES_GRANTED, 1]);
+			expect(await rejection(notes.add!({ text: "b" }, context))).toMatchObject({ code: "released" });
 		});
 	});
 });

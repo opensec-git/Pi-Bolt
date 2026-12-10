@@ -62,7 +62,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	codemode: {
 		mode: "on",
-		inlineBudget: 3000,
+		inlineBudget: 0,
 	},
 	// Pi-Bolt: "idle" re-sends the session's last request while the user is away (billed), so it is opt-in.
 	cacheWarming: "streaming",

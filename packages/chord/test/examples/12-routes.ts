@@ -4,9 +4,9 @@
 // Run from packages/chord:
 //   node --conditions=source --experimental-strip-types test/examples/12-routes.ts
 import { BACKGROUND_CONTEXT } from "../../src/context/index.ts";
-import { arr, grantable, hostKind, int, local, method, obj, remote, str } from "../../src/contracts/index.ts";
+import { arr, hostKind, int, local, method, obj, remote, str } from "../../src/contracts/index.ts";
 import { isChordError } from "../../src/data/index.ts";
-import { defineState } from "../../src/documents/index.ts";
+import { defineDocument } from "../../src/documents/index.ts";
 import { allow, createHost, defineFacet, type Host } from "../../src/host/index.ts";
 import { type Link, memoryLinkPair } from "../../src/link/index.ts";
 import { constant } from "../../src/state/index.ts";
@@ -29,7 +29,8 @@ const Notes = remote("example.notes", {
 	params: { session: str() },
 	hostAddress: ({ session }) => Session({ id: session }),
 	state: { notes: arr(str()) },
-	methods: { add: grantable(method(obj({ text: str() }), int())), whoami: method(undefined, str()) },
+	methods: { add: method(obj({ text: str() }), int()), whoami: method(undefined, str()) },
+	ticks: { adder: { gives: ["add"] } },
 });
 
 // The lobby lives on the server: its handler gets notes for whoever calls it.
@@ -47,12 +48,16 @@ const NoteStore = local("example.note-store", {
 	members: { list: arr(str()), add: method(obj({ text: str() }), int()) },
 });
 
-const NotesDoc = defineState("notes", { schema: obj({ list: arr(str()) }), version: 1, initial: () => ({ list: [] }) });
+const NotesDoc = defineDocument("notes", {
+	schema: obj({ list: arr(str()) }),
+	version: 1,
+	initial: () => ({ list: [] }),
+});
 
 /** The worker's facet: an owner edits, anyone else reads; `whoami` shows whom a call acts for. */
 const workerFacet = defineFacet<P>((host) => {
 	host.serve(NoteStore, (_, self) => {
-		const doc = self.state(NotesDoc);
+		const doc = self.document(NotesDoc);
 		return {
 			list: self.derive([doc], ([d]) => d.list),
 			add: async ({ text }, ctx) => {
@@ -68,8 +73,11 @@ const workerFacet = defineFacet<P>((host) => {
 			const whoami = async (ctx: { readonly principal: P | undefined }) => JSON.stringify(ctx.principal);
 			return { notes: store.list, add: (args, ctx) => store.add(args, ctx), whoami };
 		},
-		// The owner is granted `add`, anyone else nothing.
-		{ admit: (_params, principal) => constant(principal.kind === "owner" ? allow({ granted: ["add"] }) : allow({})) },
+		// The owner is granted `adder` (it gives `add`), anyone else nothing.
+		{
+			admit: (_params, principal) =>
+				constant(principal.kind === "owner" ? allow({ granted: ["adder"] }) : allow({})),
+		},
 	);
 });
 

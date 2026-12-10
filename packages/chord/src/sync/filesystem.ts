@@ -1,3 +1,5 @@
+// A remote store in a directory (`FileSystemSyncRemote`): a backup's folder target, and the remote of the sync tests.
+
 import type { Context } from "../context/index.ts";
 import type { SyncBody } from "./batch.ts";
 import { isNotFound, type SyncFileReader, type SyncFileSystem, unwrap } from "./files.ts";
@@ -35,13 +37,17 @@ export function checkSessionId(sessionId: string): string {
  * the batch ends and which device created it, and snapshots named by their end. As the real remote, it creates a slot
  * only where the history ends.
  *
- * One process writes a directory, through one instance: creating a slot is a check, then a write, queued per session
- * in this instance, so two uploads of a session cannot both create a slot. Across processes nothing guards it (the
- * file operations have no exclusive create): an app with several processes routes their uploads through one.
+ * One process writes a directory, through one instance, and the instance writes a session's files one write at a time:
+ * creating a slot is a check, then a write, so two uploads of a session cannot both create it, and two writes of one
+ * file (two `putMeta` at once) cannot share its temporary file. Across processes nothing guards it (the file
+ * operations have no exclusive create): an app with several processes routes their writes through one.
  *
- * Every file is flushed to disk before it is renamed into place, so a slot that exists survives a power loss with its
- * body. The head of a session's history is kept in a file, written after each slot, so creating one reads a few files,
- * not every slot.
+ * Every file is flushed to disk before it is renamed into place, and its directory after, before the write resolves:
+ * a slot answered created survives a power loss with its body. A session's `slots` and `batches` are made once, before
+ * its first file, with their names flushed in the session's directory and the session's in the root. The root is the
+ * host's: never made here (a missing root fails the write: it may be a drive not connected), and its own name is the
+ * host's to flush. The head of a session's history is kept in a file, written after each slot, so creating one reads a
+ * few files, not every slot.
  *
  * ```text
  * {root}/{session}/slots/{after}.json     { after, to, device, archive?, folded? }, written once
@@ -54,8 +60,8 @@ export function checkSessionId(sessionId: string): string {
 export class FileSystemSyncRemote implements SessionSyncMaintenance {
 	readonly #fs: SyncFileSystem;
 	readonly #root: string;
-	/** Each session's slot creation under way, so the next waits for it: the last one queued, by session. */
-	readonly #creating = new Map<string, Promise<unknown>>();
+	/** Each session's write under way, so the next waits for it: the last one queued, by session. */
+	readonly #writing = new Map<string, Promise<unknown>>();
 
 	constructor(fs: SyncFileSystem, root: string) {
 		this.#fs = fs;
@@ -71,17 +77,22 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		context: Context,
 		options: { readonly archive?: boolean } = {},
 	): Promise<PutBatchResult> {
-		const previous = this.#creating.get(sessionId) ?? Promise.resolve();
-		const run = previous.then(() => this.#create(sessionId, after, to, device, body, context, options));
+		return this.#queued(sessionId, () => this.#create(sessionId, after, to, device, body, context, options));
+	}
+
+	/** Runs `write` once the session's writes queued before it are done. */
+	#queued<T>(sessionId: string, write: () => Promise<T>): Promise<T> {
+		const previous = this.#writing.get(sessionId) ?? Promise.resolve();
+		const run = previous.then(write);
 		const settled = run.catch(() => {});
-		this.#creating.set(sessionId, settled);
+		this.#writing.set(sessionId, settled);
 		void settled.then(() => {
-			if (this.#creating.get(sessionId) === settled) this.#creating.delete(sessionId);
+			if (this.#writing.get(sessionId) === settled) this.#writing.delete(sessionId);
 		});
 		return run;
 	}
 
-	/** `putBatch` once no other slot of the session is being created. */
+	/** `putBatch` once no other write of the session is under way. */
 	async #create(
 		sessionId: string,
 		after: Seq,
@@ -93,8 +104,10 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 	): Promise<PutBatchResult> {
 		const existing = await this.#slot(sessionId, after, context);
 		if (existing !== undefined) return { type: "exists", to: existing.to, device: existing.device };
-		const head = await this.#head(sessionId, context);
+		const filed = await this.#headFile(sessionId, context);
+		const head = await this.#chainEnd(sessionId, filed ?? LOG_START, context);
 		if (after !== head) return { type: "not_head", head };
+		if (filed === undefined) await this.#makeDirectories(sessionId, context);
 		await this.#write(sessionId, ["batches"], `${pad(after)}.batch`, body, context);
 		// The slot is written last: it is what makes the batch exist.
 		const slot: BatchInfo = { after, to, device, ...(options.archive === true ? { archive: true as const } : {}) };
@@ -120,13 +133,38 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 	 * head file leaves the file behind by that slot; a directory written before head files walks the chain once.
 	 */
 	async #head(sessionId: string, context: Context): Promise<Seq> {
+		return this.#chainEnd(sessionId, (await this.#headFile(sessionId, context)) ?? LOG_START, context);
+	}
+
+	/** The head the session's head file names; `undefined` before its first slot. */
+	async #headFile(sessionId: string, context: Context): Promise<Seq | undefined> {
 		const bytes = await this.#read(context, sessionId, "head.json");
-		let at = bytes === undefined ? LOG_START : (JSON.parse(new TextDecoder().decode(bytes)) as { head: Seq }).head;
+		return bytes === undefined ? undefined : (JSON.parse(new TextDecoder().decode(bytes)) as { head: Seq }).head;
+	}
+
+	/** Where the chain of slots from `at` ends. */
+	async #chainEnd(sessionId: string, at: Seq, context: Context): Promise<Seq> {
 		for (let next = await this.#slot(sessionId, at, context); next !== undefined; ) {
 			at = next.to;
 			next = await this.#slot(sessionId, at, context);
 		}
 		return at;
+	}
+
+	/**
+	 * Makes the session's directories and flushes their names and the session's. Run while the head file is missing,
+	 * not while the directories are: after a crash between the creates and the flushes they exist, maybe only in memory.
+	 */
+	async #makeDirectories(sessionId: string, context: Context): Promise<void> {
+		// The root is never made: missing (a drive or share not connected), the write fails rather than going to the
+		// disk below where it would be mounted.
+		unwrap(await this.#fs.listDir(this.#root, context));
+		for (const directory of ["slots", "batches"]) {
+			const path = await this.#path(context, sessionId, directory);
+			unwrap(await this.#fs.createDir(path, { recursive: true }, context));
+		}
+		unwrap(await this.#fs.flushDir(await this.#path(context, sessionId), context));
+		unwrap(await this.#fs.flushDir(this.#root, context));
 	}
 
 	async getBatch(sessionId: string, after: Seq, context: Context): Promise<SyncBody | undefined> {
@@ -139,11 +177,25 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		return this.#stream(context, sessionId, "snapshots", `${pad(to)}.batch`);
 	}
 
-	async putSnapshot(sessionId: string, to: Seq, body: SyncBody, context: Context): Promise<void> {
-		await this.#write(sessionId, ["snapshots"], `${pad(to)}.batch`, body, context);
+	putSnapshot(sessionId: string, to: Seq, body: SyncBody, context: Context): Promise<void> {
+		return this.#queued(sessionId, async () => {
+			// Made at each snapshot, not with the session's other directories: snapshots are rare, and a session written
+			// before those were made once has none. Its session's directory must be there: neither it nor the root is made.
+			unwrap(await this.#fs.listDir(await this.#path(context, sessionId), context));
+			unwrap(
+				await this.#fs.createDir(await this.#path(context, sessionId, "snapshots"), { recursive: true }, context),
+			);
+			unwrap(await this.#fs.flushDir(await this.#path(context, sessionId), context));
+			await this.#write(sessionId, ["snapshots"], `${pad(to)}.batch`, body, context);
+		});
 	}
 
-	async foldBatches(sessionId: string, afters: readonly Seq[], context: Context): Promise<void> {
+	foldBatches(sessionId: string, afters: readonly Seq[], context: Context): Promise<void> {
+		return this.#queued(sessionId, () => this.#fold(sessionId, afters, context));
+	}
+
+	/** `foldBatches` once no other write of the session is under way. */
+	async #fold(sessionId: string, afters: readonly Seq[], context: Context): Promise<void> {
 		for (const after of afters) {
 			const slot = await this.#slot(sessionId, after, context);
 			if (slot === undefined || slot.folded) continue;
@@ -160,11 +212,13 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		}
 	}
 
-	async deleteSnapshots(sessionId: string, snapshots: readonly Seq[], context: Context): Promise<void> {
-		for (const to of snapshots) {
-			const path = await this.#path(context, sessionId, "snapshots", `${pad(to)}.batch`);
-			unwrap(await this.#fs.remove(path, { force: true }, context));
-		}
+	deleteSnapshots(sessionId: string, snapshots: readonly Seq[], context: Context): Promise<void> {
+		return this.#queued(sessionId, async () => {
+			for (const to of snapshots) {
+				const path = await this.#path(context, sessionId, "snapshots", `${pad(to)}.batch`);
+				unwrap(await this.#fs.remove(path, { force: true }, context));
+			}
+		});
 	}
 
 	async list(sessionId: string, context: Context): Promise<RemoteListing> {
@@ -203,8 +257,13 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		return { sessions, cursor: "", more: false };
 	}
 
-	async putMeta(sessionId: string, meta: JsonObject, context: Context): Promise<void> {
-		await this.#write(sessionId, [], "meta.json", once(new TextEncoder().encode(JSON.stringify(meta))), context);
+	putMeta(sessionId: string, meta: JsonObject, context: Context): Promise<void> {
+		const body = once(new TextEncoder().encode(JSON.stringify(meta)));
+		return this.#queued(sessionId, async () => {
+			// A description may come before the session's first slot.
+			if ((await this.#headFile(sessionId, context)) === undefined) await this.#makeDirectories(sessionId, context);
+			await this.#write(sessionId, [], "meta.json", body, context);
+		});
 	}
 
 	async getMeta(sessionId: string, context: Context): Promise<JsonObject | undefined> {
@@ -241,8 +300,9 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 	}
 
 	/**
-	 * Write a body through a temporary file, flushed to disk, and a rename, so a reader never sees half a file and a
-	 * renamed file keeps its content after a power loss; the body is appended chunk by chunk as it streams.
+	 * Write a body through a temporary file, flushed to disk, a rename and a flush of its directory, so a reader never
+	 * sees half a file and a renamed file keeps its name and content after a power loss; the body is appended chunk by
+	 * chunk as it streams. The directory exists (`#makeDirectories`).
 	 */
 	async #write(
 		sessionId: string,
@@ -251,9 +311,6 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 		body: SyncBody,
 		context: Context,
 	): Promise<void> {
-		unwrap(
-			await this.#fs.createDir(await this.#path(context, sessionId, ...directory), { recursive: true }, context),
-		);
 		const path = await this.#path(context, sessionId, ...directory, name);
 		const temporary = await this.#path(context, sessionId, ...directory, `${name}.tmp`);
 		unwrap(await this.#fs.writeFile(temporary, new Uint8Array(), context));
@@ -265,6 +322,7 @@ export class FileSystemSyncRemote implements SessionSyncMaintenance {
 			throw error;
 		}
 		unwrap(await this.#fs.renameFile(temporary, path, context));
+		unwrap(await this.#fs.flushDir(await this.#path(context, sessionId, ...directory), context));
 	}
 
 	async #path(context: Context, sessionId: string, ...parts: string[]): Promise<string> {

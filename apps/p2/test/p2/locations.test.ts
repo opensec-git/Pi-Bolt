@@ -72,8 +72,8 @@ test(
 		const call = async (message: string, target: ChatParticipant = chat, tool?: string) => {
 			const before = results(await until(target.view, Boolean), tool).length;
 			await target.send({ text: message, requestId: `locations-${++serial}` }, BACKGROUND_CONTEXT);
-			const view = await until(target.view, (value) => results(value, tool).length > before && idle(value), 30_000);
-			await until(status.statuses, (value) => value?.[session]?.tasks === 0, 30_000);
+			const view = await until(target.view, (value) => results(value, tool).length > before && idle(value));
+			await until(status.statuses, (value) => value?.[session]?.tasks === 0);
 			return results(view, tool).slice(before);
 		};
 		const child = async (name: string) =>
@@ -158,7 +158,7 @@ test(
 		const [scheduled] = await call(`location_move ${JSON.stringify({ location: next })}`);
 		assert.equal(scheduled?.isError, false, text(scheduled));
 		assert.match(text(scheduled), /moves to .*next when this turn ends/);
-		await until(sessions.sessions, (rows) => rows?.find((row) => row.id === session)?.cwd === next, 30_000);
+		await until(sessions.sessions, (rows) => rows?.find((row) => row.id === session)?.cwd === next);
 		await until(chat.view, (view) => (view?.docs["pi.agent"] as { cwd?: string })?.cwd === next);
 		await until(plain.view, (view) => (view?.docs["pi.agent"] as { cwd?: string })?.cwd === next);
 		assert.equal((await child("placed"))?.location?.cwd, other);
@@ -184,5 +184,77 @@ test(
 		await expectChord(whenLive(owner.hold(AgentLocations, {}, BACKGROUND_CONTEXT)), "forbidden");
 		assert.equal((await until(sessions.sessions, Boolean))?.find((row) => row.id === session)?.cwd, next);
 		for (const ref of [chat, plain, mover, guestChat]) ref.release();
+	},
+);
+
+test(
+	"a pending move applies after the turn although an archived subagent keeps a sibling's queued message",
+	{ timeout: 120_000 },
+	async (t) => {
+		const fixture = await startFixture();
+		t.after(() => fixture.close());
+		const owner = fixture.browser();
+		const sessions = await holdWith(owner, Sessions, {}, ...SESSIONS_OWNER);
+		const status = await holdWith(owner, SessionStatus, {}, "statuses");
+		const agents = await holdWith(owner, Subagents, {}, "children");
+		const start = join(fixture.workspace, "start");
+		const next = join(fixture.workspace, "next");
+		for (const directory of [start, next]) mkdirSync(directory);
+		const session = (await sessions.create({ cwd: start }, BACKGROUND_CONTEXT)).id;
+		const chat = await holdWith(owner, Chat, { session, conversation: 1 }, ...CHAT_PARTICIPANT);
+		let serial = 0;
+		/** Sends `message` to the main conversation and waits for its turn to end. */
+		const send = async (message: string) => {
+			const before = results(await until(chat.view, Boolean)).length;
+			await chat.send({ text: message, requestId: `kept-${++serial}` }, BACKGROUND_CONTEXT);
+			await until(chat.view, (view) => results(view).length > before && idle(view));
+		};
+		const subagent = (args: object) => send(`subagent ${JSON.stringify(args)}`);
+		const child = async (name: string) =>
+			(await until(agents.children, (value) => Boolean(value?.[session]?.some((each) => each.name === name))))?.[
+				session
+			]?.find((each) => each.name === name);
+
+		// "busy" works long; "sender" messages it meanwhile with the team tool: the message queues behind its run.
+		await subagent({ action: "spawn", name: "busy", message: "hello", tools: [] });
+		const busy = await holdWith(
+			owner,
+			Chat,
+			{ session, conversation: (await child("busy"))!.conversationId },
+			...CHAT_PARTICIPANT,
+		);
+		await until(busy.view, (view) => JSON.stringify(view).includes("Echo: hello") && idle(view));
+		// The fake streams its echo at 200 tokens a second: a minute's worth.
+		await busy.send({ text: `slow ${"work ".repeat(12_000)}`, requestId: "busy-slow" }, BACKGROUND_CONTEXT);
+		await until(busy.view, (view) => !idle(view));
+		const note = { action: "send", to: "busy", message: "a note for later", intent: "note" };
+		await subagent({ action: "spawn", name: "sender", message: `team ${JSON.stringify(note)}`, tools: [] });
+		const sender = await holdWith(
+			owner,
+			Chat,
+			{ session, conversation: (await child("sender"))!.conversationId },
+			...CHAT_PARTICIPANT,
+		);
+		await until(sender.view, (view) => text(results(view, "team")[0]) === "Sent to busy.");
+		// Archiving stops "busy"; the agent's message stays queued for its next input (as a Stop keeps it).
+		await subagent({ action: "archive", name: "busy" });
+		await until(
+			agents.children,
+			(value) => value?.[session]?.find((each) => each.name === "busy")?.archived === true,
+		);
+		await until(busy.view, (view) => idle(view));
+		const notes = (view: ConversationView | null | undefined) =>
+			(view?.entries ?? []).filter((entry) => entry.kind === "p2.agent-message").length;
+		assert.equal(notes(busy.view.value), 0, "the note is still queued, not placed");
+		await until(status.statuses, (value) => value?.[session]?.tasks === 0);
+
+		// The main agent moves its session: once its turn ends, the move applies (the kept message moves along).
+		await send(`location_move ${JSON.stringify({ location: next })}`);
+		await until(sessions.sessions, (rows) => rows?.find((row) => row.id === session)?.cwd === next);
+		await until(chat.view, (view) => (view?.docs["pi.agent"] as { cwd?: string })?.cwd === next);
+		// Restored and sent to, "busy" gets the kept message with its next input.
+		await subagent({ action: "send", name: "busy", message: "hello again" });
+		await until(busy.view, (view) => notes(view) === 1);
+		for (const ref of [chat, busy, sender]) ref.release();
 	},
 );

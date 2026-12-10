@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { apply, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { SqliteDatabase, SqliteExecutor, SqliteValue } from "@earendil-works/chord/sqlite";
+import { BOUND_LIMIT, type SqliteDatabase, type SqliteExecutor, type SqliteValue } from "@earendil-works/chord/sqlite";
 import { StorageRequestError } from "../../errors.ts";
 import { idFromNumber, seqFromNumber } from "../../ids.ts";
 import type {
@@ -37,7 +37,7 @@ import type {
 import { nextCursor, type ScanStart, scanStart } from "../scan.ts";
 import { CommitState, claimOf, type DocumentAction, PendingWrites, prepareDocumentActions } from "./commit.ts";
 import { applySqliteMigrationsForSchema } from "./migrations.ts";
-import { addressParts, encodeIndexedString, isCurrentOnly, parseJson, scopeColumns } from "./rows.ts";
+import { addressParts, isCurrentOnly, parseJson, scopeColumns } from "./rows.ts";
 import { createSqliteSchema, type SqliteSchema } from "./schema.ts";
 
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
@@ -280,7 +280,7 @@ export class SqliteStorage implements Storage {
 		}
 		params.push(limit + 1);
 		const rows = await this.db.all<JsonRow>(
-			`SELECT record FROM ${this.schema.tables.conversations} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} LIMIT ?`,
+			`SELECT record FROM ${this.schema.tables.conversations} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} ${BOUND_LIMIT}`,
 			...params,
 		);
 		return page(
@@ -408,7 +408,7 @@ export class SqliteStorage implements Storage {
 			}
 			params.push(limit + 1 - values.length);
 			const rows = await this.db.all<JsonRow>(
-				`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT ?`,
+				`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id DESC ${BOUND_LIMIT}`,
 				...params,
 			);
 			values.push(...rows.map((row) => parseJson<EntryRecord>(row.record)));
@@ -453,7 +453,7 @@ export class SqliteStorage implements Storage {
 			}
 			params.push(limit + 1 - values.length);
 			const rows = await this.db.all<JsonRow>(
-				`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id ASC LIMIT ?`,
+				`SELECT record FROM ${this.schema.tables.entries} WHERE ${clauses.join(" AND ")} ORDER BY id ASC ${BOUND_LIMIT}`,
 				...params,
 			);
 			values.push(...rows.map((row) => parseJson<EntryRecord>(row.record)));
@@ -485,7 +485,7 @@ export class SqliteStorage implements Storage {
 		}
 		if (query.kind !== undefined) {
 			clauses.push("kind = ?");
-			params.push(encodeIndexedString(query.kind));
+			params.push(query.kind);
 		}
 		if (query.status !== undefined) {
 			clauses.push("status = ?");
@@ -501,7 +501,7 @@ export class SqliteStorage implements Storage {
 		}
 		params.push(limit + 1);
 		const rows = await this.db.all<JsonRow>(
-			`SELECT record FROM ${this.schema.tables.tasks} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} LIMIT ?`,
+			`SELECT record FROM ${this.schema.tables.tasks} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} ${BOUND_LIMIT}`,
 			...params,
 		);
 		return page(
@@ -538,7 +538,7 @@ export class SqliteStorage implements Storage {
 		}
 		params.push(limit + 1);
 		const rows = await this.db.all<JsonRow>(
-			`SELECT record FROM ${this.schema.tables.submissions} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} LIMIT ?`,
+			`SELECT record FROM ${this.schema.tables.submissions} WHERE ${clauses.join(" AND ")} ORDER BY id ${scan.direction} ${BOUND_LIMIT}`,
 			...params,
 		);
 		return page(
@@ -557,7 +557,7 @@ export class SqliteStorage implements Storage {
 		const row = await this.db.get<JsonRow>(
 			`SELECT record FROM ${this.schema.tables.submissions} WHERE conversation_id = ? AND request_id = ?`,
 			conversationId,
-			encodeIndexedString(requestId),
+			requestId,
 		);
 		return row === undefined ? undefined : parseJson<SubmissionRecord>(row.record);
 	}
@@ -602,7 +602,7 @@ export class SqliteStorage implements Storage {
 		const params: SqliteValue[] = [scope.scopeKind, scope.ownerId, cursorId(cursor) ?? -1];
 		if (query.kind !== undefined) {
 			clauses.push("kind = ?");
-			params.push(encodeIndexedString(query.kind));
+			params.push(query.kind);
 		}
 		if (query.at === "current") {
 			clauses.push("retired_at IS NULL");
@@ -612,7 +612,7 @@ export class SqliteStorage implements Storage {
 		}
 		params.push(limit + 1);
 		const rows = await this.db.all<JsonRow>(
-			`SELECT record FROM ${this.schema.tables.documents} WHERE ${clauses.join(" AND ")} ORDER BY id LIMIT ?`,
+			`SELECT record FROM ${this.schema.tables.documents} WHERE ${clauses.join(" AND ")} ORDER BY id ${BOUND_LIMIT}`,
 			...params,
 		);
 		return page(

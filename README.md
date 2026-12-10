@@ -118,6 +118,10 @@ commands, which `pi-bolt update` prints.
 New to Pi? Run `/login` to connect a provider. Your Pi configuration in `~/.pi/agent` is used as is. Pi-Bolt installs next to Pi as `pi-bolt`, so both can stay installed;
 running the installer again updates, reinstalls or uninstalls it.
 
+The Google AI Ultra plan sign-in (`/login google-ai-ultra`) uses a Google OAuth client registered for Pi-Bolt, which it
+reads from `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET`. Without both, the sign-in stops
+with an error naming them, before a browser opens.
+
 <details>
 <summary><b>Optional extensions the installer offers</b></summary>
 

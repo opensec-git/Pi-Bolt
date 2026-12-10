@@ -1,7 +1,18 @@
 import { InMemoryTelemetryContext, type SpanAttributes } from "@earendil-works/pi-telemetry";
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context, withAbortSignal, withCancel, withTelemetry } from "../../src/context/index.ts";
-import { type Address, evolve, hostKind, int, local, method, obj, remote, str } from "../../src/contracts/index.ts";
+import {
+	type Address,
+	evolve,
+	hostKind,
+	type IntegerSchema,
+	int,
+	local,
+	method,
+	obj,
+	remote,
+	str,
+} from "../../src/contracts/index.ts";
 import { broken } from "../../src/data/index.ts";
 import { type Ctx, createHost, defineFacet, type FacetHost, type HostError, type Self } from "../../src/host/index.ts";
 import type { ChordHost } from "../../src/host/internal.ts";
@@ -24,7 +35,8 @@ import {
 	grantOf,
 	linked,
 	loaded,
-	NOTES_EDITOR,
+	NOTES_EDITS,
+	NOTES_GRANTED,
 	Notes,
 	PlacedNotes,
 	partValue,
@@ -554,7 +566,9 @@ describe("close", () => {
 			reason: "closed",
 			message: "the host is closed",
 		});
-		expect(() => info.title.value).toThrow("app.info: ended");
+		// Its references keep their last state (their objects ended with the host).
+		expect([info.title.value, outer.title.value]).toEqual(["info", "info"]);
+		expect(info.state.value).toMatchObject({ kind: "ended", error: { message: "app.info: ended" } });
 	});
 
 	it("ends every object at once: calls fail released before any close ran", async () => {
@@ -1281,7 +1295,7 @@ forEachCodec(() => {
 			const hold = await parent!.next("hold");
 			expect(hold).toMatchObject({ type: PlacedNotes.name, address: { kind: "session", params: { id: "S2" } } });
 			expect(elsewhere.state.value).toEqual({ kind: "loading" });
-			expect(grantOf(await host.get(PlacedNotes, { session: "S1" }, context))).toEqual(NOTES_EDITOR);
+			expect(grantOf(await host.get(PlacedNotes, { session: "S1" }, context))).toEqual(NOTES_GRANTED);
 		});
 
 		it("sends a hold it cannot serve or route over the parent link, unparsed", async () => {
@@ -1826,7 +1840,7 @@ describe("the host's spans (slice 9)", () => {
 		const telemetry = new InMemoryTelemetryContext();
 		const { server, client } = await linked((h) => void serveNotes(h), { telemetry });
 		const notes = await client.get(Notes, { session: "S1" }, context);
-		assertGranted(notes, NOTES_EDITOR);
+		assertGranted(notes, NOTES_EDITS);
 		await notes.add({ text: "a" }, context);
 		await server.root(async (ctx) => (await ctx.get(Notes, { session: "S1" })).release(), context);
 		const counted = new Set(telemetry.getMetrics().map(({ name }) => name));
@@ -1863,7 +1877,7 @@ describe('bind: remote references sharing one wire hold (decision "References sh
 		peer.received.splice(0, peer.received.length, ...peer.received.filter((message) => message.kind !== "hold"));
 		return count;
 	};
-	const keyed = (version: number, members: Record<string, ReturnType<typeof int>>, address: () => Address) =>
+	const keyed = (version: number, members: Record<string, IntegerSchema>, address: () => Address) =>
 		remote("app.keyed", {
 			version,
 			params: { a: str(), b: str() },

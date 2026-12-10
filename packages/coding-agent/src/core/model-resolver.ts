@@ -22,6 +22,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-4-argon",
 	"google-vertex": "gemini-4-argon",
+	"google-ai-ultra": "gemini-4-hydrogen",
 	"github-copilot": "gpt-6.1-sol",
 	openrouter: "moonshotai/kimi-k2.7-code",
 	"vercel-ai-gateway": "zai/glm-5.3",
@@ -39,7 +40,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	fireworks: "accounts/fireworks/models/kimi-k3",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.3",
-	opencode: "kimi-k2.7-code",
+	opencode: "kimi-k3.1-pro",
 	"opencode-go": "kimi-k3.1-pro",
 	"kimi-coding": "kimi-for-coding",
 	meta: "muse-spark-1.3",
@@ -295,9 +296,13 @@ function selectFuzzy(matches: Model<Api>[], usable: (provider: string) => boolea
 
 /** Prefer aliases (`claude-sonnet-4-5`) over dated versions (`claude-sonnet-4-5-20250929`), then the latest. */
 function bestFuzzyMatch(matches: readonly Model<Api>[]): Model<Api> | undefined {
+	// A provider's rank goes first: "qwen3.8" must not pick llama.cpp's draft model over the preset using it.
+	let lowestRank = Number.POSITIVE_INFINITY;
+	for (const model of matches) lowestRank = Math.min(lowestRank, model.rank ?? 0);
 	let best: Model<Api> | undefined;
 	let bestIsAlias = false;
 	for (const model of matches) {
+		if ((model.rank ?? 0) !== lowestRank) continue;
 		const alias = isAlias(model.id);
 		if (!best || (alias && !bestIsAlias) || (alias === bestIsAlias && model.id.localeCompare(best.id) > 0)) {
 			best = model;
