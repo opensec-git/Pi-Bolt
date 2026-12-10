@@ -3,15 +3,20 @@ import type { GoogleAiUltraClient } from "@earendil-works/pi-ai/providers/google
 import { VERSION } from "../config.ts";
 
 /**
- * pi's Google `Desktop app` OAuth client for the Google AI Ultra plan, approved by Google for pi only. Forks and other
- * apps must register their own client. The secret is public by design: an installed app's secret cannot be kept
- * secret (RFC 8252 8.5), and Google treats it as non-confidential. Loopback redirect, PKCE and DPoP protect the
- * user's sign-in.
+ * Pi-Bolt's Google `Desktop app` OAuth client for the Google AI Ultra plan, from PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID and
+ * PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET (trimmed). Google approves each app's client separately, so pi's client is not
+ * used. Called when the sign-in flow starts: without both variables it throws, before a browser opens.
  */
-export const PI_GOOGLE_AI_ULTRA_CLIENT: GoogleAiUltraClient = {
-	clientId: "1023131902207-qip7ip8p3hl0hi4cptjkv2dkigkt03om.apps.googleusercontent.com",
-	clientSecret: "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",
-};
+export function getGoogleAiUltraClient(env: NodeJS.ProcessEnv): GoogleAiUltraClient {
+	const clientId = env.PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID?.trim();
+	const clientSecret = env.PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET?.trim();
+	if (!clientId || !clientSecret) {
+		throw new Error(
+			"Google approved pi's OAuth client for pi only; Pi-Bolt needs its own registered client. Set PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID and PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET.",
+		);
+	}
+	return { clientId, clientSecret };
+}
 
 /**
  * How pi's requests identify it to providers: a detailed `User-Agent` with pi's version, and attribution to pi as a

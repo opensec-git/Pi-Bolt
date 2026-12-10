@@ -61,6 +61,8 @@ Run `/login github-copilot`. Pi asks for a GitHub Enterprise domain (leave it bl
 
 Use Gemini models on your Google AI Ultra plan.
 
+Pi-Bolt signs in with a Google OAuth client registered for Pi-Bolt, read from `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET`. Set both before signing in; without them the sign-in stops with an error naming them, before a browser opens.
+
 1. Run `/login google-ai-ultra`, or `/login`, **Sign in with an account**, **Google AI Ultra plan**.
 2. In the browser, continue with the Google account that has the AI Ultra plan and allow access.
 3. Pi shows "Google AI Ultra plan connected". Pick a model with `/model`.

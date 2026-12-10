@@ -1932,6 +1932,9 @@ import { googleAiUltraProvider } from '@earendil-works/pi-ai/providers/google-ai
 models.setProvider(googleAiUltraProvider({ clientId: '<your client id>', clientSecret: '<your client secret>' }));
 ```
 
+The client can also be given as a function. It is called when the sign-in flow is first loaded, so an error it throws (a
+missing setting, say) fails only that sign-in, before a browser opens.
+
 ### Vertex AI
 
 Vertex AI models support either a Google Cloud API key or Application Default Credentials (ADC). Its provider-owned API-key login flow can configure either method:

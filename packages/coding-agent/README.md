@@ -94,6 +94,6 @@ Read [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTI
 
 MIT
 
-### Forks and the Google AI Ultra plan sign-in
+### Google AI Ultra plan sign-in
 
-pi's Google AI Ultra plan sign-in uses a Google OAuth client that Google approved for pi only (`PI_GOOGLE_AI_ULTRA_CLIENT` in [`packages/coding-agent/src/core/client-identity.ts`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/client-identity.ts)). Forks and other apps built on pi's packages must register their own Google OAuth client and replace pi's. `@earendil-works/pi-ai` ships no client; see [OAuth Providers](https://github.com/earendil-works/pi/blob/main/packages/ai/README.md#oauth-providers) in its README.
+Google approves each app's OAuth client for the Google AI Ultra plan separately. Pi-Bolt's sign-in (`/login google-ai-ultra`) uses the client in `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET` (`getGoogleAiUltraClient` in [`src/core/client-identity.ts`](https://github.com/opensec-git/Pi-Bolt/blob/pi-bolt/packages/coding-agent/src/core/client-identity.ts)); without both it stops with an error naming them, before a browser opens. `@earendil-works/pi-ai` ships no client; see [OAuth Providers](https://github.com/opensec-git/Pi-Bolt/blob/pi-bolt/packages/ai/README.md#oauth-providers) in its README.
