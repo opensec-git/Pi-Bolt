@@ -1,6 +1,7 @@
 // The things plugin's tests' host: the things plugin's server facet and the test kind's (`kinds.ts`), loaded as
 // modules on a host with a SQLite store in a file of its own (the differential test's reference reads it directly)
-// and the in-memory telemetry adapter (counted work); `reload` renews a plugin's facet object, as after an edit, and
+// and the in-memory telemetry adapter (counted work), or none (a bench measuring memory and time without the recorder's
+// records); `reload` renews a plugin's facet object, as after an edit, and
 // `rows` reads a table of the things store from the file, as the tests check what is on disk.
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -33,7 +34,7 @@ import {
 	str,
 } from "@earendil-works/p3/v1";
 import { ServerRuntime } from "@earendil-works/p3/v1/server";
-import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
+import { InMemoryTelemetryContext, NOOP_TELEMETRY_CONTEXT } from "@earendil-works/pi-telemetry";
 import { SignIns } from "../../sign-in/contract.ts";
 import thingsServer from "../server.ts";
 import { BOARD } from "./kinds.ts";
@@ -59,11 +60,13 @@ export const RUNTIME: PluginFacet<P3Principal> = {
 /** A running test host. */
 export type World = {
 	readonly host: Host<P3Principal>;
+	/** The host's store, for runtime stubs that expose plugin maintenance. */
+	readonly store: ChordStore;
 	/** The store's SQLite file. */
 	readonly path: string;
 	/** What the host reported. */
 	readonly errors: readonly HostError[];
-	/** The sum of metric `name` so far (`things.access.reads`, `chord.query.runs`, ...). */
+	/** The sum of metric `name` so far (`things.access.reads`, `chord.query.runs`, ...); a host without the recorder throws. */
 	count(name: string): number;
 	/** Every row of the things store's table `table` (`grants`, `pending`, ...) as the file has it now. */
 	rows(table: string): Record<string, SQLOutputValue>[];
@@ -73,41 +76,69 @@ export type World = {
 };
 
 /**
+ * How a test host records telemetry: every measurement in memory (counted work), or not at all (a bench's memory and
+ * timing passes: the recorder keeps one record per counter add).
+ */
+export type Recording = "recorded" | "none";
+
+/**
+ * Where a test host's store lives (`at`: the file of a store an older version wrote, which the caller removes; else a
+ * file of its own) and how it records telemetry (`recorded` unless said).
+ */
+export type WorldOptions = {
+	readonly at?: string;
+	readonly recording?: Recording;
+	/** The base's runtime values the plugins under test read, served with the host's store; else the machine only. */
+	readonly runtime?: Omit<ServerRuntime, "store">;
+};
+
+/**
  * A host at `Server()` with the things plugin, the base's runtime (`RUNTIME`, unless `more` brings one), the test kind
- * and `more` loaded, on a store in a file of its own, or in the file at `at` (a store an older version wrote: the
- * caller removes it).
+ * and `more` loaded, on its store (`options.at`), recording as `options.recording` says.
  */
 export async function world(
 	context: Context,
 	more: readonly PluginFacet<P3Principal>[] = [],
-	at?: string,
+	{ at, recording = "recorded", runtime }: WorldOptions = {},
 ): Promise<World> {
 	const dir = await mkdtemp(join(tmpdir(), "p3-things-"));
 	const path = at ?? join(dir, "store.sqlite");
 	const store: ChordStore = await openStore(sqliteBackend(await openNodeSqliteDatabase(path)), context);
-	const telemetry = new InMemoryTelemetryContext();
+	const recorder = recording === "recorded" ? new InMemoryTelemetryContext() : undefined;
 	const errors: HostError[] = [];
 	const host = createHost<P3Principal>({
 		address: Server(),
 		principal: { kind: "server" },
 		store,
-		telemetry,
+		telemetry: recorder ?? NOOP_TELEMETRY_CONTEXT,
 		readyTimeout: 5000,
 		onError: (error) => errors.push(error),
 	});
-	const base = more.some(({ name }) => name === RUNTIME.name) ? [] : [RUNTIME];
+	const ours =
+		runtime === undefined
+			? RUNTIME
+			: {
+					name: RUNTIME.name,
+					facet: defineFacet((facetHost) =>
+						facetHost.serve(ServerRuntime, { compose: () => ({ ...runtime, store }) }),
+					),
+				};
+	const base = more.some(({ name }) => name === RUNTIME.name) ? [] : [ours];
 	let facets: readonly PluginFacet<P3Principal>[] = [THINGS, ...base, BOARD, ...more];
 	const loaded = await host.load(facets, context);
 	if (loaded.failed.length > 0) throw new Error("world: plugins failed", { cause: loaded.failed[0]!.error });
 	return {
 		host,
+		store,
 		path,
 		errors,
-		count: (name) =>
-			telemetry
+		count: (name) => {
+			if (recorder === undefined) throw new Error("world: a host without the recorder counts nothing");
+			return recorder
 				.getMetrics()
 				.filter((metric) => metric.name === name)
-				.reduce((sum, metric) => sum + metric.value, 0),
+				.reduce((sum, metric) => sum + metric.value, 0);
+		},
 		rows: (table) => storedRows(path, table),
 		reload: async (name, ctx, facet) => {
 			facets = facets.map((plugin) =>

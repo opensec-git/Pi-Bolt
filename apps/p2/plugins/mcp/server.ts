@@ -11,7 +11,7 @@ import {
 	type Ctx,
 	contribute,
 	defineFacet,
-	defineTypedState,
+	defineTypedDocument,
 	deriveTyped,
 	type Facet,
 	type Factory,
@@ -44,7 +44,7 @@ import { EnvManagers, EnvService } from "../envs/contract.ts";
 import { Catalog, type Session, SessionLocks } from "../sessions/contract.ts";
 import { type Child, ChildStore } from "../subagents/contract.ts";
 import { type OwnerConfig, OwnerConfigFile, type OwnerConfigState, type OwnerServer } from "./config.ts";
-import { type Instance, InstanceSchema, MCP_OWNER, MCP_WORKER, Mcp, McpManager, type ProjectFile } from "./contract.ts";
+import { type Instance, InstanceSchema, Mcp, McpManager, type ProjectFile } from "./contract.ts";
 import { McpCredentials } from "./credentials.ts";
 import type { ConnectEnv } from "./environments.ts";
 import { type ClientInfo, Instances, RECONNECT } from "./instances.ts";
@@ -87,14 +87,14 @@ export function mcpServerFacet(viewLingerMs: number, connector: EnvConnector): F
 		host.serve(McpManager, managerFactory(connector));
 		host.serve(Mcp, view, {
 			linger: viewLingerMs,
-			admit: grantBy((principal) => (isOwner(principal) ? MCP_OWNER : isWorker(principal) ? MCP_WORKER : [])),
+			admit: grantBy((principal) => (isOwner(principal) ? ["owner"] : isWorker(principal) ? ["worker"] : [])),
 		});
 		contribute(host, "p2.mcp-routes", signInRoutes);
 	});
 }
 
 /** The leases of session workers; kept across a reload of the plugin, so the new supervisor starts what they use. */
-const Leased = defineTypedState("p2.mcp.leases", {
+const Leased = defineTypedDocument("p2.mcp.leases", {
 	schema: obj({
 		leases: arr(
 			obj({
@@ -119,7 +119,7 @@ const Leased = defineTypedState("p2.mcp.leases", {
  * last read validly (a new reader may first see a save caught half-way) and the instances as last listed (their tools
  * stay listed until their servers answer again).
  */
-const Memento = defineTypedState("p2.mcp.memento", {
+const Memento = defineTypedDocument("p2.mcp.memento", {
 	schema: obj({ servers: unsafe<OwnerServer[]>(unknown()), errors: arr(str()), instances: arr(InstanceSchema) }),
 	version: 1,
 	initial: () => ({ servers: [], errors: [], instances: [] }),
@@ -139,8 +139,8 @@ function managerFactory(connector: EnvConnector): Factory<typeof McpManager> {
 			workEnvironments(sessions, children),
 		);
 		const locks = self.get(SessionLocks, {});
-		const leased = self.state(Leased);
-		const memento = self.state(Memento);
+		const leased = self.document(Leased);
+		const memento = self.document(Memento);
 		const placed = placements();
 		const connect = connector(self);
 		const file = self.open(

@@ -188,14 +188,15 @@ function fdWalkArgs(baseDir: string, query: string, maxResults: number, maxDepth
 	}
 
 	if (query) {
-		args.push(buildFdPathQuery(query));
+		args.push("--", buildFdPathQuery(query));
 	}
 	return args;
 }
 
 /** The entry for one line of fd's output, or undefined for a path inside .git. */
 function parseFdLine(line: string): FdEntry | undefined {
-	const displayLine = toDisplayPath(line);
+	// fd prefixes paths that start with "-" with "./" (e.g. "./-config.ts") so they are not read as options.
+	const displayLine = toDisplayPath(line).replace(/^\.\//, "");
 	const hasTrailingSeparator = displayLine.endsWith("/");
 	const normalizedPath = hasTrailingSeparator ? displayLine.slice(0, -1) : displayLine;
 	if (normalizedPath === ".git" || normalizedPath.startsWith(".git/") || normalizedPath.includes("/.git/")) {

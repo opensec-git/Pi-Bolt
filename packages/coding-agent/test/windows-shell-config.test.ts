@@ -153,6 +153,10 @@ describe("Windows bash command transport", () => {
 		// (Pi-Bolt takes the WSL Store alias for WSL's launcher, which reads the command from stdin.)
 		["C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe", "stdin"],
 		["C:\\Users\\me\\AppData\\Local\\Other\\WindowsApps\\bash.exe", undefined],
+		[
+			"C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc\\bash.exe",
+			undefined,
+		],
 		["C:\\Program Files\\Git\\usr\\bin\\dash.exe", undefined],
 		// (Not pwsh.exe: Pi-Bolt refuses PowerShell and cmd.exe for shellPath.)
 		["C:\\msys64\\usr\\bin\\zsh.exe", undefined],
@@ -189,6 +193,13 @@ describe("Windows bash command transport", () => {
 	it.skipIf(!existsSync(hostBash))("runs newline-separated commands without spaces in full", async () => {
 		// Split at the newline, `bash -c true` would run with `$0` set to `false` and exit 0.
 		expect(await runCommand("true\nfalse")).toEqual({ exitCode: 1, output: "" });
+	});
+
+	it.skipIf(!existsSync(hostBash))("runs commands that start with a dash as commands", async () => {
+		const result = await runCommand("--");
+
+		expect(result.exitCode).toBe(127);
+		expect(result.output).toContain("--: command not found");
 	});
 
 	it.skipIf(!existsSync(hostBash))("keeps argv command semantics for status, stdin and exit", async () => {

@@ -7,7 +7,19 @@
 // did not make. A Files hidden below is not there. A held Files loses Browse in the flush in which it is withheld.
 
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	lstat,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -71,7 +83,8 @@ beforeEach(async () => {
 	machine = await seeded(await t.host.get(OneThing, { kind: MACHINE_KIND }, context), context);
 	// Who may lets everyone in Pi browse, as the owner would: the kind gives nobody anything ("the defaults").
 	await grant(pi, files, { kind: "everyone" }, ["browse"]);
-	root = await mkdtemp(join(tmpdir(), "p3-files-test-"));
+	// A real path, as Files answers paths (on macOS the temporary folder is behind a link).
+	root = await realpath(await mkdtemp(join(tmpdir(), "p3-files-test-")));
 	await mkdir(join(root, "src"));
 	await writeFile(join(root, "src", "main.ts"), "console.log(1);\n");
 	await writeFile(join(root, "README.md"), "# hello\n");
@@ -155,7 +168,12 @@ function deadline<T>(promise: Promise<T>, ms = 5000): Promise<T> {
 describe("Files and its ticks", () => {
 	it("is made in Pi once; Browse, as Who may gives it, gives what it names; people only", async () => {
 		const ann = await person("Ann");
-		assert.deepEqual(await holding(ann, pi, async (f) => [...f.granted].sort()), ["entries", "open", "search"]);
+		assert.deepEqual(await holding(ann, pi, async (f) => [...f.granted].sort()), [
+			"browse",
+			"entries",
+			"open",
+			"search",
+		]);
 		assert.equal(
 			await seeded(await t.host.get(OneThing, { kind: FilesKind.name }, context), context),
 			files,
@@ -218,7 +236,7 @@ describe("the owner, guests and the one thing (slice 1's rules)", () => {
 		await grant(pi, files, { kind: "everyone" }, ["browse"], false);
 		const olga: Person = { kind: "person", id, name: "Olga" };
 		assert.deepEqual(await holding(olga, pi, async (f) => [...f.granted].sort()), [
-			...[...FILES_BROWSES, ...FILES_EDITS].sort(),
+			...[...FILES_BROWSES, ...FILES_EDITS, "browse", "edit"].sort(),
 		]);
 	});
 
@@ -260,7 +278,7 @@ describe("the owner, guests and the one thing (slice 1's rules)", () => {
 			context,
 			{ principal: ann },
 		);
-		assert.deepEqual(granted, [...FILES_BROWSES].sort());
+		assert.deepEqual(granted, [...FILES_BROWSES, "browse"].sort());
 	});
 });
 
@@ -284,7 +302,7 @@ describe("where a call may reach", () => {
 		const leo = await person("Leo");
 		await grant(pi, machine, { kind: "person", person: leo.id }, [OPEN], false);
 		await holding(leo, pi, async (f, ctx) => {
-			assert.deepEqual([...f.granted].sort(), ["entries", "open", "search"]);
+			assert.deepEqual([...f.granted].sort(), ["browse", "entries", "open", "search"]);
 			await refused(f.entries!({ machine, path: root }, ctx), "forbidden", "notHere");
 			await refused(f.open!({ machine, path: join(root, "README.md") }, ctx), "forbidden", "notHere");
 		});

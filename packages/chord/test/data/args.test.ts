@@ -5,7 +5,6 @@ import {
 	arr,
 	bytes,
 	evolve,
-	grantable,
 	int,
 	local,
 	method,
@@ -27,10 +26,11 @@ const NotesV1 = remote("notes", {
 	hostAddress: () => Server(),
 	state: { notes: arr(Note) },
 	methods: {
-		add: grantable(method(Note, str())),
-		clear: grantable(method()),
-		attach: grantable(method(obj({ data: bytes({ max: 4 }) }))),
+		add: method(Note, str()),
+		clear: method(),
+		attach: method(obj({ data: bytes({ max: 4 }) })),
 	},
+	ticks: { owner: { gives: ["add", "clear", "attach"] } },
 });
 const NotesV2 = evolve(NotesV1, (e) => e.args("add", NoteV2).result("add", int()));
 const NotesV3 = evolve(NotesV2, (e) => e.removeMethod("attach"));
@@ -63,6 +63,15 @@ describe("bindProvider", () => {
 			{ version: 2, fingerprint: NotesV2.fingerprint },
 		]);
 		expect(() => bindProvider(NotesV3, { 1: {} } as never)).toThrow("notes accepts[1].methods.add: missing mapping");
+	});
+
+	it("records whether a mapping replaces a method: its objects keep their members only then", () => {
+		expect(provider.replaces).toBe(true);
+		const mapped = bindProvider(NotesV3, {
+			1: { methods: { add: { args: toV2, result: resultToOld }, attach: "refuse" } },
+		});
+		expect(mapped.replaces).toBe(false);
+		expect(bindProvider(NotesV1, {}).replaces).toBe(false);
 	});
 
 	it("compiles nothing and calls no mapping", async () => {
@@ -209,9 +218,9 @@ describe("checkArgs", () => {
 		expect(counts).toEqual({ walks: 0, validations: 1, compilations: 0 });
 	});
 
-	it("types a call replacement's arguments as values", () => {
+	it("types a call replacement's arguments as values, its current members as the provider's own", () => {
 		expectTypeOf<Extract<CheckedArgs<typeof NotesV3, "attach">, { kind: "call" }>["call"]>().toEqualTypeOf<
-			(args: Value, context: Context) => Promise<Value>
+			(args: Value, context: Context, current: unknown) => Promise<Value>
 		>();
 	});
 });

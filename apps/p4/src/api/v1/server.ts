@@ -1,0 +1,365 @@
+// p4's API v1 for server facets (`@earendil-works/p4/v1/server`): Chord's HTTP surface, the registries the base
+// serves, what a runner needs (the worker's control messages, Chord's process locks), the contract the route to session
+// workers holds (`SessionAgent`), the token helpers sign-ins use, and `/v1`'s `checkValue` again and `isJsonValue`
+// (a plugin's own trust boundary).
+// The built-in plugins' server contracts (target-api.md §2): the things layer's (`thingServer`, `workspaceServer` and
+// their hooks' types, the things a workspace kind is made with and its requirements among them, `Things`, `People`,
+// `OneThing`, `makeThing`, `callerOf`, `callerOfPrincipal`, `givesTo`, `abortWhenLost`, the owner check `OwnerAccess`
+// and `admitOwner`) and the environments plugin's machine rule (`machineTick`, `machineAvailable`, `checkMachine`);
+// later items add theirs.
+
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+	type Address,
+	type ChordStore,
+	defineRegistry,
+	type FollowAttach,
+	type Host,
+	type Link,
+	type LoadReport,
+	type ReloadReport,
+	type RouteHandle,
+} from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import type { HttpRequest, ListenAddress } from "@earendil-works/chord/http";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { PluginScript, RolloutHost, RolloutResult } from "@earendil-works/chord/plugins";
+import type {
+	ApplyRecord,
+	BaseComparison,
+	HostFailures,
+	PluginMarks,
+	PluginRow,
+	ProblemRow,
+} from "../../../plugins/control/contract.ts";
+import type { P4Principal } from "../../app.ts";
+import type { Session } from "./index.ts";
+
+export * from "@earendil-works/chord/http";
+// Whether a value is strict JSON (finite numbers, plain objects and arrays, no cycles): stored by a JSON column as is.
+export { isJsonValue } from "@earendil-works/chord/json";
+export type { PluginScript, RolloutHost, RolloutResult, RolloutStep } from "@earendil-works/chord/plugins";
+// Chord's sync layer, for the backup plugin's server facet: targets and the relay.
+export {
+	FileSystemSyncRemote,
+	type JsonObject,
+	type PutBatchResult,
+	type SessionSyncStore,
+	SYNC_PROTOCOL,
+	type SyncBody,
+} from "@earendil-works/chord/sync";
+export {
+	/** Removes a lock file a killed holder left (macOS, the BSDs); only the one starter of the lock's holders calls it. */
+	clearStaleLock,
+	/** Takes the lock of a name (a session's), owned by the kernel for the holder's life; waits while another holds it. */
+	processLock,
+} from "@earendil-works/chord/workers/child";
+// pi-ai's models and its built-in providers, for the providers plugin's server facet: a model provider's request auth
+// (`createModels` over its own credential, `ModelsError` naming a failure by its code) and the providers its built-in
+// kinds sign in with, each loaded at its first use (`loadProvider`: the server holds only the providers in use).
+export { createModels, ModelsError } from "@earendil-works/pi-ai";
+export {
+	checkMachine,
+	type MachineAnswer,
+	machineAvailable,
+	machineTick,
+} from "../../../plugins/environments/contract.server.ts";
+// The providers plugin's model definitions by kind: where a model provider kind defines its models (target §7).
+export { type ModelDefinitionSource, ModelDefinitions } from "../../../plugins/providers/contract.server.ts";
+export {
+	SignInFlow,
+	type SignInProvider,
+	SignInProviders,
+	type SignInRoute,
+	SignIns,
+} from "../../../plugins/sign-in/contract.server.ts";
+export { callerOf, callerOfPrincipal } from "../../../plugins/things/callers.ts";
+export {
+	abortWhenLost,
+	givesTo,
+	OneThing,
+	OwnerAccess,
+	People,
+	Things,
+} from "../../../plugins/things/contract.server.ts";
+export { AGENTS } from "../../../plugins/things/contract.ts";
+export type {
+	ServerHooks,
+	WorkspaceHooks,
+	WorkspaceMade,
+	WorkspaceMaking,
+	WorkspaceMakingAnswer,
+	WorkspaceThing,
+} from "../../../plugins/things/hooks.ts";
+export { serveMarks } from "../../../plugins/things/my-marks.ts";
+export { admitOwner } from "../../../plugins/things/owner-access.ts";
+export type { Requirement } from "../../../plugins/things/requires.ts";
+export { serveSelections } from "../../../plugins/things/selection-list.ts";
+export { type InterfaceHolder, thingAs } from "../../../plugins/things/thing-as.ts";
+export { thingInterface } from "../../../plugins/things/thing-interface.ts";
+export {
+	type ThingAccepts,
+	type ThingImplementArgs,
+	type ThingImplementation,
+	thingServer,
+	workspaceServer,
+} from "../../../plugins/things/thing-server.ts";
+export { makeThing, makeWorkspace, setRowFacts } from "../../../plugins/things/things-object.ts";
+export { callerKey } from "../../app.ts";
+// `/v1`'s, here too: a server facet checks its own trust boundaries with it, as every host does.
+export { checkValue } from "./check-value.ts";
+export * from "./control.ts";
+export { loadProvider } from "./providers.ts";
+export { SessionAgent } from "./session-agent.ts";
+
+/** The server's process values, for plugins: what only the base has. */
+export type ServerRuntime = {
+	/** The Pi's data directory (a real path, private). */
+	readonly dataDir: string;
+	/**
+	 * Where sessions work when they name no folder, outside the data directory: each Pi in `<workRoot>/<Pi's id>`, a
+	 * folder per session there, so Pis on one machine never share one.
+	 */
+	readonly workRoot: string;
+	/**
+	 * The machine the server runs on: its OS user's name and its host name (what the owner and this device are first
+	 * named).
+	 */
+	readonly machine: { readonly user: string; readonly hostname: string };
+	readonly host: Host<P4Principal>;
+	readonly store: ChordStore;
+	/**
+	 * The route to session workers: `retry`, `recover` and `suspend` an address. A `retry` or `recover` asked while the
+	 * route has not settled the address's start (it resolves it, or holds a link not yet past its handshake) is held
+	 * against that start (a `retry` lifts a stop at once too): it runs once, as a `recover`, if the start fails, and a
+	 * live open link drops it.
+	 */
+	readonly sessions: RouteHandle<typeof Session>;
+	/** How a session's worker process starts: its entry module and Node flags. */
+	readonly worker: { readonly entry: string; readonly execArgv: readonly string[] };
+	/** How long a worker idles before it stops itself. */
+	readonly workerIdleMs: number;
+	/** The worker plugins' current scripts: what a worker starts with, and what a reload ships. */
+	workerScripts(context: Context): Promise<readonly PluginScript[]>;
+	/** Where the server listens, once it does. */
+	listening(): ListenAddress | undefined;
+	/**
+	 * The base's one apply path (the control plugin's `apply` command and `control.plugins`' `apply()`): builds the
+	 * changed plugins and rolls them out (the server, the running workers through the runner's step, then the page),
+	 * records the outcome and answers both (`ApplyResult`: Chord's rollout, the base files changed since the start,
+	 * `restartNeeded`, which `p4 restart` applies, whether every base was compared, and the record). It first waits for
+	 * the bases' records (a release records none), bounded by `context` and the server's close. Applies run one at a
+	 * time: a call waits for the previous one; one whose context aborts before its rollout's first step builds or rolls
+	 * out nothing, and one aborted later stops waiting while its rollout runs to its end and is recorded.
+	 */
+	apply(context: Context): Promise<ApplyResult>;
+	/** The base's live view of plugins, for the control plugin's `control.plugins` (target §21). */
+	readonly plugins: PluginsView;
+	/**
+	 * A runner's report of session `session`'s worker: its `ready` report, each reload's or skip's, and its exit, in
+	 * that order for each worker (what `control.plugins`' `failures` shows of each running worker). Reports of two
+	 * workers of one session may arrive in any order: the worker numbers (`WorkerIncarnation`) tell the current one. A
+	 * wrap that runs workers elsewhere reports its own the same way.
+	 */
+	workerReported(session: string, report: WorkerPluginsReport): void;
+	/** Stops the server, as `SIGTERM` does (the control plugin's command `stop`). */
+	stop(): void;
+	/**
+	 * Closes every open link of sign-in `signIn` (the base records each signed-in person's link under its
+	 * sign-in before any hook sees it): the sign-in plugin calls it after deleting the sign-in's row.
+	 */
+	closeLinks(signIn: string): void;
+};
+
+/**
+ * The base's live view of plugins: each value as the `self.follow` source of a member of `control.plugins` (the base
+ * keeps it and gives each observer every new one), and the start of the bases' recording.
+ */
+export type PluginsView = {
+	/** The plugins' marks (Chord's `Plugins.state`), followed through a watch: following them reads nothing. */
+	readonly marks: FollowAttach<PluginMarks>;
+	/** The last discovery's plugins and problems, as rows: a new value only when a row changed. */
+	readonly discovery: FollowAttach<DiscoveryRows>;
+	/** Each host that runs, with its plugins failing there now. */
+	readonly failures: FollowAttach<HostFailures[]>;
+	/** The last settled apply (`null` until the first), the record `apply` answers. */
+	readonly lastApply: FollowAttach<ApplyRecord | null>;
+	/**
+	 * Starts recording the bases now, if nothing started it (no wait): the marks' `base` names a base edit from then on,
+	 * before any apply; a release records nothing.
+	 */
+	recordBases(): void;
+};
+
+/**
+ * An apply's result: the rollout as Chord gave it (each host's report, the errors), the base files changed since the
+ * start (`restartNeeded`, sorted: the page's, the workers' and the server's base; a restart applies them), whether
+ * every base was compared, and the apply's record (`control.plugins`' `lastApply`, what `p4 apply` prints).
+ */
+export type ApplyResult = RolloutResult & {
+	readonly restartNeeded: readonly string[];
+	readonly comparison: BaseComparison;
+	readonly record: ApplyRecord;
+};
+
+/** The last discovery as `control.plugins` shows it: each plugin and each problem, as rows. */
+export type DiscoveryRows = { plugins: PluginRow[]; problems: ProblemRow[] };
+
+/**
+ * One worker of a session, as its runner reports it: the server process's monotonic clock (`performance.now()`) when
+ * the runner started it, taken on the server (a wrap that runs workers elsewhere takes it in its own `start`, which runs
+ * on the server). A session runs one worker at a time, so the numbers of one session's workers rise strictly with each
+ * start, across runners and wraps. The base keeps beside each running worker's entry the highest number it saw: a report
+ * of a lower one (a late report of a worker that crashed or was replaced, its `ready` included) is dropped, and the exit
+ * of the current number removes the entry and the number with it. A dead worker's late `ready` arriving after its
+ * successor also exited is shown again, but only until its own `exited`, which follows it (one worker's reports keep
+ * their order) and removes it: nothing stays behind.
+ */
+export type WorkerIncarnation = number;
+
+/**
+ * What a runner reports of one session's worker, each report naming the number of the worker that made it:
+ * its start's report (`ready`), each reload's report, a skip of a reload because it already runs the set (`runs`:
+ * nothing fails there), or its exit. Every report but the exit is the worker's complete list of failing plugins.
+ */
+export type WorkerPluginsReport =
+	| { readonly kind: "ready"; readonly incarnation: WorkerIncarnation; readonly report: LoadReport }
+	| { readonly kind: "reloaded"; readonly incarnation: WorkerIncarnation; readonly report: ReloadReport }
+	| { readonly kind: "runs"; readonly incarnation: WorkerIncarnation }
+	| { readonly kind: "exited"; readonly incarnation: WorkerIncarnation };
+
+/** The server's process values (`ServerRuntime`), served by the base. */
+export const ServerRuntime = defineRegistry<never, ServerRuntime>("p4.server-runtime", { version: 1 });
+
+/**
+ * A started session worker as the route gets it: the link to its host, and what to do when the route does not take that
+ * link. `refused` is called, right before the route closes the link, when the session is still suspended when the start
+ * returns (a stop asked while it started: `sessions.suspend`, not lifted since) or the server is closing; never for a
+ * link the route took. The runner stops that worker as a stop, never a crash. It must not throw. A bare close of the
+ * link is no refusal (the heartbeat closes links too).
+ */
+export type StartedWorker = {
+	readonly link: Link;
+	refused(): void;
+};
+
+/** How a session's worker runs: started for the route, and the workers step of an apply, which ships reloads to it. */
+export type WorkerRunner = {
+	/**
+	 * Starts the worker of `address` (after its previous one exited) and gives the link to its host, with what to do when
+	 * the route refuses it (`StartedWorker`).
+	 */
+	start(address: Address<typeof Session>, context: Context): Promise<StartedWorker>;
+	/** Stops the worker of session `id`, if one runs; resolves once it exited. */
+	stop(id: string): Promise<void>;
+	/** Clears session `id`'s failure: it starts again on its next hold (now, when held). */
+	retry(id: string): void;
+	/**
+	 * Stops session `id`'s worker, if one runs, and deletes what its workers keep here (their directory): the session
+	 * is gone. Resolves once it is deleted; a failure rejects, and the caller tries again. An id that names no session
+	 * (empty, a path) is refused (`invalid`) before anything stops or is deleted.
+	 */
+	remove(id: string): Promise<void>;
+	/**
+	 * The ids of the sessions whose workers keep something here (a directory each, named by a session id): what a sweep
+	 * of sessions gone reads.
+	 */
+	stored(): Promise<readonly string[]>;
+	/** What runs: each session's worker by id, `running` or `failed` with the reason. */
+	state(): Readonly<Record<string, WorkerState>>;
+	/**
+	 * The process ids of every worker process it started that has not exited yet (starting, running, stopping, one that
+	 * said it leaves), also while it closes: what `p4 stop` kills when the server does not stop.
+	 */
+	pids(): readonly number[];
+	/**
+	 * The workers step of an apply (the base names it and runs it after the server step): ships the current worker
+	 * scripts to every worker that does not run them, each host's result listed.
+	 */
+	reload(context: Context): Promise<{ readonly hosts: readonly RolloutHost[] }>;
+};
+
+/**
+ * A session worker as its runner sees it. A starting one `waiting` for `"lock"` has not said yet that it holds its
+ * session's lock: the session's previous worker may still run.
+ */
+export type WorkerState =
+	| { readonly status: "starting"; readonly pid: number; readonly waiting?: "lock" }
+	| { readonly status: "running" | "stopping"; readonly pid: number }
+	| { readonly status: "failed"; readonly reason: string };
+
+/**
+ * The one runner (the runner plugin's): the base composes the wraps (`WorkerRunnerWraps`) over it. A second
+ * contribution is a misconfiguration: reported as a conflict naming both plugins, and not used (the first by plugin
+ * name is). To change how workers run, contribute a wrap, never a second runner.
+ */
+export const WorkerRunners = defineRegistry<WorkerRunner, WorkerRunner | undefined>("p4.worker-runners", {
+	version: 1,
+});
+
+/**
+ * A change of how session workers run: given the runner beneath it (the one runner, or it with the wraps before this
+ * one), the runner the base uses instead. The base composes it again only when the runner or a wrap changes (a reload
+ * of the runner plugin, an apply): what a wrap keeps (the workers it runs elsewhere) lives in its contributing object,
+ * not in the runner it returns. A wrap that runs some sessions elsewhere answers `pids()` for its own workers plus
+ * `inner.pids()`, and `state()` for both, and reports its own workers' plugins through `ServerRuntime.workerReported` as
+ * the runner does, each worker numbered in its `start` (`WorkerIncarnation`). A wrap that adapts the link its inner
+ * runner's start gives keeps that start's `refused`, called on the inner `StartedWorker`
+ * (`refused: () => started.refused()`).
+ */
+export type WorkerRunnerWrap = (inner: WorkerRunner) => WorkerRunner;
+
+/**
+ * The wraps of the one runner, in plugin order: the first wraps the runner, the next wraps that. The route, the
+ * status's pids (`p4 stop`) and the apply's workers step use the composed runner.
+ */
+export const WorkerRunnerWraps = defineRegistry<WorkerRunnerWrap, readonly WorkerRunnerWrap[]>(
+	"p4.worker-runner-wraps",
+	{ version: 1 },
+);
+
+/**
+ * A hook on each `/chord` link the HTTP component accepts, and on each plugin socket whose handler calls it (the
+ * terminals' attach socket): `close` ends the link; the hook returns what to call once the link closed (the sign-in
+ * plugin closes the links of a sign-in that ends).
+ */
+export type LinkOpenedHook = (request: HttpRequest, close: () => void) => (() => void) | undefined;
+
+/** The hooks on accepted links, every contribution called. */
+export const LinkOpened = defineRegistry<LinkOpenedHook, LinkOpenedHook>("p4.link-opened", { version: 1 });
+
+/**
+ * A command the owner's `p4` runs on the server over the data directory's socket (`server.sock`: the control plugin's
+ * `stop` and `apply`, the sign-in plugin's `owner-link`). Only the owner's OS user can reach that socket (the directory
+ * is private; POSIX only, Windows: ERNDL-1059): a command runs for the owner, without a sign-in, for every process of
+ * that user (an agent's tools included). Its answer is sent as JSON.
+ */
+export type ServerCommand = { readonly name: string; run(context: Context): Promise<JsonValue> };
+
+/** The server's commands by name: the first contribution of a name by plugin name; a second is reported. */
+export const ServerCommands = defineRegistry<ServerCommand, ReadonlyMap<string, ServerCommand>>("p4.server-commands", {
+	version: 1,
+});
+
+/**
+ * The control plugin's answer to the command `apply`: the apply's record and the lines `p4 apply` prints as they are.
+ * JSON as it crosses the data directory's socket.
+ */
+export type ApplyAnswer = ApplyRecord & { lines: string[] };
+
+/** A fresh random token of `bytes` bytes, base64url. */
+export function newToken(bytes = 32): string {
+	return randomBytes(bytes).toString("base64url");
+}
+
+/** The hash a token is kept as (SHA-256, hex): what leaks from a store is no credential. */
+export function hashToken(token: string): string {
+	return createHash("sha256").update(token).digest("hex");
+}
+
+/** Whether `token` hashes to `hash`, compared in constant time. */
+export function matchesHash(token: string, hash: string): boolean {
+	const given = Buffer.from(hashToken(token), "hex");
+	const kept = Buffer.from(hash, "hex");
+	return given.length === kept.length && timingSafeEqual(given, kept);
+}

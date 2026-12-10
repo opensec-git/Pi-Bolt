@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type ConversationView, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { CHAT_PARTICIPANT, Chat, type ModelMeta } from "../../plugins/chat/contract.ts";
+import { Chat, type ModelMeta } from "../../plugins/chat/contract.ts";
 import chatTui from "../../plugins/chat/tui.ts";
 import { Envs } from "../../plugins/envs/contract.ts";
 import envsTui from "../../plugins/envs/tui.ts";
-import { SESSIONS_OWNER, type Session, Sessions } from "../../plugins/sessions/contract.ts";
+import { type Session, Sessions } from "../../plugins/sessions/contract.ts";
 import sessionsTui, { SessionsSurface } from "../../plugins/sessions/tui.ts";
 import { joinPath, parseLocation } from "../../plugins/sessions/tui-location.ts";
 import statusTui from "../../plugins/status/tui.ts";
@@ -110,7 +110,7 @@ function stubs(calls: Calls, role: "owner" | "guest" = "owner") {
 					restore: () => {},
 				};
 			},
-			() => (role === "guest" ? ["sessions"] : SESSIONS_OWNER),
+			() => (role === "guest" ? ["guest"] : ["owner"]),
 		],
 		[
 			Envs,
@@ -119,6 +119,7 @@ function stubs(calls: Calls, role: "owner" | "guest" = "owner") {
 				return {
 					envs: self.state([{ name: "gpu", config: { type: "ssh", host: "gpu.example" }, sessions: 0 }]),
 					failure: self.state(null),
+					machines: self.state({ kind: "signedOut" }),
 					warm: () => {
 						record("warm", true);
 					},
@@ -171,7 +172,7 @@ function stubs(calls: Calls, role: "owner" | "guest" = "owner") {
 				abortShell: () => ({ aborted: false }),
 				dequeueOwn: () => ({ restored: [], skipped: 0 }),
 			}),
-			CHAT_PARTICIPANT,
+			["participant"],
 		],
 	];
 	return { server, worker, catalog: () => catalog };

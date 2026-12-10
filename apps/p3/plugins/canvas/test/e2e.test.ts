@@ -30,7 +30,7 @@ async function shows(canvas: Reference<typeof Canvas>, count: number, person: st
 			const last = rows.at(-1)?.author;
 			return rows.length === count && last?.kind === "person" && last.person === person;
 		},
-		within(`${count} shapes`, context, 10_000),
+		within(`${count} shapes`, context),
 	);
 }
 
@@ -44,7 +44,9 @@ describe("the canvas end to end", () => {
 		const board = { workspace: e.pi, thing };
 		const anns = await (await e.client(ann)).get(Canvas, board, context);
 		const bens = await (await e.client(ben)).get(Canvas, board, context);
-		assert.deepEqual([anns.name.value, [...anns.granted].sort()], ["Sketch", ["add", "remove"]]);
+		// Ben's page shows the shapes: it follows them for the whole test (ERNDL-1242: a `listOf` member runs while followed).
+		(await bens.shapes.watch(context)).start(async () => {});
+		assert.deepEqual([anns.name.value, [...anns.granted].sort()], ["Sketch", ["add", "draw", "remove"]]);
 		assert.deepEqual([bens.name.value, bens.add, bens.granted.size], ["Sketch", undefined, 0]);
 		const seen: Motion[] = [];
 		await bens.motion.on(({ value }) => seen.push(value), context);
@@ -54,16 +56,11 @@ describe("the canvas end to end", () => {
 		await eventually(
 			async () => seen.some(({ kind, who }) => kind === "point" && who.kind === "person" && who.name === "Ann"),
 			(found) => found,
-			10_000,
 		);
 		const applied = await e.reload("canvas", "@earendil-works/p3-canvas");
 		assert.equal(applied.stopped, undefined);
 		assert.deepEqual(restarted(applied, CanvasKind.name), { changed: ["@earendil-works/p3-canvas"], restarted: 2 });
-		await until(
-			anns.state,
-			(state) => state.kind === "live" && anns.add !== undefined,
-			within("Ann live", context, 10_000),
-		);
+		await until(anns.state, (state) => state.kind === "live" && anns.add !== undefined, within("Ann live", context));
 		await anns.add!({ shapes: [BOX] }, context);
 		await shows(bens, 2, ann.id);
 		// Ben's motion subscription delivers after the reload too.
@@ -72,7 +69,6 @@ describe("the canvas end to end", () => {
 		await eventually(
 			async () => seen.some((motion) => motion.kind === "point" && motion.x === 7),
 			(found) => found,
-			10_000,
 		);
 		assert.deepEqual(e.t.errors, []);
 	});

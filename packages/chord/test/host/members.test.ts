@@ -13,8 +13,9 @@ import {
 	str,
 } from "../../src/contracts/index.ts";
 import { NO_GRANTS } from "../../src/contracts/internal.ts";
-import { defineState } from "../../src/documents/index.ts";
-import { checkImplementation } from "../../src/host/members.ts";
+import { defineDocument } from "../../src/documents/index.ts";
+import { allow, createHost, defineFacet } from "../../src/host/index.ts";
+import { checkImplementation, grantedImplementation } from "../../src/host/members.ts";
 import { constant } from "../../src/state/index.ts";
 import { expectCollected, linked, loaded, rejection, Server, Session } from "../support.ts";
 
@@ -45,6 +46,61 @@ describe("the member check (Q14)", () => {
 	});
 });
 
+// Found by the review of round 2 (Astra; D183): a provider the types accepted failed its member check at activation.
+describe("a provider typed by its contract's ticks binds (D183)", () => {
+	it("returns a plain member's watchable for a tick without gives, a builder for one a tick gives", async () => {
+		const Plain = remote("app.plain", {
+			version: 1,
+			params: {},
+			hostAddress: () => Server(),
+			state: { photo: str() },
+			ticks: { show: { gives: undefined }, other: {} },
+		});
+		const Given = remote("app.given", {
+			version: 1,
+			params: {},
+			hostAddress: () => Server(),
+			state: { photo: str() },
+			ticks: { show: { gives: ["photo"] } },
+		});
+		const host = createHost({ address: Server(), principal: { kind: "server" }, onError: () => {} });
+		const facet = defineFacet((h) => {
+			h.serve(Plain, () => ({ photo: constant("plain") }), { admit: () => constant(allow({ granted: ["show"] })) });
+			h.serve(Given, () => ({ photo: () => constant("given") }), {
+				admit: () => constant(allow({ granted: ["show"] })),
+			});
+		});
+		expect((await host.load([{ name: "@test/photos", facet }], context)).failed).toEqual([]);
+		const [plain, given] = [await host.get(Plain, {}, context), await host.get(Given, {}, context)];
+		expect([plain.photo.value, given.photo?.value]).toEqual(["plain", "given"]);
+		plain.release();
+		given.release();
+		await host.close(context);
+	});
+});
+
+describe("what a remote factory's return exposes for a grant (grantedImplementation)", () => {
+	const Labeled = remote("app.labeled", {
+		version: 1,
+		params: {},
+		hostAddress: () => Server(),
+		methods: { toString: method(undefined, str()) },
+		ticks: { format: { gives: ["toString"] } },
+	});
+
+	it("has none of Object.prototype's members: one not granted reads undefined, also named toString", () => {
+		const fields = grantedImplementation(Labeled, { toString: async () => "label" }, NO_GRANTS);
+		expect(Object.hasOwn(fields as object, "toString")).toBe(false);
+		expect((fields as { readonly toString?: unknown }).toString).toBeUndefined();
+		const granted = grantedImplementation(
+			Labeled,
+			{ toString: async () => "label" },
+			new Set(["format", "toString"]),
+		);
+		expect(typeof (granted as { readonly toString?: unknown }).toString).toBe("function");
+	});
+});
+
 describe("a checked implementation's methods and state members (hot-path pass)", () => {
 	const Pair = local("app.pair", {
 		version: 1,
@@ -59,7 +115,7 @@ describe("a checked implementation's methods and state members (hot-path pass)",
 	});
 
 	it("are maps in the contract's order: get, has, size, keys, values, entries, forEach", () => {
-		const { state, methods } = checkImplementation(Pair, implementation(), undefined, NO_GRANTS);
+		const { state, methods } = checkImplementation(Pair, implementation(), undefined, [], undefined, NO_GRANTS);
 		expect([state.size, [...state.keys()], state.has("a"), state.has("go"), state.get("x")]).toEqual([
 			2,
 			["b", "a"],
@@ -81,7 +137,8 @@ describe("a checked implementation's methods and state members (hot-path pass)",
 	it("keep their contract's names for every object of the version, collected with the contract", async () => {
 		const refs = (() => {
 			const Short = local("app.short", { version: 1, params: {}, members: { a: int(), go: method() } });
-			const make = () => checkImplementation(Short, { a: constant(1), go: async () => null }, undefined, NO_GRANTS);
+			const make = () =>
+				checkImplementation(Short, { a: constant(1), go: async () => null }, undefined, [], undefined, NO_GRANTS);
 			const [first, second] = [make(), make()];
 			expect([[...first.methods.keys()], [...second.state.keys()]]).toEqual([["go"], ["a"]]);
 			return [new WeakRef(Short), new WeakRef(first.state)];
@@ -119,13 +176,13 @@ describe("a checked implementation's members after a kept editor changed them", 
 });
 
 describe("host-keyed keyed members", () => {
-	const Meta = defineState("meta", {
+	const Meta = defineDocument("meta", {
 		schema: obj({ title: str() }),
 		version: 1,
 		initial: () => ({ title: "" }),
 		keyed: Session,
 	});
-	const Plain = defineState("plain", {
+	const Plain = defineDocument("plain", {
 		schema: obj({ title: str() }),
 		version: 1,
 		initial: () => ({ title: "" }),
@@ -146,7 +203,7 @@ describe("host-keyed keyed members", () => {
 	it("are read by address through a reference, pinned by `at(address)` in another factory; strings refused", async () => {
 		const { host } = await loaded((facet) => {
 			facet.serve(Store, (_, self) => {
-				const meta = self.state(Meta);
+				const meta = self.document(Meta);
 				return {
 					meta,
 					set: async ({ id, title }, ctx) => {
@@ -180,7 +237,7 @@ describe("host-keyed keyed members", () => {
 
 	it("refuse a handle keyed otherwise", async () => {
 		const { host } = await loaded((facet) =>
-			facet.serve(Store, (_, self) => ({ meta: self.state(Plain) as never, set: async () => null })),
+			facet.serve(Store, (_, self) => ({ meta: self.document(Plain) as never, set: async () => null })),
 		);
 		expect(await rejection(host.get(Store, {}, context))).toMatchObject({
 			message: expect.stringContaining("meta: declared with addresses of session, implemented with string keys"),

@@ -13,16 +13,24 @@ import { LiveQuery } from "../store/live-query.ts";
 import type { ReadSite } from "../store/open-query.ts";
 import type { LiveShape } from "../store/shared-read.ts";
 import type { ChordStore } from "../store/store.ts";
+import type { WindowPages } from "../store/window.ts";
 import { type Blocked, type Parking, waitingOn } from "./dependencies.ts";
 import type { AnyHost } from "./host.ts";
-import { List, type ListMemory } from "./list.ts";
+import { List } from "./list.ts";
+import type { ListMemory } from "./list-lifecycle.ts";
 import { NamedQueryHandle } from "./named-query.ts";
+import { OrderedList } from "./ordered-list.ts";
+import { GivenOrdered, ReferenceOrdered } from "./ordered-member.ts";
+import { OrderedSource } from "./ordered-source.ts";
 import { type GivenArguments, GivenQuery, Reader } from "./query-reader.ts";
 import { LOADING } from "./ref-state.ts";
 import { resolveWatchable } from "./reference.ts";
 
 /** Every reader has a value: the shared answer. */
 const READY: Parking = { kind: "ready" };
+
+/** What a check its attempt gave up on ends with: nobody reads it (the attempt checks again). */
+const SUPERSEDED: Parking = { kind: "parked", shown: LOADING, firstPass: false, cause: undefined };
 
 /**
  * Opens each of `readers` in turn (slice 14 §3.2), named to `long` as `label` while its first run is awaited, as one
@@ -31,7 +39,8 @@ const READY: Parking = { kind: "ready" };
  * a read it waits on; or broken (its own code). Parked, it says why (`cause`), as a parked dependency does: an
  * admission parked on a read is its attempt's first check, which a reload's report waits for. A reader that is not
  * ready is followed by `wake` from then on: its next adoption (its table ready, a good run after a failed one)
- * checks again.
+ * checks again. A check whose `current` says it was given up on (its attempt's holders let go meanwhile) stops before
+ * the next reader.
  */
 export async function openReaders(
 	readers: readonly Reader[],
@@ -39,10 +48,13 @@ export async function openReaders(
 	long: Blocked,
 	label: string,
 	context: Context,
+	current?: () => boolean,
 ): Promise<Parking> {
 	for (const reader of readers) {
 		long.blockedBy({ label, state: "loading" });
 		const opened = await reader.open(context);
+		// A check its attempt gave up on meanwhile (`current`) installs no wake and opens no further reader.
+		if (current?.() === false) return SUPERSEDED;
 		if (opened.kind === "ready") continue;
 		reader.source.dependents.add(wake);
 		if (opened.kind === "loading") {
@@ -80,21 +92,70 @@ export function namedBuilders(label: string, builders: unknown): NamedBuilder[] 
 	});
 }
 
-/** The page size `{ first: n }` of a live query or a list: a positive integer (a bound is required). */
-export function firstOf(label: string, declaration: string, options: unknown): number {
-	const first: unknown = (options as { readonly first?: unknown } | undefined)?.first;
-	if (!Number.isSafeInteger(first) || (first as number) < 1) {
-		throw new Error(`${label}: self.${declaration}: { first: n } is required, a positive integer`);
-	}
-	return first as number;
+/** The page size `{ first: n }` of a live query: a positive integer (a bound is required). */
+export function firstOf(label: string, options: unknown): number {
+	const first = positiveFirst(options);
+	if (first === undefined) throw new Error(`${label}: self.liveQuery: { first: n } is required, a positive integer`);
+	return first;
 }
 
-/** Checks a list's name (non-empty, once per object: its bookmarks are kept by it) and remembers it in `listed`. */
+/** A whole list's pages: one, every row. */
+const WHOLE: WindowPages = { kind: "whole" };
+
+/**
+ * A list's pages: none given, the whole list (no end, no `more`); else `{ first: n }`, a positive integer.
+ * Options given without it are refused naming both forms.
+ */
+export function pagesOf(label: string, options: unknown): WindowPages {
+	if (options === undefined) return WHOLE;
+	const first = positiveFirst(options);
+	if (first === undefined) {
+		throw new Error(`${label}: self.list: { first: n } is a positive integer; omit the options for a whole list`);
+	}
+	return { kind: "pages", first };
+}
+
+/**
+ * `options.first` when it is a positive integer, else `undefined`: plugin code is bundled without type checks, so
+ * `options` may be anything (`null` included).
+ */
+function positiveFirst(options: unknown): number | undefined {
+	const first: unknown = (options as { readonly first?: unknown } | null | undefined)?.first;
+	return Number.isSafeInteger(first) && (first as number) >= 1 ? (first as number) : undefined;
+}
+
+/** Checks a list's name (non-empty, once per object: its end is kept by it) and remembers it in `listed`. */
 export function listName(label: string, name: unknown, listed: Set<string>): string {
 	if (typeof name !== "string" || name === "") throw new Error(`${label}: self.list: a list has a name`);
 	if (listed.has(name)) throw new Error(`${label}: list "${name}" is declared twice`);
 	listed.add(name);
 	return name;
+}
+
+/**
+ * What a list reads (declaration policy): a reference's ordered member (ERNDL-1317), or its one source
+ * `[[namedQuery, args]]` (lists over several sources are not built yet: `slices.md`, "Carry-over", slice 14). The
+ * object's own `self.ordered` source is refused (D232 6c): a list reads an ordered member through a reference.
+ */
+export function listSource(
+	label: string,
+	sources: unknown,
+):
+	| { readonly kind: "query"; readonly source: readonly [unknown, unknown] }
+	| {
+			readonly kind: "ordered";
+			readonly member: ReferenceOrdered;
+	  } {
+	if (sources instanceof ReferenceOrdered) return { kind: "ordered", member: sources };
+	if (sources instanceof OrderedSource) throw ownOrderedRefused(label);
+	return { kind: "query", source: oneSource(label, sources) };
+}
+
+/** The refusal of a list over its object's own ordered source (D232 6c). */
+export function ownOrderedRefused(label: string): Error {
+	return new Error(
+		`${label}: self.list reads a reference's ordered member, not this object's own self.ordered source`,
+	);
 }
 
 /**
@@ -104,7 +165,7 @@ export function listName(label: string, name: unknown, listed: Set<string>): str
 export function oneSource(label: string, sources: unknown): readonly [unknown, unknown] {
 	const source: unknown = Array.isArray(sources) && sources.length === 1 ? sources[0] : undefined;
 	if (!Array.isArray(source) || source.length !== 2) {
-		throw new Error(`${label}: self.list: one source, [[namedQuery, args]]`);
+		throw new Error(`${label}: self.list: a reference's ordered member, or one source, [[namedQuery, args]]`);
 	}
 	return [source[0], source[1]];
 }
@@ -134,6 +195,22 @@ export type ReaderSite = {
 	/** Tells the attempt, waiting on a reader, to open it again. */
 	wake(): void;
 };
+
+/**
+ * Where a list over an ordered member lives (ERNDL-1317): its host's batch, its object's label, its failure reports
+ * and its attempt's wake; no store (its rows are its source's).
+ */
+export type OrderedSite = Pick<ReaderSite, "label" | "report" | "wake"> & { readonly batch: Batch };
+
+/** Where the lists over ordered members `label` declares on `host` live. */
+export function orderedSite(host: AnyHost, label: string, wake: () => void): OrderedSite {
+	return {
+		batch: host.batch,
+		label,
+		report: (member, error) => host.report({ kind: "query_failed", object: label, query: member, error }),
+		wake,
+	};
+}
 
 /**
  * Where the readers `label` declares on `host` live (an attempt's, an admission's): a reader needs the host's store.
@@ -180,7 +257,7 @@ export function rowsReader(
 	args: unknown,
 	range: unknown,
 ): { readonly reader: Reader; readonly source: LiveQuery } {
-	const shape = { kind: "rows", range: { limit: firstOf(at.label, "liveQuery", range) }, present } as const;
+	const shape = { kind: "rows", range: { limit: firstOf(at.label, range) }, present } as const;
 	return liveReader(at, "liveQuery", query, args, shape);
 }
 
@@ -202,17 +279,39 @@ export function liveReader(
 	return { reader: new Reader(given, source, at.wake), source };
 }
 
-/** The reader of `self.list(name, [[query, args]], { first })`; `memory` is what the object keeps of the list. */
+/**
+ * The reader of `self.list(name, [[query, args]], { first })`; `memory` is what the object keeps of the list, which a
+ * pause forgets only while `serving` (its attempt is not sealed: a restart's successor reads it).
+ */
 export function listReader(
 	at: ReaderSite,
 	name: string,
 	source: readonly [unknown, unknown],
-	first: number,
-	memory: ListMemory,
+	pages: WindowPages,
+	memory: { memory: ListMemory },
+	serving: () => boolean,
 ): { readonly reader: Reader; readonly list: List } {
 	const given = givenQuery(at, `list "${name}"`, source[0], source[1]);
-	const list = new List(at.site, new ReaderOwner(at, given), first, memory);
+	const kept = { name, pages, memory, serving };
+	const list = new List(at.site, new ReaderOwner(at, given), given.handle, kept);
 	return { reader: new Reader(given, list, at.wake), list };
+}
+
+/**
+ * The reader of `self.list(name, ref.rows, { first })` over a reference's ordered member (ERNDL-1317); `memory` and
+ * `serving` as for `listReader`.
+ */
+export function orderedListReader(
+	at: OrderedSite,
+	name: string,
+	member: ReferenceOrdered,
+	pages: WindowPages,
+	memory: { memory: ListMemory },
+	serving: () => boolean,
+): { readonly reader: Reader<OrderedSource>; readonly list: OrderedList } {
+	const kept = { name, pages, memory, serving };
+	const list = new OrderedList(at.batch, new OrderedListOwner(at, member), member, kept);
+	return { reader: new Reader(new GivenOrdered(member), list, at.wake), list };
 }
 
 /**
@@ -225,6 +324,33 @@ function givenQuery(at: ReaderSite, declaration: string, query: unknown, args: u
 	const given: GivenArguments =
 		source === undefined ? { kind: "fixed", value: args as JsonValue } : { kind: "following", source };
 	return new GivenQuery(query, given, at.site.batch);
+}
+
+/**
+ * Who an ordered list belongs to: its object, reporting a failure of its path or a `project` that threw under the
+ * member's name, on a microtask once the failing call is applied.
+ */
+class OrderedListOwner implements FramedOwner {
+	readonly label: string;
+	readonly #at: OrderedSite;
+	readonly #member: ReferenceOrdered;
+
+	constructor(at: OrderedSite, member: ReferenceOrdered) {
+		this.label = at.label;
+		this.#at = at;
+		this.#member = member;
+	}
+
+	/**
+	 * Reports a failure of the list on a microtask, once the call that failed it is applied: a report's handler that
+	 * corrects the ordered source (the record a projection could not read dropped) makes a call of its own, applied
+	 * against what the failing one left, never in the middle of it.
+	 */
+	report(error: unknown): void {
+		// The member's label now: its binding names its target only while bound, and the report names the failing call's.
+		const query = this.#member.label;
+		queueMicrotask(() => this.#at.report(query, error));
+	}
 }
 
 /**

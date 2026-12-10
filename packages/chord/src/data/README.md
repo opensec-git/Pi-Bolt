@@ -27,7 +27,7 @@ try {
 - `broken(cause)`: thrown by an open to mark a bad configuration; `FailureCause` is what Chord reports.
 - `MessageData` (`{ namespace, key, params }`), `MessageParam` and `MessageSchema`: a message as data, rendered by
   each client in its language (`surfaces` builds and renders them); a denial carries one for the person
-  (`deny(reason, message)`, slice 15 §2). Declared in `contracts/message.ts` (a flag's label is one) and re-exported
+  (`deny(reason, message)`, slice 15 §2). Declared in `contracts/message.ts` (a tick's label is one) and re-exported
   here.
 - `new PluginError(code, message, details?)`: what a method throws to give its callers a code of its own. On one host
   callers get the thrown value itself; over a link only `code`, `message` and JSON `details` cross and the consumer
@@ -40,7 +40,9 @@ try {
   context)`: the same check of an address's params against its host kind's (`invalid/host_address`), and its key.
 - `bindProvider(contract, accepts)` once per registration, then `checkArgs(provider, method, raw, boundVersion,
   context)` per call. It returns `{ kind: "method", args, result? }` (current-shape arguments, and the result mapping
-  back to the caller's version) or `{ kind: "call", args, call }` (old arguments for the provider's replacement).
+  back to the caller's version) or `{ kind: "call", args, call }` (old arguments for the provider's replacement, which
+  its caller invokes as `call(args, context, current)` with the object's current members). The provider records
+  whether a mapping replaces a method (`replaces`), so only then do its objects keep those members.
   `Value` is JSON plus bytes.
 - `validatorFor(owner, context)`: the compiled validator of a Chord-owned schema, cached weakly by its owner;
   `check(validator, value, reason, context)` runs it (counted) and throws `invalid/<reason>` naming the path (a job's

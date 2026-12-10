@@ -64,7 +64,7 @@ describe("the kind", () => {
 			// The last link goes while Ann still holds the checklist; her add, in flight, reaches the store after the
 			// delete hook's clear.
 			await c.things.unlink({ workspace: c.pi, thing }, context);
-			await eventually(stored, (rows) => rows.length === 0, 2000);
+			await eventually(stored, (rows) => rows.length === 0);
 			await refused(store.add({ checklist: thing, text: "in flight" }, context), "invalid", "gone");
 		});
 		assert.deepEqual(await stored(), []);
@@ -81,7 +81,6 @@ describe("the kind", () => {
 		await eventually(
 			() => stored(gone),
 			(rows) => rows.length === 0,
-			2000,
 		);
 		// The things plugin runs a delete again after a failure or a restart: a second run finds nothing and succeeds.
 		const hook = (await c.host.registry(ThingHooks, context)).value.get(ChecklistKind.name)?.value.delete;
@@ -98,8 +97,8 @@ describe("who may do what in a checklist", () => {
 		const s1 = await c.workspace("s1");
 		const ann = await c.person("Ann", s1);
 		const list = await c.thingIn(s1);
-		assert.deepEqual(await c.granted(ann, s1, list), ["addItem", "setDone"]);
-		assert.deepEqual(await c.granted(AGENT, s1, list), ["setDone"]);
+		assert.deepEqual(await c.granted(ann, s1, list), ["add", "addItem", "setDone", "tick"]);
+		assert.deepEqual(await c.granted(AGENT, s1, list), ["setDone", "tick"]);
 		await refused(c.granted({ kind: "worker", session: "s2" }, s1, list));
 		const dana = await c.things.createPerson({ name: "Dana", madeBy: BY }, context);
 		await refused(c.granted({ kind: "person", id: dana, name: "Dana" }, s1, list));
@@ -149,7 +148,12 @@ describe("who may do what in a checklist", () => {
 		await c.things.setOwner({ person: id, owner: true }, context);
 		const thing = await c.thingIn(c.pi);
 		for (const tick of ["add", "tick"]) await c.tick(c.pi, thing, { kind: "everyone" }, tick, false);
-		assert.deepEqual(await c.granted({ kind: "person", id, name: "Olga" }, c.pi, thing), ["addItem", "setDone"]);
+		assert.deepEqual(await c.granted({ kind: "person", id, name: "Olga" }, c.pi, thing), [
+			"add",
+			"addItem",
+			"setDone",
+			"tick",
+		]);
 	});
 
 	it("follows the grants live, on the same hold: Tick withheld leaves no setDone, removed from Pi denied", async () => {
@@ -274,7 +278,6 @@ describe("a released checklist", () => {
 				return c.count("chord.query.runs") - before;
 			},
 			(runs) => runs > 0,
-			5000,
 		);
 	});
 

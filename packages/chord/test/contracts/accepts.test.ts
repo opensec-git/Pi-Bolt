@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { withCancel } from "../../src/context/index.ts";
 import {
 	type AcceptsTable,
 	arr,
 	event,
 	evolve,
-	grantable,
 	hostKind,
 	int,
 	keyed,
@@ -16,6 +16,7 @@ import {
 	str,
 } from "../../src/contracts/index.ts";
 import { checkAccepts } from "../../src/contracts/internal.ts";
+import type { Watchable } from "../../src/watch.ts";
 
 const Server = hostKind("server");
 
@@ -26,8 +27,9 @@ const NotesV1 = remote("notes", {
 	version: 1,
 	params: { session: str() },
 	hostAddress: () => Server(),
-	state: { notes: arr(Note), count: grantable(int()) },
-	methods: { add: method(Note, str()), clear: grantable(method()) },
+	state: { notes: arr(Note), count: int() },
+	methods: { add: method(Note, str()), clear: method() },
+	ticks: { owner: { gives: ["count", "clear"] } },
 });
 
 /** Calls `checkAccepts` through an untyped door, as a JavaScript caller would. */
@@ -51,7 +53,7 @@ describe("state mappings", () => {
 		checkAccepts(v2, { 1: { state: { notes: (current) => current.map((note) => note.tag) } } });
 	});
 
-	it("a removed member maps the whole current state, or refuses; a grantable one like any", () => {
+	it("a removed member maps the whole current state, or refuses; a given one like any", () => {
 		const v3 = evolve(v2, (e) => e.removeState("count"));
 		const accepts: AcceptsTable<typeof v3> = {
 			1: { state: { notes: (current) => current.map(toV1), count: (state) => state.notes.length } },
@@ -90,7 +92,12 @@ describe("state mappings", () => {
 		expect(() => checkAccepts(noop, { 1: { state: { notes: (current) => current } } })).not.toThrow();
 		const reverted = evolve(v2, (e) => e.state("notes", arr(Note)));
 		expect(() => checkAccepts(reverted, { 1: { state: { notes: (current) => current } } })).not.toThrow();
-		const readded = evolve(NotesV1, (e) => e.removeState("count").addState("count", grantable(int())));
+		const readded = evolve(NotesV1, (e) =>
+			e
+				.removeState("count")
+				.addState("count", int())
+				.changeTick("owner", { gives: ["count", "clear"] }),
+		);
 		expect(() => checkAccepts(readded, { 1: { state: { count: (current) => current } } })).not.toThrow();
 	});
 });
@@ -161,8 +168,49 @@ describe("method mappings", () => {
 		checkAccepts(v2, { 1: { methods: { add: { call: async () => 1 } } } });
 	});
 
-	it("added methods need nothing, grantable ones too", () => {
-		const v2 = evolve(NotesV1, (e) => e.addMethod("reset", nul(), nul()).addMethod("lock", grantable(method())));
+	it("a replacement gets the object's current methods and state members, typed by the current version", () => {
+		const v2 = evolve(NotesV1, (e) => e.removeMethod("add").addMethod("append", NoteV2, int()));
+		const accepts: AcceptsTable<typeof v2> = {
+			1: {
+				methods: {
+					add: {
+						call: async (old, ctx, current) => {
+							expectTypeOf(current.notes).toEqualTypeOf<Watchable<{ text: string }[]>>();
+							// Given by the tick `owner`: there only while the caller is granted it.
+							expectTypeOf(current.count).toEqualTypeOf<Watchable<number> | undefined>();
+							expectTypeOf(current.clear).toEqualTypeOf<((context: typeof ctx) => Promise<null>) | undefined>();
+							// Its methods take the call's own context, as they run with it.
+							await current.clear?.(ctx);
+							// @ts-expect-error: another context than the call's (the factory's methods run with the handler's)
+							await current.clear?.(withCancel(ctx).context);
+							// @ts-expect-error: append takes the current version's arguments
+							void current.append({ text: old.text }, ctx);
+							// @ts-expect-error: the current version has no method "add"
+							void current.add;
+							return String(await current.append({ ...old, tag: "v1" }, ctx));
+						},
+					},
+				},
+			},
+		};
+		expect(() => checkAccepts(v2, accepts)).not.toThrow();
+	});
+
+	it("a changed method's replacement gets the current members too", () => {
+		const v2 = evolve(NotesV1, (e) => e.args("add", NoteV2));
+		const accepts: AcceptsTable<typeof v2> = {
+			1: { methods: { add: { call: (old, ctx, current) => current.add({ ...old, tag: "v1" }, ctx) } } },
+		};
+		expect(() => checkAccepts(v2, accepts)).not.toThrow();
+	});
+
+	it("added methods need nothing, given ones too", () => {
+		const v2 = evolve(NotesV1, (e) =>
+			e
+				.addMethod("reset", nul(), nul())
+				.addMethod("lock", nul(), nul())
+				.addTick("locker", { gives: ["lock"] }),
+		);
 		expect(checkAccepts(v2, { 1: {} }).versions).toHaveLength(1);
 		// @ts-expect-error: unnecessary mapping
 		expect(() => checkAccepts(v2, { 1: { methods: { reset: "refuse" } } })).toThrow(
@@ -285,7 +333,8 @@ describe('event mappings (decision "Events: fire-and-forget members")', () => {
 		version: 1,
 		params: {},
 		hostAddress: () => Server(),
-		events: { paddle: Sample, ball: grantable(Sample) },
+		events: { paddle: Sample, ball: Sample },
+		ticks: { catcher: { gives: ["ball"] } },
 	});
 
 	it("need a function or refuse for a changed event member", () => {
@@ -310,7 +359,7 @@ describe('event mappings (decision "Events: fire-and-forget members")', () => {
 		expect(() => checkUntyped(removed, { 1: { events: { ball: () => null } } })).toThrow(
 			"match accepts[1].events.ball: unnecessary mapping",
 		);
-		const readded = evolve(removed, (e) => e.addEvent("ball", grantable(Timed)));
+		const readded = evolve(removed, (e) => e.addEvent("ball", Timed).changeTick("catcher", { gives: ["ball"] }));
 		expect(() => checkUntyped(readded, { 1: {} })).toThrow("match accepts[1].events.ball: missing mapping");
 		expect(checkAccepts(readded, { 1: { events: { ball: ({ y }) => ({ y }) } } }).versions).toHaveLength(1);
 	});
