@@ -1,0 +1,12 @@
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.74259895, "wall_ms_per_prompt": 7.303715419645111, "private_mib": 48.5, "round": 0}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8689142666666663, "wall_ms_per_prompt": 7.632665561201672, "private_mib": 50.0, "round": 0}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7903256333333335, "wall_ms_per_prompt": 7.673728566927214, "private_mib": 48.2, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8090480833333333, "wall_ms_per_prompt": 7.68779031932354, "private_mib": 48.9, "round": 1}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.857000466666667, "wall_ms_per_prompt": 7.311020783769588, "private_mib": 49.7, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7814592000000005, "wall_ms_per_prompt": 7.524815131910145, "private_mib": 47.9, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.862850966666666, "wall_ms_per_prompt": 7.672911502110462, "private_mib": 49.7, "round": 1}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.9474785333333333, "wall_ms_per_prompt": 7.923459921342631, "private_mib": 46.7, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7716253500000003, "wall_ms_per_prompt": 7.198703537384669, "private_mib": 49.0, "round": 0}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.841570533333333, "wall_ms_per_prompt": 7.63443688241144, "private_mib": 49.1, "round": 0}
+{"build": "fix2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8094063, "wall_ms_per_prompt": 7.628864895862837, "private_mib": 48.9, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8132067, "wall_ms_per_prompt": 7.679519662633538, "private_mib": 48.9, "round": 1}

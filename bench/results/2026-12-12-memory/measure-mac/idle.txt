@@ -1,0 +1,36 @@
+{'build': 'base', 'cpu_ms_per_s': 0.265, 'own_mb': [23.6, 20.7], 'threads': {}, 'instr_m_per_s': 1.132, 'wakeups_per_s': 0.9}
+{'build': 'fix2', 'cpu_ms_per_s': 0.68, 'own_mb': [23.5, 20.7], 'threads': {}, 'instr_m_per_s': 2.171, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.342, 'own_mb': [23.6, 20.8], 'threads': {}, 'instr_m_per_s': 1.467, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.398, 'own_mb': [23.4, 20.8], 'threads': {}, 'instr_m_per_s': 1.391, 'wakeups_per_s': 0.9}
+{'build': 'base', 'cpu_ms_per_s': 0.299, 'own_mb': [23.6, 20.8], 'threads': {}, 'instr_m_per_s': 1.301, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.289, 'own_mb': [23.5, 20.6], 'threads': {}, 'instr_m_per_s': 1.167, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.223, 'own_mb': [23.6, 20.6], 'threads': {}, 'instr_m_per_s': 1.161, 'wakeups_per_s': 0.9}
+{'build': 'base', 'cpu_ms_per_s': 0.284, 'own_mb': [23.6, 20.6], 'threads': {}, 'instr_m_per_s': 1.148, 'wakeups_per_s': 0.9}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+base                       0.291         20.8
+fix2                       0.316         20.6
+{'build': 'fix2', 'cpu_ms_per_s': 0.432, 'own_mb': [23.4, 20.6], 'threads': {}, 'instr_m_per_s': 1.365, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.565, 'own_mb': [23.5, 20.7], 'threads': {}, 'instr_m_per_s': 1.694, 'wakeups_per_s': 1.1}
+{'build': 'base', 'cpu_ms_per_s': 0.529, 'own_mb': [23.5, 20.9], 'threads': {}, 'instr_m_per_s': 1.532, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.698, 'own_mb': [23.5, 20.9], 'threads': {}, 'instr_m_per_s': 2.382, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.385, 'own_mb': [23.4, 20.8], 'threads': {}, 'instr_m_per_s': 1.204, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.362, 'own_mb': [23.5, 20.8], 'threads': {}, 'instr_m_per_s': 1.193, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.512, 'own_mb': [23.5, 20.8], 'threads': {}, 'instr_m_per_s': 1.575, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 1.646, 'own_mb': [23.6, 20.7], 'threads': {}, 'instr_m_per_s': 3.32, 'wakeups_per_s': 1.1}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+fix2                       0.565         20.8
+base                       0.520         20.8
+{'build': 'base', 'cpu_ms_per_s': 0.521, 'own_mb': [23.6, 20.7], 'threads': {}, 'instr_m_per_s': 1.969, 'wakeups_per_s': 0.9}
+{'build': 'fix2', 'cpu_ms_per_s': 0.372, 'own_mb': [23.5, 20.8], 'threads': {}, 'instr_m_per_s': 1.151, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.357, 'own_mb': [23.6, 20.8], 'threads': {}, 'instr_m_per_s': 1.164, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.602, 'own_mb': [23.6, 20.8], 'threads': {}, 'instr_m_per_s': 1.764, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.862, 'own_mb': [23.8, 21.0], 'threads': {}, 'instr_m_per_s': 2.38, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.374, 'own_mb': [23.3, 20.8], 'threads': {}, 'instr_m_per_s': 1.366, 'wakeups_per_s': 1.0}
+{'build': 'fix2', 'cpu_ms_per_s': 0.337, 'own_mb': [23.5, 20.8], 'threads': {}, 'instr_m_per_s': 1.309, 'wakeups_per_s': 1.0}
+{'build': 'base', 'cpu_ms_per_s': 0.311, 'own_mb': [23.5, 20.6], 'threads': {}, 'instr_m_per_s': 1.387, 'wakeups_per_s': 0.9}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+base                       0.561         20.8
+fix2                       0.364         20.8

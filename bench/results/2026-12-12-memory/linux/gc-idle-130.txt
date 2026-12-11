@@ -1,0 +1,5 @@
+[GC<0x200500100108>: starting 0.042884ms]
+[GC<0x200500100108>: START M 4819kb => EdenCollection, ca=3873.750000kb h=20702.250000kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=0 b=34 i#1:N<CsMsrShStDMsm(34)SrbBcs> tp=0.300000ms 628+34 p=0.614755ms (max 0.614755)...]
+[GC<0x200500100108>: M a=0kb hf=0.000 mu=0.700 v=2252kb (C:303 M:0 P1:1948) o=4 b=0 i#2:N<AoWsO>Pbc tp=0.300000ms 306+0 v=2295kb (C:339 M:0 P1:1955) o=4 b=0 i#3:P<AoOWsShMsrMsm(0)BcsSrbCsStDCbDomo>Pbc => 2555kb, p=0.949614ms (max 0.949614), cycle 5005.889847ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.087009ms]
