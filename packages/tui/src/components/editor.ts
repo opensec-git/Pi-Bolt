@@ -407,6 +407,13 @@ function cloneEditorSnapshot(snapshot: EditorSnapshot): EditorSnapshot {
 	};
 }
 
+/** A logical line and how it wraps at one width (Editor.lineChunks()). */
+interface LineLayout {
+	text: string;
+	/** Undefined when the line fits in the width. */
+	chunks: TextChunk[] | undefined;
+}
+
 interface LayoutLine {
 	text: string;
 	hasCursor: boolean;
@@ -568,18 +575,21 @@ export class Editor implements Component, Focusable {
 	}
 
 	/**
-	 * The wrapped chunks of each logical line, by line index, for one width and one set of paste IDs (a paste marker
-	 * wraps as one unit): every frame lays out the whole text again, and all lines but the edited one are what they were.
+	 * The layout of each logical line, by line index, for one width and one set of paste IDs (a paste marker wraps as
+	 * one unit): `chunks` is undefined for a line that fits in the width, else its wrapped chunks. Every frame lays out
+	 * the whole text again, and every cursor movement looks at it, and all lines but the edited one are what they
+	 * were: measuring every line again for each frame and for each up or down arrow (three times) made a key cost
+	 * O(text): 11.5 M instructions per key at 1,000 lines on the M5, against 1.4 M with the cache.
 	 */
 	private wrapCache: {
 		width: number;
 		pasteIds: string;
-		lines: Array<{ text: string; chunks: TextChunk[] } | undefined>;
+		lines: Array<LineLayout | undefined>;
 	} = { width: -1, pasteIds: "", lines: [] };
 
 	/** The wrap cache for `width`, emptied when the width or the paste IDs changed. */
-	private wrapCacheFor(width: number): Array<{ text: string; chunks: TextChunk[] } | undefined> {
-		const pasteIds = [...this.pastes.keys()].join(",");
+	private wrapCacheFor(width: number): Array<LineLayout | undefined> {
+		const pasteIds = this.pastes.size === 0 ? "" : [...this.pastes.keys()].join(",");
 		const cache = this.wrapCache;
 		if (cache.width !== width || cache.pasteIds !== pasteIds) {
 			this.wrapCache = { width, pasteIds, lines: [] };
@@ -589,23 +599,50 @@ export class Editor implements Component, Focusable {
 		return this.wrapCache.lines;
 	}
 
-	/** wordWrapLine() for logical line `index`, from the wrap cache when the line is unchanged. */
-	private wrapLine(
-		cache: Array<{ text: string; chunks: TextChunk[] } | undefined>,
+	/**
+	 * The wrapped chunks of logical line `index` at `width`, from the wrap cache when the line is unchanged; undefined
+	 * when the line fits (editorLineWidth(line) <= width).
+	 */
+	private lineChunks(
+		cache: Array<LineLayout | undefined>,
 		index: number,
 		line: string,
 		width: number,
-	): TextChunk[] {
+	): TextChunk[] | undefined {
 		const known = cache[index];
 		if (known !== undefined && known.text === line) return known.chunks;
-		// A line of standalone characters without paste markers wraps the same from its plain graphemes, which
-		// wordWrapStandaloneLine() does without segmenting it.
-		const standaloneWidth = this.hasNoPasteMarkers(line) ? standaloneTextWidth(line) : -1;
-		const chunks = canWrapStandalone(line, standaloneWidth, width)
-			? wordWrapStandaloneLine(line, width, standaloneWidth)
-			: wordWrapLine(line, width, [...this.segment(line, "grapheme")]);
+		let chunks: TextChunk[] | undefined;
+		if (editorLineWidth(line) > width) {
+			// A line of standalone characters without paste markers wraps the same from its plain graphemes, which
+			// wordWrapStandaloneLine() does without segmenting it.
+			const standaloneWidth = this.hasNoPasteMarkers(line) ? standaloneTextWidth(line) : -1;
+			chunks = canWrapStandalone(line, standaloneWidth, width)
+				? wordWrapStandaloneLine(line, width, standaloneWidth)
+				: wordWrapLine(line, width, [...this.segment(line, "grapheme")]);
+		}
 		cache[index] = { text: line, chunks };
 		return chunks;
+	}
+
+	/**
+	 * Which visual line of the cursor's logical line holds the cursor, as findVisualLineAt() picks it among that line's
+	 * visual lines, and how many visual lines the logical line has; index -1 when none does (findVisualLineAt() then
+	 * answers the last visual line of all).
+	 */
+	private cursorPlaceInLine(width: number): { index: number; count: number } {
+		const line = this.state.lines[this.state.cursorLine] || "";
+		const chunks = this.lineChunks(this.wrapCacheFor(width), this.state.cursorLine, line, width);
+		const col = this.state.cursorCol;
+		if (chunks === undefined) return { index: col >= 0 && col <= line.length ? 0 : -1, count: 1 };
+		for (let i = 0; i < chunks.length; i++) {
+			const chunk = chunks[i]!;
+			const offset = col - chunk.startIndex;
+			const length = chunk.endIndex - chunk.startIndex;
+			if (offset >= 0 && (offset < length || (i === chunks.length - 1 && offset === length))) {
+				return { index: i, count: chunks.length };
+			}
+		}
+		return { index: -1, count: chunks.length };
 	}
 
 	/** Set of currently valid paste IDs, for marker-aware segmentation. */
@@ -705,16 +742,21 @@ export class Editor implements Component, Focusable {
 		return this.state.lines.length === 1 && this.state.lines[0] === "";
 	}
 
+	// Both look at the cursor's line only (cursorPlaceInLine()); the whole visual line map only in the case it does not
+	// settle (a cursor past the end of its line).
 	private isOnFirstVisualLine(): boolean {
+		const place = this.cursorPlaceInLine(this.lastWidth);
+		if (place.index >= 0) return this.state.cursorLine === 0 && place.index === 0;
 		const visualLines = this.buildVisualLineMap(this.lastWidth);
-		const currentVisualLine = this.findCurrentVisualLine(visualLines);
-		return currentVisualLine === 0;
+		return this.findCurrentVisualLine(visualLines) === 0;
 	}
 
 	private isOnLastVisualLine(): boolean {
+		const place = this.cursorPlaceInLine(this.lastWidth);
+		if (place.index >= 0)
+			return this.state.cursorLine === this.state.lines.length - 1 && place.index === place.count - 1;
 		const visualLines = this.buildVisualLineMap(this.lastWidth);
-		const currentVisualLine = this.findCurrentVisualLine(visualLines);
-		return currentVisualLine === visualLines.length - 1;
+		return this.findCurrentVisualLine(visualLines) === visualLines.length - 1;
 	}
 
 	private navigateHistory(direction: 1 | -1): void {
@@ -1343,9 +1385,9 @@ export class Editor implements Component, Focusable {
 		for (let i = 0; i < this.state.lines.length; i++) {
 			const line = this.state.lines[i] || "";
 			const isCurrentLine = i === this.state.cursorLine;
-			const lineVisibleWidth = editorLineWidth(line);
+			const chunks = this.lineChunks(wrapCache, i, line, contentWidth);
 
-			if (lineVisibleWidth <= contentWidth) {
+			if (chunks === undefined) {
 				// Line fits in one layout line
 				if (isCurrentLine) {
 					layoutLines.push({
@@ -1361,8 +1403,6 @@ export class Editor implements Component, Focusable {
 				}
 			} else {
 				// Line needs wrapping - use word-aware wrapping
-				const chunks = this.wrapLine(wrapCache, i, line, contentWidth);
-
 				for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
 					const chunk = chunks[chunkIndex];
 					if (!chunk) continue;
@@ -2188,15 +2228,12 @@ export class Editor implements Component, Focusable {
 
 		for (let i = 0; i < this.state.lines.length; i++) {
 			const line = this.state.lines[i] || "";
-			const lineVisWidth = editorLineWidth(line);
-			if (line.length === 0) {
-				// Empty line still takes one visual line
-				visualLines.push({ logicalLine: i, startCol: 0, length: 0 });
-			} else if (lineVisWidth <= width) {
+			const chunks = this.lineChunks(wrapCache, i, line, width);
+			if (chunks === undefined) {
+				// (An empty line still takes one visual line.)
 				visualLines.push({ logicalLine: i, startCol: 0, length: line.length });
 			} else {
 				// Line needs wrapping - use word-aware wrapping
-				const chunks = this.wrapLine(wrapCache, i, line, width);
 				for (const chunk of chunks) {
 					visualLines.push({
 						logicalLine: i,
