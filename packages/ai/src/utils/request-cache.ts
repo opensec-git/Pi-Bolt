@@ -300,7 +300,22 @@ export class RequestCacheRun {
 	 * message): `make` returns it, and the same object is returned while the message and `extra` are the same.
 	 */
 	derive<T extends object>(source: object, extra: unknown, make: () => T): T {
-		if (!this.active) return make();
+		return this.deriveWith(source, extra, callMake, make, undefined, undefined);
+	}
+
+	/**
+	 * `derive` with a `make` that is given its inputs: a caller that converts every message of every request passes a
+	 * module function and the message, and a reused value costs no closure.
+	 */
+	deriveWith<T extends object, A, B, C>(
+		source: object,
+		extra: unknown,
+		make: (a: A, b: B, c: C) => T,
+		a: A,
+		b: B,
+		c: C,
+	): T {
+		if (!this.active) return make(a, b, c);
 		const order = this.active.derived;
 		const position = order.length;
 		const slot = order.take(source);
@@ -309,7 +324,7 @@ export class RequestCacheRun {
 			return slot.value as T;
 		}
 		if (slot) order.set(position, source, undefined);
-		const value = make();
+		const value = make(a, b, c);
 		if (slot !== false) order.set(position, source, { extra, value });
 		return value;
 	}
@@ -331,6 +346,10 @@ export class RequestCacheRun {
 		const derived = active.derived.finish(exclusive);
 		this.table.order = exclusive ? base : { readers: 0, units, derived };
 	}
+}
+
+function callMake<T>(make: () => T): T {
+	return make();
 }
 
 const MAX_TABLES = 4;
