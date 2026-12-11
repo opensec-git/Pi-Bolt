@@ -99,6 +99,7 @@ export const codemodeRenderers: Pick<
 				context.expanded
 					? new Text(highlighted, 0, 0)
 					: new VisualLinePreview({
+							kind: "styled",
 							text: highlighted,
 							maxVisualLines: CODE_PREVIEW_LINES,
 							keep: "start",
@@ -155,6 +156,7 @@ export const codemodeRenderers: Pick<
 				// Limit wrapped lines, not logical ones: script output is often one long JSON line.
 				component.addChild(
 					new VisualLinePreview({
+						kind: "styled",
 						text: styled,
 						maxVisualLines: OUTPUT_PREVIEW_LINES,
 						keep: "start",
