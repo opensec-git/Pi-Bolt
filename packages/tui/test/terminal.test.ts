@@ -463,3 +463,126 @@ describe("ProcessTerminal dimensions", () => {
 		}
 	});
 });
+
+describe("ProcessTerminal drainInput", () => {
+	type DrainHarness = {
+		terminal: ProcessTerminal;
+		writes: string[];
+		inputs: string[];
+		send(data: string): void;
+		cleanup(): void;
+	};
+
+	/** A started terminal whose stdin data goes to every listener the terminal registers (drainInput() adds one). */
+	function setupDrain(): DrainHarness {
+		const terminal = new ProcessTerminal();
+		const writes: string[] = [];
+		const inputs: string[] = [];
+		const listeners: ((data: string) => void)[] = [];
+		const previousWrite = process.stdout.write;
+		const previousOn = process.stdin.on;
+		const previousRemoveListener = process.stdin.removeListener;
+		// (These tests wait for the event loop, when the test runner reports through stdout: only the terminal's escape
+		// sequences are taken.)
+		process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+			if (typeof chunk !== "string" || !chunk.startsWith("\x1b")) {
+				return (previousWrite as (...args: unknown[]) => boolean).call(process.stdout, chunk, ...rest);
+			}
+			writes.push(chunk);
+			return true;
+		}) as typeof process.stdout.write;
+		process.stdin.on = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+			if (event === "data") listeners.push(listener as (data: string) => void);
+			return process.stdin;
+		}) as typeof process.stdin.on;
+		process.stdin.removeListener = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+			const index = listeners.indexOf(listener as (data: string) => void);
+			if (event === "data" && index !== -1) listeners.splice(index, 1);
+			return process.stdin;
+		}) as typeof process.stdin.removeListener;
+		const internals = terminal as unknown as {
+			inputHandler?: (data: string) => void;
+			queryAndEnableKittyProtocol(): void;
+		};
+		internals.inputHandler = (data) => inputs.push(data);
+		internals.queryAndEnableKittyProtocol();
+		return {
+			terminal,
+			writes,
+			inputs,
+			send(data: string): void {
+				for (const listener of [...listeners]) listener(data);
+			},
+			cleanup(): void {
+				try {
+					terminal.stop();
+				} finally {
+					process.stdout.write = previousWrite;
+					process.stdin.on = previousOn;
+					process.stdin.removeListener = previousRemoveListener;
+					setKittyProtocolActive(false);
+				}
+			},
+		};
+	}
+
+	/** Whether `promise` has settled, after the callbacks already due have run. */
+	async function settled(promise: Promise<void>): Promise<boolean> {
+		let done = false;
+		void promise.then(() => {
+			done = true;
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+		return done;
+	}
+
+	it("ends when the terminal answers the device attributes query written after Kitty mode is popped", async () => {
+		const harness = setupDrain();
+		try {
+			harness.send("\x1b[?7u");
+			harness.send("\x1b[?62;4c");
+			assert.equal(harness.terminal.kittyProtocolActive, true);
+			const started = Date.now();
+			const drained = harness.terminal.drainInput(10_000, 5_000);
+			assert.deepStrictEqual(harness.writes.slice(-2), ["\x1b[<u", "\x1b[c"]);
+			// A key release that was on its way is dropped, and the drain waits for the reply.
+			harness.send("\x1b[97;1:3u");
+			assert.equal(await settled(drained), false);
+			harness.send("\x1b[?62;4c");
+			await drained;
+			assert.ok(Date.now() - started < 1_000, "ended by the reply, not by the idle time");
+			assert.deepStrictEqual(harness.inputs, []);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("waits for the replies to queries written before its own", async () => {
+		const harness = setupDrain();
+		try {
+			harness.send("\x1b[?62;4c");
+			// The TUI's color query ends with a DA1 query of its own.
+			harness.terminal.write("\x1b]11;?\x07\x1b[c");
+			const drained = harness.terminal.drainInput(10_000, 5_000);
+			harness.send("\x1b]11;rgb:0000/0000/0000\x07");
+			harness.send("\x1b[?62;4c");
+			assert.equal(await settled(drained), false, "the first reply answers the color query");
+			harness.send("\x1b[?62;4c");
+			await drained;
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("ends when the input goes quiet if the terminal does not answer", async () => {
+		const harness = setupDrain();
+		try {
+			const started = Date.now();
+			await harness.terminal.drainInput(10_000, 20);
+			const elapsed = Date.now() - started;
+			assert.ok(elapsed >= 15 && elapsed < 1_000, `ended after ${elapsed} ms`);
+		} finally {
+			harness.cleanup();
+		}
+	});
+});
