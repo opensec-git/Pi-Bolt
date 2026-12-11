@@ -29,6 +29,7 @@ throwaway Pi home, so runs are isolated from your Pi configuration and from each
 | `run-suite.ps1` | The same on Windows: Pi-Bolt, Pi on stock Bun, Node 22 and Node 24; `conpty_check.py` for `tmux_check.py`, and `pauses.py` (frames and GC pauses), `long_answer.py` and `large_write.py` too. Writes `environment.txt` (CPU, Windows build, Defender, power) and `summary.md`. |
 | `report.py` | Draws the charts (light and dark SVG) and prints the tables, from a results folder. |
 | `fake_model.py`, `fake_model_tools.py`, `fake_model_stress.py` | The scripted OpenAI-compatible model servers the tools start. |
+| `memory/` | Memory accounting: where a build's memory is (static heap pages written, code image, realm blocks, Structures, mimalloc, stacks) at checkpoints of seven scenarios, the JavaScript heap through a probe extension, heap snapshots and GC logs. See [memory/README.md](memory/README.md). |
 | `harness.py` | Shared pieces: build parsing, model server, Pi home (blank, or `realistic_home()`), pseudo-terminal, CPU and memory readings. |
 | `fixtures/` | Four Pi source files (MIT, from Pi) that the scripted model asks Pi to read. |
 | `answers/` | Synthetic Markdown answers for `long_answer.py --file`: prose, TypeScript blocks of 150 and 400 lines, a Python block, a 300-item list, long paragraphs, a 150-row table. |
