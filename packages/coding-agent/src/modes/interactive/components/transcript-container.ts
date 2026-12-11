@@ -34,6 +34,13 @@ const MAX_MEASURED_RUN = 128;
  * its position while releasing their components and formatted lines. Whole-document operations use completeNow().
  */
 export class TranscriptContainer extends Container {
+	/**
+	 * Lets a live row that leaves the viewport (it has no factory) go of what only drawing it again needs: rows a session
+	 * adds as it runs are held in the prefix as components, for as long as the transcript lives, so without this every
+	 * answer and tool row keeps its markdown, previews and caches (about 100 KB per 2,000-line bash output) after it has
+	 * scrolled away. Interactive mode compacts them (compact(): the row keeps its rendered lines).
+	 */
+	private readonly releaseHeldRow?: (row: Component) => void;
 	private invalidateFilter?: (child: Component) => boolean;
 	private prefix: (Component | RowFactory)[] = [];
 	/** A materialized historical row can be released on follow-end until the user changes its local UI state. */
@@ -49,6 +56,11 @@ export class TranscriptContainer extends Container {
 	private measuredCount = 0;
 	private measuredRuns = 0;
 	private window?: { total: number; start: number; end: number };
+
+	constructor(releaseHeldRow?: (row: Component) => void) {
+		super();
+		this.releaseHeldRow = releaseHeldRow;
+	}
 
 	/** Estimated unvisited terminal lines for painting the scrollbar. Absolute navigation measures the full document. */
 	get estimatedPrefixHeight(): number {
@@ -407,7 +419,14 @@ export class TranscriptContainer extends Container {
 	private hold(row: Component): void {
 		if (row instanceof MeasuredRows) {
 			for (const entry of row.rows) this.prefix.push(entry.create);
-		} else this.prefix.push(this.factories.get(row) ?? row);
+		} else {
+			const create = this.factories.get(row);
+			if (create) this.prefix.push(create);
+			else {
+				this.releaseHeldRow?.(row);
+				this.prefix.push(row);
+			}
+		}
 	}
 
 	private materialize(row: Component | RowFactory): Component {

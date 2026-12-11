@@ -159,6 +159,39 @@ describe("fullscreen transcript restoration", () => {
 		expect(Array.from(tail.transcript.residentChildren).length).toBeLessThan(total / 2);
 	});
 
+	test("lets live rows that leave the viewport release what drawing them again needs, and draws the same", () => {
+		const whole = screen(entries(60), "auto");
+		const released: Component[] = [];
+		const live = entries(60);
+		const tail: Screen = (() => {
+			const transcript = new TranscriptContainer((row) => {
+				if (row instanceof AssistantMessageComponent && row.compact()) released.push(row);
+			});
+			const document = new Container();
+			document.addChild(new Text("header", 1, 0));
+			document.addChild(transcript);
+			const scroll = new ScrollView(document, { follow: "end", primary: true, scrollbar: "auto" });
+			const root = new VStack([
+				{ component: scroll, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+				{ component: new Text("editor\nfooter", 0, 0), basis: "auto", grow: 0, shrink: 0, minSize: 1 },
+			]);
+			return { transcript, root, scroll };
+		})();
+		tail.transcript.renderEndFirst(() => linesShown(ROWS, "auto"));
+		// Rows added one at a time, each drawn, as a session adds them: the earlier ones scroll out of the viewport.
+		for (const row of live) {
+			tail.transcript.addChild(row);
+			frame(tail);
+		}
+		expect(frame(tail)).toEqual(frame(whole));
+		expect(released.length).toBeGreaterThan(40);
+		for (const row of released) expect((row as AssistantMessageComponent).isCompacted()).toBe(true);
+		// Scrolled back and as a whole document, at the width they were drawn at and at another.
+		tail.transcript.completeNow();
+		expect(tail.transcript.render(WIDTH)).toEqual(whole.transcript.render(WIDTH));
+		expect(tail.transcript.render(WIDTH - 30)).toEqual(whole.transcript.render(WIDTH - 30));
+	});
+
 	test("keeps an individual row's mouse state when it leaves and re-enters the viewport", () => {
 		const tail = screen([], "auto");
 		const createClickable = vi.fn(() => {

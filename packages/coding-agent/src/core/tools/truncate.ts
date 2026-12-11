@@ -78,11 +78,16 @@ function findNonAscii(content: string, from: number): number {
 
 /**
  * A copy of `text` that shares no memory with the string it was cut from, so a short result does not keep a large
- * input alive. UTF-16 code units round-trip unchanged, lone surrogates included.
+ * input alive. UTF-16 code units round-trip unchanged, lone surrogates included. Text whose characters are all Latin-1
+ * (most tool output) is copied as Latin-1: the runtime keeps such a string at one byte per character, and a copy made
+ * through UTF-16 takes two for as long as the tool result lives (a 50 KB bash tail: 100 KB, for the rest of the session).
  */
 function copyString(text: string): string {
-	return Buffer.from(text, "utf16le").toString("utf16le");
+	const encoding = NOT_LATIN1.test(text) ? "utf16le" : "latin1";
+	return Buffer.from(text, encoding).toString(encoding);
 }
+
+const NOT_LATIN1 = /[^\u0000-\u00ff]/;
 
 function isBlankLine(line: string): boolean {
 	return line.trim().length === 0;

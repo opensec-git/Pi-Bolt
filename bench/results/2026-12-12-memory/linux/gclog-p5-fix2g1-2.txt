@@ -1,0 +1,13 @@
+[GC<0x200500100108>: starting 0.025217ms]
+Requesting GC because bytes allocated this cycle: 17178409 exceed bytes allowed: 16777216 normal bytes: 9872994 oversized bytes: 7305415 last oversized: 457057
+[GC<0x200500100108>: START M 10373kb => EdenCollection, ca=16775.790039kb h=8387.895020kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=0 b=52 i#1:N<CsMsrShStDMsm(52)SrbBcs> tp=0.300000ms 65+52 v=649kb (C:373 M:0 P1:275) o=0 b=52 302+26 p=0.805168ms (max 0.805168)...]
+[GC<0x200500100108>: M a=303kb hf=0.036 mu=0.675 v=3252kb (C:756 M:0 P1:2496) o=5 b=26 i#2:N<AoWsO>Pbc tp=0.300000ms 450+26 v=3326kb (C:819 M:0 P1:2506) o=5 b=26 i#3:P<AoOWsSh>Pbc tp=0.300000ms 2+26 v=3326kb (C:819 M:0 P1:2506) o=5 b=26 i#4:P<MsrMsm(26)> tp=0.300000ms 0+26 v=3328kb (C:822 M:0 P1:2506) o=6 b=26 i#5:P<CsMsm(0)BcsShSrbMsrStD> tp=0.300000ms 4+0 v=3328kb (C:822 M:0 P1:2506) o=7 b=26 i#6:P<CsMsm(0)BcsShSrbMsrStDCbDomoAoO> tp=0.300000ms 1+0 v=3328kb (C:822 M:0 P1:2506) o=7 b=26 i#7:P<OAoWs> tp=0.300000ms 0+0 v=3328kb (C:822 M:0 P1:2506) o=7 b=26 i#8:P<WsOAoCsMsm(0)BcsShSrbMsrStDCbDomo>Pbc => 4847kb, p=1.001291ms (max 1.001291), cycle 3.601393ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.081742ms]
+Requesting GC because bytes allocated this cycle: 17159430 exceed bytes allowed: 16777216 normal bytes: 4604016 oversized bytes: 12555414 last oversized: 908097
+[GC<0x200500100108>: START M 11550kb => EdenCollection, ca=16757.255859kb h=8378.627930kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=7 b=480 i#1:N<CsMsrShStDMsm(480)SrbBcs> tp=0.300000ms 34+480 v=162kb (C:82 M:0 P1:79) o=10 b=480 i#2:N<AoWsO>Pbc tp=0.300000ms 23+0 v=168kb (C:84 M:0 P1:83) o=10 b=480 i#3:P<OWsAoMsm(0)CsShMsrBcsSrbStDCbDomo>Pbc => 5959kb, p=0.608195ms (max 1.001291), cycle 0.604240ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.007311ms]
+[GC<0x200500100108>: START M 11903kb => EdenCollection, ca=8313.545898kb h=16262.454102kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=10 b=359 i#1:N<CsMsrShStDMsm(359)SrbBcs> tp=0.300000ms 0+359 v=72kb (C:40 M:0 P1:32) o=12 b=359 i#2:N<AoWsO>Pbc tp=0.300000ms 5+0 v=75kb (C:40 M:0 P1:34) o=12 b=359 i#3:P<OWsAoMsm(0)ShCsMsrBcsSrbStDCbDomo>Pbc => 6064kb, p=0.744709ms (max 1.001291), cycle 0.717879ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.008462ms]

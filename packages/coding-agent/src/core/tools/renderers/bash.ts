@@ -60,7 +60,8 @@ function rebuildBashResultRenderComponent(
 			component.addChild(new Spacer(1));
 			component.addChild(
 				new VisualLinePreview({
-					lines: output.split("\n"),
+					kind: "plain",
+					text: output,
 					styleLine,
 					maxVisualLines: BASH_PREVIEW_LINES,
 					keep: "end",

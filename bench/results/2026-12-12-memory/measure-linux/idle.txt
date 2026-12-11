@@ -1,0 +1,36 @@
+{'build': 'base', 'cpu_ms_per_s': 0.512, 'own_mb': [17.3, 14.6], 'threads': {'pi': (0.209, 0.7), 'JSCWarmUp': (0.022, 0.1), 'mi-scavenger': (0.09, 0.9), 'HTTP Client': (0.005, 0.1), 'HeapHelper': (0.186, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.445, 'own_mb': [17.6, 14.6], 'threads': {'pi': (0.208, 0.5), 'JSCWarmUp': (0.014, 0.1), 'mi-scavenger': (0.059, 0.9), 'HTTP Client': (0.008, 0.1), 'HeapHelper': (0.157, 0.5)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.462, 'own_mb': [17.4, 14.6], 'threads': {'pi': (0.154, 0.5), 'JSCWarmUp': (0.011, 0.1), 'mi-scavenger': (0.086, 0.9), 'HTTP Client': (0.007, 0.1), 'HeapHelper': (0.204, 0.3)}}
+{'build': 'base', 'cpu_ms_per_s': 0.439, 'own_mb': [17.6, 14.7], 'threads': {'pi': (0.166, 0.7), 'JSCWarmUp': (0.011, 0.1), 'mi-scavenger': (0.074, 0.9), 'HTTP Client': (0.005, 0.1), 'HeapHelper': (0.183, 0.3)}}
+{'build': 'base', 'cpu_ms_per_s': 0.455, 'own_mb': [17.2, 14.6], 'threads': {'pi': (0.178, 1.1), 'JSCWarmUp': (0.019, 0.1), 'mi-scavenger': (0.09, 0.9), 'HTTP Client': (0.008, 0.1), 'HeapHelper': (0.159, 0.3)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.437, 'own_mb': [17.2, 14.5], 'threads': {'pi': (0.16, 0.6), 'JSCWarmUp': (0.014, 0.1), 'mi-scavenger': (0.081, 0.9), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.176, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.488, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.206, 0.5), 'JSCWarmUp': (0.016, 0.1), 'mi-scavenger': (0.102, 0.8), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.158, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.561, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.252, 0.5), 'JSCWarmUp': (0.021, 0.1), 'mi-scavenger': (0.092, 0.9), 'HTTP Client': (0.004, 0.1), 'HeapHelper': (0.192, 0.3)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+base                       0.484         14.6
+fix2                       0.454         14.6
+{'build': 'fix2', 'cpu_ms_per_s': 0.468, 'own_mb': [17.3, 14.5], 'threads': {'pi': (0.178, 0.6), 'JSCWarmUp': (0.02, 0.1), 'mi-scavenger': (0.077, 0.8), 'HTTP Client': (0.004, 0.1), 'HeapHelper': (0.188, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.434, 'own_mb': [17.6, 14.7], 'threads': {'pi': (0.173, 0.5), 'JSCWarmUp': (0.009, 0.1), 'mi-scavenger': (0.084, 0.9), 'HTTP Client': (0.008, 0.1), 'HeapHelper': (0.16, 0.5)}}
+{'build': 'base', 'cpu_ms_per_s': 0.434, 'own_mb': [17.3, 14.6], 'threads': {'pi': (0.144, 0.7), 'JSCWarmUp': (0.018, 0.1), 'mi-scavenger': (0.073, 0.8), 'HTTP Client': (0.005, 0.1), 'HeapHelper': (0.194, 0.7)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.465, 'own_mb': [17.4, 14.6], 'threads': {'pi': (0.163, 0.7), 'JSCWarmUp': (0.013, 0.1), 'mi-scavenger': (0.085, 0.9), 'HTTP Client': (0.005, 0.1), 'HeapHelper': (0.198, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.52, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.181, 0.7), 'JSCWarmUp': (0.022, 0.1), 'mi-scavenger': (0.095, 0.9), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.216, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.44, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.177, 0.5), 'JSCWarmUp': (0.014, 0.1), 'mi-scavenger': (0.061, 0.8), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.182, 0.3)}}
+{'build': 'base', 'cpu_ms_per_s': 0.486, 'own_mb': [17.3, 14.7], 'threads': {'pi': (0.18, 0.4), 'JSCWarmUp': (0.011, 0.1), 'mi-scavenger': (0.083, 0.8), 'HTTP Client': (0.007, 0.1), 'HeapHelper': (0.204, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.514, 'own_mb': [17.3, 14.6], 'threads': {'pi': (0.166, 0.5), 'JSCWarmUp': (0.021, 0.1), 'mi-scavenger': (0.092, 0.8), 'HTTP Client': (0.007, 0.1), 'HeapHelper': (0.228, 0.3)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+fix2                       0.491         14.6
+base                       0.437         14.7
+{'build': 'base', 'cpu_ms_per_s': 0.489, 'own_mb': [17.5, 14.6], 'threads': {'pi': (0.153, 0.5), 'JSCWarmUp': (0.012, 0.1), 'mi-scavenger': (0.08, 0.8), 'HTTP Client': (0.01, 0.1), 'HeapHelper': (0.234, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.47, 'own_mb': [17.2, 14.5], 'threads': {'pi': (0.152, 0.6), 'JSCWarmUp': (0.016, 0.1), 'mi-scavenger': (0.084, 0.8), 'HTTP Client': (0.009, 0.1), 'HeapHelper': (0.209, 0.3)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.534, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.196, 0.5), 'JSCWarmUp': (0.018, 0.1), 'mi-scavenger': (0.088, 0.9), 'HTTP Client': (0.008, 0.1), 'HeapHelper': (0.224, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.41, 'own_mb': [17.4, 14.8], 'threads': {'pi': (0.148, 0.6), 'JSCWarmUp': (0.012, 0.1), 'mi-scavenger': (0.073, 0.9), 'HTTP Client': (0.005, 0.1), 'HeapHelper': (0.172, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.411, 'own_mb': [17.5, 14.7], 'threads': {'pi': (0.145, 0.7), 'JSCWarmUp': (0.01, 0.1), 'mi-scavenger': (0.079, 0.9), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.172, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.442, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.16, 0.5), 'JSCWarmUp': (0.014, 0.1), 'mi-scavenger': (0.095, 0.9), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.167, 0.4)}}
+{'build': 'fix2', 'cpu_ms_per_s': 0.54, 'own_mb': [17.4, 14.7], 'threads': {'pi': (0.182, 0.5), 'JSCWarmUp': (0.019, 0.1), 'mi-scavenger': (0.091, 0.9), 'HTTP Client': (0.007, 0.1), 'HeapHelper': (0.241, 0.4)}}
+{'build': 'base', 'cpu_ms_per_s': 0.439, 'own_mb': [17.1, 14.6], 'threads': {'pi': (0.163, 0.6), 'JSCWarmUp': (0.013, 0.1), 'mi-scavenger': (0.083, 0.8), 'HTTP Client': (0.006, 0.1), 'HeapHelper': (0.174, 0.5)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+base                       0.425         14.6
+fix2                       0.502         14.7
