@@ -1,0 +1,12 @@
+=== 2026-12-11 17:01:01 load 4.92 7.82 8.41
+=== 2026-12-11 17:01:01 startup: blank home, launch to visible typing, 30 rounds
+=== 2026-12-11 17:01:02 load 4.92 7.82 8.41
+=== 2026-12-11 17:01:02 modes: headless, RPC and TUI single answer, 12 rounds
+=== 2026-12-11 17:01:07 load 4.76 7.74 8.38
+=== 2026-12-11 17:01:07 session: 101 interactive tool prompts over HTTPS, 6 rounds, rotating order
+=== 2026-12-11 17:02:28 load 5.01 7.21 8.15
+=== 2026-12-11 17:02:28 restored: 6,000 restored messages in RPC, 2 rounds per rotation
+=== 2026-12-11 17:02:35 load 4.85 7.11 8.10
+=== 2026-12-11 17:02:35 idle: post-answer idle CPU and memory, 4 rounds of 15 s per rotation
+=== 2026-12-11 17:09:28 load 2.72 3.95 6.23
+=== 2026-12-11 17:09:28 done
