@@ -124,6 +124,23 @@ git -C .work/webkit format-patch --no-numbered --zero-commit --stdout <pinned-co
 git -C .work/bun format-patch --no-numbered --zero-commit --stdout <pinned-commit>..HEAD > patches/bun.patch
 ```
 
+### What the compiler allocates
+
+The compiler can report every allocation it compiles and whether the escape analysis found that it can outlive its function,
+with every reason it found. A build with counting also counts how often each one runs:
+
+```bash
+BUN_JSC_aotEscapeReportPath=$PWD/sites.tsv BUN_JSC_aotCountAllocations=1 scripts/build-pi.sh --out out/pi-count
+BUN_JSC_aotAllocationCountsPath=$PWD/counts/counts-%pid.txt out/pi-count/pi -p "..."
+python3 bench/alloc_report.py sites.tsv counts            # by share, and the busiest sites
+python3 bench/alloc_report.py sites.tsv --functions NAME  # one function's allocations and why
+```
+
+`sites.tsv` has a line per allocation: its number, whether it is made, elided (the compiler makes no object) or promoted (an
+environment whose variables became locals), its kind and instruction, the first reason it escapes and all of them, whether it is
+in a loop or a loop's generic copy, the function (and the function it was inlined into), and its line of source. Counting costs
+a call per allocation; without `aotCountAllocations` the code is the same as without the report.
+
 ## Building Pi
 
 ```bash
@@ -217,6 +234,7 @@ notices and a `pi-bolt.txt` naming the build. Publishing a release, by the relea
 |---|---|
 | `tests/aot/run.sh` | Engine correctness. Programs that stress values held in registers across slow paths, `Map`/`Set` fast paths, realms and workers, inlined helpers, methods, callbacks, narrowed variables, functions the compiler declines, and every built-in with a fast path on edge-case inputs (`builtins.mjs`, written by `gen-builtins.py`) are compiled ahead of time three ways: JIT on, JIT off, and JIT off with every operation compiled compactly (as outside loops). Their output must equal stock Bun's. |
 | `tests/aot/fuzz/run.sh --count 2000` | Differential fuzzing: random programs aimed at loops and their guards, compiled ahead of time (`--mode jit-off`, `jit-on`, `baseline` or `compact`), must print what the same bundle prints as bytecode. 0.5.0 was released after 32,000 programs (four rounds; the last 10,000, on its compiler, all passed). |
+| `tests/aot/escape-report.sh` | The compiler's allocation report and counts: a program compiled with them prints what stock Bun prints, a read-only literal is reported elided, a kept one as escaping, and the kept one is counted as often as it was made. |
 | `tests/runtime/run.sh` | The runtime itself: `Error.captureStackTrace()` on objects that are not Errors, and fetch's keep-alive pool (how long an idle connection waits, the server's `Keep-Alive` timeout, a connection that went dead while idle). Takes about a minute: it waits out the timeouts. |
 | `tests/pi/run.sh` | Pi itself, under conditions that once crashed it: errors formatted at the end of a garbage collection. |
 | `python3 bench/e2e_tools.py --reference bun=out/pi-stable/pi --build pi-bolt=out/pi-bolt/pi` | Every Pi tool (`ls`, `find`, `grep`, `write`, `edit`, `bash`, `read`) driven by a scripted model. The transcript and resulting files must be byte-identical to the reference build's. |

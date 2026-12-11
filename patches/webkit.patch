@@ -18260,3 +18260,571 @@ index ff393b2143..d6350b82de 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 16:53:11 -0600
+Subject: [PATCH] AOT: report each allocation the compiler compiles, whether it
+ escapes and why, and count them
+
+The escape analysis (analyzeEscapes()) decides for each object, array, closure and environment the
+code makes whether it can outlive its function, but says nothing, and nothing uses the verdict. To
+find out what a tier that keeps allocations off the heap could gain, and to check one that does,
+the compiler now reports it, and a build can count the allocations as they run.
+
+- aotEscapeReportPath (when compiling an image): a line per allocation: its number, whether it is
+  made, elided (scalar replaced, returned in registers, an argument list passed on) or promoted (an
+  environment whose variables became locals), its kind and instruction, the first reason it
+  escapes and every reason (past a phi too, which fateOf() stops at), in a loop or a loop's generic
+  copy, the function (and the one it was inlined into), its line of source, and which instructions
+  the analysis does not reckon with. Strings that are concatenated, regular expressions, promises,
+  generators and arguments objects are reported as not analyzed.
+- aotCountAllocations (when compiling): each reported allocation, also one done without, calls
+  operationAOTCountAllocation() with its number and the cell. At exit (atexit, and at_quick_exit
+  on Linux, where Bun ends with quick_exit()) the counts and estimated bytes go to
+  aotAllocationCountsPath (%pid is the process id), with the bytes the heap of the first VM that
+  counted was given.
+
+Without the options the compiled code is the same: the operation is the last entry of the runtime
+table, so the others keep their indices. Two builds of Pi 1.9.0 with the engine before and after
+differ in the code size of 8 of 46,406 functions, as two builds with one engine do (6 to 9: the
+order the compiler's threads finish in). Pi 1.9.0, the bench workloads (pi -p, the TUI,
+a 60,000-character answer, a 2,292-entry resume, codemode, 101 prompts over HTTPS, 6,000 restored
+messages): 12.7 M allocations by compiled code; 0.5% stay in their function, 0.4% are elided;
+29.5% escape only by calls, 10.9% are returned, 21.1% stored, 26.9% otherwise.
+---
+ .../JavaScriptCore/aot/AOTEscapeAnalysis.cpp  | 235 +++++++++++++++++-
+ Source/JavaScriptCore/aot/AOTGraph.h          |  16 +-
+ Source/JavaScriptCore/aot/AOTLowerCore.cpp    |  14 +-
+ Source/JavaScriptCore/aot/AOTLowering.h       |   1 +
+ Source/JavaScriptCore/aot/AOTOperations.cpp   |  62 +++++
+ Source/JavaScriptCore/aot/AOTOperations.h     |   1 +
+ Source/JavaScriptCore/aot/AOTRuntime.h        |   2 +
+ Source/JavaScriptCore/runtime/CachedTypes.cpp |  21 ++
+ Source/JavaScriptCore/runtime/OptionsList.h   |   3 +
+ 9 files changed, 351 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+index 84d0859c16..a1398073ac 100644
+--- a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+@@ -14,6 +14,8 @@
+ #include "SymbolTable.h"
+ #include "UnlinkedFunctionCodeBlock.h"
+ #include "UnlinkedFunctionExecutable.h"
++#include <wtf/HexNumber.h>
++#include <wtf/text/StringBuilder.h>
+ 
+ namespace JSC { namespace AOT {
+ 
+@@ -167,10 +169,14 @@ public:
+ 
+     void analyzeAllocations()
+     {
++        bool isReported = !!Options::aotEscapeReportPath();
+         for (BasicBlock* block : m_graph.m_rpo) {
+             for (Node* node : block->nodes) {
+-                if (kindOfAllocation(node))
+-                    node->escape = fateOf(node, false);
++                if (!kindOfAllocation(node))
++                    continue;
++                node->escape = fateOf(node, false);
++                if (isReported) [[unlikely]]
++                    node->escapeReasons = allReasonsOf(node, 0);
+             }
+         }
+     }
+@@ -288,6 +294,90 @@ private:
+         return result;
+     }
+ 
++    // Every reason that fateOf() could find, where it stops at the first: a bit for each Escape. IsOnlyLent is among them when the
++    // allocation is lent to a known function that keeps nothing. Merged is among them when it is merged with other values (a
++    // phi), and what becomes of the merged value is followed too. For the report (aotEscapeReportPath).
++    uint32_t allReasonsOf(Node* value, unsigned depth)
++    {
++        uint32_t reasons = 0;
++        auto note = [&](Escape why) { reasons |= 1u << static_cast<unsigned>(why); };
++        if (kindOfAllocation(value) == AllocationKind::Closure) {
++            UnlinkedFunctionExecutable* executable = value->opcode == op_new_func ? value->graph->codeBlock()->functionDecl(value->as<OpNewFunc>().m_functionDecl) : value->graph->codeBlock()->functionExpr(value->as<OpNewFuncExp>().m_functionDecl);
++            UnlinkedFunctionCodeBlock* code = executable->codeBlockIfExists(CodeSpecializationKind::CodeForCall);
++            if (!code || mayReferenceItself(code)) {
++                note(Escape::Other);
++                noteNotReckonedWith(value, "the closure's code may refer to the closure"_s);
++            }
++        }
++        Vector<Node*, 8> worklist { value };
++        UncheckedKeyHashSet<Node*> seen { value };
++        while (!worklist.isEmpty()) {
++            Node* same = worklist.takeLast();
++            auto it = m_users.find(same);
++            if (it == m_users.end())
++                continue;
++            for (auto& user : it->value) {
++                // (Where fateOf() stops, at a merge, this goes on: what becomes of the merged value is what would become of it.
++                // A narrowing is the same value.)
++                if (user.node->kind == NodeKind::Phi || user.node->kind == NodeKind::Narrow) {
++                    if (user.node->kind == NodeKind::Phi)
++                        note(Escape::Merged);
++                    if (seen.add(user.node).isNewEntry)
++                        worklist.append(user.node);
++                    continue;
++                }
++                Verdict verdict = whatBecomesOfItIn(user.node, user.reg, value, false);
++                switch (verdict.kind) {
++                case Verdict::Harmless:
++                    break;
++                case Verdict::IsTheSame:
++                    if (seen.add(user.node).isNewEntry)
++                        worklist.append(user.node);
++                    break;
++                case Verdict::Lent:
++                    note(Escape::IsOnlyLent);
++                    break;
++                case Verdict::FieldType:
++                    if (!stays(fateOf(user.node, false))) {
++                        note(Escape::StoredInEscapingObject);
++                        // (What becomes of what holds it is what becomes of it.)
++                        if (depth < 4) {
++                            reasons |= allReasonsOf(user.node, depth + 1) & ~(1u << static_cast<unsigned>(Escape::IsOnlyLent));
++                            if (auto* ofHolder = notReckonedWith(user.node)) {
++                                for (ASCIILiteral what : *ofHolder)
++                                    noteNotReckonedWith(value, what);
++                            }
++                        }
++                    } else if (fateOf(user.node, false) == Escape::IsOnlyLent)
++                        note(Escape::IsOnlyLent);
++                    break;
++                case Verdict::Escapes:
++                    note(verdict.why);
++                    if (verdict.why == Escape::Other)
++                        noteNotReckonedWith(value, user.node->kind == NodeKind::Bytecode ? opcodeNames[user.node->opcode] : "a node that is no instruction"_s);
++                    break;
++                }
++            }
++        }
++        return reasons;
++    }
++
++public:
++    // For the report: what made allReasonsOf() find Escape::Other, by name.
++    const Vector<ASCIILiteral>* notReckonedWith(Node* value) const
++    {
++        auto it = m_notReckonedWith.find(value);
++        return it == m_notReckonedWith.end() ? nullptr : &it->value;
++    }
++
++private:
++    void noteNotReckonedWith(Node* value, ASCIILiteral what)
++    {
++        auto& list = m_notReckonedWith.add(value, Vector<ASCIILiteral> { }).iterator->value;
++        if (!list.contains(what))
++            list.append(what);
++    }
++
+     Verdict whatBecomesOfItInCall(Node* call, VirtualRegister reg, VirtualRegister calleeRegister, unsigned argc, unsigned argv, bool isTailCall, bool isParameter)
+     {
+         // Calling something is not a way of getting hold of it, for anybody but itself (and what is made here that could name itself
+@@ -519,6 +609,7 @@ private:
+     Vector<const KnownFunction*>* m_calleesConsulted;
+     UncheckedKeyHashMap<Node*, Vector<User, 4>> m_users;
+     UncheckedKeyHashMap<Node*, Escape> m_fates;
++    UncheckedKeyHashMap<Node*, Vector<ASCIILiteral>> m_notReckonedWith;
+ };
+ 
+ // ---- Environments that are no objects.
+@@ -1020,10 +1111,150 @@ void scalarReplaceReadOnlyObjects(Graph& graph)
+     }
+ }
+ 
++// ---- The report (aotEscapeReportPath).
++
++static std::atomic<uint32_t> s_numberOfSites { 0 };
++static const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>* s_sourcesForReport { nullptr };
++
++void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>* sources)
++{
++    s_sourcesForReport = sources;
++}
++
++// What the report counts as an allocation: what kindOfAllocation() says, and what else makes a cell every time it runs.
++static ASCIILiteral reportedKindOf(const Node* node)
++{
++    if (auto kind = kindOfAllocation(node))
++        return nameOf(*kind);
++    if (node->kind != NodeKind::Bytecode)
++        return { };
++    switch (node->opcode) {
++    case op_create_this:
++        return "object"_s;
++    case op_new_array_with_species:
++    case op_spread:
++        return "array"_s;
++    case op_new_generator_func:
++    case op_new_generator_func_exp:
++    case op_new_async_func:
++    case op_new_async_func_exp:
++    case op_new_async_generator_func:
++    case op_new_async_generator_func_exp:
++        return "closure"_s;
++    case op_create_direct_arguments:
++    case op_create_scoped_arguments:
++    case op_create_cloned_arguments:
++        return "arguments"_s;
++    case op_new_reg_exp:
++        return "regexp"_s;
++    case op_strcat:
++        return "string"_s;
++    case op_new_promise:
++    case op_create_promise:
++    case op_new_generator:
++    case op_create_generator:
++    case op_create_async_generator:
++    case op_new_async_function_generator:
++        return "promise-or-generator"_s;
++    case op_push_with_scope:
++        return "environment"_s;
++    default:
++        return { };
++    }
++}
++
++static String describeCode(Graph* graph)
++{
++    if (s_sourcesForReport) {
++        if (auto it = s_sourcesForReport->find(graph->codeBlock()); it != s_sourcesForReport->end())
++            return it->value.name;
++    }
++    return makeString("code@"_s, hex(reinterpret_cast<uintptr_t>(graph->codeBlock())));
++}
++
++// The line of text that the allocation is on (where its expression ends), as much of it as fits in 160 characters.
++static String textAt(const Node* node)
++{
++    if (!s_sourcesForReport || !node->instruction)
++        return emptyString();
++    auto it = s_sourcesForReport->find(node->graph->codeBlock());
++    UnlinkedCodeBlock* code = node->graph->codeBlock();
++    if (it == s_sourcesForReport->end() || !it->value.hasText || !code->hasExpressionInfo())
++        return emptyString();
++    StringView text = it->value.text;
++    auto entry = code->expressionInfoForBytecodeIndex(node->bytecodeIndex);
++    int64_t divot = static_cast<int64_t>(entry.divot) + it->value.sourceOffset;
++    if (divot < 0 || divot >= static_cast<int64_t>(text.length()))
++        return emptyString();
++    unsigned at = static_cast<unsigned>(divot);
++    unsigned begin = at;
++    while (begin > 0 && at - begin < 120 && text[begin - 1] != '\n')
++        --begin;
++    while (begin < at && (text[begin] == ' ' || text[begin] == '\t'))
++        ++begin;
++    StringBuilder builder;
++    for (unsigned i = begin; i < text.length() && i - begin < 160 && text[i] != '\n'; ++i)
++        builder.append(static_cast<char16_t>(text[i] == '\t' || text[i] == '\r' ? ' ' : text[i]));
++    return builder.toString();
++}
++
++static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
++{
++    const char* path = Options::aotEscapeReportPath();
++    if (!path)
++        return;
++    StringBuilder lines;
++    String outer = describeCode(&graph);
++    for (BasicBlock* block : graph.m_rpo) {
++        for (Node* node : block->nodes) {
++            ASCIILiteral kind = reportedKindOf(node);
++            if (kind.isNull())
++                continue;
++            ASCIILiteral status = node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
++            // (One that is elided or promoted is numbered too: counted, it says how many the compiler does without.)
++            uint32_t site = ++s_numberOfSites;
++            node->allocationSite = site;
++            StringBuilder reasons;
++            for (unsigned i = 0; i < static_cast<unsigned>(Escape::NumberOfThem); ++i) {
++                if (node->escapeReasons & (1u << i)) {
++                    if (!reasons.isEmpty())
++                        reasons.append(';');
++                    reasons.append(nameOf(static_cast<Escape>(i)));
++                }
++            }
++            StringBuilder notReckonedWith;
++            if (auto* names = analysis.notReckonedWith(node)) {
++                for (ASCIILiteral name : *names) {
++                    if (!notReckonedWith.isEmpty())
++                        notReckonedWith.append(';');
++                    notReckonedWith.append(name);
++                }
++            }
++            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', opcodeNames[node->opcode], '\t',
++                node->escape == Escape::NotAnalyzed ? "-"_s : nameOf(node->escape), '\t', reasons.isEmpty() ? String("-"_s) : reasons.toString(), '\t',
++                block->isGeneric ? "generic"_s : block->isInLoop ? "loop"_s : "-"_s, '\t', node->numberOfLiteralProperties, '\t',
++                describeCode(node->graph), '\t', node->bytecodeIndex.offset(), '\t', outer, '\t', textAt(node), '\t',
++                notReckonedWith.isEmpty() ? String("-"_s) : notReckonedWith.toString(), '\n');
++        }
++    }
++    if (lines.isEmpty())
++        return;
++    static Lock lock;
++    Locker locker { lock };
++    static FILE* file = fopen(path, "a");
++    if (!file)
++        return;
++    CString utf8 = lines.toString().utf8();
++    fwrite(utf8.data(), 1, utf8.length(), file);
++    fflush(file);
++}
++
+ void analyzeEscapes(Graph& graph)
+ {
+     EscapeAnalysis analysis(graph, nullptr);
+     analysis.analyzeAllocations();
++    if (Options::aotEscapeReportPath()) [[unlikely]]
++        reportAllocations(graph, analysis);
+ }
+ 
+ uint32_t escapingParameters(Graph& graph, Vector<const KnownFunction*>* calleesRead)
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index 92870949c5..6b37e7a0ec 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -279,6 +279,10 @@ struct Node {
+     // skipped, none of which declares the name.
+     unsigned environmentsPassedOver { 0 };
+     Escape escape { Escape::NotAnalyzed }; // For an allocation (kindOfAllocation()).
++    // With Options::aotEscapeReportPath(): every reason found, a bit for each Escape (escape is only the first), and the number
++    // the report gives the allocation's site (zero: none).
++    uint32_t escapeReasons { 0 };
++    uint32_t allocationSite { 0 };
+     Node* site { nullptr }; // GuardKind::Structure, SlotsAgree: the property access guards involved.
+     Node* otherSite { nullptr };
+     // op_new_object: how many of Graph::storesOfLiteral() are folded into it.
+@@ -812,7 +816,17 @@ bool mayBecomePartOfCallerInLoop(const KnownFunction&);
+ // The functions a method call in a loop is checked for, one after the other, when the program gives the name to more than one (and
+ // not too many, and not too big together, each one fit to be made part of the loop). Empty if the call is to be made as it is.
+ Vector<const KnownFunction*, 4> methodCandidatesInLoop(UniquedStringImpl* name);
+-void analyzeEscapes(Graph&); // Sets Node::escape.
++// Sets Node::escape. With Options::aotEscapeReportPath() also Node::escapeReasons and Node::allocationSite, and writes a line of
++// the report for each allocation.
++void analyzeEscapes(Graph&);
++// What the report calls the code of a function, and where its text is, while an image is compiled.
++struct SourceOfCode {
++    String name;
++    StringView text; // Of the module.
++    unsigned sourceOffset { 0 }; // Where the function's expression info counts from in it.
++    bool hasText { false };
++};
++void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>*);
+ void promoteEnvironments(Graph&); // Sets Node::isPromoted.
+ void scalarReplaceReadOnlyObjects(Graph&); // Runs before type inference.
+ void recordReturnedLiterals(Graph&); // Feeds MultiValueReturnTable::note(). Runs on the code before any transformation.
+diff --git a/Source/JavaScriptCore/aot/AOTLowerCore.cpp b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+index 49f865f1d8..4fb52752c5 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerCore.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+@@ -1344,13 +1344,18 @@ void Lowering::lowerBlock(BasicBlock* block)
+         Node* node = block->nodes[m_nodeIndex];
+         if (node == terminal)
+             break;
+-        if (node->isElided)
++        if (node->isElided) {
++            if (node->allocationSite && Options::aotCountAllocations()) [[unlikely]]
++                countAllocation(node);
+             continue;
++        }
+         setCurrentNode(node);
+         m_nodePreservesFields = false;
+         lowerNode(node);
+         if (m_graph.failed())
+             return;
++        if (node->allocationSite && Options::aotCountAllocations()) [[unlikely]]
++            countAllocation(node);
+         if (!m_nodePreservesFields && !m_availableFields.isEmpty() && !preservesFields(node))
+             m_availableFields.shrink(0);
+     }
+@@ -1473,6 +1478,13 @@ void Lowering::lowerNode(Node* node)
+     }
+ }
+ 
++void Lowering::countAllocation(Node* node)
++{
++    // (An allocation that was done away with is counted with no cell.)
++    LValue cell = node->lowered && !node->isElided && !node->isPromoted ? lowJSValue(node) : m_out.int64Zero;
++    plainCall(Void, Entry::operationAOTCountAllocation, m_out.constInt32(node->allocationSite), cell);
++}
++
+ void Lowering::lowerBytecode(Node* node)
+ {
+     if (node->guard && node->guard->isHandled) {
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 38fba80cc3..1ab53894cf 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -44,6 +44,7 @@ private:
+     // AOTLowerCore.cpp
+     void lowerBlock(BasicBlock*);
+     void lowerNode(Node*);
++    void countAllocation(Node*); // Options::aotCountAllocations()
+     void lowerBytecode(Node*);
+     void lowerTerminalOrFallThrough(BasicBlock*, Node* terminal);
+     template<typename Conditional, typename IsUndefinedOrNull, typename EqualsNull>
+diff --git a/Source/JavaScriptCore/aot/AOTOperations.cpp b/Source/JavaScriptCore/aot/AOTOperations.cpp
+index abf617b232..7c8454479e 100644
+--- a/Source/JavaScriptCore/aot/AOTOperations.cpp
++++ b/Source/JavaScriptCore/aot/AOTOperations.cpp
+@@ -27,6 +27,8 @@
+ #include "PutByIdFlags.h"
+ #include "StructureChain.h"
+ #include "VMTrapsInlines.h"
++#include <wtf/ProcessID.h>
++#include <wtf/text/MakeString.h>
+ 
+ namespace JSC { namespace AOT {
+ 
+@@ -877,6 +879,66 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDoubleToInt32, int32_t, (double va
+     return JSC::toInt32(value);
+ }
+ 
++// ---- Counting allocations (Options::aotCountAllocations()). By the number the report gives each site (aotEscapeReportPath).
++
++namespace {
++
++struct AllocationCount {
++    std::atomic<uint64_t> count;
++    std::atomic<uint64_t> bytes;
++};
++constexpr uint32_t mostCountedSites = 1u << 20; // The last counts what is beyond.
++AllocationCount* s_allocationCounts;
++std::atomic<VM*> s_vmOfCounts;
++
++void writeAllocationCounts()
++{
++    static std::atomic<bool> written { false };
++    const char* path = Options::aotAllocationCountsPath();
++    if (!path || !s_allocationCounts || written.exchange(true))
++        return;
++    String name = makeStringByReplacingAll(String::fromUTF8(path), "%pid"_s, String::number(getCurrentProcessID()));
++    FILE* file = fopen(name.utf8().data(), "a");
++    if (!file)
++        return;
++    // (Everything the heap of the first VM that counted was given, cells and extra memory alike, for the share of it that compiled code made.)
++    VM* vm = s_vmOfCounts.load();
++    fprintf(file, "process\t%d\theap-bytes\t%llu\n", static_cast<int>(getCurrentProcessID()), vm ? static_cast<unsigned long long>(vm->heap.totalBytesAllocated()) : 0ull);
++    for (uint32_t site = 0; site < mostCountedSites; ++site) {
++        if (uint64_t count = s_allocationCounts[site].count.load(std::memory_order_relaxed))
++            fprintf(file, "count\t%u\t%llu\t%llu\n", site, static_cast<unsigned long long>(count), static_cast<unsigned long long>(s_allocationCounts[site].bytes.load(std::memory_order_relaxed)));
++    }
++    fclose(file);
++}
++
++} // anonymous namespace
++
++JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountAllocation, void, (uint32_t site, EncodedJSValue encodedValue))
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        s_allocationCounts = static_cast<AllocationCount*>(calloc(mostCountedSites, sizeof(AllocationCount)));
++        atexit(writeAllocationCounts);
++#if OS(LINUX)
++        // (Bun ends the process with quick_exit() there.)
++        at_quick_exit(writeAllocationCounts);
++#endif
++    });
++    if (!s_allocationCounts)
++        return;
++    AllocationCount& entry = s_allocationCounts[std::min(site, mostCountedSites - 1)];
++    entry.count.fetch_add(1, std::memory_order_relaxed);
++    // (Zero, the empty value, for one the compiler did without.)
++    JSValue value = JSValue::decode(encodedValue);
++    if (!value || !value.isCell())
++        return;
++    JSCell* cell = value.asCell();
++    VM& vm = cell->vm();
++    VM* none = nullptr;
++    s_vmOfCounts.compare_exchange_strong(none, &vm);
++    entry.bytes.fetch_add(cell->methodTable()->estimatedSize(cell, vm), std::memory_order_relaxed);
++}
++
+ } } // namespace JSC::AOT
+ 
+ #endif // ENABLE(FTL_JIT)
+diff --git a/Source/JavaScriptCore/aot/AOTOperations.h b/Source/JavaScriptCore/aot/AOTOperations.h
+index 892876fb47..ec41192728 100644
+--- a/Source/JavaScriptCore/aot/AOTOperations.h
++++ b/Source/JavaScriptCore/aot/AOTOperations.h
+@@ -39,6 +39,7 @@ JSC_DECLARE_JIT_OPERATION(operationAOTToNumber, EncodedJSValue, (JSGlobalObject*
+ JSC_DECLARE_JIT_OPERATION(operationAOTToNumeric, EncodedJSValue, (JSGlobalObject*, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTToString, EncodedJSValue, (JSGlobalObject*, EncodedJSValue));
+ JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTToBoolean, size_t, (JSGlobalObject*, EncodedJSValue));
++JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTCountAllocation, void, (uint32_t site, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareLess, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareLessEq, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareGreater, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+diff --git a/Source/JavaScriptCore/aot/AOTRuntime.h b/Source/JavaScriptCore/aot/AOTRuntime.h
+index b1cd634b16..7088c22f91 100644
+--- a/Source/JavaScriptCore/aot/AOTRuntime.h
++++ b/Source/JavaScriptCore/aot/AOTRuntime.h
+@@ -107,6 +107,8 @@ namespace AOT {
+     FOR_EACH_AOT_OBJECT_OPERATION(v) \
+     FOR_EACH_AOT_BUILTIN_OPERATION(v) \
+     FOR_EACH_AOT_OPERATION_OF_THE_OTHER_TIERS(v) \
++    /* Last, so that the others keep their places in the table: code compiled without counting is the same. */ \
++    v(operationAOTCountAllocation) \
+ 
+ // Operations shared with the DFG and FTL, used for method calls whose receiver and argument types are known (DirectMethod).
+ #define FOR_EACH_AOT_OPERATION_OF_THE_OTHER_TIERS(v) \
+diff --git a/Source/JavaScriptCore/runtime/CachedTypes.cpp b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+index 61ebc19424..05bc07df00 100644
+--- a/Source/JavaScriptCore/runtime/CachedTypes.cpp
++++ b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+@@ -33,6 +33,7 @@
+ #include <wtf/Function.h>
+ 
+ #include "AOTCompiler.h"
++#include "AOTGraph.h"
+ #include "AOTTypeTable.h"
+ #include <wtf/Scope.h>
+ #include "AOTImage.h"
+@@ -6988,6 +6989,26 @@ struct BytecodeLinkEncoder::Impl {
+             builder.setNumberOfConstantsOfProgram(next);
+         }
+ 
++        // What the report of allocations (aotEscapeReportPath) calls each function, and where it finds the text of its allocations.
++        UncheckedKeyHashMap<UnlinkedCodeBlock*, AOT::SourceOfCode> sourcesForReport;
++        if (Options::aotEscapeReportPath()) [[unlikely]] {
++            for (auto& job : jobs) {
++                auto kindOfFunction = static_cast<OrderFunctionKind>(job.key.kind >> 1);
++                bool isTopLevel = !(job.rank & 2);
++                bool startIsKnown = isTopLevel || kindOfFunction == OrderFunctionKind::Function || kindOfFunction == OrderFunctionKind::InnerBody;
++                AOT::SourceOfCode source;
++                source.name = makeString(job.executable ? job.executable->name().string() : String("(top level)"_s), '@', job.module, ':', job.key.start);
++                if (startIsKnown && isModuleOfProgram(job.module)) {
++                    source.text = textOfModule(job.module);
++                    source.sourceOffset = isTopLevel ? 0 : job.key.start;
++                    source.hasText = true;
++                }
++                sourcesForReport.add(job.codeBlock, WTF::move(source));
++            }
++            AOT::setSourcesForEscapeReport(&sourcesForReport);
++        }
++        auto forgetSourcesForReport = makeScopeExit([] { AOT::setSourcesForEscapeReport(nullptr); });
++
+         // A call that passes no function object has nowhere to go but the function's code. If there turns out to be none, it is all
+         // done again with that known.
+         AOT::FunctionsWithoutCode functionsWithoutCode;
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 194482c132..22c5780565 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -164,6 +164,9 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, useAOTLoopSplitting, false, Normal, "The AOT compiler emits two copies of each loop: a fast copy with no slow paths, and a generic copy that the fast copy exits to."_s) \
+     v(Bool, useGuardPagesForShortFunctionExecutables, false, Normal, "For testing. Place each short-form FunctionExecutable at the end of a page followed by an unmapped page, so that reading past it crashes."_s) \
+     v(OptionString, aotTypeTablePath, nullptr, Normal, "When compiling: path to the program's type table (AOT::TypeTable), which the source refers to by index (see useTypeTags)."_s) \
++    v(OptionString, aotEscapeReportPath, nullptr, Normal, "When compiling an image: append to this file a line for each allocation that the compiled code makes (objects, arrays, closures, environments, arguments, strings that are concatenated): its number, the function and the code it is in, what it is, and whether it can outlive the call, with every reason found. Lines start with \"site\"."_s) \
++    v(Bool, aotCountAllocations, false, Normal, "When compiling an image: the code counts each allocation it makes, by the number aotEscapeReportPath gives its site. The counts and bytes are written when the process exits, to aotAllocationCountsPath. For measuring: every allocation then costs a call."_s) \
++    v(OptionString, aotAllocationCountsPath, nullptr, Normal, "At run time, for code compiled with aotCountAllocations: append the counts to this file when the process exits (%pid in the name is replaced with the process id)."_s) \
+     v(Unsigned, aotShapeOptimizations, 15, Normal, "Bitmask selecting how shapes from the type table are used. 1: lay out object literals accordingly. 2: optimize reads. 4: optimize writes. 8: a read of a property that a layout is known to lack yields undefined."_s) \
+     v(Bool, useAOTFunctionSplitting, false, Normal, "When compiling: emit two copies of a function that accesses properties through static types. The first checks each object's layout once and relies on it afterwards. A failed check transfers to the second, fully generic copy for the rest of the call."_s) \
+     v(Bool, useAOTTypedFields, false, Normal, "A value read through a static type has the type that the type table gives the field. For an object allocated with a typed layout this holds because every store to the field is checked (TypedLayoutTable). For any other object the value is read on the slow path and checked, and a mismatch throws a TypeError, as for a parameter. With useAOTFunctionSplitting a mismatch transfers to the generic copy instead."_s) \
+-- 
+2.53.0
+
