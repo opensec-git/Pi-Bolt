@@ -1,0 +1,12 @@
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.3585676, "wall_ms_per_prompt": 8.452490849109987, "private_mib": 49.6, "round": 0}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.777412716666667, "wall_ms_per_prompt": 7.738687936216593, "private_mib": 49.3, "round": 0}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.8876013, "wall_ms_per_prompt": 8.83764053384463, "private_mib": 48.9, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.814543283333333, "wall_ms_per_prompt": 10.768777620978653, "private_mib": 49.4, "round": 1}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.0088143333333335, "wall_ms_per_prompt": 7.499562033141653, "private_mib": 48.9, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.51998735, "wall_ms_per_prompt": 8.775482986432811, "private_mib": 49.6, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.874555183333334, "wall_ms_per_prompt": 9.239361380847791, "private_mib": 49.1, "round": 1}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8422547333333332, "wall_ms_per_prompt": 7.8463678015396, "private_mib": 46.5, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.5610321, "wall_ms_per_prompt": 8.25136034594228, "private_mib": 49.4, "round": 0}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.825670233333333, "wall_ms_per_prompt": 9.755365077095727, "private_mib": 50.8, "round": 0}
+{"build": "cpu", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.3623245666666675, "wall_ms_per_prompt": 8.661038878684243, "private_mib": 47.5, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.56177605, "wall_ms_per_prompt": 9.013146534562111, "private_mib": 49.4, "round": 1}

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Typing into a long editor buffer: the TUI's editor is filled with N lines (pasted 9 lines at a time, each paste ending in a
 newline: below the size that Pi collapses into a paste marker), then keys are typed one at a time at the end of the buffer and in its middle. Reports the
-CPU each key costs Pi, the echo latency (key sent to the character on the screen) and, on macOS, the instructions per key.
+CPU each key costs Pi, the echo latency (key sent to the character on the screen) and, on macOS, the instructions per key;
+also the CPU of an up arrow in the middle of the buffer.
 The cost of a key must not grow with the length of the buffer.
 
 Example: bench/editor_keys.py --build pi-bolt=./out/pi-bolt/pi --lines 0,200,1000 --rounds 3
@@ -78,7 +79,15 @@ def run(build, lines, keys, cols, rows, cpus):
                     tty.send(b"\x1b[A")
                     if i % 20 == 19:
                         tty.settle(0.01, time.perf_counter() + 5)
-                tty.settle(0.3, time.perf_counter() + 30)
+                tty.settle(0.3, time.perf_counter() + 300)
+                # The CPU of an up arrow there (the cursor moves; nothing is typed).
+                arrows = []
+                for _ in range(keys):
+                    c0 = cpu_ms(tty.pid)
+                    tty.send(b"\x1b[A")
+                    tty.settle(0.05, time.perf_counter() + 30)
+                    arrows.append(cpu_ms(tty.pid) - c0)
+                out.update(arrow_cpu_ms=statistics.median(arrows))
                 echo, cpu, instr = type_keys(tty, tty.pid, keys, "mid")
                 out.update(mid_echo_ms=statistics.median(echo), mid_cpu_ms=statistics.median(cpu),
                            mid_minstr=statistics.median(instr) if instr else None)

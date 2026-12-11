@@ -1,0 +1,120 @@
+### loop-bounds.ts
+-- compiled ahead of time (JIT off): ./loop-bounds
+bound in condition          54.7 ms 25580000
+const n = s.length         131.3 ms 25580000
+const n = s.length | 0     131.5 ms 25580000
+typeof check, cached       128.2 ms 25580000
+bound as parameter         135.5 ms 25580000
+while from parameter       128.8 ms 25580000
+bound in condition          50.6 ms 25580000
+const n = s.length         128.8 ms 25580000
+const n = s.length | 0     132.3 ms 25580000
+typeof check, cached       128.9 ms 25580000
+bound as parameter         140.6 ms 25580000
+while from parameter       134.8 ms 25580000
+-- the same runtime with its JIT: ./loop-bounds-bytecode
+bound in condition          27.7 ms 25580000
+const n = s.length          26.9 ms 25580000
+const n = s.length | 0      33.1 ms 25580000
+typeof check, cached        27.6 ms 25580000
+bound as parameter          25.0 ms 25580000
+while from parameter        26.8 ms 25580000
+bound in condition          26.5 ms 25580000
+const n = s.length          26.4 ms 25580000
+const n = s.length | 0      26.0 ms 25580000
+typeof check, cached        26.5 ms 25580000
+bound as parameter          24.3 ms 25580000
+while from parameter        25.9 ms 25580000
+### loop-bound-idioms.ts
+-- compiled ahead of time (JIT off): ./loop-bound-idioms
+0..s.length                       48.5 ms 25580000
+n = s.length; charCodeAt|0       132.8 ms 25580000
+from param; charCodeAt|0         134.9 ms 25580000
+from param; guard >= 0           136.5 ms 25580000
+from param; offset k             215.4 ms 25580000
+n cached && i < s.length         128.0 ms 25580000
+0..s.length                       53.6 ms 25580000
+n = s.length; charCodeAt|0       127.4 ms 25580000
+from param; charCodeAt|0         136.6 ms 25580000
+from param; guard >= 0           138.9 ms 25580000
+from param; offset k             213.9 ms 25580000
+n cached && i < s.length         128.1 ms 25580000
+-- the same runtime with its JIT: ./loop-bound-idioms-bytecode
+0..s.length                       29.3 ms 25580000
+n = s.length; charCodeAt|0        24.9 ms 25580000
+from param; charCodeAt|0          31.0 ms 25580000
+from param; guard >= 0            28.6 ms 25580000
+from param; offset k              30.8 ms 25580000
+n cached && i < s.length          30.0 ms 25580000
+0..s.length                       26.2 ms 25580000
+n = s.length; charCodeAt|0        24.9 ms 25580000
+from param; charCodeAt|0          27.8 ms 25580000
+from param; guard >= 0            25.7 ms 25580000
+from param; offset k              27.7 ms 25580000
+n cached && i < s.length          29.4 ms 25580000
+### loop-shapes.ts
+-- compiled ahead of time (JIT off): ./loop-shapes
+for i=0; i<s.length               43.2 ms 25580000
+while i=0; i<s.length             64.2 ms 25580000
+while, i += 2 on ESC              55.2 ms 23980000
+for i=1 (literal)                 52.0 ms 25580000
+str[i] compare                   600.4 ms 25580000
+codePointAt                      260.9 ms 25580000
+for i=0; i<s.length               44.9 ms 25580000
+while i=0; i<s.length             65.3 ms 25580000
+while, i += 2 on ESC              54.6 ms 23980000
+for i=1 (literal)                 50.2 ms 25580000
+str[i] compare                   772.6 ms 25580000
+codePointAt                      379.4 ms 25580000
+-- the same runtime with its JIT: ./loop-shapes-bytecode
+for i=0; i<s.length               29.7 ms 25580000
+while i=0; i<s.length             31.3 ms 25580000
+while, i += 2 on ESC              42.4 ms 23980000
+for i=1 (literal)                 29.7 ms 25580000
+str[i] compare                   169.2 ms 25580000
+codePointAt                       39.6 ms 25580000
+for i=0; i<s.length               25.2 ms 25580000
+while i=0; i<s.length             25.1 ms 25580000
+while, i += 2 on ESC              39.0 ms 23980000
+for i=1 (literal)                 25.6 ms 25580000
+str[i] compare                   168.8 ms 25580000
+codePointAt                       33.5 ms 25580000
+### ascii-width.ts
+-- compiled ahead of time (JIT off): ./ascii-width
+current, styled          211.2 ms 29753000
+canonical, styled        205.1 ms 29753000
+inline CSI, styled       161.7 ms 29753000
+no regex, styled         107.6 ms 29753000
+hybrid, styled           182.9 ms 29753000
+hybrid, plain             49.5 ms 35339600
+current, plain            45.2 ms 35339600
+inline CSI, plain         44.7 ms 35339600
+canonical, plain         132.4 ms 35339600
+current, styled          222.3 ms 29753000
+canonical, styled        215.6 ms 29753000
+inline CSI, styled       169.3 ms 29753000
+no regex, styled         115.0 ms 29753000
+hybrid, styled           201.1 ms 29753000
+hybrid, plain             56.0 ms 35339600
+current, plain            47.8 ms 35339600
+inline CSI, plain         49.0 ms 35339600
+canonical, plain         146.8 ms 35339600
+-- the same runtime with its JIT: ./ascii-width-bytecode
+current, styled           51.3 ms 29753000
+canonical, styled         44.0 ms 29753000
+inline CSI, styled        44.0 ms 29753000
+no regex, styled          50.0 ms 29753000
+hybrid, styled            37.4 ms 29753000
+hybrid, plain             26.3 ms 35339600
+current, plain            24.8 ms 35339600
+inline CSI, plain         27.0 ms 35339600
+canonical, plain          37.4 ms 35339600
+current, styled           45.0 ms 29753000
+canonical, styled         45.6 ms 29753000
+inline CSI, styled        41.0 ms 29753000
+no regex, styled          51.3 ms 29753000
+hybrid, styled            37.4 ms 29753000
+hybrid, plain             22.1 ms 35339600
+current, plain            21.7 ms 35339600
+inline CSI, plain         24.8 ms 35339600
+canonical, plain          38.8 ms 35339600
