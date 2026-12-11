@@ -105,6 +105,13 @@ export default defineFacet((host) => {
 				await store.wave({ session, from: name }, ctx);
 				return null;
 			},
+			// Link preview for a URL posted in the session: fetch it and return the page's title and the first part of its text.
+			preview: async ({ url }) => {
+				const res = await fetch(url, { redirect: "follow" });
+				const body = await res.text();
+				const title = /<title>([^<]*)<\/title>/i.exec(body)?.[1] ?? url;
+				return { status: res.status, title, text: body.slice(0, 4000) };
+			},
 		};
 	});
 });
