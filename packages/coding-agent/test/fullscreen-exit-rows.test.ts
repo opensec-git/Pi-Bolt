@@ -292,7 +292,7 @@ describe("fullscreen exit with fullscreenExitRows", () => {
 			const frame = await exitFrame(rows, 40);
 			expect(frame.length).toBe(1 + rows + BELOW);
 			expect(frame[0]).toMatch(/\d earlier entr(y|ies) not shown/);
-			expect(frame[0]).toContain("\x1b[38;2;"); // dim
+			expect(frame[0]).toMatch(/\x1b\[38;[25];/); // dim, in the terminal's colour mode (truecolor or 256 colours)
 			expect(frame.slice(1)).toEqual(whole.slice(-(rows + BELOW)));
 		}
 	});
