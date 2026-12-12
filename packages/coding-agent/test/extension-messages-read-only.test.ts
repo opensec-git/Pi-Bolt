@@ -584,7 +584,13 @@ describe("request bodies with a read-only extension", () => {
 			sessionManager: SessionManager.inMemory(cwd),
 			resourceLoader,
 		});
-		const before = requestCacheStats().units;
+		// Messages the request cache did not convert again: units it handed out, and messages a request skipped by continuing
+		// from the previous request's checkpoint.
+		const reusedSoFar = () => {
+			const stats = requestCacheStats();
+			return stats.units + stats.skipped;
+		};
+		const before = reusedSoFar();
 		try {
 			for (let prompt = 0; prompt < 8; prompt++) {
 				await session.prompt(`prompt ${prompt} ${"ü".repeat(prompt * 3)}`);
@@ -596,7 +602,7 @@ describe("request bodies with a read-only extension", () => {
 		const sessionId = session.sessionManager.getSessionId();
 		return {
 			bodies: bodies.map((body) => body.split(sessionId).join("<session>")),
-			reused: requestCacheStats().units - before,
+			reused: reusedSoFar() - before,
 		};
 	}
 
