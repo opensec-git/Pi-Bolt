@@ -18,6 +18,7 @@ import {
 } from "./native-search.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
+import { DEFAULT_SEARCH_WORKERS, searchPool } from "./search-pool.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { grepSchema } from "./tool-schemas.generated.ts";
 import {
@@ -450,6 +451,7 @@ export function createGrepToolDefinition(
 									keepChars: MATCH_TEXT_KEEP_CHARS,
 									signal,
 									slowLines,
+									workers: () => searchPool(DEFAULT_SEARCH_WORKERS),
 								});
 							let found = await search("stop");
 							if (found.slowLineCount > 0) {
