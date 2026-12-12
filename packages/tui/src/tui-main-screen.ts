@@ -4,7 +4,15 @@ import * as path from "node:path";
 import { ProcessTerminal } from "./terminal.ts";
 import { deleteKittyImage, getMaxKittyImageRows, isImageLine } from "./terminal-image.ts";
 import { BoundedTerminalWriter } from "./terminal-writer.ts";
-import { type LiveLines, renderLiveLines, renderSharedLines, type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
+import {
+	type LiveLines,
+	renderLiveLines,
+	renderSharedLines,
+	SEGMENT_RESET,
+	type TUI,
+	TuiBase,
+	type TuiStopOptions,
+} from "./tui.ts";
 import { visibleWidth } from "./utils.ts";
 
 /** OSC 133 prompt markers at the start of a rendered line. Fullscreen uses them for prompt navigation. */
@@ -359,6 +367,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		// Helper to clear scrollback and viewport and render all new lines
 		const fullRender = (clear: boolean): void => {
 			this.fullRedrawCount += 1;
+			// With the standard line resets, a line that is not an image line (the test applyLineResets() makes) is written as a
+			// text line, one row high: telling it apart here once saves the image header scan of every line of the frame.
+			const standardResets = this.applyLineResets === super.applyLineResets;
 			const output = new BoundedTerminalWriter((data) => this.terminal.write(data));
 			output.append("\x1b[?2026h"); // Begin synchronized output
 			if (clear) {
@@ -367,6 +378,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			}
 			for (let i = 0; i < frameLength; i++) {
 				if (i > 0) output.append("\r\n");
+				const rawLine = raw[i]!;
+				if (standardResets && (!rawLine.includes("\x1b") || !isImageLine(rawLine))) {
+					output.append(this.prepareTextLine(rawLine) + SEGMENT_RESET);
+					continue;
+				}
 				const line = frame.written(i);
 				const imageRows = parseKittyImageHeader(line)?.rows ?? 1;
 				const imageReservedRows =

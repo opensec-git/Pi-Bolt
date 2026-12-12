@@ -42,6 +42,7 @@ import {
 	Markdown,
 	matchesKey,
 	onCapabilitiesChange,
+	renderSharedLines,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -217,7 +218,7 @@ import { ThemeSelectorComponent } from "./components/theme-selector.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
-import { TranscriptContainer } from "./components/transcript-container.ts";
+import { TopCroppedRows, TranscriptContainer } from "./components/transcript-container.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
@@ -1226,9 +1227,45 @@ export class InteractiveMode {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
+			// (After the switch: it invalidates every component, which would drop what keeping the tail renders.)
+			const exitRows = this.settingsManager.getFullscreenExitRows();
+			if (exitRows !== "all") this.keepExitTranscriptTail(exitRows);
 			this.renderer.renderNow();
 		}
 		this.ui.stop({ preserveScreen: this.renderer.mode === "fullscreen" });
+	}
+
+	/**
+	 * Cuts the document a fullscreen exit writes to its last `rows` rows (fullscreenExitRows): the transcript's newest
+	 * entries, then the loaded resources and the header while they fit, each cut at its top where the rows run out. Entries
+	 * left out are never rendered. When anything is left out, a dim line above the rest says so.
+	 */
+	private keepExitTranscriptTail(rows: number): void {
+		const width = this.ui.terminal.columns;
+		const transcript = this.chatContainer.keepLastRows(rows, width);
+		let room = rows - transcript.rows;
+		let cut = transcript.cut;
+		const kept: Component[] = [this.chatContainer];
+		for (const part of [this.loadedResourcesContainer, this.headerContainer]) {
+			const height = renderSharedLines(part, width).length;
+			if (height <= room) {
+				kept.push(part);
+				room -= height;
+				continue;
+			}
+			cut = true;
+			if (room > 0) kept.push(new TopCroppedRows(part, height - room));
+			room = 0;
+		}
+		if (!cut) return;
+		const leftOut = transcript.leftOut;
+		const what =
+			leftOut === 0
+				? "Earlier output"
+				: `${leftOut.toLocaleString("en-US")} earlier ${leftOut === 1 ? "entry" : "entries"}`;
+		const howToSee = getResumeArgs(this.sessionManager) ? ` (to see all: ${COMMAND_NAME} -c, or /export)` : "";
+		kept.push(new TruncatedText(theme.fg("dim", `${what} not shown${howToSee}`), this.outputPad, 0));
+		this.documentContainer.children = kept.reverse();
 	}
 
 	private switchTuiMode(mode: TuiMode, restoreProgress = true, startRenderer = true): boolean {
@@ -5869,6 +5906,7 @@ export class InteractiveMode {
 					showTerminalProgress: this.settingsManager.getShowTerminalProgress(),
 					tuiMode: this.ui.mode,
 					fullscreenExitOutput: this.settingsManager.getFullscreenExitOutput(),
+					fullscreenExitRows: this.settingsManager.getFullscreenExitRows(),
 					fullscreenScrollbar: this.settingsManager.getFullscreenScrollbar(),
 					fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 					fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
@@ -6053,6 +6091,9 @@ export class InteractiveMode {
 					},
 					onFullscreenExitOutputChange: (output) => {
 						this.settingsManager.setFullscreenExitOutput(output);
+					},
+					onFullscreenExitRowsChange: (rows) => {
+						this.settingsManager.setFullscreenExitRows(rows);
 					},
 					onFullscreenScrollbarChange: (mode) => {
 						prepareTranscriptReflow(this.renderer);

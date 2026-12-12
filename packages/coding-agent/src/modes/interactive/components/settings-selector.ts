@@ -19,6 +19,7 @@ import {
 	type CacheWarmingMode,
 	type DefaultProjectTrust,
 	type FullscreenExitOutput,
+	type FullscreenExitRows,
 	type MermaidRenderingMode,
 	type NoticeSettings,
 	type QuietStartup,
@@ -100,6 +101,7 @@ export interface SettingsConfig {
 	showTerminalProgress: boolean;
 	tuiMode: TuiMode;
 	fullscreenExitOutput: FullscreenExitOutput;
+	fullscreenExitRows: FullscreenExitRows;
 	fullscreenScrollbar: ScrollViewScrollbar;
 	fullscreenCopyOnSelect: boolean;
 	fullscreenWheelScrollLines: WheelScrollLines;
@@ -142,6 +144,7 @@ export interface SettingsCallbacks {
 	onShowTerminalProgressChange: (enabled: boolean) => void;
 	onTuiModeChange: (mode: TuiMode) => void;
 	onFullscreenExitOutputChange: (output: FullscreenExitOutput) => void;
+	onFullscreenExitRowsChange: (rows: FullscreenExitRows) => void;
 	onFullscreenScrollbarChange: (mode: ScrollViewScrollbar) => void;
 	onFullscreenCopyOnSelectChange: (enabled: boolean) => void;
 	onFullscreenWheelScrollLinesChange: (lines: WheelScrollLines) => void;
@@ -800,6 +803,20 @@ export class SettingsSelectorComponent extends Container {
 				values: ["transcript", "resume-hint"],
 			},
 			{
+				id: "fullscreen-exit-rows",
+				label: "Fullscreen exit rows",
+				description:
+					"Most transcript rows written when exiting fullscreen mode with the transcript: the newest ones; 'all' writes the whole transcript",
+				currentValue: String(config.fullscreenExitRows),
+				values: [
+					...[...new Set([1_000, 10_000, 100_000, config.fullscreenExitRows])]
+						.filter((rows) => rows !== "all")
+						.sort((a, b) => a - b)
+						.map(String),
+					"all",
+				],
+			},
+			{
 				id: "fullscreen-scrollbar",
 				label: "Fullscreen scrollbar",
 				description: "Scrollbar behavior in fullscreen mode; has no effect in regular mode",
@@ -1053,6 +1070,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "fullscreen-exit-output":
 						callbacks.onFullscreenExitOutputChange(newValue as FullscreenExitOutput);
+						break;
+					case "fullscreen-exit-rows":
+						callbacks.onFullscreenExitRowsChange(newValue === "all" ? "all" : parseInt(newValue, 10));
 						break;
 					case "fullscreen-scrollbar":
 						callbacks.onFullscreenScrollbarChange(newValue as ScrollViewScrollbar);

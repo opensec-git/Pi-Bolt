@@ -1,0 +1,2 @@
+PASS final, 120 columns: 988 lines, the same
+PASS final, 80 columns: 1124 lines, the same

@@ -28,8 +28,10 @@ describe("SettingsSelectorComponent", () => {
 		const onScrollbarChange = vi.fn();
 		const onCopyOnSelectChange = vi.fn();
 		const onWheelScrollLinesChange = vi.fn();
+		const onExitRowsChange = vi.fn();
 		const config = {
 			fullscreenExitOutput: "transcript",
+			fullscreenExitRows: 2_500,
 			fullscreenScrollbar: "auto",
 			fullscreenCopyOnSelect: true,
 			fullscreenWheelScrollLines: 7,
@@ -45,6 +47,7 @@ describe("SettingsSelectorComponent", () => {
 			onFullscreenScrollbarChange: onScrollbarChange,
 			onFullscreenCopyOnSelectChange: onCopyOnSelectChange,
 			onFullscreenWheelScrollLinesChange: onWheelScrollLinesChange,
+			onFullscreenExitRowsChange: onExitRowsChange,
 		} as unknown as SettingsCallbacks;
 
 		const cycle = (label: string, count: number) => {
@@ -55,6 +58,9 @@ describe("SettingsSelectorComponent", () => {
 
 		cycle("Fullscreen exit output", 2);
 		expect(onExitOutputChange.mock.calls.flat()).toEqual(["resume-hint", "transcript"]);
+		// A custom value from settings.json stays in the cycle.
+		cycle("Fullscreen exit rows", 4);
+		expect(onExitRowsChange.mock.calls.flat()).toEqual([10_000, 100_000, "all", 1_000]);
 		cycle("Fullscreen scrollbar", 3);
 		expect(onScrollbarChange.mock.calls.flat()).toEqual(["always", "hidden", "auto"]);
 		cycle("Fullscreen copy on select", 2);

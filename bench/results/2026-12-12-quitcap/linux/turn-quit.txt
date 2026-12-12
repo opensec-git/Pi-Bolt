@@ -1,0 +1,48 @@
+base     fullscreen    10 turns    0.1 MB: cpu    3.48 ms/turn  sys   0.00 ms/turn  frames 2  quit 5.7 ms cpu  threads main=4.0
+final    fullscreen    10 turns    0.1 MB: cpu    3.64 ms/turn  sys   0.00 ms/turn  frames 2  quit 5.3 ms cpu  threads main=2.0
+base     tui           10 turns    0.1 MB: cpu    3.47 ms/turn  sys   2.00 ms/turn  frames 2  quit 5.0 ms cpu  threads main=4.0
+final    tui           10 turns    0.1 MB: cpu    5.15 ms/turn  sys   2.00 ms/turn  frames 3  quit 4.6 ms cpu  threads main=4.0
+base     fullscreen  1000 turns    8.8 MB: cpu   18.98 ms/turn  sys   2.00 ms/turn  frames 6  quit 83.7 ms cpu  threads HeapHelper=2.0 main=14.0
+final    fullscreen  1000 turns    8.8 MB: cpu   19.58 ms/turn  sys   4.00 ms/turn  frames 6  quit 73.1 ms cpu  threads HeapHelper=2.0 main=14.0
+base     tui         1000 turns    8.8 MB: cpu   21.16 ms/turn  sys   4.00 ms/turn  frames 6  quit 14.5 ms cpu  threads HTTP Client=2.0 HeapHelper=2.0 main=14.0
+final    tui         1000 turns    8.8 MB: cpu   21.74 ms/turn  sys   6.00 ms/turn  frames 7  quit 9.1 ms cpu  threads HeapHelper=2.0 main=16.0
+base     fullscreen  2000 turns   17.6 MB: cpu   31.60 ms/turn  sys   8.00 ms/turn  frames 11  quit 176.5 ms cpu  threads HTTP Client=2.0 HeapHelper=2.0 main=20.0
+final    fullscreen  2000 turns   17.6 MB: cpu   32.70 ms/turn  sys   6.00 ms/turn  frames 11  quit 80.9 ms cpu  threads HTTP Client=2.0 HeapHelper=4.0 main=22.0
+base     tui         2000 turns   17.6 MB: cpu   35.61 ms/turn  sys   8.00 ms/turn  frames 11  quit 22.6 ms cpu  threads HTTP Client=2.0 HeapHelper=6.0 main=24.0
+final    tui         2000 turns   17.6 MB: cpu   35.50 ms/turn  sys   6.00 ms/turn  frames 10  quit 12.6 ms cpu  threads HTTP Client=2.0 HeapHelper=6.0 main=24.0 mi-scavenger=2.0
+base     fullscreen  4000 turns   35.3 MB: cpu   53.79 ms/turn  sys  14.00 ms/turn  frames 12  quit 203.5 ms cpu  threads HTTP Client=6.0 HeapHelper=6.0 main=38.0
+final    fullscreen  4000 turns   35.3 MB: cpu   34.10 ms/turn  sys   6.00 ms/turn  frames 8  quit 62.7 ms cpu  threads HTTP Client=2.0 HeapHelper=4.0 main=26.0
+base     tui         4000 turns   35.3 MB: cpu   39.75 ms/turn  sys  10.00 ms/turn  frames 10  quit 28.2 ms cpu  threads HTTP Client=4.0 HeapHelper=8.0 main=24.0 mi-scavenger=2.0
+final    tui         4000 turns   35.3 MB: cpu   40.54 ms/turn  sys   8.00 ms/turn  frames 10  quit 14.1 ms cpu  threads HTTP Client=4.0 HeapHelper=8.0 main=28.0
+final    fullscreen    10 turns    0.1 MB: cpu    3.54 ms/turn  sys   0.00 ms/turn  frames 2  quit 5.7 ms cpu  threads main=4.0
+base     fullscreen    10 turns    0.1 MB: cpu    3.42 ms/turn  sys   0.00 ms/turn  frames 2  quit 5.7 ms cpu  threads main=4.0
+final    tui           10 turns    0.1 MB: cpu    3.57 ms/turn  sys   0.00 ms/turn  frames 2  quit 4.8 ms cpu  threads main=4.0
+base     tui           10 turns    0.1 MB: cpu    3.34 ms/turn  sys   0.00 ms/turn  frames 2  quit 3.7 ms cpu  threads main=2.0
+final    fullscreen  1000 turns    8.8 MB: cpu   12.65 ms/turn  sys   2.00 ms/turn  frames 6  quit 41.4 ms cpu  threads HeapHelper=2.0 main=8.0
+base     fullscreen  1000 turns    8.8 MB: cpu   13.51 ms/turn  sys   4.00 ms/turn  frames 6  quit 54.2 ms cpu  threads HeapHelper=2.0 main=10.0
+final    tui         1000 turns    8.8 MB: cpu   13.78 ms/turn  sys   4.00 ms/turn  frames 6  quit 6.0 ms cpu  threads HeapHelper=4.0 main=8.0
+base     tui         1000 turns    8.8 MB: cpu   12.96 ms/turn  sys   4.00 ms/turn  frames 6  quit 8.7 ms cpu  threads HeapHelper=2.0 main=10.0
+final    fullscreen  2000 turns   17.6 MB: cpu   21.26 ms/turn  sys   4.00 ms/turn  frames 6  quit 51.7 ms cpu  threads HeapHelper=4.0 main=14.0
+base     fullscreen  2000 turns   17.6 MB: cpu   21.70 ms/turn  sys   6.00 ms/turn  frames 6  quit 104.0 ms cpu  threads HeapHelper=4.0 main=16.0
+final    tui         2000 turns   17.6 MB: cpu   23.61 ms/turn  sys   4.00 ms/turn  frames 6  quit 9.4 ms cpu  threads HeapHelper=6.0 main=16.0
+base     tui         2000 turns   17.6 MB: cpu   22.60 ms/turn  sys   6.00 ms/turn  frames 6  quit 16.1 ms cpu  threads HeapHelper=4.0 main=14.0
+final    fullscreen  4000 turns   35.3 MB: cpu   35.61 ms/turn  sys   6.00 ms/turn  frames 10  quit 66.2 ms cpu  threads HTTP Client=2.0 HeapHelper=4.0 main=28.0
+base     fullscreen  4000 turns   35.3 MB: cpu   39.09 ms/turn  sys  10.00 ms/turn  frames 9  quit 220.7 ms cpu  threads HTTP Client=2.0 HeapHelper=6.0 main=28.0
+final    tui         4000 turns   35.3 MB: cpu   37.26 ms/turn  sys   8.00 ms/turn  frames 10  quit 14.7 ms cpu  threads HTTP Client=4.0 HeapHelper=2.0 main=26.0
+base     tui         4000 turns   35.3 MB: cpu   43.23 ms/turn  sys   8.00 ms/turn  frames 10  quit 27.9 ms cpu  threads HTTP Client=4.0 HeapHelper=10.0 main=28.0
+base     fullscreen    10 turns    0.1 MB: cpu    3.38 ms/turn  sys   2.00 ms/turn  frames 2  quit 5.0 ms cpu  threads main=4.0
+final    fullscreen    10 turns    0.1 MB: cpu    3.34 ms/turn  sys   0.00 ms/turn  frames 2  quit 5.2 ms cpu  threads main=4.0
+base     tui           10 turns    0.1 MB: cpu    3.44 ms/turn  sys   0.00 ms/turn  frames 2  quit 4.1 ms cpu  threads main=2.0
+final    tui           10 turns    0.1 MB: cpu    3.41 ms/turn  sys   0.00 ms/turn  frames 2  quit 4.0 ms cpu  threads main=4.0
+base     fullscreen  1000 turns    8.8 MB: cpu   11.73 ms/turn  sys   4.00 ms/turn  frames 6  quit 50.4 ms cpu  threads HeapHelper=2.0 main=10.0
+final    fullscreen  1000 turns    8.8 MB: cpu   13.69 ms/turn  sys   2.00 ms/turn  frames 6  quit 44.8 ms cpu  threads HeapHelper=2.0 main=12.0
+base     tui         1000 turns    8.8 MB: cpu   15.50 ms/turn  sys   2.00 ms/turn  frames 6  quit 10.3 ms cpu  threads HTTP Client=2.0 HeapHelper=2.0 main=10.0
+final    tui         1000 turns    8.8 MB: cpu   12.65 ms/turn  sys   4.00 ms/turn  frames 6  quit 7.1 ms cpu  threads HeapHelper=2.0 main=8.0
+base     fullscreen  2000 turns   17.6 MB: cpu   23.00 ms/turn  sys   4.00 ms/turn  frames 6  quit 113.2 ms cpu  threads HeapHelper=4.0 main=16.0
+final    fullscreen  2000 turns   17.6 MB: cpu   24.03 ms/turn  sys   6.00 ms/turn  frames 6  quit 54.1 ms cpu  threads HTTP Client=2.0 HeapHelper=2.0 main=18.0
+base     tui         2000 turns   17.6 MB: cpu   28.70 ms/turn  sys   6.00 ms/turn  frames 6  quit 23.4 ms cpu  threads HTTP Client=2.0 HeapHelper=4.0 main=20.0
+final    tui         2000 turns   17.6 MB: cpu   26.34 ms/turn  sys   6.00 ms/turn  frames 7  quit 14.0 ms cpu  threads HTTP Client=2.0 HeapHelper=6.0 main=16.0
+base     fullscreen  4000 turns   35.3 MB: cpu   36.98 ms/turn  sys   6.00 ms/turn  frames 10  quit 196.4 ms cpu  threads HTTP Client=2.0 HeapHelper=4.0 main=24.0
+final    fullscreen  4000 turns   35.3 MB: cpu   37.95 ms/turn  sys  10.00 ms/turn  frames 10  quit 64.9 ms cpu  threads HTTP Client=4.0 HeapHelper=6.0 main=26.0
+base     tui         4000 turns   35.3 MB: cpu   40.97 ms/turn  sys   8.00 ms/turn  frames 10  quit 29.7 ms cpu  threads HTTP Client=4.0 HeapHelper=8.0 main=24.0 mi-scavenger=2.0
+final    tui         4000 turns   35.3 MB: cpu   43.12 ms/turn  sys  10.00 ms/turn  frames 10  quit 16.1 ms cpu  threads HTTP Client=4.0 HeapHelper=8.0 main=26.0 mi-scavenger=2.0

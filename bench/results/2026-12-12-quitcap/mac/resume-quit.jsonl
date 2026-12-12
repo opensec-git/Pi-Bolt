@@ -1,0 +1,24 @@
+{"build": "base", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 16.7, "quit_cpu_ms": 6.6, "kb_written": 40.7, "quit_instr_m": 25.1, "frame_rows": 211, "notice": false, "round": 0}
+{"build": "final", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 12.8, "quit_cpu_ms": 9.3, "kb_written": 40.7, "quit_instr_m": 22.7, "frame_rows": 211, "notice": false, "round": 0}
+{"build": "base", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 5.4, "quit_cpu_ms": 2.8, "kb_written": 0.2, "quit_instr_m": 5.7, "round": 0}
+{"build": "final", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 12.7, "quit_cpu_ms": 3.0, "kb_written": 0.2, "quit_instr_m": 5.5, "round": 0}
+{"build": "base", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 14585.1, "quit_cpu_ms": 1162.7, "kb_written": 10650.4, "quit_instr_m": 6086.6, "frame_rows": 56562, "notice": false, "round": 0}
+{"build": "final", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 536.1, "quit_cpu_ms": 209.3, "kb_written": 1888.5, "frame_rows": 10007, "notice": true, "round": 0}
+{"build": "base", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 98.8, "quit_cpu_ms": 96.7, "kb_written": 0.3, "quit_instr_m": 478.1, "round": 0}
+{"build": "final", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 3577.5, "quit_cpu_ms": 897.3, "kb_written": 0.3, "quit_instr_m": 4431.4, "round": 0}
+{"build": "final", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 8.1, "quit_cpu_ms": 5.2, "kb_written": 40.7, "frame_rows": 211, "notice": false, "round": 1}
+{"build": "base", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 10.0, "quit_cpu_ms": 7.3, "kb_written": 40.7, "frame_rows": 211, "notice": false, "round": 1}
+{"build": "final", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 6.2, "quit_cpu_ms": 2.3, "kb_written": 0.2, "quit_instr_m": 5.4, "round": 1}
+{"build": "base", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 4.3, "quit_cpu_ms": 2.1, "kb_written": 0.2, "quit_instr_m": 5.1, "round": 1}
+{"build": "final", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 771.9, "quit_cpu_ms": 207.0, "kb_written": 1888.5, "quit_instr_m": 1082.5, "frame_rows": 10007, "notice": true, "round": 1}
+{"build": "base", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 12091.8, "quit_cpu_ms": 1115.7, "kb_written": 10650.4, "quit_instr_m": 5964.2, "frame_rows": 56562, "notice": false, "round": 1}
+{"build": "final", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 885.7, "quit_cpu_ms": 377.7, "kb_written": 0.3, "quit_instr_m": 2213.9, "round": 1}
+{"build": "base", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 2997.0, "quit_cpu_ms": 783.2, "kb_written": 0.3, "quit_instr_m": 4060.9, "round": 1}
+{"build": "base", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 9.9, "quit_cpu_ms": 8.9, "kb_written": 40.7, "quit_instr_m": 24.9, "frame_rows": 211, "notice": false, "round": 2}
+{"build": "final", "entries": 10, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 13.1, "quit_cpu_ms": 7.0, "kb_written": 40.7, "quit_instr_m": 24.5, "frame_rows": 211, "notice": false, "round": 2}
+{"build": "base", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 4.1, "quit_cpu_ms": 2.5, "kb_written": 0.2, "quit_instr_m": 5.5, "round": 2}
+{"build": "final", "entries": 10, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 5.8, "quit_cpu_ms": 3.6, "kb_written": 0.2, "quit_instr_m": 5.7, "round": 2}
+{"build": "base", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 23388.5, "quit_cpu_ms": 1142.7, "kb_written": 10650.4, "quit_instr_m": 6067.3, "frame_rows": 56562, "notice": false, "round": 2}
+{"build": "final", "entries": 2292, "mode": "fullscreen", "rows": "default", "exit_status": 0, "quit_ms": 1000.8, "quit_cpu_ms": 215.7, "kb_written": 1888.5, "quit_instr_m": 1088.3, "frame_rows": 10007, "notice": true, "round": 2}
+{"build": "base", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 2339.0, "quit_cpu_ms": 681.1, "kb_written": 0.3, "quit_instr_m": 3516.2, "round": 2}
+{"build": "final", "entries": 2292, "mode": "regular", "rows": "default", "exit_status": 0, "quit_ms": 3798.2, "quit_cpu_ms": 777.8, "kb_written": 0.3, "quit_instr_m": 3389.3, "round": 2}
