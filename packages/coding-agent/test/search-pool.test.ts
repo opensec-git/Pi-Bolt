@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type NativeGrepOptions, nativeGrep } from "../src/core/tools/native-search.ts";
-import { searchPool } from "../src/core/tools/search-pool.ts";
+import { releaseSearchMemory, searchPool } from "../src/core/tools/search-pool.ts";
 
 let root: string;
 
@@ -52,6 +52,7 @@ const search = (options: Partial<NativeGrepOptions> & { pattern: string }, worke
 		...options,
 		workers: workers ? () => searchPool(2) : undefined,
 		parallelMinFiles: 1,
+		inProcessMs: 0,
 	});
 
 describe("search workers", () => {
@@ -93,7 +94,7 @@ describe("search workers", () => {
 		const script = `const { nativeGrep } = await import(${JSON.stringify(module)});
 const { searchPool } = await import(${JSON.stringify(pool)});
 const found = await nativeGrep({ root: ${JSON.stringify(root)}, isDirectory: true, pattern: "TODO", limit: 1000, keepChars: 100,
-	workers: () => searchPool(2), parallelMinFiles: 1 });
+	workers: () => searchPool(2), parallelMinFiles: 1, inProcessMs: 0 });
 console.log("found", found.matches.length);`;
 		const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
 			encoding: "utf8",
@@ -108,5 +109,46 @@ console.log("found", found.matches.length);`;
 		await expect(search({ pattern: "needle", signal: controller.signal }, true)).rejects.toThrow("Operation aborted");
 		// (The pool goes on serving searches.)
 		expect((await search({ pattern: "TODO" }, true)).matches.length).toBe(64);
+	});
+
+	test("a search that ends in its first files starts no worker", async () => {
+		releaseSearchMemory();
+		const pool = () => searchPool(3);
+		const found = await nativeGrep({
+			root,
+			isDirectory: true,
+			pattern: "needle",
+			limit: 5,
+			keepChars: 200,
+			workers: pool,
+		});
+		expect(found.limitReached).toBe(true);
+		expect(found.matches.length).toBe(5);
+		expect(pool()?.started).toBe(0);
+	});
+
+	test("as many workers as the files left make worth starting, up to the most", async () => {
+		releaseSearchMemory();
+		const pool = () => searchPool(3);
+		// 100 files of one folder, past the first: 4 chunks of 32 files, one worker.
+		const options = { root, isDirectory: true, pattern: "needle", limit: 100_000, keepChars: 200, glob: "dir0/**" };
+		const inProcess = await nativeGrep(options);
+		const few = await nativeGrep({ ...options, workers: pool, parallelMinFiles: 1, inProcessMs: 0 });
+		expect(few).toEqual(inProcess);
+		expect(pool()?.started).toBe(1);
+		// All 700 files and more: 22 chunks, the most (3).
+		await nativeGrep({
+			root,
+			isDirectory: true,
+			pattern: "needle",
+			limit: 100_000,
+			keepChars: 200,
+			workers: pool,
+			parallelMinFiles: 1,
+			inProcessMs: 0,
+		});
+		expect(pool()?.started).toBe(3);
+		releaseSearchMemory();
+		expect(pool()?.started).toBe(0);
 	});
 });

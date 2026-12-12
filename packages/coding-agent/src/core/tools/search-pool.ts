@@ -8,7 +8,8 @@
  * chunks' results in their order, so that its matches, its limit and what it does at a slow line are those of a search of
  * the files one after another: a chunk is searched for at most the matches the grep still wanted when it was sent, and once
  * the grep has its limit, the chunks still out end at their next file. The main thread only waits meanwhile, so the screen
- * and Escape are never held up by a search. The workers end after IDLE_MS without a search.
+ * and Escape are never held up by a search. A worker is started when a search has work for it (a search that ends in its
+ * first files starts none: native-search.ts searches in-process first), and the workers end after IDLE_MS without a search.
  */
 import { availableParallelism } from "node:os";
 import type { Worker } from "node:worker_threads";
@@ -20,6 +21,9 @@ const MAX_WORKERS = 4;
 
 /** Files in a chunk. */
 const CHUNK_FILES = 32;
+
+/** A worker is started for every this many chunks of a search: starting one (a realm of its own) costs more than a few. */
+const CHUNKS_PER_WORKER = 4;
 
 /** Chunks sent to a worker ahead of its results. */
 const IN_FLIGHT_PER_WORKER = 2;
@@ -47,8 +51,9 @@ interface PendingChunk {
 	reject: (error: Error) => void;
 }
 
-/** A pool of search workers. */
+/** A pool of search workers, started as searches need them. */
 export class SearchPool {
+	/** The most workers. */
 	readonly size: number;
 	private readonly slots: Slot[] = [];
 	private readonly cancelled = new Int32Array(new SharedArrayBuffer(4 * CANCEL_SLOTS));
@@ -62,20 +67,6 @@ export class SearchPool {
 
 	constructor(size: number) {
 		this.size = size;
-		const { Worker: WorkerClass } = process.getBuiltinModule("node:worker_threads");
-		// A compiled executable finds its worker entries by their path in the build; a source tree or a package by URL.
-		const entry = isBunBinary
-			? "./src/core/tools/search-worker.ts"
-			: new URL(import.meta.url.endsWith(".ts") ? "./search-worker.ts" : "./search-worker.js", import.meta.url);
-		for (let k = 0; k < size; k++) {
-			const worker = new WorkerClass(entry, { workerData: { cancelled: this.cancelled.buffer } });
-			const slot: Slot = { worker, inFlight: 0 };
-			worker.on("message", (result: ChunkResult) => this.settle(slot, result));
-			worker.on("error", (error: Error) => this.fail(error));
-			worker.on("exit", () => this.fail(new Error("a search worker exited")));
-			worker.unref();
-			this.slots.push(slot);
-		}
 	}
 
 	/** Whether a worker failed: the pool is closed, and searches go in-process. */
@@ -83,9 +74,47 @@ export class SearchPool {
 		return this.failure !== undefined;
 	}
 
+	/** How many workers are running. */
+	get started(): number {
+		return this.slots.length;
+	}
+
 	/**
-	 * The results of `files`' chunks, in their order. `remaining` is how many matches the grep still wants when a chunk is sent;
-	 * a chunk whose worker failed is searched with `inProcess`. Leaving the loop over it cancels the chunks still out.
+	 * Starts workers until `count` (at most `size`) run. When one cannot be started here, the pool fails (its chunks are
+	 * searched in-process) and no pool is made again.
+	 */
+	private start(count: number): void {
+		if (this.slots.length >= Math.min(count, this.size) || this.failure) return;
+		try {
+			this.startWorkers(Math.min(count, this.size));
+		} catch (error) {
+			if (this.slots.length === 0) workersUnavailable = true;
+			this.fail(error instanceof Error ? error : new Error(String(error)));
+		}
+	}
+
+	private startWorkers(count: number): void {
+		const { Worker: WorkerClass } = process.getBuiltinModule("node:worker_threads");
+		// A compiled executable finds its worker entries by their path in the build; a source tree or a package by URL.
+		const entry = isBunBinary
+			? "./src/core/tools/search-worker.ts"
+			: new URL(import.meta.url.endsWith(".ts") ? "./search-worker.ts" : "./search-worker.js", import.meta.url);
+		while (this.slots.length < count) {
+			const worker = new WorkerClass(entry, { workerData: { cancelled: this.cancelled.buffer } });
+			const slot: Slot = { worker, inFlight: 0 };
+			worker.on("message", (result: ChunkResult) => this.settle(slot, result));
+			worker.on("error", (error: Error) => this.fail(error));
+			worker.on("exit", () => this.fail(new Error("a search worker exited")));
+			// (Referenced while a search waits on it: see search.)
+			if (this.running === 0) worker.unref();
+			this.slots.push(slot);
+		}
+	}
+
+	/**
+	 * The results of `files`' chunks, in their order, on as many workers as the files make worth starting (up to `size`; the
+	 * workers already running are used in any case). `remaining` is how many matches the grep still wants when a chunk is
+	 * sent; a chunk whose worker failed is searched with `inProcess`. Leaving the loop over it cancels the chunks still out.
 	 */
 	async *search(
 		files: string[],
@@ -95,15 +124,20 @@ export class SearchPool {
 		signal: AbortSignal | undefined,
 	): AsyncGenerator<ChunkResult> {
 		const job = this.nextJob++;
+		const chunks = Math.ceil(files.length / CHUNK_FILES);
+		this.start(Math.ceil(chunks / CHUNKS_PER_WORKER));
 		// (A worker that is waited on keeps the process alive; between searches the workers do not.)
 		if (this.running++ === 0) for (const slot of this.slots) slot.worker.ref();
 		clearTimeout(this.idleTimer);
-		const chunks = Math.ceil(files.length / CHUNK_FILES);
 		const results: (Promise<ChunkResult> | undefined)[] = [];
 		let sent = 0;
 		try {
 			for (let next = 0; next < chunks; next++) {
-				for (const ahead = next + this.slots.length * IN_FLIGHT_PER_WORKER; sent < chunks && sent < ahead; sent++) {
+				for (
+					const ahead = next + Math.max(1, this.slots.length) * IN_FLIGHT_PER_WORKER;
+					sent < chunks && sent < ahead;
+					sent++
+				) {
 					const request: ChunkRequest = {
 						...template,
 						job,
@@ -169,18 +203,11 @@ export class SearchPool {
 
 let pool: SearchPool | undefined;
 
-/** The pool of `size` search workers, started on first use; undefined for 0, or when workers cannot be started here. */
+/** The pool of at most `size` search workers (none started yet on first use); undefined for 0, or when workers cannot be started here. */
 export function searchPool(size: number): SearchPool | undefined {
 	if (size <= 0 || workersUnavailable) return undefined;
 	if (pool && pool.size !== size) pool.close();
-	if (!pool) {
-		try {
-			pool = new SearchPool(size);
-		} catch {
-			workersUnavailable = true;
-			return undefined;
-		}
-	}
+	pool ??= new SearchPool(size);
 	return pool;
 }
 

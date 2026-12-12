@@ -1083,6 +1083,8 @@ export interface NativeGrepOptions {
 	workers?: () => SearchPool | undefined;
 	/** The fewest files of a part of the walk that is searched on the workers (default: PARALLEL_MIN_FILES). */
 	parallelMinFiles?: number;
+	/** How long the search goes on in-process before it starts workers, when none runs yet (default: IN_PROCESS_MS). */
+	inProcessMs?: number;
 }
 
 /** A line of a file. */
@@ -1631,6 +1633,12 @@ const WINDOW_BYTES = 16 * 1024;
 const PARALLEL_MIN_FILES = 256;
 
 /**
+ * How long a grep searches in-process before it starts search workers (when none runs yet): about what starting them takes
+ * (Linux, 4 workers: 12 ms).
+ */
+const IN_PROCESS_MS = 10;
+
+/**
  * How many files are read at once at most, and how many are asked for their size ahead of being read. Both are asked for half
  * of that at a time: a request on its own wakes a worker thread, and its answer the main thread; a batch keeps them busy.
  * (With a request per file and 32 files read at once, grep over 20,000 small files took 10-20% longer.)
@@ -1865,7 +1873,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 		if (!options.isDirectory) {
 			// A file named on its own is searched even with a NUL byte, as ripgrep searches it (NAMED_FILE_NULS).
 			const nuls = options.namedFileNuls ?? NAMED_FILE_NULS;
-			const limitReached = await searchFiles([options.root], matcher, matches, slow, nuls, options);
+			const { limitReached } = await searchFiles([options.root], matcher, matches, slow, nuls, options);
 			return { matches, limitReached, slowLines, slowLineCount };
 		}
 		// A part of the walk at a time, each in path order: the search ends at the limit without walking the rest.
@@ -1880,12 +1888,30 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			signal: options.signal,
 		};
 		for await (const part of walkInParts(walkOptions, options.walkPartEntries)) {
-			const files = part.sort(byPath).map((entry) => entry.abs);
+			let files = part.sort(byPath).map((entry) => entry.abs);
 			const pool =
 				files.length >= (options.parallelMinFiles ?? PARALLEL_MIN_FILES) ? options.workers?.() : undefined;
+			if (pool && pool.started === 0) {
+				// No worker runs yet: the search goes on in-process for a moment first, as most end in their first files (a
+				// limit of 100 matches of a common word), and starting the workers costs more than such a search.
+				const until = performance.now() + (options.inProcessMs ?? IN_PROCESS_MS);
+				const searched = await searchFiles(
+					files,
+					matcher,
+					matches,
+					slow,
+					"skip",
+					options,
+					"async",
+					undefined,
+					until,
+				);
+				if (searched.limitReached) return { matches, limitReached: true, slowLines, slowLineCount };
+				files = files.slice(searched.next);
+			}
 			const limitReached = pool
 				? await searchInWorkers(pool, files, matches, slow, options)
-				: await searchFiles(files, matcher, matches, slow, "skip", options);
+				: (await searchFiles(files, matcher, matches, slow, "skip", options)).limitReached;
 			if (limitReached) {
 				return { matches, limitReached: true, slowLines, slowLineCount };
 			}
@@ -2007,9 +2033,15 @@ interface SearchSettings {
 	pieceBytes?: number;
 }
 
+/** Where `searchFiles` ended: whether the limit stopped it, and the first file it did not search (all searched: their count). */
+interface FilesSearched {
+	limitReached: boolean;
+	next: number;
+}
+
 /**
- * Searches `files` in order into `matches`; whether the limit stopped the search. `cancelled`, checked before each file, ends
- * it early (a search worker's job that is no longer wanted).
+ * Searches `files` in order into `matches`. `cancelled`, checked before each file, ends it early (a search worker's job that
+ * is no longer wanted); so does `until` (a `performance.now()` time) once it has passed.
  */
 async function searchFiles(
 	files: string[],
@@ -2020,7 +2052,8 @@ async function searchFiles(
 	settings: SearchSettings,
 	reading: Reading = "async",
 	cancelled?: () => boolean,
-): Promise<boolean> {
+	until = Number.POSITIVE_INFINITY,
+): Promise<FilesSearched> {
 	const adaptive = reading === "async" ? undefined : reading;
 	const wholeFileBytes = settings.wholeFileBytes ?? WHOLE_FILE_BYTES;
 	const skip = () => undefined;
@@ -2035,7 +2068,7 @@ async function searchFiles(
 	const scratch = { buffer: Buffer.allocUnsafe(0) };
 	for (let index = 0; index < files.length; index++) {
 		if (turns.due()) await turns.check();
-		if (cancelled?.()) return false;
+		if (cancelled?.() || (index > 0 && performance.now() > until)) return { limitReached: false, next: index };
 		let contents: Contents;
 		if (adaptive?.synchronous) {
 			const start = performance.now();
@@ -2108,9 +2141,9 @@ async function searchFiles(
 			);
 			if (rest) await turns.finish(rest);
 		}
-		if (matches.length >= settings.limit) return true;
+		if (matches.length >= settings.limit) return { limitReached: true, next: index + 1 };
 	}
-	return false;
+	return { limitReached: false, next: files.length };
 }
 
 // --- search workers -----------------------------------------------------------------------------------------------------
