@@ -1,0 +1,24 @@
+{'build': '1.4.1', 'cpu_ms_per_s': 0.14, 'own_mb': [17.2, 13.7], 'threads': {'pi': (0.051, 0.1), 'mi-scavenger': (0.033, 0.4), 'HTTP Client': (0.002, 0.0)}}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.226, 'own_mb': [17.4, 12.9], 'threads': {'pi': (0.064, 0.2), 'mi-scavenger': (0.035, 0.6), 'HTTP Client': (0.002, 0.0)}}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.243, 'own_mb': [17.4, 12.8], 'threads': {'pi': (0.084, 0.3), 'mi-scavenger': (0.038, 0.5), 'HTTP Client': (0.002, 0.0)}}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.143, 'own_mb': [17.3, 13.7], 'threads': {'pi': (0.045, 0.1), 'mi-scavenger': (0.032, 0.4), 'HTTP Client': (0.001, 0.0)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.142         13.7
+1.4.9                      0.234         12.9
+{'build': '1.4.9', 'cpu_ms_per_s': 0.234, 'own_mb': [17.4, 13.0], 'threads': {'pi': (0.078, 0.3), 'mi-scavenger': (0.036, 0.5), 'HTTP Client': (0.001, 0.0)}}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.145, 'own_mb': [17.3, 13.7], 'threads': {'pi': (0.051, 0.1), 'mi-scavenger': (0.029, 0.4), 'HTTP Client': (0.002, 0.0)}}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.144, 'own_mb': [17.3, 13.6], 'threads': {'pi': (0.05, 0.1), 'mi-scavenger': (0.032, 0.4), 'HTTP Client': (0.001, 0.0)}}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.226, 'own_mb': [17.4, 12.8], 'threads': {'pi': (0.068, 0.2), 'mi-scavenger': (0.034, 0.5), 'HTTP Client': (0.001, 0.0)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.9                      0.230         12.9
+1.4.1                      0.144         13.6
+{'build': '1.4.1', 'cpu_ms_per_s': 0.126, 'own_mb': [17.2, 13.6], 'threads': {'pi': (0.041, 0.1), 'mi-scavenger': (0.032, 0.4), 'HTTP Client': (0.001, 0.0)}}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.248, 'own_mb': [17.5, 13.0], 'threads': {'pi': (0.082, 0.2), 'mi-scavenger': (0.042, 0.5), 'HTTP Client': (0.002, 0.0)}}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.216, 'own_mb': [17.6, 12.9], 'threads': {'pi': (0.066, 0.3), 'mi-scavenger': (0.033, 0.5), 'HTTP Client': (0.001, 0.0)}}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.149, 'own_mb': [17.4, 13.8], 'threads': {'pi': (0.048, 0.1), 'mi-scavenger': (0.036, 0.4), 'HTTP Client': (0.002, 0.0)}}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.138         13.7
+1.4.9                      0.232         12.9

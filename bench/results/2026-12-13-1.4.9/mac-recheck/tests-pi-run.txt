@@ -1,0 +1,26 @@
+PASS gc-end-stacks (5 runs)
+PASS gc-end-stacks (5 runs, BUN_JSC_collectContinuously=1)
+PASS capture-stack (3 runs)
+PASS the transformed extension is kept in the agent directory
+PASS builtin-modules (2 runs)
+PASS string-width (1 runs)
+PASS an extension's own packages resolve through their package.json
+PASS an extension's modules in node_modules get Pi's SDK, not the copy beside them (#331)
+PASS an extension's modules outside node_modules get Pi's SDK, not the copy above them (#331)
+PASS a library keeps its own typebox and gets Pi's own packages; the extension's modules get Pi's typebox (#331)
+PASS a library gets pi-ai and the subpaths Pi has from Pi, other subpaths from disk (#331)
+PASS a require() of Pi's SDK before any import gets Pi's (#331)
+PASS a package that needs bun:ffi: the node backend
+PASS an extension that needs the JIT (says so)
+PASS pi-bolt doctor
+PASS child-processes (3 runs, PIBOLT_TEST_PROBE=/var/folders/px/yl7g3y_17zlcpc5dpd1lw34w0000gn/T/tmp.oJCdunLt76/probe)
+PASS Bedrock loads (the request is refused)
+PASS Bedrock loads behind a proxy (the proxy refuses)
+PASS grep and find are on by default
+PASS grep searches in-process, leaving out what .gitignore does, in path order
+PASS find too
+PASS nothing was downloaded
+PASS with FFF loaded they are not on by default
+PASS --tools grep still turns grep on
+search tools: all passed
+exit 0

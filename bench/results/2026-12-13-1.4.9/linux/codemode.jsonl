@@ -1,0 +1,36 @@
+{"build": "1.4.1", "round": 0, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2823.2271489687264, "cpu_ms": 11060.705, "peak_mb": 94.953125, "peak_own_mb": 32.6}
+{"build": "1.4.9", "round": 0, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2853.9612512104213, "cpu_ms": 11204.678000000002, "peak_mb": 92.41015625, "peak_own_mb": 32.6}
+{"build": "1.0.0", "round": 0, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2828.0491987243295, "cpu_ms": 11126.58, "peak_mb": 116.17578125, "peak_own_mb": 36.7}
+{"build": "1.0.0", "round": 1, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2831.7005960270762, "cpu_ms": 11082.556999999999, "peak_mb": 116.3359375, "peak_own_mb": 36.7}
+{"build": "1.4.9", "round": 1, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2891.553924884647, "cpu_ms": 11409.847000000002, "peak_mb": 92.71484375, "peak_own_mb": 32.7}
+{"build": "1.4.1", "round": 1, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2860.5910022743046, "cpu_ms": 11257.855000000001, "peak_mb": 93.51953125, "peak_own_mb": 32.7}
+{"build": "1.4.1", "round": 2, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2859.598855022341, "cpu_ms": 11169.628999999999, "peak_mb": 94.546875, "peak_own_mb": 32.4}
+{"build": "1.0.0", "round": 2, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2872.1814299933612, "cpu_ms": 11174.024, "peak_mb": 115.25390625, "peak_own_mb": 37.1}
+{"build": "1.4.9", "round": 2, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2838.566057384014, "cpu_ms": 11209.539, "peak_mb": 93.70703125, "peak_own_mb": 32.6}
+{"build": "1.4.9", "round": 3, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2772.035177331418, "cpu_ms": 10965.883, "peak_mb": 93.0390625, "peak_own_mb": 32.5}
+{"build": "1.0.0", "round": 3, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2867.3620740883052, "cpu_ms": 11171.507, "peak_mb": 115.9921875, "peak_own_mb": 36.5}
+{"build": "1.4.1", "round": 3, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2874.6929187327623, "cpu_ms": 11265.993, "peak_mb": 95.63671875, "peak_own_mb": 32.7}
+{"build": "1.0.0", "round": 4, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2860.9163402579725, "cpu_ms": 11228.034, "peak_mb": 115.9921875, "peak_own_mb": 36.6}
+{"build": "1.4.1", "round": 4, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2840.671488083899, "cpu_ms": 11224.2, "peak_mb": 93.78515625, "peak_own_mb": 32.6}
+{"build": "1.4.9", "round": 4, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2825.0856711529195, "cpu_ms": 11144.949, "peak_mb": 93.1640625, "peak_own_mb": 32.8}
+{"build": "1.4.9", "round": 5, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2845.9129822440445, "cpu_ms": 11201.500000000002, "peak_mb": 93.13671875, "peak_own_mb": 32.4}
+{"build": "1.4.1", "round": 5, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2823.9278262481093, "cpu_ms": 11194.5, "peak_mb": 95.7578125, "peak_own_mb": 32.7}
+{"build": "1.0.0", "round": 5, "calls": 4, "exit": 0, "timed_out": false, "completed": 4, "ok": true, "wall_ms": 2828.4852118231356, "cpu_ms": 11129.932, "peak_mb": 115.83984375, "peak_own_mb": 36.7}
+{"build": "1.4.9", "round": 0, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8106.938110198826, "cpu_ms": 159847.238, "peak_mb": 183.08984375, "peak_own_mb": 127.6}
+{"build": "1.0.0", "round": 0, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 38.39349700137973, "cpu_ms": 87.952, "peak_mb": 123.93359375, "peak_own_mb": 33.1, "tail": ""}
+{"build": "1.4.1", "round": 0, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8023.067840375006, "cpu_ms": 158324.39599999998, "peak_mb": 172.31640625, "peak_own_mb": 114.5}
+{"build": "1.4.1", "round": 1, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8013.949932996184, "cpu_ms": 157960.424, "peak_mb": 171.53125, "peak_own_mb": 118.0}
+{"build": "1.4.9", "round": 1, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8044.316979125142, "cpu_ms": 158554.484, "peak_mb": 171.11328125, "peak_own_mb": 116.2}
+{"build": "1.0.0", "round": 1, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 40.33195413649082, "cpu_ms": 88.588, "peak_mb": 121.50390625, "peak_own_mb": 35.4, "tail": ""}
+{"build": "1.4.1", "round": 2, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8061.476828996092, "cpu_ms": 159089.26599999997, "peak_mb": 187.08203125, "peak_own_mb": 130.8}
+{"build": "1.0.0", "round": 2, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 39.98360503464937, "cpu_ms": 97.305, "peak_mb": 122.87890625, "peak_own_mb": 44.5, "tail": ""}
+{"build": "1.4.9", "round": 2, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8005.921929143369, "cpu_ms": 157477.169, "peak_mb": 182.28515625, "peak_own_mb": 127.0}
+{"build": "1.0.0", "round": 3, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 49.61947305127978, "cpu_ms": 99.874, "peak_mb": 120.0, "peak_own_mb": 49.1, "tail": ""}
+{"build": "1.4.1", "round": 3, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 7983.031264971942, "cpu_ms": 157597.016, "peak_mb": 184.05859375, "peak_own_mb": 129.7}
+{"build": "1.4.9", "round": 3, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8059.232907835394, "cpu_ms": 158788.202, "peak_mb": 170.33203125, "peak_own_mb": 112.7}
+{"build": "1.4.9", "round": 4, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8074.607139918953, "cpu_ms": 158780.355, "peak_mb": 171.1640625, "peak_own_mb": 117.2}
+{"build": "1.4.1", "round": 4, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 7957.713637966663, "cpu_ms": 157762.427, "peak_mb": 172.90234375, "peak_own_mb": 114.0}
+{"build": "1.0.0", "round": 4, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 40.425312239676714, "cpu_ms": 86.342, "peak_mb": 119.3515625, "peak_own_mb": 38.4, "tail": ""}
+{"build": "1.0.0", "round": 5, "calls": 20, "exit": -6, "timed_out": false, "completed": 0, "ok": false, "wall_ms": 43.8834517262876, "cpu_ms": 83.948, "peak_mb": 121.4296875, "peak_own_mb": 48.8, "tail": ""}
+{"build": "1.4.9", "round": 5, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8084.316487889737, "cpu_ms": 159547.486, "peak_mb": 173.09375, "peak_own_mb": 116.4}
+{"build": "1.4.1", "round": 5, "calls": 20, "exit": 0, "timed_out": false, "completed": 20, "ok": true, "wall_ms": 8056.389424018562, "cpu_ms": 158666.179, "peak_mb": 171.140625, "peak_own_mb": 115.1}

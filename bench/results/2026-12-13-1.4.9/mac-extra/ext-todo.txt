@@ -1,0 +1,150 @@
+== 1.0.0/todo (exit 0)
+     10:   101.9 ms/prompt   cpu    27.1 ms/prompt   memory 101.3 MB (own 43.8 MB)   request   2.3 MB (~0.6M tokens)   116.5 M instructions/prompt
+     20:   144.5 ms/prompt   cpu    34.4 ms/prompt   memory 113.7 MB (own 52.2 MB)   request   4.5 MB (~1.1M tokens)   164.9 M instructions/prompt
+     30:   160.0 ms/prompt   cpu    33.2 ms/prompt   memory 121.2 MB (own 57.9 MB)   request   6.8 MB (~1.7M tokens)   211.8 M instructions/prompt
+     40:   221.7 ms/prompt   cpu    44.6 ms/prompt   memory 128.9 MB (own 58.4 MB)   request   9.0 MB (~2.2M tokens)   270.2 M instructions/prompt
+     50:   261.4 ms/prompt   cpu    50.1 ms/prompt   memory 140.3 MB (own 61.2 MB)   request  11.2 MB (~2.8M tokens)   318.8 M instructions/prompt
+== 1.4.1/todo (exit 0)
+     10:    64.2 ms/prompt   cpu    11.5 ms/prompt   memory 91.0 MB (own 40.5 MB)   request   2.3 MB (~0.6M tokens)   91.9 M instructions/prompt
+     20:    90.8 ms/prompt   cpu    15.5 ms/prompt   memory 95.9 MB (own 42.9 MB)   request   4.5 MB (~1.1M tokens)   128.3 M instructions/prompt
+     30:   128.2 ms/prompt   cpu    22.4 ms/prompt   memory 103.5 MB (own 48.4 MB)   request   6.8 MB (~1.7M tokens)   177.5 M instructions/prompt
+     40:   147.8 ms/prompt   cpu    24.4 ms/prompt   memory 113.2 MB (own 51.8 MB)   request   9.0 MB (~2.2M tokens)   222.4 M instructions/prompt
+     50:   190.4 ms/prompt   cpu    32.2 ms/prompt   memory 116.2 MB (own 52.9 MB)   request  11.2 MB (~2.8M tokens)   267.2 M instructions/prompt
+== 1.4.9/todo (exit 0)
+     10:    81.7 ms/prompt   cpu    21.5 ms/prompt   memory 93.8 MB (own 40.2 MB)   request   2.3 MB (~0.6M tokens)   91.7 M instructions/prompt
+     20:   132.5 ms/prompt   cpu    28.0 ms/prompt   memory 100.0 MB (own 43.0 MB)   request   4.5 MB (~1.1M tokens)   133.0 M instructions/prompt
+     30:   141.8 ms/prompt   cpu    26.4 ms/prompt   memory 108.2 MB (own 48.5 MB)   request   6.8 MB (~1.7M tokens)   176.7 M instructions/prompt
+     40:   182.5 ms/prompt   cpu    30.7 ms/prompt   memory 111.0 MB (own 46.9 MB)   request   9.0 MB (~2.2M tokens)   218.5 M instructions/prompt
+     50:   257.6 ms/prompt   cpu    44.3 ms/prompt   memory 117.2 MB (own 48.8 MB)   request  11.2 MB (~2.8M tokens)   269.9 M instructions/prompt
+== 1.4.9/todo-ro (exit 0)
+     10:    62.0 ms/prompt   cpu    10.3 ms/prompt   memory 86.6 MB (own 35.0 MB)   request   2.3 MB (~0.6M tokens)   68.4 M instructions/prompt
+     20:   113.8 ms/prompt   cpu    20.5 ms/prompt   memory 87.6 MB (own 34.1 MB)   request   4.5 MB (~1.1M tokens)   82.2 M instructions/prompt
+     30:   135.8 ms/prompt   cpu    19.6 ms/prompt   memory 88.0 MB (own 33.5 MB)   request   6.8 MB (~1.7M tokens)   94.3 M instructions/prompt
+     40:   155.4 ms/prompt   cpu    20.4 ms/prompt   memory 89.4 MB (own 33.3 MB)   request   9.0 MB (~2.2M tokens)   108.8 M instructions/prompt
+     50:   189.6 ms/prompt   cpu    24.2 ms/prompt   memory 89.6 MB (own 32.0 MB)   request  11.2 MB (~2.8M tokens)   130.3 M instructions/prompt
+== 1.4.9/none (exit 0)
+     10:    54.3 ms/prompt   cpu     7.2 ms/prompt   memory 61.0 MB (own 24.3 MB)   request   2.2 MB (~0.6M tokens)   54.7 M instructions/prompt
+     20:    88.5 ms/prompt   cpu    13.2 ms/prompt   memory 62.6 MB (own 25.3 MB)   request   4.5 MB (~1.1M tokens)   69.8 M instructions/prompt
+     30:   117.7 ms/prompt   cpu    17.0 ms/prompt   memory 64.1 MB (own 24.7 MB)   request   6.8 MB (~1.7M tokens)   82.0 M instructions/prompt
+     40:   160.7 ms/prompt   cpu    22.5 ms/prompt   memory 65.7 MB (own 25.3 MB)   request   9.0 MB (~2.2M tokens)   98.3 M instructions/prompt
+     50:   179.2 ms/prompt   cpu    23.1 ms/prompt   memory 66.1 MB (own 24.4 MB)   request  11.2 MB (~2.8M tokens)   113.6 M instructions/prompt
+== 1.4.9/none (exit 0)
+     10:    59.0 ms/prompt   cpu    10.1 ms/prompt   memory 61.4 MB (own 24.7 MB)   request   2.2 MB (~0.6M tokens)   55.4 M instructions/prompt
+     20:    79.8 ms/prompt   cpu    11.0 ms/prompt   memory 62.9 MB (own 25.8 MB)   request   4.5 MB (~1.1M tokens)   69.9 M instructions/prompt
+     30:   110.8 ms/prompt   cpu    14.9 ms/prompt   memory 63.4 MB (own 25.5 MB)   request   6.8 MB (~1.7M tokens)   83.0 M instructions/prompt
+     40:   148.1 ms/prompt   cpu    20.9 ms/prompt   memory 64.3 MB (own 25.1 MB)   request   9.0 MB (~2.2M tokens)   99.8 M instructions/prompt
+     50:   186.0 ms/prompt   cpu    25.4 ms/prompt   memory 65.3 MB (own 24.2 MB)   request  11.2 MB (~2.8M tokens)   114.5 M instructions/prompt
+== 1.4.9/todo-ro (exit 0)
+     10:    61.1 ms/prompt   cpu    10.3 ms/prompt   memory 86.7 MB (own 34.5 MB)   request   2.3 MB (~0.6M tokens)   68.0 M instructions/prompt
+     20:    96.5 ms/prompt   cpu    15.1 ms/prompt   memory 87.3 MB (own 32.7 MB)   request   4.5 MB (~1.1M tokens)   79.9 M instructions/prompt
+     30:   128.7 ms/prompt   cpu    18.3 ms/prompt   memory 87.9 MB (own 32.7 MB)   request   6.8 MB (~1.7M tokens)   93.1 M instructions/prompt
+     40:   163.5 ms/prompt   cpu    21.0 ms/prompt   memory 89.6 MB (own 33.1 MB)   request   9.0 MB (~2.2M tokens)   108.9 M instructions/prompt
+     50:   189.5 ms/prompt   cpu    23.2 ms/prompt   memory 90.2 MB (own 33.0 MB)   request  11.2 MB (~2.8M tokens)   123.9 M instructions/prompt
+== 1.4.9/todo (exit 0)
+     10:    65.6 ms/prompt   cpu    14.9 ms/prompt   memory 93.6 MB (own 41.3 MB)   request   2.3 MB (~0.6M tokens)   90.7 M instructions/prompt
+     20:    97.5 ms/prompt   cpu    17.8 ms/prompt   memory 100.4 MB (own 44.9 MB)   request   4.5 MB (~1.1M tokens)   127.3 M instructions/prompt
+     30:   137.8 ms/prompt   cpu    26.0 ms/prompt   memory 105.6 MB (own 45.3 MB)   request   6.8 MB (~1.7M tokens)   179.4 M instructions/prompt
+     40:   183.6 ms/prompt   cpu    32.0 ms/prompt   memory 113.0 MB (own 49.2 MB)   request   9.0 MB (~2.2M tokens)   220.5 M instructions/prompt
+     50:   221.3 ms/prompt   cpu    39.4 ms/prompt   memory 118.6 MB (own 49.9 MB)   request  11.2 MB (~2.8M tokens)   269.5 M instructions/prompt
+== 1.4.1/todo (exit 0)
+     10:    59.4 ms/prompt   cpu    10.5 ms/prompt   memory 91.5 MB (own 40.8 MB)   request   2.3 MB (~0.6M tokens)   91.2 M instructions/prompt
+     20:   108.0 ms/prompt   cpu    20.0 ms/prompt   memory 96.3 MB (own 42.8 MB)   request   4.5 MB (~1.1M tokens)   128.3 M instructions/prompt
+     30:   146.3 ms/prompt   cpu    27.8 ms/prompt   memory 103.1 MB (own 47.9 MB)   request   6.8 MB (~1.7M tokens)   176.7 M instructions/prompt
+     40:   185.1 ms/prompt   cpu    32.6 ms/prompt   memory 113.9 MB (own 54.5 MB)   request   9.0 MB (~2.2M tokens)   223.5 M instructions/prompt
+     50:   220.7 ms/prompt   cpu    36.8 ms/prompt   memory 117.4 MB (own 51.4 MB)   request  11.2 MB (~2.8M tokens)   265.7 M instructions/prompt
+== 1.0.0/todo (exit 0)
+     10:    76.4 ms/prompt   cpu    17.7 ms/prompt   memory 101.3 MB (own 44.3 MB)   request   2.3 MB (~0.6M tokens)   115.6 M instructions/prompt
+     20:   103.1 ms/prompt   cpu    19.2 ms/prompt   memory 112.3 MB (own 53.8 MB)   request   4.5 MB (~1.1M tokens)   155.2 M instructions/prompt
+     30:   145.2 ms/prompt   cpu    30.8 ms/prompt   memory 119.3 MB (own 55.3 MB)   request   6.8 MB (~1.7M tokens)   212.1 M instructions/prompt
+     40:   178.4 ms/prompt   cpu    36.0 ms/prompt   memory 127.4 MB (own 58.9 MB)   request   9.0 MB (~2.2M tokens)   265.1 M instructions/prompt
+     50:   239.5 ms/prompt   cpu    47.4 ms/prompt   memory 135.5 MB (own 59.3 MB)   request  11.2 MB (~2.8M tokens)   316.8 M instructions/prompt
+== 1.0.0/todo (exit 0)
+     10:    77.3 ms/prompt   cpu    18.3 ms/prompt   memory 102.0 MB (own 44.1 MB)   request   2.3 MB (~0.6M tokens)   114.0 M instructions/prompt
+     20:   110.3 ms/prompt   cpu    21.8 ms/prompt   memory 113.0 MB (own 53.6 MB)   request   4.5 MB (~1.1M tokens)   157.4 M instructions/prompt
+     30:   134.0 ms/prompt   cpu    26.6 ms/prompt   memory 119.0 MB (own 57.9 MB)   request   6.8 MB (~1.7M tokens)   209.0 M instructions/prompt
+     40:   174.5 ms/prompt   cpu    34.6 ms/prompt   memory 131.2 MB (own 64.0 MB)   request   9.0 MB (~2.2M tokens)   264.1 M instructions/prompt
+     50:   223.4 ms/prompt   cpu    44.3 ms/prompt   memory 148.3 MB (own 69.2 MB)   request  11.2 MB (~2.8M tokens)   315.8 M instructions/prompt
+== 1.4.1/todo (exit 0)
+     10:    64.0 ms/prompt   cpu    14.0 ms/prompt   memory 91.7 MB (own 41.3 MB)   request   2.3 MB (~0.6M tokens)   90.8 M instructions/prompt
+     20:    94.0 ms/prompt   cpu    17.9 ms/prompt   memory 97.7 MB (own 44.9 MB)   request   4.5 MB (~1.1M tokens)   126.9 M instructions/prompt
+     30:   135.2 ms/prompt   cpu    25.5 ms/prompt   memory 103.8 MB (own 48.2 MB)   request   6.8 MB (~1.7M tokens)   177.1 M instructions/prompt
+     40:   169.0 ms/prompt   cpu    29.6 ms/prompt   memory 115.6 MB (own 55.1 MB)   request   9.0 MB (~2.2M tokens)   219.3 M instructions/prompt
+     50:   185.7 ms/prompt   cpu    32.2 ms/prompt   memory 118.0 MB (own 51.8 MB)   request  11.2 MB (~2.8M tokens)   274.6 M instructions/prompt
+== 1.4.9/todo (exit 0)
+     10:    65.9 ms/prompt   cpu    14.5 ms/prompt   memory 93.2 MB (own 41.3 MB)   request   2.3 MB (~0.6M tokens)   91.0 M instructions/prompt
+     20:    97.5 ms/prompt   cpu    17.8 ms/prompt   memory 99.8 MB (own 45.3 MB)   request   4.5 MB (~1.1M tokens)   127.6 M instructions/prompt
+     30:   128.9 ms/prompt   cpu    22.8 ms/prompt   memory 105.4 MB (own 49.0 MB)   request   6.8 MB (~1.7M tokens)   173.2 M instructions/prompt
+     40:   170.4 ms/prompt   cpu    29.9 ms/prompt   memory 111.7 MB (own 50.7 MB)   request   9.0 MB (~2.2M tokens)   219.3 M instructions/prompt
+     50:   209.2 ms/prompt   cpu    35.7 ms/prompt   memory 128.8 MB (own 56.2 MB)   request  11.2 MB (~2.8M tokens)   264.6 M instructions/prompt
+== 1.4.9/todo-ro (exit 0)
+     10:    65.3 ms/prompt   cpu    13.0 ms/prompt   memory 86.0 MB (own 34.3 MB)   request   2.3 MB (~0.6M tokens)   69.1 M instructions/prompt
+     20:    92.2 ms/prompt   cpu    13.6 ms/prompt   memory 87.0 MB (own 34.5 MB)   request   4.5 MB (~1.1M tokens)   78.5 M instructions/prompt
+     30:   123.6 ms/prompt   cpu    17.5 ms/prompt   memory 87.6 MB (own 32.8 MB)   request   6.8 MB (~1.7M tokens)   97.6 M instructions/prompt
+     40:   160.6 ms/prompt   cpu    21.1 ms/prompt   memory 88.3 MB (own 32.7 MB)   request   9.0 MB (~2.2M tokens)   109.3 M instructions/prompt
+     50:   185.3 ms/prompt   cpu    23.6 ms/prompt   memory 88.9 MB (own 32.4 MB)   request  11.2 MB (~2.8M tokens)   129.8 M instructions/prompt
+== 1.4.9/none (exit 0)
+     10:    62.4 ms/prompt   cpu    10.5 ms/prompt   memory 61.1 MB (own 24.6 MB)   request   2.2 MB (~0.6M tokens)   55.1 M instructions/prompt
+     20:    83.6 ms/prompt   cpu    11.4 ms/prompt   memory 62.1 MB (own 25.1 MB)   request   4.5 MB (~1.1M tokens)   68.0 M instructions/prompt
+     30:   122.8 ms/prompt   cpu    19.9 ms/prompt   memory 63.2 MB (own 25.0 MB)   request   6.8 MB (~1.7M tokens)   88.5 M instructions/prompt
+     40:   142.7 ms/prompt   cpu    19.7 ms/prompt   memory 64.4 MB (own 24.3 MB)   request   9.0 MB (~2.2M tokens)   97.7 M instructions/prompt
+     50:   157.9 ms/prompt   cpu    20.8 ms/prompt   memory 65.0 MB (own 24.3 MB)   request  11.2 MB (~2.8M tokens)   114.9 M instructions/prompt
+== 1.4.9/none (exit 0)
+     10:    53.8 ms/prompt   cpu     7.5 ms/prompt   memory 61.3 MB (own 24.8 MB)   request   2.2 MB (~0.6M tokens)   54.6 M instructions/prompt
+     20:    80.3 ms/prompt   cpu    11.3 ms/prompt   memory 62.7 MB (own 25.3 MB)   request   4.5 MB (~1.1M tokens)   69.1 M instructions/prompt
+     30:   113.3 ms/prompt   cpu    16.6 ms/prompt   memory 63.2 MB (own 25.3 MB)   request   6.8 MB (~1.7M tokens)   83.2 M instructions/prompt
+     40:   144.4 ms/prompt   cpu    20.5 ms/prompt   memory 65.5 MB (own 25.5 MB)   request   9.0 MB (~2.2M tokens)   99.8 M instructions/prompt
+     50:   180.2 ms/prompt   cpu    24.6 ms/prompt   memory 66.3 MB (own 24.6 MB)   request  11.2 MB (~2.8M tokens)   113.3 M instructions/prompt
+== 1.4.9/todo-ro (exit 0)
+     10:    66.5 ms/prompt   cpu    13.4 ms/prompt   memory 86.0 MB (own 33.0 MB)   request   2.3 MB (~0.6M tokens)   69.9 M instructions/prompt
+     20:    84.4 ms/prompt   cpu    12.2 ms/prompt   memory 86.6 MB (own 33.1 MB)   request   4.5 MB (~1.1M tokens)   77.9 M instructions/prompt
+     30:   132.1 ms/prompt   cpu    19.7 ms/prompt   memory 87.2 MB (own 32.6 MB)   request   6.8 MB (~1.7M tokens)   99.2 M instructions/prompt
+     40:   147.5 ms/prompt   cpu    19.1 ms/prompt   memory 87.8 MB (own 32.6 MB)   request   9.0 MB (~2.2M tokens)   108.5 M instructions/prompt
+     50:   243.0 ms/prompt   cpu    30.3 ms/prompt   memory 88.5 MB (own 31.7 MB)   request  11.2 MB (~2.8M tokens)   128.2 M instructions/prompt
+== 1.4.9/todo (exit 0)
+     10:    80.2 ms/prompt   cpu    19.5 ms/prompt   memory 94.0 MB (own 41.4 MB)   request   2.3 MB (~0.6M tokens)   89.3 M instructions/prompt
+     20:   119.3 ms/prompt   cpu    25.9 ms/prompt   memory 100.1 MB (own 45.5 MB)   request   4.5 MB (~1.1M tokens)   132.9 M instructions/prompt
+     30:   174.8 ms/prompt   cpu    33.4 ms/prompt   memory 106.6 MB (own 49.0 MB)   request   6.8 MB (~1.7M tokens)   176.9 M instructions/prompt
+     40:   214.8 ms/prompt   cpu    37.6 ms/prompt   memory 113.3 MB (own 48.3 MB)   request   9.0 MB (~2.2M tokens)   223.7 M instructions/prompt
+     50:   279.5 ms/prompt   cpu    49.8 ms/prompt   memory 120.8 MB (own 49.8 MB)   request  11.2 MB (~2.8M tokens)   276.0 M instructions/prompt
+== 1.4.1/todo (exit 0)
+     10:    77.7 ms/prompt   cpu    19.2 ms/prompt   memory 90.9 MB (own 40.4 MB)   request   2.3 MB (~0.6M tokens)   89.6 M instructions/prompt
+     20:   138.5 ms/prompt   cpu    30.5 ms/prompt   memory 97.6 MB (own 43.3 MB)   request   4.5 MB (~1.1M tokens)   136.0 M instructions/prompt
+     30:   170.8 ms/prompt   cpu    33.4 ms/prompt   memory 104.0 MB (own 46.5 MB)   request   6.8 MB (~1.7M tokens)   179.8 M instructions/prompt
+     40:   234.3 ms/prompt   cpu    42.5 ms/prompt   memory 112.5 MB (own 48.6 MB)   request   9.0 MB (~2.2M tokens)   230.7 M instructions/prompt
+     50:   239.9 ms/prompt   cpu    43.7 ms/prompt   memory 112.7 MB (own 58.0 MB)   request  11.2 MB (~2.8M tokens)   271.4 M instructions/prompt
+== 1.0.0/todo (exit 0)
+     10:   101.4 ms/prompt   cpu    27.0 ms/prompt   memory 102.4 MB (own 44.9 MB)   request   2.3 MB (~0.6M tokens)   119.5 M instructions/prompt
+     20:   151.6 ms/prompt   cpu    34.1 ms/prompt   memory 116.8 MB (own 53.5 MB)   request   4.5 MB (~1.1M tokens)   161.9 M instructions/prompt
+     30:   194.0 ms/prompt   cpu    42.7 ms/prompt   memory 123.2 MB (own 54.6 MB)   request   6.8 MB (~1.7M tokens)   219.3 M instructions/prompt
+     40:   223.9 ms/prompt   cpu    44.6 ms/prompt   memory 131.1 MB (own 56.2 MB)   request   9.0 MB (~2.2M tokens)   263.4 M instructions/prompt
+     50:   251.2 ms/prompt   cpu    49.4 ms/prompt   memory 143.7 MB (own 62.2 MB)   request  11.2 MB (~2.8M tokens)   319.5 M instructions/prompt
+== 1.0.0/todo (exit 0)
+     10:    82.4 ms/prompt   cpu    19.3 ms/prompt   memory 102.3 MB (own 44.8 MB)   request   2.3 MB (~0.6M tokens)   114.9 M instructions/prompt
+     20:   120.9 ms/prompt   cpu    24.2 ms/prompt   memory 113.3 MB (own 53.6 MB)   request   4.5 MB (~1.1M tokens)   158.3 M instructions/prompt
+     30:   149.5 ms/prompt   cpu    28.7 ms/prompt   memory 122.5 MB (own 58.6 MB)   request   6.8 MB (~1.7M tokens)   209.2 M instructions/prompt
+     40:   222.9 ms/prompt   cpu    43.8 ms/prompt   memory 135.0 MB (own 60.0 MB)   request   9.0 MB (~2.2M tokens)   267.9 M instructions/prompt
+     50:   259.1 ms/prompt   cpu    50.5 ms/prompt   memory 146.8 MB (own 63.3 MB)   request  11.2 MB (~2.8M tokens)   314.4 M instructions/prompt
+== 1.4.1/todo (exit 0)
+     10:    77.6 ms/prompt   cpu    19.4 ms/prompt   memory 92.5 MB (own 40.9 MB)   request   2.3 MB (~0.6M tokens)   89.9 M instructions/prompt
+     20:   128.1 ms/prompt   cpu    26.9 ms/prompt   memory 97.5 MB (own 42.8 MB)   request   4.5 MB (~1.1M tokens)   134.5 M instructions/prompt
+     30:   179.9 ms/prompt   cpu    33.4 ms/prompt   memory 104.9 MB (own 46.7 MB)   request   6.8 MB (~1.7M tokens)   180.7 M instructions/prompt
+     40:   229.6 ms/prompt   cpu    40.8 ms/prompt   memory 113.6 MB (own 48.8 MB)   request   9.0 MB (~2.2M tokens)   226.2 M instructions/prompt
+     50:   270.1 ms/prompt   cpu    48.8 ms/prompt   memory 116.6 MB (own 48.1 MB)   request  11.2 MB (~2.8M tokens)   276.9 M instructions/prompt
+== 1.4.9/todo (exit 0)
+     10:    84.5 ms/prompt   cpu    21.2 ms/prompt   memory 92.2 MB (own 40.6 MB)   request   2.3 MB (~0.6M tokens)   94.5 M instructions/prompt
+     20:   118.4 ms/prompt   cpu    23.7 ms/prompt   memory 99.4 MB (own 44.7 MB)   request   4.5 MB (~1.1M tokens)   128.9 M instructions/prompt
+     30:   152.2 ms/prompt   cpu    28.4 ms/prompt   memory 105.2 MB (own 46.8 MB)   request   6.8 MB (~1.7M tokens)   175.5 M instructions/prompt
+     40:   216.7 ms/prompt   cpu    39.1 ms/prompt   memory 113.0 MB (own 49.3 MB)   request   9.0 MB (~2.2M tokens)   224.0 M instructions/prompt
+     50:   256.8 ms/prompt   cpu    44.1 ms/prompt   memory 118.4 MB (own 49.8 MB)   request  11.2 MB (~2.8M tokens)   270.4 M instructions/prompt
+== 1.4.9/todo-ro (exit 0)
+     10:    78.6 ms/prompt   cpu    16.2 ms/prompt   memory 86.7 MB (own 33.1 MB)   request   2.3 MB (~0.6M tokens)   70.4 M instructions/prompt
+     20:   114.1 ms/prompt   cpu    20.0 ms/prompt   memory 87.1 MB (own 32.1 MB)   request   4.5 MB (~1.1M tokens)   83.5 M instructions/prompt
+     30:   157.0 ms/prompt   cpu    24.1 ms/prompt   memory 87.8 MB (own 32.0 MB)   request   6.8 MB (~1.7M tokens)   99.2 M instructions/prompt
+     40:   170.2 ms/prompt   cpu    22.4 ms/prompt   memory 88.2 MB (own 31.4 MB)   request   9.0 MB (~2.2M tokens)   110.9 M instructions/prompt
+     50:   240.8 ms/prompt   cpu    31.5 ms/prompt   memory 88.8 MB (own 31.2 MB)   request  11.2 MB (~2.8M tokens)   132.3 M instructions/prompt
+== 1.4.9/none (exit 0)
+     10:    61.2 ms/prompt   cpu    10.3 ms/prompt   memory 62.0 MB (own 25.4 MB)   request   2.2 MB (~0.6M tokens)   55.0 M instructions/prompt
+     20:    84.7 ms/prompt   cpu    12.9 ms/prompt   memory 63.2 MB (own 25.8 MB)   request   4.5 MB (~1.1M tokens)   69.5 M instructions/prompt
+     30:   123.6 ms/prompt   cpu    19.1 ms/prompt   memory 63.8 MB (own 25.0 MB)   request   6.8 MB (~1.7M tokens)   90.2 M instructions/prompt
+     40:   174.9 ms/prompt   cpu    26.2 ms/prompt   memory 65.4 MB (own 24.9 MB)   request   9.0 MB (~2.2M tokens)   105.6 M instructions/prompt
+     50:   226.3 ms/prompt   cpu    30.6 ms/prompt   memory 65.8 MB (own 23.7 MB)   request  11.2 MB (~2.8M tokens)   116.1 M instructions/prompt

@@ -1,0 +1,38 @@
+=== 2026-12-12 14:38:26 load 8.64 7.96 5.69
+=== 2026-12-12 14:38:26 startup: blank home, launch to visible typing, 30 rounds
+=== 2026-12-12 14:38:29 load 8.64 7.96 5.69
+=== 2026-12-12 14:38:29 modes: headless, RPC and TUI single answer, 12 rounds
+=== 2026-12-12 14:38:37 load 8.71 8.00 5.73
+=== 2026-12-12 14:38:37 session: 101 interactive tool prompts over HTTPS, 6 rounds, rotating order
+=== 2026-12-12 14:41:13 load 5.59 7.44 5.91
+=== 2026-12-12 14:41:13 restored: 6,000 restored messages in RPC, 2 rounds per rotation
+=== 2026-12-12 14:41:24 load 5.35 7.33 5.89
+=== 2026-12-12 14:41:24 idle: post-answer idle CPU and memory, 4 rounds of 15 s per rotation
+=== 2026-12-12 14:51:43 load 2.47 3.14 4.25
+=== 2026-12-12 14:51:43 special: get_entries / get_session_stats on 12,000 entries, 2 rounds per rotation
+=== 2026-12-12 14:51:46 special: tree search, linear and branched, 2 rounds per rotation
+=== 2026-12-12 14:52:20 special: 8 Mi and 32 Mi nested edit preview, 6 pairs per rotation
+=== 2026-12-12 14:54:29 load 3.33 3.25 4.10
+=== 2026-12-12 14:54:29 grep: 7 searches with the grep tool over /home/contactus_opensec_in/w142-bench149/trees/grep, 12 rounds
+=== 2026-12-12 14:54:53 load 3.42 3.28 4.09
+=== 2026-12-12 14:54:53 bigtree: grep and find with their default limits over /home/contactus_opensec_in/w142-bench149/trees/big, 12 rounds each
+=== 2026-12-12 14:54:58 load 3.55 3.31 4.10
+=== 2026-12-12 14:54:58 codemode: 4 and 20 codemode calls at once, PI_CODEMODE_MAX_WORKERS=51, 6 rounds
+=== 2026-12-12 14:57:51 load 19.93 10.04 6.48
+=== 2026-12-12 14:57:51 standard: benchmark.py, blank home, 4 runs per rotation
+=== 2026-12-12 14:58:15 standard: benchmark.py, realistic home, 4 runs per rotation
+=== 2026-12-12 14:58:39 standard: benchmark.py, extensions home, 4 runs per rotation
+=== 2026-12-12 14:59:08 standard: 60,000-character answer, order 1 of 6
+=== 2026-12-12 15:01:42 standard: 60,000-character answer, order 2 of 6
+=== 2026-12-12 15:04:16 standard: 60,000-character answer, order 3 of 6
+=== 2026-12-12 15:06:51 standard: 60,000-character answer, order 4 of 6
+=== 2026-12-12 15:09:25 standard: 60,000-character answer, order 5 of 6
+=== 2026-12-12 15:11:59 standard: 60,000-character answer, order 6 of 6
+=== 2026-12-12 15:14:33 standard: resuming a 2,292-entry session in fullscreen, order 1 of 6
+=== 2026-12-12 15:14:42 standard: resuming a 2,292-entry session in fullscreen, order 2 of 6
+=== 2026-12-12 15:14:50 standard: resuming a 2,292-entry session in fullscreen, order 3 of 6
+=== 2026-12-12 15:14:59 standard: resuming a 2,292-entry session in fullscreen, order 4 of 6
+=== 2026-12-12 15:15:08 standard: resuming a 2,292-entry session in fullscreen, order 5 of 6
+=== 2026-12-12 15:15:16 standard: resuming a 2,292-entry session in fullscreen, order 6 of 6
+=== 2026-12-12 15:15:25 load 3.20 3.13 4.04
+=== 2026-12-12 15:15:25 done

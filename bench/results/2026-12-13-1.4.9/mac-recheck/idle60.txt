@@ -1,0 +1,24 @@
+{'build': '1.4.1', 'cpu_ms_per_s': 0.094, 'own_mb': [20.7, 17.0], 'threads': {}, 'instr_m_per_s': 0.29, 'wakeups_per_s': 0.4}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.369, 'own_mb': [21.1, 17.1], 'threads': {}, 'instr_m_per_s': 0.545, 'wakeups_per_s': 0.6}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.313, 'own_mb': [21.1, 17.1], 'threads': {}, 'instr_m_per_s': 0.543, 'wakeups_per_s': 0.6}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.212, 'own_mb': [21.1, 16.9], 'threads': {}, 'instr_m_per_s': 0.297, 'wakeups_per_s': 0.4}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.153         16.9
+1.4.9                      0.341         17.1
+{'build': '1.4.9', 'cpu_ms_per_s': 0.352, 'own_mb': [21.1, 17.2], 'threads': {}, 'instr_m_per_s': 0.544, 'wakeups_per_s': 0.6}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.215, 'own_mb': [21.1, 17.0], 'threads': {}, 'instr_m_per_s': 0.299, 'wakeups_per_s': 0.4}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.187, 'own_mb': [21.0, 17.0], 'threads': {}, 'instr_m_per_s': 0.298, 'wakeups_per_s': 0.5}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.281, 'own_mb': [21.1, 17.1], 'threads': {}, 'instr_m_per_s': 0.543, 'wakeups_per_s': 0.6}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.9                      0.317         17.1
+1.4.1                      0.201         17.0
+{'build': '1.4.1', 'cpu_ms_per_s': 0.184, 'own_mb': [21.0, 17.0], 'threads': {}, 'instr_m_per_s': 0.297, 'wakeups_per_s': 0.4}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.373, 'own_mb': [21.2, 17.1], 'threads': {}, 'instr_m_per_s': 0.542, 'wakeups_per_s': 0.6}
+{'build': '1.4.9', 'cpu_ms_per_s': 0.319, 'own_mb': [21.1, 17.1], 'threads': {}, 'instr_m_per_s': 0.554, 'wakeups_per_s': 0.6}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.223, 'own_mb': [20.7, 17.0], 'threads': {}, 'instr_m_per_s': 0.302, 'wakeups_per_s': 0.4}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.204         17.0
+1.4.9                      0.346         17.1

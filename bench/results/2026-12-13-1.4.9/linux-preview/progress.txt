@@ -1,0 +1,6 @@
+=== 2026-12-12 14:53:38 load 2.96 3.19 4.14
+=== 2026-12-12 14:53:38 special: get_entries / get_session_stats on 12,000 entries, 2 rounds per rotation
+=== 2026-12-12 14:53:41 special: tree search, linear and branched, 2 rounds per rotation
+=== 2026-12-12 14:54:15 special: 8 Mi and 32 Mi nested edit preview, 6 pairs per rotation (without 1.0.0)
+=== 2026-12-12 14:54:29 load 3.33 3.25 4.10
+=== 2026-12-12 14:54:29 done

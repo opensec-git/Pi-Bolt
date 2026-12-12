@@ -1,0 +1,3 @@
+{"build": "1.0.0", "lines": 1000, "end_echo_ms": 0.8988380432128906, "end_cpu_ms": 0.9805849999999978, "end_minstr": null, "arrow_cpu_ms": 2.6134989999999334, "mid_echo_ms": 0.8352040313184261, "mid_cpu_ms": 0.9114114999999856, "mid_minstr": null}
+{"build": "1.4.1", "lines": 1000, "end_echo_ms": 1.1210294906049967, "end_cpu_ms": 1.121155999999992, "end_minstr": null, "arrow_cpu_ms": 2.8452760000000694, "mid_echo_ms": 1.1369679123163223, "mid_cpu_ms": 1.091301499999986, "mid_minstr": null}
+{"build": "1.4.9", "lines": 1000, "end_echo_ms": 0.3508224617689848, "end_cpu_ms": 0.40021449999999703, "end_minstr": null, "arrow_cpu_ms": 0.5357330000000005, "mid_echo_ms": 0.43614511378109455, "mid_cpu_ms": 0.41113699999999653, "mid_minstr": null}

@@ -1,0 +1,108 @@
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.0.0                               14              10              24               8              88
+  1.4.1                        11 (-18%)        7 (-25%)       19 (-20%)        6 (-31%)       55 (-37%)
+  1.4.9                        12 (-16%)        8 (-14%)       19 (-20%)        5 (-32%)       58 (-33%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.0.0                               56              48              66              26             364
+  1.4.1                        35 (-38%)       28 (-42%)       50 (-24%)       20 (-24%)      186 (-49%)
+  1.4.9                        35 (-36%)       29 (-40%)       52 (-22%)       20 (-25%)      185 (-49%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.0.0                               35             136             468              98              85              34             792
+  1.4.1                        24 (-32%)       76 (-44%)      416 (-11%)       69 (-30%)       71 (-17%)       27 (-20%)      496 (-37%)
+  1.4.9                        24 (-33%)       80 (-41%)      365 (-22%)       72 (-26%)       72 (-15%)       28 (-20%)      496 (-37%)
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.1                        13 (-12%)        9 (-23%)       19 (-20%)        6 (-31%)       60 (-33%)
+  1.4.9                        10 (-32%)        7 (-44%)       19 (-20%)        5 (-32%)       55 (-39%)
+  1.0.0                               15              12              24               8              90
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.1                        27 (-33%)       21 (-41%)       50 (-24%)       20 (-25%)      185 (-49%)
+  1.4.9                        27 (-34%)       21 (-41%)       52 (-22%)       20 (-25%)      183 (-49%)
+  1.0.0                               40              35              67              26             360
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.1                        24 (-31%)       78 (-46%)      412 (-15%)       74 (-24%)       71 (-17%)       28 (-19%)      495 (-38%)
+  1.4.9                        26 (-25%)       88 (-39%)      376 (-22%)       78 (-19%)       73 (-15%)       28 (-19%)      503 (-37%)
+  1.0.0                               34             143             485              97              85              34             795
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.9                        10 (-24%)        7 (-29%)       19 (-20%)        5 (-32%)       55 (-38%)
+  1.0.0                               14              10              24               8              88
+  1.4.1                        11 (-23%)        7 (-27%)       19 (-20%)        6 (-31%)       55 (-37%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.9                        40 (-31%)       32 (-38%)       52 (-22%)       20 (-25%)      184 (-49%)
+  1.0.0                               57              51              67              26             362
+  1.4.1                        35 (-39%)       28 (-45%)       50 (-24%)       20 (-24%)      185 (-49%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb      peak_fp_mb         instr_m
+  1.4.9                        32 (-11%)       81 (-38%)      379 (-18%)       80 (-19%)       73 (-15%)       28 (-19%)      499 (-37%)
+  1.0.0                               36             132             460              99              85              34             795
+  1.4.1                        27 (-24%)       73 (-45%)      410 (-11%)       75 (-25%)       71 (-17%)       27 (-20%)      494 (-38%)

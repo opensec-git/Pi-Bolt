@@ -1,0 +1,26 @@
+=== 2026-12-13 02:58:56 load 1.82 1.88 4.69 editor keys, 1,000 lines, round 0
+=== 2026-12-13 02:59:21 load 1.75 1.86 4.60 editor keys, 1,000 lines, round 1
+=== 2026-12-13 02:59:47 load 2.97 2.13 4.62 editor keys, 1,000 lines, round 2
+=== 2026-12-13 03:00:12 load 4.24 2.49 4.68 editor keys, 1,000 lines, round 3
+=== 2026-12-13 03:00:38 load 4.05 2.60 4.65 editor keys, 1,000 lines, round 4
+=== 2026-12-13 03:01:03 load 3.02 2.47 4.55 editor keys, 1,000 lines, round 5
+=== 2026-12-13 03:01:29 load 2.89 2.47 4.48 quit, new session and 2,292 entries, round 0
+=== 2026-12-13 03:01:38 load 2.74 2.45 4.45 quit, new session and 2,292 entries, round 1
+=== 2026-12-13 03:01:47 load 3.22 2.57 4.47 quit, new session and 2,292 entries, round 2
+=== 2026-12-13 03:01:57 load 3.28 2.60 4.46 quit, new session and 2,292 entries, round 3
+=== 2026-12-13 03:02:06 load 3.41 2.64 4.46 quit, new session and 2,292 entries, round 4
+=== 2026-12-13 03:02:16 load 4.15 2.82 4.50 quit, new session and 2,292 entries, round 5
+=== 2026-12-13 03:02:25 load 3.82 2.79 4.47 turn cost at 1,000 and 4,000 turns (RPC and fullscreen), round 0
+=== 2026-12-13 03:05:20 load 3.56 3.00 4.24 turn cost at 1,000 and 4,000 turns (RPC and fullscreen), round 1
+=== 2026-12-13 03:08:15 load 3.42 3.24 4.12 long session, 100 prompts, 4 rounds
+=== 2026-12-13 03:14:31 load 4.93 4.14 4.19 opensec-pi-todo, 50 prompts, round 0
+=== 2026-12-13 03:15:09 load 4.88 4.26 4.24 opensec-pi-todo, 50 prompts, round 1
+=== 2026-12-13 03:15:45 load 4.64 4.25 4.23 opensec-pi-todo, 50 prompts, round 2
+=== 2026-12-13 03:16:19 load 4.02 4.14 4.19 opensec-pi-todo, 50 prompts, round 3
+=== 2026-12-13 03:17:00 load 4.78 4.30 4.24 opensec-pi-todo, 50 prompts, round 4
+=== 2026-12-13 03:17:43 load 5.87 4.68 4.39 extensions, 1st, 2nd and 3rd start in a new home, 8 runs
+=== 2026-12-13 03:17:56 load 6.00 4.76 4.42 search corpus pibolt warm, order 0
+=== 2026-12-13 03:20:58 load 4.34 4.93 4.59 search corpus pibolt fresh process, order 0
+=== 2026-12-13 03:22:39 load 5.47 5.22 4.74 search corpus pibolt warm, order 1
+=== 2026-12-13 03:25:02 load 3.84 4.79 4.65 search corpus pibolt fresh process, order 1
+=== 2026-12-13 03:26:29 load 5.16 4.89 4.70 done
