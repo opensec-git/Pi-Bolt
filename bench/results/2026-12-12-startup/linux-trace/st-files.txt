@@ -1,0 +1,188 @@
+2877067 access("/etc/ld.so.preload", R_OK) = 0
+2877067 openat(AT_FDCWD, "/etc/ld.so.preload", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/usr/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/usr/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 3
+2877067 access("/sys/devices/system/node/node1", R_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/sys/devices/system/node/node2", R_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/sys/devices/system/node/node3", R_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/sys/devices/system/node/node4", R_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/sys/devices/system/node/node5", R_OK) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/proc/self/exe", O_RDONLY|O_LARGEFILE|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/proc/sys/vm/mmap_min_addr", O_RDONLY) = 4
+2877067 openat(AT_FDCWD, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 4
+2877067 openat(AT_FDCWD, "/sys/devices/system/cpu/online", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/session-35865.scope/cpu.max", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/cpu.max", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/cpu.max", O_RDONLY|O_CLOEXEC) = 3
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/cpu.max", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "/proc/self/cgroup", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/session-35865.scope/memory.max", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/session-35865.scope/memory.high", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/memory.max", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/user-1169983447.slice/memory.high", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/memory.max", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/user.slice/memory.high", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/memory.max", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "/sys/fs/cgroup/memory.high", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "/proc/self/statm", O_RDONLY|O_CLOEXEC) = 5
+2877067 openat(AT_FDCWD, "/sys/devices/system/cpu/online", O_RDONLY|O_CLOEXEC) = 6
+2877067 readlink("/proc/self/exe", "~/w142-"..., 256) = 51
+2877067 openat(AT_FDCWD, "~/w142-startup/out/cand/package.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 6
+2877067 openat(AT_FDCWD, "/proc/version", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 6
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=53, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h", F_OK) = 0
+2877067 mkdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json.lock", 0777) = 0
+2877067 utimensat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json.lock", [{tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */, {tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */], 0) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json.lock", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", F_OK) = 0
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 6
+2877067 rmdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json.lock") = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=53, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", F_OK) = 0
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h", O_RDONLY|O_LARGEFILE|O_CLOEXEC|O_DIRECTORY) = 8
+2877067 getdents64(8, 0x7ffe2d145140 /* 6 entries */, 8192) = 184
+2877067 getdents64(8, 0x7ffe2d145140 /* 0 entries */, 8192) = 0
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi", F_OK) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "~", O_RDONLY|O_LARGEFILE|O_CLOEXEC|O_PATH) = 8
+2877067 readlink("/proc/self/fd/8", "~", 4096) = 26
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av", O_RDONLY|O_LARGEFILE|O_CLOEXEC|O_PATH) = 8
+2877067 readlink("/proc/self/fd/8", "~/w142-"..., 4096) = 64
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=53, ...}) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0x7ffe2d146c40) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 mkdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h", 0777) = -1 EEXIST (File exists)
+2877067 newfstatat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h", {st_mode=S_IFDIR|0700, st_size=4096, ...}, 0) = 0
+2877067 mkdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/trust.json.lock", 0777) = 0
+2877067 utimensat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/trust.json.lock", [{tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */, {tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */], 0) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/trust.json.lock", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/trust.json", F_OK) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av", O_RDONLY|O_LARGEFILE|O_CLOEXEC|O_PATH) = 8
+2877067 readlink("/proc/self/fd/8", "~/w142-"..., 4096) = 64
+2877067 rmdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/trust.json.lock") = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=53, ...}) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0x7ffe2d146e40) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h", F_OK) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", F_OK) = 0
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", O_RDONLY|O_LARGEFILE|O_CLOEXEC|O_PATH) = 8
+2877067 readlink("/proc/self/fd/8", "~/w142-"..., 4096) = 74
+2877067 mkdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json.lock", 0777) = 0
+2877067 utimensat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json.lock", [{tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */, {tv_sec=1797051286, tv_nsec=5000000} /* 2026-12-11T22:54:46.005000000-0600 */], 0) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json.lock", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", F_OK) = 0
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 8
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877067 rmdir("~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json.lock") = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/models.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=833, ...}) = 0
+2877095 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/models.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 8
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=53, ...}) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0x7ffe2d147690) = -1 ENOENT (No such file or directory)
+2877067 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/settings.json", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/.git", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("/.git", F_OK)           = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/extensions", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/prompts", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/themes", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/extensions", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/.agents/skills", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/prompts", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/themes", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/.git", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/.git", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("/.git", F_OK)           = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/AGENTS.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/AGENTS.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/CLAUDE.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/home/CLAUDE.MD", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/AGENTS.override.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("/AGENTS.md", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("/AGENTS.MD", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("/CLAUDE.md", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("/CLAUDE.MD", F_OK)      = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/SYSTEM.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/SYSTEM.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/APPEND_SYSTEM.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/APPEND_SYSTEM.md", F_OK) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/models.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=833, ...}) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/models-store.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0x7ffe2d1472a0) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/models-store.json", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, 0x7ffe2d147a70) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877095 access("~/.config/gcloud/application_default_credentials.json", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-home-pgw_7g0h/mcp.json", F_OK) = -1 ENOENT (No such file or directory)
+2877067 access("~/w142-startup/tmp/pibolt-work-qanjg9av/.pi/mcp.json", F_OK) = -1 ENOENT (No such file or directory)
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877095 access("~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/agent-session.ts", R_OK) = 0
+2877096 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/agent-session.ts", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=140613, ...}) = 0
+2877095 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/agent-session.ts", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 11
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877096 access("~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/interactive-mode.ts", R_OK) = 0
+2877095 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/interactive-mode.ts", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=238599, ...}) = 0
+2877096 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/interactive-mode.ts", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 11
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877095 access("~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/tui.ts", R_OK) = 0
+2877096 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/tui.ts", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=47462, ...}) = 0
+2877095 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/tui.ts", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 11
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877096 access("~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/openai-completions.ts", R_OK) = 0
+2877095 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/openai-completions.ts", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=62871, ...}) = 0
+2877096 openat(AT_FDCWD, "~/w142-startup/tmp/pibolt-work-qanjg9av/fixture/openai-completions.ts", O_RDONLY|O_NOCTTY|O_LARGEFILE|O_CLOEXEC) = 11
+2877067 statx(AT_FDCWD, "~/w142-startup/tmp/pibolt-home-pgw_7g0h/auth.json", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=2, ...}) = 0
+2877117 +++ exited with 0 +++
+2877096 +++ exited with 0 +++
+2877095 +++ exited with 0 +++
+2877092 +++ exited with 0 +++
+2877089 +++ exited with 0 +++
+2877067 +++ exited with 0 +++

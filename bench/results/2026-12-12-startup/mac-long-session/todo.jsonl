@@ -1,0 +1,10 @@
+{"build": "base", "exit": 0, "prompt": 10, "ms_per_prompt": 1209.7, "cpu_ms_per_prompt": 40.1, "rss_mb": 80.3, "own_mb": 36.7, "request_mb": 2.26, "tokens_m": 0.56, "instr_m_per_prompt": 106.3}
+{"build": "base", "exit": 0, "prompt": 20, "ms_per_prompt": 1856.4, "cpu_ms_per_prompt": 50.2, "rss_mb": 83.3, "own_mb": 37.9, "request_mb": 4.5, "tokens_m": 1.13, "instr_m_per_prompt": 150.9}
+{"build": "base", "exit": 0, "prompt": 30, "ms_per_prompt": 2198.1, "cpu_ms_per_prompt": 63.8, "rss_mb": 84.5, "own_mb": 45.0, "request_mb": 6.75, "tokens_m": 1.69, "instr_m_per_prompt": 206.0}
+{"build": "base", "exit": 0, "prompt": 40, "ms_per_prompt": 2238.7, "cpu_ms_per_prompt": 84.6, "rss_mb": 86.0, "own_mb": 49.7, "request_mb": 9.0, "tokens_m": 2.25, "instr_m_per_prompt": 269.0}
+{"build": "base", "exit": 0, "prompt": 50, "ms_per_prompt": 1972.7, "cpu_ms_per_prompt": 89.9, "rss_mb": 97.8, "own_mb": 54.3, "request_mb": 11.24, "tokens_m": 2.81, "instr_m_per_prompt": 317.3}
+{"build": "base", "exit": 0, "prompt": 10, "ms_per_prompt": 412.4, "cpu_ms_per_prompt": 31.0, "rss_mb": 87.9, "own_mb": 37.0, "request_mb": 2.26, "tokens_m": 0.56, "instr_m_per_prompt": 96.4}
+{"build": "base", "exit": 0, "prompt": 20, "ms_per_prompt": 774.1, "cpu_ms_per_prompt": 41.5, "rss_mb": 86.1, "own_mb": 37.8, "request_mb": 4.5, "tokens_m": 1.13, "instr_m_per_prompt": 143.7}
+{"build": "base", "exit": 0, "prompt": 30, "ms_per_prompt": 1983.5, "cpu_ms_per_prompt": 63.3, "rss_mb": 77.1, "own_mb": 46.7, "request_mb": 6.75, "tokens_m": 1.69, "instr_m_per_prompt": 204.1}
+{"build": "base", "exit": 0, "prompt": 40, "ms_per_prompt": 1744.9, "cpu_ms_per_prompt": 70.2, "rss_mb": 81.9, "own_mb": 50.2, "request_mb": 9.0, "tokens_m": 2.25, "instr_m_per_prompt": 253.7}
+{"build": "base", "exit": 0, "prompt": 50, "ms_per_prompt": 2968.0, "cpu_ms_per_prompt": 105.2, "rss_mb": 85.5, "own_mb": 51.3, "request_mb": 11.24, "tokens_m": 2.81, "instr_m_per_prompt": 340.1}
