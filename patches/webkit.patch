@@ -19660,3 +19660,146 @@ index 1437394be8..49edf4a30e 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:00:38 -0600
+Subject: [PATCH] Sampling profiler: tier and function start for code compiled
+ ahead of time, and where the thread was
+
+A profile of a program compiled ahead of time named its functions but gave them no tier ("Unknown Executable") and no
+position: their samples carry no bytecode position. Each frame now also has the line and column where its function starts
+(functionLine, functionColumn), which are the same in the compiled program and in its bytecode, so a profile of one can be
+compared with a profile of the other run by the JIT; and code from the static compiler is the tier "AOT".
+
+Each stack trace says where the thread was (top): in a function's own code, in a stub (topOffset, the offset within the stubs,
+which a verbose build's "AOT: stub NAME OFFSET" lines name), in the interpreter, or elsewhere (topPC: C++ or JIT code). This
+tells the time a function spends in its own code from the time in the generic paths it calls, on a host where no native
+profiler can be used. classifyAddress() gives the offset within the stubs for an address in them.
+---
+ Source/JavaScriptCore/aot/AOTFunction.h       |  3 ++-
+ Source/JavaScriptCore/aot/AOTImage.cpp        |  2 +-
+ .../runtime/SamplingProfiler.cpp              | 27 +++++++++++++++++++
+ .../JavaScriptCore/runtime/SamplingProfiler.h |  2 ++
+ 4 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTFunction.h b/Source/JavaScriptCore/aot/AOTFunction.h
+index 195195aaac..939ef201a9 100644
+--- a/Source/JavaScriptCore/aot/AOTFunction.h
++++ b/Source/JavaScriptCore/aot/AOTFunction.h
+@@ -147,7 +147,8 @@ struct ImageAddressInfo {
+     enum Kind : uint8_t {
+         NotInImage,
+         Function, // In a function's code. `index` is the function and `offset` the offset within it.
+-        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller.
++        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller. `index` is the
++        // copy of the stubs and `offset` the offset within it (for profiles: the verbose log names the stub at each offset).
+         Stub,
+         // In an entry adapter: a stub that is called with the engine's standard calling convention (adapt()). It has a standard
+         // frame header, its caller is found as for any standard frame, and it has saved callee-saved registers.
+diff --git a/Source/JavaScriptCore/aot/AOTImage.cpp b/Source/JavaScriptCore/aot/AOTImage.cpp
+index 528683ba11..10dac26123 100644
+--- a/Source/JavaScriptCore/aot/AOTImage.cpp
++++ b/Source/JavaScriptCore/aot/AOTImage.cpp
+@@ -1661,7 +1661,7 @@ ImageAddressInfo classifyAddress(const void* address)
+             if (inAdapter == inStubs)
+                 return { ImageAddressInfo::Adapter, 0, 0 };
+         }
+-        return { ImageAddressInfo::Stub, 0, 0 };
++        return { ImageAddressInfo::Stub, i, static_cast<uint32_t>(inStubs) };
+     }
+     const uint32_t* starts = s_startsOfFunctions;
+     uint32_t index = s_granulesOfCode[offset >> shiftOfGranuleOfCode];
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+index 6b84c353ec..1b56b350a1 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+@@ -563,6 +563,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
+         StackTrace& stackTrace = m_stackTraces.last();
+         stackTrace.timestamp = unprocessedStackTrace.timestamp;
+         stackTrace.stopwatchTimestamp = unprocessedStackTrace.stopwatchTimestamp;
++        stackTrace.topPC = unprocessedStackTrace.topPC;
+ 
+         auto populateCodeLocation = [] (CodeBlock* codeBlock, JITType jitType, BytecodeIndex bytecodeIndex, StackFrame::CodeLocation& location) {
+             if (bytecodeIndex.offset() < codeBlock->instructionsSize()) {
+@@ -1103,6 +1104,7 @@ struct Tiers {
+     static constexpr ASCIILiteral baseline { "Baseline"_s };
+     static constexpr ASCIILiteral dfg { "DFG"_s };
+     static constexpr ASCIILiteral ftl { "FTL"_s };
++    static constexpr ASCIILiteral aot { "AOT"_s };
+     static constexpr ASCIILiteral builtin { "js builtin"_s };
+     static constexpr ASCIILiteral ipint { "IPInt"_s };
+     static constexpr ASCIILiteral bbq { "BBQ"_s };
+@@ -1130,6 +1132,8 @@ static String tierName(SamplingProfiler::StackFrame& frame)
+             return Tiers::dfg;
+         case JITType::FTLJIT:
+             return Tiers::ftl;
++        case JITType::AOTJIT:
++            return Tiers::aot;
+         default:
+             return Tiers::unknownExecutable;
+         }
+@@ -1202,6 +1206,9 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+         result->setDouble("line"_s, sourceMappedLineColumn.line);
+         result->setDouble("column"_s, sourceMappedLineColumn.column);
+         result->setString("category"_s, tierName(stackFrame));
++        // Where the function starts, also for code compiled ahead of time, whose samples have no position within it.
++        result->setDouble("functionLine"_s, stackFrame.functionStartLine());
++        result->setDouble("functionColumn"_s, stackFrame.functionStartColumn());
+         uint32_t flags = 0;
+         if (stackFrame.frameType == SamplingProfiler::FrameType::Executable && stackFrame.executable) {
+             if (auto* executable = dynamicDowncast<FunctionExecutable>(stackFrame.executable); executable && executable->isBuiltinFunction())
+@@ -1234,6 +1241,25 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+     auto stackTraceAsJSON = [&](StackTrace& stackTrace) {
+         auto result = JSON::Object::create();
+         result->setDouble("timestamp"_s, stackTrace.timestamp.secondsSinceEpoch().seconds());
++        // Where the thread was: "code" (a function compiled ahead of time, the top frame), "stub" (a shared routine of that code,
++        // at topOffset within the stubs), "llint", or "other" (C++ or JIT code, at topPC).
++        if (LLInt::isLLIntPC(stackTrace.topPC))
++            result->setString("top"_s, "llint"_s);
++        else {
++#if ENABLE(FTL_JIT)
++            AOT::ImageAddressInfo info = AOT::classifyAddress(stackTrace.topPC);
++            if (info.kind == AOT::ImageAddressInfo::Function)
++                result->setString("top"_s, "code"_s);
++            else if (info.kind != AOT::ImageAddressInfo::NotInImage) {
++                result->setString("top"_s, "stub"_s);
++                result->setDouble("topOffset"_s, info.offset);
++            } else
++#endif
++            {
++                result->setString("top"_s, "other"_s);
++                result->setDouble("topPC"_s, static_cast<double>(std::bit_cast<uintptr_t>(stackTrace.topPC)));
++            }
++        }
+         {
+             auto frames = JSON::Array::create();
+             for (StackFrame& stackFrame : stackTrace.frames)
+@@ -1396,6 +1422,7 @@ void SamplingProfiler::reportTopBytecodes(PrintStream& out)
+         func(Tiers::baseline);
+         func(Tiers::dfg);
+         func(Tiers::ftl);
++        func(Tiers::aot);
+         func(Tiers::builtin);
+         func(Tiers::ipint);
+         func(Tiers::bbq);
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.h b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+index d49b393e8c..4078db6f4a 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.h
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+@@ -178,11 +178,13 @@ public:
+     struct StackTrace {
+         MonotonicTime timestamp;
+         Seconds stopwatchTimestamp;
++        void* topPC { nullptr }; // Where the thread was: for telling time in a function's own code from time in what it calls.
+         Vector<StackFrame> frames;
+         StackTrace()
+         { }
+         StackTrace(StackTrace&& other)
+             : timestamp(other.timestamp)
++            , topPC(other.topPC)
+             , frames(WTF::move(other.frames))
+         { }
+     };
+-- 
+2.53.0
+
