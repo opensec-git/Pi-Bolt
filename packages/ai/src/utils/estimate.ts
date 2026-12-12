@@ -89,9 +89,15 @@ function getLastAssistantUsageInfo(messages: readonly Message[]): { usage: Usage
 			}
 		}
 		// A message without a timestamp (for example one an extension built) must not turn the anchor into NaN, which
-		// discards every usage after it (upstream #12626).
-		if (Number.isFinite(message.timestamp)) {
-			latestPrefixTimestamp = Math.max(latestPrefixTimestamp, message.timestamp);
+		// discards every usage after it (upstream #12626). (Compared in place, without Number.isFinite and Math.max:
+		// this runs for every message of every request.)
+		const timestamp: unknown = message.timestamp;
+		if (
+			typeof timestamp === "number" &&
+			timestamp > latestPrefixTimestamp &&
+			timestamp !== Number.POSITIVE_INFINITY
+		) {
+			latestPrefixTimestamp = timestamp;
 		}
 	}
 

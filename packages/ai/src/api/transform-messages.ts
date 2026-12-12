@@ -183,44 +183,51 @@ export function transformMessages<TApi extends Api>(
 	const toolCallsAt: ToolCall[][] = [];
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
-	const transformed = messages.map((source, index): Message => {
+	// A loop, not map() with a callback: this runs for every message of every request.
+	const transformed: Message[] = [];
+	for (let index = 0; index < messages.length; index++) {
+		const source = messages[index];
 		// Normalize null/undefined content from untyped callers (custom tools, hand-built
 		// histories, old session files) so downstream code can rely on the type contract.
 		const msg = source.content == null ? ({ ...source, content: [] } as Message) : source;
 
-		// System messages pass through unchanged
-		if (msg.role === "system") return msg;
-
 		// The conversions are module functions given their inputs as arguments: with the cache, an unchanged message is
 		// found without making a closure (and an environment for the variables it reads) for every message of every request.
 		if (msg.role === "user") {
-			if (vision || !Array.isArray(msg.content)) return msg;
-			return cache
-				? cache.deriveWith(source, "", withoutUserImages, msg, msg.content, undefined)
-				: withoutUserImages(msg, msg.content);
-		}
-
-		// Handle toolResult messages - normalize toolCallId if we have a mapping
-		if (msg.role === "toolResult") {
-			const normalizedId = toolCallIdMap.get(msg.toolCallId);
+			transformed.push(
+				vision || !Array.isArray(msg.content)
+					? msg
+					: cache
+						? cache.deriveWith(source, "", withoutUserImages, msg, msg.content, undefined)
+						: withoutUserImages(msg, msg.content),
+			);
+		} else if (msg.role === "toolResult") {
+			// Handle toolResult messages - normalize toolCallId if we have a mapping
+			const normalizedId = toolCallIdMap.size === 0 ? undefined : toolCallIdMap.get(msg.toolCallId);
 			const renamedTo = normalizedId && normalizedId !== msg.toolCallId ? normalizedId : undefined;
-			if (vision && renamedTo === undefined) return msg;
-			return cache
-				? cache.deriveWith(source, renamedTo ?? "", transformToolResult, msg, vision, renamedTo)
-				: transformToolResult(msg, vision, renamedTo);
-		}
-
-		if (msg.role === "assistant") {
-			if (options?.preserveTextOnlyReplies && containsOnlyText(msg.content)) return msg;
+			transformed.push(
+				vision && renamedTo === undefined
+					? msg
+					: cache
+						? cache.deriveWith(source, renamedTo ?? "", transformToolResult, msg, vision, renamedTo)
+						: transformToolResult(msg, vision, renamedTo),
+			);
+		} else if (msg.role === "assistant") {
+			if (options?.preserveTextOnlyReplies && containsOnlyText(msg.content)) {
+				transformed.push(msg);
+				continue;
+			}
 			const result = cache
 				? cache.deriveWith(source, "", transformAssistant, msg, model, normalizeToolCallId)
 				: transformAssistant(msg, model, normalizeToolCallId);
 			if (result.renamedIds) for (const [id, normalizedId] of result.renamedIds) toolCallIdMap.set(id, normalizedId);
 			if (result.toolCalls) toolCallsAt[index] = result.toolCalls;
-			return result.message;
+			transformed.push(result.message);
+		} else {
+			// System messages pass through unchanged
+			transformed.push(msg);
 		}
-		return msg;
-	});
+	}
 
 	// Most histories already have replay order. Allocate a second array only when a turn needs
 	// repair. Keep the original source alongside each copied message for the provider cache.

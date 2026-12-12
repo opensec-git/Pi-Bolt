@@ -672,6 +672,85 @@ describe("request cache order across branches", () => {
 	});
 });
 
+describe("request cache: units converted by a module function", () => {
+	const start = (sessionId: string) => {
+		const run = beginRequestCache("units", { sessionId, immutableMessages: true }, []);
+		if (!run) throw new Error("expected an active cache");
+		return run;
+	};
+	const convert = vi.fn((out: unknown[], text: string, n: number, tag: string) => {
+		out.push({ text, n, tag });
+		return `${tag}${n}`;
+	});
+
+	it("unitOf reuses a one-message unit's values and meta, and converts again for another extra or message", () => {
+		convert.mockClear();
+		const message = { stopReason: "stop" };
+		const other = { stopReason: "stop" };
+		const send = (source: object, extra: string) => {
+			const run = start("unit-of");
+			const out: unknown[] = [];
+			try {
+				return { meta: run.unitOf(source, extra, out, convert, "a", 1, "t"), out };
+			} finally {
+				run.end();
+			}
+		};
+		const first = send(message, "x");
+		const second = send(message, "x");
+		const third = send(message, "x");
+		expect(convert).toHaveBeenCalledTimes(2);
+		expect(third.out[0]).toBe(second.out[0]);
+		expect(third.meta).toBe("t1");
+		expect(first.out).toEqual(third.out);
+		send(message, "y");
+		send(other, "y");
+		expect(convert).toHaveBeenCalledTimes(4);
+	});
+
+	it("unitOf and unitWith take the same kept unit of one message", () => {
+		convert.mockClear();
+		const message = { stopReason: "stop" };
+		for (const useOf of [true, true, false, true, false]) {
+			const run = start("unit-of-with");
+			const out: unknown[] = [];
+			if (useOf) run.unitOf(message, "", out, convert, "b", 2, "u");
+			else run.unitWith([message], "", out, convert, "b", 2, "u");
+			run.end();
+			expect(out).toEqual([{ text: "b", n: 2, tag: "u" }]);
+		}
+		expect(convert).toHaveBeenCalledTimes(2);
+	});
+
+	it("unitOf does not take a kept unit of several messages that starts with the same message", () => {
+		convert.mockClear();
+		const first = { stopReason: "stop" };
+		const second = { stopReason: "stop" };
+		for (let i = 0; i < 2; i++) {
+			const run = start("unit-of-group");
+			run.unitWith([first, second], "", [], convert, "c", 3, "v");
+			run.end();
+		}
+		const run = start("unit-of-group");
+		const out: unknown[] = [];
+		run.unitOf(first, "", out, convert, "d", 4, "w");
+		run.end();
+		expect(out).toEqual([{ text: "d", n: 4, tag: "w" }]);
+		expect(convert).toHaveBeenCalledTimes(3);
+	});
+
+	it("unitOf converts a reply that is still streaming every time", () => {
+		convert.mockClear();
+		const reply = { stopReason: "pending" };
+		for (let i = 0; i < 3; i++) {
+			const run = start("unit-of-pending");
+			run.unitOf(reply, "", [], convert, "e", 5, "x");
+			run.end();
+		}
+		expect(convert).toHaveBeenCalledTimes(3);
+	});
+});
+
 describe("request cache: cached and uncached request bodies are byte-identical", () => {
 	for (const adapter of [...ADAPTERS, CODEX_ADAPTER, AZURE_ADAPTER]) {
 		it(`random conversations (${adapter.name})`, async () => {
