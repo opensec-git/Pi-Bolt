@@ -497,6 +497,14 @@ callbacks are then real calls again.
 - If a pattern has to be dynamic, build it once and keep it in a module-level variable, not once per call.
 - Building a long string with `+=` in a loop is fine. For many pieces, `parts.join("")` is cheaper.
 
+### Messages
+
+- **Declare read-only messages** when the plugin never changes a message object it is handed: `"pi": { "messages": "read-only" }`
+  in its `package.json`, or `pi.registerCapabilities?.({ messagesReadOnly: true })` in its factory. With any extension that does
+  not declare it, Pi converts the whole conversation again for every request and copies it for `context` handlers; in a long
+  session that is most of the work per prompt. What the promise covers and how to check it with `PI_CHECK_MESSAGES=1`:
+  [Read-only Messages](../packages/coding-agent/docs/extensions.md#read-only-messages).
+
 ### Code that is never compiled ahead of time
 
 `eval`, `new Function(...)`, `vm.runInContext` and code downloaded at run time can only be interpreted on the JIT-off build. If a

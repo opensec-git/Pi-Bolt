@@ -52,6 +52,7 @@ See [examples/extensions/](../examples/extensions/) for working implementations.
 - [ExtensionContext](#extensioncontext)
 - [ExtensionCommandContext](#extensioncommandcontext)
 - [ExtensionAPI Methods](#extensionapi-methods)
+- [Read-only Messages](#read-only-messages)
 - [State Management](#state-management)
 - [Custom Tools](#custom-tools)
   - [Tool Exposure](#tool-exposure)
@@ -828,11 +829,13 @@ Fired before each LLM call. Modify messages non-destructively. See [Session Form
 
 ```typescript
 pi.on("context", async (event, ctx) => {
-  // event.messages - deep copy without system messages, safe to modify
+  // event.messages - the conversation without system messages, in a fresh array
   const filtered = event.messages.filter(m => !shouldPrune(m));
   return { messages: filtered };
 });
 ```
+
+The array is the handler's own: it may return it or another list, or edit the array in place. The message objects in it are copies for an extension that does not declare [read-only messages](#read-only-messages), so editing them changes only this request. An extension that declares read-only messages gets the conversation's own message objects and must not change them; it returns new message objects instead.
 
 `event.messages` holds the conversation without system messages. The prompt and tool declarations belong to Pi and are not part of this hook: when the handler returns a changed list, Pi replays the current prompt sections and tool declarations into one leading system message ahead of the returned messages. Filtering, windowing, or slicing from a compaction summary therefore cannot drop the prompt or the tools. An unchanged list keeps mid-conversation system messages in place, so models that accept them retain their cached prefix. System messages a handler adds are kept after Pi's head. To change the prompt or the tool set durably, use [`before_agent_start`](#before_agent_start) or `pi.setActiveTools()`; to edit system messages for one request, use [`context_with_system`](#context_with_system).
 
@@ -2175,6 +2178,76 @@ pi.registerToolRenderer((toolName, next) => {
 ### pi.getSettings()
 
 Return a copy of the effective settings, with global and project settings merged and overrides applied.
+
+### pi.registerCapabilities(capabilities)
+
+Declare what the extension promises. Valid only while the factory runs; a later call throws. The one capability is `messagesReadOnly`; see [Read-only Messages](#read-only-messages).
+
+```typescript
+export default function (pi: ExtensionAPI) {
+  pi.registerCapabilities?.({ messagesReadOnly: true });
+  // ...
+}
+```
+
+Unknown capability names are reported as a load warning and ignored. A `messagesReadOnly` value other than `true` or `false` fails the load.
+
+<a id="read-only-messages"></a>
+
+## Read-only Messages
+
+An extension can declare that it never changes a message object it is handed. While every loaded extension is built in or declares this, Pi keeps its request cache on: each request reuses what the previous requests converted the unchanged messages to, instead of converting the whole conversation again. `context` and `context_with_system` handlers of a declaring extension get the conversation's message objects in a fresh array instead of a deep copy of the conversation. In a 50-prompt session (about 2.8 M tokens) with a todo extension that has a `context` handler, this halves the work per prompt.
+
+Without the declaration, loading the extension turns the request cache off, and a `context` or `context_with_system` handler makes Pi copy the whole conversation, images included, before every request. Pi's built-in extensions keep messages read-only.
+
+### The promise
+
+The extension never changes, in place:
+
+- message objects in event payloads: `event.messages` of `context`, `context_with_system` and `agent_end`, `event.message` of `message_start`, `message_update`, `message_end` and `turn_end`, `event.toolResults` of `turn_end`, and the messages and entries of `session_before_compact` and `session_before_tree`
+- session entries and their messages read through `ctx.sessionManager`
+- anything inside a message: its `content` array and blocks, `details`, `usage`, tool call `arguments`
+
+It may:
+
+- read messages and keep references to them (for example as `WeakMap` keys)
+- return a new list from `context` and `context_with_system`, and edit the `event.messages` array itself: it is a fresh array
+- make new messages, including changed copies: `{ ...message, content: [...message.content, extra] }`
+- change event fields that are documented as editable and are not messages, such as `event.input` of `tool_call` or `event.headers` of `before_provider_headers`
+
+A declaring extension that changes a message anyway can make Pi send a request built from the message as it was before the change, and the change reaches the session's transcript.
+
+### Declaring it
+
+A package declares it in its `package.json`:
+
+```json
+{
+  "name": "my-pi-package",
+  "pi": {
+    "extensions": ["./dist/index.js"],
+    "messages": "read-only"
+  }
+}
+```
+
+The declaration covers every extension whose entry file has this `package.json` as its nearest `package.json` (the file's package, as Node.js finds it): the entries of `pi.extensions`, or the files Pi discovers in the package. A `package.json` between an entry file and the package root, such as a `dist/package.json` that only sets `"type"`, is the nearer one, and the declaration must be in it. `"read-only"` is the only value; any other value declares nothing, and Pi reports it as a load warning.
+
+An extension without a `package.json` (a single file, `pi -e file.ts`, a factory passed to the SDK) declares it with [`pi.registerCapabilities({ messagesReadOnly: true })`](#piregistercapabilitiescapabilities) while its factory runs. In a package that declares it, an extension that changes messages withdraws the declaration for itself with `pi.registerCapabilities({ messagesReadOnly: false })`. The optional call (`?.`) keeps an extension loading in Pi versions without `registerCapabilities`; those versions ignore `pi.messages`.
+
+Handlers run in load order whatever their extensions declare. In `context` and `context_with_system`, the handlers of declaring extensions see the original message objects until the first handler of an extension that does not declare it; Pi copies the conversation once, right before that handler, and every handler after it sees the copies.
+
+### Checking an extension
+
+Start Pi with `PI_CHECK_MESSAGES=1` to check that a declaring extension keeps its promise:
+
+```bash
+PI_CHECK_MESSAGES=1 pi -e ./my-extension.ts
+```
+
+Pi records every message of the conversation each request sends and compares them before the next request, and before and after every event handler of a declaring extension (built-in extensions excepted). When a message changed, Pi reports an extension error that names the extension and the event whose handler changed it, or says it changed outside its event handlers (in a tool, a command or a timer), and treats the extension as one that changes messages for the rest of the session. A change outside event handlers is reported only while every loaded extension is built in or declares read-only messages, since an extension that does not declare it may change messages. A message that has not been sent yet, such as the reply of the request that just ended, is checked from the request that sends it on.
+
+The check slows Pi down in proportion to the number of objects in the conversation, at every handler call of a declaring extension; it is for testing an extension, not for daily use. Without `PI_CHECK_MESSAGES=1`, Pi records nothing.
 
 <a id="persist-state"></a>
 
