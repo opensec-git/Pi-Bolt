@@ -9,22 +9,32 @@
 // Usage: bun bench/request_build_bench.mjs [N,N,...] [requests]   (or compiled ahead of time, see bench/README.md)
 import { streamSimple as anthropicStreamSimple } from "../packages/ai/dist/api/anthropic-messages.js";
 import { streamSimple as completionsStreamSimple } from "../packages/ai/dist/api/openai-completions.js";
+import { streamSimple as googleStreamSimple } from "../packages/ai/dist/api/google-generative-ai.js";
+import { streamSimple as responsesStreamSimple } from "../packages/ai/dist/api/openai-responses.js";
 import { RUNTIME_FETCH_WRAPPER } from "../packages/ai/dist/utils/request-body.js";
 import { normalizeContext } from "../packages/ai/dist/utils/transcript.js";
 import { samplingProfilerStackTraces, startSamplingProfiler } from "bun:jsc";
 
-// REQUEST_BENCH_API=anthropic-messages: the Anthropic Messages provider instead.
-const anthropic = process.env.REQUEST_BENCH_API === "anthropic-messages";
-const streamSimple = anthropic ? anthropicStreamSimple : completionsStreamSimple;
+// REQUEST_BENCH_API=anthropic-messages, openai-responses or google-generative-ai: that provider instead.
+const api = process.env.REQUEST_BENCH_API ?? "openai-completions";
+const anthropic = api === "anthropic-messages";
+const responses = api === "openai-responses";
+const google = api === "google-generative-ai";
+const streamSimple = {
+	"openai-completions": completionsStreamSimple,
+	"anthropic-messages": anthropicStreamSimple,
+	"openai-responses": responsesStreamSimple,
+	"google-generative-ai": googleStreamSimple,
+}[api];
 const sizes = (process.argv[2] ?? "100,1000,4000,8000").split(",").map(Number);
 const requests = Number(process.argv[3] ?? 30);
 
 const model = {
-	id: "fake-model",
+	id: google ? "gemini-3-fake" : "fake-model",
 	name: "fake-model",
-	api: anthropic ? "anthropic-messages" : "openai-completions",
+	api,
 	provider: "fake",
-	baseUrl: anthropic ? "http://127.0.0.1:9" : "http://127.0.0.1:9/v1",
+	baseUrl: anthropic ? "http://127.0.0.1:9" : google ? "http://127.0.0.1:9/v1beta" : "http://127.0.0.1:9/v1",
 	reasoning: false,
 	input: ["text"],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -50,10 +60,23 @@ const anthropicSse =
 	event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 20 } }) +
 	event("message_stop", {});
 
+const responsesEvent = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+const words = Array.from({ length: 20 }, (_, i) => `word${i} `);
+const responsesSse =
+	responsesEvent("response.created", { response: { id: "resp_1", status: "in_progress" } }) +
+	responsesEvent("response.output_item.added", { output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", content: [], status: "in_progress" } }) +
+	words.map((delta) => responsesEvent("response.output_text.delta", { output_index: 0, content_index: 0, delta })).join("") +
+	responsesEvent("response.output_item.done", { output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: words.join(""), annotations: [] }] } }) +
+	responsesEvent("response.completed", { response: { id: "resp_1", status: "completed", usage: { input_tokens: 1000, output_tokens: 20, total_tokens: 1020, input_tokens_details: { cached_tokens: 0 } } } });
+const googleSse =
+	words.map((text) => `data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text }] } }] })}\r\n\r\n`).join("") +
+	`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 20, totalTokenCount: 1020 } })}\r\n\r\n`;
+
 let bodyParts = 0;
 const fakeFetch = async (_url, init) => {
 	bodyParts += init?.body instanceof Blob ? 1 : 0;
-	return new Response(anthropic ? anthropicSse : sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+	const body = anthropic ? anthropicSse : responses ? responsesSse : google ? googleSse : sse;
+	return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
 };
 fakeFetch[RUNTIME_FETCH_WRAPPER] = fetch;
 
@@ -93,6 +116,11 @@ function collect(keep) {
 	}
 }
 
+// The coding agent's leading system message is one object for the whole session (agent.ts); REQUEST_BENCH_HEAD=rebuilt
+// makes a new one for every request instead.
+const rebuiltHead = process.env.REQUEST_BENCH_HEAD === "rebuilt";
+const head = normalizeContext({ systemPrompt: "You are a coding agent.", tools, messages: [] }).messages[0];
+
 let session = 0;
 for (const size of sizes) {
 	const messages = [];
@@ -102,7 +130,9 @@ for (const size of sizes) {
 	const times = [];
 	for (let r = 0; r < requests + 3; r++) {
 		turn(messages, k++, false);
-		const context = normalizeContext({ systemPrompt: "You are a coding agent.", tools, messages: [...messages] });
+		const context = rebuiltHead
+			? normalizeContext({ systemPrompt: "You are a coding agent.", tools, messages: [...messages] })
+			: { messages: [head, ...messages] };
 		if (profile) collect(false);
 		const start = performance.now();
 		const s = streamSimple(model, context, { apiKey: "fake", sessionId, immutableMessages: true, fetch: fakeFetch });
