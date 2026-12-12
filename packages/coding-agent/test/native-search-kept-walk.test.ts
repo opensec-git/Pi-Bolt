@@ -41,10 +41,9 @@ const grep = async () =>
 	);
 
 /**
- * A walk is kept from the second walk of its folder, and first used only if its folders changed some seconds before it
- * started (FOLDER_TIME_SLACK_MS); these tests move the clock ahead instead of waiting. A change made then, between a walk
- * and its first use, would look older than the walk: each test uses the walk once (the third search) before it changes the
- * tree.
+ * A kept walk is first used only if its folders changed some seconds before it started (FOLDER_TIME_SLACK_MS); these tests
+ * move the clock ahead instead of waiting. A change made then, between a walk and its first use, would look older than the
+ * walk: each test uses the walk before it changes the tree.
  */
 function clockAhead(): void {
 	// (Advancing with the real clock too: a search that runs long lets the event loop run with a setTimeout.)
@@ -55,7 +54,7 @@ function clockAhead(): void {
 const ALL = ["a.ts", "src/b.ts", "src/deep/c.ts"];
 const FOUND = [".gitignore", "a.ts", "src/", "src/b.ts", "src/deep/", "src/deep/c.ts"];
 
-/** The third search of a folder: its walk kept by the second, and used. */
+/** Three searches of a folder: its walk kept by the first, and used by the others. */
 async function warm(search: () => Promise<string[]>, expected: string[]): Promise<void> {
 	for (let k = 0; k < 3; k++) expect(await search()).toEqual(expected);
 }
@@ -103,11 +102,9 @@ describe("a kept walk", () => {
 describe("a kept walk, after its first use", () => {
 	beforeEach(clockAhead);
 
-	test("answers the searches after the second, while nothing changed", async () => {
+	test("answers the next searches, while nothing changed", async () => {
 		const replays = keptWalkStats().replays;
 		await warm(grep, ALL);
-		expect(keptWalkStats().replays).toBe(replays + 1);
-		expect(await grep()).toEqual(ALL);
 		expect(keptWalkStats().replays).toBe(replays + 2);
 		write("ws/src/b.ts", "no longer\n");
 		expect(await grep()).toEqual(["a.ts", "src/deep/c.ts"]);
@@ -138,7 +135,6 @@ describe("a kept walk, after its first use", () => {
 
 	test("let go after a while without a search, and when released", async () => {
 		await grep();
-		await grep();
 		expect(keptWalkStats().walks).toBe(1);
 		vi.advanceTimersByTime(20_000);
 		await grep();
@@ -153,21 +149,13 @@ describe("a kept walk, after its first use", () => {
 		expect(keptWalkStats().walks).toBe(0);
 	});
 
-	test("not kept after the first walk of a folder", async () => {
-		await grep();
-		expect(keptWalkStats().walks).toBe(0);
-		await grep();
-		expect(keptWalkStats().walks).toBe(1);
-	});
-
 	test("at most four, the least recently used let go first", async () => {
 		for (const name of ["p", "q", "r", "s", "t"]) write(`ws/${name}/x.ts`);
 		const findIn = (name: string) => nativeFind({ root: join(ws(), name), pattern: "*", limit: 10 });
-		for (const name of ["p", "q", "r", "s"]) for (let k = 0; k < 2; k++) await findIn(name);
+		for (const name of ["p", "q", "r", "s"]) await findIn(name);
 		await findIn("p");
 		expect(keptWalkStats().walks).toBe(4);
 		const replays = keptWalkStats().replays;
-		await findIn("t");
 		await findIn("t");
 		expect(keptWalkStats().walks).toBe(4);
 		await findIn("p");

@@ -19,12 +19,8 @@ describe("search memory at the end of a session", () => {
 		harnesses.push(first, second);
 		mkdirSync(join(first.tempDir, "tree", "src"), { recursive: true });
 		writeFileSync(join(first.tempDir, "tree", "src", "a.ts"), "a\n");
-		// (Kept from the second walk of a folder.)
-		for (let k = 0; k < 2; k++) {
-			expect(await nativeFind({ root: join(first.tempDir, "tree"), pattern: "*.ts", limit: 10 })).toEqual([
-				"src/a.ts",
-			]);
-		}
+		const found = await nativeFind({ root: join(first.tempDir, "tree"), pattern: "*.ts", limit: 10 });
+		expect(found).toEqual(["src/a.ts"]);
 		expect(keptWalkStats().walks).toBeGreaterThan(0);
 		first.session.dispose();
 		expect(keptWalkStats().walks).toBeGreaterThan(0);

@@ -667,12 +667,16 @@ export async function* walkInParts(
 		yield* replayWalk(kept, options, partEntries);
 		return;
 	}
-	// Kept only from the second walk of a folder: keeping a walk's entries cost a single find in a large tree 6% more CPU.
+	// A first walk of a folder is kept only while it is small (see KeptWalk).
+	const firstWalk = key !== undefined && !walkedBefore(key);
 	let recording: KeptWalk | undefined =
-		key === undefined || !walkedBefore(key)
+		key === undefined
 			? undefined
 			: {
-					entries: [],
+					root,
+					paths: [],
+					kinds: [],
+					entries: undefined,
 					batches: [],
 					stamps: new Map(),
 					folders: [],
@@ -710,6 +714,8 @@ export async function* walkInParts(
 
 	let entries: WalkEntry[] = [];
 	let walked = 0;
+	// The paths of the entries of this batch of folders, for the recording (see KeptWalk.paths).
+	let batchPaths: string[] = [];
 	const visit = async (task: DirTask): Promise<DirTask[]> => {
 		// (Not stamped now: a stat of every folder on this thread cost as much as the rest of the walk. See keptWalk.)
 		recording?.folders.push(task.abs);
@@ -757,7 +763,8 @@ export async function* walkInParts(
 			const entry: WalkEntry = { rel, abs, kind };
 			if (!options.keep || options.keep(rel, kind)) entries.push(entry);
 			if (recording) {
-				recording.entries.push(entry);
+				batchPaths.push(rel);
+				recording.kinds.push(KIND_CODES[kind]);
 				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + abs.length);
 			}
 			if (kind === "dir") subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
@@ -773,8 +780,12 @@ export async function* walkInParts(
 		const found = await Promise.all(batch.map(visit));
 		for (const subdirs of found) pending.push(...subdirs);
 		if (recording) {
-			recording.batches.push({ end: recording.entries.length, more: pending.length > 0 });
-			if (recording.bytes > MAX_KEPT_BYTES) recording = undefined;
+			recording.paths.push(batchPaths.join("\0"));
+			batchPaths = [];
+			recording.batches.push({ end: recording.kinds.length, more: pending.length > 0 });
+			if (recording.bytes > MAX_KEPT_BYTES || (firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)) {
+				recording = undefined;
+			}
 		}
 		if (walked >= partEntries && pending.length > 0) {
 			const part = entries;
@@ -802,16 +813,28 @@ export async function* walkInParts(
  * is used only if none of them changed after it started (FOLDER_TIME_SLACK_MS before it, as a timestamp may be coarse): the
  * folders were then as it read them. Later uses compare the stamps, as for the ignore files.
  *
- * A walk is kept from the second walk of its folder on: keeping the entries of a walk costs time too (a find of `readme*`
- * in a folder of 38,000 files: 6% more CPU), which a search made once does not win back.
+ * Keeping a walk costs time too, which a search made once does not win back: keeping every entry's object made a single
+ * find in a large tree (41,000 entries, never searched again) 6% slower, by the work of the collector on objects that live
+ * on. So the entries are kept as a few long strings while the walk goes on, made into WalkEntry objects the first time the
+ * walk is used, and a first walk of a folder is kept only up to FIRST_WALK_KEPT_ENTRIES entries; a larger one is kept by
+ * the next walk of the folder.
  *
  * Kept walks take memory (the Linux kernel's walk, 100,000 entries: 36 MiB; `bytes` estimates it within 10%): all of them
  * together at most MAX_KEPT_BYTES (the least recently used go first), and they are let go after KEPT_WALK_IDLE_MS without a search, and when the last session ends
  * (releaseSearchMemory).
  */
 interface KeptWalk {
-	/** Every entry the walk found (the ignore files leave them in), in the order it found them. */
-	entries: WalkEntry[];
+	/** The search folder (absolute). */
+	root: string;
+	/**
+	 * The paths (`rel`) of the entries the walk found (the ignore files leave them in), in the order it found them: those of
+	 * each batch joined by NUL, which no name has. Emptied once `entries` are made from them.
+	 */
+	paths: string[];
+	/** Each entry's kind (KIND_CODES). */
+	kinds: number[];
+	/** The entries, made from `paths` and `kinds` the first time the walk is used (keptEntries). */
+	entries: WalkEntry[] | undefined;
 	/** After each batch of folders: how many entries had been found, and whether there were folders left to walk. */
 	batches: Array<{ end: number; more: boolean }>;
 	/** Each ignore file read or looked for, and what stat said of it (stampOf) before it was read. */
@@ -850,17 +873,46 @@ const COLLECT_KEPT_BYTES = 8 * 1024 * 1024;
 
 let keptWalksTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** The keys of the last folders walked (see walkedBefore), the least recently walked first. */
+/** The most entries of a folder's first walk that is kept (see KeptWalk). */
+const FIRST_WALK_KEPT_ENTRIES = 16_000;
+
+/** The keys of the last folders walked (walkedBefore), the least recently walked first. */
 const walkedFolders = new Set<string>();
 /** How many keys walkedFolders holds. */
 const MAX_WALKED_FOLDERS = 64;
 
-/** Whether the folder of `key` was walked before (its walk is then kept: a third search is answered from it); notes it. */
+/** Whether the folder of `key` was walked before; notes that it was. */
 function walkedBefore(key: string): boolean {
 	const before = walkedFolders.delete(key);
 	walkedFolders.add(key);
 	if (walkedFolders.size > MAX_WALKED_FOLDERS) walkedFolders.delete(walkedFolders.values().next().value as string);
 	return before;
+}
+
+/** An entry's kind as KeptWalk.kinds holds it, and back. */
+const KIND_CODES: Record<WalkEntry["kind"], number> = { file: 0, dir: 1, symlink: 2 };
+const KINDS: readonly WalkEntry["kind"][] = ["file", "dir", "symlink"];
+
+/** The entries of a kept walk, made from its paths the first time (see KeptWalk). */
+function keptEntries(walk: KeptWalk): WalkEntry[] {
+	if (walk.entries) return walk.entries;
+	// (As the walk made them: path.join of the folder and the name, the folder's path already resolved.)
+	const prefix = walk.root.endsWith(path.sep) ? walk.root : walk.root + path.sep;
+	const entries: WalkEntry[] = [];
+	let start = 0;
+	for (let batch = 0; batch < walk.batches.length; batch++) {
+		const { end } = walk.batches[batch];
+		if (end === start) continue;
+		for (const rel of walk.paths[batch].split("\0")) {
+			const abs = prefix + (path.sep === "/" ? rel : rel.replaceAll("/", path.sep));
+			entries.push({ rel, abs, kind: KINDS[walk.kinds[entries.length]] });
+		}
+		start = end;
+	}
+	walk.entries = entries;
+	walk.paths = [];
+	walk.kinds = [];
+	return entries;
 }
 
 /** What stat says of `file` that changes when it, or a folder's list of entries, does; "-" if there is none. */
@@ -975,13 +1027,14 @@ export function releaseKeptWalks(): void {
 
 /** `walkInParts` from a kept walk: the same entries in the same parts as the walk it kept. */
 function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: number): Generator<WalkEntry[]> {
+	const entries = keptEntries(walk);
 	let part: WalkEntry[] = [];
 	let walked = 0;
 	let start = 0;
 	for (const { end, more } of walk.batches) {
 		if (options.signal?.aborted) throw new Error("Operation aborted");
 		for (let k = start; k < end; k++) {
-			const entry = walk.entries[k];
+			const entry = entries[k];
 			walked++;
 			if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
 		}
