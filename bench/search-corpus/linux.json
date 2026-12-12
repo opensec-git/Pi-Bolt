@@ -1,0 +1,270 @@
+[
+ {
+  "id": "identifier-kmalloc",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "kmalloc_array",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-copy-from-user",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "copy_from_user",
+   "path": "fs"
+  }
+ },
+ {
+  "id": "identifier-net",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "tcp_v4_connect",
+   "path": "net/ipv4"
+  }
+ },
+ {
+  "id": "identifier-drm",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "drm_dev_register",
+   "path": "drivers/gpu"
+  }
+ },
+ {
+  "id": "struct-pointer",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "struct sk_buff \\*skb",
+   "glob": "*.h",
+   "path": "include"
+  }
+ },
+ {
+  "id": "export-symbol",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "EXPORT_SYMBOL_GPL\\(tcp_",
+   "path": "net"
+  }
+ },
+ {
+  "id": "probe-def",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "^static int \\w+_probe\\(",
+   "path": "drivers/net"
+  }
+ },
+ {
+  "id": "init-def",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "^(static )?int __init \\w+_init\\(void\\)",
+   "path": "drivers/char"
+  }
+ },
+ {
+  "id": "lock-alternation",
+  "kind": "alternation",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "spin_lock_irqsave|spin_unlock_irqrestore",
+   "path": "kernel"
+  }
+ },
+ {
+  "id": "todo-alternation",
+  "kind": "alternation",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "TODO|FIXME|XXX",
+   "path": "mm"
+  }
+ },
+ {
+  "id": "free-alternation",
+  "kind": "alternation",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "kfree_skb_reason|consume_skb|dev_kfree_skb_any",
+   "path": "drivers/net/ethernet/intel"
+  }
+ },
+ {
+  "id": "icase-uaf",
+  "kind": "icase",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "use-after-free",
+   "ignoreCase": true,
+   "path": "."
+  }
+ },
+ {
+  "id": "icase-deprecated",
+  "kind": "icase",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "deprecated",
+   "ignoreCase": true,
+   "path": "Documentation/admin-guide"
+  }
+ },
+ {
+  "id": "glob-define",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "#define PAGE_SHIFT",
+   "glob": "*.h",
+   "path": "arch"
+  }
+ },
+ {
+  "id": "glob-kconfig",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "^config NET_",
+   "glob": "Kconfig*",
+   "path": "net"
+  }
+ },
+ {
+  "id": "literal-arrow",
+  "kind": "literal",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "->priv_flags",
+   "literal": true,
+   "path": "net/core"
+  }
+ },
+ {
+  "id": "context-module-init",
+  "kind": "context",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "module_init(",
+   "literal": true,
+   "context": 3,
+   "path": "drivers/char"
+  }
+ },
+ {
+  "id": "no-match",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "zzqxNoSuchIdentifier",
+   "path": "."
+  }
+ },
+ {
+  "id": "common-word",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "return",
+   "path": "."
+  }
+ },
+ {
+  "id": "module-license",
+  "kind": "files",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "MODULE_LICENSE",
+   "path": "drivers/hid"
+  }
+ },
+ {
+  "id": "find-c",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.c",
+   "path": "fs/ext4"
+  }
+ },
+ {
+  "id": "find-makefile",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "Makefile",
+   "path": "drivers/net"
+  }
+ },
+ {
+  "id": "find-rs",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.rs",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-kconfig",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "**/Kconfig",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-ipv6",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*ipv6*",
+   "path": "net"
+  }
+ },
+ {
+  "id": "find-none",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.nosuchext",
+   "path": "."
+  }
+ }
+]
