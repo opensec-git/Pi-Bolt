@@ -2,7 +2,8 @@
 // The program is deterministic: it prints the same thing on every correct engine. It aims at what the AOT compiler
 // specializes: loops (fast and generic copies, guards and their exits), module and closure variables, methods shared by
 // several classes, arithmetic on ints/doubles/-0/NaN, try/catch/finally, typed arrays, arrays, dictionaries, generators,
-// array callbacks; and changes the program makes between calls that must send the compiled code to its generic path.
+// array callbacks, strings read by index (8-bit, 16-bit, slices, ropes; in bounds and past the end) and template literals; and
+// changes the program makes between calls that must send the compiled code to its generic path.
 const seed = Number(process.argv[2] ?? 1);
 let s = seed >>> 0 || 1;
 const rnd = () => ((s = (Math.imul(s ^ (s >>> 15), 2246822507) + 0x9e3779b9) >>> 0), (s >>> 0) / 4294967296);
@@ -91,11 +92,13 @@ for (let t = 0; t < nTA; t++) {
 	emit(`let ta${t} = new ${pick(TA)}(${n}); for (let i = 0; i < ta${t}.length; i++) ta${t}[i] = (i * ${pick(INTLITS)}) - ${pick(INTLITS)};`);
 }
 emit(`const arr0 = [1, 2, 3, 4, 5, 6, 7, 8]; const arr1 = [1.5, -0, NaN, 4]; const arr2 = [1, , 3, "s", null, {}]; const arr3 = [];`);
+emit(`const str0 = "plain ascii text, with spaces"; const str1 = "\\u00fcml\\u00e4ut \\u00ff end"; const str2 = "\\u65e5\\u672c \\u0100\\u0102 two-byte"; const str3 = "0123456789abcdefghij".repeat(3).slice(5, 41); let str4 = ["ro", "pe", "s"].join("") + " and more";`);
 emit(`const dict = {}; const keys = ["a", "b", "c", "constructor", "0", "1e3", "__x", "length"];`);
 emit(`function* gen(n) { for (let k = 0; k < n; k++) yield k * 2; return -1; }`);
 emit(`function sq(x) { return x * x; } const twice = (f, x) => f(f(x));`);
 
 const ARRS = ["arr0", "arr1", "arr2", "arr3"];
+const STRS = ["str0", "str1", "str2", "str3", "str4"];
 const vars = (ctx) => ["i", "a", "b", "acc", ...ctx.locals, ...Array.from({ length: nG }, (_, k) => `g${k}`)];
 
 function expr(ctx, d = 0) {
@@ -108,9 +111,12 @@ function expr(ctx, d = 0) {
 			() => `ta${int(nTA)}[i ${pick(["%", "&"])} ${pick(["7", "15", "63", "127"])}]`,
 			() => `ta${int(nTA)}.length`,
 			() => `${pick(ARRS)}.length`,
+			() => `${pick(STRS)}[i % ${pick(["3", "9", "40", "64"])}]`,
+			() => `${pick(STRS)}[i]`,
+			() => `${pick([...STRS, ...ARRS])}[i % 5]`,
 		])();
 	}
-	const r = int(16);
+	const r = int(18);
 	const e = () => expr(ctx, d + 1);
 	switch (r) {
 		case 0: case 1: case 2: return `(${e()} ${pick(["+", "-", "*", "+", "-"])} ${e()})`;
@@ -126,6 +132,8 @@ function expr(ctx, d = 0) {
 		case 12: return `String(${e()}).length`;
 		case 13: return `(${e()} ?? ${e()})`;
 		case 14: return `twice(sq, ${e()} & 15)`;
+		case 16: return `(${pick(STRS)}[i % ${pick(["5", "11", "50"])}] ${pick([">", "<", "===", "!=="])} ${pick(['"m"', '"a"', '" "', '"\\u00fc"', "undefined"])} ? ${e()} : ${e()})`;
+		case 17: return `\`<${e()}|${e()}|${e()}|${e()}|${e()}>\`.length`;
 		default: return `(${e()}, ${e()})`;
 	}
 }
@@ -188,6 +196,8 @@ const mutation = () => pick([
 	() => `Object.freeze(dict);`,
 	() => `delete dict.a;`,
 	() => `mix${int(nMix)}.length = 1;`,
+	() => `Object.defineProperty(String.prototype, "${pick(["9", "40", "63"])}", { value: "q", configurable: true, writable: true });`,
+	() => `str4 = ${pick(['"short"', '"\\u0100x"', "str0 + str1", "str3.slice(1)", "[str2, str0].join('')"])};`,
 ])();
 
 const order = [];

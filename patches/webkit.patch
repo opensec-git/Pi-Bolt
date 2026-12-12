@@ -19803,3 +19803,127 @@ index d49b393e8c..4078db6f4a 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:07:42 -0600
+Subject: [PATCH] AOT: a string's character by index in the fast copy of a loop
+
+`s[i]` in a loop always left the fast copy: its guard took only arrays and typed arrays, and exited for a string (and for a base
+known to be one, at the first iteration). The rest of the loop then ran in the generic copy, every operation through its stub.
+The guard now takes a string's character at an int32 index within its length, from a flat string or a slice of one, as the
+VM's single-character string for it (an atom; the VM has one for every character up to 0xff). What it does not take still
+leaves for the generic copy: an index out of bounds (the prototype may have an element there), a character above 0xff, a rope.
+For a base known to be a string, what the fast copy reads is an atom string.
+
+A scan of 2,000 lines 20 times (Linux x64): `s[i] === c` 28.0 -> 13.3 ms, `s[i] > c` 56.7 -> 41.4 ms, in a loop that also
+calls push 29.2 -> 15.4 ms, `out += s[i]` 18.5 -> 10.0 ms.
+---
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  | 43 ++++++++++++++++++-
+ Source/JavaScriptCore/aot/AOTLowering.h       |  1 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |  3 ++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index 06a56936ee..63fc880ae1 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -694,7 +694,8 @@ void Lowering::guardGetByVal(Node* guard)
+         }
+         return;
+     }
+-    if (!mayBe(baseNode->type, TAnyObject) || !mayBe(propertyNode->type, TNumber)) {
++    bool mayBeString = mayBe(baseNode->type, TString);
++    if ((!mayBe(baseNode->type, TAnyObject) && !mayBeString) || !mayBe(propertyNode->type, TNumber)) {
+         exitUnless(m_out.booleanFalse);
+         guard->lowered = guard->guarded && isSubtype(guard->guarded->type, TNumber) ? (guard->guarded->rep() == Rep::Int32 ? m_out.int32Zero : m_out.doubleZero) : m_out.int64Zero;
+         return;
+@@ -706,6 +707,10 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.appendTo(haveIndex);
+     if (!isSubtype(baseNode->type, TCell))
+         exitUnless(isCell(base));
++    if (isSubtype(baseNode->type, TString)) {
++        guard->lowered = characterOfStringOrExit(base, index);
++        return;
++    }
+ 
+     if (guard->guarded && isSubtype(guard->guarded->type, TNumber)) {
+         // An array that is taken to hold numbers (see the type of op_get_by_val).
+@@ -776,6 +781,15 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.jump(continuation);
+ 
+     m_out.appendTo(noButterfly, continuation);
++    if (mayBeString) {
++        LBasicBlock stringCase = m_out.newBlock();
++        LBasicBlock notString = m_out.newBlock();
++        m_out.branch(m_out.equal(cellType(base), m_out.constInt32(StringType)), unsure(stringCase), unsure(notString));
++        m_out.appendTo(stringCase, notString);
++        results.append(m_out.anchor(characterOfStringOrExit(base, index)));
++        m_out.jump(continuation);
++        m_out.appendTo(notString, continuation);
++    }
+     if (mayBe(baseNode->type, TTypedArray)) {
+         LValue type = cellType(base);
+         exitUnless(m_out.below(m_out.sub(type, m_out.constInt32(FirstTypedArrayType)), m_out.constInt32(NumberOfTypedArrayTypesExcludingDataView)));
+@@ -836,6 +850,33 @@ void Lowering::guardGetByVal(Node* guard)
+     guard->lowered = m_out.phi(Int64, results);
+ }
+ 
++// A string's character at an int32 index, as the single-character string the VM keeps for it (it has one for every character up
++// to 0xff, an atom). The other copy of the loop does the rest: an index out of bounds (where the prototype may have an element),
++// a larger character, a rope that is not a slice of a string.
++LValue Lowering::characterOfStringOrExit(LValue string, LValue index)
++{
++    PiecesOfString pieces = piecesOfString(string, m_exit);
++    exitUnless(m_out.below(index, pieces.length));
++    LValue position = m_out.zeroExtPtr(m_out.add(index, pieces.offset));
++    LValue storage = m_out.loadPtr(pieces.impl, m_heaps.StringImpl_data);
++    LBasicBlock is8Bit = m_out.newBlock();
++    LBasicBlock is16Bit = m_out.newBlock();
++    LBasicBlock continuation = m_out.newBlock();
++    m_out.branch(m_out.testIsZero32(m_out.load32(pieces.impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(is16Bit), unsure(is8Bit));
++
++    m_out.appendTo(is8Bit, is16Bit);
++    ValueFromBlock character8 = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, storage, position)));
++    m_out.jump(continuation);
++
++    m_out.appendTo(is16Bit, continuation);
++    LValue character = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, storage, position));
++    ValueFromBlock character16 = m_out.anchor(character);
++    m_out.branch(m_out.above(character, m_out.constInt32(maxSingleCharacterString)), rarely(m_exit), usually(continuation));
++
++    m_out.appendTo(continuation);
++    return singleCharacterString(m_out.phi(Int32, character8, character16));
++}
++
+ void Lowering::guardPutByVal(Node* guard)
+ {
+     auto bytecode = guard->as<OpPutByVal>();
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 7d02b0e3c1..3792ab61a8 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -380,6 +380,7 @@ private:
+     void guardGetById(Node*);
+     void guardPutById(Node*);
+     void guardGetByVal(Node*);
++    LValue characterOfStringOrExit(LValue string, LValue index);
+     void guardPutByVal(Node*);
+     // The element's address, after a bounds check.
+     TypedPointer elementOfTypedArray(Node* guard, Node* base, Node* property, JSType);
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 47261b5192..0bbef3155e 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -1014,6 +1014,9 @@ private:
+                     if (isSubtype(typeOf(bytecode.m_property), TNumber))
+                         return element | TUndefined;
+                 }
++                // A string's character, which the guard takes from the VM's single-character strings (Lowering::guardGetByVal()).
++                if (node->guard && isSubtype(typeOf(bytecode.m_base), TString))
++                    return TAtomString;
+                 // In the fast copy of a loop, an array that probably holds numbers is one that only numbers are taken from: for
+                 // anything else there is the other copy. (See Lowering::guardGetByVal().)
+                 if (node->guard && isSubtype(typeOf(bytecode.m_base), TArray)) {
+-- 
+2.53.0
+
