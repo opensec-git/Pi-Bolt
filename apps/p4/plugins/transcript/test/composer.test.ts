@@ -6,8 +6,9 @@
 // for a holder with Stop, only while the field is empty, and Escape stops a run; the model picker in the footer sets
 // the main conversation's model for a holder of Configure, a refused pick says why beside it, and a narrow composer
 // leaves the model's provider out and cuts the model's name before the level, and no model to answer (none offered, or
-// the choice no longer offered) is said above the field; no composer for a reader without Send (Kim, a guest: Read
-// only); Leo, given Send alone, writes and reads.
+// the choice no longer offered) is said above the field; the reader's own queued messages taken back (Cancel drops one,
+// Edit puts one back in the composer, the rest of the queue runs); no composer for a reader without Send (Kim, a guest:
+// Read only); Leo, given Send alone, writes and reads.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -17,7 +18,6 @@ import {
 	AgentConversation,
 	type AgentThingId,
 	BACKGROUND_CONTEXT as context,
-	MAIN_CONVERSATION,
 	type ModelChoice,
 	ModelProviderV1,
 	type P4Principal,
@@ -35,6 +35,7 @@ import {
 	DESKTOP,
 	ids,
 	PHONE,
+	ROOT_CONVERSATION,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
 	type Viewport,
@@ -135,7 +136,7 @@ async function shiftEnter(world: PageWorld): Promise<void> {
 /** Whether session `session`'s main conversation has a run going on (`pi.live.run`), read as the server. */
 function runGoesOn(world: PageWorld, session: SessionId): Promise<boolean> {
 	return world.page.server.host.root(async (ctx) => {
-		const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION }), "read")!;
+		const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION }), "read")!;
 		const view = (await until(feed.view, (value) => value !== null, ctx)) as ConversationView;
 		return (view.docs["pi.live"] as { run?: unknown } | undefined)?.run !== undefined;
 	}, context);
@@ -146,7 +147,7 @@ async function mainModel(world: PageWorld, agentThing: AgentThingId): Promise<un
 	return world.page.server.host.root(async (ctx) => {
 		const store = await ctx.get(AgentStore, {});
 		const { items } = await store.settings.ofAgentThing.page({ agentThing }, 100, ctx);
-		return items.find((row) => row.conversation === MAIN_CONVERSATION)?.model;
+		return items.find((row) => row.conversation === ROOT_CONVERSATION)?.model;
 	}, context);
 }
 
@@ -170,6 +171,82 @@ async function backspace(world: PageWorld): Promise<void> {
 		});
 	}
 }
+
+/**
+ * A new session in Team named `name` whose main conversation runs on the probe's model (a new provider thing of its
+ * own): its answers wait until the run is stopped or the probe releases them.
+ */
+async function runningSession(world: PageWorld, name: string): Promise<SessionId> {
+	const provider = await world.store((store, ctx) =>
+		store.make({ kind: ProbeProvider.name, name: "Probe models", workspace: world.team, input: {}, by: BY }, ctx),
+	);
+	const running = sessionOf(
+		await world.store((store, ctx) =>
+			store.makeWorkspace(
+				{
+					kind: SessionWorkspace.name,
+					workspace: world.team,
+					name,
+					input: { model: null, location: null },
+					by: BY,
+				},
+				ctx,
+			),
+		),
+	);
+	const agentThing = await world.page.server.host.root(
+		async (ctx) =>
+			(await ctx.get(SessionAccess, { session: running, callerKey: world.callerKey })).answer.value!.agentThing,
+		context,
+	);
+	// The probe's provider is no model provider the providers plugin lists (its part gives it to the harness): its model
+	// is chosen in the agent thing's store, past the check of offered models (as the sessions plugin's walk).
+	await world.page.server.host.root(
+		async (ctx) =>
+			(await ctx.get(AgentStore, {})).setModel(
+				{
+					agentThing,
+					model: { provider: ids.thing(provider, ModelProviderV1), model: ids.model("m1"), thinking: "off" },
+				},
+				ctx,
+			),
+		context,
+	);
+	return running;
+}
+
+/** A page expression: the queued message row (faded) whose text starts with `text`, else `undefined`. */
+const queuedRow = (text: string) =>
+	`[...document.querySelectorAll("[data-transcript-user][data-pending]")].find((row) => row.querySelector("p")?.textContent.startsWith(${JSON.stringify(text)}))`;
+
+/** A page expression: whether the message saying `text` is in the transcript, placed (with its time). */
+const answered = (text: string) =>
+	`[...document.querySelectorAll("[data-transcript-user]:not([data-pending])")].some((row) => row.querySelector("p")?.textContent === ${JSON.stringify(text)} && row.querySelector("time") !== null)`;
+
+/**
+ * Takes back the reader's own queued message starting with `text` by `action` (`edit`, `cancel`): its icon beside it on
+ * a desktop, on a phone a tap on its bubble and the item of the menu that opens.
+ */
+async function takeBack(world: PageWorld, phone: boolean, text: string, action: "edit" | "cancel"): Promise<void> {
+	const b = world.page.browser;
+	const mark = `data-take-back-${action}`;
+	await b.evaluate(`${queuedRow(text)}.setAttribute(${JSON.stringify(mark)}, "")`);
+	if (phone) {
+		await b.click(`[${mark}] [data-transcript-bubble-menu]`);
+		await world.shows(`[data-transcript-actions] [data-transcript-action="${action}"]`);
+		await b.click(`[data-transcript-actions] [data-transcript-action="${action}"]`);
+	} else {
+		await b.click(`[${mark}] [data-transcript-action="${action}"]`);
+	}
+}
+
+/**
+ * A page expression: how far the transcript's last drawn row ends above the end of the list's view (its scroller's
+ * bottom edge), in px.
+ */
+const LAST_ROW_GAP = `(() => { const scroller = document.querySelector("[data-transcript-scroller]");
+	const rows = scroller.querySelectorAll("[data-row-key]");
+	return scroller.getBoundingClientRect().bottom - rows[rows.length - 1].getBoundingClientRect().bottom; })()`;
 
 /** The composer's text. */
 const field = (world: PageWorld) => world.page.browser.text("[data-message]");
@@ -309,50 +386,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			});
 
 			it("Escape stops a run (the probe's model answers only once its run is aborted)", async () => {
-				const provider = await w.world.store((store, ctx) =>
-					store.make(
-						{ kind: ProbeProvider.name, name: "Probe models", workspace: w.world.team, input: {}, by: BY },
-						ctx,
-					),
-				);
-				const running = sessionOf(
-					await w.world.store((store, ctx) =>
-						store.makeWorkspace(
-							{
-								kind: SessionWorkspace.name,
-								workspace: w.world.team,
-								name: "Running",
-								input: { model: null, location: null },
-								by: BY,
-							},
-							ctx,
-						),
-					),
-				);
-				const agentThing = await w.world.page.server.host.root(
-					async (ctx) =>
-						(await ctx.get(SessionAccess, { session: running, callerKey: w.world.callerKey })).answer.value!
-							.agentThing,
-					context,
-				);
-				// The probe's provider is no model provider the providers plugin lists (its part gives it to the harness):
-				// its model is chosen in the agent thing's store, past the check of offered models (as the sessions
-				// plugin's walk).
-				await w.world.page.server.host.root(
-					async (ctx) =>
-						(await ctx.get(AgentStore, {})).setModel(
-							{
-								agentThing,
-								model: {
-									provider: ids.thing(provider, ModelProviderV1),
-									model: ids.model("m1"),
-									thinking: "off",
-								},
-							},
-							ctx,
-						),
-					context,
-				);
+				const running = await runningSession(w.world, "Running");
 				await w.world.page.open(`/probe?session=${running}`);
 				await w.world.page.browser.type("[data-message]", "run until stopped");
 				await w.world.page.browser.click("[data-composer-send]");
@@ -408,6 +442,124 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				assert.equal(await runGoesOn(w.world, running), false);
 			});
 
+			// Mario (p4.mariozechner.at): a queued follow-up could not be taken back.
+			it("the reader's own queued messages: Cancel drops one, Edit puts one back in the composer; the rest runs", async () => {
+				const running = await runningSession(w.world, "Queue");
+				const b = w.world.page.browser;
+				const probe = <T>(fn: (probe: Reference<typeof TranscriptProbe>) => Promise<T>) =>
+					w.world.page.server.host.root(
+						async (ctx) => fn(await ctx.get(TranscriptProbe, { session: running })),
+						context,
+					);
+				await w.world.page.open(`/probe?session=${running}`);
+				await b.type("[data-message]", "run until released");
+				await b.click("[data-composer-send]");
+				await w.world.shows("[data-composer-stop]");
+				for (const text of ["keep me", "drop me", "edit me "]) {
+					await b.type("[data-message]", text);
+					if (text === "edit me ") {
+						// With a mention, which Edit puts back as its chip.
+						await b.type("[data-message]", "@An");
+						await w.world.shows('[data-suggestions] [data-suggestion="Anna"]');
+						await frames(b, 3);
+						await b.click('[data-suggestion="Anna"]');
+						await w.world.shows('[data-message] [data-chip-kind="mention"]');
+					}
+					await b.click("[data-composer-send]");
+					await b.wait(`${queuedRow(text.trim())} !== undefined`);
+				}
+				// Someone else's queued message: no Edit, no Cancel for the reader.
+				await probe((writer) =>
+					writer.queue(
+						{ text: "Leo's", from: { kind: "person", person: ids.person("leo"), name: "Leo" } },
+						context,
+					),
+				);
+				await b.wait(`${queuedRow("Leo's")} !== undefined`);
+				assert.equal(
+					await b.evaluate<boolean>(`${queuedRow("Leo's")}.querySelector("[data-transcript-action]") === null`),
+					true,
+				);
+				assert.equal(
+					await b.evaluate<boolean>(
+						`${queuedRow("Leo's")}.querySelector("[data-transcript-bubble-menu]") === null`,
+					),
+					true,
+					"another person's queued message has no menu",
+				);
+				await takeBack(w.world, look.viewport.phone === true, "drop me", "cancel");
+				await b.wait(`document.body.textContent.includes("drop me") === false`);
+				assert.equal((await field(w.world)).trim(), "", "Cancel puts nothing in the composer");
+				await takeBack(w.world, look.viewport.phone === true, "edit me", "edit");
+				await b.wait(`${queuedRow("edit me")} === undefined`);
+				await b.wait(`document.querySelector("[data-message]").innerText.includes("edit me")`);
+				await w.world.shows('[data-message] [data-chip-kind="mention"]');
+				assert.equal(
+					await b.evaluate<boolean>(`document.querySelector("[data-message]").contains(document.activeElement)`),
+					true,
+					"Edit gives the field the focus",
+				);
+				// The run answers; the queue left runs: "keep me" and Leo's, each answered, nothing else.
+				for (let i = 0; i < 3; i++) await probe((writer) => writer.letAnswer(context));
+				await b.wait(`(${answered("keep me")}) && (${answered("Leo's")})`);
+				await b.wait(`document.querySelectorAll('[data-transcript-answer="final"]').length === 3`);
+				assert.equal(await runGoesOn(w.world, running), false);
+				// The queue's rows follow the live tail a frame after the committed entries.
+				await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
+				const said = await b.evaluate<string[]>(
+					`[...document.querySelectorAll("[data-transcript-user]")].map((row) => row.querySelector("p")?.textContent ?? "")`,
+				);
+				assert.deepEqual(said, ["run until released", "keep me", "Leo's"], "the taken back ones never ran");
+			});
+
+			// Mario (p4.mariozechner.at): taking back queued messages while the agent worked left their room as an empty
+			// gap above the composer until the run ended.
+			it("taking back queued messages while the agent works leaves no gap below the transcript's last row", async () => {
+				const running = await runningSession(w.world, "Gap");
+				const b = w.world.page.browser;
+				// A transcript taller than the view, so its end sits right above the composer.
+				await w.world.page.server.host.root(
+					async (ctx) => (await ctx.get(TranscriptProbe, { session: running })).seed({ count: 30 }, ctx),
+					context,
+				);
+				await w.world.page.open(`/probe?session=${running}`);
+				await w.world.shows("[data-composer] [data-message]");
+				await b.type("[data-message]", "run until stopped");
+				await b.click("[data-composer-send]");
+				await w.world.shows("[data-composer-stop]");
+				await frames(b, 6);
+				const before = await b.evaluate<number>(LAST_ROW_GAP);
+				for (const text of ["first follow-up", "second follow-up"]) {
+					await b.type("[data-message]", text);
+					await b.click("[data-composer-send]");
+					await b.wait(`${queuedRow(text)} !== undefined`);
+				}
+				await frames(b, 6);
+				await takeBack(w.world, look.viewport.phone === true, "first follow-up", "cancel");
+				await b.wait(`${queuedRow("first follow-up")} === undefined`);
+				await takeBack(w.world, look.viewport.phone === true, "second follow-up", "edit");
+				await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
+				await b.wait(`document.querySelector("[data-message]").innerText.includes("second follow-up")`);
+				await frames(b, 6);
+				const after = await b.evaluate<number>(LAST_ROW_GAP);
+				const spacer = await b.evaluate<number>(
+					`document.querySelector('[data-transcript-spacer="bottom"]').offsetHeight`,
+				);
+				assert.ok(spacer <= 1, `no room held below the rows: the bottom spacer is ${spacer} px`);
+				assert.ok(
+					Math.abs(after - before) <= 1,
+					`the last row ends where it did before the queue: ${after} px above the list's end, was ${before} px`,
+				);
+				// Stop the run (the field holds the edited message: the run's Stop is the feed's).
+				await w.world.page.server.host.root(async (ctx) => {
+					const feed = withTicks(
+						await ctx.get(AgentConversation, { session: running, conversation: ROOT_CONVERSATION }),
+						"stop",
+					)!;
+					await feed.abort(ctx);
+				}, context);
+			});
+
 			it("the picker sets the main conversation's model for a holder of Configure; a refused pick says why", async () => {
 				const provider = await testModelProvider(
 					w.world.page.server,
@@ -459,7 +611,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					w.world.page.server.host.root(
 						async (ctx) =>
 							(await ctx.get(AgentStore, {})).setModel(
-								{ agentThing: w.agent, conversation: MAIN_CONVERSATION, model },
+								{ agentThing: w.agent, conversation: ROOT_CONVERSATION, model },
 								ctx,
 							),
 						context,

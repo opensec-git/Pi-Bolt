@@ -361,9 +361,14 @@ export const Invite = thingsWeb.component<{
 
 /**
  * The people with a role at `workspace`, or on `thing` there (target §18): each party's role, where it is set and why;
- * for a Share holder the role menus, Add people, Invite link, the open links and (a workspace's) Private.
+ * for a Share holder the role menus, Add people, Invite link, the open links and (a workspace's) Private. With `here`
+ * (who has the place open now: a session's people), those first and marked "here now", the reader's row "(you)".
  */
-export const Share = thingsWeb.component<{ readonly workspace: WorkspaceId; readonly thing?: ThingId }>("share");
+export const Share = thingsWeb.component<{
+	readonly workspace: WorkspaceId;
+	readonly thing?: ThingId;
+	readonly here?: ReadonlySet<PersonId>;
+}>("share");
 
 /** Share of the workspace or of `thing` there, in a sheet (a modal on a desktop, a phone's drawer). */
 export const ManageDialog = thingsWeb.component<{
@@ -455,7 +460,7 @@ export type TitleRowProps = {
 	readonly name: string;
 	/** In the name's place (a name renamed in place). */
 	readonly title?: ReactNode;
-	/** Under the title. */
+	/** Beside the title on a desktop, giving way before it (the row stays one line); under it on a phone. */
 	readonly line?: ReactNode;
 	/** The screen's own buttons, before the gear. */
 	readonly actions?: ReactNode;
@@ -468,10 +473,10 @@ export type TitleRowProps = {
 
 /**
  * The one title row of a screen (target §18: the coding app's main-area headers, the chrome's row over a page no app
- * draws): `lead`, the title block (`mark`, the name, "· Settings" muted after it while its Settings show, `line`
- * under it), `actions`, the gear, `end`. The title gives way first (truncated), every button keeps its size. The gear
- * opens and closes the shown thing's Settings, pressed while they show; one whose screen is Settings alone is pressed
- * and inert.
+ * draws): `lead`, the title block (`mark`, the name, "· Settings" muted after it while its Settings show, `line` beside
+ * it on a desktop, under it on a phone), `actions`, the gear, `end`. The title gives way first (truncated), every
+ * button keeps its size. The gear opens and closes the shown thing's Settings, pressed while they show; one whose
+ * screen is Settings alone is pressed and inert.
  */
 export const TitleRow = thingsWeb.component<TitleRowProps>("title-row");
 

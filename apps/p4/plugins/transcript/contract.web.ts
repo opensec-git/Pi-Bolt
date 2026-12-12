@@ -59,7 +59,8 @@ const transcriptWeb = plugin("pi.transcript");
  */
 export type TranscriptProps = {
 	readonly session: SessionId;
-	readonly conversation: ConversationKey;
+	/** The conversation shown; `undefined` while it is not known yet (a session's main one before A answers): loading. */
+	readonly conversation: ConversationKey | undefined;
 	readonly onShown?: (answeredAt: EpochMs) => void;
 	readonly onQuote?: (quote: Quote) => void;
 	readonly onPickModel?: () => void;
@@ -115,6 +116,8 @@ export type ComposerProps = {
 	 * app's own composer picks.
 	 */
 	readonly slots?: readonly ComposerPart["slot"][] | undefined;
+	/** The empty field's words: by default "Message the agent…" (a subagent's composer names it). */
+	readonly placeholder?: string | undefined;
 	/**
 	 * Sends the message: its words and mentions in order (a long paste and a quoted answer as their text). The field
 	 * empties at once; a rejected send comes back before what was written since (several in the order they were sent),
@@ -202,8 +205,13 @@ export type MessageSender =
 	| {
 			readonly kind: "subagent";
 			readonly name: string;
-			/** Its report, or the report of its failure. */
-			readonly intent: "answered" | "failed";
+			/** Its conversation: what a press on the sender line opens, where the host opens conversations. */
+			readonly conversation: ConversationKey;
+			/**
+			 * A report's outcome (its answer, its failure, a person's Stop); absent for a message an agent of this session
+			 * sent while it works (the main agent's to a subagent, a subagent's to the main agent or a sibling).
+			 */
+			readonly outcome?: "answered" | "failed" | "stopped";
 	  }
 	| { readonly kind: "agent"; readonly title: string | undefined };
 
@@ -376,14 +384,32 @@ export function toolCard(self: FacetSelf, tool: string, card: ToolCard): void {
 	collect(self, ToolCards, [{ tool, card }]);
 }
 
-/** What a header item of `SessionParts` gets: the session it shows in. */
-export type SessionPartProps = { readonly session: SessionId };
+/**
+ * What a header item of `SessionParts` gets: the session it shows in, and the conversation the view is bound to (the
+ * main one, or a subagent's: what the item acts on, such as the folder it works in).
+ */
+export type SessionPartProps = { readonly session: SessionId; readonly conversation: ConversationKey };
 
-/** What a side entry's component gets: the session, and its own piece of the address (after `~side/<part>`). */
-export type SidePartProps<V> = { readonly session: SessionId; readonly route: ViewRoute<V> };
+/**
+ * What a side entry's component gets: the session, the conversation the view is bound to (the main one, or a
+ * subagent's), and its own piece of the address (after `~side/<part>`).
+ */
+export type SidePartProps<V> = {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	readonly route: ViewRoute<V>;
+};
 
-/** What a host renders a side entry with: the session, the entry's piece as segments, and where its moves go. */
-type SideHostProps = { readonly session: SessionId; readonly piece: readonly string[]; readonly onPiece: OnPiece };
+/**
+ * What a host renders a side entry with: the session, the conversation the view is bound to, the entry's piece as
+ * segments, and where its moves go.
+ */
+type SideHostProps = {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	readonly piece: readonly string[];
+	readonly onPiece: OnPiece;
+};
 
 /**
  * A side entry's token, declared once in its plugin's `contract.web.ts` (`filesWeb.sidePart<FilesSpot | undefined>
@@ -396,8 +422,8 @@ export type SidePartToken<V> = { readonly part: string; readonly "~value"?: (val
  * One part a plugin adds to a session view, by its preferred placement: an item in its header, or an entry of its side
  * area (`title` and `Icon` name it on its toggle and tab). `part` is a name the plugin makes, unique across plugins: a
  * side entry's is its token's, which the address carries. A side entry is made by `sidePart`: its `component` parses
- * the piece with the entry's own shape and hands the entry the route, and `pieceOf` formats a value of the token's type
- * into a piece, so a host passes segments and never a value.
+ * the piece with the entry's own shape and hands the entry the route, `pieceOf` formats a value of the token's type
+ * into a piece, so a host passes segments and never a value, and `placement` says where it opens the first time.
  */
 export type SessionPart =
 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
@@ -409,14 +435,37 @@ export type SessionPart =
 			readonly component: ComponentType<SideHostProps>;
 			/** The piece of `value`, a value of the entry's token's type (`useSessionSide().open` passes one). */
 			readonly pieceOf: (value: unknown) => readonly string[];
+			/** Where the entry opens the first time (see `SidePlacement`). */
+			readonly placement: SidePlacement;
+			/** How the person opens it: a header `toggle`, or only through what opens it (`useSessionSide().open`). */
+			readonly opens: SideOpens;
 	  };
 
-/** A side entry as a plugin gives it: its token, its name and icon, and its component over the token's value. */
+/**
+ * How a side entry opens: by its `toggle` in the session's header (the Files pane, the terminals), or only by `open`
+ * (`useSessionSide().open`: an open file, which the Files pane or a link opens; a toggle would open it at nothing).
+ */
+export type SideOpens = "toggle" | "open";
+
+/**
+ * Where a side entry opens when it isn't open yet: `beside` the transcript (with the views opened before it), `below`
+ * it (a split under the transcript, a terminal's place), or `apart` (a split under the views opened before it, halving
+ * their pane, an open file's place: the Files pane that opened it stays in sight above it). Where the person moves it
+ * afterwards is kept.
+ */
+export type SidePlacement = "beside" | "below" | "apart";
+
+/**
+ * A side entry as a plugin gives it: its token, its name and icon, its component over the token's value, where it
+ * opens (left out: `beside`) and how (left out: `toggle`).
+ */
 type SideEntry<V> = {
 	readonly token: SidePartToken<V>;
 	readonly title: MessageData;
 	readonly Icon: ComponentType;
 	readonly component: ComponentType<SidePartProps<V>>;
+	readonly placement?: SidePlacement;
+	readonly opens?: SideOpens;
 };
 
 /**
@@ -428,8 +477,8 @@ export function sidePart(entry: SideEntry<undefined> & { readonly route?: undefi
 export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<V> }): SessionPart {
 	const { component: Entry, route: shape } = entry;
 	// The entry's route is parsed here, with its own shape, so its one `V` never leaves this function.
-	const Hosted = ({ session, piece, onPiece }: SideHostProps) =>
-		createElement(Entry, { session, route: useHostedRoute(shape, piece, onPiece) });
+	const Hosted = ({ session, conversation, piece, onPiece }: SideHostProps) =>
+		createElement(Entry, { session, conversation, route: useHostedRoute(shape, piece, onPiece) });
 	return {
 		slot: "side",
 		part: entry.token.part,
@@ -438,6 +487,8 @@ export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<
 		component: Hosted,
 		// A value `open` passes is typed by this entry's own token: the same `V` as `shape`'s.
 		pieceOf: (value) => (shape === undefined ? [] : shape.format(value as V)),
+		placement: entry.placement ?? "beside",
+		opens: entry.opens ?? "toggle",
 	};
 }
 
@@ -480,6 +531,27 @@ export const SessionSideProvider = SessionSideContext.Provider;
  */
 export function useSessionSide(): SessionSide | undefined {
 	return useContext(SessionSideContext);
+}
+
+/**
+ * Shows one of the session's conversations in place of the one shown, as the host that draws them does (the session's
+ * own view, the coding app's frame): a subagent's transcript is a step of the history, the main conversation a step
+ * back to it (in place when the entry below it isn't the main conversation's).
+ */
+export type OpenConversation = (conversation: ConversationKey) => void;
+
+/** The host's conversation opener around a component; none outside one. */
+const OpenConversationContext = createContext<OpenConversation | undefined>(undefined);
+
+/** Provides the host's conversation opener to what it shows (the transcript's rows and cards, the bar above it). */
+export const OpenConversationProvider = OpenConversationContext.Provider;
+
+/**
+ * The conversation opener of the host around the caller (a subagent's tool card, the subagents' bar and list):
+ * `undefined` outside a host that shows the session's conversations, so the caller offers no opening.
+ */
+export function useOpenConversation(): OpenConversation | undefined {
+	return useContext(OpenConversationContext);
 }
 
 /** What a composer part may insert at the caret: words, and mentions as chips. */

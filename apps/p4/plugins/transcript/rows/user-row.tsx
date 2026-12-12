@@ -4,12 +4,17 @@
 // pictures above its text (which folds under Show more when long, keeping its line breaks), its quotes as
 // `Message.Quote` references to what it answers, its mentions as their types' chips, cut from its words at the
 // places the input stored (never found by reading the text: words that read `@Anna` without a mention stay words).
-// Who sent it is the input entry's author (`senders.ts`), never its text.
+// Who sent it is the input entry's author (`senders.ts`), never its text. Another agent's message of this session (a
+// subagent's report or message, a sibling's) is agent output: its words drawn as Markdown, as an answer's, cut at
+// about four lines under Show more (rows.module.css, `.agentText`); the main agent's messages to a subagent show whole
+// in its transcript, as its instructions.
 
-import { Message } from "@earendil-works/elanor-react";
+import { IconButton, Menu, Message } from "@earendil-works/elanor-react";
 import { type EpochMs, epochOf, type MentionWhere, type SentMention } from "@earendil-works/p4/v1";
-import type { EntryRecord } from "@earendil-works/p4/v1/web";
+import { type EntryRecord, useNarrowViewport, usePopup } from "@earendil-works/p4/v1/web";
 import { Fragment, type ReactNode, use, useMemo } from "react";
+import { KnownMentionsContext } from "../answer-chips.tsx";
+import { blocksOf } from "../blocks.ts";
 import { imagesOf, saidOf, textOf } from "../content.ts";
 import { SenderLine } from "../contract.web.ts";
 import { MentionChipView } from "../mention-chip.tsx";
@@ -17,6 +22,7 @@ import { useMessageLabels } from "../message-labels.ts";
 import { useMessageTime } from "../message-time.ts";
 import { messageParts, plainText, type QuotedLine } from "../quote-text.ts";
 import { type Sender, SendersContext, senderOf } from "../senders.ts";
+import { Markdown } from "../stand-ins/markdown.tsx";
 import { TranscriptContext } from "../transcript-context.ts";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
@@ -26,21 +32,36 @@ export function UserRow({ entry }: { readonly entry: EntryRecord }) {
 	const senders = use(SendersContext);
 	const { author, content, mentions } = saidOf(entry, entry.model?.[0]?.content);
 	const timestamp = (entry.model?.[0] as { timestamp?: number } | undefined)?.timestamp;
+	const sender = senderOf(author, senders);
 	return (
 		<UserMessage
-			sender={senderOf(author, senders)}
+			sender={sender}
 			text={textOf(content)}
 			mentions={mentions}
 			images={<Images images={imagesOf(content)} />}
 			sentAt={timestamp === undefined ? undefined : epochOf(timestamp)}
+			// The main agent's messages to a subagent (`main` as it wrote, whichever is main now) are instructions, shown
+			// whole there; another agent's message is output, Markdown under Show more.
+			agentOutput={sender.kind === "subagent" && !(author?.kind === "conversation" && author.main === true)}
 		/>
 	);
 }
 
+/** Something the reader may do with a message (a queued one's Edit and Cancel). */
+export type MessageAction = {
+	readonly key: string;
+	readonly label: string;
+	readonly icon: ReactNode;
+	/** While an action of the message runs: none presses again. */
+	readonly disabled: boolean;
+	readonly onPress: () => void;
+};
+
 /**
  * A message bubble by `sender`: the reader's at the end side, anyone else's at the start side under its sender line;
- * its pictures, its text, its time (`sentAt`; none for a queued one, which is faded) and an optional footer (a queued
- * one's note).
+ * its pictures, its text (as Markdown, cut at about four lines, when it is another agent's output: `agentOutput`), its
+ * time (`sentAt`; none for a queued one, which is faded), an optional footer (a queued one's note) and its `actions`: on a desktop quiet icons beside the bubble (Elanor's `Message.Actions`), on a phone a
+ * menu a tap on the bubble opens, below it (no room beside a bubble there).
  */
 export function UserMessage(props: {
 	readonly sender: Sender;
@@ -51,13 +72,42 @@ export function UserMessage(props: {
 	readonly sentAt?: EpochMs | undefined;
 	readonly pending?: boolean;
 	readonly footer?: string | undefined;
+	readonly actions?: readonly MessageAction[] | undefined;
+	readonly agentOutput?: boolean;
 }) {
 	const labels = useMessageLabels();
 	const time = useMessageTime();
-	const { sender } = props;
+	const { sender, actions } = props;
 	const own = sender.kind === "reader";
 	// Trust boundary: a stored entry may lack its time, and an invalid date throws in `toISOString` (Ramiz's).
 	const sent = props.sentAt === undefined || !Number.isFinite(props.sentAt) ? undefined : time(props.sentAt);
+	const content = (
+		<>
+			{sender.kind === "reader" ? null : <SenderLine sender={sender} />}
+			{props.images}
+			{props.agentOutput === true ? (
+				<Message.Text
+					className={styles.agentText}
+					data-transcript-agent-output=""
+					showLessLabel={labels.showLess}
+					showMoreLabel={labels.showMore}
+				>
+					<AgentText text={props.text} />
+				</Message.Text>
+			) : (
+				<Message.Text showLessLabel={labels.showLess} showMoreLabel={labels.showMore}>
+					<SaidText mentions={props.mentions ?? NO_MENTIONS} text={props.text} />
+				</Message.Text>
+			)}
+			{sent === undefined ? null : (
+				<Message.Info>
+					{/* Room for the "Not sent yet" clock on the reader's own: the time doesn't shift when it goes. */}
+					{own ? <Message.Status /> : null}
+					<Message.Time dateTime={sent.dateTime} />
+				</Message.Info>
+			)}
+		</>
+	);
 	return (
 		<Message.Root
 			align={own ? "end" : "start"}
@@ -68,26 +118,84 @@ export function UserMessage(props: {
 			pending={props.pending}
 			data-transcript-user={own ? "own" : sender.kind}
 		>
-			<Message.Bubble className={styles.bubble}>
-				{sender.kind === "reader" ? null : <SenderLine sender={sender} />}
-				{props.images}
-				<Message.Text showLessLabel={labels.showLess} showMoreLabel={labels.showMore}>
-					<SaidText mentions={props.mentions ?? NO_MENTIONS} text={props.text} />
-				</Message.Text>
-				{sent === undefined ? null : (
-					<Message.Info>
-						{/* Room for the "Not sent yet" clock on the reader's own: the time doesn't shift when it goes. */}
-						{own ? <Message.Status /> : null}
-						<Message.Time dateTime={sent.dateTime} />
-					</Message.Info>
-				)}
-			</Message.Bubble>
+			{actions === undefined ? (
+				<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>
+			) : (
+				<WithActions actions={actions}>{content}</WithActions>
+			)}
 			{props.footer === undefined ? null : <Message.Footer>{props.footer}</Message.Footer>}
 		</Message.Root>
 	);
 }
 
+/**
+ * A bubble holding `children` with `actions`: on a desktop quiet icons beside it, on a phone a menu a tap on it opens
+ * (`BubbleMenu`). Only messages with actions ask which (one media query each).
+ */
+function WithActions(props: { readonly actions: readonly MessageAction[]; readonly children: ReactNode }) {
+	const narrow = useNarrowViewport();
+	if (narrow) return <BubbleMenu actions={props.actions}>{props.children}</BubbleMenu>;
+	return (
+		<>
+			<Message.Bubble className={styles.bubble}>{props.children}</Message.Bubble>
+			<Message.Actions data-transcript-actions="">
+				{props.actions.map((action) => (
+					<IconButton
+						aria-label={action.label}
+						data-transcript-action={action.key}
+						density="default"
+						disabled={action.disabled}
+						key={action.key}
+						onClick={action.onPress}
+					>
+						{action.icon}
+					</IconButton>
+				))}
+			</Message.Actions>
+		</>
+	);
+}
+
+/**
+ * A phone's bubble with `actions`: a tap on it opens them as a menu below it (Elanor's `Menu`, `usePopup`: Back closes
+ * it). The bubble gives under the finger, as it opens something.
+ */
+function BubbleMenu(props: { readonly actions: readonly MessageAction[]; readonly children: ReactNode }) {
+	const popup = usePopup();
+	return (
+		<Menu.Root {...popup}>
+			{/* A `div` as the bubble is, never a `button`: the bubble holds blocks (paragraphs, quotes). */}
+			<Message.Bubble data-transcript-bubble-menu="" render={<Menu.Trigger nativeButton={false} render={<div />} />}>
+				{props.children}
+			</Message.Bubble>
+			<Menu.Portal>
+				<Menu.Positioner align="end" sideOffset={4}>
+					<Menu.Popup data-transcript-actions="">
+						{props.actions.map((action) => (
+							<Menu.Item
+								data-transcript-action={action.key}
+								disabled={action.disabled}
+								icon={action.icon}
+								key={action.key}
+								onClick={action.onPress}
+							>
+								{action.label}
+							</Menu.Item>
+						))}
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
+	);
+}
+
 const NO_MENTIONS: readonly SentMention[] = [];
+
+/** Another agent's output as Markdown, an answer's look and mentions, lexed once per text. */
+function AgentText({ text }: { readonly text: string }) {
+	const blocks = useMemo(() => blocksOf(text), [text]);
+	return <Markdown blocks={blocks} mentions={use(KnownMentionsContext)} />;
+}
 
 /**
  * What a message said, as its bubble shows it: its own words as written (line breaks and spaces kept) with its mentions

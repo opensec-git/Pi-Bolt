@@ -26,10 +26,9 @@ import {
 import { unlessNotGiven } from "./get-thing.ts";
 import type { MakeFields } from "./held-make.ts";
 import { type AnyKind, type IdOf, type InputOf, idOf } from "./kind.ts";
-import { ThingKindsView } from "./kinds-view.ts";
+import { ThingKindsView, type WorkspaceKindView } from "./kinds-view.ts";
 import { mayMake } from "./makes.ts";
 import { messages } from "./messages.ts";
-import { thingsPlugin } from "./plugin.ts";
 import { Workspace, type WorkspaceKind } from "./workspace.ts";
 
 /** The sentence every make tool's description ends with. */
@@ -155,8 +154,8 @@ function isMakeRefusal(error: unknown): boolean {
 
 /**
  * The refusal of a make of `Kind` in `place`, told from the kinds' own data (`ThingKindsView`, held by the session's
- * worker already): a workspace in a place that holds none (a session), only its plugin makes it, people only, or the
- * rung agents need; for a kind one per place, that one there is to be changed instead (with the kind's own tools).
+ * worker already): a workspace in a place that holds none (a session, or a place whose kind no plugin registers now:
+ * it may have been a leaf, as the server's rule says), only its plugin makes it, people only, or the rung agents need; for a kind one per place, that one there is to be changed instead (with the kind's own tools).
  * Never the caller's role or anyone's rows.
  */
 async function mayNotMake(
@@ -169,14 +168,15 @@ async function mayNotMake(
 	const workspaceKind = kinds.workspaceKinds.value[Kind.name];
 	const make = kind?.make ?? workspaceKind?.make ?? null;
 	const { workspace, kind: placeKind } = place.info.value;
-	const leaf = workspaceKind !== undefined && kinds.workspaceKinds.value[placeKind]?.leaf === true;
-	const why = leaf
-		? `${workspace} is a ${kindWord(placeKind)}, which holds no workspaces`
-		: make === null
+	const why =
+		(workspaceKind === undefined
+			? undefined
+			: holdsNone(workspace, placeKind, kinds.workspaceKinds.value[placeKind])) ??
+		(make === null
 			? "only its plugin makes it"
 			: make.for === "people"
 				? "people only: ask a person"
-				: `making it needs ${RUNG_NAMES[make.atLeast.agents]} there (agents)`;
+				: `making it needs ${RUNG_NAMES[make.atLeast.agents]} there (agents)`);
 	const one =
 		kind?.override === true || kind?.onePerPlace === true
 			? `; if one lives there already, change that one (find it with ${agentTool(Workspace.name, "things")}; ` +
@@ -187,13 +187,24 @@ async function mayNotMake(
 	});
 }
 
-/** A workspace kind as the agents' texts name it: its name's last part, `workspace` for a plain one. */
-export function kindWord(kind: KindName): string {
-	return kind === PLAIN ? "workspace" : kind.slice(kind.lastIndexOf(".") + 1);
+/**
+ * Why place `workspace` of kind `placeKind` holds no workspaces (`holding`: its kind as registered now): a leaf, or a
+ * kind no plugin registers now (it may have been a leaf: the server's rule); `undefined` while it holds them.
+ */
+function holdsNone(
+	workspace: WorkspaceId,
+	placeKind: KindName,
+	holding: Pick<WorkspaceKindView, "leaf"> | undefined,
+): string | undefined {
+	if (holding === undefined)
+		return `${workspace}'s kind ${agentKind(placeKind)} is not installed: it holds no workspaces`;
+	return holding.leaf ? `${workspace} is a ${kindWord(placeKind)}, which holds no workspaces` : undefined;
 }
 
-/** The plain workspace kind's name. */
-const PLAIN = thingsPlugin.kindName("plain");
+/** A workspace kind as the agents' texts name it: its name's last part. */
+export function kindWord(kind: KindName): string {
+	return kind.slice(kind.lastIndexOf(".") + 1);
+}
 
 /** A rung as a refusal names it. */
 const RUNG_NAMES = { viewer: "Viewer", participant: "Participant", editor: "Editor", admin: "Admin" } as const;

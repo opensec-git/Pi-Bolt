@@ -1,8 +1,8 @@
 // A session's area in the coding app on a desktop (`area-moves.ts`, `session-area.tsx`; target §20 "The session
 // frame", §21 "Back, reload, links"), from the side entries and cards of `test/plugins/coding-side` and notes made in
-// Deploy fix, with the exact history moves of each step: the transcript alone at first (one pane, no bar); a header
-// toggle opens its entry split off to the transcript's right at 60/40, pressed while open (a push), the entry's `go`
-// pushes and its `replace` replaces, its × closes in place (the transcript whole again) and Back reopens it; a thing
+// Deploy fix, with the exact history moves of each step: the transcript alone at first (one pane under its one tab); a
+// header toggle opens its entry split off to the transcript's right at 60/40, pressed while open (a push), the entry's
+// `go` pushes and its `replace` replaces, its × closes in place (the transcript whole again) and Back reopens it; a thing
 // opens with the focus (`~thing/<thing>`, a push) shown where it lives, a second as a tab in that pane, a drag of it to
 // the pane's edge splits it off and the next open goes where it landed; the agent's open (no focus) moves no history
 // and keeps the address, its tab active in a pane not focused, inactive with its dot in the focused one until shown;
@@ -18,7 +18,7 @@ import { BACKGROUND_CONTEXT as context, type SessionId } from "@earendil-works/p
 import { BROWSER_SKIP, DESKTOP, SHOTS } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import { at, historyMoves } from "../../things/test/test-app-page.ts";
-import { areaGridKey } from "../area-grid.ts";
+import { areaGridKey, TRANSCRIPT } from "../area-grid.ts";
 import {
 	address,
 	areaWorld,
@@ -48,7 +48,7 @@ function drawn(pane: string): string {
 
 /** An expression: whether session `session`'s stored area is in this browser's storage. */
 function storedArea(session: SessionId): string {
-	return `Object.keys(localStorage).some((key) => key.endsWith(${JSON.stringify(`:${areaGridKey(session)}`)}))`;
+	return `Object.keys(localStorage).some((key) => key.endsWith(${JSON.stringify(`:${areaGridKey(session, null)}`)}))`;
 }
 
 describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
@@ -59,9 +59,9 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			await page.browser.wait(`document.querySelector("[data-coding-area] [data-composer]") !== null`);
 			assert.equal(await groups(page), 1, "the transcript alone");
 			assert.equal(
-				await page.browser.evaluate(`document.querySelector("[data-coding-area] [data-pane-solo]") === null`),
+				await visible(page, `[data-coding-area] [data-pane-solo='${TRANSCRIPT}']`),
 				true,
-				"no bar for the transcript alone",
+				"the transcript alone under its one tab",
 			);
 			await page.browser.screenshot(join(SHOTS, "session-area-1300-alone.png"));
 			let seen = (await historyMoves(page)).length;
@@ -79,7 +79,11 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 				),
 				"true",
 			);
-			assert.equal(await visible(page, `[data-coding-area] [data-pane-solo='${sidePane(NOTES)}']`), true, "its bar");
+			assert.equal(
+				await visible(page, `[data-coding-area] [data-pane-solo='${sidePane(NOTES)}']`),
+				true,
+				"its one tab",
+			);
 			await settledArea(page);
 			await page.browser.click("[data-side-go]");
 			await at(page, address(deployFix, ["~side", NOTES, "start-next"]));
@@ -133,10 +137,10 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			assert.equal(await groups(page), 2, "a tab beside the first");
 			assert.equal(
 				await page.browser.evaluate(
-					`document.querySelectorAll("[data-coding-area] [data-pane-tabs] [role='tab']").length`,
+					`document.querySelectorAll("[data-coding-area] [data-pane-tabs]:not([data-pane-solo]) [role='tab']").length`,
 				),
 				2,
-				"two tabs: a strip",
+				"two tabs in one group",
 			);
 			await page.browser.screenshot(join(SHOTS, "session-area-1300-tabs.png"));
 			await settledArea(page);
@@ -225,10 +229,7 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			await page.browser.click(`[data-coding-area] [data-pane-close='${thingPane(plan)}']`);
 			await at(page, address(deployFix));
 			assert.equal(await groups(page), 1, "the transcript alone");
-			assert.equal(
-				await page.browser.evaluate(`document.querySelector("[data-coding-area] [data-pane-solo]") === null`),
-				true,
-			);
+			assert.equal(await visible(page, `[data-coding-area] [data-pane-solo='${TRANSCRIPT}']`), true);
 			noErrors(w);
 		} finally {
 			await w.close();

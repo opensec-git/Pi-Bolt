@@ -1,7 +1,8 @@
 /*
- * The rows' own looks beyond Elanor's parts: the top edge and a gap (one height), an answer's prose and its foot
- * (Ramiz's 4d05188c9, max-roam's `chat.module.css`), an answer's folded thinking, a tool call's card (its line, its
- * detail). Elanor's tokens only.
+ * The rows' own looks beyond Elanor's parts: the top edge and a gap (one height), a run's line around Elanor's Ticker
+ * (its words' parts, as Elanor's agent-activity example sets them), an answer's prose and its foot (Ramiz's 4d05188c9,
+ * max-roam's `chat.module.css`), a thought and a tool call's card in an open run (its line, its detail). Elanor's
+ * tokens only.
  */
 
 .edge {
@@ -14,13 +15,37 @@
 	font: var(--semantic-typography-ui-tertiary);
 }
 
-.thinkingTrigger {
-	padding: 0;
-	border: 0;
-	background: none;
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-secondary);
-	cursor: pointer;
+/*
+ * A run's line (no box of its own: its words start where the transcript's text starts, and the Ticker's fill under the
+ * pointer reaches past each end into the column's padding, as p3's hangs out of the text's edge). The fill fills the
+ * column's padding (`--column-padding`, the list's) and stops at its edge: Elanor's own hang, 16 px, is wider than the
+ * column's 12 px and made the list wider than its pane (a sideways scroll bar on a phone). A step's verb is stressed,
+ * as in Elanor's agent-activity example.
+ */
+.line::before {
+	inset-inline: calc(-1 * var(--column-padding));
+}
+
+.verb {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+/* A dot before each extra of a run's summary; screen readers skip it and read the hidden comma instead. */
+.extra::before {
+	content: " · " / "";
+}
+
+.extra[data-semantic="negative"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.hidden {
+	position: absolute;
+	inline-size: var(--semantic-dimension-border-width-small);
+	block-size: var(--semantic-dimension-border-width-small);
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
 
 .thinking {
@@ -161,4 +186,18 @@
 		inline-size: var(--answer-icon);
 		block-size: var(--answer-icon);
 	}
+}
+
+/*
+ * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at four lines, not Elanor's
+ * twelve. Elanor's `Message.Text` measures its cut against its first child, a hidden span as tall as the cut, and clips
+ * its text at the same height (both `12lh` in its own rules, which these, unlayered, override); its Show more toggles it
+ * as for any message.
+ */
+.agentText > span[aria-hidden]:first-child {
+	block-size: 4lh;
+}
+
+.agentText[data-truncated]:not([data-expanded]) {
+	max-block-size: 4lh;
 }

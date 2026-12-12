@@ -1,7 +1,7 @@
 // The instructions kind's harness part, given the instructions things an agent holds (real references, held as the
 // session's worker on a server with the things plugin, `kindServer`): one prompt section, the preface and then each
 // thing's text tagged with its id and name (escaped), in held order (nearest last); no tools and no namespace; none
-// held, or none left with a text, the section says so in one line (it stays: ERNDL-1417); a text set or a
+// held, or none left with a text, the section is left out; a text set or a
 // thing renamed since the part was given changes what the same section renders; the agents taken out of a thing (a
 // None row on it), the section given keeps the thing's last text (a reference keeps its last state) and the part given
 // again without it leaves it out. Instructions are one per place, so several come from several places on the path.
@@ -20,6 +20,7 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import type { HarnessPart, HeldThing, PromptSection } from "@earendil-works/p4/v1/worker";
 import { within } from "../../../test/until.ts";
 import { BY, type KindServer, kindServer, refused } from "../../things/test/kind-server.ts";
+import { TestArea } from "../../things/test/kinds.ts";
 import { ThingHarnessParts } from "../../things/thing-harness.ts";
 import { AgentsFilesKind, type InstructionsId, InstructionsKind } from "../contract.ts";
 import promptServer from "../server.ts";
@@ -58,7 +59,7 @@ const sections = (part: HarnessPart): readonly PromptSection[] =>
 const render = (section: PromptSection | undefined) => section?.render({} as never, context);
 
 describe("the instructions kind's harness part", () => {
-	it("adds no tools, and its section saying so in one line when the session has no instructions", async () => {
+	it("adds no tools, and no section when the session has no instructions", async () => {
 		const contributed = (await n.worker(S1)).contributions(ThingHarnessParts);
 		assert.deepEqual(
 			contributed.flatMap(({ value }) => value.map(({ kind }) => kind)),
@@ -66,16 +67,15 @@ describe("the instructions kind's harness part", () => {
 		);
 		await giving([], async (part) => {
 			assert.deepEqual([part.tools, part.description], [undefined, undefined]);
-			// Present all the same: the first instructions thing made patches it (ERNDL-1417).
-			assert.equal(await render(sections(part)[0]), "No project specific instructions here.");
+			assert.equal(await render(sections(part)[0]), undefined, "no section without a text");
 		});
 	});
 
 	it("puts all instructions in one prompt section, nearest last, skipping empty ones", async () => {
 		// One per place: Pi's, s1's and those of a workspace below s1, where s1's agents are Editors too (s1 stands in
-		// for a session: a plain workspace where its agents are Editors).
+		// for a session: a workspace where its agents are Editors).
 		const inner = await n.things.makeWorkspace(
-			{ kind: ids.kind("pi.things.plain"), workspace: s1, name: "Inner", input: {}, by: BY },
+			{ kind: TestArea.name, workspace: s1, name: "Inner", input: {}, by: BY },
 			context,
 		);
 		const base = await n.thingIn(n.pi, "Base instructions", { text: "Run the tests first." });
@@ -102,10 +102,10 @@ describe("the instructions kind's harness part", () => {
 		);
 	});
 
-	it("with every text empty the section says there are none", async () => {
+	it("leaves the section out when every text is empty", async () => {
 		const empty = await n.thingIn(s1, "Rules");
 		await giving([empty], async (part) => {
-			assert.equal(await render(sections(part)[0]), "No project specific instructions here.");
+			assert.equal(await render(sections(part)[0]), undefined, "no section without a text");
 		});
 	});
 

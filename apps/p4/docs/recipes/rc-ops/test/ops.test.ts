@@ -1,7 +1,7 @@
-// Driving p4 from outside a kind, on a real server (`testServer`) with the test model provider: server code sets a
-// place up (a plain workspace, a notebook, a session); each person acts through their own reference over a link signed
-// in as them (a role given and removed, a role on one thing, invite, move and remove, archive and restore, a session's
-// input and transcript); a secret kept for a thing; the backup given a target.
+// Driving p4 from outside a kind, on a real server (`testServer`) with the test model provider and the team recipe's
+// plugin: server code sets a place up (a team, a notebook, a session); each person acts through their own reference
+// over a link signed in as them (a role given and removed, a role on one thing, invite, move and remove, archive and
+// restore, a session's input and transcript); a secret kept for a thing; the backup given a target.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,18 +10,19 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	AgentConversation,
+	AgentKind,
 	BackupKind,
 	type CallerKey,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	FileVaultKind,
-	MAIN_CONVERSATION,
+	idOf,
 	type NotebookId,
 	NotesKind,
 	type P4Principal,
-	Plain,
 	type SessionId,
 	type ThingOrWorkspaceId,
+	ThingsList,
 	ThisDevice,
 	until,
 	Workspace,
@@ -41,6 +42,7 @@ import {
 } from "@earendil-works/p4/v1/testing";
 import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
 import { within } from "../../../../test/until.ts";
+import { Team } from "../../rc-team/contract.ts";
 import { setUpHome, startSession } from "../setup.ts";
 
 let t: TestServer;
@@ -54,7 +56,7 @@ let agents: CallerKey;
 
 // Every case gets its own server, and its own place on it.
 beforeEach(async () => {
-	t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+	t = await testServer({ plugins: [TEST_MODEL_PROVIDER, "docs/recipes/rc-team"] }, context);
 	// People come from sign-ins; a test makes them with `person` and names the machine's owner with `owner`.
 	owner = await machineOwner(t, context);
 	ann = await person(t, { name: "Ann" }, context);
@@ -137,7 +139,7 @@ describe("move, remove and archive", () => {
 		work = await asServer(async (ctx) => {
 			const by = { kind: "person", person: owner.person } as const;
 			return (
-				await makeWorkspace(await ctx.get(Things, {}), Plain, { workspace: home, name: "Work", input: {}, by }, ctx)
+				await makeWorkspace(await ctx.get(Things, {}), Team, { workspace: home, name: "Work", input: {}, by }, ctx)
 			).workspace;
 		});
 	});
@@ -160,7 +162,7 @@ describe("move, remove and archive", () => {
 			const things = await ctx.get(Things, {});
 			const by = { kind: "person", person: owner.person } as const;
 			const pi = await things.pi({}, ctx);
-			return (await makeWorkspace(things, Plain, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
+			return (await makeWorkspace(things, Team, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
 		});
 		const parent = await as(owner, async (ctx) => {
 			const move = withTicks(await ctx.get(Workspace, { workspace: home }), "move")!; // Move on the parent, and at `to`
@@ -199,7 +201,12 @@ describe("a session", () => {
 			await share.setRole({ party: { kind: "person", person: ann.person }, role: "participant" }, ctx);
 		});
 		const answer = await as(ann, async (ctx) => {
-			const feed = await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION });
+			// The session's main conversation is its agent thing's `main` (A: the one thing of its kind living in it).
+			const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+			const [row] = (await until(things.list, (list) => list.rows.length > 0, within("A's row", ctx))).rows;
+			const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+			const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
+			const feed = await ctx.get(AgentConversation, { session, conversation: main });
 			// A random id per input: a retry with the same id is taken once.
 			await withTicks(feed, "send")!.submit({ parts: ["Hi!"], requestId: randomUUID() }, ctx);
 			const read = withTicks(feed, "read")!;

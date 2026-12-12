@@ -1,6 +1,6 @@
 # Things, workspaces and access: decisions
 
-The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 238, newest last, with who decided
+The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 246, newest last, with who decided
 and why. Later items win over earlier ones; `target-api.md` states the result and wins where an old item differs. Items
 marked RECOMMENDED or "main session, reversible" were decided without Mario and stand unless he overturns them. Items
 228 and 229 (roles, making) list the items they supersede in their own text; of those, only the newest two (225, 227)
@@ -877,8 +877,8 @@ problem and recommendation.
      - **Request answer type:** `RequestOutcome` (`/v1`), `{ kind: "made"; request; thing } | { kind: "declined";
        request; why? }`.
      - **Conversation keys:** `ConversationKey` (main's `str({ max: 20, pattern: "^[1-9][0-9]*$" })`) is Durable's
-       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; `MAIN_CONVERSATION` is
-       `conversationKey(ROOT_CONVERSATION_ID)`.
+       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; the main conversation is
+       the agent thing's `main`, not a key (item 241).
      - **Target tables:** `things.things` gains `familyMember`, `version`, `config`; new `things.pending-makes`,
        `things.seeds`, `things.requests`, `things.approvals`, `things.secrets` (a vault reservation is a row with
        `reserved: true`), `things.preferences`; deletion keeps `things.pending` (since T1's polish a persisted job,
@@ -2508,7 +2508,7 @@ builds it.
 
 ## The prompt plugin's instructions built (ERNDL-1528, 2026-12-07)
 
-225. Its default ticks, makers and people-only Edit are superseded by 228. DECIDED (Mario and Armin for no `language`;
+225. Its default ticks, makers and people-only Edit are superseded by 228, its starter Project rules by 239. DECIDED (Mario and Armin for no `language`;
      David for the rest, Mario reviews it on main; built with [ERNDL-1528 Prompt:
      instructions](https://linear.app/earendil/issue/ERNDL-1528)): **instructions are one text that people and agents
      read through one tick.** Amends the note "The prompt's language" (under "Not yet written anywhere else") and 116,
@@ -2669,7 +2669,8 @@ builds it.
      - **No migrations** (Mario, 2026-12-06: "too big of a change"): the access tables change in place; the landing
        deploys with fresh data.
 
-229. DECIDED (Mario, 2026-12-05 to 07; ERNDL-1503; target §3, §8, §18, §19, §21): **making.**
+229. Its starter things on the make request are superseded by 240. DECIDED (Mario, 2026-12-05 to 07; ERNDL-1503;
+     target §3, §8, §18, §19, §21): **making.**
      - **Who may make:** `make: { atLeast, for? }` on the kind (people and agents with that rung at the place, or one
        rung each, `{ people, agents }`; `for: "people"`: a person signs in, an agent asks with
        `pi__things__workspace__request`, planned with ERNDL-1280); no `make`: only its plugin makes it. Replaces Make
@@ -2949,3 +2950,99 @@ builds it.
      reads of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`, as pi's
      `loadContextFileFromDir` takes them. Why: a project with only a `CLAUDE.md` gets its instructions in p4 as in pi.
      The loads watch every one of the names, so a `CLAUDE.md` created or edited reaches the next request.
+
+## A project makes only its Session defaults (2026-12-09)
+
+239. DECIDED (Mario, 2026-12-09: "project workspaces should not create an instruction thing by default, just session
+     defaults"; supersedes 225's "Starter things"): **a new project comes with its Session defaults alone**, fixed, made
+     in its own make commit; no empty "Project rules". Instructions at a project are made by people in its Settings
+     (+ New here) like anywhere else. Why: an empty instructions thing in every project is clutter nobody asked for.
+     A workspace kind's `making` still names starter things (`fixed: false`) where a kind wants them (205).
+
+## No plain workspace kind (2026-12-09)
+
+240. DECIDED (Mario, 2026-12-09: "we should remove the plain workspace"; supersedes 229's starter things on the make
+     request): **the things layer declares no workspace kind but Pi.** `pi.things.plain` goes with its make form, its
+     agents' make tool and its recommendations; `/v1` no longer exports `Plain`. Pi, projects and sessions are the
+     built-in workspace kinds; a plugin that wants a place to hold things declares its own workspace kind (target §8).
+     - **No starter things on a make request:** `makeWorkspace` takes no `things` and `StarterThing` goes (its one user
+       was the plain workspace's "Start with"); what a workspace starts with is its kind's `making`'s (195, 205). The
+       `Workspace` contract and the store's object move to their next versions.
+     - **Workspaces of a removed kind stay:** no migration; they are answered as a workspace kind no plugin registers
+       (readable with everything in them, no new workspaces below, not moved; target §8), as an uninstalled thing
+       kind's things are (184).
+     - **The backup's "new Pi"** is one with no session anywhere: a workspace of another kind leaves it new.
+     - **Tests** use the test kinds instead: tests on an in-process host the area (`test.area`,
+       `plugins/things/test/kinds.ts`), tests on a real server the places test plugin (`test/plugins/places`, with a
+       make form and a make tool).
+
+## Subagents (ERNDL-1631, 2026-12-09)
+
+241. DECIDED (Mario, ERNDL-1631): **the main conversation is a choice on the agent thing: A's `main`.** Stored on A's
+     row (the server the one writer, Durable's root at the make and for sessions stored before), changed with `setMain`,
+     followed by the worker in `SessionSettings` like a conversation's model and location; no Durable document of its
+     own. Pages read it from A and draw nothing of another conversation until A answers. "Main only" is a
+     conversation's record (`owner` unset), never its id. Why: a fork of main gets a new id; every place that assumed
+     main = 1 would act on the wrong conversation, and the server already holds the session's choices.
+242. DECIDED (Mario, ERNDL-1631): **the subagents' registry is A's per-conversation rows**, with no Durable document of
+     our own for what the server holds. On his behalf (the main session, ERNDL-1631): a subagent's row of choices
+     carries its name, unique in the session (index `by_name`), the entry a fork read up to (`forkedAt`) and a one-shot's
+     reply schema, beside its model, location and tools allowlist; `addAgent` registers it with those first choices in
+     one write, for the session's agents only; whether it is archived is its conversations row's (`archived`, the one
+     place: A's two lists split by it and the worker follows it). The spawn's order: the Durable conversation (idle,
+     nothing submitted) and its anchor, then A's row, then the task. A spawn cut off before A's row leaves an idle
+     conversation and its anchor that no row names; the worker ends such anchors when the harness opens.
+243. DECIDED (Mario, ERNDL-1631, from ERNDL-726: "single shot codemode agent() should get a tool to return its
+     structured response that automatically terminates the run"): **a one-shot subagent with a schema answers through
+     `reply`**, a direct tool of its conversation alone whose parameters are the schema: Durable checks the arguments as
+     for every tool, a valid call ends the run, and `answer` gives the value as `result`. A run that ends without it is
+     asked once more ("Call the reply tool with your result; your answer must be its arguments."); a second run
+     without it answers its last text and no result.
+
+## The AGENTS.md files a session reads, shown in its Settings (ERNDL-1629)
+
+244. DECIDED (David, ERNDL-1629): **seen from a session, the AGENTS.md files' Settings part shows the files the
+     session's main conversation's agent gets now in one row under the switches, read only, from a worker object.**
+     One `TextRow` (`whole`) lists them, one path a line, in prompt order, each path whole and wrapped, the home of the
+     machine it was read on shown as `~`. One line under the switches instead for "Reading…", a failed read, "No
+     AGENTS.md files apply here." when none is held or none is found; Not available when the object can't be held. At
+     Global or a project the part shows only the note and the switches. Why one row: the paths say where each file
+     comes from, so a list per switch added rows without telling more.
+     - **Only under the thing in effect:** the read names the AGENTS.md files thing it comes from (the agents' nearest
+       held one); seen under another (a nearer one overrides it), the part says in one line that a nearer setting
+       applies instead of showing files that are not this thing's.
+     - **Where it comes from:** `PromptContext` (`pi.prompt.context`, plugin-internal), served on the session's worker
+       and admitted with `admitBySessionAccess` (anyone who may read the session). Its `agentsFiles` are what the
+       worker's loads read for the conversation's location, by the switches of the nearest AGENTS.md files thing the
+       agents hold: the same read a request takes. It reads again on every watcher report, a switch turned, a change
+       of what the agents hold or of where the conversation works: no timers. One local object per conversation
+       follows them, however many people hold the context.
+     - **Why a worker object, not a report to the server:** nothing is stored, and a holder always sees the worker's
+       current read, which is what the agent gets; a report would be a copy that goes stale and needs a table.
+     - **The cost:** holding it wakes the session's worker, as the transcript does. Subagents' files later.
+
+245. DECIDED (David, ERNDL-1629), pending Mario's yes for the Durable part: **an AGENTS.md file's prompt section is
+     keyed by the file's full path, prefixed with its machine's name on another machine than the server's.** The part
+     gives a heading section (`project_context`, "Project-specific instructions and guidelines:", or the one line "No
+     AGENTS.md files apply here.") and one untagged section per file the worker's loads know at any place. A file read
+     on This device (the server's machine) is keyed by its plain path; one read on another machine by `<machine
+     name>:<path>` (`gpu:/Users/david/.pi/p4/AGENTS.md`), the name people gave the machine, as the agents hold it (a
+     rename changes the keys: accepted). A request renders the sections of its conversation's files and leaves the
+     others out. Why path keys: with numbered keys a file inserted in a middle folder shifted every later file into
+     another section, re-sending them all; keyed by path, an edit or a new file sends only that file's section, and
+     the model's update line names the file. Why the machine: two machines may have a file at one path (the same home
+     path on both), which then needs two sections. What replaced the count: the loads keep the set of keys
+     (`AgentsLoads.keys`, merged in prompt order) and tell its changes (`onKeys`), so the part is given again with a
+     section more or less; a file gone from every place drops its section. Durable takes any non-empty key for an
+     untagged section (the tag-name pattern only for tagged ones), which is the part needing Mario's yes.
+
+246. DECIDED (David, ERNDL-1629): **no "none" lines in the prompt; a load reads again as soon as a watcher reports.**
+     With no AGENTS.md file for a conversation the heading section `project_context` is left out, and with no
+     instructions text left `workspace_instructions` is too: nothing is sent, as pi does. The one-line "none" texts
+     kept those sections present because a section that came back out of order made Durable re-send the whole prompt;
+     since Durable appends a section that comes back, that reason is gone. The page keeps its own line ("No AGENTS.md
+     files apply here." in the Settings list). A load reads again in the background at each watcher report (every
+     switch on, one read at a time, one more when a report came during it), not at the next request: a request's
+     sections are fixed before they render, so a file created between two requests found only at the second's render
+     reached the model a request late.
+

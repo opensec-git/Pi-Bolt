@@ -41,6 +41,7 @@ import {
 	type Static,
 	str,
 	ThingId,
+	ToolsAllowlist,
 	union,
 	unknown,
 	ViewId,
@@ -127,15 +128,24 @@ export const ConversationInfo = obj({
 /** One of the session's conversations (see `ConversationInfo`). */
 export type ConversationInfo = Static<typeof ConversationInfo>;
 
+/** A one-shot subagent's reply schema: a JSON Schema of an object, its `reply` tool's parameters. */
+export const ReplySchema = map(unknown());
+
 /**
  * One conversation's own choices: each absent when never set, `null` when cleared (it follows its owner, or the run
- * settings, again).
+ * settings, again); `tools` a subagent's allowlist the main agent set (`null`: everything again); `name` (with `forkedAt`, the
+ * entry of the main conversation a fork reads up to, and `reply`, a one-shot subagent's reply schema) a subagent the
+ * main agent spawned: these rows are the session's registry of subagents.
  */
 export const ConversationSetting = obj({
 	conversation: ConversationKey,
 	model: opt(ModelChoiceOrNull),
 	location: opt(LocationOrNull),
 	compaction: opt(CompactionOrNull),
+	tools: opt(union([ToolsAllowlist, nul()])),
+	name: opt(str({ min: 1, max: 200 })),
+	forkedAt: opt(int<EntryId>({ min: 1 })),
+	reply: opt(ReplySchema),
 });
 
 /** One conversation's own choices (see `ConversationSetting`). */
@@ -219,9 +229,51 @@ export const AgentKindV2 = AgentKindV1.evolve((e) => e, {
  * first message replaces; absent or `""`: a name someone chose). Optional, so the inputs version 2's pending makes
  * stored still pass. The members are version 1's.
  */
-export const AgentKind = AgentKindV2.evolve((e) => e, {
+export const AgentKindV3 = AgentKindV2.evolve((e) => e, {
 	input: obj({ model: ModelChoiceOrNull, location: StartLocation, standIn: opt(str({ max: 200 })) }),
 });
+
+/**
+ * A subagent the main agent spawned (its conversation, made on the worker), registered on A in one write with its first
+ * choices: its name (unique in the session), the main conversation's entry a fork reads up to, its model, location and
+ * tools (each left out: inherited), and a one-shot subagent's reply schema.
+ */
+export const AddAgent = obj({
+	conversation: ConversationKey,
+	name: str({ min: 1, max: 200 }),
+	forkedAt: opt(int<EntryId>({ min: 1 })),
+	model: opt(ModelChoiceOrNull),
+	location: opt(LocationOrNull),
+	tools: opt(union([ToolsAllowlist, nul()])),
+	reply: opt(ReplySchema),
+});
+
+/** A subagent to register (see `AddAgent`). */
+export type AddAgent = Static<typeof AddAgent>;
+
+/**
+ * Version 4 (target §9, "Who is main", "Subagents"): `main`, the session's main conversation (Durable's root for a new
+ * session; `setMain` moves it, a switch of the session's tree; `null` while A's row is not read);
+ * `addAgent`, a subagent spawned on the worker registered with its first choices (agents only); the archived subagents (`archivedConversations`, the fold,
+ * followed only while watched; `conversations` keeps the others); `setTools`, a subagent's tools allowlist (Configure,
+ * agents only: the main agent sets it, people are refused); `archiveAgent` (the tick Archive, Participant and above,
+ * Stop's level: archiving stops work; never the main conversation). Older holders read the members they know.
+ */
+export const AgentKind = AgentKindV3.evolve(
+	(e) =>
+		e
+			.addState("main", union([ConversationKey, nul()]))
+			.addMethod("setMain", obj({ conversation: ConversationKey }), nul())
+			.addMethod("addAgent", AddAgent, nul())
+			.addState("archivedConversations", listOf(ConversationInfo))
+			.addMethod("setTools", obj({ conversation: ConversationKey, tools: union([ToolsAllowlist, nul()]) }), nul())
+			.addMethod("archiveAgent", obj({ conversation: ConversationKey, archived: bool() }), nul())
+			.changeTick("configure", {
+				gives: ["read", "setModel", "moveLocation", "setCompaction", "setTools", "setMain", "addAgent"],
+			})
+			.addTick("archive", { label: messages.message("tickArchive"), gives: ["read", "archiveAgent"] }),
+	{ for: { archive: "all" }, atLeast: { archive: participant } },
+);
 
 /** A session's agent thing's id (see `AgentKind`). */
 export type AgentThingId = IdOf<typeof AgentKind>;
@@ -401,8 +453,11 @@ export const ReportAnswer = union([
 /** What a report did (see `ReportAnswer`). */
 export type ReportAnswer = Static<typeof ReportAnswer>;
 
-/** The session's defaults the worker follows: the model and location new top-level conversations get. */
-export const FollowedSettings = obj({ model: ModelChoiceOrNull, location: LocationOrNull });
+/**
+ * The session's settings the worker follows: its main conversation, and the model and location new top-level
+ * conversations get.
+ */
+export const FollowedSettings = obj({ main: ConversationKey, model: ModelChoiceOrNull, location: LocationOrNull });
 
 /** The session's defaults the worker follows (see `FollowedSettings`). */
 export type FollowedSettings = Static<typeof FollowedSettings>;
@@ -417,12 +472,18 @@ export type FollowedSettings = Static<typeof FollowedSettings>;
  * names it so, renaming it while it still has its stand-in, and then it waits no more.
  */
 export const OwnAgent = sessionsPlugin.remote("own-agent", {
-	// 2: `naming` and `name`; the worker and the server restart together (an older holder waits `contract_mismatch`).
-	version: 2,
+	// 2: `naming` and `name`; 3: the settings' `main` and the `archived` list. The worker and the server restart together (an older holder
+	// waits `contract_mismatch`).
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	admission: obj({}),
-	state: { settings: union([FollowedSettings, nul()]), choices: listOf(ConversationSetting), naming: bool() },
+	state: {
+		settings: union([FollowedSettings, nul()]),
+		choices: listOf(ConversationSetting),
+		archived: listOf(ConversationInfo),
+		naming: bool(),
+	},
 	methods: {
 		report: method(Report, ReportAnswer),
 		// The name the first message gives: at most 100 characters (`nameFrom`), within a name's bounds; `""`: none (the
@@ -530,19 +591,29 @@ export const Send = obj({ parts: arr(SendPart, { min: 1, max: 1_000 }), requestI
 /** How long the said text of a message may be, in UTF-16 units (a mention counts as `@<label>`). */
 export const SAID_MAX = 1_000_000;
 
+/** A queued message to take back: its queued item's id in Durable's `pi.inbox` (its submission's). */
+export const Withdraw = obj({ item: int({ min: 1 }) });
+
+/**
+ * What a withdrawal came to: `withdrawn`, out of the queue for good; `gone`, no longer queued (the run took it, or a
+ * Stop withdrew it), so nothing changed.
+ */
+export const Withdrawal = oneOf("withdrawn", "gone");
+
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with images as references, earlier pages and an image's bytes (Read), `submit` (Send:
- * every message, a turn, a steering message, a queued one) and `abort` (Stop). Its ticks are named like the agent
- * thing's, so `admitBySessionAccess` grants each one the caller's answer on A carries (Send and Stop include Read).
+ * every message, a turn, a steering message, a queued one), `withdraw` (Send: a queued message taken back, only by its
+ * sender) and `abort` (Stop). Its ticks are named like the agent thing's, so `admitBySessionAccess` grants each one the
+ * caller's answer on A carries (Send and Stop include Read).
  * Images travel as references (`ImageReference`), never as bytes: a window of screenshots would weigh megabytes. The
  * transcript plugin draws it; `/v1` re-exports it.
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
-	// 2: `submit` takes the message's parts (words and mentions), not its text; an older holder waits
+	// 2: `submit` takes the message's parts (words and mentions), not its text. 3: `withdraw`. An older holder waits
 	// `contract_mismatch` (a page from before reloads).
-	version: 2,
+	version: 3,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
@@ -551,11 +622,12 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		entries: method(EntriesQuery, EntriesPage),
 		image: method(ImageRef, bytes()),
 		submit: method(Send),
+		withdraw: method(Withdraw, Withdrawal),
 		abort: method(),
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "image"] },
-		send: { gives: ["submit"] },
+		send: { gives: ["submit", "withdraw"] },
 		stop: { gives: ["abort"] },
 	},
 });

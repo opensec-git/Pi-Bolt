@@ -4,7 +4,8 @@
 // an Editor sees the status line (Connected · 1 tool), the tools in their sheet, the Address with Save once changed,
 // and Reconnect; a server that can't be reached says so with its details; a server asking for a sign-in offers Sign in,
 // the providers' sign-in form in a sheet, which connects it once the browser returns, then Sign in again and Sign out;
-// a Viewer sees the status and the tools, no field. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// read only (seen from a place below), an Editor sees the status, the tools and the address as values, nothing to
+// press; a Viewer sees the status and the tools, no field. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -149,13 +150,13 @@ describe("an MCP server's Settings", { skip: BROWSER_SKIP }, () => {
 				await w.shows(`[data-mcp-status="signIn"]`);
 				await w.shows(`[data-mcp-problem="signInNeeded"]`);
 				await w.page.browser.click(`[data-mcp-sign-in="ask"]`);
-				// The address step opens a new tab: kept here instead, for the test's own browser step.
-				await w.page.browser.evaluate(`window.open = (url) => { window.__opened = url; return null; }`);
 				await w.shows("[data-providers-sign-in] [data-providers-open]");
 				await w.shows(`[data-providers-question="manual_code"]`);
 				await w.page.browser.screenshot(join(SHOTS, `mcp-sign-in-${look}.png`));
-				await w.page.browser.click("[data-providers-open]");
-				const opened = await w.page.browser.evaluate<string>(`window.__opened`);
+				// The address step is a link to a new tab: the test's own browser step follows its address.
+				const opened = await w.page.browser.evaluate<string>(
+					`document.querySelector("[data-providers-open]").getAttribute("href")`,
+				);
 				// The browser returns to Pi's loopback address (the browser on Pi's machine).
 				await fetch(await browse(opened));
 				await w.shows(`[data-mcp-status="connected"]`);
@@ -169,6 +170,26 @@ describe("an MCP server's Settings", { skip: BROWSER_SKIP }, () => {
 			} finally {
 				await w.close();
 				await oauth.close();
+			}
+		});
+	}
+
+	for (const viewport of [DESKTOP, PHONE]) {
+		it(`shows an Editor its address read only, nothing to press (${viewport.phone ? "phone" : "desktop"})`, async () => {
+			const http = await httpMcp();
+			const w = await pageWorld({ viewport });
+			try {
+				const server = await fake(w, { kind: "http", url: http.url });
+				await w.probe("settings-part-read-only", { t: server });
+				await w.shows('[data-mcp-transport="http"] [data-mcp-url]');
+				assert.match(await w.page.browser.text("[data-mcp-url]"), new RegExp(http.url));
+				await w.shows("[data-mcp-tools-open]");
+				for (const absent of ["[data-mcp-save]", "[data-mcp-reconnect]", "input"])
+					assert.equal(await w.gone(absent), true, absent);
+				assert.deepEqual(w.page.browser.errors, []);
+			} finally {
+				await w.close();
+				await http.close();
 			}
 		});
 	}

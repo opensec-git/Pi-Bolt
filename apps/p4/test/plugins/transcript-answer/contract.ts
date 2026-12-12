@@ -1,12 +1,15 @@
 // A test plugin without a page of its own, for page tests of the chrome's own pages (the transcript probe's page root
 // would take the page over): a session worker's object that appends a finished answer, a run's step (a message with a
-// tool call, before the tool runs), or a finished tool call, to the main conversation, or a script's call of the
+// tool call, before the tool runs), a finished tool call, or an input by an author, to a conversation (the root unless
+// told), starts or ends a run of a conversation, makes a branch for a test to make main (or name a subagent), or a script's call of the
 // agents' `open` step by step (its run, its end, the script settled), as Durable writes them (its entries, and its live
 // slots in `pi.live`).
 
 import {
 	allow,
 	arr,
+	bool,
+	ConversationKey,
 	constant,
 	InputAuthor,
 	int,
@@ -27,8 +30,28 @@ export const TranscriptAnswer = transcriptAnswerPlugin.remote("writer", {
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
 	methods: {
-		/** Appends a finished answer of `text` to the main conversation, written at `at` (now without). */
-		answer: method(obj({ text: str(), at: opt(int({ min: 0 })) })),
+		/**
+		 * Appends a finished answer of `text` (none when empty, its `thinking` before it) to `conversation` (Durable's root without), written at `at` (now
+		 * without).
+		 */
+		answer: method(
+			obj({ text: str(), thinking: opt(str()), at: opt(int({ min: 0 })), conversation: opt(ConversationKey) }),
+		),
+		/**
+		 * Makes a new top-level conversation (a branch of the session's tree) and answers its key: the test makes it
+		 * main with the agent thing's `setMain`, as a switch of the tree will.
+		 */
+		branch: method(obj({}), ConversationKey),
+		/**
+		 * Appends an input saying `text` by `author` to `conversation` (Durable's root without), as the harness places
+		 * one: a subagent's report or an agent's message of the session.
+		 */
+		input: method(obj({ text: str(), author: InputAuthor, conversation: opt(ConversationKey) })),
+		/**
+		 * Starts (`running`) or ends a run of `conversation` with no work shown, as Durable's live state has one: the
+		 * worker reports the conversation busy, then idle.
+		 */
+		run: method(obj({ conversation: ConversationKey, running: bool() })),
 		/**
 		 * Appends a run's step to the main conversation: a message saying `text` with a call of tool `tool`, in a commit
 		 * of its own, as a run commits it before the tool runs (no result follows).

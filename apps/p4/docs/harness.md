@@ -13,10 +13,11 @@ worker   sessions/holding.ts   the session's objects (its Workspace and agent th
          <your plugin>/worker.ts thingTools(self, Kind, declaration) (acting) or thingHarness(self, Kind, part) (shaping)
 ```
 
-In `plugins/harness/`: `contract.ts` (`ConversationKey`, `MAIN_CONVERSATION`, `Location`, `ModelChoice`; an input:
+In `plugins/harness/`: `contract.ts` (`ConversationKey`, `Location`, `ModelChoice`, `ToolsAllowlist`; an input:
 `inputDraft`, `InputData` with its `SentMention`s, `saidParts`),
 `contract.worker.ts` (the registries `HarnessPlugins`, `HarnessSettings`, `HeldThings`, `SessionSettings`,
-`SessionHarness`), `runtime.ts` (open, ready, resume, submit, end), `agent-parts.ts` and `installs.ts` (calling parts,
+`SessionHarness`; `SessionSettings.main`, the main conversation A names, target §9 "Who is main"), `tool-allowlist.ts`
+(a subagent's tools allowlist as its Durable tools filter), `runtime.ts` (open, ready, resume, submit, end), `agent-parts.ts` and `installs.ts` (calling parts,
 installing them), `settings.ts` (choices into Durable), `codemode.ts`.
 
 A worker facet imports from `@earendil-works/p4/v1/worker` (the worker loads one copy): `thingTools`, `workspaceTools`,
@@ -221,7 +222,9 @@ with a note after it.
   (`pi.notes.notes` reads `pi__notes__notes`, the tool `pi__notes__notes__add`; scripts may also write
   `tools.pi.notes.notes.add(...)`). A part's own tools behind code mode carry their full name under the form
   (`pi__providers__model_provider__models`); direct tools keep theirs; other always-installed tools are
-  `<noun>__<verb>` ([names.md](names.md)). A name that fails the harness's checks is left out and reported once; the
+  `<noun>__<verb>` ([names.md](names.md)). The one exception: a part's tool in a namespace of its own (Durable's
+  `ToolRegistration.namespace`) is named under that namespace, which must be an MCP server's: the MCP server kind's
+  tools are named as pi names them, `mcp__<server>__<tool>` in `mcp__<server>`. A name that fails the harness's checks is left out and reported once; the
   first extension with a tool name keeps it. Many actions: one tool per verb, never a flag parameter.
 - **Ids** come from `pi__things__workspace__things`, `__workspaces` or a make's answer; each description names the
   source of every id it takes (the table above).
@@ -270,8 +273,10 @@ A section is Durable's `{ key, render(input, ctx) }` (or `section(key, render)`)
 `undefined` omits it. Durable sends only what changed since the last request, so the text must change only when its
 content does. The harness's own `senders` section follows code mode's: it tells the model that every user message
 starts with a sender block. The mentions plugin's `mentions` section (an always-installed extension, `HarnessPlugins`)
-tells it how to read the `<mention>` blocks after an input's said text. A key matches `^[a-z][a-z0-9_-]*$`, unique in the part; `instructions` is
-reserved. The machine part's section reads the request's environment:
+tells it how to read the `<mention>` blocks after an input's said text, and how to name a file, a person or a thing in
+its answers so the transcript draws its chip (target-api §18, "An answer's mentions"). A key is unique in the part and
+`instructions` is reserved; a tagged section's key matches `^[a-z][a-z0-9_-]*$` (it is the tag), an untagged one's (`tag: false`) is any
+non-empty text (the AGENTS.md files' sections are keyed by the file's path). The machine part's section reads the request's environment:
 
 ```ts
 // environments/worker.ts
@@ -352,6 +357,20 @@ write (a failure there fails the call with nothing written) and waits on `given`
 `overridden` (a nearer one comes after it) or `not-yet` (no give within the bound, a withdrawal). The one case
 without an answer: a Stop while it waits ends the call with the thing made. The make is not retried: a second make
 there is refused ("one lives there already").
+
+### Subagents' tools and one-shot replies
+
+A subagent's tools allowlist (`SessionSettings.conversations[key].tools`, the main agent's choice on A) becomes the
+conversation's Durable tools filter (`tool-allowlist.ts`), made from the tools installed now and again when they change
+(code mode with its section only when the allowlist names `codemode` or a code-mode namespace; a namespace's tools
+only by its name, whole: an exact name selects only a tool the model calls, never a namespace's member);
+a one-shot subagent's reply schema (`reply`) becomes a direct `reply` tool in an extension only its conversation selects
+(`reply.ts`: the harness's base selection leaves every reply extension out), installed once and uninstalled when the
+subagent is archived; its `afterTools` hook ends the run after a round in which a `reply` call passed (the always-installed
+`pi.harness.replies` extension's task). A subagent's model cleared (`model: null`) takes its owner conversation's agent's
+model again. Settings that ended before any were known (`known: false`) want nothing anywhere. The subagents plugin (`plugins/subagents/`)
+owns the rest: the `subagent` tool, its anchor and carrier tasks, the archive follower ([target-api.md](target-api.md)
+§9, "Subagents").
 
 ## Rules
 

@@ -8,8 +8,8 @@
 // `abortWhenLost`, the owner check `OwnerAccess` and `admitOwner`), the environments plugin's machine rule
 // (`machineTick`, `machineAvailable`, `machineDenial`, `checkMachine`), its machine kinds' connectors (`MachineHosts`)
 // and the keeper of their connections (`MachineConnections`, `reachMachine`, `machineGone`, `reconnectMachine`,
-// `machineStatus`) with a machine's home folder (`machineHome`), and the sessions plugin's `SessionStart`; later items
-// add theirs.
+// `machineStatus`) with a machine's home folder (`machineHome`) and its kept terminals (`keptTerminals`), and the
+// sessions plugin's `SessionStart`; later items add theirs.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -85,21 +85,31 @@ export { findEnvKeys } from "@earendil-works/pi-ai/compat";
 export { type ExecutionEnv, FileError, type Result } from "@earendil-works/pi-durable/env";
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 // pi-env's client, for machine kinds' connections (This device through its daemon, remote machines: an SSH host's
-// connection and its host-key trust, a Radius machine's relayed channel as a `Transport`) and programs started there
-// with plain pipes (`openProcess`); the daemons it starts are found by `piEnvDaemons` (exported below).
+// connection and its host-key trust, a Radius machine's relayed channel as a `Transport`), programs started there
+// with plain pipes (`openProcess`) and their kept terminals (`keptTerminals`, below); the daemons it starts are found by
+// `piEnvDaemons` (exported below).
 export {
+	type AttachTerminalOptions,
 	acceptHostKey,
+	attachTerminal,
 	Connection,
+	closeTerminal,
 	forgetHostKey,
+	type KeptTerminal,
 	LocalExecutionEnv,
+	listTerminals,
 	openProcess,
+	openTerminal,
 	RemoteExecutionEnv,
 	type RemotePlatform,
+	type RemoteTerminal,
 	type SshConnectOptions,
 	type SshTarget,
 	scanHostKey,
 	sshArguments,
 	sshConnection,
+	type TerminalForeground,
+	type TerminalOptions,
 	type Transport,
 	type TransportEvents,
 } from "@earendil-works/pi-env";
@@ -146,6 +156,7 @@ export { WebSocket } from "ws";
 // `machineStatus`).
 export {
 	checkMachine,
+	type KeptTerminals,
 	type MachineAnswer,
 	type MachineConnection,
 	MachineConnections,
@@ -165,7 +176,15 @@ export {
 	reachMachine,
 	reconnectMachine,
 } from "../../../plugins/environments/contract.server.ts";
+// A machine's kept terminals over its pi-env connection, for machine kinds' connectors (`MachineHost.terminals`).
+export { keptTerminals } from "../../../plugins/environments/kept-terminals.ts";
 // The declarations of personal preferences (target §16).
+// The mcp plugin's sign-in sources: a sign-in Pi already has, which an MCP server of its plugin's reaches its fixed
+// address with (the Radius plugin's, for Radius's MCP server).
+export { type McpSignInSource, McpSignInSources } from "../../../plugins/mcp/contract.server.ts";
+// The mcp plugin's MCP server kind with its things' ids, for server code making one (the Radius plugin, Radius's MCP
+// server): here, not in `/v1`, whose providers' names its contract reads as it loads.
+export { McpServerId, McpServerKind } from "../../../plugins/mcp/contract.ts";
 export { Preferences } from "../../../plugins/preferences/contract.server.ts";
 // The providers plugin's model definitions by kind: where a model provider kind defines its models (target §7); the
 // sign-in flows, which a plugin adds a flow of its own to (`CredentialFlows`).
@@ -502,9 +521,13 @@ export const SignedOutPageScripts = defineRegistry<SignedOutPageScript, string>(
  * A command the owner's `p4` runs on the server over the data directory's socket (`server.sock`: the control plugin's
  * `stop` and `apply`, the sign-in plugin's `owner-link`). Only the owner's OS user can reach that socket (the directory
  * is private; POSIX only, Windows: ERNDL-1059): a command runs for the owner, without a sign-in, for every process of
- * that user (an agent's tools included). Its answer is sent as JSON.
+ * that user (an agent's tools included). `args` are what the command line passed, as JSON (wire input: a command
+ * checks them); its answer is sent as JSON.
  */
-export type ServerCommand = { readonly name: string; run(context: Context): Promise<JsonValue> };
+export type ServerCommand = {
+	readonly name: string;
+	run(context: Context, args?: JsonValue): Promise<JsonValue>;
+};
 
 /** The server's commands by name: the first contribution of a name by plugin name; a second is reported. */
 export const ServerCommands = defineRegistry<ServerCommand, ReadonlyMap<string, ServerCommand>>("pi.server-commands", {

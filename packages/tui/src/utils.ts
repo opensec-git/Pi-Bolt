@@ -453,11 +453,12 @@ export function visibleWidth(str: string): number {
 		return 0;
 	}
 
-	// Fast path: printable ASCII, tabs, and ANSI escape sequences. Styled lines take this path, so
-	// re-rendering after a theme change does not run grapheme segmentation on every line.
-	const asciiWidth = asciiVisibleWidth(str);
-	if (asciiWidth !== -1) {
-		return asciiWidth;
+	// Fast path: printable ASCII, characters that are a grapheme of their own (Latin, arrows, box drawing, block
+	// elements, CJK), tabs, and ANSI escape sequences. Framed and styled lines avoid grapheme segmentation even when
+	// the whole-line cache misses.
+	const simpleWidth = simpleVisibleWidth(str);
+	if (simpleWidth !== -1) {
+		return simpleWidth;
 	}
 
 	// The cache outlives a session. Budget its total string lengths so repeated
@@ -860,10 +861,11 @@ export function extractAnsiCode(str: string, pos: number): { code: string; lengt
 const ASCII_WIDTH_SPECIAL = /[^\x20-\x7e]/g;
 
 /**
- * Width of a string made of printable ASCII, tabs, and ANSI escape sequences, or -1 if it contains
- * something that needs grapheme segmentation. Matches `visibleWidth` for those strings without allocating.
+ * Width of a string made of printable ASCII, tabs, ANSI escape sequences and characters that are always a grapheme of
+ * their own (Latin, punctuation, arrows, box drawing, block elements, kana, CJK), or -1 if it contains something that
+ * needs grapheme segmentation. Matches `visibleWidth` for those strings without allocating.
  */
-function asciiVisibleWidth(str: string): number {
+function simpleVisibleWidth(str: string): number {
 	let width = 0;
 	let i = 0;
 	while (i < str.length) {
@@ -2040,7 +2042,7 @@ export function truncateToWidth(
 	}
 
 	// Text of single-cell characters and escape sequences that fits is returned as it is, without segmenting it.
-	const simpleWidth = asciiVisibleWidth(text);
+	const simpleWidth = simpleVisibleWidth(text);
 	if (simpleWidth !== -1 && simpleWidth <= maxWidth) {
 		return pad ? text + " ".repeat(maxWidth - simpleWidth) : text;
 	}

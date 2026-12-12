@@ -11,11 +11,14 @@ import type { Browser } from "@earendil-works/p4/v1/testing";
 /**
  * Counts each row's renders per commit in `window.rowRenders` (by row key), those of a row already drawn (not its
  * mount: a row the list drew again after it left the DOM is new) in `window.rowUpdates`, and the frames drawn in
- * `window.frameCount`.
+ * `window.frameCount`. A run's line's thought (the part given `data-transcript-thought`, its own fiber on) is counted
+ * apart too: a row's updates within it in `window.thoughtUpdates`, outside it in `window.lineUpdates`.
  */
 export const COUNT_RENDERS = `(() => {
 	window.rowRenders = {};
 	window.rowUpdates = {};
+	window.thoughtUpdates = {};
+	window.lineUpdates = {};
 	window.frameCount = 0;
 	const frame = () => { window.frameCount++; requestAnimationFrame(frame); };
 	requestAnimationFrame(frame);
@@ -30,11 +33,21 @@ export const COUNT_RENDERS = `(() => {
 		onCommitFiberRoot(_id, root) {
 			const seen = new WeakSet();
 			const rendered = (fiber) => !last.has(fiber) && FUNCTIONS.has(fiber.tag) && (fiber.flags & PERFORMED) !== 0;
-			const walk = (fiber, key) => {
+			const walk = (fiber, key, thought) => {
 				for (let node = fiber; node !== null; node = node.sibling) {
 					seen.add(node);
-					const row = node.memoizedProps !== null && typeof node.memoizedProps === "object" ? node.memoizedProps.row : undefined;
+					const props = node.memoizedProps !== null && typeof node.memoizedProps === "object" ? node.memoizedProps : undefined;
+					const row = props?.row;
 					const here = row !== undefined && typeof row.key === "string" && FUNCTIONS.has(node.tag) ? row.key : key;
+					const inThought = thought || props?.["data-transcript-thought"] !== undefined;
+					if (here !== undefined && rendered(node) && node.alternate !== null) {
+						const parts = inThought ? thoughts : lines;
+						if (!parts.has(here)) {
+							parts.add(here);
+							const counts = inThought ? window.thoughtUpdates : window.lineUpdates;
+							counts[here] = (counts[here] ?? 0) + 1;
+						}
+					}
 					if (here !== undefined && rendered(node) && !counted.has(here)) {
 						counted.add(here);
 						window.rowRenders[here] = (window.rowRenders[here] ?? 0) + 1;
@@ -43,12 +56,14 @@ export const COUNT_RENDERS = `(() => {
 						updated.add(here);
 						window.rowUpdates[here] = (window.rowUpdates[here] ?? 0) + 1;
 					}
-					if (node.child !== null) walk(node.child, here);
+					if (node.child !== null) walk(node.child, here, inThought);
 				}
 			};
 			const counted = new Set();
 			const updated = new Set();
-			walk(root.current, undefined);
+			const thoughts = new Set();
+			const lines = new Set();
+			walk(root.current, undefined, false);
 			last = seen;
 		},
 	};
@@ -154,13 +169,27 @@ export async function loadAll(browser: Browser): Promise<void> {
 	}
 }
 
+/** Whether the to-end button shows (the transcript is `away` from the end, or the button stays after a press). */
+export const TO_END_SHOWN = `document.querySelector("[data-transcript-to-end][data-shown]") !== null`;
+
+/** The to-end button, to click while it shows. */
+export const TO_END = "[data-transcript-to-end][data-shown] button";
+
 /**
- * A wheel turn up over the transcript, as a reader's: the list stops following the end ("Jump to latest") and rests.
+ * A wheel turn up over the transcript, as a reader's: the list stops following the end (the to-end button shows) and
+ * rests.
  */
 export async function leaveTheEnd(browser: Browser): Promise<void> {
 	await wheel(browser, -300);
-	await browser.wait(`document.querySelector("[data-transcript-jump]") !== null`);
+	await browser.wait(TO_END_SHOWN);
 	await rest(browser);
+}
+
+/** Presses the to-end button and waits until its glide reached the end and the button faded out. */
+export async function backToTheEnd(browser: Browser): Promise<void> {
+	await browser.click(TO_END);
+	await browser.wait(`(() => { const s = document.querySelector("[data-transcript-scroller]");
+		return s.scrollHeight - s.clientHeight - s.scrollTop <= 4 && !(${TO_END_SHOWN}); })()`);
 }
 
 /** Whether the scroller's position stayed the same over three frames. */

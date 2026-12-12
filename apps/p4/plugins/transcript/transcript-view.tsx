@@ -1,13 +1,17 @@
-// The `Transcript` component (target §18): a session's conversation as rows, newest at the bottom, in the virtual
-// list. It holds the conversation's feed through `useHeld` (the composer shares the same reference), takes the page's
-// model of it (the transcript Durable gives, the live slices), and builds the committed rows only when the items change
-// (a commit, a page), the live tail only when its rows come or go. It reports the newest answer shown (`onShown`) and
-// writes no read mark; it tells the cards with `arrived` of their calls that end while it is shown (`arrivals.ts`).
+// The `Transcript` component (target §18): a session's conversation as rows, newest at the bottom, in the virtual list.
+// It holds the conversation's feed through `useHeld` (the composer shares the same reference), takes the page's model
+// of it (the transcript Durable gives, the live slices), and builds the committed rows only when the items change (a
+// commit, a page), the live tail only when its rows come or go; while the agent works, the last committed row but an
+// open run's steps, a run's line, goes on as the run's (`goingRow`). It reports the newest answer shown (`onShown`) and
+// writes no read mark; it tells the cards with `arrived` of their calls that end while it is shown (`arrivals.ts`). Its
+// answers read their mentions against the conversation's inputs' and the session's people (`KnownMentionsContext`), and
+// their paths through the path reader it renders once (`ConversationPathReader`, `PathMentionsContext`).
 // Without Read it says so; while the feed loads, a skeleton.
 
 import { Message, Prose, SkeletonText, Text } from "@earendil-works/elanor-react";
 import {
 	AgentConversation,
+	type Context,
 	type ConversationKey,
 	type SessionId,
 	type TableItem,
@@ -26,21 +30,45 @@ import {
 	// would not see.
 	useSessionSide,
 } from "@earendil-works/p4/v1/web";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+	Fragment,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { KnownMentionsContext } from "./answer-chips.tsx";
 import { Arrivals } from "./arrivals.ts";
 import { answerOf, contentOf, imagesOf, saidOf, textOf } from "./content.ts";
 import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps } from "./contract.web.ts";
 import type { ConversationModel, ConversationModels, FeedRef } from "./conversation-model.ts";
+import { useKnownMentions } from "./known-mentions.ts";
 import type { Estimable, RowEstimator } from "./list/estimate.ts";
 import type { KeptHeights } from "./list/heights.ts";
 import { VirtualList } from "./list/virtual-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
 import { messages } from "./messages.ts";
+import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
+import { ConversationPathReader } from "./path-reader.tsx";
 import { transcriptPlugin } from "./plugin.ts";
 import { RowCache } from "./row-cache.ts";
 import { RowView } from "./rows/row-view.tsx";
-import { type AnyRow, CallCache, type CallRef, committedRows, type Row, type TailRow, tailRows } from "./rows.ts";
+import {
+	type AnyRow,
+	CallCache,
+	type CallRef,
+	committedRows,
+	goingRow,
+	lastIndex,
+	type Row,
+	streamingParts,
+	type TailRow,
+	tailRows,
+} from "./rows.ts";
 import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
 import styles from "./transcript.module.css";
@@ -56,14 +84,21 @@ export type TranscriptParts = {
 /** The transcript of a session's conversation (see the file's head). */
 export function TranscriptView(props: TranscriptProps & { readonly parts: TranscriptParts }) {
 	const { t } = useMessages(messages);
-	const ref = useHeld(AgentConversation, { session: props.session, conversation: props.conversation });
+	const { conversation } = props;
+	const ref = useHeld(
+		AgentConversation,
+		conversation === undefined ? undefined : { session: props.session, conversation },
+	);
 	const live = useLive(ref);
 	const state = useRefState(ref);
 	const reader = withTicks(live, "read");
-	if (reader !== undefined) {
+	const sender = withTicks(live, "send");
+	const withdraw = useMemo(() => sender && ((item: number, ctx: Context) => sender.withdraw({ item }, ctx)), [sender]);
+	// No conversation yet holds nothing: no reader, the loading rows.
+	if (reader !== undefined && conversation !== undefined) {
 		// Read gives `view`, `entries` and `image`: the parts of the feed the model uses.
 		const model = props.parts.models.of(reader as unknown as FeedRef);
-		return <Held {...props} model={model} />;
+		return <Held {...props} conversation={conversation} model={model} withdraw={withdraw} />;
 	}
 	if (state?.kind === "failed" || (live !== undefined && reader === undefined)) {
 		return (
@@ -75,8 +110,19 @@ export function TranscriptView(props: TranscriptProps & { readonly parts: Transc
 	return <Loading />;
 }
 
+/**
+ * What a held conversation's parts take: a known conversation, the transcript's parts, its model and the feed's
+ * `withdraw` (with Send).
+ */
+type HeldProps = TranscriptProps & {
+	readonly conversation: ConversationKey;
+	readonly parts: TranscriptParts;
+	readonly model: ConversationModel;
+	readonly withdraw: TranscriptShared["withdraw"];
+};
+
 /** A held conversation: a skeleton until its first view arrives, its rows then; a key of no conversation says so. */
-function Held(props: TranscriptProps & { readonly parts: TranscriptParts; readonly model: ConversationModel }) {
+function Held(props: HeldProps) {
 	const { t } = useMessages(messages);
 	const state = useSyncExternalStore(props.model.subscribe, () => props.model.state());
 	switch (state) {
@@ -132,7 +178,7 @@ function Loading() {
 	);
 }
 
-/** No activity opened. */
+/** No run opened. */
 const NO_OPEN: ReadonlySet<string> = new Set();
 
 /** No standalone tools. */
@@ -141,17 +187,19 @@ const NO_TOOLS: ReadonlySet<string> = new Set();
 const OPEN = transcriptPlugin.id("open");
 
 /**
- * The page-state key of the activities opened in `session`'s `conversation`: page state is shared by every plugin, so
- * the key starts with the plugin's name; a session's id (a UUID) and a conversation's key (decimal) hold no `:`.
+ * The page-state key of the runs opened (their first steps' ids, `stepId`) in `session`'s `conversation`, per viewer
+ * and never stored: page state is
+ * shared by every plugin, so the key starts with the plugin's name; a session's id (a UUID) and a conversation's key
+ * (decimal) hold no `:`.
  */
 function openKey(session: SessionId, conversation: ConversationKey): string {
 	return `${OPEN}:${session}:${conversation}`;
 }
 
 /** A held conversation's rows in the list. */
-function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts; readonly model: ConversationModel }) {
+function Conversation(props: HeldProps) {
 	const { t } = useMessages(messages);
-	const { model, parts, session, conversation } = props;
+	const { model, parts, session, conversation, withdraw } = props;
 	const items = useSyncExternalStore(model.subscribe, () => model.items());
 	const [open, setOpen] = usePageState(openKey(session, conversation), NO_OPEN);
 	const caches = useRef<{ rows: RowCache<Row>; calls: CallCache } | undefined>(undefined);
@@ -163,15 +211,31 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 		[items, open, standalone],
 	);
 	const keys = useMemo(() => new Set(committed.map((row) => row.key)), [committed]);
-	const tail = useTail(model.live, keys, standalone);
+	// The last row but an open run's steps: the edge row at least.
+	const at = useMemo(() => lastIndex(committed), [committed]);
+	const last = committed[at]!;
+	const tail = useTail(model.live, keys, last, standalone);
 	useArrivals(model, session, committed, cards);
-	const rows = useMemo<readonly AnyRow[]>(
-		() => (tail.length === 0 ? committed : [...committed, ...tail]),
-		[committed, tail],
-	);
 	const busy = useSyncExternalStore(
 		(listener) => model.live.subscribe("busy", listener),
 		() => model.live.get("busy"),
+	);
+	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
+	const answering = useSyncExternalStore(
+		(listener) => model.live.subscribe("answer", listener),
+		() => {
+			const answer = model.live.get("answer");
+			return answer !== undefined && streamingParts(answer).text;
+		},
+	);
+	// That row as the run's line while the agent works: a new object only when one of them changes.
+	const current = useMemo(() => goingRow(last, busy, answering), [last, busy, answering]);
+	const rows = useMemo<readonly AnyRow[]>(
+		() =>
+			tail.length === 0 && current === last
+				? committed
+				: [...committed.slice(0, at), current, ...committed.slice(at + 1), ...tail],
+		[committed, at, last, current, tail],
 	);
 	const onShown = useRef(props.onShown);
 	onShown.current = props.onShown;
@@ -188,19 +252,22 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 	const pickModel = useMemo(() => (picking ? () => onPickModel.current?.() : undefined), [picking]);
 	useEffect(() => () => shown.close(), [shown]);
 	const toggle = useCallback(
-		(key: string, opened: boolean) => {
+		(run: string, opened: boolean) => {
 			const next = new Set(open);
-			if (opened) next.add(key);
-			else next.delete(key);
+			if (opened) next.add(run);
+			else next.delete(run);
 			setOpen(next);
 		},
 		[open, setOpen],
 	);
 	const shared = useMemo<TranscriptShared>(
-		() => ({ model, session, conversation, toggle, shown, quote, pickModel }),
-		[model, session, conversation, toggle, shown, quote, pickModel],
+		() => ({ model, session, conversation, toggle, shown, quote, pickModel, withdraw }),
+		[model, session, conversation, toggle, shown, quote, pickModel, withdraw],
 	);
 	const senders = useSenders(session);
+	const mentions = useKnownMentions(session, conversation, items);
+	// One per shown conversation: `Conversation` is keyed by it.
+	const [paths] = useState(() => new PathMentions());
 	const heights = useMemo(
 		() => parts.heights.of(`${session}/${conversation}`),
 		[parts.heights, session, conversation],
@@ -216,29 +283,36 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 	return (
 		<TranscriptContext value={shared}>
 			<SendersContext value={senders}>
-				<ChipsProvider>
-					<div
-						className={styles.transcript}
-						role="log"
-						aria-label={t("sessionView")}
-						data-transcript={conversation}
-					>
-						<VirtualList
-							rows={rows}
-							heights={heights}
-							estimate={estimate}
-							measured={measured}
-							renderRow={renderRow}
-							holding={busy}
-							onEarlier={onEarlier}
-							jumpLabel={t("jump")}
-							scrollerRef={(element) => {
-								shown.root(element);
-								if (element !== null) estimator.resize(element.clientWidth);
-							}}
-						/>
-					</div>
-				</ChipsProvider>
+				<KnownMentionsContext value={mentions}>
+					<PathMentionsContext value={paths}>
+						<ChipsProvider>
+							<ConversationPathReader paths={paths} where={mentions.where} />
+							{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
+					    Marker announce a run's line and a marker themselves, and inside a live region they would be read
+					    twice. */}
+							<section
+								className={styles.transcript}
+								aria-label={t("sessionView")}
+								data-transcript={conversation}
+							>
+								<VirtualList
+									rows={rows}
+									heights={heights}
+									estimate={estimate}
+									measured={measured}
+									renderRow={renderRow}
+									holding={busy}
+									onEarlier={onEarlier}
+									toEndLabel={t("toEnd")}
+									scrollerRef={(element) => {
+										shown.root(element);
+										if (element !== null) estimator.resize(element.clientWidth);
+									}}
+								/>
+							</section>
+						</ChipsProvider>
+					</PathMentionsContext>
+				</KnownMentionsContext>
 			</SendersContext>
 		</TranscriptContext>
 	);
@@ -301,14 +375,20 @@ function useArrivals(
 function callsOf(rows: readonly Row[]): ReadonlyMap<string, CallRef> {
 	const calls = new Map<string, CallRef>();
 	for (const row of rows) {
-		if (row.kind === "activity") for (const call of row.calls) calls.set(call.toolCall, call);
-		else if (row.kind === "call" || row.kind === "nested") calls.set(row.call.toolCall, row.call);
+		if (row.kind === "activity") {
+			for (const step of row.steps) if (step.kind === "call") calls.set(step.call.toolCall, step.call);
+		} else if (row.kind === "call" || row.kind === "nested") calls.set(row.call.toolCall, row.call);
 	}
 	return calls;
 }
 
 /** The live tail's rows, a new array only when its rows come or go (not per token). */
-function useTail(live: LiveStore, committed: ReadonlySet<string>, standalone: ReadonlySet<string>): readonly TailRow[] {
+function useTail(
+	live: LiveStore,
+	committed: ReadonlySet<string>,
+	last: Row,
+	standalone: ReadonlySet<string>,
+): readonly TailRow[] {
 	const previous = useRef<readonly TailRow[]>([]);
 	const subscribe = useCallback(
 		(listener: () => void) => {
@@ -334,6 +414,7 @@ function useTail(live: LiveStore, committed: ReadonlySet<string>, standalone: Re
 				nested: live.get("nested"),
 			},
 			committed,
+			last,
 			standalone,
 			previous.current,
 		);
@@ -356,8 +437,8 @@ function estimable(row: AnyRow, model: ConversationModel): Estimable {
 		case "answer":
 			return { kind: row.kind, chars: answerOf(row.entry.model![0] as AssistantMessage).text.length, images: [] };
 		case "streaming": {
-			// Its text so far, as an answer's: the estimator learns from each frame's height, which grows with the text (the
-			// thinking is folded under "Thought").
+			// Its text so far, as an answer's: the estimator learns from each frame's height, which grows with the text
+			// (its thinking is its run's line).
 			const partial = model.live.get("answer");
 			const chars = partial === undefined ? 0 : answerOf(partial as unknown as AssistantMessage).text.length;
 			return { kind: row.kind, chars, images: [] };

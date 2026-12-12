@@ -38,6 +38,7 @@ const BUILT_IN = [
 	"plugins/providers",
 	"plugins/environments",
 	"plugins/prompt",
+	"plugins/terminals",
 ].map(folder);
 
 /**
@@ -49,17 +50,19 @@ const ADDED = [
 	"docs/recipes/rc-gauge",
 	"test/plugins/harness-probe",
 	"test/plugins/harness-hook-probe",
+	"test/plugins/places",
 	"test/plugins/transcript-probe",
 	"test/plugins/walk",
 ].map(folder);
 
-/** Every tool behind code mode, sorted: the kinds' tools, the things plugin's lookups, the walk's gate. */
+/** Every tool behind code mode, sorted: the kinds' tools, the things plugin's lookups, the terminals, the walk's gate. */
 const INVENTORY = [
 	"acme__tally__tally__add",
 	"acme__tally__tally__make",
 	"acme__tally__tally__read",
 	"p4_test_harness_probe__counter__add",
 	"p4_test_harness_probe__counter__list",
+	"p4_test_places__place__make",
 	"pi__coding__project__make",
 	"pi__notes__notes__add",
 	"pi__notes__notes__edit",
@@ -74,7 +77,6 @@ const INVENTORY = [
 	"pi__sessions__session__edit",
 	"pi__sessions__session__make",
 	"pi__sessions__session__read",
-	"pi__things__plain__make",
 	"pi__things__workspace__open",
 	"pi__things__workspace__remove",
 	"pi__things__workspace__rename",
@@ -83,6 +85,12 @@ const INVENTORY = [
 	"pi__tools__coding__make",
 	"pi__tools__coding__read",
 	"pi__tools__coding__switch",
+	"terminal__capture",
+	"terminal__close",
+	"terminal__list",
+	"terminal__open",
+	"terminal__read",
+	"terminal__send",
 	"walk__wait",
 ];
 

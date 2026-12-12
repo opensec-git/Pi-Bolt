@@ -33,8 +33,10 @@ export const page = thingsPlugin.messages(
 			showsThingsLine: (place: string) => `Off: nothing from ${place} is inherited here.`,
 			// A workspace's Settings face (`workspace-settings.tsx`).
 			hereHeading: "Here",
-			sharePeople: "People and agents",
 			searchPeople: "Search people and agents",
+			/** A party's row in Share: the reader's own, and the mark of someone who has the place open now. */
+			partyYou: (name: string) => `${name} (you)`,
+			hereNow: "Here now",
 			fromHeading: (place: string) => `From ${place}`,
 			newHere: "New here",
 			hiddenHere: (count: number) => `Disabled here (${count})`,
@@ -69,10 +71,9 @@ export const page = thingsPlugin.messages(
 			// The make step's back control to the list of kinds, and a kind this reader may not make here.
 			allKinds: "All kinds",
 			notOffered: "You may not make this here.",
-			// A make form's Private choice (`private-choice.tsx`) and a plain workspace's starter things (`plain-make.tsx`).
+			// A make form's Private choice (`private-choice.tsx`).
 			privateChoice: "Private",
 			privateChoiceHint: "Only you and people you add see it.",
-			startWith: "Start with",
 			search: "Search",
 			// A place's things from above and an override's words.
 			fromAboveTitle: "Inherited",
@@ -277,6 +278,7 @@ export const page = thingsPlugin.messages(
 			fromPlace: (place: string) => `from ${place}`,
 			readOnlyFrom: (place: string) => `From ${place} · read only here`,
 			hideFrom: (place: string) => `From ${place} · Disable here`,
+			editWhereItLives: "Edit where it lives ›",
 			manage: "Manage",
 			moveOpen: "Move…",
 			move: "Move",

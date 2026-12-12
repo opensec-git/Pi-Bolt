@@ -10,7 +10,6 @@ import {
 	AgentKind,
 	type AgentThingId,
 	BACKGROUND_CONTEXT as context,
-	MAIN_CONVERSATION,
 	type MachineId,
 	MachineV1,
 	type MessageData,
@@ -20,9 +19,10 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import type { SubtreeSessions } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
 import { TestBox } from "../../environments/test/test-machine.ts";
 import { BY } from "../../things/test/kind-server.ts";
+import { TestArea } from "../../things/test/kinds.ts";
 import { type SessionDefaults, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
 import { defaultsChoices, sessionChoices } from "../references.ts";
@@ -44,9 +44,9 @@ const on = (machine: string): SessionDefaults => ({
 	opensWith: null,
 });
 
-/** A plain workspace `name` below `parent`. */
+/** A workspace `name` below `parent`. */
 const plain = (name: string, parent: WorkspaceId) =>
-	s.n.things.makeWorkspace({ kind: ids.kind("pi.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
+	s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
 
 /** Session `name` below `parent`, its defaults' location moved to `machine` (written as the store, unchecked). */
 async function workingOn(
@@ -77,7 +77,7 @@ describe("a move's report", () => {
 		await s.store.moveLocation(
 			{
 				agentThing: first.agentThing,
-				conversation: MAIN_CONVERSATION,
+				conversation: ROOT_CONVERSATION,
 				location: { machine: box, folder: ids.folder("/main") },
 			},
 			context,
@@ -135,7 +135,7 @@ describe("the two reads", () => {
 		await s.store.moveLocation(
 			{
 				agentThing: agent("a2"),
-				conversation: MAIN_CONVERSATION,
+				conversation: ROOT_CONVERSATION,
 				location: { machine: ids.thing("m1", MachineV1), folder: ids.folder("/x") },
 			},
 			context,

@@ -1354,13 +1354,6 @@ const MAKING_4A: readonly Mutation[] = [
 		tests: [`${T}/test/one-per-place-state.test.ts`],
 	},
 	{
-		rule: "4a starterKinds: never a kind with a form of its own or one only agents make",
-		file: `${T}/starter-kinds.ts`,
-		find: 'if (make === undefined || make === null || make.for === "agents") continue;',
-		replace: "if (make === undefined) continue;",
-		tests: [`${T}/test/starter-kinds.test.ts`],
-	},
-	{
 		rule: "4a the run: a row naming another app ends it",
 		file: `${T}/app-order.ts`,
 		find: "if (found !== undefined && named !== found.app) break;",
@@ -1481,13 +1474,6 @@ const MAKING_4A: readonly Mutation[] = [
 		find: "if (opens !== true) return sheet.close();",
 		replace: "",
 		tests: [`${T}/test/add-thing.test.ts`],
-	},
-	{
-		rule: "4a a private plain workspace is made Private in its commit",
-		file: `${T}/server.ts`,
-		find: "making: async ({ input }) => ({ private: input.private ?? false })",
-		replace: "making: async () => ({ private: false })",
-		tests: [`${T}/test/making-rules.test.ts`],
 	},
 	{
 		rule: "a make form keeps what it first read of the thing it overrides once it can't read it any more",
@@ -2411,17 +2397,17 @@ const AGENT_MAKE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1547: a workspace make in a place that holds none is refused as such",
 		file: `${T}/agent-make.ts`,
-		find: "const leaf = workspaceKind !== undefined && kinds.workspaceKinds.value[placeKind]?.leaf === true;",
-		replace: "const leaf = false;",
-		tests: [`${T}/test/plain-tools.test.ts`],
+		find: "return holding.leaf ? `",
+		replace: "return false ? `",
+		tests: [`${T}/test/make-workspace-tool.test.ts`],
 	},
 	{
-		rule: "ERNDL-1547: the agents' Plain make passes `private` on: Private in its make's commit when asked",
-		file: `${T}/plain-tools.ts`,
-		find: "execute: async ({ workspace, name, ...input }, _api, context) =>",
-		replace: "execute: async ({ workspace, name, private: _, ...input }, _api, context) =>",
-		tests: [`${T}/test/plain-tools.test.ts`],
-		fails: "made Private in its make's commit when asked",
+		rule: "a workspace make below a place whose kind no plugin registers is refused as holding none",
+		file: `${T}/agent-make.ts`,
+		find: "\tif (holding === undefined)\n\t\treturn `",
+		replace: "\tif (holding === undefined)\n\t\treturn undefined && `",
+		tests: [`${T}/test/agent-make.test.ts`],
+		fails: "refused: its kind is not installed",
 	},
 	{
 		rule: "ERNDL-1547: the thing in effect at a place is the last row not hidden there",
@@ -3514,15 +3500,23 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a URL token works only for its path",
 		file: "plugins/sign-in/sign-ins.ts",
-		find: "if (found === undefined || found.path !== request.path) return undefined;",
-		replace: "if (found === undefined) return undefined;",
+		find: "if (once.path !== request.path) return undefined;",
+		replace: "",
 		tests: ["plugins/sign-in/test/sign-ins.test.ts"],
+	},
+	{
+		rule: "a URL token lasting an hour or a day works only for its path",
+		file: "plugins/sign-in/sign-ins.ts",
+		find: "return lasting === undefined || lasting.path !== request.path ? undefined : lasting.signIn;",
+		replace: "return lasting === undefined ? undefined : lasting.signIn;",
+		tests: ["plugins/sign-in/test/sign-ins.test.ts"],
+		fails: "another path's",
 	},
 	{
 		rule: "a URL token works once",
 		file: "plugins/sign-in/sign-ins.ts",
-		find: "	tokens.delete(hash);\n	return found.signIn;",
-		replace: "	return found.signIn;",
+		find: "		tokens.once.delete(hash);\n",
+		replace: "",
 		tests: ["plugins/sign-in/test/sign-ins.test.ts"],
 	},
 	{
@@ -4277,7 +4271,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/world.ts`,
 		find: 'const CHILDREN: ViewShape = { rows: { kind: "lines" }, depth: "here", sort: [] };',
 		replace:
-			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["pi.things.plain"] }, depth: "here", sort: [] };',
+			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["test.area"] }, depth: "here", sort: [] };',
 		tests: [WORKSPACE_OBJECT],
 	},
 	{

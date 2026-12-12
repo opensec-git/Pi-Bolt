@@ -6,7 +6,8 @@
 // time in the current run's task group, which brings their results back as events (with no run going on they are
 // dropped, and a load waits: the next run starts a sign-in step over and the load). A result of a sign-in before, or of
 // a run given up, belongs to no window any more and is dropped. So the model signs in (asks the Pi's command channel
-// for its origin, every second while no Pi answers: the app never starts one; checks the sign-in kept in the Pi's own
+// for its origin, every second while no Pi answers: the window starts none, the app's start is LocalPi.swift's, whose
+// end ends the wait at once; checks the sign-in kept in the Pi's own
 // data store, PiDataStore.swift, and redeems an owner link only when none is kept or the kept one is refused,
 // PageSignIn.swift), and loads the window's last known route (the Pi's root when there is none) once the window's safe
 // areas are measured, so the app has values to answer the page's `hello` with. The page shows by itself only once it
@@ -59,6 +60,14 @@ import Observation
 import OSLog
 import WebKit
 
+/// The Pi the app shows, as p4 names it.
+enum PiChoice: Equatable {
+	/// The default Pi: `p4` with no `--dir`.
+	case defaultPi
+	/// The Pi in a chosen data directory: `p4 --dir <path>`.
+	case directory(URL)
+}
+
 @MainActor
 @Observable
 final class PiWindowModel {
@@ -97,20 +106,30 @@ final class PiWindowModel {
 
 	isolated deinit {
 		follower?.cancel()
+		if let localFollower { localPi?.unfollow(localFollower) }
 	}
 
-	/// The data directory of the Pi the app shows: the user default `PiDataDirectory` (as `p4 --dir`), else the
-	/// default Pi's, `~/.pi/p4/default`.
+	/// The Pi the app shows: the one in the data directory the user default `PiDataDirectory` names (as `p4 --dir`),
+	/// else the default Pi.
+	static var choice: PiChoice {
+		guard let path = UserDefaults.standard.string(forKey: "PiDataDirectory") else { return .defaultPi }
+		return .directory(URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+	}
+
+	/// The data directory of the Pi the app shows (`choice`): the default Pi's is `~/.pi/p4/default`.
 	static var dataDirectory: URL {
-		if let path = UserDefaults.standard.string(forKey: "PiDataDirectory") {
-			return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+		switch choice {
+		case .directory(let directory): directory
+		case .defaultPi: URL.homeDirectory.appending(path: ".pi/p4/default", directoryHint: .isDirectory)
 		}
-		return URL.homeDirectory.appending(path: ".pi/p4/default", directoryHint: .isDirectory)
 	}
 
-	/// The model of a window showing the Pi in `dataDirectory` (the one the app shows by default); a link to another
-	/// site goes to `open` (the person's browser).
-	init(dataDirectory: URL = PiWindowModel.dataDirectory, open: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+	/// The model of a window showing the Pi in `dataDirectory` (the one the app shows by default), which `localPi`
+	/// starts (none: nothing starts it); a link to another site goes to `open` (the person's browser).
+	init(
+		dataDirectory: URL = PiWindowModel.dataDirectory, localPi: LocalPi? = nil,
+		open: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+	) {
 		// Resolved once, for the channel and the store alike: a link moved meanwhile cannot sign another Pi in here.
 		let directory = piDataDirectory(dataDirectory)
 		channel = CommandChannel(dataDirectory: directory)
@@ -129,7 +148,25 @@ final class PiWindowModel {
 		bridge.onScript = { [weak self] outcome in self?.scriptEnded(outcome) }
 		tracker.onChange = { [weak self] areas in self?.measured(areas) }
 		follower = Self.follow(page, for: self)
+		self.localPi = localPi
+		localFollower = localPi?.follow { [weak self] state in self?.localPiChanged(state) }
 	}
+
+	/// What starts the Pi this window shows, if anything.
+	@ObservationIgnored private(set) var localPi: LocalPi?
+	@ObservationIgnored private var localFollower: UUID?
+
+	/// A start that ended ends the window's wait for the Pi at once, in the same turn: its cover never shows the
+	/// start's end over a Pi that is there by now, and the page comes up to a second sooner. The wait it ends counts no
+	/// more: each wait is numbered, and only the latest one's second counts (else the second of this one would end the
+	/// next wait too, and two would ask in turn from then on: Astra, review round 1).
+	private func localPiChanged(_ local: LocalPiState) {
+		guard case .started = local, case .waitingForPi = state, pending != nil else { return }
+		apply(.waited)
+	}
+
+	/// How many waits for the Pi began: only the latest one's second counts.
+	@ObservationIgnored private var waits = 0
 
 	/// The window is there: measure it, drag it, pass the full-screen bar's clicks on, until it closes.
 	func attach(to window: NSWindow) {
@@ -137,10 +174,10 @@ final class PiWindowModel {
 		guard self.window !== window else { return }
 		if self.window != nil { detach() }
 		self.window = window
-		// No window tabs until the app draws its own (ERNDL-1207): a tab bar grows the bar the titlebar area is
-		// measured from, and its tabs would be the page's to answer for (Opus, review round 25). The app turns
-		// automatic tabbing off before its first window (PiApp.swift: windows tabbed before their model is attached
-		// stay so, Opus, review round 26); this window never joins one either.
+		// No window tabs: any tabs are the page's (ERNDL-1107), and a tab bar would grow the bar the titlebar area is
+		// measured from (Opus, review round 25). The app turns automatic tabbing off before its first window
+		// (PiApp.swift: windows tabbed before their model is attached stay so, Opus, review round 26); this window
+		// never joins one either.
 		window.tabbingMode = .disallowed
 		window.appearance = Self.look(of: appearance)
 		// The window keeps the system's background: one of its own (the page's colour) makes AppKit paint the bar's row
@@ -241,10 +278,11 @@ final class PiWindowModel {
 		apply(.showAnyway)
 	}
 
-	/// What the current run's task group runs: an effect that takes time and the sign-in that asked for it, or the
-	/// 8 s of the window's `loading` numbered `loading`.
+	/// What the current run's task group runs: an effect that takes time and the sign-in that asked for it, the
+	/// second of the wait for the Pi numbered `wait`, or the 8 s of the window's `loading` numbered `loading`.
 	private enum Pending {
 		case effect(WindowState.Effect, signIn: Int, run: Int)
+		case wait(wait: Int, signIn: Int, run: Int)
 		case slow(loading: Int, at: ContinuousClock.Instant, run: Int)
 	}
 
@@ -258,6 +296,11 @@ final class PiWindowModel {
 				!Task.isCancelled, signIn == signIns, run == runs
 			else { return }
 			apply(event)
+		case .wait(let wait, let signIn, let run):
+			guard (try? await Task.sleep(for: .seconds(1))) != nil, wait == waits, signIn == signIns, run == runs else {
+				return
+			}
+			apply(.waited)
 		case .slow(let loading, let at, let run):
 			// A run replaced keeps no timer (Astra, review round 54); the next one schedules what is left of it.
 			guard (try? await Task.sleep(until: at)) != nil, loading == loadings, run == runs else { return }
@@ -273,13 +316,12 @@ final class PiWindowModel {
 		switch effect {
 		case .ask:
 			(try? await channel.origin()).map { .connected(origin: $0) } ?? .noPi
-		case .wait:
-			(try? await Task.sleep(for: .seconds(1))).map { .waited }
 		case .check(let origin):
 			.checked(checked(await checkKeptSignIn(on: origin, in: page)))
 		case .redeem(let origin):
 			.redeemed(await redeemed(origin, signIn))
-		case .open, .load, .reload, .hello, .giveAgain:
+		// The wait is `Pending.wait`'s, numbered; the rest are done at once.
+		case .wait, .open, .load, .reload, .hello, .giveAgain:
 			nil
 		}
 	}
@@ -453,7 +495,10 @@ final class PiWindowModel {
 			// One the silent bridge does not say cannot fail: it leaves no retry asking (Astra, review round 42).
 			case .hello: apply(bridge.hello().map { .said(hello: $0) } ?? .delivered)
 			case .giveAgain: drag?.giveAgain()
-			case .ask, .wait, .check, .redeem:
+			case .wait:
+				waits += 1
+				pending?.yield(.wait(wait: waits, signIn: signIns, run: runs))
+			case .ask, .check, .redeem:
 				pending?.yield(.effect(effect, signIn: signIns, run: runs))
 			}
 		}

@@ -1,14 +1,13 @@
 // The project workspace kind (ERNDL-1275 tests 1 and 3): a project made anywhere; a new project has one
 // fixed Defaults in its own commit with its folder, machine and model, the fields left out copied from the nearest
 // defaults above; a session made in it starts in that folder; its Edit holder changes the folder and the next session
-// starts there; the Defaults can't be removed; a maker who may not use the machine is refused; a new project comes with
-// empty Project rules (instructions), a starter thing that may be removed.
+// starts there; the Defaults can't be removed; a maker who may not use the machine is refused; the Defaults is the one
+// thing a new project comes with, the instructions kind installed.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
-	InstructionsKind,
 	type KindName,
 	type MachineId,
 	SessionDefaultsKind,
@@ -17,7 +16,6 @@ import {
 	sessionOf,
 	ThisDevice,
 	until,
-	Workspace,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
@@ -28,6 +26,7 @@ import promptServer from "../../prompt/server.ts";
 import { DefaultsStore } from "../../sessions/defaults.ts";
 import { type SessionsServer, sessionsServer, WITH_MACHINES, WITH_MODELS } from "../../sessions/test/sessions.ts";
 import { BY, refused } from "../../things/test/kind-server.ts";
+import { TestArea } from "../../things/test/kinds.ts";
 import toolsServer from "../../tools/server.ts";
 import { Project } from "../contract.ts";
 import codingServer from "../server.ts";
@@ -36,7 +35,7 @@ import codingServer from "../server.ts";
 const CODING = { name: "pi.coding", facet: codingServer };
 /** The tools plugin: Pi's seeded coding tools are its kind. */
 const TOOLS = { name: "pi.tools", facet: toolsServer };
-/** The prompt plugin: a project's Project rules are its kind. */
+/** The prompt plugin: its instructions kind is installed, and a new project still comes with none. */
 const PROMPT = { name: "pi.prompt", facet: promptServer };
 
 let s: SessionsServer;
@@ -91,9 +90,9 @@ async function locationOf(session: SessionId) {
 
 describe("the project kind", () => {
 	it("is made anywhere workspaces are (no place of its own: the making spec's row 11)", async () => {
-		const plain = await make(ids.kind("pi.things.plain"), s.n.pi, "Family", {});
+		const family = await make(TestArea.name, s.n.pi, "Family", {});
 		await make(Project.name, s.n.pi, "p3", { folder: "/p3" });
-		await make(Project.name, plain, "Stray", { folder: "/stray" });
+		await make(Project.name, family, "Stray", { folder: "/stray" });
 	});
 
 	it("comes with one fixed Defaults: its folder, this device, the model; the rest from the nearest defaults", async () => {
@@ -123,8 +122,8 @@ describe("the project kind", () => {
 			opensWith: ids.view("pi.transcript.session"),
 		};
 		await store.set({ sessionDefaults: ids.thing(pi, SessionDefaultsKind), defaults: above }, context);
-		const plain = await defaultsOf(await make(Project.name, s.n.pi, "plain", { folder: "/plain" }));
-		assert.deepEqual(plain.values, { ...above, location: { machine: await device(), folder: "/plain" } });
+		const bare = await defaultsOf(await make(Project.name, s.n.pi, "bare", { folder: "/bare" }));
+		assert.deepEqual(bare.values, { ...above, location: { machine: await device(), folder: "/bare" } });
 	});
 
 	it("starts its sessions in its folder, and in the new one after its Edit holder changed it", async () => {
@@ -172,36 +171,18 @@ describe("the project kind", () => {
 		const person = { kind: "person", person: ann.person } as const;
 		const machine = await device();
 		// Hidden in Team: the machine isn't there for her (her None row on it would do it too).
-		const team = await make(ids.kind("pi.things.plain"), s.n.pi, "Team", {});
+		const team = await make(TestArea.name, s.n.pi, "Team", {});
 		await s.n.things.setSwitch({ workspace: team, item: { kind: "thing", thing: machine }, shown: false }, context);
 		// Refused at once by the machine rule (not only by the commit's requirement).
 		await refused(make(Project.name, team, "p3", { folder: "/p3" }, person), "forbidden", "notHere");
 	});
 
-	it("a new project comes with empty Project rules, which the owner can delete", async () => {
+	it("a new project comes with its Defaults alone", async () => {
 		const p3 = await make(Project.name, s.n.pi, "p3", { folder: "/p3" });
-		const rules = thingsOf(p3).filter((row) => row?.kind === InstructionsKind.name);
 		assert.deepEqual(
-			rules.map((row) => [row?.name, row?.fixed]),
-			[["Project rules", 0]],
-			"a new project comes with Project rules",
-		);
-		const thing = ids.thing(String(rules[0]?.thing), InstructionsKind);
-		const owner = await s.n.things.machineOwner({}, context);
-		await s.n.host.root(
-			async (ctx) => {
-				const ref = await ctx.get(InstructionsKind.contract, { workspace: p3, thing });
-				assert.equal(withTicks(ref, "read")?.text.value, "", "empty");
-				const here = await ctx.get(Workspace, { workspace: p3 });
-				await until(here.state, () => here.removeThing !== undefined, within("Move in p3", ctx));
-				await here.removeThing!({ thing }, ctx);
-			},
-			context,
-			{ principal: { kind: "person", person: owner.person, name: owner.name } },
-		);
-		assert.deepEqual(
-			thingsOf(p3).map((row) => row?.kind),
-			[SessionDefaultsKind.name],
+			thingsOf(p3).map((row) => [row?.kind, row?.name, row?.fixed]),
+			[[SessionDefaultsKind.name, "Session defaults", 1]],
+			"a new project comes with its Session defaults alone",
 		);
 	});
 });

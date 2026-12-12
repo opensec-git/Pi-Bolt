@@ -19,7 +19,7 @@ Beside them: the **supervisor** (restarts a crashed background server, 1 s doubl
 
 | `src/` | What |
 | --- | --- |
-| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`) |
+| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `restore`) |
 | `local-socket.ts` | `server.sock`, `supervisor.sock`: each a lock and the command's channel |
 | `files.ts` | the data directory (`~/.pi/p4/<name>` or `--dir`), private modes, `openPrivateStore`, `writePrivate`, the staged data a start takes (`takeStaged`) |
 | `server.ts`, `worker.ts` | the bootstraps: socket or session lock, store, host, plugins, the route, `ServerRuntime`, `WorkerRuntime` |
@@ -46,12 +46,30 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
   user's, a parent others may change, and a path too long for its sockets.
 - **`server.sock` is taken first:** it is the lock (a second server on the directory fails) and the channel, one JSON
   request and answer. `{ kind: "status" }` answers `ServerStatus` (pid, workers' pids, port, version, `startedAt`);
-  `{ kind: "command", name }` runs that entry of `ServerCommands`. The trust boundary is the OS user: no token
+  `{ kind: "command", name, args? }` runs that entry of `ServerCommands`, `args` the command line's (JSON, which the
+  command checks). The trust boundary is the OS user: no token
   travels. POSIX only.
 - **Taking a socket** renames it into place under Chord's `processLock` guard: two starters after a crash cannot
   both win.
 - **`p4 stop`** asks `stop`; past `--wait` (10 s, `STOP_MS` in `src/bin.ts`) it kills the server, supervisor and workers
   still running.
+- **`p4 restore --from <folder> [--device <id>]`** runs in the command, before the Pi's first start: the backup
+  plugin's `restorePi` (`plugins/backup/restore.ts`) writes the Pi into its data directory, refused when that holds
+  anything; with several Pis' backups in the folder and no `--device`, it names them. Then it starts the Pi as plain
+  `p4` does: its port and an owner sign-in link, minted from the restored store, so its owner signs straight in.
+  **`p4 restore` without `--from`** (or `--radius`) restores through the new Pi instead, as its page does: it starts
+  the Pi, asks where the backup is (a folder on this computer; the owner's Radius account: the Radius plugin's
+  `radius-status` and `radius-login`, the device code printed; or a folder on a machine: the owner's machines read by
+  `backup-machines` as the owner's picker lists them, a Radius sign-in offered first so the owner's Radius machines
+  come, and "connect another…" printing the owner link for the page's make form, an SSH host's test and install being
+  the SSH plugin's), lists the Pis there and asks whose (`--device`), then the backup plugin's `backup-list` and
+  `backup-restore` (`plugins/backup/commands.ts`) restore it; the server restarts into it and the restored owner's
+  link is printed. It is the one place the base
+  calls a plugin's module: a restore runs where no server does (a server never restores its own open stores). It reads
+  folders on this computer only: a machine's connection is the running Pi's (its machine plugins, their credentials),
+  and the old Pi's machines are inside the backup. A folder on another machine is copied here first, or restored from
+  the new Pi's page at first start (the backup plugin's `RestoreBackup`: any machine connected to the new Pi, or
+  Radius).
 - **Failures:** one nobody awaits goes to `reportError` (stderr; `logs/server.log` for a background server).
   `storage_failed` closes the server, which exits non-zero; the supervisor starts it again.
 - **A restart server code asks for** (`ServerRuntime.restart()`): the server closes and exits `RESTART_EXIT` (75); the
@@ -144,7 +162,9 @@ web surface, which tells no one when, so that first apply waits a full deadline 
 - **Pinned:** `test/entry-points.test.ts` pins every runtime name, `test/bases.test.ts` each base's files,
   `test/api.test.ts` the module graphs (`/v1` holds no Node module; no worker reaches `/v1/server`).
 - **Not exported:** `withoutAbortSignal` (work that outlives its caller runs under its object's own context, as
-  `self.onLive`'s) and `pluginFile`; no `terminal` facet kind.
+  `self.onLive`'s) and `pluginFile`, which Chord binds to each plugin's folder through the facet's loader, so no `/v1`
+  module can pass it on: a facet imports it from `@earendil-works/chord/plugins` itself, the one Chord import a facet
+  has (plugins.md §1; awaiting Mario's yes); no `terminal` facet kind.
 
 ## The test harness
 
@@ -157,7 +177,7 @@ The base's own tests in `test/` add:
 | --- | --- |
 | `test/topology.ts` | server and workers as hosts in one process with the real `serverCoreFacet`, `admitRoute`, `workerCoreFacet`; `client`, `reload`, `count`. No fork, IPC or apply |
 | `test/command.test.ts` | `p4` as processes on a temporary home: crashes, stale sockets, hung servers |
-| `npm run release:p4:local -- --out /tmp/p4-release --force` (repository root) | the installed package, a third-party plugin on the installed API; it needs every system's pi-env daemon in `packages/env/bin/` first, prebuilt (CI's `env-daemons` artifacts, or a released pi-env's `bin/` of the same version), and refuses otherwise |
+| `npm run release:p4:local -- --out /tmp/p4-release --force` (repository root) | the installed package, a third-party plugin on the installed API; it needs every system's pi-env daemon in `packages/env/bin/` first, prebuilt (CI's `env-daemons` artifacts, or a released pi-env's `bin/`), and refuses otherwise |
 | `test/apply.test.ts` with `copyApp` (`test/copied.ts`) | a copy of p4 as `p4 server`, its base files edited, applied |
 
 Helpers: `test/support.ts` (`PROBE`, `AGENTS_PROBE` with `letIn` and `WITHOUT_SESSIONS`, `ANN`, `launch`,
@@ -298,8 +318,6 @@ Under `apps/p4/`:
 ## Planned
 
 - `reportError` records on telemetry with [ERNDL-715 Telemetry](https://linear.app/earendil/issue/ERNDL-715).
-- A `terminal` facet kind and the machine's terminal host: [ERNDL-1263 Terminals](https://linear.app/earendil/issue/ERNDL-1263)
-  (planned; target-api §19).
 - Windows, where the sockets would be named pipes any local user reaches: [ERNDL-1059 Platform hardening of the command
   channel: Windows named pipes, the takeover guard](https://linear.app/earendil/issue/ERNDL-1059).
 

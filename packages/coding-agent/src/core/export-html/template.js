@@ -1490,6 +1490,30 @@
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
         const models = new Set();
 
+        // Counts every usage /session and the footer count: assistant replies, tool results, cache
+        // warming and other usage entries, compactions and branch summaries.
+        // (Numbers, as Pi writes them; read as numbers, as a session file can hold anything there.)
+        function addUsage(usage) {
+          if (!usage) return;
+          tokens.input += Number(usage.input) || 0;
+          tokens.output += Number(usage.output) || 0;
+          tokens.cacheRead += Number(usage.cacheRead) || 0;
+          tokens.cacheWrite += Number(usage.cacheWrite) || 0;
+          if (!usage.cost) return;
+          const componentTotal =
+            (Number(usage.cost.input) || 0) +
+            (Number(usage.cost.output) || 0) +
+            (Number(usage.cost.cacheRead) || 0) +
+            (Number(usage.cost.cacheWrite) || 0);
+          cost.input += Number(usage.cost.input) || 0;
+          cost.output += Number(usage.cost.output) || 0;
+          cost.cacheRead += Number(usage.cost.cacheRead) || 0;
+          cost.cacheWrite += Number(usage.cost.cacheWrite) || 0;
+          // Provider-reported totals can intentionally differ from catalog-estimated components.
+          // Fall back to the component sum for sessions written before cost.total was recorded.
+          cost.total += typeof usage.cost.total === 'number' ? usage.cost.total : componentTotal;
+        }
+
         for (const entry of entryList) {
           if (entry.type === 'message') {
             const msg = entry.message;
@@ -1497,34 +1521,21 @@
             if (msg.role === 'assistant') {
               assistantMessages++;
               if (msg.model) models.add(msg.provider ? `${msg.provider}/${msg.model}` : msg.model);
-              if (msg.usage) {
-                // (Numbers, as Pi writes them; read as numbers, as a session file can hold anything there.)
-                tokens.input += Number(msg.usage.input) || 0;
-                tokens.output += Number(msg.usage.output) || 0;
-                tokens.cacheRead += Number(msg.usage.cacheRead) || 0;
-                tokens.cacheWrite += Number(msg.usage.cacheWrite) || 0;
-                if (msg.usage.cost) {
-                  const componentTotal =
-                    (Number(msg.usage.cost.input) || 0) +
-                    (Number(msg.usage.cost.output) || 0) +
-                    (Number(msg.usage.cost.cacheRead) || 0) +
-                    (Number(msg.usage.cost.cacheWrite) || 0);
-                  cost.input += Number(msg.usage.cost.input) || 0;
-                  cost.output += Number(msg.usage.cost.output) || 0;
-                  cost.cacheRead += Number(msg.usage.cost.cacheRead) || 0;
-                  cost.cacheWrite += Number(msg.usage.cost.cacheWrite) || 0;
-                  // Provider-reported totals can intentionally differ from catalog-estimated components.
-                  // Fall back to the component sum for sessions written before cost.total was recorded.
-                  cost.total += typeof msg.usage.cost.total === 'number' ? msg.usage.cost.total : componentTotal;
-                }
-              }
+              addUsage(msg.usage);
               toolCalls += msg.content.filter(c => c.type === 'toolCall').length;
             }
-            if (msg.role === 'toolResult') toolResults++;
+            if (msg.role === 'toolResult') {
+              toolResults++;
+              addUsage(msg.usage);
+            }
+          } else if (entry.type === 'usage') {
+            addUsage(entry.usage);
           } else if (entry.type === 'compaction') {
             compactions++;
+            addUsage(entry.usage);
           } else if (entry.type === 'branch_summary') {
             branchSummaries++;
+            addUsage(entry.usage);
           } else if (entry.type === 'custom_message') {
             customMessages++;
           }
