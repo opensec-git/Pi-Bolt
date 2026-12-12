@@ -474,14 +474,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					configurable: true,
 				});
 				// The session's messages are never changed in place: entries are only appended, and compaction,
-				// branches, edits and `context` handlers make new objects. An extension that is not Pi's own could still
-				// change a message it was handed (events, ctx.sessionManager), so the providers may reuse conversions
-				// only while none is loaded. Read when the request is built, like the hook.
+				// branches, edits and `context` handlers make new objects. An extension could still change a message it
+				// was handed (events, ctx.sessionManager), so the providers may reuse conversions only while every
+				// loaded extension is Pi's own or declares messages read-only. Read when the request is built, like
+				// the hook.
 				Object.defineProperty(requestOptions, "immutableMessages", {
-					get: () =>
-						extensionRunnerRef.current
-							?.getExtensionPaths()
-							.every((path) => path.startsWith(BUILTIN_PATH_PREFIX)) ?? true,
+					get: () => extensionRunnerRef.current?.messagesImmutable() ?? true,
 					enumerable: true,
 					configurable: true,
 				});

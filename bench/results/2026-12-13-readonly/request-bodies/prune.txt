@@ -1,0 +1,22 @@
+  undeclared fake/fake-model light: 3 requests
+  undeclared fake/fake-model md:3000: 1 requests
+  undeclared fake/fake-model light: 3 requests
+  undeclared fake-anthropic/fake-model light: 3 requests
+  undeclared fake-anthropic/fake-model md:3000: 1 requests
+  undeclared fake-anthropic/fake-model light: 3 requests
+  undeclared fake-responses/fake-model light: 3 requests
+  undeclared fake-responses/fake-model md:3000: 1 requests
+  undeclared fake-responses/fake-model light: 3 requests
+undeclared: 21 request bodies
+  declared fake/fake-model light: 3 requests
+  declared fake/fake-model md:3000: 1 requests
+  declared fake/fake-model light: 3 requests
+  declared fake-anthropic/fake-model light: 3 requests
+  declared fake-anthropic/fake-model md:3000: 1 requests
+  declared fake-anthropic/fake-model light: 3 requests
+  declared fake-responses/fake-model light: 3 requests
+  declared fake-responses/fake-model md:3000: 1 requests
+  declared fake-responses/fake-model light: 3 requests
+declared: 21 request bodies
+declared vs undeclared: same
+exit 0
