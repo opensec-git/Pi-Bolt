@@ -131,3 +131,63 @@ with the report commit, no options), steps `startup modes session restored idle`
 p < 0.05; the medians move between -2.3% and +3.1% (101 prompts CPU 21.18 -> 21.84 ms, not significant; in `bench-tm/` the
 same `pi-old` gave 21.48). The compiled code is the same: with `BUN_JSC_aotMapFilePath`, the two builds differ in the code
 size of 8 of 46,406 functions, and two builds on one engine differ in 6 to 9.
+
+## Round 2: engine changes (`round2/`)
+
+Runtimes built here, on top of the report commit: `rt-c1` (loop bounds), `rt-lb3` (+ `codePointAt`), `rt-lb5` (+ RegExp
+`lastIndex`, + the idle collection in Bun: the final engine, stamp `c3bbcb50f6eeec76`). `rt-noop` is the 1.4.1 engine.
+Micro-benchmarks are the `cpu` agent's (`research/cpu`, `bench/results/2026-12-12-cpu/micro/`), compiled with its
+`aotbuild.sh`; `round2/micro/cmp.py 5 A B C` runs each executable 5 times, alternating, and gives the median of each row with
+the first round as warm-up. Bench rows: `measure.sh` of `../2026-12-10-1.4.1` with `NAMES=engine-1.4.1,engine-r2` on
+`pi-old` (Pi 1.9.0 on `rt-noop`) and `pi-r2` (the same Pi on `rt-lb5`), steps `startup modes session restored idle`, then
+`long_answer.py --sizes 60000` three times with four builds and `measure_resume.py` six times (`round2/bench/`).
+
+### Micro-benchmarks (ms, median of 4; `round2/micro/micro-r2.txt`)
+
+| Row | 1.4.1 engine | round 2 | JIT |
+|---|---:|---:|---:|
+| `const n = s.length; i < n` | 129.2 | 55.3 | 25.8 |
+| bound `s.length \| 0` | 130.4 | 56.1 | 24.9 |
+| bound as a parameter | 134.9 | 44.5 | 25.9 |
+| counter starts at a parameter (`while`) | 128.8 | 39.6 | 26.5 |
+| `while (i < s.length)` | 70.5 | 43.3 | 25.5 |
+| `n` cached and `i < s.length` | 127.0 | 48.3 | 30.7 |
+| index `i + k` (k a parameter) | 213.0 | 205.8 | 26.3 |
+| `codePointAt` | 248.8 | 48.9 | 34.4 |
+| `str[i] > "@"` | 576.2 | 557.7 | 168.8 |
+| asciiVisibleWidth as in pi-tui, styled / plain | 201.4 / 44.1 | 136.8 / 31.3 | 41.0 / 24.2 |
+| asciiVisibleWidth, inline CSI, styled / plain | 163.2 / 44.0 | 126.5 / 30.0 | 40.0 / 24.2 |
+| canonical loop, styled / plain | 206.2 / 128.7 | 171.8 / 129.7 | 47.7 / 43.7 |
+
+### Pi (Linux x64, `round2/bench/`)
+
+| Measurement | n | 1.4.1 engine | round 2 | change |
+|---|---:|---:|---:|---:|
+| Blank-home launch to visible typing, ms | 30 | 17.04 | 17.05 | +0.1% |
+| HEADLESS single answer, client CPU ms | 12 | 18.36 | 18.08 | -1.5% |
+| RPC single answer, client CPU ms | 12 | 4.60 | 4.58 | -0.5% |
+| TUI single answer, client CPU ms | 12 | 13.38 | 13.19 | -1.4% |
+| 101 interactive tool prompts, CPU ms/prompt | 6 | 22.27 | 21.60 | -3.0% |
+| 6,000 restored messages, CPU ms/prompt | 6 | 3.81 | 3.83 | +0.6% |
+| 6,000 restored messages, private MiB | 6 | 49.25 | 50.35 | +2.2% |
+| Post-answer idle CPU, ms/s | 12 | 0.478 | 0.887 | +85.3%* |
+| Post-answer idle private memory, MiB | 12 | 14.6 | 13.8 | -5.5%* |
+| 60,000-character answer, CPU s (3 runs each) | 3 | 1.19 | 1.20 | +0.8% |
+| Resume 2,292 entries, CPU to settle ms | 6 | 63.2 | 62.2 | -1.6% |
+
+The idle rows are the idle collection: it now runs 10 s after an answer, inside the 15 s window the row measures (about 6 ms
+of CPU once per quiet period after work). With the 60,000-character answer, the build without loop-bound narrowing and the
+one without the `lastIndex` change were within the same noise (1.16-1.20 s).
+
+The idle collection by itself (`round2/gcidle.jsonl`, `memtools` = `research/memory`'s `bench/memory/compare.sh 6
+old=<Pi on rt-count5> new=<Pi on rt-lb2, loop narrowing off> -- --scenario prompts5 --later 25`): own memory 25 s after the
+5th prompt 19.1 -> 15.4 MB (-19.8%*), mimalloc arenas 15.7 -> 11.9 MB, CPU 84.0 -> 97.2 ms (the collection and what it frees).
+
+Loops narrowed in Pi (`round2/alloc-r2.md`, Pi built on `rt-lb5` with the report and counts, the workloads of section 1):
+1,796 narrowings compiled, 174 entered, 3.95 M entries; the busiest are the request cache's `sameSources` and `unit` loops,
+`ansiCodeLength`, `paintBox`, `renderLayoutFrame` and `applyLineResets`.
+
+Correctness on the final runtime: `tests/aot/run.sh` (with `loop-bounds.mjs` and `string-scans.mjs`), `escape-report.sh`,
+`tests/runtime/run.sh`, `tests/pi/compile.py` pass (`round2/tests-r2.log`; `child-processes` of `tests/pi/run.sh` fails only in
+the build container, and passes on the host); the loop fuzzer, 1,000 programs each in `jit-off` and `compact`, all pass
+(`round2/fuzz-lb5.log`; the same on the loop-bounds runtime alone).

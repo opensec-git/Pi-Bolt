@@ -1,0 +1,35 @@
+### loop-bounds
+row                             loop-bounds-141loop-bounds-r2loop-bounds-141-bytecode
+bound in condition                        53.2          46.4          25.4
+const n = s.length                       129.2          55.3          25.8
+const n = s.length | 0                   130.4          56.1          24.9
+typeof check, cached                     127.3          47.1          25.5
+bound as parameter                       134.9          44.5          25.9
+while from parameter                     128.8          39.6          26.5
+### loop-bound-idioms
+row                             loop-bound-idioms-141loop-bound-idioms-r2loop-bound-idioms-141-bytecode
+0..s.length                               54.2          52.9          25.2
+n = s.length; charCodeAt|0               127.3          44.3          24.9
+from param; charCodeAt|0                 134.8          40.7          28.2
+from param; guard >= 0                   137.1          44.3          26.0
+from param; offset k                     213.0         205.8          26.3
+n cached && i < s.length                 127.0          48.3          30.7
+### loop-shapes
+row                             loop-shapes-141loop-shapes-r2loop-shapes-141-bytecode
+for i=0; i<s.length                       41.2          44.1          24.9
+while i=0; i<s.length                     70.5          43.3          25.5
+while, i += 2 on ESC                      52.8          51.5          40.2
+for i=1 (literal)                         50.5          44.2          25.2
+str[i] compare                           576.2         557.7         168.8
+codePointAt                              248.8          48.9          34.4
+### ascii-width
+row                             ascii-width-141ascii-width-r2ascii-width-141-bytecode
+current, styled                          201.4         136.8          41.0
+canonical, styled                        206.2         171.8          47.7
+inline CSI, styled                       163.2         126.5          40.0
+no regex, styled                         106.5         107.9          46.3
+hybrid, styled                           178.1         125.0          34.8
+hybrid, plain                             49.9          35.6          24.3
+current, plain                            44.1          31.3          24.2
+inline CSI, plain                         44.0          30.0          24.2
+canonical, plain                         128.7         129.7          43.7

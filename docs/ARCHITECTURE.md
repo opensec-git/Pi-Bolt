@@ -83,7 +83,8 @@ it can prove:
 - **Stubs**: shared machine-code routines for the generic paths (property access with inline caches, calls, arithmetic on
   unknown types). They keep the code compact, so a slow path costs a call, not code in every function.
 - **Inline caches** for property access, filled in at run time, with a polymorphic inline check where it pays off.
-- **Intrinsics** for hot built-ins: `Math.*`, `charCodeAt`, `push`/`pop`, and `Map`/`Set` `get`/`has`/`set`/`add`.
+- **Intrinsics** for hot built-ins: `Math.*`, `charCodeAt`, `codePointAt`, `push`/`pop`, and `Map`/`Set` `get`/`has`/`set`/`add`.
+  A RegExp object's `lastIndex` is read and written as the object's own field.
 - **Inlining** of known small functions across the program: function declarations, functions held in module constants that
   are never reassigned, and methods whose name the program defines exactly once. A call through a constant checks that it has
   been initialized, and throws as it would if not. A method call checks that the callee is the function it was taken for, and
@@ -92,7 +93,9 @@ it can prove:
   original methods are frozen when the program starts (`useImmutableIntrinsics`), which is what makes `[].map` knowable.
 - **Loop splitting**: a loop gets a fast copy without slow paths, which falls back to a generic copy at the first failed check.
   This applies to loops without real calls, and to loops whose calls are to built-ins or known module functions, or that
-  index arrays. String scanning and number crunching run several times faster this way.
+  index arrays. String scanning and number crunching run several times faster this way. A loop counter's bound and start that
+  the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`) are checked once, ahead of the fast copy, to be
+  int32s, so that the counter is one too.
 - **Number encoding**: a number the compiler holds as a double is boxed as an int32 whenever it is one, as JavaScriptCore's
   `jsNumber()` does. Every fast path downstream (indexing, `charCodeAt`, compares, inline caches) is for int32s, so a counter
   boxed as a double would miss them all.
