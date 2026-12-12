@@ -14,6 +14,7 @@
 import { availableParallelism } from "node:os";
 import type { Worker } from "node:worker_threads";
 import { isBunBinary } from "../../config.ts";
+import { collectSoon } from "../idle-gc.ts";
 import { type ChunkRequest, type ChunkResult, releaseKeptWalks } from "./native-search.ts";
 
 /** The most search workers: past four, a search of Pi's repository on Linux was no faster (the walk is the rest). */
@@ -156,7 +157,11 @@ export class SearchPool {
 			this.running--;
 			if (this.running === 0) {
 				for (const slot of this.slots) slot.worker.unref();
-				this.idleTimer = setTimeout(() => this.close(), IDLE_MS);
+				this.idleTimer = setTimeout(() => {
+					this.close();
+					// (What the searches left behind is returned while Pi is idle, where nothing else would start a collection.)
+					collectSoon();
+				}, IDLE_MS);
 				this.idleTimer.unref?.();
 			}
 		}

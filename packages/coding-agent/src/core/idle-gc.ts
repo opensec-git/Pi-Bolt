@@ -39,6 +39,23 @@ export function runtimeFullCollection(): (() => void) | undefined {
 	return () => gc.call(bun, true);
 }
 
+let collectTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * A full collection (Bun only) in a moment, once however often it is asked for meanwhile: for memory let go while Pi is
+ * idle (the search workers and kept walks, tools/search-pool.ts), which no allocation would collect. It does not keep the
+ * process alive.
+ */
+export function collectSoon(delayMs = 200): void {
+	const collect = runtimeFullCollection();
+	if (!collect || collectTimer) return;
+	collectTimer = setTimeout(() => {
+		collectTimer = undefined;
+		collect();
+	}, delayMs);
+	collectTimer.unref?.();
+}
+
 /** heapUsed + external from process.memoryUsage(): cheap on Bun (no heap walk, unlike bun:jsc heapStats()). */
 export function processHeapBytes(): number {
 	const usage = process.memoryUsage();

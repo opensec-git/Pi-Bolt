@@ -31,7 +31,7 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { runtimeFullCollection } from "../idle-gc.ts";
+import { collectSoon } from "../idle-gc.ts";
 import { requiredLiterals } from "./regex-literals.ts";
 import { type RegexWork, regexWork } from "./regex-work.ts";
 import type { SearchPool } from "./search-pool.ts";
@@ -868,8 +868,6 @@ const KEPT_WALK_IDLE_MS = 30_000;
  * the clock (Linux takes them from a clock that lags by up to a tick; FAT keeps two seconds).
  */
 const FOLDER_TIME_SLACK_MS = 3_000;
-/** Kept walks of at least this much memory are collected when let go, so that the memory is returned while Pi is idle. */
-const COLLECT_KEPT_BYTES = 8 * 1024 * 1024;
 
 let keptWalksTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -992,19 +990,18 @@ function scheduleKeptWalksRelease(delayMs: number): ReturnType<typeof setTimeout
 	const timer = setTimeout(() => {
 		keptWalksTimer = undefined;
 		const now = Date.now();
-		let released = 0;
 		let next = Number.POSITIVE_INFINITY;
 		for (const [key, walk] of keptWalks) {
 			const idle = now - walk.usedAt;
 			if (idle >= KEPT_WALK_IDLE_MS) {
 				keptWalks.delete(key);
-				released += walk.bytes;
 			} else {
 				next = Math.min(next, KEPT_WALK_IDLE_MS - idle);
 			}
 		}
 		if (keptWalks.size > 0) keptWalksTimer = scheduleKeptWalksRelease(next);
-		if (released >= COLLECT_KEPT_BYTES) runtimeFullCollection()?.();
+		// (The last let go: a collection returns their memory while Pi is idle, where nothing else would start one.)
+		else collectSoon();
 	}, delayMs);
 	timer.unref?.();
 	return timer;
