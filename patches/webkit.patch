@@ -20108,3 +20108,260 @@ index dd2cfe48d5..8341d66072 100644
 -- 
 2.53.0
 
+From 0ba34505a4d81e0833180814c9d0955a26a974d8 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:55 -0600
+Subject: [PATCH] AOT: a property cache through a prototype that was a
+ dictionary fills on the next access, not never
+
+A get_by_id or put_by_id slot whose property is found on (or must be missing from) the prototype chain is filled on the
+second attempt; the first only counts. If that attempt found a dictionary on the way (Buffer.prototype is one: Bun gives it
+113 properties), it flattened it and gave up, and the failure counted as two more attempts: the slot reached its limit and
+went to the operation for good. `buffer.length` therefore called operationAOTGetByIdWellKnown and the typed array length
+getter on every read (48 ns), as did any method found through such a prototype. Flattening is done once to each dictionary
+(hasBeenFlattenedBefore), so, as the JIT's inline caches do, the attempt now does not count and the next access caches what
+it finds; a dictionary that is one again after being flattened still fails. With the slot filled, the getter path's existing
+check reads a typed array's length in place.
+
+`.length` of a Buffer, 2 M reads (Linux x64): 95 -> 16 ms (JIT 4; a Uint8Array was 16 already).
+tests/aot/typed-array-length.mjs: lengths of every kind of typed array, subarrays, detached and resizable buffers, and of
+Buffer.prototype, Uint8Array.prototype and %TypedArray%.prototype changed and restored while the sites run; reads, calls and
+stores through a prototype that has become a dictionary, with methods replaced, properties added and removed, and a setter.
+---
+ Source/JavaScriptCore/aot/AOTInlineCaches.cpp | 94 +++++++++++--------
+ 1 file changed, 53 insertions(+), 41 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+index 27405dfa91..81e96164a8 100644
+--- a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
++++ b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+@@ -92,7 +92,12 @@ static void countFailure(Slot* cache)
+         cache->offset += 1u << Slot::attemptsShift;
+ }
+ 
+-static bool tryCacheGetById(JSGlobalObject*, Data*, JSValue base, Structure* structureBefore, const Identifier&, const PropertySlot&, Slot* cache);
++// What became of an attempt to fill a slot. AgainLater: a dictionary on the prototype chain (or the base) has just been flattened,
++// which is done once to each, and the next access can cache what it finds; as the JIT's inline caches have it, that is no failure
++// and no attempt.
++enum class Caching : uint8_t { Filled, Failed, AgainLater };
++
++static Caching tryCacheGetById(JSGlobalObject*, Data*, JSValue base, Structure* structureBefore, const Identifier&, const PropertySlot&, Slot* cache);
+ 
+ // Which slot is to have what has been found out about objects of that structure: the place's own, until there is a second structure.
+ static uint16_t propertyNameID(VM& vm, UniquedStringImpl* uid)
+@@ -187,30 +192,30 @@ void cacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Struct
+     }
+     if (mayBePolymorphic && usesStubs && base.isCell())
+         cache = slotToFill(globalObject->vm(), data, cache, base.asCell()->structure(), ident);
+-    if (!tryCacheGetById(globalObject, data, base, structureBefore, ident, slot, cache))
++    if (tryCacheGetById(globalObject, data, base, structureBefore, ident, slot, cache) == Caching::Failed)
+         countFailure(cache);
+ }
+ 
+-static bool tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* structureBefore, const Identifier& ident, const PropertySlot& slot, Slot* cache)
++static Caching tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* structureBefore, const Identifier& ident, const PropertySlot& slot, Slot* cache)
+ {
+     // Only the stubs know what to do about a getter.
+     uint32_t getterFlag = usesStubs && slot.isCacheableGetter() ? Slot::isGetter : 0;
+     if (!base.isCell() || (!slot.isCacheableValue() && !slot.isUnset() && !getterFlag))
+-        return false;
++        return Caching::Failed;
+ 
+     VM& vm = globalObject->vm();
+     JSCell* cell = base.asCell();
+     Structure* structure = cell->structure();
+     // What the slot says, it says of the object as it was.
+     if (structure != structureBefore)
+-        return false;
++        return Caching::Failed;
+     if (!structure->propertyAccessesAreCacheable() || structure->needImpurePropertyWatchpoint())
+-        return false;
++        return Caching::Failed;
+     if (getterFlag) {
+         // And of whatever it was found in.
+         unsigned attributes;
+         if (slot.slotBase()->structure()->get(vm, ident.impl(), attributes) != slot.cachedOffset() || !(attributes & PropertyAttribute::Accessor))
+-            return false;
++            return Caching::Failed;
+         // Where the stub looks for the getter's code is filled in when a function is first called from code. This one may only ever
+         // have been called from here.
+         if (auto* function = dynamicDowncast<JSFunction>(slot.getterSetter()->getter())) {
+@@ -227,65 +232,70 @@ static bool tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue ba
+             // Next time, if it has settled down. Once: an object that goes on to be one again is being used as one.
+             if (!structure->hasBeenFlattenedBefore() && cell->isObject())
+                 structure->flattenDictionaryStructure(vm, asObject(cell));
+-            return false;
++            return Caching::Failed;
+         }
+         auto location = locationOfProperty(slot.cachedOffset());
+         if (!location)
+-            return false;
++            return Caching::Failed;
+         if (!mayReplace(cache, structure))
+-            return false;
++            return Caching::Failed;
+         if (cache->hasPointer())
+             stopWatching(data, cache);
+         // (Where there is no more to it than a place in the object, the second word is for the name: Slot::name.)
+         uint32_t nameID = usesStubs ? recordPropertyNameInStructure(vm, cell, structure, ident, slot) : 0;
+         fill(vm, data, cache, structure, *location | getterFlag | nameID << Slot::nameIDShift, (*location | getterFlag) & (Slot::isIndirect | Slot::isGetter) ? nullptr : ident.impl());
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     // What follows takes some doing, and undoing. It is for the sites that see few structures, and not for code that runs once.
+     uint32_t attempts = (cache->offset & Slot::attemptsMask) >> Slot::attemptsShift;
+     if (attempts == Slot::maxAttempts)
+-        return false;
++        return Caching::Failed;
+     // A site that sees one structure needs two. One that is still at it after a few sees several, and each time costs a good deal
+     // more than looking in the megamorphic cache ever will.
+     constexpr uint32_t maxAttemptsAtThis = 4;
+     if (attempts >= maxAttemptsAtThis) {
+         cache->offset |= Slot::attemptsMask;
+-        return false;
++        return Caching::Failed;
+     }
+     cache->offset += 1u << Slot::attemptsShift;
+     if (!attempts)
+-        return false;
++        return Caching::Failed;
+ 
+     if (structure->typeInfo().prohibitsPropertyCaching())
+-        return false;
++        return Caching::Failed;
+     if (structure->isDictionary()) {
+-        // Next time.
+-        if (!structure->hasBeenFlattenedBefore())
+-            structure->flattenDictionaryStructure(vm, asObject(cell));
+-        return false;
++        if (structure->hasBeenFlattenedBefore())
++            return Caching::Failed;
++        structure->flattenDictionaryStructure(vm, asObject(cell));
++        cache->offset -= 1u << Slot::attemptsShift;
++        return Caching::AgainLater;
+     }
+     if (slot.isUnset() && structure->typeInfo().getOwnPropertySlotIsImpureForPropertyAbsence())
+-        return false;
++        return Caching::Failed;
+     auto status = prepareChainForCaching(globalObject, cell, ident.impl(), slot);
+-    if (!status || status->flattenedDictionary || status->usesPolyProto)
+-        return false;
++    if (!status || status->usesPolyProto)
++        return Caching::Failed;
++    if (status->flattenedDictionary) {
++        cache->offset -= 1u << Slot::attemptsShift;
++        return Caching::AgainLater;
++    }
+     makePrototypeChainWatchable(vm, cell);
+ 
+     if (slot.isUnset()) {
+         if (!watchConditions(vm, data, cache, generateConditionsForPropertyMiss(vm, globalObject, globalObject, structure, ident.impl())))
+-            return false;
++            return Caching::Failed;
+         fill(vm, data, cache, structure, *locationOfProperty(0) | Slot::pointerIsNotCell, const_cast<EncodedJSValue*>(holderOfUndefined));
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     auto location = locationOfProperty(slot.cachedOffset());
+     if (!location)
+-        return false;
++        return Caching::Failed;
+     if (!watchConditions(vm, data, cache, generateConditionsForPrototypePropertyHit(vm, globalObject, globalObject, structure, slot.slotBase(), ident.impl())))
+-        return false;
++        return Caching::Failed;
+     fill(vm, data, cache, structure, *location | Slot::pointerIsCell | getterFlag, slot.slotBase());
+-    return true;
++    return Caching::Filled;
+ }
+ 
+ // As tryCacheGetBy() has it, for what it calls CustomAccessorGetter and CustomValueGetter.
+@@ -333,7 +343,7 @@ void cachePrivateName(VM& vm, Data* data, Slot* cache, JSObject* base, JSValue n
+     fill(vm, data, cache, structure, *location | Slot::pointerIsCell, name.asCell());
+ }
+ 
+-static bool tryCachePutById(JSGlobalObject*, Data*, JSValue base, Structure* oldStructure, const Identifier&, const PutPropertySlot&, bool isDirect, Slot* cache);
++static Caching tryCachePutById(JSGlobalObject*, Data*, JSValue base, Structure* oldStructure, const Identifier&, const PutPropertySlot&, bool isDirect, Slot* cache);
+ 
+ void cachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
+ {
+@@ -345,27 +355,27 @@ void cachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Struct
+     }
+     if (SharedData::contains(cache))
+         return;
+-    if (!tryCachePutById(globalObject, data, base, oldStructure, ident, slot, isDirect, cache))
++    if (tryCachePutById(globalObject, data, base, oldStructure, ident, slot, isDirect, cache) == Caching::Failed)
+         countFailure(cache);
+ }
+ 
+-static bool tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
++static Caching tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
+ {
+     if (!base.isCell() || (!slot.isCacheablePut() && !slot.isCacheablePutOfTypedField()) || slot.base() != base.asCell())
+-        return false;
++        return Caching::Failed;
+     // Objects that others inherit from have more depending on them than a store lets on.
+     if (!oldStructure->propertyAccessesAreCacheable() || oldStructure->isDictionary() || oldStructure->mayBePrototype())
+-        return false;
++        return Caching::Failed;
+ 
+     VM& vm = globalObject->vm();
+     JSCell* cell = base.asCell();
+     Structure* newStructure = cell->structure();
+     auto location = locationOfProperty(slot.cachedOffset());
+     if (!newStructure->propertyAccessesAreCacheable() || !location)
+-        return false;
++        return Caching::Failed;
+ 
+     if (!mayReplace(cache, oldStructure))
+-        return false;
++        return Caching::Failed;
+ 
+     auto fillPut = [&](Structure* structureAfterwards) {
+         uint32_t attempts = cache->offset & Slot::attemptsMask;
+@@ -386,31 +396,33 @@ static bool tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue ba
+ 
+     if (slot.type() == PutPropertySlot::ExistingProperty || slot.type() == PutPropertySlot::ExistingTypedField) {
+         if (newStructure != oldStructure)
+-            return false;
++            return Caching::Failed;
+         // Code that has folded the property to a constant has to hear about writes that go around the runtime.
+         oldStructure->didCachePropertyReplacement(vm, slot.cachedOffset());
+         stopWatching(data, cache);
+         fillPut(nullptr);
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     // A new property. Only the case that takes no more than storing the value and the new structure.
+     if (newStructure->isDictionary() || newStructure->previousID() != oldStructure || oldStructure->outOfLineCapacity() != newStructure->outOfLineCapacity())
+-        return false;
++        return Caching::Failed;
+ 
+     if (isDirect)
+         stopWatching(data, cache);
+     else {
+         // Nothing on the prototype chain has a say now (a setter, a read-only property), and that has to stay so.
+         auto status = prepareChainForCaching(globalObject, cell, ident.impl(), nullptr);
+-        if (!status || status->flattenedDictionary || status->usesPolyProto)
+-            return false;
++        if (!status || status->usesPolyProto)
++            return Caching::Failed;
++        if (status->flattenedDictionary)
++            return Caching::AgainLater;
+         makePrototypeChainWatchable(vm, cell);
+         if (!watchConditions(vm, data, cache, generateConditionsForPropertySetterMiss(vm, globalObject, globalObject, newStructure, ident.impl())))
+-            return false;
++            return Caching::Failed;
+     }
+     fillPut(newStructure);
+-    return true;
++    return Caching::Filled;
+ }
+ 
+ // ---- The megamorphic cache
+-- 
+2.53.0
+
+
