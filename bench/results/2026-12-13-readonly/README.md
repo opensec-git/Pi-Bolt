@@ -48,3 +48,16 @@ cells (23.4, 35.3, 35.9) are rounds during load peaks on the host.
 
 Request bodies: `prune` undeclared and declared, same 21 bodies (all with the pruned result); no extension, `empty` and
 `empty-declared`, same 21 bodies.
+
+## After the merge into `release/1.4.2` (with `perf/request-prefix`)
+
+`linux-turn-merged/`: the same `turn_cost.py` rows on a build of `release/1.4.2` 8b5f88685 (Pi built on the released 1.4.1
+runtime), host quiet (load ~2.5), 3 interleaved rounds, CPU ms per model turn, RPC, median (range):
+
+| turns | no extension | context | context, declared |
+|---:|---:|---:|---:|
+| 1,000 | 9.4 (9.4-9.7) | 27.4 (26.9-27.9) | 10.1 (9.8-10.4) |
+| 4,000 | 16.3 (15.8-16.5) | 79.1 (76.6-80.0) | 16.4 (14.9-17.3) |
+
+Main thread at 4,000 turns: 7.25 / 59.5 / 7.75 ms per turn. With the declaration the extension costs what no extension
+costs: the request continues from the previous request's checkpoint as without extensions.
