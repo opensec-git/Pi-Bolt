@@ -1,8 +1,9 @@
 import realChalk from "chalk";
+import realCrossSpawn from "cross-spawn";
 import realHostedGitInfo from "hosted-git-info";
 import * as realSemver from "semver";
 import { describe, expect, it } from "vitest";
-import { chalk, hostedGitInfo, loadChalk, semver } from "../src/utils/lazy-packages.ts";
+import { chalk, crossSpawn, hostedGitInfo, loadChalk, semver } from "../src/utils/lazy-packages.ts";
 
 describe("packages loaded on first use", () => {
 	it("gives the packages themselves", () => {
@@ -11,6 +12,8 @@ describe("packages loaded on first use", () => {
 		expect(hostedGitInfo()).toBe(realHostedGitInfo);
 		expect(hostedGitInfo().fromUrl("github:user/repo#v1")?.committish).toBe("v1");
 		expect(loadChalk()).toBe(realChalk);
+		expect(crossSpawn()).toBe(realCrossSpawn);
+		expect(crossSpawn().sync).toBe(realCrossSpawn.sync);
 	});
 
 	it('styles through chalk\'s default instance, as `import chalk from "chalk"` did', () => {

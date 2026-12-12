@@ -13,7 +13,7 @@ import {
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
-import crossSpawn from "cross-spawn";
+import { crossSpawn } from "./lazy-packages.ts";
 import { isProgramFile, windowsPathDirectories } from "./windows-path.ts";
 
 const EXIT_STDIO_GRACE_MS = 100;
@@ -26,7 +26,7 @@ export function spawnProcess(
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess;
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
 	return process.platform === "win32"
-		? crossSpawn(resolveWindowsCommand(command, options.env), args, options)
+		? crossSpawn()(resolveWindowsCommand(command, options.env), args, options)
 		: nodeSpawn(command, args, options);
 }
 
@@ -36,7 +36,7 @@ export function spawnProcessSync(
 	options: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
 	return process.platform === "win32"
-		? crossSpawn.sync(resolveWindowsCommand(command, options.env), args, options)
+		? crossSpawn().sync(resolveWindowsCommand(command, options.env), args, options)
 		: nodeSpawnSync(command, args, options);
 }
 

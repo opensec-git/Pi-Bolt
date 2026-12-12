@@ -1,8 +1,10 @@
 // npm packages loaded at their first use rather than with Pi's modules: a start that compares no versions, parses no git
-// source and prints nothing in color does not evaluate them. Bundlers (Bun for the binary, esbuild for the Node bundle)
-// inline the literal require(), which evaluates the package at that call; elsewhere it resolves from node_modules.
+// source, prints nothing in color and starts no program on Windows does not evaluate them. Bundlers (Bun for the binary,
+// esbuild for the Node bundle) inline the literal require(), which evaluates the package at that call; elsewhere it
+// resolves from node_modules.
 import { createRequire } from "node:module";
 import type { ChalkInstance } from "chalk";
+import type CrossSpawn from "cross-spawn";
 import type HostedGitInfo from "hosted-git-info";
 import type * as Semver from "semver";
 import { isBunBinary, isBundledNode } from "../config.ts";
@@ -25,6 +27,16 @@ export function hostedGitInfo(): typeof HostedGitInfo {
 		isBunBinary || isBundledNode ? require("hosted-git-info") : createRequire(import.meta.url)("hosted-git-info")
 	) as typeof HostedGitInfo;
 	return hostedGitInfoModule;
+}
+
+let crossSpawnModule: typeof CrossSpawn | undefined;
+
+/** The cross-spawn package, evaluated at the first call: only Windows starts programs through it. */
+export function crossSpawn(): typeof CrossSpawn {
+	crossSpawnModule ??= (
+		isBunBinary || isBundledNode ? require("cross-spawn") : createRequire(import.meta.url)("cross-spawn")
+	) as typeof CrossSpawn;
+	return crossSpawnModule;
 }
 
 let chalkInstance: ChalkInstance | undefined;
