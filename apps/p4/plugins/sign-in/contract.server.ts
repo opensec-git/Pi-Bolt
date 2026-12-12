@@ -1,4 +1,4 @@
-// The sign-in plugin's promised server objects (`/v1/server`, target §10; ERNDL-1272's core): `SignIns` (the
+// The sign-in plugin's contract for server code (`@earendil-works/p4/v1/server/sign-in`, target §10): `SignIns` (the
 // sign-ins: one row each, a token `<id>.<secret>` whose secret is kept only as its hash), `SignInFlow` (what a provider
 // calls once someone proved who they are: an identity to a person, a sign-in issued) and `SignInProviders` (the
 // registry each provider contributes its title and routes to, served under `/_p4/sign-in/<name>/`). Server code only:
@@ -19,6 +19,7 @@ import {
 	PersonId,
 	queries,
 	SignInId,
+	type Static,
 	str,
 	union,
 } from "@earendil-works/p4/v1";
@@ -45,8 +46,18 @@ const SignInRow = obj({
 });
 
 /**
- * The server's sign-ins (one per server): their rows as named queries, issue, verify, revoke, and single-use URL tokens
- * for navigations that carry no header (a download, a terminal attach).
+ * How long a URL token lasts: `once`, its first request within 60 s (a link followed at once: a download, an attach);
+ * `hour` and `day`, every request within an hour or a day (what a media element's ranged reads need: each seek is a
+ * request of its own).
+ */
+export const UrlTokenLasts = oneOf("once", "hour", "day");
+
+/** How long a URL token lasts (see `UrlTokenLasts`). */
+export type UrlTokenLasts = Static<typeof UrlTokenLasts>;
+
+/**
+ * The server's sign-ins (one per server): their rows as named queries, issue, verify, revoke, and URL tokens for
+ * navigations that carry no header (a download, a terminal attach, a media element's reads).
  */
 export const SignIns = signInPlugin.local("sign-ins", {
 	version: 1,
@@ -62,9 +73,9 @@ export const SignIns = signInPlugin.local("sign-ins", {
 			all: obj({}),
 		}),
 		/**
-		 * A new sign-in for person `person` (named `name` now) as identity (`provider`, `subject`): its id and its token
-		 * (shown once, kept only hashed). The principal it authenticates as is that person's, with the sign-in's id
-		 * (`signIn`).
+		 * A new sign-in for person `person` (named `name` now) as identity (`provider`, `subject`): its id and its
+		 * token (shown once, kept only hashed). The principal it authenticates as is that person's, with the sign-in's
+		 * id (`signIn`).
 		 */
 		issue: method(
 			obj({
@@ -84,13 +95,19 @@ export const SignIns = signInPlugin.local("sign-ins", {
 		 * close. Whether it ended one: `false` when `person` has no sign-in `signIn` (another's is never ended).
 		 */
 		revoke: method(obj({ person: SignedInPerson, signIn: SignInId }), bool()),
-		/** Ends every sign-in of the persons `persons` (a cleanup's sign-outs), in one write. */
+		/**
+		 * Ends every sign-in of the persons `persons` (removed from the Pi, or an owner's End sign-ins), in one write.
+		 *
+		 */
 		revokeOf: method(obj({ persons: arr(SignedInPerson) })),
 		/**
-		 * A single-use URL for `path` that authenticates as sign-in `signIn` (the person calling, passed by the object
-		 * that asks): valid 60 s (a link is followed at once), used up by its first request.
+		 * A URL for `path` that authenticates as sign-in `signIn` (the person calling, passed by the object that asks),
+		 * lasting as `lasts` says (`once` when left out); it ends with its sign-in.
 		 */
-		urlToken: method(obj({ signIn: SignInId, path: str({ min: 1 }) }), obj({ url: str() })),
+		urlToken: method(
+			obj({ signIn: SignInId, path: str({ min: 1 }), lasts: opt(UrlTokenLasts) }),
+			obj({ url: str() }),
+		),
 	},
 });
 
@@ -105,7 +122,7 @@ const Completed = union([
 ]);
 
 /**
- * What a provider calls once someone proved who they are (ERNDL-1272): `complete` maps the identity (provider,
+ * What a provider calls once someone proved who they are: `complete` maps the identity (provider,
  * subject) to a person (making one for a new subject with `makes: "person"`, refusing it with `"none"`), replaces the
  * provider's groups of that person when it names them, and issues a sign-in; `identify` maps an identity to a person
  * the provider already knows (the owner link's: the machine's owner); `revokeIdentity` ends every sign-in of an

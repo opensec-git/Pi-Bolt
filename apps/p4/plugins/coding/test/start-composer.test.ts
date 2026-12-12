@@ -7,16 +7,14 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	type ModelChoice,
-	SessionDefaultsKind,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, owner, PHONE, testModelProvider } from "@earendil-works/p4/v1/testing";
+import { BACKGROUND_CONTEXT as context, type WorkspaceId } from "@earendil-works/p4/v1";
+import type { ModelChoice } from "@earendil-works/p4/v1/harness";
+import { SessionDefaultsKind } from "@earendil-works/p4/v1/sessions";
+import { BROWSER_SKIP, DESKTOP, owner, PHONE, Place, testModelProvider } from "@earendil-works/p4/v1/testing";
+import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
+import { gatedFrames, gateFrames, heldFrames, recordFrames, releaseFrames } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { gatedFrames, gateFrames, heldFrames, recordFrames, releaseFrames } from "../../things/test/page-world.ts";
-import { BY, type CodingWorld, codingWorld } from "./world.ts";
 
 /** A model no new session's agents are offered anywhere: a session that starts with it is refused. */
 const NOT_OFFERED = { provider: "no-such-provider", model: "no-such-model", thinking: "off" } as ModelChoice;
@@ -31,13 +29,9 @@ function makeDefaults(w: CodingWorld, workspace: WorkspaceId, shared: boolean, m
 
 /** The sessions right below `parent`, as the server: whether each is Private. */
 async function sessions(w: CodingWorld, parent: WorkspaceId): Promise<readonly (boolean | undefined)[]> {
-	const rows = await w.store(async (store, ctx) => (await store.workspaces.children.page({ parent }, 20, ctx)).items);
+	const rows = await w.store(async (store, ctx) => await store.children(parent, ctx));
 	return Promise.all(
-		rows.map(
-			async ({ workspace }) =>
-				(await w.store(async (store, ctx) => (await store.workspaces.one.page({ workspace }, 1, ctx)).items))[0]
-					?.private,
-		),
+		rows.map(async ({ workspace }) => (await w.store((store, ctx) => store.workspace(workspace, ctx)))?.private),
 	);
 }
 
@@ -61,10 +55,7 @@ describe("the start screen's session", { skip: BROWSER_SKIP }, () => {
 				);
 				const plain = (name: string, parent: WorkspaceId) =>
 					w.store((store, ctx) =>
-						store.makeWorkspace(
-							{ kind: ids.kind("pi.things.plain"), workspace: parent, name, input: {}, by: BY },
-							ctx,
-						),
+						store.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, ctx),
 					);
 				const mid = await plain("Mid", w.p3);
 				const nested = await plain("Nested", mid);

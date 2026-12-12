@@ -1,8 +1,8 @@
-// The harness plugin's shared names (target §9; promised by `/v1`): how a conversation is named outside Durable, where
-// one works and which model it runs, as the agent thing, the sessions plugin and the harness exchange them; and who
-// sent an input (target §6): the entry every input is placed as, its author, the sender block the model reads first,
-// and the mentions it carries (their words in the said text, the blocks their expansions added). Data only;
-// browser-safe (Durable's types only, nothing of Durable loads).
+// The harness plugin's contract (`@earendil-works/p4/v1/harness`, target §9): how a conversation is named outside
+// Durable, where one works and which model it runs, as the agent thing, the sessions plugin and the harness exchange
+// them; and who sent an input (target §6): the entry every input is placed as, its author, the sender block the model
+// reads first, and the mentions it carries (their words in the said text, the blocks their expansions added). Data
+// only; browser-safe (Durable's types only, nothing of Durable loads).
 
 import {
 	arr,
@@ -10,21 +10,25 @@ import {
 	FolderPath,
 	int,
 	lit,
-	type MachineId,
-	type MentionTypeName,
-	type ModelId,
 	obj,
 	oneOf,
+	opt,
 	PersonId,
-	type ProviderId,
 	SessionId,
 	type Static,
 	str,
 	union,
 	unknown,
 } from "@earendil-works/p4/v1";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
+import type { MentionTypeName } from "@earendil-works/p4/v1/mentions";
+import type { ModelId, ProviderId } from "@earendil-works/p4/v1/providers";
 import type { ConversationId, InputEntry, UserInput } from "@earendil-works/pi-durable";
+import { senderText } from "./own.ts";
 import { harnessPlugin } from "./plugin.ts";
+
+// The plugin's message catalog, for translations (`translations-de`).
+export { messages } from "./messages.ts";
 
 /** Durable's `ConversationId` as decimal text: a conversation's one spelling outside Durable (as on main). */
 export const ConversationKey = str<ConversationKey>({ max: 20, pattern: "^[1-9][0-9]*$" });
@@ -46,8 +50,15 @@ export function conversationId(key: ConversationKey): ConversationId {
 	return Number(key) as ConversationId;
 }
 
-/** The session's main conversation: Durable's root (`ROOT_CONVERSATION_ID`, always 1). */
-export const MAIN_CONVERSATION = conversationKey(1 as ConversationId);
+/**
+ * A conversation's tools allowlist (a subagent's, set by the main agent only): direct tool names (`read`, `bash`) and
+ * code-mode namespaces (`pi__notes__notes`); `[]`: no tools but `subagent`, which every subagent keeps. `null` on a
+ * setting: none of its own, everything the main agent has.
+ */
+export const ToolsAllowlist = arr(str({ min: 1, max: 200 }));
+
+/** A conversation's tools allowlist (see `ToolsAllowlist`). */
+export type ToolsAllowlist = Static<typeof ToolsAllowlist>;
 
 /**
  * Where a conversation works: a machine (its thing's id) and a full folder path on it (POSIX: starting with `/`), so
@@ -85,14 +96,23 @@ export const INPUT_ENTRY = harnessPlugin.id("input");
 
 /**
  * Who sent an input, by what renders at once and the id for later lookups: a person (their id, and their name when
- * they sent it); another session's agent (its session, and the session's name then); a subagent's report to the
- * conversation that wrote to it (its conversation, its name when it reported, and whether the message to it was
- * answered or failed). Written by trusted code from who called, never from what a page says.
+ * they sent it); another session's agent (its session, and the session's name then); a subagent's report to the main
+ * conversation (its conversation, its name when it reported, and how the run it reports ended: answered, failed, or
+ * stopped by a person); an agent of this session writing to another (its conversation and its name: the main agent's
+ * message to a subagent, `main` set as it was the main conversation when it wrote; a subagent's to the main agent or a
+ * sibling). Written by trusted code from who called, never
+ * from what a page says. Stored in entries (never migrated): a kind or an outcome may only be added.
  */
 export const InputAuthor = union([
 	obj({ kind: lit("person"), person: PersonId, name: str() }),
 	obj({ kind: lit("agent"), session: SessionId, name: str() }),
-	obj({ kind: lit("subagent"), conversation: ConversationKey, name: str(), outcome: oneOf("answered", "failed") }),
+	obj({
+		kind: lit("subagent"),
+		conversation: ConversationKey,
+		name: str(),
+		outcome: oneOf("answered", "failed", "stopped"),
+	}),
+	obj({ kind: lit("conversation"), conversation: ConversationKey, name: str(), main: opt(lit(true)) }),
 ]);
 
 /** Who sent an input (see `InputAuthor`). */
@@ -104,8 +124,8 @@ export type InputAuthor = Static<typeof InputAuthor>;
  * `SentMention` and `ExpandedMention` build on.
  */
 const PLACED_FIELDS = {
-	// `MentionTypeName`'s bounds, repeated: `/v1` loads this module before the mentions plugin's contract, which
-	// imports `ConversationKey` from here, so its schema is not made yet when this one is.
+	// `MentionTypeName`'s bounds, repeated: the mentions contract imports this one (`ConversationKey`), so this one
+	// can't import its schema.
 	type: str<MentionTypeName>({ min: 1, max: 200 }),
 	subject: unknown(),
 	label: str(),
@@ -136,7 +156,7 @@ export const SentMention = obj({ ...PLACED_FIELDS, blocks: int({ min: 0 }), outc
 export type SentMention = Static<typeof SentMention>;
 
 /** An input entry's data. Later fields come beside `author`, optional, so entries written before them stay valid. */
-export type InputData = { readonly author: InputAuthor; readonly mentions?: readonly SentMention[] };
+type InputData = { readonly author: InputAuthor; readonly mentions?: readonly SentMention[] };
 
 /**
  * A mention with its expansion (what `Expansion` answers, the harness places): what the input stores of it (its block
@@ -151,6 +171,15 @@ export const ExpandedMention = obj({
 
 /** A mention with its expansion (see `ExpandedMention`). */
 export type ExpandedMention = Static<typeof ExpandedMention>;
+
+/**
+ * A send as the harness places it (what `Expansion` answers): its said text, which a rewrite at send may have replaced
+ * (a prompt template filled in), and every mention with its expansion, at its place in that text.
+ */
+export const ExpandedInput = obj({ text: str(), mentions: arr(ExpandedMention) });
+
+/** A send as the harness places it (see `ExpandedInput`). */
+export type ExpandedInput = Static<typeof ExpandedInput>;
 
 /**
  * An input by `author` as Durable takes it: the model's user message (the sender block, then `said`, then each
@@ -178,45 +207,6 @@ export function inputDraft(
 		// it is; TypeScript can't see `unknown` subjects or readonly arrays as JSON.
 		entry: { kind: INPUT_ENTRY, data: data as unknown as InputEntry["data"] },
 	};
-}
-
-/**
- * The sender block the model reads first (`<sender kind="person" person="p1" name="Anna"/>`), its attributes in a fixed
- * order per kind (the same author is the same text, for the prompt cache) and every value escaped: names are chosen by
- * people. The system prompt's `senders` section says how to read it; nothing reads it back.
- */
-export function senderText(author: InputAuthor): string {
-	switch (author.kind) {
-		case "person":
-			return block([
-				["kind", "person"],
-				["person", author.person],
-				["name", author.name],
-			]);
-		case "agent":
-			return block([
-				["kind", "agent"],
-				["session", author.session],
-				["name", author.name],
-			]);
-		case "subagent":
-			return block([
-				["kind", "subagent"],
-				["conversation", author.conversation],
-				["name", author.name],
-				["outcome", author.outcome],
-			]);
-	}
-}
-
-/** A sender block of `attributes`, each value escaped. */
-function block(attributes: readonly (readonly [string, string])[]): string {
-	return `<sender ${attributes.map(([name, value]) => `${name}="${escapeAttribute(value)}"`).join(" ")}/>`;
-}
-
-/** `value` safe inside a double-quoted attribute: no `&`, `"`, `<` or `>` of its own. */
-function escapeAttribute(value: string): string {
-	return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 /**

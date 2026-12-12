@@ -80,3 +80,13 @@
 .status:empty {
 	display: none;
 }
+
+/* "Edit where it lives ›" under a thing from above's lines: quiet, at the rows' start. */
+.whereItLives {
+	align-self: flex-start;
+}
+
+/* The way up ("‹ Webshop Settings", settings-up.tsx): at the face's top, at the start. */
+.up {
+	align-self: flex-start;
+}

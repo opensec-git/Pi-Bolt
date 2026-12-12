@@ -1,12 +1,12 @@
 // The Radius target end to end, against a real Radius (its gateway, the account's Durable Object and R2): a Pi on
 // p4's real server, signed in to Radius through the radius-access test plugin, backs up two sessions and a third it
 // then deletes to the owner's account; Radius lists each with its slots (stamped with this Pi's device), the deleted
-// one marked deleted, and the server store's history published. The restore of that device into a new data directory
+// one gone, and the server store's history published. The restore of that device into a new data directory
 // gives the two sessions (the deleted one not), and a server started there goes on uploading one of them in the same
 // history, its new slot stamped with the new Pi's device. The account may hold other Pis' sessions: the restore names
 // this one's device.
 //
-// Run by hand, against an account whose backups may keep test sessions (Radius cannot delete them yet, ERNDL-1616):
+// Run by hand, against an account whose backups keep its test sessions (their server stores stay):
 //   P4_RADIUS_E2E_KEY_FILE=<a file holding an API key with the `personal` scope> \
 //   P4_RADIUS_E2E_ORGANIZATION=<its organization's id> [P4_RADIUS_E2E_GATEWAY=https://radius.pi.dev] \
 //   node --conditions=source --disable-warning=ExperimentalWarning --test plugins/backup/test/radius-e2e.test.ts
@@ -19,20 +19,19 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	BackupKind,
 	BACKGROUND_CONTEXT as context,
 	type P4Principal,
 	type SessionId,
-	SessionWorkspace,
 	sessionOf,
 	type WithTicks,
 	withTicks,
 } from "@earendil-works/p4/v1";
 import { makeWorkspace, NodeExecutionEnv, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
-import { ids, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { ids, owner as machineOwner, type TestServer, testServer, thingsStore } from "@earendil-works/p4/v1/testing";
 import { BackupProbe } from "../../../test/plugins/backup-probe/contract.ts";
 import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
+import { BackupKind } from "../contract.ts";
 import { BackupDevice } from "../device.ts";
 import { RadiusSyncRemote } from "../radius-remote.ts";
 import { restorePi } from "../restore.ts";
@@ -62,7 +61,7 @@ async function asOwner<T>(
 	t: TestServer,
 	fn: (backup: WithTicks<typeof BackupKind.contract, ["manage"]>) => Promise<T>,
 ): Promise<T> {
-	const { person, name } = await (await t.host.get(ThingsStore, {}, context)).machineOwner({}, context);
+	const { person, name } = await machineOwner(t, context);
 	const owner: P4Principal = { kind: "person", person, name };
 	const client = await t.client(owner, context);
 	try {
@@ -129,10 +128,10 @@ describe("the Radius target", { skip: KEY_FILE === undefined || ORGANIZATION ===
 				sessions.push(session);
 			}
 			const [one, two, gone] = sessions as [SessionId, SessionId, SessionId];
-			await (await first.host.get(ThingsStore, {}, context)).removeWorkspace({ workspace: gone }, context);
+			await (await thingsStore(first.host, context)).removeWorkspace({ workspace: gone }, context);
 			await eventually(
-				() => radius.getMeta(gone, context),
-				(meta) => meta?.deleted === true,
+				() => radius.list(gone, context),
+				(listing) => listing.batches.length === 0,
 			);
 			// The server store up to date, its deletion of "gone" included: its bookmark at its latest commit.
 			const serverStore = (await first.host.registry(ServerRuntime, context)).value.store;

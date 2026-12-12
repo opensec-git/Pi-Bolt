@@ -1,12 +1,12 @@
-// The layout plugin's contract for web facets (target §18, §21, "The pane grid"): the pane layout every view places
-// (`PaneLayout`: its panes, and a tree of splits and tab groups the host keeps as JSON), what a host does with that
-// tree itself (plain data and pure functions: make one, open, activate, move, split or close panes, keep only known
-// ones, read one back from storage), how a component outside a layout starts a drag a layout may accept (`startPaneDrag`), and each
-// grid's storage, per person, device and host (`useStoredGrid`). Dragging and resizing are the component's; which panes
-// close, and what the history does then, is the host's (`onClose`). `/v1/web` re-exports this file.
+// The layout plugin's contract for web facets (`@earendil-works/p4/v1/web/layout`, target §18, §21, "The pane grid"):
+// the pane layout every view places (`PaneLayout`: its panes, and a tree of splits and tab groups the host keeps as
+// JSON), what a host does with that tree itself (plain data and pure functions: make one, open, activate, move, split
+// or close panes, keep only known ones, read one back from storage), how a component outside a layout starts a drag a
+// layout may accept (`startPaneDrag`), and each grid's storage, per person, device and host (`useStoredGrid`). Dragging
+// and resizing are the component's; which panes close, and what the history does then, is the host's (`onClose`).
 
 import { plugin } from "@earendil-works/p4/v1/web";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { PaneDrop } from "./pane-drag.ts";
 import type { PaneEdge, PaneGroupId, PaneId, PaneNode } from "./tree.ts";
 
@@ -14,6 +14,8 @@ import type { PaneEdge, PaneGroupId, PaneId, PaneNode } from "./tree.ts";
 const layoutWeb = plugin("pi.layout");
 
 export { type StoredGrid, useStoredGrid } from "./grid-store.ts";
+// The plugin's message catalog, for translations (`translations-de`).
+export { messages } from "./messages.ts";
 export { type PaneDrop, startPaneDrag } from "./pane-drag.ts";
 export {
 	activatePane,
@@ -21,7 +23,6 @@ export {
 	groupOf,
 	groupsOf,
 	keepPanes,
-	movePane,
 	openPane,
 	type PaneEdge,
 	type PaneGroup,
@@ -32,18 +33,19 @@ export {
 	panesOf,
 	paneTree,
 	parsePaneTree,
-	sameTree,
 	splitPane,
 } from "./tree.ts";
 
 /**
- * A pane: its id (as the tree names it), its tab's title, whether the person may close it, a header row of its own
- * under its tab (a view's controls; on a phone, under the chips), whether it is new to the person (`unseen`: a dot on
- * its tab, bar or chip until the host clears it), and its content.
+ * A pane: its id (as the tree names it), its tab's title and icon (`Icon`, before the title on its tab and on the
+ * drag's ghost; none: the title alone), whether the person may close it, a header row of its own under its tab (a
+ * view's controls; on a phone, under the chips), whether it is new to the person (`unseen`: a dot on its tab or chip
+ * until the host clears it), and its content.
  */
 export type Pane = {
 	readonly pane: PaneId;
 	readonly title: string;
+	readonly Icon?: ComponentType;
 	readonly closable: boolean;
 	readonly unseen?: boolean;
 	readonly header?: ReactNode;

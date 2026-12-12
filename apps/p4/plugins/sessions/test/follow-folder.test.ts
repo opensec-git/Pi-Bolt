@@ -9,21 +9,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
-	MAIN_CONVERSATION,
-	type MachineId,
-	MachineV1,
 	type SessionId,
 	sessionOf,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { type MachineId, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, ids } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, ids, type PageWorld, pageWorld, ROOT_CONVERSATION, within } from "@earendil-works/p4/v1/testing";
 import { EditBox } from "../../../test/plugins/box-machine/contract.ts";
-import { eventually, within } from "../../../test/until.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { type PageWorld, pageWorld } from "../../things/test/page-world.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { eventually } from "../../../test/until.ts";
 import { SessionDefaultsKind, SessionWorkspace } from "../contract.ts";
 import { AgentStore } from "../store.ts";
 
@@ -49,7 +45,7 @@ async function locations(w: PageWorld, session: SessionId) {
 	const store = await w.page.server.host.get(AgentStore, {}, context);
 	const row = (await store.agents.ofSession.page({ session }, 1, context)).items[0]!;
 	const main = (await store.settings.ofAgentThing.page({ agentThing: row.agentThing }, 10, context)).items.find(
-		({ conversation }) => conversation === MAIN_CONVERSATION,
+		({ conversation }) => conversation === ROOT_CONVERSATION,
 	);
 	return { agentThing: row.agentThing, location: row.location, main: main?.location };
 }
@@ -102,9 +98,7 @@ describe("the folder option", { skip: BROWSER_SKIP }, () => {
 			await w.hide({ kind: "thing", thing: machine }, c);
 			await w.page.browser.click("[data-things-move-confirm]");
 			await w.shows("[data-error-line]");
-			const parent = await w.store(
-				async (store, ctx) => (await store.workspaces.one.page({ workspace: session }, 1, ctx)).items[0]?.parent,
-			);
+			const parent = await w.store(async (store, ctx) => (await store.workspace(session, ctx))?.parent);
 			assert.equal(parent, c);
 			assert.deepEqual((await locations(w, session)).location, location);
 		} finally {
@@ -195,7 +189,7 @@ describe("the folder option, the main conversation", { skip: BROWSER_SKIP }, () 
 			const store = await w.page.server.host.get(AgentStore, {}, context);
 			await store.moveLocation({ agentThing, location: { machine, folder: ids.folder("/srv/b") } }, context);
 			await store.moveLocation(
-				{ agentThing, conversation: MAIN_CONVERSATION, location: { machine, folder: ids.folder("/old") } },
+				{ agentThing, conversation: ROOT_CONVERSATION, location: { machine, folder: ids.folder("/old") } },
 				context,
 			);
 			await w.probe("dialog", { w: a, ws: session, kind: SessionWorkspace.name, to: b });

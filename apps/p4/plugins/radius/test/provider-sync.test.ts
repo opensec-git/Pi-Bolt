@@ -6,10 +6,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, sourceKey, type ThingId, until, withTicks } from "@earendil-works/p4/v1";
-import { RadiusAccess } from "@earendil-works/p4/v1/server";
-import { person } from "@earendil-works/p4/v1/testing";
-import { eventually, within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
+import { person, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { eventually } from "../../../test/until.ts";
+import { RadiusAccess } from "../contract.server.ts";
 import { RadiusModelProvider } from "../contract.ts";
 import { ProviderSync } from "../provider-sync.ts";
 import { type RadiusWorld, radiusWorld } from "./radius-world.ts";
@@ -31,8 +30,8 @@ type Provider = { readonly thing: ThingId; readonly name: string };
 
 /** The Radius model providers living in Pi. */
 async function providers(): Promise<readonly Provider[]> {
-	const store = await w.t.host.get(ThingsStore, {}, context);
-	const here = (await store.places.here.page({ workspace: w.pi }, 1000, context)).items;
+	const store = await thingsStore(w.t.host, context);
+	const here = await store.placesIn(w.pi, context);
 	return here.filter((place) => place.kind === RadiusModelProvider.name).map(({ thing, name }) => ({ thing, name }));
 }
 
@@ -72,8 +71,8 @@ describe("the Radius model provider kept in Pi", () => {
 		const [made] = await providersUntil((now) => now.length === 1);
 		assert.equal(made?.name, "Radius models");
 		const row = await w.t.host.root(async (ctx) => {
-			const store = await ctx.get(ThingsStore, {});
-			return (await store.things.one.page({ thing: made!.thing }, 1, ctx)).items[0];
+			const store = await thingsStore(w.t.host, ctx);
+			return await store.thing(made!.thing, ctx);
 		}, context);
 		assert.equal(sourceKey(row!.madeBy), sourceKey({ kind: "person", person: w.owner.person }), "made by the owner");
 		await settle();

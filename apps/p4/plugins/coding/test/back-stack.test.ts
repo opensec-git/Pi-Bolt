@@ -4,25 +4,24 @@
 // none, and no two entries in a row show the same screen. The cases: + New → a place of a kind opening with another app
 // → Make opens it there in one step, Back returns to the coding app with the sheet closed, its row opens it there again
 // and its ⋯ "Open in Coding" shows it in the coding app once; a row of the screen shown makes no entry; a thing's or a
-// place's `/settings` address shows in the coding app in place; deleting the place one is on goes up to its parent in
-// place, Back returning to where one was before (also when that was the parent: no second entry of it); a place
-// archived or removed by someone else while shown goes up the same way, past every place archived with it; a
-// session's side view toggled on and off, or a view's × on a phone, leaves no entry to Back through. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// place's `/settings` address shows in the coding app in place; a thing from above's "Edit where it lives" opens its
+// Settings in the coding app at its place in one step; deleting the place one is on goes up to its parent in place,
+// Back returning to where one was before (also when that was the parent: no second entry of it); a place archived or
+// removed by someone else while shown goes up the same way, past every place archived with it; a session's side view
+// toggled on and off, or a view's × on a phone, leaves no entry to Back through. Skipped without `P4_BROWSER_TESTS=1`
+// and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	CodingToolsKind,
-	BACKGROUND_CONTEXT as context,
-	NotesKind,
-	Plain,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type WorkspaceId } from "@earendil-works/p4/v1";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, Things } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, DESKTOP, PHONE, type Viewport } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, DESKTOP, PHONE, Place, type Viewport } from "@earendil-works/p4/v1/testing";
+import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
+import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
+import { pathTo } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { pathTo } from "../../things/test/test-app-page.ts";
-import { BY, type CodingWorld, codingWorld } from "./world.ts";
 
 /** The page's address now: its path and query. */
 const HERE = "location.pathname + location.search";
@@ -84,10 +83,10 @@ async function menu(w: CodingWorld, viewport: Viewport, row: string, item: strin
 	await w.page.browser.click(`[data-coding-action='${item}']`);
 }
 
-/** A plain place `name` made in `parent` by the world's maker. */
+/** A place `name` made in `parent` by the world's maker. */
 function place(w: CodingWorld, parent: WorkspaceId, name: string): Promise<WorkspaceId> {
 	return w.store((store, ctx) =>
-		store.makeWorkspace({ kind: Plain.name, workspace: parent, name, input: {}, by: BY }, ctx),
+		store.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, ctx),
 	);
 }
 
@@ -205,9 +204,8 @@ describe("the coding app's back stack", { skip: BROWSER_SKIP }, () => {
 			try {
 				const { browser } = w.page;
 				const tools = await w.store(async (store, ctx) => {
-					const rows = (await store.places.here.page({ workspace: w.pi }, 100, ctx)).items;
-					const things = (await store.things.ofIds.page({ things: rows.map((row) => row.thing) }, 100, ctx)).items;
-					return things.find((row) => row.kind === CodingToolsKind.name)!.thing;
+					const rows = await store.placesIn(w.pi, ctx);
+					return rows.find((row) => row.kind === CodingToolsKind.name)!.thing;
 				});
 				await w.page.open(pathTo([w.pi, w.p3], "/settings"));
 				const loaded = await index(w);
@@ -217,6 +215,33 @@ describe("the coding app's back stack", { skip: BROWSER_SKIP }, () => {
 				await w.page.open(pathTo([w.pi], `/t/${tools}/settings`));
 				await at(w, pathTo([w.pi], `/t/${tools}/-/~settings?app=pi.coding.app`));
 				await browser.wait(shows("[data-coding-app] [data-coding-hosted-settings]"));
+				clean(w);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it(`a thing from above's "Edit where it lives" opens its Settings in the coding app where it lives, Back returning (${form})`, async () => {
+			const w = await world(viewport);
+			try {
+				const { browser } = w.page;
+				const tools = await w.store(async (store, ctx) => {
+					const rows = await store.placesIn(w.pi, ctx);
+					return rows.find((row) => row.kind === CodingToolsKind.name)!.thing;
+				});
+				const above = pathTo([w.pi, w.p3], `/t/${tools}/-/~settings?app=pi.coding.app`);
+				await w.page.open(above);
+				await browser.wait(shows("[data-coding-app] [data-things-thing-settings='above']:not([data-drawing])"));
+				const before = await index(w);
+				await browser.settled("[data-things-where-it-lives]");
+				await browser.click("[data-things-where-it-lives]");
+				await at(w, pathTo([w.pi], `/t/${tools}/-/~settings?app=pi.coding.app`));
+				await browser.wait(shows("[data-coding-app] [data-things-thing-settings='here']"));
+				assert.equal(await index(w), before + 1, "one step");
+				await browser.back();
+				await at(w, above);
+				await landed(w, before);
+				await browser.wait(shows("[data-coding-app] [data-things-thing-settings='above']"));
 				clean(w);
 			} finally {
 				await w.close();

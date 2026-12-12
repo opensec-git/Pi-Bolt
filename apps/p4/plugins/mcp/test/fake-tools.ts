@@ -1,12 +1,13 @@
 // The fake MCP server the mcp plugin's tests connect to, its answers only: `respond` answers one JSON-RPC message the
 // way a server of protocol 2025-06-18 does, with the tools it lists (`echo` at first). `echo` answers its `text`;
-// `where` answers the folder the server runs in; `grow` lists a tool more (`grown`), and the server then says its tools
+// `where` answers the folder the server runs in; `variable` answers the environment variable its `text` names (`""`:
+// unset); `grow` lists a tool more (`grown`), and the server then says its tools
 // changed; `quit` answers, then the program ends. A server without tools (`withoutTools`) offers no tools capability
 // and refuses `tools/list`, as a server of prompts or resources only does. The HTTP server (`http-server.ts`) and the
 // program (`stdio-server.ts`) carry the answers.
 
 /** A tool the fake server lists. */
-type FakeTool = { readonly name: string; readonly description: string; readonly inputSchema: object };
+export type FakeTool = { readonly name: string; readonly description: string; readonly inputSchema: object };
 
 /** The fake server's tools, changed by `grow`, and whether it offers none at all. */
 export type FakeState = { tools: readonly FakeTool[]; readonly withoutTools?: true };
@@ -50,6 +51,10 @@ export function respond(
 					return { reply: ok({ content: [{ type: "text", text: String(message.params.arguments?.text) }] }) };
 				case "where":
 					return { reply: ok({ content: [{ type: "text", text: process.cwd() }] }) };
+				case "variable": {
+					const value = process.env[String(message.params.arguments?.text)] ?? "";
+					return { reply: ok({ content: [{ type: "text", text: value }] }) };
+				}
 				case "grow":
 					state.tools = [
 						...state.tools,

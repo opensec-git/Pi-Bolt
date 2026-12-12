@@ -81,6 +81,8 @@ Paths are relative to the package root. Arrays accept glob patterns and exclusio
 
 The `pi-package` keyword makes an npm package eligible for discovery in the [Pi package gallery](https://pi.dev/packages). Optional `pi.image` and `pi.video` fields add gallery previews.
 
+A package whose extensions never change the conversation's message objects declares `"messages": "read-only"` in its `pi` object. Pi then keeps its request cache on and does not copy the conversation for the package's `context` handlers; see [Read-only Messages](extensions.md#read-only-messages).
+
 ## Show a changelog
 
 After a package update, Pi can show what changed. On the next fresh launch, Pi reads the package changelog and shows entries newer than the last seen version under "Extension Updates", the same way it shows its own changelog. The first time Pi sees a package, it records the version without showing anything.

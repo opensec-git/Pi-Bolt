@@ -12,8 +12,11 @@ rpath); without libsystem/ dyld loads /usr/lib/libSystem.B.dylib as it would hav
 twice, so the first library that has a name is the one libSystem would have taken it from.
 
 Checked before it is kept: a program that imports the same symbols from libSystem binds each to the same address with
-libsystem/ as without it, also with the fallback libraries in place of the system's. Otherwise libsystem/ is removed (the
-start is then as before) and the build goes on.
+libsystem/ as without it, also with the fallback libraries in place of the system's, and dyld loads it from libsystem/.
+Otherwise libsystem/ is removed and the build fails: a build without it starts with ~17 M more instructions, which nothing
+else would show (a check that compared the temporary folder's path as given with the path dyld printed, which differ when
+the folder is reached through a symbolic link, once let builds go out without it). A runtime that loads libSystem from
+/usr/lib (older than the shim) gets none, and the build goes on.
 Usage: darwin_libsystem.py DIR   (DIR holds pi-bin)"""
 import os
 import shutil
@@ -63,6 +66,22 @@ def build(target):
             "-Wl,-rpath,/usr/lib/system", "-Wl,-rpath,@loader_path/fallback")
 
 
+def loaded_libraries(executable):
+    """The libraries dyld loads for `executable`, symbolic links resolved. DYLD_PRINT_LIBRARIES prints a line for each,
+    "dyld[pid]: <uuid> path" (without the uuid on older systems)."""
+    printed = subprocess.run([str(executable)], capture_output=True, text=True,
+                             env={**os.environ, "DYLD_PRINT_LIBRARIES": "1"}).stderr
+    loaded = set()
+    for line in printed.splitlines():
+        if not line.startswith("dyld[") or ": " not in line:
+            continue
+        library = line.split(": ", 1)[1]
+        if library.startswith("<") and "> " in library:
+            library = library.split("> ", 1)[1]
+        loaded.add(Path(os.path.realpath(library)))
+    return loaded
+
+
 def check(executable, target):
     """Every libSystem import of `executable` binds to the same address with `target` as without it."""
     # (The name is the word before "(from libSystem)": Xcode 16's dyld_info prints no index before it.)
@@ -71,7 +90,8 @@ def check(executable, target):
     if len(imports) < 100:
         raise RuntimeError(f"only {len(imports)} imports from libSystem: not the runtime this was made for")
     with tempfile.TemporaryDirectory() as temp:
-        temp = Path(temp)
+        # (Resolved: dyld prints the paths it loads with symbolic links resolved, TMPDIR may have one: /var is /private/var.)
+        temp = Path(temp).resolve()
         source = temp / "probe.c"
         lines = ['#include <stdio.h>']
         lines += [f'extern char s{i} __asm__("{name}");' for i, name in enumerate(imports)]
@@ -88,8 +108,7 @@ def check(executable, target):
         expected = run(str(plain))
         if run(str(through)) != expected:
             raise RuntimeError("an import binds elsewhere through libsystem/")
-        loaded = subprocess.run([str(through)], capture_output=True, text=True, env={**os.environ, "DYLD_PRINT_LIBRARIES": "1"}).stderr
-        if str(temp / "libsystem" / "libSystem.B.dylib") not in loaded:
+        if temp / "libsystem" / "libSystem.B.dylib" not in loaded_libraries(through):
             raise RuntimeError("dyld did not load libsystem/libSystem.B.dylib")
         # The fallback libraries, as on a system without these: the first rpath leads nowhere.
         shim = temp / "libsystem" / "libSystem.B.dylib"
@@ -112,16 +131,18 @@ def main():
     libraries, rpaths = dependents(executable)
     if "@rpath/libSystem.B.dylib" not in libraries or rpaths[:1] != [RPATH]:
         print("libsystem: pi-bin loads libSystem from /usr/lib (an older runtime): none made", file=sys.stderr)
-        return
+        return 0
     try:
         build(target)
         count = check(executable, target)
     except (subprocess.CalledProcessError, RuntimeError, OSError) as error:
         shutil.rmtree(target, ignore_errors=True)
         detail = getattr(error, "stderr", None) or error
-        print(f"libsystem: none made, pi-bin binds through /usr/lib/libSystem.B.dylib as before ({detail})", file=sys.stderr)
-        return
+        print(f"libsystem: none made ({detail}); pi-bin would start with ~17 M more instructions without it", file=sys.stderr)
+        return 1
     print(f"libsystem: {count} imports bind to the same addresses through it")
+    return 0
 
 
-main()
+if __name__ == "__main__":
+    sys.exit(main())

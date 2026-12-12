@@ -11,30 +11,19 @@ import {
 	type Context,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	MAIN_CONVERSATION,
-	type ModelId,
-	type ProviderId,
 	until,
 	type WorkspaceId,
 	withCancel,
 } from "@earendil-works/p4/v1";
-import { ModelDefinitions } from "@earendil-works/p4/v1/server";
-import { testModelProvider } from "@earendil-works/p4/v1/testing";
-import {
-	type HeldThing,
-	interfaceSlot,
-	ModelProviderCode,
-	type OpenHarness,
-	ROOT_CONVERSATION_ID,
-	type SessionSettings,
-	thingHarness,
-} from "@earendil-works/p4/v1/worker";
-import { FAUX_MODELS, FauxModelProvider } from "../../../src/api/v1/faux-model-provider/contract.ts";
-import fauxServer from "../../../src/api/v1/faux-model-provider/server.ts";
-import { scripted } from "../../../src/api/v1/faux-model-provider/worker.ts";
-import { within } from "../../../test/until.ts";
-import { SENDER } from "../../harness/test/world.ts";
-import { ModelProviderV1 } from "../contract.ts";
+import { ids, ROOT_CONVERSATION, testModelProvider, within } from "@earendil-works/p4/v1/testing";
+import { ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
+import type { KnownSettings, OpenHarness } from "@earendil-works/p4/v1/worker/harness";
+import { type HeldThing, interfaceSlot, thingHarness } from "@earendil-works/p4/v1/worker/harness";
+import { FAUX_MODELS, FauxModelProvider, fauxServer, scripted } from "../../../test/faux-model-provider.ts";
+import { SENDER } from "../../../test/harness-world.ts";
+import { ModelDefinitions } from "../contract.server.ts";
+import { type ModelId, ModelProviderV1, type ProviderId } from "../contract.ts";
+import { ModelProviderCode } from "../contract.worker.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 import { type WorkerWorld, workerWorld } from "./worker-world.ts";
@@ -83,11 +72,13 @@ const listed = (things: readonly HeldThing[]) =>
 	]);
 
 /** Settings choosing `model` of `provider`. */
-const choosing = (provider: ProviderId, model: ModelId): SessionSettings => ({
+const choosing = (provider: ProviderId, model: ModelId): KnownSettings => ({
 	model: { provider, model, thinking: "off" },
 	location: null,
 	conversations: new Map(),
+	known: true,
 	ended: false,
+	main: ids.conversation("1"),
 });
 
 /** Submits `text` to the main conversation and waits for it to settle: its status. */
@@ -128,7 +119,7 @@ describe("the providers on the real harness", () => {
 		worker.settle({
 			...choosing(one, own.model("faux-1")),
 			conversations: new Map([
-				[MAIN_CONVERSATION, { model: { provider: two, model: own.model("faux-thinking"), thinking: "low" } }],
+				[ROOT_CONVERSATION, { model: { provider: two, model: own.model("faux-thinking"), thinking: "low" } }],
 			]),
 		});
 		assert.equal(await submitted(harness, "second", "r2"), "done");
@@ -177,7 +168,7 @@ describe("the providers on the real harness", () => {
 			worker.settle({
 				...choosing(thing, own.model("faux-1")),
 				conversations: new Map([
-					[MAIN_CONVERSATION, { model: { provider: thing, model: own.model("faux-thinking"), thinking: "low" } }],
+					[ROOT_CONVERSATION, { model: { provider: thing, model: own.model("faux-thinking"), thinking: "low" } }],
 				]),
 			});
 			await began.promise;
@@ -287,7 +278,7 @@ describe("the providers on the real harness", () => {
 			worker.settle({
 				...choosing(thing, own.model("faux-1")),
 				conversations: new Map([
-					[MAIN_CONVERSATION, { model: { provider: thing, model: own.model("faux-thinking"), thinking: "low" } }],
+					[ROOT_CONVERSATION, { model: { provider: thing, model: own.model("faux-thinking"), thinking: "low" } }],
 				]),
 			});
 			await began.promise;

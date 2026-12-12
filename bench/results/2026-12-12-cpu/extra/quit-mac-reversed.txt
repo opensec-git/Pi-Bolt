@@ -1,0 +1,4 @@
+cpu2 {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 92.6, "cpu_settled_ms": 92.9, "instr_settled_m": 589.7, "quit_ms": 711.7, "exit_status": 0, "quit_cpu_ms": 629.9, "quit_instr_m": 6061.5, "quit_cycles_m": 1464.6}
+base {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 104.8, "cpu_settled_ms": 104.4, "instr_settled_m": 592.8, "quit_ms": 774.2, "exit_status": 0, "quit_cpu_ms": 637.4, "quit_instr_m": 6064.8, "quit_cycles_m": 1547.2}
+cpu2 {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 61.1, "cpu_settled_ms": 76.6, "instr_settled_m": 478.0, "quit_ms": 736.3, "exit_status": 0, "quit_cpu_ms": 643.0, "quit_instr_m": 6054.1, "quit_cycles_m": 1518.3}
+base {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 54.1, "cpu_settled_ms": 66.8, "instr_settled_m": 473.4, "quit_ms": 667.6, "exit_status": 0, "quit_cpu_ms": 558.8, "quit_instr_m": 6044.2, "quit_cycles_m": 1431.6}

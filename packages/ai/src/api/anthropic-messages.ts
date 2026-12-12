@@ -30,6 +30,7 @@ import type {
 	Model,
 	ProviderEnv,
 	ProviderHeaders,
+	ProviderStreams,
 	SimpleStreamOptions,
 	StopReason,
 	StreamFunction,
@@ -37,6 +38,7 @@ import type {
 	TextContent,
 	Tool,
 	ToolResultMessage,
+	UserMessage,
 } from "../types.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
@@ -55,7 +57,7 @@ import {
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-retry.ts";
 import { cacheRequestBody } from "../utils/request-body.ts";
-import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.ts";
+import { beginRequestCache, type Checkpoint, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { iterateSseMessages } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -600,7 +602,7 @@ function recordThreadReply(
 	model: Model<"anthropic-messages">,
 	thread: NonNullable<ThreadResponse["thread"]>,
 	output: AssistantMessage,
-	isOAuth: boolean,
+	claudeCodeToolNames: boolean,
 	allowEmptySignature: boolean,
 ): void {
 	// `responseModel` is set only when a fallback model answered; the server does not store those
@@ -610,10 +612,10 @@ function recordThreadReply(
 	// (transformMessages adds placeholder results for trailing tool calls).
 	const reply = convertMessages(
 		transformMessages([output], model, normalizeToolCallId),
-		isOAuth,
+		claudeCodeToolNames,
 		undefined,
 		allowEmptySignature,
-	).messages.filter((message) => message.role === "assistant");
+	).filter((message) => message.role === "assistant");
 	thread.fingerprint.append(reply);
 	setThreadState(thread.sessionId, {
 		prefixCount: thread.fingerprint.count,
@@ -683,7 +685,16 @@ export interface AnthropicOptions extends StreamOptions {
 	 * `AnthropicVertex` that shares the same messaging API.
 	 */
 	client?: Anthropic;
+	/**
+	 * With an OAuth token (Claude Pro/Max), send tools under Claude Code's names (`bash` as `Bash`, `read` as
+	 * `Read`, ...), so the model sees those names. Tool calls in the reply are mapped back to the request's tool names.
+	 * Default: true.
+	 */
+	claudeCodeToolNames?: boolean;
 }
+
+/** Settings applied to every request of `anthropicMessagesStreams()`; a request's own options win. */
+export type AnthropicMessagesSettings = Pick<AnthropicOptions, "claudeCodeToolNames">;
 
 function mergeHeaders(...headerSources: (ProviderHeaders | undefined)[]): ProviderHeaders {
 	const merged: ProviderHeaders = {};
@@ -938,6 +949,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			const requestSignal = combineAbortSignals([options?.signal, firstEvent.signal]);
 			releaseRequestSignal = requestSignal.cleanup;
+			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
 			const requestOptions = {
 				...(requestSignal.signal ? { signal: requestSignal.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -950,6 +962,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				model.input,
 				model.reasoning,
 				isOAuth,
+				claudeCodeToolNames,
 				compat.allowEmptySignature,
 				model.compat?.supportsMidConvoEffort === true,
 			]);
@@ -1077,7 +1090,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						output.content.push({
 							type: "toolCall",
 							id: event.content_block.id,
-							name: isOAuth
+							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, currentTools)
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
@@ -1220,7 +1233,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
-			if (thread) recordThreadReply(model, thread, output, isOAuth, compat.allowEmptySignature);
+			if (thread) recordThreadReply(model, thread, output, claudeCodeToolNames, compat.allowEmptySignature);
 			if (inputTransformations && inputTransformations.length > 0) {
 				appendAssistantMessageDiagnostic(output, {
 					type: "anthropic_input_transformations",
@@ -1284,16 +1297,31 @@ function mapThinkingLevelToEffort(
 	}
 }
 
-export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (
+export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (model, context, options) =>
+	streamSimpleWith(model, context, {}, options);
+
+/** `stream` and `streamSimple` with `settings` applied to every request; a request's own options win. */
+export function anthropicMessagesStreams(settings: AnthropicMessagesSettings): ProviderStreams {
+	return {
+		stream: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: AnthropicOptions) =>
+			stream(model, context, { ...settings, ...options }),
+		streamSimple: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: SimpleStreamOptions) =>
+			streamSimpleWith(model, context, settings, options),
+	};
+}
+
+function streamSimpleWith(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
+	settings: AnthropicMessagesSettings,
 	options?: SimpleStreamOptions,
-): AssistantMessageEventStream => {
+): AssistantMessageEventStream {
 	if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
 		assertRequestAuth(model.provider, options?.apiKey, options?.headers);
 	}
 
 	const base = {
+		...settings,
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
 	} satisfies AnthropicOptions;
@@ -1324,7 +1352,7 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		options.thinkingBudgets,
 	);
 
-	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
 
 	return stream(model, context, {
 		...base,
@@ -1332,7 +1360,7 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		thinkingEnabled: true,
 		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
 	} satisfies AnthropicOptions);
-};
+}
 
 /**
  * Context size of a response from its usage iterations. After a server-tool loop the top-level usage fields are sums
@@ -1570,12 +1598,30 @@ function buildParams(
 } {
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
 	const compat = getAnthropicCompat(model);
+	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
+	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
+	const thinkingDisabled =
+		model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
+	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
+	const initialTools = initialSystemMessage?.toolsAdded ?? [];
+	const nativeToolChanges =
+		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
+	const managedProvider = effortMessages ? model.provider : undefined;
+	const drops = collectReasoningDrops(context.messages, ANTHROPIC_REASONING_DROPS, model);
+	// What converting the messages before a checkpoint's boundary reads besides them and the cache context
+	// (request-cache.ts); the leading system message is not converted with them.
+	const extras = [nativeToolChanges, managedProvider, drops];
+	const resumed = cache?.resume<undefined>(context.messages, extras);
 	const sources: (Message | undefined)[] | undefined = cache ? [] : undefined;
 	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId, cache, sources);
-	const conversationMessages = initialSystemMessage ? transformedMessages.slice(1) : transformedMessages;
-	const conversationSources = initialSystemMessage ? sources?.slice(1) : sources;
+	// When the run continues from a checkpoint, transformMessages' result starts at its boundary, after the leading
+	// system message.
+	const leading = initialSystemMessage && !resumed ? 1 : 0;
+	const conversationMessages = leading ? transformedMessages.slice(1) : transformedMessages;
+	const conversationSources = leading ? sources?.slice(1) : sources;
+	const boundary = cache?.boundaryIndex();
 	// Native tool changes keep the request-level tool list fixed and define every later tool
 	// by value in a `tool_addition` block, which also expresses same-name redefinitions.
 	// Anthropic rejects a tool list where every tool is deferred, so there must be an initial
@@ -1583,30 +1629,26 @@ function buildParams(
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] =>
 		convertTools(
 			tools,
-			isOAuthToken,
+			claudeCodeToolNames,
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
 		);
-	const initialTools = initialSystemMessage?.toolsAdded ?? [];
-	const nativeToolChanges =
-		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
-	const thinkingDisabled =
-		model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
-	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
-	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
-	const converted = convertMessages(
+	const activeEffort = options?.effort ?? "high";
+	const messages = convertMessages(
 		conversationMessages,
-		isOAuthToken,
+		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
-		effortMessages ? model.provider : undefined,
+		managedProvider,
 		nativeToolChanges ? convertToolDefinitions : undefined,
 		cache,
 		conversationSources,
-		collectReasoningDrops(context.messages, ANTHROPIC_REASONING_DROPS, model),
+		drops,
+		cache && { resumed, boundary: boundary === undefined ? undefined : boundary - leading, extras },
 	);
-	const activeEffort = options?.effort ?? "high";
+	// The effort of the reply being generated, after the messages' own.
+	if (effortMessages) messages.push({ role: "system", content: [], output_config: { effort: activeEffort } });
 	const betaFeatures = getBetaFeatures(model, context, options, {
 		isOAuthToken,
 		nativeToolChanges,
@@ -1614,7 +1656,7 @@ function buildParams(
 	});
 	const params: MessageCreateParamsStreaming = {
 		model: model.id,
-		messages: effortMessages ? insertThinkingLevelMessages(converted, activeEffort) : converted.messages,
+		messages,
 		max_tokens: options?.maxTokens ?? model.maxTokens,
 		stream: true,
 		...(betaFeatures.length > 0 ? { betas: betaFeatures } : {}),
@@ -1744,16 +1786,24 @@ function convertToolResult(msg: ToolResultMessage, content = msg.content): Conte
 	};
 }
 
-interface ConvertedAnthropicMessages {
-	messages: MessageParam[];
-	assistantLevels: Map<number, AnthropicEffort>;
+/** How convertMessages uses and makes request-cache.ts checkpoints. */
+interface AnthropicCheckpointing {
+	/**
+	 * The checkpoint the run continues from: `transformedMessages` start at its boundary. The loop carries no state but
+	 * the values themselves (system messages are never held at a boundary).
+	 */
+	resumed: Checkpoint<undefined> | undefined;
+	/** Index in `transformedMessages` at which to capture this run's checkpoint. */
+	boundary: number | undefined;
+	extras: readonly unknown[];
 }
 
 function convertMessages(
 	transformedMessages: Message[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
+	/** The provider whose replies' effort is replayed in markers before them; undefined for no markers. */
 	managedProvider?: string,
 	/** Converts tool definitions for native `tool_addition` blocks; undefined when tool changes are not native. */
 	convertToolDefinitions?: (tools: Tool[]) => BetaTool[],
@@ -1762,25 +1812,37 @@ function convertMessages(
 	sources?: (Message | undefined)[],
 	/** Thinking blocks the API removed for good, which are left out (ANTHROPIC_REASONING_DROPS). */
 	drops?: ReadonlySet<string>,
-): ConvertedAnthropicMessages {
+	checkpointing?: AnthropicCheckpointing,
+): MessageParam[] {
 	const params: MessageParam[] = [];
 	/**
-	 * Converts one unit (a message, or a run of tool results) with `convert`, which pushes what it converts to and
-	 * returns what the loop needs besides; with the cache, the values of an unchanged unit are reused.
+	 * Converts one unit (a message, or a run of tool results) from `first` to `end` with `convert`, which pushes what it
+	 * converts to; with the cache, the values of an unchanged unit are reused. The conversions are module functions given
+	 * their inputs, so a reused unit costs no closure.
 	 */
-	const unit = <M>(
+	const unit = <A, B, C>(
 		first: number,
 		end: number,
 		extra: unknown,
 		target: MessageParam[],
-		convert: (out: MessageParam[]) => M,
-	): M => {
-		if (!cache || !sources) return convert(target);
-		const unitSources = end - first === 1 ? [sources[first]] : sources.slice(first, end);
-		if (unitSources.length !== end - first || unitSources.includes(undefined)) return convert(target);
-		return cache.unit(unitSources as Message[], extra, target, convert as (out: unknown[]) => M);
+		convert: (out: unknown[], a: A, b: B, c: C) => void,
+		a: A,
+		b: B,
+		c: C,
+	): void => {
+		if (!cache || !sources) {
+			convert(target, a, b, c);
+		} else if (end - first === 1) {
+			const source = sources[first];
+			if (source === undefined) convert(target, a, b, c);
+			else cache.unitOf(source, extra, target, convert, a, b, c);
+		} else {
+			const unitSources = sources.slice(first, end);
+			if (unitSources.length !== end - first || unitSources.includes(undefined)) convert(target, a, b, c);
+			else cache.unitWith(unitSources as Message[], extra, target, convert, a, b, c);
+		}
 	};
-	const assistantLevels = new Map<number, AnthropicEffort>();
+	const assistantOptions: AnthropicAssistantConversion = { claudeCodeToolNames, allowEmptySignature, drops };
 	// Later system messages are held back and emitted directly before the next assistant
 	// message that is sent (or at the end of the transcript). Assistant messages that convert to
 	// no blocks are dropped, so holding past them keeps an update from landing before a user
@@ -1794,8 +1856,16 @@ function convertMessages(
 		pendingSystemMessages.length = 0;
 	};
 
+	const resumed = checkpointing?.resumed;
+	if (resumed) cache?.pushResumed(params);
+	const boundary = checkpointing?.boundary;
+
 	for (let i = 0; i < transformedMessages.length; i++) {
 		const msg = transformedMessages[i];
+		// No checkpoint while system messages are held: they would land after the boundary's message.
+		if (i === boundary && checkpointing && pendingSystemMessages.length === 0) {
+			cache?.capture(checkpointing.extras, params.slice(), undefined);
+		}
 
 		if (msg.role === "system") {
 			// Later system messages only reach this point when the model accepts them natively;
@@ -1811,7 +1881,10 @@ function convertMessages(
 					if (redefined.has(tool.name)) continue;
 					blocks.push({
 						type: "tool_removal",
-						tool: { type: "tool_reference", name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name },
+						tool: {
+							type: "tool_reference",
+							name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
+						},
 					});
 				}
 				for (const definition of convertToolDefinitions(added)) {
@@ -1820,38 +1893,7 @@ function convertMessages(
 			}
 			if (blocks.length > 0) pendingSystemMessages.push({ role: "system", content: blocks });
 		} else if (msg.role === "user") {
-			unit(i, i + 1, undefined, params, (out) => {
-				if (typeof msg.content === "string") {
-					if (msg.content.trim().length > 0) {
-						out.push({
-							role: "user",
-							content: sanitizeSurrogates(msg.content),
-						});
-					}
-					return;
-				}
-				const blocks: ContentBlockParam[] = msg.content.map((item) => {
-					if (item.type === "text") {
-						return {
-							type: "text",
-							text: sanitizeSurrogates(item.text),
-						};
-					} else {
-						return convertImageBlock(item);
-					}
-				});
-				const filteredBlocks = blocks.filter((b) => {
-					if (b.type === "text") {
-						return b.text.trim().length > 0;
-					}
-					return true;
-				});
-				if (filteredBlocks.length === 0) return;
-				out.push({
-					role: "user",
-					content: filteredBlocks,
-				});
-			});
+			unit(i, i + 1, undefined, params, convertAnthropicUser, msg, undefined, undefined);
 		} else if (msg.role === "assistant") {
 			// Held system messages go before the assistant message, outside its unit.
 			const held = pendingSystemMessages.length > 0;
@@ -1859,104 +1901,36 @@ function convertMessages(
 			const before = assistantParams.length;
 			// Only the messages that have a removed block convert again when it is first reported.
 			const dropped = droppedBlocksOf(msg, drops, ANTHROPIC_REASONING_DROPS);
-			unit(i, i + 1, dropped, assistantParams, (out) => {
-				const blocks: ContentBlockParam[] = [];
-
-				for (const block of msg.content) {
-					if (block.type === "text") {
-						if (block.text.trim().length === 0) continue;
-						blocks.push({
-							type: "text",
-							text: sanitizeSurrogates(block.text),
-						});
-					} else if (block.type === "thinking") {
-						if (dropped && isDroppedBlock(block, drops, ANTHROPIC_REASONING_DROPS)) continue;
-						// Redacted thinking: pass the opaque payload back as redacted_thinking
-						if (block.redacted) {
-							blocks.push({
-								type: "redacted_thinking",
-								data: block.thinkingSignature!,
-							});
-							continue;
-						}
-						const thinkingSignature = block.thinkingSignature;
-						const hasThinkingSignature = !!thinkingSignature && thinkingSignature.trim().length > 0;
-						if (block.thinking.trim().length === 0 && !hasThinkingSignature) continue;
-						// If thinking signature is missing/empty (e.g., from aborted stream),
-						// convert to plain text for Anthropic. Some compatible providers emit
-						// and accept empty signatures, so let marked models preserve the block.
-						if (!hasThinkingSignature) {
-							blocks.push(
-								allowEmptySignature
-									? {
-											type: "thinking",
-											thinking: sanitizeSurrogates(block.thinking),
-											signature: "",
-										}
-									: {
-											type: "text",
-											text: sanitizeSurrogates(block.thinking),
-										},
-							);
-						} else {
-							blocks.push({
-								type: "thinking",
-								thinking: sanitizeSurrogates(block.thinking),
-								signature: thinkingSignature,
-							});
-						}
-					} else if (block.type === "toolCall") {
-						blocks.push({
-							type: "tool_use",
-							id: block.id,
-							name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
-							input: block.arguments ?? {},
-						});
-					}
-				}
-				if (blocks.length === 0) return;
-				out.push({
-					role: "assistant",
-					content: blocks,
-				});
-			});
+			unit(i, i + 1, dropped, assistantParams, convertAnthropicAssistant, msg, dropped, assistantOptions);
 			if (assistantParams.length === before) continue;
-			const messageIndex = held ? params.length + pendingSystemMessages.length : before;
-			if (held) {
-				flushPendingSystemMessages();
-				params.push(...assistantParams);
-			}
+			if (held) flushPendingSystemMessages();
+			// The effort the reply was generated with goes directly before it (after the held system messages).
 			if (
 				managedProvider !== undefined &&
 				msg.api === "anthropic-messages" &&
 				msg.provider === managedProvider &&
 				isAnthropicEffort(msg.providerThinkingLevel)
 			) {
-				assistantLevels.set(messageIndex, msg.providerThinkingLevel);
+				const marker: MessageParam = {
+					role: "system",
+					content: [],
+					output_config: { effort: msg.providerThinkingLevel },
+				};
+				if (held) params.push(marker);
+				else params.splice(before, 0, marker);
 			}
+			if (held) params.push(...assistantParams);
 		} else if (msg.role === "toolResult") {
 			// Collect all consecutive toolResult messages, needed for z.ai Anthropic endpoint.
 			let j = i;
 			while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") j++;
-			const results = transformedMessages.slice(i, j) as ToolResultMessage[];
 			// A tool result's conversion also reads its (possibly renamed) tool call id.
-			unit(i, j, cache ? toolCallIds(results) : undefined, params, (out) => {
-				const toolResults: ContentBlockParam[] = [];
-				// Anthropic rejects error tool results that contain anything but text, so their images follow
-				// all tool results of the turn, which must come first in the user message (#10794).
-				const errorImages: ContentBlockParam[] = [];
-				for (const toolMsg of results) {
-					const split = splitErrorToolResultImages(toolMsg);
-					toolResults.push(convertToolResult(toolMsg, split?.content));
-					if (split) {
-						errorImages.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));
-					}
-				}
-				out.push({
-					role: "user",
-					content: [...toolResults, ...errorImages],
-				});
-			});
+			const extra = !cache
+				? undefined
+				: j === i + 1
+					? (msg as ToolResultMessage).toolCallId
+					: toolCallIds(transformedMessages.slice(i, j) as ToolResultMessage[]);
+			unit(i, j, extra, params, convertAnthropicToolResults, transformedMessages, i, j);
 
 			// Skip the messages we've already processed.
 			i = j - 1;
@@ -2002,27 +1976,141 @@ function convertMessages(
 		}
 	}
 
-	return { messages: params, assistantLevels };
+	return params;
+}
+
+/** What converting an assistant message reads besides the message: the same for every message of a request. */
+interface AnthropicAssistantConversion {
+	claudeCodeToolNames: boolean;
+	allowEmptySignature: boolean;
+	drops: ReadonlySet<string> | undefined;
+}
+
+/** A user message onto `out`, unless it has no content to send. */
+function convertAnthropicUser(out: unknown[], msg: UserMessage): void {
+	if (typeof msg.content === "string") {
+		if (msg.content.trim().length > 0) {
+			out.push({
+				role: "user",
+				content: sanitizeSurrogates(msg.content),
+			});
+		}
+		return;
+	}
+	const blocks: ContentBlockParam[] = msg.content.map((item) => {
+		if (item.type === "text") {
+			return {
+				type: "text",
+				text: sanitizeSurrogates(item.text),
+			};
+		} else {
+			return convertImageBlock(item);
+		}
+	});
+	const filteredBlocks = blocks.filter((b) => {
+		if (b.type === "text") {
+			return b.text.trim().length > 0;
+		}
+		return true;
+	});
+	if (filteredBlocks.length === 0) return;
+	out.push({
+		role: "user",
+		content: filteredBlocks,
+	});
+}
+
+/** An assistant message onto `out`, unless it converts to no blocks; `dropped` as droppedBlocksOf() gives it. */
+function convertAnthropicAssistant(
+	out: unknown[],
+	msg: AssistantMessage,
+	dropped: string | undefined,
+	conversion: AnthropicAssistantConversion,
+): void {
+	const { claudeCodeToolNames, allowEmptySignature, drops } = conversion;
+	const blocks: ContentBlockParam[] = [];
+
+	for (const block of msg.content) {
+		if (block.type === "text") {
+			if (block.text.trim().length === 0) continue;
+			blocks.push({
+				type: "text",
+				text: sanitizeSurrogates(block.text),
+			});
+		} else if (block.type === "thinking") {
+			if (dropped && isDroppedBlock(block, drops, ANTHROPIC_REASONING_DROPS)) continue;
+			// Redacted thinking: pass the opaque payload back as redacted_thinking
+			if (block.redacted) {
+				blocks.push({
+					type: "redacted_thinking",
+					data: block.thinkingSignature!,
+				});
+				continue;
+			}
+			const thinkingSignature = block.thinkingSignature;
+			const hasThinkingSignature = !!thinkingSignature && thinkingSignature.trim().length > 0;
+			if (block.thinking.trim().length === 0 && !hasThinkingSignature) continue;
+			// If thinking signature is missing/empty (e.g., from aborted stream),
+			// convert to plain text for Anthropic. Some compatible providers emit
+			// and accept empty signatures, so let marked models preserve the block.
+			if (!hasThinkingSignature) {
+				blocks.push(
+					allowEmptySignature
+						? {
+								type: "thinking",
+								thinking: sanitizeSurrogates(block.thinking),
+								signature: "",
+							}
+						: {
+								type: "text",
+								text: sanitizeSurrogates(block.thinking),
+							},
+				);
+			} else {
+				blocks.push({
+					type: "thinking",
+					thinking: sanitizeSurrogates(block.thinking),
+					signature: thinkingSignature,
+				});
+			}
+		} else if (block.type === "toolCall") {
+			blocks.push({
+				type: "tool_use",
+				id: block.id,
+				name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
+				input: block.arguments ?? {},
+			});
+		}
+	}
+	if (blocks.length === 0) return;
+	out.push({
+		role: "assistant",
+		content: blocks,
+	});
+}
+
+/** The tool results from `start` to `end` onto `out`, as one user message. */
+function convertAnthropicToolResults(out: unknown[], messages: readonly Message[], start: number, end: number): void {
+	const results = messages.slice(start, end) as ToolResultMessage[];
+	const toolResults: ContentBlockParam[] = [];
+	// Anthropic rejects error tool results that contain anything but text, so their images follow
+	// all tool results of the turn, which must come first in the user message (#10794).
+	const errorImages: ContentBlockParam[] = [];
+	for (const toolMsg of results) {
+		const split = splitErrorToolResultImages(toolMsg);
+		toolResults.push(convertToolResult(toolMsg, split?.content));
+		if (split) {
+			errorImages.push({ type: "text", text: split.caption }, ...split.images.map(convertImageBlock));
+		}
+	}
+	out.push({
+		role: "user",
+		content: [...toolResults, ...errorImages],
+	});
 }
 
 function isAnthropicEffort(value: unknown): value is AnthropicEffort {
 	return value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
-}
-
-function insertThinkingLevelMessages(
-	converted: ConvertedAnthropicMessages,
-	activeEffort: AnthropicEffort,
-): MessageParam[] {
-	const messages: MessageParam[] = [];
-	for (let index = 0; index < converted.messages.length; index++) {
-		const historicalEffort = converted.assistantLevels.get(index);
-		if (historicalEffort !== undefined) {
-			messages.push({ role: "system", content: [], output_config: { effort: historicalEffort } });
-		}
-		messages.push(converted.messages[index]);
-	}
-	messages.push({ role: "system", content: [], output_config: { effort: activeEffort } });
-	return messages;
 }
 
 function shouldUseFineGrainedToolStreamingBeta(
@@ -2069,7 +2157,7 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 
 function convertTools(
 	tools: Tool[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
@@ -2113,7 +2201,7 @@ function convertTools(
 				: legacyInputSchema;
 
 		return {
-			name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+			name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
 			description: tool.description,
 			...(supportsEagerToolInputStreaming ? { eager_input_streaming: true } : {}),
 			...(strict === true ? { strict: true } : {}),

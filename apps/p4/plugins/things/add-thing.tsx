@@ -15,19 +15,36 @@
 // `onAdded` gets it. The maker is Admin of what they made.
 
 import { Button, Heading, Stack, Text } from "@earendil-works/elanor-react";
-import { type KindName, type StarterThing, type ThingId, type WorkspaceId, withTicks } from "@earendil-works/p4/v1";
+import {
+	type KindName,
+	NAME_MAX,
+	type ThingId,
+	ThingKindsView,
+	type WorkspaceId,
+	withTicks,
+} from "@earendil-works/p4/v1";
 import {
 	type Action,
+	type Added,
 	ArrowBackIcon,
 	ChevronRightIcon,
+	headingOf,
+	InterfaceHeadings,
 	KindMake,
 	type ListKind,
+	type MakeElsewhereEntry,
 	type MakeState,
+	PluginTitles,
+	Recommended,
+	recommendedAt,
 	SearchField,
 	SheetFrame,
+	ThingPages,
 	useAction,
+	useDialog,
 	useDrawingApp,
 	useHeld,
+	useKindIcon,
 	useMessages,
 	useMessageText,
 	useNames,
@@ -36,23 +53,16 @@ import {
 	useViewHost,
 	useWatch,
 	useWorkspace,
+	WorkspacePages,
 } from "@earendil-works/p4/v1/web";
 import { type ComponentType, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { type Offer, offersOf, type ThingChoice } from "./add-offers.ts";
-import type { Added } from "./contract.web.ts";
-import { useDialog } from "./dialog.ts";
 import { ErrorLine } from "./error-line.tsx";
-import { ThingKindsView } from "./kinds-view.ts";
-import type { MakeElsewhereEntry } from "./make-elsewhere.ts";
 import makeStyles from "./make-step.module.css";
-import { useKindIcon } from "./names.ts";
 import { OffersHold } from "./offers-hold.tsx";
 import { page } from "./page-messages.ts";
 import styles from "./page-parts.module.css";
-import { Recommended, recommendedAt } from "./recommended.ts";
 import { ChoiceList, ChoiceRow } from "./rows.tsx";
-import { headingOf, InterfaceHeadings, PluginTitles, ThingPages, WorkspacePages } from "./thing-page.ts";
-import { NAME_MAX } from "./workspace.ts";
 
 /** What the sheet starts on: one kind's make form, and the thing it overrides (Override here). */
 export type AddStart = { readonly kind: KindName; readonly overrides?: ThingId };
@@ -477,17 +487,12 @@ function MakeStep({
 	);
 	const [state, setState] = useState<MakeState<unknown>>(WAITING);
 	const blocked = make === undefined || action.pending || madeAlready;
-	const run = (input: unknown, starters: readonly StarterThing[] | undefined) =>
+	const run = (input: unknown) =>
 		action.run(async (ctx) => {
 			if (make === undefined) return;
 			const args = { kind: offer.kind, name: name.trim(), input };
 			if (offer.makes === "workspace")
-				onAdded({
-					kind: "workspace",
-					workspace: (
-						await make.makeWorkspace(starters === undefined ? args : { ...args, things: [...starters] }, ctx)
-					).workspace,
-				});
+				onAdded({ kind: "workspace", workspace: (await make.makeWorkspace(args, ctx)).workspace });
 			else onAdded({ kind: "thing", thing: (await make.makeThing(args, ctx)).thing });
 		});
 	// A kind without a make form: made once, as soon as the make tick is in.
@@ -495,15 +500,15 @@ function MakeStep({
 	useEffect(() => {
 		if (form !== false || make === undefined || atOnce.current) return;
 		atOnce.current = true;
-		run({}, undefined);
+		run({});
 	});
 	const missing =
 		name.trim() === "" ? t("nameMissing") : form === true && state.kind === "missing" ? state.line : undefined;
 	const ready = !blocked && name.trim() !== "" && (form === false || state.kind === "ready");
 	const go = () => {
 		if (!ready) return;
-		if (state.kind === "ready") run(state.input, state.things);
-		else run({}, undefined);
+		if (state.kind === "ready") run(state.input);
+		else run({});
 	};
 	const place = info === undefined ? "" : names.place(info.kind, info.name);
 	return (

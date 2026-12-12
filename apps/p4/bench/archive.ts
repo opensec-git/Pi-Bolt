@@ -14,23 +14,23 @@ import { mock } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import {
-	ArchivedList,
 	type CommitChanges,
 	BACKGROUND_CONTEXT as context,
 	epochNow,
 	type P4Principal,
 	type SessionId,
+	type Source,
+	sessionOf,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../plugins/things/contract.server.ts";
-import type { Source } from "../plugins/things/contract.ts";
-import { sessionOf } from "../plugins/things/contract.ts";
-import { NO_PARENT } from "../plugins/things/tables.ts";
-import { Board, TestLeaf } from "../plugins/things/test/kinds.ts";
-import { world } from "../plugins/things/test/world.ts";
-import { World } from "../plugins/things/world.ts";
+import { ThingsStore } from "../src/things/contract.server.ts";
+import { ArchivedList } from "../src/things/lists.ts";
+import { NO_PARENT } from "../src/things/tables.ts";
+import { World } from "../src/things/world.ts";
+import { Board, TestArea, TestLeaf } from "../test/things/kinds.ts";
+import { world } from "../test/things/world.ts";
 import { benchResults } from "./support/result.ts";
 
 const results = benchResults("archive");
@@ -64,11 +64,11 @@ mock.method(World.prototype, "apply", function timed(this: World, commit: Commit
 const w = await world(context, [], { recording: "none" });
 const store = await w.host.get(ThingsStore, {}, context);
 const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
-const plain = (parent: WorkspaceId, name: string) =>
-	store.makeWorkspace({ kind: ids.kind("pi.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
-const org = await plain(pi, "Org");
-const project = await plain(org, "Project");
-const elsewhere = await plain(org, "Elsewhere");
+const area = (parent: WorkspaceId, name: string) =>
+	store.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
+const org = await area(pi, "Org");
+const project = await area(org, "Project");
+const elsewhere = await area(org, "Elsewhere");
 const maker = await store.createPerson({ name: "Maker", madeBy: BY }, context);
 await store.setRole(
 	{ workspace: project, party: { kind: "person", person: maker }, role: "editor", source: BY, by: BY },

@@ -1,9 +1,10 @@
 // The Radius machine's Settings face: its status line under its name (Ready or Unavailable, the keeper's, plain: anyone
-// let in reads it), and its Settings part for Edit (where the part isn't read-only): the last connection problem and
-// its details while the status isn't Ready, then as rows the machine's Radius id and, for an owner, its state at Radius
-// now (online, offline, last seen, or no longer listed) and "Remove from Radius" (asked first in the one confirm:
-// Radius forgets the machine and disconnects its agent; with the sync on, this thing goes too). A person below Editor
-// sees no part. One column, desktop and phone alike.
+// let in reads it), and its Settings part for Edit: the last connection problem and its details while the status isn't
+// Ready, then as rows the machine's Radius id and, for an owner, its state at Radius now (online, offline, last seen, or
+// no longer listed) and "Remove from Radius" (asked first in the one confirm: Radius forgets the machine and
+// disconnects its agent; with the sync on, this thing goes too), never where the part is read only (shown from above).
+// A person below Editor sees none of it. Then, for everyone, what other plugins add to every machine's Settings
+// (`MachineSettingsExtras`). One column, desktop and phone alike.
 
 import { InlineCode, Text } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, formatTime, withTicks } from "@earendil-works/p4/v1";
@@ -21,9 +22,11 @@ import {
 	useWatch,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
+import { MachineSettingsExtras } from "@earendil-works/p4/v1/web/environments";
 import { useEffect, useState } from "react";
-import { type ListedMachine, type RadiusMachine, RadiusMachines } from "./contract.ts";
+import type { ListedMachine, RadiusMachine } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { RadiusMachines } from "./own.ts";
 import { ProblemNotice } from "./problem-notice.tsx";
 import styles from "./settings.module.css";
 
@@ -36,29 +39,38 @@ export function RadiusMachineStatus({ ref }: ThingSettingsProps<typeof RadiusMac
 }
 
 /** The Settings part: see the file's head. */
-export function RadiusMachineSettings({ ref, readOnly }: ThingSettingsProps<typeof RadiusMachine>) {
+export function RadiusMachineSettings({ workspace, thing, ref, readOnly }: ThingSettingsProps<typeof RadiusMachine>) {
 	const { t } = useMessages(messages);
-	const edit = readOnly ? undefined : withTicks(ref, "edit");
+	const edit = withTicks(ref, "edit");
 	const machine = useWatch(edit?.machine);
 	const problem = useWatch(edit?.problem);
 	const status = useWatch(ref.status);
 	const me = useMe();
 	const owner = me?.kind === "person" && me.owner;
-	if (edit === undefined || machine === undefined) return null;
+	const extras = <MachineSettingsExtras machine={thing} readOnly={readOnly} workspace={workspace} />;
+	if (edit === undefined || machine === undefined) return extras;
 	return (
-		<div className={styles.part} data-radius-settings="">
-			{status !== "ready" && problem !== null && problem !== undefined ? <ProblemNotice problem={problem} /> : null}
-			<RowHeading>{t("machine")}</RowHeading>
-			<RowList>
-				<ValueRow label={t("machineId")} value={<InlineCode data-radius-server="">{machine.server}</InlineCode>} />
-			</RowList>
-			{owner ? <AtRadius server={machine.server} /> : null}
-		</div>
+		<>
+			<div className={styles.part} data-radius-settings="">
+				{status !== "ready" && problem !== null && problem !== undefined ? (
+					<ProblemNotice problem={problem} />
+				) : null}
+				<RowHeading>{t("machine")}</RowHeading>
+				<RowList>
+					<ValueRow
+						label={t("machineId")}
+						value={<InlineCode data-radius-server="">{machine.server}</InlineCode>}
+					/>
+				</RowList>
+				{owner ? <AtRadius readOnly={readOnly} server={machine.server} /> : null}
+			</div>
+			{extras}
+		</>
 	);
 }
 
-/** For an owner: the machine's state at Radius now, and Remove from Radius. */
-function AtRadius({ server }: { readonly server: string }) {
+/** For an owner: the machine's state at Radius now, and Remove from Radius unless `readOnly`. */
+function AtRadius({ server, readOnly }: { readonly server: string; readonly readOnly: boolean }) {
 	const { t } = useMessages(messages);
 	const radius = useLive(useHeld(RadiusMachines, {}));
 	const [listed, setListed] = useState<ListedMachine | "gone" | undefined>(undefined);
@@ -95,7 +107,7 @@ function AtRadius({ server }: { readonly server: string }) {
 						}
 					/>
 				)}
-				{listed === "gone" || radius === undefined ? null : (
+				{readOnly || listed === "gone" || radius === undefined ? null : (
 					<ActionRow
 						danger
 						data={{ "data-radius-remove": "" }}

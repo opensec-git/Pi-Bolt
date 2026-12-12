@@ -13,11 +13,13 @@
 import { allow, constant, defineFacet, deny } from "@earendil-works/p4/v1";
 import { callerOfPrincipal, givesTo, thingServer } from "@earendil-works/p4/v1/server";
 import { CatchUp, serveCatchUp } from "./catch-up.ts";
-import { BackupKind, BackupsList, SessionBackup } from "./contract.ts";
+import { serveCommands } from "./commands.ts";
+import { BackupKind } from "./contract.ts";
 import { Deletions, serveDeletions } from "./deletions.ts";
 import { BackupDevice, serveDevice } from "./device.ts";
 import { serveFolderTarget } from "./folder.ts";
 import { Onboarding, serveOnboarding } from "./onboarding.ts";
+import { BackupsList, SessionBackup } from "./own.ts";
 import { serveRadiusTarget } from "./radius.ts";
 import { ServerBackup, serveServerBackup } from "./server-backup.ts";
 import { BackupStore, serveStore } from "./store.ts";
@@ -41,6 +43,7 @@ export default defineFacet((host) => {
 	serveDeletions(host);
 	serveServerBackup(host);
 	serveOnboarding(host);
+	serveCommands(host);
 
 	thingServer(host, BackupKind, {
 		// Manage gives every member: built only for a caller holding it (the owner, and whom the owner gives it).

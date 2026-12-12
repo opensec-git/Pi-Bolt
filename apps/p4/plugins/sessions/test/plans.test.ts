@@ -11,24 +11,23 @@ import type { StatementSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { NodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import {
-	AgentKind,
 	BACKGROUND_CONTEXT as context,
 	createHost,
 	defineFacet,
-	MachineV1,
-	ModelProviderV1,
 	openStore,
 	type P4Principal,
 	Server,
-	SessionDefaultsKind,
 	type SessionId,
 	sqliteBackend,
 	type ThingId,
 } from "@earendil-works/p4/v1";
+import { MachineV1 } from "@earendil-works/p4/v1/environments";
+import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
 import { callerKey, ServerRuntime, WorkerRunners } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { assertPlans, pages, recorded } from "../../things/test/plans.ts";
-import { THINGS } from "../../things/test/world.ts";
+import { assertPlans, pages, recorded } from "../../../test/things/plans.ts";
+import { THINGS } from "../../../test/things/world.ts";
+import { AgentKind, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
 import { sessionChoices } from "../references.ts";
 import sessionsFacet from "../server.ts";
@@ -46,7 +45,8 @@ const A1 = ids.thing("a1", AgentKind);
 const A2 = ids.thing("a2", AgentKind);
 const S1 = ids.session("s1");
 const S2 = ids.session("s2");
-const CONVERSATIONS = [ids.conversation("1"), ids.conversation("2")];
+const ARCHIVED = [ids.conversation("3"), ids.conversation("4")];
+const CONVERSATIONS = [ids.conversation("1"), ids.conversation("2"), ...ARCHIVED];
 const D1 = ids.thing("d1", SessionDefaultsKind);
 const D2 = ids.thing("d2", SessionDefaultsKind);
 
@@ -121,6 +121,9 @@ describe("the plans of the agent thing's store's reads", () => {
 					await agents.setModel({ agentThing, conversation, model: MODEL }, context);
 					await agents.moveLocation({ agentThing, conversation, location: AT, person: ANN }, context);
 				}
+				// Two archived subagents: the fold's pages.
+				for (const conversation of ARCHIVED)
+					await agents.archive({ agentThing, conversation, archived: true }, context);
 			}
 			// A second recent folder of Ann's there.
 			await agents.moveLocation(
@@ -147,7 +150,12 @@ describe("the plans of the agent thing's store's reads", () => {
 				[
 					"conversations.ofAgentThing",
 					pages(agents.conversations.ofAgentThing, { agentThing: A1 }),
-					`${C}:by_activity`,
+					`${C}:by_archived`,
+				],
+				[
+					"conversations.archivedOf",
+					pages(agents.conversations.archivedOf, { agentThing: A1 }),
+					`${C}:by_archived`,
 				],
 				["recent.ofMachine", pages(agents.recent.ofMachine, { person: ANN, machine: AT.machine }), `${R}:by_used`],
 				["agentChoices.byMachine", pages(agents.agentChoices.byMachine, things), `${A}:by_machine`],

@@ -3,7 +3,8 @@
 // two used in one millisecond); a use writes its last use at most once a minute (one write for concurrent uses); a
 // revoke ends the token and has the base close the sign-in's links, and refuses another person's sign-in; a cleanup's
 // sign-outs end every sign-in of its persons; a sign-in unused for 400 days ends (at its next use, at a restart, or
-// while the server runs, its links closed); a URL token works once, only for its path, and not after 60 s; the link
+// while the server runs, its links closed); a URL token works once, only for its path, and not after 60 s; one asked
+// to last an hour or a day works for every request for its path within it, then not, and ends with its sign-in; the link
 // check closes a link it signed in whose sign-in ended, and leaves other authenticators' links alone.
 
 import assert from "node:assert/strict";
@@ -11,10 +12,9 @@ import { createHook } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, type Reference, type SignInId } from "@earendil-works/p4/v1";
-import { Authenticators, LinkOpened } from "@earendil-works/p4/v1/server";
+import { Authenticators, LinkOpened, PersonsRemoved } from "@earendil-works/p4/v1/server";
 import { ids, person } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
-import { SignOuts } from "../../things/contract.server.ts";
 import { SignIns } from "../contract.server.ts";
 import { URL_TOKEN_MS, URL_TOKEN_PARAM } from "../sign-ins.ts";
 import { request, type SignInWorld, signInWorld } from "./support.ts";
@@ -72,11 +72,11 @@ describe("a sign-in's token", () => {
 		assert.deepEqual(w.closed, [ada.signIn]);
 	});
 
-	it("ends with a cleanup's sign-outs: every sign-in of its persons", async () => {
+	it("ends with its step for removed persons: every sign-in of its persons", async () => {
 		const ada = await signedIn("Ada");
 		const kim = await signedIn("Kim");
-		const end = (await w.host.registry(SignOuts, context)).value!;
-		await end([ada.person], context);
+		const [end] = (await w.host.registry(PersonsRemoved, context)).value.values();
+		await end!.value([ada.person], context);
 		assert.equal(await status(request("/_p4/signed-in", { token: ada.token })), 401);
 		assert.equal(await status(request("/_p4/signed-in", { token: kim.token })), 200);
 		assert.deepEqual(w.closed, [ada.signIn]);
@@ -283,7 +283,7 @@ describe("a URL token", () => {
 		const token = other.url.slice(other.url.indexOf("=") + 1);
 		assert.equal(await status(request(`/_p4/signed-in?${URL_TOKEN_PARAM}=${token}`)), 401, "another path's");
 		const late = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in" }, context);
-		const after = Date.now() + URL_TOKEN_MS;
+		const after = Date.now() + URL_TOKEN_MS.once;
 		t.mock.method(Date, "now", () => after);
 		assert.equal(await status(request(late.url)), 401, "expired");
 	});
@@ -294,4 +294,39 @@ describe("a URL token", () => {
 		await signIns.revoke({ person: ada.person, signIn: ada.signIn }, context);
 		assert.equal(await status(request(url)), 401);
 	});
+
+	for (const [lasts, span] of [
+		["hour", "an hour"],
+		["day", "a day"],
+	] as const) {
+		it(`asked to last ${span}, authenticates every request for its path within it, and not after`, async (t: TestContext) => {
+			const ada = await signedIn();
+			const path = "/_p4/signed-in";
+			const issuedAt = Date.now();
+			t.mock.method(Date, "now", () => issuedAt);
+			const { url } = await signIns.urlToken({ signIn: ada.signIn, path, lasts }, context);
+			assert.equal(await status(request(url)), 200);
+			assert.equal(await status(request(url)), 200, "used again");
+			const other = await signIns.urlToken({ signIn: ada.signIn, path: "/elsewhere", lasts }, context);
+			const token = other.url.slice(other.url.indexOf("=") + 1);
+			assert.equal(await status(request(`${path}?${URL_TOKEN_PARAM}=${token}`)), 401, "another path's");
+			// Issued now, a single-use one expires first: the sweep of one lifetime never drops another's.
+			const once = await signIns.urlToken({ signIn: ada.signIn, path }, context);
+			t.mock.method(Date, "now", () => issuedAt + URL_TOKEN_MS.once);
+			assert.equal(await status(request(once.url)), 401, "the single-use one expired");
+			assert.equal(await status(request(url)), 200, `within ${span}`);
+			t.mock.method(Date, "now", () => issuedAt + URL_TOKEN_MS[lasts] - 1);
+			assert.equal(await status(request(url)), 200, `at the end of ${span}`);
+			t.mock.method(Date, "now", () => issuedAt + URL_TOKEN_MS[lasts]);
+			assert.equal(await status(request(url)), 401, "expired");
+		});
+
+		it(`asked to last ${span}, ends with its sign-in`, async () => {
+			const ada = await signedIn();
+			const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in", lasts }, context);
+			assert.equal(await status(request(url)), 200);
+			await signIns.revoke({ person: ada.person, signIn: ada.signIn }, context);
+			assert.equal(await status(request(url)), 401);
+		});
+	}
 });

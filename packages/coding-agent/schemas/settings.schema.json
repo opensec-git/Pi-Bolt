@@ -11,6 +11,10 @@
     "lastChangelogVersion": {
       "type": "string"
     },
+    "radiusIntroShown": {
+      "type": "boolean",
+      "description": "The Pi to Radius startup animation has played; remove to play it again."
+    },
     "extensionChangelogVersions": {
       "type": "object",
       "patternProperties": {
@@ -934,6 +938,19 @@
       ],
       "description": "No effect in regular TUI mode.",
       "default": "transcript"
+    },
+    "fullscreenExitRows": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "const": "all"
+        }
+      ],
+      "description": "Most rows of the transcript written when fullscreen mode exits with fullscreenExitOutput \"transcript\": the newest ones; 0 or \"all\" writes all of it. No effect in regular TUI mode.",
+      "default": 10000
     },
     "fullscreenScrollbar": {
       "anyOf": [

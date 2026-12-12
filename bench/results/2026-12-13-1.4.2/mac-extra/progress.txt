@@ -1,0 +1,17 @@
+=== 2026-12-12 14:12:53 load 18.93 15.22 15.64 editor keys, 1,000 lines, round 0
+=== 2026-12-12 14:13:10 load 18.37 15.31 15.66 editor keys, 1,000 lines, round 1
+=== 2026-12-12 14:13:26 load 20.25 15.88 15.86 editor keys, 1,000 lines, round 2
+=== 2026-12-12 14:13:43 load 17.27 15.45 15.70 editor keys, 1,000 lines, round 3
+=== 2026-12-12 14:24:01 load 25.00 28.76 24.13 quit, new session and 2,292 entries, round 0
+=== 2026-12-12 14:24:10 load 22.85 28.18 23.98 quit, new session and 2,292 entries, round 1
+=== 2026-12-12 14:24:19 load 21.09 27.63 23.83 quit, new session and 2,292 entries, round 2
+=== 2026-12-12 14:24:27 load 21.16 27.53 23.82 quit, new session and 2,292 entries, round 3
+=== 2026-12-12 14:24:34 load 18.98 26.86 23.62 quit, new session and 2,292 entries, round 4
+=== 2026-12-12 14:24:42 load 18.27 26.58 23.54 quit, new session and 2,292 entries, round 5
+=== 2026-12-12 14:24:50 load 16.89 26.01 23.38 turn cost at 10, 1,000, 4,000 turns (RPC and fullscreen)
+=== 2026-12-12 15:00:19 load 140.73 105.10 77.56 long session, 100 prompts, 4 rounds
+=== 2026-12-12 15:15:51 load 131.63 110.83 97.19 search corpus pibolt warm, order 0
+=== 2026-12-12 15:28:03 load 39.92 58.02 76.32 search corpus pibolt fresh process, order 0
+=== 2026-12-12 15:32:49 load 31.77 43.66 64.62 search corpus pibolt warm, order 1
+=== 2026-12-12 15:39:10 load 40.57 39.62 54.35 search corpus pibolt fresh process, order 1
+=== 2026-12-12 15:44:24 load 42.18 46.45 53.31 done

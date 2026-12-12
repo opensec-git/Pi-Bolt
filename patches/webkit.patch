@@ -18260,3 +18260,2173 @@ index ff393b2143..d6350b82de 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 16:53:11 -0600
+Subject: [PATCH] AOT: report each allocation the compiler compiles, whether it
+ escapes and why, and count them
+
+The escape analysis (analyzeEscapes()) decides for each object, array, closure and environment the
+code makes whether it can outlive its function, but says nothing, and nothing uses the verdict. To
+find out what a tier that keeps allocations off the heap could gain, and to check one that does,
+the compiler now reports it, and a build can count the allocations as they run.
+
+- aotEscapeReportPath (when compiling an image): a line per allocation: its number, whether it is
+  made, elided (scalar replaced, returned in registers, an argument list passed on) or promoted (an
+  environment whose variables became locals), its kind and instruction, the first reason it
+  escapes and every reason (past a phi too, which fateOf() stops at), in a loop or a loop's generic
+  copy, the function (and the one it was inlined into), its line of source, and which instructions
+  the analysis does not reckon with. Strings that are concatenated, regular expressions, promises,
+  generators and arguments objects are reported as not analyzed.
+- aotCountAllocations (when compiling): each reported allocation, also one done without, calls
+  operationAOTCountAllocation() with its number and the cell. At exit (atexit, and at_quick_exit
+  on Linux, where Bun ends with quick_exit()) the counts and estimated bytes go to
+  aotAllocationCountsPath (%pid is the process id), with the bytes the heap of the first VM that
+  counted was given.
+
+Without the options the compiled code is the same: the operation is the last entry of the runtime
+table, so the others keep their indices. Two builds of Pi 1.9.0 with the engine before and after
+differ in the code size of 8 of 46,406 functions, as two builds with one engine do (6 to 9: the
+order the compiler's threads finish in). Pi 1.9.0, the bench workloads (pi -p, the TUI,
+a 60,000-character answer, a 2,292-entry resume, codemode, 101 prompts over HTTPS, 6,000 restored
+messages): 12.7 M allocations by compiled code; 0.5% stay in their function, 0.4% are elided;
+29.5% escape only by calls, 10.9% are returned, 21.1% stored, 26.9% otherwise.
+---
+ .../JavaScriptCore/aot/AOTEscapeAnalysis.cpp  | 235 +++++++++++++++++-
+ Source/JavaScriptCore/aot/AOTGraph.h          |  16 +-
+ Source/JavaScriptCore/aot/AOTLowerCore.cpp    |  14 +-
+ Source/JavaScriptCore/aot/AOTLowering.h       |   1 +
+ Source/JavaScriptCore/aot/AOTOperations.cpp   |  62 +++++
+ Source/JavaScriptCore/aot/AOTOperations.h     |   1 +
+ Source/JavaScriptCore/aot/AOTRuntime.h        |   2 +
+ Source/JavaScriptCore/runtime/CachedTypes.cpp |  21 ++
+ Source/JavaScriptCore/runtime/OptionsList.h   |   3 +
+ 9 files changed, 351 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+index 84d0859c16..a1398073ac 100644
+--- a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+@@ -14,6 +14,8 @@
+ #include "SymbolTable.h"
+ #include "UnlinkedFunctionCodeBlock.h"
+ #include "UnlinkedFunctionExecutable.h"
++#include <wtf/HexNumber.h>
++#include <wtf/text/StringBuilder.h>
+ 
+ namespace JSC { namespace AOT {
+ 
+@@ -167,10 +169,14 @@ public:
+ 
+     void analyzeAllocations()
+     {
++        bool isReported = !!Options::aotEscapeReportPath();
+         for (BasicBlock* block : m_graph.m_rpo) {
+             for (Node* node : block->nodes) {
+-                if (kindOfAllocation(node))
+-                    node->escape = fateOf(node, false);
++                if (!kindOfAllocation(node))
++                    continue;
++                node->escape = fateOf(node, false);
++                if (isReported) [[unlikely]]
++                    node->escapeReasons = allReasonsOf(node, 0);
+             }
+         }
+     }
+@@ -288,6 +294,90 @@ private:
+         return result;
+     }
+ 
++    // Every reason that fateOf() could find, where it stops at the first: a bit for each Escape. IsOnlyLent is among them when the
++    // allocation is lent to a known function that keeps nothing. Merged is among them when it is merged with other values (a
++    // phi), and what becomes of the merged value is followed too. For the report (aotEscapeReportPath).
++    uint32_t allReasonsOf(Node* value, unsigned depth)
++    {
++        uint32_t reasons = 0;
++        auto note = [&](Escape why) { reasons |= 1u << static_cast<unsigned>(why); };
++        if (kindOfAllocation(value) == AllocationKind::Closure) {
++            UnlinkedFunctionExecutable* executable = value->opcode == op_new_func ? value->graph->codeBlock()->functionDecl(value->as<OpNewFunc>().m_functionDecl) : value->graph->codeBlock()->functionExpr(value->as<OpNewFuncExp>().m_functionDecl);
++            UnlinkedFunctionCodeBlock* code = executable->codeBlockIfExists(CodeSpecializationKind::CodeForCall);
++            if (!code || mayReferenceItself(code)) {
++                note(Escape::Other);
++                noteNotReckonedWith(value, "the closure's code may refer to the closure"_s);
++            }
++        }
++        Vector<Node*, 8> worklist { value };
++        UncheckedKeyHashSet<Node*> seen { value };
++        while (!worklist.isEmpty()) {
++            Node* same = worklist.takeLast();
++            auto it = m_users.find(same);
++            if (it == m_users.end())
++                continue;
++            for (auto& user : it->value) {
++                // (Where fateOf() stops, at a merge, this goes on: what becomes of the merged value is what would become of it.
++                // A narrowing is the same value.)
++                if (user.node->kind == NodeKind::Phi || user.node->kind == NodeKind::Narrow) {
++                    if (user.node->kind == NodeKind::Phi)
++                        note(Escape::Merged);
++                    if (seen.add(user.node).isNewEntry)
++                        worklist.append(user.node);
++                    continue;
++                }
++                Verdict verdict = whatBecomesOfItIn(user.node, user.reg, value, false);
++                switch (verdict.kind) {
++                case Verdict::Harmless:
++                    break;
++                case Verdict::IsTheSame:
++                    if (seen.add(user.node).isNewEntry)
++                        worklist.append(user.node);
++                    break;
++                case Verdict::Lent:
++                    note(Escape::IsOnlyLent);
++                    break;
++                case Verdict::FieldType:
++                    if (!stays(fateOf(user.node, false))) {
++                        note(Escape::StoredInEscapingObject);
++                        // (What becomes of what holds it is what becomes of it.)
++                        if (depth < 4) {
++                            reasons |= allReasonsOf(user.node, depth + 1) & ~(1u << static_cast<unsigned>(Escape::IsOnlyLent));
++                            if (auto* ofHolder = notReckonedWith(user.node)) {
++                                for (ASCIILiteral what : *ofHolder)
++                                    noteNotReckonedWith(value, what);
++                            }
++                        }
++                    } else if (fateOf(user.node, false) == Escape::IsOnlyLent)
++                        note(Escape::IsOnlyLent);
++                    break;
++                case Verdict::Escapes:
++                    note(verdict.why);
++                    if (verdict.why == Escape::Other)
++                        noteNotReckonedWith(value, user.node->kind == NodeKind::Bytecode ? opcodeNames[user.node->opcode] : "a node that is no instruction"_s);
++                    break;
++                }
++            }
++        }
++        return reasons;
++    }
++
++public:
++    // For the report: what made allReasonsOf() find Escape::Other, by name.
++    const Vector<ASCIILiteral>* notReckonedWith(Node* value) const
++    {
++        auto it = m_notReckonedWith.find(value);
++        return it == m_notReckonedWith.end() ? nullptr : &it->value;
++    }
++
++private:
++    void noteNotReckonedWith(Node* value, ASCIILiteral what)
++    {
++        auto& list = m_notReckonedWith.add(value, Vector<ASCIILiteral> { }).iterator->value;
++        if (!list.contains(what))
++            list.append(what);
++    }
++
+     Verdict whatBecomesOfItInCall(Node* call, VirtualRegister reg, VirtualRegister calleeRegister, unsigned argc, unsigned argv, bool isTailCall, bool isParameter)
+     {
+         // Calling something is not a way of getting hold of it, for anybody but itself (and what is made here that could name itself
+@@ -519,6 +609,7 @@ private:
+     Vector<const KnownFunction*>* m_calleesConsulted;
+     UncheckedKeyHashMap<Node*, Vector<User, 4>> m_users;
+     UncheckedKeyHashMap<Node*, Escape> m_fates;
++    UncheckedKeyHashMap<Node*, Vector<ASCIILiteral>> m_notReckonedWith;
+ };
+ 
+ // ---- Environments that are no objects.
+@@ -1020,10 +1111,150 @@ void scalarReplaceReadOnlyObjects(Graph& graph)
+     }
+ }
+ 
++// ---- The report (aotEscapeReportPath).
++
++static std::atomic<uint32_t> s_numberOfSites { 0 };
++static const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>* s_sourcesForReport { nullptr };
++
++void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>* sources)
++{
++    s_sourcesForReport = sources;
++}
++
++// What the report counts as an allocation: what kindOfAllocation() says, and what else makes a cell every time it runs.
++static ASCIILiteral reportedKindOf(const Node* node)
++{
++    if (auto kind = kindOfAllocation(node))
++        return nameOf(*kind);
++    if (node->kind != NodeKind::Bytecode)
++        return { };
++    switch (node->opcode) {
++    case op_create_this:
++        return "object"_s;
++    case op_new_array_with_species:
++    case op_spread:
++        return "array"_s;
++    case op_new_generator_func:
++    case op_new_generator_func_exp:
++    case op_new_async_func:
++    case op_new_async_func_exp:
++    case op_new_async_generator_func:
++    case op_new_async_generator_func_exp:
++        return "closure"_s;
++    case op_create_direct_arguments:
++    case op_create_scoped_arguments:
++    case op_create_cloned_arguments:
++        return "arguments"_s;
++    case op_new_reg_exp:
++        return "regexp"_s;
++    case op_strcat:
++        return "string"_s;
++    case op_new_promise:
++    case op_create_promise:
++    case op_new_generator:
++    case op_create_generator:
++    case op_create_async_generator:
++    case op_new_async_function_generator:
++        return "promise-or-generator"_s;
++    case op_push_with_scope:
++        return "environment"_s;
++    default:
++        return { };
++    }
++}
++
++static String describeCode(Graph* graph)
++{
++    if (s_sourcesForReport) {
++        if (auto it = s_sourcesForReport->find(graph->codeBlock()); it != s_sourcesForReport->end())
++            return it->value.name;
++    }
++    return makeString("code@"_s, hex(reinterpret_cast<uintptr_t>(graph->codeBlock())));
++}
++
++// The line of text that the allocation is on (where its expression ends), as much of it as fits in 160 characters.
++static String textAt(const Node* node)
++{
++    if (!s_sourcesForReport || !node->instruction)
++        return emptyString();
++    auto it = s_sourcesForReport->find(node->graph->codeBlock());
++    UnlinkedCodeBlock* code = node->graph->codeBlock();
++    if (it == s_sourcesForReport->end() || !it->value.hasText || !code->hasExpressionInfo())
++        return emptyString();
++    StringView text = it->value.text;
++    auto entry = code->expressionInfoForBytecodeIndex(node->bytecodeIndex);
++    int64_t divot = static_cast<int64_t>(entry.divot) + it->value.sourceOffset;
++    if (divot < 0 || divot >= static_cast<int64_t>(text.length()))
++        return emptyString();
++    unsigned at = static_cast<unsigned>(divot);
++    unsigned begin = at;
++    while (begin > 0 && at - begin < 120 && text[begin - 1] != '\n')
++        --begin;
++    while (begin < at && (text[begin] == ' ' || text[begin] == '\t'))
++        ++begin;
++    StringBuilder builder;
++    for (unsigned i = begin; i < text.length() && i - begin < 160 && text[i] != '\n'; ++i)
++        builder.append(static_cast<char16_t>(text[i] == '\t' || text[i] == '\r' ? ' ' : text[i]));
++    return builder.toString();
++}
++
++static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
++{
++    const char* path = Options::aotEscapeReportPath();
++    if (!path)
++        return;
++    StringBuilder lines;
++    String outer = describeCode(&graph);
++    for (BasicBlock* block : graph.m_rpo) {
++        for (Node* node : block->nodes) {
++            ASCIILiteral kind = reportedKindOf(node);
++            if (kind.isNull())
++                continue;
++            ASCIILiteral status = node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
++            // (One that is elided or promoted is numbered too: counted, it says how many the compiler does without.)
++            uint32_t site = ++s_numberOfSites;
++            node->allocationSite = site;
++            StringBuilder reasons;
++            for (unsigned i = 0; i < static_cast<unsigned>(Escape::NumberOfThem); ++i) {
++                if (node->escapeReasons & (1u << i)) {
++                    if (!reasons.isEmpty())
++                        reasons.append(';');
++                    reasons.append(nameOf(static_cast<Escape>(i)));
++                }
++            }
++            StringBuilder notReckonedWith;
++            if (auto* names = analysis.notReckonedWith(node)) {
++                for (ASCIILiteral name : *names) {
++                    if (!notReckonedWith.isEmpty())
++                        notReckonedWith.append(';');
++                    notReckonedWith.append(name);
++                }
++            }
++            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', opcodeNames[node->opcode], '\t',
++                node->escape == Escape::NotAnalyzed ? "-"_s : nameOf(node->escape), '\t', reasons.isEmpty() ? String("-"_s) : reasons.toString(), '\t',
++                block->isGeneric ? "generic"_s : block->isInLoop ? "loop"_s : "-"_s, '\t', node->numberOfLiteralProperties, '\t',
++                describeCode(node->graph), '\t', node->bytecodeIndex.offset(), '\t', outer, '\t', textAt(node), '\t',
++                notReckonedWith.isEmpty() ? String("-"_s) : notReckonedWith.toString(), '\n');
++        }
++    }
++    if (lines.isEmpty())
++        return;
++    static Lock lock;
++    Locker locker { lock };
++    static FILE* file = fopen(path, "a");
++    if (!file)
++        return;
++    CString utf8 = lines.toString().utf8();
++    fwrite(utf8.data(), 1, utf8.length(), file);
++    fflush(file);
++}
++
+ void analyzeEscapes(Graph& graph)
+ {
+     EscapeAnalysis analysis(graph, nullptr);
+     analysis.analyzeAllocations();
++    if (Options::aotEscapeReportPath()) [[unlikely]]
++        reportAllocations(graph, analysis);
+ }
+ 
+ uint32_t escapingParameters(Graph& graph, Vector<const KnownFunction*>* calleesRead)
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index 92870949c5..6b37e7a0ec 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -279,6 +279,10 @@ struct Node {
+     // skipped, none of which declares the name.
+     unsigned environmentsPassedOver { 0 };
+     Escape escape { Escape::NotAnalyzed }; // For an allocation (kindOfAllocation()).
++    // With Options::aotEscapeReportPath(): every reason found, a bit for each Escape (escape is only the first), and the number
++    // the report gives the allocation's site (zero: none).
++    uint32_t escapeReasons { 0 };
++    uint32_t allocationSite { 0 };
+     Node* site { nullptr }; // GuardKind::Structure, SlotsAgree: the property access guards involved.
+     Node* otherSite { nullptr };
+     // op_new_object: how many of Graph::storesOfLiteral() are folded into it.
+@@ -812,7 +816,17 @@ bool mayBecomePartOfCallerInLoop(const KnownFunction&);
+ // The functions a method call in a loop is checked for, one after the other, when the program gives the name to more than one (and
+ // not too many, and not too big together, each one fit to be made part of the loop). Empty if the call is to be made as it is.
+ Vector<const KnownFunction*, 4> methodCandidatesInLoop(UniquedStringImpl* name);
+-void analyzeEscapes(Graph&); // Sets Node::escape.
++// Sets Node::escape. With Options::aotEscapeReportPath() also Node::escapeReasons and Node::allocationSite, and writes a line of
++// the report for each allocation.
++void analyzeEscapes(Graph&);
++// What the report calls the code of a function, and where its text is, while an image is compiled.
++struct SourceOfCode {
++    String name;
++    StringView text; // Of the module.
++    unsigned sourceOffset { 0 }; // Where the function's expression info counts from in it.
++    bool hasText { false };
++};
++void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, SourceOfCode>*);
+ void promoteEnvironments(Graph&); // Sets Node::isPromoted.
+ void scalarReplaceReadOnlyObjects(Graph&); // Runs before type inference.
+ void recordReturnedLiterals(Graph&); // Feeds MultiValueReturnTable::note(). Runs on the code before any transformation.
+diff --git a/Source/JavaScriptCore/aot/AOTLowerCore.cpp b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+index 49f865f1d8..4fb52752c5 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerCore.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+@@ -1344,13 +1344,18 @@ void Lowering::lowerBlock(BasicBlock* block)
+         Node* node = block->nodes[m_nodeIndex];
+         if (node == terminal)
+             break;
+-        if (node->isElided)
++        if (node->isElided) {
++            if (node->allocationSite && Options::aotCountAllocations()) [[unlikely]]
++                countAllocation(node);
+             continue;
++        }
+         setCurrentNode(node);
+         m_nodePreservesFields = false;
+         lowerNode(node);
+         if (m_graph.failed())
+             return;
++        if (node->allocationSite && Options::aotCountAllocations()) [[unlikely]]
++            countAllocation(node);
+         if (!m_nodePreservesFields && !m_availableFields.isEmpty() && !preservesFields(node))
+             m_availableFields.shrink(0);
+     }
+@@ -1473,6 +1478,13 @@ void Lowering::lowerNode(Node* node)
+     }
+ }
+ 
++void Lowering::countAllocation(Node* node)
++{
++    // (An allocation that was done away with is counted with no cell.)
++    LValue cell = node->lowered && !node->isElided && !node->isPromoted ? lowJSValue(node) : m_out.int64Zero;
++    plainCall(Void, Entry::operationAOTCountAllocation, m_out.constInt32(node->allocationSite), cell);
++}
++
+ void Lowering::lowerBytecode(Node* node)
+ {
+     if (node->guard && node->guard->isHandled) {
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 38fba80cc3..1ab53894cf 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -44,6 +44,7 @@ private:
+     // AOTLowerCore.cpp
+     void lowerBlock(BasicBlock*);
+     void lowerNode(Node*);
++    void countAllocation(Node*); // Options::aotCountAllocations()
+     void lowerBytecode(Node*);
+     void lowerTerminalOrFallThrough(BasicBlock*, Node* terminal);
+     template<typename Conditional, typename IsUndefinedOrNull, typename EqualsNull>
+diff --git a/Source/JavaScriptCore/aot/AOTOperations.cpp b/Source/JavaScriptCore/aot/AOTOperations.cpp
+index abf617b232..7c8454479e 100644
+--- a/Source/JavaScriptCore/aot/AOTOperations.cpp
++++ b/Source/JavaScriptCore/aot/AOTOperations.cpp
+@@ -27,6 +27,8 @@
+ #include "PutByIdFlags.h"
+ #include "StructureChain.h"
+ #include "VMTrapsInlines.h"
++#include <wtf/ProcessID.h>
++#include <wtf/text/MakeString.h>
+ 
+ namespace JSC { namespace AOT {
+ 
+@@ -877,6 +879,66 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDoubleToInt32, int32_t, (double va
+     return JSC::toInt32(value);
+ }
+ 
++// ---- Counting allocations (Options::aotCountAllocations()). By the number the report gives each site (aotEscapeReportPath).
++
++namespace {
++
++struct AllocationCount {
++    std::atomic<uint64_t> count;
++    std::atomic<uint64_t> bytes;
++};
++constexpr uint32_t mostCountedSites = 1u << 20; // The last counts what is beyond.
++AllocationCount* s_allocationCounts;
++std::atomic<VM*> s_vmOfCounts;
++
++void writeAllocationCounts()
++{
++    static std::atomic<bool> written { false };
++    const char* path = Options::aotAllocationCountsPath();
++    if (!path || !s_allocationCounts || written.exchange(true))
++        return;
++    String name = makeStringByReplacingAll(String::fromUTF8(path), "%pid"_s, String::number(getCurrentProcessID()));
++    FILE* file = fopen(name.utf8().data(), "a");
++    if (!file)
++        return;
++    // (Everything the heap of the first VM that counted was given, cells and extra memory alike, for the share of it that compiled code made.)
++    VM* vm = s_vmOfCounts.load();
++    fprintf(file, "process\t%d\theap-bytes\t%llu\n", static_cast<int>(getCurrentProcessID()), vm ? static_cast<unsigned long long>(vm->heap.totalBytesAllocated()) : 0ull);
++    for (uint32_t site = 0; site < mostCountedSites; ++site) {
++        if (uint64_t count = s_allocationCounts[site].count.load(std::memory_order_relaxed))
++            fprintf(file, "count\t%u\t%llu\t%llu\n", site, static_cast<unsigned long long>(count), static_cast<unsigned long long>(s_allocationCounts[site].bytes.load(std::memory_order_relaxed)));
++    }
++    fclose(file);
++}
++
++} // anonymous namespace
++
++JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountAllocation, void, (uint32_t site, EncodedJSValue encodedValue))
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        s_allocationCounts = static_cast<AllocationCount*>(calloc(mostCountedSites, sizeof(AllocationCount)));
++        atexit(writeAllocationCounts);
++#if OS(LINUX)
++        // (Bun ends the process with quick_exit() there.)
++        at_quick_exit(writeAllocationCounts);
++#endif
++    });
++    if (!s_allocationCounts)
++        return;
++    AllocationCount& entry = s_allocationCounts[std::min(site, mostCountedSites - 1)];
++    entry.count.fetch_add(1, std::memory_order_relaxed);
++    // (Zero, the empty value, for one the compiler did without.)
++    JSValue value = JSValue::decode(encodedValue);
++    if (!value || !value.isCell())
++        return;
++    JSCell* cell = value.asCell();
++    VM& vm = cell->vm();
++    VM* none = nullptr;
++    s_vmOfCounts.compare_exchange_strong(none, &vm);
++    entry.bytes.fetch_add(cell->methodTable()->estimatedSize(cell, vm), std::memory_order_relaxed);
++}
++
+ } } // namespace JSC::AOT
+ 
+ #endif // ENABLE(FTL_JIT)
+diff --git a/Source/JavaScriptCore/aot/AOTOperations.h b/Source/JavaScriptCore/aot/AOTOperations.h
+index 892876fb47..ec41192728 100644
+--- a/Source/JavaScriptCore/aot/AOTOperations.h
++++ b/Source/JavaScriptCore/aot/AOTOperations.h
+@@ -39,6 +39,7 @@ JSC_DECLARE_JIT_OPERATION(operationAOTToNumber, EncodedJSValue, (JSGlobalObject*
+ JSC_DECLARE_JIT_OPERATION(operationAOTToNumeric, EncodedJSValue, (JSGlobalObject*, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTToString, EncodedJSValue, (JSGlobalObject*, EncodedJSValue));
+ JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTToBoolean, size_t, (JSGlobalObject*, EncodedJSValue));
++JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTCountAllocation, void, (uint32_t site, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareLess, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareLessEq, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+ JSC_DECLARE_JIT_OPERATION(operationAOTCompareGreater, size_t, (JSGlobalObject*, EncodedJSValue, EncodedJSValue));
+diff --git a/Source/JavaScriptCore/aot/AOTRuntime.h b/Source/JavaScriptCore/aot/AOTRuntime.h
+index b1cd634b16..7088c22f91 100644
+--- a/Source/JavaScriptCore/aot/AOTRuntime.h
++++ b/Source/JavaScriptCore/aot/AOTRuntime.h
+@@ -107,6 +107,8 @@ namespace AOT {
+     FOR_EACH_AOT_OBJECT_OPERATION(v) \
+     FOR_EACH_AOT_BUILTIN_OPERATION(v) \
+     FOR_EACH_AOT_OPERATION_OF_THE_OTHER_TIERS(v) \
++    /* Last, so that the others keep their places in the table: code compiled without counting is the same. */ \
++    v(operationAOTCountAllocation) \
+ 
+ // Operations shared with the DFG and FTL, used for method calls whose receiver and argument types are known (DirectMethod).
+ #define FOR_EACH_AOT_OPERATION_OF_THE_OTHER_TIERS(v) \
+diff --git a/Source/JavaScriptCore/runtime/CachedTypes.cpp b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+index 61ebc19424..05bc07df00 100644
+--- a/Source/JavaScriptCore/runtime/CachedTypes.cpp
++++ b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+@@ -33,6 +33,7 @@
+ #include <wtf/Function.h>
+ 
+ #include "AOTCompiler.h"
++#include "AOTGraph.h"
+ #include "AOTTypeTable.h"
+ #include <wtf/Scope.h>
+ #include "AOTImage.h"
+@@ -6988,6 +6989,26 @@ struct BytecodeLinkEncoder::Impl {
+             builder.setNumberOfConstantsOfProgram(next);
+         }
+ 
++        // What the report of allocations (aotEscapeReportPath) calls each function, and where it finds the text of its allocations.
++        UncheckedKeyHashMap<UnlinkedCodeBlock*, AOT::SourceOfCode> sourcesForReport;
++        if (Options::aotEscapeReportPath()) [[unlikely]] {
++            for (auto& job : jobs) {
++                auto kindOfFunction = static_cast<OrderFunctionKind>(job.key.kind >> 1);
++                bool isTopLevel = !(job.rank & 2);
++                bool startIsKnown = isTopLevel || kindOfFunction == OrderFunctionKind::Function || kindOfFunction == OrderFunctionKind::InnerBody;
++                AOT::SourceOfCode source;
++                source.name = makeString(job.executable ? job.executable->name().string() : String("(top level)"_s), '@', job.module, ':', job.key.start);
++                if (startIsKnown && isModuleOfProgram(job.module)) {
++                    source.text = textOfModule(job.module);
++                    source.sourceOffset = isTopLevel ? 0 : job.key.start;
++                    source.hasText = true;
++                }
++                sourcesForReport.add(job.codeBlock, WTF::move(source));
++            }
++            AOT::setSourcesForEscapeReport(&sourcesForReport);
++        }
++        auto forgetSourcesForReport = makeScopeExit([] { AOT::setSourcesForEscapeReport(nullptr); });
++
+         // A call that passes no function object has nowhere to go but the function's code. If there turns out to be none, it is all
+         // done again with that known.
+         AOT::FunctionsWithoutCode functionsWithoutCode;
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 194482c132..22c5780565 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -164,6 +164,9 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, useAOTLoopSplitting, false, Normal, "The AOT compiler emits two copies of each loop: a fast copy with no slow paths, and a generic copy that the fast copy exits to."_s) \
+     v(Bool, useGuardPagesForShortFunctionExecutables, false, Normal, "For testing. Place each short-form FunctionExecutable at the end of a page followed by an unmapped page, so that reading past it crashes."_s) \
+     v(OptionString, aotTypeTablePath, nullptr, Normal, "When compiling: path to the program's type table (AOT::TypeTable), which the source refers to by index (see useTypeTags)."_s) \
++    v(OptionString, aotEscapeReportPath, nullptr, Normal, "When compiling an image: append to this file a line for each allocation that the compiled code makes (objects, arrays, closures, environments, arguments, strings that are concatenated): its number, the function and the code it is in, what it is, and whether it can outlive the call, with every reason found. Lines start with \"site\"."_s) \
++    v(Bool, aotCountAllocations, false, Normal, "When compiling an image: the code counts each allocation it makes, by the number aotEscapeReportPath gives its site. The counts and bytes are written when the process exits, to aotAllocationCountsPath. For measuring: every allocation then costs a call."_s) \
++    v(OptionString, aotAllocationCountsPath, nullptr, Normal, "At run time, for code compiled with aotCountAllocations: append the counts to this file when the process exits (%pid in the name is replaced with the process id)."_s) \
+     v(Unsigned, aotShapeOptimizations, 15, Normal, "Bitmask selecting how shapes from the type table are used. 1: lay out object literals accordingly. 2: optimize reads. 4: optimize writes. 8: a read of a property that a layout is known to lack yields undefined."_s) \
+     v(Bool, useAOTFunctionSplitting, false, Normal, "When compiling: emit two copies of a function that accesses properties through static types. The first checks each object's layout once and relies on it afterwards. A failed check transfers to the second, fully generic copy for the rest of the call."_s) \
+     v(Bool, useAOTTypedFields, false, Normal, "A value read through a static type has the type that the type table gives the field. For an object allocated with a typed layout this holds because every store to the field is checked (TypedLayoutTable). For any other object the value is read on the slow path and checked, and a mismatch throws a TypeError, as for a parameter. With useAOTFunctionSplitting a mismatch transfers to the generic copy instead."_s) \
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:44:58 -0600
+Subject: [PATCH] AOT: a loop counter's bound and start are int32s in the fast
+ copy, behind a check ahead of the loop
+
+`const n = s.length; for (let i = 0; i < n; i++) s.charCodeAt(i)` ran 2.6x slower than
+`for (let i = 0; i < s.length; i++)`. With `s` of unknown type `n` may be anything: `i < n` may
+run code (valueOf), so the loop optimizer left the loop alone, and `i` was a number that may pass
+2^31, so `charCodeAt(i)` had no int32 index. The same for a bound passed as a parameter, a `| 0`
+bound (Int32|BigInt), and a counter that starts at a parameter (`let i = from; while (i < s.length)`).
+
+narrowLoopBounds() (before type inference): in the fast copy of a split loop whose counter (a phi of
+the loop header, stepped by an int32 constant: i++, i--, i += k) is compared with a value the loop
+does not change, that value is replaced by a Narrow in the pre-header (Node::isBoundOfLoop), and so
+is the value the counter starts at. The Narrow is an int32 (type and range); it checks itself where
+it is (lowerCheckedNarrow(), the check of a re-entry's Narrows), and leaves for the generic copy if
+the value is not an int32. Range analysis then bounds the counter by the bound, and the loop
+optimizer hoists what it hoists for the canonical loop.
+
+Micro (loop-bounds.ts, Linux x64, ms): const n = s.length 131 -> 55; typeof check 128 -> 47; bound as
+parameter 135 -> 48; while from a parameter 129 -> 40; `while (i < s.length)` 64 -> 44. Pi 1.9.0:
+1,796 loops narrowed, 174 of them entered in the bench workloads (3.95 M entries; the allocation
+report, aotEscapeReportPath, lists them). tests/aot/loop-bounds.mjs: every kind of bound and start,
+those the check turns away included. Option useAOTLoopBoundNarrowing (build time, default on).
+---
+ Source/JavaScriptCore/aot/AOTCompiler.cpp     |   1 +
+ .../JavaScriptCore/aot/AOTEscapeAnalysis.cpp  |   9 +-
+ Source/JavaScriptCore/aot/AOTGraph.h          |   6 +
+ .../aot/AOTLoopOptimization.cpp               | 181 ++++++++++++++++++
+ Source/JavaScriptCore/aot/AOTLowerCore.cpp    |   4 +
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  |  68 ++++---
+ Source/JavaScriptCore/aot/AOTLowering.h       |   1 +
+ .../JavaScriptCore/aot/AOTRangeAnalysis.cpp   |  10 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |   2 +
+ Source/JavaScriptCore/runtime/OptionsList.h   |   1 +
+ 10 files changed, 249 insertions(+), 34 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTCompiler.cpp b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+index 50ba5ef481..39370597a1 100644
+--- a/Source/JavaScriptCore/aot/AOTCompiler.cpp
++++ b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+@@ -382,6 +382,7 @@ static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHi
+     if (program)
+         inlineCalls(graph, *program);
+     scalarReplaceReadOnlyObjects(graph);
++    narrowLoopBounds(graph);
+     inferTypes(graph);
+     planMultiValueReturns(graph);
+     // (With no loop split there is no choice to make: LoopOptimizer::viewArrays() looks at each loop by itself.)
+diff --git a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+index a1398073ac..0c7114a573 100644
+--- a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+@@ -1124,6 +1124,9 @@ void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, Sou
+ // What the report counts as an allocation: what kindOfAllocation() says, and what else makes a cell every time it runs.
+ static ASCIILiteral reportedKindOf(const Node* node)
+ {
++    // (Not an allocation: what narrowLoopBounds() checks ahead of a loop. Counted, it says how often such a loop is entered.)
++    if (node->kind == NodeKind::Narrow && node->isBoundOfLoop)
++        return "loop-bound"_s;
+     if (auto kind = kindOfAllocation(node))
+         return nameOf(*kind);
+     if (node->kind != NodeKind::Bytecode)
+@@ -1175,7 +1178,7 @@ static String describeCode(Graph* graph)
+ // The line of text that the allocation is on (where its expression ends), as much of it as fits in 160 characters.
+ static String textAt(const Node* node)
+ {
+-    if (!s_sourcesForReport || !node->instruction)
++    if (!s_sourcesForReport || (!node->instruction && !node->isBoundOfLoop))
+         return emptyString();
+     auto it = s_sourcesForReport->find(node->graph->codeBlock());
+     UnlinkedCodeBlock* code = node->graph->codeBlock();
+@@ -1210,7 +1213,7 @@ static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
+             ASCIILiteral kind = reportedKindOf(node);
+             if (kind.isNull())
+                 continue;
+-            ASCIILiteral status = node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
++            ASCIILiteral status = node->isBoundOfLoop ? "loop-bound"_s : node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
+             // (One that is elided or promoted is numbered too: counted, it says how many the compiler does without.)
+             uint32_t site = ++s_numberOfSites;
+             node->allocationSite = site;
+@@ -1230,7 +1233,7 @@ static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
+                     notReckonedWith.append(name);
+                 }
+             }
+-            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', opcodeNames[node->opcode], '\t',
++            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', node->kind == NodeKind::Bytecode ? opcodeNames[node->opcode] : "Narrow"_s, '\t',
+                 node->escape == Escape::NotAnalyzed ? "-"_s : nameOf(node->escape), '\t', reasons.isEmpty() ? String("-"_s) : reasons.toString(), '\t',
+                 block->isGeneric ? "generic"_s : block->isInLoop ? "loop"_s : "-"_s, '\t', node->numberOfLiteralProperties, '\t',
+                 describeCode(node->graph), '\t', node->bytecodeIndex.offset(), '\t', outer, '\t', textAt(node), '\t',
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index 6b37e7a0ec..4356da71f9 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -201,6 +201,9 @@ struct Node {
+     Node* guarded { nullptr }; // For a guard: the instruction it guards.
+     Node* target { nullptr }; // NodeKind::Narrow: the loop header phi that the value flows into.
+     bool checksNarrowedType { false }; // NodeKind::Narrow with narrowedTo: nothing has checked the type yet, so this node checks it and throws a TypeError on failure.
++    // NodeKind::Narrow in the pre-header of a split loop (narrowLoopBounds()): the value, which the loop does not change, is an
++    // int32 in the fast copy. The node checks that itself, and leaves for the generic copy if it is not.
++    bool isBoundOfLoop { false };
+     Type narrowedTo { TNone }; // NodeKind::Narrow with no target: the type that a GuardKind::Field established.
+     // GuardKind::Whole for an op_get_from_scope of a closure or module variable: what the variable is written with, which the guard
+     // checks the value is (in the fast copy, nothing but the initial value can be anything else). TNone: the guard checks nothing.
+@@ -799,6 +802,9 @@ bool parseBytecode(Graph&);
+ Type inferTypes(Graph&, Vector<const KnownFunction*>* calleesRead = nullptr, Vector<const KnownFunction*>* calleesWithWidenedInputs = nullptr);
+ void inferRanges(Graph&);
+ void optimizeLoops(Graph&);
++// Runs before type inference. In the fast copy of a split loop, what a counter is compared with and where it starts are int32s
++// (Node::isBoundOfLoop), if the loop does not change them. Options::useAOTLoopBoundNarrowing().
++void narrowLoopBounds(Graph&);
+ void simplify(Graph&);
+ void inlineCalls(Graph&, const CodeOfProgram&);
+ // What a read of a closure or module variable is taken for in the fast copy of a loop (Node::typeOfVariableRead): what code writes to
+diff --git a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+index 6868252002..fdd61e1816 100644
+--- a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
++++ b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+@@ -40,6 +40,29 @@ public:
+         }
+     }
+ 
++    // Before types are known: what a loop's counter is compared with, and where it starts, as int32s in the fast copy.
++    //
++    //     const n = s.length;                  // the type of `s` is not known: `n` may be anything
++    //     for (let i = 0; i < n; i++) s.charCodeAt(i);
++    //
++    // `i < n` with an `n` that may be anything may run code (valueOf), so the loop optimizer leaves the loop alone, and `i` is a
++    // number that may go past 2^31, so `charCodeAt(i)` has no int32 to take. A check in the pre-header that `n` is an int32
++    // (leaving for the generic copy if not) makes `i < n` a compare of numbers and bounds `i`: the loop is then as fast as
++    // `i < s.length`. The same goes for where the counter starts (`let i = from`). Only for a counter that goes up or down by a
++    // constant and is compared with a value the loop does not change, which is what such a check is unlikely to fail for.
++    void narrowBounds()
++    {
++        computeDominators();
++        for (BasicBlock* preHeader : m_graph.m_rpo) {
++            if (!preHeader->isPreHeader || preHeader->isGeneric || preHeader->nodes.isEmpty())
++                continue;
++            Loop loop;
++            if (!findLoop(preHeader, loop))
++                continue;
++            narrowBoundsOf(loop);
++        }
++    }
++
+     // Loops that are kept whole. From the outside in, so that an array is looked at as seldom as will do.
+     void viewArrays()
+     {
+@@ -125,6 +148,157 @@ private:
+ 
+     void computeDominators() { m_graph.computeDominators(); }
+ 
++    static Node* withoutAliases(Node* node)
++    {
++        for (unsigned steps = 0; steps < 16 && (node->kind == NodeKind::Narrow || node->isBytecode(op_check_type) || node->isBytecode(op_check_tdz)); ++steps)
++            node = node->uses[0].node;
++        return node;
++    }
++
++    static bool isInt32Step(Node* node)
++    {
++        return node->isInt32Constant() && node->constant.asInt32() != std::numeric_limits<int32_t>::min();
++    }
++
++    // The phi of the loop's header that the value is, or is a constant step from: `i`, `i + 1`, `i - k`.
++    static Node* counterIn(const Loop& loop, Node* node)
++    {
++        node = withoutAliases(node);
++        if (node->kind == NodeKind::Phi)
++            return node->block == loop.header ? node : nullptr;
++        if (node->kind != NodeKind::Bytecode)
++            return nullptr;
++        switch (node->opcode) {
++        case op_inc:
++            return counterIn(loop, node->use(node->as<OpInc>().m_srcDst));
++        case op_dec:
++            return counterIn(loop, node->use(node->as<OpDec>().m_srcDst));
++        case op_add:
++        case op_sub: {
++            Node* lhs = node->opcode == op_add ? node->use(node->as<OpAdd>().m_lhs) : node->use(node->as<OpSub>().m_lhs);
++            Node* rhs = node->opcode == op_add ? node->use(node->as<OpAdd>().m_rhs) : node->use(node->as<OpSub>().m_rhs);
++            if (isInt32Step(withoutAliases(rhs)))
++                return counterIn(loop, lhs);
++            if (node->opcode == op_add && isInt32Step(withoutAliases(lhs)))
++                return counterIn(loop, rhs);
++            return nullptr;
++        }
++        default:
++            return nullptr;
++        }
++    }
++
++    // Whether what comes round the loop to the phi is the phi, or a constant step from it (perhaps on some ways round only).
++    static bool stepsByConstants(const Loop& loop, Node* phi)
++    {
++        for (unsigned i = 0; i < phi->uses.size(); ++i) {
++            if (!loop.body.get(loop.header->predecessors[i]->index))
++                continue;
++            Node* input = withoutAliases(phi->uses[i].node);
++            if (input == phi || counterIn(loop, input) == phi)
++                continue;
++            // One level of merging: `if (c) i++;`
++            if (input->kind == NodeKind::Phi && loop.body.get(input->block->index)) {
++                for (auto& use : input->uses) {
++                    Node* value = withoutAliases(use.node);
++                    if (value != phi && counterIn(loop, value) != phi)
++                        return false;
++                }
++                continue;
++            }
++            return false;
++        }
++        return true;
++    }
++
++    static bool isRelation(OpcodeID opcode)
++    {
++        switch (opcode) {
++        case op_jless:
++        case op_jlesseq:
++        case op_jgreater:
++        case op_jgreatereq:
++        case op_jnless:
++        case op_jnlesseq:
++        case op_jngreater:
++        case op_jngreatereq:
++        case op_less:
++        case op_lesseq:
++        case op_greater:
++        case op_greatereq:
++            return true;
++        default:
++            return false;
++        }
++    }
++
++    Node* narrowAhead(Loop& loop, Node* value)
++    {
++        Node* narrow = m_graph.addNode(NodeKind::Narrow);
++        // (Of the code the loop is in, for what is said about it.)
++        narrow->graph = loop.preHeader->graph;
++        narrow->isBoundOfLoop = true;
++        narrow->bytecodeIndex = BytecodeIndex(loop.preHeader->bytecodeBegin);
++        narrow->uses.append({ VirtualRegister(), value });
++        addToPreHeader(loop, narrow);
++        return narrow;
++    }
++
++    void narrowBoundsOf(Loop& loop)
++    {
++        // (The operands of a relation are its first two uses, in either order: lhs and rhs.)
++        UncheckedKeyHashMap<Node*, Node*> bounds; // What the loop does not change -> its narrowing.
++        Vector<Node*, 4> counters;
++        for (BasicBlock* block : loop.blocks) {
++            for (Node* node : block->nodes) {
++                if (node->kind != NodeKind::Bytecode || !isRelation(node->opcode) || node->uses.size() != 2)
++                    continue;
++                for (unsigned side = 0; side < 2; ++side) {
++                    Node* counter = counterIn(loop, node->uses[side].node);
++                    Node* other = withoutAliases(node->uses[1 - side].node);
++                    if (!counter || !stepsByConstants(loop, counter))
++                        continue;
++                    if (!counters.contains(counter))
++                        counters.append(counter);
++                    if (other->isConstant() || other->kind == NodeKind::ConstantCell || other->isBoundOfLoop || !isInvariant(loop, other) || bounds.contains(other))
++                        continue;
++                    bounds.add(other, narrowAhead(loop, other));
++                }
++            }
++        }
++        if (!bounds.isEmpty()) {
++            for (BasicBlock* block : loop.blocks) {
++                for (Node* phi : block->phis) {
++                    for (unsigned i = 0; i < phi->uses.size(); ++i) {
++                        // (What comes in from ahead of the loop is ahead of the check.)
++                        if (block == loop.header && !loop.body.get(block->predecessors[i]->index))
++                            continue;
++                        if (Node* narrow = bounds.get(phi->uses[i].node))
++                            phi->uses[i].node = narrow;
++                    }
++                }
++                for (Node* node : block->nodes) {
++                    for (auto& use : node->uses) {
++                        if (Node* narrow = bounds.get(use.node))
++                            use.node = narrow;
++                    }
++                }
++            }
++        }
++        // Where each counter starts.
++        for (Node* counter : counters) {
++            for (unsigned i = 0; i < counter->uses.size(); ++i) {
++                if (loop.header->predecessors[i] != loop.preHeader)
++                    continue;
++                Node* start = counter->uses[i].node;
++                Node* plain = withoutAliases(start);
++                if (plain->isConstant() || plain->isBoundOfLoop)
++                    continue;
++                counter->uses[i].node = narrowAhead(loop, start);
++            }
++        }
++    }
++
+     bool findLoop(BasicBlock* preHeader, Loop& loop)
+     {
+         loop.preHeader = preHeader;
+@@ -753,6 +927,13 @@ private:
+ 
+ } // anonymous namespace
+ 
++void narrowLoopBounds(Graph& graph)
++{
++    if (!Options::useAOTLoopBoundNarrowing() || !graph.hasGuards())
++        return;
++    LoopOptimizer(graph).narrowBounds();
++}
++
+ void optimizeLoops(Graph& graph)
+ {
+     LoopOptimizer optimizer(graph);
+diff --git a/Source/JavaScriptCore/aot/AOTLowerCore.cpp b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+index 4fb52752c5..76aa75695d 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerCore.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+@@ -1420,6 +1420,10 @@ void Lowering::lowerNode(Node* node)
+         emitGuard(node);
+         return;
+     case NodeKind::Narrow:
++        if (node->isBoundOfLoop) {
++            lowerCheckedNarrow(node);
++            return;
++        }
+         // The guard that the block ends in sees to these. Or, if it comes after one, has.
+         if (node->narrowedTo) {
+             Node* valueNode = node->uses[0].node;
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index eadecef405..7b06c2b0d2 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -130,39 +130,45 @@ void Lowering::exitUnlessOfType(LValue value, Type from, Type wanted)
+ void Lowering::guardReentry(BasicBlock* block)
+ {
+     for (Node* node : block->nodes) {
+-        if (node->kind != NodeKind::Narrow || !node->useCount)
++        if (node->kind != NodeKind::Narrow || !node->useCount || node->isBoundOfLoop)
+             continue;
+-        Node* value = node->uses[0].node;
+-        if (!isSubtype(value->type, node->type))
+-            exitUnlessOfType(lowJSValue(value), value->type, node->type);
+-
+-        if (!node->isInteger() || (value->isInteger() && value->range.min >= node->range.min && value->range.max <= node->range.max)) {
+-            node->lowered = convert(lowRaw(value), value->rep(), node->type, node->rep());
+-            if (node->rep() != Rep::JSValue)
+-                node->loweredAsJSValue = value->rep() == Rep::JSValue ? lowRaw(value) : value->loweredAsJSValue;
+-            continue;
+-        }
+-        // It has to be an integer, and no bigger than the loop's own get.
+-        LValue integer;
+-        if (value->isInteger())
+-            integer = lowInt64(value);
+-        else if (value->rep() == Rep::Double) {
+-            LValue number = lowRaw(value);
+-            integer = m_out.doubleToInt64(number);
+-            exitUnless(m_out.doubleEqual(m_out.intToDouble(integer), number));
+-            exitUnless(m_out.bitOr(m_out.notZero64(integer), m_out.isZero64(m_out.bitCast(number, Int64))));
+-        } else {
+-            LValue jsValue = lowRaw(value);
+-            exitUnless(isInt32(jsValue));
+-            integer = m_out.signExt32To64(unboxInt32(jsValue));
+-        }
+-        // Numbers, whatever they look like (see compile()).
+-        m_graph.wideIntegerConstants.add(node->range.min);
+-        m_graph.wideIntegerConstants.add(node->range.max);
+-        exitUnless(m_out.greaterThanOrEqual(integer, m_out.constInt64(node->range.min)));
+-        exitUnless(m_out.lessThanOrEqual(integer, m_out.constInt64(node->range.max)));
+-        node->lowered = convert(integer, Rep::Int64, node->type, node->rep());
++        lowerCheckedNarrow(node);
++    }
++}
++
++// The narrowing node's value is its input, if that has the type and is in the range the node claims; otherwise this leaves (m_exit).
++void Lowering::lowerCheckedNarrow(Node* node)
++{
++    Node* value = node->uses[0].node;
++    if (!isSubtype(value->type, node->type))
++        exitUnlessOfType(lowJSValue(value), value->type, node->type);
++
++    if (!node->isInteger() || (value->isInteger() && value->range.min >= node->range.min && value->range.max <= node->range.max)) {
++        node->lowered = convert(lowRaw(value), value->rep(), node->type, node->rep());
++        if (node->rep() != Rep::JSValue)
++            node->loweredAsJSValue = value->rep() == Rep::JSValue ? lowRaw(value) : value->loweredAsJSValue;
++        return;
++    }
++    // It has to be an integer, and no bigger than the loop's own get.
++    LValue integer;
++    if (value->isInteger())
++        integer = lowInt64(value);
++    else if (value->rep() == Rep::Double) {
++        LValue number = lowRaw(value);
++        integer = m_out.doubleToInt64(number);
++        exitUnless(m_out.doubleEqual(m_out.intToDouble(integer), number));
++        exitUnless(m_out.bitOr(m_out.notZero64(integer), m_out.isZero64(m_out.bitCast(number, Int64))));
++    } else {
++        LValue jsValue = lowRaw(value);
++        exitUnless(isInt32(jsValue));
++        integer = m_out.signExt32To64(unboxInt32(jsValue));
+     }
++    // Numbers, whatever they look like (see compile()).
++    m_graph.wideIntegerConstants.add(node->range.min);
++    m_graph.wideIntegerConstants.add(node->range.max);
++    exitUnless(m_out.greaterThanOrEqual(integer, m_out.constInt64(node->range.min)));
++    exitUnless(m_out.lessThanOrEqual(integer, m_out.constInt64(node->range.max)));
++    node->lowered = convert(integer, Rep::Int64, node->type, node->rep());
+ }
+ 
+ unsigned Lowering::slotOfPropertyGuard(Node* guard)
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 1ab53894cf..492aab5173 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -45,6 +45,7 @@ private:
+     void lowerBlock(BasicBlock*);
+     void lowerNode(Node*);
+     void countAllocation(Node*); // Options::aotCountAllocations()
++    void lowerCheckedNarrow(Node*);
+     void lowerBytecode(Node*);
+     void lowerTerminalOrFallThrough(BasicBlock*, Node* terminal);
+     template<typename Conditional, typename IsUndefinedOrNull, typename EqualsNull>
+diff --git a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+index 2f83c674c4..6b75fc6a7b 100644
+--- a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+@@ -245,6 +245,16 @@ private:
+             return byType(node);
+         }
+         case NodeKind::Narrow: {
++            if (node->isBoundOfLoop) {
++                // It passed a check that it is an int32.
++                Range range = node->uses[0].node->range;
++                Range int32 = Range::of(INT32_MIN, INT32_MAX);
++                if (range.isNone() || !range.isKnown())
++                    return range.isNone() ? range : int32;
++                if (range.max < INT32_MIN || range.min > INT32_MAX)
++                    return Range::none();
++                return Range::of(std::max<int64_t>(range.min, INT32_MIN), std::min<int64_t>(range.max, INT32_MAX));
++            }
+             // The test sees to it that it is within what the loop's own values are within.
+             if (!m_reentering && node->target)
+                 return Range::none();
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 98879bfe5e..07efcf16cd 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -646,6 +646,8 @@ private:
+         case NodeKind::Guard:
+             return TNone;
+         case NodeKind::Narrow:
++            if (node->isBoundOfLoop)
++                return node->uses[0].node->type & TInt32;
+             if (node->narrowedTo)
+                 return node->uses[0].node->type & node->narrowedTo;
+             return node->target ? node->uses[0].node->type & node->target->type : node->uses[0].node->type;
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 22c5780565..1437394be8 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -181,6 +181,7 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, validateAOTInferredTypes, false, Normal, "For testing the AOT compiler. Compiled code checks every value whose type was inferred rather than checked, and crashes if the type is wrong."_s) \
+     v(Bool, logAOTTypeInference, false, Normal, "After whole-program type inference, logs the result for each function and variable and what contributed to it. Lines start with \"AOT inference:\"."_s) \
+     v(Bool, useAOTIntegerRemainderOfNumbers, true, Normal, "`a % b` of numbers that are not proven integers: an integer remainder when both are int32s (the one not negative, the other positive), fmod otherwise."_s) \
++    v(Bool, useAOTLoopBoundNarrowing, true, Normal, "In the fast copy of a loop whose counter goes up or down by a constant and is compared with a value that the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`), that value, and where the counter starts, are taken for int32s behind a check in the loop's pre-header (which leaves for the generic copy): the counter is then an int32 too."_s) \
+     v(Bool, useAOTVariableNarrowing, true, Normal, "In the fast copy of a loop, a read of a closure or module variable is taken for what the program writes to it, behind a check (which leaves for the generic copy), rather than for that or the undefined or hole it starts as: `i < N` with a module constant N is then a compare of numbers."_s) \
+     v(Unsigned, maximumAOTMethodCandidates, 6, Normal, "In the fast copy of a loop, a method call whose name the program gives to up to this many functions is made part of the loop with a check for each, in turn; one that is none of them leaves for the generic copy, which makes the call. 1: only names given to one function (useAOTMethodInliningByName)."_s) \
+     v(Unsigned, maximumAOTMethodCandidatesBytecodeCost, 160, Normal, "The most bytecode the functions taken for one method call may have between them (maximumAOTMethodCandidates)."_s) \
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:45:19 -0600
+Subject: [PATCH] AOT: codePointAt in the fast copy of a loop; a RegExp
+ object's lastIndex read and written in place
+
+- `s.codePointAt(i)` is a call intrinsic, as `charCodeAt` is: in the fast copy of a loop it reads the
+  code unit of a flat string and, for a lead surrogate with a trail surrogate after it, the pair;
+  anything else leaves for the generic copy. Micro (canonical loop, Linux x64): 253 -> 52 ms (JIT 39).
+- `re.lastIndex` of what is known to be a RegExp object (TRegExp, which is RegExpObjectType) is its
+  own field (RegExpObject::offsetOfLastIndex()), as the DFG's GetRegExpObjectLastIndex and
+  SetRegExpObjectLastIndex: read in place, and written in place unless it was made read-only
+  (lastIndexIsNotWritableFlag: then the long way, which throws in strict code), with a barrier for a
+  cell. Such accesses have no inline cache, so in a split loop each one left the fast copy for the
+  generic one; the loop optimizer no longer groups them into structure checks.
+- A module or closure variable that is only ever written with a RegExp is taken for one in the fast
+  copy of a loop, behind the check useAOTVariableNarrowing already makes for numbers, strings and
+  arrays (`const RE = /.../g` at module scope, then `RE.lastIndex = i` and `RE.test(s)` in a loop).
+
+asciiVisibleWidth (pi-tui) in the micro: styled lines 177 -> 136 ms, plain 44 -> 30 ms; other scans
+14-35% faster. tests/aot/string-scans.mjs: codePointAt over surrogate pairs and lone surrogates, at
+and past the end; lastIndex holding strings and objects, sticky and global scans, a read-only one.
+---
+ Source/JavaScriptCore/aot/AOTGraph.cpp        | 22 +++++++--
+ Source/JavaScriptCore/aot/AOTGraph.h          |  8 ++-
+ .../aot/AOTLoopOptimization.cpp               |  3 ++
+ Source/JavaScriptCore/aot/AOTLowerAccess.cpp  | 32 ++++++++++++
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  | 49 ++++++++++++++++---
+ Source/JavaScriptCore/aot/AOTLowering.h       |  4 ++
+ .../JavaScriptCore/aot/AOTRangeAnalysis.cpp   |  2 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |  1 +
+ Source/JavaScriptCore/runtime/OptionsList.h   |  2 +-
+ 9 files changed, 111 insertions(+), 12 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.cpp b/Source/JavaScriptCore/aot/AOTGraph.cpp
+index e0aff7d279..227e74a72d 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.cpp
++++ b/Source/JavaScriptCore/aot/AOTGraph.cpp
+@@ -388,6 +388,22 @@ Node* Graph::intrinsicReadBy(const JSInstruction* instruction, Node* base)
+     return intrinsic(number);
+ }
+ 
++bool Graph::isLastIndexOfRegExp(const Node* access)
++{
++    unsigned identifier;
++    Node* base;
++    if (access->opcode == op_get_by_id) {
++        identifier = access->as<OpGetById>().m_property;
++        base = access->use(access->as<OpGetById>().m_base);
++    } else if (access->opcode == op_put_by_id) {
++        identifier = access->as<OpPutById>().m_property;
++        base = access->use(access->as<OpPutById>().m_base);
++    } else
++        return false;
++    // (A RegExp object's `lastIndex` is always its own, a data property: it can be made read-only, never an accessor.)
++    return base->type && isSubtype(base->type, TRegExp) && access->graph->codeBlock()->identifier(identifier) == access->graph->vm().propertyNames->lastIndex;
++}
++
+ CallIntrinsic callIntrinsicFor(UniquedStringImpl* name, unsigned argumentCountIncludingThis)
+ {
+     static constexpr struct {
+@@ -398,9 +414,9 @@ CallIntrinsic callIntrinsicFor(UniquedStringImpl* name, unsigned argumentCountIn
+         { "sqrt"_s, 1, CallIntrinsic::MathSqrt }, { "abs"_s, 1, CallIntrinsic::MathAbs }, { "floor"_s, 1, CallIntrinsic::MathFloor },
+         { "ceil"_s, 1, CallIntrinsic::MathCeil }, { "trunc"_s, 1, CallIntrinsic::MathTrunc }, { "fround"_s, 1, CallIntrinsic::MathFround },
+         { "min"_s, 2, CallIntrinsic::MathMin }, { "max"_s, 2, CallIntrinsic::MathMax }, { "imul"_s, 2, CallIntrinsic::MathIMul },
+-        { "charCodeAt"_s, 1, CallIntrinsic::StringCharCodeAt }, { "push"_s, 1, CallIntrinsic::ArrayPush },
++        { "charCodeAt"_s, 1, CallIntrinsic::StringCharCodeAt }, { "codePointAt"_s, 1, CallIntrinsic::StringCodePointAt }, { "push"_s, 1, CallIntrinsic::ArrayPush },
+     };
+-    if (name->length() > 10 || name->isSymbol())
++    if (name->length() > 11 || name->isSymbol())
+         return CallIntrinsic::None;
+     for (auto& entry : table) {
+         if (entry.argumentCount + 1 == argumentCountIncludingThis && WTF::equal(name, entry.name))
+@@ -446,7 +462,7 @@ CallIntrinsic Graph::intrinsicOfCall(const Node* node) const
+         if (holder.holder != ImmutableIntrinsics::globalObject || holder.name != "Math"_s)
+             return CallIntrinsic::None;
+         CallIntrinsic result = callIntrinsicFor(static_cast<UniquedStringImpl*>(entry.name.impl()), operands.argc);
+-        return result == CallIntrinsic::StringCharCodeAt || result == CallIntrinsic::ArrayPush ? CallIntrinsic::None : result;
++        return result == CallIntrinsic::StringCharCodeAt || result == CallIntrinsic::StringCodePointAt || result == CallIntrinsic::ArrayPush ? CallIntrinsic::None : result;
+     }
+     if (!callee->isBytecode(op_get_by_id))
+         return CallIntrinsic::None;
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index 4356da71f9..ccb90a9d3a 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -69,7 +69,7 @@ enum class NodeKind : uint8_t {
+ 
+ // A call that has a fast path if the callee turns out to be the host function suggested by the property name it was read from. The
+ // name only justifies emitting the fast path; the callee is still checked.
+-enum class CallIntrinsic : uint8_t { None, MathSqrt, MathAbs, MathFloor, MathCeil, MathTrunc, MathFround, MathMin, MathMax, MathIMul, StringCharCodeAt, ArrayPush };
++enum class CallIntrinsic : uint8_t { None, MathSqrt, MathAbs, MathFloor, MathCeil, MathTrunc, MathFround, MathMin, MathMax, MathIMul, StringCharCodeAt, StringCodePointAt, ArrayPush };
+ inline bool hasNoEffects(CallIntrinsic intrinsic) { return intrinsic != CallIntrinsic::ArrayPush; }
+ CallIntrinsic callIntrinsicFor(UniquedStringImpl* propertyName, unsigned argumentCountIncludingThis);
+ 
+@@ -545,6 +545,9 @@ public:
+     // With TypeTable::tableHasTypedFields(): the field that an op_get_by_id or op_put_by_id accesses without a check, if any.
+     static std::optional<TypeTable::Field> typedFieldAccessedBy(const Node*);
+     static bool isThisOfEscapingFunction(const Node*);
++    // An op_get_by_id or op_put_by_id (or its guard) of `lastIndex` on what is known to be a RegExp object: the object's own field,
++    // which no inline cache holds: Lowering::addressOfLastIndex().
++    static bool isLastIndexOfRegExp(const Node* access);
+     // With typed fields: the field with this name in the typed layout that `base` is proven to have, if any.
+     static std::optional<TypeTable::Field> fieldOfTypedBase(const Node* base, UniquedStringImpl* name);
+     static uint16_t layoutIDOfNewObject(const Node*); // With TypeTable::tableHasTypedFields(): the typed layout of what an op_new_object allocates, or zero.
+@@ -815,7 +818,8 @@ inline Type typeOfVariableReadInFastCopy(Type read, Type written)
+     constexpr Type initial = TUndefined | TEmpty;
+     if (!Options::useAOTVariableNarrowing() || !written || (written & initial) || !(read & initial) || !isSubtype(written, read))
+         return TNone;
+-    return isSubtype(written, TNumber | TString | TBoolean | TArray | TTypedArray) ? written : TNone;
++    // (A RegExp object: its `lastIndex` is a field the fast copy reads and writes in place, Graph::isLastIndexOfRegExp().)
++    return isSubtype(written, TNumber | TString | TBoolean | TArray | TTypedArray | TRegExp) ? written : TNone;
+ }
+ // Whether inlineCalls() would make this function part of a caller in a loop, going by the function alone.
+ bool mayBecomePartOfCallerInLoop(const KnownFunction&);
+diff --git a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+index fdd61e1816..6d1e38958a 100644
+--- a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
++++ b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+@@ -865,6 +865,9 @@ private:
+             Node* guard = block->terminal();
+             if (!guard || guard->kind != NodeKind::Guard || guard->guardKind != GuardKind::Whole || (guard->opcode != op_get_by_id && guard->opcode != op_put_by_id))
+                 continue;
++            // (No cache holds it: there is no structure to check.)
++            if (Graph::isLastIndexOfRegExp(guard))
++                continue;
+             Node* base = baseOf(guard);
+             bool found = false;
+             for (auto& group : groups) {
+diff --git a/Source/JavaScriptCore/aot/AOTLowerAccess.cpp b/Source/JavaScriptCore/aot/AOTLowerAccess.cpp
+index 20044f3e46..79b0e8b3b1 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerAccess.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerAccess.cpp
+@@ -11,6 +11,7 @@
+ #include "B3PatchpointValue.h"
+ #include "BytecodeStructs.h"
+ #include "JSCInlines.h"
++#include "RegExpObject.h"
+ #include "JSLexicalEnvironment.h"
+ #include "SymbolTable.h"
+ #include "UnlinkedCodeBlock.h"
+@@ -345,6 +346,16 @@ LValue Lowering::isOneOf(LValue layout, uint16_t first, uint16_t last)
+     return m_out.belowOrEqual(m_out.sub(layout, m_out.constInt32(first)), m_out.constInt32(last - first));
+ }
+ 
++TypedPointer Lowering::addressOfLastIndex(LValue regExp)
++{
++    return m_out.address(m_heaps.root, regExp, RegExpObject::offsetOfLastIndex());
++}
++
++LValue Lowering::lastIndexIsNotWritable(LValue regExp)
++{
++    return m_out.testNonZeroPtr(m_out.loadPtr(m_out.address(m_heaps.root, regExp, RegExpObject::offsetOfRegExpAndFlags())), m_out.constIntPtr(RegExpObject::lastIndexIsNotWritableFlag));
++}
++
+ void Lowering::lowerGetById(Node* node)
+ {
+     auto bytecode = node->as<OpGetById>();
+@@ -367,6 +378,10 @@ void Lowering::lowerGetById(Node* node)
+         lowerReadOfBuiltin(node, baseNode);
+         return;
+     }
++    if (Graph::isLastIndexOfRegExp(node)) {
++        setJSValue(node, m_out.load64(addressOfLastIndex(lowJSValue(baseNode))));
++        return;
++    }
+     // (With Options::useAOTFunctionSplitting() that is for the guards of the first copy. What gets here is the other.)
+     if (auto field = (Options::aotShapeOptimizations() & 2) && !Options::useAOTFunctionSplitting() && !Options::auditAOTTypedFields() ? fieldAccessedBy(node, bytecode.m_property) : std::nullopt) {
+         // An object that a literal of the program made says how it is laid out, and the type says which layouts have the property, and
+@@ -701,6 +716,23 @@ void Lowering::lowerPutById(Node* node)
+     LValue base = lowJSValue(baseNode);
+     LValue value = lowJSValue(valueNode);
+     uint32_t flags = (bytecode.m_flags.isDirect() ? 1 : 0) | (bytecode.m_flags.ecmaMode().isStrict() ? 2 : 0);
++    if (Graph::isLastIndexOfRegExp(node)) {
++        // One made read-only is the long way's: it throws in strict code, and does nothing otherwise.
++        LBasicBlock inPlace = m_out.newBlock();
++        LBasicBlock longWay = newColdBlock();
++        LBasicBlock continuation = m_out.newBlock();
++        m_out.branch(lastIndexIsNotWritable(base), rarely(longWay), usually(inPlace));
++        m_out.appendTo(inPlace);
++        m_out.store64(value, addressOfLastIndex(base));
++        if (mayBe(valueNode->type, TCell))
++            storeBarrier(base);
++        m_out.jump(continuation);
++        m_out.appendTo(longWay);
++        vmCall(node, Void, Entry::operationAOTPutById, m_globalObject, base, value, m_out.constInt32(numberOf(bytecode.m_property)), slotAddress(allocateSlot()), m_out.constInt32(flags));
++        m_out.jump(continuation);
++        m_out.appendTo(continuation);
++        return;
++    }
+     LBasicBlock afterTypedStore = nullptr;
+     // (A field of a family whose slots are verified is stored to like any property: whoever does that is held to what the name holds, and remembers where it went.)
+     if (auto field = (Options::aotShapeOptimizations() & 4) && !Options::useAOTFunctionSplitting() && !Options::auditAOTTypedFields() ? fieldAccessedBy(node, bytecode.m_property) : std::nullopt; field && !field->id) {
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index 7b06c2b0d2..06a56936ee 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -374,6 +374,7 @@ void Lowering::lowerGuarded(Node* node)
+         switch (m_graph.intrinsicOfCall(node)) {
+         case CallIntrinsic::MathIMul:
+         case CallIntrinsic::StringCharCodeAt:
++        case CallIntrinsic::StringCodePointAt:
+         case CallIntrinsic::ArrayPush:
+             setInt32(node, guard->lowered);
+             break;
+@@ -424,6 +425,10 @@ void Lowering::guardGetById(Node* guard)
+ {
+     auto bytecode = guard->as<OpGetById>();
+     Node* baseNode = guard->use(bytecode.m_base);
++    if (Graph::isLastIndexOfRegExp(guard)) {
++        guard->lowered = m_out.load64(addressOfLastIndex(lowJSValue(baseNode)));
++        return;
++    }
+     if (!Site::fits(numberOf(bytecode.m_property), 0)) {
+         exitUnless(m_out.booleanFalse);
+         guard->lowered = m_out.int64Zero;
+@@ -553,6 +558,15 @@ void Lowering::guardPutById(Node* guard)
+     Node* baseNode = guard->use(bytecode.m_base);
+     Node* valueNode = guard->use(bytecode.m_value);
+     uint32_t flags = (bytecode.m_flags.isDirect() ? 1 : 0) | (bytecode.m_flags.ecmaMode().isStrict() ? 2 : 0);
++    if (Graph::isLastIndexOfRegExp(guard)) {
++        LValue base = lowJSValue(baseNode);
++        LValue value = lowJSValue(valueNode);
++        exitUnless(m_out.logicalNot(lastIndexIsNotWritable(base)));
++        m_out.store64(value, addressOfLastIndex(base));
++        if (mayBe(valueNode->type, TCell))
++            storeBarrier(base);
++        return;
++    }
+     if (!Site::fits(numberOf(bytecode.m_property), flags)) {
+         exitUnless(m_out.booleanFalse);
+         return;
+@@ -1266,6 +1280,7 @@ void Lowering::checkCallee(Node* guard)
+     case CallIntrinsic::MathMax: function = Entry::HostMathMax; break;
+     case CallIntrinsic::MathIMul: function = Entry::HostMathIMul; break;
+     case CallIntrinsic::StringCharCodeAt: function = Entry::HostStringCharCodeAt; break;
++    case CallIntrinsic::StringCodePointAt: function = Entry::HostStringCodePointAt; break;
+     case CallIntrinsic::ArrayPush: function = Entry::HostArrayPush; break;
+     case CallIntrinsic::None:
+         RELEASE_ASSERT_NOT_REACHED();
+@@ -1325,7 +1340,8 @@ bool Lowering::guardCall(Node* guard)
+         guard->lowered = m_out.mul(left, doubleToInt32(argument(2)));
+         break;
+     }
+-    case CallIntrinsic::StringCharCodeAt: {
++    case CallIntrinsic::StringCharCodeAt:
++    case CallIntrinsic::StringCodePointAt: {
+         // Of a string that has its characters together, at a place where there is one.
+         Node* thisNode = guard->use(operands.argument(0));
+         Node* indexNode = guard->use(operands.argument(1));
+@@ -1349,20 +1365,41 @@ bool Lowering::guardCall(Node* guard)
+             m_out.appendTo(haveIndex);
+             index = m_out.signExt32To64(narrow);
+         }
+-        exitUnless(m_out.below(index, m_out.zeroExt(m_out.load32(impl, m_heaps.StringImpl_length), Int64)));
++        LValue length = m_out.zeroExt(m_out.load32(impl, m_heaps.StringImpl_length), Int64);
++        exitUnless(m_out.below(index, length));
+         LValue data = m_out.loadPtr(impl, m_heaps.StringImpl_data);
+         LBasicBlock is8Bit = m_out.newBlock();
+         LBasicBlock is16Bit = m_out.newBlock();
+         LBasicBlock continuation = m_out.newBlock();
++        Vector<ValueFromBlock, 3> characters;
+         m_out.branch(m_out.testNonZero32(m_out.load32(impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(is8Bit), unsure(is16Bit));
+         m_out.appendTo(is8Bit, is16Bit);
+-        ValueFromBlock narrowCharacter = m_out.anchor(m_out.load8ZeroExt32(TypedPointer(m_heaps.characters8.atAnyIndex(), m_out.add(data, index))));
++        characters.append(m_out.anchor(m_out.load8ZeroExt32(TypedPointer(m_heaps.characters8.atAnyIndex(), m_out.add(data, index)))));
+         m_out.jump(continuation);
+         m_out.appendTo(is16Bit, continuation);
+-        ValueFromBlock wideCharacter = m_out.anchor(m_out.load16ZeroExt32(TypedPointer(m_heaps.characters16.atAnyIndex(), m_out.add(data, m_out.shl(index, m_out.constInt32(1))))));
+-        m_out.jump(continuation);
++        LValue unit = m_out.load16ZeroExt32(TypedPointer(m_heaps.characters16.atAnyIndex(), m_out.add(data, m_out.shl(index, m_out.constInt32(1)))));
++        if (intrinsic == CallIntrinsic::StringCharCodeAt) {
++            characters.append(m_out.anchor(unit));
++            m_out.jump(continuation);
++        } else {
++            // A lead surrogate with a trail surrogate after it is one code point (String.prototype.codePointAt).
++            LBasicBlock hasNext = m_out.newBlock();
++            LBasicBlock pair = m_out.newBlock();
++            characters.append(m_out.anchor(unit));
++            LValue isLead = m_out.equal(m_out.bitAnd(unit, m_out.constInt32(0xFC00)), m_out.constInt32(0xD800));
++            LValue next = m_out.add(index, m_out.constInt64(1));
++            m_out.branch(m_out.bitAnd(isLead, m_out.below(next, length)), rarely(hasNext), usually(continuation));
++            m_out.appendTo(hasNext, pair);
++            LValue trail = m_out.load16ZeroExt32(TypedPointer(m_heaps.characters16.atAnyIndex(), m_out.add(data, m_out.shl(next, m_out.constInt32(1)))));
++            characters.append(m_out.anchor(unit));
++            m_out.branch(m_out.equal(m_out.bitAnd(trail, m_out.constInt32(0xFC00)), m_out.constInt32(0xDC00)), unsure(pair), unsure(continuation));
++            m_out.appendTo(pair);
++            // (lead - 0xD800) * 0x400 + (trail - 0xDC00) + 0x10000
++            characters.append(m_out.anchor(m_out.sub(m_out.add(m_out.shl(unit, m_out.constInt32(10)), trail), m_out.constInt32(0x35FDC00))));
++            m_out.jump(continuation);
++        }
+         m_out.appendTo(continuation);
+-        guard->lowered = m_out.phi(Int32, narrowCharacter, wideCharacter);
++        guard->lowered = m_out.phi(Int32, characters);
+         break;
+     }
+     case CallIntrinsic::ArrayPush: {
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 492aab5173..7d02b0e3c1 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -46,6 +46,10 @@ private:
+     void lowerNode(Node*);
+     void countAllocation(Node*); // Options::aotCountAllocations()
+     void lowerCheckedNarrow(Node*);
++    // `lastIndex` of what is known to be a RegExp object: its own field, read and written in place (as the DFG's
++    // GetRegExpObjectLastIndex and SetRegExpObjectLastIndex do).
++    TypedPointer addressOfLastIndex(LValue regExp);
++    LValue lastIndexIsNotWritable(LValue regExp);
+     void lowerBytecode(Node*);
+     void lowerTerminalOrFallThrough(BasicBlock*, Node* terminal);
+     template<typename Conditional, typename IsUndefinedOrNull, typename EqualsNull>
+diff --git a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+index 6b75fc6a7b..27a67fb250 100644
+--- a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+@@ -429,6 +429,8 @@ private:
+         case op_call: {
+             if (node->guard && m_graph.intrinsicOfCall(node) == CallIntrinsic::StringCharCodeAt)
+                 return Range::of(0, UINT16_MAX);
++            if (node->guard && m_graph.intrinsicOfCall(node) == CallIntrinsic::StringCodePointAt)
++                return Range::of(0, 0x10FFFF);
+             // @toLength() of an integer: what it is, or zero.
+             auto bytecode = node->as<OpCall>();
+             if (bytecode.m_argc != 2 || Graph::linkTimeConstantOf(node->use(bytecode.m_callee)) != LinkTimeConstant::toLength)
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 07efcf16cd..47261b5192 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -1042,6 +1042,7 @@ private:
+                     break;
+                 case CallIntrinsic::MathIMul:
+                 case CallIntrinsic::StringCharCodeAt:
++                case CallIntrinsic::StringCodePointAt:
+                 case CallIntrinsic::ArrayPush:
+                     return TInt32;
+                 default:
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 1437394be8..49edf4a30e 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -182,7 +182,7 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, logAOTTypeInference, false, Normal, "After whole-program type inference, logs the result for each function and variable and what contributed to it. Lines start with \"AOT inference:\"."_s) \
+     v(Bool, useAOTIntegerRemainderOfNumbers, true, Normal, "`a % b` of numbers that are not proven integers: an integer remainder when both are int32s (the one not negative, the other positive), fmod otherwise."_s) \
+     v(Bool, useAOTLoopBoundNarrowing, true, Normal, "In the fast copy of a loop whose counter goes up or down by a constant and is compared with a value that the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`), that value, and where the counter starts, are taken for int32s behind a check in the loop's pre-header (which leaves for the generic copy): the counter is then an int32 too."_s) \
+-    v(Bool, useAOTVariableNarrowing, true, Normal, "In the fast copy of a loop, a read of a closure or module variable is taken for what the program writes to it, behind a check (which leaves for the generic copy), rather than for that or the undefined or hole it starts as: `i < N` with a module constant N is then a compare of numbers."_s) \
++    v(Bool, useAOTVariableNarrowing, true, Normal, "In the fast copy of a loop, a read of a closure or module variable is taken for what the program writes to it, behind a check (which leaves for the generic copy), rather than for that or the undefined or hole it starts as: `i < N` with a module constant N is then a compare of numbers, and `RE.lastIndex` of a module constant RE a field of the RegExp object."_s) \
+     v(Unsigned, maximumAOTMethodCandidates, 6, Normal, "In the fast copy of a loop, a method call whose name the program gives to up to this many functions is made part of the loop with a check for each, in turn; one that is none of them leaves for the generic copy, which makes the call. 1: only names given to one function (useAOTMethodInliningByName)."_s) \
+     v(Unsigned, maximumAOTMethodCandidatesBytecodeCost, 160, Normal, "The most bytecode the functions taken for one method call may have between them (maximumAOTMethodCandidates)."_s) \
+     v(Bool, useAOTBuiltinsOfStringOrArray, true, Normal, "A method call on what may be a string or an array, of a name both have a built-in method of (`includes`, `indexOf`, `slice`): the string's when `this` is a string, the array's when it is an array as the realm makes it, as for a receiver of one kind; otherwise the call is made. Build-time option."_s) \
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:00:38 -0600
+Subject: [PATCH] Sampling profiler: tier and function start for code compiled
+ ahead of time, and where the thread was
+
+A profile of a program compiled ahead of time named its functions but gave them no tier ("Unknown Executable") and no
+position: their samples carry no bytecode position. Each frame now also has the line and column where its function starts
+(functionLine, functionColumn), which are the same in the compiled program and in its bytecode, so a profile of one can be
+compared with a profile of the other run by the JIT; and code from the static compiler is the tier "AOT".
+
+Each stack trace says where the thread was (top): in a function's own code, in a stub (topOffset, the offset within the stubs,
+which a verbose build's "AOT: stub NAME OFFSET" lines name), in the interpreter, or elsewhere (topPC: C++ or JIT code). This
+tells the time a function spends in its own code from the time in the generic paths it calls, on a host where no native
+profiler can be used. classifyAddress() gives the offset within the stubs for an address in them.
+---
+ Source/JavaScriptCore/aot/AOTFunction.h       |  3 ++-
+ Source/JavaScriptCore/aot/AOTImage.cpp        |  2 +-
+ .../runtime/SamplingProfiler.cpp              | 27 +++++++++++++++++++
+ .../JavaScriptCore/runtime/SamplingProfiler.h |  2 ++
+ 4 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTFunction.h b/Source/JavaScriptCore/aot/AOTFunction.h
+index 195195aaac..939ef201a9 100644
+--- a/Source/JavaScriptCore/aot/AOTFunction.h
++++ b/Source/JavaScriptCore/aot/AOTFunction.h
+@@ -147,7 +147,8 @@ struct ImageAddressInfo {
+     enum Kind : uint8_t {
+         NotInImage,
+         Function, // In a function's code. `index` is the function and `offset` the offset within it.
+-        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller.
++        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller. `index` is the
++        // copy of the stubs and `offset` the offset within it (for profiles: the verbose log names the stub at each offset).
+         Stub,
+         // In an entry adapter: a stub that is called with the engine's standard calling convention (adapt()). It has a standard
+         // frame header, its caller is found as for any standard frame, and it has saved callee-saved registers.
+diff --git a/Source/JavaScriptCore/aot/AOTImage.cpp b/Source/JavaScriptCore/aot/AOTImage.cpp
+index 528683ba11..10dac26123 100644
+--- a/Source/JavaScriptCore/aot/AOTImage.cpp
++++ b/Source/JavaScriptCore/aot/AOTImage.cpp
+@@ -1661,7 +1661,7 @@ ImageAddressInfo classifyAddress(const void* address)
+             if (inAdapter == inStubs)
+                 return { ImageAddressInfo::Adapter, 0, 0 };
+         }
+-        return { ImageAddressInfo::Stub, 0, 0 };
++        return { ImageAddressInfo::Stub, i, static_cast<uint32_t>(inStubs) };
+     }
+     const uint32_t* starts = s_startsOfFunctions;
+     uint32_t index = s_granulesOfCode[offset >> shiftOfGranuleOfCode];
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+index 6b84c353ec..1b56b350a1 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+@@ -563,6 +563,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
+         StackTrace& stackTrace = m_stackTraces.last();
+         stackTrace.timestamp = unprocessedStackTrace.timestamp;
+         stackTrace.stopwatchTimestamp = unprocessedStackTrace.stopwatchTimestamp;
++        stackTrace.topPC = unprocessedStackTrace.topPC;
+ 
+         auto populateCodeLocation = [] (CodeBlock* codeBlock, JITType jitType, BytecodeIndex bytecodeIndex, StackFrame::CodeLocation& location) {
+             if (bytecodeIndex.offset() < codeBlock->instructionsSize()) {
+@@ -1103,6 +1104,7 @@ struct Tiers {
+     static constexpr ASCIILiteral baseline { "Baseline"_s };
+     static constexpr ASCIILiteral dfg { "DFG"_s };
+     static constexpr ASCIILiteral ftl { "FTL"_s };
++    static constexpr ASCIILiteral aot { "AOT"_s };
+     static constexpr ASCIILiteral builtin { "js builtin"_s };
+     static constexpr ASCIILiteral ipint { "IPInt"_s };
+     static constexpr ASCIILiteral bbq { "BBQ"_s };
+@@ -1130,6 +1132,8 @@ static String tierName(SamplingProfiler::StackFrame& frame)
+             return Tiers::dfg;
+         case JITType::FTLJIT:
+             return Tiers::ftl;
++        case JITType::AOTJIT:
++            return Tiers::aot;
+         default:
+             return Tiers::unknownExecutable;
+         }
+@@ -1202,6 +1206,9 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+         result->setDouble("line"_s, sourceMappedLineColumn.line);
+         result->setDouble("column"_s, sourceMappedLineColumn.column);
+         result->setString("category"_s, tierName(stackFrame));
++        // Where the function starts, also for code compiled ahead of time, whose samples have no position within it.
++        result->setDouble("functionLine"_s, stackFrame.functionStartLine());
++        result->setDouble("functionColumn"_s, stackFrame.functionStartColumn());
+         uint32_t flags = 0;
+         if (stackFrame.frameType == SamplingProfiler::FrameType::Executable && stackFrame.executable) {
+             if (auto* executable = dynamicDowncast<FunctionExecutable>(stackFrame.executable); executable && executable->isBuiltinFunction())
+@@ -1234,6 +1241,25 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+     auto stackTraceAsJSON = [&](StackTrace& stackTrace) {
+         auto result = JSON::Object::create();
+         result->setDouble("timestamp"_s, stackTrace.timestamp.secondsSinceEpoch().seconds());
++        // Where the thread was: "code" (a function compiled ahead of time, the top frame), "stub" (a shared routine of that code,
++        // at topOffset within the stubs), "llint", or "other" (C++ or JIT code, at topPC).
++        if (LLInt::isLLIntPC(stackTrace.topPC))
++            result->setString("top"_s, "llint"_s);
++        else {
++#if ENABLE(FTL_JIT)
++            AOT::ImageAddressInfo info = AOT::classifyAddress(stackTrace.topPC);
++            if (info.kind == AOT::ImageAddressInfo::Function)
++                result->setString("top"_s, "code"_s);
++            else if (info.kind != AOT::ImageAddressInfo::NotInImage) {
++                result->setString("top"_s, "stub"_s);
++                result->setDouble("topOffset"_s, info.offset);
++            } else
++#endif
++            {
++                result->setString("top"_s, "other"_s);
++                result->setDouble("topPC"_s, static_cast<double>(std::bit_cast<uintptr_t>(stackTrace.topPC)));
++            }
++        }
+         {
+             auto frames = JSON::Array::create();
+             for (StackFrame& stackFrame : stackTrace.frames)
+@@ -1396,6 +1422,7 @@ void SamplingProfiler::reportTopBytecodes(PrintStream& out)
+         func(Tiers::baseline);
+         func(Tiers::dfg);
+         func(Tiers::ftl);
++        func(Tiers::aot);
+         func(Tiers::builtin);
+         func(Tiers::ipint);
+         func(Tiers::bbq);
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.h b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+index d49b393e8c..4078db6f4a 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.h
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+@@ -178,11 +178,13 @@ public:
+     struct StackTrace {
+         MonotonicTime timestamp;
+         Seconds stopwatchTimestamp;
++        void* topPC { nullptr }; // Where the thread was: for telling time in a function's own code from time in what it calls.
+         Vector<StackFrame> frames;
+         StackTrace()
+         { }
+         StackTrace(StackTrace&& other)
+             : timestamp(other.timestamp)
++            , topPC(other.topPC)
+             , frames(WTF::move(other.frames))
+         { }
+     };
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:07:42 -0600
+Subject: [PATCH] AOT: a string's character by index in the fast copy of a loop
+
+`s[i]` in a loop always left the fast copy: its guard took only arrays and typed arrays, and exited for a string (and for a base
+known to be one, at the first iteration). The rest of the loop then ran in the generic copy, every operation through its stub.
+The guard now takes a string's character at an int32 index within its length, from a flat string or a slice of one, as the
+VM's single-character string for it (an atom; the VM has one for every character up to 0xff). What it does not take still
+leaves for the generic copy: an index out of bounds (the prototype may have an element there), a character above 0xff, a rope.
+For a base known to be a string, what the fast copy reads is an atom string.
+
+A scan of 2,000 lines 20 times (Linux x64): `s[i] === c` 28.0 -> 13.3 ms, `s[i] > c` 56.7 -> 41.4 ms, in a loop that also
+calls push 29.2 -> 15.4 ms, `out += s[i]` 18.5 -> 10.0 ms.
+---
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  | 43 ++++++++++++++++++-
+ Source/JavaScriptCore/aot/AOTLowering.h       |  1 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |  3 ++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index 06a56936ee..63fc880ae1 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -694,7 +694,8 @@ void Lowering::guardGetByVal(Node* guard)
+         }
+         return;
+     }
+-    if (!mayBe(baseNode->type, TAnyObject) || !mayBe(propertyNode->type, TNumber)) {
++    bool mayBeString = mayBe(baseNode->type, TString);
++    if ((!mayBe(baseNode->type, TAnyObject) && !mayBeString) || !mayBe(propertyNode->type, TNumber)) {
+         exitUnless(m_out.booleanFalse);
+         guard->lowered = guard->guarded && isSubtype(guard->guarded->type, TNumber) ? (guard->guarded->rep() == Rep::Int32 ? m_out.int32Zero : m_out.doubleZero) : m_out.int64Zero;
+         return;
+@@ -706,6 +707,10 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.appendTo(haveIndex);
+     if (!isSubtype(baseNode->type, TCell))
+         exitUnless(isCell(base));
++    if (isSubtype(baseNode->type, TString)) {
++        guard->lowered = characterOfStringOrExit(base, index);
++        return;
++    }
+ 
+     if (guard->guarded && isSubtype(guard->guarded->type, TNumber)) {
+         // An array that is taken to hold numbers (see the type of op_get_by_val).
+@@ -776,6 +781,15 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.jump(continuation);
+ 
+     m_out.appendTo(noButterfly, continuation);
++    if (mayBeString) {
++        LBasicBlock stringCase = m_out.newBlock();
++        LBasicBlock notString = m_out.newBlock();
++        m_out.branch(m_out.equal(cellType(base), m_out.constInt32(StringType)), unsure(stringCase), unsure(notString));
++        m_out.appendTo(stringCase, notString);
++        results.append(m_out.anchor(characterOfStringOrExit(base, index)));
++        m_out.jump(continuation);
++        m_out.appendTo(notString, continuation);
++    }
+     if (mayBe(baseNode->type, TTypedArray)) {
+         LValue type = cellType(base);
+         exitUnless(m_out.below(m_out.sub(type, m_out.constInt32(FirstTypedArrayType)), m_out.constInt32(NumberOfTypedArrayTypesExcludingDataView)));
+@@ -836,6 +850,33 @@ void Lowering::guardGetByVal(Node* guard)
+     guard->lowered = m_out.phi(Int64, results);
+ }
+ 
++// A string's character at an int32 index, as the single-character string the VM keeps for it (it has one for every character up
++// to 0xff, an atom). The other copy of the loop does the rest: an index out of bounds (where the prototype may have an element),
++// a larger character, a rope that is not a slice of a string.
++LValue Lowering::characterOfStringOrExit(LValue string, LValue index)
++{
++    PiecesOfString pieces = piecesOfString(string, m_exit);
++    exitUnless(m_out.below(index, pieces.length));
++    LValue position = m_out.zeroExtPtr(m_out.add(index, pieces.offset));
++    LValue storage = m_out.loadPtr(pieces.impl, m_heaps.StringImpl_data);
++    LBasicBlock is8Bit = m_out.newBlock();
++    LBasicBlock is16Bit = m_out.newBlock();
++    LBasicBlock continuation = m_out.newBlock();
++    m_out.branch(m_out.testIsZero32(m_out.load32(pieces.impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(is16Bit), unsure(is8Bit));
++
++    m_out.appendTo(is8Bit, is16Bit);
++    ValueFromBlock character8 = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, storage, position)));
++    m_out.jump(continuation);
++
++    m_out.appendTo(is16Bit, continuation);
++    LValue character = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, storage, position));
++    ValueFromBlock character16 = m_out.anchor(character);
++    m_out.branch(m_out.above(character, m_out.constInt32(maxSingleCharacterString)), rarely(m_exit), usually(continuation));
++
++    m_out.appendTo(continuation);
++    return singleCharacterString(m_out.phi(Int32, character8, character16));
++}
++
+ void Lowering::guardPutByVal(Node* guard)
+ {
+     auto bytecode = guard->as<OpPutByVal>();
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 7d02b0e3c1..3792ab61a8 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -380,6 +380,7 @@ private:
+     void guardGetById(Node*);
+     void guardPutById(Node*);
+     void guardGetByVal(Node*);
++    LValue characterOfStringOrExit(LValue string, LValue index);
+     void guardPutByVal(Node*);
+     // The element's address, after a bounds check.
+     TypedPointer elementOfTypedArray(Node* guard, Node* base, Node* property, JSType);
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 47261b5192..0bbef3155e 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -1014,6 +1014,9 @@ private:
+                     if (isSubtype(typeOf(bytecode.m_property), TNumber))
+                         return element | TUndefined;
+                 }
++                // A string's character, which the guard takes from the VM's single-character strings (Lowering::guardGetByVal()).
++                if (node->guard && isSubtype(typeOf(bytecode.m_base), TString))
++                    return TAtomString;
+                 // In the fast copy of a loop, an array that probably holds numbers is one that only numbers are taken from: for
+                 // anything else there is the other copy. (See Lowering::guardGetByVal().)
+                 if (node->guard && isSubtype(typeOf(bytecode.m_base), TArray)) {
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:14:24 -0600
+Subject: [PATCH] Yarr interpreter: positions whose character cannot start a
+ match are skipped
+
+With the JIT off, a regular expression that the image has no code for (one made from a string at run time: the grep tool's
+pattern, a search's) is matched by Yarr's interpreter, which tries every position of the subject in turn: a whole attempt
+(every alternative, its input checks and frames) for each character. The JIT's code skips ahead to a likely start instead,
+so for such patterns the interpreter was 30-300x slower: in Pi's grep over a source tree, `FIXME|XXX` took 665 ms of the
+main thread where the JIT took under 1 ms.
+
+The interpreter now knows the code units up to 0xff that a match can start with (computeFirstCharacterFilter(), from the
+builder of the DFG's first-character bitmap, which takes a case-insensitive letter in both cases, steps over lookarounds and
+gives up for a match that may be empty, a back reference or a backward term first, a leading `.*`, and modifiers). It moves
+the start position on to the next code unit that is one of them, or above 0xff (which it tries as before: the filter is a
+superset of what can start a match), before the first attempt and after each failed one. Not for sticky patterns.
+
+Matching 1.3 MB of source-like text (Linux x64, interpreter; JIT in brackets): `FIXME|XXX` /gm 29.9 -> 1.1 ms (0.1),
+`export (async )?function [a-z]+Stream` 18.3 -> 3.8 (0.8), `\bTODO\b` per line 31.5 -> 3.5 (1.2), `fixme` /gi 17.2 -> 1.8
+(0.3), `[A-Z][a-z]+Error` 33.5 -> 4.5 (0.9), `^\s+return` /gm 23.0 -> 5.6 (3.4); `\w+\(`, whose first character is most
+characters, 63.8 -> 54.6 (4.6).
+---
+ Source/JavaScriptCore/yarr/YarrInterpreter.cpp | 16 ++++++++++++++++
+ Source/JavaScriptCore/yarr/YarrInterpreter.h   |  6 ++++++
+ Source/JavaScriptCore/yarr/YarrPattern.cpp     | 14 ++++++++++++++
+ Source/JavaScriptCore/yarr/YarrPattern.h       |  1 +
+ 4 files changed, 37 insertions(+)
+
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 5dbb1462d2..63de723f4b 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -285,6 +285,17 @@ public:
+             ++pos;
+         }
+ 
++        // Moves on to the first position from here whose code unit is above 0xff or in `characters`, or to the end.
++        void NODELETE skipUnless(const WTF::BitSet<256>& characters)
++        {
++            while (pos < length) {
++                auto character = input[pos];
++                if (character > 0xff || characters.get(character))
++                    return;
++                ++pos;
++            }
++        }
++
+         void NODELETE rewind(unsigned amount)
+         {
+             ASSERT(pos >= amount);
+@@ -2159,6 +2170,9 @@ public:
+             }
+ 
+             input.next();
++            // (Not at a position where no match can start: BytecodePattern::firstCharacters().)
++            if (auto& firstCharacters = pattern->firstCharacters())
++                input.skipUnless(*firstCharacters);
+ 
+             context->matchBegin = input.getPos();
+ 
+@@ -2302,6 +2316,8 @@ public:
+ 
+         if (pattern->hasEndAnchoredFixedSize() && input.end() >= pattern->m_endAnchoredFixedSize)
+             input.setPos(std::max(input.getPos(), input.end() - pattern->m_endAnchoredFixedSize));
++        if (auto& firstCharacters = pattern->firstCharacters())
++            input.skipUnless(*firstCharacters);
+ 
+         ConcurrentJSLocker locker(pattern->m_lock);
+ 
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.h b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+index 37f080efd9..541ddbd952 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.h
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+@@ -489,6 +489,7 @@ public:
+         , m_offsetVectorBaseForNamedCaptures(offsetVectorBaseForNamedCaptures)
+         , m_offsetsSize(offsetsSize)
+         , m_duplicateNamedGroupForSubpatternId(pattern.m_duplicateNamedGroupForSubpatternId)
++        , m_firstCharacters(computeFirstCharacterFilter(pattern))
+     {
+         m_body->terms.shrinkToFit();
+ 
+@@ -531,6 +532,10 @@ public:
+         return CompileMode::Legacy;
+     }
+ 
++    // The code units up to 0xff that a match can start with (computeFirstCharacterFilter()): the interpreter does not try a match
++    // at a position whose code unit is up to 0xff and not one of them.
++    const std::optional<WTF::BitSet<256>>& firstCharacters() const { return m_firstCharacters; }
++
+     bool ignoreCase() const { return m_flags.contains(Flags::IgnoreCase); }
+     bool multiline() const { return m_flags.contains(Flags::Multiline); }
+     bool hasIndices() const { return m_flags.contains(Flags::HasIndices); }
+@@ -552,6 +557,7 @@ public:
+     unsigned m_offsetVectorBaseForNamedCaptures;
+     unsigned m_offsetsSize;
+     Vector<unsigned> m_duplicateNamedGroupForSubpatternId;
++    std::optional<WTF::BitSet<256>> m_firstCharacters;
+ 
+     CharacterClass* newlineCharacterClass;
+     CharacterClass* wordcharCharacterClass;
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.cpp b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+index b5f3f3429b..87ca1dd4f1 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.cpp
++++ b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+@@ -4685,6 +4685,20 @@ private:
+     bool m_gaveUp { false };
+ };
+ 
++// For a matcher that tries the positions of a subject one after another (the interpreter): the code units up to 0xff that a match
++// can start with. A position whose code unit is up to 0xff and not in it cannot start a match; one above 0xff may. nullopt if that
++// is not known (a match may be empty, start with a back reference, ...) or the pattern is sticky (it is tried at one position).
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern& pattern)
++{
++    if (!pattern.m_body || pattern.sticky() || pattern.m_containsModifiers)
++        return std::nullopt;
++    WTF::BitSet<256> bitmap;
++    FirstCharacterBitmapBuilder builder(bitmap);
++    if (!builder.build(pattern.m_body))
++        return std::nullopt;
++    return bitmap;
++}
++
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern& pattern)
+ {
+     if (!pattern.m_body || pattern.eitherUnicode() || pattern.ignoreCase() || pattern.m_containsModifiers || pattern.m_containsBackreferences)
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.h b/Source/JavaScriptCore/yarr/YarrPattern.h
+index 49c6775bdf..ae5c60a204 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.h
++++ b/Source/JavaScriptCore/yarr/YarrPattern.h
+@@ -821,6 +821,7 @@ private:
+ 
+ // The code units that every match starts with, as sorted, merged ranges, or nullopt if they are not known. See RegExp::m_firstCodeUnits.
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern&);
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern&);
+ 
+ } } // namespace JSC::Yarr
+ 
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:21:13 -0600
+Subject: [PATCH] AOT: template literals of up to eleven strings are strung
+ together without a call to the runtime
+
+A template literal converts what it interpolates to strings (op_to_string) and joins the parts with op_strcat. Two to five
+strings were joined with the rope helpers, two or three at a time; more went to operationAOTStrcat, a call into C++ that
+converts and appends each part. A colour escape (`\x1b[38;2;${r};${g};${b}m`) is seven parts and `<${a}|${b}|${c}|${d}|${e}>`
+eleven. Now up to eleven strings take the helpers, each rope the first fiber of the next, as RopeBuilder makes them.
+
+Template literals of seven parts with three numbers, 40,000 a round (Linux x64): 33.1 -> 30.2 ms (JIT 9.6); most of the rest is
+converting the numbers (operationAOTToString) and the helpers' calls. tests/aot/template-literals.mjs: 2 to 11 parts of every
+kind of value, the order of conversions, a Symbol that throws, ropes of ropes, a result too long to make.
+---
+ Source/JavaScriptCore/aot/AOTLowerObjects.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+index dd2cfe48d5..8341d66072 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+@@ -644,9 +644,12 @@ bool Lowering::tryLowerConversion(Node* node)
+             return plainCall(Int64, Entry::operationAOTIsConstructor, value);
+         });
+     case op_strcat: {
++        // (A call for each two more: a template literal with five interpolations is eleven strings.)
++        static constexpr unsigned maxStringsStrungTogether = 11;
+         auto bytecode = node->as<OpStrcat>();
+-        // Strings are strung together as they are: two or three at a time.
+-        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= 5;
++        // Strings are strung together as they are: two or three at a time, each rope the first fiber of the next, as a
++        // RopeBuilder would make them. (A template literal converts what it interpolates to strings first: op_to_string.)
++        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= maxStringsStrungTogether;
+         for (unsigned i = 0; i < bytecode.m_count; ++i)
+             areStrings &= isSubtype(node->use(VirtualRegister(bytecode.m_src.offset() - static_cast<int>(i)))->type, TString);
+         if (areStrings) {
+-- 
+2.53.0
+
+From 0ba34505a4d81e0833180814c9d0955a26a974d8 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:55 -0600
+Subject: [PATCH] AOT: a property cache through a prototype that was a
+ dictionary fills on the next access, not never
+
+A get_by_id or put_by_id slot whose property is found on (or must be missing from) the prototype chain is filled on the
+second attempt; the first only counts. If that attempt found a dictionary on the way (Buffer.prototype is one: Bun gives it
+113 properties), it flattened it and gave up, and the failure counted as two more attempts: the slot reached its limit and
+went to the operation for good. `buffer.length` therefore called operationAOTGetByIdWellKnown and the typed array length
+getter on every read (48 ns), as did any method found through such a prototype. Flattening is done once to each dictionary
+(hasBeenFlattenedBefore), so, as the JIT's inline caches do, the attempt now does not count and the next access caches what
+it finds; a dictionary that is one again after being flattened still fails. With the slot filled, the getter path's existing
+check reads a typed array's length in place.
+
+`.length` of a Buffer, 2 M reads (Linux x64): 95 -> 16 ms (JIT 4; a Uint8Array was 16 already).
+tests/aot/typed-array-length.mjs: lengths of every kind of typed array, subarrays, detached and resizable buffers, and of
+Buffer.prototype, Uint8Array.prototype and %TypedArray%.prototype changed and restored while the sites run; reads, calls and
+stores through a prototype that has become a dictionary, with methods replaced, properties added and removed, and a setter.
+---
+ Source/JavaScriptCore/aot/AOTInlineCaches.cpp | 94 +++++++++++--------
+ 1 file changed, 53 insertions(+), 41 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+index 27405dfa91..81e96164a8 100644
+--- a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
++++ b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+@@ -92,7 +92,12 @@ static void countFailure(Slot* cache)
+         cache->offset += 1u << Slot::attemptsShift;
+ }
+ 
+-static bool tryCacheGetById(JSGlobalObject*, Data*, JSValue base, Structure* structureBefore, const Identifier&, const PropertySlot&, Slot* cache);
++// What became of an attempt to fill a slot. AgainLater: a dictionary on the prototype chain (or the base) has just been flattened,
++// which is done once to each, and the next access can cache what it finds; as the JIT's inline caches have it, that is no failure
++// and no attempt.
++enum class Caching : uint8_t { Filled, Failed, AgainLater };
++
++static Caching tryCacheGetById(JSGlobalObject*, Data*, JSValue base, Structure* structureBefore, const Identifier&, const PropertySlot&, Slot* cache);
+ 
+ // Which slot is to have what has been found out about objects of that structure: the place's own, until there is a second structure.
+ static uint16_t propertyNameID(VM& vm, UniquedStringImpl* uid)
+@@ -187,30 +192,30 @@ void cacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Struct
+     }
+     if (mayBePolymorphic && usesStubs && base.isCell())
+         cache = slotToFill(globalObject->vm(), data, cache, base.asCell()->structure(), ident);
+-    if (!tryCacheGetById(globalObject, data, base, structureBefore, ident, slot, cache))
++    if (tryCacheGetById(globalObject, data, base, structureBefore, ident, slot, cache) == Caching::Failed)
+         countFailure(cache);
+ }
+ 
+-static bool tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* structureBefore, const Identifier& ident, const PropertySlot& slot, Slot* cache)
++static Caching tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* structureBefore, const Identifier& ident, const PropertySlot& slot, Slot* cache)
+ {
+     // Only the stubs know what to do about a getter.
+     uint32_t getterFlag = usesStubs && slot.isCacheableGetter() ? Slot::isGetter : 0;
+     if (!base.isCell() || (!slot.isCacheableValue() && !slot.isUnset() && !getterFlag))
+-        return false;
++        return Caching::Failed;
+ 
+     VM& vm = globalObject->vm();
+     JSCell* cell = base.asCell();
+     Structure* structure = cell->structure();
+     // What the slot says, it says of the object as it was.
+     if (structure != structureBefore)
+-        return false;
++        return Caching::Failed;
+     if (!structure->propertyAccessesAreCacheable() || structure->needImpurePropertyWatchpoint())
+-        return false;
++        return Caching::Failed;
+     if (getterFlag) {
+         // And of whatever it was found in.
+         unsigned attributes;
+         if (slot.slotBase()->structure()->get(vm, ident.impl(), attributes) != slot.cachedOffset() || !(attributes & PropertyAttribute::Accessor))
+-            return false;
++            return Caching::Failed;
+         // Where the stub looks for the getter's code is filled in when a function is first called from code. This one may only ever
+         // have been called from here.
+         if (auto* function = dynamicDowncast<JSFunction>(slot.getterSetter()->getter())) {
+@@ -227,65 +232,70 @@ static bool tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue ba
+             // Next time, if it has settled down. Once: an object that goes on to be one again is being used as one.
+             if (!structure->hasBeenFlattenedBefore() && cell->isObject())
+                 structure->flattenDictionaryStructure(vm, asObject(cell));
+-            return false;
++            return Caching::Failed;
+         }
+         auto location = locationOfProperty(slot.cachedOffset());
+         if (!location)
+-            return false;
++            return Caching::Failed;
+         if (!mayReplace(cache, structure))
+-            return false;
++            return Caching::Failed;
+         if (cache->hasPointer())
+             stopWatching(data, cache);
+         // (Where there is no more to it than a place in the object, the second word is for the name: Slot::name.)
+         uint32_t nameID = usesStubs ? recordPropertyNameInStructure(vm, cell, structure, ident, slot) : 0;
+         fill(vm, data, cache, structure, *location | getterFlag | nameID << Slot::nameIDShift, (*location | getterFlag) & (Slot::isIndirect | Slot::isGetter) ? nullptr : ident.impl());
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     // What follows takes some doing, and undoing. It is for the sites that see few structures, and not for code that runs once.
+     uint32_t attempts = (cache->offset & Slot::attemptsMask) >> Slot::attemptsShift;
+     if (attempts == Slot::maxAttempts)
+-        return false;
++        return Caching::Failed;
+     // A site that sees one structure needs two. One that is still at it after a few sees several, and each time costs a good deal
+     // more than looking in the megamorphic cache ever will.
+     constexpr uint32_t maxAttemptsAtThis = 4;
+     if (attempts >= maxAttemptsAtThis) {
+         cache->offset |= Slot::attemptsMask;
+-        return false;
++        return Caching::Failed;
+     }
+     cache->offset += 1u << Slot::attemptsShift;
+     if (!attempts)
+-        return false;
++        return Caching::Failed;
+ 
+     if (structure->typeInfo().prohibitsPropertyCaching())
+-        return false;
++        return Caching::Failed;
+     if (structure->isDictionary()) {
+-        // Next time.
+-        if (!structure->hasBeenFlattenedBefore())
+-            structure->flattenDictionaryStructure(vm, asObject(cell));
+-        return false;
++        if (structure->hasBeenFlattenedBefore())
++            return Caching::Failed;
++        structure->flattenDictionaryStructure(vm, asObject(cell));
++        cache->offset -= 1u << Slot::attemptsShift;
++        return Caching::AgainLater;
+     }
+     if (slot.isUnset() && structure->typeInfo().getOwnPropertySlotIsImpureForPropertyAbsence())
+-        return false;
++        return Caching::Failed;
+     auto status = prepareChainForCaching(globalObject, cell, ident.impl(), slot);
+-    if (!status || status->flattenedDictionary || status->usesPolyProto)
+-        return false;
++    if (!status || status->usesPolyProto)
++        return Caching::Failed;
++    if (status->flattenedDictionary) {
++        cache->offset -= 1u << Slot::attemptsShift;
++        return Caching::AgainLater;
++    }
+     makePrototypeChainWatchable(vm, cell);
+ 
+     if (slot.isUnset()) {
+         if (!watchConditions(vm, data, cache, generateConditionsForPropertyMiss(vm, globalObject, globalObject, structure, ident.impl())))
+-            return false;
++            return Caching::Failed;
+         fill(vm, data, cache, structure, *locationOfProperty(0) | Slot::pointerIsNotCell, const_cast<EncodedJSValue*>(holderOfUndefined));
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     auto location = locationOfProperty(slot.cachedOffset());
+     if (!location)
+-        return false;
++        return Caching::Failed;
+     if (!watchConditions(vm, data, cache, generateConditionsForPrototypePropertyHit(vm, globalObject, globalObject, structure, slot.slotBase(), ident.impl())))
+-        return false;
++        return Caching::Failed;
+     fill(vm, data, cache, structure, *location | Slot::pointerIsCell | getterFlag, slot.slotBase());
+-    return true;
++    return Caching::Filled;
+ }
+ 
+ // As tryCacheGetBy() has it, for what it calls CustomAccessorGetter and CustomValueGetter.
+@@ -333,7 +343,7 @@ void cachePrivateName(VM& vm, Data* data, Slot* cache, JSObject* base, JSValue n
+     fill(vm, data, cache, structure, *location | Slot::pointerIsCell, name.asCell());
+ }
+ 
+-static bool tryCachePutById(JSGlobalObject*, Data*, JSValue base, Structure* oldStructure, const Identifier&, const PutPropertySlot&, bool isDirect, Slot* cache);
++static Caching tryCachePutById(JSGlobalObject*, Data*, JSValue base, Structure* oldStructure, const Identifier&, const PutPropertySlot&, bool isDirect, Slot* cache);
+ 
+ void cachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
+ {
+@@ -345,27 +355,27 @@ void cachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Struct
+     }
+     if (SharedData::contains(cache))
+         return;
+-    if (!tryCachePutById(globalObject, data, base, oldStructure, ident, slot, isDirect, cache))
++    if (tryCachePutById(globalObject, data, base, oldStructure, ident, slot, isDirect, cache) == Caching::Failed)
+         countFailure(cache);
+ }
+ 
+-static bool tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
++static Caching tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue base, Structure* oldStructure, const Identifier& ident, const PutPropertySlot& slot, bool isDirect, Slot* cache)
+ {
+     if (!base.isCell() || (!slot.isCacheablePut() && !slot.isCacheablePutOfTypedField()) || slot.base() != base.asCell())
+-        return false;
++        return Caching::Failed;
+     // Objects that others inherit from have more depending on them than a store lets on.
+     if (!oldStructure->propertyAccessesAreCacheable() || oldStructure->isDictionary() || oldStructure->mayBePrototype())
+-        return false;
++        return Caching::Failed;
+ 
+     VM& vm = globalObject->vm();
+     JSCell* cell = base.asCell();
+     Structure* newStructure = cell->structure();
+     auto location = locationOfProperty(slot.cachedOffset());
+     if (!newStructure->propertyAccessesAreCacheable() || !location)
+-        return false;
++        return Caching::Failed;
+ 
+     if (!mayReplace(cache, oldStructure))
+-        return false;
++        return Caching::Failed;
+ 
+     auto fillPut = [&](Structure* structureAfterwards) {
+         uint32_t attempts = cache->offset & Slot::attemptsMask;
+@@ -386,31 +396,33 @@ static bool tryCachePutById(JSGlobalObject* globalObject, Data* data, JSValue ba
+ 
+     if (slot.type() == PutPropertySlot::ExistingProperty || slot.type() == PutPropertySlot::ExistingTypedField) {
+         if (newStructure != oldStructure)
+-            return false;
++            return Caching::Failed;
+         // Code that has folded the property to a constant has to hear about writes that go around the runtime.
+         oldStructure->didCachePropertyReplacement(vm, slot.cachedOffset());
+         stopWatching(data, cache);
+         fillPut(nullptr);
+-        return true;
++        return Caching::Filled;
+     }
+ 
+     // A new property. Only the case that takes no more than storing the value and the new structure.
+     if (newStructure->isDictionary() || newStructure->previousID() != oldStructure || oldStructure->outOfLineCapacity() != newStructure->outOfLineCapacity())
+-        return false;
++        return Caching::Failed;
+ 
+     if (isDirect)
+         stopWatching(data, cache);
+     else {
+         // Nothing on the prototype chain has a say now (a setter, a read-only property), and that has to stay so.
+         auto status = prepareChainForCaching(globalObject, cell, ident.impl(), nullptr);
+-        if (!status || status->flattenedDictionary || status->usesPolyProto)
+-            return false;
++        if (!status || status->usesPolyProto)
++            return Caching::Failed;
++        if (status->flattenedDictionary)
++            return Caching::AgainLater;
+         makePrototypeChainWatchable(vm, cell);
+         if (!watchConditions(vm, data, cache, generateConditionsForPropertySetterMiss(vm, globalObject, globalObject, newStructure, ident.impl())))
+-            return false;
++            return Caching::Failed;
+     }
+     fillPut(newStructure);
+-    return true;
++    return Caching::Filled;
+ }
+ 
+ // ---- The megamorphic cache
+-- 
+2.53.0
+
+
+From 7af1a39e288da92fc229b02b43cda7e83cb54be7 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:56 -0600
+Subject: [PATCH] AOT: a RegExp object's lastIndex is read by the property
+ cache from its field
+
+`re.lastIndex` where `re` is not known to be a RegExp (a module-level constant, say) went to operationAOTGetById on every
+read: RegExpObject::getOwnPropertySlot answers for it, so the slot could not be filled, and the megamorphic cache does not
+take it either. lastIndex is a RegExp object's own, in a field at the same place in every one; a slot for a RegExp object's
+structure now holds that place, and the stub reads it like an inline property. Any property the object is given changes its
+structure, and a site that sees other objects goes on as before.
+
+Sticky RegExp test with lastIndex set and read back, as Pi's simpleVisibleWidth() does (Linux x64): 152 -> 131 ns per match.
+tests/aot/regexp-last-index.mjs.
+---
+ Source/JavaScriptCore/aot/AOTInlineCaches.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+index 81e96164a8..8c359a2f85 100644
+--- a/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
++++ b/Source/JavaScriptCore/aot/AOTInlineCaches.cpp
+@@ -16,6 +16,7 @@
+ #include "JSCInlines.h"
+ #include "MegamorphicCache.h"
+ #include "ObjectPropertyConditionSet.h"
++#include "RegExpObject.h"
+ #include "StaticHeap.h"
+ #include "JSTypedArrayViewPrototype.h"
+ 
+@@ -200,7 +201,7 @@ static Caching tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue
+ {
+     // Only the stubs know what to do about a getter.
+     uint32_t getterFlag = usesStubs && slot.isCacheableGetter() ? Slot::isGetter : 0;
+-    if (!base.isCell() || (!slot.isCacheableValue() && !slot.isUnset() && !getterFlag))
++    if (!base.isCell())
+         return Caching::Failed;
+ 
+     VM& vm = globalObject->vm();
+@@ -211,6 +212,22 @@ static Caching tryCacheGetById(JSGlobalObject* globalObject, Data* data, JSValue
+         return Caching::Failed;
+     if (!structure->propertyAccessesAreCacheable() || structure->needImpurePropertyWatchpoint())
+         return Caching::Failed;
++    // A RegExp object's lastIndex is its own, in a field of the object (RegExpObject::getOwnPropertySlot()), at the same place in
++    // every one: the slot reads it there, like a property in the object, for objects of this structure. Anything else that the
++    // object is given changes its structure.
++    if (usesStubs && cell->type() == RegExpObjectType && ident == vm.propertyNames->lastIndex) {
++        static_assert(!(RegExpObject::offsetOfLastIndex() % sizeof(EncodedJSValue)));
++        constexpr uint32_t location = RegExpObject::offsetOfLastIndex() / sizeof(EncodedJSValue);
++        static_assert(location <= Slot::directLocationMask);
++        if (!mayReplace(cache, structure))
++            return Caching::Failed;
++        if (cache->hasPointer())
++            stopWatching(data, cache);
++        fill(vm, data, cache, structure, location, ident.impl());
++        return Caching::Filled;
++    }
++    if (!slot.isCacheableValue() && !slot.isUnset() && !getterFlag)
++        return Caching::Failed;
+     if (getterFlag) {
+         // And of whatever it was found in.
+         unsigned attributes;
+-- 
+2.53.0
+

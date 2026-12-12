@@ -1,29 +1,34 @@
 // The `p4` command (its usage below). It asks the server and its supervisor over their sockets in the data directory
 // (`local-socket.ts`): one that answers runs, and says what it is; one that holds its socket but does not answer is
-// hung, never taken for gone.
+// hung, never taken for gone. Where a Pi keeps its files: `files.ts`. `restore` starts a new Pi and restores it
+// through the backup plugin's commands, as a new Pi's first start does from its page.
 
 // First: a Node too old for p4 ends here, before any other module runs.
 import "./minimum-node.ts";
 import { type ChildProcess, spawn } from "node:child_process";
-import { join } from "node:path";
+import { readdir } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { reportError } from "@earendil-works/p4/v1";
+import { type JsonValue, reportError } from "@earendil-works/p4/v1";
 import type { ApplyAnswer } from "@earendil-works/p4/v1/server";
 import {
 	DEFAULT_PI,
 	DEFAULT_PORT,
-	dataDirOf,
+	dirsOf,
 	existingDataDir,
 	isPiName,
 	keepConfig,
 	keepPort,
 	keptPort,
-	openDataDir,
+	openPiDirs,
+	type PiDirs,
 	pis,
 	RESTART_EXIT,
 	readConfig,
+	serverLog,
 } from "./files.ts";
 import { COMMAND, INSTALLED, PLUGINS, SUPERVISOR, version, WORKER } from "./install.ts";
 import {
@@ -39,9 +44,14 @@ import {
 } from "./local-socket.ts";
 import { type RunningServer, type ServerEnd, startServer } from "./server.ts";
 
-const USAGE = `Usage: p4 [command] [--pi <name> | --dir <path>] [--port <n>] [--wait <s>]
+const USAGE = `Usage: p4 [command] [--pi <name> | --dir <path>] [--port <n>] [--wait <s>] [--json]
+          [--from <folder> | --radius] [--device <id>]
 
-A Pi is its data directory: ~/.pi/p4/<name> (--pi; without it the Pi named "default") or any directory (--dir).
+A Pi (--pi <name>; without it the Pi named "default") keeps its files where this system puts each kind: its config
+(pi.json, plugins/), its data, its log and its cache. On macOS its config is in ~/.config/pi/pis/<name>, the rest in
+~/Library (Application Support/Pi/Pis/<name>, Logs/Pi/Pis/<name>, Caches/Pi/Pis/<name>); on Linux in pi/pis/<name>
+of each XDG base directory (XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_STATE_HOME, XDG_CACHE_HOME, by default ~/.config,
+~/.local/share, ~/.local/state, ~/.cache). p4 paths says where. --dir keeps all of a Pi in one directory.
 
 Commands:
   (none)     Start the Pi's server in the background unless it runs; print its port and, with a sign-in plugin, an
@@ -52,13 +62,24 @@ Commands:
   restart    Stop, then start in the background
   apply      Build the plugins changed since the server started or last applied, and roll them out to it and its workers
   list       The Pis on this machine and their state
+  paths      Where the Pi keeps its files: config, data, state (its log), cache
+  restore    Make a new Pi from a backup and start it, as plain p4 does (its port and the restored owner's sign-in
+             link). Without --from it starts the new Pi and asks: a folder on this computer, your Radius account
+             (--radius: without asking; signs this Pi in to Radius, printing a code to approve, when it isn't), or a
+             folder on a machine (your Radius machines once the Pi signs in to Radius; another one is connected in
+             the new Pi's page, its link printed); then whose backup (--device: that one). --from <folder>: a folder
+             on this computer, without asking, into a Pi not made yet
 
 Options:
   --pi <name>   The Pi of that name (lower case letters, digits, - and _); "default" is the default Pi
   --dir <path>  A Pi in any directory
-  --port <n>    The port for this start, on 127.0.0.1 (0: a free one). Without it a Pi listens on its own port:
+  --port <n>    The port for this start (also restore's), on 127.0.0.1 (0: a free one). Without it a Pi listens on its own port:
                 ${DEFAULT_PORT} for the default Pi, else a free one taken at its first start and kept
   --wait <s>    For stop and restart: how long the server gets to stop before it is killed (at least 1; default 10)
+  --json        For paths: print them as one JSON object
+  --from <path> For restore: a backup folder on this computer
+  --radius      For restore: your Radius account
+  --device <id> For restore: whose backup, when the folder holds several Pis'
   --version     Print p4's version
   --help        Print this help`;
 
@@ -73,11 +94,42 @@ const STOP_MS = 10_000;
 /** How long an apply may take: it builds every changed plugin and reloads every running worker. */
 const APPLY_MS = 5 * 60_000;
 
+/** How long a backup command may take: a listing reads the target, a restore pulls every session. */
+const RESTORE_MS = 10 * 60_000;
+
+/** Where a backup is, as the backup's commands take it (`plugins/backup/commands.ts`). */
+type From = { kind: "radius" } | { kind: "folder"; path: string; machine?: string };
+
+/** The owner's Radius account, as the backup's commands name it. */
+const RADIUS: From = { kind: "radius" };
+
+/**
+ * How long the command waits for the owner's Radius machines to come to a Pi that just signed in (an owner with none
+ * waits it out once; "connect another…" lists them again later).
+ */
+const MACHINES_MS = 30_000;
+
 /** No holder of a socket (also for a data directory that does not exist). */
 const NONE = { kind: "none" } as const;
 
+/**
+ * The variable a background start hands its supervisor the Pi's opened directories in (JSON, `PiDirs`): each start of
+ * its server, also after a crash, opens the directories this command resolved, whatever a link or a variable says by
+ * then. The server reads and removes it, so its workers and their tools never see it.
+ */
+const PINNED_DIRS = "P4_PI_DIRS";
+
 /** The command line's flags. */
-type Flags = { readonly pi?: string; readonly dir?: string; readonly port?: string; readonly wait?: string };
+type Flags = {
+	readonly pi?: string;
+	readonly dir?: string;
+	readonly port?: string;
+	readonly wait?: string;
+	readonly json?: boolean;
+	readonly from?: string;
+	readonly radius?: boolean;
+	readonly device?: string;
+};
 
 const { values, positionals } = commandLine();
 if (values.help === true) console.log(USAGE);
@@ -93,6 +145,10 @@ function commandLine() {
 				dir: { type: "string" },
 				port: { type: "string" },
 				wait: { type: "string" },
+				json: { type: "boolean" },
+				from: { type: "string" },
+				radius: { type: "boolean" },
+				device: { type: "string" },
 				version: { type: "boolean" },
 				help: { type: "boolean" },
 			},
@@ -111,7 +167,7 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		process.exit(1);
 	}
 	// A trust boundary: the command line.
-	const starts = command === "start" || command === "server" || command === "restart";
+	const starts = command === "start" || command === "server" || command === "restart" || command === "restore";
 	if (rest.length > 0 || (flags.pi !== undefined && flags.dir !== undefined)) usage();
 	if (flags.pi !== undefined && !isPiName(flags.pi)) usage();
 	if (flags.port !== undefined && !(starts && /^\d{1,5}$/.test(flags.port) && Number(flags.port) <= 65535)) usage();
@@ -119,32 +175,55 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 	// At least 1 s: a shorter wait would give a healthy server's first answer no time, and kill it unasked.
 	if (flags.wait !== undefined && !(stops && /^\d{1,4}(\.\d+)?$/.test(flags.wait) && Number(flags.wait) >= 1)) usage();
 	if (command === "list" && (flags.pi !== undefined || flags.dir !== undefined)) usage();
-	const dataDir = dataDirOf(flags);
+	if (flags.json === true && command !== "paths") usage();
+	const restores = command === "restore";
+	const restoreFlags = flags.from !== undefined || flags.radius === true || flags.device !== undefined;
+	if ((restoreFlags && !restores) || (flags.from !== undefined && flags.radius === true)) usage();
+	const pinned = command === "server" ? pinnedDirs() : undefined;
+	// A supervisor's server is started on its pinned directories alone.
+	if (pinned !== undefined && (flags.pi !== undefined || flags.dir !== undefined)) usage();
+	const dirs = pinned ?? dirsOf(flags);
 	const port = flags.port === undefined ? undefined : Number(flags.port);
 	const waitMs = flags.wait === undefined ? STOP_MS : Number(flags.wait) * 1000;
 	try {
-		if (command === "server") await serve(dataDir, port);
-		else if (command === "start") await start(dataDir, port);
+		if (command === "server") await serve(dirs, port);
+		else if (command === "start") await start(dirs, port);
 		else if (command === "restart") {
-			await stop(dataDir, waitMs);
-			await start(dataDir, port);
-		} else if (command === "stop") await stop(dataDir, waitMs);
-		else if (command === "status") await status(dataDir);
-		else if (command === "apply") await apply(dataDir);
+			await stop(dirs.data, waitMs);
+			await start(dirs, port);
+		} else if (command === "stop") await stop(dirs.data, waitMs);
+		else if (command === "status") await status(dirs.data);
+		else if (command === "apply") await apply(dirs.data);
 		else if (command === "list") await list();
-		else usage();
+		else if (command === "paths") paths(dirs, flags.json === true);
+		else if (command === "restore") {
+			if (flags.from !== undefined) await requireMissingOrEmpty(dirs.data);
+			await restore(dirs, port, fromFlags(flags), flags.device);
+		} else usage();
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);
 	}
 }
 
+/** The directories a supervisor pinned for its server (`PINNED_DIRS`), removed from the environment; none: `undefined`. */
+function pinnedDirs(): PiDirs | undefined {
+	const text = process.env[PINNED_DIRS];
+	delete process.env[PINNED_DIRS];
+	if (text === undefined) return undefined;
+	// A trust boundary: the environment (set by this command's background start).
+	const dirs = JSON.parse(text) as { readonly [kind in keyof PiDirs]?: unknown };
+	const kinds = ["config", "data", "state", "cache"] as const;
+	if (kinds.every((kind) => typeof dirs[kind] === "string" && isAbsolute(dirs[kind]))) return dirs as PiDirs;
+	throw new Error(`p4: ${PINNED_DIRS} names no directories of a Pi`);
+}
+
 /**
  * Runs the server in the foreground until a signal or the owner's stop closes it (exit 0), or its store fails (exit
  * 1: a supervisor starts it again).
  */
-async function serve(path: string, port: number | undefined): Promise<void> {
-	const dataDir = await openDataDir(path);
+async function serve(resolved: PiDirs, port: number | undefined): Promise<void> {
+	const dirs = await openPiDirs(resolved);
 	const started = Promise.withResolvers<RunningServer>();
 	const end = (code: number): void =>
 		void started.promise
@@ -157,17 +236,17 @@ async function serve(path: string, port: number | undefined): Promise<void> {
 				},
 			);
 	for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => end(0));
-	const kept = await keptPort(dataDir);
+	const kept = await keptPort(dirs);
 	// A supervisor runs its server with an IPC channel (it hears that the server listens): only then does a restart start
 	// it again.
 	const supervised = process.send !== undefined;
 	const server = await startServer(
 		{
-			dataDir,
+			dirs,
 			roots: [
 				// A release's own plugins change only by an upgrade, which restarts: installed; a checkout passes nothing.
 				INSTALLED ? { path: PLUGINS, required: true, installed: true } : { path: PLUGINS, required: true },
-				{ path: join(dataDir, "plugins"), required: false },
+				{ path: join(dirs.config, "plugins"), required: false },
 			],
 			// A checkout's bases are recorded for an apply's answer (this script is the server's own code); a release's not.
 			bases: INSTALLED ? { kind: "installed" } : { kind: "recorded", bootstrap: import.meta.filename },
@@ -182,10 +261,10 @@ async function serve(path: string, port: number | undefined): Promise<void> {
 	);
 	started.resolve(server);
 	// A start with `--port` keeps no port, but the Pi is there from its first start on (`p4 list`).
-	if (port === undefined && !kept.kept) await keepPort(dataDir, server.port);
-	else await keepConfig(dataDir);
+	if (port === undefined && !kept.kept) await keepPort(dirs.config, server.port);
+	else await keepConfig(dirs.config);
 	// A supervisor hears that the server listens; its log gets no owner link (`p4` prints a fresh one).
-	const link = supervised ? "" : await opening(dataDir);
+	const link = supervised ? "" : await opening(dirs.data);
 	console.log(`p4 on ${server.dataDir}, port ${server.port}${link}`);
 	process.send?.("listening");
 }
@@ -205,38 +284,53 @@ function exitCodeOf(end: ServerEnd): number {
 	}
 }
 
-/** Starts the server in the background under its supervisor unless it runs, and prints its port and an owner link. */
-async function start(path: string, port: number | undefined): Promise<void> {
-	const dataDir = await openDataDir(path);
+/**
+ * Starts the server of the Pi with the directories `resolved` in the background under its supervisor unless it runs,
+ * and prints its port and an owner link.
+ */
+async function start(resolved: PiDirs, port: number | undefined): Promise<void> {
+	const { dataDir, running } = await startedOn(resolved, port);
+	console.log(`p4 on ${dataDir}, port ${running.port}${await opening(dataDir)}`);
+}
+
+/** The server of the Pi with the directories `resolved`, started in the background under its supervisor unless it runs. */
+async function startedOn(
+	resolved: PiDirs,
+	port: number | undefined,
+): Promise<{ readonly dataDir: string; readonly running: Running }> {
+	const dirs = await openPiDirs(resolved);
+	const dataDir = dirs.data;
 	let supervisor: ChildProcess | undefined;
 	const server = await serverOn(dataDir);
 	if (server.kind === "silent") throw new Error(`p4: the server on ${dataDir} does not answer`);
 	if (server.kind === "none" && (await supervisorOn(dataDir)).kind === "none") {
-		const command = [...COMMAND, "server", "--dir", dataDir, ...(port === undefined ? [] : ["--port", String(port)])];
-		supervisor = spawn(process.execPath, [...SUPERVISOR, dataDir, ...command], {
+		const command = [...COMMAND, "server", ...(port === undefined ? [] : ["--port", String(port)])];
+		supervisor = spawn(process.execPath, [...SUPERVISOR, dataDir, dirs.state, ...command], {
+			env: { ...process.env, [PINNED_DIRS]: JSON.stringify(dirs) },
 			detached: true,
 			stdio: "ignore",
 			windowsHide: true,
 		});
 		supervisor.unref();
 	}
-	const running = await untilRunning(dataDir, supervisor);
-	console.log(`p4 on ${dataDir}, port ${running.port}${await opening(dataDir)}`);
+	return { dataDir, running: await untilRunning(dirs, supervisor) };
 }
 
 /**
- * The server on `dataDir` once it runs. Fails at once when nothing holds the data directory's sockets while no
- * supervisor of this command's can still take them: none was spawned, or it exited (a busy port, another server). A
- * supervisor of another `p4` started at the same moment may hold them instead of ours: that one is waited for. Else
- * fails after 30 s. The error says which: the early end names the exit, the late one the time waited.
+ * The server of the Pi with the directories `dirs` once it runs. Fails at once when nothing holds the data directory's
+ * sockets while no supervisor of this command's can still take them: none was spawned, or it exited (a busy port,
+ * another server). A supervisor of another `p4` started at the same moment may hold them instead of ours: that one is
+ * waited for. Else fails after 30 s. The error says which: the early end names the exit, the late one the time waited;
+ * both name the log.
  */
-async function untilRunning(dataDir: string, spawned: ChildProcess | undefined): Promise<Running> {
+async function untilRunning(dirs: PiDirs, spawned: ChildProcess | undefined): Promise<Running> {
 	let exited = spawned === undefined;
 	spawned?.once("exit", () => {
 		exited = true;
 	});
 	const deadline = Date.now() + START_MS;
-	const log = join(dataDir, "logs", "server.log");
+	const dataDir = dirs.data;
+	const log = serverLog(dirs.state);
 	for (;;) {
 		const server = await serverOn(dataDir);
 		if (server.kind === "running") return server;
@@ -369,11 +463,228 @@ async function apply(path: string): Promise<void> {
 	console.log("applied");
 }
 
-/** Lists the Pis of `~/.pi/p4/` that started once, each with its state, port and data directory. */
+/**
+ * Prints where the Pi with the directories `dirs` keeps its files, by kind, and its log file: one per line, or one JSON
+ * object (`json`). Makes and checks nothing: a Pi that never started has its paths too.
+ */
+function paths(dirs: PiDirs, json: boolean): void {
+	const all = { ...dirs, log: serverLog(dirs.state) };
+	if (json) console.log(JSON.stringify(all));
+	else for (const [kind, path] of Object.entries(all)) console.log(`${kind.padEnd(6)}  ${path}`);
+}
+
+/**
+ * Fails unless the data directory `dataDir` is missing or empty: `restore --from` makes a new Pi, never one over a Pi
+ * that holds anything (a Pi with no session yet may hold projects, notes, people and settings). The other restores
+ * ask on the new Pi, whose page tells a new Pi by its sessions.
+ */
+async function requireMissingOrEmpty(dataDir: string): Promise<void> {
+	const there = await readdir(dataDir).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	});
+	if (there.length > 0) throw new Error(`p4: ${dataDir} is not empty: restore --from makes a new Pi only`);
+}
+
+/** Where `--from` or `--radius` says the backup is; `undefined`: neither, so `restore` asks. */
+function fromFlags(flags: Flags): From | undefined {
+	if (flags.radius === true) return RADIUS;
+	return flags.from === undefined ? undefined : { kind: "folder", path: resolve(flags.from) };
+}
+
+/**
+ * `p4 restore`: starts the new Pi (or uses the one running) and restores it through its backup plugin's commands, as
+ * its page's restore card does: where the backup is (`from`, else asked: a folder on this computer, the owner's Radius
+ * account, this Pi signed in to Radius first when it isn't, or a folder on a machine), then whose (`device`, else the
+ * only one, else asked). The server restarts into the restored Pi; its port and owner link are printed.
+ */
+async function restore(
+	resolved: PiDirs,
+	port: number | undefined,
+	given: From | undefined,
+	device: string | undefined,
+): Promise<void> {
+	const { dataDir, running } = await startedOn(resolved, port);
+	console.log(`p4: a new Pi on port ${running.port}`);
+	const prompts = answers();
+	try {
+		const from = given ?? (await whereFrom(dataDir, prompts));
+		if (from.kind === "radius") await radiusSignIn(dataDir);
+		const listed = await commandOn(dataDir, "backup-list", { from });
+		const backups = backupsOf(listed);
+		if (backups.length === 0) throw new Error("p4: there is no Pi's backup there");
+		const whose =
+			device ??
+			(backups.length === 1
+				? backups[0]!.device
+				: backups[
+						await choose(
+							prompts,
+							"Restore which",
+							backups.map(({ device: one, name }) => `${name ?? "A Pi"} · ${one}`),
+						)
+					]!.device);
+		refusedIn(await commandOn(dataDir, "backup-restore", { from, device: whose }));
+		console.log("p4: restoring… the Pi restarts as the restored one");
+	} finally {
+		prompts.close();
+	}
+	const restarted = await untilRestarted(dataDir, running.startedAt);
+	console.log(`p4 on ${dataDir}, port ${restarted.port}${await opening(dataDir)}`);
+}
+
+/** Where the backup is, as the person answers: a folder on this computer, the owner's Radius account, or a machine. */
+async function whereFrom(dataDir: string, prompts: Answers): Promise<From> {
+	const where = await choose(prompts, "Restore from", [
+		"a folder on this computer",
+		"your Radius account",
+		"a folder on a machine",
+	]);
+	if (where === 0) return { kind: "folder", path: resolve(await prompts.ask("Folder: ")) };
+	if (where === 1) return RADIUS;
+	const machine = await machineOf(dataDir, prompts);
+	// A path on that machine: taken as written (this computer's working directory means nothing there).
+	return { kind: "folder", machine, path: await prompts.ask("Folder on it (its full path): ") };
+}
+
+/**
+ * A machine the owner may use in this Pi, as the person picks it. The Pi is offered a Radius sign-in first when it has
+ * none (the owner's Radius machines come to it then). Connecting another one is the new Pi's page's (an SSH host's
+ * make form tests and installs it): the command prints the owner link, waits for Enter and lists them again.
+ */
+async function machineOf(dataDir: string, prompts: Answers): Promise<string> {
+	if (!(await radiusSignedIn(dataDir))) {
+		const yes = await prompts.ask("Sign this Pi in to Radius, to use your Radius machines? [Y/n] ");
+		if (yes.toLowerCase() !== "n") {
+			const before = machinesOf(await commandOn(dataDir, "backup-machines")).length;
+			await radiusSignIn(dataDir);
+			await radiusMachines(dataDir, before);
+		}
+	}
+	for (;;) {
+		const machines = machinesOf(await commandOn(dataDir, "backup-machines"));
+		const picked = await choose(prompts, "Which machine", [...machines.map(({ name }) => name), "connect another…"]);
+		const machine = machines[picked];
+		if (machine !== undefined) return machine.machine;
+		console.log(`Connect it in the new Pi: open ${await ownerLink(dataDir)}, then + New, SSH host`);
+		await prompts.ask("Press Enter once it is connected… ");
+	}
+}
+
+/** Waits until the owner's Radius machines came to the Pi on `dataDir` (more than `before`) or `MACHINES_MS` passed. */
+async function radiusMachines(dataDir: string, before: number): Promise<void> {
+	const deadline = Date.now() + MACHINES_MS;
+	while (Date.now() < deadline) {
+		if (machinesOf(await commandOn(dataDir, "backup-machines")).length > before) return;
+		await sleep(1000);
+	}
+}
+
+/** The machines a `backup-machines` answer names; a refusal fails with its text. */
+function machinesOf(answer: unknown): readonly { readonly machine: string; readonly name: string }[] {
+	refusedIn(answer);
+	// The backup plugin's answer (`commands.ts`), from this install's server on the owner's own socket.
+	return (answer as { readonly machines: readonly { readonly machine: string; readonly name: string }[] }).machines;
+}
+
+/** Command `name` of the server on `dataDir` with `args`: its answer; fails when it has none. */
+async function commandOn(dataDir: string, name: string, args?: JsonValue): Promise<unknown> {
+	const reply = await askServer(
+		dataDir,
+		{ kind: "command", name, ...(args === undefined ? {} : { args }) },
+		RESTORE_MS,
+	);
+	if (reply.kind === "answered" && reply.answer.kind === "answer") return reply.answer.value;
+	if (reply.kind === "answered" && reply.answer.kind === "unknown")
+		throw new Error(`p4: the Pi has no ${name} command`);
+	throw new Error(`p4: ${name} on ${dataDir}: ${described(reply)}`);
+}
+
+/** The backups a `backup-list` answer names; a refusal fails with its text. */
+function backupsOf(answer: unknown): readonly { readonly device: string; readonly name: string | null }[] {
+	refusedIn(answer);
+	// The backup plugin's answer (`commands.ts`), from this install's server on the owner's own socket.
+	return (answer as { readonly backups: readonly { readonly device: string; readonly name: string | null }[] })
+		.backups;
+}
+
+/** Fails with a backup command's refusal text, if `answer` is one. */
+function refusedIn(answer: unknown): void {
+	// The backup plugin's answer (`commands.ts`), from this install's server on the owner's own socket.
+	const refused = answer as { readonly kind?: string; readonly text?: string };
+	if (refused.kind === "refused") throw new Error(`p4: ${refused.text}`);
+}
+
+/**
+ * Signs the Pi on `dataDir` in to Radius through the Radius plugin's commands, unless it is: prints the device code and
+ * where to approve it, then waits until the sign-in is done (or fails).
+ */
+async function radiusSignIn(dataDir: string): Promise<void> {
+	if (await radiusSignedIn(dataDir)) return;
+	let account = (await commandOn(dataDir, "radius-login")) as Account;
+	if (account.status === "signingIn" && account.code) {
+		console.log(`Sign in to Radius: open ${account.uri} and enter ${account.code}`);
+	}
+	for (;;) {
+		await sleep(2000);
+		account = (await commandOn(dataDir, "radius-status")) as Account;
+		if (account.status === "signedIn") break;
+		if (account.status !== "signingIn") throw new Error("p4: the Radius sign-in did not finish");
+	}
+	console.log("p4: signed in to Radius");
+}
+
+/** Whether the Pi on `dataDir` is signed in to Radius. */
+async function radiusSignedIn(dataDir: string): Promise<boolean> {
+	return ((await commandOn(dataDir, "radius-status")) as Account).status === "signedIn";
+}
+
+/** The Radius plugin's sign-in as its commands answer it (`plugins/radius/commands.ts`), as its page shows it. */
+type Account = { readonly status: string; readonly code?: string | null; readonly uri?: string | null };
+
+/** The person's answers on stdin, a line each: `ask` prints a question, takes the next line (kept if it came early). */
+type Answers = { ask(question: string): Promise<string>; close(): void };
+
+/** Reads answers from stdin; one asked for after stdin ended fails the command. */
+function answers(): Answers {
+	const lines = createInterface({ input: process.stdin, terminal: false });
+	const next = lines[Symbol.asyncIterator]();
+	return {
+		ask: async (question) => {
+			process.stdout.write(question);
+			const line = await next.next();
+			if (line.done === true) throw new Error("p4: no answer: the input ended");
+			return line.value.trim();
+		},
+		close: () => lines.close(),
+	};
+}
+
+/** The index of the option the person picks among `options`, asked as `question` until one is picked. */
+async function choose(prompts: Answers, question: string, options: readonly string[]): Promise<number> {
+	const lines = options.map((option, at) => `  ${at + 1}) ${option}`).join("\n");
+	for (;;) {
+		const answer = Number(await prompts.ask(`${question}:\n${lines}\n> `));
+		if (Number.isInteger(answer) && answer >= 1 && answer <= options.length) return answer - 1;
+	}
+}
+
+/** The server on `dataDir` once it runs again after a start at `before`: a restart into the restored Pi. */
+async function untilRestarted(dataDir: string, before: number): Promise<Running> {
+	const deadline = Date.now() + START_MS;
+	for (;;) {
+		const server = await serverOn(dataDir);
+		if (server.kind === "running" && server.startedAt !== before) return server;
+		if (Date.now() > deadline) throw new Error(`p4: the restored Pi did not start within ${START_MS / 1000} s`);
+		await sleep(200);
+	}
+}
+
+/** Lists the Pis of this machine (`pis`) that started once, each with its state, port and data directory. */
 async function list(): Promise<void> {
 	const rows: string[][] = [];
 	for (const pi of await pis()) {
-		const row = await rowOf(pi.name, pi.dataDir).catch((error: unknown) => [
+		const row = await rowOf(pi.name, pi.dirs).catch((error: unknown) => [
 			pi.name,
 			"unknown",
 			"-",
@@ -389,14 +700,17 @@ async function list(): Promise<void> {
 }
 
 /** The Pi `name`'s row of `p4 list`: name, state, port, data directory; `undefined` before its first start. */
-async function rowOf(name: string, path: string): Promise<string[] | undefined> {
-	const dataDir = await existingDataDir(path);
-	// A Pi is there once it started: it has its config then.
-	const config = dataDir === undefined ? undefined : await readConfig(dataDir);
-	if (dataDir === undefined || config === undefined) return undefined;
+async function rowOf(name: string, dirs: PiDirs): Promise<string[] | undefined> {
+	const dataDir = await existingDataDir(dirs.data);
+	if (dataDir === undefined) return undefined;
 	const server = await serverOn(dataDir);
-	const port = server.kind === "running" ? server.port : config.port;
-	return [name, await stateOf(dataDir, server), String(port ?? "-"), dataDir];
+	const state = await stateOf(dataDir, server);
+	// A Pi is there once it started (it has its config then), and while anything holds its sockets: its config may be
+	// another shell's (another `XDG_CONFIG_HOME`).
+	const config = await readConfig(dirs.config);
+	if (config === undefined && state === "stopped") return undefined;
+	const port = server.kind === "running" ? server.port : config?.port;
+	return [name, state, String(port ?? "-"), dataDir];
 }
 
 /**
@@ -438,10 +752,16 @@ async function supervisorOn(dataDir: string, ms = ASK_MS): Promise<Supervising |
  * sign-in plugin's command `owner-link`), or nothing while no plugin offers that command: the base runs without one.
  */
 async function opening(dataDir: string): Promise<string> {
+	const link = await ownerLink(dataDir);
+	return link === undefined ? "" : `. Open ${link}`;
+}
+
+/** A fresh owner link from the server on `dataDir` (`owner-link`), or `undefined` while no plugin offers it. */
+async function ownerLink(dataDir: string): Promise<string | undefined> {
 	const reply = await askServer(dataDir, { kind: "command", name: "owner-link" }, ASK_MS);
-	if (reply.kind === "answered" && reply.answer.kind === "unknown") return "";
+	if (reply.kind === "answered" && reply.answer.kind === "unknown") return undefined;
 	if (reply.kind === "answered" && reply.answer.kind === "answer" && typeof reply.answer.value === "string") {
-		return `. Open ${reply.answer.value}`;
+		return reply.answer.value;
 	}
 	throw new Error(`p4: the server on ${dataDir} gave no owner link (${described(reply)})`);
 }

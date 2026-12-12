@@ -1,0 +1,44 @@
+=== 2026-12-12 15:15:25 load 3.20 3.13 4.04 editor keys, 1,000 and 3,000 lines, round 0
+=== 2026-12-12 15:16:42 load 3.39 3.18 3.98 editor keys, 1,000 and 3,000 lines, round 1
+=== 2026-12-12 15:18:00 load 2.79 3.03 3.87 editor keys, 1,000 and 3,000 lines, round 2
+=== 2026-12-12 15:19:17 load 3.56 3.18 3.85 editor keys, 1,000 and 3,000 lines, round 3
+=== 2026-12-12 15:20:35 load 2.89 3.06 3.75 editor keys, 1,000 and 3,000 lines, round 4
+=== 2026-12-12 15:21:53 load 2.90 3.03 3.68 editor keys, 1,000 and 3,000 lines, round 5
+=== 2026-12-12 15:22:55 load 2.93 3.01 3.63 quit, new session and 2,292 entries, round 0
+=== 2026-12-12 15:23:05 load 2.94 3.01 3.63 quit, new session and 2,292 entries, round 1
+=== 2026-12-12 15:23:14 load 3.11 3.04 3.63 quit, new session and 2,292 entries, round 2
+=== 2026-12-12 15:23:24 load 3.02 3.02 3.62 quit, new session and 2,292 entries, round 3
+=== 2026-12-12 15:23:34 load 3.02 3.02 3.61 quit, new session and 2,292 entries, round 4
+=== 2026-12-12 15:23:43 load 3.10 3.04 3.61 quit, new session and 2,292 entries, round 5
+=== 2026-12-12 15:23:53 load 3.07 3.04 3.60 quit, new session and 2,292 entries, round 6
+=== 2026-12-12 15:24:02 load 2.91 3.00 3.59 quit, new session and 2,292 entries, round 7
+=== 2026-12-12 15:24:12 load 2.77 2.97 3.57 quit, new session and 2,292 entries, round 8
+=== 2026-12-12 15:24:21 load 2.72 2.95 3.56 quit, new session and 2,292 entries, round 9
+=== 2026-12-12 15:24:31 load 5.41 3.50 3.73 quit, new session and 2,292 entries, round 10
+=== 2026-12-12 15:24:40 load 5.38 3.53 3.73 quit, new session and 2,292 entries, round 11
+=== 2026-12-12 15:24:50 load 5.24 3.56 3.74 turn cost at 1,000 and 4,000 turns, round 0
+=== 2026-12-12 15:28:24 load 3.10 3.38 3.64 turn cost at 1,000 and 4,000 turns, round 1
+=== 2026-12-12 15:31:59 load 3.00 3.20 3.51 turn cost at 1,000 and 4,000 turns, round 2
+=== 2026-12-12 15:35:33 load 2.47 2.85 3.30 turn cost at 1,000 and 4,000 turns, round 3
+=== 2026-12-12 15:39:08 load 3.43 3.14 3.33 long session, 100 prompts, 6 rounds
+=== 2026-12-12 15:52:09 load 3.16 3.12 3.22 opensec-pi-todo, 50 prompts, round 0
+=== 2026-12-12 15:52:40 load 3.19 3.13 3.21 opensec-pi-todo, 50 prompts, round 1
+=== 2026-12-12 15:53:11 load 3.21 3.13 3.21 opensec-pi-todo, 50 prompts, round 2
+=== 2026-12-12 15:53:43 load 3.25 3.15 3.21 opensec-pi-todo, 50 prompts, round 3
+=== 2026-12-12 15:54:14 load 3.38 3.18 3.22 opensec-pi-todo, 50 prompts, round 4
+=== 2026-12-12 15:54:45 load 3.21 3.17 3.21 extensions, 1st, 2nd and 3rd start in a new home, 12 runs
+=== 2026-12-12 15:54:56 load 3.24 3.17 3.21 search corpus pibolt warm, order 0
+=== 2026-12-12 15:57:14 load 3.79 3.40 3.29 search corpus pibolt cold, order 0
+=== 2026-12-12 15:59:21 load 6.92 4.62 3.75 search corpus pibolt fresh process, order 0
+=== 2026-12-12 16:02:33 load 4.05 4.25 3.76 search corpus pibolt warm, order 1
+=== 2026-12-12 16:04:50 load 4.35 4.30 3.85 search corpus pibolt cold, order 1
+=== 2026-12-12 16:06:59 load 4.88 4.60 4.02 search corpus pibolt fresh process, order 1
+=== 2026-12-12 16:10:11 load 4.13 4.36 4.03 search corpus linux warm, order 0
+=== 2026-12-12 16:10:55 load 4.35 4.38 4.05 search corpus linux cold, order 0
+=== 2026-12-12 16:11:47 load 4.36 4.40 4.08 search corpus linux fresh process, order 0
+=== 2026-12-12 16:12:51 load 4.08 4.34 4.07 search corpus linux warm, order 1
+=== 2026-12-12 16:13:35 load 4.48 4.40 4.11 search corpus linux cold, order 1
+=== 2026-12-12 16:14:26 load 6.50 5.09 4.36 search corpus linux fresh process, order 1
+=== 2026-12-12 16:15:30 load 5.13 5.00 4.38 search memory, kernel tree (26 calls x 3)
+=== 2026-12-12 16:24:56 load 3.75 3.72 3.98 search memory, Pi-Bolt repository (83 calls)
+=== 2026-12-12 16:34:53 load 4.24 3.73 3.83 done

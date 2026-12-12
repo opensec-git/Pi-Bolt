@@ -27,6 +27,7 @@ import type {
 	StopReason,
 	StreamFunction,
 	StreamOptions,
+	SystemMessage,
 	TextContent,
 	ThinkingBudgets,
 	ThinkingContent,
@@ -34,6 +35,7 @@ import type {
 	Tool,
 	ToolCall,
 	ToolResultMessage,
+	UserMessage,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
@@ -1065,9 +1067,16 @@ function addCacheControlToSystemPrompt(
 	messages: ChatCompletionMessageParam[],
 	cacheControl: OpenAICompatCacheControl,
 ): void {
-	for (const message of messages) {
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i];
 		if (message.role === "system" || message.role === "developer") {
-			addCacheControlToInstructionMessage(message, cacheControl);
+			// On a copy: a system message before a request-cache.ts checkpoint's boundary is sent again as it was made.
+			const copy = {
+				...message,
+				...(Array.isArray(message.content) ? { content: message.content.map((part) => ({ ...part })) } : {}),
+			} as ChatCompletionInstructionMessageParam;
+			addCacheControlToInstructionMessage(copy, cacheControl);
+			messages[i] = copy;
 			return;
 		}
 	}
@@ -1208,34 +1217,56 @@ function convertResolvedMessages(
 	};
 
 	const cache = options?.cache;
+	const input = normalizedContext.messages;
+	// What converting the messages before a checkpoint's boundary reads besides them and the cache context.
+	const extras = [foldedSystemMessages];
+	const resumed = cache?.resume<CompletionsState>(input, extras);
 	const sources: (Message | undefined)[] = [];
 	const transformedMessages = transformMessages(
-		normalizedContext.messages,
+		input,
 		model,
 		(id) => normalizeToolCallId(id),
 		cache,
 		cache ? sources : undefined,
 	);
-	/**
-	 * Converts one unit of the conversation (a message, or a run of tool results) with `convert`, which pushes what it
-	 * converts to onto the array it is given and returns what the loop needs besides. With the cache, the values of an
-	 * unchanged unit are reused; `extra` is what the conversion reads besides the unit's messages and the cache context.
-	 */
-	const unit = <M>(
-		unitSources: (Message | undefined)[],
-		extra: unknown,
-		convert: (out: ChatCompletionMessageParam[]) => M,
-	): M => {
-		if (!cache || unitSources.length === 0 || unitSources.includes(undefined)) return convert(params);
-		return cache.unit(unitSources as Message[], extra, params, convert as (out: unknown[]) => M);
-	};
+	const conversion: CompletionsConversion = { model, compat, options };
 	const instructionRole = model.reasoning && compat.supportsDeveloperRole ? "developer" : "system";
 
 	let lastRole: string | null = null;
 	let systemIndex = 0;
+	/** How many values the leading system message converted to: they are not part of a checkpoint. */
+	let leadingValues = 0;
+
+	const convertSystemMessage = (msg: SystemMessage, leading: boolean): void => {
+		// transformMessages keeps system messages in order, so their position matches the transcript.
+		const addedTools = systemIndex++ >= foldedSystemMessages ? (msg.toolsAdded ?? []) : [];
+		if (addedTools.length > 0) {
+			const kimiToolMessage: KimiToolSystemMessageParam = {
+				role: "system",
+				tools: convertTools(addedTools, compat),
+			};
+			params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
+		}
+		const text = leading ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
+		if (text.length > 0) {
+			params.push({ role: instructionRole, content: sanitizeSurrogates(text) });
+		}
+	};
+
+	if (resumed) {
+		// The leading system message (rebuilt for every request) converts again; the checkpoint holds the rest.
+		const leading = input[0];
+		if (leading?.role === "system") convertSystemMessage(leading, true);
+		leadingValues = params.length;
+		cache?.pushResumed(params);
+		lastRole = resumed.state.lastRole;
+		systemIndex = resumed.state.systemIndex;
+	}
+	const boundary = cache?.boundaryIndex();
 
 	for (let i = 0; i < transformedMessages.length; i++) {
 		const msg = transformedMessages[i];
+		if (i === boundary) cache?.capture(extras, params.slice(leadingValues), { lastRole, systemIndex });
 		// Some providers don't allow user messages directly after tool results
 		// Insert a synthetic assistant message to bridge the gap
 		if (compat.requiresAssistantAfterToolResult && lastRole === "toolResult" && msg.role === "user") {
@@ -1246,234 +1277,52 @@ function convertResolvedMessages(
 		}
 
 		if (msg.role === "system") {
-			// transformMessages keeps system messages in order, so their position matches the transcript.
-			const addedTools = systemIndex++ >= foldedSystemMessages ? (msg.toolsAdded ?? []) : [];
-			if (addedTools.length > 0) {
-				const kimiToolMessage: KimiToolSystemMessageParam = {
-					role: "system",
-					tools: convertTools(addedTools, compat),
-				};
-				params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
-			}
-			const text = i === 0 ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
-			if (text.length > 0) {
-				params.push({ role: instructionRole, content: sanitizeSurrogates(text) });
-			}
+			const leading = i === 0 && !resumed;
+			convertSystemMessage(msg, leading);
+			if (leading) leadingValues = params.length;
 		} else if (msg.role === "user") {
-			const converted = unit(cache ? [sources[i]] : [], undefined, (out) => {
-				if (typeof msg.content === "string") {
-					out.push({
-						role: "user",
-						content: sanitizeSurrogates(msg.content),
-					});
-					return true;
-				}
-				const content: ChatCompletionContentPart[] = msg.content
-					.filter((item) => item.type !== "text" || item.text.length > 0)
-					.map((item): ChatCompletionContentPart => {
-						if (item.type === "text") {
-							return {
-								type: "text",
-								text: sanitizeSurrogates(item.text),
-							} satisfies ChatCompletionContentPartText;
-						} else {
-							return {
-								type: "image_url",
-								image_url: {
-									url: `data:${item.mimeType};base64,${item.data}`,
-								},
-							} satisfies ChatCompletionContentPartImage;
-						}
-					});
-				if (content.length === 0) return false;
-				out.push({
-					role: "user",
-					content,
-				});
-				return true;
-			});
+			// With the cache, an unchanged message's values are reused (request-cache.ts); the conversions are module
+			// functions given their inputs, so a reused message costs no closure.
+			const source = sources[i];
+			const converted =
+				cache && source
+					? cache.unitOf(source, undefined, params, convertUserMessage, msg, conversion, undefined)
+					: convertUserMessage(params, msg);
 			if (!converted) continue;
 		} else if (msg.role === "assistant") {
-			const converted = unit(cache ? [sources[i]] : [], undefined, (out) => {
-				// Some providers don't accept null content, use empty string instead
-				const assistantMsg: ChatCompletionAssistantMessageParamWithReasoning = {
-					role: "assistant",
-					content: compat.requiresAssistantAfterToolResult || compat.requiresNonNullAssistantContent ? "" : null,
-				};
-
-				const assistantTextParts = msg.content
-					.filter(isTextContentBlock)
-					.filter((block) => block.text.trim().length > 0)
-					.map(
-						(block) =>
-							({
-								type: "text",
-								text: sanitizeSurrogates(block.text),
-							}) satisfies ChatCompletionContentPartText,
-					);
-				const assistantText = assistantTextParts.map((part) => part.text).join("");
-
-				const thinkingBlocks = msg.content.filter(isThinkingContentBlock);
-				const toolCalls = msg.content.filter(isToolCallBlock);
-				const reasoningReplay = resolveReasoningReplay(thinkingBlocks, toolCalls);
-
-				const nonEmptyThinkingBlocks = thinkingBlocks.filter((block) => block.thinking.trim().length > 0);
-				if (nonEmptyThinkingBlocks.length > 0) {
-					if (compat.requiresThinkingAsText) {
-						// Convert thinking blocks to plain text (no tags to avoid model mimicking them)
-						const thinkingText = nonEmptyThinkingBlocks
-							.map((block) => sanitizeSurrogates(block.thinking))
-							.join("\n\n");
-						assistantMsg.content = [{ type: "text", text: thinkingText }, ...assistantTextParts];
-					} else {
-						// Always send assistant content as a plain string (OpenAI Chat Completions
-						// API standard format). Sending as an array of {type:"text", text:"..."}
-						// objects is non-standard and causes some models (e.g. DeepSeek V3.2 via
-						// NVIDIA NIM) to mirror the content-block structure literally in their
-						// output, producing recursive nesting like [{'type':'text','text':'[{...}]'}].
-						if (assistantText.length > 0) {
-							assistantMsg.content = assistantText;
-						}
-
-						// reasoning_details is the structured alternative to a raw reasoning field.
-						if (reasoningReplay?.kind !== "details") {
-							let field = reasoningReplay?.field;
-							if (model.provider === "opencode-go" && field === "reasoning") {
-								field = "reasoning_content";
-							}
-							if (field) {
-								assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
-							}
-						}
-					}
-				} else if (assistantText.length > 0) {
-					// Always send assistant content as a plain string (OpenAI Chat Completions
-					// API standard format). Sending as an array of {type:"text", text:"..."}
-					// objects is non-standard and causes some models (e.g. DeepSeek V3.2 via
-					// NVIDIA NIM) to mirror the content-block structure literally in their
-					// output, producing recursive nesting like [{'type':'text','text':'[{...}]'}].
-					assistantMsg.content = assistantText;
-				}
-
-				if (toolCalls.length > 0) {
-					assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCallWithExtraContent => {
-						const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
-						if (customInputProperty !== undefined) {
-							return {
-								id: tc.id,
-								type: "custom",
-								custom: {
-									name: tc.name,
-									input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
-								},
-							};
-						}
-						const extraContent = googleToolCallExtraContent(tc.thoughtSignature);
-						return {
-							id: tc.id,
-							type: "function",
-							function: {
-								name: tc.name,
-								arguments: JSON.stringify(tc.arguments),
-							},
-							...(extraContent && { extra_content: extraContent }),
-						};
-					});
-				}
-				if (reasoningReplay?.kind === "details") {
-					assistantMsg.reasoning_details = reasoningReplay.details;
-				} else if (reasoningReplay?.kind === "opaque") {
-					assistantMsg.reasoning_opaque = reasoningReplay.opaque;
-				}
-				if (
-					compat.requiresReasoningContentOnAssistantMessages &&
-					model.reasoning &&
-					assistantMsg.reasoning_content === undefined
-				) {
-					assistantMsg.reasoning_content = "";
-				}
-				// Skip assistant messages that have no content and no tool calls.
-				// Some providers require "either content or tool_calls, but not none".
-				// Other providers also don't accept empty assistant messages.
-				// This handles aborted assistant responses that got no content.
-				const content = assistantMsg.content;
-				const hasContent =
-					content !== null &&
-					content !== undefined &&
-					(typeof content === "string" ? content.length > 0 : content.length > 0);
-				if (!hasContent && !assistantMsg.tool_calls) {
-					return false;
-				}
-				out.push(assistantMsg);
-				return true;
-			});
+			const source = sources[i];
+			const converted =
+				cache && source
+					? cache.unitOf(source, undefined, params, convertAssistantMessage, msg, conversion, undefined)
+					: convertAssistantMessage(params, msg, conversion);
 			if (!converted) continue;
 		} else if (msg.role === "toolResult") {
 			let j = i;
 			while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") j++;
-			const results = transformedMessages.slice(i, j) as ToolResultMessage[];
 			// A tool result's conversion also reads its (possibly renamed) tool call id.
-			const unitExtra = cache ? toolCallIds(results) : undefined;
-			lastRole = unit(cache ? sources.slice(i, j) : [], unitExtra, (out) => {
-				const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
-				for (const toolMsg of results) {
-					// Extract text and image content
-					const textResult = toolMsg.content
-						.filter(isTextContentBlock)
-						.map((block) => block.text)
-						.join("\n");
-					const hasImages = toolMsg.content.some((c) => c.type === "image");
-
-					// Always send tool result with text (or placeholder if only images)
-					const hasText = textResult.trim().length > 0;
-					const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
-					// Some providers require the 'name' field in tool results
-					const toolResultMsg: ChatCompletionToolMessageParam = {
-						role: "tool",
-						content: sanitizeSurrogates(toolResultText),
-						tool_call_id: toolMsg.toolCallId,
-					};
-					if (compat.requiresToolResultName && toolMsg.toolName) {
-						(toolResultMsg as any).name = toolMsg.toolName;
-					}
-					out.push(toolResultMsg);
-
-					if (hasImages && model.input.includes("image")) {
-						for (const block of toolMsg.content) {
-							if (isImageContentBlock(block)) {
-								imageBlocks.push({
-									type: "image_url",
-									image_url: {
-										url: `data:${block.mimeType};base64,${block.data}`,
-									},
-								});
-							}
-						}
-					}
-				}
-
-				if (imageBlocks.length > 0) {
-					if (compat.requiresAssistantAfterToolResult) {
-						out.push({
-							role: "assistant",
-							content: "I have processed the tool results.",
-						});
-					}
-
-					out.push({
-						role: "user",
-						content: [
-							{
-								type: "text",
-								text: "Attached image(s) from tool result:",
-							},
-							...imageBlocks,
-						],
-					});
-					return "user";
-				}
-				return "toolResult";
-			});
+			if (!cache) {
+				lastRole = convertToolResults(params, transformedMessages, i, conversion);
+			} else if (j === i + 1) {
+				const source = sources[i];
+				const extra = (msg as ToolResultMessage).toolCallId;
+				lastRole = source
+					? cache.unitOf(source, extra, params, convertToolResults, transformedMessages, i, conversion)
+					: convertToolResults(params, transformedMessages, i, conversion);
+			} else {
+				const unitSources = sources.slice(i, j);
+				const extra = toolCallIds(transformedMessages.slice(i, j) as ToolResultMessage[]);
+				lastRole = unitSources.includes(undefined)
+					? convertToolResults(params, transformedMessages, i, conversion)
+					: cache.unitWith(
+							unitSources as Message[],
+							extra,
+							params,
+							convertToolResults,
+							transformedMessages,
+							i,
+							conversion,
+						);
+			}
 			i = j - 1;
 			continue;
 		}
@@ -1482,6 +1331,241 @@ function convertResolvedMessages(
 	}
 
 	return params;
+}
+
+/** What the conversion loop carries from one message to the next (kept in a request-cache.ts checkpoint). */
+interface CompletionsState {
+	lastRole: string | null;
+	systemIndex: number;
+}
+
+/** What converting a message reads besides the message: the same for every message of a request. */
+interface CompletionsConversion {
+	model: Model<"openai-completions">;
+	compat: ResolvedOpenAICompletionsCompat;
+	options: ConvertCompletionsMessagesOptions | undefined;
+}
+
+/** A user message onto `out`; false when it has no content to send. */
+function convertUserMessage(out: unknown[], msg: UserMessage): boolean {
+	if (typeof msg.content === "string") {
+		out.push({
+			role: "user",
+			content: sanitizeSurrogates(msg.content),
+		});
+		return true;
+	}
+	const content: ChatCompletionContentPart[] = msg.content
+		.filter((item) => item.type !== "text" || item.text.length > 0)
+		.map((item): ChatCompletionContentPart => {
+			if (item.type === "text") {
+				return {
+					type: "text",
+					text: sanitizeSurrogates(item.text),
+				} satisfies ChatCompletionContentPartText;
+			} else {
+				return {
+					type: "image_url",
+					image_url: {
+						url: `data:${item.mimeType};base64,${item.data}`,
+					},
+				} satisfies ChatCompletionContentPartImage;
+			}
+		});
+	if (content.length === 0) return false;
+	out.push({
+		role: "user",
+		content,
+	});
+	return true;
+}
+
+/** An assistant message onto `out`; false when it has neither content nor tool calls (it is left out). */
+function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversion: CompletionsConversion): boolean {
+	const { model, compat, options } = conversion;
+	// Some providers don't accept null content, use empty string instead
+	const assistantMsg: ChatCompletionAssistantMessageParamWithReasoning = {
+		role: "assistant",
+		content: compat.requiresAssistantAfterToolResult || compat.requiresNonNullAssistantContent ? "" : null,
+	};
+
+	const assistantTextParts = msg.content
+		.filter(isTextContentBlock)
+		.filter((block) => block.text.trim().length > 0)
+		.map(
+			(block) =>
+				({
+					type: "text",
+					text: sanitizeSurrogates(block.text),
+				}) satisfies ChatCompletionContentPartText,
+		);
+	const assistantText = assistantTextParts.map((part) => part.text).join("");
+
+	const thinkingBlocks = msg.content.filter(isThinkingContentBlock);
+	const toolCalls = msg.content.filter(isToolCallBlock);
+	const reasoningReplay = resolveReasoningReplay(thinkingBlocks, toolCalls);
+
+	const nonEmptyThinkingBlocks = thinkingBlocks.filter((block) => block.thinking.trim().length > 0);
+	if (nonEmptyThinkingBlocks.length > 0) {
+		if (compat.requiresThinkingAsText) {
+			// Convert thinking blocks to plain text (no tags to avoid model mimicking them)
+			const thinkingText = nonEmptyThinkingBlocks.map((block) => sanitizeSurrogates(block.thinking)).join("\n\n");
+			assistantMsg.content = [{ type: "text", text: thinkingText }, ...assistantTextParts];
+		} else {
+			// Always send assistant content as a plain string (OpenAI Chat Completions
+			// API standard format). Sending as an array of {type:"text", text:"..."}
+			// objects is non-standard and causes some models (e.g. DeepSeek V3.2 via
+			// NVIDIA NIM) to mirror the content-block structure literally in their
+			// output, producing recursive nesting like [{'type':'text','text':'[{...}]'}].
+			if (assistantText.length > 0) {
+				assistantMsg.content = assistantText;
+			}
+
+			// reasoning_details is the structured alternative to a raw reasoning field.
+			if (reasoningReplay?.kind !== "details") {
+				let field = reasoningReplay?.field;
+				if (model.provider === "opencode-go" && field === "reasoning") {
+					field = "reasoning_content";
+				}
+				if (field) {
+					assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+				}
+			}
+		}
+	} else if (assistantText.length > 0) {
+		// Always send assistant content as a plain string (OpenAI Chat Completions
+		// API standard format). Sending as an array of {type:"text", text:"..."}
+		// objects is non-standard and causes some models (e.g. DeepSeek V3.2 via
+		// NVIDIA NIM) to mirror the content-block structure literally in their
+		// output, producing recursive nesting like [{'type':'text','text':'[{...}]'}].
+		assistantMsg.content = assistantText;
+	}
+
+	if (toolCalls.length > 0) {
+		assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCallWithExtraContent => {
+			const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
+			if (customInputProperty !== undefined) {
+				return {
+					id: tc.id,
+					type: "custom",
+					custom: {
+						name: tc.name,
+						input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
+					},
+				};
+			}
+			const extraContent = googleToolCallExtraContent(tc.thoughtSignature);
+			return {
+				id: tc.id,
+				type: "function",
+				function: {
+					name: tc.name,
+					arguments: JSON.stringify(tc.arguments),
+				},
+				...(extraContent && { extra_content: extraContent }),
+			};
+		});
+	}
+	if (reasoningReplay?.kind === "details") {
+		assistantMsg.reasoning_details = reasoningReplay.details;
+	} else if (reasoningReplay?.kind === "opaque") {
+		assistantMsg.reasoning_opaque = reasoningReplay.opaque;
+	}
+	if (
+		compat.requiresReasoningContentOnAssistantMessages &&
+		model.reasoning &&
+		assistantMsg.reasoning_content === undefined
+	) {
+		assistantMsg.reasoning_content = "";
+	}
+	// Skip assistant messages that have no content and no tool calls.
+	// Some providers require "either content or tool_calls, but not none".
+	// Other providers also don't accept empty assistant messages.
+	// This handles aborted assistant responses that got no content.
+	const content = assistantMsg.content;
+	const hasContent =
+		content !== null &&
+		content !== undefined &&
+		(typeof content === "string" ? content.length > 0 : content.length > 0);
+	if (!hasContent && !assistantMsg.tool_calls) {
+		return false;
+	}
+	out.push(assistantMsg);
+	return true;
+}
+
+/**
+ * The run of tool results that starts at `start` onto `out`, with a user message for their images when the model takes
+ * images; the role of the last message pushed.
+ */
+function convertToolResults(
+	out: unknown[],
+	messages: readonly Message[],
+	start: number,
+	conversion: CompletionsConversion,
+): "user" | "toolResult" {
+	const { model, compat } = conversion;
+	let end = start;
+	while (end < messages.length && messages[end].role === "toolResult") end++;
+	const results = messages.slice(start, end) as ToolResultMessage[];
+	const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+	for (const toolMsg of results) {
+		// Extract text and image content
+		const textResult = toolMsg.content
+			.filter(isTextContentBlock)
+			.map((block) => block.text)
+			.join("\n");
+		const hasImages = toolMsg.content.some((c) => c.type === "image");
+
+		// Always send tool result with text (or placeholder if only images)
+		const hasText = textResult.trim().length > 0;
+		const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
+		// Some providers require the 'name' field in tool results
+		const toolResultMsg: ChatCompletionToolMessageParam = {
+			role: "tool",
+			content: sanitizeSurrogates(toolResultText),
+			tool_call_id: toolMsg.toolCallId,
+		};
+		if (compat.requiresToolResultName && toolMsg.toolName) {
+			(toolResultMsg as any).name = toolMsg.toolName;
+		}
+		out.push(toolResultMsg);
+
+		if (hasImages && model.input.includes("image")) {
+			for (const block of toolMsg.content) {
+				if (isImageContentBlock(block)) {
+					imageBlocks.push({
+						type: "image_url",
+						image_url: {
+							url: `data:${block.mimeType};base64,${block.data}`,
+						},
+					});
+				}
+			}
+		}
+	}
+
+	if (imageBlocks.length > 0) {
+		if (compat.requiresAssistantAfterToolResult) {
+			out.push({
+				role: "assistant",
+				content: "I have processed the tool results.",
+			});
+		}
+
+		out.push({
+			role: "user",
+			content: [
+				{
+					type: "text",
+					text: "Attached image(s) from tool result:",
+				},
+				...imageBlocks,
+			],
+		});
+		return "user";
+	}
+	return "toolResult";
 }
 
 const BASE64_SIGNATURE = /^[A-Za-z0-9+/_-]+={0,2}$/;

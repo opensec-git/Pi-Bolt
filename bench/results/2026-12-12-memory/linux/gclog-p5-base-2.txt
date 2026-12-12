@@ -1,0 +1,13 @@
+[GC<0x200500100108>: starting 0.029003ms]
+Requesting GC because bytes allocated this cycle: 17178113 exceed bytes allowed: 16777216 normal bytes: 9872698 oversized bytes: 7305415 last oversized: 457057
+[GC<0x200500100108>: START M 10374kb => EdenCollection, ca=16775.500977kb h=8387.750488kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=0 b=52 i#1:N<CsMsrShStDMsm(52)SrbBcs> tp=0.300000ms 66+52 p=0.466845ms (max 0.466845)...]
+[GC<0x200500100108>: M a=369kb hf=0.044 mu=0.669 v=3226kb (C:317 M:0 P1:2909) o=6 b=39 i#2:N<AoWsO>Pbc tp=0.300000ms 437+39 v=3303kb (C:376 M:0 P1:2926) o=6 b=39 i#3:P<AoO> tp=0.300000ms 0+39 v=3303kb (C:376 M:0 P1:2927) o=6 b=39 i#4:P<WsOAoSh>Pbc tp=0.300000ms 1+39 v=3303kb (C:376 M:0 P1:2927) o=6 b=39 i#5:P<MsrMsm(39)> tp=0.300000ms 0+39 v=3304kb (C:377 M:0 P1:2927) o=6 b=39 i#6:P<CsMsm(0)BcsSrbShMsrStDCb> tp=0.300000ms 22+0 v=3318kb (C:385 M:0 P1:2933) o=6 b=39 i#7:P<CsMsm(0)BcsSrbShMsrStDCbDomoWsOAo>Pbc => 4804kb, p=0.902433ms (max 0.902433), cycle 3.531768ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.089744ms]
+Requesting GC because bytes allocated this cycle: 17099373 exceed bytes allowed: 16777216 normal bytes: 4478423 oversized bytes: 12620950 last oversized: 908097
+[GC<0x200500100108>: START M 11563kb => EdenCollection, ca=16698.606445kb h=8349.303223kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=6 b=446 i#1:N<CsMsrShStDMsm(446)SrbBcs> tp=0.300000ms 34+446 v=167kb (C:90 M:0 P1:77) o=9 b=446 i#2:N<AoWsO>Pbc tp=0.300000ms 23+0 v=174kb (C:92 M:0 P1:81) o=9 b=446 i#3:P<OWsAoMsm(0)CsShMsrBcsSrbStDCbDomo>Pbc => 5921kb, p=0.656267ms (max 0.902433), cycle 0.651680ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.006870ms]
+[GC<0x200500100108>: START M 11885kb => EdenCollection, ca=8436.465820kb h=16139.534180kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=9 b=348 i#1:N<CsMsrShStDMsm(348)SrbBcs> tp=0.300000ms 0+348 v=71kb (C:51 M:0 P1:19) o=11 b=348 i#2:N<AoWsO>Pbc tp=0.300000ms 5+0 v=73kb (C:52 M:0 P1:21) o=11 b=348 i#3:P<OWsAoMsm(0)ShCsMsrBcsSrbStDCbDomo>Pbc => 6025kb, p=0.431302ms (max 0.902433), cycle 0.416500ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.005938ms]

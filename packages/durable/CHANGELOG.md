@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.10.0] - 2026-12-11
+
+### Added
+
+- Pending namespaces: `ToolNamespace.pending` marks a namespace whose tools may still arrive (an MCP server connecting), and `Extension.namespaces` declares namespaces besides an extension's own and its tools'. Code mode lists a pending namespace without tools as connecting and lets a script call `<namespace>__<tool>` before it is registered, through `executeTool()`'s new `namespace` option (`NestedCallOptions`): the name resolves among the namespace's tools, also spelled otherwise, and the call runs, and hooks see it, under the tool's name; while the namespace is pending the call waits for the tool, a minute at most, then fails `tool_unavailable` saying whether the namespace is still connecting or has no such tool. `pi.tool` is version 5. `NestedToolExecutionResult.structured` says whether a nested result's `structuredOutput` is the tool's value
+
+## [1.9.1] - 2026-12-10
+
+### Added
+
+- Optional `FileSystem.openFileSearch` (`FileSearch`, `FileSearchOptions`, `FileSearchResult`): a fuzzy search below a directory whose walk runs in the background while queries rank what it found so far, for completion
+- A tool may declare its own code-mode namespace (`ToolRegistration.namespace`), over its extension's: one extension can group its tools in several namespaces, such as one per MCP server
+
+### Changed
+
+- An untagged prompt section's (`tag: false`) key may be any non-empty text, such as a file's path; only a tagged section's key, which becomes its tag, must match `^[a-z][a-z0-9_-]*$`. An empty key is refused
+
 ## [1.9.0] - 2026-12-09
 
 ### Added

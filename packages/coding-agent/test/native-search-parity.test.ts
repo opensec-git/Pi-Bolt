@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
-import { NAMED_FILE_NULS, nativeFind, nativeGrep, requiredLiteral } from "../src/core/tools/native-search.ts";
+import { NAMED_FILE_NULS, nativeFind, nativeGrep } from "../src/core/tools/native-search.ts";
+import { requiredLiterals } from "../src/core/tools/regex-literals.ts";
 
 let root: string;
 
@@ -104,8 +105,8 @@ describe("grep", () => {
 
 	// hunt-tools-5: a `]` escaped inside a class does not end it. `[\]a-z]+bc` has no literal "a-z]" every match contains.
 	test("an escaped ] inside a class", async () => {
-		expect(requiredLiteral("[\\]a-z]+bc")).toBeUndefined();
-		expect(requiredLiteral("[\\]x]yzw")).toBe("yzw");
+		expect(requiredLiterals("[\\]a-z]+bc", false)).toBeUndefined();
+		expect(requiredLiterals("[\\]x]yzw", false)).toEqual(["yzw"]);
 		write("ws/a.txt", "]abc\nfoo\n");
 		expect(await grep("[\\]a-z]+bc")).toEqual(["a.txt:1:]abc"]);
 		expect(await grep("[\\]x]abc")).toEqual(["a.txt:1:]abc"]);

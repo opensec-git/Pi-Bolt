@@ -1,13 +1,18 @@
 // A session's area as the coding app keeps it (target §20, "The session frame"; §21, "The pane grid"): the pane tree of
 // the layout plugin's grid, holding the transcript (`TRANSCRIPT`, never closed) and the views the person or the agent
-// opened (a side entry of `SessionParts`, a thing by its id), each view's last piece, the
-// group that last took a view other than the transcript (`lastThing`), and the views new to the person (`unseen`).
-// It is stored per person, device and session (`useStoredGrid`, `areaGridKey`) and read back by `parseAreaGrid`, a
-// trust boundary. Plain data and pure functions: where a view opens (`openView`, the placement rule), what a drag
-// changes (`arranged`), what a close leaves (`closeViews`), what the address's focused view makes of the grid
-// (`withFocused`).
+// opened (a side entry of `SessionParts`, a thing by its id), each view's last piece, the group that last took a view
+// other than the transcript (`lastThing`) and the views new to the person (`unseen`). A session's area is bound to one
+// of its conversations (the main one, or a subagent's: target §9 "Subagents"), whose transcript it shows; each has its
+// own, stored per person, device, session and conversation (`useStoredGrid`, `areaGridKey`) and read back by
+// `parseAreaGrid`, a trust boundary. A side entry placed `below` (the terminals) opens the first time in a group split
+// under the transcript's, the transcript keeping `TRANSCRIPT_ABOVE_SHARE` of the height; one placed `apart` (an open
+// file) in a group split under the group that last took a view, halving it; every other view beside the transcript.
+// Where the person moves a view afterwards is kept. Plain data and pure functions: where a view opens (`openView`, the
+// placement rule), what a drag changes (`arranged`), what a close leaves (`closeViews`), what the address's focused
+// view makes of the grid (`withFocused`).
 
 import type { SessionId, ThingId } from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import {
 	activatePane,
 	closePanes,
@@ -21,7 +26,9 @@ import {
 	panesOf,
 	paneTree,
 	parsePaneTree,
-} from "@earendil-works/p4/v1/web";
+	splitPane,
+} from "@earendil-works/p4/v1/web/layout";
+import type { SidePlacement } from "@earendil-works/p4/v1/web/transcript";
 import { codingPlugin } from "./plugin.ts";
 
 /** A view of the area other than the transcript, with its last piece. */
@@ -44,7 +51,12 @@ export type AreaGrid = {
 export const TRANSCRIPT = "transcript" as PaneId;
 
 /** An area of the transcript alone: what a session shows before anything opened in it. */
-export const FRESH_AREA: AreaGrid = { tree: paneTree([TRANSCRIPT]), views: {}, lastThing: null, unseen: [] };
+export const FRESH_AREA: AreaGrid = {
+	tree: paneTree([TRANSCRIPT]),
+	views: {},
+	lastThing: null,
+	unseen: [],
+};
 
 /** The transcript's share of the area when the first view splits off to its right. */
 export const TRANSCRIPT_SHARE = 0.6;
@@ -53,11 +65,13 @@ export const TRANSCRIPT_SHARE = 0.6;
 const AREA = codingPlugin.id("session");
 
 /**
- * The key session `session`'s area is stored under (`useStoredGrid`'s keys are every host's): the coding plugin's name
- * for it, then `:` (no name holds one) and the session's id.
+ * The key the area of session `session`'s conversation `conversation` (`null`: the main one) is stored under
+ * (`useStoredGrid`'s keys are every host's): the coding plugin's name for it, then `:` (no name holds one) and the
+ * session's id, then a subagent's `:<conversation>` (a session's id and a conversation's key hold no `:`). The main
+ * one's is the key every session's area had before subagents had areas of their own, so a stored area reads as main's.
  */
-export function areaGridKey(session: SessionId): string {
-	return `${AREA}:${session}`;
+export function areaGridKey(session: SessionId, conversation: ConversationKey | null): string {
+	return conversation === null ? `${AREA}:${session}` : `${AREA}:${session}:${conversation}`;
 }
 
 /** The pane id of a view: `side:<part>`, or `thing:<thing>`. */
@@ -68,30 +82,84 @@ export function paneOfView(view: AreaView): PaneId {
 
 /**
  * `grid` with `view` opened (the placement rule): a view open already stays where it is, active in its group when
- * `focus`; else it goes as a tab into the group that last took a view other than the transcript, else into the first
- * group without the transcript, else (the first time) into a group split off to the transcript's right, the transcript
- * keeping `TRANSCRIPT_SHARE`. A new tab is active when `focus`, or when its group isn't `focusedGroup` (the one the
- * person looks at keeps what it shows); without `focus` the view is unseen until shown. Its piece is `view`'s.
+ * `focus`; else one `placement`d `below` goes into a new group split under the transcript's group (`belowTranscript`),
+ * any other into the group that last took a view other than the transcript, else into the first group without the
+ * transcript: as a tab, or, `placement`d `apart`, into a new group split under that group, halving it (`underGroup`);
+ * else (the first time) into a group split off to the transcript's right, the transcript keeping `TRANSCRIPT_SHARE`. A
+ * new tab is active when `focus`, or when its group isn't `focusedGroup` (the one the person looks at keeps what it
+ * shows); without `focus` the view is unseen until shown. Its piece is `view`'s. `placement` left out: `beside`.
  */
 export function openView(
 	grid: AreaGrid,
 	view: AreaView,
-	options: { readonly focus: boolean; readonly focusedGroup: PaneGroupId | undefined },
+	options: {
+		readonly focus: boolean;
+		readonly focusedGroup: PaneGroupId | undefined;
+		readonly placement?: SidePlacement;
+	},
 ): AreaGrid {
 	const pane = paneOfView(view);
 	const views = { ...grid.views, [pane]: view };
 	if (groupOf(grid.tree, pane) !== undefined)
 		return { ...grid, views, tree: options.focus ? activatePane(grid.tree, pane) : grid.tree };
+	const unseen = options.focus ? grid.unseen : [...grid.unseen, pane];
+	// A view under the transcript is no group's other views join: the last group stays the one beside.
+	if (options.placement === "below") return { ...grid, views, tree: belowTranscript(grid.tree, pane), unseen };
 	const groups = groupsOf(grid.tree);
 	const into =
 		groups.find((group) => group.paneGroup === grid.lastThing) ??
 		groups.find((group) => !group.tabs.includes(TRANSCRIPT));
+	// A view apart from the last group's keeps it in sight (the Files pane above the file it opened); its own group is
+	// no group's other views join either.
+	if (options.placement === "apart" && into !== undefined)
+		return { ...grid, views, tree: underGroup(grid.tree, into.paneGroup, pane), unseen };
 	const tree =
 		into === undefined
 			? firstSplit(openPane(grid.tree, pane, TRANSCRIPT))
 			: withTab(grid.tree, into.paneGroup, pane, options.focus || into.paneGroup !== options.focusedGroup);
-	const unseen = options.focus ? grid.unseen : [...grid.unseen, pane];
-	return { tree, views, lastThing: groupOf(tree, pane)!.paneGroup, unseen };
+	return { ...grid, tree, views, lastThing: groupOf(tree, pane)!.paneGroup, unseen };
+}
+
+/** The transcript's share of the height when a view placed `below` splits off under it. */
+export const TRANSCRIPT_ABOVE_SHARE = 0.65;
+
+/**
+ * `tree` with `pane` in a new group under the transcript's, the transcript's group keeping `TRANSCRIPT_ABOVE_SHARE`
+ * of what the two hold. The layout splits only a pane already in the tree (`splitPane`): `pane` is opened first, and
+ * every group's tab in use is put back after, as opening and moving it on changed the tab in use of the group it
+ * passed through.
+ */
+function belowTranscript(tree: PaneNode, pane: PaneId): PaneNode {
+	const transcript = groupOf(tree, TRANSCRIPT)!.paneGroup;
+	const placed = splitPane(openPane(tree, pane, TRANSCRIPT), pane, transcript, "bottom");
+	const restored = groupsOf(tree).reduce(
+		(next, group) => (group.active === null ? next : activatePane(next, group.active)),
+		placed,
+	);
+	return withShare(restored, transcript, groupOf(restored, pane)!.paneGroup, TRANSCRIPT_ABOVE_SHARE);
+}
+
+/**
+ * `tree` with `pane` in a new group split under group `group`, each half its height, `group` keeping its tab in use:
+ * `pane` joins it as a tab not in use first, as the layout splits only a pane already in the tree (`splitPane`).
+ */
+function underGroup(tree: PaneNode, group: PaneGroupId, pane: PaneId): PaneNode {
+	return splitPane(withTab(tree, group, pane, false), pane, group, "bottom");
+}
+
+/** `tree` with the split holding groups `first` and `second` side by side giving `first` `share` of their two shares. */
+function withShare(tree: PaneNode, first: PaneGroupId, second: PaneGroupId, share: number): PaneNode {
+	if (tree.kind === "group") return tree;
+	const at = tree.children.findIndex((child) => child.kind === "group" && child.paneGroup === first);
+	const next = tree.children[at + 1];
+	if (at >= 0 && next?.kind === "group" && next.paneGroup === second) {
+		const sizes = [...tree.sizes];
+		const both = sizes[at]! + sizes[at + 1]!;
+		sizes[at] = both * share;
+		sizes[at + 1] = both * (1 - share);
+		return { ...tree, sizes };
+	}
+	return { ...tree, children: tree.children.map((child) => withShare(child, first, second, share)) };
 }
 
 /** `tree` (the transcript's group split in two by `openPane`) with the transcript keeping its share. */
@@ -134,25 +202,30 @@ export function closeViews(
 	const views = Object.fromEntries(viewEntries(grid).filter(([pane]) => !gone.has(pane)));
 	const lastThing = groupsOf(next.tree).some((group) => group.paneGroup === grid.lastThing) ? grid.lastThing : null;
 	const unseen = grid.unseen.filter((pane) => !gone.has(pane));
-	return { grid: { tree: next.tree, views, lastThing, unseen }, focus: next.focus ?? TRANSCRIPT };
+	return { grid: { ...grid, tree: next.tree, views, lastThing, unseen }, focus: next.focus ?? TRANSCRIPT };
 }
 
+/** What the address focuses in a session's area: the transcript, or a view. */
+export type AreaFocus = { readonly kind: "transcript" } | { readonly kind: "view"; readonly view: AreaView };
+
 /**
- * `grid` with the address's focused view in it (`undefined`: the transcript), active in its group, shown (no longer
- * unseen), its piece the address's; a view not open opens by the placement rule. `grid` itself when nothing changes, so
- * the stored grid is written only on a change.
+ * `grid` with the address's focus in it: the transcript, active in its group, or a view, active in its group, shown (no
+ * longer unseen), its piece the address's (a view not open opens by the placement rule, at `placement`, left out:
+ * `beside`). `grid` itself when nothing changes, so the stored grid is written only on a change.
  */
-export function withFocused(grid: AreaGrid, focused: AreaView | undefined): AreaGrid {
-	if (focused === undefined) {
+export function withFocused(grid: AreaGrid, focus: AreaFocus, placement?: SidePlacement): AreaGrid {
+	if (focus.kind === "transcript") {
 		const group = groupOf(grid.tree, TRANSCRIPT);
-		return group?.active === TRANSCRIPT ? grid : { ...grid, tree: activatePane(grid.tree, TRANSCRIPT) };
+		if (group?.active === TRANSCRIPT) return grid;
+		return { ...grid, tree: activatePane(grid.tree, TRANSCRIPT) };
 	}
+	const focused = focus.view;
 	const pane = paneOfView(focused);
 	const group = groupOf(grid.tree, pane);
 	const kept = grid.views[pane];
 	if (group?.active === pane && kept !== undefined && sameView(kept, focused) && !grid.unseen.includes(pane))
 		return grid;
-	const opened = openView(grid, focused, { focus: true, focusedGroup: undefined });
+	const opened = openView(grid, focused, { focus: true, focusedGroup: undefined, placement });
 	return { ...opened, unseen: opened.unseen.filter((each) => each !== pane) };
 }
 
@@ -193,6 +266,7 @@ export function samePiece(a: readonly string[], b: readonly string[]): boolean {
  */
 export function parseAreaGrid(value: unknown): AreaGrid | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
+	// A `conversation` an area stored before each conversation had its own is left out: it reads as the main one's.
 	const { tree, views, lastThing, unseen } = value as Record<string, unknown>;
 	const parsed = parsePaneTree(tree);
 	if (parsed === undefined || typeof views !== "object" || views === null) return undefined;

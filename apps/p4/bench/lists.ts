@@ -17,19 +17,19 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type ListOf,
 	type P4Principal,
-	ShareList,
+	type Source,
 	type ThingId,
 	until,
 	type Watchable,
+	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../plugins/things/contract.server.ts";
-import type { Source } from "../plugins/things/contract.ts";
-import { NO_PARENT } from "../plugins/things/tables.ts";
-import { TestLeaf } from "../plugins/things/test/kinds.ts";
-import { world } from "../plugins/things/test/world.ts";
-import { Plain, Workspace } from "../plugins/things/workspace.ts";
+import { ThingsStore } from "../src/things/contract.server.ts";
+import { ShareList } from "../src/things/lists.ts";
+import { NO_PARENT } from "../src/things/tables.ts";
+import { TestArea, TestLeaf } from "../test/things/kinds.ts";
+import { world } from "../test/things/world.ts";
 import { benchResults } from "./support/result.ts";
 import { plantTeam } from "./support/team.ts";
 
@@ -55,7 +55,7 @@ async function heap(): Promise<number> {
 const w = await world(context, [], { recording: "none" });
 const store = await w.host.get(ThingsStore, {}, context);
 const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
-const make = (parent: WorkspaceId, name: string, kind = Plain.name) =>
+const make = (parent: WorkspaceId, name: string, kind = TestArea.name) =>
 	store.makeWorkspace({ kind, workspace: parent, name, input: {}, by: BY }, context);
 
 /** A person put into each of `where`: their principal. */

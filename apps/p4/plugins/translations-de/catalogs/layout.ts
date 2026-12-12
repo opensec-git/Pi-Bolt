@@ -1,7 +1,7 @@
 // German catalog for pi.layout.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../layout/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/web/layout";
 
 export const catalog = {
 	namespace: "pi.layout",
@@ -17,5 +17,6 @@ export const catalog = {
 		hiddenTabs: (count: number) => (count === 1 ? "1 weiterer Tab" : `${count} weitere Tabs`),
 		unseen: "Neu",
 		tabs: "Tabs",
+		groupMenu: "Tab-Aktionen",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

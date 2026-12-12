@@ -32,6 +32,9 @@ export const messages = codingPlugin.messages({
 		make: "Make",
 		rail: "Projects and sessions",
 		openRail: "Projects and sessions",
+		collapseRail: "Collapse sidebar",
+		expandRail: "Expand sidebar",
+		resizeRail: "Resize the sidebar",
 		settings: "Settings",
 		settingsOf: (name: string) => `Settings of ${name}`,
 		// The rail's top row.
@@ -101,8 +104,5 @@ export const messages = codingPlugin.messages({
 		hereNamed: (names: string, count: number) => (count === 1 ? `${names} is here` : `${names} are here`),
 		hereMore: (count: number) => `${count} more`,
 		hereShare: "Share",
-		hereMoreRows: "More",
-		hereNow: "Here now",
-		hereYou: "you",
 	},
 });

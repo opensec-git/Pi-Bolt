@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
-import type { AssistantMessage, Model, Usage } from "../src/types.ts";
+import type { AssistantMessage, Message, Model, Usage } from "../src/types.ts";
 import { estimateContextTokens } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -42,6 +42,24 @@ const model: Model<"openai-responses"> = {
 };
 
 describe("context token estimation", () => {
+	it("anchors usage only on finite timestamps (NaN, infinite, missing and non-number ones are skipped)", () => {
+		for (const odd of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, "300"]) {
+			const context = normalizeContext({
+				messages: [
+					{ role: "user", content: "before", timestamp: odd as number },
+					createAssistant(100, 2_000),
+					{ role: "user", content: "x".repeat(350), timestamp: 200 },
+				],
+			});
+			expect(estimateContextTokens(context).lastUsageIndex, String(odd)).toBe(1);
+		}
+		// A later finite timestamp before the reply still makes its usage stale.
+		const stale = normalizeContext({
+			messages: [{ role: "user", content: "inserted", timestamp: 150 }, createAssistant(100, 2_000)],
+		});
+		expect(estimateContextTokens(stale).lastUsageIndex).toBeNull();
+	});
+
 	// Regression for #10497: large new inputs need more room than chars/4 allows.
 	it("reserves 3.5 characters per token for new text when limiting output", () => {
 		const context = normalizeContext({
@@ -93,5 +111,55 @@ describe("context token estimation", () => {
 			trailingTokens: 2,
 			lastUsageIndex: 3,
 		});
+	});
+
+	it("continues a session's previous estimate over the same messages, as estimating all of them gives", () => {
+		// A random session that mostly grows, with compaction, edits, branches, odd timestamps and a streaming reply.
+		let seed = 7;
+		const random = () => {
+			seed = (seed * 1103515245 + 12345) % 2147483648;
+			return seed / 2147483648;
+		};
+		const message = (i: number): Message => {
+			const r = random();
+			if (r < 0.3)
+				return { role: "user", content: `question ${i} ${"x".repeat(Math.floor(random() * 50))}`, timestamp: i };
+			if (r < 0.5)
+				return {
+					role: "toolResult",
+					toolCallId: `c${i}`,
+					toolName: "read",
+					content: [{ type: "text", text: "y".repeat(Math.floor(random() * 300)) }],
+					isError: false,
+					timestamp: random() < 0.1 ? Number.NaN : i,
+				};
+			const reply = createAssistant(random() < 0.1 ? 0 : i, random() < 0.3 ? 0 : 100 + i);
+			if (random() < 0.15) reply.stopReason = random() < 0.5 ? "aborted" : "pending";
+			return reply;
+		};
+		let messages: Message[] = [];
+		for (let request = 0; request < 400; request++) {
+			const r = random();
+			if (r < 0.03)
+				messages = [
+					{ role: "user", content: `summary ${request}`, timestamp: request * 10 },
+					...messages.slice(-5),
+				];
+			else if (r < 0.06 && messages.length > 2) messages = messages.slice(0, Math.floor(random() * messages.length));
+			else if (r < 0.09 && messages.length > 0) {
+				const at = Math.floor(random() * messages.length);
+				messages[at] = { ...messages[at], timestamp: request } as Message;
+			}
+			const pending = messages.find((m) => m.role === "assistant" && m.stopReason === "pending") as
+				| AssistantMessage
+				| undefined;
+			// A streaming reply grows in place.
+			if (pending) pending.content.push({ type: "text", text: "z".repeat(40) });
+			for (let n = Math.floor(random() * 4); n > 0; n--) messages.push(message(messages.length + request));
+			const copy = [...messages];
+			expect(estimateContextTokens(copy, "estimate-session"), `request ${request}`).toEqual(
+				estimateContextTokens(copy),
+			);
+		}
 	});
 });

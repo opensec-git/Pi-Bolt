@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { InputAuthor } from "@earendil-works/p4/v1";
+import type { InputAuthor } from "@earendil-works/p4/v1/harness";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { type Senders, sameAuthor, senderOf } from "../senders.ts";
 
@@ -22,6 +22,7 @@ const report: InputAuthor = {
 	outcome: "failed",
 };
 const coordinator: InputAuthor = { kind: "agent", session: ids.session("s2"), name: "Deploy fix" };
+const sibling: InputAuthor = { kind: "conversation", conversation: ids.conversation("5"), name: "tests" };
 
 describe("a message's sender", () => {
 	it("is the reader for their own person id, and for every person while the reader isn't known", () => {
@@ -41,9 +42,26 @@ describe("a message's sender", () => {
 	});
 
 	it("names a subagent's report by its name and outcome, another session's agent by its name, pi.user as Agent", () => {
-		assert.deepEqual(senderOf(report, SENDERS), { kind: "subagent", name: "reviewer", intent: "failed" });
+		const three = ids.conversation("3");
+		assert.deepEqual(senderOf(report, SENDERS), {
+			kind: "subagent",
+			name: "reviewer",
+			conversation: three,
+			outcome: "failed",
+		});
 		assert.deepEqual(senderOf(coordinator, SENDERS), { kind: "agent", title: "Deploy fix" });
 		assert.deepEqual(senderOf(undefined, SENDERS), { kind: "agent", title: undefined });
+		assert.deepEqual(senderOf({ ...report, outcome: "stopped" }, SENDERS), {
+			kind: "subagent",
+			name: "reviewer",
+			conversation: three,
+			outcome: "stopped",
+		});
+		assert.deepEqual(senderOf(sibling, SENDERS), {
+			kind: "subagent",
+			name: "tests",
+			conversation: ids.conversation("5"),
+		});
 	});
 });
 
@@ -55,6 +73,16 @@ describe("one sender's inputs", () => {
 		assert.equal(sameAuthor(coordinator, { ...coordinator, session: ids.session("s3") }), false);
 		assert.equal(sameAuthor(report, { ...report, outcome: "answered" }), true);
 		assert.equal(sameAuthor(report, { ...report, conversation: ids.conversation("4") }), false);
+		assert.equal(
+			sameAuthor(sibling, { ...sibling, name: "renamed" }),
+			true,
+			"an agent of the session by conversation",
+		);
+		assert.equal(
+			sameAuthor(sibling, { ...report, conversation: sibling.conversation }),
+			false,
+			"a report is not a message",
+		);
 		assert.equal(sameAuthor(undefined, undefined), true);
 		assert.equal(sameAuthor(leo, undefined), false);
 	});

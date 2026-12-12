@@ -5,13 +5,15 @@
 // back into the draft, before what was written since. After a reload of the plugin, an open draft keeps the old code's
 // store until the page loads again. Every change is written to localStorage at once: a 400 KB draft (a 5,000-line
 // paste) takes 1 ms to write, 2 ms with the CPU four times slower (Chrome), well inside a frame, so no write is
-// deferred and none is lost when the page goes. An emptied draft is removed from localStorage.
+// deferred and none is lost when the page goes. An emptied draft is removed from localStorage; an upload's chip is
+// never written (`uploads.ts`: a page load ends the upload).
 //
 // p4 (Astra, round 2): refused sends come back in the order they were sent, also when answered out of order or with an
 // edit between them. A send not yet answered lives only in this page's memory: a page closed or loaded before it was
 // answered loses it, as p2 does.
 
-import { checkValue, type PersonId } from "@earendil-works/p4/v1";
+import { checkValue, type PersonId, type SessionId } from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import { usePageState } from "@earendil-works/p4/v1/web";
 import { useMemo } from "react";
 import { Message } from "./chips.tsx";
@@ -39,13 +41,25 @@ export type DraftStore = {
 	 * send started elsewhere, before them all).
 	 */
 	readonly refused: (message: Message, reason: string, send?: number) => void;
-	/** A stop failed for `reason`. */
+	/**
+	 * A queued message taken back to edit: puts `message` back before the current draft, as a refused send started
+	 * elsewhere comes back, with no failure, and asks the composer showing the draft for the focus.
+	 */
+	readonly takenBack: (message: Message) => void;
+	/** Calls `focus` when a message is taken back into the draft (`takenBack`); answers how to stop. */
+	readonly onTakenBack: (focus: () => void) => () => void;
+	/** A stop or a withdrawal failed for `reason`. */
 	readonly failed: (reason: string) => void;
 	/** Closes the failure's notice. */
 	readonly dismiss: () => void;
 	/** `true` only the first time `sent` is asked about, so its refusal comes back once. */
 	readonly take: (sent: Promise<unknown>) => boolean;
 };
+
+/** The draft key of `session`'s `conversation` in `SessionComposer`: where a queued message taken back goes. */
+export function conversationDraft(session: SessionId, conversation: ConversationKey): string {
+	return `${session}/${conversation}`;
+}
 
 /** The store of `person`'s draft `draft`. */
 export function useDraftStore(person: PersonId, draft: string): DraftStore {
@@ -68,7 +82,7 @@ function draftKey(person: PersonId, draft: string): string {
 
 const EMPTY: Message = [];
 
-/** A refused send put back: its number and its message. */
+/** A refused send or a message taken back, put back: its send's number (0: sent elsewhere) and its message. */
 type Restored = { readonly send: number; readonly message: Message };
 
 /**
@@ -78,19 +92,34 @@ type Restored = { readonly send: number; readonly message: Message };
 function draftStore(storageKey: string): DraftStore {
 	let kept: Draft | undefined;
 	let sends = 0;
-	/** The refused sends put back since the last send, in the order they were sent: the start of the draft. */
+	/** What was put back since the last send (refused sends, messages taken back), in the order sent: the start. */
 	let restored: Restored[] = [];
 	const current = (): Draft => {
 		kept ??= { value: storedDraft(storageKey) ?? EMPTY, unsaved: false, failure: undefined };
 		return kept;
 	};
 	const subscribers = new Set<() => void>();
+	const focusers = new Set<() => void>();
 	const taken = new WeakSet<Promise<unknown>>();
 	const change = (next: Draft) => {
 		kept = next;
 		for (const changed of subscribers) changed();
 	};
 	const withValue = (value: Message): Draft => ({ ...current(), value, unsaved: !stored(storageKey, value) });
+	/**
+	 * The draft with `message` put back at its start, among the messages put back still whole there in the order they
+	 * were sent (`send`: the number `sent` answered; 0: sent elsewhere, before them all).
+	 */
+	const putBack = (message: Message, send: number): Message => {
+		// The messages put back before are kept in place while the draft still starts with them whole; an edit that
+		// changed them made them the person's own text.
+		const after = afterLines(current().value, restored);
+		if (after === undefined) restored = [];
+		const rest = after ?? current().value;
+		const at = restored.findIndex((each) => each.send > send);
+		restored.splice(at === -1 ? restored.length : at, 0, { send, message });
+		return restored.reduceRight((below, each) => lines(each.message, below), rest);
+	};
 	return {
 		read: current,
 		subscribe: (changed) => {
@@ -107,16 +136,16 @@ function draftStore(storageKey: string): DraftStore {
 			change({ ...withValue(EMPTY), failure: undefined });
 			return ++sends;
 		},
-		refused: (message, reason, send = 0) => {
-			// The sends put back before are kept in place while the draft still starts with them whole; an edit that
-			// changed them made them the person's own text.
-			const after = afterLines(current().value, restored);
-			if (after === undefined) restored = [];
-			const rest = after ?? current().value;
-			const at = restored.findIndex((each) => each.send > send);
-			restored.splice(at === -1 ? restored.length : at, 0, { send, message });
-			const value = restored.reduceRight((below, each) => lines(each.message, below), rest);
-			change({ ...withValue(value), failure: reason });
+		refused: (message, reason, send = 0) => change({ ...withValue(putBack(message, send)), failure: reason }),
+		takenBack: (message) => {
+			change(withValue(putBack(message, 0)));
+			for (const focus of focusers) focus();
+		},
+		onTakenBack: (focus) => {
+			focusers.add(focus);
+			return () => {
+				focusers.delete(focus);
+			};
 		},
 		failed: (reason) => change({ ...current(), failure: reason }),
 		dismiss: () => {
@@ -173,16 +202,24 @@ function afterLines(value: Message, restored: readonly Restored[]): Message | un
 	return [(value[item] as string).slice(offset), ...value.slice(item + 1)];
 }
 
-/** Writes `value` to localStorage under `key` (an empty one removed); `false` when localStorage refused it. */
+/**
+ * Writes `value` to localStorage under `key`, its uploads left out (an upload not landed is discarded by a page load);
+ * an empty one removed. `false` when localStorage refused it.
+ */
 function stored(key: string, value: Message): boolean {
+	const kept = value.some(isUpload) ? value.filter((segment) => !isUpload(segment)) : value;
 	try {
-		if (value.length === 0) localStorage.removeItem(key);
-		else localStorage.setItem(key, JSON.stringify(value));
+		if (kept.length === 0) localStorage.removeItem(key);
+		else localStorage.setItem(key, JSON.stringify(kept));
 		return true;
 	} catch {
 		// Storage full or refused (a private window): the composer says so.
 		return false;
 	}
+}
+
+function isUpload(segment: Message[number]): boolean {
+	return typeof segment !== "string" && segment.kind === "upload";
 }
 
 /** The draft stored under `key`, if a readable one is there. */

@@ -18,6 +18,7 @@ import type {
 	CompactionModelOverride,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
+	FullscreenExitRows,
 	MermaidRenderingMode,
 	NoticeSettings,
 	PackageSource,
@@ -40,6 +41,7 @@ export type {
 	CompactionSettings,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
+	FullscreenExitRows,
 	ImageSettings,
 	MarkdownSettings,
 	MermaidRenderingMode,
@@ -937,6 +939,16 @@ export class SettingsManager {
 		this.save();
 	}
 
+	getRadiusIntroShown(): boolean {
+		return this.settings.radiusIntroShown === true;
+	}
+
+	setRadiusIntroShown(): void {
+		this.globalSettings.radiusIntroShown = true;
+		this.markModified("radiusIntroShown");
+		this.save();
+	}
+
 	getExtensionChangelogVersion(key: string): string | undefined {
 		return this.settings.extensionChangelogVersions?.[key];
 	}
@@ -1701,6 +1713,21 @@ export class SettingsManager {
 	setFullscreenExitOutput(output: FullscreenExitOutput): void {
 		this.globalSettings.fullscreenExitOutput = output;
 		this.markModified("fullscreenExitOutput");
+		this.save();
+	}
+
+	/** The rows the fullscreen exit transcript keeps: a whole number from 1 on, or "all" (also for 0). */
+	getFullscreenExitRows(): FullscreenExitRows {
+		const rows = this.settings.fullscreenExitRows;
+		if (rows === "all" || rows === 0) return "all";
+		return typeof rows === "number" && Number.isFinite(rows) && rows >= 1
+			? Math.floor(rows)
+			: SETTINGS_DEFAULTS.fullscreenExitRows;
+	}
+
+	setFullscreenExitRows(rows: FullscreenExitRows): void {
+		this.globalSettings.fullscreenExitRows = rows === "all" || rows === 0 ? "all" : Math.max(1, Math.floor(rows));
+		this.markModified("fullscreenExitRows");
 		this.save();
 	}
 

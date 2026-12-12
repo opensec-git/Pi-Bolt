@@ -35,25 +35,24 @@ import {
 	createModels,
 	createRegistry,
 	defineExtension,
-	defineTool,
 	type Extension,
 	fauxAssistantMessage,
 	fauxText,
 	fauxToolCall,
 	Harness,
-	type HarnessTool,
-	type HeldThing,
 	hook,
-	type OpenHarness,
 	ROOT_CONVERSATION_ID,
 	type TaskId,
 	ToolTask,
-	thingTools,
 } from "@earendil-works/p4/v1/worker";
 import { defineSignal, MemoryStorage, type Storage } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { collected, eventually } from "../../../test/until.ts";
 import { CODEMODE_HEAP_BYTES, sessionCodemode, workerSandbox } from "../codemode.ts";
+import type { OpenHarness } from "../contract.worker.ts";
+import type { HarnessTool, HeldThing } from "../harness-part.ts";
+import { defineTool } from "../harness-part.ts";
+import { thingTools } from "../thing-tools.ts";
 import {
 	FAUX,
 	HARNESS,
@@ -297,12 +296,10 @@ describe("kind tools behind code mode", () => {
 		const harness = await world.harness(context);
 		FAUX.setResponses([answer("ok")]);
 		assert.equal(await ask(harness, "hi", "r-bare"), "done");
-		// Deferred: scripts find it with api(), the section does not name it (only the things plugin's own namespaces).
+		// Deferred: scripts find it with api(), the section does not name it (only the things plugin's own namespace).
 		assert.equal(
 			await codemodeSection(harness.durable),
 			'<codemode>\nNamespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:\n' +
-				"- pi__things__plain: Plain workspaces: make one below a place you have a role in, to hold things and " +
-				"workspaces.\n" +
 				"- pi__things__workspace: What you can reach: things here and from above, and the workspaces you have " +
 				"a role in; showing a thing to the person you work for; renaming the session, a place or a thing; " +
 				"removing a place or a thing.\n" +

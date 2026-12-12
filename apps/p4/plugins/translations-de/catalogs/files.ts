@@ -1,13 +1,17 @@
 // German catalog for pi.files.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../files/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/files";
 
 export const catalog = {
 	namespace: "pi.files",
 	locale: "de",
 	messages: {
 		title: "Dateien",
+		fileTitle: "Datei",
+		noFile: "Keine Datei geöffnet.",
+		isFolder: "Dies ist ein Ordner.",
+		openFolder: "In Dateien öffnen",
 		loading: "Wird geladen…",
 		empty: "Dieser Ordner ist leer.",
 		more: "Mehr",
@@ -28,12 +32,26 @@ export const catalog = {
 		failedRetry: (why: string) => `${why} · Erneut versuchen`,
 		uploadRefused: "Du darfst hier nichts hochladen.",
 		uploadFailed: "Upload fehlgeschlagen.",
+		attachRefused: "du darfst auf diese Maschine nichts hochladen",
+		attachLost: "Verbindung verloren",
+		attachAnswered: (status: number) => `die Maschine antwortete ${status}`,
 		tooLarge: "Diese Datei kann hier nicht angezeigt werden.",
-		open: "In Dateien öffnen",
-		hidden: "Dieser Ordner gehört Pi selbst.",
+		imageFailed: "Dieses Bild kann nicht angezeigt werden.",
+		loadFailed: "Diese Datei kann nicht geladen werden.",
+		mediaFailed: "Diese Datei kann hier nicht abgespielt werden.",
+		noPdfViewer: "Dieser Browser kann PDFs hier nicht anzeigen. Lade die Datei herunter, um sie zu lesen.",
+		viewerText: "Text",
+		viewerPicture: "Bild",
+		viewerSound: "Ton",
+		viewerVideo: "Video",
+		viewerPdf: "PDF",
+		viewerPage: "Seite",
+		viewers: "Anzeigen als",
+		open: "Datei öffnen",
 		notFound: "Diese Datei oder dieser Ordner ist hier nicht vorhanden.",
 		notFolder: "Dies ist kein Ordner.",
 		notFile: "Dies ist keine Datei.",
+		notPage: "Dies ist keine HTML-Seite.",
 		noSignIn: "Melde dich für den Download erneut an.",
 		noMachine: "Hier steht dir kein Rechner zur Verfügung.",
 		unreachable: "Dieser Rechner ist momentan nicht erreichbar.",

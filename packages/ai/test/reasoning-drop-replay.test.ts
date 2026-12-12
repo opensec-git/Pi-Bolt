@@ -423,8 +423,19 @@ describe.each([targets[0], targets[4]])("$name: request cache after a removal (#
 		}
 		const name = (n: number) => (anthropic ? `sig_${n}` : `rs_${n}`);
 		expect(fake.sent[6]).toEqual([1, 3, 4, 5, 6].map(name));
-		// A message is kept from the second request that converts it on, so request n reuses the 2n - 5 messages up to
-		// user message n - 2. Request 7 converts the reply of turn 2 again, and only that one.
-		expect(reused).toEqual([0, 0, 1, 3, 5, 7, 9 - 1, 11]);
+		if (!anthropic) {
+			// The OpenAI model declares tools at the leading system message, which this context rebuilds for every
+			// request, so no request continues from a checkpoint (request-cache.ts) and every one converts from the
+			// start. A message is kept from the second request that converts it on, so request n reuses the 2n - 5 messages up
+			// to user message n - 2. Request 7 converts the reply of turn 2 again, and only that one.
+			expect(reused).toEqual([0, 0, 1, 3, 5, 7, 9 - 1, 11]);
+			return;
+		}
+		// Anthropic continues from the previous request's checkpoint (request-cache.ts): requests 3 to 6 take only the
+		// message at its boundary from the cache, and keep every message they convert. The removal changes what the
+		// messages before the boundary convert to, so request 7 converts from the start: it reuses every message but
+		// the reply of turn 2 and the two new ones (13 units). Request 8 continues from request 7's checkpoint, whose
+		// boundary message request 7 converted for the first time.
+		expect(reused).toEqual([0, 0, 1, 1, 1, 1, 13 - 3, 0]);
 	});
 });

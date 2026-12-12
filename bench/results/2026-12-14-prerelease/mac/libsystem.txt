@@ -1,0 +1,6 @@
+PASS made with a plain TMPDIR
+PASS made with TMPDIR through a symbolic link
+PASS fails when it cannot be made
+PASS none for an executable without the rpath
+libsystem: all passed
+exit 0

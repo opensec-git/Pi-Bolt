@@ -17,12 +17,19 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import vm from "node:vm";
-import { BACKGROUND_CONTEXT as context, SIGN_IN_STORAGE, type SignInId } from "@earendil-works/p4/v1";
-import { SignIns } from "@earendil-works/p4/v1/server";
+import {
+	BACKGROUND_CONTEXT as context,
+	forgetSignIn,
+	PAGE_SIGN_IN_STORAGE,
+	SIGN_IN_STORAGE,
+	type SignInId,
+} from "@earendil-works/p4/v1";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { BROWSER_SKIP, ids, type OpenedPage, openPage, SHOTS } from "@earendil-works/p4/v1/testing";
 import { transform } from "esbuild";
-import { LOOKS, type Look } from "../plugins/things/test/page-world.ts";
-import { forgetSignIn, PAGE_SIGN_IN_STORAGE, SIGNED_IN_PATH } from "../src/app.ts";
+import { SIGNED_IN_PATH } from "../src/app.ts";
+
+import { LOOKS, type Look } from "./page-tools.ts";
 
 /**
  * The page's entry run in a sandbox with `stored` as the origin's storage and `tab` as the tab's, after a head that read
@@ -55,7 +62,9 @@ async function page(
 			},
 		},
 		"@earendil-works/p4/v1": { defineFacet: () => ({}) },
-		"@earendil-works/p4/v1/web": { HostProvider: "HostProvider", startPageHistory: () => {} },
+		"@earendil-works/p4/v1/web": { HostProvider: "HostProvider" },
+		"../api/v1/web/route.ts": { startPageHistory: () => {} },
+		"../api/v1/web/links.ts": { followLinks: () => {} },
 		"@earendil-works/elanor-react": { CSPProvider: "CSPProvider" },
 		"./signed-out.tsx": { SignedOut: "SignedOut" },
 		"./too-old.tsx": { TooOld: "TooOld" },

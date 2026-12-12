@@ -1,0 +1,43 @@
+=== 2026-12-12 03:43:55 load 8.86 6.08 6.73 bigtree recheck, 24 rounds
+=== 2026-12-12 03:44:00 load 8.39 6.03 6.71 bigtree, both pinned to one CPU (no search workers), 12 rounds
+=== 2026-12-12 03:44:04 load 8.12 6.01 6.70 tests/pi/run.sh
+=== 2026-12-12 03:46:06 load 3.56 4.98 6.24 tests/pi/compile.py
+=== 2026-12-12 03:47:11 load 9.66 6.69 6.75 e2e_tools
+=== 2026-12-12 03:47:12 load 9.66 6.69 6.75 e2e_screen
+=== 2026-12-12 03:47:29 load 7.87 6.48 6.68 e2e_fullscreen
+=== 2026-12-12 03:48:18 load 5.30 5.98 6.50 done
+AFTER-DONE
+=== 2026-12-12 03:48:31 load 4.79 5.85 6.45 long answer recheck order 1
+=== 2026-12-12 03:50:14 load 3.20 4.99 6.08 long answer recheck order 2
+=== 2026-12-12 03:51:56 load 3.37 4.55 5.80 long answer recheck order 3
+=== 2026-12-12 03:53:39 load 3.07 4.06 5.49 long answer recheck order 4
+=== 2026-12-12 03:55:22 load 2.62 3.64 5.19 long answer recheck order 5
+=== 2026-12-12 03:57:05 load 2.71 3.40 4.94 long answer recheck order 6
+=== 2026-12-12 03:58:48 load 3.28 3.33 4.74 long answer recheck order 7
+=== 2026-12-12 04:00:31 load 2.86 3.20 4.54 long answer recheck order 8
+=== 2026-12-12 04:02:13 load 4.68 3.80 4.62 long answer recheck order 9
+=== 2026-12-12 04:03:56 load 13.69 6.23 5.36 long answer recheck order 10
+=== 2026-12-12 04:05:39 load 9.11 6.80 5.66 long answer recheck order 11
+=== 2026-12-12 04:07:22 load 7.00 7.48 6.08 long answer recheck order 12
+AFTER2-DONE
+=== 2026-12-12 04:09:08 load 4.72 6.41 5.84 quit recheck pinned, round 0
+=== 2026-12-12 04:09:12 load 4.72 6.41 5.84 quit recheck pinned, round 1
+=== 2026-12-12 04:09:16 load 4.91 6.42 5.84 quit recheck pinned, round 2
+=== 2026-12-12 04:09:21 load 5.23 6.46 5.86 quit recheck pinned, round 3
+=== 2026-12-12 04:09:25 load 5.21 6.44 5.86 quit recheck pinned, round 4
+=== 2026-12-12 04:09:29 load 5.28 6.43 5.86 quit recheck pinned, round 5
+=== 2026-12-12 04:09:33 load 5.25 6.41 5.85 quit recheck pinned, round 6
+=== 2026-12-12 04:09:37 load 5.25 6.41 5.85 quit recheck pinned, round 7
+=== 2026-12-12 04:09:41 load 5.23 6.38 5.85 quit recheck pinned, round 8
+=== 2026-12-12 04:09:45 load 5.30 6.38 5.85 quit recheck pinned, round 9
+=== 2026-12-12 04:09:49 load 5.43 6.39 5.86 quit recheck pinned, round 10
+=== 2026-12-12 04:09:53 load 5.64 6.41 5.87 quit recheck pinned, round 11
+AFTER3-DONE
+=== 2026-12-12 04:10:11 load 5.50 6.34 5.85 quit after 4,000 turns recheck
+AFTER4-DONE
+=== 2026-12-12 04:12:38 load 7.46 7.49 6.38 search memory, kernel, holds to 120 s
+=== 2026-12-12 04:30:16 load 2.74 4.36 5.53 search memory, kernel, one CPU (no workers)
+AFTER5-DONE
+=== 2026-12-12 04:37:19 load 3.10 3.63 4.77 diagnostic build without kept-walk recording
+=== 2026-12-12 04:37:27 load 3.17 3.64 4.77 bigtree find, 1.4.1 / candidate / no kept-walk recording, 12 rounds
+AFTER6-DONE

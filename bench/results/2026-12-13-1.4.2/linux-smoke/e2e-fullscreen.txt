@@ -1,0 +1,3 @@
+PASS candidate in tmux, 120 columns: 11 screens (7 different ones), the same
+PASS candidate in tmux, 80 columns: 11 screens (7 different ones), the same
+exit 0

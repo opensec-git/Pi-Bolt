@@ -8,11 +8,18 @@ server and worker side.
 | Host | Sessions plugin (`plugins/sessions/`) | Transcript plugin (`plugins/transcript/`) |
 | --- | --- | --- |
 | server | `session.ts` the workspace kind; `agent-thing.ts` the agent thing over `store.ts`/`tables.ts`; `session-access.ts` (`SessionAccess`); `own-agent.ts` (the worker's object), `first-message-name.ts` (its naming); `facts.ts` (row facts); `start-pass.ts`, `sweep.ts`; `defaults.ts`; `presence.ts` (`SessionPresence`, `SessionHere`: who is here) | – |
-| worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools on session defaults: make, read and edit), `session-tools.ts` (on the session: make, read, edit, its `location` moving the agents from their next run), `settings.ts` (what it follows), `reporter.ts` (what it reports), `naming.ts` (the session's name from its first input), `start.ts`; `agent-conversation.ts`: `AgentConversation`, one follow per conversation | – |
-| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`); the folder picker `location-picker.tsx` (`LocationPicker`, the start screen's pill `StartLocationPicker`), its choices `location-sheet.tsx` (Browse… the files plugin's `FolderPicker`), its words `location-words.tsx`; `session-location.tsx` (`SessionLocation`); `defaults-form.tsx` (the session defaults' rows) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
+| worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools on session defaults: make, read and edit), `session-tools.ts` (on the session: make, read, edit, its `location` moving the agents from their next run), `settings.ts` (what it follows), `reporter.ts` (what it reports), `naming.ts` (the session's name from its first input), `start.ts`, `stop.ts` (a Stop counted, then aborted); `agent-conversation.ts`: `AgentConversation`, one follow per conversation | – |
+| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`); the folder picker `location-picker.tsx` (`LocationPicker`, the start screen's pill `StartLocationPicker`), its choices `location-sheet.tsx` (Browse… the files plugin's `FolderPicker`), its words `location-words.tsx`; `session-location.tsx` (`SessionLocation`); `defaults-form.tsx` (the session defaults' rows) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `AttachDrop`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
 
-The shared names come through `/v1`: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary`, `AgentConversation`,
-`MAIN_CONVERSATION`, `conversationKey`; server code gets `SessionStart` from `/v1/server`.
+The plugin's API is its contract files: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary` and
+`AgentConversation` come through `/v1/sessions`, `useMainConversation` and `useSessionAgent` through `/v1/web/sessions`,
+`modelOfferedCheck` through `/v1/server/sessions`, `placeOf` and `stopConversation` through `/v1/worker/sessions`;
+`conversationKey` is the harness plugin's (`/v1/harness`).
+
+**The main conversation** is a choice on the agent thing (target §9, "Who is main"): A's `main`, written by the
+server (`setMain`), followed by the worker in `SessionSettings.main`, read by pages with `useMainConversation(session)`
+(`undefined` until A answers: draw the loading rows, never another conversation). Never compare a key with the root's
+to ask "is it main"; a "main only" check is the calling conversation's record (`topLevel`, `/v1/worker/harness`).
 
 ### The session workspace
 
@@ -43,7 +50,7 @@ ticks are the per-session rights over the agents, each at the lowest rung that h
 | Tick | For | At least | Gives |
 | --- | --- | --- | --- |
 | `read` | all | Viewer | see the transcripts (no member) |
-| `send` | people | Participant | every message: a turn, a steer, a queued follow-up; includes Read |
+| `send` | people | Participant | every message: a turn, a steer, a queued follow-up, and taking back one's own queued one; includes Read |
 | `stop` | people | Participant | stop a run; includes Read |
 | `configure` | all | Editor | `setModel`, `moveLocation`, `setCompaction`; includes Read |
 
@@ -65,7 +72,7 @@ sessions: ERNDL-726. Archiving the session needs Move on its parent (`archiveWor
   from the make's own values: a refused make writes none, a retry nothing new) or move also writes their recent folder
   there (`pi.sessions.recent`, five per person and machine), which the folder picker's Recent reads through
   `RecentFolders { machine }` (the person's own only).
-- **Its ids:** A's id is an `AgentThingId` (`IdOf<typeof AgentKind>`, `/v1`), its rows' `agentThing`; the session's
+- **Its ids:** A's id is an `AgentThingId` (`IdOf<typeof AgentKind>`, `/v1/sessions`), its rows' `agentThing`; the session's
   a `SessionId` (`sessionOf(workspace)` where a session's workspace is known as one); a defaults thing's a
   `SessionDefaultsId`, its row's `sessionDefaults`; times are `lastMessageAt`, `lastActivityAt`, a busy run's
   `startedAt`.
@@ -85,6 +92,29 @@ and a machine by id or name, applying from the next run), each field through the
 `moveLocation`, `setName`, `setOpensWith`, `setPrivate`) with every tick checked first. A model choice is one value: of
 two changes at once the last wins; `model` takes what a model mention (`pi.providers.model`) carries.
 
+### Subagents on A
+
+A subagent is a row of A's: its choices row (`pi.sessions.settings`: `name`, unique among the session's subagents not
+archived (`addAgent` and a restore through `archiveAgent` refuse a name one of those holds), `forkedAt`, `reply`,
+`tools`, beside model and location: the session's registry, which the worker follows in `SessionSettings` and the
+reporter follows) written by `addAgent` (agents only) at the spawn, and its conversations row (`archived`, written by
+`archiveAgent` alone, which A's `conversations` and `archivedConversations` split by and the worker follows through
+`OwnAgent.archived`). A report updates a listed conversation's observed columns, never `archived`, and never removes the
+main conversation's row or a registered subagent's (a whole report built before a registration or a move of main
+included); the reporter sends nothing before the worker's settings are known. `setMain` refuses a subagent. The tool and its
+tasks are the subagents plugin's (target §9, "Subagents"), and so is their page: the bar and list (`SubagentsBar`) and a
+subagent's breadcrumb (`SubagentTitle`), which a host of the session's conversations places (the session's own view, the
+coding app's frame), read from A as the page holds it (`useSessionAgent`; the archived fold watches
+`archivedConversations` only while open). The host binds its session view to a subagent's conversation
+(`~c/<conversation>`: in the coding app its header, its own area and its composer; header items and side entries get
+the `conversation`) and gives what it shows its opener (`OpenConversationProvider`, `useOpenConversation`);
+`SessionLocation` takes the subagent's `conversation`.
+
+A Stop as p4 makes it (`stop.ts`, `stopConversation`): a commit counting it in the conversation's `pi.sessions.stops`
+(`StopsDoc`), then Durable's abort. A person's Stop (`AgentConversation.abort`) and an archive's (the subagents'
+follower) go through it, so the subagents' carriers report a stop that ended several inputs once (target §9,
+"Subagents"); the main agent's own `stop` of a subagent aborts directly, quieted.
+
 ### Reaching the worker
 
 **`SessionAccess { session, callerKey }`** (declared by the base, served by the sessions plugin) answers `null` or
@@ -103,7 +133,7 @@ two changes at once the last wins; `model` takes what a model mention (`pi.provi
 // sessions/contract.ts
 ticks: {
 	read: { gives: ["view", "entries", "image"] },
-	send: { gives: ["submit"] },
+	send: { gives: ["submit", "withdraw"] },
 	stop: { gives: ["abort"] },
 },
 // sessions/agent-conversation.ts
@@ -126,9 +156,16 @@ starts a worker.
 **`AgentConversation { session, conversation }`** (`pi.sessions.agent-conversation`) on the worker,
 served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, images as
 references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `image(ref)` (bytes),
-`submit({ parts, requestId })` (words and mentions), `abort()`. One local object per conversation follows Durable's
-view once, however many people read it. Version 2: `submit` took the text before, so an older page's holder gets
-`contract_mismatch` and reloads.
+`submit({ parts, whenBusy, requestId })` (words and mentions; `whenBusy`, how it reaches the agent while it works:
+`steer`, at its next step, or `followUp`, once the run ended), `withdraw({ item })` (takes back a queued input, by its item id in
+`pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when it is no longer queued, as the
+run took it), `abort()`. One local object per conversation follows Durable's view once, however many people read it.
+Version 4: `submit` took the text before version 2, `withdraw` came with 3 and `whenBusy` with 4, so an older page's
+holder gets `contract_mismatch` and reloads.
+
+**Only its sender takes a queued input back** (`withdraw` checks the queued item's author against the caller, by
+person: any of their sign-ins), never a holder of Stop: Stop withdraws every queued input at once, a person's own
+message is theirs alone. The session's own worker and the server are refused, as for `submit`.
 
 **Entries** are Durable's: committed entries never change, so the page merges each view into Durable's
 `ConversationTranscript` (`conversation-model.ts`), which only grows and loads earlier pages and gaps through
@@ -138,17 +175,119 @@ change, never per token; the streaming answer and queued
 inputs are a live tail. Another plugin draws its own entry kind with `entryRenderer(self, Entry, Render)` and its tool's
 card with `toolCard(self, name, card)`.
 
-**Components** (`/v1/web` tokens, swappable one by one):
-- `Transcript { session, conversation, onShown?, onQuote? }`: the rows only. No Read: it says so.
+**The rows** (`rows.ts`): an answer's text is an `answer` row (Elanor's Markdown, `answer-markdown.tsx`, its foot once
+final; the files, people and things it names drawn as their chips, target-api §18 "An answer's mentions"); a run of the
+agent's work between two texts, its tool calls and every answer's thinking, is one `activity` row, the run's line on Elanor's
+`Ticker` (`rows/activity-row.tsx`, Max's [Ticker](https://radius.earendil.com/artifact/01m8rx7vrqfsrsr1tawmy7khx1)
+spec): while the agent works each step rolls in as it happens, the newest in the present tense from its card
+(`running`, else `describe`; `call-words.tsx`), the newest thought below the line (`Ticker.Detail`); once over, a
+summary from the cards' `summary` ("Thought" for a run of only thinking, "used web_fetch 3 times" for a tool without a
+summary) with its step count and the run's time. Its steps are never rows: inside a session area (`useSessionSide`)
+the line is a button with a chevron that shows the run in the steps view (`StepsPane`, `steps-view.tsx` on the Timeline
+stand-in, `stand-ins/timeline.tsx`) at the step in front, the run named by its first step (`stepId`), never by its
+row's key, which follows the row before it; the line keeps its pressed look while the view shows its run
+(`steps-shown.ts`, page state the view writes). The view finds the run in the rows it builds as the transcript does,
+from the same model (`ConversationModels`), with the streaming answer's steps while the run goes on
+(`streaming-steps.ts`); a run the loaded entries don't hold shows what to press. What a turn's calls made for the reader
+is a `results` row (each card's `Result`, `rows/results-row.tsx`): after the turn's answer once the turn is over, or in
+place right after its call, the run's line split around it, live while the call runs (the line before it goes on
+until the call is over, `goingIndex`; target-api §18, "Tool cards").
+The streaming answer's row comes with its first words that show: a code fence's opening line or a table's header row,
+which the Markdown holds back while it is written, adds no empty row (`tailRows`). A code block in the block still
+being written stays plain to avoid running the highlighter on each delta. A closed fence takes its colors once the
+block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
+has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
+(Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
+
+**How much of a turn shows is the reader's** (p3's `detail`, carried over as a personal preference, owner decision):
+`DetailLevel` (`transcript/detail.ts`, `pi.transcript.detail`, 1 to 4, default 2), declared by the transcript's server
+facet and edited on /me (`detail-picker.tsx`); `committedRows` and `tailRows` take it. 1: only the turn's answer and its
+results (in-place ones join those after the answer); its notes (texts calls follow: `note` steps), thinking and calls
+on one line per turn, and the answer being written has no row (it may still turn out to be a note) until it is
+committed. 2: as described above. 3: each answer's thinking a closed `thought` row of its own
+(`rows/thought-row.tsx`), only runs of calls on lines. 4: thinking open, and each call a `step` row of its own
+(`rows/step-row.tsx`, a one-item Ticker, pressed it shows the call in the steps view); no lines but the one waiting
+for a run's first step. The steps view builds its rows as at 2 (at 1 as at 1) and finds the run holding the step it
+was given, so a run shows whole, its thinking among its calls, at every level. Live thinking stays on the run's line at every level until its answer is committed.
+
+A run's line and a compaction's marker are each one element from their live start to their committed end (Elanor: else
+the line doesn't roll and the end isn't announced): both are keyed by the row before them (`afterKey`), so the live
+tail's `working` row ("Working…" before the first step, a thought streaming) and `compacting` row ("Compacting
+context…") carry the key their committed row takes. While the agent works, the last committed activity is its run's
+line (`goingRow`,
+`RunState`): `going`, showing the streaming answer's steps before its text itself, until that answer has words, which
+end the run (`answered`: quiet, its summary); a run ended by an answer of only thinking stays settled. The line rolls
+only for what its element saw happen: a conversation opened again mounts every line at its newest item. Ticker and
+Marker announce themselves (a run's line as it starts and ends, a compaction as it starts and ends), so the transcript
+is a named region, never a live region (`role="log"` would have them read twice).
+
+**Written in, kept room, an answer in its place** (Max's [Text reveal](https://radius.earendil.com/artifact/01m8rftzv7f6y8d4qr0y7sg74s)
+and Ticker specs): text that arrives while the reader watches, the streaming answer, an answer committed whole at the
+end, the newest thought below a running line (plain words: `thoughtWords` takes Markdown's markers and blank lines
+out), is written in letter by letter by Elanor's `TextReveal` (`written-in.tsx`), which paints over what React
+rendered and never renders, so a token still renders only the component showing its text. Each text's handle is kept
+by its key for the shown conversation (`reveals.ts`, `Reveals`: `answerKey`, `thoughtId`), so a row drawn again goes
+on where it was; texts there as the transcript opened (`openedTexts`) start from what shows, and history has no
+handle: it shows at once. Reduced motion is Elanor's: nothing while it streams, then whole. An answer's foot waits for
+its last letter. Until the agent is done and the last letter on screen shows (`Reveals.anyWriting`), the turn goes on:
+the list's `holding` keeps its end's measured room (`[data-transcript-room]`, below the rows), so a shorter thought
+after a longer one, or the thought going as the answer comes, moves nothing below; once over, the room closes in
+`movement.disclosure`'s time, the end coming down with it. A turn's answer with nothing before it (`alone`, the key of
+the line it replaces: `tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least
+its 40 px with its first line in their middle; arriving while that line was on screen it fades in over a copy of the
+line fading out (`in-place.ts`, `WaitingLines`: the line shows itself there, the answer copies its element as it
+mounts).
+
+**The list** (`list/virtual-list.tsx`, Max's [Transcript](https://radius.earendil.com/artifact/01m987bf1afxj88zqbbexn6k25)
+spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), and over its lower
+edge the to-end button, an Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades and scales
+in and out (`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while
+the reader scrolled away from the end; a press glides to the end (`list/glide.ts`: from at most one height before it,
+in `movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a
+press and a release once there.
+
+**Components** (the transcript's tokens, `/v1/web/transcript`, swappable one by one):
+- `Transcript { session, conversation, onShown?, onQuote? }`: the rows only. No Read: it says so. The reader's own
+  queued messages (with Send) have Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): on a desktop quiet icons beside
+  the bubble (Elanor's `Message.Actions`, Max's Message spec), on a phone a tap on the bubble opens them as a menu
+  below it. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
+  (`DraftStore.takenBack`: before what is written there, the focus in the field), Cancel drops it. One no longer
+  queued (`gone`) stays as it is, and the composer says so above the field.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over A
   in its footer (the ghost look; plain text without Configure), and `check` over the mentions plugin's `Mentions` (held
   beside the feed: the same worker, never a start of its own). Renders nothing without Send. A pick and a send go out
   at once, unordered: a send right after a pick may go to the previous model. No model to answer (none offered here,
-  or the choice no longer offered: `useModelNotice`) is said above the field.
+  or the choice no longer offered: `useModelNotice`) is said above the field; so is an archived subagent's "Sending
+  restores this subagent" to a reader with Archive (whose send calls `archiveAgent` first; without Archive, no
+  composer there). At the footer's end the conversation's
+  figures (`ConversationFigures`, `figures.tsx`), always there: how full the context is (Elanor's `Meter` and
+  "9.3K/128K" against the chosen model's `contextWindow`; a narrow composer leaves "/128K" out), the newest request's
+  cache hit rate ("CH 99%") and what the conversation cost in whole dollars ("$0", "<$1", "$12"); empty before the
+  first answer ("0/128K", "CH –", "$0"), a skeleton while one loads. Each opens an Elanor `Popover` with the figure in
+  detail (a bar of its parts, a row per part). They are derived on the page from committed state only
+  (`conversation-figures.ts`), so they render once per commit, never per token: the context's size as Durable's
+  `estimateContext` measures it (the newest answer's `usage` after the newest compaction, plus pi-ai's estimate of
+  what came after it, counted on the page, a mention's emptied expansion as the size it held), the cache split and the
+  last answer's cost from the newest answer's `usage` (also across a compaction), the conversation's spend from its
+  ledger `docs["pi.usage"]` (Durable's `UsageState`; this conversation's own, not its subagents'). The context's split
+  into system prompt and tools (p3 has it) needs estimates only the worker can make (the prompt sections and tool
+  definitions a request sends): not shown.
 - `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send and below, completions at their
-  triggers; target §18). Its `draft` key (`<session>/<conversation>`) keeps the draft per person and device across page
-  loads; a stored draft the chips' schema refuses (an older shape) is dropped. `state` (`{ text, live }`) is a warning
-  without a × above the field while it is given; `notice` an event with a ×.
+  triggers; target §18). `send(parts, whenBusy, ctx)` says how the message reaches an agent that works: Send and Enter
+  steer (taken at its next step), Alt+Enter queues it until the run ended (`followUp`); in a session (`where.session`)
+  a right click or a long press on Send opens its menu (`send-menu.tsx`, Max's Composer spec), Steer and Queue with
+  their keys, just above Send. Its `draft` key (`<session>/<conversation>`) keeps the draft per person and device
+  across page loads; a stored draft the chips' schema refuses (an older shape) is dropped. `state` (`{ text, live }`) is a warning
+  without a × above the field while it is given; `notice` an event with a ×. Files from the browser (pasted, dropped,
+  picked with Attach) go in through the first `attach` part (`attachers.tsx`; the files plugin's uploads into the
+  session's uploads folder on the conversation's machine): each an upload chip at the caret at once, uploading at once
+  (`uploads.ts`, one store per draft in page state beside it, so an upload goes on while the composer is away and lands
+  into the draft), its mention in place once landed; files over 25 MB left out and failures said above the field
+  (`upload-notices.tsx`); a send holding a failed upload sends nothing, one holding uploads under way leaves the field
+  and goes once they landed. Upload chips are never stored (`draft.ts`), so a page load drops them.
+- `AttachDrop { to, children }`: the conversation's view (transcript and composer) as a drop zone for files, its scrim
+  shown while files are dragged over and the composer `to` names can attach; the session's own view and the coding
+  app's frame wrap their conversation in it (`attach-drop.tsx`).
 
 **The folder picker** (`LocationPicker`, target §18; its words `LocationWords`): one component wherever a machine and
 folder are chosen, the start screen (`StartLocationPicker`, a pill), a project's make step, the session defaults' rows
@@ -156,7 +295,7 @@ and where backups go (settings rows). It reads the machines through `useMachines
 greying an offline one), the home through a held `Files { workspace, machine }` (its `home()`, asked once per reference
 and shared by every caller on the page), Recent through `RecentFolders { machine }` (held only while the choices show).
 Browse… is the files plugin's `FolderPicker` drawn inline (`frame: "inline"`), its engine Files' (paging, links,
-hidden folders, the machine rule, stale answers dropped); without the files plugin there is no Browse…. Browsing is
+the machine rule, stale answers dropped); without the files plugin there is no Browse…. Browsing is
 state of the choices, not of the history: the page's Back closes the sheet. `SessionLocation` reads the session's
 location as the composer's hold of A gives it and draws it in the same words.
 
@@ -169,8 +308,9 @@ the coding app's session frame shows it; the session's own view shows none of it
 **Sending an input** is a person's, over their own hold of the feed (a page's `useHeld`, a test's person client):
 
 ```ts
-const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION }), "send");
-await feed!.submit({ parts: [text], requestId: crypto.randomUUID() }, ctx); // ctx: the person's
+// the main conversation: A's `main` (a page: `useMainConversation(session)`)
+const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: agent.main.value }), "send");
+await feed!.submit({ parts: [text], whenBusy: "steer", requestId: crypto.randomUUID() }, ctx); // ctx: the person's
 ```
 
 A request id is its sender's own: a retry with the same id sends once. The server and the session's own worker may
@@ -180,16 +320,20 @@ author, so `submit` refuses them; agents' inputs go through `SessionHarness.subm
 **Who sent an input:** the feed records the admitted person as the input's author: Durable's entry `pi.harness.input`
 (`INPUT_ENTRY`) with `{ author, mentions? }` (`InputAuthor`: a person, another session's agent, a subagent), and the
 model's user message starts with a sender block the harness writes. Read the author with `inputAuthor(entry)`, the
-mentions with `inputMentions(entry)` and the words with `saidParts(parts, entry)` (`/v1`), never by parsing text. The
+mentions with `inputMentions(entry)` and the words with `saidParts(parts, entry)` (`/v1/harness`), never by parsing text. The
 transcript places `SenderLine` on anyone else's message and names the reader's own "You".
 
 **Mentions** (target §6, "Mentions"; §18, "Mentions on the page"): a send carries at most `MENTIONS_MAX` (100)
 mentions (`MentionPart`; more refuse the send, `invalid`). They are expanded on the worker as the agent, at send, by
 the mentions plugin's `Expansion`: `AgentConversation.submit` hands `SessionHarness.submit` a callback (only when there
-are mentions), which the harness calls after its one `ready` with the send's deadline. They are placed after the said
-text; the input stores each one's place in the said text, block count
-and outcome. The feed empties the expansion blocks in place (a window of inputs carries none of a file's text; every
-block keeps its index), and the user row draws a chip per stored mention from its place, never from the words.
+are mentions, or the text starts with `/`), which the harness calls after its one `ready` with the send's deadline. A
+text starting with `/` may first be rewritten whole (a prompt template filled in, target §6, "Mentions": the slash
+rewrite), its mentions moved into the new text; the model, the transcript and a session named from its first
+message take the text as sent. The expansions are placed after the said text; the input stores each mention's place in
+the said text, block count and outcome. The feed empties the expansion blocks in place (a window of inputs carries none of a file's text; every
+block keeps its index), each saying what it held, never the text (`emptied`: a text's characters, or an image), so the
+composer's context figure counts what the model was sent; the user row draws a chip per stored mention from its place,
+never from the words.
 
 ### Who is here
 
@@ -198,7 +342,8 @@ session: holding it is being here. It answers `{ count, first }`, the people hol
 and the first `FIRST_HERE` (4) by name, so a join sends its holders a number, and a face only when the first ones
 change. Nothing is stored or timed: a closed tab, a dropped link or a lost `SessionAccess` takes the person out.
 Everyone by name is **`SessionHere { session }`**, a paged live list held only while someone looks at it (the coding
-app's Here now). Both come through `/v1`; the coding app draws them in `plugins/coding/session-here.tsx`.
+app's Share sheet, which reads it to its end and gives `Share` who is here: their rows first and marked). Both come
+through `/v1/sessions`; the coding app draws them in `plugins/coding/session-here.tsx`.
 
 ### Read marks
 
@@ -247,7 +392,9 @@ held, and a refusal with message key `markBelow` is done (the transcript's `mark
 - **One follow per conversation** on the worker, shared by all readers; no linger, so a worker with no reader idles out.
 - **Images travel as references**, their bytes loaded when a row draws them.
 - **Rows are rebuilt per commit, not per token;** a new entry renders only its row
-  (`transcript/test/transcript-view.test.ts` counts renders: "a new entry renders only its row").
+  (`transcript/test/transcript-view.test.ts` counts renders: "a new entry renders only its row"). A run's line renders
+  when a step comes or a call's status changes; a streamed token renders only the thought below it ("a run's line: a
+  new step renders only the line, a streamed thought only its Detail").
 
 ## Footguns
 
@@ -312,7 +459,12 @@ Paths under `apps/p4/plugins/`.
 - `AgentConversation` and one follow for many readers: `sessions/contract.ts` (`AgentConversation`),
   `sessions/agent-conversation.ts` (`Followed`, `serveAgentConversation`).
 - The page model and rows: `transcript/conversation-model.ts` (`ConversationModel`), `transcript/live-store.ts`
-  (`LiveStore`), `transcript/rows.ts` (`committedRows`, `Activity`), `transcript/row-cache.ts` (`RowCache`).
+  (`LiveStore`), `transcript/rows.ts` (`committedRows`, `Activity`, `tailRows`), `transcript/row-cache.ts`
+  (`RowCache`); a run's line, `transcript/rows/activity-row.tsx`; a step's words, `transcript/call-words.tsx`; the
+  steps view, `transcript/steps-view.tsx` (`StepsPane` in `contract.web.ts`); a personal preference declared and
+  edited by its plugin, `transcript/detail.ts`, `transcript/server.ts`, `transcript/detail-picker.tsx`.
+- Figures from committed state: `transcript/conversation-figures.ts` (`conversationFigures`), drawn by
+  `transcript/figures.tsx` (`ConversationFigures`).
 - Extension points: `transcript/contract.web.ts` (`entryRenderer`, `toolCard`, `SessionParts`, `composerPart`); the
   smallest card: `transcript/codemode-card.ts`.
 - Read marks: `transcript/shown.ts` (`ShownTracker`), `transcript/session-view.tsx` (`useMarkRead`),
@@ -322,13 +474,11 @@ Paths under `apps/p4/plugins/`.
 
 - `sessions/reporter.ts` (`modelOf`): `pi.agent` read through a structural cast; use Durable's `AgentDoc`.
 - `sessions/holding.ts`, `transcript/list/virtual-list.tsx`: correct but dense; read to
-  understand, don't imitate. `transcript/stand-ins/` (Markdown, Marker, Ticker) waits for Elanor components.
+  understand, don't imitate.
 
 ## Planned (target-api §9, §20)
 
 - The agent thing gets the session's id ([ERNDL-1484 A session's agent thing has the session's id](https://linear.app/earendil/issue/ERNDL-1484)).
-- Archiving subagents: the `archive` tick, `archiveAgent`, `archivedConversations`
-  ([ERNDL-1266 Subagents](https://linear.app/earendil/issue/ERNDL-1266)).
 - A new session's first answer unread for its maker ([ERNDL-1441 A new session's first answer unread for its maker](https://linear.app/earendil/issue/ERNDL-1441)).
 - A waker on the server: [harness.md](harness.md).
 

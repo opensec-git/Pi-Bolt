@@ -3907,14 +3907,18 @@ Order: the server, then every running worker by the same rules, then the clients
 
 Decisions "Contracts come from where the plugin's code came from", "Plugins import only the app's versioned API",
 "The plugin model, points 3, 4, 5 and 8, imports and builds", "Single-file plugins", "Testing a plugin alone". The
-rule underneath: a plugin carries what it was written against, never the running app's newest file.
+rule underneath: a plugin carries what it was written against, never the running app's newest file; the files the
+app's API publishes are the API's, so a plugin copies the running app's, as it uses the running API.
 
 - **What a plugin may import:** its own files; the app's versioned API (`@acme/app/v3`, never Chord directly: Chord is
   not a host package plugins may name; the API re-exports the Chord surface the app supports); the npm `dependencies` of
   the importing file's nearest `package.json` inside its repository (bundled at the installed version); any other file
   of its root by relative path (another plugin's contract, a repository's `shared/`, another repository's of the same
   root, also one linked into the root from elsewhere, whose files count as the root's: a copy; a link on the way
-  pointing elsewhere rebuilds the importer); another repository's files through npm (`@bob/notes`, `@bob/notes/web`,
+  pointing elsewhere rebuilds the importer); a file the app's API publishes (`@acme/app/v3/notes`: a subpath of a
+  listed version that is none of the API's own modules, given `AppApi.files`), resolved from the API package through
+  its `exports` and copied like a file of the root, so every plugin of every root copies the running app's file and an
+  edit of it rebuilds them all; another repository's files through npm (`@bob/notes`, `@bob/notes/web`,
   pinned by an npm version or a git ref `github:bob/notes#<commit>`; a plugin inside a multi-plugin repository through a
   dependency on the whole repository, by path into it or its `exports`). A repository lists its plugin folders in
   `chord.plugins` (as pi's manifest). One facet imports one API version only. Everything a plugin imports is its own
@@ -4520,10 +4524,14 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   with its connection loop (p2's `keepConnected`), loading and applying the plugins' web facets. A base bundle per
   client kind built on the server from the app's entry (content-hashed; packages resolved with the server process's
   conditions unless the app gives its own, so a page runs the Chord source the server runs; the fonts, images and
-  WebAssembly its stylesheets name are files under `assets/`, named by their content; built in the base child, which a
-  surface's `close()` or its context's abort kills, or taken from a harness's build memo: decision "A build memo for
-  test harnesses", a base kept for a test process's life by its request, under the harness's contract that the
-  checkout does not change meanwhile); at page load the kind's
+  WebAssembly its stylesheets name are files under `assets/`, named by their content; a page's is an ES module, each
+  literal `import("…")` in it a lazy chunk under `lazy/` named by its content, fetched once at its first call and
+  sharing the script's modules through shared chunks the page preloads, its inputs recorded with the rest (an edit is
+  base code: restart needed), a fully dynamic `import(x)` or one of a file that does not resolve a build error naming
+  its file, in a package the base imports too, a template or conditional target every file it matches (decision "Lazy
+  page modules"); built in the base child, which a surface's `close()` or its context's abort kills, or taken from a
+  harness's build memo: decision "A build memo for test harnesses", a base kept for a test process's life by its
+  request, under the harness's contract that the checkout does not change meanwhile); at page load the kind's
   current plugin set as one combined file named by its hash, later changed plugins one script each, each a script that
   registers itself (no eval); new scripts apply in place (`host.reload` in the page), their stylesheets (named by their
   content) loaded before and each plugin left with the stylesheet of the code it runs; pages learn of them through an

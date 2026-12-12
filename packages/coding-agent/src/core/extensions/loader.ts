@@ -4,12 +4,12 @@
  */
 
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import type { KeyId } from "@earendil-works/pi-tui";
+import { type KeyId, ttiTrace } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { isHerdrPiIntegration } from "../../extensions/herdr/integration-file.ts";
@@ -25,18 +25,26 @@ import {
 	type MobilePageDefinition,
 	type MobileTileDefinition,
 } from "../mobile-ui/types.ts";
-import { readPiManifest } from "../pi-manifest.ts";
-import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
+import { type MessagesDeclaration, readPiManifest } from "../pi-manifest.ts";
+import {
+	BUILTIN_PATH_PREFIX,
+	createSyntheticSourceInfo,
+	getResourcePathKey,
+	getSyntheticPathSource,
+	isSyntheticPath,
+} from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import { compiledExtensionFor, firstLineOf } from "./compiled.ts";
 import { PI_MODULE_NAMES, PI_PACKAGE_NAMES, provideModulesToFiles } from "./compiled-modules.ts";
 import { extensionDisplayName, withJitHint } from "./jit-hint.ts";
 import { loadJitiBunLoader } from "./jiti-bun-loader.lazy.ts";
+import { MessageCheck } from "./message-check.ts";
 import type {
 	EntryRenderer,
 	Extension,
 	ExtensionAPI,
+	ExtensionCapabilities,
 	ExtensionContext,
 	ExtensionFactory,
 	ExtensionRuntime,
@@ -46,9 +54,11 @@ import type {
 	MarkdownTransformer,
 	MarkdownTransformerOptions,
 	MessageRenderer,
+	PendingNamespace,
 	ProviderConfig,
 	RegisteredCommand,
 	ToolDefinition,
+	ToolNamespace,
 	ToolRendererResolver,
 	UsageRecord,
 } from "./types.ts";
@@ -239,6 +249,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		pendingProviderRegistrations: [],
 		pendingNativeProviderRegistrations: [],
 		mcpServers: new McpServerRegistry(),
+		pendingNamespaces: new Map(),
 		pendingVirtualModelRegistrations: [],
 		createContext: notInitialized,
 		assertActive,
@@ -285,6 +296,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 				({ definition }) => definition.provider !== provider || definition.id !== id,
 			);
 		},
+		messageCheck: process.env.PI_CHECK_MESSAGES === "1" ? new MessageCheck() : undefined,
 	};
 
 	return runtime;
@@ -302,8 +314,9 @@ function createExtensionAPI(
 	runtime: ExtensionRuntime,
 	cwd: string,
 	eventBus: EventBus,
-): { api: ExtensionAPI; commit: () => void; discard: () => void } {
+): { api: ExtensionAPI; commit: () => void; discard: () => void; warnings: string[] } {
 	const pendingFlagValues = new Map<string, boolean | string>();
+	const warnings: string[] = [];
 	const pendingRuntimeChanges: Array<() => void> = [];
 	const loadingUnsubscribers: Array<() => void> = [];
 	let state: "loading" | "active" | "failed" = "loading";
@@ -439,6 +452,32 @@ function createExtensionAPI(
 			extension.toolRenderers.push(resolver);
 		},
 
+		registerCapabilities(capabilities: ExtensionCapabilities): void {
+			assertActive();
+			if (state !== "loading") {
+				throw new Error(
+					`Extension "${extension.path}" called registerCapabilities() after its factory returned; declare capabilities while the factory runs.`,
+				);
+			}
+			// Extensions are JavaScript: their arguments are checked like wire input.
+			const declared: unknown = capabilities;
+			if (typeof declared !== "object" || declared === null) {
+				throw new Error(`registerCapabilities() of extension "${extension.path}" needs an object.`);
+			}
+			for (const [name, value] of Object.entries(declared)) {
+				if (name !== "messagesReadOnly") {
+					warnings.push(`registerCapabilities(): unknown capability "${name}", ignored`);
+					continue;
+				}
+				if (typeof value !== "boolean") {
+					throw new Error(
+						`registerCapabilities() of extension "${extension.path}": messagesReadOnly must be true or false.`,
+					);
+				}
+				extension.messagesReadOnly = value;
+			}
+		},
+
 		// Flag access - checks extension registered it, reads from runtime
 		getFlag(name: string): boolean | string | undefined {
 			assertActive();
@@ -495,6 +534,23 @@ function createExtensionAPI(
 		getAllTools() {
 			assertActive();
 			return runtime.getAllTools();
+		},
+
+		registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>) {
+			assertActive();
+			const entry: PendingNamespace = { namespace, ready: ready.then(() => undefined) };
+			runtime.pendingNamespaces.set(namespace.name, entry);
+			// A later declaration of the name replaced this one; its end is the later one's. Readers see a failure.
+			const end = () => {
+				if (runtime.pendingNamespaces.get(namespace.name) === entry)
+					runtime.pendingNamespaces.delete(namespace.name);
+			};
+			entry.ready.then(end, end);
+		},
+
+		getPendingNamespaces() {
+			assertActive();
+			return [...runtime.pendingNamespaces.values()];
 		},
 
 		getSettings() {
@@ -617,6 +673,7 @@ function createExtensionAPI(
 
 	return {
 		api,
+		warnings,
 		commit: () => {
 			if (state !== "loading") return;
 			runtime.assertActive();
@@ -658,6 +715,19 @@ function extensionTransformCache(): { fsCache?: string } {
 	return { fsCache: path.join(getAgentDir(), "cache", "jiti") };
 }
 
+/**
+ * Pi-Bolt: the bytecode the runtime makes of the files extensions load from disk (their bundles, required or imported as they
+ * are), kept in the agent's cache under the stamp of the engine that made it, so that later starts do not parse them again.
+ * The runtime makes it when the process ends and takes an entry only for the same file text and the same bytecode version;
+ * anything else is compiled from source. NODE_DISABLE_COMPILE_CACHE turns it off.
+ */
+let extensionBytecodeCacheEnabled = false;
+function enableExtensionBytecodeCache(): void {
+	if (extensionBytecodeCacheEnabled || !isBunBinary || !PIBOLT?.runtimeStamp) return;
+	extensionBytecodeCacheEnabled = true;
+	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
+}
+
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
 		const cachedFactory = extensionCache.get(extensionPath);
@@ -666,6 +736,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		}
 	}
 
+	enableExtensionBytecodeCache();
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
@@ -740,9 +811,9 @@ function registerPage(
 }
 
 /**
- * Create an Extension object with empty collections.
+ * Create an Extension object with empty collections. Built-in extensions never change the messages they are handed.
  */
-function createExtension(extensionPath: string, resolvedPath: string): Extension {
+function createExtension(extensionPath: string, resolvedPath: string, messagesReadOnly: boolean): Extension {
 	const source = getSyntheticPathSource(extensionPath) ?? "local";
 	const baseDir = isSyntheticPath(extensionPath) ? undefined : path.dirname(resolvedPath);
 
@@ -757,6 +828,7 @@ function createExtension(extensionPath: string, resolvedPath: string): Extension
 		commands: new Map(),
 		flags: new Map(),
 		shortcuts: new Map(),
+		messagesReadOnly,
 	};
 }
 
@@ -767,8 +839,10 @@ async function initializeExtension(
 	cwd: string,
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
+	messagesReadOnly: boolean,
+	warnings: string[] = [],
 ): Promise<Extension> {
-	const extension = createExtension(extensionPath, resolvedPath);
+	const extension = createExtension(extensionPath, resolvedPath, messagesReadOnly);
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
@@ -777,8 +851,29 @@ async function initializeExtension(
 		load.discard();
 		throw error;
 	}
+	warnings.push(...load.warnings);
 	time(`${extensionPath} factory`, "extensions");
+	ttiTrace("extension.ready", extensionPath);
 	return extension;
+}
+
+/**
+ * The `pi.messages` declaration that covers an extension file: that of the nearest package.json at or above the file's
+ * directory (the file's package, as Node.js finds it), with that package.json's path.
+ */
+function packageMessagesDeclaration(
+	resolvedPath: string,
+): { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined {
+	let dir = path.dirname(resolvedPath);
+	for (;;) {
+		const packageJsonPath = path.join(dir, "package.json");
+		if (fs.existsSync(packageJsonPath)) {
+			return { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir) return undefined;
+		dir = parent;
+	}
 }
 
 async function loadExtension(
@@ -787,8 +882,16 @@ async function loadExtension(
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
-): Promise<{ extension: Extension | null; error: string | null; warning?: string }> {
+): Promise<{ extension: Extension | null; error: string | null; warnings: string[] }> {
 	const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
+	const warnings: string[] = [];
+	const manifest = packageMessagesDeclaration(resolvedPath);
+	if (manifest?.declaration?.kind === "invalid") {
+		warnings.push(
+			`${manifest.packageJsonPath}: "pi.messages" is ${manifest.declaration.value}; the only value is "read-only". The extension is treated as one that may change messages.`,
+		);
+	}
+	const messagesReadOnly = manifest?.declaration?.kind === "read-only";
 
 	// Pi-Bolt: an extension `pi-bolt compile` built in, while its files are as they were then (core/extensions/compiled.ts).
 	const compiled = PIBOLT ? compiledExtensionFor(resolvedPath) : undefined;
@@ -801,6 +904,7 @@ async function loadExtension(
 			getVirtualModules,
 		);
 		try {
+			const factoryWarnings: string[] = [];
 			const extension = await initializeExtension(
 				compiled.factory,
 				extensionPath,
@@ -808,9 +912,11 @@ async function loadExtension(
 				cwd,
 				eventBus,
 				runtime,
+				messagesReadOnly,
+				factoryWarnings,
 			);
 			compiled.extension.loaded = true;
-			return { extension, error: null };
+			return { extension, error: null, warnings: [...warnings, ...factoryWarnings] };
 		} catch (err) {
 			// Compiled in, its module or factory threw: it is loaded from its files, as Pi loads it, and works or fails there.
 			failedCompiledIn = firstLineOf(err);
@@ -820,29 +926,47 @@ async function loadExtension(
 	try {
 		const factory = await loadExtensionModule(resolvedPath, cacheToken);
 		time(`${extensionPath} module import`, "extensions");
+		ttiTrace("extension.imported", extensionPath);
 		if (!factory) {
-			return { extension: null, error: `Extension does not export a valid factory function: ${extensionPath}` };
+			return {
+				extension: null,
+				error: `Extension does not export a valid factory function: ${extensionPath}`,
+				warnings,
+			};
 		}
 
-		const extension = await initializeExtension(factory, extensionPath, resolvedPath, cwd, eventBus, runtime);
+		const extension = await initializeExtension(
+			factory,
+			extensionPath,
+			resolvedPath,
+			cwd,
+			eventBus,
+			runtime,
+			messagesReadOnly,
+			warnings,
+		);
 
 		if (compiled && "changed" in compiled) {
-			const warning = `changed since it was compiled in, so it was loaded from its files: run \`pi-bolt compile\` to compile it in again`;
-			return { extension, error: null, warning };
+			warnings.push(
+				`changed since it was compiled in, so it was loaded from its files: run \`pi-bolt compile\` to compile it in again`,
+			);
+			return { extension, error: null, warnings };
 		}
 		if (failedCompiledIn !== undefined && compiled && "extension" in compiled)
 			compiled.extension.failed = failedCompiledIn;
 		const failed = compiled && "failed" in compiled ? compiled.failed.failed : failedCompiledIn;
 		if (failed !== undefined) {
-			const warning = `it failed compiled in (${failed}), so it was loaded from its files: \`pi-bolt compile\` builds without it`;
-			return { extension, error: null, warning };
+			warnings.push(
+				`it failed compiled in (${failed}), so it was loaded from its files: \`pi-bolt compile\` builds without it`,
+			);
 		}
-		return { extension, error: null };
+		return { extension, error: null, warnings };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			extension: null,
 			error: `Failed to load extension: ${withJitHint(message, () => extensionDisplayName(resolvedPath))}`,
+			warnings,
 		};
 	}
 }
@@ -858,7 +982,15 @@ export async function loadExtensionFromFactory(
 	extensionPath = "<inline>",
 ): Promise<Extension> {
 	const resolvedCwd = resolvePath(cwd);
-	return initializeExtension(factory, extensionPath, extensionPath, resolvedCwd, eventBus, runtime);
+	return initializeExtension(
+		factory,
+		extensionPath,
+		extensionPath,
+		resolvedCwd,
+		eventBus,
+		runtime,
+		extensionPath.startsWith(BUILTIN_PATH_PREFIX),
+	);
 }
 
 /**
@@ -882,14 +1014,9 @@ async function loadExtensionsInternal(
 	for (const extPath of paths) {
 		// Pi-Bolt's built-in Herdr extension takes the place of Herdr's Pi integration.
 		if (PIBOLT && isHerdrPiIntegration(resolvePath(extPath, resolvedCwd))) continue;
-		const { extension, error, warning } = await loadExtension(
-			extPath,
-			resolvedCwd,
-			resolvedEventBus,
-			resolvedRuntime,
-			cacheToken,
-		);
-		if (warning) warnings.push({ path: extPath, warning });
+		const loaded = await loadExtension(extPath, resolvedCwd, resolvedEventBus, resolvedRuntime, cacheToken);
+		const { extension, error } = loaded;
+		for (const warning of loaded.warnings) warnings.push({ path: extPath, warning });
 
 		if (error) {
 			errors.push({ path: extPath, error });
@@ -1032,9 +1159,9 @@ export async function discoverAndLoadExtensions(
 
 	const addPaths = (paths: string[]) => {
 		for (const p of paths) {
-			const resolved = path.resolve(p);
-			if (!seen.has(resolved)) {
-				seen.add(resolved);
+			const pathKey = getResourcePathKey(p);
+			if (!seen.has(pathKey)) {
+				seen.add(pathKey);
 				allPaths.push(p);
 			}
 		}

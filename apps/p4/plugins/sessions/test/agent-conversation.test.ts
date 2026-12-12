@@ -5,21 +5,19 @@
 // observation per conversation however many people read it, and a reload of the harness
 // plugin while it is followed fails nothing; conversations by key (the main one, a later one, a key of none); images as
 // references in the view and in pages, their bytes through `image`; a send recorded with its person as the author
-// (ERNDL-1485), a request id each sender's own, the session's own worker and the server refused.
+// (ERNDL-1485), a request id each sender's own, the session's own worker and the server refused; to a working agent a
+// send steers or queues as its sender chose (`whenBusy`); a queued message
+// taken back by its sender alone (never a Stop holder), the rest of the queue running.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
-	type AgentThingId,
+	AssistantEntry,
 	bytes,
-	ConversationKey,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	conversationKey,
 	defineFacet,
-	INPUT_ENTRY,
 	isChordError,
-	MAIN_CONVERSATION,
 	method,
 	obj,
 	type P4Principal,
@@ -34,27 +32,34 @@ import {
 	type WithTicks,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ConversationKey, conversationKey, INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
+import { ids, ROOT_CONVERSATION, within } from "@earendil-works/p4/v1/testing";
 import {
-	AssistantEntry,
 	type ConversationView,
 	fauxAssistantMessage,
-	type OpenHarness,
 	ROOT_CONVERSATION_ID,
+	type SubmissionId,
 } from "@earendil-works/p4/v1/worker";
-import { within } from "../../../test/until.ts";
+import type { OpenHarness } from "@earendil-works/p4/v1/worker/harness";
 import {
 	FAUX,
-	HARNESS,
 	type HarnessWorld,
+	harnessFacet,
 	harnessWorld,
 	holdingOf,
 	ModelProviderKind,
 	PROVIDER,
 	SETTINGS,
-} from "../../harness/test/world.ts";
+} from "../../../test/harness-world.ts";
 import { serveAgentConversation } from "../agent-conversation.ts";
-import { AgentConversation, EntriesPage, EntriesQuery, ImageRef, type ImageReference } from "../contract.ts";
+import {
+	AgentConversation,
+	type AgentThingId,
+	EntriesPage,
+	EntriesQuery,
+	ImageRef,
+	type ImageReference,
+} from "../contract.ts";
 import { sessionsPlugin } from "../plugin.ts";
 import { type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -94,7 +99,7 @@ type Reader = WithTicks<typeof AgentConversation, ["read", "send"]>;
 function feeding<T>(
 	principal: P4Principal,
 	fn: (feed: Reader, ctx: Ctx<P4Principal>) => Promise<T>,
-	conversation = MAIN_CONVERSATION,
+	conversation = ROOT_CONVERSATION,
 ): Promise<T> {
 	return w.host.root(
 		async (ctx) => {
@@ -115,7 +120,7 @@ async function grantedTo(principal: P4Principal): Promise<string[] | undefined> 
 			.root(
 				async (ctx) => [
 					...(
-						await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION }, { readyTimeout: 2000 })
+						await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION }, { readyTimeout: 2000 })
 					).granted,
 				],
 				context,
@@ -142,7 +147,7 @@ describe("admission by the agent thing's ticks", () => {
 		const ann = await s.n.person("Ann");
 		const person = { kind: "person", person: ann.person } as const;
 		const reading = ["entries", "image", "read", "view"];
-		const writing = ["abort", "entries", "image", "read", "send", "stop", "submit", "view"];
+		const writing = ["abort", "entries", "image", "read", "send", "stop", "submit", "view", "withdraw"];
 		await s.n.role(session, agent, person, "viewer");
 		assert.deepEqual(await grantedTo(ann), reading);
 		await s.n.role(session, agent, person, "participant");
@@ -176,7 +181,7 @@ describe("one follow per conversation", () => {
 		const observed = countObservations(harness);
 		const people = await Promise.all(Array.from({ length: 10 }, (_, i) => s.n.person(`P${i}`)));
 		FAUX.setResponses([fauxAssistantMessage("hello")]);
-		await feeding(people[0]!, (feed, ctx) => feed.submit({ parts: ["hi"], requestId: "r1" }, ctx));
+		await feeding(people[0]!, (feed, ctx) => feed.submit({ parts: ["hi"], whenBusy: "steer", requestId: "r1" }, ctx));
 		// A holder follows the view while it holds the feed: that one let go.
 		observed.count = 0;
 		// All ten hold at once: each waits until every one has the view before it lets go.
@@ -198,10 +203,10 @@ describe("one follow per conversation", () => {
 		const ann = await s.n.person("Ann");
 		FAUX.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 		await feeding(ann, async (feed, ctx) => {
-			await feed.submit({ parts: ["first"], requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["first"], whenBusy: "steer", requestId: "r1" }, ctx);
 			await viewWith(feed, 2, ctx);
-			await w.reload(HARNESS.name, ctx);
-			await feed.submit({ parts: ["second"], requestId: "r2" }, ctx);
+			await w.reload((await harnessFacet(ctx)).name, ctx);
+			await feed.submit({ parts: ["second"], whenBusy: "steer", requestId: "r2" }, ctx);
 			const view = (await until(
 				feed.view,
 				(value) => answers(value as ConversationView | null) === 2,
@@ -240,7 +245,10 @@ describe("conversations by key", () => {
 			async (feed, ctx) => {
 				assert.equal(await until(feed.view, () => true, ctx), null);
 				await assert.rejects(feed.entries({ limit: 10 }, ctx), /no conversation 99/);
-				await assert.rejects(feed.submit({ parts: ["hi"], requestId: "r9" }, ctx), /no conversation 99/);
+				await assert.rejects(
+					feed.submit({ parts: ["hi"], whenBusy: "steer", requestId: "r9" }, ctx),
+					/no conversation 99/,
+				);
 			},
 			ids.conversation("99"),
 		);
@@ -308,7 +316,7 @@ describe("a queued input's images", () => {
 		]);
 		const shot = pngOf(100_000, 64, 32);
 		await feeding(ann, async (feed, ctx) => {
-			await feed.submit({ parts: ["first"], requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["first"], whenBusy: "steer", requestId: "r1" }, ctx);
 			const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, ctx))!;
 			await root.submit(
 				{
@@ -337,7 +345,7 @@ describe("who sends", () => {
 		const ann = await s.n.person("Ann");
 		FAUX.setResponses([fauxAssistantMessage("hello")]);
 		await feeding(ann, async (feed, ctx) => {
-			await feed.submit({ parts: ["hi"], requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["hi"], whenBusy: "steer", requestId: "r1" }, ctx);
 			const input = (await viewWith(feed, 1, ctx)).entries.find(({ kind }) => kind === INPUT_ENTRY);
 			assert.deepEqual(
 				{ data: input?.data, content: input?.model?.[0]?.content },
@@ -362,7 +370,7 @@ describe("who sends", () => {
 		FAUX.setResponses([fauxAssistantMessage("hello")]);
 		await feeding(phone, () =>
 			feeding(desktop, async (feed, ctx) => {
-				await feed.submit({ parts: ["hello"], requestId: "desktop" }, ctx);
+				await feed.submit({ parts: ["hello"], whenBusy: "steer", requestId: "desktop" }, ctx);
 				const input = (await viewWith(feed, 1, ctx)).entries.find(({ kind }) => kind === INPUT_ENTRY);
 				assert.deepEqual(
 					(input?.data as { author?: unknown } | undefined)?.author,
@@ -379,7 +387,7 @@ describe("who sends", () => {
 		FAUX.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 		const harness = await w.harness(context);
 		const send = (person: P4Principal, text: string) =>
-			feeding(person, (feed, ctx) => feed.submit({ parts: [text], requestId: "same" }, ctx));
+			feeding(person, (feed, ctx) => feed.submit({ parts: [text], whenBusy: "steer", requestId: "same" }, ctx));
 		await send(ann, "from Ann");
 		await send(bob, "from Bob");
 		await send(ann, "Ann's retry");
@@ -399,12 +407,130 @@ describe("who sends", () => {
 		for (const principal of [{ kind: "worker", session }, { kind: "server" }] as const) {
 			await feeding(principal, async (feed, ctx) => {
 				await assert.rejects(
-					feed.submit({ parts: ["hi"], requestId: "r1" }, ctx),
+					feed.submit({ parts: ["hi"], whenBusy: "steer", requestId: "r1" }, ctx),
 					(error) => isChordError(error, "forbidden"),
 					`a ${principal.kind} refused`,
 				);
 			});
 		}
+	});
+});
+
+describe("how a send reaches a working agent", () => {
+	it("as its sender chose: a steer queued to join the run, a follow-up to wait for its end", async () => {
+		const ann = await s.n.person("Ann");
+		const gate = Promise.withResolvers<void>();
+		FAUX.setResponses([
+			async () => {
+				await gate.promise;
+				return fauxAssistantMessage("one");
+			},
+			fauxAssistantMessage("two"),
+			fauxAssistantMessage("three"),
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			await feed.submit({ parts: ["first"], whenBusy: "steer", requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["steered"], whenBusy: "steer", requestId: "r2" }, ctx);
+			await feed.submit({ parts: ["queued"], whenBusy: "followUp", requestId: "r3" }, ctx);
+			const view = (await until(
+				feed.view,
+				(value) => modes(value as ConversationView | null).length === 2,
+				within("two queued", ctx),
+			)) as ConversationView;
+			assert.deepEqual(modes(view), ["steer", "followUp"]);
+			gate.resolve();
+		});
+	});
+});
+
+describe("taking back a queued message", () => {
+	it("only its sender takes it back, never a Stop holder; the others stay queued and run; a placed one is gone", async () => {
+		const ann = await s.n.person("Ann");
+		const bob = await s.n.person("Bob");
+		const harness = await w.harness(context);
+		const gate = Promise.withResolvers<void>();
+		FAUX.setResponses([
+			async () => {
+				await gate.promise;
+				return fauxAssistantMessage("one");
+			},
+			fauxAssistantMessage("two"),
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			await feed.submit({ parts: ["first"], whenBusy: "followUp", requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["second"], whenBusy: "followUp", requestId: "r2" }, ctx);
+			await feed.submit({ parts: ["third"], whenBusy: "followUp", requestId: "r3" }, ctx);
+			const view = (await until(
+				feed.view,
+				(value) => queuedIds(value as ConversationView | null).length === 2,
+				within("two queued", ctx),
+			)) as ConversationView;
+			const [second, third] = queuedIds(view);
+			const first = view.entries.find(({ kind }) => kind === INPUT_ENTRY)!;
+			// Bob holds Send and Stop, and still may not take back Ann's message.
+			await feeding(bob, async (bobs, bobCtx) => {
+				assert.ok(withTicks(bobs, "stop") !== undefined, "Bob holds Stop");
+				await assert.rejects(
+					bobs.withdraw({ item: third! }, bobCtx),
+					(error) => isChordError(error, "forbidden"),
+					"another person's queued message refused",
+				);
+			});
+			assert.equal(await feed.withdraw({ item: second! }, ctx), "withdrawn");
+			await until(
+				feed.view,
+				(value) => queuedIds(value as ConversationView | null).join() === String(third),
+				within("the second out of the queue", ctx),
+			);
+			assert.equal(await feed.withdraw({ item: second! }, ctx), "gone", "taken back once");
+			const record = await (await harness.durable.submission(second!, ctx))!.status(ctx);
+			assert.equal(record.status, "unanswered");
+			// The first, placed: its submission is no queued item any more.
+			const placed = await harness.durable.inspect(ctx);
+			const firstId = placed.submissions.find((each) => each.status === "placed" && each.entry === first.id)?.id;
+			assert.ok(firstId !== undefined, "the first is placed");
+			assert.equal(await feed.withdraw({ item: firstId }, ctx), "gone");
+			gate.resolve();
+			await harness.durable.waitForIdle(ctx);
+			const root = await harness.durable.root(ctx);
+			const said = (await root.entries({ order: "ascending" }, 50, undefined, ctx)).items
+				.filter(({ kind }) => kind === INPUT_ENTRY)
+				.map((entry) => (entry.model?.[0]?.content as { text: string }[])[1]!.text);
+			assert.deepEqual(said, ["first", "third"], "the third ran, the second never");
+		});
+	});
+
+	it("the session's own worker and the server are refused: taking back is a person's", async () => {
+		const ann = await s.n.person("Ann");
+		const gate = Promise.withResolvers<void>();
+		FAUX.setResponses([
+			async () => {
+				await gate.promise;
+				return fauxAssistantMessage("one");
+			},
+			fauxAssistantMessage("two"),
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			await feed.submit({ parts: ["first"], whenBusy: "followUp", requestId: "r1" }, ctx);
+			await feed.submit({ parts: ["second"], whenBusy: "followUp", requestId: "r2" }, ctx);
+			const [item] = queuedIds(
+				(await until(
+					feed.view,
+					(value) => queuedIds(value as ConversationView | null).length === 1,
+					within("one queued", ctx),
+				)) as ConversationView,
+			);
+			for (const principal of [{ kind: "worker", session }, { kind: "server" }] as const) {
+				await feeding(principal, (other, otherCtx) =>
+					assert.rejects(
+						other.withdraw({ item: item! }, otherCtx),
+						(error) => isChordError(error, "forbidden"),
+						`a ${principal.kind} refused`,
+					),
+				);
+			}
+			gate.resolve();
+		});
 	});
 });
 
@@ -434,7 +560,7 @@ describe("an older holder", () => {
 		});
 		await assert.rejects(
 			w.host.root(
-				(ctx) => ctx.get(old, { session, conversation: MAIN_CONVERSATION }, { readyTimeout: 2000 }),
+				(ctx) => ctx.get(old, { session, conversation: ROOT_CONVERSATION }, { readyTimeout: 2000 }),
 				context,
 				{ principal: ann },
 			),
@@ -448,6 +574,16 @@ function queued(view: ConversationView | null): { readonly content?: unknown }[]
 	return ((view?.docs["pi.inbox"] as { items?: { content?: unknown }[] } | undefined)?.items ?? []) as {
 		readonly content?: unknown;
 	}[];
+}
+
+/** How each queued item of `view`'s `pi.inbox` document waits, in order. */
+function modes(view: ConversationView | null): string[] {
+	return ((view?.docs["pi.inbox"] as { items?: { mode: string }[] } | undefined)?.items ?? []).map(({ mode }) => mode);
+}
+
+/** The ids of the queued items of `view`'s `pi.inbox` document, in order. */
+function queuedIds(view: ConversationView | null): SubmissionId[] {
+	return ((view?.docs["pi.inbox"] as { items?: { id: SubmissionId }[] } | undefined)?.items ?? []).map(({ id }) => id);
 }
 
 /** How many answers `view` holds. */

@@ -247,6 +247,8 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
 	return true;
 }
 
+const NO_EXTRAS: readonly unknown[] = [];
+
 /**
  * Convert internal messages to Gemini Content[] format.
  *
@@ -266,6 +268,10 @@ export function convertMessages<T extends GoogleApiType>(
 		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 	};
 
+	// A checkpoint (request-cache.ts) depends on nothing besides the messages before its boundary and the cache
+	// context: no extras, and no leading system message in `conversation`.
+	const resumed = cache?.resume<undefined>(conversation, NO_EXTRAS);
+	if (resumed) cache?.pushResumed(contents);
 	const sources: (Message | undefined)[] = [];
 	const transformedMessages = transformMessages(
 		conversation,
@@ -435,8 +441,11 @@ export function convertMessages<T extends GoogleApiType>(
 		cache.unit(unitSources as Message[], extra, contents, convert as (out: unknown[]) => void);
 	};
 
+	const boundary = cache?.boundaryIndex();
 	for (let index = 0; index < transformedMessages.length; index++) {
 		const msg = transformedMessages[index];
+		// The loop carries nothing but the contents themselves (a later function response reads the last one).
+		if (index === boundary) cache?.capture(NO_EXTRAS, contents.slice(), undefined);
 		if (msg.role === "user") {
 			unit(index, index + 1, undefined, (out) => convertUser(msg, out));
 		} else if (msg.role === "assistant") {

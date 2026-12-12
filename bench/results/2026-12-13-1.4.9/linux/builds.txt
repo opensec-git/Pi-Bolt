@@ -1,0 +1,34 @@
+date: 2026-12-12T20:38:26Z
+host: Linux 7.0.0-15-generic x86_64
+cpu: AMD EPYC 9355P 32-Core Processor, 64 threads
+load: 8.64 7.96 5.69
+build 1.0.0: /home/contactus_opensec_in/w142-bench149/rel100/pi-bolt-linux-x64/pi
+  version: 1.4.0 (Pi-Bolt 1.0.0, linux-x64, JIT off)
+  sha256 pi: 61376e4e6794fdd2f93e6cb51f31c0381f836c1afa1ababe747cc3eeb772dcea
+build 1.4.1: /home/contactus_opensec_in/w142-bench149/rel141/pi-bolt-linux-x64/pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: e04e735cabf5254c070b1ae21227d1990560d49959e406b950b9e2e64d5c4a47
+  sha256 pi-start: ff19443d7fa2cf9db92b5894b8fc2e371334db210342e35d74aaf95e0d7eaee5
+build 1.4.9: /home/contactus_opensec_in/w142-bench149/out/149/pi-start
+  version: 1.10.0 (Pi-Bolt 1.4.9, linux-x64, JIT off)
+  sha256 pi: f3a53472f9f71d05927fce8a24eb9568806f78d1f997b55a44aa292151d4db0a
+  sha256 pi-start: 64aea6c263b7b3362bd47c40b5f058f70b10e0df2cee1b3accee70d13af41636
+steps: startup modes session restored idle special grep bigtree codemode standard
+date: 2026-12-12T20:54:29Z
+host: Linux 7.0.0-15-generic x86_64
+cpu: AMD EPYC 9355P 32-Core Processor, 64 threads
+load: 3.33 3.25 4.10
+build 1.0.0: /home/contactus_opensec_in/w142-bench149/rel100/pi-bolt-linux-x64/pi
+  version: 1.4.0 (Pi-Bolt 1.0.0, linux-x64, JIT off)
+  sha256 pi: 61376e4e6794fdd2f93e6cb51f31c0381f836c1afa1ababe747cc3eeb772dcea
+build 1.4.1: /home/contactus_opensec_in/w142-bench149/rel141/pi-bolt-linux-x64/pi-start
+  version: 1.9.0 (Pi-Bolt 1.4.1, linux-x64, JIT off)
+  sha256 pi: e04e735cabf5254c070b1ae21227d1990560d49959e406b950b9e2e64d5c4a47
+  sha256 pi-start: ff19443d7fa2cf9db92b5894b8fc2e371334db210342e35d74aaf95e0d7eaee5
+build 1.4.9: /home/contactus_opensec_in/w142-bench149/out/149/pi-start
+  version: 1.10.0 (Pi-Bolt 1.4.9, linux-x64, JIT off)
+  sha256 pi: f3a53472f9f71d05927fce8a24eb9568806f78d1f997b55a44aa292151d4db0a
+  sha256 pi-start: 64aea6c263b7b3362bd47c40b5f058f70b10e0df2cee1b3accee70d13af41636
+steps: grep bigtree codemode standard
+grep tree: /home/contactus_opensec_in/w142-bench149/trees/grep, 4150 files
+big tree: /home/contactus_opensec_in/w142-bench149/trees/big, 38391 files

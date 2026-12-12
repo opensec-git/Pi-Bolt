@@ -34,6 +34,13 @@ const MAX_MEASURED_RUN = 128;
  * its position while releasing their components and formatted lines. Whole-document operations use completeNow().
  */
 export class TranscriptContainer extends Container {
+	/**
+	 * Lets a live row that leaves the viewport (it has no factory) go of what only drawing it again needs: rows a session
+	 * adds as it runs are held in the prefix as components, for as long as the transcript lives, so without this every
+	 * answer and tool row keeps its markdown, previews and caches (about 100 KB per 2,000-line bash output) after it has
+	 * scrolled away. Interactive mode compacts them (compact(): the row keeps its rendered lines).
+	 */
+	private readonly releaseHeldRow?: (row: Component) => void;
 	private invalidateFilter?: (child: Component) => boolean;
 	private prefix: (Component | RowFactory)[] = [];
 	/** A materialized historical row can be released on follow-end until the user changes its local UI state. */
@@ -49,6 +56,11 @@ export class TranscriptContainer extends Container {
 	private measuredCount = 0;
 	private measuredRuns = 0;
 	private window?: { total: number; start: number; end: number };
+
+	constructor(releaseHeldRow?: (row: Component) => void) {
+		super();
+		this.releaseHeldRow = releaseHeldRow;
+	}
 
 	/** Estimated unvisited terminal lines for painting the scrollbar. Absolute navigation measures the full document. */
 	get estimatedPrefixHeight(): number {
@@ -208,9 +220,14 @@ export class TranscriptContainer extends Container {
 		this.followEnd();
 	}
 
+	/**
+	 * Render the whole document from now on. The rows still deferred are built by the next render (or let go by
+	 * keepLastRows(), which a fullscreen exit calls after switching to the regular renderer), not here.
+	 */
 	renderWholeDocument(): void {
 		this.linesNeeded = undefined;
-		this.completeNow();
+		this.following = false;
+		this.pinned = true;
 	}
 
 	/** Resume bounded tail rendering once there are no outstanding selection or search coordinates. */
@@ -320,6 +337,43 @@ export class TranscriptContainer extends Container {
 		return shifted;
 	}
 
+	/**
+	 * For the transcript written on exit: keep the newest entries that fill `rows` rows at `width`, the oldest of them cut at
+	 * its top when it does not fit whole, so what is kept is the last `rows` rows of the whole transcript. The older entries
+	 * are let go without being rendered (or built, while deferred). Pins what is kept (completeNow()). Returns the rows
+	 * kept, the number of entries left out whole (not counting spacers), and whether anything was left out or cut.
+	 */
+	keepLastRows(rows: number, width: number): { rows: number; leftOut: number; cut: boolean } {
+		const entries: (Component | RowFactory)[] = this.prefix;
+		this.prefix = [];
+		for (const child of this.childView) {
+			if (child instanceof MeasuredRows) for (const row of child.rows) entries.push(row.create);
+			else entries.push(child);
+		}
+		const kept: Component[] = [];
+		let height = 0;
+		let index = entries.length;
+		let cut = false;
+		while (index > 0 && height < rows) {
+			const entry = this.materialize(entries[--index]!);
+			const entryHeight = renderEntry(entry, width);
+			const room = rows - height;
+			cut = entryHeight > room;
+			kept.push(cut ? new TopCroppedRows(entry, entryHeight - room) : entry);
+			height += Math.min(entryHeight, room);
+		}
+		let leftOut = 0;
+		for (let i = 0; i < index; i++) if (!(entries[i] instanceof Spacer)) leftOut++;
+		this.window = undefined;
+		this.measuredCount = 0;
+		this.measuredRuns = 0;
+		this.following = false;
+		this.pinned = true;
+		this.expandedSinceLayout = true;
+		this.adoptChildren(kept.reverse());
+		return { rows: height, leftOut, cut: cut || index > 0 };
+	}
+
 	/** Pin the complete transcript until followed again. A true return requires a new layout before using its height. */
 	completeNow(): boolean {
 		this.following = false;
@@ -355,7 +409,7 @@ export class TranscriptContainer extends Container {
 		this.width = width;
 		this.expandedSinceLayout = false;
 		if (!this.linesNeeded) {
-			if (this.prefix.length) this.completeNow();
+			if (this.isHoldingBack) this.completeNow();
 			this.expandedSinceLayout = false;
 			return super.renderLiveChildren(width);
 		}
@@ -407,7 +461,14 @@ export class TranscriptContainer extends Container {
 	private hold(row: Component): void {
 		if (row instanceof MeasuredRows) {
 			for (const entry of row.rows) this.prefix.push(entry.create);
-		} else this.prefix.push(this.factories.get(row) ?? row);
+		} else {
+			const create = this.factories.get(row);
+			if (create) this.prefix.push(create);
+			else {
+				this.releaseHeldRow?.(row);
+				this.prefix.push(row);
+			}
+		}
 	}
 
 	private materialize(row: Component | RowFactory): Component {
@@ -415,6 +476,25 @@ export class TranscriptContainer extends Container {
 		const component = row();
 		this.factories.set(component, row);
 		return component;
+	}
+}
+
+/** A component without its first `skip` rows: the oldest part of a transcript cut to a number of rows (keepLastRows()). */
+export class TopCroppedRows implements Component {
+	private readonly component: Component;
+	private readonly skip: number;
+
+	constructor(component: Component, skip: number) {
+		this.component = component;
+		this.skip = skip;
+	}
+
+	render(width: number): readonly string[] {
+		return renderSharedLines(this.component, width).slice(this.skip);
+	}
+
+	invalidate(): void {
+		this.component.invalidate();
 	}
 }
 

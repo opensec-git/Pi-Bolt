@@ -6,17 +6,12 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, INPUT_ENTRY, obj, plugin, untilAborted } from "@earendil-works/p4/v1";
-import {
-	defineTool,
-	fauxAssistantMessage,
-	fauxText,
-	fauxToolCall,
-	type OpenHarness,
-	type SubmissionId,
-	section,
-} from "@earendil-works/p4/v1/worker";
+import { BACKGROUND_CONTEXT as context, obj, plugin, untilAborted } from "@earendil-works/p4/v1";
+import { fauxAssistantMessage, fauxText, fauxToolCall, type SubmissionId, section } from "@earendil-works/p4/v1/worker";
 import type { EntryRecord } from "@earendil-works/pi-durable";
+import { INPUT_ENTRY } from "../contract.ts";
+import type { OpenHarness } from "../contract.worker.ts";
+import { defineTool } from "../harness-part.ts";
 import { SENDERS_TEXT } from "../senders.ts";
 import {
 	FAUX,
@@ -206,5 +201,16 @@ describe("the senders section", () => {
 		);
 		assert.doesNotMatch(SENDERS_TEXT, /Every user message/, "the section claims no block for Durable's own context");
 		assert.match(SENDERS_TEXT, /Internal context, such as a summary or a handoff, may have no sender/);
+	});
+
+	it("names the in-session sends (kind conversation), says a reported subagent stays idle until sent more and a subagent's final answer is its report", () => {
+		assert.match(SENDERS_TEXT, /conversation, a message from another agent of this session/);
+		assert.match(SENDERS_TEXT, /A subagent that reported stays idle until it is sent another message/);
+		assert.match(
+			SENDERS_TEXT,
+			/your final answer is your report to the main agent/,
+			"a subagent's result is its answer",
+		);
+		assert.match(SENDERS_TEXT, /`send` is for questions and notes while you work, never the result/);
 	});
 });

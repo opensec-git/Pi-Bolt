@@ -3,12 +3,13 @@
 // `PersonActs`; the page lists their groups itself). Their roles by place (from `AllPeople`'s row), each
 // opening a question that removes that role through the place's Share (they stay in the Pi); their groups, each
 // opening the group's page; their sign-ins in a few words (`PeopleSignIns`); then, for a person who is no owner, End
-// sign-ins and Remove from this Pi last in the danger colour (`AllPeople`'s methods: a call over the person's own
-// `Person` could not answer once the removal ends every hold of them), each through a question saying what it does.
+// sign-ins (`PeopleSignIns`' method) and Remove from this Pi last in the danger colour (`AllPeople`'s method: a call
+// over the person's own `Person` could not answer once the removal ends every hold of them), each through a question
+// saying what it does.
 // An owner's rows show the same, without the acts.
 
-import type { PersonSignIns, PiPersonRow } from "@earendil-works/p4/v1";
-import { AllPeople, PeopleSignIns, type PersonId, PI_WORKSPACE, withTicks } from "@earendil-works/p4/v1";
+import { AllPeople, type PersonId, PI_WORKSPACE, type PiPersonRow, withTicks } from "@earendil-works/p4/v1";
+import { PeopleSignIns, type PersonSignIns } from "@earendil-works/p4/v1/sign-in";
 import {
 	ActionRow,
 	RowHeading,
@@ -16,16 +17,16 @@ import {
 	RowNote,
 	useHeld,
 	useMessages,
+	usePlaceAt,
 	useViewHost,
 	useWatch,
 	useWorkspace,
+	useWorkspaceIf,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import { useMemo, useState } from "react";
-import { usePlaceAt } from "./names.ts";
 import { page, RUNG_WORD } from "./page-messages.ts";
 import { ConfirmSheet } from "./row-sheet.tsx";
-import { useWorkspaceIf } from "./thing-page.ts";
 
 /** Every person's sign-ins by person (`PeopleSignIns`, live, owners only); empty until it is there. */
 export function useSignInsByPerson(): ReadonlyMap<PersonId, PersonSignIns> {
@@ -111,13 +112,15 @@ function PersonGroups({ row }: { readonly row: PiPersonRow }) {
 }
 
 /**
- * The person's sign-ins in a few words, then for a person who is no owner End sign-ins and Remove from this Pi
- * (`AllPeople`'s, the owners' object), each through its question; an owner's a line saying neither is offered.
+ * The person's sign-ins in a few words, then for a person who is no owner End sign-ins (`PeopleSignIns`') and Remove
+ * from this Pi (`AllPeople`'s), the owners' objects, each through its question; an owner's a line saying neither is
+ * offered.
  */
 export function PersonActs({ row, signIns }: PersonPartProps) {
 	const { t } = useMessages(page);
 	const [asking, setAsking] = useState<"end" | "remove" | undefined>(undefined);
 	const owners = useHeld(AllPeople, {});
+	const peopleSignIns = useHeld(PeopleSignIns, {});
 	const manage = row.owner ? undefined : owners;
 	const person = { person: row.person };
 	return (
@@ -145,12 +148,12 @@ export function PersonActs({ row, signIns }: PersonPartProps) {
 				)}
 			</RowList>
 			{row.owner ? <RowNote>{t("ownerNotManaged")}</RowNote> : null}
-			{asking === "end" && manage !== undefined ? (
+			{asking === "end" && manage !== undefined && peopleSignIns !== undefined ? (
 				<ConfirmSheet
 					act={t("endSignInsAct")}
 					data={{ "data-things-end-sign-ins": row.person }}
 					onClose={() => setAsking(undefined)}
-					onConfirm={(ctx) => manage.endSignIns(person, ctx)}
+					onConfirm={(ctx) => peopleSignIns.endSignIns(person, ctx)}
 					text={t("endSignInsText", row.name)}
 					title={t("endSignInsTitle", row.name)}
 				/>

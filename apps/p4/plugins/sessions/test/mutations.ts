@@ -1,4 +1,4 @@
-// The mutation check (testing.md rule 12; `test/mutate.ts`) for the sessions plugin's core rules (ERNDL-1250: the agent
+// The mutation check (testing.md rule 12; "test/mutate.ts") for the sessions plugin's core rules (ERNDL-1250: the agent
 // thing's store, the reports and their fence, the facts and their start pass, the start pass and the sweep), and the
 // rules the machine rule and the models added (where a session starts, its model requirement, the choices' checks),
 // the read mark and the status mark (ERNDL-1276), and `AgentConversation`'s: images as references, an image's size
@@ -23,7 +23,6 @@ const HOLDING = [`${S}/test/holding.test.ts`];
 const ACCESS = [`${S}/test/session-access.test.ts`];
 const RECENT = [`${S}/test/recent.test.ts`];
 const NAMING = [`${S}/test/naming.test.ts`];
-const THINGS = "plugins/things";
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
@@ -206,8 +205,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a session's model is one its agents are offered there (the make's model requirement)",
 		file: `${S}/session.ts`,
-		find: 'model === null ? start.requires : [...start.requires, { kind: "model", workspace: parent, model }],',
+		find: "model === null ? start.requires : [...start.requires, modelOfferedCheck(parent, model)],",
 		replace: "start.requires,",
+		tests: SESSION,
+	},
+	{
+		rule: "the model check refuses a model the new session's agents aren't offered there",
+		file: `${S}/choice-checks.ts`,
+		find: 'if (await listOffers(await ctx.get(SessionModels, { workspace, agents: "new" }), model, ctx)) return;',
+		replace: "return;",
 		tests: SESSION,
 	},
 	{
@@ -265,7 +271,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the reporter reports again when the session's settings change (a move)",
 		file: `${S}/reporter.ts`,
-		find: "moved.start(async () => reporter.changed());",
+		find: "followed.start(async () => reporter.sync());",
 		replace: "",
 		tests: [`${S}/test/worker.test.ts`],
 	},
@@ -300,8 +306,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a change of the defaults alone keeps the choices' map",
 		file: `${S}/settings.ts`,
-		find: "if (rows !== chosen) conversations = new Map(",
-		replace: "conversations = new Map(",
+		find: "if (rows !== chosen || fold !== archived) conversations = choicesOf(rows, fold);",
+		replace: "conversations = choicesOf(rows, fold);",
 		tests: [`${S}/test/worker.test.ts`],
 	},
 	{
@@ -509,7 +515,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1503: a session's own agents are its Editors from its make's commit",
-		file: `${THINGS}/tree.ts`,
+		file: "src/things/tree.ts",
 		find: 'if (data.agent === true) await this.#roles.systemRow(tx, { kind: "own-agents", session: workspace });',
 		replace: "",
 		tests: SESSION,
@@ -517,7 +523,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1503: a private session's maker is in it from its make's commit",
-		file: `${THINGS}/tree.ts`,
+		file: "src/things/tree.ts",
 		find: 'await this.#roles.systemRow(tx, { kind: "maker", at: workspace, by: made.by });',
 		replace: "",
 		tests: SESSION,
@@ -525,7 +531,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1503: Hide is agents' only at Admin: a session's own agents don't hide what comes down",
-		file: `${THINGS}/workspace.ts`,
+		file: "src/things/workspace.ts",
 		find: "hide: { people: editor, agents: admin },",
 		replace: "hide: { people: editor, agents: editor },",
 		tests: SESSION,
@@ -566,7 +572,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/defaults-form.tsx`,
 		find: "return start === undefined ? null : <MakeForm {...props} value={start} />;",
 		replace: "return known ? <MakeForm {...props} value={defaults ?? NEW_DEFAULTS} /> : null;",
-		tests: [`${THINGS}/test/make-sheet.test.ts`],
+		tests: ["plugins/things/test/make-sheet.test.ts"],
 	},
 	{
 		rule: "ERNDL-1547: the holding publishes only while the session's objects are live",
@@ -656,10 +662,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the agent kind serves a holder of version 1 through accepts",
 		file: `${S}/agent-thing.ts`,
-		find: "accepts: { 1: {}, 2: {} },",
+		find: "accepts: { 1: {}, 2: {}, 3: {} },",
 		replace: "",
 		tests: THING,
-		fails: "does not match the served v3",
+		fails: "does not match the served v4",
 	},
 	{
 		rule: "the session defaults' stored definition is not edited in place",
@@ -768,10 +774,83 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1417: the main agent's move moves the session's default too",
 		file: `${S}/move-work.ts`,
-		find: "if (conversation === MAIN_CONVERSATION) await configure.moveLocation({ location }, context);",
+		find: "if (conversation === configure.main.value) await configure.moveLocation({ location }, context);",
 		replace: "",
 		tests: [`${S}/test/session-tools.test.ts`],
 		fails: "the default and the main conversation",
+	},
+	{
+		rule: "subagents: a subagent's tools are the main agent's to set (people refused)",
+		file: `${S}/agent-thing.ts`,
+		find: 'if (caller.kind !== "agent")\n\t\t\t\t\t\tthrow forbidden(`sessions: only the main agent chooses',
+		replace: "if (false)\n\t\t\t\t\t\tthrow forbidden(`sessions: only the main agent chooses",
+		tests: [`${S}/test/agent-thing.test.ts`],
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "subagents: the main conversation is never archived",
+		file: `${S}/store.ts`,
+		find: "if (conversation === row.main)",
+		replace: "if (false)",
+		tests: [`${S}/test/store.test.ts`],
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "subagents: a report keeps a subagent archived",
+		file: `${S}/store.ts`,
+		find: "else tx.update(conversations, { agentThing, conversation }, observed);",
+		replace: "else tx.put(conversations, { agentThing, conversation, ...observed, archived: 0 });",
+		tests: [`${S}/test/store.test.ts`],
+		fails: "a whole report keeps it archived",
+	},
+	{
+		rule: "who is main: a move of the main conversation the agent thing names moves the session's default",
+		file: `${S}/move-work.ts`,
+		find: "if (conversation === configure.main.value)",
+		replace: 'if (conversation === "1")',
+		tests: [`${S}/test/move-work.test.ts`],
+		fails: "the session's default moves with the main conversation",
+	},
+	{
+		rule: "who is main: setMain moves A's main conversation",
+		file: `${S}/store.ts`,
+		find: "tx.update(agents, { agentThing }, { main: conversation })",
+		replace: "undefined",
+		tests: [`${S}/test/store.test.ts`],
+		fails: "the main conversation setMain names",
+	},
+	{
+		rule: "who is main: the reporter follows the main pointer",
+		file: `${S}/reporter.ts`,
+		find: 'this.#follow(harness, main, "main");',
+		replace: 'this.#follow(harness, "1" as ConversationKey, "main");',
+		tests: [`${S}/test/worker.test.ts`],
+		// The report never names the moved main: the case's wait times out.
+		fails: "eventually: nothing passed yet",
+	},
+	{
+		rule: "who is main: the session is named from the main conversation's first input",
+		file: `${S}/naming.ts`,
+		find: "(now) => now?.known !== true || now.main !== main, turn.context",
+		replace: "() => false, turn.context",
+		tests: [`${S}/test/naming.test.ts`],
+		fails: "the session named the main one's",
+	},
+	{
+		rule: "who is main: the session's own fields are the top-level conversations'",
+		file: `${S}/session-tools.ts`,
+		find: "!(await topLevel(api, context))",
+		replace: "false",
+		tests: [`${S}/test/session-tools.test.ts`],
+		fails: "a subagent is refused the session's name",
+	},
+	{
+		rule: "who is main: the session's model and location are the main conversation's (A's main)",
+		file: `${S}/session-tools.ts`,
+		find: "const session = conversation === main;",
+		replace: 'const session = conversation === "1";',
+		tests: [`${S}/test/session-tools.test.ts`],
+		fails: "the session's choice from the moved main",
 	},
 	{
 		rule: "ERNDL-1612: a subagent's edit changes only its own model and location",

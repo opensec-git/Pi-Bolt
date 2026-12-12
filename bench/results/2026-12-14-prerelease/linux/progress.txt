@@ -1,0 +1,19 @@
+=== 2026-12-12 09:29:42 load 4.89 5.36 5.19 bigtree: grep function / find readme* over trees/big, 24 rounds
+=== 2026-12-12 09:29:51 load 4.74 5.32 5.18 search corpus pibolt warm, order 0
+=== 2026-12-12 09:31:08 load 4.01 4.95 5.06 search corpus pibolt cold, order 0
+=== 2026-12-12 09:32:37 load 12.77 7.19 5.81 search corpus pibolt fresh process, order 0
+=== 2026-12-12 09:35:10 load 4.94 6.00 5.56 search corpus pibolt warm, order 1
+=== 2026-12-12 09:36:28 load 4.74 5.68 5.48 search corpus pibolt cold, order 1
+=== 2026-12-12 09:37:55 load 5.43 5.57 5.45 search corpus pibolt fresh process, order 1
+=== 2026-12-12 09:40:28 load 3.77 4.78 5.17 search corpus linux warm, order 0
+=== 2026-12-12 09:40:51 load 4.04 4.78 5.16 search corpus linux cold, order 0
+=== 2026-12-12 09:41:29 load 3.61 4.57 5.07 search corpus linux fresh process, order 0
+=== 2026-12-12 09:42:19 load 3.86 4.48 5.01 search corpus linux warm, order 1
+=== 2026-12-12 09:42:42 load 3.84 4.43 4.98 search corpus linux cold, order 1
+=== 2026-12-12 09:43:19 load 4.09 4.44 4.96 search corpus linux fresh process, order 1
+=== 2026-12-12 09:44:10 load 3.69 4.28 4.88 search memory, kernel tree (26 calls x 3)
+=== 2026-12-12 09:57:46 load 2.95 3.32 3.97 search memory, Pi-Bolt repository (83 calls)
+=== 2026-12-12 10:11:41 load 3.45 3.53 3.80 kept connection reset, 8 rounds
+=== 2026-12-12 10:12:55 load 2.92 3.39 3.74 grep tool, 7 searches over trees/grep, 12 rounds
+=== 2026-12-12 10:13:11 load 3.45 3.49 3.76 tests/pi/run.sh new
+=== 2026-12-12 10:15:13 load 2.78 3.23 3.63 done

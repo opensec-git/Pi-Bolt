@@ -109,14 +109,20 @@ interface VisualLinePreviewBaseOptions {
 export type VisualLinePreviewOptions = VisualLinePreviewBaseOptions &
 	(
 		| {
+				kind: "styled";
 				/** Styled text; may contain newlines. */
 				text: string;
 				/** Which visual lines to keep. The hint goes before kept end lines and after kept start lines. */
 				keep: "start" | "end";
 		  }
 		| {
-				/** Lines without ANSI codes, styled by `styleLine` (truncateStyledLinesToVisualEnd()). */
-				lines: readonly string[];
+				kind: "plain";
+				/**
+				 * Text without ANSI codes, its lines styled by `styleLine` (truncateStyledLinesToVisualEnd()). Kept whole
+				 * and split only to render: a preview lives as long as the transcript, and a 2,000-line bash output kept
+				 * as its lines holds 2,000 strings (about 90 KB) where the text is the one the tool result already holds.
+				 */
+				text: string;
 				styleLine: (line: string) => string;
 				keep: "end";
 		  }
@@ -141,8 +147,8 @@ export class VisualLinePreview implements Component {
 			const options = this.options;
 			const { maxVisualLines, keep, formatHint } = options;
 			const preview =
-				"lines" in options
-					? truncateStyledLinesToVisualEnd(options.lines, options.styleLine, maxVisualLines, width)
+				options.kind === "plain"
+					? truncateStyledLinesToVisualEnd(options.text.split("\n"), options.styleLine, maxVisualLines, width)
 					: truncateToVisualLines(options.text, maxVisualLines, width, 0, keep);
 			const lines = preview.visualLines;
 			if (preview.skippedCount > 0) {

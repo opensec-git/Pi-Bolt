@@ -14,6 +14,7 @@ import {
 	offeredToolsLine,
 	codemodeSection as renderCodemodeSection,
 } from "@earendil-works/pi-codemode/discovery";
+import { declaredNamespaces } from "../harness/namespaces.ts";
 import type { Agent, Extension, ToolNamespace, ToolRegistration } from "../harness/types.ts";
 import { CODEMODE_INTERNAL_PREFIX, MODELS_DESCRIPTION } from "./models.ts";
 
@@ -66,8 +67,8 @@ export function discoveryCatalog(agent: Agent): DiscoveryCatalog {
 }
 
 /**
- * The namespace of each tool the extensions bring, by tool name: its extension's `namespace`. A tool several
- * extensions name belongs to the first one's (with none when the first declares none).
+ * The namespace of each tool the extensions bring, by tool name: its own `namespace`, else its extension's. A tool
+ * several extensions name belongs to the first one's (with none when it and the first declare none).
  */
 export function namespacesOf(extensions: readonly Extension[]): ReadonlyMap<string, ToolNamespace> {
 	const namespaces = new Map<string, ToolNamespace>();
@@ -76,17 +77,10 @@ export function namespacesOf(extensions: readonly Extension[]): ReadonlyMap<stri
 		for (const tool of extension.tools ?? []) {
 			if (seen.has(tool.name)) continue;
 			seen.add(tool.name);
-			if (extension.namespace !== undefined) namespaces.set(tool.name, extension.namespace);
+			const namespace = tool.namespace ?? extension.namespace;
+			if (namespace !== undefined) namespaces.set(tool.name, namespace);
 		}
 	return namespaces;
-}
-
-/** The namespaces the extensions declare, by name (the first declaration of a name wins), sorted by name. */
-export function declaredNamespaces(extensions: readonly Extension[]): readonly ToolNamespace[] {
-	const byName = new Map<string, ToolNamespace>();
-	for (const { namespace } of extensions)
-		if (namespace !== undefined && !byName.has(namespace.name)) byName.set(namespace.name, namespace);
-	return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**

@@ -1,7 +1,7 @@
 // German catalog for pi.backup.
 
 import { formatTime, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../backup/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/backup";
 
 const WHEN: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
 
@@ -38,6 +38,15 @@ export const catalog = {
 		folder: "Ein Ordner",
 		radius: "Dein Radius-Konto",
 		useRadius: "In deinem Radius-Konto sichern",
+		restoreTitle: "Aus einer Sicherung wiederherstellen",
+		restoreWhy: "Dieses Pi ist neu: Es kann aus seiner Sicherung zu einem deiner Pis werden. Wo liegt die Sicherung?",
+		restoreFolder: "Ein Ordner",
+		restoreWhose: "Wessen Sicherung?",
+		restoreNone: "Dort liegt keine Sicherung eines Pi.",
+		restoreDevice: (name: string, device: string) => `${name} · ${device}`,
+		restoreUnnamed: "Ein Pi",
+		restoreBack: "Zurück",
+		restoreDone: "Dein Pi wird wiederhergestellt… Diese Seite lädt neu, sobald es bereit ist.",
 		radiusSignedOut: "Dieses Pi ist derzeit nicht bei Radius angemeldet.",
 		radiusOtherOrganization:
 			"Dieses Pi ist bei einer anderen Radius-Organisation angemeldet als der, in der seine Sicherungen liegen.",

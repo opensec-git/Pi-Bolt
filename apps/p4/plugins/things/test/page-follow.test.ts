@@ -7,7 +7,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BROWSER_SKIP, ids, type OpenedPage } from "@earendil-works/p4/v1/testing";
-import { at, paging, pathTo } from "./test-app-page.ts";
+
+import { at, pathTo } from "../../../test/page-tools.ts";
+import { paging } from "../../../test/test-app-page.ts";
 
 /** Opens workspace `id` from inside the page (the test app's opening probe, through the view host): no new document. */
 async function openInPage(page: OpenedPage, id: string): Promise<void> {
@@ -84,17 +86,17 @@ it(
 	async () => {
 		await paging("kim", async (page, tree, writes) => {
 			const { pi, secret } = tree;
-			// A plain place with Kim's own workspace in it: nothing on their path opens with an app.
-			const plain = await writes.workspace("Plain", pi);
-			const own = await writes.workspace("Own", plain);
+			// A place with Kim's own workspace in it: nothing on their path opens with an app.
+			const place = await writes.workspace("Place", pi);
+			const own = await writes.workspace("Own", place);
 			await writes.role({ kind: "person", person: tree.person.kim }, "editor", { workspace: own });
-			await page.open(pathTo([pi, plain, own], "/-/t2?app=p4-test-app.global"));
+			await page.open(pathTo([pi, place, own], "/-/t2?app=p4-test-app.global"));
 			await page.browser.wait(`document.querySelector("[data-app]")?.dataset.tab === "t2"`);
 			const count = (await page.browser.history()).urls.length;
 			await writes.store((store, ctx) =>
-				store.moveWorkspace({ parent: pi, workspace: plain, to: ids.workspace(secret) }, ctx),
+				store.moveWorkspace({ parent: pi, workspace: place, to: ids.workspace(secret) }, ctx),
 			);
-			await at(page, pathTo([pi, secret, plain, own], "/-/t2?app=p4-test-app.global"));
+			await at(page, pathTo([pi, secret, place, own], "/-/t2?app=p4-test-app.global"));
 			assert.equal((await page.browser.history()).urls.length, count);
 		});
 	},

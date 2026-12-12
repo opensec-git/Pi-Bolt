@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { lstatSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import process from "node:process";
@@ -17,8 +17,11 @@ const STDIN_CLOSE_GRACE_MS = 500;
 const PIPE_RELEASE_GRACE_MS = 500;
 const USE_PROCESS_GROUPS = process.platform !== "win32";
 
-/** Process groups of running servers, killed if the host exits without closing them. */
-const liveProcessGroups = new Set<number>();
+/**
+ * Running servers, killed if the host exits without closing them: process group ids, on Windows the
+ * servers' pids.
+ */
+const liveServers = new Set<number>();
 let exitHookInstalled = false;
 
 /** A file Windows can start: a regular file, or an app execution alias (a reparse point stat may refuse to follow). */
@@ -59,14 +62,21 @@ function resolveWindowsCommand(command: string, env: NodeJS.ProcessEnv): string 
 	return join(process.env.SystemRoot ?? "C:\\Windows", "pi-no-such-command", `${command}.exe`);
 }
 
+/** taskkill by its path: a bare name could be found in the working directory. */
+function taskkillPath(): string {
+	return join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+}
+
 function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
 	const pid = child.pid;
 	if (process.platform === "win32" && pid !== undefined) {
 		if (child.exitCode !== null) return;
 		// Windows has no graceful signals, and cross-spawn runs `.cmd` shims through cmd.exe; killing only
-		// that would leave the server running. (taskkill by its path: a bare name could be found in the working directory.)
-		const taskkill = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
-		spawn(taskkill, ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+		// that would leave the server running.
+		spawn(taskkillPath(), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on(
+			"error",
+			() => {},
+		);
 		return;
 	}
 	if (USE_PROCESS_GROUPS && pid !== undefined) {
@@ -86,13 +96,24 @@ function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
 function installExitHook(): void {
 	if (exitHookInstalled) return;
 	exitHookInstalled = true;
-	process.once("exit", () => {
-		for (const pid of liveProcessGroups) {
-			try {
-				process.kill(-pid, "SIGTERM");
-			} catch {}
-		}
-	});
+	process.once("exit", killLiveServers);
+}
+
+function killLiveServers(): void {
+	if (liveServers.size === 0) return;
+	if (!USE_PROCESS_GROUPS) {
+		// Exiting kills each server (libuv's job object), after which taskkill /T no longer finds what a
+		// wrapper such as cmd.exe started, so wait for it. windowsHide gives it a console of its own, so a
+		// console close does not end it too.
+		const pidArgs = [...liveServers].flatMap((pid) => ["/PID", String(pid)]);
+		spawnSync(taskkillPath(), ["/F", "/T", ...pidArgs], { stdio: "ignore", timeout: 2_000, windowsHide: true });
+		return;
+	}
+	for (const pid of liveServers) {
+		try {
+			process.kill(-pid, "SIGTERM");
+		} catch {}
+	}
 }
 
 export interface StdioTransportOptions {
@@ -153,11 +174,12 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		});
 		this.child = child;
 		const pid = child.pid;
-		if (USE_PROCESS_GROUPS && pid !== undefined) {
+		if (pid !== undefined) {
 			installExitHook();
-			liveProcessGroups.add(pid);
-			// Not on "exit": children of the server can outlive it while still holding its pipes.
-			child.once("close", () => liveProcessGroups.delete(pid));
+			liveServers.add(pid);
+			// A group outlives its leader: children of the server can still hold its pipes, so not on "exit".
+			// taskkill /T reaches nothing through an exited pid, which Windows may also give to another process.
+			child.once(USE_PROCESS_GROUPS ? "close" : "exit", () => liveServers.delete(pid));
 		}
 		child.stdout?.on("data", (chunk: Buffer) => this.lines.readStdout(chunk));
 		child.stdout?.on("error", (error) => this.emitError(error));
@@ -239,7 +261,15 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 			else child.once("exit", releasePipes);
 			const grace = Math.min(STDIN_CLOSE_GRACE_MS, closeTimeoutMs);
 			timers.push(setTimeout(() => killProcessTree(child, "SIGTERM"), grace));
-			timers.push(setTimeout(() => killProcessTree(child, "SIGKILL"), grace + closeTimeoutMs));
+			timers.push(
+				setTimeout(() => {
+					killProcessTree(child, "SIGKILL");
+					// A process no kill reaches (another process group; on Windows, the child of a server that
+					// already exited) can hold the pipes open forever, and "close" waits for them.
+					child.stdout?.destroy();
+					child.stderr?.destroy();
+				}, grace + closeTimeoutMs),
+			);
 			child.stdin?.end();
 		});
 	}

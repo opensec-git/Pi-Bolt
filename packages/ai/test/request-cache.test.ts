@@ -18,6 +18,7 @@ import type {
 	ToolResultMessage,
 	TranscriptContext,
 } from "../src/types.ts";
+import { shortHash } from "../src/utils/hash.ts";
 import { beginRequestCache, requestCacheStats, setRequestCacheEnabled } from "../src/utils/request-cache.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -153,6 +154,13 @@ const ADAPTERS: Adapter[] = [
 			}),
 			model("openai-completions", "m1", "openai"),
 			model("openai-completions", "m1", "p1", { compat: { supportsMidConvoSystemMessages: true } }),
+			// Tool additions anchored at later system messages, folded up to the last removal.
+			model("openai-completions", "m4", "p1", {
+				compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
+			}),
+			model("openai-completions", "m1", "p1", {
+				compat: { cacheControlFormat: "anthropic", supportsMidConvoSystemMessages: true },
+			}),
 		] as Model<Api>[],
 		send: (m, context, o) =>
 			streamCompletions(m as Model<"openai-completions">, context, {
@@ -179,7 +187,8 @@ const ADAPTERS: Adapter[] = [
 		send: (m, context, o) =>
 			streamAnthropic(m as Model<"anthropic-messages">, context, {
 				...common(o),
-				...(o.reasoning ? { thinkingEnabled: true, effort: o.reasoning } : {}),
+				// Thinking off is sent as such (as streamSimple does): a managed-effort model then sends no effort markers.
+				...(o.reasoning ? { thinkingEnabled: true, effort: o.reasoning } : { thinkingEnabled: false }),
 			}).result(),
 		signature: (rng) => pick(rng, ["sig-abc", "", "  ", undefined]),
 	},
@@ -230,6 +239,10 @@ const CODEX_ADAPTER: Adapter = {
 			compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
 		}),
 		model("openai-codex-responses", "gpt-c", "openai-codex", { compat: { supportsToolSearch: true } }),
+		model("openai-codex-responses", "gpt-c", "openai-codex", {
+			reasoning: true,
+			compat: { supportsMidConvoEffort: true },
+		}),
 		model("openai-codex-responses", "gpt-c", "opencode", { compat: { supportsStrictMode: false } }),
 	] as Model<Api>[],
 	send: (m, context, o) =>
@@ -672,6 +685,85 @@ describe("request cache order across branches", () => {
 	});
 });
 
+describe("request cache: units converted by a module function", () => {
+	const start = (sessionId: string) => {
+		const run = beginRequestCache("units", { sessionId, immutableMessages: true }, []);
+		if (!run) throw new Error("expected an active cache");
+		return run;
+	};
+	const convert = vi.fn((out: unknown[], text: string, n: number, tag: string) => {
+		out.push({ text, n, tag });
+		return `${tag}${n}`;
+	});
+
+	it("unitOf reuses a one-message unit's values and meta, and converts again for another extra or message", () => {
+		convert.mockClear();
+		const message = { stopReason: "stop" };
+		const other = { stopReason: "stop" };
+		const send = (source: object, extra: string) => {
+			const run = start("unit-of");
+			const out: unknown[] = [];
+			try {
+				return { meta: run.unitOf(source, extra, out, convert, "a", 1, "t"), out };
+			} finally {
+				run.end();
+			}
+		};
+		const first = send(message, "x");
+		const second = send(message, "x");
+		const third = send(message, "x");
+		expect(convert).toHaveBeenCalledTimes(2);
+		expect(third.out[0]).toBe(second.out[0]);
+		expect(third.meta).toBe("t1");
+		expect(first.out).toEqual(third.out);
+		send(message, "y");
+		send(other, "y");
+		expect(convert).toHaveBeenCalledTimes(4);
+	});
+
+	it("unitOf and unitWith take the same kept unit of one message", () => {
+		convert.mockClear();
+		const message = { stopReason: "stop" };
+		for (const useOf of [true, true, false, true, false]) {
+			const run = start("unit-of-with");
+			const out: unknown[] = [];
+			if (useOf) run.unitOf(message, "", out, convert, "b", 2, "u");
+			else run.unitWith([message], "", out, convert, "b", 2, "u");
+			run.end();
+			expect(out).toEqual([{ text: "b", n: 2, tag: "u" }]);
+		}
+		expect(convert).toHaveBeenCalledTimes(2);
+	});
+
+	it("unitOf does not take a kept unit of several messages that starts with the same message", () => {
+		convert.mockClear();
+		const first = { stopReason: "stop" };
+		const second = { stopReason: "stop" };
+		for (let i = 0; i < 2; i++) {
+			const run = start("unit-of-group");
+			run.unitWith([first, second], "", [], convert, "c", 3, "v");
+			run.end();
+		}
+		const run = start("unit-of-group");
+		const out: unknown[] = [];
+		run.unitOf(first, "", out, convert, "d", 4, "w");
+		run.end();
+		expect(out).toEqual([{ text: "d", n: 4, tag: "w" }]);
+		expect(convert).toHaveBeenCalledTimes(3);
+	});
+
+	it("unitOf converts a reply that is still streaming every time", () => {
+		convert.mockClear();
+		const reply = { stopReason: "pending" };
+		for (let i = 0; i < 3; i++) {
+			const run = start("unit-of-pending");
+			run.unitOf(reply, "", [], convert, "e", 5, "x");
+			run.end();
+		}
+		expect(convert).toHaveBeenCalledTimes(3);
+	});
+});
+
 describe("request cache: cached and uncached request bodies are byte-identical", () => {
 	for (const adapter of [...ADAPTERS, CODEX_ADAPTER, AZURE_ADAPTER]) {
 		it(`random conversations (${adapter.name})`, async () => {
@@ -730,15 +822,585 @@ describe("request cache: cached and uncached request bodies are byte-identical",
 				}
 			}
 			const after = requestCacheStats();
-			// Not vacuous: most units were reused.
+			// Not vacuous: most messages were reused, as units or as the messages before a checkpoint's boundary.
 			if (process.env.W3_DEBUG)
-				console.log(adapter.name, requests, after.units - before.units, after.derived - before.derived);
+				console.log(
+					adapter.name,
+					requests,
+					after.units - before.units,
+					after.derived - before.derived,
+					after.resumed - before.resumed,
+					after.skipped - before.skipped,
+				);
 			expect(requests).toBe(SEEDS * REQUESTS);
 			// Most requests reached the fake upstream (some conversations are rejected before a request is built).
 			expect(bodies).toBeGreaterThan(requests * 0.75);
-			expect(after.units - before.units).toBeGreaterThan(requests * 3);
+			expect(after.units - before.units + after.skipped - before.skipped).toBeGreaterThan(requests * 3);
 		}, 120_000);
 	}
+});
+
+/**
+ * Prefix scenarios: a conversation that mostly grows at the end, as an agent's does, so that most requests continue
+ * from the previous request's checkpoint (request-cache.ts, Checkpoint), with every kind of change between two
+ * requests that must make a request convert from the start, or continue only where that is exact. Each request is
+ * sent with and without the cache; the bodies must be byte-identical.
+ */
+type PrefixEvent =
+	| "append"
+	| "compaction"
+	| "branch"
+	| "branch-back"
+	| "edit-early"
+	| "edit-last"
+	| "model"
+	| "thinking"
+	| "cache-retention"
+	| "aborted"
+	| "truncate-result"
+	| "system"
+	| "drop-last"
+	| "head"
+	| "drop-report"
+	| "pending-middle";
+
+class PrefixSession {
+	readonly conversation: Conversation;
+	readonly rng: Rng;
+	/** The leading system message when it is one object for the whole session (the coding agent's); else rebuilt. */
+	head: Message | undefined;
+
+	constructor(rng: Rng, adapter: Adapter, stableHead: boolean) {
+		this.rng = rng;
+		this.conversation = new Conversation(rng, adapter);
+		this.head = stableHead ? this.newHead() : undefined;
+	}
+
+	newHead(): Message {
+		return { role: "system", content: "You are a test.", toolsAdded: TOOLS, timestamp: 0 } as Message;
+	}
+
+	get messages(): Message[] {
+		return this.conversation.messages;
+	}
+
+	set messages(messages: Message[]) {
+		this.conversation.messages = messages;
+	}
+
+	/** A reply left streaming by "pending-middle", completed in place by the next append. */
+	pendingReply: AssistantMessage | undefined;
+
+	/** A turn appended: maybe a user message, one or two replies with their tool results. */
+	append(): void {
+		if (this.pendingReply) {
+			const reply = this.pendingReply as unknown as Record<string, unknown>;
+			(reply.content as unknown[]).push({ type: "text", text: `completed ${this.conversation.n++}` });
+			reply.stopReason = "stop";
+			this.pendingReply = undefined;
+			return;
+		}
+		const c = this.conversation;
+		if (chance(this.rng, 0.1)) this.messages.push(c.system());
+		if (this.messages.length === 0 || chance(this.rng, 0.4)) this.messages.push(c.user());
+		const turns = 1 + Math.floor(this.rng() * 2);
+		for (let i = 0; i < turns; i++) {
+			this.messages.push(c.assistant());
+			this.messages.push(...c.toolResults());
+		}
+	}
+
+	/** An earlier message replaced by an edited copy (a new object). */
+	edit(index: number): void {
+		const copy = structuredClone(this.messages[index]) as unknown as Record<string, unknown>;
+		if (typeof copy.content === "string") copy.content = `${copy.content} edited`;
+		else if (Array.isArray(copy.content))
+			copy.content.push({ type: "text", text: `edited ${this.conversation.n++}` });
+		this.messages[index] = copy as unknown as Message;
+	}
+
+	context(): TranscriptContext {
+		return this.head
+			? ({ messages: [this.head, ...this.messages] } as TranscriptContext)
+			: normalizeContext({ systemPrompt: "You are a test.", tools: TOOLS, messages: [...this.messages] });
+	}
+}
+
+describe("request cache: requests continue from the previous request's checkpoint", () => {
+	const all = [...ADAPTERS, CODEX_ADAPTER, AZURE_ADAPTER];
+
+	/** Sends one request both ways: whether one was sent, and whether the cached one continued from a checkpoint. */
+	async function send(
+		adapter: Adapter,
+		session: PrefixSession,
+		m: Model<Api>,
+		options: Omit<SendOptions, "fetch">,
+		label: string,
+	): Promise<{ sent: boolean; resumed: boolean }> {
+		const before = requestCacheStats().resumed;
+		if (process.env.W3_DEBUG)
+			console.log(
+				"ROLES",
+				label,
+				session
+					.context()
+					.messages.map(
+						(x) =>
+							`${x.role[0]}${(x as { stopReason?: string }).stopReason?.[0] ?? ""}${x.role === "toolResult" ? (x as ToolResultMessage).toolCallId : ""}${x.role === "assistant" ? JSON.stringify(x.content.filter((b) => b.type === "toolCall").map((b) => (b as { id: string }).id)) : ""}`,
+					)
+					.join(" "),
+			);
+		const { expected, actual } = await sendBoth(adapter, m, session.context(), options, undefined);
+		expect(actual.length, label).toBe(expected.length);
+		for (let i = 0; i < expected.length; i++) {
+			if (actual[i] !== expected[i])
+				expect.fail(`${label}: body differs\n${firstDifference(expected[i], actual[i])}`);
+		}
+		return { sent: expected.length > 0, resumed: requestCacheStats().resumed > before };
+	}
+
+	const EVENTS: PrefixEvent[] = [
+		"compaction",
+		"branch",
+		"branch-back",
+		"edit-early",
+		"edit-last",
+		"model",
+		"thinking",
+		"cache-retention",
+		"aborted",
+		"truncate-result",
+		"system",
+		"drop-last",
+		"head",
+		"drop-report",
+		"pending-middle",
+	];
+
+	/** Applies `event` to the session (and the request's settings); whether the next request may continue. */
+	function apply(
+		event: PrefixEvent,
+		session: PrefixSession,
+		adapter: Adapter,
+		settings: { m: Model<Api>; reasoning: SendOptions["reasoning"]; cacheRetention: SendOptions["cacheRetention"] },
+		branches: Message[][],
+	): void {
+		const rng = session.rng;
+		const messages = session.messages;
+		switch (event) {
+			case "append":
+				break;
+			case "compaction": {
+				const keep = Math.floor(messages.length / 3);
+				session.messages = [
+					{ role: "user", content: `Summary ${session.conversation.n++}`, timestamp: 0 },
+					...messages.slice(messages.length - keep),
+				];
+				break;
+			}
+			case "branch":
+				// /tree: back to an earlier point; the branch left is kept to switch back to.
+				branches.push(messages);
+				session.messages = messages.slice(0, 1 + Math.floor(rng() * (messages.length - 1)));
+				break;
+			case "branch-back":
+				if (branches.length > 0) session.messages = branches.pop()!;
+				break;
+			case "edit-early":
+				session.edit(Math.floor(rng() * Math.max(1, messages.length - 3)));
+				break;
+			case "edit-last":
+				session.edit(messages.length - 1);
+				break;
+			case "model":
+				settings.m = adapter.models[(adapter.models.indexOf(settings.m) + 1) % adapter.models.length];
+				break;
+			case "thinking":
+				settings.reasoning =
+					settings.reasoning === undefined ? "high" : settings.reasoning === "high" ? "low" : undefined;
+				break;
+			case "cache-retention":
+				settings.cacheRetention =
+					settings.cacheRetention === "short" ? "long" : settings.cacheRetention === "long" ? "none" : "short";
+				break;
+			case "aborted": {
+				const reply = session.conversation.assistant();
+				(reply as { stopReason: string }).stopReason = pick(rng, ["aborted", "error"]);
+				messages.push(reply);
+				break;
+			}
+			case "truncate-result": {
+				const results = messages.flatMap((message, i) => (message.role === "toolResult" ? [i] : []));
+				if (results.length === 0) break;
+				const index = pick(rng, results);
+				const result = messages[index] as ToolResultMessage;
+				messages[index] = { ...result, content: [{ type: "text", text: "[truncated]" }] };
+				break;
+			}
+			case "system":
+				messages.push(session.conversation.system());
+				break;
+			case "drop-last":
+				session.messages = messages.slice(0, -1);
+				break;
+			case "head":
+				// A new leading system message: rebuilt (the same text), changed, without tools, or without text.
+				if (session.head) {
+					const head = session.newHead() as unknown as Record<string, unknown>;
+					const r = rng();
+					if (r < 0.25) head.content = `You are a changed test ${session.conversation.n++}.`;
+					else if (r < 0.5) delete head.toolsAdded;
+					else if (r < 0.75) head.content = "";
+					session.head = head as unknown as Message;
+				}
+				break;
+			case "drop-report": {
+				// A reply whose diagnostics report an earlier thinking block as removed for good: the messages that
+				// hold it convert without it from now on.
+				const signatures = messages.flatMap((message) =>
+					message.role === "assistant"
+						? message.content.flatMap((block) =>
+								block.type === "thinking" && block.thinkingSignature ? [block.thinkingSignature] : [],
+							)
+						: [],
+				);
+				if (signatures.length === 0) break;
+				const signature = pick(rng, signatures);
+				const reply = session.conversation.assistant() as unknown as Record<string, unknown>;
+				let openaiId: unknown;
+				try {
+					openaiId = (JSON.parse(signature) as { id?: unknown }).id;
+				} catch {
+					openaiId = undefined;
+				}
+				reply.diagnostics = [
+					{
+						type: "anthropic_input_transformations",
+						timestamp: 0,
+						details: {
+							transformations: [
+								{
+									type: "thinking_dropped",
+									signatureHash: shortHash(signature),
+									reason: "prefix_binding_mismatch",
+								},
+							],
+						},
+					},
+					{
+						type: "openai_input_transformations",
+						timestamp: 0,
+						details: { transformations: [{ type: "reasoning", id: openaiId, reason: "prefix_mismatch" }] },
+					},
+				];
+				messages.push(reply as unknown as Message);
+				break;
+			}
+			case "pending-middle": {
+				// A reply still streaming with messages after it (a replay sent while it streams), completed later.
+				const reply = session.conversation.assistant();
+				(reply as { stopReason: string }).stopReason = "pending";
+				messages.push(reply);
+				session.append();
+				session.pendingReply = reply;
+				break;
+			}
+		}
+	}
+
+	for (const adapter of all) {
+		it(`every kind of change between growing requests (${adapter.name})`, async () => {
+			let continued = 0;
+			let appended = 0;
+			for (const [e, event] of EVENTS.entries()) {
+				for (const [mi, m] of adapter.models.entries()) {
+					for (const stableHead of [true, false]) {
+						const rng = mulberry32(31 + e * 7 + mi * 131 + (stableHead ? 1 : 0) + all.indexOf(adapter) * 1009);
+						const session = new PrefixSession(rng, adapter, stableHead);
+						const settings = {
+							m,
+							reasoning: undefined as SendOptions["reasoning"],
+							cacheRetention: "short" as SendOptions["cacheRetention"],
+						};
+						const branches: Message[][] = [];
+						const sessionId = `prefix-${adapter.name}-${event}-${mi}-${stableHead}`;
+						const options = () => ({
+							sessionId,
+							onPayload: undefined,
+							cacheRetention: settings.cacheRetention,
+							reasoning: settings.reasoning,
+						});
+						for (let request = 0; request < 12; request++) {
+							if (request === 5 || request === 9) apply(event, session, adapter, settings, branches);
+							else session.append();
+							const label = `${adapter.name} ${event} model ${mi} head ${stableHead} request ${request}`;
+							const { sent, resumed } = await send(adapter, session, settings.m, options(), label);
+							const compat = settings.m.compat as
+								| { supportsMidConvoSystemMessages?: boolean; supportsAdditionalTools?: boolean }
+								| undefined;
+							const anchorsAtHead =
+								!stableHead &&
+								compat?.supportsMidConvoSystemMessages === true &&
+								compat.supportsAdditionalTools === true;
+							if (sent && !anchorsAtHead && request > 1 && ![5, 6, 9, 10].includes(request)) {
+								appended++;
+								if (resumed) continued++;
+							}
+						}
+					}
+				}
+			}
+			// Requests that only grew the conversation continue from the previous one's checkpoint.
+			expect(continued).toBeGreaterThan(appended * 0.7);
+		}, 120_000);
+
+		it(`a long session with changes now and then (${adapter.name})`, async () => {
+			for (const stableHead of [true, false]) {
+				const rng = mulberry32(977 + all.indexOf(adapter) * 31 + (stableHead ? 7 : 0));
+				const session = new PrefixSession(rng, adapter, stableHead);
+				const settings = {
+					m: pick(rng, adapter.models),
+					reasoning: undefined as SendOptions["reasoning"],
+					cacheRetention: "short" as SendOptions["cacheRetention"],
+				};
+				const branches: Message[][] = [];
+				let continued = 0;
+				let requests = 0;
+				for (let request = 0; request < 160; request++) {
+					const event = chance(rng, 0.85) ? "append" : pick(rng, EVENTS);
+					if (event === "append") session.append();
+					else {
+						apply(event, session, adapter, settings, branches);
+						if (chance(rng, 0.5)) session.append();
+					}
+					const options = {
+						sessionId: `prefix-long-${adapter.name}-${stableHead}`,
+						onPayload: undefined,
+						cacheRetention: settings.cacheRetention,
+						reasoning: settings.reasoning,
+					};
+					const label = `${adapter.name} long ${stableHead} request ${request} (${event})`;
+					const { resumed, sent } = await send(adapter, session, settings.m, options, label);
+					// A Responses model that anchors tool changes at the leading system message reads it: a session that
+					// rebuilds it for every request converts from the start every time.
+					const compat = settings.m.compat as {
+						supportsMidConvoSystemMessages?: boolean;
+						supportsAdditionalTools?: boolean;
+					};
+					const anchorsAtHead =
+						!stableHead &&
+						compat?.supportsMidConvoSystemMessages === true &&
+						compat.supportsAdditionalTools === true;
+					if (sent && !anchorsAtHead) requests++;
+					if (resumed) continued++;
+				}
+				// Of the requests that were sent (a conversation the converter rejects sends none), most continued.
+				expect(continued).toBeGreaterThan(requests * 0.5);
+			}
+		}, 300_000);
+	}
+});
+
+describe("request cache: what a checkpoint depends on besides its messages", () => {
+	const usage = {
+		input: 1,
+		output: 1,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 2,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	const tool = (name: string): Tool => ({
+		name,
+		description: `The ${name} tool`,
+		parameters: { type: "object", properties: {} },
+	});
+	let n = 0;
+	const user = (): Message => ({ role: "user", content: `question ${n++}`, timestamp: n });
+	const reply = (m: Model<Api>): Message =>
+		({
+			role: "assistant",
+			content: [{ type: "text", text: `answer ${n++}` }],
+			api: m.api,
+			provider: m.provider,
+			model: m.id,
+			usage,
+			stopReason: "stop",
+			timestamp: n,
+		}) as Message;
+	const system = (fields: Record<string, unknown>): Message =>
+		({ role: "system", content: `update ${n++}`, timestamp: n, ...fields }) as Message;
+
+	/**
+	 * Sends each request of `steps` both ways (the conversation so far, the leading system message, the settings);
+	 * the bodies must be byte-identical, and some requests must have continued from a checkpoint.
+	 */
+	async function check(
+		adapter: Adapter,
+		m: Model<Api>,
+		steps: { messages: Message[]; head: Message; cacheRetention?: SendOptions["cacheRetention"] }[],
+	): Promise<void> {
+		const before = requestCacheStats().resumed;
+		const sessionId = `depends-${n++}`;
+		for (const [request, step] of steps.entries()) {
+			const context = { messages: [step.head, ...step.messages] } as TranscriptContext;
+			const options = {
+				sessionId,
+				onPayload: undefined,
+				cacheRetention: step.cacheRetention ?? "short",
+				reasoning: undefined,
+			};
+			const { expected, actual } = await sendBoth(adapter, m, context, options, undefined);
+			expect(expected.length, `request ${request}`).toBe(1);
+			expect(actual, `request ${request}`).toEqual(expected);
+		}
+		expect(requestCacheStats().resumed).toBeGreaterThan(before);
+	}
+
+	/** Three requests that grow, then `change` (applied to the messages and head), then two more that grow. */
+	function grow(
+		m: Model<Api>,
+		head: Message,
+		change: (messages: Message[], head: Message) => { messages: Message[]; head: Message },
+		middle: Message[] = [],
+	): { messages: Message[]; head: Message; cacheRetention?: SendOptions["cacheRetention"] }[] {
+		const steps: { messages: Message[]; head: Message }[] = [];
+		let messages: Message[] = [user(), reply(m)];
+		steps.push({ messages: [...messages], head });
+		messages.push(...middle, user(), reply(m));
+		steps.push({ messages: [...messages], head });
+		messages.push(user(), reply(m));
+		steps.push({ messages: [...messages], head });
+		const changed = change([...messages], head);
+		messages = changed.messages;
+		messages.push(user(), reply(m));
+		steps.push({ messages: [...messages], head: changed.head });
+		messages.push(user(), reply(m));
+		steps.push({ messages: [...messages], head: changed.head });
+		return steps;
+	}
+
+	it("a later tool removal folds the tool additions before the boundary (openai-completions)", async () => {
+		const adapter = ADAPTERS[0];
+		const m = model("openai-completions", "m4", "p1", {
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
+		}) as Model<Api>;
+		const head = system({ content: "You are a test.", toolsAdded: TOOLS });
+		await check(
+			adapter,
+			m,
+			grow(
+				m,
+				head,
+				(messages, h) => ({ messages: [...messages, system({ toolsRemoved: [{ name: "read" }] })], head: h }),
+				[system({ toolsAdded: [tool("added_tool")] })],
+			),
+		);
+	});
+
+	it("tool additions after the boundary are counted after the system messages before it (openai-completions)", async () => {
+		const adapter = ADAPTERS[0];
+		const m = model("openai-completions", "m4", "p1", {
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true },
+		}) as Model<Api>;
+		const head = system({ content: "You are a test.", toolsAdded: TOOLS });
+		await check(
+			adapter,
+			m,
+			grow(
+				m,
+				head,
+				(messages, h) => ({ messages: [...messages, system({ toolsAdded: [tool("later_tool")] })], head: h }),
+				[system({ toolsRemoved: [{ name: "read" }] }), system({ toolsAdded: [tool("added_tool")] })],
+			),
+		);
+	});
+
+	it("a leading system message without tools changes how tool changes before the boundary convert (anthropic-messages)", async () => {
+		const adapter = ADAPTERS[1];
+		const m = model("anthropic-messages", "claude-a", "anthropic", {
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+		}) as Model<Api>;
+		const head = system({ content: "You are a test.", toolsAdded: TOOLS });
+		await check(
+			adapter,
+			m,
+			grow(m, head, (messages) => ({ messages, head: system({ content: "You are a test." }) }), [
+				system({ toolsAdded: [tool("added_tool")], toolsRemoved: [{ name: "bash" }] }),
+			]),
+		);
+	});
+
+	for (const [name, adapter, m] of [
+		[
+			"changes",
+			AZURE_ADAPTER,
+			model("azure-openai-responses", "gpt-b", "azure", {
+				compat: { supportsMidConvoSystemMessages: true, supportsAdditionalTools: true },
+			}),
+		],
+		[
+			"additions",
+			AZURE_ADAPTER,
+			model("azure-openai-responses", "gpt-a", "azure", {
+				compat: { supportsMidConvoSystemMessages: true, supportsToolSearch: true },
+			}),
+		],
+	] as const) {
+		it(`tool removals before the boundary and additions after it (Responses, ${name})`, async () => {
+			const head = system({ content: "You are a test.", toolsAdded: TOOLS });
+			await check(
+				adapter,
+				m as Model<Api>,
+				grow(
+					m as Model<Api>,
+					head,
+					(messages, h) => ({
+						messages: [
+							...messages,
+							system({ toolsAdded: [tool("later_tool")] }),
+							system({ toolsRemoved: [{ name: "bash" }] }),
+						],
+						head: h,
+					}),
+					[system({ toolsRemoved: [{ name: "read" }] }), system({ toolsAdded: [tool("added_tool")] })],
+				),
+			);
+		});
+	}
+
+	it("a system message before the boundary gets the prompt's cache marker on a copy (openai-completions)", async () => {
+		const adapter = ADAPTERS[0];
+		const m = model("openai-completions", "m1", "p1", {
+			compat: { cacheControlFormat: "anthropic", supportsMidConvoSystemMessages: true },
+		}) as Model<Api>;
+		// No prompt text: the first system message sent is the later one.
+		const head = system({ content: "" });
+		const steps = grow(m, head, (messages, h) => ({ messages, head: h }), [system({ content: "An update." })]);
+		steps[3].cacheRetention = "long";
+		steps[4].cacheRetention = "none";
+		await check(adapter, m, steps);
+	});
+
+	it("does not continue when the first message is another message that is not a system message", () => {
+		const start = () => beginRequestCache("first", { sessionId: "first-message", immutableMessages: true }, [])!;
+		const a = { role: "user" };
+		const b = { role: "assistant", stopReason: "stop" };
+		const c = { role: "user" };
+		const first = start();
+		first.markBoundary({ before: [a, b], renames: undefined, derived: 0, index: 2 });
+		first.capture([], [], undefined);
+		first.end();
+		const other = start();
+		expect(other.resume([{ role: "user" }, b, c], [])).toBeUndefined();
+		other.end();
+		const same = start();
+		expect(same.resume([a, b, c], [])).toBeDefined();
+		same.end();
+		const shorter = start();
+		expect(shorter.resume([a, b], [])).toBeUndefined();
+		shorter.end();
+	});
 });
 
 function firstDifference(expected: string, actual: string): string {

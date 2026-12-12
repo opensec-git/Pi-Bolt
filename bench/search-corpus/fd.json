@@ -1,0 +1,105 @@
+[
+ {
+  "id": "fn-main",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "fn main",
+   "path": "."
+  }
+ },
+ {
+  "id": "config-alternation",
+  "kind": "alternation",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "Config|Options",
+   "path": "src"
+  }
+ },
+ {
+  "id": "ignore",
+  "kind": "identifier",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "ignore",
+   "path": "."
+  }
+ },
+ {
+  "id": "pub-fn",
+  "kind": "regex",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "\\bpub fn \\w+",
+   "glob": "*.rs",
+   "path": "."
+  }
+ },
+ {
+  "id": "icase-todo",
+  "kind": "icase",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "todo",
+   "ignoreCase": true,
+   "path": "."
+  }
+ },
+ {
+  "id": "context-exec",
+  "kind": "context",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "fn execute",
+   "context": 3,
+   "path": "src"
+  }
+ },
+ {
+  "id": "no-match",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "zzqxNoSuchIdentifier",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-rs",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.rs",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-md",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.md",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-cargo",
+  "kind": "find",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "Cargo.toml",
+   "path": "."
+  }
+ }
+]

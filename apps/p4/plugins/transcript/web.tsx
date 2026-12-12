@@ -1,20 +1,25 @@
-// The transcript plugin's web facet: the components behind `/v1/web`'s tokens (`Transcript`, `SessionComposer`,
-// `Composer`, `SenderLine`), code mode's tool card, the registries of its extension points (`EntryRenderers`,
-// `ToolCards`, `ComposerParts`: one entry per entry kind, tool name and part, the first by plugin name, a second
-// reported), the registry of what plugins add to a session view (`SessionParts`, in plugin order, each part once), the
-// session's own view (`pi.transcript.session`, on sessions only), and its texts. What its parts share for the page's
-// life lives here, in the facet (a reload of the plugin starts it over): the models of the held conversations, the
-// measured heights of the 8 conversations shown last, the rows' estimator.
+// The transcript plugin's web facet: the components behind its contract's tokens (`/v1/web/transcript`) (`Transcript`,
+// `SessionComposer`, `Composer`, `SenderLine`, `AttachDrop`), code mode's tool card, the steps view (`StepsPane`, its
+// own side entry of a session view: a run's steps, opened by a press on its line), the registries of its extension
+// points (`EntryRenderers`, `ToolCards`, `ComposerParts`: one entry per entry kind, tool name and part, the first by
+// plugin name, a second reported), the registry of what plugins add to a session view (`SessionParts`, in plugin order,
+// each part once), the session's own view (`pi.transcript.session`, on sessions only), the detail level's editor on /me
+// (`DetailPicker`), and its texts. What its parts share for the page's life lives here, in the facet (a reload of the
+// plugin starts it over): the models of the held conversations, the measured heights of the 8 conversations shown last,
+// the rows' estimator.
 
-import { defineFacet, SessionWorkspace, Translations } from "@earendil-works/p4/v1";
-import { Components, componentOf, ForumIcon, pluginTitle, toolCard, workspaceView } from "@earendil-works/p4/v1/web";
-import { collectedByKey } from "../things/collect.ts";
+import { collectedByKey, defineFacet, Translations } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { Components, componentOf, ForumIcon, pluginTitle, StepsIcon, workspaceView } from "@earendil-works/p4/v1/web";
+import { preferenceView } from "@earendil-works/p4/v1/web/preferences";
+import { AttachDropZone } from "./attach-drop.tsx";
 import { CODEMODE_TOOL } from "./cards.ts";
 import { codemodeWords } from "./codemode-card.ts";
 import { MessageComposer } from "./composer.tsx";
 import { composerParts } from "./composer-parts.ts";
 import { SessionView } from "./contract.ts";
 import {
+	AttachDrop,
 	Composer,
 	ComposerParts,
 	type EntryRendererEntry,
@@ -23,12 +28,19 @@ import {
 	SessionComposer,
 	type SessionComposerProps,
 	SessionParts,
+	type SidePartProps,
+	StepsPane,
+	type StepsSpot,
+	sidePart,
 	type ToolCardEntry,
 	ToolCards,
 	Transcript,
 	type TranscriptProps,
+	toolCard,
 } from "./contract.web.ts";
 import { ConversationModels } from "./conversation-model.ts";
+import { DetailLevel } from "./detail.ts";
+import { DetailPicker } from "./detail-picker.tsx";
 import { RowEstimator } from "./list/estimate.ts";
 import { KeptHeights } from "./list/heights.ts";
 import { FRAMES } from "./live-store.ts";
@@ -38,7 +50,9 @@ import { transcriptPlugin } from "./plugin.ts";
 import { ScriptDetail } from "./script-detail.tsx";
 import { SessionComposerView } from "./session-composer.tsx";
 import { composedSessionParts } from "./session-parts.ts";
-import { SessionScreen } from "./session-view.tsx";
+import { SessionScreen, sessionRoute } from "./session-view.tsx";
+import { stepsRoute } from "./steps-route.ts";
+import { StepsView } from "./steps-view.tsx";
 import { type TranscriptParts, TranscriptView } from "./transcript-view.tsx";
 
 export default defineFacet((host, self) => {
@@ -58,13 +72,26 @@ export default defineFacet((host, self) => {
 		componentOf(SessionComposer, (props: SessionComposerProps) => <SessionComposerView {...props} models={models} />),
 		componentOf(Composer, MessageComposer),
 		componentOf(SenderLine, MessageSenderLine),
+		componentOf(AttachDrop, AttachDropZone),
 	]);
 	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, Detail: ScriptDetail });
+	self.contribute(SessionParts, [
+		sidePart({
+			token: StepsPane,
+			title: messages.message("stepsTitle"),
+			Icon: StepsIcon,
+			component: (props: SidePartProps<StepsSpot | undefined>) => <StepsView {...props} models={models} />,
+			route: stepsRoute,
+			opens: "open",
+		}),
+	]);
 	workspaceView(self, {
 		view: SessionView,
 		title: messages.message("sessionView"),
 		View: SessionScreen,
+		route: sessionRoute,
 		kinds: [SessionWorkspace],
 	});
 	self.contribute(Translations, messages.translations);
+	preferenceView(self, { preference: DetailLevel, title: messages.message("detail"), View: DetailPicker });
 });

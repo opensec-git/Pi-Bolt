@@ -219,14 +219,16 @@ export function isRgiEmoji(segment: string): boolean {
 }
 
 /**
- * Whether a UTF-16 unit always forms a grapheme cluster on its own: printable ASCII, Latin,
- * punctuation, arrows, box drawing, symbols, kana, CJK ideographs and fullwidth forms. These ranges
+ * Whether a UTF-16 unit always forms a grapheme cluster on its own: printable ASCII, Latin, Greek,
+ * Cyrillic, punctuation, arrows, box drawing, symbols, kana, CJK ideographs and fullwidth forms. These ranges
  * hold no combining marks, joiners, variation selectors, Hangul jamo or surrogates, so no Unicode
  * grapheme rule can join two of them.
  */
 function isStandaloneGraphemeUnit(code: number): boolean {
 	if (code >= 0x20 && code <= 0x7e) return true;
 	if (code >= 0xa0 && code <= 0x2ff) return code !== 0xad;
+	// Greek and Cyrillic, without the Cyrillic combining marks U+0483..U+0489.
+	if (code >= 0x370 && code <= 0x52f) return code < 0x483 || code > 0x489;
 	if (code >= 0x2010 && code <= 0x2bff) {
 		// Line and bidi controls, invisible operators and combining marks for symbols.
 		return (
@@ -453,11 +455,12 @@ export function visibleWidth(str: string): number {
 		return 0;
 	}
 
-	// Fast path: printable ASCII, tabs, and ANSI escape sequences. Styled lines take this path, so
-	// re-rendering after a theme change does not run grapheme segmentation on every line.
-	const asciiWidth = asciiVisibleWidth(str);
-	if (asciiWidth !== -1) {
-		return asciiWidth;
+	// Fast path: printable ASCII, characters that are a grapheme of their own (Latin, arrows, box drawing, block
+	// elements, CJK), tabs, and ANSI escape sequences. Framed and styled lines avoid grapheme segmentation even when
+	// the whole-line cache misses.
+	const simpleWidth = simpleVisibleWidth(str);
+	if (simpleWidth !== -1) {
+		return simpleWidth;
 	}
 
 	// The cache outlives a session. Budget its total string lengths so repeated
@@ -860,10 +863,11 @@ export function extractAnsiCode(str: string, pos: number): { code: string; lengt
 const ASCII_WIDTH_SPECIAL = /[^\x20-\x7e]/g;
 
 /**
- * Width of a string made of printable ASCII, tabs, and ANSI escape sequences, or -1 if it contains
- * something that needs grapheme segmentation. Matches `visibleWidth` for those strings without allocating.
+ * Width of a string made of printable ASCII, tabs, ANSI escape sequences and characters that are always a grapheme of
+ * their own (Latin, punctuation, arrows, box drawing, block elements, kana, CJK), or -1 if it contains something that
+ * needs grapheme segmentation. Matches `visibleWidth` for those strings without allocating.
  */
-function asciiVisibleWidth(str: string): number {
+function simpleVisibleWidth(str: string): number {
 	let width = 0;
 	let i = 0;
 	while (i < str.length) {
@@ -1435,6 +1439,7 @@ const INTERNED_LINES_KEPT = 1024;
 // Most padded rows fit in 256 UTF-16 code units. One synchronous cache insertion uses the scratch space at a time.
 const ROW_COPY_BYTES = 512;
 let rowCopyBuffer: Buffer | undefined;
+const NOT_LATIN1 = /[^\u0000-\u00ff]/;
 
 /**
  * The line drawn for `line` that is kept for lines of the same text: for the short lines many components draw alike (a
@@ -1448,15 +1453,21 @@ export function internLine(line: string): string {
 	if (internedLines.size >= INTERNED_LINES_KEPT) internedLines.clear();
 	// A short substring can share the entire tool output it came from. Keep a copy
 	// of its UTF-16 code units so the cache and its callers can release that output.
+	// A line of Latin-1 characters only is copied as Latin-1: one byte per character, where a
+	// copy through UTF-16 would keep it at two.
 	let owned: string;
 	if (typeof Buffer === "undefined") {
 		owned = line.split("").join("");
-	} else if (line.length <= ROW_COPY_BYTES / 2) {
-		rowCopyBuffer ??= Buffer.allocUnsafe(ROW_COPY_BYTES);
-		const length = rowCopyBuffer.write(line, 0, line.length * 2, "utf16le");
-		owned = rowCopyBuffer.toString("utf16le", 0, length);
 	} else {
-		owned = Buffer.from(line, "utf16le").toString("utf16le");
+		const encoding = NOT_LATIN1.test(line) ? "utf16le" : "latin1";
+		const bytes = encoding === "utf16le" ? line.length * 2 : line.length;
+		if (bytes <= ROW_COPY_BYTES) {
+			rowCopyBuffer ??= Buffer.allocUnsafe(ROW_COPY_BYTES);
+			const length = rowCopyBuffer.write(line, 0, bytes, encoding);
+			owned = rowCopyBuffer.toString(encoding, 0, length);
+		} else {
+			owned = Buffer.from(line, encoding).toString(encoding);
+		}
 	}
 	internedLines.set(owned, owned);
 	return owned;
@@ -2040,7 +2051,7 @@ export function truncateToWidth(
 	}
 
 	// Text of single-cell characters and escape sequences that fits is returned as it is, without segmenting it.
-	const simpleWidth = asciiVisibleWidth(text);
+	const simpleWidth = simpleVisibleWidth(text);
 	if (simpleWidth !== -1 && simpleWidth <= maxWidth) {
 		return pad ? text + " ".repeat(maxWidth - simpleWidth) : text;
 	}

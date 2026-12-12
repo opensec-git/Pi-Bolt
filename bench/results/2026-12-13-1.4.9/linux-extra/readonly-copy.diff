@@ -1,0 +1,6 @@
+diff -r /home/contactus_opensec_in/w142-bench149/ext/opensec-pi-todo/package.json /home/contactus_opensec_in/w142-bench149/ext/opensec-pi-todo-ro/package.json
+44c44,45
+<     ]
+---
+>     ],
+>     "messages": "read-only"

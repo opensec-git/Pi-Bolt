@@ -68,6 +68,7 @@ export const SETTINGS_DEFAULTS = {
 	cacheWarming: "streaming",
 	tuiMode: "fullscreen",
 	fullscreenExitOutput: "transcript",
+	fullscreenExitRows: 10_000,
 	fullscreenScrollbar: "auto",
 	fullscreenCopyOnSelect: true,
 	fullscreenWheelScrollLines: "auto",

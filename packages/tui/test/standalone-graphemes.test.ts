@@ -92,7 +92,10 @@ describe("standalone grapheme clusters", () => {
 
 	it("gives a run that needs Intl.Segmenter to it whole", () => {
 		// Measuring, truncating and wrapping split only runs of standalone characters themselves.
-		assert.strictEqual(standaloneClustersForTest("Привет — мир"), undefined);
+		assert.strictEqual(standaloneClustersForTest("नमस्ते — दुनिया"), undefined);
+		// Greek and Cyrillic stand alone (as upstream Pi 1.10.0 has it); their combining marks do not.
+		assert.deepStrictEqual(standaloneClustersForTest("Привет — мир"), [..."Привет — мир"]);
+		assert.strictEqual(standaloneClustersForTest("ж\u0483"), undefined);
 		assert.strictEqual(standaloneClustersForTest("a → e\u0301 b"), undefined);
 		assert.strictEqual(standaloneClustersForTest("x👍\u{1f3fd}"), undefined);
 		assert.deepStrictEqual(standaloneClustersForTest("⠋ café 日本 😀"), [..."⠋ café 日本 😀"]);

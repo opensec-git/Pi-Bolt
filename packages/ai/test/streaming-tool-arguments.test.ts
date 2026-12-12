@@ -10,7 +10,7 @@ import type { AssistantMessage, AssistantMessageEvent, Model, StreamOptions, Tra
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { StreamingJsonParser, ToolCallArgumentsStream } from "../src/utils/streaming-json.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
-import { allocatedBytes, collectGarbage } from "./memory-helpers.ts";
+import { allocatedBytes, collectUntilReleased } from "./memory-helpers.ts";
 
 // #9265: every provider re-parsed the accumulated tool-call arguments on each delta and kept the raw text on the
 // content block, where it reached partial messages, Durable commits and transcripts.
@@ -428,7 +428,7 @@ describe.each(PATHS)("$name tool-call argument streaming", (path) => {
 				if (call?.type === "toolCall") references.push(new WeakRef(call.arguments));
 			});
 		})();
-		await collectGarbage();
+		await collectUntilReleased(references);
 		expect(references.filter((reference) => reference.deref() !== undefined)).toHaveLength(0);
 	});
 });

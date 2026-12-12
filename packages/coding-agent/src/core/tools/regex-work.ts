@@ -20,7 +20,7 @@
  */
 
 /** One part of an expression. */
-type Term =
+export type Term =
 	| { kind: "char"; char: string }
 	| { kind: "set"; source: string }
 	| { kind: "assert" }
@@ -484,7 +484,7 @@ const escapeChar = (char: string) => (/[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${c
  * a `{` that is not a count is a character). Undefined for what the bound does not follow (an inline flag group): the
  * expression is then never within the budget.
  */
-function parse(source: string): Term[][] | undefined {
+export function parse(source: string): Term[][] | undefined {
 	const parser = { source, at: 0, namedGroups: /\(\?<[^=!]/.test(source) };
 	try {
 		const alternatives = parseAlternatives(parser);

@@ -1,0 +1,2 @@
+PASS final, fullscreen: 11 screens the same
+PASS final, regular: 9 screens the same

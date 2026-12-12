@@ -14,12 +14,12 @@ import {
 	PiSettings,
 	pageHold,
 	pluginTitle,
-	preferenceView,
 	useMe,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
+import { preferenceView } from "@earendil-works/p4/v1/web/preferences";
 import { AccountPart } from "./account-menu.tsx";
-import { AppSwitcherPart } from "./app-switcher.tsx";
+import { PlacedSwitcher } from "./app-switcher.tsx";
 import { AppTilesPart } from "./app-tiles.tsx";
 import { ChromeMenuPart } from "./chrome-menu.tsx";
 import { Account, AppSwitcher, AppTiles, ChromeMenu, PersonInitial, PluginsPage, TopBarSlot } from "./contract.web.ts";
@@ -32,6 +32,7 @@ import { chromePlugin } from "./plugin.ts";
 import { OwnerPluginsHold } from "./plugins-chip.tsx";
 import { PluginsPage as PluginsPagePart, PluginsSettingRow } from "./plugins-page.tsx";
 import { Theme } from "./preferences.ts";
+import { TextSizeHold } from "./text-size.tsx";
 import { AppearanceHold, ThemePicker } from "./theme.tsx";
 import { TopBarSlotPart } from "./top-bar-slot.tsx";
 
@@ -39,7 +40,7 @@ export default defineFacet((_host, self) => {
 	pluginTitle(self, { plugin: chromePlugin.name, title: messages.message("plugin"), Icon: MenuIcon });
 	self.contribute(PageRoot, Frame);
 	self.contribute(Components, [
-		componentOf(AppSwitcher, AppSwitcherPart),
+		componentOf(AppSwitcher, PlacedSwitcher),
 		componentOf(TopBarSlot, TopBarSlotPart),
 		componentOf(AppTiles, AppTilesPart),
 		componentOf(ChromeMenu, ChromeMenuPart),
@@ -53,6 +54,7 @@ export default defineFacet((_host, self) => {
 	pageHold(self, PiHold);
 	pageHold(self, OwnerPluginsHold);
 	pageHold(self, AppearanceHold);
+	pageHold(self, TextSizeHold);
 	preferenceView(self, { preference: Theme, title: messages.message("theme"), View: ThemePicker });
 	preferenceView(self, { preference: Language, title: messages.message("language"), View: LanguagePicker });
 });

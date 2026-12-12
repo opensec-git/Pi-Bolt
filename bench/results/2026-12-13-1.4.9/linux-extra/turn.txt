@@ -1,0 +1,72 @@
+1.0.0    rpc         1000 turns    8.8 MB: cpu   14.58 ms/turn  sys   3.50 ms/turn  threads HTTP Client=3.0 HeapHelper=1.0 main=9.5 mi-scavenger=0.5
+1.4.1    rpc         1000 turns    8.8 MB: cpu   11.21 ms/turn  sys   2.50 ms/turn  threads HTTP Client=2.5 main=7.5
+1.4.9    rpc         1000 turns    8.8 MB: cpu    9.11 ms/turn  sys   3.00 ms/turn  threads HTTP Client=3.5 HeapHelper=0.5 main=5.5
+1.0.0    tui         1000 turns    8.8 MB: cpu   24.84 ms/turn  sys   4.50 ms/turn  frames 91  quit 10.3 ms cpu  threads HTTP Client=3.5 HeapHelper=2.5 JSCWarmUp=0.5 main=17.0 mi-scavenger=1.5
+1.4.1    tui         1000 turns    8.8 MB: cpu   14.87 ms/turn  sys   3.00 ms/turn  frames 92  quit 10.8 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=10.0
+1.4.9    tui         1000 turns    8.8 MB: cpu   12.24 ms/turn  sys   3.00 ms/turn  frames 91  quit 8.1 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=8.5 mi-scavenger=0.5
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   19.85 ms/turn  sys   3.50 ms/turn  frames 94  quit 71.5 ms cpu  threads HTTP Client=3.0 HeapHelper=1.0 JSCWarmUp=0.5 main=14.5 mi-scavenger=1.0
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   15.10 ms/turn  sys   2.50 ms/turn  frames 94  quit 54.1 ms cpu  threads HTTP Client=2.5 HeapHelper=0.5 main=11.0 mi-scavenger=0.5
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   13.04 ms/turn  sys   3.00 ms/turn  frames 94  quit 43.2 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=9.5
+1.0.0    rpc         4000 turns   35.3 MB: cpu   31.96 ms/turn  sys   8.00 ms/turn  threads HTTP Client=7.0 HeapHelper=1.5 JSCWarmUp=1.0 main=19.0 mi-scavenger=1.5
+1.4.1    rpc         4000 turns   35.3 MB: cpu   21.28 ms/turn  sys   6.50 ms/turn  threads HTTP Client=7.5 HeapHelper=0.5 JSCWarmUp=0.5 main=12.0 mi-scavenger=0.5
+1.4.9    rpc         4000 turns   35.3 MB: cpu   15.83 ms/turn  sys   6.50 ms/turn  threads HTTP Client=8.0 main=7.0 mi-scavenger=0.5
+1.0.0    tui         4000 turns   35.3 MB: cpu   60.78 ms/turn  sys  18.00 ms/turn  frames 96  quit 30.4 ms cpu  threads HTTP Client=8.0 HeapHelper=7.0 JSCWarmUp=0.5 main=36.5 mi-scavenger=4.0
+1.4.1    tui         4000 turns   35.3 MB: cpu   26.24 ms/turn  sys   7.50 ms/turn  frames 95  quit 29.0 ms cpu  threads HTTP Client=8.5 HeapHelper=0.5 main=17.0
+1.4.9    tui         4000 turns   35.3 MB: cpu   19.89 ms/turn  sys   6.00 ms/turn  frames 95  quit 18.2 ms cpu  threads HTTP Client=8.0 main=10.5 mi-scavenger=0.5
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   38.65 ms/turn  sys   8.50 ms/turn  frames 99  quit 273.8 ms cpu  threads HTTP Client=8.0 HeapHelper=1.0 JSCWarmUp=2.0 main=26.5 mi-scavenger=1.5
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   26.23 ms/turn  sys   6.50 ms/turn  frames 96  quit 233.6 ms cpu  threads HTTP Client=7.5 HeapHelper=0.5 JSCWarmUp=0.5 main=16.5
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   18.70 ms/turn  sys   6.00 ms/turn  frames 96  quit 67.6 ms cpu  threads HTTP Client=7.0 main=11.0 mi-scavenger=0.5
+1.4.9    rpc         1000 turns    8.8 MB: cpu    9.21 ms/turn  sys   3.00 ms/turn  threads HTTP Client=2.5 HeapHelper=0.5 main=5.5
+1.4.1    rpc         1000 turns    8.8 MB: cpu   11.28 ms/turn  sys   2.50 ms/turn  threads HTTP Client=4.0 HeapHelper=0.5 main=7.0
+1.0.0    rpc         1000 turns    8.8 MB: cpu   13.78 ms/turn  sys   3.00 ms/turn  threads HTTP Client=2.5 HeapHelper=0.5 main=9.0 mi-scavenger=0.5
+1.4.9    tui         1000 turns    8.8 MB: cpu   12.38 ms/turn  sys   3.00 ms/turn  frames 91  quit 7.9 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=8.5 mi-scavenger=0.5
+1.4.1    tui         1000 turns    8.8 MB: cpu   14.21 ms/turn  sys   3.00 ms/turn  frames 92  quit 10.6 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=10.5 mi-scavenger=0.5
+1.0.0    tui         1000 turns    8.8 MB: cpu   21.84 ms/turn  sys   5.00 ms/turn  frames 92  quit 12.4 ms cpu  threads HTTP Client=3.0 HeapHelper=1.5 JSCWarmUp=0.5 main=17.0 mi-scavenger=1.0
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   13.21 ms/turn  sys   3.00 ms/turn  frames 94  quit 45.1 ms cpu  threads HTTP Client=3.0 main=9.0 mi-scavenger=0.5
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   14.91 ms/turn  sys   2.50 ms/turn  frames 94  quit 56.5 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=11.0 mi-scavenger=0.5
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   20.24 ms/turn  sys   3.00 ms/turn  frames 94  quit 70.6 ms cpu  threads HTTP Client=3.0 HeapHelper=1.5 JSCWarmUp=0.5 main=15.5 mi-scavenger=1.0
+1.4.9    rpc         4000 turns   35.3 MB: cpu   14.57 ms/turn  sys   5.50 ms/turn  threads HTTP Client=6.5 main=7.0 mi-scavenger=0.5
+1.4.1    rpc         4000 turns   35.3 MB: cpu   20.92 ms/turn  sys   6.00 ms/turn  threads HTTP Client=7.0 HeapHelper=1.0 main=13.0 mi-scavenger=0.5
+1.0.0    rpc         4000 turns   35.3 MB: cpu   33.76 ms/turn  sys   9.00 ms/turn  threads HTTP Client=8.0 HeapHelper=2.5 JSCWarmUp=0.5 main=20.0 mi-scavenger=1.0
+1.4.9    tui         4000 turns   35.3 MB: cpu   20.96 ms/turn  sys   6.50 ms/turn  frames 95  quit 16.9 ms cpu  threads HTTP Client=7.5 HeapHelper=0.5 main=11.0 mi-scavenger=0.5
+1.4.1    tui         4000 turns   35.3 MB: cpu   25.99 ms/turn  sys   5.50 ms/turn  frames 94  quit 27.8 ms cpu  threads HTTP Client=7.0 HeapHelper=0.5 main=17.0 mi-scavenger=0.5
+1.0.0    tui         4000 turns   35.3 MB: cpu   62.10 ms/turn  sys  16.00 ms/turn  frames 96  quit 30.2 ms cpu  threads HTTP Client=8.0 HeapHelper=8.0 JSCWarmUp=0.5 main=38.5 mi-scavenger=4.0
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   19.94 ms/turn  sys   6.00 ms/turn  frames 96  quit 64.3 ms cpu  threads HTTP Client=8.0 main=11.0 mi-scavenger=0.5
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   25.71 ms/turn  sys   7.00 ms/turn  frames 96  quit 226.7 ms cpu  threads HTTP Client=7.5 main=16.5 mi-scavenger=0.5
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   37.96 ms/turn  sys   9.00 ms/turn  frames 99  quit 269.0 ms cpu  threads HTTP Client=7.5 HeapHelper=0.5 JSCWarmUp=1.5 main=26.5 mi-scavenger=1.5
+1.4.1    rpc         1000 turns    8.8 MB: cpu   10.94 ms/turn  sys   3.00 ms/turn  threads HTTP Client=3.0 main=7.5
+1.4.9    rpc         1000 turns    8.8 MB: cpu    9.82 ms/turn  sys   2.50 ms/turn  threads HTTP Client=3.0 HeapHelper=0.5 main=6.0
+1.0.0    rpc         1000 turns    8.8 MB: cpu   14.55 ms/turn  sys   3.00 ms/turn  threads HTTP Client=2.5 HeapHelper=0.5 main=9.5 mi-scavenger=0.5
+1.4.1    tui         1000 turns    8.8 MB: cpu   14.55 ms/turn  sys   2.00 ms/turn  frames 91  quit 10.2 ms cpu  threads HTTP Client=2.0 HeapHelper=0.5 main=10.0
+1.4.9    tui         1000 turns    8.8 MB: cpu   12.33 ms/turn  sys   2.00 ms/turn  frames 92  quit 7.4 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=9.0 mi-scavenger=0.5
+1.0.0    tui         1000 turns    8.8 MB: cpu   25.25 ms/turn  sys   4.50 ms/turn  frames 91  quit 11.1 ms cpu  threads HTTP Client=3.0 HeapHelper=2.5 JSCWarmUp=0.5 main=16.0 mi-scavenger=1.0
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   14.76 ms/turn  sys   2.50 ms/turn  frames 94  quit 52.4 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=11.0 mi-scavenger=0.5
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   12.90 ms/turn  sys   2.50 ms/turn  frames 94  quit 45.0 ms cpu  threads HTTP Client=3.0 main=9.0 mi-scavenger=0.5
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   20.74 ms/turn  sys   2.50 ms/turn  frames 94  quit 70.0 ms cpu  threads HTTP Client=2.5 HeapHelper=1.5 JSCWarmUp=0.5 main=15.0 mi-scavenger=1.0
+1.4.1    rpc         4000 turns   35.3 MB: cpu   21.56 ms/turn  sys   6.50 ms/turn  threads HTTP Client=7.5 JSCWarmUp=0.5 main=12.5 mi-scavenger=1.0
+1.4.9    rpc         4000 turns   35.3 MB: cpu   15.67 ms/turn  sys   6.50 ms/turn  threads HTTP Client=7.5 main=7.5 mi-scavenger=1.0
+1.0.0    rpc         4000 turns   35.3 MB: cpu   32.56 ms/turn  sys   8.00 ms/turn  threads HTTP Client=8.0 HeapHelper=2.0 JSCWarmUp=1.0 main=19.5 mi-scavenger=1.0
+1.4.1    tui         4000 turns   35.3 MB: cpu   26.65 ms/turn  sys   7.00 ms/turn  frames 94  quit 28.7 ms cpu  threads HTTP Client=8.0 HeapHelper=0.5 main=17.0 mi-scavenger=0.5
+1.4.9    tui         4000 turns   35.3 MB: cpu   19.53 ms/turn  sys   5.50 ms/turn  frames 95  quit 18.0 ms cpu  threads HTTP Client=7.0 HeapHelper=0.5 main=11.0 mi-scavenger=0.5
+1.0.0    tui         4000 turns   35.3 MB: cpu   51.63 ms/turn  sys  15.00 ms/turn  frames 95  quit 27.8 ms cpu  threads HTTP Client=8.0 HeapHelper=2.0 JSCWarmUp=1.0 main=36.5 mi-scavenger=3.5
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   25.26 ms/turn  sys   6.50 ms/turn  frames 96  quit 224.3 ms cpu  threads HTTP Client=7.5 HeapHelper=0.5 JSCWarmUp=0.5 main=16.5
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   20.11 ms/turn  sys   6.00 ms/turn  frames 95  quit 64.3 ms cpu  threads HTTP Client=7.5 HeapHelper=0.5 main=11.0 mi-scavenger=1.0
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   43.67 ms/turn  sys   7.50 ms/turn  frames 99  quit 278.4 ms cpu  threads HTTP Client=8.0 HeapHelper=2.0 JSCWarmUp=0.5 main=31.0 mi-scavenger=1.0
+1.0.0    rpc         1000 turns    8.8 MB: cpu   15.03 ms/turn  sys   3.50 ms/turn  threads HTTP Client=3.5 HeapHelper=0.5 JSCWarmUp=0.5 main=9.0 mi-scavenger=0.5
+1.4.9    rpc         1000 turns    8.8 MB: cpu    9.81 ms/turn  sys   3.50 ms/turn  threads HTTP Client=3.5 HeapHelper=0.5 main=6.0
+1.4.1    rpc         1000 turns    8.8 MB: cpu   11.52 ms/turn  sys   2.50 ms/turn  threads HTTP Client=3.0 main=7.5
+1.0.0    tui         1000 turns    8.8 MB: cpu   21.98 ms/turn  sys   4.50 ms/turn  frames 91  quit 9.6 ms cpu  threads HTTP Client=3.0 HeapHelper=1.5 JSCWarmUp=0.5 main=16.5 mi-scavenger=0.5
+1.4.9    tui         1000 turns    8.8 MB: cpu   12.68 ms/turn  sys   3.50 ms/turn  frames 91  quit 6.7 ms cpu  threads HTTP Client=3.0 main=8.0 mi-scavenger=0.5
+1.4.1    tui         1000 turns    8.8 MB: cpu   14.26 ms/turn  sys   3.00 ms/turn  frames 91  quit 10.2 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=10.5
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   18.92 ms/turn  sys   3.00 ms/turn  frames 94  quit 72.8 ms cpu  threads HTTP Client=3.0 HeapHelper=1.0 main=15.0 mi-scavenger=0.5
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   12.42 ms/turn  sys   2.50 ms/turn  frames 94  quit 41.9 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=9.0 mi-scavenger=0.5
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   14.67 ms/turn  sys   2.00 ms/turn  frames 94  quit 57.0 ms cpu  threads HTTP Client=3.0 HeapHelper=0.5 main=10.5 mi-scavenger=0.5
+1.0.0    rpc         4000 turns   35.3 MB: cpu   30.81 ms/turn  sys   8.00 ms/turn  threads HTTP Client=8.0 HeapHelper=1.0 JSCWarmUp=1.0 main=19.0 mi-scavenger=1.0
+1.4.9    rpc         4000 turns   35.3 MB: cpu   16.89 ms/turn  sys   6.50 ms/turn  threads HTTP Client=7.5 HeapHelper=1.0 main=7.5 mi-scavenger=0.5
+1.4.1    rpc         4000 turns   35.3 MB: cpu   21.52 ms/turn  sys   6.50 ms/turn  threads HTTP Client=8.0 HeapHelper=1.0 JSCWarmUp=0.5 main=12.0 mi-scavenger=0.5
+1.0.0    tui         4000 turns   35.3 MB: cpu   52.90 ms/turn  sys  14.50 ms/turn  frames 96  quit 28.8 ms cpu  threads HTTP Client=8.5 HeapHelper=2.0 JSCWarmUp=0.5 main=36.5 mi-scavenger=3.0
+1.4.9    tui         4000 turns   35.3 MB: cpu   19.28 ms/turn  sys   6.50 ms/turn  frames 95  quit 17.4 ms cpu  threads HTTP Client=8.0 HeapHelper=0.5 main=10.5 mi-scavenger=0.5
+1.4.1    tui         4000 turns   35.3 MB: cpu   25.99 ms/turn  sys   6.50 ms/turn  frames 95  quit 27.6 ms cpu  threads HTTP Client=7.5 main=17.0 mi-scavenger=1.0
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   39.81 ms/turn  sys   9.00 ms/turn  frames 99  quit 268.6 ms cpu  threads HTTP Client=8.0 HeapHelper=3.0 JSCWarmUp=1.0 main=27.5 mi-scavenger=1.5
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   19.06 ms/turn  sys   5.50 ms/turn  frames 96  quit 65.5 ms cpu  threads HTTP Client=7.0 main=11.0 mi-scavenger=1.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   25.76 ms/turn  sys   7.00 ms/turn  frames 97  quit 219.8 ms cpu  threads HTTP Client=8.5 HeapHelper=0.5 main=16.5 mi-scavenger=0.5

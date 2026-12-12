@@ -1,0 +1,6 @@
+diff -r /private/tmp/claude-501/b149/trees/ext/opensec-pi-todo/package.json /private/tmp/claude-501/b149/trees/ext/opensec-pi-todo-ro/package.json
+44c44,45
+<     ]
+---
+>     ],
+>     "messages": "read-only"

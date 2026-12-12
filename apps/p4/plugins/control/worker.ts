@@ -19,14 +19,8 @@ import {
 	sleep,
 	union,
 } from "@earendil-works/p4/v1";
-import {
-	answered,
-	chord,
-	defineExtension,
-	defineTool,
-	HarnessPlugins,
-	WorkerRuntime,
-} from "@earendil-works/p4/v1/worker";
+import { chord, defineExtension, WorkerRuntime } from "@earendil-works/p4/v1/worker";
+import { answered, defineTool, HarnessPlugins } from "@earendil-works/p4/v1/worker/harness";
 import { type AgentApplied, AgentPlugins, APPLIED } from "./agent-contract.ts";
 import { applyAnswer } from "./answer.ts";
 import { controlPlugin } from "./plugin.ts";
@@ -131,6 +125,8 @@ function restartTool(session: SessionId) {
 			"(`p4 start`): refused otherwise, with why. Needs Work on This device.",
 		parameters: obj({}),
 		structuredOutputSchema: obj({ restarted: lit(true) }),
+		// The main agent's (the session's top-level conversations'): a subagent restarts no server.
+		scope: "main",
 		replay: "safe",
 		execute: async (_args, api, context) => {
 			const restarted = await chord(async (ctx) => {

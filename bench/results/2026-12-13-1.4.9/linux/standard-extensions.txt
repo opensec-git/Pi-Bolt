@@ -1,0 +1,108 @@
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.0.0                                7               7              48               4
+  1.4.1                         5 (-28%)        5 (-32%)       41 (-15%)        2 (-49%)
+  1.4.9                         5 (-30%)        4 (-34%)       42 (-13%)        2 (-62%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.0.0                               83              91             145              40
+  1.4.1                        64 (-23%)       68 (-25%)      116 (-20%)       28 (-30%)
+  1.4.9                        52 (-38%)       55 (-39%)      118 (-19%)       28 (-31%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.0.0                               58             173             491             177             159              52
+  1.4.1                        43 (-26%)      117 (-33%)      419 (-15%)      142 (-20%)      129 (-19%)       38 (-26%)
+  1.4.9                        31 (-46%)      114 (-34%)      353 (-28%)      126 (-29%)      133 (-16%)       38 (-26%)
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.1                         5 (-30%)        4 (-34%)       41 (-15%)        2 (-61%)
+  1.4.9                         4 (-31%)        4 (-36%)       42 (-13%)        2 (-61%)
+  1.0.0                                7               7              48               4
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.1                        64 (-24%)       68 (-26%)      116 (-20%)       28 (-30%)
+  1.4.9                        50 (-40%)       54 (-41%)      118 (-19%)       28 (-31%)
+  1.0.0                               84              92             145              40
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.1                        42 (-30%)      115 (-34%)      418 (-15%)      141 (-20%)      129 (-10%)       39 (-26%)
+  1.4.9                        32 (-47%)      113 (-35%)      353 (-29%)      127 (-28%)       131 (-9%)       38 (-27%)
+  1.0.0                               60             173             494             177             143              52
+startup: round 1/6
+startup: round 2/6
+startup: round 3/6
+startup: round 4/6
+startup: round 5/6
+startup: round 6/6
+headless: round 1/6
+headless: round 2/6
+headless: round 3/6
+headless: round 4/6
+headless: round 5/6
+headless: round 6/6
+interactive: round 1/6
+interactive: round 2/6
+interactive: round 3/6
+interactive: round 4/6
+interactive: round 5/6
+interactive: round 6/6
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.9                         4 (-46%)        4 (-50%)       42 (-13%)        2 (-46%)
+  1.0.0                                7               7              48               4
+  1.4.1                         4 (-40%)        4 (-45%)       41 (-14%)        2 (-45%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.9                        51 (-38%)       55 (-39%)      118 (-19%)       28 (-31%)
+  1.0.0                               82              90             146              40
+  1.4.1                        63 (-23%)       68 (-24%)      116 (-20%)       28 (-29%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  1.4.9                        31 (-46%)      114 (-35%)      353 (-28%)      127 (-28%)      133 (-16%)       38 (-25%)
+  1.0.0                               58             174             491             177             158              51
+  1.4.1                        43 (-26%)      115 (-34%)      417 (-15%)      141 (-20%)      129 (-19%)       38 (-25%)

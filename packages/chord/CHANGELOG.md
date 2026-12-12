@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.10.0] - 2026-12-11
+
+### Breaking Changes
+
+- A build refuses another path of a host package's package than the kind lists (`react-dom/client` where `react-dom` is a host package, `@base-ui/react/menu` beside `@base-ui/react/accordion`), from the plugin's files and from its packages alike: bundled, it was a second copy beside the host's, with its own React contexts and module state. The error names the paths the app shares; the app adds another to a kind's host packages ([ERNDL-1704 Plugins' public API: list everything p4 exports in /v1*, trim what shouldn't be public](https://linear.app/earendil/issue/ERNDL-1704)).
+
+### Added
+
+- Files an app's API publishes (`AppApi.files`: the API package's directory, its own modules, the build's conditions): an import of a subpath of a listed API version that is none of its modules (`@acme/app/v3/notes`, `@acme/app/v3/web/notes`) resolves from the API package through its `package.json` `exports` and is inlined as a copy, recorded in `copied` and `inputs` like a file of the plugin's root, so an edit of it rebuilds every importer, a plugin of another root or a single-file plugin too (the copied files' own relative imports are the API's). The version rules hold for it (one version per facet); a module of the API another kind hosts is still refused ([ERNDL-1704 Plugins' public API: list everything p4 exports in /v1*, trim what shouldn't be public](https://linear.app/earendil/issue/ERNDL-1704)).
+
+## [1.9.1] - 2026-12-10
+
+### Breaking Changes
+
+- A page's base bundle is an ES module: `pageScripts` writes `<script type="module" src="…/base.<hash>.js">` (after the deferred plugins' script, which still runs first) and `PageAssets` has `preload`, the shared chunks the script imports, written as `<link rel="modulepreload">`. An app writing its own tags loads `script` as a module and preloads `preload`; a static page built offline loads its one script as a module. A fully dynamic `import(x)` anywhere a page's base bundles, in a package it imports too, and a literal `import()` of a file that does not resolve (also one whose failure the code catches) are now build errors naming their file and line (both built before, left as runtime imports).
+
+### Added
+
+- Lazy page modules: a literal `import("…")` in a page's base code is a chunk of its own under `/_chord/web/lazy/`, named by its content and served forever, fetched at the first call and sharing the script's modules (one React), allowed by the page's CSP; its CSS is in the base's stylesheet, and its inputs are in `BaseInputs`, so an edit answers restart needed. A template or conditional target is bundled as every file it matches, each an input (a file added later needs a restart). A module that needs another's side effect imports it itself: esbuild runs shared modules before the script's own code. A failed chunk load stays failed in that page until a reload. The script is a module of its own importing the app's entry, which runs also under `"sideEffects": false`; a chunk importing the entry back imports a chunk of its code. Plugins still have no `import()`, and a terminal's base inlines it (`BaseBundle.preload`, the route `GET /_chord/web/lazy/:file`).
+
 ## [1.9.0] - 2026-12-09
 
 ### Breaking Changes

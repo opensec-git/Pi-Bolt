@@ -41,14 +41,12 @@
 		0268528A642DA14C7C2404B5 = {isa = XCConfigurationList; buildConfigurations = (52FBD80C3C6225099C7C8153, 311CD7BB5082F3ED05A24535); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		52FBD80C3C6225099C7C8153 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 41E3CAB06BF4EFC5876B4E78 /* Shared.xcconfig */;
 			buildSettings = {
 			};
 			name = Debug;
 		};
 		311CD7BB5082F3ED05A24535 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 41E3CAB06BF4EFC5876B4E78 /* Shared.xcconfig */;
 			buildSettings = {
 			};
 			name = Release;
@@ -66,7 +64,9 @@
 			);
 			sourceTree = "<group>";
 		};
-		9BE6D41EC2D8F829FC868527 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+		9BE6D41EC2D8F829FC868527 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (C41F2A9E7B5D3E8061A4F2D7 /* Not in the Pi target */); path = App; sourceTree = "<group>"; };
+		// App/Info.plist is merged into the app's Info.plist (INFOPLIST_FILE), not copied as a resource.
+		C41F2A9E7B5D3E8061A4F2D7 /* Not in the Pi target */ = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (Info.plist); target = 275A2BA0B763AC5A8BBDAB20 /* Pi */; };
 		15E745DD5FB653C63853F0A4 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
 		6842EC9855135FDFD673EE72 /* PiKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = PiKit; sourceTree = "<group>"; };
 		6A7763F5ED0D0099675F09D5 /* Config */ = {

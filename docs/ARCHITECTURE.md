@@ -53,7 +53,7 @@ declines the native image. Windows keeps its fallback data in the graph because 
 
 The steps are:
 
-1. **Bundle.** Bun resolves Pi's module graph from `dist/bun/cli.js` and its two worker entries, and transpiles and links it.
+1. **Bundle.** Bun resolves Pi's module graph from `dist/bun/cli.js` and its worker entries (image resizing, search, codemode), and transpiles and links it.
 2. **Bytecode.** Every module and function is compiled to JavaScriptCore bytecode, and the module graph is prelinked.
 3. **Evaluate into a heap.** Pi's modules are loaded and evaluated in a VM whose heap is laid out for snapshotting. The result is
    serialized, with every pointer relocatable to a fixed address: the static heap.
@@ -83,7 +83,8 @@ it can prove:
 - **Stubs**: shared machine-code routines for the generic paths (property access with inline caches, calls, arithmetic on
   unknown types). They keep the code compact, so a slow path costs a call, not code in every function.
 - **Inline caches** for property access, filled in at run time, with a polymorphic inline check where it pays off.
-- **Intrinsics** for hot built-ins: `Math.*`, `charCodeAt`, `push`/`pop`, and `Map`/`Set` `get`/`has`/`set`/`add`.
+- **Intrinsics** for hot built-ins: `Math.*`, `charCodeAt`, `codePointAt`, `push`/`pop`, and `Map`/`Set` `get`/`has`/`set`/`add`.
+  A RegExp object's `lastIndex` is read and written as the object's own field.
 - **Inlining** of known small functions across the program: function declarations, functions held in module constants that
   are never reassigned, and methods whose name the program defines exactly once. A call through a constant checks that it has
   been initialized, and throws as it would if not. A method call checks that the callee is the function it was taken for, and
@@ -92,12 +93,17 @@ it can prove:
   original methods are frozen when the program starts (`useImmutableIntrinsics`), which is what makes `[].map` knowable.
 - **Loop splitting**: a loop gets a fast copy without slow paths, which falls back to a generic copy at the first failed check.
   This applies to loops without real calls, and to loops whose calls are to built-ins or known module functions, or that
-  index arrays. String scanning and number crunching run several times faster this way.
+  index arrays. String scanning and number crunching run several times faster this way. A loop counter's bound and start that
+  the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`) are checked once, ahead of the fast copy, to be
+  int32s, so that the counter is one too. A string's character by index (`s[i]`) is read in the fast copy, as the VM's
+  single-character string.
 - **Number encoding**: a number the compiler holds as a double is boxed as an int32 whenever it is one, as JavaScriptCore's
   `jsNumber()` does. Every fast path downstream (indexing, `charCodeAt`, compares, inline caches) is for int32s, so a counter
   boxed as a double would miss them all.
 - **Regular expressions**: compiled by Yarr, JavaScriptCore's regular-expression compiler, into the same image. This covers
-  literals, plus patterns the training profile recorded being built at run time.
+  literals, plus patterns the training profile recorded being built at run time. A pattern the image has no code for (one
+  made from a string at run time, such as the grep tool's) runs in Yarr's interpreter, which skips the positions where the
+  character cannot start a match.
 
 ## Launch
 

@@ -11,31 +11,32 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
+	INVITE_PATH,
+	type Party,
 	type PersonId,
 	partyKey,
-	type Reference,
+	type Source,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { INVITE_PATH, ThingsStore } from "../../things/contract.server.ts";
-import type { Party, Source } from "../../things/contract.ts";
+import { ids, type TestThings, thingsStore } from "@earendil-works/p4/v1/testing";
+import { TestArea } from "../../../test/things/kinds.ts";
 import { SignIns } from "../contract.server.ts";
 import { request, SIGN_IN, type SignInWorld, signInWorld } from "./support.ts";
 
 const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: SignInWorld;
-let store: Reference<typeof ThingsStore>;
+let store: TestThings;
 let family: WorkspaceId;
 let pi: WorkspaceId;
 let anna: PersonId;
 
 beforeEach(async () => {
 	w = await signInWorld(context);
-	store = await w.host.get(ThingsStore, {}, context);
-	pi = (await store.workspaces.children.page({ parent: ids.workspace("") }, 1, context)).items[0]!.workspace;
+	store = await thingsStore(w.host, context);
+	pi = store.pi;
 	family = await store.makeWorkspace(
-		{ kind: ids.kind("pi.things.plain"), workspace: pi, name: "Family", input: {}, by: BY },
+		{ kind: TestArea.name, workspace: pi, name: "Family", input: {}, by: BY },
 		context,
 	);
 	anna = await store.createPerson({ name: "Anna", madeBy: BY }, context);
@@ -88,7 +89,7 @@ describe("the invite link's page", () => {
 	it("has the name form and links the page's stylesheets and its own, served beside it", async () => {
 		const html = await (await w.fetch(request(INVITE_PATH))).text();
 		assert.ok(html.includes("<form id=join hidden>") && html.includes("Your name"));
-		for (const href of ["/tokens.css", "/fonts/inter/index.css", "link.css"]) {
+		for (const href of ["/tokens.css", "/fonts/elanor/niphra-sans.css", "link.css"]) {
 			assert.ok(html.includes(`<link rel="stylesheet" href="${href}">`), href);
 		}
 		const sheet = await w.fetch(request(`${INVITE_PATH}link.css`));
@@ -401,7 +402,7 @@ describe("a link to one thing", () => {
 		assert.equal(await opened(link), `/w/${pi}/${family}/t/${plan}`);
 		// Made from a workspace below the thing's home: it opens at the home all the same.
 		const kids = await store.makeWorkspace(
-			{ kind: ids.kind("pi.things.plain"), workspace: family, name: "Kids", input: {}, by: BY },
+			{ kind: TestArea.name, workspace: family, name: "Kids", input: {}, by: BY },
 			context,
 		);
 		const below = await store.createInvite({ workspace: kids, target: plan, role: "viewer", uses: 3, by }, context);

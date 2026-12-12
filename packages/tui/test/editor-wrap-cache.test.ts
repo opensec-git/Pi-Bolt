@@ -85,6 +85,53 @@ describe("Editor wrap cache", () => {
 		editor.setText(text);
 		assert.deepStrictEqual(editor.render(21), freshRender(text, 21));
 	});
+
+	it("moves the cursor and reaches history at the first and last visual lines as a fresh editor does", () => {
+		// Wrapped and unwrapped lines, the first and last ones wrapped; each step is checked against an editor that
+		// lays the same text out for the first time (no cached line layouts).
+		const text = [`${LONG} first`, "short", "", `${LONG} middle`, "x", `${LONG} last`].join("\n");
+		const start = (editor: Editor) => {
+			editor.addToHistory("an earlier prompt");
+			editor.setText(text);
+			editor.render(30);
+		};
+		const keys = ["\x1b[A", "\x1b[A", "q", ...Array<string>(30).fill("\x1b[A"), ...Array<string>(30).fill("\x1b[B")];
+		const editor = createEditorWith(start);
+		let reachedHistory = false;
+		for (let n = 0; n < keys.length; n++) {
+			editor.handleInput(keys[n]!);
+			const reference = createEditorWith(start);
+			for (const key of keys.slice(0, n + 1)) reference.handleInput(key);
+			assert.deepStrictEqual(editor.getCursor(), reference.getCursor(), `after ${n + 1} keys`);
+			assert.strictEqual(editor.getText(), reference.getText(), `after ${n + 1} keys`);
+			assert.deepStrictEqual(editor.render(30), reference.render(30), `after ${n + 1} keys`);
+			reachedHistory ||= editor.getText() === "an earlier prompt";
+		}
+		// Up from the first visual line of the first line went to the history entry, and down from its last visual line
+		// came back to what was typed.
+		assert.ok(reachedHistory);
+		assert.ok(editor.getText().includes("q"));
+	});
+
+	it("moves down through a wrapped last line, then to its end", () => {
+		const editor = createEditor();
+		const text = ["one", `${LONG} and the end`].join("\n");
+		editor.setText(text);
+		editor.render(30);
+		// To the start of the text, then down visual line by visual line.
+		for (let i = 0; i < 10; i++) editor.handleInput("\x1b[A");
+		const reference = createEditor();
+		reference.setText(text);
+		reference.render(30);
+		for (let i = 0; i < 10; i++) reference.handleInput("\x1b[A");
+		for (let i = 0; i < 8; i++) {
+			editor.handleInput("\x1b[B");
+			reference.handleInput("\x1b[B");
+			assert.deepStrictEqual(editor.getCursor(), reference.getCursor(), `down ${i + 1}`);
+		}
+		const last = text.split("\n")[1]!;
+		assert.deepStrictEqual(editor.getCursor(), { line: 1, col: last.length });
+	});
 });
 
 function createEditorWith(type: (editor: Editor) => void): Editor {

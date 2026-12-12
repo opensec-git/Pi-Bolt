@@ -1,0 +1,18 @@
+date: 2026-12-12T21:01:16Z
+host: Darwin 27.2.0 arm64
+cpu: Apple M5, 10 cores, 16 GB
+power: AC Power
+load: 5.00 8.13 13.80
+build 1.0.0: /private/tmp/claude-501/b149/100/pi-bolt-darwin-arm64/pi
+  version: 1.4.0 (Pi-Bolt 1.0.0, darwin-arm64, JIT off)
+  sha256 pi: 2220b6623cadbd0a83e5c004198a11a564daa560a6da0822eec6113f5e9019ed
+  sha256 pi-bin: f42d467f5e6cae8a728e79e1e2c49e1c8db0196b6e7958e10414595398d15492
+build 1.4.1: /private/tmp/claude-501/b149/141/pi-bolt-darwin-arm64/pi
+  version: 1.9.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: d8a3cfa5ef7167095368ec8db726c9501b9033e99fe820a370a91c413e9504ac
+  sha256 pi-bin: 59bbe7c65418e12ce9ba533efd9a78e6c5bfe37146feb282b7210c54a1e506f9
+build 1.4.9: /private/tmp/claude-501/b149/out/149/pi
+  version: 1.10.0 (Pi-Bolt 1.4.9, darwin-arm64, JIT off)
+  sha256 pi: 726302beb241723a8b3e523ffb3171707fc1d3db8ccd8e63ff7a3f1c69bfa6d1
+  sha256 pi-bin: 7cdd33c5eddc4d1c3ee724392720cf93eb5caa5dc74988221f984035f34fee92
+steps: special

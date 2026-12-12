@@ -113,9 +113,14 @@ import type {
 	WriteToolInput,
 } from "../tools/index.ts";
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import type { MessageCheck } from "./message-check.ts";
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
-export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
+export type {
+	BuildSystemPromptOptions,
+	NormalizedBuildSystemPromptOptions,
+	SystemPromptModel,
+} from "../system-prompt.ts";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
 
@@ -603,6 +608,19 @@ export interface ToolNamespace {
 	instructions?: string;
 }
 
+/**
+ * A namespace whose tools are still coming, such as the tools of an MCP server that is still connecting
+ * (see {@link ExtensionAPI.registerPendingNamespace}).
+ */
+export interface PendingNamespace {
+	namespace: ToolNamespace;
+	/**
+	 * Settles when the namespace stops being pending: resolves once its tools are registered, rejects with why they
+	 * will not come (a server that failed to connect).
+	 */
+	ready: Promise<void>;
+}
+
 /** The tools of a session as {@link ToolDefinition.prepareLoadout} sees them. */
 export interface ToolLoadout {
 	/** Tools declared to the model (the active tools), in order, with their original descriptions. */
@@ -672,6 +690,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * may name them, where a word refers to a tool or namespace whose name it contains, so words may
 	 * over-match. Extensions that register tools late, such as MCP servers that are still connecting,
 	 * use it from their `tool_call` handler to finish registering those tools before the call runs.
+	 * A tool that waits for pending namespaces ({@link ExtensionAPI.getPendingNamespaces}) itself, as
+	 * `codemode` does, returns `[]`.
 	 */
 	reachesTools?: (input: Record<string, unknown>) => "all" | readonly string[];
 
@@ -1678,6 +1698,16 @@ export interface ResolvedCommand extends RegisteredCommand {
 // biome-ignore lint/suspicious/noConfusingVoidType: void allows bare return statements
 export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContext) => Promise<R | void> | R | void;
 
+/** What an extension declares with `pi.registerCapabilities()`. */
+export interface ExtensionCapabilities {
+	/**
+	 * `true`: the extension never changes a message object it is handed (event payloads, `ctx.sessionManager` entries, the
+	 * `context` event's messages); it may return new lists and new messages. Pi then keeps its request cache on and hands
+	 * `context` handlers the messages without copying them. `false` withdraws a declaration of the package.json.
+	 */
+	messagesReadOnly?: boolean;
+}
+
 /**
  * ExtensionAPI passed to extension factory functions.
  */
@@ -1830,6 +1860,16 @@ export interface ExtensionAPI {
 	registerToolRenderer(resolver: ToolRendererResolver): void;
 
 	// =========================================================================
+	// Capabilities
+	// =========================================================================
+
+	/**
+	 * Declare what the extension promises about its behaviour (docs/extensions.md#read-only-messages). Only while the
+	 * factory runs; a later call throws. Overrides the declaration of the extension's package.json.
+	 */
+	registerCapabilities(capabilities: ExtensionCapabilities): void;
+
+	// =========================================================================
 	// Actions
 	// =========================================================================
 
@@ -1879,6 +1919,18 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+
+	/**
+	 * Declare a namespace whose tools are still coming, until `ready` settles, for example the tools of an MCP server
+	 * on its first connect: `ready` resolves once the tools are registered, or rejects with why they will not come. The
+	 * tools must be named `<namespace.name>__<tool>`. The `codemode` section lists the namespace as connecting while
+	 * none of its tools are there, and a codemode script may call its tools before they are registered: the call waits
+	 * for them, a minute at most. Declaring a name again replaces the earlier declaration.
+	 */
+	registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>): void;
+
+	/** The namespaces declared with {@link registerPendingNamespace} that are still pending. */
+	getPendingNamespaces(): PendingNamespace[];
 
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
@@ -2252,8 +2304,12 @@ export interface ExtensionRuntimeState {
 	unregisterProvider: (name: string, extensionPath?: string) => void;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	/** Namespaces declared with `pi.registerPendingNamespace()` that are still pending, by name. */
+	pendingNamespaces: Map<string, PendingNamespace>;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
+	/** The `PI_CHECK_MESSAGES=1` check of extensions that declare messages read-only; undefined without it. */
+	messageCheck: MessageCheck | undefined;
 }
 
 /**
@@ -2358,6 +2414,12 @@ export interface Extension {
 	pages?: Map<string, RegisteredPage>;
 	flags: Map<string, ExtensionFlag>;
 	shortcuts: Map<KeyId, ExtensionShortcut>;
+	/**
+	 * Whether the extension never changes a message object it is handed: built in, or declared by its package.json
+	 * (`"pi": { "messages": "read-only" }`) or `pi.registerCapabilities({ messagesReadOnly: true })`. Cleared for the rest
+	 * of the session when the `PI_CHECK_MESSAGES=1` check finds it changed one. Absent: not declared.
+	 */
+	messagesReadOnly?: boolean;
 }
 
 /** Result of loading extensions. */

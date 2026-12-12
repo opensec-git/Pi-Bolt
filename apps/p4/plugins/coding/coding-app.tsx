@@ -14,13 +14,13 @@
 // (any other focus falls back to the main area).
 
 import type { PathRow } from "@earendil-works/p4/v1";
-import { PI_WORKSPACE, SessionWorkspace, sessionOf, type WorkspaceId } from "@earendil-works/p4/v1";
+import { PI_WORKSPACE, sessionOf, type WorkspaceId } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	type AppChoice,
 	type AppProps,
 	HostedView,
 	NotAvailable,
-	SessionMark,
 	Settings,
 	type Target,
 	useComponent,
@@ -29,7 +29,8 @@ import {
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
-import { useEffect, useMemo } from "react";
+import { SessionMark } from "@earendil-works/p4/v1/web/sessions";
+import { type ReactNode, useEffect, useMemo } from "react";
 import { AppFrame } from "./app-frame.tsx";
 import { type CodingRoute, MAIN, SETTINGS } from "./app-route.ts";
 import styles from "./coding.module.css";
@@ -39,7 +40,7 @@ import { RailProvider, useRail } from "./rail-data.tsx";
 import { RailFoot } from "./rail-foot.tsx";
 import { SessionFrame } from "./session-frame.tsx";
 import { SessionMarks } from "./session-rows.tsx";
-import { SettingsRoute } from "./settings-route.tsx";
+import { CODING_MANAGE, SettingsRoute } from "./settings-route.tsx";
 import { PlaceHeader, PlaceSettings, PluginsScreen, Start, StartOpener } from "./start.tsx";
 
 /** The coding app: its frame with the rail and the main area by focus (see the file's head). */
@@ -101,7 +102,10 @@ function Frame({
 			<SessionMarks.Provider value={Mark}>
 				<SettingsRoute.Provider value={settings}>
 					<StartOpener.Provider value={(place) => route.go({ kind: "start", place })}>
-						<AppFrame foot={<RailFoot choice={choice} settingsOf={settingsOf} />} rail={<Rail />}>
+						<AppFrame
+							foot={(variant) => <RailFoot choice={choice} settingsOf={settingsOf} variant={variant} />}
+							rail={<Rail />}
+						>
 							<Focus focus={focus} root={railRoot} route={route} sessionFocus={sessionFocus} />
 						</AppFrame>
 					</StartOpener.Provider>
@@ -116,7 +120,10 @@ function Rail() {
 	return <RailView model={useRail()} />;
 }
 
-/** The main area by the focus (`sessionFocus`: a session's). */
+/**
+ * The main area by the focus (`sessionFocus`: a session's): every screen inset from the frame's edges (`Inset`), but a
+ * session's frame, which insets itself (its header and tabs run to the edges on a desktop).
+ */
 function Focus({
 	root,
 	focus,
@@ -129,18 +136,46 @@ function Focus({
 	readonly sessionFocus: boolean;
 }) {
 	// The start screen asked for ("New session" anywhere in the app), with its Where preset; else the app's own start.
-	if (route.value.kind === "start") return <Start key={route.value.place} place={route.value.place} />;
-	if (route.value.kind === "plugins") return <PluginsScreen />;
+	if (route.value.kind === "start")
+		return (
+			<Inset>
+				<Start key={route.value.place} place={route.value.place} />
+			</Inset>
+		);
+	if (route.value.kind === "plugins")
+		return (
+			<Inset>
+				<PluginsScreen />
+			</Inset>
+		);
 	// A place's Settings face, opened by its gear: the rail's root at the start, the focused workspace (a session too).
 	if (route.value.kind === "settings" && (focus === null || focus.kind === "workspace")) {
 		const place = focus === null ? root : focus.workspace;
-		return <PlaceSettings key={place} workspace={place} />;
+		return (
+			<Inset>
+				<PlaceSettings key={place} workspace={place} />
+			</Inset>
+		);
 	}
-	if (focus === null) return <Start place={root} />;
+	if (focus === null)
+		return (
+			<Inset>
+				<Start place={root} />
+			</Inset>
+		);
 	// A session draws in the app's own frame.
 	if (focus.kind === "workspace" && sessionFocus)
 		return <SessionFrame key={focus.workspace} route={route} session={sessionOf(focus.workspace)} />;
-	return <HostedFocus route={route} target={focus} />;
+	return (
+		<Inset>
+			<HostedFocus route={route} target={focus} />
+		</Inset>
+	);
+}
+
+/** A screen of the main area inset from the frame's edges, as the chrome insets a view under its bar. */
+function Inset({ children }: { readonly children: ReactNode }) {
+	return <div className={styles.inset}>{children}</div>;
 }
 
 /**
@@ -169,7 +204,7 @@ function HostedFocus({ target, route }: { readonly target: Target; readonly rout
 			<div className={styles.screen} data-coding-hosted="">
 				{header}
 				<div className={styles.hosted} data-coding-hosted-settings="">
-					<Settings target={target} titled={target.kind === "thing" ? "host" : undefined} />
+					<Settings manage={CODING_MANAGE} target={target} titled={target.kind === "thing" ? "host" : undefined} />
 				</div>
 			</div>
 		);

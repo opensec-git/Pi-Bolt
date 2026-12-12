@@ -1,0 +1,3 @@
+PASS candidate, 120 columns: 985 lines, the same
+PASS candidate, 80 columns: 1121 lines, the same
+exit 0

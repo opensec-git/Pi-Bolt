@@ -18,7 +18,6 @@ import {
 	isChordError,
 	MyMarks,
 	type P4Principal,
-	ReadAt,
 	type Reference,
 	type Selection,
 	SelectionList,
@@ -28,10 +27,10 @@ import {
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { OwnAgent, type Report, type RunState } from "../contract.ts";
+import { ids, Place, within } from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
+import { ReadAt, type RunState } from "../contract.ts";
+import { OwnAgent, type Report } from "../own.ts";
 import { ActiveSessions, LISTS, Pinned, ProjectSessions } from "./lists-plugin.ts";
 import { asWorker, type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -47,12 +46,9 @@ beforeEach(async () => {
 
 afterEach(() => s.close());
 
-/** A plain workspace named `name` right below `parent`. */
+/** A workspace named `name` right below `parent`. */
 function plain(parent: WorkspaceId, name: string): Promise<WorkspaceId> {
-	return s.n.things.makeWorkspace(
-		{ kind: ids.kind("pi.things.plain"), workspace: parent, name, input: {}, by: BY },
-		context,
-	);
+	return s.n.things.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, context);
 }
 
 /** Each session's last report's number. */

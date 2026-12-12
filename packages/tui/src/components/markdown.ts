@@ -243,7 +243,11 @@ const LATEX_MARKDOWN_EXTENSIONS: readonly TokenizerExtension[] = [
 		name: "latexBlock",
 		level: "block",
 		start(source) {
-			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(source);
+			// marked asks before every paragraph, passing the rest of the text, and cuts the paragraph at the result. A
+			// paragraph ends at a blank line, so a start after it changes nothing; searching only up to it keeps a lex
+			// linear instead of rescanning the rest of the text per paragraph.
+			const blankLine = /\n[ \t]*\n/.exec(source);
+			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(blankLine ? source.slice(0, blankLine.index) : source);
 			return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
 		},
 		tokenizer: tokenizeBlockLatex,

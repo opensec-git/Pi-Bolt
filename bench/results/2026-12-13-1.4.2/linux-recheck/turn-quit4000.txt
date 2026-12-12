@@ -1,0 +1,20 @@
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   29.39 ms/turn  sys   6.00 ms/turn  frames 98  quit 217.4 ms cpu  threads HTTP Client=8.0 main=20.0 mi-scavenger=2.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   23.92 ms/turn  sys   4.00 ms/turn  frames 96  quit 214.7 ms cpu  threads HTTP Client=6.0 main=16.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   28.32 ms/turn  sys   6.00 ms/turn  frames 96  quit 228.1 ms cpu  threads HTTP Client=6.0 HeapHelper=4.0 main=18.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   28.95 ms/turn  sys   4.00 ms/turn  frames 96  quit 219.5 ms cpu  threads HTTP Client=8.0 HeapHelper=4.0 main=16.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   27.61 ms/turn  sys   6.00 ms/turn  frames 96  quit 217.2 ms cpu  threads HTTP Client=6.0 HeapHelper=4.0 main=18.0 mi-scavenger=2.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   25.23 ms/turn  sys   6.00 ms/turn  frames 96  quit 217.4 ms cpu  threads HTTP Client=8.0 main=16.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   25.62 ms/turn  sys   8.00 ms/turn  frames 96  quit 216.3 ms cpu  threads HTTP Client=6.0 main=18.0 mi-scavenger=2.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   26.57 ms/turn  sys   6.00 ms/turn  frames 96  quit 208.3 ms cpu  threads HTTP Client=8.0 main=20.0 mi-scavenger=2.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   39.50 ms/turn  sys   8.00 ms/turn  frames 96  quit 332.0 ms cpu  threads HTTP Client=10.0 main=30.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   51.42 ms/turn  sys  14.00 ms/turn  frames 101  quit 284.3 ms cpu  threads HTTP Client=12.0 HeapHelper=4.0 main=34.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   46.70 ms/turn  sys  10.00 ms/turn  frames 100  quit 348.6 ms cpu  threads HTTP Client=12.0 HeapHelper=2.0 main=30.0 mi-scavenger=4.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   46.17 ms/turn  sys  10.00 ms/turn  frames 97  quit 337.8 ms cpu  threads HTTP Client=10.0 main=32.0 mi-scavenger=4.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   32.76 ms/turn  sys   6.00 ms/turn  frames 96  quit 214.1 ms cpu  threads HTTP Client=10.0 HeapHelper=4.0 main=20.0 mi-scavenger=2.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   28.05 ms/turn  sys   6.00 ms/turn  frames 96  quit 205.0 ms cpu  threads HTTP Client=6.0 HeapHelper=4.0 main=16.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   29.19 ms/turn  sys   6.00 ms/turn  frames 96  quit 218.7 ms cpu  threads HTTP Client=6.0 HeapHelper=4.0 main=18.0 mi-scavenger=2.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   26.00 ms/turn  sys   6.00 ms/turn  frames 96  quit 206.2 ms cpu  threads HTTP Client=8.0 main=16.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   24.82 ms/turn  sys   6.00 ms/turn  frames 96  quit 215.1 ms cpu  threads HTTP Client=8.0 main=14.0 mi-scavenger=2.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   24.35 ms/turn  sys   6.00 ms/turn  frames 96  quit 212.0 ms cpu  threads HTTP Client=8.0 main=14.0
+candidate fullscreen  4000 turns   35.3 MB: cpu   28.59 ms/turn  sys   6.00 ms/turn  frames 96  quit 216.1 ms cpu  threads HTTP Client=8.0 HeapHelper=4.0 main=18.0
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   26.19 ms/turn  sys   4.00 ms/turn  frames 96  quit 217.1 ms cpu  threads HTTP Client=6.0 JSCWarmUp=2.0 main=16.0 mi-scavenger=2.0

@@ -29,12 +29,24 @@ export interface BuildSystemPromptOptions {
 	appendSystemPrompt?: string;
 	/** Additional XML-wrapped prompt sections keyed by tag name. */
 	sections?: Record<string, string>;
+	/**
+	 * Model the prompt is sent to, rendered as the `model` section. Agent sessions set it from the
+	 * request's model, so it follows model switches.
+	 */
+	model?: SystemPromptModel;
 	/** Working directory. */
 	cwd: string;
 	/** Pre-loaded context files. */
 	contextFiles?: Array<{ path: string; content: string }>;
 	/** Pre-loaded skills. */
 	skills?: Skill[];
+}
+
+/** Identity of the model a system prompt is sent to. */
+export interface SystemPromptModel {
+	id: string;
+	name: string;
+	provider: string;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
@@ -71,6 +83,7 @@ export function normalizeBuildSystemPromptOptions(input: BuildSystemPromptOption
 		promptGuidelines: [...(input.promptGuidelines ?? [])],
 		appendSystemPrompt: input.appendSystemPrompt ?? "",
 		sections: { ...(input.sections ?? {}) },
+		model: input.model ? { ...input.model } : undefined,
 		cwd: input.cwd,
 		contextFiles: (input.contextFiles ?? []).map((file) => ({ ...file })),
 		skills: (input.skills ?? []).map((skill) => ({ ...skill })),
@@ -125,6 +138,11 @@ function buildRules(
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
 
+function renderModel({ id, name, provider }: SystemPromptModel): string {
+	const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+	return `You are powered by the model ${name} (${details}).`;
+}
+
 /** The inputs `buildSystemPromptSections` read for its last result, copied, with the defaults applied. */
 interface SectionsInput {
 	customPrompt: string | undefined;
@@ -135,6 +153,7 @@ interface SectionsInput {
 	promptGuidelines: string[];
 	appendSystemPrompt: string;
 	sections: Record<string, string>;
+	model: SystemPromptModel | undefined;
 	cwd: string;
 	contextFiles: Array<{ path: string; content: string }>;
 	/** Only the fields `formatSkillsForPrompt` reads. */
@@ -163,6 +182,11 @@ function sameRecord<T>(left: Record<string, T>, right: Record<string, T>, same: 
 
 const sameValue = <T>(a: T, b: T): boolean => a === b;
 
+function sameModel(left: SystemPromptModel | undefined, right: SystemPromptModel | undefined): boolean {
+	if (left === undefined || right === undefined) return left === right;
+	return left.id === right.id && left.name === right.name && left.provider === right.provider;
+}
+
 function sameSectionsInput(last: SectionsInput, input: BuildSystemPromptOptions): boolean {
 	if (
 		last.customPrompt !== input.customPrompt ||
@@ -173,7 +197,8 @@ function sameSectionsInput(last: SectionsInput, input: BuildSystemPromptOptions)
 		!sameArray(last.promptGuidelines, input.promptGuidelines ?? []) ||
 		!sameRecord(last.toolSnippets, input.toolSnippets ?? {}, sameValue) ||
 		!sameRecord(last.toolGuidelines, input.toolGuidelines ?? {}, sameArray) ||
-		!sameRecord(last.sections, input.sections ?? {}, sameValue)
+		!sameRecord(last.sections, input.sections ?? {}, sameValue) ||
+		!sameModel(last.model, input.model)
 	) {
 		return false;
 	}
@@ -222,6 +247,7 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		promptGuidelines: options.promptGuidelines,
 		appendSystemPrompt: options.appendSystemPrompt,
 		sections: options.sections,
+		model: options.model,
 		cwd: options.cwd,
 		contextFiles: options.contextFiles,
 		skills: options.skills.map(({ name, description, filePath, disableModelInvocation }) => ({
@@ -246,6 +272,7 @@ function buildSystemPromptSectionsUncached(input: BuildSystemPromptOptions): Sys
 		promptGuidelines,
 		appendSystemPrompt,
 		sections: customSections,
+		model,
 		cwd,
 		contextFiles,
 		skills,
@@ -294,6 +321,8 @@ function buildSystemPromptSectionsUncached(input: BuildSystemPromptOptions): Sys
 		const skillsPrompt = formatSkillsForPrompt(skills, skillFileReadTool).trim();
 		if (skillsPrompt) promptSections.skills = skillsPrompt;
 	}
+	// Some models (Qwen4) reason far less on agent turns when the prompt does not name them.
+	if (model) promptSections.model = renderModel(model);
 	promptSections.cwd = cwd.replace(/\\/g, "/");
 	for (const [name, content] of Object.entries(customSections)) {
 		if (content) promptSections[name] = content;

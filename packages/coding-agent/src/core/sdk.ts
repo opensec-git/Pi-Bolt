@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
+import { isTtiTraceEnabled, ttiTrace } from "@earendil-works/pi-tui";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
@@ -402,7 +403,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		if (!runner?.hasHandlers("before_provider_request")) return payload;
 		return runner.emitBeforeProviderRequest(payload);
 	};
+	// Each request's start, response and first event in the startup trace (PI_TTI_TRACE), numbered: what the first answer costs.
+	let tracedRequests = 0;
+	let firstEventPending = false;
 	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response) => {
+		if (tracedRequests > 0) ttiTrace("response.headers", `${tracedRequests} ${response.status}`);
 		const runner = extensionRunnerRef.current;
 		if (!runner?.hasHandlers("after_provider_response")) return;
 		await runner.emit({
@@ -412,6 +417,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		});
 	};
 	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = (data, model) => {
+		if (firstEventPending) {
+			firstEventPending = false;
+			ttiTrace("response.first-event", String(tracedRequests));
+		}
 		// A reload or a late subscription can change the observer between chunks. The empty path stays synchronous.
 		const runner = extensionRunnerRef.current;
 		if (!runner?.hasHandlers("provider_stream_event")) return;
@@ -465,14 +474,12 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					configurable: true,
 				});
 				// The session's messages are never changed in place: entries are only appended, and compaction,
-				// branches, edits and `context` handlers make new objects. An extension that is not Pi's own could still
-				// change a message it was handed (events, ctx.sessionManager), so the providers may reuse conversions
-				// only while none is loaded. Read when the request is built, like the hook.
+				// branches, edits and `context` handlers make new objects. An extension could still change a message it
+				// was handed (events, ctx.sessionManager), so the providers may reuse conversions only while every
+				// loaded extension is Pi's own or declares messages read-only. Read when the request is built, like
+				// the hook.
 				Object.defineProperty(requestOptions, "immutableMessages", {
-					get: () =>
-						extensionRunnerRef.current
-							?.getExtensionPaths()
-							.every((path) => path.startsWith(BUILTIN_PATH_PREFIX)) ?? true,
+					get: () => extensionRunnerRef.current?.messagesImmutable() ?? true,
 					enumerable: true,
 					configurable: true,
 				});
@@ -484,6 +491,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
 				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
+			}
+			if (isTtiTraceEnabled()) {
+				firstEventPending = true;
+				ttiTrace("request.start", String(++tracedRequests));
 			}
 			return modelRuntime.streamSimple(model, context, requestOptions);
 		},

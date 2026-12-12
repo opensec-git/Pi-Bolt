@@ -1,5 +1,7 @@
 // The Radius plugin's texts people see: the sign-in's, the Radius machine's and the model provider's titles and ticks,
-// the Radius thing's Settings (the sign-in, the owner's machines and adding one), a Radius machine's Settings, and what
+// the Radius thing's Settings (the sign-in, the owner's machines and adding one, the models' and tools' switches, the
+// registration with Radius and its link), its MCP server's sign-in source, the sign-in through Radius's page, a Radius
+// machine's Settings, and what
 // a failed sign-in, refresh, request, connection or model request says. Imported by the contract and by every facet
 // that renders.
 
@@ -66,6 +68,14 @@ export const messages = radiusPlugin.messages({
 		modelsSwitch: "Add Radius models to Pi",
 		modelsHint:
 			"A Radius model provider shows in Pi while this Pi is signed in. Deleting it in Pi turns this off; turning it off deletes it.",
+		tools: "Radius tools",
+		toolsSwitch: "Add Radius tools to Pi",
+		toolsHint:
+			"An MCP server named radius shows in Pi while this Pi is signed in, so agents can use Radius's tools with this sign-in. Deleting it in Pi turns this off; turning it off deletes it.",
+		ownerOnlyTools:
+			"Only an owner may change whether Radius tools are in Pi: they act with the owner's Radius sign-in.",
+		mcpSource: "this Pi's Radius sign-in",
+		mcpSignedOut: "This Pi isn't signed in to Radius: sign in on the Radius thing in Pi.",
 		noMachines: "No machines at Radius yet: add one above.",
 		listing: "Asking Radius for your machines…",
 		online: "Online",
@@ -104,5 +114,26 @@ export const messages = radiusPlugin.messages({
 			"The machine isn't connected to Radius: it is off or asleep, or its pi-env agent isn't running. Start it, then try again.",
 		machineRemoved: "The machine was removed from Radius: enroll it again, or delete this thing.",
 		connectFailed: "Couldn't connect to the machine through Radius: the details say what went wrong.",
+		remote: "Remote access",
+		remoteSwitch: "Register this Pi with Radius",
+		remoteHint:
+			"This Pi shows in your Pis at Radius, and you open it there from anywhere, signed in as you. Only you: nobody else gets in through Radius.",
+		remoteStatus: "Link",
+		remoteOff: "Off",
+		remoteConnecting: "Connecting…",
+		remoteConnected: "Connected",
+		remoteRetrying: "Retrying",
+		remoteOpen: "Open at Radius",
+		ownerOnlyRemote: "Only an owner may register this Pi with Radius: it opens the Pi to the owner's Radius account.",
+		remoteFailed: "Radius refused this Pi's link: the details say what it answered.",
+		remoteNotEnabled:
+			"Radius hasn't enabled Pis for this account yet. Ask your Radius administrator; this Pi tries again meanwhile.",
+		remoteTaken:
+			"Another Pi with this registration is connected to Radius (a copy of this Pi's data?). This Pi connects once it leaves.",
+		remoteRateLimited: "This Pi connected to Radius too often. It tries again in a minute.",
+		remoteLost: "The link to Radius was lost. This Pi connects again.",
+		remoteSignIn: "Radius",
+		remoteSigningIn: "Signing in…",
+		remoteSignInFailed: "Radius couldn't sign you in to this Pi. Reload to try again.",
 	},
 });

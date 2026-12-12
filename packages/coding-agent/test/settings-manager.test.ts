@@ -129,6 +129,25 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("radiusIntroShown", () => {
+		it("is recorded in global settings and resets when the key is removed", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			writeFileSync(settingsPath, JSON.stringify({ theme: "dark" }));
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getRadiusIntroShown()).toBe(false);
+
+			manager.setRadiusIntroShown();
+			await manager.flush();
+
+			expect(manager.getRadiusIntroShown()).toBe(true);
+			expect(JSON.parse(readFileSync(settingsPath, "utf-8"))).toEqual({ theme: "dark", radiusIntroShown: true });
+			expect(SettingsManager.create(projectDir, agentDir).getRadiusIntroShown()).toBe(true);
+
+			writeFileSync(settingsPath, JSON.stringify({ theme: "dark" }));
+			expect(SettingsManager.create(projectDir, agentDir).getRadiusIntroShown()).toBe(false);
+		});
+	});
+
 	describe("packages migration", () => {
 		it("should keep local-only extensions in extensions array", () => {
 			const settingsPath = join(agentDir, "settings.json");
@@ -625,6 +644,32 @@ describe("SettingsManager", () => {
 		expect(reloadedManager.getFullscreenExitOutput()).toBe("transcript");
 		expect(reloadedManager.getFullscreenScrollbar()).toBe("auto");
 		expect(reloadedManager.getFullscreenCopyOnSelect()).toBe(true);
+	});
+
+	it("validates and persists fullscreen exit rows", async () => {
+		const manager = SettingsManager.create(projectDir, agentDir);
+		expect(manager.getFullscreenExitRows()).toBe(10_000);
+
+		manager.setFullscreenExitRows(2_500);
+		await manager.flush();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).fullscreenExitRows).toBe(2_500);
+		manager.setFullscreenExitRows(0);
+		await manager.flush();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).fullscreenExitRows).toBe("all");
+
+		for (const [value, expected] of [
+			["all", "all"],
+			[0, "all"],
+			[1, 1],
+			[999.9, 999],
+			[-5, 10_000],
+			[0.5, 10_000],
+			["many", 10_000],
+			[null, 10_000],
+		] as const) {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ fullscreenExitRows: value }));
+			expect(SettingsManager.create(projectDir, agentDir).getFullscreenExitRows()).toBe(expected);
+		}
 	});
 
 	// #9758: wheel scrolling defaults to auto, persists line counts, and ignores invalid values.

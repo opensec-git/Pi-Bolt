@@ -3,17 +3,16 @@
 // connection), connects over SSH and waits for the daemon's `hello`, so a host that can't be reached now (offline, a
 // sign-in refused, no daemon for its system) makes it unavailable (`machineStatus`); what went wrong is kept as the
 // host's last problem for its Settings, and cleared by the next connection that works. The host is the whole remote
-// machine from `/`, its platform the system pi-env detected; nothing of Pi's is on it to hide. The keeper closes what a
-// connect opened.
+// machine from `/`, its platform the system pi-env detected, its kept terminals through the same connection; nothing
+// of Pi's is on it to hide. The keeper closes what a connect opened.
 
 import type { Context, FolderPath, Reference } from "@earendil-works/p4/v1";
+import { piEnvDaemons, RemoteExecutionEnv, sshConnection } from "@earendil-works/p4/v1/server";
 import {
+	keptTerminals,
 	type MachineConnection,
 	type MachineConnector,
-	piEnvDaemons,
-	RemoteExecutionEnv,
-	sshConnection,
-} from "@earendil-works/p4/v1/server";
+} from "@earendil-works/p4/v1/server/environments";
 import type { SshAccess } from "./access.ts";
 import { SshHost, type SshHostId } from "./contract.ts";
 import { problemOf } from "./problems.ts";
@@ -53,5 +52,6 @@ async function connectHost(
 	const env = new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: ROOT });
 	// The connection started, so pi-env detected the host's system.
 	const platform = remote()?.platform === "windows" ? "windows" : "posix";
-	return { host: { env, hidden: [], platform, home }, close: () => connection.close() };
+	const terminals = keptTerminals(connection);
+	return { host: { env, hidden: [], platform, home, terminals }, close: () => connection.close() };
 }

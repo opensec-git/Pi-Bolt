@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ids } from "@earendil-works/p4/v1/testing";
-import { type McpTransport, sameTransport } from "../contract.ts";
+import type { McpTransport } from "../contract.ts";
+import { sameTransport } from "../own.ts";
 import { checkedTransport, draftOf, NO_DRAFT, nameOf } from "../transport-draft.ts";
 
 describe("the fields' text", () => {
@@ -47,7 +48,11 @@ describe("the fields' text", () => {
 
 describe("a new server's name", () => {
 	it("is the address's host, or the package or script a command starts, else the program", () => {
-		assert.equal(nameOf({ kind: "http", url: "https://mcp.acme.dev/mcp" }), "mcp.acme.dev");
+		assert.equal(nameOf({ kind: "http", url: "https://mcp.acme.dev/mcp" }), "acme");
+		assert.equal(nameOf({ kind: "http", url: "https://radius.pi.dev/mcp" }), "radius");
+		assert.equal(nameOf({ kind: "http", url: "https://acme.dev/mcp" }), "acme");
+		assert.equal(nameOf({ kind: "http", url: "http://localhost:8080/mcp" }), "localhost");
+		assert.equal(nameOf({ kind: "http", url: "http://127.0.0.1:8080/mcp" }), "127.0.0.1");
 		assert.equal(nameOf({ kind: "stdio", command: "npx", args: ["-y", "@acme/files", "/tmp"] }), "files");
 		assert.equal(nameOf({ kind: "stdio", command: "uvx", args: ["mcp-server-fetch"] }), "mcp-server-fetch");
 		assert.equal(nameOf({ kind: "stdio", command: "/usr/local/bin/acme-mcp", args: ["--stdio"] }), "acme-mcp");

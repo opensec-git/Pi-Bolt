@@ -1,49 +1,50 @@
 // The composer on a page (ERNDL-1267 test 14; `composer.tsx` and `session-composer.tsx`, the composer ported from p3's
 // transcript plugin): Enter sends and Shift+Enter adds a line, an input method's Enter never sends (on a phone Enter
-// adds a line and only Send sends); a refused send comes back with its reason above the field and its text in it; the
+// adds a line and only Send sends); Send and Enter steer, Alt+Enter queues, and Send's menu sends either way (none with
+// nothing written, nor where no session is); a refused send comes back with its reason above the field and its text in it; the
 // draft is kept across a page load; a long paste goes in as a chip and is sent as its text; `@` suggests the
 // workspace's people and inserts a mention; an answer's Quote quotes it into the composer; Stop takes Send's place only
 // for a holder with Stop, only while the field is empty, and Escape stops a run; the model picker in the footer sets
 // the main conversation's model for a holder of Configure, a refused pick says why beside it, and a narrow composer
 // leaves the model's provider out and cuts the model's name before the level, and no model to answer (none offered, or
-// the choice no longer offered) is said above the field; no composer for a reader without Send (Kim, a guest: Read
-// only); Leo, given Send alone, writes and reads.
+// the choice no longer offered) is said above the field; the reader's own queued messages taken back (Cancel drops one,
+// Edit puts one back in the composer, the rest of the queue runs); no composer for a reader without Send (Kim, a guest:
+// Read only); Leo, given Send alone, writes and reads.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
-	AgentConversation,
-	type AgentThingId,
 	BACKGROUND_CONTEXT as context,
-	MAIN_CONVERSATION,
-	type ModelChoice,
-	ModelProviderV1,
 	type P4Principal,
 	type Reference,
 	type SessionId,
-	SessionWorkspace,
 	type Source,
 	sessionOf,
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { SessionAccess } from "@earendil-works/p4/v1/server";
+import type { ModelChoice } from "@earendil-works/p4/v1/harness";
+import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
+import { AgentConversation, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
 	ids,
+	type PageWorld,
 	PHONE,
+	pageWorld,
+	ROOT_CONVERSATION,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
 import type { ConversationView } from "@earendil-works/p4/v1/worker";
+import { gatedFrames, gateFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { ProbeProvider, TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
-import { AgentStore } from "../../sessions/store.ts";
-import { gatedFrames, gateFrames, type PageWorld, pageWorld, releaseFrames } from "../../things/test/page-world.ts";
-import { frames } from "./page-tools.ts";
+import { agentThingOf, asAgents } from "../../../test/sessions-server.ts";
+import { frames } from "../../../test/transcript-page.ts";
 
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
 
@@ -76,10 +77,7 @@ async function composerWorld(look: (typeof LOOKS)[number], role: "participant" |
 			),
 		),
 	);
-	const agent = await world.page.server.host.root(
-		async (ctx) => (await ctx.get(SessionAccess, { session, callerKey: world.callerKey })).answer.value!.agentThing,
-		context,
-	);
+	const agent = await agentThingOf(world.page.server.host, session, context);
 	// An Editor row on the agent thing: Configure (a Participant sends and stops).
 	const configure = () => world.role(world.party, "editor", { workspace: session, thing: agent });
 	const writer = <T>(fn: (probe: Reference<typeof TranscriptProbe>) => Promise<T>) =>
@@ -132,31 +130,63 @@ async function shiftEnter(world: PageWorld): Promise<void> {
 	}
 }
 
+/** Presses Alt+Enter. */
+async function altEnter(world: PageWorld): Promise<void> {
+	for (const [type, text] of [
+		["keyDown", "\r"],
+		["keyUp", undefined],
+	] as const) {
+		await world.page.browser.call("Input.dispatchKeyEvent", {
+			type,
+			key: "Enter",
+			code: "Enter",
+			windowsVirtualKeyCode: 13,
+			modifiers: 1,
+			...(text === undefined ? {} : { text }),
+		});
+	}
+}
+
+/** A right click in the middle of what `selector` matches, as a mouse makes it (a press and a release). */
+async function rightClick(world: PageWorld, selector: string): Promise<void> {
+	const b = world.page.browser;
+	await world.shows(selector);
+	const { x, y } = await b.evaluate<{ x: number; y: number }>(
+		`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+	);
+	for (const type of ["mousePressed", "mouseReleased"] as const) {
+		await b.call("Input.dispatchMouseEvent", { type, x, y, button: "right", buttons: 2, clickCount: 1 });
+	}
+}
+
 /** Whether session `session`'s main conversation has a run going on (`pi.live.run`), read as the server. */
 function runGoesOn(world: PageWorld, session: SessionId): Promise<boolean> {
 	return world.page.server.host.root(async (ctx) => {
-		const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION }), "read")!;
+		const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION }), "read")!;
 		const view = (await until(feed.view, (value) => value !== null, ctx)) as ConversationView;
 		return (view.docs["pi.live"] as { run?: unknown } | undefined)?.run !== undefined;
 	}, context);
 }
 
-/** The main conversation's own model on agent thing `agent`, as the agent thing's store has it. */
-async function mainModel(world: PageWorld, agentThing: AgentThingId): Promise<unknown> {
-	return world.page.server.host.root(async (ctx) => {
-		const store = await ctx.get(AgentStore, {});
-		const { items } = await store.settings.ofAgentThing.page({ agentThing }, 100, ctx);
-		return items.find((row) => row.conversation === MAIN_CONVERSATION)?.model;
-	}, context);
+/** The main conversation's own model on session `session`'s agent thing, as the agent thing has it. */
+async function mainModel(world: PageWorld, session: SessionId): Promise<unknown> {
+	return asAgents(
+		world.page.server.host,
+		session,
+		async (agent, ctx) =>
+			(await until(agent.settings, () => true, ctx)).rows.find((row) => row.conversation === ROOT_CONVERSATION)
+				?.model,
+		context,
+	);
 }
 
-/** Waits until agent thing `agent`'s main conversation's own model is `expected` (looked at once a frame, 600 times). */
-async function modelBecomes(world: PageWorld, agent: AgentThingId, expected: unknown): Promise<void> {
+/** Waits until session `session`'s main conversation's own model is `expected` (looked at once a frame, 600 times). */
+async function modelBecomes(world: PageWorld, session: SessionId, expected: unknown): Promise<void> {
 	for (let tries = 0; tries < 600; tries++) {
-		if (isDeepStrictEqual(await mainModel(world, agent), expected)) return;
+		if (isDeepStrictEqual(await mainModel(world, session), expected)) return;
 		await frames(world.page.browser, 1);
 	}
-	assert.deepEqual(await mainModel(world, agent), expected, "the main conversation's model");
+	assert.deepEqual(await mainModel(world, session), expected, "the main conversation's model");
 }
 
 /** Presses Backspace in the focused element. */
@@ -170,6 +200,68 @@ async function backspace(world: PageWorld): Promise<void> {
 		});
 	}
 }
+
+/**
+ * A new session in Team named `name` whose main conversation runs on the probe's model (a new provider thing of its
+ * own, in the session: offered to its agents only, so the cases after it still find Team without models): its answers
+ * wait until the run is stopped or the probe releases them.
+ */
+async function runningSession(world: PageWorld, name: string): Promise<SessionId> {
+	const running = sessionOf(
+		await world.store((store, ctx) =>
+			store.makeWorkspace(
+				{
+					kind: SessionWorkspace.name,
+					workspace: world.team,
+					name,
+					input: { model: null, location: null },
+					by: BY,
+				},
+				ctx,
+			),
+		),
+	);
+	const provider = await world.store((store, ctx) =>
+		store.make({ kind: ProbeProvider.name, name: "Probe models", workspace: running, input: {}, by: BY }, ctx),
+	);
+	// The probe's model, chosen by the session's agents as they choose any.
+	const model = { provider: ids.thing(provider, ModelProviderV1), model: ids.model("m1"), thinking: "off" } as const;
+	await asAgents(world.page.server.host, running, (agent, ctx) => agent.setModel!({ model }, ctx), context);
+	return running;
+}
+
+/** A page expression: the queued message row (faded) whose text starts with `text`, else `undefined`. */
+const queuedRow = (text: string) =>
+	`[...document.querySelectorAll("[data-transcript-user][data-pending]")].find((row) => row.querySelector("p")?.textContent.startsWith(${JSON.stringify(text)}))`;
+
+/** A page expression: whether the message saying `text` is in the transcript, placed (with its time). */
+const answered = (text: string) =>
+	`[...document.querySelectorAll("[data-transcript-user]:not([data-pending])")].some((row) => row.querySelector("p")?.textContent === ${JSON.stringify(text)} && row.querySelector("time") !== null)`;
+
+/**
+ * Takes back the reader's own queued message starting with `text` by `action` (`edit`, `cancel`): its icon beside it on
+ * a desktop, on a phone a tap on its bubble and the item of the menu that opens.
+ */
+async function takeBack(world: PageWorld, phone: boolean, text: string, action: "edit" | "cancel"): Promise<void> {
+	const b = world.page.browser;
+	const mark = `data-take-back-${action}`;
+	await b.evaluate(`${queuedRow(text)}.setAttribute(${JSON.stringify(mark)}, "")`);
+	if (phone) {
+		await b.click(`[${mark}] [data-transcript-bubble-menu]`);
+		await world.shows(`[data-transcript-actions] [data-transcript-action="${action}"]`);
+		await b.click(`[data-transcript-actions] [data-transcript-action="${action}"]`);
+	} else {
+		await b.click(`[${mark}] [data-transcript-action="${action}"]`);
+	}
+}
+
+/**
+ * A page expression: how far the transcript's last drawn row ends above the end of the list's view (its scroller's
+ * bottom edge), in px.
+ */
+const LAST_ROW_GAP = `(() => { const scroller = document.querySelector("[data-transcript-scroller]");
+	const rows = scroller.querySelectorAll("[data-row-key]");
+	return scroller.getBoundingClientRect().bottom - rows[rows.length - 1].getBoundingClientRect().bottom; })()`;
 
 /** The composer's text. */
 const field = (world: PageWorld) => world.page.browser.text("[data-message]");
@@ -309,50 +401,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			});
 
 			it("Escape stops a run (the probe's model answers only once its run is aborted)", async () => {
-				const provider = await w.world.store((store, ctx) =>
-					store.make(
-						{ kind: ProbeProvider.name, name: "Probe models", workspace: w.world.team, input: {}, by: BY },
-						ctx,
-					),
-				);
-				const running = sessionOf(
-					await w.world.store((store, ctx) =>
-						store.makeWorkspace(
-							{
-								kind: SessionWorkspace.name,
-								workspace: w.world.team,
-								name: "Running",
-								input: { model: null, location: null },
-								by: BY,
-							},
-							ctx,
-						),
-					),
-				);
-				const agentThing = await w.world.page.server.host.root(
-					async (ctx) =>
-						(await ctx.get(SessionAccess, { session: running, callerKey: w.world.callerKey })).answer.value!
-							.agentThing,
-					context,
-				);
-				// The probe's provider is no model provider the providers plugin lists (its part gives it to the harness):
-				// its model is chosen in the agent thing's store, past the check of offered models (as the sessions
-				// plugin's walk).
-				await w.world.page.server.host.root(
-					async (ctx) =>
-						(await ctx.get(AgentStore, {})).setModel(
-							{
-								agentThing,
-								model: {
-									provider: ids.thing(provider, ModelProviderV1),
-									model: ids.model("m1"),
-									thinking: "off",
-								},
-							},
-							ctx,
-						),
-					context,
-				);
+				const running = await runningSession(w.world, "Running");
 				await w.world.page.open(`/probe?session=${running}`);
 				await w.world.page.browser.type("[data-message]", "run until stopped");
 				await w.world.page.browser.click("[data-composer-send]");
@@ -408,6 +457,126 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				assert.equal(await runGoesOn(w.world, running), false);
 			});
 
+			// Mario (p4.mariozechner.at): a queued follow-up could not be taken back.
+			it("the reader's own queued messages: Cancel drops one, Edit puts one back in the composer; the rest runs", async () => {
+				const running = await runningSession(w.world, "Queue");
+				const b = w.world.page.browser;
+				const probe = <T>(fn: (probe: Reference<typeof TranscriptProbe>) => Promise<T>) =>
+					w.world.page.server.host.root(
+						async (ctx) => fn(await ctx.get(TranscriptProbe, { session: running })),
+						context,
+					);
+				await w.world.page.open(`/probe?session=${running}`);
+				await b.type("[data-message]", "run until released");
+				await b.click("[data-composer-send]");
+				await w.world.shows("[data-composer-stop]");
+				for (const text of ["keep me", "drop me", "edit me "]) {
+					await b.type("[data-message]", text);
+					if (text === "edit me ") {
+						// With a mention, which Edit puts back as its chip.
+						await b.type("[data-message]", "@An");
+						await w.world.shows('[data-suggestions] [data-suggestion="Anna"]');
+						await frames(b, 3);
+						await b.click('[data-suggestion="Anna"]');
+						await w.world.shows('[data-message] [data-chip-kind="mention"]');
+					}
+					// Queued until the run ended, through Send's menu (Send itself steers).
+					await rightClick(w.world, "[data-composer-send]");
+					await b.click('[data-composer-send-menu] [data-composer-send-as="followUp"]');
+					await b.wait(`${queuedRow(text.trim())} !== undefined`);
+				}
+				// Someone else's queued message: no Edit, no Cancel for the reader.
+				await probe((writer) =>
+					writer.queue(
+						{ text: "Leo's", from: { kind: "person", person: ids.person("leo"), name: "Leo" } },
+						context,
+					),
+				);
+				await b.wait(`${queuedRow("Leo's")} !== undefined`);
+				assert.equal(
+					await b.evaluate<boolean>(`${queuedRow("Leo's")}.querySelector("[data-transcript-action]") === null`),
+					true,
+				);
+				assert.equal(
+					await b.evaluate<boolean>(
+						`${queuedRow("Leo's")}.querySelector("[data-transcript-bubble-menu]") === null`,
+					),
+					true,
+					"another person's queued message has no menu",
+				);
+				await takeBack(w.world, look.viewport.phone === true, "drop me", "cancel");
+				await b.wait(`document.body.textContent.includes("drop me") === false`);
+				assert.equal((await field(w.world)).trim(), "", "Cancel puts nothing in the composer");
+				await takeBack(w.world, look.viewport.phone === true, "edit me", "edit");
+				await b.wait(`${queuedRow("edit me")} === undefined`);
+				await b.wait(`document.querySelector("[data-message]").innerText.includes("edit me")`);
+				await w.world.shows('[data-message] [data-chip-kind="mention"]');
+				assert.equal(
+					await b.evaluate<boolean>(`document.querySelector("[data-message]").contains(document.activeElement)`),
+					true,
+					"Edit gives the field the focus",
+				);
+				// The run answers; the queue left runs: "keep me" and Leo's, each answered, nothing else.
+				for (let i = 0; i < 3; i++) await probe((writer) => writer.letAnswer(context));
+				await b.wait(`(${answered("keep me")}) && (${answered("Leo's")})`);
+				await b.wait(`document.querySelectorAll('[data-transcript-answer="final"]').length === 3`);
+				assert.equal(await runGoesOn(w.world, running), false);
+				// The queue's rows follow the live tail a frame after the committed entries.
+				await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
+				const said = await b.evaluate<string[]>(
+					`[...document.querySelectorAll("[data-transcript-user]")].map((row) => row.querySelector("p")?.textContent ?? "")`,
+				);
+				assert.deepEqual(said, ["run until released", "keep me", "Leo's"], "the taken back ones never ran");
+			});
+
+			// Mario (p4.mariozechner.at): taking back queued messages while the agent worked left their room as an empty
+			// gap above the composer until the run ended.
+			it("taking back queued messages while the agent works leaves no gap below the transcript's last row", async () => {
+				const running = await runningSession(w.world, "Gap");
+				const b = w.world.page.browser;
+				// A transcript taller than the view, so its end sits right above the composer.
+				await w.world.page.server.host.root(
+					async (ctx) => (await ctx.get(TranscriptProbe, { session: running })).seed({ count: 30 }, ctx),
+					context,
+				);
+				await w.world.page.open(`/probe?session=${running}`);
+				await w.world.shows("[data-composer] [data-message]");
+				await b.type("[data-message]", "run until stopped");
+				await b.click("[data-composer-send]");
+				await w.world.shows("[data-composer-stop]");
+				await frames(b, 6);
+				const before = await b.evaluate<number>(LAST_ROW_GAP);
+				for (const text of ["first follow-up", "second follow-up"]) {
+					await b.type("[data-message]", text);
+					await b.click("[data-composer-send]");
+					await b.wait(`${queuedRow(text)} !== undefined`);
+				}
+				await frames(b, 6);
+				await takeBack(w.world, look.viewport.phone === true, "first follow-up", "cancel");
+				await b.wait(`${queuedRow("first follow-up")} === undefined`);
+				await takeBack(w.world, look.viewport.phone === true, "second follow-up", "edit");
+				await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
+				await b.wait(`document.querySelector("[data-message]").innerText.includes("second follow-up")`);
+				await frames(b, 6);
+				const after = await b.evaluate<number>(LAST_ROW_GAP);
+				const spacer = await b.evaluate<number>(
+					`document.querySelector('[data-transcript-spacer="bottom"]').offsetHeight`,
+				);
+				assert.ok(spacer <= 1, `no room held below the rows: the bottom spacer is ${spacer} px`);
+				assert.ok(
+					Math.abs(after - before) <= 1,
+					`the last row ends where it did before the queue: ${after} px above the list's end, was ${before} px`,
+				);
+				// Stop the run (the field holds the edited message: the run's Stop is the feed's).
+				await w.world.page.server.host.root(async (ctx) => {
+					const feed = withTicks(
+						await ctx.get(AgentConversation, { session: running, conversation: ROOT_CONVERSATION }),
+						"stop",
+					)!;
+					await feed.abort(ctx);
+				}, context);
+			});
+
 			it("the picker sets the main conversation's model for a holder of Configure; a refused pick says why", async () => {
 				const provider = await testModelProvider(
 					w.world.page.server,
@@ -426,7 +595,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer] [data-providers-model-trigger]")?.textContent.includes("faux-1")`,
 				);
-				await modelBecomes(w.world, w.agent, { provider, model: ids.model("faux-1"), thinking: "medium" });
+				await modelBecomes(w.world, w.session, { provider, model: ids.model("faux-1"), thinking: "medium" });
 				// Held on the wire until the provider is gone: the server refuses a model no longer offered; the pick
 				// showed at once, and the previous choice comes back with a notice above the field.
 				await gateFrames(w.world.page, '"faux-thinking"');
@@ -444,7 +613,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer]")?.textContent.includes("faux-1") && !document.querySelector("[data-composer-footer]").textContent.includes("faux-thinking")`,
 				);
-				assert.deepEqual(await mainModel(w.world, w.agent), {
+				assert.deepEqual(await mainModel(w.world, w.session), {
 					provider,
 					model: ids.model("faux-1"),
 					thinking: "medium",
@@ -454,14 +623,12 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			it("no model to answer is said above the field: none offered here, or the choice no longer offered", async () => {
 				const b = w.world.page.browser;
 				const state = "[data-composer] [data-composer-state]";
-				/** Sets the main conversation's own choice in the agent thing's store, as the server would take it. */
+				/** Sets the main conversation's own choice, as the session's agents choose it. */
 				const choose = (model: ModelChoice | null) =>
-					w.world.page.server.host.root(
-						async (ctx) =>
-							(await ctx.get(AgentStore, {})).setModel(
-								{ agentThing: w.agent, conversation: MAIN_CONVERSATION, model },
-								ctx,
-							),
+					asAgents(
+						w.world.page.server.host,
+						w.session,
+						(agent, ctx) => agent.setModel!({ conversation: ROOT_CONVERSATION, model }, ctx),
 						context,
 					);
 				await w.configure();
@@ -514,7 +681,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				try {
 					await b.click(trigger);
 					await b.click('[data-providers-models] [data-providers-model="faux-thinking"]');
-					await modelBecomes(w.world, w.agent, {
+					await modelBecomes(w.world, w.session, {
 						provider,
 						model: ids.model("faux-thinking"),
 						thinking: "medium",
@@ -536,7 +703,11 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						"the reselected model sent no write before the level's",
 					);
 					await releaseFrames(w.world.page);
-					await modelBecomes(w.world, w.agent, { provider, model: ids.model("faux-thinking"), thinking: "high" });
+					await modelBecomes(w.world, w.session, {
+						provider,
+						model: ids.model("faux-thinking"),
+						thinking: "high",
+					});
 					assert.equal(await w.world.gone('[data-composer] [data-notice="negative"]'), true);
 				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
@@ -588,6 +759,58 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				} finally {
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
+			});
+
+			it("Send and Enter steer, Alt+Enter queues; Send's menu sends either way, none with nothing written", async () => {
+				await w.show("&controlled=1");
+				const b = w.world.page.browser;
+				const phone = look.viewport.phone === true;
+				const sentAs = async (text: string) => {
+					await b.wait(`window.sentAs?.[${JSON.stringify(text)}] !== undefined`);
+					return b.evaluate<string>(`window.sentAs[${JSON.stringify(text)}]`);
+				};
+				await w.world.shows("[data-composer] [data-message]");
+				await b.type("[data-message]", "pressed");
+				await b.click("[data-composer-send]");
+				assert.equal(await sentAs("pressed"), "steer", "Send steers");
+				if (!phone) {
+					await b.type("[data-message]", "entered");
+					await b.enter();
+					assert.equal(await sentAs("entered"), "steer", "Enter steers");
+					await b.type("[data-message]", "alt entered");
+					await altEnter(w.world);
+					assert.equal(await sentAs("alt entered"), "followUp", "Alt+Enter queues");
+				}
+				await rightClick(w.world, "[data-composer-send]");
+				await frames(b, 4);
+				assert.equal(await w.world.gone("[data-composer-send-menu]"), true, "no menu with nothing written");
+				for (const [text, item] of [
+					["queued", "followUp"],
+					["steered", "steer"],
+				] as const) {
+					await b.type("[data-message]", text);
+					await rightClick(w.world, "[data-composer-send]");
+					await w.world.shows(`[data-composer-send-menu] [data-composer-send-as="${item}"]`);
+					assert.equal(
+						await b.evaluate<number>(`document.querySelectorAll("[data-composer-send-menu] kbd kbd").length`),
+						phone ? 0 : 3,
+						"the items' keys on a desktop, none on a touch screen",
+					);
+					await b.click(`[data-composer-send-menu] [data-composer-send-as="${item}"]`);
+					assert.equal(await sentAs(text), item, `the menu's ${item}`);
+					await b.wait(`document.querySelector("[data-composer-send-menu]") === null`);
+					assert.equal((await field(w.world)).trim(), "", "the field emptied");
+				}
+			});
+
+			it("no Send menu where no session is: nothing works there to steer", async () => {
+				await w.show("&controlled=1&noSession=1");
+				const b = w.world.page.browser;
+				await w.world.shows("[data-composer] [data-message]");
+				await b.type("[data-message]", "first message");
+				await rightClick(w.world, "[data-composer-send]");
+				await frames(b, 4);
+				assert.equal(await w.world.gone("[data-composer-send-menu]"), true);
 			});
 
 			// Astra, round 2 (must 3): two refused sends came back in the reverse order.

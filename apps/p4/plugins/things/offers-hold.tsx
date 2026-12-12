@@ -4,14 +4,22 @@
 // the list is held only while `makes` holds an override kind, so a place without one pays nothing more). Shared by the
 // add sheet's list and step; a kind's title as the page names it (its icon: `names.ts`).
 
-import { type KindName, ThingsList, type WorkspaceId } from "@earendil-works/p4/v1";
-import { type ListKind, useHeld, useMessageText, useRegistry, useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
+import { type KindName, NO_KIND, ThingKindsView, ThingsList, type WorkspaceId } from "@earendil-works/p4/v1";
+import {
+	type ListKind,
+	MakeElsewhere,
+	type MakeElsewhereEntry,
+	ThingPages,
+	useHeld,
+	useMessageText,
+	useRegistry,
+	useThingHold,
+	useWatch,
+	useWorkspace,
+	WorkspacePages,
+} from "@earendil-works/p4/v1/web";
 import { type ReactNode, useCallback } from "react";
 import { type Above, type Offer, offersFrom } from "./add-offers.ts";
-import { NO_KIND } from "./contract.ts";
-import { ThingKindsView } from "./kinds-view.ts";
-import { MakeElsewhere, type MakeElsewhereEntry } from "./make-elsewhere.ts";
-import { ThingPages, useThingHold, WorkspacePages } from "./thing-page.ts";
 
 /**
  * Hands `children` the offers at `workspace` narrowed to `kind` (`undefined` while `makes`, the kinds view, the page
@@ -77,9 +85,9 @@ export function offerLabel(offer: Offer, t: (key: "overrideOffer", title: string
 
 /**
  * A kind's title (a thing kind's or a workspace kind's) in the reader's language; its name while none is registered.
- * The same function until the pages or the language change (a make form's state reads it).
+ * The same function until the pages or the language change.
  */
-export function useKindTitle(): (kind: KindName) => string {
+function useKindTitle(): (kind: KindName) => string {
 	const things = useRegistry(ThingPages);
 	const workspaces = useRegistry(WorkspacePages);
 	const text = useMessageText();

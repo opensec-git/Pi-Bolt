@@ -1,7 +1,7 @@
-// `plugin(name)` (`src/api/v1/plugin.ts`, target §2 "Names"): every method declares `<plugin>.<short>` (a catalog
-// the plugin's name, or `<plugin>.<short>` for a second one; a route under `/x/<plugin>/`), the names keep their
-// literal types, and it refuses a plugin name that is no dot-separated kebab-case name, the base's `p4`, and a short
-// name that is no kebab case (`.`, `/`, `@`, `_`, `--`, a leading or trailing `-`, a leading digit).
+// `plugin(name)` (`src/api/v1/shared/plugin.ts`, target §2 "Names"): every method declares `<plugin>.<short>` (a
+// catalog the plugin's name, or `<plugin>.<short>` for a second one; a route under `/x/<plugin>/`), the names keep
+// their literal types, and it refuses a plugin name that is no dot-separated kebab-case name, the base's `p4`, and a
+// short name that is no kebab case (`.`, `/`, `@`, `_`, `--`, a leading or trailing `-`, a leading digit).
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -126,6 +126,7 @@ describe("what plugin refuses", () => {
 
 	it("refuses the base's p4", () => {
 		assert.throws(() => plugin("pi"), /pi's names are the base's/, "no plugin is named pi");
+		assert.throws(() => plugin("mcp.tools"), /MCP servers' tools/, "no plugin's agent forms read as MCP tools");
 	});
 
 	it("refuses a short name that is no kebab case: `.`, `/`, `@`, `_`, `--`, a leading or trailing `-`, a leading digit", () => {

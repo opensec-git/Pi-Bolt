@@ -14,6 +14,7 @@
 // that goes wrong (the app gone, memory never settled) stops the measurement.
 //
 //   swift scripts/measure.swift <Pi.app> <stand-in Pi's data directory> <p4's data directory> [runs]
+
 import AppKit
 import CoreGraphics
 import Darwin
@@ -111,7 +112,9 @@ func launchAndMeasure(_ directory: String, settle: Bool) throws -> Run {
 	// The default size, as the issue measures it: a frame saved under a key not taken away would change it.
 	let size = windowSize(of: pid)
 	guard size == CGSize(width: 1100, height: 720) else {
-		throw Failure(description: "the window is \(size.map { "\($0.width) × \($0.height)" } ?? "not on screen"), not 1100 × 720")
+		throw Failure(
+			description: "the window is \(size.map { "\($0.width) × \($0.height)" } ?? "not on screen"), not 1100 × 720"
+		)
 	}
 	let ready = shown - started
 	guard settle else { return Run(ready: ready, kinds: [:], categories: [:]) }
@@ -129,7 +132,8 @@ func launchAndMeasure(_ directory: String, settle: Bool) throws -> Run {
 			continue
 		}
 		let current = sample.mapValues(\.total)
-		let still = !previous.isEmpty && Set(current.keys) == Set(previous.keys)
+		let still =
+			!previous.isEmpty && Set(current.keys) == Set(previous.keys)
 			&& current.allSatisfy { abs($0.value - (previous[$0.key] ?? 0)) < 0.25 * mib }
 		if still && Date().timeIntervalSince(since) >= 30 {
 			var kinds: [String: Double] = [:]
@@ -151,7 +155,9 @@ func family(of app: pid_t) -> [pid_t: String] {
 	var family: [pid_t: String] = [app: "app"]
 	for pid in pids() where pid != app && responsibleProcess(pid) == app {
 		guard let path = path(of: pid) else { continue }
-		for kind in ["WebContent", "GPU", "Networking"] where path.contains("com.apple.WebKit.\(kind).xpc") { family[pid] = kind }
+		for kind in ["WebContent", "GPU", "Networking"] where path.contains("com.apple.WebKit.\(kind).xpc") {
+			family[pid] = kind
+		}
 	}
 	return family
 }
@@ -159,11 +165,13 @@ func family(of app: pid_t) -> [pid_t: String] {
 /// Each process's footprint and its categories (dirty and swapped bytes, as footprint counts them); none when
 /// footprint failed.
 func footprint(_ processes: [pid_t]) -> [pid_t: (total: Double, categories: [String: Double])]? {
-	let file = FileManager.default.temporaryDirectory.appending(path: "pi-measure-\(getpid()).json").path(percentEncoded: false)
+	let file = FileManager.default.temporaryDirectory.appending(path: "pi-measure-\(getpid()).json").path(
+		percentEncoded: false)
 	try? FileManager.default.removeItem(atPath: file)
 	// Read once, then gone (Astra, review round 23: each run left its last one behind).
 	defer { try? FileManager.default.removeItem(atPath: file) }
-	guard run("/usr/bin/footprint", ["-f", "bytes", "-j", file] + processes.flatMap { ["-p", String($0)] }).status == 0,
+	guard
+		run("/usr/bin/footprint", ["-f", "bytes", "-j", file] + processes.flatMap { ["-p", String($0)] }).status == 0,
 		let data = FileManager.default.contents(atPath: file),
 		let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
 		let list = json["processes"] as? [[String: Any]]
@@ -185,7 +193,10 @@ func footprint(_ processes: [pid_t]) -> [pid_t: (total: Double, categories: [Str
 /// Asks the app to quit and waits until it and its WebKit processes are gone; one that stays stops the measurement.
 func quit(_ pid: pid_t) {
 	kill(pid, SIGTERM)
-	guard (try? waitFor("the app gone", seconds: 20) { kill(pid, 0) != 0 && family(of: pid).count <= 1 ? true : nil }) != nil else {
+	guard
+		(try? waitFor("the app gone", seconds: 20) { kill(pid, 0) != 0 && family(of: pid).count <= 1 ? true : nil })
+			!= nil
+	else {
 		FileHandle.standardError.write(Data("measurement stopped: the app (pid \(pid)) did not quit\n".utf8))
 		savedFrame.restore()
 		exit(1)
@@ -202,7 +213,8 @@ func openInstance(on directory: String) throws -> pid_t {
 	configuration.arguments = ["-PiDataDirectory", directory, "-ApplePersistenceIgnoreState", "YES"]
 	let opened = Opened()
 	NSWorkspace.shared.openApplication(at: app, configuration: configuration) { running, error in
-		opened.answer(running.map { .success($0.processIdentifier) } ?? .failure(error ?? Failure(description: "no instance")))
+		opened.answer(
+			running.map { .success($0.processIdentifier) } ?? .failure(error ?? Failure(description: "no instance")))
 	}
 	return try opened.result(within: 20)
 }
@@ -225,8 +237,10 @@ final class Opened: @unchecked Sendable {
 	}
 }
 
-/// The app instance launched last, for an interrupt to quit. An interrupt admits no launch after it, and waits for one
-/// under way (Astra, review round 28: one that began after an interrupt's look stayed running).
+/// The app instance launched last, for an interrupt to quit.
+///
+/// An interrupt admits no launch after it, and waits for one under way (Astra, review round 28: one that began after an
+/// interrupt's look stayed running).
 final class Launched: @unchecked Sendable {
 	private let condition = NSCondition()
 	private var launching = false
@@ -265,9 +279,11 @@ final class Launched: @unchecked Sendable {
 
 /// The window frames the developer's app saved, taken away for each launch (the default size) and put back once:
 /// every window's of the app's window group (`NSWindow Frame pi-AppWindow-<n>`) and the single window's of before
-/// (`NSWindow Frame pi`; Opus and Astra, review round 24: only that one was, and the first window opened at its saved
-/// size). None when they cannot be read: then nothing is taken away (Astra, review round 25: a failed read counted as
-/// none saved, and the frames were taken away for good).
+/// (`NSWindow Frame pi`; Opus and Astra, review round 24: only that one was, and the first window opened at
+/// its saved size).
+///
+/// None when they cannot be read: then nothing is taken away (Astra, review round 25: a failed read counted as none
+/// saved, and the frames were taken away for good).
 final class SavedFrame: @unchecked Sendable {
 	private static let domain = "com.earendil.pi.dev"
 	private let lock = NSLock()
@@ -283,14 +299,16 @@ final class SavedFrame: @unchecked Sendable {
 	private static func frames() -> [String: String]? {
 		let export = run("/usr/bin/defaults", ["export", domain, "-"])
 		guard export.status == 0,
-			let all = try? PropertyListSerialization.propertyList(from: Data(export.output.utf8), format: nil) as? [String: Any]
+			let all = try? PropertyListSerialization.propertyList(from: Data(export.output.utf8), format: nil)
+				as? [String: Any]
 		else { return nil }
 		return all.compactMapValues { $0 as? String }.filter { $0.key.hasPrefix("NSWindow Frame pi") }
 	}
 
-	/// Takes the saved frames away; nothing once they were put back. Under the lock `restore` takes: an interrupt's
-	/// restore on another queue never runs between a frame read here and its removal (Astra, review round 26: a removal
-	/// that ended after the restore took the frame away for good).
+	/// Takes the saved frames away; nothing once they were put back.
+	///
+	/// Under the lock `restore` takes: an interrupt's restore on another queue never runs between a frame read here and
+	/// its removal (Astra, review round 26: a removal that ended after the restore took the frame away for good).
 	func remove() throws {
 		try lock.withLock {
 			guard !restored else { throw Failure(description: "the saved window frames were put back already") }
@@ -332,10 +350,12 @@ final class SavedFrame: @unchecked Sendable {
 	}
 }
 
-/// The size of `pid`'s window on screen, if it has one.
+/// The size on screen of the window of `pid`, if it has one.
 func windowSize(of pid: pid_t) -> CGSize? {
 	let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-	let window = windows.first { ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid) && ($0[kCGWindowLayer as String] as? Int) == 0 }
+	let window = windows.first {
+		($0[kCGWindowOwnerPID as String] as? Int) == Int(pid) && ($0[kCGWindowLayer as String] as? Int) == 0
+	}
 	guard let bounds = window?[kCGWindowBounds as String] as? NSDictionary else { return nil }
 	return CGRect(dictionaryRepresentation: bounds as CFDictionary)?.size
 }
@@ -356,8 +376,10 @@ final class LogLines: @unchecked Sendable {
 
 	init() throws {
 		process.executableURL = URL(filePath: "/usr/bin/log")
-		process.arguments = ["stream", "--style", "ndjson", "--level", "info",
-			"--predicate", #"subsystem == "com.earendil.pi" AND category == "window""#]
+		process.arguments = [
+			"stream", "--style", "ndjson", "--level", "info",
+			"--predicate", #"subsystem == "com.earendil.pi" AND category == "window""#,
+		]
 		let pipe = Pipe()
 		process.standardOutput = pipe
 		var buffer = Data()
@@ -433,38 +455,62 @@ func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: Strin
 	guard (try? process.run()) != nil else { return (-1, "") }
 	let data = pipe.fileHandleForReading.readDataToEndOfFile()
 	process.waitUntilExit()
-	return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+	return (
+		process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+	)
 }
 
 /// The Mac, macOS and WebKit the numbers are from.
 func machine() -> String {
-	let webKit = run("/usr/bin/defaults", ["read", "/System/Library/Frameworks/WebKit.framework/Resources/Info", "CFBundleVersion"]).output
+	let webKit = run(
+		"/usr/bin/defaults", ["read", "/System/Library/Frameworks/WebKit.framework/Resources/Info", "CFBundleVersion"]
+	).output
 	let memory = (Double(run("/usr/sbin/sysctl", ["-n", "hw.memsize"]).output) ?? 0) / 1_073_741_824
 	return "Mac: \(run("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).output), \(Int(memory)) GB; macOS "
-		+ "\(run("/usr/bin/sw_vers", ["-productVersion"]).output) (\(run("/usr/bin/sw_vers", ["-buildVersion"]).output)); "
-		+ "WebKit \(webKit); \(runs) launches per page after one to warm up; \(Date().formatted(date: .numeric, time: .shortened))"
+		+ "\(run("/usr/bin/sw_vers", ["-productVersion"]).output) "
+		+ "(\(run("/usr/bin/sw_vers", ["-buildVersion"]).output)); "
+		+ "WebKit \(webKit); \(runs) launches per page after one to warm up; "
+		+ "\(Date().formatted(date: .numeric, time: .shortened))"
 }
 
 /// The medians and ranges, p4's page's budget, and the page processes' categories that differ most.
 func report(_ results: [String: [Run]]) {
 	func median(_ values: [Double]) -> Double {
 		let sorted = values.sorted()
-		return sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+		return sorted.count % 2 == 1
+			? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
 	}
 	func cell(_ values: [Double], _ scale: Double, _ digits: Int) -> String {
 		let format = "%.\(digits)f"
-		return "\(String(format: format, median(values) / scale)) (\(String(format: format, values.min()! / scale))–\(String(format: format, values.max()! / scale)))"
+		return
+			"\(String(format: format, median(values) / scale)) "
+			+ "(\(String(format: format, values.min()! / scale))–\(String(format: format, values.max()! / scale)))"
 	}
-	print("\n| Page | Ready (s) | Total (MiB) | App | WebContent | GPU | Networking |\n| --- | --- | --- | --- | --- | --- | --- |")
+	print(
+		"\n| Page | Ready (s) | Total (MiB) | App | WebContent | GPU | Networking |\n"
+			+ "| --- | --- | --- | --- | --- | --- | --- |"
+	)
 	for (name, _) in pages {
 		let measured = results[name]!
-		let kinds = ["app", "WebContent", "GPU", "Networking"].map { kind in cell(measured.map { $0.kinds[kind] ?? 0 }, mib, 1) }
-		print("| \(name) | \(cell(measured.map(\.ready), 1, 2)) | \(cell(measured.map(\.total), mib, 1)) | \(kinds.joined(separator: " | ")) |")
+		let kinds = ["app", "WebContent", "GPU", "Networking"].map { kind in
+			cell(measured.map { $0.kinds[kind] ?? 0 }, mib, 1)
+		}
+		print(
+			"| \(name) | \(cell(measured.map(\.ready), 1, 2)) | \(cell(measured.map(\.total), mib, 1)) | "
+				+ "\(kinds.joined(separator: " | ")) |"
+		)
 	}
-	let blank = results[pages[0].0]!, page = results[pages[1].0]!
-	print(String(format: "\nThe app's budget (stand-in page): %.1f MiB. p4's page: %.1f MiB more.", median(blank.map(\.total)) / mib,
-		(median(page.map(\.total)) - median(blank.map(\.total))) / mib))
-	print("\nThe page processes by category (MiB, medians), the largest differences:\n| Category | Stand-in page | p4's page | Difference |\n| --- | --- | --- | --- |")
+	let blank = results[pages[0].0]!
+	let page = results[pages[1].0]!
+	print(
+		String(
+			format: "\nThe app's budget (stand-in page): %.1f MiB. p4's page: %.1f MiB more.",
+			median(blank.map(\.total)) / mib,
+			(median(page.map(\.total)) - median(blank.map(\.total))) / mib))
+	print(
+		"\nThe page processes by category (MiB, medians), the largest differences:\n"
+			+ "| Category | Stand-in page | p4's page | Difference |\n| --- | --- | --- | --- |"
+	)
 	let names = Set(blank.flatMap(\.categories.keys)).union(page.flatMap(\.categories.keys))
 	let rows = names.map { name in
 		(name, median(blank.map { $0.categories[name] ?? 0 }), median(page.map { $0.categories[name] ?? 0 }))

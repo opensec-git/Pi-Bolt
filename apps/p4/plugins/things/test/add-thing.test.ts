@@ -3,7 +3,7 @@
 // sheet closed, its maker's Admin row on the new thing; a paste past the search's wire bound stops at it; Back closes
 // the sheet first; an `onAdded` navigating to the thing made stays there; More lists the model providers as one row,
 // its kinds a step of their own (back to the list, a kind's make step back to the step), the search finding a kind by
-// name. Its steps in Team (a plain workspace): Recommended (notes, session, plain workspace, in plugin order), then
+// name. Its steps in Team (a place): Recommended (notes, session, place, as the places plugin names them), then
 // Places and Things apart, one search over both kept across the steps, the make step's All kinds back to the list; on
 // a phone a drawer; a blank name holds Make with its line and the name stops at its bound; the form kept, its refusal
 // shown, when its kind leaves `makes` meanwhile; `opens`: what was made opens in the sheet's entry (Back lands where the
@@ -12,15 +12,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { QUERY_MAX } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, ids, PHONE } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, ids, type PageWorld, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
 import { TRACK_TRAVERSALS, TRAVERSALS_SETTLED } from "../../../test/held-traversals.ts";
+import { gatedFrames, gateFrames, onEveryPage, releaseFrames, THINGS_PROBE } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { BY } from "./kind-server.ts";
-import { gatedFrames, gateFrames, onEveryPage, type PageWorld, pageWorld, releaseFrames } from "./page-world.ts";
 
 describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 	it("makes what makes offers, its maker Admin of it; Back closes it", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			await w.probe("add");
 			await w.shows(`[data-things-add-thing][data-things-held] [data-things-make="pi.notes.notes"]`);
@@ -32,9 +32,7 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 			await w.page.browser.wait(`document.querySelector("[data-added]").textContent !== ""`);
 			assert.ok(await w.gone("[data-sheet-frame]"), "the sheet closed");
 			const made = await w.page.browser.text("[data-added]");
-			const rows = await w.store(
-				async (store, ctx) => (await store.roles.at.page({ at: made as never }, 10, ctx)).items,
-			);
+			const rows = await w.store(async (store, ctx) => await store.rolesAt(made as never, ctx));
 			assert.deepEqual(
 				rows.map((row) => [row.party, row.role, row.source]),
 				[[w.party, "admin", { kind: "system", as: "maker" }]],
@@ -57,7 +55,7 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 	for (const viewport of [undefined, PHONE]) {
 		const form = viewport === undefined ? "desktop" : "phone";
 		it(`More lists an interface of several kinds as one row; its kinds a step; each step's back returns (${form})`, async () => {
-			const w = await pageWorld(viewport === undefined ? {} : { viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], ...(viewport === undefined ? {} : { viewport }) });
 			try {
 				const { browser } = w.page;
 				await w.probe("add");
@@ -95,7 +93,7 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 	}
 
 	it("a paste past the search's wire bound stops at it: the dialog stays usable, nothing refused", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			await w.probe("add");
 			await w.shows(`[data-things-make="pi.notes.notes"]`);
@@ -117,7 +115,7 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 // the close took the page back.
 describe("the add dialog's onAdded", { skip: BROWSER_SKIP }, () => {
 	it("navigating to the thing just made, stays there: the close's step back goes first", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			await w.probe("add-and-open");
@@ -157,7 +155,7 @@ describe("the add dialog on every page", { skip: BROWSER_SKIP }, () => {
 
 const NOTES = "pi.notes.notes";
 const SESSION = "pi.sessions.session";
-const PLAIN = "pi.things.plain";
+const PLACE = "pi.test-places.place";
 const DEFAULTS = "pi.sessions.defaults";
 const PROVIDER = "pi.providers.model-provider";
 const ANTHROPIC = "pi.providers.anthropic";
@@ -177,15 +175,15 @@ async function at(w: PageWorld): Promise<{ readonly index: number; readonly url:
 
 describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	it("lists Recommended, then Places and Things apart; a kind made elsewhere goes there; All kinds goes back; one search over both, kept", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			await w.probe("add");
 			await w.shows("[data-things-recommended]");
-			assert.deepEqual(await listed(w, "[data-things-recommended]", "data-things-make"), [NOTES, SESSION, PLAIN]);
+			assert.deepEqual(await listed(w, "[data-things-recommended]", "data-things-make"), [NOTES, SESSION, PLACE]);
 			// Places and Things: what else the Editor may make here, each kind once (what Recommended shows, they leave out).
 			const places = await listed(w, "[data-things-places]", "data-things-make");
-			assert.ok(places.includes("pi.coding.project") && !places.includes(PLAIN), places.join());
+			assert.ok(places.includes("pi.coding.project") && !places.includes(PLACE), places.join());
 			assert.ok(!(await listed(w, "[data-things-things]", "data-things-make")).includes(NOTES));
 			await browser.type("[data-things-add-query]", "ses");
 			await browser.wait(
@@ -199,20 +197,20 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(`document.querySelector("[data-sheet-frame]") === null`);
 			await w.probe("add");
 			await w.shows("[data-things-recommended]");
-			await browser.type("[data-things-add-query]", "workspace");
+			await browser.type("[data-things-add-query]", "place");
 			await browser.wait(
-				`${JSON.stringify(PLAIN)} === document.querySelector("[data-things-recommended] [data-things-make]")?.dataset.thingsMake`,
+				`${JSON.stringify(PLACE)} === document.querySelector("[data-things-recommended] [data-things-make]")?.dataset.thingsMake`,
 			);
-			await browser.click(`[data-things-recommended] [data-things-make="${PLAIN}"]`);
-			await w.shows(`[data-things-make-step="${PLAIN}"]`);
+			await browser.click(`[data-things-recommended] [data-things-make="${PLACE}"]`);
+			await w.shows(`[data-things-make-step="${PLACE}"]`);
 			assert.equal(await browser.text("[data-things-make-back]"), "All kinds");
 			await browser.click("[data-things-make-back]");
 			await w.shows("[data-things-make-choices]");
 			// The search kept across the steps.
-			assert.equal(await browser.evaluate(`document.querySelector("[data-things-add-query]").value`), "workspace");
+			assert.equal(await browser.evaluate(`document.querySelector("[data-things-add-query]").value`), "place");
 			// Back closes the sheet whatever step it shows.
-			await browser.click(`[data-things-recommended] [data-things-make="${PLAIN}"]`);
-			await w.shows(`[data-things-make-step="${PLAIN}"]`);
+			await browser.click(`[data-things-recommended] [data-things-make="${PLACE}"]`);
+			await w.shows(`[data-things-make-step="${PLACE}"]`);
 			await browser.back();
 			await browser.wait(`document.querySelector("[data-sheet-frame]") === null`);
 			assert.deepEqual(browser.errors, []);
@@ -222,7 +220,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("a Session picked the moment its row shows goes to the start screen, never to a make step", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			await w.probe("add-closed");
@@ -246,7 +244,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("phone: a drawer, Recommended then the rest; Back closes it", async () => {
-		const w = await pageWorld({ viewport: PHONE });
+		const w = await pageWorld({ plugins: [THINGS_PROBE], viewport: PHONE });
 		try {
 			const { browser } = w.page;
 			await w.probe("add-closed");
@@ -264,10 +262,10 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("a blank name holds Make with its line; the name stops at its bound", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
-			await w.probe("add-start", { start: PLAIN });
+			await w.probe("add-start", { start: PLACE });
 			await w.shows("[data-things-make-name-open]");
 			// Pressed once the sheet's open has put the focus on its close button (coming after the press, it would take
 			// the focus from the field, which then closes).
@@ -288,7 +286,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("keeps its form and shows the refusal when its kind leaves makes meanwhile (the last override kind made elsewhere)", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			// Coding tools made here: Defaults is the one override kind left in Team's `makes`.
@@ -323,7 +321,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("opens: what was made opens in the sheet's entry, so Back lands where the person was", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			await w.probe("add-opens");
@@ -349,7 +347,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 	});
 
 	it("opens: a make answered after Back opens nothing", async () => {
-		const w = await pageWorld();
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			const { browser } = w.page;
 			// The gate holds back the make's frame until Back has ended the sheet.
@@ -357,8 +355,8 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 			await w.probe("add-opens");
 			const start = await browser.evaluate<string>("location.href");
 			await browser.click('[data-open-dialog="add"]');
-			// A plain workspace: its make step's Make, held back.
-			await browser.click(`[data-things-recommended] [data-things-make="${PLAIN}"]`);
+			// A place: its make step's Make, held back.
+			await browser.click(`[data-things-recommended] [data-things-make="${PLACE}"]`);
 			await w.shows("[data-things-make-go]:not([disabled])");
 			await gateFrames(w.page, "");
 			await browser.click("[data-things-make-go]");
@@ -369,8 +367,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 			await browser.wait(`document.querySelector("[data-sheet-frame]") === null`);
 			await releaseFrames(w.page);
 			await eventually(
-				() =>
-					w.store(async (store, ctx) => (await store.workspaces.children.page({ parent: w.team }, 5, ctx)).items),
+				() => w.store(async (store, ctx) => await store.children(w.team, ctx)),
 				(rows) => rows.length === 1,
 			);
 			// The answer came after the sheet ended: the page stays where Back took it.

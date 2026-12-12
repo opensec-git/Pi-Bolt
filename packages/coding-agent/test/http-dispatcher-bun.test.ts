@@ -1,12 +1,17 @@
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import type { Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { RUNTIME_FETCH_WRAPPER } from "@earendil-works/pi-ai/utils/request-body";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import * as undici from "undici";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type * as Config from "../src/config.ts";
-import { configureHttpDispatcher, createBunIdleTimeoutFetch } from "../src/core/http-dispatcher.ts";
+import {
+	configureHttpDispatcher,
+	createBunIdleTimeoutFetch,
+	createBunResendingFetch,
+} from "../src/core/http-dispatcher.ts";
 
 vi.mock("../src/config.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof Config>()),
@@ -41,11 +46,16 @@ describe("http dispatcher on Bun", () => {
 		runtimeFetch.inits.length = 0;
 	});
 
-	it("leaves the global dispatcher and fetch alone with the default timeout", () => {
+	it("leaves the global dispatcher alone and Bun's own timer on with the default timeout", async () => {
 		const dispatcher = undici.getGlobalDispatcher();
 		configureHttpDispatcher();
 		expect(undici.getGlobalDispatcher()).toBe(dispatcher);
-		expect(globalThis.fetch).toBe(runtimeFetch.fetch);
+		// (Only the wrapper that sends a request again on a closed kept connection: createBunResendingFetch.)
+		expect((globalThis.fetch as { [RUNTIME_FETCH_WRAPPER]?: unknown })[RUNTIME_FETCH_WRAPPER]).toBe(
+			runtimeFetch.fetch,
+		);
+		await globalThis.fetch("data:,x");
+		expect(runtimeFetch.inits.at(-1)).toBeUndefined();
 	});
 
 	it("still rejects an invalid timeout", () => {
@@ -65,7 +75,8 @@ describe("http dispatcher on Bun", () => {
 		expect(runtimeFetch.inits.at(-1)).toMatchObject({ timeout: false });
 
 		configureHttpDispatcher();
-		expect(globalThis.fetch).toBe(runtimeFetch.fetch);
+		await globalThis.fetch("data:,x");
+		expect(runtimeFetch.inits.at(-1)).toBeUndefined();
 	});
 
 	// The wrapper must not cost pi-ai the request body bytes it keeps between requests (#202).
@@ -177,5 +188,137 @@ describe("Bun idle timeout fetch", () => {
 		const request = fetch(`${baseUrl}/1000/0`, { signal: controller.signal });
 		controller.abort();
 		await expect(request).rejects.toMatchObject({ name: "AbortError" });
+	});
+});
+
+/**
+ * Bun's fetch on a kept-alive connection: a request sent on it as the server closes it fails with ECONNRESET, and Bun does
+ * not send it again. This stands in for Bun's fetch: node:http with kept connections, which fails so too (Node's own
+ * fetch, undici, sends the request again itself).
+ */
+function keptConnectionFetch(agent: http.Agent): typeof globalThis.fetch {
+	return (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) =>
+		new Promise<Response>((resolve, reject) => {
+			const request = http.request(String(input), { method: init?.method ?? "GET", agent }, (response) => {
+				const body = new ReadableStream<Uint8Array>({
+					start(controller) {
+						response.on("data", (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
+						response.on("end", () => controller.close());
+						response.on("error", (error) => controller.error(error));
+						response.on("aborted", () =>
+							controller.error(Object.assign(new Error("aborted"), { code: "ECONNRESET" })),
+						);
+					},
+				});
+				resolve(new Response(body, { status: response.statusCode }));
+			});
+			request.on("error", reject);
+			request.end(typeof init?.body === "string" ? init.body : undefined);
+		})) as typeof globalThis.fetch;
+}
+
+describe("Bun fetch on a kept connection the server closed", () => {
+	let server: net.Server;
+	let baseUrl: string;
+	let connections = 0;
+	const agents: http.Agent[] = [];
+	const agent = () => {
+		const made = new http.Agent({ keepAlive: true, maxSockets: 1 });
+		agents.push(made);
+		return made;
+	};
+
+	// Answers the first request of a connection; the next one on it is reset unanswered (/reset), or gets its headers and
+	// half its body before the reset (/half), or is answered after the server closes (/close: answer, then close).
+	beforeAll(async () => {
+		server = net.createServer((socket) => {
+			connections++;
+			let requests = 0;
+			let buffered = "";
+			socket.on("error", () => {});
+			socket.on("data", (data) => {
+				buffered += data.toString("latin1");
+				for (let end = buffered.indexOf("\r\n\r\n"); end !== -1; end = buffered.indexOf("\r\n\r\n")) {
+					const head = buffered.slice(0, end);
+					buffered = buffered.slice(end + 4);
+					const mode = head.split(" ")[1]?.split("/")[1];
+					if (++requests === 1 || mode === "fresh") {
+						if (mode === "fresh") socket.resetAndDestroy();
+						else socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok");
+						if (mode === "close") socket.end();
+					} else if (mode === "half") {
+						socket.write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf", () => socket.resetAndDestroy());
+					} else {
+						socket.resetAndDestroy();
+					}
+				}
+			});
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	});
+
+	afterAll(async () => {
+		for (const made of agents) made.destroy();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	});
+
+	it("sends a request again once when a kept connection is reset before an answer", async () => {
+		const bunFetch = keptConnectionFetch(agent());
+		expect(await (await bunFetch(`${baseUrl}/reset`)).text()).toBe("ok");
+		await expect(bunFetch(`${baseUrl}/reset`)).rejects.toMatchObject({ code: "ECONNRESET" });
+
+		const resending = createBunResendingFetch(keptConnectionFetch(agent()));
+		const before = connections;
+		expect(await (await resending(`${baseUrl}/reset`, { method: "POST", body: "{}" })).text()).toBe("ok");
+		expect(await (await resending(`${baseUrl}/reset`, { method: "POST", body: "{}" })).text()).toBe("ok");
+		expect(connections - before).toBe(2);
+	});
+
+	it("does not send it again after the answer started, nor when the first connection fails", async () => {
+		const sent: string[] = [];
+		const bunFetch = keptConnectionFetch(agent());
+		const resending = createBunResendingFetch((async (
+			input: Parameters<typeof globalThis.fetch>[0],
+			init?: RequestInit,
+		) => {
+			sent.push(String(input));
+			return bunFetch(input, init);
+		}) as typeof globalThis.fetch);
+		expect(await (await resending(`${baseUrl}/half`)).text()).toBe("ok");
+		const half = await resending(`${baseUrl}/half`);
+		await expect(half.text()).rejects.toThrow();
+		expect(sent).toHaveLength(2);
+
+		const fresh = createBunResendingFetch(keptConnectionFetch(agent()));
+		await expect(fresh(`${baseUrl}/fresh`)).rejects.toMatchObject({ code: "ECONNRESET" });
+	});
+
+	it("does not send an aborted request or a stream body again, nor other failures", async () => {
+		let calls = 0;
+		const reset = Object.assign(new Error("The socket connection was closed unexpectedly"), { code: "ECONNRESET" });
+		const failing = createBunResendingFetch((async (input: Parameters<typeof globalThis.fetch>[0]) => {
+			calls++;
+			if (String(input).endsWith("/first")) return new Response("ok");
+			if (String(input).endsWith("/refused")) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+			throw reset;
+		}) as typeof globalThis.fetch);
+		await failing("http://kept.test/first");
+		calls = 0;
+		const aborted = new AbortController();
+		aborted.abort();
+		await expect(failing("http://kept.test/a", { signal: aborted.signal })).rejects.toBe(reset);
+		await expect(failing("http://kept.test/a", { method: "POST", body: new ReadableStream() })).rejects.toBe(reset);
+		await expect(failing("http://kept.test/refused")).rejects.toMatchObject({ code: "ECONNREFUSED" });
+		expect(calls).toBe(3);
+		// (Sent again once only.)
+		await expect(failing("http://kept.test/a", { method: "POST", body: "{}" })).rejects.toBe(reset);
+		expect(calls).toBe(5);
+	});
+
+	it("loses no request to a server that closes every connection after its answer", async () => {
+		// (The race of a server closing idle connections: the next request may go out on the connection as it closes.)
+		const resending = createBunResendingFetch(keptConnectionFetch(agent()));
+		for (let k = 0; k < 50; k++) expect(await (await resending(`${baseUrl}/close`)).text()).toBe("ok");
 	});
 });

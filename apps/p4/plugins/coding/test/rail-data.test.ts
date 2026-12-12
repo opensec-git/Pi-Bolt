@@ -14,12 +14,12 @@ import {
 	epochNow,
 	epochPlus,
 	ManagedThingsList,
-	Plain,
-	SessionWorkspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { setRowFacts, Things } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, DESKTOP, ids, PHONE } from "@earendil-works/p4/v1/testing";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { BROWSER_SKIP, DESKTOP, ids, PHONE, Place } from "@earendil-works/p4/v1/testing";
+import { codingWorld } from "../../../test/coding-world.ts";
 import {
 	gatedFrames,
 	gateFrames,
@@ -27,10 +27,10 @@ import {
 	releaseFrames,
 	sentFrames,
 	sentHolds,
-} from "../../things/test/page-world.ts";
-import { beforeLoad, frames } from "../../transcript/test/page-tools.ts";
+} from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { beforeLoad, frames } from "../../../test/transcript-page.ts";
 import { Project } from "../contract.ts";
-import { BY, codingWorld } from "./world.ts";
 
 /** Whether level `id`'s fold says it is expanded. */
 const expandedOf = (id: string) =>
@@ -369,7 +369,7 @@ describe("a folded level's children", { skip: BROWSER_SKIP }, () => {
 			await frames(browser);
 			await browser.evaluate("void (window.received = [])");
 			await w.store((store, ctx) =>
-				store.makeWorkspace({ kind: Plain.name, workspace: w.p3, name: "FOLDED_CHILD", input: {}, by: BY }, ctx),
+				store.makeWorkspace({ kind: Place.name, workspace: w.p3, name: "FOLDED_CHILD", input: {}, by: BY }, ctx),
 			);
 			// A change the rail does follow, made after: once it shows, the child's change has come if it was sent.
 			await w.store((store, ctx) => store.renameWorkspace({ workspace: w.p3, name: "p3 renamed" }, ctx));

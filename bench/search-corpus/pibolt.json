@@ -1,0 +1,869 @@
+[
+ {
+  "id": "identifier-1",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "BUILTIN_PATH_PREFIX",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-2",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "utf16le",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-3",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "cleanupSessionResources",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-4",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "conditions",
+   "path": "packages/coding-agent/vitest.config.ts"
+  }
+ },
+ {
+  "id": "identifier-5",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "namesMermaid",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-6",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "firstPrompt",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-7",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "F2Sheet",
+   "path": "android/app/src/main/kotlin"
+  }
+ },
+ {
+  "id": "identifier-9",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "quote",
+   "path": "packages/tui/src/autocomplete.ts"
+  }
+ },
+ {
+  "id": "identifier-10",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "VisualLinePreview",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-11",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "imePadding",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-13",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "PI_CODING_AGENT_DIR",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "identifier-14",
+  "kind": "identifier",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "takeFirstPrompt",
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-1",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "UnifiedDiff|fun highlighted|fun languageFor|fun langFor|object Highlighter|fun highlight",
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-2",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "ttiTrace|recordTti|ttiMark",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "alternation-3",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "registerSessionResourceCleanup|onSessionCleanup|sessionResource",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-4",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "settings.json|agentDir|defaultModel|defaultThinking",
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-5",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "clearSessionRequestCaches|cleanupSessionResources",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-6",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "ui_prompt_start|ui_prompt_end",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "alternation-7",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "session_shutdown|type: \"session_start\"",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-8",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "unlink|rmSync",
+   "path": "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+  }
+ },
+ {
+  "id": "alternation-9",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "TranscriptModel.build|TranscriptModel.rows",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-10",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "BrandMark|LogoMark",
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-11",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "object PendingSend|class PendingSend",
+   "path": "."
+  }
+ },
+ {
+  "id": "alternation-12",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "from \"./settings-schema.ts\"|from \"../core/settings-schema.ts\"|settings-schema.ts\"",
+   "glob": "*.ts",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "alternation-13",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "scripts/model-data|from \"../../scripts|from \"../scripts",
+   "path": "packages/ai/catalog"
+  }
+ },
+ {
+  "id": "alternation-14",
+  "kind": "alternation",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "FauxResponseStep|FauxResponseFactory|tokensPerSecond|export interface RegisterFauxProviderOptions",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-1",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "LocalSessions\\.(get|isLive|all|current|open|close)",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-2",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "pub fn exit\\(|quick_exit|ExitProcess",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-3",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "EmptyState\\(",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-4",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "MdBlockView\\(",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-5",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "ShadowRepo|TurnCheckpoints\\(",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-6",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "requestRender\\b",
+   "path": "packages/tui/src/tui.ts"
+  }
+ },
+ {
+  "id": "regex-7",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "dotenv|\\.env\\b|\"\\.env\"",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-8",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "new IdleCollector|idleCollector\\.(schedule|cancel)",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-9",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "ensureRunning|NetworkDns|isForeground\\b|isForeground ",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-10",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "hosts\\.update\\(|hosts\\.upsert\\(",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-11",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "createMermaidMarkdownTransformer|createMarkdownTransform\\(",
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "regex-12",
+  "kind": "regex",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "WorkspaceMenuRow\\(.*null",
+   "path": "."
+  }
+ },
+ {
+  "id": "files-1",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "function getShellConfig",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "files-2",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "useImmutableIntrinsics",
+   "glob": "*",
+   "path": "."
+  }
+ },
+ {
+  "id": "files-3",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "widgets",
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "files-4",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "Check for updates",
+   "path": "."
+  }
+ },
+ {
+  "id": "files-5",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "acp",
+   "ignoreCase": true,
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "files-6",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "models.json",
+   "path": "docs"
+  }
+ },
+ {
+  "id": "files-7",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "askCloudflared",
+   "path": "."
+  }
+ },
+ {
+  "id": "files-8",
+  "kind": "files",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "customType",
+   "path": "."
+  }
+ },
+ {
+  "id": "context-1",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "fun Modifier.riseIn|fun Modifier.staggerIn|fun Modifier.stepRail",
+   "context": 40,
+   "path": "."
+  }
+ },
+ {
+  "id": "context-2",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "object IconSize",
+   "context": 8,
+   "path": "."
+  }
+ },
+ {
+  "id": "context-3",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "RELEASE_ASSERT_WITH_MESSAGE",
+   "context": 2,
+   "glob": "*.{cpp,h}",
+   "path": "."
+  }
+ },
+ {
+  "id": "context-4",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "mentionedPorts\\s*=",
+   "context": 8,
+   "path": "."
+  }
+ },
+ {
+  "id": "context-5",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "^fun ErrorState",
+   "context": 6,
+   "path": "."
+  }
+ },
+ {
+  "id": "context-6",
+  "kind": "context",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "export function detachString",
+   "context": 20,
+   "glob": "*.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "icase-1",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "mermaid",
+   "ignoreCase": true,
+   "path": "android"
+  }
+ },
+ {
+  "id": "icase-2",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "esbuild|vite|static",
+   "ignoreCase": true,
+   "path": "android/README.md"
+  }
+ },
+ {
+  "id": "icase-3",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "fullscreen",
+   "ignoreCase": true,
+   "path": "packages/coding-agent/src/modes/interactive/interactive-mode.ts"
+  }
+ },
+ {
+  "id": "icase-4",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "draft",
+   "ignoreCase": true,
+   "glob": "*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "icase-5",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "draft",
+   "ignoreCase": true,
+   "path": "."
+  }
+ },
+ {
+  "id": "icase-6",
+  "kind": "icase",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "audit",
+   "ignoreCase": true,
+   "path": "."
+  }
+ },
+ {
+  "id": "literal-1",
+  "kind": "literal",
+  "origin": "replayed",
+  "tool": "grep",
+  "args": {
+   "pattern": "[\\s\\-_./:]",
+   "literal": true,
+   "glob": "*.ts",
+   "path": "packages"
+  }
+ },
+ {
+  "id": "find-1",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "EnginePaths.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-2",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "*EnginePrefix.class",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-3",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "DesignRulesTest.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-4",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "pi-bolt-runtime-*",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-5",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "aotbuild.sh",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-6",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "SaveableStateHolder*.kt",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-7",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "*.kt",
+   "path": "android/app/src/test"
+  }
+ },
+ {
+  "id": "find-8",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "*.kt",
+   "path": "android/app/src"
+  }
+ },
+ {
+  "id": "find-9",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "pi",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-10",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "site/docs/*",
+   "path": "site"
+  }
+ },
+ {
+  "id": "find-11",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "Global.zig",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-12",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "\"*.json\"",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-13",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "*share/doc*",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-14",
+  "kind": "find",
+  "origin": "replayed",
+  "tool": "find",
+  "args": {
+   "pattern": "RemoteBackend*",
+   "path": "android/app"
+  }
+ },
+ {
+  "id": "common-word",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "import",
+   "path": "."
+  }
+ },
+ {
+  "id": "no-match",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "zzqxNoSuchIdentifier",
+   "path": "."
+  }
+ },
+ {
+  "id": "todo-alternation",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "TODO|FIXME|XXX",
+   "path": "."
+  }
+ },
+ {
+  "id": "export-function",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "^export (async )?function \\w+",
+   "glob": "*.ts",
+   "path": "packages"
+  }
+ },
+ {
+  "id": "icase-literal",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "deprecated",
+   "ignoreCase": true,
+   "path": "packages"
+  }
+ },
+ {
+  "id": "call-regex",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "grep",
+  "args": {
+   "pattern": "\\bcreate\\w+Tool\\(",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "find-ts",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.ts",
+   "path": "packages/coding-agent/src"
+  }
+ },
+ {
+  "id": "find-test",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "**/*.test.ts",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-name",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "package.json",
+   "path": "."
+  }
+ },
+ {
+  "id": "find-none",
+  "kind": "typical",
+  "origin": "typical",
+  "tool": "find",
+  "args": {
+   "pattern": "*.nosuchext",
+   "path": "."
+  }
+ }
+]

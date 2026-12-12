@@ -1,7 +1,7 @@
-// Driving p4 from outside a kind, on a real server (`testServer`) with the test model provider: server code sets a
-// place up (a plain workspace, a notebook, a session); each person acts through their own reference over a link signed
-// in as them (a role given and removed, a role on one thing, invite, move and remove, archive and restore, a session's
-// input and transcript); a secret kept for a thing; the backup given a target.
+// Driving p4 from outside a kind, on a real server (`testServer`) with the test model provider: server code sets a place
+// up (a project, a notebook, a session); each person acts through their own reference
+// over a link signed in as them (a role given and removed, a role on one thing, invite, move and remove, archive and
+// restore, a session's input and transcript); a secret kept for a thing; the backup given a target.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -9,26 +9,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
-	AgentConversation,
-	BackupKind,
 	type CallerKey,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	FileVaultKind,
-	MAIN_CONVERSATION,
-	type NotebookId,
-	NotesKind,
+	type FolderPath,
+	INVITE_PATH,
+	idOf,
 	type P4Principal,
-	Plain,
 	type SessionId,
 	type ThingOrWorkspaceId,
-	ThisDevice,
+	ThingsList,
 	until,
 	Workspace,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { callerKey, makeWorkspace, OneThing, Secrets, Things, withSecret } from "@earendil-works/p4/v1/server";
+import { BackupKind } from "@earendil-works/p4/v1/backup";
+import { Project } from "@earendil-works/p4/v1/coding";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
+import { type NotebookId, NotesKind } from "@earendil-works/p4/v1/notes";
+import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
+import { callerKey, makeWorkspace, OneThing, Things } from "@earendil-works/p4/v1/server";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { AgentConversation, AgentKind } from "@earendil-works/p4/v1/sessions";
 import {
 	ids,
 	owner as machineOwner,
@@ -38,12 +41,14 @@ import {
 	type TestServer,
 	testModelProvider,
 	testServer,
+	within,
 } from "@earendil-works/p4/v1/testing";
 import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
-import { within } from "../../../../test/until.ts";
 import { setUpHome, startSession } from "../setup.ts";
 
 let t: TestServer;
+/** The folder the projects work in (the sessions start there). */
+let folder: FolderPath;
 let owner: PagePerson;
 let ann: PagePerson;
 let home: WorkspaceId;
@@ -54,11 +59,14 @@ let agents: CallerKey;
 
 // Every case gets its own server, and its own place on it.
 beforeEach(async () => {
+	folder = ids.folder(await mkdtemp(join(tmpdir(), "p4-recipe-ops-")));
 	t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
 	// People come from sign-ins; a test makes them with `person` and names the machine's owner with `owner`.
 	owner = await machineOwner(t, context);
 	ann = await person(t, { name: "Ann" }, context);
-	({ home, notebook } = await asServer(async (ctx) => setUpHome(await ctx.get(Things, {}), owner.person, ctx)));
+	({ home, notebook } = await asServer(async (ctx) =>
+		setUpHome(await ctx.get(Things, {}), { owner: owner.person, folder }, ctx),
+	));
 	const provider = await testModelProvider(t, { workspace: home, by: owner, script: ["Hello, Ann."] }, context);
 	const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
 	session = await asServer(async (ctx) =>
@@ -67,7 +75,10 @@ beforeEach(async () => {
 	agents = callerKey({ kind: "worker", session });
 });
 
-afterEach(() => t?.close(context));
+afterEach(async () => {
+	await t?.close(context);
+	await rm(folder, { recursive: true, force: true });
+});
 
 /** Runs `fn` as trusted server code. */
 function asServer<T>(fn: (ctx: Ctx<P4Principal>) => Promise<T>): Promise<T> {
@@ -127,7 +138,7 @@ describe("people", () => {
 			const share = withTicks(await ctx.get(Workspace, { workspace: home }), "share")!;
 			return share.invite({ note: "for Bo", role: "editor", uses: 1 }, ctx);
 		});
-		assert.match(url, /^\/_p4\/sign-in\/invite\/#.+/);
+		assert.match(url, new RegExp(`^${INVITE_PATH}#.+`)); // the sign-in plugin's invite page
 	});
 });
 
@@ -137,7 +148,12 @@ describe("move, remove and archive", () => {
 		work = await asServer(async (ctx) => {
 			const by = { kind: "person", person: owner.person } as const;
 			return (
-				await makeWorkspace(await ctx.get(Things, {}), Plain, { workspace: home, name: "Work", input: {}, by }, ctx)
+				await makeWorkspace(
+					await ctx.get(Things, {}),
+					Project,
+					{ workspace: home, name: "Work", input: { folder }, by },
+					ctx,
+				)
 			).workspace;
 		});
 	});
@@ -160,7 +176,8 @@ describe("move, remove and archive", () => {
 			const things = await ctx.get(Things, {});
 			const by = { kind: "person", person: owner.person } as const;
 			const pi = await things.pi({}, ctx);
-			return (await makeWorkspace(things, Plain, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
+			return (await makeWorkspace(things, Project, { workspace: pi, name: "Away", input: { folder }, by }, ctx))
+				.workspace;
 		});
 		const parent = await as(owner, async (ctx) => {
 			const move = withTicks(await ctx.get(Workspace, { workspace: home }), "move")!; // Move on the parent, and at `to`
@@ -199,9 +216,14 @@ describe("a session", () => {
 			await share.setRole({ party: { kind: "person", person: ann.person }, role: "participant" }, ctx);
 		});
 		const answer = await as(ann, async (ctx) => {
-			const feed = await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION });
+			// The session's main conversation is its agent thing's `main` (A: the one thing of its kind living in it).
+			const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+			const [row] = (await until(things.list, (list) => list.rows.length > 0, within("A's row", ctx))).rows;
+			const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+			const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
+			const feed = await ctx.get(AgentConversation, { session, conversation: main });
 			// A random id per input: a retry with the same id is taken once.
-			await withTicks(feed, "send")!.submit({ parts: ["Hi!"], requestId: randomUUID() }, ctx);
+			await withTicks(feed, "send")!.submit({ parts: ["Hi!"], whenBusy: "steer", requestId: randomUUID() }, ctx);
 			const read = withTicks(feed, "read")!;
 			// The feed's `view` and entries are Durable's shapes, sent as `unknown()` (no schema): typed here as Durable's.
 			await until(read.view, (view) => answered(view as ConversationView | null), within("the answer", ctx));

@@ -287,6 +287,9 @@ export const SettingsSchema = Type.Object(
 	{
 		$schema: Type.Optional(Type.String({ description: "JSON Schema reference." })),
 		lastChangelogVersion: Type.Optional(Type.String()),
+		radiusIntroShown: Type.Optional(
+			Type.Boolean({ description: "The Pi to Radius startup animation has played; remove to play it again." }),
+		),
 		extensionChangelogVersions: Type.Optional(
 			Type.Record(Type.String(), Type.String(), {
 				description: "Last seen changelog version per extension package.",
@@ -582,6 +585,13 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.fullscreenExitOutput,
 			}),
 		),
+		fullscreenExitRows: Type.Optional(
+			Type.Union([Type.Number(), Type.Literal("all")], {
+				description:
+					'Most rows of the transcript written when fullscreen mode exits with fullscreenExitOutput "transcript": the newest ones; 0 or "all" writes all of it. No effect in regular TUI mode.',
+				default: SETTINGS_DEFAULTS.fullscreenExitRows,
+			}),
+		),
 		fullscreenScrollbar: Type.Optional(
 			Type.Union([Type.Literal("auto"), Type.Literal("always"), Type.Literal("hidden")], {
 				description: "No effect in regular TUI mode.",
@@ -643,6 +653,8 @@ export type RemoteControlSettings = NonNullable<SettingsInput["remoteControl"]>;
 export type PackageSource = Static<typeof PackageSourceSchema>;
 export type FullscreenExitOutput = NonNullable<SettingsInput["fullscreenExitOutput"]>;
 export type TuiMode = NonNullable<SettingsInput["tuiMode"]>;
+/** fullscreenExitRows as read: a number of rows from 1 on, or "all". */
+export type FullscreenExitRows = number | "all";
 export type CacheWarmingMode = NonNullable<SettingsInput["cacheWarming"]>;
 export interface Settings
 	extends Omit<SettingsInput, "queueMode" | "retry" | "showCacheMissNotices" | "skills" | "websockets"> {

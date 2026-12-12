@@ -1,0 +1,72 @@
+{"ok": true, "wall_ms": 31.410666008014232, "cpu_ms": 26.653999999999996, "peak_mb": 42.234375, "peak_fp_mb": 13.4, "instr_m": 132.8, "cycles_m": 56.3, "mode": "headless", "build": "cpu", "round": 0}
+{"ok": true, "wall_ms": 31.435333017725497, "cpu_ms": 25.47, "peak_mb": 42.328125, "peak_fp_mb": 13.4, "instr_m": 134.8, "cycles_m": 56.9, "mode": "headless", "build": "base", "round": 0}
+{"ok": true, "wall_ms": 33.18625001702458, "cpu_ms": 27.721000000000004, "peak_mb": 42.328125, "peak_fp_mb": 13.4, "instr_m": 133.8, "cycles_m": 62.7, "mode": "headless", "build": "base", "round": 1}
+{"ok": true, "wall_ms": 31.699457991635427, "cpu_ms": 26.189, "peak_mb": 42.203125, "peak_fp_mb": 13.4, "instr_m": 134.4, "cycles_m": 58.4, "mode": "headless", "build": "cpu", "round": 1}
+{"ok": true, "wall_ms": 34.142165997764096, "cpu_ms": 28.705000000000002, "peak_mb": 42.359375, "peak_fp_mb": 13.4, "instr_m": 132.7, "cycles_m": 64.3, "mode": "headless", "build": "base", "round": 2}
+{"ok": true, "wall_ms": 34.03883398277685, "cpu_ms": 30.401999999999997, "peak_mb": 42.15625, "peak_fp_mb": 13.3, "instr_m": 137.4, "cycles_m": 62.0, "mode": "headless", "build": "cpu", "round": 2}
+{"ok": true, "wall_ms": 37.56070899544284, "cpu_ms": 31.798, "peak_mb": 42.171875, "peak_fp_mb": 13.4, "instr_m": 136.4, "cycles_m": 65.9, "mode": "headless", "build": "cpu", "round": 3}
+{"ok": true, "wall_ms": 36.720958014484495, "cpu_ms": 31.043, "peak_mb": 42.3125, "peak_fp_mb": 13.4, "instr_m": 136.1, "cycles_m": 60.9, "mode": "headless", "build": "base", "round": 3}
+{"ok": true, "wall_ms": 38.688959000865, "cpu_ms": 32.144999999999996, "peak_mb": 42.015625, "peak_fp_mb": 13.1, "instr_m": 135.2, "cycles_m": 68.2, "mode": "headless", "build": "base", "round": 4}
+{"ok": true, "wall_ms": 38.88187499251217, "cpu_ms": 34.157, "peak_mb": 42.25, "peak_fp_mb": 13.5, "instr_m": 139.8, "cycles_m": 68.2, "mode": "headless", "build": "cpu", "round": 4}
+{"ok": true, "wall_ms": 36.162749980576336, "cpu_ms": 29.118, "peak_mb": 42.28125, "peak_fp_mb": 13.4, "instr_m": 133.2, "cycles_m": 60.5, "mode": "headless", "build": "cpu", "round": 5}
+{"ok": true, "wall_ms": 32.69383401493542, "cpu_ms": 27.438, "peak_mb": 42.015625, "peak_fp_mb": 13.1, "instr_m": 131.9, "cycles_m": 59.9, "mode": "headless", "build": "base", "round": 5}
+{"ok": true, "wall_ms": 38.15266699530184, "cpu_ms": 29.475999999999996, "peak_mb": 42.0625, "peak_fp_mb": 13.3, "instr_m": 131.6, "cycles_m": 67.0, "mode": "headless", "build": "cpu", "round": 6}
+{"ok": true, "wall_ms": 33.45033299410716, "cpu_ms": 28.711000000000002, "peak_mb": 42.3125, "peak_fp_mb": 13.4, "instr_m": 135.2, "cycles_m": 59.4, "mode": "headless", "build": "base", "round": 6}
+{"ok": true, "wall_ms": 32.09516700007953, "cpu_ms": 28.607999999999997, "peak_mb": 42.375, "peak_fp_mb": 13.4, "instr_m": 138.8, "cycles_m": 61.7, "mode": "headless", "build": "base", "round": 7}
+{"ok": true, "wall_ms": 33.71516600600444, "cpu_ms": 29.508, "peak_mb": 42.21875, "peak_fp_mb": 13.4, "instr_m": 140.1, "cycles_m": 62.3, "mode": "headless", "build": "cpu", "round": 7}
+{"ok": true, "wall_ms": 33.37408302468248, "cpu_ms": 27.968999999999998, "peak_mb": 42.09375, "peak_fp_mb": 13.2, "instr_m": 137.1, "cycles_m": 62.0, "mode": "headless", "build": "base", "round": 8}
+{"ok": true, "wall_ms": 31.454125011805445, "cpu_ms": 26.576, "peak_mb": 42.171875, "peak_fp_mb": 13.4, "instr_m": 135.0, "cycles_m": 58.2, "mode": "headless", "build": "cpu", "round": 8}
+{"ok": true, "wall_ms": 30.861124978400767, "cpu_ms": 25.054, "peak_mb": 42.234375, "peak_fp_mb": 13.4, "instr_m": 132.4, "cycles_m": 55.3, "mode": "headless", "build": "cpu", "round": 9}
+{"ok": true, "wall_ms": 30.90295899892226, "cpu_ms": 25.473999999999997, "peak_mb": 42.3125, "peak_fp_mb": 13.4, "instr_m": 132.7, "cycles_m": 56.7, "mode": "headless", "build": "base", "round": 9}
+{"ok": true, "wall_ms": 30.69733301526867, "cpu_ms": 25.971, "peak_mb": 42.203125, "peak_fp_mb": 13.3, "instr_m": 132.1, "cycles_m": 54.9, "mode": "headless", "build": "base", "round": 10}
+{"ok": true, "wall_ms": 31.73766701365821, "cpu_ms": 26.281, "peak_mb": 42.203125, "peak_fp_mb": 13.4, "instr_m": 133.5, "cycles_m": 59.3, "mode": "headless", "build": "cpu", "round": 10}
+{"ok": true, "wall_ms": 32.35554101411253, "cpu_ms": 26.693, "peak_mb": 42.171875, "peak_fp_mb": 13.4, "instr_m": 133.9, "cycles_m": 60.6, "mode": "headless", "build": "cpu", "round": 11}
+{"ok": true, "wall_ms": 34.314499993342906, "cpu_ms": 30.119, "peak_mb": 42.265625, "peak_fp_mb": 13.4, "instr_m": 139.4, "cycles_m": 66.8, "mode": "headless", "build": "base", "round": 11}
+{"wall_ms": 6.22741601546295, "cpu_ms": 4.561166666666669, "private_mib": 14.1, "instr_m": 24.02, "mode": "rpc", "build": "cpu", "round": 0}
+{"wall_ms": 7.104582997271791, "cpu_ms": 5.101791666666664, "private_mib": 14.1, "instr_m": 23.89, "mode": "rpc", "build": "base", "round": 0}
+{"wall_ms": 6.403749983292073, "cpu_ms": 4.58304166666667, "private_mib": 14.0, "instr_m": 23.69, "mode": "rpc", "build": "base", "round": 1}
+{"wall_ms": 7.976207998581231, "cpu_ms": 5.695708333333332, "private_mib": 14.2, "instr_m": 24.4, "mode": "rpc", "build": "cpu", "round": 1}
+{"wall_ms": 7.714125007623807, "cpu_ms": 5.455375, "private_mib": 14.3, "instr_m": 23.84, "mode": "rpc", "build": "cpu", "round": 2}
+{"wall_ms": 6.096291006542742, "cpu_ms": 4.274791666666665, "private_mib": 14.1, "instr_m": 23.84, "mode": "rpc", "build": "base", "round": 2}
+{"wall_ms": 9.548499976517633, "cpu_ms": 5.943124999999995, "private_mib": 14.1, "instr_m": 23.89, "mode": "rpc", "build": "base", "round": 3}
+{"wall_ms": 7.773208024445921, "cpu_ms": 5.547374999999992, "private_mib": 14.1, "instr_m": 24.03, "mode": "rpc", "build": "cpu", "round": 3}
+{"wall_ms": 6.255208980292082, "cpu_ms": 4.473500000000001, "private_mib": 14.1, "instr_m": 24.02, "mode": "rpc", "build": "cpu", "round": 4}
+{"wall_ms": 6.0750829870812595, "cpu_ms": 4.300791666666669, "private_mib": 14.2, "instr_m": 23.85, "mode": "rpc", "build": "base", "round": 4}
+{"wall_ms": 6.643083004746586, "cpu_ms": 4.826875000000001, "private_mib": 14.1, "instr_m": 23.89, "mode": "rpc", "build": "base", "round": 5}
+{"wall_ms": 7.537875004345551, "cpu_ms": 5.524666666666668, "private_mib": 14.1, "instr_m": 23.85, "mode": "rpc", "build": "cpu", "round": 5}
+{"wall_ms": 6.998583005042747, "cpu_ms": 5.205083333333331, "private_mib": 14.1, "instr_m": 24.15, "mode": "rpc", "build": "cpu", "round": 6}
+{"wall_ms": 6.438582990085706, "cpu_ms": 4.552916666666668, "private_mib": 14.1, "instr_m": 23.62, "mode": "rpc", "build": "base", "round": 6}
+{"wall_ms": 7.28274998255074, "cpu_ms": 4.832125000000001, "private_mib": 14.1, "instr_m": 24.55, "mode": "rpc", "build": "base", "round": 7}
+{"wall_ms": 6.256249995203689, "cpu_ms": 4.5347916666666634, "private_mib": 14.1, "instr_m": 23.77, "mode": "rpc", "build": "cpu", "round": 7}
+{"wall_ms": 6.135083007393405, "cpu_ms": 4.363958333333336, "private_mib": 14.1, "instr_m": 23.87, "mode": "rpc", "build": "base", "round": 8}
+{"wall_ms": 6.870916025945917, "cpu_ms": 4.536166666666663, "private_mib": 14.1, "instr_m": 23.56, "mode": "rpc", "build": "cpu", "round": 8}
+{"wall_ms": 6.188917002873495, "cpu_ms": 4.401625000000003, "private_mib": 14.1, "instr_m": 24.03, "mode": "rpc", "build": "cpu", "round": 9}
+{"wall_ms": 7.819082995411009, "cpu_ms": 5.531708333333334, "private_mib": 14.1, "instr_m": 24.46, "mode": "rpc", "build": "base", "round": 9}
+{"wall_ms": 6.68670900631696, "cpu_ms": 4.626625000000001, "private_mib": 14.1, "instr_m": 23.66, "mode": "rpc", "build": "base", "round": 10}
+{"wall_ms": 6.617749982979149, "cpu_ms": 4.78979166666667, "private_mib": 14.1, "instr_m": 23.69, "mode": "rpc", "build": "cpu", "round": 10}
+{"wall_ms": 6.053459015674889, "cpu_ms": 4.312791666666669, "private_mib": 14.1, "instr_m": 23.42, "mode": "rpc", "build": "cpu", "round": 11}
+{"wall_ms": 6.251832994166762, "cpu_ms": 4.380708333333338, "private_mib": 14.0, "instr_m": 23.62, "mode": "rpc", "build": "base", "round": 11}
+{"wall_ms": 35.51429099752568, "cpu_ms": 21.656083333333328, "private_mib": 19.6, "instr_m": 136.17, "mode": "tui", "build": "cpu", "round": 0}
+{"wall_ms": 37.39841698552482, "cpu_ms": 24.653625, "private_mib": 19.7, "instr_m": 137.84, "mode": "tui", "build": "base", "round": 0}
+{"wall_ms": 32.98824999365024, "cpu_ms": 22.51654166666666, "private_mib": 19.6, "instr_m": 136.51, "mode": "tui", "build": "base", "round": 1}
+{"wall_ms": 37.871459004236385, "cpu_ms": 21.428833333333326, "private_mib": 19.7, "instr_m": 136.07, "mode": "tui", "build": "cpu", "round": 1}
+{"wall_ms": 46.28237499855459, "cpu_ms": 25.133249999999993, "private_mib": 19.7, "instr_m": 136.85, "mode": "tui", "build": "base", "round": 2}
+{"wall_ms": 37.35220801900141, "cpu_ms": 23.905125, "private_mib": 19.7, "instr_m": 136.61, "mode": "tui", "build": "cpu", "round": 2}
+{"wall_ms": 46.41491701477207, "cpu_ms": 24.15291666666667, "private_mib": 19.7, "instr_m": 136.96, "mode": "tui", "build": "cpu", "round": 3}
+{"wall_ms": 36.80295799858868, "cpu_ms": 21.177375, "private_mib": 19.6, "instr_m": 136.08, "mode": "tui", "build": "base", "round": 3}
+{"wall_ms": 37.6526250038296, "cpu_ms": 21.17345833333333, "private_mib": 19.7, "instr_m": 136.44, "mode": "tui", "build": "base", "round": 4}
+{"wall_ms": 33.38266699574888, "cpu_ms": 20.123875, "private_mib": 19.7, "instr_m": 135.54, "mode": "tui", "build": "cpu", "round": 4}
+{"wall_ms": 44.30454099201597, "cpu_ms": 23.788291666666662, "private_mib": 19.6, "instr_m": 135.7, "mode": "tui", "build": "cpu", "round": 5}
+{"wall_ms": 34.55949999624863, "cpu_ms": 22.66154166666667, "private_mib": 19.6, "instr_m": 135.48, "mode": "tui", "build": "base", "round": 5}
+{"wall_ms": 35.01137500279583, "cpu_ms": 20.379833333333337, "private_mib": 19.6, "instr_m": 136.83, "mode": "tui", "build": "cpu", "round": 6}
+{"wall_ms": 39.740625012200326, "cpu_ms": 23.322375, "private_mib": 19.7, "instr_m": 139.32, "mode": "tui", "build": "base", "round": 6}
+{"wall_ms": 39.44837499875575, "cpu_ms": 24.657375000000002, "private_mib": 19.9, "instr_m": 137.41, "mode": "tui", "build": "base", "round": 7}
+{"wall_ms": 35.36133299348876, "cpu_ms": 22.726125, "private_mib": 19.6, "instr_m": 136.24, "mode": "tui", "build": "cpu", "round": 7}
+{"wall_ms": 29.35495800920762, "cpu_ms": 20.689916666666665, "private_mib": 19.7, "instr_m": 135.47, "mode": "tui", "build": "base", "round": 8}
+{"wall_ms": 40.451290988130495, "cpu_ms": 24.642791666666668, "private_mib": 19.7, "instr_m": 137.66, "mode": "tui", "build": "cpu", "round": 8}
+{"wall_ms": 37.78775001410395, "cpu_ms": 23.32229166666666, "private_mib": 19.6, "instr_m": 137.7, "mode": "tui", "build": "cpu", "round": 9}
+{"wall_ms": 28.788625000743195, "cpu_ms": 19.935083333333328, "private_mib": 19.6, "instr_m": 135.58, "mode": "tui", "build": "base", "round": 9}
+{"wall_ms": 25.765500002307817, "cpu_ms": 17.345541666666666, "private_mib": 19.6, "instr_m": 135.27, "mode": "tui", "build": "base", "round": 10}
+{"wall_ms": 31.651875004172325, "cpu_ms": 18.294833333333333, "private_mib": 19.6, "instr_m": 135.62, "mode": "tui", "build": "cpu", "round": 10}
+{"wall_ms": 28.218166989972815, "cpu_ms": 17.589291666666664, "private_mib": 19.6, "instr_m": 135.62, "mode": "tui", "build": "cpu", "round": 11}
+{"wall_ms": 30.42495797853917, "cpu_ms": 17.689874999999997, "private_mib": 19.6, "instr_m": 137.36, "mode": "tui", "build": "base", "round": 11}

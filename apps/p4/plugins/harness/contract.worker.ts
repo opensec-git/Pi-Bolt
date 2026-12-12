@@ -1,12 +1,12 @@
-// The harness plugin's contract for worker facets (target §19): the registries the harness serves on a session's
-// worker. `HarnessPlugins`: extensions installed in every conversation (decision 135). `HarnessSettings`: Durable's run
-// settings a plugin gives the session. `HeldThings` and `SessionSettings`: what the agent holds and the session's
-// desired model and locations, which the sessions plugin publishes and the harness applies (base-internal; Chord §25:
-// an optional dependency is a registry its dependent owns). `SessionHarness`: the open harness, for the transcript and
-// the reporter. `/v1/worker` re-exports it.
+// The harness plugin's contract for worker facets (`@earendil-works/p4/v1/worker/harness`, target §6, §19): what the
+// things a session's agent gets are made of (a kind's part, the tools of acting kinds, the session's objects,
+// `defineTool`), and the registries the harness serves on a session's worker. `HarnessPlugins`: extensions installed in
+// every conversation (decision 135). `HarnessSettings`: Durable's run settings a plugin gives the session. `HeldThings`
+// and `SessionSettings`: what the agent holds and the session's desired model and locations, which the sessions plugin
+// publishes and the harness applies (Chord §25: an optional dependency is a registry its dependent owns).
+// `SessionHarness`: the open harness, for the transcript and the reporter.
 
 import type {
-	AgentKind,
 	Context,
 	EpochMs,
 	NativeWatchable,
@@ -15,17 +15,65 @@ import type {
 	Watchable,
 	Workspace,
 } from "@earendil-works/p4/v1";
-import type { HeldThing, SessionObjects } from "@earendil-works/p4/v1/worker";
+import type { AgentKind } from "@earendil-works/p4/v1/sessions";
 import type {
 	CompactionSettings,
 	HarnessSettings as DurableSettings,
+	EntryId,
 	Extension,
 	Harness,
 	SubmissionId,
+	ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import type { ConversationKey, ExpandedMention, InputAuthor, Location, ModelChoice } from "./contract.ts";
+import type { ConversationKey, ExpandedInput, InputAuthor, Location, ModelChoice, ToolsAllowlist } from "./contract.ts";
+import type { HeldThing, SessionObjects } from "./harness-part.ts";
 import { harnessPlugin } from "./plugin.ts";
+
+export { againWhen } from "./again-when.ts";
+// The things a session's agent gets: its kinds' parts, the tools of acting kinds, the session's objects, a make as the
+// agents and a thing opened for one call.
+export {
+	inEffectAt,
+	MAKER_NOTE,
+	makeAsAgents,
+	makeWorkspaceAsAgents,
+	noPlace,
+	WORKSPACE_FROM,
+} from "./agent-make.ts";
+export { getThing, getThingWith } from "./get-thing.ts";
+export {
+	answered,
+	type CodeModeTool,
+	type DirectTool,
+	defineTool,
+	type GivenAnswer,
+	type HarnessEffects,
+	type HarnessLocation,
+	type HarnessPart,
+	type HarnessTool,
+	type HeldThing,
+	type InterfaceHeld,
+	type SessionObjects,
+} from "./harness-part.ts";
+export {
+	type ExactPart,
+	type InterfaceHarness,
+	InterfaceHarnessParts,
+	interfaceSlot,
+	type KindPart,
+	type ThingHarness,
+	ThingHarnessParts,
+	thingHarness,
+} from "./thing-harness.ts";
+export {
+	type KindTool,
+	KindTools,
+	type KindToolsDeclaration,
+	type KindToolsEntry,
+	thingTools,
+	workspaceTools,
+} from "./thing-tools.ts";
 
 /**
  * Extensions installed in every conversation of the session, before work resumes: one contribution per facet, an array.
@@ -87,20 +135,32 @@ export const HeldThings = harnessPlugin.registry<Holding | undefined, Holding | 
 });
 
 /**
- * What the session's people and agents chose, as the sessions plugin follows it from the server's agent row: the model
- * new top-level conversations are made with and the location they work at, and each conversation's own choices, which
+ * What the session's people and agents chose, as the sessions plugin follows it from the server's agent row: which
+ * conversation is the main one (`main`: the session's model and location are its, a send without a conversation goes
+ * to it), the model new top-level conversations are made with and the location they work at, and each conversation's
+ * own choices, which
  * the harness makes its agent match: its model with its thinking level, once the models have it (`null` or absent:
  * none of its own, the agent's left as it is), and its compaction (`null`: cleared, back to the run settings; absent:
- * none of its own, a fork or subagent keeping the one it inherited); `location: null`: it works nowhere; `archived`:
- * an archived subagent, which the subagents plugin stops; the harness ignores it. A conversation with its own entry
+ * none of its own, a fork or subagent keeping the one it inherited); `location: null`: it works nowhere; `tools`: a
+ * subagent's allowlist, made its Durable tools filter (`tool-allowlist.ts`; `null`: cleared); `archived`: an archived
+ * subagent, which the subagents plugin stops; `name` (and `forkedAt`, a fork's entry): a subagent, named by the
+ * main agent at its spawn (the session's registry of subagents, which the reporter follows), which the harness ignores;
+ * `reply`: a one-shot subagent's reply schema, which the harness gives that conversation as its `reply` tool
+ * (`reply.ts`). A conversation with its own entry
  * follows it: change its model or compaction through the row, as the harness overwrites a change made in Durable
  * directly when it walks the entry next. An unchanged entry keeps its objects. `ended`: the session's work ended (it
  * was archived or removed: the server no longer lets its worker in), so the harness freezes it: it closes Durable
  * (stopped tasks written back as pending, queued inputs kept) and stops the worker; a worker started after a restore
- * resumes where it was.
+ * resumes where it was. `known: false`: the work ended before any settings were known, so there is no main conversation
+ * and nothing to run on (Durable closes as at any end).
  */
-export type SessionSettings = {
+export type SessionSettings = KnownSettings | { readonly known: false; readonly ended: true };
+
+/** The session's settings once known (see `SessionSettings`). */
+export type KnownSettings = {
+	readonly known: true;
 	readonly ended: boolean;
+	readonly main: ConversationKey;
 	readonly model: ModelChoice | null;
 	readonly location: Location | null;
 	readonly conversations: ReadonlyMap<
@@ -109,10 +169,28 @@ export type SessionSettings = {
 			readonly model?: ModelChoice | null;
 			readonly compaction?: CompactionSettings | null;
 			readonly location?: Location | null;
+			readonly tools?: ToolsAllowlist | null;
 			readonly archived?: true;
+			readonly name?: string;
+			readonly forkedAt?: EntryId;
+			readonly reply?: object;
 		}
 	>;
 };
+
+/**
+ * Whether the calling conversation (`api.conversationId`, a script's nested call's too) is top-level: no task owns it
+ * (the main one, or a branch of the session's tree), unlike a subagent's. Only the conversation's record says it: a
+ * session has several top-level conversations, so an id (the main one's among them) can't tell. The commit writes
+ * nothing and never reaches storage.
+ */
+export async function topLevel(
+	api: Pick<ToolExecutionApi, "commit" | "conversationId">,
+	context: Context,
+): Promise<boolean> {
+	const record = await api.commit((tx) => tx.conversation(api.conversationId), context);
+	return record?.owner === undefined;
+}
 
 /**
  * The session's settings: `undefined` while the sessions plugin has none yet; `null` when nothing contributes them (no
@@ -131,8 +209,8 @@ export type OpenHarness = {
 	/** Durable's harness, for following conversations and the task graph. */
 	readonly durable: Harness;
 	/**
-	 * Whether this harness began closing its Durable (the session's work ended: archived or removed), for good: a read of
-	 * its Durable refused from then on is the close's expected outcome, no failure.
+	 * Whether this harness began closing its Durable (the session's work ended: archived or removed), for good: a read
+	 * of its Durable refused from then on is the close's expected outcome, no failure.
 	 */
 	readonly closing: boolean;
 	/** The earliest sleep's deadline (Durable's `wake().at`), live: the reporter sends each change. */
@@ -143,8 +221,8 @@ export type OpenHarness = {
 	 */
 	readonly objects: SessionObjects | undefined;
 	/**
-	 * Where conversation `conversation` works now: while a run is under way, where that run started (a move applies from
-	 * its next run); else its own location, else its owner's, else the session's.
+	 * Where conversation `conversation` works now: while a run is under way, where that run started (a move applies
+	 * from its next run); else its own location, else its owner's, else the session's.
 	 */
 	location(conversation: ConversationKey, context: Context): Promise<Location | undefined>;
 	/**
@@ -163,11 +241,13 @@ export type OpenHarness = {
 	 */
 	ready(context: Context): Promise<void>;
 	/**
-	 * The one way to start work: waits as `ready` does, then has `mentions` expanded (given the send's one deadline:
-	 * the ready bound from the call, what readiness left of it), fits their images to the conversation's model, and
-	 * submits `text` by `author` to `conversation` (the main one when `undefined`), placed as an input entry with the
-	 * sender block first and the expansions last (`inputDraft`). One readiness per send; the end of the session's work
-	 * is checked again at the write.
+	 * The one way to start work: waits as `ready` does, then has `mentions` expand the send (given the send's one
+	 * deadline: the ready bound from the call, what readiness left of it; answering the text to place, which a
+	 * rewrite at send may have replaced, and the mentions at their places in it), fits their images to the
+	 * conversation's model, and submits that text by `author` to `conversation` (the main one when `undefined`), placed
+	 * as an input entry with the sender block first and the expansions last (`inputDraft`). While the conversation
+	 * works, `whenBusy` says how the input reaches it (Durable's: `steer`, at its next step; `followUp`, the default,
+	 * once the run ended). One readiness per send; the end of the session's work is checked again at the write.
 	 */
 	submit(
 		conversation: ConversationKey | undefined,
@@ -175,7 +255,8 @@ export type OpenHarness = {
 			readonly text: string;
 			readonly requestId: string;
 			readonly author: InputAuthor;
-			readonly mentions?: (deadline: EpochMs, context: Context) => Promise<readonly ExpandedMention[]>;
+			readonly whenBusy?: "steer" | "followUp";
+			readonly mentions?: (deadline: EpochMs, context: Context) => Promise<ExpandedInput>;
 		},
 		context: Context,
 	): Promise<SubmissionId>;

@@ -19955,3 +19955,337 @@ index d73735c0..5a21c74f 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:45:37 -0600
+Subject: [PATCH] GC timer: the first idle full collection is skipped only when
+ collections since the last full one kept little
+
+adaptive_first_idle skipped the first idle full collection when the heap was under 12 MB and less than
+1 MB had been allocated since the last collection. At that point the timer's own eden collection has
+just run, so the second condition always held and the rule came down to "under 12 MB": a session that
+ends small kept the old garbage of its work until the 10-minute collection. Now it is skipped when the
+heap is under 12 MB and what the collections since the last full one kept (the heap after the last
+collection less the heap after the last full one; all of it when there has been none) is under 1 MB.
+JSC__VM__keptSinceLastFullCollection gives that.
+
+Pi after 5 prompts in the TUI, 25 s later (Linux x64, n = 6 each, interleaved): own memory
+19.1 -> 15.4 MB (-19.8%, p < 0.05), the heap's mimalloc arenas 15.7 -> 11.9 MB; CPU +13 ms for the
+collection and what it frees.
+---
+ src/jsc/GarbageCollectionController.rs | 10 ++++++----
+ src/jsc/VM.rs                          |  7 +++++++
+ src/jsc/bindings/bindings.cpp          |  9 +++++++++
+ 3 files changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
+index b345387c..a22b44ab 100644
+--- a/src/jsc/GarbageCollectionController.rs
++++ b/src/jsc/GarbageCollectionController.rs
+@@ -186,14 +186,16 @@ impl GarbageCollectionController {
+         let dues = dues.into_iter().filter(|&due| due != 0);
+         let crossed = |due: u32| before < due && quiet >= due;
+         let mut full = dues.clone().any(crossed);
+-        // A small heap that just survived collection can go quiet with only a few KB of new
+-        // allocation. Walking the entire old generation again cost more CPU than the answer's
+-        // first collection. Retain the final footprint trim and normal allocation-pressure GC.
++        // A small heap that a full collection has already gone through, and that the collections since have
++        // added little to, has nothing for the first idle one to find: walking the whole old generation again
++        // cost more CPU than the answer's first collection. What eden collections since the last full one kept
++        // (the old garbage of a run of work) is what it is for. Retain the final footprint trim and normal
++        // allocation-pressure GC.
+         if full && self.adaptive_first_idle.get() && crossed(self.idle_gc_at_ms.get()[0]) {
+             let heap = vm.jsc_vm();
+             let footprint = heap.block_bytes_allocated();
+             if footprint != 0 && footprint < 12 * 1024 * 1024
+-                && heap.bytes_allocated_since_last_collection() < 1024 * 1024
++                && heap.kept_since_last_full_collection() < 1024 * 1024
+             {
+                 full = false;
+             }
+diff --git a/src/jsc/VM.rs b/src/jsc/VM.rs
+index a919eceb..8f81785f 100644
+--- a/src/jsc/VM.rs
++++ b/src/jsc/VM.rs
+@@ -42,6 +42,7 @@ unsafe extern "C" {
+     safe fn JSC__VM__drainMicrotasks(vm: &VM);
+     safe fn JSC__VM__blockBytesAllocated(vm: &VM) -> usize;
+     safe fn JSC__VM__bytesAllocatedSinceLastCollection(vm: &VM) -> usize;
++    safe fn JSC__VM__keptSinceLastFullCollection(vm: &VM) -> usize;
+     safe fn JSC__VM__collectionUnfinished(vm: &VM) -> bool;
+ }
+ 
+@@ -180,6 +181,12 @@ impl VM {
+         JSC__VM__bytesAllocatedSinceLastCollection(self)
+     }
+ 
++    /// What the collections since the last full one kept (the heap after the last collection less the heap after the last full
++    /// one): what a full collection could look at again. The whole heap if there has been no full collection. JS thread only.
++    pub(crate) fn kept_since_last_full_collection(&self) -> usize {
++        JSC__VM__keptSinceLastFullCollection(self)
++    }
++
+     /// A collection (an idle one among them) has been requested and has not finished yet.
+     pub(crate) fn collection_unfinished(&self) -> bool {
+         JSC__VM__collectionUnfinished(self)
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index bcfe41a8..2f0412a4 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -3200,6 +3200,15 @@ size_t JSC__VM__bytesAllocatedSinceLastCollection(JSC::VM* vm)
+     return vm->heap.bytesAllocatedSinceLastCollection();
+ }
+ 
++// What collections since the last full one kept (cells they found alive and extra memory): what a full collection could look at
++// again. The whole heap when there has been no full collection (GarbageCollectionController: the first idle one).
++size_t JSC__VM__keptSinceLastFullCollection(JSC::VM* vm)
++{
++    size_t after = vm->heap.sizeAfterLastCollection();
++    size_t afterFull = vm->heap.sizeAfterLastFullCollection();
++    return after > afterFull ? after - afterFull : 0;
++}
++
+ // Whether a collection (an idle one JSC__VM__collectAsyncIdle requested among them) has not finished yet.
+ bool JSC__VM__collectionUnfinished(JSC::VM* vm)
+ {
+-- 
+2.53.0
+
+From 20c0404dae6983b99f149cd46aff82cb1a12cec0 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:56 -0600
+Subject: [PATCH] vm.Script: cachedData with the JIT off is run by the
+ interpreter
+
+new vm.Script(source, { cachedData }) with data createCachedData() made handed the decoded code block to the baseline JIT
+to compile; with the JIT off there is none, and the process ended with a segmentation fault (JITThunks::ctiStub, address
+0x4E0). The code block now gets the interpreter's entry point, as ScriptExecutable::prepareForExecutionImpl() gives any
+other. tests/runtime/vm-cached-data.mjs: data accepted and run, data of another source and broken data rejected, with the
+JIT on and off.
+---
+ src/jsc/bindings/NodeVMScript.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/jsc/bindings/NodeVMScript.cpp b/src/jsc/bindings/NodeVMScript.cpp
+index a523bd41..975291ab 100644
+--- a/src/jsc/bindings/NodeVMScript.cpp
++++ b/src/jsc/bindings/NodeVMScript.cpp
+@@ -16,6 +16,11 @@
+ 
+ #include <bit>
+ 
++namespace JSC::LLInt {
++// (llint/LLIntEntrypoint.h, which is not among the headers JavaScriptCore gives Bun.)
++void setEntrypoint(CodeBlock*);
++}
++
+ namespace Bun {
+ using namespace NodeVM;
+ 
+@@ -193,7 +198,13 @@ constructScript(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue newT
+                 codeBlock = JSC::ProgramCodeBlock::create(vm, executable, unlinkedBlock, jsScope);
+                 RETURN_IF_EXCEPTION(scope, {});
+             }
+-            JSC::CompilationResult compilationResult = JIT::compileSync(vm, codeBlock, JITCompilationEffort::JITCompilationCanFail);
++            // With the JIT off there is no baseline code to make, and no stubs to make it with: the interpreter runs the code
++            // block, as it does any other (ScriptExecutable::prepareForExecutionImpl()).
++            JSC::CompilationResult compilationResult = JSC::CompilationResult::CompilationSuccessful;
++            if (JSC::Options::useJIT() && JSC::Options::useBaselineJIT())
++                compilationResult = JIT::compileSync(vm, codeBlock, JITCompilationEffort::JITCompilationCanFail);
++            else
++                JSC::LLInt::setEntrypoint(codeBlock);
+             if (compilationResult != JSC::CompilationResult::CompilationFailed) {
+                 executable->installCode(codeBlock);
+                 script->cachedDataRejected(TriState::False);
+-- 
+2.53.0
+
+
+From b1031d1e13411820627cc84ad44c212fa485b6d7 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:56 -0600
+Subject: [PATCH] Compile cache: a file a bundler made for Bun gets its
+ bytecode too, and an executable may turn the cache on
+
+module.enableCompileCache() keeps the bytecode of modules loaded from disk, made when the process ends, for the next start.
+Two things kept it from working for a Pi-Bolt executable's extensions:
+- a file whose first line is `// @bun` (Bun's bundler output: an extension's 676 KB core.cjs) is not transpiled, and that
+  path never asked the cache; it now does, synchronous and asynchronous, when there is no `.jsc` beside the file.
+- the cache reads NODE_COMPILE_CACHE on the first module fetched from disk and turned itself off when it is not set; in an
+  executable that fetch comes after the program's own code has run, so an earlier enableCompileCache() was undone. It now
+  only sets the state if nothing has.
+---
+ src/jsc/NodeCompileCache.rs       |  7 +++++--
+ src/jsc/RuntimeTranspilerStore.rs | 17 +++++++++++++++--
+ src/runtime/jsc_hooks.rs          | 13 ++++++++++++-
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/src/jsc/NodeCompileCache.rs b/src/jsc/NodeCompileCache.rs
+index e3b3c71f..152e267d 100644
+--- a/src/jsc/NodeCompileCache.rs
++++ b/src/jsc/NodeCompileCache.rs
+@@ -302,12 +302,15 @@ pub fn init_from_env_once() {
+             }
+             if crate::virtual_machine::standalone_module_graph().is_some() {
+                 cclog!("[compile cache] Disabled in standalone executables.\n");
+-                ENABLED.store(1, Ordering::Relaxed);
++                // (Unless the program turned it on itself, module.enableCompileCache(), before its first module from disk.)
++                let _ = ENABLED.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+                 return;
+             }
+             let _ = enable_with_dir(dir, portable_from_env());
+         } else {
+-            ENABLED.store(1, Ordering::Relaxed);
++            // A standalone executable fetches its first module from disk only after its own code has run, which may have
++            // turned the cache on: that stays on.
++            let _ = ENABLED.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+         }
+     });
+ }
+diff --git a/src/jsc/RuntimeTranspilerStore.rs b/src/jsc/RuntimeTranspilerStore.rs
+index 36b33623..a277322b 100644
+--- a/src/jsc/RuntimeTranspilerStore.rs
++++ b/src/jsc/RuntimeTranspilerStore.rs
+@@ -996,8 +996,21 @@ impl TranspilerJob {
+         if !matches!(parse_result.already_bundled, AlreadyBundled::None) {
+             let already_bundled = core::mem::take(&mut parse_result.already_bundled);
+             let is_commonjs_module = already_bundled.is_common_js();
+-            let bytecode_cache =
+-                crate::resolved_source::Bytecode::owned(already_bundled.into_bytecode());
++            let bytecode = already_bundled.into_bytecode();
++            // As the synchronous fetch (jsc_hooks.rs): the compile cache's bytecode for a `// @bun` file that has none beside it.
++            let bytecode_cache = if bytecode.is_empty()
++                && crate::node_compile_cache::is_enabled()
++                && parse_result.source.path.is_file()
++            {
++                crate::node_compile_cache::fetch(
++                    parse_result.source.path.text,
++                    is_commonjs_module,
++                    &parse_result.source.contents,
++                )
++                .unwrap_or_default()
++            } else {
++                crate::resolved_source::Bytecode::owned(bytecode)
++            };
+             self.resolved_source = ResolvedSource {
+                 source_code: String::clone_latin1(&parse_result.source.contents),
+                 already_bundled: true,
+diff --git a/src/runtime/jsc_hooks.rs b/src/runtime/jsc_hooks.rs
+index 96b354f2..fcca2b20 100644
+--- a/src/runtime/jsc_hooks.rs
++++ b/src/runtime/jsc_hooks.rs
+@@ -2754,7 +2754,18 @@ fn transpile_source_code_inner(
+                     // transfers to C++ exactly as in the spec.
+                     let already_bundled = core::mem::take(&mut parse_result.already_bundled);
+                     let is_commonjs_module = already_bundled.is_common_js();
+-                    let bytecode_cache = Bytecode::owned(already_bundled.into_bytecode());
++                    let bytecode = already_bundled.into_bytecode();
++                    // A file a bundler made for Bun (`// @bun`) without bytecode beside it: the compile cache's, if it is
++                    // on (module.enableCompileCache()). Its source is what JSC compiles, as for a transpiled module.
++                    let bytecode_cache = if bytecode.is_empty()
++                        && bun_jsc::node_compile_cache::is_enabled()
++                        && source.path.is_file()
++                    {
++                        bun_jsc::node_compile_cache::fetch(path.text, is_commonjs_module, &source.contents)
++                            .unwrap_or_default()
++                    } else {
++                        Bytecode::owned(bytecode)
++                    };
+                     return Ok(ResolvedSource {
+                         source_code: bun_core::String::clone_latin1(&source.contents),
+                         source_url: input_specifier.create_if_different(path.text),
+-- 
+2.53.0
+
+From b3160ecafc3836dd2a62836d58efa199bc18022c Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 04:07:33 -0600
+Subject: [PATCH] Compile cache: in a standalone executable the bytecode is
+ made the second time a file is loaded, not the first
+
+Making a module's bytecode compiles every function of it (an extension's 676 KB core.cjs: 0.13 s of CPU and 13 MB more at
+exit, against 0.01 s to load it lazily), which a run that never starts again (a CI job, a fresh home) pays for nothing. In an
+executable, the first process that loads a file now only leaves a note of its text (`<entry>.seen`: size and SHA-256) where
+the entry goes; a process that ends having loaded the same text again makes the bytecode, and later ones take it. A changed
+file writes a new note; a note cut short or of another text is a mismatch. Plain Bun keeps Node's behaviour (made at the
+first exit).
+---
+ src/jsc/NodeCompileCache.rs | 51 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 49 insertions(+), 2 deletions(-)
+
+diff --git a/src/jsc/NodeCompileCache.rs b/src/jsc/NodeCompileCache.rs
+index 152e267d..1938225b 100644
+--- a/src/jsc/NodeCompileCache.rs
++++ b/src/jsc/NodeCompileCache.rs
+@@ -982,12 +982,25 @@ fn collect_persist_jobs(state: &mut CacheState) -> Vec<PersistJob> {
+             cclog!("[compile cache] skip persisting {tname} {name} because cache was the same\n");
+             continue;
+         }
+-        let Some(code) = entry.code.take() else {
++        if entry.code.is_none() {
+             cclog!(
+                 "[compile cache] skip persisting {tname} {name} because the cache was not initialized\n"
+             );
+             continue;
+-        };
++        }
++        // In a standalone executable the bytecode is made the second time a process ends having loaded the same file, not
++        // the first: making it compiles every function of the file, which a one-off run (a CI job, a fresh home) would pay
++        // for nothing. The first time leaves a note of the file's text (its size and hash) where the entry goes.
++        if crate::virtual_machine::standalone_module_graph().is_some()
++            && !seen_before(&state.dir_handle, key, entry.code_size, &entry.code_hash)
++        {
++            cclog!("[compile cache] noting {tname} {name}: its bytecode is made the next time\n");
++            note_seen(&state.dir_handle, key, entry.code_size, &entry.code_hash);
++            entry.persisted = true;
++            entry.code = None;
++            continue;
++        }
++        let code = entry.code.take().expect("checked above");
+         jobs.push(PersistJob {
+             key,
+             format: if entry.is_cjs {
+@@ -1005,6 +1018,40 @@ fn collect_persist_jobs(state: &mut CacheState) -> Vec<PersistJob> {
+     jobs
+ }
+ 
++/// The note `collect_persist_jobs` leaves for a file loaded once: `<entry>.seen`, holding the text's size and hash.
++fn seen_basename(key: u64) -> [u8; 21] {
++    let mut name = [0u8; 21];
++    name[..16].copy_from_slice(&cache_basename(key));
++    name[16..].copy_from_slice(b".seen");
++    name
++}
++
++/// Whether a process loaded this text of the file before (see `note_seen`).
++fn seen_before(dir: &sys::Dir, key: u64, code_size: u32, code_hash: &[u8; HASH_SIZE]) -> bool {
++    let Ok(file) = dir.open_file(&seen_basename(key), O::RDONLY | O::CLOEXEC | O::NOFOLLOW, 0)
++    else {
++        return false;
++    };
++    let mut note = [0u8; 4 + HASH_SIZE];
++    matches!(file.pread_all(&mut note, 0), Ok(n) if n == note.len())
++        && note[..4] == code_size.to_le_bytes()
++        && note[4..] == code_hash[..]
++}
++
++/// Leaves the note `seen_before` reads. A note cut short or of another text is only a mismatch.
++fn note_seen(dir: &sys::Dir, key: u64, code_size: u32, code_hash: &[u8; HASH_SIZE]) {
++    let mut note = [0u8; 4 + HASH_SIZE];
++    note[..4].copy_from_slice(&code_size.to_le_bytes());
++    note[4..].copy_from_slice(code_hash);
++    if let Ok(file) = dir.open_file(
++        &seen_basename(key),
++        O::WRONLY | O::CREAT | O::TRUNC | O::CLOEXEC | O::NOFOLLOW,
++        0o600,
++    ) {
++        let _ = file.pwrite_all(&note, 0);
++    }
++}
++
+ /// Phase 3 (locked): write one generated blob to disk. `Ok(())` on success;
+ /// on any I/O failure returns `Err(())` and the caller restores the taken
+ /// `entry.code` and leaves `persisted` false so a later pass may retry.
+-- 
+2.53.0
+

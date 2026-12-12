@@ -1,0 +1,24 @@
+1.0.0    rpc         1000 turns    8.8 MB: cpu   16.31 ms/turn     79.84 M instr/turn  sys   4.95 ms/turn
+1.4.1    rpc         1000 turns    8.8 MB: cpu   13.24 ms/turn     49.12 M instr/turn  sys   4.65 ms/turn
+1.4.9    rpc         1000 turns    8.8 MB: cpu   12.59 ms/turn     38.79 M instr/turn  sys   4.79 ms/turn
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   24.69 ms/turn    130.52 M instr/turn  sys   5.03 ms/turn  frames 127  quit 37.0 ms cpu
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   22.07 ms/turn     63.42 M instr/turn  sys   5.37 ms/turn  frames 130  quit 36.4 ms cpu
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   15.33 ms/turn     49.54 M instr/turn  sys   4.59 ms/turn  frames 127  quit 24.7 ms cpu
+1.0.0    rpc         4000 turns   35.3 MB: cpu   30.46 ms/turn    229.28 M instr/turn  sys  10.07 ms/turn
+1.4.1    rpc         4000 turns   35.3 MB: cpu   21.17 ms/turn    125.83 M instr/turn  sys   8.90 ms/turn
+1.4.9    rpc         4000 turns   35.3 MB: cpu   18.96 ms/turn     80.70 M instr/turn  sys   9.46 ms/turn
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   44.39 ms/turn    280.00 M instr/turn  sys  11.19 ms/turn  frames 132  quit 159.4 ms cpu
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   30.00 ms/turn    139.79 M instr/turn  sys   9.88 ms/turn  frames 131  quit 142.5 ms cpu
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   25.11 ms/turn     92.57 M instr/turn  sys  10.05 ms/turn  frames 129  quit 31.1 ms cpu
+1.4.9    rpc         1000 turns    8.8 MB: cpu   15.11 ms/turn     39.63 M instr/turn  sys   4.72 ms/turn
+1.4.1    rpc         1000 turns    8.8 MB: cpu   14.33 ms/turn     49.97 M instr/turn  sys   4.87 ms/turn
+1.0.0    rpc         1000 turns    8.8 MB: cpu   19.62 ms/turn     83.73 M instr/turn  sys   5.85 ms/turn
+1.4.9    fullscreen  1000 turns    8.8 MB: cpu   18.19 ms/turn     51.20 M instr/turn  sys   5.11 ms/turn  frames 126  quit 25.7 ms cpu
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   18.48 ms/turn     62.94 M instr/turn  sys   5.23 ms/turn  frames 127  quit 46.2 ms cpu
+1.0.0    fullscreen  1000 turns    8.8 MB: cpu   21.69 ms/turn    116.69 M instr/turn  sys   4.88 ms/turn  frames 127  quit 37.9 ms cpu
+1.4.9    rpc         4000 turns   35.3 MB: cpu   21.29 ms/turn     80.55 M instr/turn  sys  10.06 ms/turn
+1.4.1    rpc         4000 turns   35.3 MB: cpu   23.18 ms/turn    128.78 M instr/turn  sys   9.54 ms/turn
+1.0.0    rpc         4000 turns   35.3 MB: cpu   31.28 ms/turn    233.71 M instr/turn  sys  10.19 ms/turn
+1.4.9    fullscreen  4000 turns   35.3 MB: cpu   23.80 ms/turn     88.68 M instr/turn  sys   9.59 ms/turn  frames 129  quit 30.9 ms cpu
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   29.10 ms/turn    142.65 M instr/turn  sys  10.69 ms/turn  frames 132  quit 104.8 ms cpu
+1.0.0    fullscreen  4000 turns   35.3 MB: cpu   39.92 ms/turn    282.52 M instr/turn  sys  10.44 ms/turn  frames 131  quit 140.1 ms cpu

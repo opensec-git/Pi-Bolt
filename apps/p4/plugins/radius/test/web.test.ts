@@ -5,7 +5,9 @@
 // owner is told only an owner signs in. Signed in, the owner sees their machines at Radius with their state and where
 // each is in Pi, adds back one deleted in Pi, turns the sync off and the switch adding Radius models to Pi (its provider
 // goes), and opens "Add a machine" (the install commands), which
-// Back closes; an Admin who is no owner reads the machines and the switches, and is offered none of it. Skipped without
+// Back closes; an Admin who is no owner reads the machines and the switches, and is offered none of it. Seen from a
+// place below Pi (read only from above), the owner reads the same state, the sign-in, the gateway, the switches and the
+// machines, with nothing to press, and "Edit where it lives ›" opens it in Pi, Back returning. Skipped without
 // `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -13,11 +15,19 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type ThingId, until, Workspace, withTicks } from "@earendil-works/p4/v1";
 import { OneThing } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, SHOTS } from "@earendil-works/p4/v1/testing";
-import { eventually, within } from "../../../test/until.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { LOOKS, type PageWorld, pageWorld } from "../../things/test/page-world.ts";
-import { at } from "../../things/test/test-app-page.ts";
+import {
+	BROWSER_SKIP,
+	DESKTOP,
+	owner as machineOwner,
+	type PageWorld,
+	PHONE,
+	pageWorld,
+	SHOTS,
+	within,
+} from "@earendil-works/p4/v1/testing";
+import { at, LOOKS, THINGS_PROBE } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { eventually } from "../../../test/until.ts";
 import { RadiusAccount, RadiusModelProvider } from "../contract.ts";
 import { ORGANIZATION_NAME, signInRadius, USER, USER_CODE } from "./oauth-stand-in.ts";
 import { type StandInRadius, startRadius } from "./radius.ts";
@@ -47,7 +57,7 @@ describe("the Radius sign-in's Settings", { skip: BROWSER_SKIP }, () => {
 		const look = `${viewport.phone ? "phone" : "desktop"}-${colorScheme}`;
 		it(`the owner signs the Pi in by device code and signs it out (${look})`, async () => {
 			radius.oauth.approveAtOnce = false;
-			const w = await pageWorld({ as: "owner", viewport, colorScheme });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "owner", viewport, colorScheme });
 			try {
 				await w.probe("settings-thing", { w: w.pi, t: await account(w) });
 				await w.shows('[data-radius-account="signedOut"]');
@@ -81,7 +91,7 @@ describe("the Radius sign-in's Settings", { skip: BROWSER_SKIP }, () => {
 	}
 
 	it("tells an Admin who is no owner that only an owner signs in", async () => {
-		const w = await pageWorld({ viewport: LOOKS[0]!.viewport, colorScheme: "light" });
+		const w = await pageWorld({ plugins: [THINGS_PROBE], viewport: LOOKS[0]!.viewport, colorScheme: "light" });
 		try {
 			// An Admin of Pi, who has Manage on the Radius thing there.
 			await w.store((store, ctx) =>
@@ -103,7 +113,7 @@ async function signedInWithOneDeleted(w: PageWorld, gone: string): Promise<void>
 	await signInRadius(host, context);
 	await syncNow(host);
 	const thing = (await machinesIn(host, w.pi)).find((one) => one.server === gone)!.thing;
-	const owner = await w.store((store, ctx) => store.machineOwner({}, ctx));
+	const owner = await machineOwner(w.page.server, context);
 	await host.root(
 		async (ctx) => withTicks(await ctx.get(Workspace, { workspace: w.pi }), "move")!.removeThing({ thing }, ctx),
 		context,
@@ -117,8 +127,8 @@ async function signedInWithOneDeleted(w: PageWorld, gone: string): Promise<void>
 
 /** How many Radius model providers live in `w`'s Pi. */
 async function providersIn(w: PageWorld): Promise<number> {
-	const here = await w.store((store, ctx) => store.places.here.page({ workspace: w.pi }, 1000, ctx));
-	return here.items.filter((place) => place.kind === RadiusModelProvider.name).length;
+	const here = await w.store((store, ctx) => store.placesIn(w.pi, ctx));
+	return here.filter((place) => place.kind === RadiusModelProvider.name).length;
 }
 
 describe("the Radius thing's machines", { skip: BROWSER_SKIP }, () => {
@@ -128,7 +138,7 @@ describe("the Radius thing's machines", { skip: BROWSER_SKIP }, () => {
 			radius.machines.splice(0);
 			const kept = radius.add("Build box");
 			const deleted = radius.add("Old laptop", "offline");
-			const w = await pageWorld({ as: "owner", viewport, colorScheme });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "owner", viewport, colorScheme });
 			try {
 				await signedInWithOneDeleted(w, deleted);
 				const path = `/w/${w.pi}?probe=settings-thing&w=${w.pi}&t=${await account(w)}`;
@@ -186,7 +196,7 @@ describe("the Radius thing's machines", { skip: BROWSER_SKIP }, () => {
 		radius.machines.splice(0);
 		const kept = radius.add("Build box");
 		const deleted = radius.add("Old laptop");
-		const w = await pageWorld({ viewport: LOOKS[0]!.viewport, colorScheme: "light" });
+		const w = await pageWorld({ plugins: [THINGS_PROBE], viewport: LOOKS[0]!.viewport, colorScheme: "light" });
 		try {
 			await w.store((store, ctx) =>
 				store.setRole({ workspace: w.pi, party: w.party, role: "admin", source: BY, by: BY }, ctx),
@@ -216,4 +226,60 @@ describe("the Radius thing's machines", { skip: BROWSER_SKIP }, () => {
 			await w.close();
 		}
 	});
+});
+
+/** Whether `selector`'s switch is drawn disabled on `w`'s page. */
+function disabled(w: PageWorld, selector: string): Promise<boolean> {
+	return w.page.browser.evaluate(
+		`document.querySelector(${JSON.stringify(selector)})?.hasAttribute("data-disabled") === true`,
+	);
+}
+
+describe("the Radius thing from above", { skip: BROWSER_SKIP }, () => {
+	for (const viewport of [DESKTOP, PHONE]) {
+		const look = viewport.phone ? "phone" : "desktop";
+		it(`shows the owner its state read only, and opens it where it lives (${look})`, async () => {
+			radius.machines.splice(0);
+			const kept = radius.add("Build box");
+			const deleted = radius.add("Old laptop", "offline");
+			const w = await pageWorld({ plugins: [THINGS_PROBE], as: "owner", viewport });
+			try {
+				await signedInWithOneDeleted(w, deleted);
+				const thing = await account(w);
+				// Team, a place below Pi: the Radius thing comes down from Pi, read only here.
+				await w.probe("settings-thing", { t: thing });
+				await w.shows("[data-things-thing-settings='above']:not([data-drawing])");
+				await w.shows('[data-radius-account="signedIn"]');
+				assert.equal(await w.page.browser.text("[data-radius-signed-in]"), `${USER} in ${ORGANIZATION_NAME}`);
+				assert.match(await w.page.browser.text("[data-radius-account]"), new RegExp(radius.gateway));
+				await w.shows(`[data-radius-machine="${kept}"] [data-radius-in-pi="made"]`);
+				await w.shows(`[data-radius-machine="${deleted}"] [data-radius-in-pi="deleted"]`);
+				for (const each of ["[data-radius-models]", "[data-radius-tools]", "[data-radius-sync]"])
+					assert.equal(await disabled(w, each), true, `${each} read only`);
+				for (const absent of [
+					"[data-radius-sign-out]",
+					"[data-radius-sign-in]",
+					"[data-radius-owner-only]",
+					"[data-radius-enroll]",
+					"[data-radius-add]",
+				])
+					assert.equal(await w.gone(absent), true, absent);
+				await w.page.browser.screenshot(join(SHOTS, `radius-from-above-${look}.png`));
+				// "Edit where it lives ›" opens it in Pi, one step; Back returns.
+				const face = `/w/${w.team}?probe=settings-thing&w=${w.team}&t=${thing}`;
+				const index = (await w.page.browser.history()).index;
+				await w.page.browser.settled("[data-things-where-it-lives]");
+				await w.page.browser.click("[data-things-where-it-lives]");
+				await at(w.page, `/w/${w.pi}/t/${thing}/settings`);
+				assert.equal((await w.page.browser.history()).index, index + 1, "one step");
+				await w.page.browser.back();
+				await at(w.page, face);
+				await w.shows('[data-radius-account="signedIn"]');
+				assert.deepEqual(w.page.browser.errors, []);
+				assert.deepEqual(w.page.server.errors, []);
+			} finally {
+				await w.close();
+			}
+		});
+	}
 });

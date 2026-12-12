@@ -1,15 +1,27 @@
-// The transcript's rows (`rows.ts`, pure; ERNDL-1267 test 5): every row kind from a fixture transcript; a turn's
-// consecutive calls (and the thoughts between them) one activity row, opened into call rows; an append leaves every
-// earlier row the same object; a page loaded before keeps every later row's object; the live tail keyed as its
-// committed answer, kept while its rows stay the same; an input entry (`pi.harness.input`) a user row
-// as `pi.user` is.
+// The transcript's rows (`rows.ts`, pure; ERNDL-1267 test 5): every row kind from a fixture transcript; a run of
+// calls and every answer's thinking between two texts one activity row, keyed after the row before it, its steps never
+// rows of their own; an answer of only thinking its run's, reported as its answer; an append leaves every earlier row the
+// same object; a page loaded before keeps every later row's object; the live tail keyed as its committed rows (the
+// answer, the run's line, a compaction's marker), kept while its rows stay the same; an input entry
+// (`pi.harness.input`) a user row as `pi.user` is; results for the reader after the answer or in place; each detail
+// level's rows.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { INPUT_ENTRY } from "@earendil-works/p4/v1";
+import { INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import { RowCache } from "../row-cache.ts";
-import { answerKey, CallCache, committedRows, type Row, tailRows } from "../rows.ts";
+import {
+	afterKey,
+	answerKey,
+	CallCache,
+	committedRows,
+	goingIndex,
+	goingRow,
+	type Row,
+	type TailRow,
+	tailRows,
+} from "../rows.ts";
 
 let id = 0;
 const entry = (kind: string, model?: object, data?: object): TranscriptItem => ({
@@ -58,6 +70,9 @@ function fixture(): TranscriptItem[] {
 /** No standalone tools. */
 const NONE: ReadonlySet<string> = new Set();
 
+/** No call makes a result for the reader. */
+const NO_RESULTS = () => false as const;
+
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
@@ -69,15 +84,15 @@ describe("committed rows", () => {
 			{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 },
 			{ author },
 		);
-		const rows = committedRows([input, user("continue")], new Set(), new RowCache(), new CallCache(), NONE);
+		const rows = committedRows([input, user("continue")], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
 		assert.deepEqual(kinds(rows), ["edge", "user", "user"], "an input entry is a user row");
 	});
 
-	it("draws every row kind; a turn's calls are one activity row, opened into its steps", () => {
+	it("draws every row kind; a turn's calls are one activity row, its steps no rows of their own", () => {
 		const items = fixture();
 		const cache = new RowCache<Row>();
 		const calls = new CallCache();
-		const rows = committedRows(items, new Set(), cache, calls, NONE);
+		const rows = committedRows(items, cache, calls, NONE, NO_RESULTS, 2);
 		assert.deepEqual(kinds(rows), [
 			"edge",
 			"user",
@@ -92,21 +107,18 @@ describe("committed rows", () => {
 		]);
 		const activity = rows[3] as Extract<Row, { kind: "activity" }>;
 		assert.deepEqual(
-			activity.calls.map(({ toolCall, result }) => [toolCall, result !== undefined]),
-			[
-				["c1", true],
-				["c2", true],
-				["c3", true],
-			],
+			activity.steps.map((step) =>
+				step.kind === "call" ? [step.call.toolCall, step.call.result !== undefined] : ["thought"],
+			),
+			[["c1", true], ["c2", true], ["thought"], ["c3", true]],
 		);
+		assert.equal(activity.key, `act:${rows[2]!.key}`, "keyed after the row before it");
 		assert.equal((rows[2] as Extract<Row, { kind: "answer" }>).final, false, "a note between steps");
 		assert.equal((rows[4] as Extract<Row, { kind: "answer" }>).final, true);
 		assert.deepEqual(
 			rows.filter((row) => row.kind === "marker").map((row) => (row as Extract<Row, { kind: "marker" }>).marks),
 			["compacted", "reset", "stopped"],
 		);
-		const opened = committedRows(items, new Set([activity.key]), cache, calls, NONE);
-		assert.deepEqual(kinds(opened).slice(3, 8), ["activity", "call", "call", "thought", "call"]);
 		assert.equal((rows[0] as Extract<Row, { kind: "edge" }>).more, true);
 	});
 
@@ -114,27 +126,28 @@ describe("committed rows", () => {
 		const items = fixture();
 		const cache = new RowCache<Row>();
 		const calls = new CallCache();
-		const before = committedRows(items, new Set(), cache, calls, NONE);
-		const after = committedRows([...items, user("thanks")], new Set(), cache, calls, NONE);
+		const before = committedRows(items, cache, calls, NONE, NO_RESULTS, 2);
+		const after = committedRows([...items, user("thanks")], cache, calls, NONE, NO_RESULTS, 2);
 		assert.equal(after.length, before.length + 1);
 		for (const [index, row] of before.entries()) assert.equal(after[index], row, `row ${row.key} kept`);
 		const earlier = [{ kind: "earlier" } as const, user("an older one"), ...items.slice(1)];
-		const paged = committedRows(earlier, new Set(), cache, calls, NONE);
+		const paged = committedRows(earlier, cache, calls, NONE, NO_RESULTS, 2);
 		for (const row of before.slice(1)) assert.ok(paged.includes(row), `row ${row.key} kept after a page`);
 	});
 
-	it("a call's row changes when its result arrives, the others stay", () => {
+	it("a run's row changes when a result arrives, its other calls stay the same objects", () => {
 		id = 0;
 		const start: TranscriptItem[] = [user("go"), assistant([call("x1"), call("x2")], "toolUse"), result("x1")];
 		const cache = new RowCache<Row>();
 		const calls = new CallCache();
-		const open = new Set(["act:x1"]);
-		const first = committedRows(start, open, cache, calls, NONE);
-		const next = committedRows([...start, result("x2")], open, cache, calls, NONE);
+		const first = committedRows(start, cache, calls, NONE, NO_RESULTS, 2);
+		const next = committedRows([...start, result("x2")], cache, calls, NONE, NO_RESULTS, 2);
 		assert.equal(next[1], first[1], "the user row");
 		assert.notEqual(next[2], first[2], "the activity row (a result arrived)");
-		assert.equal(next[3], first[3], "x1's call row");
-		assert.notEqual(next[4], first[4], "x2's call row");
+		const callsOf = (row: Row | undefined) =>
+			(row as Extract<Row, { kind: "activity" }>).steps.map((step) => (step.kind === "call" ? step.call : step));
+		assert.equal(callsOf(next[2])[0], callsOf(first[2])[0], "x1's call");
+		assert.notEqual(callsOf(next[2])[1], callsOf(first[2])[1], "x2's call");
 	});
 });
 
@@ -146,16 +159,18 @@ describe("a result whose call isn't loaded", () => {
 		const items: TranscriptItem[] = [{ kind: "earlier" }, result("o1"), user("thanks")];
 		const cache = new RowCache<Row>();
 		const calls = new CallCache();
-		const rows = committedRows(items, new Set(["act:o1"]), cache, calls, NONE);
-		assert.deepEqual(kinds(rows), ["edge", "activity", "call", "user"]);
-		const orphan = rows[2] as Extract<Row, { kind: "call" }>;
-		assert.deepEqual(
-			[orphan.call.toolCall, orphan.call.name, orphan.call.result !== undefined],
-			["o1", "bash", true],
-		);
-		const paged = committedRows([earlier, ...items.slice(1)], new Set(["act:o1"]), cache, calls, NONE);
-		assert.deepEqual(kinds(paged), ["edge", "activity", "call", "user"]);
-		assert.deepEqual((paged[2] as Extract<Row, { kind: "call" }>).call.args, { command: "ls" });
+		const rows = committedRows(items, cache, calls, NONE, NO_RESULTS, 2);
+		assert.deepEqual(kinds(rows), ["edge", "activity", "user"]);
+		const callOf = (row: Row | undefined) => {
+			const step = (row as Extract<Row, { kind: "activity" }>).steps[0]!;
+			assert.equal(step.kind, "call");
+			return step.call;
+		};
+		const orphan = callOf(rows[1]);
+		assert.deepEqual([orphan.toolCall, orphan.name, orphan.result !== undefined], ["o1", "bash", true]);
+		const paged = committedRows([earlier, ...items.slice(1)], cache, calls, NONE, NO_RESULTS, 2);
+		assert.deepEqual(kinds(paged), ["edge", "activity", "user"]);
+		assert.deepEqual(callOf(paged[1]).args, { command: "ls" });
 	});
 });
 
@@ -186,15 +201,15 @@ describe("standalone tools' calls", () => {
 			assistant([call("c3")], "toolUse"),
 			result("c3"),
 		];
-		const rows = committedRows(items, new Set(), new RowCache(), new CallCache(), SHOWN);
+		const rows = committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2);
 		assert.deepEqual(
 			rows.map((row) => row.key),
-			["edge", "e:1", "act:s1", "n:s1/c2", "act:c2"],
+			["edge", "e:1", "act:e:1", "n:s1/c2", "act:n:s1/c2"],
 		);
 		const nested = rows[3] as Extract<Row, { kind: "nested" }>;
 		assert.deepEqual([nested.call.toolCall, nested.toolCall, nested.call.turn], ["s1", "s1/c2", anna]);
 		// Without the tool standalone: one activity, as before.
-		assert.deepEqual(kinds(committedRows(items, new Set(), new RowCache(), new CallCache(), NONE)), [
+		assert.deepEqual(kinds(committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2)), [
 			"edge",
 			"user",
 			"activity",
@@ -211,8 +226,8 @@ describe("standalone tools' calls", () => {
 			result("c2"),
 		];
 		assert.deepEqual(
-			committedRows(items, new Set(), new RowCache(), new CallCache(), SHOWN).map((row) => row.key),
-			["edge", "e:1", "act:c1", "c:o1", "act:c2"],
+			committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2).map((row) => row.key),
+			["edge", "e:1", "act:e:1", "c:o1", "act:c:o1"],
 		);
 	});
 
@@ -220,9 +235,9 @@ describe("standalone tools' calls", () => {
 		id = 0;
 		const bob = { kind: "person", person: "p2", name: "Bob" };
 		const turnOf = (items: TranscriptItem[]) =>
-			committedRows(items, new Set(), new RowCache(), new CallCache(), NONE)
-				.flatMap((row) => (row.kind === "activity" ? row.calls : []))
-				.map((each) => (each.turn as { name?: string } | undefined)?.name);
+			committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2)
+				.flatMap((row) => (row.kind === "activity" ? row.steps : []))
+				.flatMap((step) => (step.kind === "call" ? [(step.call.turn as { name?: string } | undefined)?.name] : []));
 		// A steer by Bob within Anna's turn keeps Anna's; after the answer, Bob's own turn.
 		assert.deepEqual(
 			turnOf([
@@ -263,41 +278,483 @@ describe("standalone tools' calls", () => {
 			]),
 		};
 		assert.deepEqual(
-			tailRows(slices, new Set(), SHOWN, []).map((row) => row.key),
+			tailRows(slices, new Set(), RAN, SHOWN, 2, []).map((row) => row.key),
 			["n:s1/c2"],
 		);
-		assert.deepEqual(tailRows(slices, new Set(["n:s1/c2"]), SHOWN, []), []);
-		assert.deepEqual(tailRows(slices, new Set(), NONE, []), []);
+		assert.deepEqual(tailRows(slices, new Set(["n:s1/c2"]), RAN, SHOWN, 2, []), []);
+		assert.deepEqual(tailRows(slices, new Set(), RAN, NONE, 2, []), []);
 	});
 });
 
 describe("the live tail", () => {
+	const slices = (answer: object | undefined, more: object = {}) => ({
+		answer: answer as never,
+		busy: true,
+		failure: undefined,
+		compactions: undefined,
+		queued: [],
+		nested: new Map(),
+		...more,
+	});
+	const keys = (rows: readonly { readonly key: string }[]) => rows.map((row) => row.key);
+	const streaming = (content: object[], timestamp = 5) => ({ role: "assistant", content, timestamp });
+
 	it("keys the streaming answer as its committed answer will be; the same rows keep the array", () => {
-		const answer = { role: "assistant", content: [], timestamp: 5 } as never;
-		const slices = {
-			answer,
-			busy: true,
-			failure: undefined,
-			compactions: undefined,
-			queued: [{ id: 3, mode: "followUp" as const }],
-			nested: new Map(),
-		};
-		const first = tailRows(slices, new Set(), NONE, []);
+		const answer = streaming([{ type: "text", text: "Hi" }]);
+		const queued = { queued: [{ id: 3, mode: "followUp" as const }] };
+		const first = tailRows(slices(answer, queued), new Set(), ASKED, NONE, 2, []);
 		assert.deepEqual(
-			first.map((row) => row.key),
+			keys(first),
 			[answerKey({ timestamp: 5 }), "q:3"],
+			"an answer that begins with words has no line",
 		);
-		assert.equal(tailRows({ ...slices }, new Set(), NONE, first), first);
+		assert.equal(tailRows(slices(answer, queued), new Set(), ASKED, NONE, 2, first), first);
 		assert.deepEqual(
-			tailRows(slices, new Set([answerKey({ timestamp: 5 })]), NONE, first).map((row) => row.key),
+			keys(tailRows(slices(answer, queued), new Set([answerKey({ timestamp: 5 })]), ASKED, NONE, 2, first)),
 			["q:3"],
 		);
 		const failed = { taskId: 9, inputs: [], reason: "model_error" } as never;
 		assert.deepEqual(
-			tailRows({ ...slices, answer: undefined, busy: false, queued: [], failure: failed }, new Set(), NONE, []).map(
+			tailRows(slices(undefined, { busy: false, failure: failed }), new Set(), ASKED, NONE, 2, []).map(
 				(row) => row.kind,
 			),
 			["run-failed"],
 		);
 	});
+
+	it("stands for the run with a line keyed as its activity will be, until a committed activity does", () => {
+		const line = afterKey("act", ASKED.key);
+		assert.deepEqual(
+			keys(tailRows(slices(undefined), new Set(), ASKED, NONE, 2, [])),
+			[line],
+			"before the first token",
+		);
+		// A thought is the line's: the answer's row comes with its first words.
+		const thinking = streaming([{ type: "thinking", thinking: "hmm" }]);
+		assert.deepEqual(keys(tailRows(slices(thinking), new Set(), ASKED, NONE, 2, [])), [line]);
+		assert.deepEqual(keys(tailRows(slices(thinking), new Set(), RAN, NONE, 2, [])), []);
+		assert.deepEqual(keys(tailRows(slices(undefined, { busy: false }), new Set(), ASKED, NONE, 2, [])), [], "idle");
+		// A final answer or a stop ends the run, also in the frame before the busy slice says so.
+		for (const last of [FINAL, STOPPED])
+			assert.deepEqual(keys(tailRows(slices(undefined), new Set(), last, NONE, 2, [])), [], last.key);
+	});
+
+	it("draws the streaming answer once its words show; until then the run's line stands for the run", () => {
+		const line = afterKey("act", ASKED.key);
+		const key = answerKey({ timestamp: 5 });
+		const tail = (text: string, previous: readonly TailRow[] = []) =>
+			tailRows(slices(streaming([{ type: "text", text }])), new Set(), ASKED, NONE, 2, previous);
+		for (const held of ["```", "```ty", "```typescript", "| a | b |"])
+			assert.deepEqual(keys(tail(held)), [line], `held back: ${JSON.stringify(held)}`);
+		assert.deepEqual(keys(tail("```ts\nconst a = 1;")), [key], "a line of code");
+		const drawn = tail("Here");
+		assert.deepEqual(keys(drawn), [key], "words");
+		// A held delimiter must not remove a row that was already visible.
+		assert.deepEqual(keys(tail("```", drawn)), [key]);
+	});
+
+	it("puts a streaming answer's calls after its words on a line of their own, keyed after the answer", () => {
+		const note = streaming([
+			{ type: "text", text: "Looking." },
+			{ type: "toolCall", id: "c9", name: "bash", arguments: {} },
+		]);
+		const rows = tailRows(slices(note), new Set(), ASKED, NONE, 2, []);
+		assert.deepEqual(keys(rows), [answerKey({ timestamp: 5 }), afterKey("act", answerKey({ timestamp: 5 }))]);
+		assert.equal((rows[1] as Extract<TailRow, { kind: "working" }>).after, true);
+	});
+
+	it("keys a compaction running as its marker will be, none once that marker is committed", () => {
+		const compactions = { compactions: [{ taskId: 4 }], busy: false };
+		const rows = tailRows(slices(undefined, compactions), new Set(), FINAL, NONE, 2, []);
+		assert.deepEqual(keys(rows), [afterKey("cmp", FINAL.key)]);
+		// The entry is committed a frame before the live slices let go of its compaction.
+		const compacted = committedRows(
+			[assistant([{ type: "text", text: "Done." }]), entry("pi.compaction", undefined, { reason: "threshold" })],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.equal(compacted.at(-1)!.key, afterKey("cmp", compacted.at(-2)!.key));
+		assert.deepEqual(tailRows(slices(undefined, compactions), new Set(), compacted.at(-1)!, NONE, 2, []), []);
+	});
 });
+
+describe("an answer's thinking", () => {
+	it("is its run's: a thought before its words, one line with the calls around it", () => {
+		id = 0;
+		const rows = committedRows(
+			[
+				user("go"),
+				assistant([{ type: "thinking", thinking: "first" }, call("c1")], "toolUse"),
+				result("c1"),
+				assistant([
+					{ type: "thinking", thinking: "then" },
+					{ type: "text", text: "Done." },
+				]),
+			],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity", "answer"]);
+		const run = rows[2] as Extract<Row, { kind: "activity" }>;
+		assert.deepEqual(
+			run.steps.map((step) => step.kind),
+			["thought", "call", "thought"],
+		);
+		assert.equal(run.answeredAt, undefined);
+	});
+
+	it("alone in a final answer is a run of its own, reported shown at the answer's time", () => {
+		id = 0;
+		const thought = assistant([{ type: "thinking", thinking: "nothing to say" }]);
+		const rows = committedRows([user("go"), thought], new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity"]);
+		const run = rows[2] as Extract<Row, { kind: "activity" }>;
+		assert.equal(
+			run.answeredAt,
+			((thought as Extract<TranscriptItem, { kind: "entry" }>).entry.model?.[0] as { timestamp: number }).timestamp,
+		);
+	});
+});
+
+describe("results for the reader", () => {
+	/** `c1`'s result shows after the turn's answer, `c3`'s in place: the rest none. */
+	const placed = (call: { readonly toolCall: string }) =>
+		call.toolCall === "c1" ? ("after" as const) : call.toolCall === "c3" ? ("inline" as const) : false;
+
+	it("puts a result placed after its turn's answer below that answer, keyed after it", () => {
+		id = 0;
+		const items = [
+			user("go"),
+			assistant([call("c1"), call("c2")], "toolUse"),
+			result("c1"),
+			result("c2"),
+			assistant([{ type: "text", text: "Done." }]),
+		];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, placed, 2);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity", "answer", "results"]);
+		const results = rows.at(-1) as Extract<Row, { kind: "results" }>;
+		assert.deepEqual([results.key, results.placed], [`r:${rows.at(-2)!.key}`, "after"]);
+		assert.deepEqual(
+			results.calls.map((each) => each.toolCall),
+			["c1"],
+		);
+	});
+
+	it("waits for the turn's end: nothing while the turn goes on", () => {
+		id = 0;
+		const items = [user("go"), assistant([call("c1")], "toolUse"), result("c1")];
+		assert.deepEqual(kinds(committedRows(items, new RowCache(), new CallCache(), NONE, placed, 2)), [
+			"edge",
+			"user",
+			"activity",
+		]);
+	});
+
+	it("puts a result placed in place right after its call, splitting the run's line around it", () => {
+		id = 0;
+		const items = [
+			user("go"),
+			assistant([call("c2"), call("c3"), call("c4")], "toolUse"),
+			result("c2"),
+			result("c3"),
+			result("c4"),
+			assistant([{ type: "text", text: "Done." }]),
+		];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, placed, 2);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity", "results", "activity", "answer"]);
+		assert.equal(rows[3]!.key, "r:c3");
+		assert.equal(rows[4]!.key, afterKey("act", "r:c3"));
+	});
+
+	it("shows a running call's result in place at once, the line before it going on until the call is over", () => {
+		id = 0;
+		const items = [user("go"), assistant([call("c2"), call("c3")], "toolUse"), result("c2")];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, placed, 2);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity", "results"]);
+		assert.equal(goingIndex(rows), 2, "the line before the running call's result");
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+		assert.deepEqual(tailRows(slices, new Set(), rows.at(-1)!, NONE, 2, []), [], "no line waits after it");
+		const over = committedRows([...items, result("c3")], new RowCache(), new CallCache(), NONE, placed, 2);
+		assert.equal(goingIndex(over), over.length - 1, "once it is over, the line after it waits");
+		assert.deepEqual(
+			tailRows(slices, new Set(), over.at(-1)!, NONE, 2, []).map((row) => row.kind),
+			["working"],
+		);
+	});
+});
+
+describe("detail levels", () => {
+	/** A turn: a note with a call, thinking with a call placed in place, the answer; `c1`'s result shows after it. */
+	function turn(): TranscriptItem[] {
+		id = 0;
+		return [
+			user("go"),
+			assistant([{ type: "text", text: "Looking." }, call("c1")], "toolUse"),
+			result("c1"),
+			assistant([{ type: "thinking", thinking: "hmm" }, call("c3")], "toolUse"),
+			result("c3"),
+			assistant([{ type: "text", text: "Done." }]),
+		];
+	}
+	const placed = (call: { readonly toolCall: string }) =>
+		call.toolCall === "c1" ? ("after" as const) : call.toolCall === "c3" ? ("inline" as const) : false;
+	const stepKinds = (row: Row | undefined) =>
+		row?.kind === "activity" ? row.steps.map((step) => step.kind) : undefined;
+
+	it("1: one run per turn, its notes, thinking and calls on it; every result after the answer", () => {
+		const rows = committedRows(turn(), new RowCache(), new CallCache(), NONE, placed, 1);
+		assert.deepEqual(kinds(rows), ["edge", "user", "activity", "answer", "results"]);
+		assert.deepEqual(stepKinds(rows[2]), ["note", "call", "thought", "call"]);
+		const results = rows.at(-1) as Extract<Row, { kind: "results" }>;
+		assert.deepEqual(
+			results.calls.map((each) => each.toolCall),
+			["c1", "c3"],
+		);
+	});
+
+	it("2: the note an answer row, thinking and calls on lines between", () => {
+		const rows = committedRows(turn(), new RowCache(), new CallCache(), NONE, placed, 2);
+		assert.deepEqual(kinds(rows), ["edge", "user", "answer", "activity", "results", "answer", "results"]);
+		assert.deepEqual(stepKinds(rows[3]), ["call", "thought", "call"]);
+	});
+
+	it("3: thinking a closed row of its own, only calls on lines", () => {
+		const rows = committedRows(turn(), new RowCache(), new CallCache(), NONE, placed, 3);
+		assert.deepEqual(kinds(rows), [
+			"edge",
+			"user",
+			"answer",
+			"activity",
+			"thought",
+			"activity",
+			"results",
+			"answer",
+			"results",
+		]);
+		assert.deepEqual(stepKinds(rows[3]), ["call"]);
+		assert.equal((rows[4] as Extract<Row, { kind: "thought" }>).open, false);
+	});
+
+	it("4: thinking open, each call a row of its own, no lines", () => {
+		const rows = committedRows(turn(), new RowCache(), new CallCache(), NONE, placed, 4);
+		assert.deepEqual(kinds(rows), [
+			"edge",
+			"user",
+			"answer",
+			"step",
+			"thought",
+			"step",
+			"results",
+			"answer",
+			"results",
+		]);
+		assert.equal((rows[4] as Extract<Row, { kind: "thought" }>).open, true);
+		assert.deepEqual(
+			rows.map((row) => row.key).filter((key) => key.startsWith("s:")),
+			["s:c1", "s:c3"],
+		);
+	});
+
+	it("reports an answer of only thinking shown from its thought's row at 3 and 4", () => {
+		id = 0;
+		const items = [user("go"), assistant([{ type: "thinking", thinking: "done thinking" }])];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 3);
+		const thought = rows.at(-1) as Extract<Row, { kind: "thought" }>;
+		assert.equal(thought.kind, "thought");
+		assert.notEqual(thought.answeredAt, undefined);
+	});
+
+	it("1: the answer being written has no row of its own and the run's line goes on through it", () => {
+		id = 0;
+		const asked = committedRows([user("go")], new RowCache(), new CallCache(), NONE, NO_RESULTS, 1).at(-1)!;
+		const slices = {
+			answer: {
+				role: "assistant",
+				content: [{ type: "text", text: "Maybe" }],
+				timestamp: 5,
+			} as unknown as NonNullable<Parameters<typeof tailRows>[0]["answer"]>,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+		const rows = tailRows(slices, new Set(), asked, NONE, 1, []);
+		assert.deepEqual(
+			rows.map((row) => [row.kind, row.kind === "working" ? row.state : undefined]),
+			[["working", "going"]],
+		);
+	});
+});
+
+describe("a run going on", () => {
+	it("is the last row, the run's line while the agent works: no second line in the tail", () => {
+		id = 0;
+		const going = [user("go"), assistant([call("c1")], "toolUse"), result("c1")];
+		const rows = committedRows(going, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		const last = rows.at(-1)!;
+		assert.equal(last.kind, "activity");
+		assert.equal((goingRow(last, true, false) as Extract<Row, { kind: "activity" }>).state, "going");
+		const slices = {
+			answer: undefined,
+			busy: true,
+			failure: undefined,
+			compactions: undefined,
+			queued: [],
+			nested: new Map(),
+		};
+		assert.deepEqual(tailRows(slices, new Set(rows.map((row) => row.key)), last, NONE, 2, []), []);
+	});
+});
+
+describe("a run's line while the agent works", () => {
+	const run = (answeredAt: number | undefined) =>
+		({ kind: "activity", key: "act:e:1", steps: [], answeredAt, state: "settled" }) as unknown as Row;
+	const stateOf = (row: Row) => (row as Extract<Row, { kind: "activity" }>).state;
+
+	it("goes on until the streaming answer has words, which end it", () => {
+		assert.equal(stateOf(goingRow(run(undefined), true, false)), "going");
+		assert.equal(stateOf(goingRow(run(undefined), true, true)), "answered");
+		const idle = run(undefined);
+		assert.equal(goingRow(idle, false, false), idle, "idle: the committed row itself");
+	});
+
+	it("stays settled after an answer of only thinking, also when the next run is busy first", () => {
+		assert.equal(stateOf(goingRow(run(5), true, false)), "settled");
+		assert.deepEqual(
+			tailRows(
+				{
+					answer: undefined,
+					busy: true,
+					failure: undefined,
+					compactions: undefined,
+					queued: [],
+					nested: new Map(),
+				},
+				new Set(),
+				run(5),
+				NONE,
+				2,
+				[],
+			),
+			[],
+			"no line of its own either",
+		);
+	});
+
+	it("stands quiet with the streaming thought once the answer has words, as a line of its own too", () => {
+		const answer = {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "hmm" },
+				{ type: "text", text: "Done." },
+			],
+			timestamp: 5,
+		} as never;
+		const slices = { answer, busy: true, failure: undefined, compactions: undefined, queued: [], nested: new Map() };
+		const line = tailRows(slices, new Set(), ASKED, NONE, 2, [])[0] as Extract<TailRow, { kind: "working" }>;
+		assert.equal(line.state, "answered");
+	});
+});
+
+// Max's Ticker spec, "An answer in its place": the answer of a turn with nothing else stands where its line waited.
+describe("an answer in its place", () => {
+	const slices = (content: object[]) => ({
+		answer: { role: "assistant", content, timestamp: 5 } as never,
+		busy: true,
+		failure: undefined,
+		compactions: undefined,
+		queued: [],
+		nested: new Map(),
+	});
+	const streamingOf = (rows: readonly TailRow[]) =>
+		rows.find((row): row is Extract<TailRow, { kind: "streaming" }> => row.kind === "streaming");
+
+	it("streams where the run's line waited, its key, when its words come with no thinking before them", () => {
+		const line = afterKey("act", ASKED.key);
+		const alone = tailRows(slices([{ type: "text", text: "Hi" }]), new Set(), ASKED, NONE, 2, []);
+		assert.deepEqual(
+			alone.map((row) => row.kind),
+			["streaming"],
+		);
+		assert.equal(streamingOf(alone)?.alone, line);
+		const thought = [
+			{ type: "thinking", thinking: "hmm" },
+			{ type: "text", text: "Hi" },
+		];
+		assert.equal(
+			streamingOf(tailRows(slices(thought), new Set(), ASKED, NONE, 2, []))?.alone,
+			undefined,
+			"after a line",
+		);
+		assert.equal(
+			streamingOf(tailRows(slices([{ type: "text", text: "Hi" }]), new Set(), RAN, NONE, 2, []))?.alone,
+			undefined,
+			"after a run",
+		);
+		// The same rows keep the array only while the answer stands in the same place.
+		const working = tailRows(slices([]), new Set(), ASKED, NONE, 2, []);
+		assert.notEqual(tailRows(slices([{ type: "text", text: "Hi" }]), new Set(), ASKED, NONE, 2, working), working);
+	});
+
+	it("keeps that place committed: an answer right after the input, none after its run or the loaded entries' edge", () => {
+		const rows = committedRows(
+			[
+				user("plain"),
+				assistant([{ type: "text", text: "Just this." }]),
+				user("think first"),
+				assistant([
+					{ type: "thinking", thinking: "hmm" },
+					{ type: "text", text: "After a thought." },
+				]),
+			],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		const answers = rows.filter((row): row is Extract<Row, { kind: "answer" }> => row.kind === "answer");
+		assert.equal(answers[0]!.alone, afterKey("act", rows[1]!.key), "the key of the line it took the place of");
+		assert.equal(answers[1]!.alone, undefined, "after its run's line");
+		const windowed = committedRows(
+			[{ kind: "earlier" }, assistant([{ type: "text", text: "Its turn is above." }])],
+			new RowCache(),
+			new CallCache(),
+			NONE,
+			NO_RESULTS,
+			2,
+		);
+		assert.equal((windowed[1] as Extract<Row, { kind: "answer" }>).alone, undefined, "the edge");
+	});
+});
+
+/** Committed rows a tail follows: a person's input, a run's line, a final answer, a stop. */
+const ASKED = { kind: "user", key: "e:1", entry: {} } as Row;
+const RAN = {
+	kind: "activity",
+	key: "act:e:1",
+	steps: [],
+	answeredAt: undefined,
+	state: "settled",
+} as Row;
+const FINAL = { kind: "answer", key: "a:3", entry: { model: [{ timestamp: 3 }] }, final: true } as unknown as Row;
+const STOPPED = {
+	kind: "marker",
+	key: "stop:4",
+	entry: { model: [{ timestamp: 4 }] },
+	marks: "stopped",
+} as unknown as Row;

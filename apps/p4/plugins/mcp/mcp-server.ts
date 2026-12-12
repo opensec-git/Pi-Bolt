@@ -8,7 +8,6 @@
 // (Secrets drops the thing's secrets); the connection ends with its last holder.
 
 import {
-	type AttemptId,
 	type Caller,
 	type Ctx,
 	type FacetHost,
@@ -16,22 +15,20 @@ import {
 	invalid,
 	type P4Principal,
 	type PersonId,
-	ThisDevice,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import {
-	CredentialSignIns,
-	callerOf,
-	machineAnswer,
-	machineAvailable,
-	OneThing,
-	Things,
-	thingServer,
-} from "@earendil-works/p4/v1/server";
+import type { AttemptId } from "@earendil-works/p4/v1/auth";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
+import { callerOf, OneThing, Things, thingServer } from "@earendil-works/p4/v1/server";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/auth";
+import { machineAnswer, machineAvailable } from "@earendil-works/p4/v1/server/environments";
 import { McpConnection } from "./connection.ts";
-import { MCP_FLOW, type McpServerId, McpServerKind, type McpTransport } from "./contract.ts";
+import { McpSignInSources } from "./contract.server.ts";
+import { type McpServerId, McpServerKind, type McpTransport } from "./contract.ts";
 import type { McpCredential } from "./credential.ts";
 import { messages } from "./messages.ts";
+import { MCP_FLOW } from "./own.ts";
+import { browserOriginOf } from "./sign-in-http.ts";
 import { McpSignIns } from "./sign-ins.ts";
 import { McpStore } from "./store.ts";
 
@@ -42,30 +39,52 @@ export function serveMcpServer(host: FacetHost<P4Principal>): void {
 			const store = self.get(McpStore, {});
 			const signIns = self.get(McpSignIns, {});
 			const connection = self.get(McpConnection, { server: thing });
+			const sources = self.registry(McpSignInSources);
 			// Pinned for this object: loaded before it goes live, kept while it lives.
 			const stored = store.servers.at(thing);
+			/** Refuses a change of a server whose address and sign-in its source keeps. */
+			const unsourced = async (ctx: Ctx<P4Principal>) => {
+				if ((await store.servers.get(thing, ctx))?.source === "") return;
+				throw invalid("args", `mcp: ${thing}'s address and sign-in are its sign-in source's`, {
+					message: messages.message("sourceFixed"),
+				});
+			};
 			return {
 				transport: () => self.derive([stored], ([value]) => value.transport),
+				source: () =>
+					self.derive([stored, sources], ([{ source }, byName]) =>
+						source === "" ? null : { label: byName.get(source)?.label ?? messages.message("sourceGoneLabel") },
+					),
 				signedIn: () => self.derive([stored], ([value]) => value.token !== ""),
 				status: () => connection.status,
 				tools: () => connection.tools,
 				inputSchemas: () => connection.inputSchemas,
+				outputSchemas: () => connection.outputSchemas,
+				instructions: () => connection.instructions,
 				setTransport: async ({ transport }, ctx) => {
+					await unsourced(ctx);
 					await checkTransport(transport, workspace, caller, ctx);
 					await signIns.setTransport({ server: thing, transport }, ctx);
 					return null;
 				},
 				reconnect: (ctx) => connection.reconnect(ctx),
 				startSignIn: async ({ method }, ctx) => {
-					// The flow is started for this server here, behind Edit: a page can't name a thing to sign in for.
+					// Both starts go through Edit. Only the authenticated HTTP route can add an origin.
+					await unsourced(ctx);
 					const sign = await ctx.get(CredentialSignIns, { person: personOf(caller) });
-					return sign.start({ flow: MCP_FLOW, method, thing }, ctx);
+					const browserOrigin = browserOriginOf(ctx);
+					return sign.start(
+						{ flow: MCP_FLOW, method, thing, ...(browserOrigin === undefined ? {} : { browserOrigin }) },
+						ctx,
+					);
 				},
 				signIn: async ({ attempt }, ctx) => {
+					await unsourced(ctx);
 					await keepSignIn(thing, personOf(caller), attempt, ctx);
 					return null;
 				},
 				signOut: async (_args, ctx) => {
+					await unsourced(ctx);
 					await signIns.drop({ server: thing }, ctx);
 					return null;
 				},
@@ -73,11 +92,23 @@ export function serveMcpServer(host: FacetHost<P4Principal>): void {
 			};
 		},
 		making: async ({ thing, workspace, input, by }, ctx) => {
-			await checkTransport(input.transport, workspace, callerOf(by), ctx);
-			await (await ctx.get(McpSignIns, {})).setTransport({ server: thing, transport: input.transport }, ctx);
+			const signIns = await ctx.get(McpSignIns, {});
+			const { transport, source } = input;
+			if (source !== undefined) {
+				// Only the source's plugin makes one (its server code: `by` names it), at the source's address.
+				if (by.kind !== "plugin") {
+					throw forbidden(`mcp: only a plugin's server code makes a server signed in through ${source}`, {
+						message: messages.message("sourceFixed"),
+					});
+				}
+				await signIns.makeWithSource({ server: thing, transport, source, by: by.plugin }, ctx);
+				return;
+			}
+			await checkTransport(transport, workspace, callerOf(by), ctx);
+			await signIns.setTransport({ server: thing, transport }, ctx);
 		},
 		deleted: async (thing, ctx) => {
-			await (await ctx.get(McpStore, {})).clear({ server: thing }, ctx);
+			await (await ctx.get(McpSignIns, {})).deleted({ server: thing }, ctx);
 		},
 	});
 }

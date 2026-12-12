@@ -68,51 +68,120 @@ export function estimateMessageTokens(message: Message): number {
 	return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
-function getLastAssistantUsageInfo(messages: readonly Message[]): { usage: Usage; index: number } | undefined {
-	let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
-	let usageInfo: { usage: Usage; index: number } | undefined;
+/**
+ * Where an estimate stands after some messages: the newest timestamp among them, the latest assistant usage that
+ * applies to its prefix, and the estimated tokens of the messages after that usage (of all of them without one).
+ */
+interface UsageScan {
+	latest: number;
+	usage: { usage: Usage; index: number } | undefined;
+	trailing: number;
+}
 
-	for (let i = 0; i < messages.length; i++) {
+/** A session's scan of the messages of its previous estimate, a copy of them, for the next one to continue. */
+interface SessionScan extends UsageScan {
+	messages: readonly Message[];
+}
+
+/** Sessions whose last scan is kept, least recently used first. */
+const MAX_SCANS = 4;
+const scans = new Map<string, SessionScan>();
+
+/**
+ * Drops the kept scan of one session, or of every session without an id. simple-options.ts, the module that estimates
+ * with a session, registers it as a session cleanup (this module stays out of session-resources.ts: it is in small
+ * entry points).
+ */
+export function forgetContextEstimates(sessionId?: string): void {
+	if (sessionId === undefined) scans.clear();
+	else scans.delete(sessionId);
+}
+
+/** Continues `scan` over `messages` from `start` to `end` (in place). */
+function scanMessages(scan: UsageScan, messages: readonly Message[], start: number, end: number): void {
+	const usageBefore = scan.usage;
+	for (let i = start; i < end; i++) {
 		const message = messages[i];
 		if (message.role === "assistant") {
 			const assistant = message as AssistantMessage;
 			// A newer prefix message was inserted after this response (for example, a
 			// compaction summary), so its usage cannot describe the current prefix.
-			const usageAppliesToPrefix = assistant.timestamp >= latestPrefixTimestamp;
+			const usageAppliesToPrefix = assistant.timestamp >= scan.latest;
 			if (
 				usageAppliesToPrefix &&
 				assistant.stopReason !== "aborted" &&
 				assistant.stopReason !== "error" &&
 				calculateContextTokens(assistant.usage) > 0
 			) {
-				usageInfo = { usage: assistant.usage, index: i };
+				scan.usage = { usage: assistant.usage, index: i };
 			}
 		}
 		// A message without a timestamp (for example one an extension built) must not turn the anchor into NaN, which
-		// discards every usage after it (upstream #12626).
-		if (Number.isFinite(message.timestamp)) {
-			latestPrefixTimestamp = Math.max(latestPrefixTimestamp, message.timestamp);
+		// discards every usage after it (upstream #12626). (Compared in place, without Number.isFinite and Math.max:
+		// this runs for every message of every request.)
+		const timestamp: unknown = message.timestamp;
+		if (typeof timestamp === "number" && timestamp > scan.latest && timestamp !== Number.POSITIVE_INFINITY) {
+			scan.latest = timestamp;
 		}
 	}
-
-	return usageInfo;
+	// Only the messages after the usage are estimated.
+	let from = start;
+	if (scan.usage !== usageBefore && scan.usage) {
+		scan.trailing = 0;
+		from = scan.usage.index + 1;
+	}
+	for (let i = from; i < end; i++) scan.trailing += estimateMessageTokens(messages[i]);
 }
 
-export function estimateContextTokens(context: TranscriptContext | readonly Message[]): ContextUsageEstimate {
+/**
+ * Estimates the context's tokens: the latest assistant usage that applies to the messages before it, plus an estimate
+ * of the messages after it (of all of them without one).
+ *
+ * With `session`, the caller says its messages are never changed in place (as for request-cache.ts): the estimate
+ * continues the session's previous one over the messages that follow the same objects it covered, so a request of a
+ * long session costs what its new messages cost. A reply still streaming (stop reason "pending") changes in place:
+ * the kept scan ends before it.
+ */
+export function estimateContextTokens(
+	context: TranscriptContext | readonly Message[],
+	session?: string,
+): ContextUsageEstimate {
 	const messages = "messages" in context ? context.messages : context;
-	const usageInfo = getLastAssistantUsageInfo(messages);
-	if (usageInfo) {
-		const usageTokens = calculateContextTokens(usageInfo.usage);
-		let trailingTokens = 0;
-		for (let i = usageInfo.index + 1; i < messages.length; i++) {
-			trailingTokens += estimateMessageTokens(messages[i]);
+	const scan: UsageScan = { latest: Number.NEGATIVE_INFINITY, usage: undefined, trailing: 0 };
+	let start = 0;
+	const previous = session === undefined ? undefined : scans.get(session);
+	if (previous && previous.messages.length <= messages.length) {
+		const covered = previous.messages;
+		let same = 0;
+		while (same < covered.length && covered[same] === messages[same]) same++;
+		if (same === covered.length) {
+			start = same;
+			scan.latest = previous.latest;
+			scan.usage = previous.usage;
+			scan.trailing = previous.trailing;
 		}
-		return { tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex: usageInfo.index };
 	}
-
-	let tokens = 0;
-	for (const message of messages) tokens += estimateMessageTokens(message);
-	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
+	if (session !== undefined) {
+		let settled = start;
+		while (settled < messages.length && (messages[settled] as { stopReason?: unknown }).stopReason !== "pending")
+			settled++;
+		scanMessages(scan, messages, start, settled);
+		scans.delete(session);
+		if (scans.size >= MAX_SCANS) scans.delete(scans.keys().next().value!);
+		scans.set(session, { ...scan, messages: messages.slice(0, settled) });
+		start = settled;
+	}
+	scanMessages(scan, messages, start, messages.length);
+	if (scan.usage) {
+		const usageTokens = calculateContextTokens(scan.usage.usage);
+		return {
+			tokens: usageTokens + scan.trailing,
+			usageTokens,
+			trailingTokens: scan.trailing,
+			lastUsageIndex: scan.usage.index,
+		};
+	}
+	return { tokens: scan.trailing, usageTokens: 0, trailingTokens: scan.trailing, lastUsageIndex: null };
 }
 
 function estimateToolsTokens(tools: readonly unknown[] | undefined): number {

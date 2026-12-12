@@ -1,6 +1,7 @@
 // Mentions on a page (ERNDL-1496, ERNDL-1430), phone and desktop, a world per case (`mentionsWorld`): a picked mention
 // is sent as a part and its message shows its chip, drawn from the input's data (words that read `@Leo` without a
-// mention stay words); a click on a person's chip opens their page; the composer marks a mention the agent can't read
+// mention stay words); a click on a person's chip opens their page; a workspace is offered by its name and its sent
+// chip opens it; the composer marks a mention the agent can't read
 // once the check answered; a restored draft is checked again when its `check` comes or changes, with no focus or edit;
 // at most `MENTIONS_MAX` chips are checked; a draft's mention whose subject its type refuses shows as its words; the
 // suggestions' groups come in a fixed order (people and agents, things here, then the others in plugin order) and a
@@ -8,24 +9,26 @@
 // source that reports directly too, and a changed query cancels its search; Escape closes the list and cancels the
 // running search; the composer's parts: a button beside Send inserts, a `/` completion inserts its text, two `@`
 // entries whose triggers match alike merge; a query holds two spaces (a name of words completes) and words matching
-// nothing after an `@` show no list; a refused send comes back with its chips; a stored draft of the old shape
-// is dropped; a reload of a page facet with the composer open keeps the draft and drops a retired source's report.
+// nothing after an `@` show no list; a space typed after a mention's text makes its chip, a text naming none stays
+// words; a refused send comes back with its chips; a stored draft of the old shape is dropped; a reload of a page facet
+// with the composer open keeps the draft and drops a retired source's report.
 
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, MENTIONS_MAX, PartyMention } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP } from "@earendil-works/p4/v1/testing";
-import { PlanMention } from "../../../test/plugins/mention-probe/contract.ts";
 import {
 	closing,
 	fieldReads,
-	LOOKS,
+	MENTION_LOOKS,
 	type MentionsWorld,
 	mentionsWorld,
 	pick,
-} from "../../transcript/test/mentions-world.ts";
+} from "../../../test/mentions-world.ts";
+import { PlanMention } from "../../../test/plugins/mention-probe/contract.ts";
+import { MENTIONS_MAX, PartyMention } from "../contract.ts";
 
 /** The groups the suggestions show, in order. */
 const groups = (w: MentionsWorld) =>
@@ -47,7 +50,7 @@ const planChip = (id: string, label: string, n = 0) => ({
 });
 
 describe("mentions", { skip: BROWSER_SKIP }, () => {
-	for (const look of LOOKS) {
+	for (const look of MENTION_LOOKS) {
 		describe(`${look.name}, ${look.scheme}`, () => {
 			let w: MentionsWorld;
 			beforeEach(async () => {
@@ -64,11 +67,23 @@ describe("mentions", { skip: BROWSER_SKIP }, () => {
 				await browser.click("[data-composer-send]");
 				await w.world.shows('[data-transcript-user] [data-mention-type="pi.mentions.party"]');
 				assert.equal(await browser.text('[data-transcript-user] [data-mention-type="pi.mentions.party"]'), "@Leo");
-				// Typed by hand: the space ends the trigger, the words stay words.
+				// Typed by hand in one go, no list answering `Leo` before the space: the words stay words.
 				await browser.type("[data-message]", "@Leo by hand");
 				await browser.click("[data-composer-send]");
 				await browser.wait(`document.body.textContent.includes("@Leo by hand")`);
 				assert.equal(await count(w, "[data-transcript-user] [data-chip-kind=mention]"), 1, "only the picked one");
+			});
+
+			it("a workspace the person has a role in is offered by its name, sent as its chip, which opens it", async () => {
+				const browser = w.world.page.browser;
+				await w.show();
+				await browser.type("[data-message]", "work in @Tea");
+				await pick(w.world, "Team");
+				await browser.click("[data-composer-send]");
+				const chip = '[data-transcript-user] [data-mention-open="pi.mentions.workspace"]';
+				await w.world.shows(chip);
+				await browser.click(chip);
+				await browser.wait(`location.pathname.endsWith("/${w.world.team}")`);
 			});
 
 			it("a click on a person's chip opens their page", async () => {
@@ -140,7 +155,14 @@ describe("mentions", { skip: BROWSER_SKIP }, () => {
 				await w.world.shows('[data-suggestion="Pick one"]');
 				assert.deepEqual(
 					await groups(w),
-					["people", "things", "p4-test-mention-probe.plan", "p4-test-mention-probe-2.pick"],
+					[
+						"people",
+						"things",
+						"p4-test-mention-probe.plan",
+						"p4-test-mention-probe-2.pick",
+						"pi.mentions.workspace",
+						"pi.providers.thinking",
+					],
 					"in the fixed order",
 				);
 				await w.world.page.browser.escape();
@@ -252,6 +274,25 @@ describe("mentions", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`document.querySelector("[data-message]").textContent.endsWith("then @Leo is here")`);
 			});
 
+			it("a space typed after a mention's text makes its chip; a text naming none stays words", async () => {
+				const browser = w.world.page.browser;
+				await w.show();
+				await browser.type("[data-message]", "ask @Leo");
+				await w.world.shows('[data-suggestions]:not([data-stale]) [data-suggestion="Leo"]');
+				await browser.call("Input.insertText", { text: " " });
+				await w.world.shows('[data-message] [data-mention-type="pi.mentions.party"]');
+				await browser.call("Input.insertText", { text: "and @Le" });
+				await w.world.shows('[data-suggestions]:not([data-stale]) [data-suggestion="Leo"]');
+				await browser.call("Input.insertText", { text: " " });
+				await browser.call("Input.insertText", { text: "too" });
+				await browser.wait(`document.querySelector("[data-message]").textContent.endsWith("and @Le too")`);
+				assert.equal(
+					await count(w, '[data-message] [data-mention-type="pi.mentions.party"]'),
+					1,
+					"only Leo's chip",
+				);
+			});
+
 			it("a refused send comes back with its chips", async () => {
 				const browser = w.world.page.browser;
 				await w.show("&controlled");
@@ -304,7 +345,7 @@ async function writeLate(root: string, generation: string): Promise<void> {
 	await writeFile(
 		join(root, "late", "web.tsx"),
 		`import { defineFacet, plugin, Translations } from "@earendil-works/p4/v1";
-import { composerPart, type TextSourceProps } from "@earendil-works/p4/v1/web";
+import { composerPart, type TextSourceProps } from "@earendil-works/p4/v1/web/transcript";
 import { useEffect } from "react";
 
 const late = plugin("p4-test-late");

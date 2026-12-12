@@ -10,8 +10,9 @@ import type { FacetSelf, WorkspaceId } from "@earendil-works/p4/v1";
 import { PersonIcon, SmartToyIcon, useMessages, usePeople } from "@earendil-works/p4/v1/web";
 import { useEffect } from "react";
 import { PartyMention, type PartySubject } from "./contract.ts";
-import { type ChipProps, registerMentionType, type SourceItem, type SourceProps } from "./contract.web.ts";
+import type { ChipProps, SourceItem, SourceProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { registerMentionType } from "./own.web.ts";
 import { rankLabel, topItems } from "./rank.ts";
 
 /**
@@ -30,7 +31,7 @@ export function partyPage(self: FacetSelf): void {
 			Icon: PersonIcon,
 			Source: PartySource,
 			Chip: PartyChip,
-			open: (subject, where) =>
+			open: (subject, _label, where) =>
 				subject.kind === "person"
 					? { kind: "target", target: { kind: "person", workspace: where.workspace, person: subject.person } }
 					: undefined,
@@ -40,12 +41,19 @@ export function partyPage(self: FacetSelf): void {
 	);
 }
 
-/** The people and agents matching the query, from the people list of the session (else the workspace). */
-function PartySource({ query, where, report }: SourceProps<PartySubject>) {
+/**
+ * The people and agents matching the query, from the people list of the session (else the workspace); only in the
+ * composer's own place (`base`): a place a chip added adds no people.
+ */
+function PartySource({ query, where, base, report }: SourceProps<PartySubject>) {
 	const place: WorkspaceId = where.session ?? where.workspace;
 	const list = usePeople(place);
 	const rows = list.kind === "ready" ? list.rows : undefined;
 	useEffect(() => {
+		if (!base) {
+			report({ query, items: [], done: true });
+			return;
+		}
 		// While the page's list loads the source reports nothing, so the list waits for it and people come first.
 		if (rows === undefined) {
 			if (list.kind !== "loading") report({ query, items: [], done: true });
@@ -71,7 +79,7 @@ function PartySource({ query, where, report }: SourceProps<PartySubject>) {
 			if (score > 0) items.push({ key: party.person, subject: party, label: name, Icon: PersonIcon, score });
 		}
 		report({ query, items: topItems(items), done: true });
-	}, [query, rows, list.kind, where.session, report]);
+	}, [query, rows, list.kind, where.session, base, report]);
 	return null;
 }
 

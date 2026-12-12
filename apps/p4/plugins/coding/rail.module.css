@@ -18,6 +18,7 @@
 	display: flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
+	padding-inline-end: var(--rail-row-end, 0px);
 }
 
 .section {
@@ -36,7 +37,7 @@
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
 	min-inline-size: 0;
-	padding-inline-end: var(--semantic-dimension-space-padding-x-small);
+	padding-inline-end: var(--rail-row-end, var(--semantic-dimension-space-padding-x-small));
 	border-radius: var(--semantic-dimension-radius-small);
 }
 
@@ -69,6 +70,11 @@
 
 .fill {
 	flex: 1;
+}
+
+/* A group of things' name (rail-sections.tsx): drawn as a place's link, it folds instead of opening (no href). */
+.groupName {
+	cursor: pointer;
 }
 
 .newSession {

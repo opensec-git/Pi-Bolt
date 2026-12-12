@@ -54,18 +54,59 @@
 	block-size: var(--semantic-dimension-size-icon);
 }
 
+/* The label keeps its whole width (cut only where it alone is wider than the row): the hint gives way. */
 .suggestionLabel {
-	min-inline-size: 0;
+	flex: none;
+	max-inline-size: 100%;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
+/* A short hint sits at the row's end; a long one (a skill's description) is cut where the row ends. */
 .suggestionHint {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+	margin-inline-start: auto;
+	padding-inline-start: var(--semantic-dimension-space-gap-small);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A folder's arrow: a press goes into it (as Tab does); Tab's key shows beside it on the highlighted row. */
+.suggestionEnter {
+	display: flex;
 	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
 	margin-inline-start: auto;
 	padding-inline-start: var(--semantic-dimension-space-gap-small);
 	color: var(--semantic-color-text-secondary);
+}
+
+.suggestionHint ~ .suggestionEnter {
+	margin-inline-start: 0;
+}
+
+.suggestionKey {
+	visibility: hidden;
+	font: inherit;
+}
+
+[data-highlighted] .suggestionKey {
+	visibility: visible;
+}
+
+/* On a touch screen the arrow is a target of its own: at least 48 px wide, the row's height. */
+@media (pointer: coarse) {
+	.suggestionEnter {
+		align-self: stretch;
+		justify-content: center;
+		min-inline-size: var(--semantic-dimension-size-x-large);
+		padding-inline-start: 0;
+	}
 }
 
 /* A phone's More: the composer's buttons that don't fit, one per 48 px row. */
@@ -84,4 +125,29 @@
 /* One button of a slot: no box of its own, only where a press is kept from taking the focus. */
 .entry {
 	display: contents;
+}
+
+/* Attach, the first of the controls (Max's spec): Send and the parts' buttons keep to the end. */
+.attach {
+	margin-inline-end: auto;
+}
+
+/* Send's menu trigger: no box of its own, so Send stays a control of the row. */
+.sendMenuTrigger {
+	display: contents;
+}
+
+/*
+ * Send's menu (Max's spec): small, as wide as its items, in secondary text, the keys at each item's end. Doubled
+ * classes: Elanor's menu sets the popup's font and sizes the end slot as an icon.
+ */
+.sendMenu.sendMenu {
+	border-color: var(--semantic-color-border-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.sendMenuItem.sendMenuItem > :last-child:not(:first-child) {
+	inline-size: auto;
+	block-size: auto;
+	margin-inline-start: var(--semantic-dimension-space-gap-medium);
 }

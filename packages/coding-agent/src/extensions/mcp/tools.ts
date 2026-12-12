@@ -187,6 +187,7 @@ export function createMcpToolRenderers(label: string): ToolRenderers {
 				// Limit wrapped lines, not logical ones: MCP results are often one long JSON line.
 				component.addChild(
 					new VisualLinePreview({
+						kind: "styled",
 						text: styled,
 						maxVisualLines: OUTPUT_PREVIEW_LINES,
 						keep: "start",

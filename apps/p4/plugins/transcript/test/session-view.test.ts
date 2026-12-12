@@ -13,23 +13,29 @@ import {
 	MyMarks,
 	type P4Principal,
 	PI_WORKSPACE,
-	ReadAt,
 	type SessionId,
-	SessionWorkspace,
 	type Source,
 	sessionOf,
 	until,
 	Workspace,
 } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, openPage, PHONE } from "@earendil-works/p4/v1/testing";
+import { ReadAt, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import {
+	BROWSER_SKIP,
+	DESKTOP,
+	ids,
+	type OpenedPage,
+	openPage,
+	PHONE,
+	pageWorld,
+	thingsStore,
+	within,
+} from "@earendil-works/p4/v1/testing";
+import { gatedFrames, gateFrames, pathTo, recordFrames, releaseFrames } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
-import { within } from "../../../test/until.ts";
-import { AgentStore } from "../../sessions/store.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { gatedFrames, gateFrames, pageWorld, recordFrames, releaseFrames } from "../../things/test/page-world.ts";
-import { pathTo } from "../../things/test/test-app-page.ts";
-import { beforeLoad } from "./page-tools.ts";
+import { agentThingOf } from "../../../test/sessions-server.ts";
+import { beforeLoad } from "../../../test/transcript-page.ts";
 
 const PROBE = fileURLToPath(new URL("../../../test/plugins/transcript-probe/", import.meta.url));
 const SECOND = fileURLToPath(new URL("../../../test/plugins/transcript-probe-second/", import.meta.url));
@@ -45,13 +51,12 @@ const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 /** Takes Send on `session`'s agent from the page's person, live: a Viewer row on the agent thing, below its Send. */
 function revokeSend(page: OpenedPage, session: SessionId): Promise<void> {
 	return page.server.host.root(async (rctx) => {
-		const store = await rctx.get(ThingsStore, {});
-		const agent = (await rctx.get(AgentStore, {})).agents;
-		const [row] = (await agent.ofSession.page({ session }, 1, rctx)).items;
+		const store = await thingsStore(page.server.host, rctx);
+		const agentThing = await agentThingOf(page.server.host, session, rctx);
 		await store.setRole(
 			{
 				workspace: session,
-				thing: row!.agentThing,
+				thing: agentThing,
 				party: { kind: "person", person: page.as.person },
 				role: "viewer",
 				source: BY,
@@ -74,8 +79,8 @@ describe("the session's own view", { skip: BROWSER_SKIP }, () => {
 					colorScheme: viewport.phone ? "dark" : "light",
 					as: (server, ctx) =>
 						server.host.root(async (rctx) => {
-							const store = await rctx.get(ThingsStore, {});
-							pi = (await store.workspaces.children.page({ parent: PI_WORKSPACE }, 1, ctx)).items[0]!.workspace;
+							const store = await thingsStore(server.host, rctx);
+							pi = store.pi;
 							const person = await store.createPerson({ name: "Anna", madeBy: BY }, ctx);
 							await store.setRole(
 								{ workspace: pi, party: { kind: "person", person }, role: "editor", source: BY, by: BY },
@@ -134,8 +139,8 @@ describe("the session's own view", { skip: BROWSER_SKIP }, () => {
 				viewport: DESKTOP,
 				as: (server, ctx) =>
 					server.host.root(async (rctx) => {
-						const store = await rctx.get(ThingsStore, {});
-						pi = (await store.workspaces.children.page({ parent: PI_WORKSPACE }, 1, ctx)).items[0]!.workspace;
+						const store = await thingsStore(server.host, rctx);
+						pi = store.pi;
 						const person = await store.createPerson({ name: "Anna", madeBy: BY }, ctx);
 						await store.setRole(
 							{ workspace: pi, party: { kind: "person", person }, role: "editor", source: BY, by: BY },
@@ -179,7 +184,8 @@ describe("the session's own view", { skip: BROWSER_SKIP }, () => {
 // another device read, and the mark stays (`mark-read.test.ts` pins the refusal taken as done). Returning to a session
 // the page still holds, the view starts over for it: its newest answer shown is written (the transcript's reports are
 // that session's), and a refusal answering the session left is not shown on the one returned to (Astra, recheck of
-// dd8ebf53b). Each case has a timeout: a case that times out prints the waits it began.
+// dd8ebf53b); an answer of only thinking (a run's line, no answer row) marks it read too. Each case has a timeout: a
+// case that times out prints the waits it began.
 
 /** The page as Anna, a member of Pi, with sessions of `names` in Pi (in order), and her read marks. */
 async function annaWithSessions(...names: readonly string[]) {
@@ -192,8 +198,8 @@ async function annaWithSessions(...names: readonly string[]) {
 			viewport: DESKTOP,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					pi = (await store.workspaces.children.page({ parent: PI_WORKSPACE }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					pi = store.pi;
 					const person = await store.createPerson({ name: "Anna", madeBy: BY }, ctx);
 					await store.setRole(
 						{ workspace: pi, party: { kind: "person", person }, role: "editor", source: BY, by: BY },
@@ -222,10 +228,14 @@ async function annaWithSessions(...names: readonly string[]) {
 		asAnna,
 		/** The view of `session`, by its full path. */
 		view: (session: SessionId) => pathTo([pi, session], "?view=pi.transcript.session"),
-		/** Appends a finished answer of `text` at `at` to `session`'s main conversation. */
-		answer: (session: SessionId, text: string, at: number) =>
+		/** Appends a finished answer of `text` (its `thinking` before it) at `at` to `session`'s main conversation. */
+		answer: (session: SessionId, text: string, at: number, thinking?: string) =>
 			page.server.host.root(
-				async (ctx) => (await ctx.get(TranscriptAnswer, { session })).answer({ text, at }, ctx),
+				async (ctx) =>
+					(await ctx.get(TranscriptAnswer, { session })).answer(
+						{ text, at, ...(thinking === undefined ? {} : { thinking }) },
+						ctx,
+					),
 				context,
 			),
 		/** Waits until Anna's read mark on `session`, as her row in Pi's children carries it, is `value`. */
@@ -311,6 +321,27 @@ describe("the session's own view marks it read", { skip: BROWSER_SKIP }, () => {
 		},
 	);
 
+	// An answer of only thinking is its run's line, no answer row: the line reports it shown, as the read mark counts it
+	// an answer (the summary's `answeredAt`), or the session would stay unread.
+	it("an answer of only thinking marks the session read", { timeout: 60_000 }, async () => {
+		const w = await annaWithSessions("Thinker");
+		const [session] = w.sessions as [SessionId];
+		try {
+			await w.page.open(w.view(session));
+			await w.page.browser.wait(`document.querySelector("[data-transcript-session] [data-composer]") !== null`);
+			await w.answer(session, "", 1_000_000, "Nothing to add.");
+			await w.page.browser.wait(`document.querySelector("[data-transcript-activity]") !== null`);
+			assert.equal(
+				await w.page.browser.evaluate(`document.querySelector("[data-transcript-answer]") === null`),
+				true,
+				"no answer row",
+			);
+			await w.markBecomes(session, 1_000_000);
+		} finally {
+			await w.page.close(context);
+		}
+	});
+
 	// Astra, recheck of dd8ebf53b: B's newer answer, reported while away, kept A's newer answer from being reported.
 	it("returning to a session the page holds marks its newest answer shown read", { timeout: 60_000 }, async () => {
 		const w = await annaWithSessions("A", "B");
@@ -354,7 +385,8 @@ describe("the session's own view marks it read", { skip: BROWSER_SKIP }, () => {
 			);
 			// Anna loses A (private, she isn't present in it): its held write is refused once it goes.
 			await w.page.server.host.root(
-				async (ctx) => (await ctx.get(ThingsStore, {})).setPrivate({ workspace: a, private: true }, ctx),
+				async (ctx) =>
+					(await thingsStore(w.page.server.host, ctx)).setPrivate({ workspace: a, private: true }, ctx),
 				context,
 			);
 			await releaseFrames(w.page);
@@ -386,10 +418,11 @@ describe("one card per tool name, one renderer per entry kind", { skip: BROWSER_
 				const probe = await ctx.get(TranscriptProbe, { session });
 				await probe.note({ from: "Leo", text: "hi" }, ctx);
 				await probe.call({ tool: "probe_tool", what: "it", result: "ok" }, ctx);
+				// The turn's answer: the call's result shows after it.
+				await probe.stream({ text: "Probed.", deltas: 1 }, ctx);
 			}, context);
 			await world.page.open(`/probe?session=${session}`);
 			await world.shows("[data-probe-note]");
-			await world.page.browser.click(`[data-transcript-activity]`);
 			await world.shows("[data-probe-result]");
 			assert.equal(await world.gone("[data-second-note]"), true);
 			assert.equal(await world.gone("[data-second-result]"), true);

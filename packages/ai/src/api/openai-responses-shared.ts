@@ -199,6 +199,16 @@ function renderToolRemovalNotice(names: readonly string[]): string {
 	return `The following tools are no longer available. Do not call them:\n${names.map((name) => `- ${name}`).join("\n")}`;
 }
 
+/** What the conversion loop carries from one message to the next (kept in a request-cache.ts checkpoint). */
+interface ResponsesState {
+	msgIndex: number;
+	systemIndex: number;
+	declaredAdditionalTools: boolean;
+	unavailableTools: readonly string[];
+	requestEffortBaseline: string | undefined;
+	previousEffort: string | undefined;
+}
+
 /**
  * Render input items for replay, as used by Codex WebSocket continuation. Use `convertResolvedResponsesInput` to build a
  * request.
@@ -257,16 +267,28 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 	};
 
 	const cache = options?.cache;
+	const input = normalizedContext.messages;
+	const drops = collectReasoningDrops(input, OPENAI_REASONING_DROPS, model);
+	const toolSupport = getResponsesToolSupport(options ?? {});
+	const transcriptTools = resolveTranscriptTools(input, toolSupport);
+	// What converting the messages before a checkpoint's boundary reads besides them and the cache context
+	// (request-cache.ts). A leading system message converts again for every request; its tool changes are anchored
+	// only with "changes", which carries them to the messages after it: then it must be the same message.
+	const extras = [
+		transcriptTools.foldedSystemMessages,
+		drops,
+		toolSupport === "changes" && input[0]?.role === "system" ? input[0] : undefined,
+	];
+	const resumed = cache?.resume<ResponsesState>(input, extras);
 	const sources: (Message | undefined)[] = [];
 	const transformedMessages = transformMessages(
-		normalizedContext.messages,
+		input,
 		model,
 		normalizeToolCallId,
 		cache,
 		cache ? sources : undefined,
 		{ preserveTextOnlyReplies: true },
 	);
-	const drops = collectReasoningDrops(normalizedContext.messages, OPENAI_REASONING_DROPS, model);
 	/**
 	 * Converts one message with `convert`, which pushes what it converts to and returns what the loop needs besides;
 	 * with the cache, the values of an unchanged message are reused. `extra` is what the conversion reads besides the
@@ -276,11 +298,9 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 		if (!cache || source === undefined) return convert(messages);
 		return cache.unit([source], extra, messages, convert as (out: unknown[]) => M);
 	};
-	const toolSupport = getResponsesToolSupport(options ?? {});
-	const transcriptTools = resolveTranscriptTools(normalizedContext.messages, toolSupport);
 	let declaredAdditionalTools = false;
 	/** Tools announced as removed and not declared again since. */
-	const unavailableTools = new Set<string>();
+	let unavailableTools = new Set<string>();
 	const appendSystemToolAdditions = (message: SystemMessage, seed: string): void => {
 		const tools = message.toolsAdded ?? [];
 		for (const tool of tools) unavailableTools.delete(tool.name);
@@ -336,28 +356,60 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 	const instructionRole = model.reasoning && compat?.supportsDeveloperRole !== false ? "developer" : "system";
 
 	let msgIndex = 0;
-	let sourceIndex = 0;
 	let systemIndex = 0;
+	/** How many values the leading system message converted to: they are not part of a checkpoint. */
+	let leadingValues = 0;
+	const convertSystemMessage = (msg: SystemMessage, leading: boolean): void => {
+		// transformMessages keeps system messages in order, so their position matches the transcript.
+		const anchorsToolChanges = systemIndex++ >= transcriptTools.foldedSystemMessages;
+		if (anchorsToolChanges) appendSystemToolAdditions(msg, `system:${msgIndex}`);
+		const parts = [leading ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg)];
+		if (anchorsToolChanges) {
+			// A redefinition is a removal plus an addition of the same name; only true removals are announced.
+			const added = new Set((msg.toolsAdded ?? []).map((tool) => tool.name));
+			const removed = (msg.toolsRemoved ?? []).map((tool) => tool.name).filter((name) => !added.has(name));
+			if (removed.length > 0) parts.push(renderToolRemovalNotice(removed));
+			// Recorded after this message's additions, whose notice precedes this removal notice.
+			for (const name of removed) unavailableTools.add(name);
+		}
+		const text = parts.filter((part) => part.length > 0).join("\n\n");
+		if (text.length > 0) {
+			messages.push({ role: instructionRole, content: sanitizeSurrogates(text) });
+		}
+	};
+	if (resumed) {
+		// The leading system message (rebuilt for every request) converts again; the checkpoint holds the rest. Its
+		// tool changes are only anchored when it is the checkpoint's own (`extras`), and the state at the boundary
+		// already holds them.
+		const leading = input[0];
+		if (leading?.role === "system") convertSystemMessage(leading, true);
+		leadingValues = messages.length;
+		cache?.pushResumed(messages);
+		const state = resumed.state;
+		msgIndex = state.msgIndex;
+		systemIndex = state.systemIndex;
+		declaredAdditionalTools = state.declaredAdditionalTools;
+		unavailableTools = new Set(state.unavailableTools);
+		requestEffortBaseline = state.requestEffortBaseline;
+		previousEffort = state.previousEffort;
+	}
+	const boundary = cache?.boundaryIndex();
 	for (let index = 0; index < transformedMessages.length; index++) {
 		const msg = transformedMessages[index];
-		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
+		if (index === boundary) {
+			cache?.capture(extras, messages.slice(leadingValues), {
+				msgIndex,
+				systemIndex,
+				declaredAdditionalTools,
+				unavailableTools: [...unavailableTools],
+				requestEffortBaseline,
+				previousEffort,
+			} satisfies ResponsesState);
+		}
+		const isLeadingSystemMessage = index === 0 && !resumed && msg.role === "system";
 		if (msg.role === "system") {
-			// transformMessages keeps system messages in order, so their position matches the transcript.
-			const anchorsToolChanges = systemIndex++ >= transcriptTools.foldedSystemMessages;
-			if (anchorsToolChanges) appendSystemToolAdditions(msg, `system:${msgIndex}`);
-			const parts = [isLeadingSystemMessage ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg)];
-			if (anchorsToolChanges) {
-				// A redefinition is a removal plus an addition of the same name; only true removals are announced.
-				const added = new Set((msg.toolsAdded ?? []).map((tool) => tool.name));
-				const removed = (msg.toolsRemoved ?? []).map((tool) => tool.name).filter((name) => !added.has(name));
-				if (removed.length > 0) parts.push(renderToolRemovalNotice(removed));
-				// Recorded after this message's additions, whose notice precedes this removal notice.
-				for (const name of removed) unavailableTools.add(name);
-			}
-			const text = parts.filter((part) => part.length > 0).join("\n\n");
-			if (text.length > 0) {
-				messages.push({ role: instructionRole, content: sanitizeSurrogates(text) });
-			}
+			convertSystemMessage(msg, isLeadingSystemMessage);
+			if (isLeadingSystemMessage) leadingValues = messages.length;
 		} else if (msg.role === "user") {
 			const converted = unit(sources[index], undefined, (out) => {
 				if (typeof msg.content === "string") {

@@ -42,6 +42,7 @@ import {
 	Markdown,
 	matchesKey,
 	onCapabilitiesChange,
+	renderSharedLines,
 	Spacer,
 	setCapabilityOverrides,
 	setKeybindings,
@@ -182,7 +183,7 @@ import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
-import { playArmin3d, playPiLogo3d } from "./components/easter-egg-3d.lazy.ts";
+import { playArmin3d, playPiLogo3d, playRadius3d } from "./components/easter-egg-3d.lazy.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
@@ -217,7 +218,7 @@ import { ThemeSelectorComponent } from "./components/theme-selector.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
-import { TranscriptContainer } from "./components/transcript-container.ts";
+import { TopCroppedRows, TranscriptContainer } from "./components/transcript-container.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
@@ -520,6 +521,8 @@ type LoginProviderCompletionOption = {
 };
 
 const RADIUS_LOGIN_INTRO = "Radius is a service crafted for Pi by the builders of Pi, Earendil Works";
+// The Pi to Radius intro (easter-egg-radius.ts) is off: it plays neither on startup nor through /radius.
+const RADIUS_INTRO_ENABLED = false;
 
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
@@ -907,7 +910,11 @@ export class InteractiveMode {
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
-		this.chatContainer = new TranscriptContainer();
+		// A settled row that scrolls out of the viewport keeps only its lines (compact()), as idle compaction leaves the
+		// mounted ones.
+		this.chatContainer = new TranscriptContainer((row) => {
+			if (row instanceof AssistantMessageComponent || row instanceof ToolExecutionComponent) row.compact();
+		});
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -1220,9 +1227,45 @@ export class InteractiveMode {
 		if (this.renderer.mode === "fullscreen" && fullscreenExitOutput === "transcript") {
 			while (this.renderer.hasOverlayEntries) this.renderer.hideOverlay();
 			this.switchTuiMode("regular", false, false);
+			// (After the switch: it invalidates every component, which would drop what keeping the tail renders.)
+			const exitRows = this.settingsManager.getFullscreenExitRows();
+			if (exitRows !== "all") this.keepExitTranscriptTail(exitRows);
 			this.renderer.renderNow();
 		}
 		this.ui.stop({ preserveScreen: this.renderer.mode === "fullscreen" });
+	}
+
+	/**
+	 * Cuts the document a fullscreen exit writes to its last `rows` rows (fullscreenExitRows): the transcript's newest
+	 * entries, then the loaded resources and the header while they fit, each cut at its top where the rows run out. Entries
+	 * left out are never rendered. When anything is left out, a dim line above the rest says so.
+	 */
+	private keepExitTranscriptTail(rows: number): void {
+		const width = this.ui.terminal.columns;
+		const transcript = this.chatContainer.keepLastRows(rows, width);
+		let room = rows - transcript.rows;
+		let cut = transcript.cut;
+		const kept: Component[] = [this.chatContainer];
+		for (const part of [this.loadedResourcesContainer, this.headerContainer]) {
+			const height = renderSharedLines(part, width).length;
+			if (height <= room) {
+				kept.push(part);
+				room -= height;
+				continue;
+			}
+			cut = true;
+			if (room > 0) kept.push(new TopCroppedRows(part, height - room));
+			room = 0;
+		}
+		if (!cut) return;
+		const leftOut = transcript.leftOut;
+		const what =
+			leftOut === 0
+				? "Earlier output"
+				: `${leftOut.toLocaleString("en-US")} earlier ${leftOut === 1 ? "entry" : "entries"}`;
+		const howToSee = getResumeArgs(this.sessionManager) ? ` (to see all: ${COMMAND_NAME} -c, or /export)` : "";
+		kept.push(new TruncatedText(theme.fg("dim", `${what} not shown${howToSee}`), this.outputPad, 0));
+		this.documentContainer.children = kept.reverse();
 	}
 
 	private switchTuiMode(mode: TuiMode, restoreProgress = true, startRenderer = true): boolean {
@@ -1367,6 +1410,10 @@ export class InteractiveMode {
 
 		// Flush the completed startup state before loading the remaining syntax grammars.
 		this.ui.renderNow();
+		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes leave it for a later start.
+		if (RADIUS_INTRO_ENABLED && !this.settingsManager.getRadiusIntroShown() && this.playRadius()) {
+			this.settingsManager.setRadiusIntroShown();
+		}
 		ttiTrace("startup.done");
 		this.footerDataProvider.startGitWatcher();
 		this.loadDeferredPromptTemplates();
@@ -4017,6 +4064,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (RADIUS_INTRO_ENABLED && text === "/radius") {
+				this.playRadius();
+				this.editor.setText("");
+				return;
+			}
 			if (text === "/dementedelves") {
 				this.handleDementedDelves();
 				this.editor.setText("");
@@ -5854,6 +5906,7 @@ export class InteractiveMode {
 					showTerminalProgress: this.settingsManager.getShowTerminalProgress(),
 					tuiMode: this.ui.mode,
 					fullscreenExitOutput: this.settingsManager.getFullscreenExitOutput(),
+					fullscreenExitRows: this.settingsManager.getFullscreenExitRows(),
 					fullscreenScrollbar: this.settingsManager.getFullscreenScrollbar(),
 					fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 					fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
@@ -6038,6 +6091,9 @@ export class InteractiveMode {
 					},
 					onFullscreenExitOutputChange: (output) => {
 						this.settingsManager.setFullscreenExitOutput(output);
+					},
+					onFullscreenExitRowsChange: (rows) => {
+						this.settingsManager.setFullscreenExitRows(rows);
 					},
 					onFullscreenScrollbarChange: (mode) => {
 						prepareTranscriptReflow(this.renderer);
@@ -8026,6 +8082,18 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new ArminComponent(this.ui));
 		this.ui.requestRender();
+	}
+
+	/** Plays the Pi to Radius easter egg. It offers the Radius login only when Radius is not signed in yet. */
+	private playRadius(): boolean {
+		if (this.session.modelRuntime.getProviderAuthStatus(RADIUS_PROVIDER_ID).configured) {
+			return playRadius3d(this.renderer, undefined);
+		}
+		return playRadius3d(this.renderer, () => {
+			this.handleLoginCommand(RADIUS_PROVIDER_ID).catch((error: unknown) => {
+				this.showError(`Radius login failed: ${error instanceof Error ? error.message : String(error)}`);
+			});
+		});
 	}
 
 	private handleDementedDelves(): void {

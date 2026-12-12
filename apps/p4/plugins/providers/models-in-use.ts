@@ -27,22 +27,15 @@ import {
 	type Provider,
 	type Reference,
 	reportError,
-	sessionOf,
 	type Watchable,
 	withCancel,
 } from "@earendil-works/p4/v1";
-import { hold, type InterfaceHeld, type SessionObjects, type SessionSettings } from "@earendil-works/p4/v1/worker";
-import {
-	type ModelId,
-	type ModelInfo,
-	ModelProviderModels,
-	type ModelProviderV1,
-	NOT_OFFERED,
-	type ProviderId,
-	SessionModels,
-} from "./contract.ts";
+import { hold } from "@earendil-works/p4/v1/worker";
+import type { InterfaceHeld, SessionObjects, SessionSettings } from "@earendil-works/p4/v1/worker/harness";
+import { type ModelId, type ModelInfo, type ModelProviderV1, type ProviderId, SessionModels } from "./contract.ts";
 import type { ModelProviderRequests } from "./contract.worker.ts";
 import { heldProvider } from "./held-provider.ts";
+import { ModelProviderModels, NOT_OFFERED } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 
 /** A model provider held as the interface. */
@@ -112,8 +105,7 @@ export class ModelsInUse {
 	 * stay until the next hold's reconciliation decides on them.
 	 */
 	attach(objects: SessionObjects, context: Context): void {
-		const session = sessionOf(objects.here.info.value.workspace);
-		const ref = hold(SessionModels, { session }, context);
+		const ref = hold(SessionModels, { workspace: objects.here.info.value.workspace, agents: "own" }, context);
 		const held: Attached = { ref, context, providers: undefined, complete: false };
 		this.#held = held;
 		for (const state of this.#states.values()) this.#unfollow(state);
@@ -450,9 +442,9 @@ function sameRows(a: readonly ModelInfo[], b: readonly ModelInfo[]): boolean {
 	);
 }
 
-/** The model choices `settings` name now: the session's model and each conversation's own. */
+/** The model choices `settings` name now: the session's model and each conversation's own (none before they are known). */
 function choicesOf(settings: SessionSettings | undefined | null): { provider: ProviderId; model: ModelId }[] {
-	if (settings === undefined || settings === null) return [];
+	if (settings === undefined || settings === null || !settings.known) return [];
 	const choices: { provider: ProviderId; model: ModelId }[] = [];
 	if (settings.model !== null) choices.push(settings.model);
 	for (const own of settings.conversations.values())

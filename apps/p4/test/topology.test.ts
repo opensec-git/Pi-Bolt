@@ -6,13 +6,19 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, isChordError, type P4Principal, until } from "@earendil-works/p4/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	type FollowObserver,
+	isChordError,
+	type P4Principal,
+	until,
+} from "@earendil-works/p4/v1";
 import { ServerCommands } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, within } from "@earendil-works/p4/v1/testing";
 import { Probe } from "./plugins/probe/contract.ts";
 import { ANN, letIn, shut } from "./support.ts";
 import { type Topology, topology } from "./topology.ts";
-import { eventually, within } from "./until.ts";
+import { eventually } from "./until.ts";
 
 const BOB: P4Principal = { kind: "person", person: ids.person("bob"), name: "Bob" };
 
@@ -89,6 +95,35 @@ describe("the current worker", () => {
 			(current) => current === undefined,
 		);
 	});
+
+	it("is followed: running from the greeting until the link closes, told to the session's observers only", async () => {
+		const { t, id } = await withSession();
+		const seen: boolean[] = [];
+		const others: boolean[] = [];
+		const observer = (into: boolean[]): FollowObserver<boolean> => ({
+			advance: (call) => {
+				if (call.kind === "value") into.push(call.value);
+			},
+			end: () => {},
+		});
+		const followed = await t.followWorker(id)(observer(seen), context);
+		const other = await t.followWorker("s2")(observer(others), context);
+		assert.ok(followed !== undefined && other !== undefined);
+		assert.equal(followed.value, false);
+		await (await t.client(ANN)).get(Probe, { session: id }, context);
+		await eventually(
+			() => seen.join(),
+			(told) => told === "true",
+		);
+		await t.workers.get(id)!.host.close(context);
+		await eventually(
+			() => seen.join(),
+			(told) => told === "true,false",
+		);
+		assert.deepEqual(others, [], "another session's observers are told nothing");
+		followed.detach();
+		other.detach();
+	});
 });
 
 describe("reloads while in use", () => {
@@ -99,7 +134,7 @@ describe("reloads while in use", () => {
 			return ["stop", "apply"].map((name) => served.get(name) !== undefined);
 		};
 		assert.deepEqual(await commands(), [true, true]);
-		await t.reload("pi.control");
+		await t.reload("control");
 		assert.deepEqual(await commands(), [true, true]);
 		assert.deepEqual(t.errors, []);
 	});
@@ -107,7 +142,7 @@ describe("reloads while in use", () => {
 	it("the runner's worker facet: a worker still stops itself once idle", async () => {
 		const { t, id } = await withSession(200);
 		const probe = await (await t.client(ANN)).get(Probe, { session: id }, context);
-		await t.reload("pi.runner", id);
+		await t.reload("runner", id);
 		probe.release();
 		await eventually(
 			async () => t.closed,

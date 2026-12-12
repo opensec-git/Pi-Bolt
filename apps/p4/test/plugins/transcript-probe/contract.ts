@@ -1,12 +1,13 @@
 // The transcript's page tests' probe: a session worker's object that writes a conversation as Durable would (a fixture
-// of entries, a streaming answer through `pi.live`, a run going on, a queued input, inputs by their senders), so a page
-// test drives the real feed, rows and list without a model; and an entry kind of its own, drawn by its renderer.
+// of entries, a streaming answer through `pi.live`, a run going on, a queued input, inputs by their senders, a
+// compaction, a stop), so a page test drives the real feed, rows and list without a model; and an entry kind of its
+// own, drawn by its renderer.
 
 import {
 	arr,
 	bool,
 	EpochMs,
-	InputAuthor,
+	editor,
 	int,
 	method,
 	obj,
@@ -16,19 +17,40 @@ import {
 	SessionId,
 	str,
 } from "@earendil-works/p4/v1";
+import { InputAuthor } from "@earendil-works/p4/v1/harness";
+import { type ModelId, ModelProviderV1, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
 import { transcriptProbePlugin } from "./plugin.ts";
 
-/** A model provider whose one model answers only once its run is aborted (a run a test stops). */
+/**
+ * A model provider kind (the model provider interface's: the providers plugin lists its model, so a session's agents
+ * choose it as they choose any) whose one model, `m1`, answers only once its run is aborted (a run a test stops) or the
+ * probe lets it (`letAnswer`).
+ */
 export const ProbeProvider = transcriptProbePlugin.thing("provider", {
+	implements: ModelProviderV1,
 	version: 1,
-	ticks: {
-		use: {
-			label: { namespace: transcriptProbePlugin.name, key: "use", params: [] },
-			for: "agents",
-			atLeast: "participant",
-		},
-	},
+	make: { atLeast: editor, for: "people" },
+	ticks: {},
+	input: obj({}),
 });
+
+/** The pi-ai provider id of its model (the probe's own). */
+export const PROBE_PROVIDER = "probe" as ProviderTypeId;
+
+/** Its model's definition (pi-ai's `Model`, plain JSON). */
+export const PROBE_MODEL = {
+	// Its model's id, made here.
+	id: "m1" as ModelId,
+	name: "m1",
+	api: "faux",
+	provider: PROBE_PROVIDER,
+	baseUrl: "http://localhost:0",
+	reasoning: false,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 128_000,
+	maxTokens: 16_384,
+};
 
 /** The probe's own entry kind: a note from someone, drawn by its renderer. */
 export const ProbeNote = transcriptProbePlugin.entry<{ from: string; text: string }>("note");
@@ -82,6 +104,13 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		 * message, or `queued` as a follow-up input placed as that kind.
 		 */
 		foreign: method(obj({ text: str(), queued: bool() })),
+		/**
+		 * Starts a compaction (its status in `pi.live.compactions`), or ends it: its entry appended and its status gone
+		 * in one commit, as a compaction its generation owns ends.
+		 */
+		compaction: method(obj({ step: oneOf("start", "end") })),
+		/** Appends an answer stopped while it was written: `text` so far, its stop reason `aborted`. */
+		stopped: method(obj({ text: str() })),
 		/** Appends an answer that failed (its stop reason `error`) with `error` as its message. */
 		failed: method(obj({ error: str() })),
 		/** Appends a probe note (the probe's own entry kind) and an entry of a kind nothing draws. */
@@ -101,6 +130,8 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		script: method(
 			obj({ code: str(), calls: arr(obj({ name: str(), args: str(), status: oneOf("ok", "error", "cancelled") })) }),
 		),
+		/** Lets the probe's model answer its oldest waiting request ("released"), or the next one when none waits. */
+		letAnswer: method(),
 		/** Settles tool call `toolCall` (from `slot`): its result appended, the slot and the run gone. */
 		settle: method(obj({ toolCall: str(), result: str() })),
 	},

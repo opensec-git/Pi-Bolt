@@ -5,31 +5,29 @@
 import { Checkbox, IconButton, Input, Menu, Switch } from "@earendil-works/elanor-react";
 import { QUERY_MAX } from "@earendil-works/p4/v1";
 import {
+	type ActionRowProps,
 	CheckIcon,
+	type CheckRowProps,
 	ChevronRightIcon,
+	type ChoiceRowProps,
+	type InputRowProps,
+	type More,
 	MoreHorizIcon,
+	type PickOption,
+	type PickRowProps,
+	type RowData,
+	type RowListProps,
+	type RowNoteProps,
+	type SearchFieldProps,
+	type SwitchRowProps,
+	type TextRowProps,
 	useLinkHref,
 	useNarrowViewport,
 	usePopup,
+	type ValueRowProps,
 } from "@earendil-works/p4/v1/web";
 import { type ComponentType, type CSSProperties, type ReactNode, useId, useState } from "react";
 import { SmallSheet } from "./row-sheet.tsx";
-import type {
-	ActionRowProps,
-	CheckRowProps,
-	ChoiceRowProps,
-	InputRowProps,
-	More,
-	PickOption,
-	PickRowProps,
-	RowData,
-	RowListProps,
-	RowNoteProps,
-	SearchFieldProps,
-	SwitchRowProps,
-	TextRowProps,
-	ValueRowProps,
-} from "./row-tokens.ts";
 import styles from "./rows.module.css";
 
 /** A list of rows. */
@@ -347,12 +345,15 @@ export function InputRow({
 	);
 }
 
-/** A text of up to two lines, muted (`empty` while there is none), the whole row opening its editor. */
-export function TextRow({ text, empty, onChoose, data }: TextRowProps) {
+/**
+ * A text of up to two lines (all of it with `whole`), muted (`empty` while there is none), broken anywhere a word
+ * doesn't fit, the whole row opening its editor.
+ */
+export function TextRow({ text, empty, onChoose, whole, data }: TextRowProps) {
 	return (
 		<Item
 			as={onChoose === undefined ? "div" : "button"}
-			data={{ "data-text": "", ...data }}
+			data={{ "data-text": "", "data-whole": whole === true ? "" : undefined, ...data }}
 			Icon={undefined}
 			onClick={onChoose}
 		>
@@ -429,7 +430,7 @@ export function ChoiceRow({ Icon, name, end, onChoose, href, current, depth, dis
 }
 
 /** The one search field above a list (see the file's head); `onChange` gets each keystroke's text. */
-export function SearchField({ placeholder, value, onChange, data }: SearchFieldProps) {
+export function SearchField({ placeholder, value, onChange, autoFocus = true, data }: SearchFieldProps) {
 	const narrow = useNarrowViewport();
 	return (
 		// Room for the field's focus ring: a sheet's scrolling body would cut it at the top.
@@ -437,7 +438,7 @@ export function SearchField({ placeholder, value, onChange, data }: SearchFieldP
 			<Input
 				aria-label={placeholder}
 				// A list's search, asked for by opening it; not on a phone, whose keyboard would cover the list.
-				autoFocus={!narrow}
+				autoFocus={autoFocus && !narrow}
 				maxLength={QUERY_MAX}
 				onValueChange={(next: string) => onChange(next)}
 				placeholder={placeholder}

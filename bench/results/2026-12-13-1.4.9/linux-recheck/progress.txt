@@ -1,0 +1,12 @@
+=== 2026-12-12 16:35:13 load 3.88 3.68 3.81 idle, 60 s, 2 rounds, order 0
+=== 2026-12-12 16:39:22 load 2.37 3.02 3.51 idle, 60 s, 2 rounds, order 1
+=== 2026-12-12 16:43:31 load 3.10 2.93 3.34 idle, 60 s, 2 rounds, order 2
+=== 2026-12-12 16:47:40 load 2.66 2.77 3.17 large tree grep and find, 12 rounds, order 0
+=== 2026-12-12 16:47:43 load 2.69 2.78 3.17 large tree grep and find, 12 rounds, order 1
+=== 2026-12-12 16:47:46 load 2.69 2.78 3.17 opensec-pi-todo declared read-only, 1.4.1 and 1.4.9, 50 prompts, round 0
+=== 2026-12-12 16:47:58 load 2.83 2.80 3.18 opensec-pi-todo declared read-only, 1.4.1 and 1.4.9, 50 prompts, round 1
+=== 2026-12-12 16:48:11 load 2.86 2.81 3.17 opensec-pi-todo declared read-only, 1.4.1 and 1.4.9, 50 prompts, round 2
+=== 2026-12-12 16:48:23 load 2.89 2.82 3.17 opensec-pi-todo declared read-only, 1.4.1 and 1.4.9, 50 prompts, round 3
+=== 2026-12-12 16:48:36 load 3.07 2.86 3.18 opensec-pi-todo declared read-only, 1.4.1 and 1.4.9, 50 prompts, round 4
+=== 2026-12-12 16:48:48 load 3.13 2.88 3.18 search memory, kernel tree, threads by name
+=== 2026-12-12 16:51:57 load 2.82 2.94 3.15 done

@@ -16,34 +16,33 @@ import { getHeapStatistics } from "node:v8";
 import { deflateSync } from "node:zlib";
 import { pluginFile } from "@earendil-works/chord/plugins";
 import {
-	AgentKind,
 	type Context,
 	constant,
 	contribute,
 	defineFacet,
 	idOf,
-	type ModelId,
 	obj,
 	type PersonId,
-	type ProviderId,
+	type Provider,
 	str,
 	type ThingId,
 	ThingsList,
 	until,
 	Workspace,
 } from "@earendil-works/p4/v1";
+import { conversationKey } from "@earendil-works/p4/v1/harness";
+import type { ModelId, ProviderId } from "@earendil-works/p4/v1/providers";
+import { AgentKind } from "@earendil-works/p4/v1/sessions";
+import { lazyStream, ROOT_CONVERSATION_ID, WorkerRuntime } from "@earendil-works/p4/v1/worker";
 import {
 	defineTool,
 	type HeldThing,
 	HeldThings,
 	type Holding,
-	lazyStream,
-	type Provider,
 	SessionHarness,
 	SessionSettings,
 	thingHarness,
-	WorkerRuntime,
-} from "@earendil-works/p4/v1/worker";
+} from "@earendil-works/p4/v1/worker/harness";
 import type { Model } from "@earendil-works/pi-ai";
 import { HBench } from "./contract.ts";
 import { hbenchPlugin } from "./plugin.ts";
@@ -172,7 +171,9 @@ export default defineFacet((host, facet) => {
 		);
 		self.contribute(HeldThings, holding);
 		self.contribute(SessionSettings, {
+			known: true,
 			ended: false,
+			main: conversationKey(ROOT_CONVERSATION_ID),
 			model: { provider: PROVIDER, model: model.id as ModelId, thinking: "off" },
 			location: null,
 			conversations: new Map(),

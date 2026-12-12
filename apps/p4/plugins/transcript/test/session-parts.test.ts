@@ -10,18 +10,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RegistryConflict, RegistryTable } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
-import {
-	DescriptionIcon,
-	plugin,
-	type RouteShape,
-	type SessionPart,
-	type SessionSide,
-	type SidePartProps,
-	sidePart,
-	type ViewRoute,
-} from "@earendil-works/p4/v1/web";
+import { DescriptionIcon, plugin, type RouteShape, type ViewRoute } from "@earendil-works/p4/v1/web";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { type SessionPart, type SessionSide, type SidePartProps, sidePart } from "../contract.web.ts";
 import { messages } from "../messages.ts";
 import { composedSessionParts } from "../session-parts.ts";
 
@@ -35,8 +27,12 @@ const named: RouteShape<string> = {
 };
 
 /** A side entry's component typed for `named`'s routes: shows its value and what follows it. */
-function Named({ route }: SidePartProps<string>) {
-	return createElement("p", { "data-named": route.value, "data-inner": route.inner.join("/") });
+function Named({ route, conversation }: SidePartProps<string>) {
+	return createElement("p", {
+		"data-named": route.value,
+		"data-inner": route.inner.join("/"),
+		"data-conversation": conversation,
+	});
 }
 
 /** A side entry's component with no piece of its own. */
@@ -99,17 +95,31 @@ describe("the session parts", () => {
 		]);
 	});
 
-	it("make a side entry that hosts its component over its piece, parsed by its own shape", () => {
+	it("make a side entry that hosts its component over its piece, parsed by its own shape, for the view's conversation", () => {
 		const entry = sidePart({ token: B_PANE, title, Icon: DescriptionIcon, component: Named, route: named });
 		assert.equal(entry.slot, "side");
 		if (entry.slot !== "side") return;
 		assert.deepEqual([entry.part, entry.title, entry.Icon], ["b.pane", title, DescriptionIcon]);
 		const host = (part: SessionPart, piece: readonly string[]) =>
 			part.slot === "side"
-				? renderToStaticMarkup(createElement(part.component, { session, piece, onPiece: () => undefined }))
+				? renderToStaticMarkup(
+						createElement(part.component, {
+							session,
+							conversation: ids.conversation("7"),
+							piece,
+							onPiece: () => undefined,
+						}),
+					)
 				: "";
-		assert.equal(host(entry, ["notes", "more"]), '<p data-named="notes" data-inner="more"></p>');
-		assert.equal(host(entry, []), '<p data-named="start" data-inner=""></p>', "the shape's start");
+		assert.equal(
+			host(entry, ["notes", "more"]),
+			'<p data-named="notes" data-inner="more" data-conversation="7"></p>',
+		);
+		assert.equal(
+			host(entry, []),
+			'<p data-named="start" data-inner="" data-conversation="7"></p>',
+			"the shape's start",
+		);
 		assert.deepEqual(entry.pieceOf("notes"), ["notes"], "a value of the token's type as its piece");
 		const bare = sidePart({ token: C_BARE, title, Icon: DescriptionIcon, component: Bare });
 		assert.equal(host(bare, []), '<p data-bare="undefined"></p>', "no shape: no value");

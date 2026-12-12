@@ -5,8 +5,8 @@
 
 import { CodeSnippet, Text } from "@earendil-works/elanor-react";
 import { useMessages, useMessageText, useRegistry } from "@earendil-works/p4/v1/web";
-import { callStatus, cardCallOf, cardWords, toolCallOf } from "../cards.ts";
-import { type CallStatus, type CardCall, type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
+import { callLabel, callStatus, cardWords, toolCallOf } from "../cards.ts";
+import { type CallStatus, type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
 import { messages } from "../messages.ts";
 import type { CallRef } from "../rows.ts";
 import { useLiveSlice, useTranscript } from "../transcript-context.ts";
@@ -26,25 +26,25 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 	const tool = toolCallOf(call, slot, nested, status, session);
 	return (
 		<div className={styles.card} data-transcript-call={call.name} data-status={status}>
-			<CardHead card={card} call={cardCallOf(call, status, session)} />
+			<CardHead card={card} call={tool} />
 			{card === undefined ? <GenericDetail call={tool} /> : <CardBody card={card} call={tool} />}
 		</div>
 	);
 }
 
 /** The card's line: its words (its card's `describe`, `running` while it runs, else the generic) and its status. */
-function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
+function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const running = call.status === "running" || call.status === "pending";
-	const label = running ? card?.running?.(call) : card?.describe?.(call).label;
-	const words = cardWords(label, call, text);
+	const words = cardWords(callLabel(card, call), call, text);
 	const failure = call.status === "error" ? card?.failure?.(call) : undefined;
 	const status = statusKey(call.status);
 	return (
 		<Text className={styles.cardHead}>
 			<span className={styles.cardWords}>{words}</span>
-			<span className={styles.cardStatus}>{failure ?? (status === undefined ? "" : t(status))}</span>
+			<span className={styles.cardStatus}>
+				{failure !== undefined ? text(failure) : status === undefined ? "" : t(status)}
+			</span>
 		</Text>
 	);
 }

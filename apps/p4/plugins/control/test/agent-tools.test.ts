@@ -11,7 +11,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, ThisDevice } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
+import { conversationKey } from "@earendil-works/p4/v1/harness";
 import { OneThing } from "@earendil-works/p4/v1/server";
 import {
 	TEST_MODEL_PROVIDER,
@@ -19,9 +21,15 @@ import {
 	type TestServer,
 	testHarness,
 	testServer,
+	thingsStore,
 } from "@earendil-works/p4/v1/testing";
-import { fauxAssistantMessage, fauxText, fauxToolCall, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
-import { ThingsStore } from "../../things/contract.server.ts";
+import {
+	defineTask,
+	fauxAssistantMessage,
+	fauxText,
+	fauxToolCall,
+	ROOT_CONVERSATION_ID,
+} from "@earendil-works/p4/v1/worker";
 
 /** The control plugin's folder: its worker facet is the session's. */
 const CONTROL = fileURLToPath(new URL("../", import.meta.url));
@@ -46,6 +54,18 @@ after(async () => {
 	} finally {
 		await t?.close(context);
 	}
+});
+
+/** A task that owns a subagent's conversation here (never run: the test only needs its record). */
+const ANCHOR = defineTask<null, { phase: "done" }, null>({
+	name: "test.anchor",
+	version: 1,
+	initial: () => ({ phase: "done" }),
+	phases: {
+		done: (_task, runtime, ctx) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx),
+	},
+	abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
 });
 
 /** Runs `code` as a script of the agents' next turn: what it returned, as the script's result's text has it. */
@@ -79,7 +99,7 @@ async function edit(text: string): Promise<void> {
 
 /** Shows or hides This device in the session: hidden, the session's agents hold no Work on it. */
 async function showDevice(shown: boolean): Promise<void> {
-	const store = await t.host.get(ThingsStore, {}, context);
+	const store = await thingsStore(t.host, context);
 	const device = await t.host.root(
 		async (ctx) => (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value,
 		context,
@@ -128,6 +148,40 @@ describe("the agents' apply and restart", () => {
 		} finally {
 			await showDevice(true);
 		}
+	});
+
+	it("refuses a restart in a subagent's conversation: the main agent's only (scope main)", async () => {
+		const harness = await h.harness(context);
+		// A subagent's conversation: one a task owns (a background task of the main one, never run here).
+		const sub = await harness.durable.commit(async (tx) => {
+			const taskId = await tx.createTask(ANCHOR, null, {
+				ownership: { kind: "conversation" },
+				conversationId: ROOT_CONVERSATION_ID,
+				background: true,
+			});
+			return (await tx.createConversation({ ownership: { kind: "task", taskId } })).id;
+		}, context);
+		h.respond([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `return { restart: await tools.pi__control__plugins__restart({}).then(() => "restarted", (e) => e.message) };`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage([fauxText("ok")]),
+		]);
+		const author = { kind: "agent", session: h.session, name: "Test" } as const;
+		await harness.submit(conversationKey(sub), { text: "go", requestId: "r-sub", author }, context);
+		const conversation = (await harness.durable.conversation(sub, context))!;
+		await conversation.waitForIdle(context);
+		const result = (await conversation.context(context)).messages.filter(({ role }) => role === "toolResult").at(-1);
+		assert.match(
+			JSON.stringify(result?.content),
+			/for the session's top-level conversations, not a subagent's/,
+			"a subagent's restart refused",
+		);
 	});
 
 	it("refuses a restart where no supervisor runs the server, saying why", async () => {

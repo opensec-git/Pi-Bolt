@@ -664,6 +664,23 @@ export async function poll(check: () => boolean | Promise<boolean>, what = "cond
 	}
 }
 
+/** A file index's (or cache's) answer for `args` once its search walked the whole directory. */
+export async function searched<Result extends { complete: boolean }, Context>(
+	index: { complete(args: { query: string; limit?: number }, context: Context): Promise<Result> },
+	args: { query: string; limit?: number },
+	context: Context,
+): Promise<Result> {
+	let result = await index.complete(args, context);
+	await poll(
+		async () => {
+			result = await index.complete(args, context);
+			return result.complete;
+		},
+		`the search for ${JSON.stringify(args.query)} completes`,
+	);
+	return result;
+}
+
 export type HttpResult = {
 	status: number;
 	headers: Record<string, string | string[] | undefined>;
@@ -710,7 +727,7 @@ export async function webAssets(port: number, headers: Record<string, string> = 
 	const response = await http(port, "/", { headers });
 	assert.equal(response.status, 200, response.body);
 	const base = /data-web-version="([0-9a-f]+)"/.exec(response.body)?.[1];
-	const scripts = [...response.body.matchAll(/<script defer src="([^"]+)"/g)].map(([, src]) => src!);
+	const scripts = [...response.body.matchAll(/<script (?:defer|type="module") src="([^"]+)"/g)].map(([, src]) => src!);
 	const styles = [...response.body.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(([, href]) => href!);
 	const plugins = scripts.find((src) => src.includes("/plugins."));
 	const script = scripts.find((src) => src.includes("/base."));

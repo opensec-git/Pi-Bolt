@@ -13,7 +13,9 @@
  * JavaScript's, with ripgrep's forms that have a counterpart translated (translatePattern) and the others left to ripgrep;
  * like ripgrep, a match is within one line, and only "\n" ends one (a CRLF ending counts as the line's end too). An
  * expression is run only where it cannot take long (regex-work.ts); the lines it could take long on are reported instead
- * (`slowLines`), for the grep tool to search with ripgrep.
+ * (`slowLines`), for the grep tool to search with ripgrep. Only the lines with one of the texts every match contains
+ * (regex-literals.ts) are run through an expression; a large part of a walk is searched on worker threads (search-pool.ts);
+ * and a walk that went to its end is kept for the next search of the same folder while nothing in it changed (keptWalks).
  */
 import {
 	closeSync,
@@ -29,7 +31,10 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { collectSoon } from "../idle-gc.ts";
+import { requiredLiterals } from "./regex-literals.ts";
 import { type RegexWork, regexWork } from "./regex-work.ts";
+import type { SearchPool } from "./search-pool.ts";
 
 // --- globs --------------------------------------------------------------------------------------------------------------
 
@@ -406,18 +411,76 @@ export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 
 /** Whether the rules ignore the entry at `rel` (relative to the top folder): the last rule that matches decides. */
 function isIgnored(rules: readonly IgnoreRule[], rel: string, isDir: boolean): boolean {
-	let ignored = false;
 	const name = rel.slice(rel.lastIndexOf("/") + 1);
-	for (const rule of rules) {
+	const index = ruleIndexOf(rules);
+	// The last rule that matches, among those that can: by name, by path, by the name's last character, and the others.
+	let last = lastMatch(rules, index.byName.get(name), rel, name, isDir);
+	last = Math.max(last, lastMatch(rules, index.byPath.get(rel), rel, name, isDir));
+	last = Math.max(last, lastMatch(rules, index.byLastChar.get(name[name.length - 1]), rel, name, isDir));
+	last = Math.max(last, lastMatch(rules, index.others, rel, name, isDir));
+	return last !== -1 && !rules[last].negate;
+}
+
+/**
+ * The rules of a folder (its `RuleSets.all`) by what an entry has to be for them to match it: a name (`node_modules`), a
+ * path below the top folder (`/vmlinux` in its .gitignore), a name's last character (`*.o`), or anything (`.*`, a class). The kernel's root .gitignore has 100 rules; an entry
+ * is matched against the few that can match its name, not against each (a walk of the Linux tree took 200 ms of which most was
+ * this matching).
+ */
+interface RuleIndex {
+	byName: Map<string, number[]>;
+	byPath: Map<string, number[]>;
+	byLastChar: Map<string, number[]>;
+	others: number[];
+}
+
+const ruleIndexes = new WeakMap<readonly IgnoreRule[], RuleIndex>();
+
+function ruleIndexOf(rules: readonly IgnoreRule[]): RuleIndex {
+	let index = ruleIndexes.get(rules);
+	if (index) return index;
+	index = { byName: new Map(), byPath: new Map(), byLastChar: new Map(), others: [] };
+	for (let k = 0; k < rules.length; k++) {
+		const { pattern, anchored, base } = rules[k];
+		let key: { map: Map<string, number[]>; value: string } | undefined;
+		if (!anchored && !GLOB_META.test(pattern)) key = { map: index.byName, value: pattern };
+		else if (anchored && base === "" && !GLOB_META.test(pattern)) key = { map: index.byPath, value: pattern };
+		else if (!anchored && pattern.length > 1 && !/[*?[\]\\]/.test(pattern.slice(-2))) {
+			// (A name the rule matches ends with the rule's own last character, when that is a plain one: not a class's end
+			// or an escaped character.)
+			key = { map: index.byLastChar, value: pattern[pattern.length - 1] };
+		}
+		if (!key) {
+			index.others.push(k);
+			continue;
+		}
+		const list = key.map.get(key.value);
+		if (list) list.push(k);
+		else key.map.set(key.value, [k]);
+	}
+	ruleIndexes.set(rules, index);
+	return index;
+}
+
+/** The last of `candidates` (indices of `rules`, in order) that matches the entry; -1 for none. */
+function lastMatch(
+	rules: readonly IgnoreRule[],
+	candidates: readonly number[] | undefined,
+	rel: string,
+	name: string,
+	isDir: boolean,
+): number {
+	if (!candidates) return -1;
+	for (let k = candidates.length - 1; k >= 0; k--) {
+		const rule = rules[candidates[k]];
 		if (rule.dirOnly && !isDir) continue;
-		if (ignored !== rule.negate) continue; // (It could not change the outcome.)
 		let below: string;
 		if (rule.base === "") below = rel;
 		else if (rel.startsWith(`${rule.base}/`)) below = rel.slice(rule.base.length + 1);
 		else continue;
-		if (rule.matches(rule.anchored ? below : name)) ignored = !rule.negate;
+		if (rule.matches(rule.anchored ? below : name)) return candidates[k];
 	}
-	return ignored;
+	return -1;
 }
 
 /** The most of an ignore file, git's config or a `.git` file that is read. */
@@ -597,20 +660,51 @@ export async function* walkInParts(
 	// outside one, the highest folder above with an ignore file (.ignore; .gitignore too where git's files count anywhere).
 	const top = repository ?? highestWith(root, git ? [".ignore", ".gitignore"] : [".ignore"]) ?? root;
 	const rootRel = toPosix(path.relative(top, root));
+	// A walk that a --glob changes is not kept, nor answered from one kept (keptWalks).
+	const key = options.override || options.skipDir ? undefined : `${options.requireGit}\0${top}\0${root}`;
+	const kept = key === undefined ? undefined : keptWalk(key);
+	if (kept) {
+		yield* replayWalk(kept, options, partEntries);
+		return;
+	}
+	// A first walk of a folder is kept only while it is small (see KeptWalk).
+	const firstWalk = key !== undefined && !walkedBefore(key);
+	let recording: KeptWalk | undefined =
+		key === undefined
+			? undefined
+			: {
+					root,
+					paths: [],
+					kinds: [],
+					entries: undefined,
+					batches: [],
+					stamps: new Map(),
+					folders: [],
+					folderStamps: undefined,
+					startedAt: Date.now(),
+					bytes: 0,
+					usedAt: 0,
+				};
+	const read = (file: string, base: string) => {
+		recording?.stamps.set(file, stampOf(file));
+		return readRules(file, base);
+	};
 	// git's global excludes file counts in every repository, nested ones too, and anywhere where git's files do (find).
 	let globalRules: IgnoreRule[] | undefined;
 	const globalExcludes = () => {
-		globalRules ??= readRules(globalExcludesFile(), "");
+		// (git's config names the file.)
+		recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+		globalRules ??= read(globalExcludesFile(), "");
 		return globalRules;
 	};
-	const gitRules = repository ? readRules(excludeFileOf(repository), "") : [];
+	const gitRules = repository ? read(excludeFileOf(repository), "") : [];
 	const ignoreRules: IgnoreRule[] = [];
 	// The ignore files of the folders from the top folder down to the search folder's parent.
 	let dir = top;
 	for (const segment of rootRel ? rootRel.split("/") : []) {
 		const base = toPosix(path.relative(top, dir));
-		if (git) gitRules.push(...readRules(path.join(dir, ".gitignore"), base));
-		ignoreRules.push(...readRules(path.join(dir, ".ignore"), base));
+		if (git) gitRules.push(...read(path.join(dir, ".gitignore"), base));
+		ignoreRules.push(...read(path.join(dir, ".ignore"), base));
 		dir = path.join(dir, segment);
 	}
 	const rules = ruleSets(git ? globalExcludes() : [], gitRules, ignoreRules);
@@ -620,7 +714,11 @@ export async function* walkInParts(
 
 	let entries: WalkEntry[] = [];
 	let walked = 0;
+	// The paths of the entries of this batch of folders, for the recording (see KeptWalk.paths).
+	let batchPaths: string[] = [];
 	const visit = async (task: DirTask): Promise<DirTask[]> => {
+		// (Not stamped now: a stat of every folder on this thread cost as much as the rest of the walk. See keptWalk.)
+		recording?.folders.push(task.abs);
 		let dirents: Dirent[];
 		try {
 			dirents = await readdir(task.abs, { withFileTypes: true });
@@ -634,12 +732,12 @@ export async function* walkInParts(
 		if (task.rel !== "" && names.has(".git")) {
 			// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
 			const outer = nestedStartsAfresh ? [] : taskRules.git;
-			const exclude = readRules(excludeFileOf(task.abs), base);
+			const exclude = read(excludeFileOf(task.abs), base);
 			taskRules = ruleSets(taskGit ? taskRules.global : globalExcludes(), [...outer, ...exclude], taskRules.ignore);
 			taskGit = true;
 		}
-		const gitignore = taskGit && names.has(".gitignore") ? readRules(path.join(task.abs, ".gitignore"), base) : [];
-		const ignore = names.has(".ignore") ? readRules(path.join(task.abs, ".ignore"), base) : [];
+		const gitignore = taskGit && names.has(".gitignore") ? read(path.join(task.abs, ".gitignore"), base) : [];
+		const ignore = names.has(".ignore") ? read(path.join(task.abs, ".ignore"), base) : [];
 		if (gitignore.length > 0 || ignore.length > 0) {
 			taskRules = ruleSets(taskRules.global, [...taskRules.git, ...gitignore], [...taskRules.ignore, ...ignore]);
 		}
@@ -662,7 +760,13 @@ export async function* walkInParts(
 			if (kind === "dir" && options.skipDir?.(rel)) continue;
 			walked++;
 			const abs = path.join(task.abs, dirent.name);
-			if (!options.keep || options.keep(rel, kind)) entries.push({ rel, abs, kind });
+			const entry: WalkEntry = { rel, abs, kind };
+			if (!options.keep || options.keep(rel, kind)) entries.push(entry);
+			if (recording) {
+				batchPaths.push(rel);
+				recording.kinds.push(KIND_CODES[kind]);
+				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + abs.length);
+			}
 			if (kind === "dir") subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
 		}
 		return subdirs;
@@ -675,6 +779,14 @@ export async function* walkInParts(
 		const batch = pending.splice(0, 64);
 		const found = await Promise.all(batch.map(visit));
 		for (const subdirs of found) pending.push(...subdirs);
+		if (recording) {
+			recording.paths.push(batchPaths.join("\0"));
+			batchPaths = [];
+			recording.batches.push({ end: recording.kinds.length, more: pending.length > 0 });
+			if (recording.bytes > MAX_KEPT_BYTES || (firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)) {
+				recording = undefined;
+			}
+		}
 		if (walked >= partEntries && pending.length > 0) {
 			const part = entries;
 			entries = [];
@@ -682,7 +794,255 @@ export async function* walkInParts(
 			yield part;
 		}
 	}
+	if (recording && key !== undefined) keepWalk(key, recording);
 	yield entries;
+}
+
+// --- walks kept for the next search ---------------------------------------------------------------------------------------
+
+/**
+ * A walk that went to its end, kept so that the later walks of the same folder (an agent searches the same tree again and
+ * again: 59% of the searches in 1,096 sessions of agents were of a folder searched before in the session) are answered from it,
+ * without reading the folders or matching their entries against the ignore files. It is answered from only while every folder
+ * walked and every ignore file read (or looked for) is as it was: a file or folder added, removed or renamed changes its
+ * folder's time; an edit of an ignore file, its own. Edits of the files searched change neither, and need not: the walk only
+ * lists them.
+ *
+ * The folders are not stamped while they are walked: a stat of each on the main thread made a walk that is never used again
+ * (a single search of a large tree) 15% slower. The first time the walk is to be used, every folder is stamped, and the walk
+ * is used only if none of them changed after it started (FOLDER_TIME_SLACK_MS before it, as a timestamp may be coarse): the
+ * folders were then as it read them. Later uses compare the stamps, as for the ignore files.
+ *
+ * Keeping a walk costs time too, which a search made once does not win back: keeping every entry's object made a single
+ * find in a large tree (41,000 entries, never searched again) 6% slower, by the work of the collector on objects that live
+ * on. So the entries are kept as a few long strings while the walk goes on, made into WalkEntry objects the first time the
+ * walk is used, and a first walk of a folder is kept only up to FIRST_WALK_KEPT_ENTRIES entries; a larger one is kept by
+ * the next walk of the folder.
+ *
+ * Kept walks take memory (the Linux kernel's walk, 100,000 entries: 36 MiB; `bytes` estimates it within 10%): all of them
+ * together at most MAX_KEPT_BYTES (the least recently used go first), and they are let go after KEPT_WALK_IDLE_MS without a search, and when the last session ends
+ * (releaseSearchMemory).
+ */
+interface KeptWalk {
+	/** The search folder (absolute). */
+	root: string;
+	/**
+	 * The paths (`rel`) of the entries the walk found (the ignore files leave them in), in the order it found them: those of
+	 * each batch joined by NUL, which no name has. Emptied once `entries` are made from them.
+	 */
+	paths: string[];
+	/** Each entry's kind (KIND_CODES). */
+	kinds: number[];
+	/** The entries, made from `paths` and `kinds` the first time the walk is used (keptEntries). */
+	entries: WalkEntry[] | undefined;
+	/** After each batch of folders: how many entries had been found, and whether there were folders left to walk. */
+	batches: Array<{ end: number; more: boolean }>;
+	/** Each ignore file read or looked for, and what stat said of it (stampOf) before it was read. */
+	stamps: Map<string, string>;
+	/** Each folder walked. */
+	folders: string[];
+	/** Each folder's mtime, ctime, size and inode, from the first use (see above); undefined before it. */
+	folderStamps: Float64Array | undefined;
+	/** When the walk started (Date.now()), before it read a folder. */
+	startedAt: number;
+	/** About how much memory it holds. */
+	bytes: number;
+	usedAt: number;
+}
+
+/** Kept walks by requireGit, top folder and search folder; the least recently used first. */
+const keptWalks = new Map<string, KeptWalk>();
+/** How many searches were answered from a kept walk (keptWalkStats). */
+let keptWalkReplays = 0;
+
+/** What an entry of a kept walk holds besides its two paths (taken at two bytes a character): the object and string headers. */
+const KEPT_ENTRY_BYTES = 120;
+/** The most memory a kept walk, and all of them together, hold (`bytes`: one walk of the Linux kernel takes 38 MiB). */
+const MAX_KEPT_BYTES = 48 * 1024 * 1024;
+/** How many walks are kept. */
+const MAX_KEPT_WALKS = 4;
+/** Kept walks are let go after this long without a search (the search workers end sooner: search-pool.ts). */
+const KEPT_WALK_IDLE_MS = 30_000;
+/**
+ * A folder changed less than this before a walk started is taken as changed after it: file timestamps can be coarser than
+ * the clock (Linux takes them from a clock that lags by up to a tick; FAT keeps two seconds).
+ */
+const FOLDER_TIME_SLACK_MS = 3_000;
+
+let keptWalksTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** The most entries of a folder's first walk that is kept (see KeptWalk). */
+const FIRST_WALK_KEPT_ENTRIES = 16_000;
+
+/** The keys of the last folders walked (walkedBefore), the least recently walked first. */
+const walkedFolders = new Set<string>();
+/** How many keys walkedFolders holds. */
+const MAX_WALKED_FOLDERS = 64;
+
+/** Whether the folder of `key` was walked before; notes that it was. */
+function walkedBefore(key: string): boolean {
+	const before = walkedFolders.delete(key);
+	walkedFolders.add(key);
+	if (walkedFolders.size > MAX_WALKED_FOLDERS) walkedFolders.delete(walkedFolders.values().next().value as string);
+	return before;
+}
+
+/** An entry's kind as KeptWalk.kinds holds it, and back. */
+const KIND_CODES: Record<WalkEntry["kind"], number> = { file: 0, dir: 1, symlink: 2 };
+const KINDS: readonly WalkEntry["kind"][] = ["file", "dir", "symlink"];
+
+/** The entries of a kept walk, made from its paths the first time (see KeptWalk). */
+function keptEntries(walk: KeptWalk): WalkEntry[] {
+	if (walk.entries) return walk.entries;
+	// (As the walk made them: path.join of the folder and the name, the folder's path already resolved.)
+	const prefix = walk.root.endsWith(path.sep) ? walk.root : walk.root + path.sep;
+	const entries: WalkEntry[] = [];
+	let start = 0;
+	for (let batch = 0; batch < walk.batches.length; batch++) {
+		const { end } = walk.batches[batch];
+		if (end === start) continue;
+		for (const rel of walk.paths[batch].split("\0")) {
+			const abs = prefix + (path.sep === "/" ? rel : rel.replaceAll("/", path.sep));
+			entries.push({ rel, abs, kind: KINDS[walk.kinds[entries.length]] });
+		}
+		start = end;
+	}
+	walk.entries = entries;
+	walk.paths = [];
+	walk.kinds = [];
+	return entries;
+}
+
+/** What stat says of `file` that changes when it, or a folder's list of entries, does; "-" if there is none. */
+function stampOf(file: string): string {
+	try {
+		const stats = statSync(file, { throwIfNoEntry: false });
+		return stats ? `${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}:${stats.ino}` : "-";
+	} catch {
+		return "?";
+	}
+}
+
+/** The kept walk of `key` if its folders and ignore files are as they were (it is let go otherwise). */
+function keptWalk(key: string): KeptWalk | undefined {
+	const walk = keptWalks.get(key);
+	if (!walk) return undefined;
+	keptWalks.delete(key);
+	for (const [file, stamp] of walk.stamps) if (stampOf(file) !== stamp) return undefined;
+	if (!foldersUnchanged(walk)) return undefined;
+	walk.usedAt = Date.now();
+	keptWalks.set(key, walk);
+	keptWalkReplays++;
+	return walk;
+}
+
+/** Whether no folder of `walk` changed since it was read; stamps them the first time (see KeptWalk). */
+function foldersUnchanged(walk: KeptWalk): boolean {
+	const { folders } = walk;
+	const first = walk.folderStamps === undefined;
+	const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
+	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
+	for (let k = 0; k < folders.length; k++) {
+		let stats: Stats | undefined;
+		try {
+			stats = statSync(folders[k], { throwIfNoEntry: false });
+		} catch {
+			return false;
+		}
+		if (!stats?.isDirectory()) return false;
+		const at = 4 * k;
+		if (first) {
+			if (!(stats.mtimeMs < changedBefore && stats.ctimeMs < changedBefore)) return false;
+			stamps[at] = stats.mtimeMs;
+			stamps[at + 1] = stats.ctimeMs;
+			stamps[at + 2] = stats.size;
+			stamps[at + 3] = stats.ino;
+		} else if (
+			stamps[at] !== stats.mtimeMs ||
+			stamps[at + 1] !== stats.ctimeMs ||
+			stamps[at + 2] !== stats.size ||
+			stamps[at + 3] !== stats.ino
+		) {
+			return false;
+		}
+	}
+	walk.folderStamps = stamps;
+	return true;
+}
+
+function keepWalk(key: string, walk: KeptWalk): void {
+	walk.usedAt = Date.now();
+	keptWalks.delete(key);
+	keptWalks.set(key, walk);
+	let total = 0;
+	for (const other of keptWalks.values()) total += other.bytes;
+	for (const [other, oldest] of keptWalks) {
+		if (keptWalks.size <= MAX_KEPT_WALKS && total <= MAX_KEPT_BYTES) break;
+		if (other === key) break;
+		keptWalks.delete(other);
+		total -= oldest.bytes;
+	}
+	keptWalksTimer ??= scheduleKeptWalksRelease(KEPT_WALK_IDLE_MS);
+}
+
+/** A timer that lets go of the walks not used for KEPT_WALK_IDLE_MS; it does not keep the process alive. */
+function scheduleKeptWalksRelease(delayMs: number): ReturnType<typeof setTimeout> {
+	const timer = setTimeout(() => {
+		keptWalksTimer = undefined;
+		const now = Date.now();
+		let next = Number.POSITIVE_INFINITY;
+		for (const [key, walk] of keptWalks) {
+			const idle = now - walk.usedAt;
+			if (idle >= KEPT_WALK_IDLE_MS) {
+				keptWalks.delete(key);
+			} else {
+				next = Math.min(next, KEPT_WALK_IDLE_MS - idle);
+			}
+		}
+		if (keptWalks.size > 0) keptWalksTimer = scheduleKeptWalksRelease(next);
+		// (The last let go: a collection returns their memory while Pi is idle, where nothing else would start one.)
+		else collectSoon();
+	}, delayMs);
+	timer.unref?.();
+	return timer;
+}
+
+/** How many walks are kept, about how much memory they hold, and how many searches were answered from one. For tests. */
+export function keptWalkStats(): { walks: number; bytes: number; replays: number } {
+	let bytes = 0;
+	for (const walk of keptWalks.values()) bytes += walk.bytes;
+	return { walks: keptWalks.size, bytes, replays: keptWalkReplays };
+}
+
+/** Lets go of the kept walks (the last session ended). */
+export function releaseKeptWalks(): void {
+	clearTimeout(keptWalksTimer);
+	keptWalksTimer = undefined;
+	keptWalks.clear();
+	walkedFolders.clear();
+}
+
+/** `walkInParts` from a kept walk: the same entries in the same parts as the walk it kept. */
+function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: number): Generator<WalkEntry[]> {
+	const entries = keptEntries(walk);
+	let part: WalkEntry[] = [];
+	let walked = 0;
+	let start = 0;
+	for (const { end, more } of walk.batches) {
+		if (options.signal?.aborted) throw new Error("Operation aborted");
+		for (let k = start; k < end; k++) {
+			const entry = entries[k];
+			walked++;
+			if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
+		}
+		start = end;
+		if (walked >= partEntries && more) {
+			yield part;
+			part = [];
+			walked = 0;
+		}
+	}
+	yield part;
 }
 
 const byPath = (a: WalkEntry, b: WalkEntry) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
@@ -766,6 +1126,19 @@ export interface NativeGrepOptions {
 	walkPartEntries?: number;
 	/** How a file named on its own that has NUL bytes is searched (default: NAMED_FILE_NULS, this platform's ripgrep's). */
 	namedFileNuls?: NamedFileNuls;
+	/**
+	 * The search workers a large part of the walk is searched on (search-pool.ts), asked for only when there is one; undefined
+	 * (or none given): in-process.
+	 */
+	workers?: () => SearchPool | undefined;
+	/** The fewest files of a part of the walk that is searched on the workers (default: PARALLEL_MIN_FILES). */
+	parallelMinFiles?: number;
+	/**
+	 * How many files, and for how long at most, the search goes on in-process before it starts workers, when none runs yet
+	 * (defaults: IN_PROCESS_FILES, IN_PROCESS_MS).
+	 */
+	inProcessFiles?: number;
+	inProcessMs?: number;
 }
 
 /** A line of a file. */
@@ -910,74 +1283,6 @@ export function ripgrepOnlySyntax(pattern: string): string | undefined {
 	return translatePattern(pattern).ripgrepOnly;
 }
 
-/**
- * The longest run of plain characters every match of `source` contains, when it is easy to be sure of one (no alternation,
- * outside any group, not made optional): files without it need no regular expression run over them.
- */
-/** Escapes that are one character of the pattern and match no particular text: classes, anchors, white space. */
-const SIMPLE_ESCAPES = "dDwWsSbBAzZntrfv";
-
-export function requiredLiteral(source: string): string | undefined {
-	if (source.includes("|") || source.includes("(?")) return undefined;
-	let best = "";
-	let run = "";
-	let depth = 0;
-	const end = () => {
-		if (run.length > best.length) best = run;
-		run = "";
-	};
-	for (let i = 0; i < source.length; i++) {
-		const c = source[i];
-		if (c === "\\") {
-			// A class or an anchor (`\d`, `\b`), or an escaped sign (`\.`): one character, and not a known one. An escape that
-			// stands for a character or more (`\x66`, `\u{1F600}`, `\p{L}`, `\1`) has a length of its own: no literal then.
-			const next = source[i + 1] ?? "";
-			if (/[0-9A-Za-z]/.test(next) && !SIMPLE_ESCAPES.includes(next)) return undefined;
-			end();
-			i++;
-			continue;
-		}
-		if (c === "(") {
-			end();
-			depth++;
-			continue;
-		}
-		if (c === ")") {
-			end();
-			depth = Math.max(0, depth - 1);
-			continue;
-		}
-		if (c === "[") {
-			end();
-			// The class ends at the first `]` not escaped (in JavaScript, `[]` is a class of its own and `[^]` one too).
-			let close = i + 1;
-			while (close < source.length && source[close] !== "]") close += source[close] === "\\" ? 2 : 1;
-			if (close >= source.length) return undefined;
-			i = close;
-			continue;
-		}
-		if (c === "?" || c === "*" || c === "{") {
-			// The character before is optional, or repeated an unknown number of times.
-			run = run.slice(0, -1);
-			end();
-			if (c === "{") {
-				const close = source.indexOf("}", i);
-				if (close === -1) return undefined;
-				i = close;
-			}
-			continue;
-		}
-		if (c === "+" || c === "." || c === "^" || c === "$") {
-			end();
-			continue;
-		}
-		if (depth === 0) run += c;
-		else end();
-	}
-	end();
-	return best.length >= 3 ? best : undefined;
-}
-
 const NEWLINE = 10;
 
 /** Counts the line breaks in `buffer` from `from` up to `to`. */
@@ -1007,8 +1312,8 @@ type SearchRest = (deadline: number) => SearchRest | undefined;
 type SlowLine = (filePath: string, lineNumber: number) => void;
 
 interface Matcher {
-	/** Bytes every matching file has (a fast check before anything else). */
-	prefilter?: Buffer;
+	/** Bytes every matching file has one of (a fast check before anything else). */
+	prefilters?: Buffer[];
 	/**
 	 * Searches whole lines: a file, or a part of one that ends with a line break; `firstLine` is the number of its first. A
 	 * regular expression can take long on a line (the engine backtracks), so a search that has to run one checks the time
@@ -1049,6 +1354,37 @@ function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number): numb
 		else upper = buffer.indexOf(firstUpper, at + 1);
 	}
 	return -1;
+}
+
+/** Whether `buffer` has one of `needles`. */
+function hasAny(buffer: Buffer, needles: Buffer[]): boolean {
+	for (const needle of needles) if (buffer.indexOf(needle) !== -1) return true;
+	return false;
+}
+
+/**
+ * `next` for `searchLines` with several needles: where the first of them is from `from` on. Each needle's next place is kept
+ * and looked for again only once `from` has passed it, so that a buffer is searched about once for each needle.
+ */
+function firstOfAny(
+	buffer: Buffer,
+	needles: Buffer[],
+	indexOf: (buffer: Buffer, needle: Buffer, from: number) => number,
+): (from: number) => number {
+	// (-2: not looked for yet; -1: none after the last place looked from.)
+	const places = new Array<number>(needles.length).fill(-2);
+	return (from) => {
+		let first = -1;
+		for (let k = 0; k < needles.length; k++) {
+			let at = places[k];
+			if (at !== -1 && at < from) {
+				at = indexOf(buffer, needles[k], from);
+				places[k] = at;
+			}
+			if (at !== -1 && (first === -1 || at < first)) first = at;
+		}
+		return first;
+	};
 }
 
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
@@ -1164,7 +1500,7 @@ function literalMatcher(pattern: string, ignoreCase: boolean): Matcher {
 	}
 	const needle = Buffer.from(pattern, "utf8");
 	return {
-		prefilter: needle.length > 0 ? needle : undefined,
+		prefilters: needle.length > 0 ? [needle] : undefined,
 		search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 			searchLines(
 				buffer,
@@ -1192,29 +1528,21 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 		? (line: string) => one.test(line) || (line.endsWith("\r") && one.test(line.slice(0, -1)))
 		: (line: string) => one.test(line);
 	const work = regexWork(source, ignoreCase);
-	// What every match contains: only the lines that have it are run through the expression.
-	const literal = requiredLiteral(source);
-	if (literal && !ignoreCase) {
-		const needle = Buffer.from(literal, "utf8");
+	// Texts every match contains one of: only the lines that have one are run through the expression.
+	const literals = requiredLiterals(source, ignoreCase);
+	if (literals) {
+		const needles = literals.map((literal) => Buffer.from(literal, "utf8"));
+		const indexOf = ignoreCase
+			? indexOfIgnoringCase
+			: (buffer: Buffer, needle: Buffer, from: number) => buffer.indexOf(needle, from);
 		return {
-			prefilter: needle,
+			prefilters: ignoreCase ? undefined : needles,
 			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) =>
 				searchLines(
 					buffer,
-					(from) => buffer.indexOf(needle, from),
-					{ test, work, slow },
-					{ filePath, budget, keepChars, out, firstLine },
-					deadline,
-				),
-		};
-	}
-	if (literal && isAscii(literal)) {
-		const needle = Buffer.from(literal.toLowerCase(), "utf8");
-		return {
-			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) =>
-				searchLines(
-					buffer,
-					(from) => indexOfIgnoringCase(buffer, needle, from),
+					needles.length === 1
+						? (from) => indexOf(buffer, needles[0], from)
+						: firstOfAny(buffer, needles, indexOf),
 					{ test, work, slow },
 					{ filePath, budget, keepChars, out, firstLine },
 					deadline,
@@ -1354,6 +1682,18 @@ function globFilter(glob: string | undefined): {
 
 /** How much of a file an expression without a literal is run over at once (whole lines). */
 const WINDOW_BYTES = 16 * 1024;
+
+/** Parts of a walk with fewer files are searched in-process: sending them to search workers would cost more than it saves. */
+const PARALLEL_MIN_FILES = 256;
+
+/**
+ * How many files, and for how long at most, a grep searches in-process before it starts search workers (when none runs
+ * yet). Starting four takes about 12 ms of CPU each (Linux); a grep for `function` with a limit of 100 in a folder of
+ * packages found its matches in 128 files. A count, not only a time: on macOS, where opening a file takes 50-200 us, and
+ * on a busy machine, the same 128 files took longer than any time short enough to stand for the workers' start.
+ */
+const IN_PROCESS_FILES = 256;
+const IN_PROCESS_MS = 100;
 
 /**
  * How many files are read at once at most, and how many are asked for their size ahead of being read. Both are asked for half
@@ -1495,11 +1835,7 @@ async function searchInPieces(
 				kept = rest;
 			}
 			// (Not the nothing after a last line break: as in a file read whole, there is no line there.)
-			if (
-				lines.length > 0 &&
-				found.length < budget &&
-				(!matcher.prefilter || lines.indexOf(matcher.prefilter) !== -1)
-			) {
+			if (lines.length > 0 && found.length < budget && (!matcher.prefilters || hasAny(lines, matcher.prefilters))) {
 				while (countedAt < bufferAt) {
 					if (turns.due()) await turns.check();
 					again ??= Buffer.allocUnsafe(pieceBytes);
@@ -1553,27 +1889,35 @@ type Contents = Buffer | number | undefined;
 /** Thrown to end a search at its first slow line (`slowLines: "stop"`). */
 class StopAtSlowLine {}
 
+/** What a grep searches for: its pattern, as the tool takes it. */
+export interface GrepPattern {
+	pattern: string;
+	ignoreCase?: boolean;
+	literal?: boolean;
+}
+
+/** The matcher of a pattern; throws for an expression that does not parse or that only ripgrep has. */
+function createMatcher(spec: GrepPattern): Matcher {
+	if (spec.literal) {
+		return spec.ignoreCase && !isAscii(spec.pattern)
+			? regexMatcher(spec.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)
+			: literalMatcher(spec.pattern, Boolean(spec.ignoreCase));
+	}
+	const { source, ignoreCase, ripgrepOnly } = translatePattern(spec.pattern);
+	if (ripgrepOnly) {
+		throw new Error(
+			`regex parse error: ${ripgrepOnly} is ripgrep's syntax, which the built-in search does not have, and ripgrep (rg) is not available`,
+		);
+	}
+	return regexMatcher(source, Boolean(spec.ignoreCase) || ignoreCase);
+}
+
 /**
  * The lines that match, file by file in path order, at most `limit`; whether the limit stopped the search; and the lines the
  * expression was not run on.
  */
 export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrepResult> {
-	let matcher: Matcher;
-	if (options.literal) {
-		matcher =
-			options.ignoreCase && !isAscii(options.pattern)
-				? regexMatcher(options.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)
-				: literalMatcher(options.pattern, Boolean(options.ignoreCase));
-	} else {
-		const { source, ignoreCase, ripgrepOnly } = translatePattern(options.pattern);
-		if (ripgrepOnly) {
-			throw new Error(
-				`regex parse error: ${ripgrepOnly} is ripgrep's syntax, which the built-in search does not have, and ripgrep (rg) is not available`,
-			);
-		}
-		matcher = regexMatcher(source, Boolean(options.ignoreCase) || ignoreCase);
-	}
-
+	const matcher = createMatcher(options);
 	const matches: NativeGrepMatch[] = [];
 	const slowLines: NativeGrepLine[] = [];
 	let slowLineCount = 0;
@@ -1586,7 +1930,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 		if (!options.isDirectory) {
 			// A file named on its own is searched even with a NUL byte, as ripgrep searches it (NAMED_FILE_NULS).
 			const nuls = options.namedFileNuls ?? NAMED_FILE_NULS;
-			const limitReached = await searchFiles([options.root], matcher, matches, slow, nuls, options);
+			const { limitReached } = await searchFiles([options.root], matcher, matches, slow, nuls, options);
 			return { matches, limitReached, slowLines, slowLineCount };
 		}
 		// A part of the walk at a time, each in path order: the search ends at the limit without walking the rest.
@@ -1601,8 +1945,31 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			signal: options.signal,
 		};
 		for await (const part of walkInParts(walkOptions, options.walkPartEntries)) {
-			const files = part.sort(byPath).map((entry) => entry.abs);
-			if (await searchFiles(files, matcher, matches, slow, "skip", options)) {
+			let files = part.sort(byPath).map((entry) => entry.abs);
+			const pool =
+				files.length >= (options.parallelMinFiles ?? PARALLEL_MIN_FILES) ? options.workers?.() : undefined;
+			if (pool && pool.started === 0) {
+				// No worker runs yet: the search goes on in-process for a moment first, as most end in their first files (a
+				// limit of 100 matches of a common word), and starting the workers costs more than such a search.
+				const until = performance.now() + (options.inProcessMs ?? IN_PROCESS_MS);
+				const searched = await searchFiles(
+					files.slice(0, options.inProcessFiles ?? IN_PROCESS_FILES),
+					matcher,
+					matches,
+					slow,
+					"skip",
+					options,
+					"async",
+					undefined,
+					until,
+				);
+				if (searched.limitReached) return { matches, limitReached: true, slowLines, slowLineCount };
+				files = files.slice(searched.next);
+			}
+			const limitReached = pool
+				? await searchInWorkers(pool, files, matches, slow, options)
+				: (await searchFiles(files, matcher, matches, slow, "skip", options)).limitReached;
+			if (limitReached) {
 				return { matches, limitReached: true, slowLines, slowLineCount };
 			}
 		}
@@ -1655,16 +2022,97 @@ export function nulsToLineBreaks(bytes: Buffer): void {
 	for (let at = bytes.indexOf(0); at !== -1; at = bytes.indexOf(0, at + 1)) bytes[at] = NEWLINE;
 }
 
-/** Searches `files` in order into `matches`; whether the limit stopped the search. */
+/**
+ * A file's contents read on this thread (`Contents`): open, size, read, close, into `scratch` (grown as needed, and used again
+ * for the next file). Only for a search worker: a read that waits on a disk blocks the thread it is made on.
+ */
+function readWholeSync(file: string, wholeFileBytes: number, scratch: { buffer: Buffer }): Contents {
+	let fd: number;
+	try {
+		// (Without blocking: what was a file when it was found may be a pipe by now.)
+		fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+	} catch {
+		return undefined;
+	}
+	try {
+		const stats = fstatSync(fd);
+		if (!stats.isFile()) return undefined;
+		if (stats.size > wholeFileBytes) return stats.size;
+		if (scratch.buffer.length < stats.size) {
+			scratch.buffer = Buffer.allocUnsafe(Math.max(stats.size, SCRATCH_BYTES, 2 * scratch.buffer.length));
+		}
+		let length = 0;
+		while (length < stats.size) {
+			const read = readSync(fd, scratch.buffer, length, stats.size - length, length);
+			if (read === 0) break;
+			length += read;
+		}
+		return scratch.buffer.subarray(0, length);
+	} catch {
+		return undefined;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** The first size of the buffer a search worker reads files into. */
+const SCRATCH_BYTES = 64 * 1024;
+
+/**
+ * How a search reads its files: on the thread pool, several at once (`async`: the main thread, which must not wait on a disk);
+ * or, in a search worker, one at a time on its own thread while that is fast (`AdaptiveReads`), which costs a third of the CPU
+ * time of a read on the thread pool (Linux, a warm page cache: 2-3 us a file against 6-8 us of promises and thread hops), and
+ * on the thread pool from the first read that waited on a disk, or once reads take long on average: files not in the page
+ * cache (where a read at a time on each of four workers took twice as long as 64 at once), and macOS, where opening a file
+ * takes 50 us or more and a few at once take no longer.
+ */
+type Reading = "async" | AdaptiveReads;
+
+/** A job's way of reading, which its chunks share: once a worker reads on the thread pool for a job, it goes on doing so. */
+interface AdaptiveReads {
+	synchronous: boolean;
+	reads: number;
+	time: number;
+}
+
+/** A read on a search worker's own thread that takes longer than this waited on a disk. */
+const SLOW_SYNC_READ_MS = 0.5;
+/** The average time of a read on a search worker's own thread past which it reads on the thread pool, from the first files. */
+const SYNC_READ_AVERAGE_MS = 0.03;
+const SYNC_READS_MEASURED = 8;
+
+/** What `searchFiles` needs of a grep's options. */
+interface SearchSettings {
+	limit: number;
+	keepChars: number;
+	signal?: AbortSignal;
+	wholeFileBytes?: number;
+	pieceBytes?: number;
+}
+
+/** Where `searchFiles` ended: whether the limit stopped it, and the first file it did not search (all searched: their count). */
+interface FilesSearched {
+	limitReached: boolean;
+	next: number;
+}
+
+/**
+ * Searches `files` in order into `matches`. `cancelled`, checked before each file, ends it early (a search worker's job that
+ * is no longer wanted); so does `until` (a `performance.now()` time) once it has passed.
+ */
 async function searchFiles(
 	files: string[],
 	matcher: Matcher,
 	matches: NativeGrepMatch[],
 	slow: SlowLine,
 	binary: Binary,
-	options: NativeGrepOptions,
-): Promise<boolean> {
-	const wholeFileBytes = options.wholeFileBytes ?? WHOLE_FILE_BYTES;
+	settings: SearchSettings,
+	reading: Reading = "async",
+	cancelled?: () => boolean,
+	until = Number.POSITIVE_INFINITY,
+): Promise<FilesSearched> {
+	const adaptive = reading === "async" ? undefined : reading;
+	const wholeFileBytes = settings.wholeFileBytes ?? WHOLE_FILE_BYTES;
 	const skip = () => undefined;
 	// The files' sizes, then their contents: `sizes[i]` and `reads[i]` for the files from `index` on, as far as they have been
 	// asked for. Only regular files are read: a device or a pipe (a search of one path names what it likes) would be read
@@ -1673,34 +2121,56 @@ async function searchFiles(
 	const reads: (Promise<Contents> | undefined)[] = [];
 	let sized = 0;
 	let requested = 0;
-	const turns = new Turns(options.signal);
+	const turns = new Turns(settings.signal);
+	const scratch = { buffer: Buffer.allocUnsafe(0) };
 	for (let index = 0; index < files.length; index++) {
 		if (turns.due()) await turns.check();
-		if (sized <= index + STAT_AHEAD / 2) {
-			for (const end = Math.min(files.length, index + STAT_AHEAD); sized < end; sized++) {
-				sizes[sized] = stat(files[sized]).catch(skip);
+		if (cancelled?.() || (index > 0 && performance.now() > until)) return { limitReached: false, next: index };
+		let contents: Contents;
+		if (adaptive?.synchronous) {
+			const start = performance.now();
+			contents = readWholeSync(files[index], wholeFileBytes, scratch);
+			const took = performance.now() - start;
+			adaptive.time += took;
+			adaptive.reads++;
+			if (
+				took > SLOW_SYNC_READ_MS ||
+				(adaptive.reads >= SYNC_READS_MEASURED && adaptive.time > SYNC_READ_AVERAGE_MS * adaptive.reads)
+			) {
+				adaptive.synchronous = false;
+				sized = requested = index + 1;
 			}
-		}
-		if (requested <= index + READ_AHEAD / 2) {
-			for (const end = Math.min(files.length, index + READ_AHEAD); requested < end; requested++) {
-				const file = files[requested];
-				reads[requested] = (sizes[requested] ?? stat(file).catch(skip)).then(
-					(stats): Contents | Promise<Contents> =>
-						!stats?.isFile() ? undefined : stats.size > wholeFileBytes ? stats.size : readFile(file).catch(skip),
-				);
-				sizes[requested] = undefined;
+		} else {
+			if (sized <= index + STAT_AHEAD / 2) {
+				for (const end = Math.min(files.length, index + STAT_AHEAD); sized < end; sized++) {
+					sizes[sized] = stat(files[sized]).catch(skip);
+				}
 			}
+			if (requested <= index + READ_AHEAD / 2) {
+				for (const end = Math.min(files.length, index + READ_AHEAD); requested < end; requested++) {
+					const file = files[requested];
+					reads[requested] = (sizes[requested] ?? stat(file).catch(skip)).then(
+						(stats): Contents | Promise<Contents> =>
+							!stats?.isFile()
+								? undefined
+								: stats.size > wholeFileBytes
+									? stats.size
+									: readFile(file).catch(skip),
+					);
+					sizes[requested] = undefined;
+				}
+			}
+			contents = await reads[index];
+			reads[index] = undefined; // (Done with it: let it go.)
 		}
-		let contents = await reads[index];
-		reads[index] = undefined; // (Done with it: let it go.)
 		if (typeof contents === "number") {
-			const budget = options.limit - matches.length;
-			const pieceBytes = options.pieceBytes ?? PIECE_BYTES;
+			const budget = settings.limit - matches.length;
+			const pieceBytes = settings.pieceBytes ?? PIECE_BYTES;
 			const found = await searchInPieces(
 				files[index],
 				matcher,
 				budget,
-				options.keepChars,
+				settings.keepChars,
 				pieceBytes,
 				turns,
 				slow,
@@ -1710,17 +2180,17 @@ async function searchFiles(
 		} else {
 			if (!contents || contents.length === 0) continue;
 			contents = withoutByteOrderMark(contents);
-			if (matcher.prefilter && contents.indexOf(matcher.prefilter) === -1) continue;
+			if (matcher.prefilters && !hasAny(contents, matcher.prefilters)) continue;
 			if (binary !== "nulIsText" && contents.indexOf(0) !== -1) {
 				if (binary === "skip") continue; // (Binary.)
 				nulsToLineBreaks(contents);
 			}
-			const budget = options.limit - matches.length;
+			const budget = settings.limit - matches.length;
 			const rest = matcher.search(
 				contents,
 				files[index],
 				budget,
-				options.keepChars,
+				settings.keepChars,
 				matches,
 				1,
 				turns.deadline,
@@ -1728,7 +2198,110 @@ async function searchFiles(
 			);
 			if (rest) await turns.finish(rest);
 		}
-		if (matches.length >= options.limit) return true;
+		if (matches.length >= settings.limit) return { limitReached: true, next: index + 1 };
+	}
+	return { limitReached: false, next: files.length };
+}
+
+// --- search workers -----------------------------------------------------------------------------------------------------
+
+/** A part of a grep's files for a search worker (search-pool.ts): searched as `searchFiles` searches them in-process. */
+export interface ChunkRequest {
+	job: number;
+	chunk: number;
+	files: string[];
+	pattern: GrepPattern;
+	/** The most matches wanted from these files: the grep's limit, less what the files before them are known to have. */
+	limit: number;
+	keepChars: number;
+	slowLines: "stop" | "skip";
+	wholeFileBytes?: number;
+	pieceBytes?: number;
+}
+
+/**
+ * What a search worker found in a chunk, in the order of its files: its matches, and the lines the expression could take too
+ * long on, each with the number of matches found before it (at a slow line with `slowLines: "stop"` it ends).
+ */
+export interface ChunkResult {
+	job: number;
+	chunk: number;
+	matches: NativeGrepMatch[];
+	slowLines: Array<NativeGrepLine & { after: number }>;
+	/** The error the search of the chunk ended with: its other results are not to be used. */
+	error?: string;
+}
+
+/** The matcher and the way of reading of the last job a search worker had: a job's chunks share them. */
+let lastJob: { job: number; matcher: Matcher; reads: AdaptiveReads } | undefined;
+
+/**
+ * A search worker's search of a chunk (search-worker.ts), reading its files as `reading` says (default: the job's
+ * `AdaptiveReads`); `cancelled` ends it early, with what it found so far.
+ */
+export async function searchChunk(
+	request: ChunkRequest,
+	cancelled: () => boolean,
+	reading?: "async",
+): Promise<ChunkResult> {
+	const result: ChunkResult = { job: request.job, chunk: request.chunk, matches: [], slowLines: [] };
+	const slow: SlowLine = (filePath, lineNumber) => {
+		result.slowLines.push({ filePath, lineNumber, after: result.matches.length });
+		if (request.slowLines !== "skip") throw new StopAtSlowLine();
+	};
+	try {
+		if (lastJob?.job !== request.job) {
+			const reads = { synchronous: true, reads: 0, time: 0 };
+			lastJob = { job: request.job, matcher: createMatcher(request.pattern), reads };
+		}
+		const reads = reading ?? lastJob.reads;
+		await searchFiles(request.files, lastJob.matcher, result.matches, slow, "skip", request, reads, cancelled);
+	} catch (error) {
+		if (!(error instanceof StopAtSlowLine)) result.error = error instanceof Error ? error.message : String(error);
+	}
+	return result;
+}
+
+/**
+ * `searchFiles` for a part of a walk, on the search workers: the same matches, limit and slow lines, the chunks' results taken
+ * in their order (search-pool.ts). Whether the limit stopped the search.
+ */
+async function searchInWorkers(
+	pool: SearchPool,
+	files: string[],
+	matches: NativeGrepMatch[],
+	slow: SlowLine,
+	options: NativeGrepOptions,
+): Promise<boolean> {
+	const template = {
+		pattern: { pattern: options.pattern, ignoreCase: options.ignoreCase, literal: options.literal },
+		keepChars: options.keepChars,
+		slowLines: options.slowLines ?? "stop",
+		wholeFileBytes: options.wholeFileBytes,
+		pieceBytes: options.pieceBytes,
+	};
+	const inProcess = (request: ChunkRequest) => searchChunk(request, () => false, "async");
+	for await (const result of pool.search(
+		files,
+		template,
+		() => options.limit - matches.length,
+		inProcess,
+		options.signal,
+	)) {
+		let taken = 0;
+		// Matches up to `until` of the chunk's; whether that reached the limit.
+		const take = (until: number) => {
+			for (; taken < until; taken++) {
+				matches.push(result.matches[taken]);
+				if (matches.length >= options.limit) return true;
+			}
+			return false;
+		};
+		for (const line of result.slowLines) {
+			if (take(line.after)) return true;
+			slow(line.filePath, line.lineNumber);
+		}
+		if (take(result.matches.length)) return true;
 	}
 	return false;
 }

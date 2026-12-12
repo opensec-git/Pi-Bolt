@@ -1,0 +1,33 @@
+  none fake/fake-model light: 3 requests
+  none fake/fake-model md:3000: 1 requests
+  none fake/fake-model light: 3 requests
+  none fake-anthropic/fake-model light: 3 requests
+  none fake-anthropic/fake-model md:3000: 1 requests
+  none fake-anthropic/fake-model light: 3 requests
+  none fake-responses/fake-model light: 3 requests
+  none fake-responses/fake-model md:3000: 1 requests
+  none fake-responses/fake-model light: 3 requests
+none: 21 request bodies
+  empty fake/fake-model light: 3 requests
+  empty fake/fake-model md:3000: 1 requests
+  empty fake/fake-model light: 3 requests
+  empty fake-anthropic/fake-model light: 3 requests
+  empty fake-anthropic/fake-model md:3000: 1 requests
+  empty fake-anthropic/fake-model light: 3 requests
+  empty fake-responses/fake-model light: 3 requests
+  empty fake-responses/fake-model md:3000: 1 requests
+  empty fake-responses/fake-model light: 3 requests
+empty: 21 request bodies
+  empty-declared fake/fake-model light: 3 requests
+  empty-declared fake/fake-model md:3000: 1 requests
+  empty-declared fake/fake-model light: 3 requests
+  empty-declared fake-anthropic/fake-model light: 3 requests
+  empty-declared fake-anthropic/fake-model md:3000: 1 requests
+  empty-declared fake-anthropic/fake-model light: 3 requests
+  empty-declared fake-responses/fake-model light: 3 requests
+  empty-declared fake-responses/fake-model md:3000: 1 requests
+  empty-declared fake-responses/fake-model light: 3 requests
+empty-declared: 21 request bodies
+empty vs none: same
+empty-declared vs none: same
+exit 0

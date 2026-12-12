@@ -1,0 +1,12 @@
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.720060833333333, "wall_ms_per_prompt": 7.168566365726292, "private_mib": 48.4, "round": 0}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.236934583333333, "wall_ms_per_prompt": 8.312949996131161, "private_mib": 49.2, "round": 0}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.0760715166666674, "wall_ms_per_prompt": 8.375326862248281, "private_mib": 44.3, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.0471204499999995, "wall_ms_per_prompt": 8.213594051388403, "private_mib": 49.3, "round": 1}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8290143, "wall_ms_per_prompt": 7.273721283612152, "private_mib": 47.9, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.66179205, "wall_ms_per_prompt": 7.51890338336428, "private_mib": 47.5, "round": 0}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.619844916666666, "wall_ms_per_prompt": 7.5873691666250425, "private_mib": 46.2, "round": 1}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.988100816666667, "wall_ms_per_prompt": 8.00470815350612, "private_mib": 48.8, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.646284083333333, "wall_ms_per_prompt": 7.109185432394345, "private_mib": 49.4, "round": 0}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7114030000000002, "wall_ms_per_prompt": 7.535597084400554, "private_mib": 48.2, "round": 0}
+{"build": "turn2", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.6802763999999994, "wall_ms_per_prompt": 7.552352353620033, "private_mib": 48.3, "round": 1}
+{"build": "base", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8480776500000005, "wall_ms_per_prompt": 7.99733466313531, "private_mib": 42.9, "round": 1}

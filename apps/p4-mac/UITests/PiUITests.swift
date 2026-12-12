@@ -2,14 +2,15 @@
 // sandboxed and cannot start one; it gets the data directory as `P4_DATA_DIR`, and fails without it), through
 // XCUIAutomation: frames and elements are read through accessibility, clicks and drags are the real pointer's. The page
 // loads through the Pi's command channel and replaces the cover once the page is ready (that the app waits for `ready`
-// is pinned by PiWindowModelTests, when the page says it by `apps/p4/plugins/host-bridge/test/signed-in.test.ts`); clicks on
-// the page's controls in the top row reach the page, windowed and in full screen, in both full-screen bar modes chosen
-// in the Debug menu (in the transparent one in the bar's row, also while the menu bar is shown; below the bar in the
-// opaque one, also with the menu bar away); the empty part of the top bar drags the window, a drag from the page's
-// control there does not; the Edit menu is there; File > New Pi Window opens another window showing the Pi, a window of
-// its own also with tabs preferred; with no Pi the window shows the cover, says it waits for one, and its covered page
-// is out of the accessibility tree. Run with `scripts/ui-tests` or ⌘U (it takes the screen; the Mac must be unlocked
-// and in automation mode).
+// is pinned by PiWindowModelTests, when the page says it by `apps/p4/plugins/host-bridge/test/signed-in.test.ts`);
+// clicks on the page's controls in the top row reach the page, windowed and in full screen, in both full-screen bar
+// modes (set at launch as a user default; in the transparent one in the bar's row, also while the menu bar is shown;
+// below the bar in the opaque one, also with the menu bar away); the empty part of the top bar drags the window, a drag
+// from the page's control there does not; the Edit menu is there; File > New Pi Window opens another window showing the
+// Pi, a window of its own also with tabs preferred; with no Pi the window shows the cover, says it waits for one and, a
+// Debug build carrying no runtime, how to start one, and its covered page is out of the accessibility tree. Run with
+// `scripts/ui-tests` or ⌘U (it takes the screen; the Mac must be unlocked and in automation mode).
+
 import XCTest
 
 @MainActor
@@ -46,19 +47,32 @@ final class PiUITests: XCTestCase {
 		XCTAssertTrue(window.groups["loading"].waitForNonExistence(timeout: 60), "the page was never shown")
 	}
 
-	/// The person menu in the page's top bar: the owner, named after this Mac's user. p4 lays out its desktop top bar
-	/// from 48rem on: a narrower window (macOS may tile it at half the screen) is zoomed first (Astra, review round 37:
-	/// the phone bar has an Account button instead).
+	/// The person menu in the page's top bar: the owner, named after this Mac's user.
+	///
+	/// p4 lays out its desktop top bar from 48rem on: a narrower window (macOS may tile it at half the screen) is
+	/// zoomed first (Astra, review round 37: the phone bar has an Account button instead).
 	private func personMenu() -> XCUIElement {
 		if window.frame.width < 800 {
 			app.menuBars.menuBarItems["Window"].menuItems["Zoom"].click()
 			let deadline = Date().addingTimeInterval(5)
-			while window.frame.width < 800, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+			while window.frame.width < 800, Date() < deadline {
+				RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+			}
 			XCTAssertGreaterThanOrEqual(window.frame.width, 800, "the window zoomed")
 		}
-		let menu = page.descendants(matching: .any).matching(NSPredicate(format: "(title ==[c] %@ OR label ==[c] %@) AND elementType == %d", NSUserName(), NSUserName(), XCUIElement.ElementType.popUpButton.rawValue)).firstMatch
+		let menu = page.descendants(matching: .any).matching(
+			NSPredicate(
+				format: "(title ==[c] %@ OR label ==[c] %@) AND elementType == %d", NSUserName(), NSUserName(),
+				XCUIElement.ElementType.popUpButton.rawValue)
+		).firstMatch
 		XCTAssertTrue(menu.waitForExistence(timeout: 30), "no person menu")
 		return menu
+	}
+
+	/// p4's page in `window`, uncovered: the web view is out of the accessibility tree while covered, and its label is
+	/// the document's title, which p4's page always has (`<title>Pi</title>`, apps/p4/src/server.ts).
+	private func p4Page(in window: XCUIElement) -> XCUIElement {
+		window.webViews["Pi"]
 	}
 
 	/// Clicks at `y` points below the window's top edge, at the horizontal centre of `element`.
@@ -67,9 +81,12 @@ final class PiUITests: XCTestCase {
 		origin.withOffset(CGVector(dx: element.frame.midX - window.frame.minX, dy: y)).click()
 	}
 
-	/// Whether the person menu's popup opened: it says who is signed in. Closes it again.
+	/// Whether the person menu's popup opened: it says who is signed in.
+	///
+	/// Closes it again.
 	private func personMenuOpened() -> Bool {
-		let popup = page.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Signed in as", "Signed in as"))
+		let popup = page.descendants(matching: .any).matching(
+			NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Signed in as", "Signed in as"))
 		let opened = popup.firstMatch.waitForExistence(timeout: 5)
 		app.typeKey(.escape, modifierFlags: [])
 		return opened
@@ -77,7 +94,7 @@ final class PiUITests: XCTestCase {
 
 	func testThePageLoadsThroughTheSocketAndReplacesTheCoverOnceReady() throws {
 		pageShown()
-		XCTAssertTrue(page.staticTexts["Pi"].waitForExistence(timeout: 10), "the page's top bar")
+		XCTAssertTrue(p4Page(in: window).waitForExistence(timeout: 10), "p4's page")
 		addScreenshot("loaded")
 	}
 
@@ -87,6 +104,9 @@ final class PiUITests: XCTestCase {
 		XCTAssertTrue(window.waitForExistence(timeout: 10))
 		// The cover's debug line says the window's state (WindowState.swift).
 		XCTAssertTrue(window.groups["loading"].staticTexts["waiting for Pi"].waitForExistence(timeout: 10))
+		// A Debug build carries no runtime: it starts no Pi, and its cover says how to start one (ERNDL-1198).
+		XCTAssertTrue(
+			window.groups["loading"].staticTexts["Start a Pi with p4 to see it here."].waitForExistence(timeout: 10))
 		// ERNDL-1185, D3: the covered web view is out of the accessibility tree.
 		XCTAssertFalse(page.exists, "the covered page is no accessibility target")
 	}
@@ -129,13 +149,15 @@ final class PiUITests: XCTestCase {
 		wait(until: "the window moved by the drag and still") { [window] in
 			let now = window.frame
 			defer { moving = now }
-			return abs(now.minX - before.minX - move.dx) <= 3 && abs(now.minY - before.minY - move.dy) <= 3 && now == moving
+			return abs(now.minX - before.minX - move.dx) <= 3 && abs(now.minY - before.minY - move.dy) <= 3
+				&& now == moving
 		}
 		let after = window.frame
 		XCTAssertEqual(after.size, before.size)
 		// A drag that starts on the page's control in the row is the page's: the window stays, also a second after (a
 		// drag of the window may still be on its way when the drag returns: Opus, review round 16).
-		let onMenu = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: menu.frame.midX - after.minX, dy: menu.frame.minY - after.minY + 4))
+		let onMenu = window.coordinate(withNormalizedOffset: .zero).withOffset(
+			CGVector(dx: menu.frame.midX - after.minX, dy: menu.frame.minY - after.minY + 4))
 		onMenu.click(forDuration: 0.3, thenDragTo: onMenu.withOffset(CGVector(dx: -60, dy: 30)))
 		let watched = Date.now.addingTimeInterval(1)
 		wait(until: "the window moved, or a second passed") { [window] in window.frame != after || Date.now > watched }
@@ -161,8 +183,9 @@ final class PiUITests: XCTestCase {
 		XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 10), "no second window")
 		for index in 0..<2 {
 			let window = app.windows.element(boundBy: index)
-			XCTAssertTrue(window.groups["loading"].waitForNonExistence(timeout: 60), "window \(index) never showed the page")
-			XCTAssertTrue(window.webViews.firstMatch.staticTexts["Pi"].waitForExistence(timeout: 10), "window \(index)'s top bar")
+			XCTAssertTrue(
+				window.groups["loading"].waitForNonExistence(timeout: 60), "window \(index) never showed the page")
+			XCTAssertTrue(p4Page(in: window).waitForExistence(timeout: 10), "window \(index) shows p4's page")
 		}
 	}
 
@@ -171,7 +194,9 @@ final class PiUITests: XCTestCase {
 		// The window's own setting is enough for a new one; the app's, off at launch, is for windows restored together.
 		app.terminate()
 		// System Settings' "Prefer tabs when opening documents: Always".
-		launch(showing: try XCTUnwrap(ProcessInfo.processInfo.environment["P4_DATA_DIR"]), settings: ["-AppleWindowTabbingMode", "always"])
+		launch(
+			showing: try XCTUnwrap(ProcessInfo.processInfo.environment["P4_DATA_DIR"]),
+			settings: ["-AppleWindowTabbingMode", "always"])
 		pageShown()
 		app.menuBars.menuBarItems["File"].click()
 		app.menuBars.menuItems["New Pi Window"].click()
@@ -181,82 +206,98 @@ final class PiUITests: XCTestCase {
 	}
 
 	func testFullScreenTransparentBarPassesClicksInItsRowToThePage() throws {
+		app.terminate()
+		launch(
+			showing: try XCTUnwrap(ProcessInfo.processInfo.environment["P4_DATA_DIR"]),
+			settings: ["-fullScreenBar", "transparent"])
 		pageShown()
-		chooseFullScreenBar("Transparent, Page Bar in Its Row")
 		fullScreen { menu, barHeight in
 			XCTAssertLessThan(menu.frame.minY - window.frame.minY, barHeight, "the page's top bar is in the bar's row")
 		} revealed: { menu, barTop, barHeight in
 			// The transparent bar's row is the page's: a click there reaches the page's control under it.
-			XCTAssertGreaterThan(menu.frame.maxY - window.frame.minY, barTop + barHeight / 2, "the page's control is in the bar's row")
+			XCTAssertGreaterThan(
+				menu.frame.maxY - window.frame.minY, barTop + barHeight / 2, "the page's control is in the bar's row")
 			click(menu, atWindowY: barTop + barHeight / 2)
 			XCTAssertTrue(personMenuOpened(), "a click in the bar's row reaches the page")
 		}
 	}
 
 	func testFullScreenOpaqueBarLeavesClicksBelowItToThePage() throws {
+		app.terminate()
+		launch(
+			showing: try XCTUnwrap(ProcessInfo.processInfo.environment["P4_DATA_DIR"]),
+			settings: ["-fullScreenBar", "opaque"])
 		pageShown()
-		chooseFullScreenBar("Opaque, Page Bar Below")
 		fullScreen { menu, barHeight in
 			// The bar stays with the menu bar away (astra, review round 6: it once showed only with the menu bar).
-			XCTAssertGreaterThanOrEqual(menu.frame.minY - window.frame.minY, barHeight, "the page's top bar is below the bar")
+			XCTAssertGreaterThanOrEqual(
+				menu.frame.minY - window.frame.minY, barHeight, "the page's top bar is below the bar")
 		} revealed: { menu, barTop, barHeight in
 			// p4's top bar lays itself out below the opaque bar (ERNDL-1209), and its controls get their clicks there.
-			XCTAssertGreaterThanOrEqual(menu.frame.minY - window.frame.minY, barTop + barHeight, "the page's top bar is below the bar")
+			XCTAssertGreaterThanOrEqual(
+				menu.frame.minY - window.frame.minY, barTop + barHeight, "the page's top bar is below the bar")
 			click(menu, atWindowY: menu.frame.midY - window.frame.minY)
 			XCTAssertTrue(personMenuOpened(), "a click below the opaque bar reaches the page")
 		}
 	}
 
-	/// The bar's height, measured in the window: AppKit centres the window buttons in it. The same bar shows over a
-	/// full-screen window, where its buttons are not in the accessibility tree.
+	/// The bar's height, measured in the window: AppKit centres the window buttons in it.
+	///
+	/// The same bar shows over a full-screen window, where its buttons are not in the accessibility tree.
 	private var barHeight: CGFloat {
 		2 * (window.buttons[XCUIIdentifierCloseWindow].frame.midY - window.frame.minY)
 	}
 
-	/// Chooses the full-screen bar's mode in the Debug menu, as a person compares them; it is kept as a user default.
-	private func chooseFullScreenBar(_ title: String) {
-		app.menuBars.menuBarItems["Debug"].click()
-		app.menuBars.menuItems["Full-Screen Bar"].hover()
-		app.menuBars.menuItems[title].click()
-	}
-
-	/**
-	 Puts the window in full screen, runs `away` with the page's person menu and the bar's height (measured before) with
-	 the menu bar away (the bar's window buttons hidden) and checks a click on the menu, then shows the menu bar (the
-	 pointer at the screen's top edge) and runs `revealed` with the menu, the bar's top in the window (below the menu
-	 bar on a display without a notch, 0 on one with a notch, whose menu bar is above the window) and the bar's height;
-	 leaves full screen. The bar's window buttons are not in the accessibility tree there; the menu bar, which they show
-	 with, says whether they show.
-	 */
+	/// Puts the window in full screen, runs `away` with the page's person menu and the bar's height (measured before)
+	/// with the menu bar away (the bar's window buttons hidden) and checks a click on the menu, then shows the menu bar
+	/// (`showBar`) and runs `revealed` with the menu, the bar's top in the window (where the menu bar's own frame ends,
+	/// 0 when the menu bar is above the window) and the bar's height; leaves full screen.
+	///
+	/// The bar's window buttons are not in the accessibility tree there; the menu bar, which they show with, says
+	/// whether they show.
 	private func fullScreen(away: (XCUIElement, CGFloat) -> Void, revealed: (XCUIElement, CGFloat, CGFloat) -> Void) {
 		let windowed = window.frame
 		let bar = barHeight
 		app.menuBars.menuItems["Enter Full Screen"].click()
 		wait(until: "in full screen") { [window] in window.exists && window.frame.height > windowed.height + 50 }
-		let menuBar = app.menuBars.menuBarItems["Debug"]
+		let appMenu = app.menuBars.menuBarItems["Pi"]
 		// The pointer in the middle: the menu bar away, the window buttons hidden.
 		window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
-		wait(until: "the menu bar away") { !menuBar.isHittable }
+		wait(until: "the menu bar away") { !appMenu.isHittable }
 		let menu = personMenu()
 		away(menu, bar)
 		click(menu, atWindowY: menu.frame.midY - window.frame.minY)
 		XCTAssertTrue(personMenuOpened(), "a click on the page's top bar reaches the page with the menu bar away")
-		showBar(menuBar)
+		showBar(appMenu)
 		addScreenshot("full-screen-bar-shown")
-		revealed(personMenu(), max(0, app.menuBars.firstMatch.frame.maxY - window.frame.minY), bar)
+		revealed(personMenu(), app.menuBars.firstMatch.frame.maxY - window.frame.minY, bar)
 		// `revealed` may have moved the pointer away (a click below the bar): the menu bar is hidden again.
-		showBar(menuBar)
+		showBar(appMenu)
 		app.menuBars.menuItems["Exit Full Screen"].click()
 		// The window is briefly out of the accessibility tree while it leaves full screen.
 		wait(until: "windowed again") { [window] in window.exists && abs(window.frame.height - windowed.height) < 2 }
 	}
 
-	/// The pointer at the screen's top edge, moved along it: the menu bar slides in, the window buttons show.
-	private func showBar(_ menuBar: XCUIElement) {
-		let above = CGVector(dx: 0, dy: -window.frame.minY)
-		window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(above).hover()
-		window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0)).withOffset(above).hover()
-		wait(until: "the bar shown") { menuBar.isHittable }
+	/// Shows the menu bar and with it the window buttons: the pointer on `appMenu`, the app's menu in the menu bar,
+	/// moved a point to and fro until the menu is hittable (up to 10 s).
+	///
+	/// Its frame is where macOS shows it, also while it is hidden: on the full-screen window's display. So the pointer
+	/// reaches that menu bar however many displays there are and however they are arranged.
+	private func showBar(_ appMenu: XCUIElement) {
+		let deadline = Date.now.addingTimeInterval(10)
+		var step = 0
+		while !appMenu.isHittable {
+			let point = appMenu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+				.withOffset(CGVector(dx: step % 2, dy: 0))
+			guard Date.now < deadline else {
+				addScreenshot("full-screen-bar-not-shown")
+				let menuBarFrame = app.menuBars.firstMatch.frame
+				return XCTFail(
+					"the bar not shown: window \(window.frame), menu bar \(menuBarFrame), pointer \(point.screenPoint)")
+			}
+			point.hover()
+			step += 1
+		}
 	}
 
 	/// Waits up to 10 s until `done` holds, named `what` in the failure.

@@ -4,7 +4,15 @@ import * as path from "node:path";
 import { ProcessTerminal } from "./terminal.ts";
 import { deleteKittyImage, getMaxKittyImageRows, isImageLine } from "./terminal-image.ts";
 import { BoundedTerminalWriter } from "./terminal-writer.ts";
-import { type LiveLines, renderLiveLines, renderSharedLines, type TUI, TuiBase, type TuiStopOptions } from "./tui.ts";
+import {
+	type LiveLines,
+	renderLiveLines,
+	renderSharedLines,
+	SEGMENT_RESET,
+	type TUI,
+	TuiBase,
+	type TuiStopOptions,
+} from "./tui.ts";
 import { visibleWidth } from "./utils.ts";
 
 /** OSC 133 prompt markers at the start of a rendered line. Fullscreen uses them for prompt navigation. */
@@ -308,7 +316,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		for (let i = shownRawTail ? rebuildFrom : 0; i < source.length; i++) {
 			let line = source[i]!;
 			if (line.startsWith("\x1b]133;")) line = line.replace(OSC133_ZONE_PREFIX, "");
-			if (defaultResolver) raw[i] = this.resolveFakeCursorLine(line);
+			if (defaultResolver) raw[i] = this.resolveFakeCursor(line);
 			else {
 				single[0] = line;
 				raw[i] = this.resolveFakeCursors(single)[0]!;
@@ -321,15 +329,22 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 		const cursorPos = this.extractCursorPosition(raw, height);
 		this.rawLines = raw;
+		// An overlay that registers a taller image while it renders makes hideImagesUnderOverlay() reach further up than
+		// imageMargin: those rows are indexed again now and rebuilt on the next frame too.
+		const imageReach = this.hasOverlayEntries ? Math.max(imageMargin, getMaxKittyImageRows()) : 0;
 		const decoratedFrom = this.hasOverlayEntries
 			? standardOverlay
-				? Math.max(0, raw.length - height - imageMargin)
+				? Math.max(0, raw.length - height - imageReach)
 				: 0
 			: (cursorPos?.row ?? source.length);
 		this.frameLive = live
 			? { live, revision: live.revision, hardwareCursor, decoratedFrom: Math.min(source.length, decoratedFrom) }
 			: undefined;
-		this.images = indexKittyImages(raw, unchanged, previousImages);
+		this.images = indexKittyImages(
+			raw,
+			imageReach > imageMargin ? Math.min(unchanged, Math.max(0, raw.length - height - imageReach)) : unchanged,
+			previousImages,
+		);
 		const frameLength = raw.length;
 		const frame: FrameRows = {
 			length: frameLength,
@@ -352,6 +367,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		// Helper to clear scrollback and viewport and render all new lines
 		const fullRender = (clear: boolean): void => {
 			this.fullRedrawCount += 1;
+			// With the standard line resets, a line that is not an image line (the test applyLineResets() makes) is written as a
+			// text line, one row high: telling it apart here once saves the image header scan of every line of the frame.
+			const standardResets = this.applyLineResets === super.applyLineResets;
 			const output = new BoundedTerminalWriter((data) => this.terminal.write(data));
 			output.append("\x1b[?2026h"); // Begin synchronized output
 			if (clear) {
@@ -360,6 +378,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			}
 			for (let i = 0; i < frameLength; i++) {
 				if (i > 0) output.append("\r\n");
+				const rawLine = raw[i]!;
+				if (standardResets && (!rawLine.includes("\x1b") || !isImageLine(rawLine))) {
+					output.append(this.prepareTextLine(rawLine) + SEGMENT_RESET);
+					continue;
+				}
 				const line = frame.written(i);
 				const imageRows = parseKittyImageHeader(line)?.rows ?? 1;
 				const imageReservedRows =

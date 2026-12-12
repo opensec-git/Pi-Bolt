@@ -24,10 +24,12 @@ import {
 	WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
-import { givesTo, RadiusAccess, ServerRuntime } from "@earendil-works/p4/v1/server";
+import { givesTo, ServerRuntime } from "@earendil-works/p4/v1/server";
 import { openChannel } from "./channel.ts";
-import { RadiusMachineId, RadiusTarget } from "./contract.ts";
+import { RadiusAccess } from "./contract.server.ts";
+import { RadiusMachineId } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { RadiusTarget } from "./own.ts";
 import { radiusPlugin } from "./plugin.ts";
 import { problemOf, radiusError } from "./problems.ts";
 import { type OpenChannel, Relay, type Ticketed } from "./relay.ts";

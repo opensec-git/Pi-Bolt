@@ -22,6 +22,7 @@ import {
 	obj,
 	type P4Principal,
 	PluginError,
+	type Problem,
 	type Reference,
 	reportError,
 	type Static,
@@ -32,8 +33,9 @@ import {
 	type Writable,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
-import { OneThing, SecretRecords, Secrets, ServerRuntime, withSecret } from "@earendil-works/p4/v1/server";
-import { AccountState, type Problem, RadiusAccount } from "./contract.ts";
+import { OneThing, ServerRuntime } from "@earendil-works/p4/v1/server";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { AccountState, RadiusAccount } from "./contract.ts";
 import { messages } from "./messages.ts";
 import {
 	type Credential,
@@ -143,9 +145,8 @@ export function serveSignIn(host: FacetHost<P4Principal>): void {
 			async () => {},
 			() => flow.end(),
 		);
-		const records = self.get(SecretRecords, {});
 		// A sign-in interrupted between its vault write and its keep leaves a secret nobody names: removed once live.
-		self.onLive((context) => flow.sweep(records, context));
+		self.onLive((context) => flow.sweep(context));
 		return {
 			account: self.derive([account, flow.attempt], ([{ kept }, now]) => stateOf(kept, now)),
 			access: self.derive([account], ([{ kept }]) =>
@@ -280,17 +281,15 @@ class SignInFlow {
 	}
 
 	/** Removes every secret of the Radius thing but the kept one's (see `serveSignIn`). */
-	sweep(records: Reference<typeof SecretRecords>, context: Context): Promise<void> {
+	sweep(context: Context): Promise<void> {
 		return this.#inLine(async () => {
 			const thing = await this.#accountThing(context);
-			let after: string | undefined;
-			do {
-				const page = await records.secrets.ofThing.page({ thing }, 50, context, { after });
-				for (const { token } of page.items) {
-					if (token !== this.#parts.account.value.kept?.token) await this.#removeSecret(token, context);
-				}
-				after = page.next;
-			} while (after !== undefined);
+			const token = this.#parts.account.value.kept?.token;
+			await this.#parts.secrets
+				.keepOnly({ thing, ...(token === undefined ? {} : { token }) }, context)
+				.catch((error: unknown) => {
+					reportError("radius: a replaced credential stayed in the vault", error, context);
+				});
 		});
 	}
 

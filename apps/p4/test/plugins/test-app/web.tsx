@@ -3,8 +3,10 @@
 // no switcher, tile or Opens with offers it, nor is it home's first app), the app `p4-test-app.global` (home's first by
 // plugin name; `test-home` brings a second), the app `p4-test-app.app`, which its workspace kind `p4-test-app.app`
 // opens with (its `making`, `server.ts`) and which shows only targets with a workspace of that kind on their path
-// (elsewhere `AppCannotShow`), the app `p4-test-app.kiosk` (not listed; it decides on the chrome: hidden at its piece `hidden`,
-// shown at `shown`, never said at `silent`), and
+// (elsewhere `AppCannotShow`), the app `p4-test-app.kiosk` (not listed; it decides on the chrome, `frame: "app"`:
+// hidden at its piece `hidden`, shown at `shown`, never said at `silent`), the app `p4-test-app.own` (not listed; it
+// draws the page's top bar and the account itself, `frame: "own"`, with the chrome's `AppSwitcher`, `ChromeMenu` and
+// `Account` in it, and throws at its piece `throws`), and
 // the app `p4-test-app.nested`, which `p4-test-app.nested` workspaces open with (its Settings piece `settings`, drawing
 // the focus's Settings face), each
 // printing its `AppProps` and hosting the all-workspace view `p4-test-app.items` (a nested pane layout of two panes)
@@ -22,34 +24,44 @@ import { defineFacet, type PersonId, Translations, type ViewId, type WorkspaceId
 import {
 	AppCannotShow,
 	type AppProps,
-	activatePane,
 	appView,
-	closePanes,
 	FolderIcon,
-	groupOf,
 	HostedView,
 	type OnPiece,
-	type PaneId,
-	PaneLayout,
-	type PaneNode,
-	paneTree,
-	parsePaneTree,
 	type RouteShape,
 	Settings,
-	startPaneDrag,
 	type Target,
-	TopBarSlot,
-	useChrome,
-	useOpenWorkspace,
 	useSheet,
-	useStoredGrid,
 	useViewHost,
 	type WorkspaceViewProps,
 	workspacePage,
 	workspaceView,
 } from "@earendil-works/p4/v1/web";
+import { Account, AppSwitcher, ChromeMenu, TopBarSlot, useChrome } from "@earendil-works/p4/v1/web/chrome";
+import {
+	activatePane,
+	closePanes,
+	groupOf,
+	type PaneId,
+	PaneLayout,
+	type PaneNode,
+	paneTree,
+	parsePaneTree,
+	startPaneDrag,
+	useStoredGrid,
+} from "@earendil-works/p4/v1/web/layout";
 import type { ReactNode } from "react";
-import { TestApp, TestAppApp, TestChild, TestKioskApp, TestNested, TestNestedApp, TestOther } from "./contract.ts";
+import { useOpenWorkspace } from "../../../src/things/view-host.ts";
+import {
+	TestApp,
+	TestAppApp,
+	TestChild,
+	TestKioskApp,
+	TestNested,
+	TestNestedApp,
+	TestOther,
+	TestOwnApp,
+} from "./contract.ts";
 import { testAppPlugin } from "./plugin.ts";
 
 /** The test app's titles, a catalog of its own, so a page that renders them (Settings' Opens with) reports nothing. */
@@ -63,6 +75,7 @@ const messages = testAppPlugin.messages({
 		kiosk: "Kiosk",
 		nested: "Nested",
 		other: "Other",
+		own: "Own",
 		sheets: "Sheets",
 		solo: "Solo",
 		tabs: "Tabs",
@@ -113,7 +126,17 @@ export default defineFacet((_host, self) => {
 		View: KioskApp,
 		route: ONE,
 		listed: false,
-		chrome: "app",
+		frame: "app",
+	});
+	// It draws the page's top bar and the account itself at both widths.
+	appView(self, {
+		app: TestOwnApp,
+		title: title("own"),
+		Icon: FolderIcon,
+		View: OwnBar,
+		route: ONE,
+		listed: false,
+		frame: "own",
 	});
 	workspacePage(self, TestApp, { title: title("app"), Icon: FolderIcon });
 	workspacePage(self, TestNested, { title: title("nested"), Icon: FolderIcon });
@@ -180,6 +203,24 @@ function KioskApp(props: AppProps<string | undefined>) {
 	const said = props.route.value;
 	const probe = <AppProbe {...props} app={TestKioskApp} />;
 	return said === "shown" || said === "hidden" ? <SaysChrome visible={said === "shown"}>{probe}</SaysChrome> : probe;
+}
+
+/**
+ * The app with its own bar: the chrome's switcher, menu and account in a header of its own, over its probe; it throws
+ * while it renders at its piece `throws`.
+ */
+function OwnBar(props: AppProps<string | undefined>) {
+	if (props.route.value === "throws") throw new Error(`${TestOwnApp} threw`);
+	return (
+		<>
+			<header data-own-bar="">
+				<AppSwitcher />
+				<ChromeMenu />
+				<Account />
+			</header>
+			<AppProbe {...props} app={TestOwnApp} />
+		</>
+	);
 }
 
 /** Says whether the chrome shows, around `children`. */
@@ -390,7 +431,14 @@ function Items({ workspace, route }: WorkspaceViewProps<string | undefined>) {
 		parse: parsePaneTree,
 		initial: paneTree(ITEMS),
 	});
-	const panes = ITEMS.map((pane) => ({ pane, title: pane, closable: true, render: () => <p data-item={pane} /> }));
+	// p1 with an icon, p2 without: a tab draws both.
+	const panes = ITEMS.map((pane) => ({
+		pane,
+		title: pane,
+		Icon: pane === "p1" ? FolderIcon : undefined,
+		closable: true,
+		render: () => <p data-item={pane} />,
+	}));
 	// The address's piece names one of the items: a pane's id, read back as one.
 	const focused = route.value as PaneId | undefined;
 	return (

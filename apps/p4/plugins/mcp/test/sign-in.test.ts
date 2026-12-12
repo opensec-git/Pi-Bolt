@@ -1,4 +1,4 @@
-// An MCP server's sign-in, beside the things, secrets, environments and providers plugins (the sign-ins and their
+// An MCP server's sign-in, beside the things, secrets, environments and Auth plugins (the sign-ins and their
 // flows), against a fake MCP server with its own OAuth authorization server (`oauth-server.ts`). A server answering 401
 // waits for a sign-in, started only through the server (Edit: not a Viewer, not a page naming it); the flow follows the
 // server's challenge, refuses clear text off this machine and a server without a web address, and is completed by the
@@ -15,44 +15,33 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	type AttemptId,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	FileVaultKind,
 	isChordError,
 	type P4Principal,
 	type PluginFacet,
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import {
-	CredentialSignIns,
-	OneThing,
-	SecretRecords,
-	Secrets,
-	ServerRuntime,
-	withSecret,
-} from "@earendil-works/p4/v1/server";
-import { eventually, within } from "../../../test/until.ts";
-import environmentsServer from "../../environments/server.ts";
-import { type Attempt, CredentialSignIn } from "../../providers/contract.ts";
-import { serveCredentialFlows } from "../../providers/credential-flows.ts";
-import { serveCredentialSignIns } from "../../providers/credential-sign-ins.ts";
-import secretsServer from "../../secrets/server.ts";
-import { type KindServer, kindServer, type Person } from "../../things/test/kind-server.ts";
-import { MCP_FLOW, type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
+import type { Attempt, AttemptId } from "@earendil-works/p4/v1/auth";
+import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
+import { OneThing, ServerRuntime, ThingRecords } from "@earendil-works/p4/v1/server";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/auth";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { builtInPlugin, ids, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/p4/v1/testing";
+import type { Person } from "../../../test/things/kind-server.ts";
+import { eventually } from "../../../test/until.ts";
+import { type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
+import type { MCP_FLOW } from "../own.ts";
 import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
 import { McpStore } from "../store.ts";
 import { browse, type OAuthMcp, oauthMcp } from "./oauth-server.ts";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
+/** The secrets plugin's records' owner on the things store: its name. */
+const SECRETS_OWNER = ids.plugin("pi.secrets");
 
-/** The providers plugin's sign-ins and their flows, without its model providers. */
-const signIns = defineFacet((host) => {
-	serveCredentialFlows(host);
-	serveCredentialSignIns(host);
-});
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 let k: KindServer<typeof McpServerKind>;
 let dir: string;
@@ -72,9 +61,10 @@ beforeEach(async () => {
 	};
 	k = await kindServer({ name: mcpPlugin.name, root: ROOT, server: mcpServer }, McpServerKind, context, [
 		runtime,
-		{ name: "pi.secrets", facet: secretsServer },
-		{ name: "pi.environments", facet: environmentsServer },
-		{ name: "pi.providers", facet: signIns },
+		await pluginFacet(builtInPlugin("secrets"), "server", context),
+		await pluginFacet(builtInPlugin("environments"), "server", context),
+		// The sign-ins and their flows.
+		await pluginFacet(builtInPlugin("auth"), "server", context),
 	]);
 	const vault = await k.host.get(OneThing, { kind: FileVaultKind.name }, context);
 	await until(vault.thing, (thing) => thing !== "", within("the file vault", context));
@@ -197,9 +187,11 @@ async function inSecrets(server: McpServerId, token: string): Promise<boolean> {
 
 /** The Secrets tokens bound to `server`. */
 async function bound(server: McpServerId): Promise<string[]> {
-	const records = await k.host.get(SecretRecords, {}, context);
+	const records = await k.host.get(ThingRecords, {}, context);
 	try {
-		return (await records.secrets.ofThing.page({ thing: server }, 50, context)).items.map(({ token }) => token);
+		return (await records.records.ofThing.page({ owner: SECRETS_OWNER, thing: server }, 50, context)).items.map(
+			({ token }) => token,
+		);
 	} finally {
 		records.release();
 	}
@@ -283,22 +275,13 @@ describe("signing in", () => {
 		assert.deepEqual(attempt.message.params, ["A sign-in needs the server's address to start with https://."]);
 	});
 
-	it("starts only through the server: a Viewer can't, nor a page naming the server", async () => {
+	// A page's start naming a thing is Auth's to refuse (its `credential-sign-ins.test.ts`).
+	it("starts only through the server: a Viewer can't", async () => {
 		const ann = await k.person("Ann");
 		const server = await makeAs(ann);
 		const leo = await k.person("Leo");
 		await k.role(k.pi, k.pi, { kind: "person", person: leo.person }, "viewer");
 		assert.ok(!(await k.granted(leo, k.pi, server)).includes("startSignIn"));
-		const named = { flow: MCP_FLOW, method: "oauth", thing: server };
-		await k.host.root(
-			async (ctx) => {
-				const sign = await ctx.get(CredentialSignIn, {});
-				// A page's start names no thing: one that does is refused, or starts a sign-in for none.
-				await sign.start(named, ctx).catch(() => undefined);
-			},
-			context,
-			{ principal: leo },
-		);
 		assert.equal(fake.registrations(), 0, "nothing reached the server");
 	});
 

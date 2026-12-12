@@ -2,14 +2,13 @@
 // names itself, the schema of its settings and how to open a target with them; the backup store keeps the owner's
 // choice as `{ type, settings }` (`TargetChoice`), the settings opaque to it, and opens it through `openChoice`. A
 // folder on one of the Pi's machines is the first target type, Radius the next (ERNDL-1161: then revisited as kinds,
-// a credential being a thing's secret, target §15); any storage after it. Here while only this plugin reads it: it
-// moves to `contract.server.ts`, promised through `/v1/server`, with the first other plugin that contributes one.
+// a credential being a thing's secret, target §15); any storage after it. Here while only this plugin contributes: it
+// moves to the plugin's `contract.server.ts` (`/v1/server/backup`) with the first other plugin that contributes one.
 
 import {
 	type Context,
 	checkValue,
 	type FacetHost,
-	type JsonObject,
 	type MessageData,
 	type P4Principal,
 	type Schema,
@@ -17,8 +16,9 @@ import {
 	type TableItem,
 } from "@earendil-works/p4/v1";
 import type { SessionSyncStore } from "@earendil-works/p4/v1/server";
-import type { DeviceId, TargetChoice } from "./contract.ts";
+import type { TargetChoice } from "./contract.ts";
 import { messages } from "./messages.ts";
+import type { DeviceId } from "./own.ts";
 import { backupPlugin } from "./plugin.ts";
 
 /**
@@ -36,12 +36,6 @@ export type OpenTarget = {
 	/** Ends what the open started (a connection); nothing for a folder. */
 	close(context: Context): Promise<void>;
 };
-
-/**
- * The description a target that cannot delete a session's slots (Radius) writes for a session deleted here, in place of
- * deleting them: a restore skips a session marked so (`restore.ts`).
- */
-export const DELETED: JsonObject = { deleted: true };
 
 /**
  * What opening a target gave: the target; or why not, as the owner reads it. `unreachable`: it may work later (another

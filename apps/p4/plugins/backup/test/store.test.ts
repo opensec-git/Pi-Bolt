@@ -11,7 +11,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-	BackupKind,
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
@@ -21,21 +20,10 @@ import {
 	until,
 } from "@earendil-works/p4/v1";
 import { ServerRuntime, type SessionSyncStore } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { refused } from "../../things/test/kind-server.ts";
+import { ids, refused, thingsStore, within } from "@earendil-works/p4/v1/testing";
 import { CatchUp } from "../catch-up.ts";
-import {
-	type BackupState,
-	type BackupStatus,
-	BackupsList,
-	type Counts,
-	type DeviceId,
-	SessionBackup,
-	type SessionBackupRow,
-	type StateKind,
-} from "../contract.ts";
+import { BackupKind, type BackupState, type BackupStatus, type Counts } from "../contract.ts";
+import { BackupsList, type DeviceId, SessionBackup, type SessionBackupRow, type StateKind } from "../own.ts";
 import { BackupStore } from "../store.ts";
 import { BackupTargets } from "../targets.ts";
 import {
@@ -105,7 +93,7 @@ describe("a session's reported state", () => {
 		await withBackup(async (world) => {
 			// Reviewers' reproduction (p3, 2026-11-27): a late report of a deleted session made its row again.
 			const removed = await newSession(world, "removed");
-			await (await world.t.host.get(ThingsStore, {}, context)).removeWorkspace({ workspace: removed }, context);
+			await (await thingsStore(world.t.host, context)).removeWorkspace({ workspace: removed }, context);
 			for (const session of [ids.session("nope"), removed]) {
 				await assert.rejects(
 					report(world, session, { state: { kind: "synced" }, reportedAt: ids.epochMs(1) }),
