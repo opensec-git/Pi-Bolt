@@ -58,7 +58,12 @@ import { loadMcpMode } from "./extensions/mcp-server/mode.lazy.ts";
 import { runMigrations, showDeprecationWarnings } from "./migrations.ts";
 import { writeDiagnosticsToStderr } from "./modes/diagnostics-stderr.ts";
 import { loadInteractiveMode } from "./modes/interactive/interactive-mode.lazy.ts";
-import { initTheme, setThemeJsonValidator, stopThemeWatcher } from "./modes/interactive/theme/theme.ts";
+import {
+	initTheme,
+	initThemeOnFirstUse,
+	setThemeJsonValidator,
+	stopThemeWatcher,
+} from "./modes/interactive/theme/theme.ts";
 import { validateThemeJson } from "./modes/interactive/theme/theme-schema.ts";
 import { runPrintMode } from "./modes/print-mode.ts";
 import { PIBOLT } from "./pi-bolt.ts";
@@ -996,7 +1001,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
-	initTheme(settingsManager.getTheme(), appMode === "interactive");
+	// The terminal UI draws with the theme from its first frame; the other modes only when something asks for it (an
+	// extension's renderer, an HTML export), so their starts do not read and resolve the theme file.
+	if (appMode === "interactive") initTheme(settingsManager.getTheme(), true);
+	else initThemeOnFirstUse(settingsManager.getTheme());
 	time("initTheme");
 	ttiTrace("theme.ready");
 

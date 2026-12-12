@@ -662,11 +662,25 @@ export function getTerminalTheme(): TerminalTheme {
 const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 const THEME_KEY_OLD = Symbol.for("@mariozechner/pi-coding-agent:theme");
 
+// The theme initThemeOnFirstUse() named, until something reads the theme (on globalThis, as the theme is, so that another
+// instance of this module loads it too).
+const THEME_ON_FIRST_USE_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme-on-first-use");
+
+/** The theme in use, after loading the one initThemeOnFirstUse() named if that is still to do; undefined before either. */
+function themeInUse(): Theme | undefined {
+	const globals = globalThis as Record<symbol, Theme | string | undefined>;
+	const t = globals[THEME_KEY] as Theme | undefined;
+	const pending = globals[THEME_ON_FIRST_USE_KEY] as string | undefined;
+	if (t || pending === undefined) return t;
+	initTheme(pending);
+	return globals[THEME_KEY] as Theme | undefined;
+}
+
 // A theme that reads from globalThis
 // This ensures all module instances (node, jiti) see the same theme
 export const liveTheme: Theme = new Proxy({} as Theme, {
 	get(_target, prop) {
-		const t = (globalThis as Record<symbol, Theme>)[THEME_KEY];
+		const t = themeInUse();
 		if (!t) throw new Error("Theme not initialized. Call initTheme() first.");
 		return (t as unknown as Record<string | symbol, unknown>)[prop];
 	},
@@ -680,12 +694,13 @@ export let theme: Theme = liveTheme;
 
 /** The theme instance in use: another object after a change of theme. */
 export function getThemeInstance(): Theme | undefined {
-	return (globalThis as Record<symbol, Theme>)[THEME_KEY];
+	return themeInUse();
 }
 
 function setGlobalTheme(t: Theme): void {
 	(globalThis as Record<symbol, Theme>)[THEME_KEY] = t;
 	(globalThis as Record<symbol, Theme>)[THEME_KEY_OLD] = t;
+	delete (globalThis as Record<symbol, string>)[THEME_ON_FIRST_USE_KEY];
 	theme = t;
 }
 
@@ -703,6 +718,20 @@ export function setRegisteredThemes(themes: Theme[]): void {
 			registeredThemes.set(theme.name, theme);
 		}
 	}
+}
+
+/**
+ * Names the theme to use without loading it: it is loaded, as initTheme() loads it, when something first reads the theme.
+ * For the modes that print no themed output of their own (print, JSON, RPC), whose starts then skip reading and resolving
+ * the theme file.
+ */
+export function initThemeOnFirstUse(themeName?: string): void {
+	const name = themeName ?? SYSTEM_THEME_NAME;
+	currentThemeName = name;
+	delete (globalThis as Record<symbol, Theme>)[THEME_KEY];
+	delete (globalThis as Record<symbol, Theme>)[THEME_KEY_OLD];
+	theme = liveTheme;
+	(globalThis as Record<symbol, string>)[THEME_ON_FIRST_USE_KEY] = name;
 }
 
 export function initTheme(themeName?: string, enableWatcher: boolean = false): void {

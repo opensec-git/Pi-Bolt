@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import type { KeyId } from "@earendil-works/pi-tui";
+import { type KeyId, ttiTrace } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { isHerdrPiIntegration } from "../../extensions/herdr/integration-file.ts";
@@ -803,6 +803,7 @@ async function initializeExtension(
 		throw error;
 	}
 	time(`${extensionPath} factory`, "extensions");
+	ttiTrace("extension.ready", extensionPath);
 	return extension;
 }
 
@@ -845,6 +846,7 @@ async function loadExtension(
 	try {
 		const factory = await loadExtensionModule(resolvedPath, cacheToken);
 		time(`${extensionPath} module import`, "extensions");
+		ttiTrace("extension.imported", extensionPath);
 		if (!factory) {
 			return { extension: null, error: `Extension does not export a valid factory function: ${extensionPath}` };
 		}

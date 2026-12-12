@@ -4,8 +4,10 @@ import { appendFileSync } from "node:fs";
  * Startup timing trace, for measuring time to interactive. Off unless `PI_TTI_TRACE` is set:
  * - `PI_TTI_TRACE=1` writes to stderr (redirect it, e.g. `2>tti.log`: on the terminal it would mix with the UI);
  * - `PI_TTI_TRACE=<path>` appends to that file.
- * Each event is one line, `pi-tti <ms> +<delta> <event>[ <detail>]`, where `<ms>` is `performance.now()`: milliseconds
- * since the runtime started, and `<delta>` the milliseconds since the previous event. The first line,
+ * Each event is one line, `pi-tti <ms> +<delta> cpu=<cpu> <event>[ <detail>]`, where `<ms>` is `performance.now()`:
+ * milliseconds since the runtime started, `<delta>` the milliseconds since the previous event, and `<cpu>` the CPU time
+ * the process has used so far, all threads, user and system (`process.cpuUsage()`), in milliseconds: what a phase cost
+ * where the wall clock also counts waiting. The first line,
  * `pi-tti 0.0 +0.0 runtime.start <epoch ms>`, is when the runtime started on the wall clock (`performance.timeOrigin`):
  * what came before it (process creation, the loader, the runtime's own setup) a tool that knows when the process was
  * created (GetProcessTimes, /proc/<pid>/stat) can put in front. The variable is read on the first event, not when the
@@ -28,9 +30,15 @@ function openSink(): ((line: string) => void) | null {
 						// A trace must never break startup.
 					}
 				};
-	write(`pi-tti 0.0 +0.0 runtime.start ${performance.timeOrigin.toFixed(3)}\n`);
+	write(`pi-tti 0.0 +0.0 cpu=${cpuMs()} runtime.start ${performance.timeOrigin.toFixed(3)}\n`);
 	last = 0;
 	return write;
+}
+
+/** The CPU time the process has used, user and system, in milliseconds with one decimal. */
+function cpuMs(): string {
+	const { user, system } = process.cpuUsage();
+	return ((user + system) / 1000).toFixed(1);
 }
 
 /** Whether `PI_TTI_TRACE` is set. */
@@ -44,7 +52,7 @@ export function ttiTrace(event: string, detail?: string): void {
 	if (sink === undefined) sink = openSink();
 	if (sink === null) return;
 	const now = performance.now();
-	sink(`pi-tti ${now.toFixed(1)} +${(now - last).toFixed(1)} ${event}${detail ? ` ${detail}` : ""}\n`);
+	sink(`pi-tti ${now.toFixed(1)} +${(now - last).toFixed(1)} cpu=${cpuMs()} ${event}${detail ? ` ${detail}` : ""}\n`);
 	last = now;
 }
 

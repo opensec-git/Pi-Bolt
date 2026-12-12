@@ -20,15 +20,15 @@ class Line implements Component {
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** The lines of a trace file: time, delta from the line before, event. */
-function lines(file: string): { ms: number; delta: number; event: string }[] {
+/** The lines of a trace file: time, delta from the line before, CPU time used so far, event. */
+function lines(file: string): { ms: number; delta: number; cpu: number; event: string }[] {
 	return readFileSync(file, "utf-8")
 		.trim()
 		.split("\n")
 		.map((line) => {
-			const match = /^pi-tti (\d+\.\d) \+(\d+\.\d) (.+)$/.exec(line);
+			const match = /^pi-tti (\d+\.\d) \+(\d+\.\d) cpu=(\d+\.\d) (.+)$/.exec(line);
 			assert.ok(match, `unexpected trace line: ${line}`);
-			return { ms: Number(match[1]), delta: Number(match[2]), event: match[3] };
+			return { ms: Number(match[1]), delta: Number(match[2]), cpu: Number(match[3]), event: match[4] };
 		});
 }
 
@@ -100,6 +100,11 @@ describe("PI_TTI_TRACE", () => {
 		resetTtiTrace();
 
 		ttiTrace("first");
+		// 20 ms of CPU time between the two events, which the second one's CPU figure counts.
+		const before = process.cpuUsage();
+		for (let used = process.cpuUsage(before); used.user + used.system < 20_000; used = process.cpuUsage(before)) {
+			JSON.stringify({ spin: true });
+		}
 		ttiTrace("second", "detail");
 
 		const [start, first, second] = lines(file);
@@ -113,6 +118,11 @@ describe("PI_TTI_TRACE", () => {
 		assert.strictEqual(second.event, "second detail");
 		// (Each figure is rounded to 0.1 ms.)
 		assert.ok(Math.abs(second.delta - (second.ms - first.ms)) < 0.2);
+		// CPU time used so far, all threads: it grows, and the 20 ms spent spinning are in it.
+		const usage = process.cpuUsage();
+		assert.ok(start.cpu > 0 && start.cpu <= first.cpu && first.cpu <= second.cpu);
+		assert.ok(second.cpu - first.cpu >= 19.8, `${first.cpu} -> ${second.cpu}`);
+		assert.ok(second.cpu <= (usage.user + usage.system) / 1000 + 0.1);
 	});
 
 	it("records a timeout and the late reply", async () => {
