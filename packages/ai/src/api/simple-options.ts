@@ -1,4 +1,5 @@
 import { clampThinkingLevel } from "../models.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
 	Api,
 	Model,
@@ -10,7 +11,9 @@ import type {
 	ThinkingLevel,
 	TranscriptContext,
 } from "../types.ts";
-import { estimateContextTokens } from "../utils/estimate.ts";
+import { estimateContextTokens, forgetContextEstimates } from "../utils/estimate.ts";
+
+registerSessionResourceCleanup(forgetContextEstimates, "request-cache");
 
 const CONTEXT_SAFETY_TOKENS = 4096;
 // OpenRouter counts the input with its own tokenizer and rejects input + max_tokens above the
@@ -28,11 +31,18 @@ const MIN_USABLE_OUTPUT_TOKENS = 1024;
 /**
  * Fit maxTokens into the context window, leaving room for the input being counted higher than estimated. Throws a
  * context overflow error when the room left is below the least usable output (or below `maxTokens`, when that is
- * smaller), unless the window itself is too small for that.
+ * smaller), unless the window itself is too small for that. With the options of a session whose messages are never
+ * changed in place, the estimate continues the session's previous one (estimateContextTokens).
  */
-export function clampMaxTokensToContext(model: Model<Api>, context: TranscriptContext, maxTokens: number): number {
+export function clampMaxTokensToContext(
+	model: Model<Api>,
+	context: TranscriptContext,
+	maxTokens: number,
+	options?: Pick<StreamOptions, "sessionId" | "immutableMessages">,
+): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
-	const input = estimateContextTokens(context).tokens;
+	const session = options?.immutableMessages === true ? options.sessionId : undefined;
+	const input = estimateContextTokens(context, session).tokens;
 	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
 	let room = model.contextWindow - input - margin;
 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
@@ -70,7 +80,7 @@ export function buildBaseOptions(
 	return {
 		temperature: options?.temperature,
 		samplingParams,
-		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
+		maxTokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens, options),
 		signal: options?.signal,
 		telemetry: options?.telemetry,
 		apiKey: apiKey || options?.apiKey,

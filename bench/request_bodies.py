@@ -43,8 +43,14 @@ class Recording(fake_model_stress.Handler):
         Recording.bodies.append(hashlib.sha256(body).hexdigest()[:16])
         if DUMP:
             Path(DUMP, f"{len(Recording.bodies):03d}-{RUN[0]}.json").write_bytes(body)
+        # The handler reads the body from a copy; the connection's own reader is put back after it, or the next request
+        # on the kept-alive connection would read an empty copy and the server would close the connection under it.
+        connection = self.rfile
         self.rfile = io.BytesIO(body)
-        super().do_POST()
+        try:
+            super().do_POST()
+        finally:
+            self.rfile = connection
 
 
 def run(build, turns, home, cwd):

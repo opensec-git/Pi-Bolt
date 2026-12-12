@@ -65,6 +65,11 @@ class ArraySnapshot {
 
 /** A snapshot of something that is serialized again for every request. */
 const UNCACHEABLE = Symbol("uncacheable");
+/**
+ * In place of a snapshot: an item that nothing changes (a value request-cache.ts handed out, or one a converter
+ * continued with from a checkpoint), so the same object is the same bytes.
+ */
+const TRUSTED = Symbol("trusted");
 
 function hasToJSON(value: object): boolean {
 	return typeof (value as { toJSON?: unknown }).toJSON === "function";
@@ -139,8 +144,13 @@ function matches(snap: unknown, value: unknown): boolean {
 }
 
 interface Conversation {
+	/** The previous request's items (body[key]), and for each its snapshot (or UNCACHEABLE, TRUSTED) and bytes. */
+	items: unknown[];
 	snapshots: unknown[];
 	bytes: EncodedItem[];
+	/** The previous request's body parts: the head's, the items' and the tail's; `ends[i]` follows item i's. */
+	parts: Bytes[];
+	ends: number[];
 	toolText?: Map<string, Blob[]>;
 	/** Recent complete encodings. Later versions may retain immutable slices of their Blobs. */
 	toolVersions?: { content: string; bytes: Blob; data?: Buffer<ArrayBuffer>; jsonSuffix?: Blob }[];
@@ -175,7 +185,18 @@ function conversationFor(key: string): Conversation {
 	if (state) {
 		conversations.delete(key);
 	} else {
-		state = { snapshots: [], bytes: [], head: "", headBytes: EMPTY, tail: "", tailBytes: EMPTY, lastUse: 0 };
+		state = {
+			items: [],
+			snapshots: [],
+			bytes: [],
+			parts: [],
+			ends: [],
+			head: "",
+			headBytes: EMPTY,
+			tail: "",
+			tailBytes: EMPTY,
+			lastUse: 0,
+		};
 		if (conversations.size >= MAX_CONVERSATIONS) {
 			const oldest = conversations.keys().next().value;
 			if (oldest !== undefined) conversations.delete(oldest);
@@ -308,13 +329,6 @@ export function jsonBodyParts(
 	if (!Array.isArray(items) || !isPlainItems(items, allowedToJSON) || !isPlainRecord(body) || hasToJSON(body)) {
 		return undefined;
 	}
-	// By index, as JSON.stringify reads an array: an iterator of the array's own is never run.
-	for (let i = 0; i < items.length; i++) {
-		const item: unknown = items[i];
-		// JSON.stringify passes an item's own toJSON its index as the key; serialized alone it would get "".
-		if (item !== null && (typeof item === "object" || typeof item === "function") && hasToJSON(item))
-			return undefined;
-	}
 	const text = JSON.stringify({ ...body, [key]: PLACEHOLDER });
 	const at = text.indexOf(PLACEHOLDER_JSON);
 	if (at < 0 || text.lastIndexOf(PLACEHOLDER_JSON) !== at) return undefined;
@@ -324,53 +338,94 @@ export function jsonBodyParts(
 	const state = conversationFor(conversation);
 	const headBytes = head === state.head ? state.headBytes : utf8(head);
 	const tailBytes = tail === state.tail ? state.tailBytes : utf8(tail);
-	const snapshots = new Array<unknown>(items.length);
-	const bytes = new Array<EncodedItem>(items.length);
+	const { items: previousItems, snapshots, bytes, parts, ends } = state;
 
-	for (let i = 0; i < items.length; i++) {
+	// The items that have the bytes the previous request sent at the same places: a request almost always starts with
+	// all of the previous one's. An item that is the same object and cannot change is taken as it is; any other is
+	// compared with its snapshot (a leading system message is made again for every request). Their bytes and parts
+	// are kept as they are, and only the rest is looked at below. The run's first handed-out value ends the walk, so
+	// that `sent` is read in the run's order.
+	const stop = sent?.first();
+	const limit = Math.min(items.length, previousItems.length);
+	let same = 0;
+	for (; same < limit; same++) {
+		const item = items[same];
+		if (item === stop) break;
+		const previous = snapshots[same];
+		if (item === previousItems[same]) {
+			if (previous === TRUSTED) continue;
+			if (sent?.continued(item, same)) {
+				snapshots[same] = TRUSTED;
+				continue;
+			}
+		}
+		if (previous === undefined || previous === UNCACHEABLE || previous === TRUSTED || !matches(previous, item)) break;
+		previousItems[same] = item;
+	}
+	// By index, as JSON.stringify reads an array: an iterator of the array's own is never run. (The items above were
+	// checked when they were first sent, and nothing has changed them since, or `matches` checked them.)
+	for (let i = same; i < items.length; i++) {
+		const item: unknown = items[i];
+		// JSON.stringify passes an item's own toJSON its index as the key; serialized alone it would get "".
+		if (item !== null && (typeof item === "object" || typeof item === "function") && hasToJSON(item))
+			return undefined;
+	}
+	parts.length = same > 0 ? ends[same - 1] : 1;
+	parts[0] = headBytes;
+
+	// The rest, in place: what the previous request sent at the same place is read before it is replaced.
+	const previousLength = previousItems.length;
+	for (let i = same; i < items.length; i++) {
 		const item = items[i];
-		const previous = state.snapshots[i];
+		const previous = i < previousLength ? snapshots[i] : undefined;
 		// A value request-cache.ts handed out: the bytes it was first sent as, made below the first time.
 		const cached = sent?.bytes(item);
+		let encoded: EncodedItem;
+		let kept: unknown;
 		if (cached) {
-			bytes[i] = cached;
-			snapshots[i] = UNCACHEABLE;
-			continue;
-		}
-		if (previous !== undefined && previous !== UNCACHEABLE && matches(previous, item)) {
-			snapshots[i] = previous;
-			bytes[i] = state.bytes[i];
+			encoded = cached;
+			kept = TRUSTED;
+		} else if (
+			previous === TRUSTED
+				? item === previousItems[i]
+				: previous !== undefined && previous !== UNCACHEABLE && matches(previous, item)
+		) {
+			encoded = bytes[i];
+			kept = previous;
 		} else {
 			// An item that serializes to nothing (undefined, a function) is null in an array.
 			// Keep the comma with the item. A long request then sends one native Blob part per
 			// message, including when a previously encoded item moves to a different position.
-			bytes[i] = encodeItem(item, state);
+			encoded = encodeItem(item, state);
 			// On a first send, the request cache owns these bytes and validates the item on later requests.
 			// A separate structural snapshot would be discarded immediately.
-			snapshots[i] = cached === null ? UNCACHEABLE : snapshot(item);
+			kept = cached === null ? TRUSTED : snapshot(item);
 		}
-		if (cached === null) {
-			sent?.keep(bytes[i]);
-			snapshots[i] = UNCACHEABLE;
-		}
+		// A value handed out for the first time: request-cache.ts owns its bytes from now on.
+		if (cached === null) sent?.keep(encoded);
+		if (cached === null || sent?.continued(item, i)) kept = TRUSTED;
+		previousItems[i] = item;
+		snapshots[i] = kept;
+		bytes[i] = encoded;
+		pushParts(parts, encoded, i);
+		ends[i] = parts.length;
 	}
+	previousItems.length = snapshots.length = bytes.length = ends.length = items.length;
+	parts.push(tailBytes);
 
-	state.snapshots = snapshots;
-	state.bytes = bytes;
 	state.head = head;
 	state.headBytes = headBytes;
 	state.tail = tail;
 	state.tailBytes = tailBytes;
-	const parts: Bytes[] = [headBytes];
-	for (let i = 0; i < bytes.length; i++) {
-		const encoded = bytes[i];
-		if (Array.isArray(encoded)) {
-			parts.push(i === 0 ? encoded[0].slice(1) : encoded[0]);
-			for (let j = 1; j < encoded.length; j++) parts.push(encoded[j]);
-		} else parts.push(i === 0 ? encoded.slice(1) : encoded);
-	}
-	parts.push(tailBytes);
-	return parts;
+	return parts.slice();
+}
+
+/** The body parts of an item's bytes; the first item has no comma before it. */
+function pushParts(parts: Bytes[], encoded: EncodedItem, index: number): void {
+	if (Array.isArray(encoded)) {
+		parts.push(index === 0 ? encoded[0].slice(1) : encoded[0]);
+		for (let j = 1; j < encoded.length; j++) parts.push(encoded[j]);
+	} else parts.push(index === 0 ? encoded.slice(1) : encoded);
 }
 
 interface Registration {

@@ -9,7 +9,7 @@ import type {
 	ToolResultMessage,
 	UserMessage,
 } from "../types.ts";
-import type { RequestCacheRun } from "../utils/request-cache.ts";
+import { isBoundaryMessage, type RequestCacheRun } from "../utils/request-cache.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -166,6 +166,10 @@ function containsOnlyText(blocks: AssistantMessage["content"]): boolean {
  * With `cache` (a request's run of request-cache.ts, whose context holds the model and everything the normalizer
  * reads), the copies made of a message are reused while the message is unchanged. `sources` is filled with the
  * message of `messages` each returned message was made from, at the same index; undefined for a synthetic tool result.
+ *
+ * With `sources` too, the run's checkpoint is used and made (request-cache.ts, Checkpoint): when the run continues
+ * from one, only the messages from its boundary on are transformed, and the result (and `sources`) starts there; and
+ * the last user or assistant message that every message before it allows is marked as this run's boundary.
  */
 export function transformMessages<TApi extends Api>(
 	messages: Message[],
@@ -176,17 +180,31 @@ export function transformMessages<TApi extends Api>(
 	/** A read-only converter that handles cross-model text signatures itself can read text-only replies directly. */
 	options?: { preserveTextOnlyReplies?: boolean },
 ): Message[] {
-	// Build a map of original tool call IDs to normalized IDs
+	const resumed = sources ? cache?.resumed : undefined;
+	// Every tool call before the checkpoint's boundary has its results before it too, so only the renames are carried.
+	const start = resumed ? resumed.before.length : 0;
+	const earlierRenames = resumed?.renames;
+	// Build a map of original tool call IDs to normalized IDs (made from `start` on; `earlierRenames` before)
 	const toolCallIdMap = new Map<string, string>();
 	const vision = model.input.includes("image");
-	/** The tool calls of each transformed assistant message, by index. */
+	/** The tool calls of each transformed assistant message, by index (from `start`). */
 	const toolCallsAt: ToolCall[][] = [];
+	let boundary = cache && sources ? findBoundary(messages, start) : -1;
+	let boundaryDerived = 0;
+	let boundaryRenames: ReadonlyMap<string, string> | undefined;
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
 	// A loop, not map() with a callback: this runs for every message of every request.
 	const transformed: Message[] = [];
-	for (let index = 0; index < messages.length; index++) {
+	for (let index = start; index < messages.length; index++) {
 		const source = messages[index];
+		if (index === boundary && cache) {
+			boundaryDerived = cache.derivedPosition();
+			boundaryRenames = mergedRenames(earlierRenames, toolCallIdMap);
+		} else if (index < boundary && (source as { stopReason?: unknown }).stopReason === "pending") {
+			// A reply still streaming before the boundary changes in place: no checkpoint covers it.
+			boundary = -1;
+		}
 		// Normalize null/undefined content from untyped callers (custom tools, hand-built
 		// histories, old session files) so downstream code can rely on the type contract.
 		const msg = source.content == null ? ({ ...source, content: [] } as Message) : source;
@@ -203,7 +221,9 @@ export function transformMessages<TApi extends Api>(
 			);
 		} else if (msg.role === "toolResult") {
 			// Handle toolResult messages - normalize toolCallId if we have a mapping
-			const normalizedId = toolCallIdMap.size === 0 ? undefined : toolCallIdMap.get(msg.toolCallId);
+			const normalizedId =
+				(toolCallIdMap.size === 0 ? undefined : toolCallIdMap.get(msg.toolCallId)) ??
+				earlierRenames?.get(msg.toolCallId);
 			const renamedTo = normalizedId && normalizedId !== msg.toolCallId ? normalizedId : undefined;
 			transformed.push(
 				vision && renamedTo === undefined
@@ -221,7 +241,7 @@ export function transformMessages<TApi extends Api>(
 				? cache.deriveWith(source, "", transformAssistant, msg, model, normalizeToolCallId)
 				: transformAssistant(msg, model, normalizeToolCallId);
 			if (result.renamedIds) for (const [id, normalizedId] of result.renamedIds) toolCallIdMap.set(id, normalizedId);
-			if (result.toolCalls) toolCallsAt[index] = result.toolCalls;
+			if (result.toolCalls) toolCallsAt[index - start] = result.toolCalls;
 			transformed.push(result.message);
 		} else {
 			// System messages pass through unchanged
@@ -233,9 +253,15 @@ export function transformMessages<TApi extends Api>(
 	// repair. Keep the original source alongside each copied message for the provider cache.
 	let repaired: Message[] | undefined;
 	let unchangedFrom = 0;
+	// The boundary is a user or assistant message that is kept (not a failed reply), so a range copied here holds it.
+	const localBoundary = boundary - start;
+	let boundaryIndex = -1;
 	const copyThrough = (end: number) => {
+		if (localBoundary >= unchangedFrom && localBoundary < end) {
+			boundaryIndex = (repaired ? repaired.length : unchangedFrom) + localBoundary - unchangedFrom;
+		}
 		if (repaired) for (let i = unchangedFrom; i < end; i++) repaired.push(transformed[i]);
-		if (sources) for (let i = unchangedFrom; i < end; i++) sources.push(messages[i]);
+		if (sources) for (let i = unchangedFrom; i < end; i++) sources.push(messages[start + i]);
 		unchangedFrom = end;
 	};
 
@@ -274,7 +300,7 @@ export function transformMessages<TApi extends Api>(
 			if (reply.role === "system") continue;
 			if (reply.role === "toolResult") answered.add(reply.toolCallId);
 			repaired.push(reply);
-			sources?.push(messages[end]);
+			sources?.push(messages[start + end]);
 		}
 		for (const call of calls) {
 			if (answered.has(call.id)) continue;
@@ -291,12 +317,42 @@ export function transformMessages<TApi extends Api>(
 		for (let j = i + 1; j < end; j++) {
 			if (transformed[j].role === "system") {
 				repaired.push(transformed[j]);
-				sources?.push(messages[j]);
+				sources?.push(messages[start + j]);
 			}
 		}
 		unchangedFrom = end;
 		i = end - 1;
 	}
 	copyThrough(transformed.length);
+	if (cache && boundaryIndex >= 0) {
+		cache.markBoundary({
+			before: messages.slice(0, boundary),
+			renames: boundaryRenames,
+			derived: boundaryDerived,
+			index: boundaryIndex,
+		});
+	}
 	return repaired ?? transformed;
+}
+
+/**
+ * The index of the last message from which a checkpoint can be made (request-cache.ts): a user message or a reply that
+ * is kept (not failed, not streaming), after `start` (a boundary at `start` would cover nothing new); -1 when none.
+ */
+function findBoundary(messages: readonly Message[], start: number): number {
+	for (let index = messages.length - 1; index > start; index--) {
+		if (isBoundaryMessage(messages[index])) return index;
+	}
+	return -1;
+}
+
+/** The renames made before a boundary: those carried from an earlier checkpoint, then this run's (which win). */
+function mergedRenames(
+	earlier: ReadonlyMap<string, string> | undefined,
+	made: ReadonlyMap<string, string>,
+): ReadonlyMap<string, string> | undefined {
+	if (made.size === 0) return earlier;
+	const renames = new Map(earlier);
+	for (const [id, normalizedId] of made) renames.set(id, normalizedId);
+	return renames;
 }

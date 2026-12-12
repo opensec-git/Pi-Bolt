@@ -27,6 +27,7 @@ import type {
 	StopReason,
 	StreamFunction,
 	StreamOptions,
+	SystemMessage,
 	TextContent,
 	ThinkingBudgets,
 	ThinkingContent,
@@ -1066,9 +1067,16 @@ function addCacheControlToSystemPrompt(
 	messages: ChatCompletionMessageParam[],
 	cacheControl: OpenAICompatCacheControl,
 ): void {
-	for (const message of messages) {
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i];
 		if (message.role === "system" || message.role === "developer") {
-			addCacheControlToInstructionMessage(message, cacheControl);
+			// On a copy: a system message before a request-cache.ts checkpoint's boundary is sent again as it was made.
+			const copy = {
+				...message,
+				...(Array.isArray(message.content) ? { content: message.content.map((part) => ({ ...part })) } : {}),
+			} as ChatCompletionInstructionMessageParam;
+			addCacheControlToInstructionMessage(copy, cacheControl);
+			messages[i] = copy;
 			return;
 		}
 	}
@@ -1209,9 +1217,13 @@ function convertResolvedMessages(
 	};
 
 	const cache = options?.cache;
+	const input = normalizedContext.messages;
+	// What converting the messages before a checkpoint's boundary reads besides them and the cache context.
+	const extras = [foldedSystemMessages];
+	const resumed = cache?.resume<CompletionsState>(input, extras);
 	const sources: (Message | undefined)[] = [];
 	const transformedMessages = transformMessages(
-		normalizedContext.messages,
+		input,
 		model,
 		(id) => normalizeToolCallId(id),
 		cache,
@@ -1222,9 +1234,39 @@ function convertResolvedMessages(
 
 	let lastRole: string | null = null;
 	let systemIndex = 0;
+	/** How many values the leading system message converted to: they are not part of a checkpoint. */
+	let leadingValues = 0;
+
+	const convertSystemMessage = (msg: SystemMessage, leading: boolean): void => {
+		// transformMessages keeps system messages in order, so their position matches the transcript.
+		const addedTools = systemIndex++ >= foldedSystemMessages ? (msg.toolsAdded ?? []) : [];
+		if (addedTools.length > 0) {
+			const kimiToolMessage: KimiToolSystemMessageParam = {
+				role: "system",
+				tools: convertTools(addedTools, compat),
+			};
+			params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
+		}
+		const text = leading ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
+		if (text.length > 0) {
+			params.push({ role: instructionRole, content: sanitizeSurrogates(text) });
+		}
+	};
+
+	if (resumed) {
+		// The leading system message (rebuilt for every request) converts again; the checkpoint holds the rest.
+		const leading = input[0];
+		if (leading?.role === "system") convertSystemMessage(leading, true);
+		leadingValues = params.length;
+		cache?.pushResumed(params);
+		lastRole = resumed.state.lastRole;
+		systemIndex = resumed.state.systemIndex;
+	}
+	const boundary = cache?.boundaryIndex();
 
 	for (let i = 0; i < transformedMessages.length; i++) {
 		const msg = transformedMessages[i];
+		if (i === boundary) cache?.capture(extras, params.slice(leadingValues), { lastRole, systemIndex });
 		// Some providers don't allow user messages directly after tool results
 		// Insert a synthetic assistant message to bridge the gap
 		if (compat.requiresAssistantAfterToolResult && lastRole === "toolResult" && msg.role === "user") {
@@ -1235,19 +1277,9 @@ function convertResolvedMessages(
 		}
 
 		if (msg.role === "system") {
-			// transformMessages keeps system messages in order, so their position matches the transcript.
-			const addedTools = systemIndex++ >= foldedSystemMessages ? (msg.toolsAdded ?? []) : [];
-			if (addedTools.length > 0) {
-				const kimiToolMessage: KimiToolSystemMessageParam = {
-					role: "system",
-					tools: convertTools(addedTools, compat),
-				};
-				params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
-			}
-			const text = i === 0 ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
-			if (text.length > 0) {
-				params.push({ role: instructionRole, content: sanitizeSurrogates(text) });
-			}
+			const leading = i === 0 && !resumed;
+			convertSystemMessage(msg, leading);
+			if (leading) leadingValues = params.length;
 		} else if (msg.role === "user") {
 			// With the cache, an unchanged message's values are reused (request-cache.ts); the conversions are module
 			// functions given their inputs, so a reused message costs no closure.
@@ -1299,6 +1331,12 @@ function convertResolvedMessages(
 	}
 
 	return params;
+}
+
+/** What the conversion loop carries from one message to the next (kept in a request-cache.ts checkpoint). */
+interface CompletionsState {
+	lastRole: string | null;
+	systemIndex: number;
 }
 
 /** What converting a message reads besides the message: the same for every message of a request. */
