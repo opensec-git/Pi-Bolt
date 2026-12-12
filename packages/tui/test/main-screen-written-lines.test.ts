@@ -85,6 +85,40 @@ describe("Regular screen: lines written", () => {
 		screen.stop();
 	});
 
+	it("a full frame writes text and image lines as the general path does", () => {
+		// (The standard line resets let a full frame tell text lines from image lines once; a custom applyLineResets() takes
+		// the general path, which formats each line and then looks for an image header in it.)
+		class CustomResets extends TuiMainScreen {
+			protected override applyLineResets(lines: string[]): string[] {
+				return super.applyLineResets(lines);
+			}
+		}
+		const lines = [
+			"plain",
+			"\x1b[1mbold\x1b[22m and \x1b]8;;https://example.com\x07a link\x1b]8;;\x07",
+			"tab\there",
+			"中文 wide",
+			encodeKitty("AAAA", { columns: 4, rows: 3, imageId: 7, moveCursor: false }),
+			"",
+			"",
+			`text ${encodeKitty("AAAA", { columns: 2, rows: 1, moveCursor: false })}`,
+			"\x1b]1337;File=inline=1:AAAA\x07",
+			"",
+		];
+		const written = (screen: TuiMainScreen, terminal: LoggingTerminal): string => {
+			screen.addChild(new Lines(lines));
+			screen.start();
+			screen.renderNow();
+			screen.stop();
+			return terminal.writes;
+		};
+		const standardTerminal = new LoggingTerminal(40, 10);
+		const customTerminal = new LoggingTerminal(40, 10);
+		const standard = written(new TuiMainScreen(standardTerminal), standardTerminal);
+		assert.ok(standard.includes("\x1b[2A\x1b_G"), JSON.stringify(standard));
+		assert.strictEqual(standard, written(new CustomResets(customTerminal), customTerminal));
+	});
+
 	it("rows restored as an image's after the last line count as shown, as before", () => {
 		const terminal = new LoggingTerminal(40, 10);
 		const screen = new TuiMainScreen(terminal);
