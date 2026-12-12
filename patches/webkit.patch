@@ -20068,3 +20068,43 @@ index 49c6775bdf..ae5c60a204 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:21:13 -0600
+Subject: [PATCH] AOT: template literals of up to eleven strings are strung
+ together without a call to the runtime
+
+A template literal converts what it interpolates to strings (op_to_string) and joins the parts with op_strcat. Two to five
+strings were joined with the rope helpers, two or three at a time; more went to operationAOTStrcat, a call into C++ that
+converts and appends each part. A colour escape (`\x1b[38;2;${r};${g};${b}m`) is seven parts and `<${a}|${b}|${c}|${d}|${e}>`
+eleven. Now up to eleven strings take the helpers, each rope the first fiber of the next, as RopeBuilder makes them.
+
+Template literals of seven parts with three numbers, 40,000 a round (Linux x64): 33.1 -> 30.2 ms (JIT 9.6); most of the rest is
+converting the numbers (operationAOTToString) and the helpers' calls. tests/aot/template-literals.mjs: 2 to 11 parts of every
+kind of value, the order of conversions, a Symbol that throws, ropes of ropes, a result too long to make.
+---
+ Source/JavaScriptCore/aot/AOTLowerObjects.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+index dd2cfe48d5..8341d66072 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+@@ -644,9 +644,12 @@ bool Lowering::tryLowerConversion(Node* node)
+             return plainCall(Int64, Entry::operationAOTIsConstructor, value);
+         });
+     case op_strcat: {
++        // (A call for each two more: a template literal with five interpolations is eleven strings.)
++        static constexpr unsigned maxStringsStrungTogether = 11;
+         auto bytecode = node->as<OpStrcat>();
+-        // Strings are strung together as they are: two or three at a time.
+-        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= 5;
++        // Strings are strung together as they are: two or three at a time, each rope the first fiber of the next, as a
++        // RopeBuilder would make them. (A template literal converts what it interpolates to strings first: op_to_string.)
++        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= maxStringsStrungTogether;
+         for (unsigned i = 0; i < bytecode.m_count; ++i)
+             areStrings &= isSubtype(node->use(VirtualRegister(bytecode.m_src.offset() - static_cast<int>(i)))->type, TString);
+         if (areStrings) {
+-- 
+2.53.0
+
