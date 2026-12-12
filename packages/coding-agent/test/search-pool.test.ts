@@ -127,6 +127,16 @@ console.log("found", found.matches.length);`;
 		expect(pool()?.started).toBe(0);
 	});
 
+	test("workers start once the in-process search has gone through its first files without the limit", async () => {
+		releaseSearchMemory();
+		const pool = () => searchPool(3);
+		const options = { root, isDirectory: true, pattern: "TODO|FIXME", limit: 100_000, keepChars: 200 };
+		const inProcess = await nativeGrep(options);
+		const handedOn = await nativeGrep({ ...options, workers: pool, inProcessFiles: 40, inProcessMs: 60_000 });
+		expect(handedOn).toEqual(inProcess);
+		expect(pool()?.started).toBe(3);
+	});
+
 	test("as many workers as the files left make worth starting, up to the most", async () => {
 		releaseSearchMemory();
 		const pool = () => searchPool(3);

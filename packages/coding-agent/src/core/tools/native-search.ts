@@ -1083,7 +1083,11 @@ export interface NativeGrepOptions {
 	workers?: () => SearchPool | undefined;
 	/** The fewest files of a part of the walk that is searched on the workers (default: PARALLEL_MIN_FILES). */
 	parallelMinFiles?: number;
-	/** How long the search goes on in-process before it starts workers, when none runs yet (default: IN_PROCESS_MS). */
+	/**
+	 * How many files, and for how long at most, the search goes on in-process before it starts workers, when none runs yet
+	 * (defaults: IN_PROCESS_FILES, IN_PROCESS_MS).
+	 */
+	inProcessFiles?: number;
 	inProcessMs?: number;
 }
 
@@ -1633,10 +1637,13 @@ const WINDOW_BYTES = 16 * 1024;
 const PARALLEL_MIN_FILES = 256;
 
 /**
- * How long a grep searches in-process before it starts search workers (when none runs yet): about what starting them takes
- * (Linux, 4 workers: 12 ms).
+ * How many files, and for how long at most, a grep searches in-process before it starts search workers (when none runs
+ * yet). Starting four takes about 12 ms of CPU each (Linux); a grep for `function` with a limit of 100 in a folder of
+ * packages found its matches in 128 files. A count, not only a time: on macOS, where opening a file takes 50-200 us, and
+ * on a busy machine, the same 128 files took longer than any time short enough to stand for the workers' start.
  */
-const IN_PROCESS_MS = 10;
+const IN_PROCESS_FILES = 256;
+const IN_PROCESS_MS = 100;
 
 /**
  * How many files are read at once at most, and how many are asked for their size ahead of being read. Both are asked for half
@@ -1896,7 +1903,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 				// limit of 100 matches of a common word), and starting the workers costs more than such a search.
 				const until = performance.now() + (options.inProcessMs ?? IN_PROCESS_MS);
 				const searched = await searchFiles(
-					files,
+					files.slice(0, options.inProcessFiles ?? IN_PROCESS_FILES),
 					matcher,
 					matches,
 					slow,
