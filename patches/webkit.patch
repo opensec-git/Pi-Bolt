@@ -19660,3 +19660,451 @@ index 1437394be8..49edf4a30e 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:00:38 -0600
+Subject: [PATCH] Sampling profiler: tier and function start for code compiled
+ ahead of time, and where the thread was
+
+A profile of a program compiled ahead of time named its functions but gave them no tier ("Unknown Executable") and no
+position: their samples carry no bytecode position. Each frame now also has the line and column where its function starts
+(functionLine, functionColumn), which are the same in the compiled program and in its bytecode, so a profile of one can be
+compared with a profile of the other run by the JIT; and code from the static compiler is the tier "AOT".
+
+Each stack trace says where the thread was (top): in a function's own code, in a stub (topOffset, the offset within the stubs,
+which a verbose build's "AOT: stub NAME OFFSET" lines name), in the interpreter, or elsewhere (topPC: C++ or JIT code). This
+tells the time a function spends in its own code from the time in the generic paths it calls, on a host where no native
+profiler can be used. classifyAddress() gives the offset within the stubs for an address in them.
+---
+ Source/JavaScriptCore/aot/AOTFunction.h       |  3 ++-
+ Source/JavaScriptCore/aot/AOTImage.cpp        |  2 +-
+ .../runtime/SamplingProfiler.cpp              | 27 +++++++++++++++++++
+ .../JavaScriptCore/runtime/SamplingProfiler.h |  2 ++
+ 4 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTFunction.h b/Source/JavaScriptCore/aot/AOTFunction.h
+index 195195aaac..939ef201a9 100644
+--- a/Source/JavaScriptCore/aot/AOTFunction.h
++++ b/Source/JavaScriptCore/aot/AOTFunction.h
+@@ -147,7 +147,8 @@ struct ImageAddressInfo {
+     enum Kind : uint8_t {
+         NotInImage,
+         Function, // In a function's code. `index` is the function and `offset` the offset within it.
+-        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller.
++        // In a stub. Its frame, if it has one, is skipped by stack walkers, which continue with the stub's caller. `index` is the
++        // copy of the stubs and `offset` the offset within it (for profiles: the verbose log names the stub at each offset).
+         Stub,
+         // In an entry adapter: a stub that is called with the engine's standard calling convention (adapt()). It has a standard
+         // frame header, its caller is found as for any standard frame, and it has saved callee-saved registers.
+diff --git a/Source/JavaScriptCore/aot/AOTImage.cpp b/Source/JavaScriptCore/aot/AOTImage.cpp
+index 528683ba11..10dac26123 100644
+--- a/Source/JavaScriptCore/aot/AOTImage.cpp
++++ b/Source/JavaScriptCore/aot/AOTImage.cpp
+@@ -1661,7 +1661,7 @@ ImageAddressInfo classifyAddress(const void* address)
+             if (inAdapter == inStubs)
+                 return { ImageAddressInfo::Adapter, 0, 0 };
+         }
+-        return { ImageAddressInfo::Stub, 0, 0 };
++        return { ImageAddressInfo::Stub, i, static_cast<uint32_t>(inStubs) };
+     }
+     const uint32_t* starts = s_startsOfFunctions;
+     uint32_t index = s_granulesOfCode[offset >> shiftOfGranuleOfCode];
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+index 6b84c353ec..1b56b350a1 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.cpp
+@@ -563,6 +563,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
+         StackTrace& stackTrace = m_stackTraces.last();
+         stackTrace.timestamp = unprocessedStackTrace.timestamp;
+         stackTrace.stopwatchTimestamp = unprocessedStackTrace.stopwatchTimestamp;
++        stackTrace.topPC = unprocessedStackTrace.topPC;
+ 
+         auto populateCodeLocation = [] (CodeBlock* codeBlock, JITType jitType, BytecodeIndex bytecodeIndex, StackFrame::CodeLocation& location) {
+             if (bytecodeIndex.offset() < codeBlock->instructionsSize()) {
+@@ -1103,6 +1104,7 @@ struct Tiers {
+     static constexpr ASCIILiteral baseline { "Baseline"_s };
+     static constexpr ASCIILiteral dfg { "DFG"_s };
+     static constexpr ASCIILiteral ftl { "FTL"_s };
++    static constexpr ASCIILiteral aot { "AOT"_s };
+     static constexpr ASCIILiteral builtin { "js builtin"_s };
+     static constexpr ASCIILiteral ipint { "IPInt"_s };
+     static constexpr ASCIILiteral bbq { "BBQ"_s };
+@@ -1130,6 +1132,8 @@ static String tierName(SamplingProfiler::StackFrame& frame)
+             return Tiers::dfg;
+         case JITType::FTLJIT:
+             return Tiers::ftl;
++        case JITType::AOTJIT:
++            return Tiers::aot;
+         default:
+             return Tiers::unknownExecutable;
+         }
+@@ -1202,6 +1206,9 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+         result->setDouble("line"_s, sourceMappedLineColumn.line);
+         result->setDouble("column"_s, sourceMappedLineColumn.column);
+         result->setString("category"_s, tierName(stackFrame));
++        // Where the function starts, also for code compiled ahead of time, whose samples have no position within it.
++        result->setDouble("functionLine"_s, stackFrame.functionStartLine());
++        result->setDouble("functionColumn"_s, stackFrame.functionStartColumn());
+         uint32_t flags = 0;
+         if (stackFrame.frameType == SamplingProfiler::FrameType::Executable && stackFrame.executable) {
+             if (auto* executable = dynamicDowncast<FunctionExecutable>(stackFrame.executable); executable && executable->isBuiltinFunction())
+@@ -1234,6 +1241,25 @@ Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
+     auto stackTraceAsJSON = [&](StackTrace& stackTrace) {
+         auto result = JSON::Object::create();
+         result->setDouble("timestamp"_s, stackTrace.timestamp.secondsSinceEpoch().seconds());
++        // Where the thread was: "code" (a function compiled ahead of time, the top frame), "stub" (a shared routine of that code,
++        // at topOffset within the stubs), "llint", or "other" (C++ or JIT code, at topPC).
++        if (LLInt::isLLIntPC(stackTrace.topPC))
++            result->setString("top"_s, "llint"_s);
++        else {
++#if ENABLE(FTL_JIT)
++            AOT::ImageAddressInfo info = AOT::classifyAddress(stackTrace.topPC);
++            if (info.kind == AOT::ImageAddressInfo::Function)
++                result->setString("top"_s, "code"_s);
++            else if (info.kind != AOT::ImageAddressInfo::NotInImage) {
++                result->setString("top"_s, "stub"_s);
++                result->setDouble("topOffset"_s, info.offset);
++            } else
++#endif
++            {
++                result->setString("top"_s, "other"_s);
++                result->setDouble("topPC"_s, static_cast<double>(std::bit_cast<uintptr_t>(stackTrace.topPC)));
++            }
++        }
+         {
+             auto frames = JSON::Array::create();
+             for (StackFrame& stackFrame : stackTrace.frames)
+@@ -1396,6 +1422,7 @@ void SamplingProfiler::reportTopBytecodes(PrintStream& out)
+         func(Tiers::baseline);
+         func(Tiers::dfg);
+         func(Tiers::ftl);
++        func(Tiers::aot);
+         func(Tiers::builtin);
+         func(Tiers::ipint);
+         func(Tiers::bbq);
+diff --git a/Source/JavaScriptCore/runtime/SamplingProfiler.h b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+index d49b393e8c..4078db6f4a 100644
+--- a/Source/JavaScriptCore/runtime/SamplingProfiler.h
++++ b/Source/JavaScriptCore/runtime/SamplingProfiler.h
+@@ -178,11 +178,13 @@ public:
+     struct StackTrace {
+         MonotonicTime timestamp;
+         Seconds stopwatchTimestamp;
++        void* topPC { nullptr }; // Where the thread was: for telling time in a function's own code from time in what it calls.
+         Vector<StackFrame> frames;
+         StackTrace()
+         { }
+         StackTrace(StackTrace&& other)
+             : timestamp(other.timestamp)
++            , topPC(other.topPC)
+             , frames(WTF::move(other.frames))
+         { }
+     };
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:07:42 -0600
+Subject: [PATCH] AOT: a string's character by index in the fast copy of a loop
+
+`s[i]` in a loop always left the fast copy: its guard took only arrays and typed arrays, and exited for a string (and for a base
+known to be one, at the first iteration). The rest of the loop then ran in the generic copy, every operation through its stub.
+The guard now takes a string's character at an int32 index within its length, from a flat string or a slice of one, as the
+VM's single-character string for it (an atom; the VM has one for every character up to 0xff). What it does not take still
+leaves for the generic copy: an index out of bounds (the prototype may have an element there), a character above 0xff, a rope.
+For a base known to be a string, what the fast copy reads is an atom string.
+
+A scan of 2,000 lines 20 times (Linux x64): `s[i] === c` 28.0 -> 13.3 ms, `s[i] > c` 56.7 -> 41.4 ms, in a loop that also
+calls push 29.2 -> 15.4 ms, `out += s[i]` 18.5 -> 10.0 ms.
+---
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  | 43 ++++++++++++++++++-
+ Source/JavaScriptCore/aot/AOTLowering.h       |  1 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |  3 ++
+ 3 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index 06a56936ee..63fc880ae1 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -694,7 +694,8 @@ void Lowering::guardGetByVal(Node* guard)
+         }
+         return;
+     }
+-    if (!mayBe(baseNode->type, TAnyObject) || !mayBe(propertyNode->type, TNumber)) {
++    bool mayBeString = mayBe(baseNode->type, TString);
++    if ((!mayBe(baseNode->type, TAnyObject) && !mayBeString) || !mayBe(propertyNode->type, TNumber)) {
+         exitUnless(m_out.booleanFalse);
+         guard->lowered = guard->guarded && isSubtype(guard->guarded->type, TNumber) ? (guard->guarded->rep() == Rep::Int32 ? m_out.int32Zero : m_out.doubleZero) : m_out.int64Zero;
+         return;
+@@ -706,6 +707,10 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.appendTo(haveIndex);
+     if (!isSubtype(baseNode->type, TCell))
+         exitUnless(isCell(base));
++    if (isSubtype(baseNode->type, TString)) {
++        guard->lowered = characterOfStringOrExit(base, index);
++        return;
++    }
+ 
+     if (guard->guarded && isSubtype(guard->guarded->type, TNumber)) {
+         // An array that is taken to hold numbers (see the type of op_get_by_val).
+@@ -776,6 +781,15 @@ void Lowering::guardGetByVal(Node* guard)
+     m_out.jump(continuation);
+ 
+     m_out.appendTo(noButterfly, continuation);
++    if (mayBeString) {
++        LBasicBlock stringCase = m_out.newBlock();
++        LBasicBlock notString = m_out.newBlock();
++        m_out.branch(m_out.equal(cellType(base), m_out.constInt32(StringType)), unsure(stringCase), unsure(notString));
++        m_out.appendTo(stringCase, notString);
++        results.append(m_out.anchor(characterOfStringOrExit(base, index)));
++        m_out.jump(continuation);
++        m_out.appendTo(notString, continuation);
++    }
+     if (mayBe(baseNode->type, TTypedArray)) {
+         LValue type = cellType(base);
+         exitUnless(m_out.below(m_out.sub(type, m_out.constInt32(FirstTypedArrayType)), m_out.constInt32(NumberOfTypedArrayTypesExcludingDataView)));
+@@ -836,6 +850,33 @@ void Lowering::guardGetByVal(Node* guard)
+     guard->lowered = m_out.phi(Int64, results);
+ }
+ 
++// A string's character at an int32 index, as the single-character string the VM keeps for it (it has one for every character up
++// to 0xff, an atom). The other copy of the loop does the rest: an index out of bounds (where the prototype may have an element),
++// a larger character, a rope that is not a slice of a string.
++LValue Lowering::characterOfStringOrExit(LValue string, LValue index)
++{
++    PiecesOfString pieces = piecesOfString(string, m_exit);
++    exitUnless(m_out.below(index, pieces.length));
++    LValue position = m_out.zeroExtPtr(m_out.add(index, pieces.offset));
++    LValue storage = m_out.loadPtr(pieces.impl, m_heaps.StringImpl_data);
++    LBasicBlock is8Bit = m_out.newBlock();
++    LBasicBlock is16Bit = m_out.newBlock();
++    LBasicBlock continuation = m_out.newBlock();
++    m_out.branch(m_out.testIsZero32(m_out.load32(pieces.impl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(is16Bit), unsure(is8Bit));
++
++    m_out.appendTo(is8Bit, is16Bit);
++    ValueFromBlock character8 = m_out.anchor(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.characters8, storage, position)));
++    m_out.jump(continuation);
++
++    m_out.appendTo(is16Bit, continuation);
++    LValue character = m_out.load16ZeroExt32(m_out.baseIndex(m_heaps.characters16, storage, position));
++    ValueFromBlock character16 = m_out.anchor(character);
++    m_out.branch(m_out.above(character, m_out.constInt32(maxSingleCharacterString)), rarely(m_exit), usually(continuation));
++
++    m_out.appendTo(continuation);
++    return singleCharacterString(m_out.phi(Int32, character8, character16));
++}
++
+ void Lowering::guardPutByVal(Node* guard)
+ {
+     auto bytecode = guard->as<OpPutByVal>();
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 7d02b0e3c1..3792ab61a8 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -380,6 +380,7 @@ private:
+     void guardGetById(Node*);
+     void guardPutById(Node*);
+     void guardGetByVal(Node*);
++    LValue characterOfStringOrExit(LValue string, LValue index);
+     void guardPutByVal(Node*);
+     // The element's address, after a bounds check.
+     TypedPointer elementOfTypedArray(Node* guard, Node* base, Node* property, JSType);
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 47261b5192..0bbef3155e 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -1014,6 +1014,9 @@ private:
+                     if (isSubtype(typeOf(bytecode.m_property), TNumber))
+                         return element | TUndefined;
+                 }
++                // A string's character, which the guard takes from the VM's single-character strings (Lowering::guardGetByVal()).
++                if (node->guard && isSubtype(typeOf(bytecode.m_base), TString))
++                    return TAtomString;
+                 // In the fast copy of a loop, an array that probably holds numbers is one that only numbers are taken from: for
+                 // anything else there is the other copy. (See Lowering::guardGetByVal().)
+                 if (node->guard && isSubtype(typeOf(bytecode.m_base), TArray)) {
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:14:24 -0600
+Subject: [PATCH] Yarr interpreter: positions whose character cannot start a
+ match are skipped
+
+With the JIT off, a regular expression that the image has no code for (one made from a string at run time: the grep tool's
+pattern, a search's) is matched by Yarr's interpreter, which tries every position of the subject in turn: a whole attempt
+(every alternative, its input checks and frames) for each character. The JIT's code skips ahead to a likely start instead,
+so for such patterns the interpreter was 30-300x slower: in Pi's grep over a source tree, `FIXME|XXX` took 665 ms of the
+main thread where the JIT took under 1 ms.
+
+The interpreter now knows the code units up to 0xff that a match can start with (computeFirstCharacterFilter(), from the
+builder of the DFG's first-character bitmap, which takes a case-insensitive letter in both cases, steps over lookarounds and
+gives up for a match that may be empty, a back reference or a backward term first, a leading `.*`, and modifiers). It moves
+the start position on to the next code unit that is one of them, or above 0xff (which it tries as before: the filter is a
+superset of what can start a match), before the first attempt and after each failed one. Not for sticky patterns.
+
+Matching 1.3 MB of source-like text (Linux x64, interpreter; JIT in brackets): `FIXME|XXX` /gm 29.9 -> 1.1 ms (0.1),
+`export (async )?function [a-z]+Stream` 18.3 -> 3.8 (0.8), `\bTODO\b` per line 31.5 -> 3.5 (1.2), `fixme` /gi 17.2 -> 1.8
+(0.3), `[A-Z][a-z]+Error` 33.5 -> 4.5 (0.9), `^\s+return` /gm 23.0 -> 5.6 (3.4); `\w+\(`, whose first character is most
+characters, 63.8 -> 54.6 (4.6).
+---
+ Source/JavaScriptCore/yarr/YarrInterpreter.cpp | 16 ++++++++++++++++
+ Source/JavaScriptCore/yarr/YarrInterpreter.h   |  6 ++++++
+ Source/JavaScriptCore/yarr/YarrPattern.cpp     | 14 ++++++++++++++
+ Source/JavaScriptCore/yarr/YarrPattern.h       |  1 +
+ 4 files changed, 37 insertions(+)
+
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 5dbb1462d2..63de723f4b 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -285,6 +285,17 @@ public:
+             ++pos;
+         }
+ 
++        // Moves on to the first position from here whose code unit is above 0xff or in `characters`, or to the end.
++        void NODELETE skipUnless(const WTF::BitSet<256>& characters)
++        {
++            while (pos < length) {
++                auto character = input[pos];
++                if (character > 0xff || characters.get(character))
++                    return;
++                ++pos;
++            }
++        }
++
+         void NODELETE rewind(unsigned amount)
+         {
+             ASSERT(pos >= amount);
+@@ -2159,6 +2170,9 @@ public:
+             }
+ 
+             input.next();
++            // (Not at a position where no match can start: BytecodePattern::firstCharacters().)
++            if (auto& firstCharacters = pattern->firstCharacters())
++                input.skipUnless(*firstCharacters);
+ 
+             context->matchBegin = input.getPos();
+ 
+@@ -2302,6 +2316,8 @@ public:
+ 
+         if (pattern->hasEndAnchoredFixedSize() && input.end() >= pattern->m_endAnchoredFixedSize)
+             input.setPos(std::max(input.getPos(), input.end() - pattern->m_endAnchoredFixedSize));
++        if (auto& firstCharacters = pattern->firstCharacters())
++            input.skipUnless(*firstCharacters);
+ 
+         ConcurrentJSLocker locker(pattern->m_lock);
+ 
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.h b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+index 37f080efd9..541ddbd952 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.h
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+@@ -489,6 +489,7 @@ public:
+         , m_offsetVectorBaseForNamedCaptures(offsetVectorBaseForNamedCaptures)
+         , m_offsetsSize(offsetsSize)
+         , m_duplicateNamedGroupForSubpatternId(pattern.m_duplicateNamedGroupForSubpatternId)
++        , m_firstCharacters(computeFirstCharacterFilter(pattern))
+     {
+         m_body->terms.shrinkToFit();
+ 
+@@ -531,6 +532,10 @@ public:
+         return CompileMode::Legacy;
+     }
+ 
++    // The code units up to 0xff that a match can start with (computeFirstCharacterFilter()): the interpreter does not try a match
++    // at a position whose code unit is up to 0xff and not one of them.
++    const std::optional<WTF::BitSet<256>>& firstCharacters() const { return m_firstCharacters; }
++
+     bool ignoreCase() const { return m_flags.contains(Flags::IgnoreCase); }
+     bool multiline() const { return m_flags.contains(Flags::Multiline); }
+     bool hasIndices() const { return m_flags.contains(Flags::HasIndices); }
+@@ -552,6 +557,7 @@ public:
+     unsigned m_offsetVectorBaseForNamedCaptures;
+     unsigned m_offsetsSize;
+     Vector<unsigned> m_duplicateNamedGroupForSubpatternId;
++    std::optional<WTF::BitSet<256>> m_firstCharacters;
+ 
+     CharacterClass* newlineCharacterClass;
+     CharacterClass* wordcharCharacterClass;
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.cpp b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+index b5f3f3429b..87ca1dd4f1 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.cpp
++++ b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+@@ -4685,6 +4685,20 @@ private:
+     bool m_gaveUp { false };
+ };
+ 
++// For a matcher that tries the positions of a subject one after another (the interpreter): the code units up to 0xff that a match
++// can start with. A position whose code unit is up to 0xff and not in it cannot start a match; one above 0xff may. nullopt if that
++// is not known (a match may be empty, start with a back reference, ...) or the pattern is sticky (it is tried at one position).
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern& pattern)
++{
++    if (!pattern.m_body || pattern.sticky() || pattern.m_containsModifiers)
++        return std::nullopt;
++    WTF::BitSet<256> bitmap;
++    FirstCharacterBitmapBuilder builder(bitmap);
++    if (!builder.build(pattern.m_body))
++        return std::nullopt;
++    return bitmap;
++}
++
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern& pattern)
+ {
+     if (!pattern.m_body || pattern.eitherUnicode() || pattern.ignoreCase() || pattern.m_containsModifiers || pattern.m_containsBackreferences)
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.h b/Source/JavaScriptCore/yarr/YarrPattern.h
+index 49c6775bdf..ae5c60a204 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.h
++++ b/Source/JavaScriptCore/yarr/YarrPattern.h
+@@ -821,6 +821,7 @@ private:
+ 
+ // The code units that every match starts with, as sorted, merged ranges, or nullopt if they are not known. See RegExp::m_firstCodeUnits.
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern&);
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern&);
+ 
+ } } // namespace JSC::Yarr
+ 
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:21:13 -0600
+Subject: [PATCH] AOT: template literals of up to eleven strings are strung
+ together without a call to the runtime
+
+A template literal converts what it interpolates to strings (op_to_string) and joins the parts with op_strcat. Two to five
+strings were joined with the rope helpers, two or three at a time; more went to operationAOTStrcat, a call into C++ that
+converts and appends each part. A colour escape (`\x1b[38;2;${r};${g};${b}m`) is seven parts and `<${a}|${b}|${c}|${d}|${e}>`
+eleven. Now up to eleven strings take the helpers, each rope the first fiber of the next, as RopeBuilder makes them.
+
+Template literals of seven parts with three numbers, 40,000 a round (Linux x64): 33.1 -> 30.2 ms (JIT 9.6); most of the rest is
+converting the numbers (operationAOTToString) and the helpers' calls. tests/aot/template-literals.mjs: 2 to 11 parts of every
+kind of value, the order of conversions, a Symbol that throws, ropes of ropes, a result too long to make.
+---
+ Source/JavaScriptCore/aot/AOTLowerObjects.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+index dd2cfe48d5..8341d66072 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerObjects.cpp
+@@ -644,9 +644,12 @@ bool Lowering::tryLowerConversion(Node* node)
+             return plainCall(Int64, Entry::operationAOTIsConstructor, value);
+         });
+     case op_strcat: {
++        // (A call for each two more: a template literal with five interpolations is eleven strings.)
++        static constexpr unsigned maxStringsStrungTogether = 11;
+         auto bytecode = node->as<OpStrcat>();
+-        // Strings are strung together as they are: two or three at a time.
+-        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= 5;
++        // Strings are strung together as they are: two or three at a time, each rope the first fiber of the next, as a
++        // RopeBuilder would make them. (A template literal converts what it interpolates to strings first: op_to_string.)
++        bool areStrings = bytecode.m_count >= 2 && bytecode.m_count <= maxStringsStrungTogether;
+         for (unsigned i = 0; i < bytecode.m_count; ++i)
+             areStrings &= isSubtype(node->use(VirtualRegister(bytecode.m_src.offset() - static_cast<int>(i)))->type, TString);
+         if (areStrings) {
+-- 
+2.53.0
+

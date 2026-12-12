@@ -1,0 +1,120 @@
+startup: round 1/5
+startup: round 2/5
+startup: round 3/5
+startup: round 4/5
+startup: round 5/5
+headless: round 1/5
+headless: round 2/5
+headless: round 3/5
+headless: round 4/5
+headless: round 5/5
+interactive: round 1/5
+interactive: round 2/5
+interactive: round 3/5
+interactive: round 4/5
+interactive: round 5/5
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                          5               4              40               2
+  engine-aotgap                 4 (-22%)        3 (-21%)        41 (+2%)         2 (+0%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                         28              26              81              16
+  engine-aotgap                 30 (+7%)        28 (+7%)        83 (+2%)        16 (-1%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                         19              88             328              85              98              25
+  engine-aotgap                 20 (+2%)        91 (+3%)       332 (+1%)        89 (+4%)        99 (+2%)        25 (-0%)
+startup: round 1/5
+startup: round 2/5
+startup: round 3/5
+startup: round 4/5
+startup: round 5/5
+headless: round 1/5
+headless: round 2/5
+headless: round 3/5
+headless: round 4/5
+headless: round 5/5
+interactive: round 1/5
+interactive: round 2/5
+interactive: round 3/5
+interactive: round 4/5
+interactive: round 5/5
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                  5 (+3%)         5 (+4%)        41 (+2%)        3 (+65%)
+  engine-c3bb                          5               5              40               2
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                 29 (-5%)        27 (-6%)        84 (+3%)        16 (-1%)
+  engine-c3bb                         30              28              81              16
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                 19 (-5%)        89 (-0%)       330 (-0%)        87 (-1%)       100 (+2%)        25 (-2%)
+  engine-c3bb                         20              89             330              89              98              25
+startup: round 1/5
+startup: round 2/5
+startup: round 3/5
+startup: round 4/5
+startup: round 5/5
+headless: round 1/5
+headless: round 2/5
+headless: round 3/5
+headless: round 4/5
+headless: round 5/5
+interactive: round 1/5
+interactive: round 2/5
+interactive: round 3/5
+interactive: round 4/5
+interactive: round 5/5
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                          5               5              40               2
+  engine-aotgap                  5 (+0%)         5 (+0%)        41 (+1%)         2 (+0%)
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                         29              27              81              16
+  engine-aotgap                 29 (+1%)        27 (+1%)        83 (+3%)        16 (+0%)
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-c3bb                         19              87             328              86              96              25
+  engine-aotgap                 20 (+2%)        89 (+2%)       331 (+1%)        87 (+1%)       100 (+3%)        25 (+2%)
+startup: round 1/5
+startup: round 2/5
+startup: round 3/5
+startup: round 4/5
+startup: round 5/5
+headless: round 1/5
+headless: round 2/5
+headless: round 3/5
+headless: round 4/5
+headless: round 5/5
+interactive: round 1/5
+interactive: round 2/5
+interactive: round 3/5
+interactive: round 4/5
+interactive: round 5/5
+
+startup
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                  4 (-4%)         4 (-6%)        41 (+2%)         2 (+4%)
+  engine-c3bb                          5               4              40               2
+
+headless
+  build                          wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                 30 (+0%)        28 (-1%)        83 (+2%)        16 (+1%)
+  engine-c3bb                         30              28              81              16
+
+interactive
+  build                           tti_ms        turns_ms         wall_ms          cpu_ms         peak_mb     peak_own_mb
+  engine-aotgap                 20 (+1%)        88 (+1%)       330 (+0%)        87 (-0%)       100 (+2%)        25 (-1%)
+  engine-c3bb                         20              88             329              87              98              25
