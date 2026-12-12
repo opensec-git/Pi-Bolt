@@ -340,22 +340,27 @@ export function jsonBodyParts(
 	const tailBytes = tail === state.tail ? state.tailBytes : utf8(tail);
 	const { items: previousItems, snapshots, bytes, parts, ends } = state;
 
-	// The items that are the previous request's, in the same places, with the same bytes: a request almost always
-	// starts with all of the previous one's. Their bytes and parts are kept as they are, and only the rest is looked
-	// at below. The run's first handed-out value ends the walk, so that `sent` is read in the run's order.
+	// The items that have the bytes the previous request sent at the same places: a request almost always starts with
+	// all of the previous one's. An item that is the same object and cannot change is taken as it is; any other is
+	// compared with its snapshot (a leading system message is made again for every request). Their bytes and parts
+	// are kept as they are, and only the rest is looked at below. The run's first handed-out value ends the walk, so
+	// that `sent` is read in the run's order.
 	const stop = sent?.first();
 	const limit = Math.min(items.length, previousItems.length);
 	let same = 0;
 	for (; same < limit; same++) {
 		const item = items[same];
-		if (item !== previousItems[same] || item === stop) break;
+		if (item === stop) break;
 		const previous = snapshots[same];
-		if (previous === TRUSTED) continue;
-		if (sent?.continued(item, same)) {
-			snapshots[same] = TRUSTED;
-			continue;
+		if (item === previousItems[same]) {
+			if (previous === TRUSTED) continue;
+			if (sent?.continued(item, same)) {
+				snapshots[same] = TRUSTED;
+				continue;
+			}
 		}
-		if (previous === undefined || previous === UNCACHEABLE || !matches(previous, item)) break;
+		if (previous === undefined || previous === UNCACHEABLE || previous === TRUSTED || !matches(previous, item)) break;
+		previousItems[same] = item;
 	}
 	// By index, as JSON.stringify reads an array: an iterator of the array's own is never run. (The items above were
 	// checked when they were first sent, and nothing has changed them since, or `matches` checked them.)
