@@ -1,0 +1,5 @@
+=== 2026-12-12 10:15:21 load 2.72 3.21 3.62 search memory, kernel tree (26 calls x 3)
+=== 2026-12-12 10:28:57 load 5.17 3.86 3.65 search memory, Pi-Bolt repository (83 calls)
+=== 2026-12-12 10:42:53 load 4.02 3.41 3.44 bigtree: grep function / find readme* over trees/big, 24 rounds
+=== 2026-12-12 10:43:01 load 4.02 3.42 3.44 tests/pi/run.sh new
+=== 2026-12-12 10:45:04 load 2.91 3.17 3.35 done

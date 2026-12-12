@@ -1,0 +1,59 @@
+PASS before: both extensions load from their files
+PASS before: an import() of a package that is not installed fails inside the extension (#160)
+PASS before: Pi's modules by their other names, loaded from its files (#174)
+PASS before: an extension's JavaScript modules get Pi's SDK, not the copy in its node_modules (#331)
+PASS before: the loader-parity probes load from their files
+PASS before: the skill and prompt beside the module are loaded
+PASS pi-bolt compile succeeds
+PASS it says what it does as it goes
+PASS it removes the work folder of a compile that was killed, and the old compile.log
+PASS it names what it compiled in
+PASS it says the import() that does not resolve is left to run time (#160)
+     (compile took 79.8 s)
+PASS compile.json keeps the extensions for the next compile
+PASS the build it replaced is kept as .previous
+PASS pi-bolt.txt says what is compiled in
+PASS --version is the same version
+PASS both compiled-in extensions run from the executable
+PASS no warning while they are unchanged
+PASS a file written into its folder leaves it compiled in
+PASS compiled in, import.meta.url is the installed file's, as loaded from its files (#53)
+PASS compiled in, the import() of a package that is not installed fails inside the extension, as loaded from its files (#160)
+PASS compiled in, TypeScript's CommonJS output loads, as from its files (loader parity #4)
+PASS compiled in, paths, require() and modules loaded from disk are as from its files (loader parity #5, #6)
+PASS compiled in, Pi's modules by their other names are Pi's modules, as loaded from its files (#174)
+PASS compiled in, an extension's JavaScript modules get Pi's SDK, not the copy in its node_modules (#331)
+PASS compiled in, the skill and prompt beside the module are still loaded (#53)
+PASS a changed extension is loaded from its files, the other stays compiled in
+PASS with a warning to compile it in again
+PASS a removed extension is not loaded at all
+PASS --status says what is compiled in
+PASS update --rollback puts back the build compile replaced
+PASS after the rollback the extensions load from their files again
+PASS update --rollback again goes forward again
+PASS update --channel beta is kept for the installation
+PASS update --channel stable takes it away
+PASS --out builds without installing
+PASS a project's extension is listed as not compiled in
+PASS nothing is left of the work folder
+PASS one extension that does not bundle, or fails compiled in, does not stop the compile
+PASS it names the extension left out, the import that does not resolve and its installed file
+PASS it names the extension that fails compiled in, and why
+PASS the others are compiled in
+PASS the one that failed compiled in loads from its files, and works there; the rest stay compiled in
+PASS the one that does not resolve fails alone from its files, as in Pi
+PASS an extension whose top-level code throws at a start fails alone, with Pi's error
+PASS with it throwing, `pi-bolt doctor --offline` works
+PASS with it throwing, `pi-bolt compile --status` works
+PASS with it throwing, `pi-bolt update --rollback` works
+PASS with it throwing, `pi-bolt update --rollback` works
+PASS doctor lists the extensions compiled in
+PASS a function too big to compile leaves its extension out, named, and the rest is built
+PASS a function under 1 MB over the limit: the compile raises the limit and compiles it in
+PASS an --exclude that names no extension stops before the build, and lists the extensions (#174)
+PASS --list lists the extensions and stops
+PASS --exclude takes an extension by its file, and compile.json records its name
+PASS a later --exclude adds to what compile.json records
+PASS --include compiles one of them in again
+compile: all passed
+exit 0
