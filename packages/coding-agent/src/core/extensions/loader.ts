@@ -4,7 +4,7 @@
  */
 
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, enableCompileCache } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@earendil-works/pi-ai";
@@ -715,6 +715,19 @@ function extensionTransformCache(): { fsCache?: string } {
 	return { fsCache: path.join(getAgentDir(), "cache", "jiti") };
 }
 
+/**
+ * Pi-Bolt: the bytecode the runtime makes of the files extensions load from disk (their bundles, required or imported as they
+ * are), kept in the agent's cache under the stamp of the engine that made it, so that later starts do not parse them again.
+ * The runtime makes it when the process ends and takes an entry only for the same file text and the same bytecode version;
+ * anything else is compiled from source. NODE_DISABLE_COMPILE_CACHE turns it off.
+ */
+let extensionBytecodeCacheEnabled = false;
+function enableExtensionBytecodeCache(): void {
+	if (extensionBytecodeCacheEnabled || !isBunBinary || !PIBOLT?.runtimeStamp) return;
+	extensionBytecodeCacheEnabled = true;
+	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
+}
+
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
 		const cachedFactory = extensionCache.get(extensionPath);
@@ -723,6 +736,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		}
 	}
 
+	enableExtensionBytecodeCache();
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled

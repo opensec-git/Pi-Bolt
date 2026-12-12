@@ -15,6 +15,9 @@
 #   realms      Linux: under an address space limit with room for the program, 48 workers at once run (those without a block
 #               of the static region without the static heap) and the process does not abort
 #   blob-parts  fetch() of a slice of a Blob made of other Blobs sends the slice, not the whole Blob
+#   vm-cached-data  new vm.Script(source, { cachedData }) runs the data createCachedData() made, with the JIT on and off
+#   compile-cache  an executable's module.enableCompileCache() makes the bytecode of a `// @bun` bundle from disk the second time
+#               it loads the same text and takes it from the third; not for another text, and not from a corrupted entry
 # Usage: tests/runtime/run.sh        Environment: PIBOLT_BUN (the runtime; default $PIBOLT_WORK/runtime/bun);
 #   PIBOLT_RUNTIME_OLDER=1 skips workdir (CI, while the released runtime is an older engine)
 source "$(dirname "$0")/../../scripts/lib/common.sh"
@@ -101,6 +104,37 @@ else
 	check "blob-parts: fetch() sends a slice of a Blob made of Blobs" \
 		"whole=ok head=ok middle=ok tail=ok within=ok nested=ok empty=ok fetch; read: whole=ok head=ok middle=ok tail=ok within=ok nested=ok empty=ok" \
 		"$("$BUN" blob-parts.mjs 2>&1)"
+fi
+
+if runtime_is_older "$BUN"; then
+	echo "SKIP vm-cached-data, compile-cache: the runtime is an older engine than this tree's"
+else
+	# The JIT on, and off as Pi-Bolt runs.
+	for jit in 1 0; do
+		check "vm-cached-data: cachedData accepted, run, and rejected when it does not fit (useJIT=$jit)" \
+			"size=ok accepted=true 10000,function,arrow other=true other broken=true 10000,function,arrow" \
+			"$(BUN_JSC_useJIT=$jit "$BUN" vm-cached-data.mjs 2>&1 | head -1)"
+	done
+	# A standalone executable that turns the compile cache on notes a `// @bun` bundle it requires from disk the first time, makes
+	# its bytecode the second time and takes it from the third (NODE_DEBUG_NATIVE says so); a changed file starts over, and a
+	# corrupted entry is compiled from source.
+	cache=$(mktemp -d)
+	"$BUN" build --compile compile-cache.mjs --outfile "$cache/app" >/dev/null
+	bundle() { printf '// @bun @bun-cjs\n(function(exports, require, module, __filename, __dirname) {module.exports.answer = () => %s;})\n' "$1" >"$cache/lib.cjs"; }
+	run() { # prints the answer, then how many entries were taken
+		local out
+		out=$(BUN_JSC_useJIT=0 NODE_DEBUG_NATIVE=COMPILE_CACHE "$cache/app" "$cache/cache" "$cache/lib.cjs" 2>&1)
+		echo "$(grep -m1 -x '[0-9]*' <<<"$out")/$(grep -c 'was accepted' <<<"$out")"
+	}
+	bundle 42
+	runs="$(run) $(run) $(run) $(run)"
+	bundle 43
+	runs="$runs $(run) $(run) $(run)"
+	for entry in "$cache"/cache/*/*; do case "$entry" in *.seen) ;; *) printf 'garbage' | dd of="$entry" bs=1 seek=$(($(wc -c <"$entry") - 16)) conv=notrunc 2>/dev/null ;; esac; done
+	runs="$runs $(run) $(run)"
+	check "compile-cache: noted, made, taken; again for another text; a corrupted entry compiled from source" \
+		"42/0 42/0 42/1 42/1 43/0 43/0 43/1 43/0 43/1" "$runs"
+	rm -rf "$cache"
 fi
 
 port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
