@@ -294,6 +294,8 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	setHiddenThinkingLabel(label: string): void {
+		// (Every session invalidation and exit sets the label again for every resident message: unchanged, nothing to rebuild.)
+		if (label === this.hiddenThinkingLabel) return;
 		this.built = undefined;
 		this.hiddenThinkingLabel = label;
 		if (this.lastMessage) {
