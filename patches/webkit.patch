@@ -18828,3 +18828,482 @@ index 194482c132..22c5780565 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:44:58 -0600
+Subject: [PATCH] AOT: a loop counter's bound and start are int32s in the fast
+ copy, behind a check ahead of the loop
+
+`const n = s.length; for (let i = 0; i < n; i++) s.charCodeAt(i)` ran 2.6x slower than
+`for (let i = 0; i < s.length; i++)`. With `s` of unknown type `n` may be anything: `i < n` may
+run code (valueOf), so the loop optimizer left the loop alone, and `i` was a number that may pass
+2^31, so `charCodeAt(i)` had no int32 index. The same for a bound passed as a parameter, a `| 0`
+bound (Int32|BigInt), and a counter that starts at a parameter (`let i = from; while (i < s.length)`).
+
+narrowLoopBounds() (before type inference): in the fast copy of a split loop whose counter (a phi of
+the loop header, stepped by an int32 constant: i++, i--, i += k) is compared with a value the loop
+does not change, that value is replaced by a Narrow in the pre-header (Node::isBoundOfLoop), and so
+is the value the counter starts at. The Narrow is an int32 (type and range); it checks itself where
+it is (lowerCheckedNarrow(), the check of a re-entry's Narrows), and leaves for the generic copy if
+the value is not an int32. Range analysis then bounds the counter by the bound, and the loop
+optimizer hoists what it hoists for the canonical loop.
+
+Micro (loop-bounds.ts, Linux x64, ms): const n = s.length 131 -> 55; typeof check 128 -> 47; bound as
+parameter 135 -> 48; while from a parameter 129 -> 40; `while (i < s.length)` 64 -> 44. Pi 1.9.0:
+1,796 loops narrowed, 174 of them entered in the bench workloads (3.95 M entries; the allocation
+report, aotEscapeReportPath, lists them). tests/aot/loop-bounds.mjs: every kind of bound and start,
+those the check turns away included. Option useAOTLoopBoundNarrowing (build time, default on).
+---
+ Source/JavaScriptCore/aot/AOTCompiler.cpp     |   1 +
+ .../JavaScriptCore/aot/AOTEscapeAnalysis.cpp  |   9 +-
+ Source/JavaScriptCore/aot/AOTGraph.h          |   6 +
+ .../aot/AOTLoopOptimization.cpp               | 181 ++++++++++++++++++
+ Source/JavaScriptCore/aot/AOTLowerCore.cpp    |   4 +
+ Source/JavaScriptCore/aot/AOTLowerGuards.cpp  |  68 ++++---
+ Source/JavaScriptCore/aot/AOTLowering.h       |   1 +
+ .../JavaScriptCore/aot/AOTRangeAnalysis.cpp   |  10 +
+ .../JavaScriptCore/aot/AOTTypeInference.cpp   |   2 +
+ Source/JavaScriptCore/runtime/OptionsList.h   |   1 +
+ 10 files changed, 249 insertions(+), 34 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTCompiler.cpp b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+index 50ba5ef481..39370597a1 100644
+--- a/Source/JavaScriptCore/aot/AOTCompiler.cpp
++++ b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+@@ -382,6 +382,7 @@ static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHi
+     if (program)
+         inlineCalls(graph, *program);
+     scalarReplaceReadOnlyObjects(graph);
++    narrowLoopBounds(graph);
+     inferTypes(graph);
+     planMultiValueReturns(graph);
+     // (With no loop split there is no choice to make: LoopOptimizer::viewArrays() looks at each loop by itself.)
+diff --git a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+index a1398073ac..0c7114a573 100644
+--- a/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTEscapeAnalysis.cpp
+@@ -1124,6 +1124,9 @@ void setSourcesForEscapeReport(const UncheckedKeyHashMap<UnlinkedCodeBlock*, Sou
+ // What the report counts as an allocation: what kindOfAllocation() says, and what else makes a cell every time it runs.
+ static ASCIILiteral reportedKindOf(const Node* node)
+ {
++    // (Not an allocation: what narrowLoopBounds() checks ahead of a loop. Counted, it says how often such a loop is entered.)
++    if (node->kind == NodeKind::Narrow && node->isBoundOfLoop)
++        return "loop-bound"_s;
+     if (auto kind = kindOfAllocation(node))
+         return nameOf(*kind);
+     if (node->kind != NodeKind::Bytecode)
+@@ -1175,7 +1178,7 @@ static String describeCode(Graph* graph)
+ // The line of text that the allocation is on (where its expression ends), as much of it as fits in 160 characters.
+ static String textAt(const Node* node)
+ {
+-    if (!s_sourcesForReport || !node->instruction)
++    if (!s_sourcesForReport || (!node->instruction && !node->isBoundOfLoop))
+         return emptyString();
+     auto it = s_sourcesForReport->find(node->graph->codeBlock());
+     UnlinkedCodeBlock* code = node->graph->codeBlock();
+@@ -1210,7 +1213,7 @@ static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
+             ASCIILiteral kind = reportedKindOf(node);
+             if (kind.isNull())
+                 continue;
+-            ASCIILiteral status = node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
++            ASCIILiteral status = node->isBoundOfLoop ? "loop-bound"_s : node->isElided ? "elided"_s : node->isPromoted ? "promoted"_s : "made"_s;
+             // (One that is elided or promoted is numbered too: counted, it says how many the compiler does without.)
+             uint32_t site = ++s_numberOfSites;
+             node->allocationSite = site;
+@@ -1230,7 +1233,7 @@ static void reportAllocations(Graph& graph, const EscapeAnalysis& analysis)
+                     notReckonedWith.append(name);
+                 }
+             }
+-            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', opcodeNames[node->opcode], '\t',
++            lines.append("site\t"_s, site, '\t', status, '\t', kind, '\t', node->kind == NodeKind::Bytecode ? opcodeNames[node->opcode] : "Narrow"_s, '\t',
+                 node->escape == Escape::NotAnalyzed ? "-"_s : nameOf(node->escape), '\t', reasons.isEmpty() ? String("-"_s) : reasons.toString(), '\t',
+                 block->isGeneric ? "generic"_s : block->isInLoop ? "loop"_s : "-"_s, '\t', node->numberOfLiteralProperties, '\t',
+                 describeCode(node->graph), '\t', node->bytecodeIndex.offset(), '\t', outer, '\t', textAt(node), '\t',
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index 6b37e7a0ec..4356da71f9 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -201,6 +201,9 @@ struct Node {
+     Node* guarded { nullptr }; // For a guard: the instruction it guards.
+     Node* target { nullptr }; // NodeKind::Narrow: the loop header phi that the value flows into.
+     bool checksNarrowedType { false }; // NodeKind::Narrow with narrowedTo: nothing has checked the type yet, so this node checks it and throws a TypeError on failure.
++    // NodeKind::Narrow in the pre-header of a split loop (narrowLoopBounds()): the value, which the loop does not change, is an
++    // int32 in the fast copy. The node checks that itself, and leaves for the generic copy if it is not.
++    bool isBoundOfLoop { false };
+     Type narrowedTo { TNone }; // NodeKind::Narrow with no target: the type that a GuardKind::Field established.
+     // GuardKind::Whole for an op_get_from_scope of a closure or module variable: what the variable is written with, which the guard
+     // checks the value is (in the fast copy, nothing but the initial value can be anything else). TNone: the guard checks nothing.
+@@ -799,6 +802,9 @@ bool parseBytecode(Graph&);
+ Type inferTypes(Graph&, Vector<const KnownFunction*>* calleesRead = nullptr, Vector<const KnownFunction*>* calleesWithWidenedInputs = nullptr);
+ void inferRanges(Graph&);
+ void optimizeLoops(Graph&);
++// Runs before type inference. In the fast copy of a split loop, what a counter is compared with and where it starts are int32s
++// (Node::isBoundOfLoop), if the loop does not change them. Options::useAOTLoopBoundNarrowing().
++void narrowLoopBounds(Graph&);
+ void simplify(Graph&);
+ void inlineCalls(Graph&, const CodeOfProgram&);
+ // What a read of a closure or module variable is taken for in the fast copy of a loop (Node::typeOfVariableRead): what code writes to
+diff --git a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+index 6868252002..fdd61e1816 100644
+--- a/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
++++ b/Source/JavaScriptCore/aot/AOTLoopOptimization.cpp
+@@ -40,6 +40,29 @@ public:
+         }
+     }
+ 
++    // Before types are known: what a loop's counter is compared with, and where it starts, as int32s in the fast copy.
++    //
++    //     const n = s.length;                  // the type of `s` is not known: `n` may be anything
++    //     for (let i = 0; i < n; i++) s.charCodeAt(i);
++    //
++    // `i < n` with an `n` that may be anything may run code (valueOf), so the loop optimizer leaves the loop alone, and `i` is a
++    // number that may go past 2^31, so `charCodeAt(i)` has no int32 to take. A check in the pre-header that `n` is an int32
++    // (leaving for the generic copy if not) makes `i < n` a compare of numbers and bounds `i`: the loop is then as fast as
++    // `i < s.length`. The same goes for where the counter starts (`let i = from`). Only for a counter that goes up or down by a
++    // constant and is compared with a value the loop does not change, which is what such a check is unlikely to fail for.
++    void narrowBounds()
++    {
++        computeDominators();
++        for (BasicBlock* preHeader : m_graph.m_rpo) {
++            if (!preHeader->isPreHeader || preHeader->isGeneric || preHeader->nodes.isEmpty())
++                continue;
++            Loop loop;
++            if (!findLoop(preHeader, loop))
++                continue;
++            narrowBoundsOf(loop);
++        }
++    }
++
+     // Loops that are kept whole. From the outside in, so that an array is looked at as seldom as will do.
+     void viewArrays()
+     {
+@@ -125,6 +148,157 @@ private:
+ 
+     void computeDominators() { m_graph.computeDominators(); }
+ 
++    static Node* withoutAliases(Node* node)
++    {
++        for (unsigned steps = 0; steps < 16 && (node->kind == NodeKind::Narrow || node->isBytecode(op_check_type) || node->isBytecode(op_check_tdz)); ++steps)
++            node = node->uses[0].node;
++        return node;
++    }
++
++    static bool isInt32Step(Node* node)
++    {
++        return node->isInt32Constant() && node->constant.asInt32() != std::numeric_limits<int32_t>::min();
++    }
++
++    // The phi of the loop's header that the value is, or is a constant step from: `i`, `i + 1`, `i - k`.
++    static Node* counterIn(const Loop& loop, Node* node)
++    {
++        node = withoutAliases(node);
++        if (node->kind == NodeKind::Phi)
++            return node->block == loop.header ? node : nullptr;
++        if (node->kind != NodeKind::Bytecode)
++            return nullptr;
++        switch (node->opcode) {
++        case op_inc:
++            return counterIn(loop, node->use(node->as<OpInc>().m_srcDst));
++        case op_dec:
++            return counterIn(loop, node->use(node->as<OpDec>().m_srcDst));
++        case op_add:
++        case op_sub: {
++            Node* lhs = node->opcode == op_add ? node->use(node->as<OpAdd>().m_lhs) : node->use(node->as<OpSub>().m_lhs);
++            Node* rhs = node->opcode == op_add ? node->use(node->as<OpAdd>().m_rhs) : node->use(node->as<OpSub>().m_rhs);
++            if (isInt32Step(withoutAliases(rhs)))
++                return counterIn(loop, lhs);
++            if (node->opcode == op_add && isInt32Step(withoutAliases(lhs)))
++                return counterIn(loop, rhs);
++            return nullptr;
++        }
++        default:
++            return nullptr;
++        }
++    }
++
++    // Whether what comes round the loop to the phi is the phi, or a constant step from it (perhaps on some ways round only).
++    static bool stepsByConstants(const Loop& loop, Node* phi)
++    {
++        for (unsigned i = 0; i < phi->uses.size(); ++i) {
++            if (!loop.body.get(loop.header->predecessors[i]->index))
++                continue;
++            Node* input = withoutAliases(phi->uses[i].node);
++            if (input == phi || counterIn(loop, input) == phi)
++                continue;
++            // One level of merging: `if (c) i++;`
++            if (input->kind == NodeKind::Phi && loop.body.get(input->block->index)) {
++                for (auto& use : input->uses) {
++                    Node* value = withoutAliases(use.node);
++                    if (value != phi && counterIn(loop, value) != phi)
++                        return false;
++                }
++                continue;
++            }
++            return false;
++        }
++        return true;
++    }
++
++    static bool isRelation(OpcodeID opcode)
++    {
++        switch (opcode) {
++        case op_jless:
++        case op_jlesseq:
++        case op_jgreater:
++        case op_jgreatereq:
++        case op_jnless:
++        case op_jnlesseq:
++        case op_jngreater:
++        case op_jngreatereq:
++        case op_less:
++        case op_lesseq:
++        case op_greater:
++        case op_greatereq:
++            return true;
++        default:
++            return false;
++        }
++    }
++
++    Node* narrowAhead(Loop& loop, Node* value)
++    {
++        Node* narrow = m_graph.addNode(NodeKind::Narrow);
++        // (Of the code the loop is in, for what is said about it.)
++        narrow->graph = loop.preHeader->graph;
++        narrow->isBoundOfLoop = true;
++        narrow->bytecodeIndex = BytecodeIndex(loop.preHeader->bytecodeBegin);
++        narrow->uses.append({ VirtualRegister(), value });
++        addToPreHeader(loop, narrow);
++        return narrow;
++    }
++
++    void narrowBoundsOf(Loop& loop)
++    {
++        // (The operands of a relation are its first two uses, in either order: lhs and rhs.)
++        UncheckedKeyHashMap<Node*, Node*> bounds; // What the loop does not change -> its narrowing.
++        Vector<Node*, 4> counters;
++        for (BasicBlock* block : loop.blocks) {
++            for (Node* node : block->nodes) {
++                if (node->kind != NodeKind::Bytecode || !isRelation(node->opcode) || node->uses.size() != 2)
++                    continue;
++                for (unsigned side = 0; side < 2; ++side) {
++                    Node* counter = counterIn(loop, node->uses[side].node);
++                    Node* other = withoutAliases(node->uses[1 - side].node);
++                    if (!counter || !stepsByConstants(loop, counter))
++                        continue;
++                    if (!counters.contains(counter))
++                        counters.append(counter);
++                    if (other->isConstant() || other->kind == NodeKind::ConstantCell || other->isBoundOfLoop || !isInvariant(loop, other) || bounds.contains(other))
++                        continue;
++                    bounds.add(other, narrowAhead(loop, other));
++                }
++            }
++        }
++        if (!bounds.isEmpty()) {
++            for (BasicBlock* block : loop.blocks) {
++                for (Node* phi : block->phis) {
++                    for (unsigned i = 0; i < phi->uses.size(); ++i) {
++                        // (What comes in from ahead of the loop is ahead of the check.)
++                        if (block == loop.header && !loop.body.get(block->predecessors[i]->index))
++                            continue;
++                        if (Node* narrow = bounds.get(phi->uses[i].node))
++                            phi->uses[i].node = narrow;
++                    }
++                }
++                for (Node* node : block->nodes) {
++                    for (auto& use : node->uses) {
++                        if (Node* narrow = bounds.get(use.node))
++                            use.node = narrow;
++                    }
++                }
++            }
++        }
++        // Where each counter starts.
++        for (Node* counter : counters) {
++            for (unsigned i = 0; i < counter->uses.size(); ++i) {
++                if (loop.header->predecessors[i] != loop.preHeader)
++                    continue;
++                Node* start = counter->uses[i].node;
++                Node* plain = withoutAliases(start);
++                if (plain->isConstant() || plain->isBoundOfLoop)
++                    continue;
++                counter->uses[i].node = narrowAhead(loop, start);
++            }
++        }
++    }
++
+     bool findLoop(BasicBlock* preHeader, Loop& loop)
+     {
+         loop.preHeader = preHeader;
+@@ -753,6 +927,13 @@ private:
+ 
+ } // anonymous namespace
+ 
++void narrowLoopBounds(Graph& graph)
++{
++    if (!Options::useAOTLoopBoundNarrowing() || !graph.hasGuards())
++        return;
++    LoopOptimizer(graph).narrowBounds();
++}
++
+ void optimizeLoops(Graph& graph)
+ {
+     LoopOptimizer optimizer(graph);
+diff --git a/Source/JavaScriptCore/aot/AOTLowerCore.cpp b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+index 4fb52752c5..76aa75695d 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerCore.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerCore.cpp
+@@ -1420,6 +1420,10 @@ void Lowering::lowerNode(Node* node)
+         emitGuard(node);
+         return;
+     case NodeKind::Narrow:
++        if (node->isBoundOfLoop) {
++            lowerCheckedNarrow(node);
++            return;
++        }
+         // The guard that the block ends in sees to these. Or, if it comes after one, has.
+         if (node->narrowedTo) {
+             Node* valueNode = node->uses[0].node;
+diff --git a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+index eadecef405..7b06c2b0d2 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerGuards.cpp
+@@ -130,39 +130,45 @@ void Lowering::exitUnlessOfType(LValue value, Type from, Type wanted)
+ void Lowering::guardReentry(BasicBlock* block)
+ {
+     for (Node* node : block->nodes) {
+-        if (node->kind != NodeKind::Narrow || !node->useCount)
++        if (node->kind != NodeKind::Narrow || !node->useCount || node->isBoundOfLoop)
+             continue;
+-        Node* value = node->uses[0].node;
+-        if (!isSubtype(value->type, node->type))
+-            exitUnlessOfType(lowJSValue(value), value->type, node->type);
+-
+-        if (!node->isInteger() || (value->isInteger() && value->range.min >= node->range.min && value->range.max <= node->range.max)) {
+-            node->lowered = convert(lowRaw(value), value->rep(), node->type, node->rep());
+-            if (node->rep() != Rep::JSValue)
+-                node->loweredAsJSValue = value->rep() == Rep::JSValue ? lowRaw(value) : value->loweredAsJSValue;
+-            continue;
+-        }
+-        // It has to be an integer, and no bigger than the loop's own get.
+-        LValue integer;
+-        if (value->isInteger())
+-            integer = lowInt64(value);
+-        else if (value->rep() == Rep::Double) {
+-            LValue number = lowRaw(value);
+-            integer = m_out.doubleToInt64(number);
+-            exitUnless(m_out.doubleEqual(m_out.intToDouble(integer), number));
+-            exitUnless(m_out.bitOr(m_out.notZero64(integer), m_out.isZero64(m_out.bitCast(number, Int64))));
+-        } else {
+-            LValue jsValue = lowRaw(value);
+-            exitUnless(isInt32(jsValue));
+-            integer = m_out.signExt32To64(unboxInt32(jsValue));
+-        }
+-        // Numbers, whatever they look like (see compile()).
+-        m_graph.wideIntegerConstants.add(node->range.min);
+-        m_graph.wideIntegerConstants.add(node->range.max);
+-        exitUnless(m_out.greaterThanOrEqual(integer, m_out.constInt64(node->range.min)));
+-        exitUnless(m_out.lessThanOrEqual(integer, m_out.constInt64(node->range.max)));
+-        node->lowered = convert(integer, Rep::Int64, node->type, node->rep());
++        lowerCheckedNarrow(node);
++    }
++}
++
++// The narrowing node's value is its input, if that has the type and is in the range the node claims; otherwise this leaves (m_exit).
++void Lowering::lowerCheckedNarrow(Node* node)
++{
++    Node* value = node->uses[0].node;
++    if (!isSubtype(value->type, node->type))
++        exitUnlessOfType(lowJSValue(value), value->type, node->type);
++
++    if (!node->isInteger() || (value->isInteger() && value->range.min >= node->range.min && value->range.max <= node->range.max)) {
++        node->lowered = convert(lowRaw(value), value->rep(), node->type, node->rep());
++        if (node->rep() != Rep::JSValue)
++            node->loweredAsJSValue = value->rep() == Rep::JSValue ? lowRaw(value) : value->loweredAsJSValue;
++        return;
++    }
++    // It has to be an integer, and no bigger than the loop's own get.
++    LValue integer;
++    if (value->isInteger())
++        integer = lowInt64(value);
++    else if (value->rep() == Rep::Double) {
++        LValue number = lowRaw(value);
++        integer = m_out.doubleToInt64(number);
++        exitUnless(m_out.doubleEqual(m_out.intToDouble(integer), number));
++        exitUnless(m_out.bitOr(m_out.notZero64(integer), m_out.isZero64(m_out.bitCast(number, Int64))));
++    } else {
++        LValue jsValue = lowRaw(value);
++        exitUnless(isInt32(jsValue));
++        integer = m_out.signExt32To64(unboxInt32(jsValue));
+     }
++    // Numbers, whatever they look like (see compile()).
++    m_graph.wideIntegerConstants.add(node->range.min);
++    m_graph.wideIntegerConstants.add(node->range.max);
++    exitUnless(m_out.greaterThanOrEqual(integer, m_out.constInt64(node->range.min)));
++    exitUnless(m_out.lessThanOrEqual(integer, m_out.constInt64(node->range.max)));
++    node->lowered = convert(integer, Rep::Int64, node->type, node->rep());
+ }
+ 
+ unsigned Lowering::slotOfPropertyGuard(Node* guard)
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 1ab53894cf..492aab5173 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -45,6 +45,7 @@ private:
+     void lowerBlock(BasicBlock*);
+     void lowerNode(Node*);
+     void countAllocation(Node*); // Options::aotCountAllocations()
++    void lowerCheckedNarrow(Node*);
+     void lowerBytecode(Node*);
+     void lowerTerminalOrFallThrough(BasicBlock*, Node* terminal);
+     template<typename Conditional, typename IsUndefinedOrNull, typename EqualsNull>
+diff --git a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+index 2f83c674c4..6b75fc6a7b 100644
+--- a/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
++++ b/Source/JavaScriptCore/aot/AOTRangeAnalysis.cpp
+@@ -245,6 +245,16 @@ private:
+             return byType(node);
+         }
+         case NodeKind::Narrow: {
++            if (node->isBoundOfLoop) {
++                // It passed a check that it is an int32.
++                Range range = node->uses[0].node->range;
++                Range int32 = Range::of(INT32_MIN, INT32_MAX);
++                if (range.isNone() || !range.isKnown())
++                    return range.isNone() ? range : int32;
++                if (range.max < INT32_MIN || range.min > INT32_MAX)
++                    return Range::none();
++                return Range::of(std::max<int64_t>(range.min, INT32_MIN), std::min<int64_t>(range.max, INT32_MAX));
++            }
+             // The test sees to it that it is within what the loop's own values are within.
+             if (!m_reentering && node->target)
+                 return Range::none();
+diff --git a/Source/JavaScriptCore/aot/AOTTypeInference.cpp b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+index 98879bfe5e..07efcf16cd 100644
+--- a/Source/JavaScriptCore/aot/AOTTypeInference.cpp
++++ b/Source/JavaScriptCore/aot/AOTTypeInference.cpp
+@@ -646,6 +646,8 @@ private:
+         case NodeKind::Guard:
+             return TNone;
+         case NodeKind::Narrow:
++            if (node->isBoundOfLoop)
++                return node->uses[0].node->type & TInt32;
+             if (node->narrowedTo)
+                 return node->uses[0].node->type & node->narrowedTo;
+             return node->target ? node->uses[0].node->type & node->target->type : node->uses[0].node->type;
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 22c5780565..1437394be8 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -181,6 +181,7 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, validateAOTInferredTypes, false, Normal, "For testing the AOT compiler. Compiled code checks every value whose type was inferred rather than checked, and crashes if the type is wrong."_s) \
+     v(Bool, logAOTTypeInference, false, Normal, "After whole-program type inference, logs the result for each function and variable and what contributed to it. Lines start with \"AOT inference:\"."_s) \
+     v(Bool, useAOTIntegerRemainderOfNumbers, true, Normal, "`a % b` of numbers that are not proven integers: an integer remainder when both are int32s (the one not negative, the other positive), fmod otherwise."_s) \
++    v(Bool, useAOTLoopBoundNarrowing, true, Normal, "In the fast copy of a loop whose counter goes up or down by a constant and is compared with a value that the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`), that value, and where the counter starts, are taken for int32s behind a check in the loop's pre-header (which leaves for the generic copy): the counter is then an int32 too."_s) \
+     v(Bool, useAOTVariableNarrowing, true, Normal, "In the fast copy of a loop, a read of a closure or module variable is taken for what the program writes to it, behind a check (which leaves for the generic copy), rather than for that or the undefined or hole it starts as: `i < N` with a module constant N is then a compare of numbers."_s) \
+     v(Unsigned, maximumAOTMethodCandidates, 6, Normal, "In the fast copy of a loop, a method call whose name the program gives to up to this many functions is made part of the loop with a check for each, in turn; one that is none of them leaves for the generic copy, which makes the call. 1: only names given to one function (useAOTMethodInliningByName)."_s) \
+     v(Unsigned, maximumAOTMethodCandidatesBytecodeCost, 160, Normal, "The most bytecode the functions taken for one method call may have between them (maximumAOTMethodCandidates)."_s) \
+-- 
+2.53.0
+
+
