@@ -1,0 +1,27 @@
+{"build": "1.4.1", "lines": 1000, "end_echo_ms": 1.4381665096152574, "end_cpu_ms": 1.338812500000003, "end_minstr": 11.591946, "arrow_cpu_ms": 44.47962499999994, "mid_echo_ms": 1.4673334953840822, "mid_cpu_ms": 1.3684166666666897, "mid_minstr": 11.3331385}
+{"build": "candidate-ts", "lines": 1000, "end_echo_ms": 0.5677709705196321, "end_cpu_ms": 0.5501458333333318, "end_minstr": 1.4797255, "arrow_cpu_ms": 0.7293750000000045, "mid_echo_ms": 0.7523335225414485, "mid_cpu_ms": 0.5723749999999939, "mid_minstr": 1.281403}
+{"build": "candidate-ts", "lines": 1000, "end_echo_ms": 0.9796874946914613, "end_cpu_ms": 0.7297499999999957, "end_minstr": 1.496185, "arrow_cpu_ms": 0.7402291666666514, "mid_echo_ms": 1.184521010145545, "mid_cpu_ms": 0.7294583333333406, "mid_minstr": 1.4771364999999999}
+{"build": "1.4.1", "lines": 1000, "end_echo_ms": 0.9408335026819259, "end_cpu_ms": 0.9496249999999975, "end_minstr": 11.53285, "arrow_cpu_ms": 2.926083333333395, "mid_echo_ms": 0.9103544871322811, "mid_cpu_ms": 0.8946250000001328, "mid_minstr": 11.306477000000001}
+{"build": "1.4.1", "lines": 1000, "end_echo_ms": 0.7283544982783496, "end_cpu_ms": 0.7316874999999996, "end_minstr": 11.537194, "arrow_cpu_ms": 1.9922916666666879, "mid_echo_ms": 0.7833339914213866, "mid_cpu_ms": 0.7915416666666601, "mid_minstr": 11.272464}
+{"build": "candidate-ts", "lines": 1000, "end_echo_ms": 0.32464551622979343, "end_cpu_ms": 0.3572708333333452, "end_minstr": 1.4338435, "arrow_cpu_ms": 0.45431250000001455, "mid_echo_ms": 0.5607915227301419, "mid_cpu_ms": 0.5161041666666506, "mid_minstr": 1.24128}
+{"build": "candidate-ts", "lines": 1000, "end_echo_ms": 0.31570851569995284, "end_cpu_ms": 0.34614583333333115, "end_minstr": 1.390838, "arrow_cpu_ms": 0.7071666666666658, "mid_echo_ms": 0.642437458736822, "mid_cpu_ms": 0.577312500000005, "mid_minstr": 1.29654}
+Traceback (most recent call last):
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/editor_keys.py", line 79, in run
+    tty.send(b"\x1b[A")
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/harness.py", line 471, in send
+    os.write(self.fd, data)
+OSError: [Errno 5] Input/output error
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/editor_keys.py", line 132, in <module>
+    main()
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/editor_keys.py", line 116, in main
+    row = run(build, lines, a.keys, a.cols, a.rows, a.cpus)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/editor_keys.py", line 96, in run
+    tty.send(b"\x03\x03")
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/harness.py", line 471, in send
+    os.write(self.fd, data)
+OSError: [Errno 5] Input/output error

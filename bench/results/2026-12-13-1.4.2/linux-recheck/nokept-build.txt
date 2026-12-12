@@ -1,0 +1,7 @@
+1
+1
+[1;36m==>[0m Pi 1.10.0, ahead of time: JIT off, CPU native, bytecode left out -> /home/contactus_opensec_in/w142-final/out/nokept
+[6.599s]  bundle  2433 modules
+ [193ms] compile  /home/contactus_opensec_in/w142-final/out/nokept/pi
+[1;36m==>[0m done: /home/contactus_opensec_in/w142-final/out/nokept/pi (239M, Pi 1.10.0 (Pi-Bolt 1.4.1, linux-x64, JIT off))
+0

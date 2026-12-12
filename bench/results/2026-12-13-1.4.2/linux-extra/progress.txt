@@ -1,0 +1,38 @@
+=== 2026-12-12 02:41:19 load 4.68 6.30 6.20 editor keys, 1,000 and 3,000 lines, round 0
+=== 2026-12-12 02:42:09 load 4.49 6.07 6.13 editor keys, 1,000 and 3,000 lines, round 1
+=== 2026-12-12 02:42:58 load 4.28 5.74 6.01 editor keys, 1,000 and 3,000 lines, round 2
+=== 2026-12-12 02:43:48 load 3.51 5.29 5.84 editor keys, 1,000 and 3,000 lines, round 3
+=== 2026-12-12 02:44:37 load 3.43 5.02 5.72 editor keys, 1,000 and 3,000 lines, round 4
+=== 2026-12-12 02:45:27 load 3.02 4.66 5.56 editor keys, 1,000 and 3,000 lines, round 5
+=== 2026-12-12 02:46:17 load 3.07 4.40 5.42 quit, new session and 2,292 entries, round 0
+=== 2026-12-12 02:46:24 load 6.02 5.00 5.61 quit, new session and 2,292 entries, round 1
+=== 2026-12-12 02:46:31 load 8.42 5.51 5.77 quit, new session and 2,292 entries, round 2
+=== 2026-12-12 02:46:38 load 7.74 5.46 5.75 quit, new session and 2,292 entries, round 3
+=== 2026-12-12 02:46:44 load 7.60 5.47 5.75 quit, new session and 2,292 entries, round 4
+=== 2026-12-12 02:46:51 load 7.31 5.44 5.74 quit, new session and 2,292 entries, round 5
+=== 2026-12-12 02:46:58 load 11.49 6.40 6.05 quit, new session and 2,292 entries, round 6
+=== 2026-12-12 02:47:05 load 13.61 6.93 6.22 quit, new session and 2,292 entries, round 7
+=== 2026-12-12 02:47:13 load 16.90 7.85 6.53 quit, new session and 2,292 entries, round 8
+=== 2026-12-12 02:47:19 load 15.87 7.79 6.52 quit, new session and 2,292 entries, round 9
+=== 2026-12-12 02:47:25 load 14.92 7.72 6.50 quit, new session and 2,292 entries, round 10
+=== 2026-12-12 02:47:32 load 13.32 7.62 6.48 quit, new session and 2,292 entries, round 11
+=== 2026-12-12 02:47:38 load 12.49 7.54 6.46 turn cost at 10, 1,000, 4,000 turns
+=== 2026-12-12 03:01:07 load 3.26 5.53 6.66 long session, 100 prompts, 6 rounds
+=== 2026-12-12 03:10:04 load 9.94 11.11 9.27 search corpus pibolt warm, order 0
+=== 2026-12-12 03:11:21 load 7.80 10.10 9.05 search corpus pibolt cold, order 0
+=== 2026-12-12 03:12:52 load 6.45 8.99 8.75 search corpus pibolt fresh process, order 0
+=== 2026-12-12 03:15:16 load 9.87 10.30 9.31 search corpus pibolt warm, order 1
+=== 2026-12-12 03:16:42 load 12.41 11.55 9.87 search corpus pibolt cold, order 1
+=== 2026-12-12 03:18:11 load 6.33 9.78 9.39 search corpus pibolt fresh process, order 1
+=== 2026-12-12 03:20:31 load 5.52 7.96 8.76 search corpus linux warm, order 0
+=== 2026-12-12 03:20:56 load 13.51 9.69 9.31 search corpus linux cold, order 0
+=== 2026-12-12 03:21:33 load 10.35 9.35 9.21 search corpus linux fresh process, order 0
+=== 2026-12-12 03:22:17 load 10.33 9.36 9.21 search corpus linux warm, order 1
+=== 2026-12-12 03:22:46 load 19.60 11.62 9.96 search corpus linux cold, order 1
+=== 2026-12-12 03:23:22 load 13.69 11.11 9.86 search corpus linux fresh process, order 1
+=== 2026-12-12 03:24:06 load 12.08 10.97 9.87 search corpus fd warm, order 0
+=== 2026-12-12 03:24:07 load 11.68 10.90 9.85 search corpus fd warm, order 1
+=== 2026-12-12 03:24:08 load 11.68 10.90 9.85 search corpus fd warm, order 2
+=== 2026-12-12 03:24:09 load 11.68 10.90 9.85 search memory, kernel tree (26 calls x 3)
+=== 2026-12-12 03:33:40 load 3.87 6.11 8.13 search memory, Pi-Bolt repository (83 calls)
+=== 2026-12-12 03:43:38 load 10.72 6.27 6.81 done

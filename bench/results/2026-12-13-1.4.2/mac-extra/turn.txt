@@ -1,0 +1,32 @@
+1.4.1    rpc           10 turns    0.1 MB: cpu   18.07 ms/turn     26.62 M instr/turn  sys   5.13 ms/turn
+candidate-ts rpc           10 turns    0.1 MB: cpu   16.63 ms/turn     26.11 M instr/turn  sys   4.91 ms/turn
+1.4.1    fullscreen    10 turns    0.1 MB: cpu   23.29 ms/turn     36.78 M instr/turn  sys   5.38 ms/turn  frames 112  quit 8.7 ms cpu
+candidate-ts fullscreen    10 turns    0.1 MB: cpu   27.92 ms/turn     36.84 M instr/turn  sys   5.86 ms/turn  frames 108  quit 8.5 ms cpu
+1.4.1    rpc         1000 turns    8.8 MB: cpu   23.25 ms/turn     50.18 M instr/turn  sys   7.22 ms/turn
+candidate-ts rpc         1000 turns    8.8 MB: cpu   21.12 ms/turn     47.07 M instr/turn  sys   6.83 ms/turn
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   28.66 ms/turn     64.43 M instr/turn  sys   7.25 ms/turn  frames 112  quit 70.3 ms cpu
+candidate-ts fullscreen  1000 turns    8.8 MB: cpu   24.23 ms/turn     55.72 M instr/turn  sys   6.12 ms/turn  frames 110  quit 62.6 ms cpu
+1.4.1    rpc         4000 turns   35.3 MB: cpu   43.35 ms/turn    130.59 M instr/turn  sys  15.47 ms/turn
+candidate-ts rpc         4000 turns   35.3 MB: cpu   34.97 ms/turn    111.38 M instr/turn  sys  13.39 ms/turn
+1.4.1    fullscreen  4000 turns   35.3 MB: cpu   40.45 ms/turn    140.35 M instr/turn  sys  13.32 ms/turn  frames 118  quit 165.3 ms cpu
+candidate-ts fullscreen  4000 turns   35.3 MB: cpu   51.79 ms/turn    128.02 M instr/turn  sys  16.06 ms/turn  frames 134  quit 271.2 ms cpu
+candidate-ts rpc           10 turns    0.1 MB: cpu   15.38 ms/turn     25.68 M instr/turn  sys   4.55 ms/turn
+1.4.1    rpc           10 turns    0.1 MB: cpu   17.35 ms/turn     26.73 M instr/turn  sys   5.47 ms/turn
+candidate-ts fullscreen    10 turns    0.1 MB: cpu   17.53 ms/turn     36.21 M instr/turn  sys   3.76 ms/turn  frames 105  quit 10.3 ms cpu
+1.4.1    fullscreen    10 turns    0.1 MB: cpu   22.69 ms/turn     36.08 M instr/turn  sys   4.74 ms/turn  frames 107  quit 8.9 ms cpu
+candidate-ts rpc         1000 turns    8.8 MB: cpu   20.28 ms/turn     47.37 M instr/turn  sys   6.82 ms/turn
+1.4.1    rpc         1000 turns    8.8 MB: cpu   21.64 ms/turn     50.87 M instr/turn  sys   7.23 ms/turn
+candidate-ts fullscreen  1000 turns    8.8 MB: cpu   40.69 ms/turn     72.77 M instr/turn  sys  13.18 ms/turn  frames 116  quit 78.3 ms cpu
+1.4.1    fullscreen  1000 turns    8.8 MB: cpu   40.04 ms/turn     68.55 M instr/turn  sys  10.55 ms/turn  frames 127  quit 88.1 ms cpu
+candidate-ts rpc         4000 turns   35.3 MB: cpu   41.18 ms/turn    124.14 M instr/turn  sys  16.37 ms/turn
+1.4.1    rpc         4000 turns   35.3 MB: cpu   44.53 ms/turn    130.22 M instr/turn  sys  15.72 ms/turn
+candidate-ts fullscreen  4000 turns   35.3 MB: cpu   44.01 ms/turn    125.24 M instr/turn  sys  15.10 ms/turn  frames 128  quit 307.3 ms cpu
+Traceback (most recent call last):
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/turn_cost.py", line 366, in <module>
+    main()
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/turn_cost.py", line 338, in main
+    rows = run_tui(build, session, prior, home, cwd, a, mode, prof)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/kushalkhemka/Downloads/Pi-Bolt/w142/rel/bench/turn_cost.py", line 272, in run_tui
+    raise RuntimeError(f"{build.name}: no answer to prompt {i} ({mode})")
+RuntimeError: 1.4.1: no answer to prompt 5 (fullscreen)

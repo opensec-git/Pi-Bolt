@@ -1,0 +1,12 @@
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.857653472222221, "wall_ms_per_prompt": 10.891634716729945, "private_mib": 48.2, "round": 0}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.627881944444444, "wall_ms_per_prompt": 8.080161800414013, "private_mib": 43.5, "round": 0}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.181464583333333, "wall_ms_per_prompt": 9.384208332630806, "private_mib": 42.6, "round": 1}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 5.085936805555556, "wall_ms_per_prompt": 10.693884033632154, "private_mib": 48.3, "round": 1}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.9628430555555543, "wall_ms_per_prompt": 8.61485138302669, "private_mib": 43.0, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.8763625, "wall_ms_per_prompt": 7.965374999912456, "private_mib": 47.6, "round": 0}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7077979166666664, "wall_ms_per_prompt": 7.690343749709427, "private_mib": 51.4, "round": 1}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.5802104166666675, "wall_ms_per_prompt": 11.31481875005799, "private_mib": 45.8, "round": 1}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 5.477356944444444, "wall_ms_per_prompt": 12.534458332811482, "private_mib": 47.9, "round": 0}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 4.213370833333333, "wall_ms_per_prompt": 10.170372917006413, "private_mib": 41.5, "round": 0}
+{"build": "candidate-ts", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.7044868055555553, "wall_ms_per_prompt": 8.858623600099236, "private_mib": 44.0, "round": 1}
+{"build": "1.4.1", "prompts": 60, "prior_messages": 6000, "cpu_ms_per_prompt": 3.9067972222222216, "wall_ms_per_prompt": 8.086092366526524, "private_mib": 48.2, "round": 1}

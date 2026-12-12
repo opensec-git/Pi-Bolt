@@ -1,0 +1,36 @@
+{'build': '1.4.1', 'cpu_ms_per_s': 0.262, 'own_mb': [20.7, 18.0], 'threads': {}, 'instr_m_per_s': 1.108, 'wakeups_per_s': 0.9}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.514, 'own_mb': [20.9, 18.3], 'threads': {}, 'instr_m_per_s': 1.985, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.372, 'own_mb': [20.8, 18.1], 'threads': {}, 'instr_m_per_s': 1.474, 'wakeups_per_s': 1.1}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.514, 'own_mb': [20.9, 18.1], 'threads': {}, 'instr_m_per_s': 2.139, 'wakeups_per_s': 0.9}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.568, 'own_mb': [20.7, 18.1], 'threads': {}, 'instr_m_per_s': 1.838, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.579, 'own_mb': [20.9, 18.2], 'threads': {}, 'instr_m_per_s': 1.876, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.514, 'own_mb': [21.0, 18.3], 'threads': {}, 'instr_m_per_s': 1.924, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.486, 'own_mb': [20.6, 18.2], 'threads': {}, 'instr_m_per_s': 1.688, 'wakeups_per_s': 1.0}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.500         18.1
+candidate-ts               0.514         18.2
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.261, 'own_mb': [21.0, 18.1], 'threads': {}, 'instr_m_per_s': 1.286, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.315, 'own_mb': [21.0, 18.1], 'threads': {}, 'instr_m_per_s': 1.183, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.377, 'own_mb': [20.8, 18.2], 'threads': {}, 'instr_m_per_s': 1.309, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.547, 'own_mb': [20.8, 18.1], 'threads': {}, 'instr_m_per_s': 1.539, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.357, 'own_mb': [20.7, 18.0], 'threads': {}, 'instr_m_per_s': 1.291, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.309, 'own_mb': [21.0, 18.0], 'threads': {}, 'instr_m_per_s': 1.356, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.367, 'own_mb': [21.0, 18.2], 'threads': {}, 'instr_m_per_s': 1.312, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.329, 'own_mb': [20.8, 18.1], 'threads': {}, 'instr_m_per_s': 1.195, 'wakeups_per_s': 1.0}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+candidate-ts               0.343         18.1
+1.4.1                      0.341         18.1
+{'build': '1.4.1', 'cpu_ms_per_s': 0.671, 'own_mb': [20.9, 18.0], 'threads': {}, 'instr_m_per_s': 2.197, 'wakeups_per_s': 0.8}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 1.336, 'own_mb': [21.0, 18.3], 'threads': {}, 'instr_m_per_s': 3.077, 'wakeups_per_s': 1.0}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.354, 'own_mb': [21.1, 18.1], 'threads': {}, 'instr_m_per_s': 1.188, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.668, 'own_mb': [20.9, 18.3], 'threads': {}, 'instr_m_per_s': 1.67, 'wakeups_per_s': 1.1}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.405, 'own_mb': [20.7, 18.3], 'threads': {}, 'instr_m_per_s': 1.289, 'wakeups_per_s': 1.1}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.703, 'own_mb': [21.0, 18.3], 'threads': {}, 'instr_m_per_s': 1.881, 'wakeups_per_s': 1.1}
+{'build': 'candidate-ts', 'cpu_ms_per_s': 0.357, 'own_mb': [20.7, 18.1], 'threads': {}, 'instr_m_per_s': 1.264, 'wakeups_per_s': 1.0}
+{'build': '1.4.1', 'cpu_ms_per_s': 0.859, 'own_mb': [20.8, 18.3], 'threads': {}, 'instr_m_per_s': 2.035, 'wakeups_per_s': 1.4}
+
+build                 idle CPU ms/s (median)   own MB at end (median)
+1.4.1                      0.669         18.3
+candidate-ts               0.530         18.2

@@ -1,0 +1,18 @@
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+1.4.1                 60000      60000     66.0     1.58         2%      30    2505     3239           1.29
+candidate-ts          60000      60000     62.2     1.88         3%      28    2505     3252           1.30
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+candidate-ts          60000      60000     61.7     1.88         3%      30    2505     3193           1.27
+1.4.1                 60000      60000     66.1     1.53         2%      30    2505     3276           1.31
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+1.4.1                 60000      60000     65.5     1.75         3%      30    2505     3194           1.28
+candidate-ts          60000      60000     62.6     1.86         3%      26    2505     3226           1.29
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+candidate-ts          60000      60000     63.9     1.67         3%      29    2505     3179           1.27
+1.4.1                 60000      60000     67.0     1.69         3%      26    2505     3276           1.31
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+1.4.1                 60000      60000     66.9     1.63         2%      30    2505     3209           1.28
+candidate-ts          60000      60000     68.4     1.74         3%      31    2505     3216           1.28
+build                answer characters   wall s    cpu s  of a core  own MB  frames  M instr  M instr/frame
+candidate-ts          60000      60000     68.2     1.11         2%      30    2505     3210           1.28
+1.4.1                 60000      60000     65.4     1.08         2%      29    2505     3238           1.29

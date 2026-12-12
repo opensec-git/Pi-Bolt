@@ -1,0 +1,30 @@
+date: 2026-12-12T11:38:32Z
+host: Darwin 27.2.0 arm64
+cpu: Apple M5, 10 cores, 16 GB
+power: AC Power
+load: 4.82 2.80 2.71
+build 1.4.1: /private/tmp/claude-501/fb/ssd/141/pi-bolt-darwin-arm64/pi
+  version: 1.9.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: d8a3cfa5ef7167095368ec8db726c9501b9033e99fe820a370a91c413e9504ac
+  sha256 pi-bin: 59bbe7c65418e12ce9ba533efd9a78e6c5bfe37146feb282b7210c54a1e506f9
+build candidate-ts: /private/tmp/claude-501/fb/ssd/out/cand2/pi
+  version: 1.10.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: 726302beb241723a8b3e523ffb3171707fc1d3db8ccd8e63ff7a3f1c69bfa6d1
+  sha256 pi-bin: ecdf16ed62f72fc384a5d73e97f2e802369a00412fcab8df01fa1d51e3b25ed6
+steps: startup modes session restored idle grep bigtree
+grep tree: /private/tmp/claude-501/fb/ssd/trees/grep, 4150 files
+big tree: /private/tmp/claude-501/fb/ssd/trees/big, 38391 files
+date: 2026-12-12T11:49:26Z
+host: Darwin 27.2.0 arm64
+cpu: Apple M5, 10 cores, 16 GB
+power: AC Power
+load: 33.00 28.43 15.32
+build 1.4.1: /private/tmp/claude-501/fb/ssd/141/pi-bolt-darwin-arm64/pi
+  version: 1.9.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: d8a3cfa5ef7167095368ec8db726c9501b9033e99fe820a370a91c413e9504ac
+  sha256 pi-bin: 59bbe7c65418e12ce9ba533efd9a78e6c5bfe37146feb282b7210c54a1e506f9
+build candidate-ts: /private/tmp/claude-501/fb/ssd/out/cand2/pi
+  version: 1.10.0 (Pi-Bolt 1.4.1, darwin-arm64, JIT off)
+  sha256 pi: 726302beb241723a8b3e523ffb3171707fc1d3db8ccd8e63ff7a3f1c69bfa6d1
+  sha256 pi-bin: ecdf16ed62f72fc384a5d73e97f2e802369a00412fcab8df01fa1d51e3b25ed6
+steps: codemode standard

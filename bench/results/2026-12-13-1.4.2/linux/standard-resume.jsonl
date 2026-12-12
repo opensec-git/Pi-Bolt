@@ -1,0 +1,12 @@
+{"build": "1.4.1", "round": 1, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.2, "cpu_at_first_ms": 49.9, "cpu_settled_ms": 64.2, "own_mb": 26.7, "bytes": 9924}}
+{"build": "candidate", "round": 1, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 44.6, "cpu_at_first_ms": 50.0, "cpu_settled_ms": 63.6, "own_mb": 25.0, "bytes": 9924}}
+{"build": "candidate", "round": 2, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.6, "cpu_at_first_ms": 48.5, "cpu_settled_ms": 61.7, "own_mb": 25.3, "bytes": 9924}}
+{"build": "1.4.1", "round": 2, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.6, "cpu_at_first_ms": 48.2, "cpu_settled_ms": 62.1, "own_mb": 26.6, "bytes": 9924}}
+{"build": "1.4.1", "round": 3, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 44.1, "cpu_at_first_ms": 48.3, "cpu_settled_ms": 62.4, "own_mb": 26.3, "bytes": 9924}}
+{"build": "candidate", "round": 3, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.0, "cpu_at_first_ms": 48.2, "cpu_settled_ms": 60.8, "own_mb": 25.0, "bytes": 9924}}
+{"build": "candidate", "round": 4, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 41.8, "cpu_at_first_ms": 48.1, "cpu_settled_ms": 60.3, "own_mb": 25.2, "bytes": 9924}}
+{"build": "1.4.1", "round": 4, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.2, "cpu_at_first_ms": 46.0, "cpu_settled_ms": 60.8, "own_mb": 26.2, "bytes": 9924}}
+{"build": "1.4.1", "round": 5, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 41.9, "cpu_at_first_ms": 47.5, "cpu_settled_ms": 62.0, "own_mb": 26.5, "bytes": 9924}}
+{"build": "candidate", "round": 5, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.4, "cpu_at_first_ms": 49.1, "cpu_settled_ms": 61.9, "own_mb": 24.8, "bytes": 9924}}
+{"build": "candidate", "round": 6, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.3, "cpu_at_first_ms": 46.6, "cpu_settled_ms": 59.8, "own_mb": 24.9, "bytes": 9924}}
+{"build": "1.4.1", "round": 6, "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.8, "cpu_at_first_ms": 49.4, "cpu_settled_ms": 62.8, "own_mb": 26.3, "bytes": 9924}}
