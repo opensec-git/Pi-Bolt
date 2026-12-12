@@ -29,8 +29,11 @@ const CHUNKS_PER_WORKER = 4;
 /** Chunks sent to a worker ahead of its results. */
 const IN_FLIGHT_PER_WORKER = 2;
 
-/** How long the workers are kept without a search. */
-const IDLE_MS = 30_000;
+/**
+ * How long the workers are kept without a search. A worker's thread and memory take a few seconds to go after it is ended;
+ * at 30 s they were still there 35 s after a search (kernel corpus: 16 more threads, 30 MiB more than 1.4.1).
+ */
+const IDLE_MS = 15_000;
 
 /** Jobs that can be cancelled at once (searches running side by side): a job's slot is `job % CANCEL_SLOTS`. */
 const CANCEL_SLOTS = 64;

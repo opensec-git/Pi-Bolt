@@ -861,7 +861,7 @@ const KEPT_ENTRY_BYTES = 120;
 const MAX_KEPT_BYTES = 48 * 1024 * 1024;
 /** How many walks are kept. */
 const MAX_KEPT_WALKS = 4;
-/** Kept walks are let go after this long without a search (the search workers end then too: search-pool.ts). */
+/** Kept walks are let go after this long without a search (the search workers end sooner: search-pool.ts). */
 const KEPT_WALK_IDLE_MS = 30_000;
 /**
  * A folder changed less than this before a walk started is taken as changed after it: file timestamps can be coarser than
