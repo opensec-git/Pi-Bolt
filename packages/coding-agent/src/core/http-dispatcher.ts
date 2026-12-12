@@ -187,20 +187,79 @@ export function createBunIdleTimeoutFetch(
 	return idleTimeoutFetch as typeof globalThis.fetch;
 }
 
+/** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
+const CONNECTION_CLOSED_CODES: ReadonlySet<unknown> = new Set(["ECONNRESET", "EPIPE"]);
+
+/** `scheme://host:port` of a request: the connections Bun keeps for reuse are per origin. */
+function originOf(input: Parameters<typeof globalThis.fetch>[0]): string {
+	const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+	const pathStart = url.indexOf("/", url.indexOf("//") + 2);
+	return pathStart === -1 ? url : url.slice(0, pathStart);
+}
+
+/** Whether the request can be sent again as it is: its body is not a stream (a stream is read once). */
+function canResend(input: Parameters<typeof globalThis.fetch>[0], init: RequestInit | undefined): boolean {
+	if (input instanceof Request && input.body !== null) return false;
+	return !(init?.body instanceof ReadableStream);
+}
+
+/**
+ * Bun's fetch, sending a request once more when it failed only because the server closed a kept-alive connection as the
+ * request was sent on it.
+ *
+ * Problem: a server closes a connection it keeps alive when it has been idle for a while (or right after a response). A
+ * request sent on it just then fails with ECONNRESET (or EPIPE) before any answer; the server never read it. Node's fetch
+ * (undici) sends it again on a new connection; Bun's does not, so the request failed, and Pi's own retry (after 2 s, shown
+ * as an error) or the user had to send it again. Building requests faster made the race more likely.
+ *
+ * Solution: such a request is sent once more, at once, as browsers do: only when it failed with one of those codes before
+ * a response arrived (`fetch` gave no Response: a failure after the headers is never retried), when it may have gone out
+ * on a kept connection (the same origin answered an earlier request: a new connection that fails is not retried), when it
+ * was not aborted, and when its body can be sent again. Bun does not tell a request sent on a kept connection from one on a
+ * new connection, nor a failure before any byte of the answer from one in the middle of its status line; the origin rule
+ * stands for the first, and the second (a server that fails while it starts to answer) is retried by Pi's own retry too.
+ */
+export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): typeof globalThis.fetch {
+	// Origins that answered a request: a later request to one may go out on a connection kept from it.
+	const answered = new Set<string>();
+	const resendingFetch = async (
+		input: Parameters<typeof globalThis.fetch>[0],
+		init?: RequestInit,
+	): Promise<Response> => {
+		const origin = originOf(input);
+		const mayReuse = answered.has(origin);
+		try {
+			const response = await bunFetch(input, init);
+			if (!mayReuse) answered.add(origin);
+			return response;
+		} catch (error) {
+			const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+			const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+			if (!mayReuse || !CONNECTION_CLOSED_CODES.has(code) || signal?.aborted || !canResend(input, init)) throw error;
+			return bunFetch(input, init);
+		}
+	};
+	// The request body reaches `bunFetch` unchanged (see createBunIdleTimeoutFetch).
+	Object.defineProperty(resendingFetch, RUNTIME_FETCH_WRAPPER, { value: bunFetch });
+	const preconnect = (bunFetch as { preconnect?: unknown }).preconnect;
+	if (typeof preconnect === "function") Object.assign(resendingFetch, { preconnect: preconnect.bind(bunFetch) });
+	return resendingFetch as typeof globalThis.fetch;
+}
+
 /**
  * Bun's fetch does not use undici dispatchers (its "undici" module is a stand-in whose global dispatcher nothing
  * reads), so the idle timeout is applied by wrapping the global fetch. Bun's own idle timer already is 5 minutes, the
- * default, so with the default the global fetch stays Bun's own, at no cost per request.
+ * default, so with the default it is not wrapped for the timeout. The global fetch sends a request again when a kept
+ * connection was closed under it (createBunResendingFetch).
  */
 function configureBunFetch(timeoutMs: number): void {
 	const current = globalThis.fetch;
 	if (current !== originalGlobalFetch && current !== installedGlobalFetch) return;
-	if (timeoutMs === DEFAULT_HTTP_IDLE_TIMEOUT_MS) {
-		globalThis.fetch = originalGlobalFetch;
-		installedGlobalFetch = undefined;
-		return;
-	}
-	installedGlobalFetch = createBunIdleTimeoutFetch(originalGlobalFetch, timeoutMs);
+	const timed =
+		timeoutMs === DEFAULT_HTTP_IDLE_TIMEOUT_MS
+			? originalGlobalFetch
+			: createBunIdleTimeoutFetch(originalGlobalFetch, timeoutMs);
+	installedGlobalFetch = createBunResendingFetch(timed);
 	globalThis.fetch = installedGlobalFetch;
 }
 
