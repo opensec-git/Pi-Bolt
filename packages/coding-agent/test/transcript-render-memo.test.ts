@@ -10,6 +10,8 @@ import { UserMessageComponent } from "../src/modes/interactive/components/user-m
 import {
 	truncateStyledLinesToVisualEnd,
 	truncateToVisualLines,
+	VisualLinePreview,
+	type VisualLinePreviewOptions,
 } from "../src/modes/interactive/components/visual-truncate.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -157,6 +159,36 @@ describe("transcript components keep their lines", () => {
 					);
 				}
 			}
+		}
+	});
+
+	test("the collapsed shell preview keeps the output as one string, and draws its last lines at every width", () => {
+		const style = (line: string) => theme.fg("toolOutput", line);
+		const output = Array.from({ length: 2000 }, (_, i) => `out ${i} ${"x".repeat(i % 90)}`).join("\n");
+		const tool = createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false });
+		const row = new ToolExecutionComponent("bash", "id", { command: "seq" }, {}, tool, createFakeTui(), "/");
+		row.updateResult({ content: [{ type: "text", text: output }], details: undefined, isError: false }, false);
+		const previews: VisualLinePreview[] = [];
+		// (Rows hold their parts in containers, boxes and the tool's own result component.)
+		const find = (component: unknown) => {
+			if (component instanceof VisualLinePreview) previews.push(component);
+			const { children, resultComponent } = component as { children?: unknown[]; resultComponent?: unknown };
+			for (const child of children ?? []) find(child);
+			if (resultComponent) find(resultComponent);
+		};
+		find(row);
+		expect(previews).toHaveLength(1);
+		// (A preview lives as long as the transcript: the output's 2,000 lines kept split would be 2,000 more strings.)
+		const options = (previews[0] as unknown as { options: VisualLinePreviewOptions }).options;
+		expect(options.kind === "plain" && options.text === output).toBe(true);
+		for (const width of [20, 60, 200]) {
+			const { visualLines, skippedCount } = truncateToVisualLines(
+				output.split("\n").map(style).join("\n"),
+				5,
+				width,
+			);
+			expect(previews[0].render(width).slice(1)).toEqual(visualLines);
+			expect(skippedCount).toBeGreaterThan(1990);
 		}
 	});
 

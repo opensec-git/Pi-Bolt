@@ -1439,6 +1439,7 @@ const INTERNED_LINES_KEPT = 1024;
 // Most padded rows fit in 256 UTF-16 code units. One synchronous cache insertion uses the scratch space at a time.
 const ROW_COPY_BYTES = 512;
 let rowCopyBuffer: Buffer | undefined;
+const NOT_LATIN1 = /[^\u0000-\u00ff]/;
 
 /**
  * The line drawn for `line` that is kept for lines of the same text: for the short lines many components draw alike (a
@@ -1452,15 +1453,21 @@ export function internLine(line: string): string {
 	if (internedLines.size >= INTERNED_LINES_KEPT) internedLines.clear();
 	// A short substring can share the entire tool output it came from. Keep a copy
 	// of its UTF-16 code units so the cache and its callers can release that output.
+	// A line of Latin-1 characters only is copied as Latin-1: one byte per character, where a
+	// copy through UTF-16 would keep it at two.
 	let owned: string;
 	if (typeof Buffer === "undefined") {
 		owned = line.split("").join("");
-	} else if (line.length <= ROW_COPY_BYTES / 2) {
-		rowCopyBuffer ??= Buffer.allocUnsafe(ROW_COPY_BYTES);
-		const length = rowCopyBuffer.write(line, 0, line.length * 2, "utf16le");
-		owned = rowCopyBuffer.toString("utf16le", 0, length);
 	} else {
-		owned = Buffer.from(line, "utf16le").toString("utf16le");
+		const encoding = NOT_LATIN1.test(line) ? "utf16le" : "latin1";
+		const bytes = encoding === "utf16le" ? line.length * 2 : line.length;
+		if (bytes <= ROW_COPY_BYTES) {
+			rowCopyBuffer ??= Buffer.allocUnsafe(ROW_COPY_BYTES);
+			const length = rowCopyBuffer.write(line, 0, bytes, encoding);
+			owned = rowCopyBuffer.toString(encoding, 0, length);
+		} else {
+			owned = Buffer.from(line, encoding).toString(encoding);
+		}
 	}
 	internedLines.set(owned, owned);
 	return owned;

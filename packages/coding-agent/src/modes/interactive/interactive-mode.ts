@@ -909,7 +909,11 @@ export class InteractiveMode {
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
-		this.chatContainer = new TranscriptContainer();
+		// A settled row that scrolls out of the viewport keeps only its lines (compact()), as idle compaction leaves the
+		// mounted ones.
+		this.chatContainer = new TranscriptContainer((row) => {
+			if (row instanceof AssistantMessageComponent || row instanceof ToolExecutionComponent) row.compact();
+		});
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);

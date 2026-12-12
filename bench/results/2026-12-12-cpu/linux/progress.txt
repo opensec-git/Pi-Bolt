@@ -1,0 +1,32 @@
+=== 2026-12-11 16:42:49 load 15.85 8.47 7.39
+=== 2026-12-11 16:42:49 startup: blank home, launch to visible typing, 30 rounds
+=== 2026-12-11 16:42:50 load 14.98 8.41 7.38
+=== 2026-12-11 16:42:50 modes: headless, RPC and TUI single answer, 12 rounds
+=== 2026-12-11 16:42:55 load 14.18 8.35 7.36
+=== 2026-12-11 16:42:55 session: 101 interactive tool prompts over HTTPS, 6 rounds, rotating order
+=== 2026-12-11 16:44:16 load 10.40 8.32 7.42
+=== 2026-12-11 16:44:16 restored: 6,000 restored messages in RPC, 2 rounds per rotation
+=== 2026-12-11 16:44:24 load 11.65 8.61 7.52
+=== 2026-12-11 16:44:24 idle: post-answer idle CPU and memory, 4 rounds of 15 s per rotation
+=== 2026-12-11 16:51:18 load 5.41 8.41 8.44
+=== 2026-12-11 16:51:18 special: get_entries / get_session_stats on 12,000 entries, 2 rounds per rotation
+=== 2026-12-11 16:51:20 special: tree search, linear and branched, 2 rounds per rotation
+=== 2026-12-11 16:51:41 special: 8 Mi and 32 Mi nested edit preview, 6 pairs per rotation
+=== 2026-12-11 16:51:54 load 4.77 7.87 8.25
+=== 2026-12-11 16:51:54 standard: benchmark.py, blank home, 3 runs in each of 4 orders
+=== 2026-12-11 16:52:11 standard: benchmark.py, realistic home, 3 runs in each of 4 orders
+=== 2026-12-11 16:52:28 standard: no EXT, skipping the typical home with extensions
+=== 2026-12-11 16:52:28 standard: 60,000-character answer, order 1 of 6
+=== 2026-12-11 16:54:11 standard: 60,000-character answer, order 2 of 6
+=== 2026-12-11 16:55:54 standard: 60,000-character answer, order 3 of 6
+=== 2026-12-11 16:57:37 standard: 60,000-character answer, order 4 of 6
+=== 2026-12-11 16:59:20 standard: 60,000-character answer, order 5 of 6
+=== 2026-12-11 17:01:03 standard: 60,000-character answer, order 6 of 6
+=== 2026-12-11 17:02:45 standard: resuming a 2,292-entry session in fullscreen, order 1 of 6
+=== 2026-12-11 17:02:52 standard: resuming a 2,292-entry session in fullscreen, order 2 of 6
+=== 2026-12-11 17:02:58 standard: resuming a 2,292-entry session in fullscreen, order 3 of 6
+=== 2026-12-11 17:03:05 standard: resuming a 2,292-entry session in fullscreen, order 4 of 6
+=== 2026-12-11 17:03:11 standard: resuming a 2,292-entry session in fullscreen, order 5 of 6
+=== 2026-12-11 17:03:18 standard: resuming a 2,292-entry session in fullscreen, order 6 of 6
+=== 2026-12-11 17:03:24 load 4.22 6.60 7.88
+=== 2026-12-11 17:03:24 done

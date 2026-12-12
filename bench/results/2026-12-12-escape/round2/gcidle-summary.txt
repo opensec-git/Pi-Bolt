@@ -1,0 +1,18 @@
+
+after5
+  metric           build        n     median       min       max       vs old
+  own MB           old          6       21.4      20.5      21.6             
+  own MB           new          6       21.4      20.8      21.6        -0.5%
+  malloc_gc MB     old          6       18.0      17.0      18.1             
+  malloc_gc MB     new          6       17.9      17.3      18.1        -0.4%
+  CPU ms           old          6       82.2      78.6     131.7             
+  CPU ms           new          6       87.1      81.4     138.1        +5.9%
+
+after5+25s
+  metric           build        n     median       min       max       vs old
+  own MB           old          6       19.1      19.0      19.4             
+  own MB           new          6       15.4      15.2      15.7      -19.8%*
+  malloc_gc MB     old          6       15.7      15.6      16.0             
+  malloc_gc MB     new          6       11.9      11.8      12.2      -24.4%*
+  CPU ms           old          6       84.0      80.5     133.7             
+  CPU ms           new          6       97.2      90.8     147.4       +15.8%

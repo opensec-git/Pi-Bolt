@@ -236,6 +236,9 @@ def pi_env(home: Path, extra: dict | None = None) -> dict:
     # Nothing from the caller's BUN_* / NODE_* environment: those change what a build does.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BUN_", "NODE_", "PI_"))}
     env = {k: v for k, v in env.items() if not k.startswith("PIG_")}
+    # Nor the terminal the tool itself runs in: Pi reads TERM_PROGRAM (in Apple Terminal its first Enter loads the native
+    # modifier-key helper, +52 M instructions), and the pseudo-terminal here is none of those.
+    env = {k: v for k, v in env.items() if not k.startswith("TERM_PROGRAM")}
     env.update({"PI_CODING_AGENT_DIR": str(home), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0",
                 "TERM": "xterm-256color"})
     # (PiG, the Go port, reads its own names for the same settings.)

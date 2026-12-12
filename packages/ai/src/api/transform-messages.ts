@@ -7,6 +7,7 @@ import type {
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
+	UserMessage,
 } from "../types.ts";
 import type { RequestCacheRun } from "../utils/request-cache.ts";
 
@@ -63,6 +64,23 @@ function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], p
 /** The tool call ids of a run of tool results, as one value to compare (a unit's extra in request-cache.ts). */
 export function toolCallIds(results: readonly ToolResultMessage[]): string {
 	return results.length === 1 ? results[0].toolCallId : results.map((result) => result.toolCallId).join("\u0000");
+}
+
+/** A user message for a model without image input: each run of images becomes a note. */
+function withoutUserImages(msg: UserMessage, content: (TextContent | ImageContent)[]): UserMessage {
+	return { ...msg, content: replaceImagesWithPlaceholder(content, NON_VISION_USER_IMAGE_PLACEHOLDER) };
+}
+
+/** A tool result without images for a model without image input, and with the call id it was renamed to (if any). */
+function transformToolResult(
+	msg: ToolResultMessage,
+	vision: boolean,
+	renamedTo: string | undefined,
+): ToolResultMessage {
+	const imageAware = vision
+		? msg
+		: { ...msg, content: replaceImagesWithPlaceholder(msg.content, NON_VISION_TOOL_IMAGE_PLACEHOLDER) };
+	return renamedTo === undefined ? imageAware : { ...imageAware, toolCallId: renamedTo };
 }
 
 /** What transformMessages makes of an assistant message: the copy, the tool call ids it renamed, its tool calls. */
@@ -173,35 +191,30 @@ export function transformMessages<TApi extends Api>(
 		// System messages pass through unchanged
 		if (msg.role === "system") return msg;
 
+		// The conversions are module functions given their inputs as arguments: with the cache, an unchanged message is
+		// found without making a closure (and an environment for the variables it reads) for every message of every request.
 		if (msg.role === "user") {
 			if (vision || !Array.isArray(msg.content)) return msg;
-			const content = msg.content as (TextContent | ImageContent)[];
-			const make = () => ({
-				...msg,
-				content: replaceImagesWithPlaceholder(content, NON_VISION_USER_IMAGE_PLACEHOLDER),
-			});
-			return cache ? cache.derive(source, "", make) : make();
+			return cache
+				? cache.deriveWith(source, "", withoutUserImages, msg, msg.content, undefined)
+				: withoutUserImages(msg, msg.content);
 		}
 
 		// Handle toolResult messages - normalize toolCallId if we have a mapping
 		if (msg.role === "toolResult") {
 			const normalizedId = toolCallIdMap.get(msg.toolCallId);
-			const renamed = !!normalizedId && normalizedId !== msg.toolCallId;
-			if (vision && !renamed) return msg;
-			const make = () => {
-				const imageAware = vision
-					? msg
-					: { ...msg, content: replaceImagesWithPlaceholder(msg.content, NON_VISION_TOOL_IMAGE_PLACEHOLDER) };
-				return renamed ? { ...imageAware, toolCallId: normalizedId as string } : imageAware;
-			};
-			return cache ? cache.derive(source, renamed ? normalizedId : "", make) : make();
+			const renamedTo = normalizedId && normalizedId !== msg.toolCallId ? normalizedId : undefined;
+			if (vision && renamedTo === undefined) return msg;
+			return cache
+				? cache.deriveWith(source, renamedTo ?? "", transformToolResult, msg, vision, renamedTo)
+				: transformToolResult(msg, vision, renamedTo);
 		}
 
 		if (msg.role === "assistant") {
 			if (options?.preserveTextOnlyReplies && containsOnlyText(msg.content)) return msg;
 			const result = cache
-				? cache.derive(source, "", () => transformAssistant(msg as AssistantMessage, model, normalizeToolCallId))
-				: transformAssistant(msg as AssistantMessage, model, normalizeToolCallId);
+				? cache.deriveWith(source, "", transformAssistant, msg, model, normalizeToolCallId)
+				: transformAssistant(msg, model, normalizeToolCallId);
 			if (result.renamedIds) for (const [id, normalizedId] of result.renamedIds) toolCallIdMap.set(id, normalizedId);
 			if (result.toolCalls) toolCallsAt[index] = result.toolCalls;
 			return result.message;

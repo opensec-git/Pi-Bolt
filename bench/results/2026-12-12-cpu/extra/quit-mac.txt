@@ -1,0 +1,12 @@
+base {"entries": 0, "mode": "fullscreen", "first_frame_ms": 74.6, "cpu_settled_ms": 60.2, "instr_settled_m": 205.4, "quit_ms": 58.7, "exit_status": 0, "quit_cpu_ms": 6.3}
+base {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 83.3, "cpu_settled_ms": 95.8, "instr_settled_m": 488.4, "quit_ms": 693.3, "exit_status": 0, "quit_cpu_ms": 579.6}
+cpu2 {"entries": 0, "mode": "fullscreen", "first_frame_ms": 67.9, "cpu_settled_ms": 56.4, "instr_settled_m": 233.5, "quit_ms": 5.5, "exit_status": 0, "quit_cpu_ms": 3.7, "quit_instr_m": 12.6}
+cpu2 {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 80.0, "cpu_settled_ms": 89.7, "instr_settled_m": 490.4, "quit_ms": 865.3, "exit_status": 0, "quit_cpu_ms": 778.7, "quit_instr_m": 6067.2}
+base {"entries": 0, "mode": "fullscreen", "first_frame_ms": 38.5, "cpu_settled_ms": 34.8, "instr_settled_m": 139.2, "quit_ms": 55.7, "exit_status": 0, "quit_cpu_ms": 2.7, "quit_instr_m": 9.2}
+base {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 47.2, "cpu_settled_ms": 58.0, "instr_settled_m": 473.4, "quit_ms": 649.3, "exit_status": 0, "quit_cpu_ms": 532.4, "quit_instr_m": 6050.2}
+cpu2 {"entries": 0, "mode": "fullscreen", "first_frame_ms": 32.5, "cpu_settled_ms": 27.5, "instr_settled_m": 165.4, "quit_ms": 3.7, "exit_status": 0, "quit_cpu_ms": 2.8, "quit_instr_m": 8.5}
+cpu2 {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 69.1, "cpu_settled_ms": 84.5, "instr_settled_m": 480.2, "quit_ms": 889.9, "exit_status": 0, "quit_cpu_ms": 787.5}
+base {"entries": 0, "mode": "fullscreen", "first_frame_ms": 41.7, "cpu_settled_ms": 40.1, "instr_settled_m": 169.9, "quit_ms": 56.6, "exit_status": 0, "quit_cpu_ms": 3.6}
+base {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 49.1, "cpu_settled_ms": 60.5, "instr_settled_m": 474.0, "quit_ms": 632.0, "exit_status": 0, "quit_cpu_ms": 519.0, "quit_instr_m": 6066.6}
+cpu2 {"entries": 0, "mode": "fullscreen", "first_frame_ms": 32.0, "cpu_settled_ms": 27.7, "instr_settled_m": 166.3, "quit_ms": 3.4, "exit_status": 0, "quit_cpu_ms": 3.2, "quit_instr_m": 8.7}
+cpu2 {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 64.4, "cpu_settled_ms": 77.0, "instr_settled_m": 474.5, "quit_ms": 968.9, "exit_status": 0, "quit_cpu_ms": 784.7, "quit_instr_m": 6059.0}

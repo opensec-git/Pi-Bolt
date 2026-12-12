@@ -1,0 +1,72 @@
+{"ok": true, "wall_ms": 5.200483836233616, "cpu_ms": 4.957999999999999, "peak_mb": 40.9921875, "peak_own_mb": 2.8, "build": "base", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 5.000326316803694, "cpu_ms": 4.734999999999999, "peak_mb": 40.9140625, "peak_own_mb": 2.9, "build": "cpu", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 4.759147297590971, "cpu_ms": 4.566, "peak_mb": 41.0859375, "peak_own_mb": 1.7, "build": "base", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 4.219752736389637, "cpu_ms": 4.014, "peak_mb": 40.7890625, "peak_own_mb": 2.1, "build": "cpu", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 4.5584882609546185, "cpu_ms": 4.3309999999999995, "peak_mb": 41.1484375, "peak_own_mb": 2.1, "build": "base", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 3.98310087621212, "cpu_ms": 3.7649999999999997, "peak_mb": 40.9140625, "peak_own_mb": 2.2, "build": "cpu", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 28.1203743070364, "cpu_ms": 26.162, "peak_mb": 80.01171875, "peak_own_mb": 15.3, "build": "base", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 27.05246303230524, "cpu_ms": 24.98, "peak_mb": 79.37890625, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 27.956809848546982, "cpu_ms": 25.733, "peak_mb": 79.5546875, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.26693218573928, "cpu_ms": 25.033, "peak_mb": 79.5078125, "peak_own_mb": 14.7, "build": "cpu", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.0861629396677, "cpu_ms": 25.125999999999998, "peak_mb": 80.0546875, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 2}
+{"ok": true, "wall_ms": 26.689802762120962, "cpu_ms": 24.677999999999997, "peak_mb": 79.41015625, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 2}
+{"ok": true, "tti_ms": 17.244888935238123, "turns_ms": 87.7014547586441, "peak_own_mb": 23.7, "wall_ms": 376.60750886425376, "cpu_ms": 82.89099999999999, "peak_mb": 91.82421875, "build": "base", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.748249229043722, "turns_ms": 106.5906030125916, "peak_own_mb": 23.8, "wall_ms": 346.0038681514561, "cpu_ms": 94.02099999999999, "peak_mb": 91.3046875, "build": "cpu", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.267463263124228, "turns_ms": 85.93048620969057, "peak_own_mb": 23.4, "wall_ms": 374.95643040165305, "cpu_ms": 81.08999999999999, "peak_mb": 91.40625, "build": "base", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 17.191038001328707, "turns_ms": 85.268160328269, "peak_own_mb": 23.6, "wall_ms": 323.73118214309216, "cpu_ms": 80.39399999999999, "peak_mb": 90.76953125, "build": "cpu", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 17.839723732322454, "turns_ms": 88.59634725376964, "peak_own_mb": 23.8, "wall_ms": 378.4364718012512, "cpu_ms": 84.074, "peak_mb": 90.84765625, "build": "base", "scenario": "interactive", "run": 2}
+{"ok": true, "tti_ms": 17.51465117558837, "turns_ms": 89.62522959336638, "peak_own_mb": 23.3, "wall_ms": 328.6550953052938, "cpu_ms": 85.737, "peak_mb": 90.90625, "build": "cpu", "scenario": "interactive", "run": 2}
+{"ok": true, "wall_ms": 5.2541629411280155, "cpu_ms": 4.9399999999999995, "peak_mb": 40.8515625, "peak_own_mb": 2.7, "build": "cpu", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 3.7970435805618763, "cpu_ms": 3.5319999999999996, "peak_mb": 40.9921875, "peak_own_mb": 2.3, "build": "base", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 5.5388170294463634, "cpu_ms": 5.218, "peak_mb": 40.8671875, "peak_own_mb": 2.7, "build": "cpu", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 4.36881510540843, "cpu_ms": 4.0920000000000005, "peak_mb": 41.0234375, "peak_own_mb": 1.5, "build": "base", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 3.9981938898563385, "cpu_ms": 3.735, "peak_mb": 40.9140625, "peak_own_mb": 2.3, "build": "cpu", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 4.54585999250412, "cpu_ms": 4.288, "peak_mb": 40.9921875, "peak_own_mb": 1.7, "build": "base", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 28.642211109399796, "cpu_ms": 26.742999999999995, "peak_mb": 80.0078125, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 26.06789767742157, "cpu_ms": 23.933999999999997, "peak_mb": 79.921875, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 27.250227984040976, "cpu_ms": 25.304, "peak_mb": 80.0, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.127264998853207, "cpu_ms": 24.947, "peak_mb": 80.0546875, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 25.953476782888174, "cpu_ms": 23.841, "peak_mb": 79.5, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 2}
+{"ok": true, "wall_ms": 26.08458185568452, "cpu_ms": 24.073999999999998, "peak_mb": 80.0546875, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 2}
+{"ok": true, "tti_ms": 17.713647801429033, "turns_ms": 88.97296898066998, "peak_own_mb": 23.1, "wall_ms": 328.0966328456998, "cpu_ms": 85.411, "peak_mb": 91.0, "build": "cpu", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.497934866696596, "turns_ms": 86.64153655990958, "peak_own_mb": 22.9, "wall_ms": 376.2616543099284, "cpu_ms": 82.00399999999999, "peak_mb": 89.79296875, "build": "base", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.840576358139515, "turns_ms": 88.54335825890303, "peak_own_mb": 23.6, "wall_ms": 327.85725640133023, "cpu_ms": 83.231, "peak_mb": 91.3359375, "build": "cpu", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 16.877712216228247, "turns_ms": 89.69083847478032, "peak_own_mb": 23.7, "wall_ms": 378.380109090358, "cpu_ms": 83.73400000000001, "peak_mb": 90.0, "build": "base", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 17.05951290205121, "turns_ms": 91.85488056391478, "peak_own_mb": 23.5, "wall_ms": 330.201487056911, "cpu_ms": 83.74, "peak_mb": 91.3125, "build": "cpu", "scenario": "interactive", "run": 2}
+{"ok": true, "tti_ms": 17.391266766935587, "turns_ms": 88.06894160807133, "peak_own_mb": 23.0, "wall_ms": 376.93736981600523, "cpu_ms": 81.65099999999998, "peak_mb": 90.49609375, "build": "base", "scenario": "interactive", "run": 2}
+{"ok": true, "wall_ms": 4.601711872965097, "cpu_ms": 4.365, "peak_mb": 41.0234375, "peak_own_mb": 1.4, "build": "base", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 3.8345088250935078, "cpu_ms": 3.637, "peak_mb": 40.9140625, "peak_own_mb": 2.2, "build": "cpu", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 3.7760529667139053, "cpu_ms": 3.5820000000000003, "peak_mb": 41.1484375, "peak_own_mb": 2.3, "build": "base", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 5.358599592000246, "cpu_ms": 5.1419999999999995, "peak_mb": 40.80859375, "peak_own_mb": 2.7, "build": "cpu", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 3.658236935734749, "cpu_ms": 3.413, "peak_mb": 41.0234375, "peak_own_mb": 2.3, "build": "base", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 4.200315102934837, "cpu_ms": 3.992, "peak_mb": 40.9140625, "peak_own_mb": 1.9, "build": "cpu", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 27.439820114523172, "cpu_ms": 25.9, "peak_mb": 80.5546875, "peak_own_mb": 15.4, "build": "base", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 27.233632747083902, "cpu_ms": 25.022000000000002, "peak_mb": 79.5078125, "peak_own_mb": 15.0, "build": "cpu", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 25.504529010504484, "cpu_ms": 24.982, "peak_mb": 80.54296875, "peak_own_mb": 14.6, "build": "base", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.05961372703314, "cpu_ms": 25.224999999999998, "peak_mb": 79.5078125, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.450655587017536, "cpu_ms": 25.383, "peak_mb": 80.5546875, "peak_own_mb": 14.8, "build": "base", "scenario": "headless", "run": 2}
+{"ok": true, "wall_ms": 28.252700809389353, "cpu_ms": 26.431, "peak_mb": 79.5078125, "peak_own_mb": 15.2, "build": "cpu", "scenario": "headless", "run": 2}
+{"ok": true, "tti_ms": 16.673157922923565, "turns_ms": 87.16041082516313, "peak_own_mb": 23.5, "wall_ms": 375.85438787937164, "cpu_ms": 82.907, "peak_mb": 90.84375, "build": "base", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.646186985075474, "turns_ms": 91.85319673269987, "peak_own_mb": 23.7, "wall_ms": 331.6356628201902, "cpu_ms": 88.734, "peak_mb": 90.10546875, "build": "cpu", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.295924946665764, "turns_ms": 87.53812266513705, "peak_own_mb": 23.6, "wall_ms": 376.45574286580086, "cpu_ms": 82.68400000000001, "peak_mb": 91.3671875, "build": "base", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 17.378157004714012, "turns_ms": 87.66203513368964, "peak_own_mb": 23.4, "wall_ms": 326.1737092398107, "cpu_ms": 81.80999999999999, "peak_mb": 90.765625, "build": "cpu", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 17.188435420393944, "turns_ms": 88.31322565674782, "peak_own_mb": 23.4, "wall_ms": 376.7988341860473, "cpu_ms": 82.086, "peak_mb": 91.375, "build": "base", "scenario": "interactive", "run": 2}
+{"ok": true, "tti_ms": 17.116918228566647, "turns_ms": 91.6603677906096, "peak_own_mb": 23.9, "wall_ms": 329.629345331341, "cpu_ms": 85.661, "peak_mb": 90.43359375, "build": "cpu", "scenario": "interactive", "run": 2}
+{"ok": true, "wall_ms": 4.211551044136286, "cpu_ms": 3.7840000000000003, "peak_mb": 40.80859375, "peak_own_mb": 2.2, "build": "cpu", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 5.220023915171623, "cpu_ms": 5.0169999999999995, "peak_mb": 41.0859375, "peak_own_mb": 2.7, "build": "base", "scenario": "startup", "run": 0}
+{"ok": true, "wall_ms": 4.676282871514559, "cpu_ms": 4.415, "peak_mb": 40.7890625, "peak_own_mb": 1.7, "build": "cpu", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 4.709222819656134, "cpu_ms": 4.537, "peak_mb": 41.1484375, "peak_own_mb": 1.7, "build": "base", "scenario": "startup", "run": 1}
+{"ok": true, "wall_ms": 3.9059161208570004, "cpu_ms": 3.7259999999999995, "peak_mb": 40.8515625, "peak_own_mb": 2.3, "build": "cpu", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 3.6046169698238373, "cpu_ms": 3.432, "peak_mb": 41.1484375, "peak_own_mb": 2.4, "build": "base", "scenario": "startup", "run": 2}
+{"ok": true, "wall_ms": 28.402734082192183, "cpu_ms": 26.311999999999998, "peak_mb": 79.4453125, "peak_own_mb": 15.1, "build": "cpu", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 26.96051588281989, "cpu_ms": 24.718999999999998, "peak_mb": 80.01171875, "peak_own_mb": 15.1, "build": "base", "scenario": "headless", "run": 0}
+{"ok": true, "wall_ms": 28.502993285655975, "cpu_ms": 25.956, "peak_mb": 79.46484375, "peak_own_mb": 15.1, "build": "cpu", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.993835974484682, "cpu_ms": 26.231, "peak_mb": 81.01171875, "peak_own_mb": 15.1, "build": "base", "scenario": "headless", "run": 1}
+{"ok": true, "wall_ms": 27.585117146372795, "cpu_ms": 25.54, "peak_mb": 79.4140625, "peak_own_mb": 14.7, "build": "cpu", "scenario": "headless", "run": 2}
+{"ok": true, "wall_ms": 26.63745591416955, "cpu_ms": 24.451, "peak_mb": 80.015625, "peak_own_mb": 15.2, "build": "base", "scenario": "headless", "run": 2}
+{"ok": true, "tti_ms": 16.874206718057394, "turns_ms": 85.45588003471494, "peak_own_mb": 23.3, "wall_ms": 323.41894693672657, "cpu_ms": 80.37700000000001, "peak_mb": 91.2109375, "build": "cpu", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.423324752599, "turns_ms": 89.75505223497748, "peak_own_mb": 23.6, "wall_ms": 379.3197679333389, "cpu_ms": 86.60000000000001, "peak_mb": 90.86328125, "build": "base", "scenario": "interactive", "run": 0}
+{"ok": true, "tti_ms": 17.457425594329834, "turns_ms": 86.20298374444246, "peak_own_mb": 23.2, "wall_ms": 324.9137136153877, "cpu_ms": 81.66299999999998, "peak_mb": 90.4609375, "build": "cpu", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 16.68044924736023, "turns_ms": 86.01251151412725, "peak_own_mb": 23.5, "wall_ms": 374.8501129448414, "cpu_ms": 81.401, "peak_mb": 90.9765625, "build": "base", "scenario": "interactive", "run": 1}
+{"ok": true, "tti_ms": 16.89773192629218, "turns_ms": 85.504244081676, "peak_own_mb": 23.2, "wall_ms": 324.3379760533571, "cpu_ms": 79.89699999999999, "peak_mb": 90.31640625, "build": "cpu", "scenario": "interactive", "run": 2}
+{"ok": true, "tti_ms": 17.911181319504976, "turns_ms": 90.8926073461771, "peak_own_mb": 23.8, "wall_ms": 379.60116704925895, "cpu_ms": 84.32499999999999, "peak_mb": 91.43359375, "build": "base", "scenario": "interactive", "run": 2}

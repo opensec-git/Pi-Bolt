@@ -1,0 +1,16 @@
+[GC<0x200500100108>: starting 0.030476ms]
+Requesting GC because bytes allocated this cycle: 16790632 exceed bytes allowed: 16777216 normal bytes: 9614594 oversized bytes: 7176038 last oversized: 65536
+[GC<0x200500100108>: START M 10106kb => EdenCollection, ca=16397.101562kb h=8198.550781kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=0 b=52 i#1:N<CsMsrShStDMsm(52)SrbBcs> tp=0.300000ms 46+52 p=0.488708ms (max 0.488708)...]
+[GC<0x200500100108>: M a=687kb hf=0.084 mu=0.641 v=3237kb (C:370 M:0 P1:2866) o=6 b=53 i#2:N<AoWsO>Pbc tp=0.300000ms 433+53 v=3313kb (C:429 M:0 P1:2883) o=6 b=53 i#3:P<AoO> tp=0.300000ms 0+53 v=3313kb (C:429 M:0 P1:2883) o=6 b=53 i#4:P<WsOAoSh>Pbc tp=0.300000ms 1+53 v=3313kb (C:429 M:0 P1:2883) o=6 b=53 i#5:P<MsrMsm(53)> tp=0.300000ms 0+53 v=3340kb (C:446 M:0 P1:2894) o=7 b=53 i#6:P<Msm(0)CsBcsSrbShMsrStDCb> tp=0.300000ms 5+0 v=3340kb (C:446 M:0 P1:2894) o=7 b=53 i#7:P<CsMsm(0)BcsSrbShMsrStDCbDomoWs> tp=0.300000ms 0+0 v=3341kb (C:446 M:0 P1:2894) o=7 b=53 i#8:P<WsO> tp=0.300000ms 0+0 v=3341kb (C:446 M:0 P1:2894) o=7 b=53 i#9:P<OWsAoCsMsm(0)BcsSrbShMsrStDCbDomo>Pbc => 4573kb, p=1.010234ms (max 1.010234), cycle 4.710143ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.083074ms]
+Requesting GC because bytes allocated this cycle: 16790525 exceed bytes allowed: 16777216 normal bytes: 4487848 oversized bytes: 12302677 last oversized: 65536
+[GC<0x200500100108>: START M 11128kb => EdenCollection, ca=16396.997070kb h=8198.498535kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=7 b=470 i#1:N<CsMsrShStDMsm(470)SrbBcs> tp=0.300000ms 69+0 v=140kb (C:73 M:0 P1:67) o=9 b=470 i#2:N<AoWsO>Pbc tp=0.300000ms 148+0 v=146kb (C:77 M:0 P1:68) o=9 b=470 i#3:P<OWsAoMsm(0)CsShMsrBcsSrbStDCbDomo>Pbc => 4790kb, p=0.601025ms (max 1.010234), cycle 0.597099ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.007672ms]
+[GC<0x200500100108>: START M 10634kb => EdenCollection, ca=9139.090820kb h=15436.909180kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=9 b=367 i#1:N<CsMsrShStDMsm(368)SrbBcs> tp=0.300000ms 1+0 v=86kb (C:49 M:0 P1:36) o=12 b=367 i#2:N<AoWsO>Pbc tp=0.300000ms 5+0 v=88kb (C:50 M:0 P1:37) o=12 b=367 i#3:P<OWsAoMsm(0)ShMsrCsBcsSrbStDCbDomo>Pbc => 6022kb, p=0.481577ms (max 1.010234), cycle 0.467086ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.006209ms]
+[GC<0x200500100108>: START M 11090kb => EdenCollection, ca=428.970703kb h=24147.029297kb a=0kb hf=0.000 mu=0.700 v=0kb (C:0 M:0 P1:0) o=12 b=231 i#1:N<CsMsrShStDMsm(231)SrbBcs> tp=0.300000ms 2+0 v=27kb (C:12 M:0 P1:15) o=12 b=231 i#2:N<AoWsO>Pbc tp=0.300000ms 4+0 v=28kb (C:13 M:0 P1:15) o=12 b=231 i#3:P<OWsAoMsm(0)ShMsrCsBcsSrbStDCbDomo>Pbc => 6061kb, p=0.593734ms (max 1.010234), cycle 0.575157ms END]
+GC END!
+[GC<0x200500100108>: epilogue 0.007361ms]

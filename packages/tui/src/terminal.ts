@@ -100,7 +100,8 @@ export interface Terminal {
 	 * Drain stdin before exiting to prevent Kitty key release events from
 	 * leaking to the parent shell over slow SSH connections.
 	 * @param maxMs - Maximum time to drain (default: 1000ms)
-	 * @param idleMs - Exit early if no input arrives within this time (default: 50ms)
+	 * @param idleMs - Exit early if no input arrives within this time (default: 50ms); a terminal that answers device
+	 *   attributes queries ends it sooner, when it has answered them all
 	 */
 	drainInput(maxMs?: number, idleMs?: number): Promise<void>;
 
@@ -181,6 +182,15 @@ export class ProcessTerminal implements Terminal {
 	private programStatusSupported = false;
 	/** The support query was sent and its DA1 sentinel has not arrived yet. */
 	private programStatusQueryPending = false;
+	/**
+	 * DA1 queries written to the terminal and DA1 replies read from it, whoever asked (the keyboard protocol
+	 * negotiation, the TUI's color query, drainInput()). Terminals answer in order, so when the counts are equal every
+	 * query has been answered, and all that the terminal sent before its latest reply has been read.
+	 */
+	private deviceAttributesQueries = 0;
+	private deviceAttributesReplies = 0;
+	/** Wakes drainInput() when a DA1 reply arrives. */
+	private onDeviceAttributesReply?: () => void;
 	private writeLogPath = (() => {
 		const env = process.env.PI_TUI_WRITE_LOG || "";
 		if (!env) return "";
@@ -263,6 +273,10 @@ export class ProcessTerminal implements Terminal {
 				this.scheduleKeyboardProtocolNegotiationBufferFlush();
 				return; // Wait briefly for the rest of a split Kitty response.
 			}
+			if (negotiation?.parsed.type === "device-attributes") {
+				this.deviceAttributesReplies++;
+				this.onDeviceAttributesReply?.();
+			}
 			if (negotiation && this.handleKeyboardProtocolNegotiationSequence(negotiation.parsed)) {
 				return;
 			}
@@ -310,6 +324,7 @@ export class ProcessTerminal implements Terminal {
 		this.programStatusQueryPending = programStatusOverride !== "1" && programStatusOverride !== "0";
 		const programStatusQuery = this.programStatusQueryPending ? PROGRAM_STATUS_QUERY : "";
 		process.stdout.write(`${KITTY_KEYBOARD_PROTOCOL_QUERY}${programStatusQuery}${DEVICE_ATTRIBUTES_QUERY}`);
+		this.deviceAttributesQueries++;
 		this.writeProgramStatus();
 	}
 
@@ -440,6 +455,13 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	/**
+	 * Read and drop what the terminal sends until it has nothing more of the session's to send: until it answers a DA1
+	 * query written after the keyboard protocols were turned off (terminals answer in order, so what it sends after
+	 * that reply is not a Kitty key event), or until no input arrived for `idleMs` (a terminal that does not answer),
+	 * at most `maxMs`. The reply takes a round trip, about a millisecond locally, where waiting for the input to go
+	 * quiet took `idleMs` at every exit.
+	 */
 	async drainInput(maxMs = 1000, idleMs = 50): Promise<void> {
 		const shouldDisableKittyProtocol = this.keyboardProtocolPushed || this._kittyProtocolActive;
 		this.clearKeyboardProtocolNegotiationBuffer();
@@ -452,6 +474,11 @@ export class ProcessTerminal implements Terminal {
 			setKittyProtocolActive(false);
 		}
 		this.disableModifyOtherKeys();
+		// The sentinel: answered after every query written before it. (A reply nothing asked for would end the wait
+		// early: the counts start even.)
+		this.deviceAttributesReplies = Math.min(this.deviceAttributesReplies, this.deviceAttributesQueries);
+		process.stdout.write(DEVICE_ATTRIBUTES_QUERY);
+		this.deviceAttributesQueries++;
 
 		const previousHandler = this.inputHandler;
 		this.inputHandler = undefined;
@@ -460,19 +487,29 @@ export class ProcessTerminal implements Terminal {
 		const onData = () => {
 			lastDataTime = Date.now();
 		};
+		let wake: (() => void) | undefined;
+		this.onDeviceAttributesReply = () => wake?.();
 
 		process.stdin.on("data", onData);
 		const endTime = Date.now() + maxMs;
 
 		try {
-			while (true) {
+			while (this.deviceAttributesReplies < this.deviceAttributesQueries) {
 				const now = Date.now();
 				const timeLeft = endTime - now;
 				if (timeLeft <= 0) break;
 				if (now - lastDataTime >= idleMs) break;
-				await new Promise((resolve) => setTimeout(resolve, Math.min(idleMs, timeLeft)));
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, Math.min(idleMs, timeLeft));
+					wake = () => {
+						clearTimeout(timer);
+						resolve();
+					};
+				});
+				wake = undefined;
 			}
 		} finally {
+			this.onDeviceAttributesReply = undefined;
 			process.stdin.removeListener("data", onData);
 			this.inputHandler = previousHandler;
 		}
@@ -549,6 +586,8 @@ export class ProcessTerminal implements Terminal {
 
 	write(data: string): void {
 		process.stdout.write(data);
+		// (A query that ends what is written: the TUI's color query. Only its own sequences put an ESC in output.)
+		if (data.endsWith(DEVICE_ATTRIBUTES_QUERY)) this.deviceAttributesQueries++;
 		if (this.writeLogPath) {
 			try {
 				fs.appendFileSync(this.writeLogPath, data, { encoding: "utf8" });
