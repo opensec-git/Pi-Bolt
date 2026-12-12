@@ -29,10 +29,10 @@ Only local fake model servers; a throwaway HOME for every run.
 
 ## Data
 
-- `linux/`: `resume-quit.jsonl` (5 rounds), `turn-quit.jsonl` (3 rounds), EPYC 9355P, shared, load 9-15; `e2e_exit.log`
-  (the frame comparisons), `e2e_transcript.log` and `e2e_screen.log` (`../../e2e_transcript.py`, `../../e2e_screen.py`:
+- `linux/`: `resume-quit.jsonl` (5 rounds), `turn-quit.jsonl` (3 rounds), EPYC 9355P, shared, load 9-15; `e2e_exit.txt`
+  (the frame comparisons), `e2e_transcript.txt` and `e2e_screen.txt` (`../../e2e_transcript.py`, `../../e2e_screen.py`:
   final against base, every screen the same).
-- `mac/`: `resume-quit.jsonl` (3 rounds), `turn-quit.jsonl` (2 rounds), `e2e.log` (the frame comparisons), M5 shared with
+- `mac/`: `resume-quit.jsonl` (3 rounds), `turn-quit.jsonl` (2 rounds), `e2e.txt` (the frame comparisons), M5 shared with
   other agents (load 10-50): use the instruction counts, not the times. Its regular-mode rows after resuming 2,292 entries
   (and one of the two at 4,000 turns) are not usable: the regular renderer was still drawing the resumed transcript
   (highlighting loaded on demand draws entries again) when `/quit` was sent, in both builds.
