@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { nativeFind, nativeGrep } from "../src/core/tools/native-search.ts";
+import { keptWalkStats, nativeFind, nativeGrep, releaseKeptWalks } from "../src/core/tools/native-search.ts";
 
 let root: string;
 
@@ -27,6 +27,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
+	releaseKeptWalks();
 	vi.unstubAllEnvs();
 	rmSync(root, { recursive: true, force: true });
 });
@@ -38,16 +40,35 @@ const grep = async () =>
 		(m) => m.filePath.slice(ws().length + 1),
 	);
 
+/**
+ * A walk is kept from the second walk of its folder, and first used only if its folders changed some seconds before it
+ * started (FOLDER_TIME_SLACK_MS); these tests move the clock ahead instead of waiting. A change made then, between a walk
+ * and its first use, would look older than the walk: each test uses the walk once (the third search) before it changes the
+ * tree.
+ */
+function clockAhead(): void {
+	// (Advancing with the real clock too: a search that runs long lets the event loop run with a setTimeout.)
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+	vi.setSystemTime(Date.now() + 10_000);
+}
+
+const ALL = ["a.ts", "src/b.ts", "src/deep/c.ts"];
+const FOUND = [".gitignore", "a.ts", "src/", "src/b.ts", "src/deep/", "src/deep/c.ts"];
+
+/** The third search of a folder: its walk kept by the second, and used. */
+async function warm(search: () => Promise<string[]>, expected: string[]): Promise<void> {
+	for (let k = 0; k < 3; k++) expect(await search()).toEqual(expected);
+}
+
 describe("a kept walk", () => {
 	test("the same results when nothing changed, and a file's new contents", async () => {
-		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts"]);
-		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts"]);
+		await warm(grep, ALL);
 		write("ws/src/b.ts", "no longer\n");
 		expect(await grep()).toEqual(["a.ts", "src/deep/c.ts"]);
 	});
 
 	test("a file added, removed or renamed deep in the tree", async () => {
-		expect(await find()).toEqual([".gitignore", "a.ts", "src/", "src/b.ts", "src/deep/", "src/deep/c.ts"]);
+		await warm(find, FOUND);
 		write("ws/src/deep/d.ts");
 		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts", "src/deep/d.ts"]);
 		rmSync(join(root, "ws/src/b.ts"));
@@ -57,7 +78,7 @@ describe("a kept walk", () => {
 	});
 
 	test("an ignore file edited in place, added below, or above the search folder", async () => {
-		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts"]);
+		await warm(grep, ALL);
 		write("ws/.gitignore", "*.log\na.ts\n");
 		expect(await grep()).toEqual(["src/b.ts", "src/deep/c.ts"]);
 		write("ws/src/deep/.gitignore", "c.ts\n");
@@ -72,9 +93,97 @@ describe("a kept walk", () => {
 	});
 
 	test("a folder replaced by a file of the same name", async () => {
-		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts"]);
+		await warm(grep, ALL);
 		rmSync(join(root, "ws/src/deep"), { recursive: true });
 		write("ws/src/deep", "needle\n");
 		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep"]);
+	});
+});
+
+describe("a kept walk, after its first use", () => {
+	beforeEach(clockAhead);
+
+	test("answers the searches after the second, while nothing changed", async () => {
+		const replays = keptWalkStats().replays;
+		await warm(grep, ALL);
+		expect(keptWalkStats().replays).toBe(replays + 1);
+		expect(await grep()).toEqual(ALL);
+		expect(keptWalkStats().replays).toBe(replays + 2);
+		write("ws/src/b.ts", "no longer\n");
+		expect(await grep()).toEqual(["a.ts", "src/deep/c.ts"]);
+		expect(keptWalkStats().replays).toBe(replays + 3);
+	});
+
+	test("a file added, removed or renamed deep in the tree", async () => {
+		await warm(find, FOUND);
+		await warm(grep, ALL);
+		write("ws/src/deep/d.ts");
+		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts", "src/deep/d.ts"]);
+		await warm(grep, ["a.ts", "src/b.ts", "src/deep/c.ts", "src/deep/d.ts"]);
+		rmSync(join(root, "ws/src/b.ts"));
+		renameSync(join(root, "ws/src/deep/c.ts"), join(root, "ws/src/deep/e.ts"));
+		expect(await grep()).toEqual(["a.ts", "src/deep/d.ts", "src/deep/e.ts"]);
+		expect(await find()).toEqual([".gitignore", "a.ts", "src/", "src/deep/", "src/deep/d.ts", "src/deep/e.ts"]);
+	});
+
+	test("an ignore file edited, or a folder replaced by a file", async () => {
+		await warm(grep, ALL);
+		write("ws/.gitignore", "*.log\na.ts\n");
+		expect(await grep()).toEqual(["src/b.ts", "src/deep/c.ts"]);
+		await warm(grep, ["src/b.ts", "src/deep/c.ts"]);
+		rmSync(join(root, "ws/src/deep"), { recursive: true });
+		write("ws/src/deep", "needle\n");
+		expect(await grep()).toEqual(["src/b.ts", "src/deep"]);
+	});
+
+	test("let go after a while without a search, and when released", async () => {
+		await grep();
+		await grep();
+		expect(keptWalkStats().walks).toBe(1);
+		vi.advanceTimersByTime(20_000);
+		await grep();
+		vi.advanceTimersByTime(20_000);
+		// (Used 20 s ago: still kept.)
+		expect(keptWalkStats().walks).toBe(1);
+		vi.advanceTimersByTime(15_000);
+		expect(keptWalkStats()).toMatchObject({ walks: 0, bytes: 0 });
+		await grep();
+		expect(keptWalkStats().walks).toBe(1);
+		releaseKeptWalks();
+		expect(keptWalkStats().walks).toBe(0);
+	});
+
+	test("not kept after the first walk of a folder", async () => {
+		await grep();
+		expect(keptWalkStats().walks).toBe(0);
+		await grep();
+		expect(keptWalkStats().walks).toBe(1);
+	});
+
+	test("at most four, the least recently used let go first", async () => {
+		for (const name of ["p", "q", "r", "s", "t"]) write(`ws/${name}/x.ts`);
+		const findIn = (name: string) => nativeFind({ root: join(ws(), name), pattern: "*", limit: 10 });
+		for (const name of ["p", "q", "r", "s"]) for (let k = 0; k < 2; k++) await findIn(name);
+		await findIn("p");
+		expect(keptWalkStats().walks).toBe(4);
+		const replays = keptWalkStats().replays;
+		await findIn("t");
+		await findIn("t");
+		expect(keptWalkStats().walks).toBe(4);
+		await findIn("p");
+		await findIn("q");
+		// (p was used last: q went first.)
+		expect(keptWalkStats().replays).toBe(replays + 1);
+	});
+});
+
+describe("a kept walk, before its first use", () => {
+	test("is not used when a folder changed just before the walk started", async () => {
+		// (The tree was made just now, on the real clock: its folders may have changed after a coarse timestamp says.)
+		const replays = keptWalkStats().replays;
+		await warm(grep, ALL);
+		write("ws/src/deep/d.ts");
+		expect(await grep()).toEqual(["a.ts", "src/b.ts", "src/deep/c.ts", "src/deep/d.ts"]);
+		expect(keptWalkStats().replays).toBe(replays);
 	});
 });

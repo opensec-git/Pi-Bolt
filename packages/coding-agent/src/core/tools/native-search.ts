@@ -31,6 +31,7 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { runtimeFullCollection } from "../idle-gc.ts";
 import { requiredLiterals } from "./regex-literals.ts";
 import { type RegexWork, regexWork } from "./regex-work.ts";
 import type { SearchPool } from "./search-pool.ts";
@@ -666,8 +667,20 @@ export async function* walkInParts(
 		yield* replayWalk(kept, options, partEntries);
 		return;
 	}
+	// Kept only from the second walk of a folder: keeping a walk's entries cost a single find in a large tree 6% more CPU.
 	let recording: KeptWalk | undefined =
-		key === undefined ? undefined : { entries: [], batches: [], stamps: new Map(), usedAt: 0 };
+		key === undefined || !walkedBefore(key)
+			? undefined
+			: {
+					entries: [],
+					batches: [],
+					stamps: new Map(),
+					folders: [],
+					folderStamps: undefined,
+					startedAt: Date.now(),
+					bytes: 0,
+					usedAt: 0,
+				};
 	const read = (file: string, base: string) => {
 		recording?.stamps.set(file, stampOf(file));
 		return readRules(file, base);
@@ -698,8 +711,8 @@ export async function* walkInParts(
 	let entries: WalkEntry[] = [];
 	let walked = 0;
 	const visit = async (task: DirTask): Promise<DirTask[]> => {
-		// (Before the folder is read: a change after this is seen by the next walk.)
-		recording?.stamps.set(task.abs, stampOf(task.abs));
+		// (Not stamped now: a stat of every folder on this thread cost as much as the rest of the walk. See keptWalk.)
+		recording?.folders.push(task.abs);
 		let dirents: Dirent[];
 		try {
 			dirents = await readdir(task.abs, { withFileTypes: true });
@@ -743,7 +756,10 @@ export async function* walkInParts(
 			const abs = path.join(task.abs, dirent.name);
 			const entry: WalkEntry = { rel, abs, kind };
 			if (!options.keep || options.keep(rel, kind)) entries.push(entry);
-			recording?.entries.push(entry);
+			if (recording) {
+				recording.entries.push(entry);
+				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + abs.length);
+			}
 			if (kind === "dir") subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
 		}
 		return subdirs;
@@ -758,7 +774,7 @@ export async function* walkInParts(
 		for (const subdirs of found) pending.push(...subdirs);
 		if (recording) {
 			recording.batches.push({ end: recording.entries.length, more: pending.length > 0 });
-			if (recording.entries.length > MAX_KEPT_ENTRIES) recording = undefined;
+			if (recording.bytes > MAX_KEPT_BYTES) recording = undefined;
 		}
 		if (walked >= partEntries && pending.length > 0) {
 			const part = entries;
@@ -774,32 +790,78 @@ export async function* walkInParts(
 // --- walks kept for the next search ---------------------------------------------------------------------------------------
 
 /**
- * A walk that went to its end, kept so that the next walk of the same folder (an agent searches the same tree again and
- * again: 59% of the searches in 1,096 sessions of agents were of a folder searched before in the session) is answered from it,
+ * A walk that went to its end, kept so that the later walks of the same folder (an agent searches the same tree again and
+ * again: 59% of the searches in 1,096 sessions of agents were of a folder searched before in the session) are answered from it,
  * without reading the folders or matching their entries against the ignore files. It is answered from only while every folder
  * walked and every ignore file read (or looked for) is as it was: a file or folder added, removed or renamed changes its
  * folder's time; an edit of an ignore file, its own. Edits of the files searched change neither, and need not: the walk only
  * lists them.
+ *
+ * The folders are not stamped while they are walked: a stat of each on the main thread made a walk that is never used again
+ * (a single search of a large tree) 15% slower. The first time the walk is to be used, every folder is stamped, and the walk
+ * is used only if none of them changed after it started (FOLDER_TIME_SLACK_MS before it, as a timestamp may be coarse): the
+ * folders were then as it read them. Later uses compare the stamps, as for the ignore files.
+ *
+ * A walk is kept from the second walk of its folder on: keeping the entries of a walk costs time too (a find of `readme*`
+ * in a folder of 38,000 files: 6% more CPU), which a search made once does not win back.
+ *
+ * Kept walks take memory (the Linux kernel's walk, 100,000 entries: 36 MiB; `bytes` estimates it within 10%): all of them
+ * together at most MAX_KEPT_BYTES (the least recently used go first), and they are let go after KEPT_WALK_IDLE_MS without a search, and when the last session ends
+ * (releaseSearchMemory).
  */
 interface KeptWalk {
 	/** Every entry the walk found (the ignore files leave them in), in the order it found them. */
 	entries: WalkEntry[];
 	/** After each batch of folders: how many entries had been found, and whether there were folders left to walk. */
 	batches: Array<{ end: number; more: boolean }>;
-	/** Each folder walked and ignore file read or looked for, and what stat said of it (stampOf) before it was read. */
+	/** Each ignore file read or looked for, and what stat said of it (stampOf) before it was read. */
 	stamps: Map<string, string>;
+	/** Each folder walked. */
+	folders: string[];
+	/** Each folder's mtime, ctime, size and inode, from the first use (see above); undefined before it. */
+	folderStamps: Float64Array | undefined;
+	/** When the walk started (Date.now()), before it read a folder. */
+	startedAt: number;
+	/** About how much memory it holds. */
+	bytes: number;
 	usedAt: number;
 }
 
 /** Kept walks by requireGit, top folder and search folder; the least recently used first. */
 const keptWalks = new Map<string, KeptWalk>();
+/** How many searches were answered from a kept walk (keptWalkStats). */
+let keptWalkReplays = 0;
 
-/** The most entries of a walk kept (about 150 bytes each), and of all kept walks together. */
-const MAX_KEPT_ENTRIES = 200_000;
+/** What an entry of a kept walk holds besides its two paths (taken at two bytes a character): the object and string headers. */
+const KEPT_ENTRY_BYTES = 120;
+/** The most memory a kept walk, and all of them together, hold (`bytes`: one walk of the Linux kernel takes 38 MiB). */
+const MAX_KEPT_BYTES = 48 * 1024 * 1024;
 /** How many walks are kept. */
 const MAX_KEPT_WALKS = 4;
-/** A kept walk not used for this long is let go. */
-const KEPT_WALK_MS = 10 * 60_000;
+/** Kept walks are let go after this long without a search (the search workers end then too: search-pool.ts). */
+const KEPT_WALK_IDLE_MS = 30_000;
+/**
+ * A folder changed less than this before a walk started is taken as changed after it: file timestamps can be coarser than
+ * the clock (Linux takes them from a clock that lags by up to a tick; FAT keeps two seconds).
+ */
+const FOLDER_TIME_SLACK_MS = 3_000;
+/** Kept walks of at least this much memory are collected when let go, so that the memory is returned while Pi is idle. */
+const COLLECT_KEPT_BYTES = 8 * 1024 * 1024;
+
+let keptWalksTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** The keys of the last folders walked (see walkedBefore), the least recently walked first. */
+const walkedFolders = new Set<string>();
+/** How many keys walkedFolders holds. */
+const MAX_WALKED_FOLDERS = 64;
+
+/** Whether the folder of `key` was walked before (its walk is then kept: a third search is answered from it); notes it. */
+function walkedBefore(key: string): boolean {
+	const before = walkedFolders.delete(key);
+	walkedFolders.add(key);
+	if (walkedFolders.size > MAX_WALKED_FOLDERS) walkedFolders.delete(walkedFolders.values().next().value as string);
+	return before;
+}
 
 /** What stat says of `file` that changes when it, or a folder's list of entries, does; "-" if there is none. */
 function stampOf(file: string): string {
@@ -813,15 +875,49 @@ function stampOf(file: string): string {
 
 /** The kept walk of `key` if its folders and ignore files are as they were (it is let go otherwise). */
 function keptWalk(key: string): KeptWalk | undefined {
-	const now = Date.now();
-	for (const [other, walk] of keptWalks) if (now - walk.usedAt > KEPT_WALK_MS) keptWalks.delete(other);
 	const walk = keptWalks.get(key);
 	if (!walk) return undefined;
 	keptWalks.delete(key);
 	for (const [file, stamp] of walk.stamps) if (stampOf(file) !== stamp) return undefined;
-	walk.usedAt = now;
+	if (!foldersUnchanged(walk)) return undefined;
+	walk.usedAt = Date.now();
 	keptWalks.set(key, walk);
+	keptWalkReplays++;
 	return walk;
+}
+
+/** Whether no folder of `walk` changed since it was read; stamps them the first time (see KeptWalk). */
+function foldersUnchanged(walk: KeptWalk): boolean {
+	const { folders } = walk;
+	const first = walk.folderStamps === undefined;
+	const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
+	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
+	for (let k = 0; k < folders.length; k++) {
+		let stats: Stats | undefined;
+		try {
+			stats = statSync(folders[k], { throwIfNoEntry: false });
+		} catch {
+			return false;
+		}
+		if (!stats?.isDirectory()) return false;
+		const at = 4 * k;
+		if (first) {
+			if (!(stats.mtimeMs < changedBefore && stats.ctimeMs < changedBefore)) return false;
+			stamps[at] = stats.mtimeMs;
+			stamps[at + 1] = stats.ctimeMs;
+			stamps[at + 2] = stats.size;
+			stamps[at + 3] = stats.ino;
+		} else if (
+			stamps[at] !== stats.mtimeMs ||
+			stamps[at + 1] !== stats.ctimeMs ||
+			stamps[at + 2] !== stats.size ||
+			stamps[at + 3] !== stats.ino
+		) {
+			return false;
+		}
+	}
+	walk.folderStamps = stamps;
+	return true;
 }
 
 function keepWalk(key: string, walk: KeptWalk): void {
@@ -829,13 +925,52 @@ function keepWalk(key: string, walk: KeptWalk): void {
 	keptWalks.delete(key);
 	keptWalks.set(key, walk);
 	let total = 0;
-	for (const other of keptWalks.values()) total += other.entries.length;
+	for (const other of keptWalks.values()) total += other.bytes;
 	for (const [other, oldest] of keptWalks) {
-		if (keptWalks.size <= MAX_KEPT_WALKS && total <= MAX_KEPT_ENTRIES) break;
+		if (keptWalks.size <= MAX_KEPT_WALKS && total <= MAX_KEPT_BYTES) break;
 		if (other === key) break;
 		keptWalks.delete(other);
-		total -= oldest.entries.length;
+		total -= oldest.bytes;
 	}
+	keptWalksTimer ??= scheduleKeptWalksRelease(KEPT_WALK_IDLE_MS);
+}
+
+/** A timer that lets go of the walks not used for KEPT_WALK_IDLE_MS; it does not keep the process alive. */
+function scheduleKeptWalksRelease(delayMs: number): ReturnType<typeof setTimeout> {
+	const timer = setTimeout(() => {
+		keptWalksTimer = undefined;
+		const now = Date.now();
+		let released = 0;
+		let next = Number.POSITIVE_INFINITY;
+		for (const [key, walk] of keptWalks) {
+			const idle = now - walk.usedAt;
+			if (idle >= KEPT_WALK_IDLE_MS) {
+				keptWalks.delete(key);
+				released += walk.bytes;
+			} else {
+				next = Math.min(next, KEPT_WALK_IDLE_MS - idle);
+			}
+		}
+		if (keptWalks.size > 0) keptWalksTimer = scheduleKeptWalksRelease(next);
+		if (released >= COLLECT_KEPT_BYTES) runtimeFullCollection()?.();
+	}, delayMs);
+	timer.unref?.();
+	return timer;
+}
+
+/** How many walks are kept, about how much memory they hold, and how many searches were answered from one. For tests. */
+export function keptWalkStats(): { walks: number; bytes: number; replays: number } {
+	let bytes = 0;
+	for (const walk of keptWalks.values()) bytes += walk.bytes;
+	return { walks: keptWalks.size, bytes, replays: keptWalkReplays };
+}
+
+/** Lets go of the kept walks (the last session ended). */
+export function releaseKeptWalks(): void {
+	clearTimeout(keptWalksTimer);
+	keptWalksTimer = undefined;
+	keptWalks.clear();
+	walkedFolders.clear();
 }
 
 /** `walkInParts` from a kept walk: the same entries in the same parts as the walk it kept. */

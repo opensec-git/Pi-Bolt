@@ -121,7 +121,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
-import { registerLiveSession, unregisterLiveSession } from "./live-sessions.ts";
+import { liveSessions, registerLiveSession, unregisterLiveSession } from "./live-sessions.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import type { ViewChannel } from "./mobile-ui/host.ts";
@@ -155,6 +155,7 @@ import {
 } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
+import { releaseSearchMemory } from "./tools/search-pool.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { combineUsage } from "./usage-totals.ts";
 import {
@@ -1699,6 +1700,8 @@ export class AgentSession {
 		}
 		cleanupSessionResources(this.sessionId);
 		unregisterLiveSession(this);
+		// The search workers and the walks kept for the next search serve any session in this process: they go with the last.
+		if (liveSessions().length === 0) releaseSearchMemory();
 	}
 
 	// =========================================================================

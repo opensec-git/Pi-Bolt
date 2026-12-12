@@ -13,7 +13,7 @@
 import { availableParallelism } from "node:os";
 import type { Worker } from "node:worker_threads";
 import { isBunBinary } from "../../config.ts";
-import type { ChunkRequest, ChunkResult } from "./native-search.ts";
+import { type ChunkRequest, type ChunkResult, releaseKeptWalks } from "./native-search.ts";
 
 /** The most search workers: past four, a search of Pi's repository on Linux was no faster (the walk is the rest). */
 const MAX_WORKERS = 4;
@@ -182,6 +182,12 @@ export function searchPool(size: number): SearchPool | undefined {
 		}
 	}
 	return pool;
+}
+
+/** Ends the search workers and lets go of the kept walks: the memory searches keep between them (the last session ended). */
+export function releaseSearchMemory(): void {
+	pool?.close();
+	releaseKeptWalks();
 }
 
 /** Set when a pool could not be started: there are no workers in this process. */
