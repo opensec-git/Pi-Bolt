@@ -222,8 +222,8 @@ and `hosts` to `$PREFIX/glibc/etc`, where Termux's glibc reads them.
   [ACP](https://agentclientprotocol.com) editors, with your Pi settings, extensions, skills and sessions. [Setup](docs/ACP.md)
 - **Other agents:** `pi-bolt --mcp` is an [MCP](https://modelcontextprotocol.io) server; other agents give Pi-Bolt a task with
   its `prompt` tool and continue the session in later calls. [Setup](docs/MCP.md)
-- **Built-in search:** the `grep` and `find` tools are on by default and search in-process, following `.gitignore`, with
-  nothing to install. A `grep` pattern that could backtrack for long on a line (several `.*` on a minified line, nested
+- **Built-in search:** the `grep` and `find` tools are on by default and search in-process (a large tree on worker
+  threads), following `.gitignore`, with nothing to install. A `grep` pattern that could backtrack for long on a line (several `.*` on a minified line, nested
   repeats) is searched with ripgrep instead, as Pi searches, found or downloaded as Pi does; without it, the other lines are
   searched and the result names the lines left out. With [`opensec-pi-fff`](https://www.npmjs.com/package/opensec-pi-fff)
   or `@ff-labs/pi-fff` loaded, FFF's search tools are used instead. To turn them off (for an extension with search tools of

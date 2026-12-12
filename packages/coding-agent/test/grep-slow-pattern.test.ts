@@ -20,7 +20,8 @@ let dir: string;
 beforeAll(() => {
 	dir = mkdtempSync(join(tmpdir(), "pibolt-grep-slow-"));
 	// #342: the issue's synthetic file, one 327 KB line.
-	writeFileSync(join(dir, "test.map"), `get ${"x".repeat(200)} key ${"y".repeat(200)}`.repeat(800));
+	// (With "operation", which every match of the issue's pattern has, first: a line without it is passed over at once.)
+	writeFileSync(join(dir, "test.map"), `operation ${`get ${"x".repeat(200)} key ${"y".repeat(200)}`.repeat(800)}`);
 	writeFileSync(join(dir, "notes.txt"), "how to get the key\nonly key operation here\n");
 });
 
@@ -67,7 +68,7 @@ describe("grep with a pattern that could backtrack too long in-process", () => {
 				"nested repeats, or literal=true, or install ripgrep]",
 		);
 		const none = await createGrepTool(dir, { native: true }).execute("t", {
-			pattern: "Get.*Key.*Nothing|xyz",
+			pattern: "Get.*Key.*Operation|xyz",
 			ignoreCase: true,
 		});
 		expect(text(none)).toMatch(/^No matches found\n\n\[1 line was not searched, .* test\.map:1\./);

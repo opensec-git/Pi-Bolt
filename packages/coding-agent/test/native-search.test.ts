@@ -11,10 +11,10 @@ import {
 	globMatch,
 	nativeFind,
 	nativeGrep,
-	requiredLiteral,
 	translatePattern,
 	walk,
 } from "../src/core/tools/native-search.ts";
+import { requiredLiterals } from "../src/core/tools/regex-literals.ts";
 
 let root: string;
 
@@ -118,18 +118,17 @@ describe("regular expressions", () => {
 		expect(translatePattern("\\x{1F600}|\\\\u{65}").source).toBe("(?:\\ud83d\\ude00)|\\\\u{65}");
 	});
 
-	test("the literal every match contains, only when it is sure", () => {
-		expect(requiredLiteral("function needleFn\\(")).toBe("function needleFn");
-		expect(requiredLiteral("needles?")).toBe("needle");
-		expect(requiredLiteral("foo|bar")).toBeUndefined();
-		expect(requiredLiteral("(abc)?def")).toBe("def");
-		expect(requiredLiteral("a.b")).toBeUndefined();
-		// An escape that stands for a character (or more) is not its text: `\x66oo` matches "foo", not "66oo".
-		expect(requiredLiteral("\\x66oo")).toBeUndefined();
-		expect(requiredLiteral("n\\u0065edle")).toBeUndefined();
-		expect(requiredLiteral("\\p{L}abc")).toBeUndefined();
-		expect(requiredLiteral("(a)\\1bcd")).toBeUndefined();
-		expect(requiredLiteral("needle\\.\\d+")).toBe("needle");
+	test("the texts every match contains one of, only when it is sure", () => {
+		expect(requiredLiterals("function needleFn\\(", false)).toEqual(["function needleFn("]);
+		expect(requiredLiterals("needles?", false)).toEqual(["needle"]);
+		expect(requiredLiterals("foo|bar", false)).toEqual(["foo", "bar"]);
+		expect(requiredLiterals("(abc)?def", false)).toEqual(["def"]);
+		expect(requiredLiterals("a.b", false)).toBeUndefined();
+		// An escape that stands for a character is that character: `\x66oo` matches "foo", not "66oo".
+		expect(requiredLiterals("\\x66oo", false)).toEqual(["foo"]);
+		expect(requiredLiterals("n\\u0065edle", false)).toEqual(["needle"]);
+		expect(requiredLiterals("(a)\\1bcd", false)).toEqual(["bcd"]);
+		expect(requiredLiterals("needle\\.\\d+", false)).toEqual(["needle."]);
 	});
 });
 
@@ -280,7 +279,7 @@ describe("grep", () => {
 			// file is read a piece at a time.
 			for (const [pattern, matches, slowLines] of [
 				["x+ needle", [6], []],
-				["x+ needlf|zzz", [], [6]],
+				["x+ needl[f]|zzz", [], [6]],
 			] as const) {
 				const result = await search(pattern, { slowLines: "skip" });
 				expect(result.matches.map((m) => m.lineNumber)).toEqual(matches);
@@ -496,7 +495,9 @@ describe("limits", () => {
 
 // #342: a line the expression could backtrack on for minutes is not run through it.
 describe("lines an expression could take too long on", () => {
-	const issueLine = `get ${"x".repeat(200)} key ${"y".repeat(200)}`.repeat(800);
+	// (It starts with "operation", which every match of the issue's pattern has, so that the line is not passed over without
+	// the expression: see "a line without any of the texts every match has".)
+	const issueLine = `operation ${`get ${"x".repeat(200)} key ${"y".repeat(200)}`.repeat(800)}`;
 	const issuePattern = "Retrieve.*key.*operation|Get.*Key.*Operation|only key operation";
 	let dir: string;
 	beforeAll(() => {
@@ -520,6 +521,25 @@ describe("lines an expression could take too long on", () => {
 		expect(result.slowLineCount).toBe(1);
 	});
 
+	test("a line without any of the texts every match has is passed over without the expression", async () => {
+		const plain = join(dir, "plain", "test.map");
+		mkdirSync(dirname(plain), { recursive: true });
+		writeFileSync(plain, issueLine.slice("operation ".length));
+		const start = performance.now();
+		const result = await nativeGrep({
+			root: plain,
+			isDirectory: false,
+			pattern: issuePattern,
+			ignoreCase: true,
+			limit: 100,
+			keepChars: 100,
+		});
+		expect(performance.now() - start).toBeLessThan(2000);
+		expect(result.matches).toEqual([]);
+		expect(result.slowLineCount).toBe(0);
+		rmSync(dirname(plain), { recursive: true, force: true });
+	});
+
 	// #342
 	test("or passes over it, and searches the other lines", async () => {
 		const start = performance.now();
@@ -530,7 +550,8 @@ describe("lines an expression could take too long on", () => {
 		// With a required literal, the line is tried only where the literal is, and passed over all the same.
 		const literal = await grep("get.*key.*operation", { slowLines: "skip" });
 		expect(where(literal)).toEqual(["a.txt:1", "z.txt:3"]);
-		expect(literal.slowLineCount).toBe(0); // (No "operation" in test.map: the literal leaves it out.)
+		// (test.map has "operation" first, then the issue's line: the expression could take too long on it.)
+		expect(literal.slowLineCount).toBe(1);
 		const withLiteral = await grep("get.*key.*[q]", { slowLines: "skip", ignoreCase: false });
 		expect(where(withLiteral)).toEqual([]);
 		expect(withLiteral.slowLines).toEqual([{ filePath: join(dir, "test.map"), lineNumber: 1 }]);
