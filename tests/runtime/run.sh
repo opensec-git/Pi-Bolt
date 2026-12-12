@@ -15,6 +15,7 @@
 #   realms      Linux: under an address space limit with room for the program, 48 workers at once run (those without a block
 #               of the static region without the static heap) and the process does not abort
 #   blob-parts  fetch() of a slice of a Blob made of other Blobs sends the slice, not the whole Blob
+#   vm-cached-data  new vm.Script(source, { cachedData }) runs the data createCachedData() made, with the JIT on and off
 # Usage: tests/runtime/run.sh        Environment: PIBOLT_BUN (the runtime; default $PIBOLT_WORK/runtime/bun);
 #   PIBOLT_RUNTIME_OLDER=1 skips workdir (CI, while the released runtime is an older engine)
 source "$(dirname "$0")/../../scripts/lib/common.sh"
@@ -101,6 +102,17 @@ else
 	check "blob-parts: fetch() sends a slice of a Blob made of Blobs" \
 		"whole=ok head=ok middle=ok tail=ok within=ok nested=ok empty=ok fetch; read: whole=ok head=ok middle=ok tail=ok within=ok nested=ok empty=ok" \
 		"$("$BUN" blob-parts.mjs 2>&1)"
+fi
+
+if runtime_is_older "$BUN"; then
+	echo "SKIP vm-cached-data: the runtime is an older engine than this tree's"
+else
+	# The JIT on, and off as Pi-Bolt runs.
+	for jit in 1 0; do
+		check "vm-cached-data: cachedData accepted, run, and rejected when it does not fit (useJIT=$jit)" \
+			"size=ok accepted=true 10000,function,arrow other=true other broken=true 10000,function,arrow" \
+			"$(BUN_JSC_useJIT=$jit "$BUN" vm-cached-data.mjs 2>&1 | head -1)"
+	done
 fi
 
 port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }

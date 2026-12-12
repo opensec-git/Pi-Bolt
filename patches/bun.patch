@@ -20051,3 +20051,53 @@ index bcfe41a8..2f0412a4 100644
 -- 
 2.53.0
 
+From 20c0404dae6983b99f149cd46aff82cb1a12cec0 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 03:19:56 -0600
+Subject: [PATCH] vm.Script: cachedData with the JIT off is run by the
+ interpreter
+
+new vm.Script(source, { cachedData }) with data createCachedData() made handed the decoded code block to the baseline JIT
+to compile; with the JIT off there is none, and the process ended with a segmentation fault (JITThunks::ctiStub, address
+0x4E0). The code block now gets the interpreter's entry point, as ScriptExecutable::prepareForExecutionImpl() gives any
+other. tests/runtime/vm-cached-data.mjs: data accepted and run, data of another source and broken data rejected, with the
+JIT on and off.
+---
+ src/jsc/bindings/NodeVMScript.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/jsc/bindings/NodeVMScript.cpp b/src/jsc/bindings/NodeVMScript.cpp
+index a523bd41..975291ab 100644
+--- a/src/jsc/bindings/NodeVMScript.cpp
++++ b/src/jsc/bindings/NodeVMScript.cpp
+@@ -16,6 +16,11 @@
+ 
+ #include <bit>
+ 
++namespace JSC::LLInt {
++// (llint/LLIntEntrypoint.h, which is not among the headers JavaScriptCore gives Bun.)
++void setEntrypoint(CodeBlock*);
++}
++
+ namespace Bun {
+ using namespace NodeVM;
+ 
+@@ -193,7 +198,13 @@ constructScript(JSGlobalObject* globalObject, CallFrame* callFrame, JSValue newT
+                 codeBlock = JSC::ProgramCodeBlock::create(vm, executable, unlinkedBlock, jsScope);
+                 RETURN_IF_EXCEPTION(scope, {});
+             }
+-            JSC::CompilationResult compilationResult = JIT::compileSync(vm, codeBlock, JITCompilationEffort::JITCompilationCanFail);
++            // With the JIT off there is no baseline code to make, and no stubs to make it with: the interpreter runs the code
++            // block, as it does any other (ScriptExecutable::prepareForExecutionImpl()).
++            JSC::CompilationResult compilationResult = JSC::CompilationResult::CompilationSuccessful;
++            if (JSC::Options::useJIT() && JSC::Options::useBaselineJIT())
++                compilationResult = JIT::compileSync(vm, codeBlock, JITCompilationEffort::JITCompilationCanFail);
++            else
++                JSC::LLInt::setEntrypoint(codeBlock);
+             if (compilationResult != JSC::CompilationResult::CompilationFailed) {
+                 executable->installCode(codeBlock);
+                 script->cachedDataRejected(TriState::False);
+-- 
+2.53.0
+
+
