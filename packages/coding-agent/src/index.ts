@@ -348,6 +348,7 @@ export {
 	type CompactionSettings,
 	type DefaultProjectTrust,
 	type FullscreenExitOutput,
+	type FullscreenExitRows,
 	type ImageSettings,
 	type PackageSource,
 	type QuietStartup,

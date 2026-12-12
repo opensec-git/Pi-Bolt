@@ -646,6 +646,32 @@ describe("SettingsManager", () => {
 		expect(reloadedManager.getFullscreenCopyOnSelect()).toBe(true);
 	});
 
+	it("validates and persists fullscreen exit rows", async () => {
+		const manager = SettingsManager.create(projectDir, agentDir);
+		expect(manager.getFullscreenExitRows()).toBe(10_000);
+
+		manager.setFullscreenExitRows(2_500);
+		await manager.flush();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).fullscreenExitRows).toBe(2_500);
+		manager.setFullscreenExitRows(0);
+		await manager.flush();
+		expect(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8")).fullscreenExitRows).toBe("all");
+
+		for (const [value, expected] of [
+			["all", "all"],
+			[0, "all"],
+			[1, 1],
+			[999.9, 999],
+			[-5, 10_000],
+			[0.5, 10_000],
+			["many", 10_000],
+			[null, 10_000],
+		] as const) {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ fullscreenExitRows: value }));
+			expect(SettingsManager.create(projectDir, agentDir).getFullscreenExitRows()).toBe(expected);
+		}
+	});
+
 	// #9758: wheel scrolling defaults to auto, persists line counts, and ignores invalid values.
 	it("persists fullscreen wheel scroll lines", async () => {
 		const manager = SettingsManager.create(projectDir, agentDir);
