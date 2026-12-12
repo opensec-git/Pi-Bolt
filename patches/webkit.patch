@@ -19927,3 +19927,144 @@ index 47261b5192..0bbef3155e 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:14:24 -0600
+Subject: [PATCH] Yarr interpreter: positions whose character cannot start a
+ match are skipped
+
+With the JIT off, a regular expression that the image has no code for (one made from a string at run time: the grep tool's
+pattern, a search's) is matched by Yarr's interpreter, which tries every position of the subject in turn: a whole attempt
+(every alternative, its input checks and frames) for each character. The JIT's code skips ahead to a likely start instead,
+so for such patterns the interpreter was 30-300x slower: in Pi's grep over a source tree, `FIXME|XXX` took 665 ms of the
+main thread where the JIT took under 1 ms.
+
+The interpreter now knows the code units up to 0xff that a match can start with (computeFirstCharacterFilter(), from the
+builder of the DFG's first-character bitmap, which takes a case-insensitive letter in both cases, steps over lookarounds and
+gives up for a match that may be empty, a back reference or a backward term first, a leading `.*`, and modifiers). It moves
+the start position on to the next code unit that is one of them, or above 0xff (which it tries as before: the filter is a
+superset of what can start a match), before the first attempt and after each failed one. Not for sticky patterns.
+
+Matching 1.3 MB of source-like text (Linux x64, interpreter; JIT in brackets): `FIXME|XXX` /gm 29.9 -> 1.1 ms (0.1),
+`export (async )?function [a-z]+Stream` 18.3 -> 3.8 (0.8), `\bTODO\b` per line 31.5 -> 3.5 (1.2), `fixme` /gi 17.2 -> 1.8
+(0.3), `[A-Z][a-z]+Error` 33.5 -> 4.5 (0.9), `^\s+return` /gm 23.0 -> 5.6 (3.4); `\w+\(`, whose first character is most
+characters, 63.8 -> 54.6 (4.6).
+---
+ Source/JavaScriptCore/yarr/YarrInterpreter.cpp | 16 ++++++++++++++++
+ Source/JavaScriptCore/yarr/YarrInterpreter.h   |  6 ++++++
+ Source/JavaScriptCore/yarr/YarrPattern.cpp     | 14 ++++++++++++++
+ Source/JavaScriptCore/yarr/YarrPattern.h       |  1 +
+ 4 files changed, 37 insertions(+)
+
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+index 5dbb1462d2..63de723f4b 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.cpp
+@@ -285,6 +285,17 @@ public:
+             ++pos;
+         }
+ 
++        // Moves on to the first position from here whose code unit is above 0xff or in `characters`, or to the end.
++        void NODELETE skipUnless(const WTF::BitSet<256>& characters)
++        {
++            while (pos < length) {
++                auto character = input[pos];
++                if (character > 0xff || characters.get(character))
++                    return;
++                ++pos;
++            }
++        }
++
+         void NODELETE rewind(unsigned amount)
+         {
+             ASSERT(pos >= amount);
+@@ -2159,6 +2170,9 @@ public:
+             }
+ 
+             input.next();
++            // (Not at a position where no match can start: BytecodePattern::firstCharacters().)
++            if (auto& firstCharacters = pattern->firstCharacters())
++                input.skipUnless(*firstCharacters);
+ 
+             context->matchBegin = input.getPos();
+ 
+@@ -2302,6 +2316,8 @@ public:
+ 
+         if (pattern->hasEndAnchoredFixedSize() && input.end() >= pattern->m_endAnchoredFixedSize)
+             input.setPos(std::max(input.getPos(), input.end() - pattern->m_endAnchoredFixedSize));
++        if (auto& firstCharacters = pattern->firstCharacters())
++            input.skipUnless(*firstCharacters);
+ 
+         ConcurrentJSLocker locker(pattern->m_lock);
+ 
+diff --git a/Source/JavaScriptCore/yarr/YarrInterpreter.h b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+index 37f080efd9..541ddbd952 100644
+--- a/Source/JavaScriptCore/yarr/YarrInterpreter.h
++++ b/Source/JavaScriptCore/yarr/YarrInterpreter.h
+@@ -489,6 +489,7 @@ public:
+         , m_offsetVectorBaseForNamedCaptures(offsetVectorBaseForNamedCaptures)
+         , m_offsetsSize(offsetsSize)
+         , m_duplicateNamedGroupForSubpatternId(pattern.m_duplicateNamedGroupForSubpatternId)
++        , m_firstCharacters(computeFirstCharacterFilter(pattern))
+     {
+         m_body->terms.shrinkToFit();
+ 
+@@ -531,6 +532,10 @@ public:
+         return CompileMode::Legacy;
+     }
+ 
++    // The code units up to 0xff that a match can start with (computeFirstCharacterFilter()): the interpreter does not try a match
++    // at a position whose code unit is up to 0xff and not one of them.
++    const std::optional<WTF::BitSet<256>>& firstCharacters() const { return m_firstCharacters; }
++
+     bool ignoreCase() const { return m_flags.contains(Flags::IgnoreCase); }
+     bool multiline() const { return m_flags.contains(Flags::Multiline); }
+     bool hasIndices() const { return m_flags.contains(Flags::HasIndices); }
+@@ -552,6 +557,7 @@ public:
+     unsigned m_offsetVectorBaseForNamedCaptures;
+     unsigned m_offsetsSize;
+     Vector<unsigned> m_duplicateNamedGroupForSubpatternId;
++    std::optional<WTF::BitSet<256>> m_firstCharacters;
+ 
+     CharacterClass* newlineCharacterClass;
+     CharacterClass* wordcharCharacterClass;
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.cpp b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+index b5f3f3429b..87ca1dd4f1 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.cpp
++++ b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+@@ -4685,6 +4685,20 @@ private:
+     bool m_gaveUp { false };
+ };
+ 
++// For a matcher that tries the positions of a subject one after another (the interpreter): the code units up to 0xff that a match
++// can start with. A position whose code unit is up to 0xff and not in it cannot start a match; one above 0xff may. nullopt if that
++// is not known (a match may be empty, start with a back reference, ...) or the pattern is sticky (it is tried at one position).
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern& pattern)
++{
++    if (!pattern.m_body || pattern.sticky() || pattern.m_containsModifiers)
++        return std::nullopt;
++    WTF::BitSet<256> bitmap;
++    FirstCharacterBitmapBuilder builder(bitmap);
++    if (!builder.build(pattern.m_body))
++        return std::nullopt;
++    return bitmap;
++}
++
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern& pattern)
+ {
+     if (!pattern.m_body || pattern.eitherUnicode() || pattern.ignoreCase() || pattern.m_containsModifiers || pattern.m_containsBackreferences)
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.h b/Source/JavaScriptCore/yarr/YarrPattern.h
+index 49c6775bdf..ae5c60a204 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.h
++++ b/Source/JavaScriptCore/yarr/YarrPattern.h
+@@ -821,6 +821,7 @@ private:
+ 
+ // The code units that every match starts with, as sorted, merged ranges, or nullopt if they are not known. See RegExp::m_firstCodeUnits.
+ std::optional<Vector<CharacterRange>> computeFirstCodeUnitRanges(YarrPattern&);
++std::optional<WTF::BitSet<256>> computeFirstCharacterFilter(YarrPattern&);
+ 
+ } } // namespace JSC::Yarr
+ 
+-- 
+2.53.0
+
