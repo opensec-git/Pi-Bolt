@@ -1,0 +1,32 @@
+=== 2026-12-11 22:39:43 load 2.84 4.25 7.33
+=== 2026-12-11 22:39:43 startup: blank home, launch to visible typing, 30 rounds
+=== 2026-12-11 22:39:44 load 3.02 4.26 7.31
+=== 2026-12-11 22:39:44 modes: headless, RPC and TUI single answer, 12 rounds
+=== 2026-12-11 22:39:48 load 3.02 4.26 7.31
+=== 2026-12-11 22:39:48 session: 101 interactive tool prompts over HTTPS, 6 rounds, rotating order
+=== 2026-12-11 22:41:08 load 6.28 5.11 7.36
+=== 2026-12-11 22:41:08 restored: 6,000 restored messages in RPC, 2 rounds per rotation
+=== 2026-12-11 22:41:15 load 5.85 5.06 7.32
+=== 2026-12-11 22:41:15 grep: 7 searches with the grep tool over /home/contactus_opensec_in/w142-escape/aotgap/tree-grep, 12 rounds
+=== 2026-12-11 22:41:31 load 5.59 5.04 7.27
+=== 2026-12-11 22:41:31 bigtree: grep and find with their default limits over /home/contactus_opensec_in/w142-escape/aotgap/tree-big, 12 rounds each
+=== 2026-12-11 22:41:34 load 5.47 5.02 7.26
+=== 2026-12-11 22:41:34 codemode: 4 and 20 codemode calls at once, PI_CODEMODE_MAX_WORKERS=51, 6 rounds
+=== 2026-12-11 22:44:07 load 20.92 10.99 9.10
+=== 2026-12-11 22:44:07 standard: benchmark.py, blank home, 3 runs in each of 4 orders
+=== 2026-12-11 22:44:23 standard: benchmark.py, realistic home, 3 runs in each of 4 orders
+=== 2026-12-11 22:44:39 standard: no EXT, skipping the typical home with extensions
+=== 2026-12-11 22:44:39 standard: 60,000-character answer, order 1 of 6
+=== 2026-12-11 22:46:22 standard: 60,000-character answer, order 2 of 6
+=== 2026-12-11 22:48:04 standard: 60,000-character answer, order 3 of 6
+=== 2026-12-11 22:49:47 standard: 60,000-character answer, order 4 of 6
+=== 2026-12-11 22:51:30 standard: 60,000-character answer, order 5 of 6
+=== 2026-12-11 22:53:13 standard: 60,000-character answer, order 6 of 6
+=== 2026-12-11 22:54:56 standard: resuming a 2,292-entry session in fullscreen, order 1 of 6
+=== 2026-12-11 22:55:02 standard: resuming a 2,292-entry session in fullscreen, order 2 of 6
+=== 2026-12-11 22:55:09 standard: resuming a 2,292-entry session in fullscreen, order 3 of 6
+=== 2026-12-11 22:55:15 standard: resuming a 2,292-entry session in fullscreen, order 4 of 6
+=== 2026-12-11 22:55:21 standard: resuming a 2,292-entry session in fullscreen, order 5 of 6
+=== 2026-12-11 22:55:28 standard: resuming a 2,292-entry session in fullscreen, order 6 of 6
+=== 2026-12-11 22:55:34 load 4.37 6.35 7.32
+=== 2026-12-11 22:55:34 done

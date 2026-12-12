@@ -95,12 +95,15 @@ it can prove:
   This applies to loops without real calls, and to loops whose calls are to built-ins or known module functions, or that
   index arrays. String scanning and number crunching run several times faster this way. A loop counter's bound and start that
   the loop does not change (`const n = s.length; for (let i = 0; i < n; i++)`) are checked once, ahead of the fast copy, to be
-  int32s, so that the counter is one too.
+  int32s, so that the counter is one too. A string's character by index (`s[i]`) is read in the fast copy, as the VM's
+  single-character string.
 - **Number encoding**: a number the compiler holds as a double is boxed as an int32 whenever it is one, as JavaScriptCore's
   `jsNumber()` does. Every fast path downstream (indexing, `charCodeAt`, compares, inline caches) is for int32s, so a counter
   boxed as a double would miss them all.
 - **Regular expressions**: compiled by Yarr, JavaScriptCore's regular-expression compiler, into the same image. This covers
-  literals, plus patterns the training profile recorded being built at run time.
+  literals, plus patterns the training profile recorded being built at run time. A pattern the image has no code for (one
+  made from a string at run time, such as the grep tool's) runs in Yarr's interpreter, which skips the positions where the
+  character cannot start a match.
 
 ## Launch
 
