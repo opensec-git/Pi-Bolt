@@ -9,19 +9,19 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, toolOfAgent, Workspace } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, ThingKindsView, toolOfAgent, Workspace } from "@earendil-works/p4/v1";
 import { makeThing, Things } from "@earendil-works/p4/v1/server";
 import {
 	owner as machineOwner,
 	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
 	type TestHarness,
 	type TestServer,
 	testHarness,
 	testServer,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { ThingKindsView } from "../plugins/things/kinds-view.ts";
 import { CounterKind } from "./plugins/harness-probe/contract.ts";
-import { within } from "./until.ts";
 
 /** A plugin's folder, from `apps/p4`. */
 const folder = (path: string) => fileURLToPath(new URL(`../${path}/`, import.meta.url));
@@ -50,10 +50,11 @@ const ADDED = [
 	"docs/recipes/rc-gauge",
 	"test/plugins/harness-probe",
 	"test/plugins/harness-hook-probe",
-	"test/plugins/places",
 	"test/plugins/transcript-probe",
 	"test/plugins/walk",
-].map(folder);
+]
+	.map(folder)
+	.concat(TEST_PLACES);
 
 /** Every tool behind code mode, sorted: the kinds' tools, the things plugin's lookups, the terminals, the walk's gate. */
 const INVENTORY = [
@@ -62,7 +63,6 @@ const INVENTORY = [
 	"acme__tally__tally__read",
 	"p4_test_harness_probe__counter__add",
 	"p4_test_harness_probe__counter__list",
-	"p4_test_places__place__make",
 	"pi__coding__project__make",
 	"pi__notes__notes__add",
 	"pi__notes__notes__edit",
@@ -77,6 +77,7 @@ const INVENTORY = [
 	"pi__sessions__session__edit",
 	"pi__sessions__session__make",
 	"pi__sessions__session__read",
+	"pi__test_places__place__make",
 	"pi__things__workspace__open",
 	"pi__things__workspace__remove",
 	"pi__things__workspace__rename",

@@ -15,17 +15,13 @@ import {
 	agentKind,
 	type Contract,
 	BACKGROUND_CONTEXT as context,
-	INPUT_ENTRY,
-	type InputAuthor,
-	inputMentions,
-	Mentions,
-	type MentionTypeName,
 	type P4Principal,
 	type ThingId,
 	type ThingKind,
 	Workspace,
 	withTicks,
 } from "@earendil-works/p4/v1";
+import { INPUT_ENTRY, type InputAuthor, inputMentions } from "@earendil-works/p4/v1/harness";
 import { makeThing, Things } from "@earendil-works/p4/v1/server";
 import {
 	ids,
@@ -37,8 +33,11 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/p4/v1/testing";
-import { type EntryRecord, Expansion, fauxAssistantMessage, HeldThings } from "@earendil-works/p4/v1/worker";
+import { type EntryRecord, fauxAssistantMessage } from "@earendil-works/p4/v1/worker";
+import { HeldThings } from "@earendil-works/p4/v1/worker/harness";
 import { CardKind, PinKind } from "../../../test/plugins/mention-kind/contract.ts";
+import { Mentions, type MentionTypeName } from "../contract.ts";
+import { Expansion } from "../contract.worker.ts";
 
 const PROBE = fileURLToPath(new URL("../../../test/plugins/mention-kind/", import.meta.url));
 const MENTIONS = fileURLToPath(new URL("../", import.meta.url));
@@ -77,15 +76,17 @@ async function sendMention(
 		at: index * (said.length + 1),
 		end: index * (said.length + 1) + said.length,
 	}));
+	const text = things.map(() => said).join(" ");
 	await h.host.root(async (ctx) => {
 		const expansion = await ctx.get(Expansion, {});
 		await harness.submit(
 			undefined,
 			{
-				text: things.map(() => said).join(" "),
+				text,
 				requestId: crypto.randomUUID(),
 				author,
-				mentions: (deadline, c) => expansion.expand({ conversation: ROOT_CONVERSATION, mentions, deadline }, c),
+				mentions: (deadline, c) =>
+					expansion.expand({ conversation: ROOT_CONVERSATION, text, mentions, deadline }, c),
 			},
 			ctx,
 		);
@@ -193,6 +194,6 @@ it("a kind without its own expansion gives its id and kind only, no tool promise
 		`<mention n="1" type="${agentKind(PinKind.name)}" kind="${agentKind(PinKind.name)}" thing="${pin}" label="Pin">`,
 		`A thing of kind ${agentKind(PinKind.name)}, id ${pin}.`,
 		"</mention>",
-		`<mention n="2" type="${agentKind(PinKind.name)}" label="Pin" available="false"/>`,
+		`<mention n="2" type="${agentKind(PinKind.name)}" label="Pin" available="false" reason="this session's agents may not read it; a person can give them a role where it is"/>`,
 	]);
 });

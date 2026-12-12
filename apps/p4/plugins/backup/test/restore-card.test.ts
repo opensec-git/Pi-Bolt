@@ -5,19 +5,21 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, PI_WORKSPACE, SessionWorkspace, type WorkspaceId } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/p4/v1";
 import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
 	ids,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	PHONE,
 	person,
 	type TestServer,
+	thingsStore,
 } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../things/contract.server.ts";
 
 /** Who makes the test's session. */
 const BY = { kind: "plugin", plugin: ids.plugin("p4-test-restore-card") } as const;
@@ -33,12 +35,12 @@ async function freshPi(
 			plugins: [],
 			viewport,
 			as: async (server, ctx) => {
-				const store = await server.host.get(ThingsStore, {}, ctx);
-				const top = (await store.workspaces.children.page({ parent: PI_WORKSPACE }, 1, ctx)).items[0];
+				const store = await thingsStore(server.host, ctx);
+				const top = (await store.children(PI_WORKSPACE, ctx))[0];
 				assert.ok(top !== undefined, "Pi");
 				pi = top.workspace;
 				if (who === "owner")
-					return { kind: "person", person: (await store.machineOwner({}, ctx)).person, name: "Anna" };
+					return { kind: "person", person: (await machineOwner(server, ctx)).person, name: "Anna" };
 				return person(server, { name: "Leo", in: [pi] }, ctx);
 			},
 		},

@@ -10,27 +10,24 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { MachineRow } from "@earendil-works/p4/v1";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	Machines,
 	type P4Principal,
 	type Reference,
 	type Static,
 	type ThingId,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { OneThing } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { BY, type KindServer, kindServer, refused } from "../../things/test/kind-server.ts";
-import { Board } from "../../things/test/kinds.ts";
+import { ids, type KindServer, kindServer, refused, within } from "@earendil-works/p4/v1/testing";
+import { BOXES, TestBox } from "../../../test/test-machine.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { BOARD, Board } from "../../../test/things/kinds.ts";
+import { type MachineRow, Machines, ThisDevice } from "../contract.ts";
 import environmentsServer from "../server.ts";
-import { BOXES, TestBox } from "./test-machine.ts";
 
 /** The environments plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -46,7 +43,10 @@ let n: KindServer<typeof ThisDevice>;
 let device: ThingId;
 
 beforeEach(async () => {
-	n = await kindServer({ name: ENVIRONMENTS, root: ROOT, server: environmentsServer }, ThisDevice, context, [BOXES]);
+	n = await kindServer({ name: ENVIRONMENTS, root: ROOT, server: environmentsServer }, ThisDevice, context, [
+		BOXES,
+		BOARD,
+	]);
 	const one = await n.host.get(OneThing, { kind: ThisDevice.name }, context);
 	device = await until(one.thing, (thing) => thing !== "", within("This device", context));
 	one.release();

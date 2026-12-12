@@ -18,6 +18,7 @@
 //     instance; then stops the Pi on the data directory and, only once it is stopped, removes the runtime's copy `run`
 //     made. Exits 1, keeping the copy and the state, when a launch is still unanswered after the wait (it may yet start
 //     the app) or the Pi did not stop (it may run from the copy).
+
 import AppKit
 import CryptoKit
 import Foundation
@@ -30,7 +31,8 @@ struct Failure: Error, CustomStringConvertible {
 	static func main() {
 		let arguments = CommandLine.arguments
 		guard arguments.count == 5, ["run", "clean"].contains(arguments[1]) else {
-			FileHandle.standardError.write(Data("usage: start-test run|clean <Pi.app> <data directory> <state folder>\n".utf8))
+			FileHandle.standardError.write(
+				Data("usage: start-test run|clean <Pi.app> <data directory> <state folder>\n".utf8))
 			exit(2)
 		}
 		let test = Test(
@@ -85,10 +87,14 @@ struct Test {
 		let firstTook = Date().timeIntervalSince(opened)
 		let server = try running(node, p4)
 		print(
-			"start-test: the app copied its runtime\(copied ? " (found copied)" : ""), started p4 from it (server \(server))"
+			"start-test: the app copied its runtime\(copied ? " (found copied)" : ""), "
+				+ "started p4 from it (server \(server))"
 				+ " and showed the page \(String(format: "%.1f", firstTook)) s after the launch")
-		// The start's steps from the app's log: the copy, Node's first run, `p4 start`, the page from its load to `ready`.
-		let steps = ["local Pi: copying", "local Pi: warming", "local Pi: starting", "local Pi: started", "window: loading"]
+		// The start's steps from the app's log: the copy, Node's first run, `p4 start`, the page from its
+		// load to `ready`.
+		let steps = [
+			"local Pi: copying", "local Pi: warming", "local Pi: starting", "local Pi: started", "window: loading",
+		]
 		let times = (steps + ["window: shown"]).compactMap { log.time(of: $0, by: first) }
 		if times.count == 6 {
 			let seconds = { (from: Int, to: Int) in String(format: "%.1f", times[to].timeIntervalSince(times[from])) }
@@ -97,7 +103,9 @@ struct Test {
 					+ " the page from its load to ready \(seconds(4, 5)) s")
 		}
 		try quit(first)
-		guard try running(node, p4) == server else { throw Failure(description: "the Pi did not outlive the app's quit") }
+		guard try running(node, p4) == server else {
+			throw Failure(description: "the Pi did not outlive the app's quit")
+		}
 		print("start-test: the Pi outlived the app's quit")
 
 		opened = Date()
@@ -105,9 +113,12 @@ struct Test {
 		try waitFor("the page shown by the second launch", seconds: 120) { log.time(of: "window: shown", by: second) }
 		let secondTook = Date().timeIntervalSince(opened)
 		// `p4 start` on a running Pi keeps its server too: the app's own log says it attached and started nothing.
-		guard log.time(of: "local Pi: attached", by: second) != nil, log.time(of: "local Pi: starting", by: second) == nil
+		guard log.time(of: "local Pi: attached", by: second) != nil,
+			log.time(of: "local Pi: starting", by: second) == nil
 		else { throw Failure(description: "the second launch did not use the running Pi as it is") }
-		guard try running(node, p4) == server else { throw Failure(description: "the second launch started another Pi") }
+		guard try running(node, p4) == server else {
+			throw Failure(description: "the second launch started another Pi")
+		}
 		try quit(second)
 		print(
 			"start-test: the second launch used the running Pi, the page shown \(String(format: "%.1f", secondTook)) s"
@@ -139,20 +150,26 @@ struct Test {
 				Thread.sleep(forTimeInterval: 0.2)
 			}
 		} while pending > 0 && Date() < until
-		// No answer is no cancellation: such a launch may still start the app, and the Pi from the runtime (Astra, review
-		// round 3). The Pi and its runtime are kept, and the run's state.
+		// No answer is no cancellation: such a launch may still start the app, and the Pi from the runtime (Astra,
+		// review round 3). The Pi and its runtime are kept, and the run's state.
 		guard pending <= 0 else {
 			throw Failure(
-				description: "\(pending) launch(es) on \(data) never answered; kept the Pi's runtime and \(state.path(percentEncoded: false))")
+				description:
+					"\(pending) launch(es) on \(data) never answered; "
+					+ "kept the Pi's runtime and \(state.path(percentEncoded: false))"
+			)
 		}
-		let madeCopy = (try? String(contentsOf: madeCopyFile, encoding: .utf8)).map { URL(filePath: $0, directoryHint: .isDirectory) }
+		let madeCopy = (try? String(contentsOf: madeCopyFile, encoding: .utf8)).map {
+			URL(filePath: $0, directoryHint: .isDirectory)
+		}
 		let copy = try madeCopy ?? copy()
 		let node = copy.appending(path: "node/bin/node").path(percentEncoded: false)
 		let p4 = copy.appending(path: "p4/node_modules/@earendil-works/p4/dist/p4.js").path(percentEncoded: false)
 		if FileManager.default.fileExists(atPath: node) {
 			let stop = runTool(node, [p4, "stop", "--dir", data])
 			guard ["stopped", "killed", "not running"].contains(stop.output) else {
-				throw Failure(description: "the Pi on \(data) did not stop (\(stop.output)); kept its runtime \(copy.path)")
+				throw Failure(
+					description: "the Pi on \(data) did not stop (\(stop.output)); kept its runtime \(copy.path)")
 			}
 		}
 		if let madeCopy {
@@ -168,18 +185,25 @@ struct Test {
 		var server: pid_t?
 		for line in status.output.split(separator: "\n") {
 			let fields = line.split(separator: " ", omittingEmptySubsequences: true)
-			guard fields.count == 2, ["pid", "supervisor"].contains(fields[0]), let pid = pid_t(fields[1]) else { continue }
+			guard fields.count == 2, ["pid", "supervisor"].contains(fields[0]), let pid = pid_t(fields[1]) else {
+				continue
+			}
 			guard path(of: pid) == URL(filePath: node).resolvingSymlinksInPath().path(percentEncoded: false) else {
-				throw Failure(description: "the \(fields[0]) (\(pid)) runs \(path(of: pid) ?? "nothing"), not the copy's Node")
+				throw Failure(
+					description: "the \(fields[0]) (\(pid)) runs \(path(of: pid) ?? "nothing"), not the copy's Node")
 			}
 			if fields[0] == "pid" { server = pid }
 		}
-		guard let server, status.output.contains("supervisor") else { throw Failure(description: "p4 status: \(status.output)") }
+		guard let server, status.output.contains("supervisor") else {
+			throw Failure(description: "p4 status: \(status.output)")
+		}
 		return server
 	}
 
-	/// Opens a new instance of the app on the data directory through Launch Services; its process, as Launch Services
-	/// gives it. The launch is written into the state first, and not asked for when that fails.
+	/// Opens a new instance of the app on the data directory through Launch Services; its process, as Launch
+	/// Services gives it.
+	///
+	/// The launch is written into the state first, and not asked for when that fails.
 	func open() throws -> pid_t {
 		try record("launch")
 		let configuration = NSWorkspace.OpenConfiguration()
@@ -187,7 +211,9 @@ struct Test {
 		configuration.arguments = ["-PiDataDirectory", data, "-ApplePersistenceIgnoreState", "YES"]
 		let opened = Opened()
 		NSWorkspace.shared.openApplication(at: app, configuration: configuration) { running, error in
-			opened.answer(running.map { .success($0.processIdentifier) } ?? .failure(error ?? Failure(description: "no instance")))
+			opened.answer(
+				running.map { .success($0.processIdentifier) } ?? .failure(error ?? Failure(description: "no instance"))
+			)
 		}
 		let pid: pid_t
 		do {
@@ -260,7 +286,9 @@ func arguments(of pid: pid_t) -> [String]? {
 	guard sysctl(&name, 3, &buffer, &size, nil, 0) == 0, size > 4 else { return nil }
 	// argc, the executable's path, its padding, then argc strings, each ended by a NUL.
 	let count = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
-	var strings = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+	var strings = buffer[4..<size].split(separator: 0, omittingEmptySubsequences: true).map {
+		String(decoding: $0, as: UTF8.self)
+	}
 	guard strings.count > Int(count) else { return nil }
 	strings.removeFirst()
 	return Array(strings.prefix(Int(count)))
@@ -308,7 +336,9 @@ final class AppLog: @unchecked Sendable {
 					let message = entry["eventMessage"] as? String, let pid = entry["processID"] as? Int
 				else { continue }
 				// `log`'s time: "2026-12-09 22:22:36.980123+0000"; to the millisecond.
-				let time = (entry["timestamp"] as? String).flatMap { self.formatter.date(from: String($0.prefix(23)) + "Z") }
+				let time = (entry["timestamp"] as? String).flatMap {
+					self.formatter.date(from: String($0.prefix(23)) + "Z")
+				}
 				self.lock.withLock { self.lines.append((pid, message, time ?? Date())) }
 			}
 		}
@@ -357,5 +387,8 @@ func runTool(_ tool: String, _ arguments: [String]) -> (status: Int32, output: S
 	guard (try? process.run()) != nil else { return (-1, "") }
 	let output = pipe.fileHandleForReading.readDataToEndOfFile()
 	process.waitUntilExit()
-	return (process.terminationStatus, String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+	return (
+		process.terminationStatus,
+		String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+	)
 }

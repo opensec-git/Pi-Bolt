@@ -19,10 +19,18 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type Source, type WorkspaceId } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, openPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { attributeValues, LOOKS, recordAttribute } from "../../things/test/page-world.ts";
-import { at, historyMoves, paging, recordHistory } from "../../things/test/test-app-page.ts";
+import {
+	BROWSER_SKIP,
+	DESKTOP,
+	ids,
+	type OpenedPage,
+	openPage,
+	PHONE,
+	SHOTS,
+	thingsStore,
+} from "@earendil-works/p4/v1/testing";
+import { at, attributeValues, historyMoves, LOOKS, recordAttribute, recordHistory } from "../../../test/page-tools.ts";
+import { paging } from "../../../test/test-app-page.ts";
 import { gridRecord } from "../grid-store.ts";
 
 const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
@@ -45,8 +53,8 @@ async function nested(
 	);
 	try {
 		const made = await page.server.host.root(async (ctx) => {
-			const store = await ctx.get(ThingsStore, {});
-			const pi = (await store.workspaces.children.page({ parent: ids.workspace("") }, 1, ctx)).items[0]!.workspace;
+			const store = await thingsStore(page.server.host, ctx);
+			const pi = store.pi;
 			const make = (kind: string, parent: WorkspaceId, name: string) =>
 				store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, ctx);
 			const A = await make("p4-test-app.app", pi, "App");

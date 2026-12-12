@@ -20,6 +20,7 @@ import {
 	type NativeWatchable,
 	obj,
 	type P4Principal,
+	type Problem,
 	type Reference,
 	reportError,
 	type Static,
@@ -29,12 +30,12 @@ import {
 	type Writable,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
-import { makeThing, RadiusAccess, type RadiusAccessValue, Things } from "@earendil-works/p4/v1/server";
+import { makeThing, Things } from "@earendil-works/p4/v1/server";
+import { RadiusAccess, type RadiusAccessValue } from "./contract.server.ts";
 import {
 	type InPi,
 	type ListedMachine,
 	MachineListing,
-	type Problem,
 	RadiusMachine,
 	RadiusMachineId,
 	RadiusMachineInput,

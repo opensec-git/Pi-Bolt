@@ -16,16 +16,21 @@ worker   sessions/holding.ts   the session's objects (its Workspace and agent th
 In `plugins/harness/`: `contract.ts` (`ConversationKey`, `Location`, `ModelChoice`, `ToolsAllowlist`; an input:
 `inputDraft`, `InputData` with its `SentMention`s, `saidParts`),
 `contract.worker.ts` (the registries `HarnessPlugins`, `HarnessSettings`, `HeldThings`, `SessionSettings`,
-`SessionHarness`; `SessionSettings.main`, the main conversation A names, target §9 "Who is main"), `tool-allowlist.ts`
+`SessionHarness`; `SessionSettings.main`, the main conversation A names, target §9 "Who is main"; and what a kind gives
+the agent, from `harness-part.ts` (what a part and a tool are made of): `thingHarness` and its parts' registries (`thing-harness.ts`), `thingTools` and
+`KindTools` (`thing-tools.ts`), `SessionObjects`, `defineTool`, `getThing`, `makeAsAgents`), the agents' things tools
+(`agent-tools.ts`, `open-tool.ts`, `rename-tool.ts`, `remove-tool.ts`: the extension `pi.harness.things`, its cards in
+`web.tsx`), `tool-allowlist.ts`
 (a subagent's tools allowlist as its Durable tools filter), `runtime.ts` (open, ready, resume, submit, end), `agent-parts.ts` and `installs.ts` (calling parts,
 installing them), `settings.ts` (choices into Durable), `codemode.ts`.
 
-A worker facet imports from `@earendil-works/p4/v1/worker` (the worker loads one copy): `thingTools`, `workspaceTools`,
-`thingHarness`, `defineTool`, `answered`, `chord`, `hold`, `getThing`, `getThingWith`, `makeAsAgents`,
-`makeWorkspaceAsAgents`, `inEffectAt`, `noPlace`, `MAKER_NOTE`, `WORKSPACE_FROM`, `againWhen`, the types `SessionObjects`, `HeldThing`
-and `KindToolsDeclaration`, and the Durable values p4 ships (`hook`, `ToolTask`, `defineExtension`, `section`).
-Schemas (`obj`, `str`, `opt`, ...), `agentTool`, `Workspace`, `WorkspaceId`, `withTicks` and `defineFacet` come from
-`@earendil-works/p4/v1`.
+A worker facet imports the harness's contract from `@earendil-works/p4/v1/worker/harness` (bundled into the facet as
+a copy, like every built-in's contract): `thingTools`, `workspaceTools`, `thingHarness`, `defineTool` (Durable's, typed
+with p4's `direct?` and `scope?`), `answered`, `getThing`, `getThingWith`, `makeAsAgents`, `makeWorkspaceAsAgents`,
+`inEffectAt`, `noPlace`, `MAKER_NOTE`, `WORKSPACE_FROM`, `againWhen`, the types `SessionObjects`, `HeldThing` and
+`KindToolsDeclaration`. From the base's `@earendil-works/p4/v1/worker` (the worker loads one instance): `chord`,
+`hold`, and Durable's values (`hook`, `ToolTask`, `defineExtension`, `section`). Schemas (`obj`, `str`, `opt`, ...),
+`agentTool`, `Workspace`, `WorkspaceId`, `withTicks` and `defineFacet` come from `@earendil-works/p4/v1`.
 
 ### Acting or shaping
 
@@ -45,8 +50,16 @@ Schemas (`obj`, `str`, `opt`, ...), `agentTool`, `Workspace`, `WorkspaceId`, `wi
 ```ts
 // notes/worker.ts
 import { agentTool, defineFacet, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/p4/v1";
-import { answered, chord, defineTool, getThingWith, MAKER_NOTE, makeAsAgents, type SessionObjects, thingTools } from
-	"@earendil-works/p4/v1/worker";
+import { chord } from "@earendil-works/p4/v1/worker";
+import {
+	answered,
+	defineTool,
+	getThingWith,
+	MAKER_NOTE,
+	makeAsAgents,
+	type SessionObjects,
+	thingTools,
+} from "@earendil-works/p4/v1/worker/harness";
 import { NotebookId, NoteId, NotesKind, NotesPage, NoteText } from "./contract.ts";
 
 /** Where a notebook's id comes from, as the tools' descriptions say it. */
@@ -134,7 +147,7 @@ function add() {
   interface (`toolsIn`): any such tool the kind's extension or its interface's installs makes it one, `thingTools`'
   verbs and a part's own `tools` alike (the model providers' `models` comes from the interface-wide part, so every
   provider row has `toolsIn: "pi__providers__model_provider"`).
-- **No rename or remove tool per kind:** the things layer's `pi__things__workspace__rename({ name, workspace?, thing?
+- **No rename or remove tool per kind:** the harness's things tools' `pi__things__workspace__rename({ name, workspace?, thing?
   })` and `__remove({ thing?, workspace? })` rename and delete the session (rename only), a place, or a thing living at
   a place, for every kind (target §6); a kind's tools leave them to it.
 - **Every id parameter says where it comes from**, once in each description (one constant per file keeps the wording):
@@ -173,6 +186,7 @@ What a part returns (all optional):
 | --- | --- |
 | `description`, `instructions` | the kind's namespace line and its how-to (`describeNamespace`); the harness names the namespace `agentKind(kind)` |
 | `tools` | `defineTool(...)`; behind code mode (named under the kind's agent form) unless `direct: true`; `scope: "main"` keeps it from subagents |
+| `namespaces` | namespaces declared besides the tools' (an MCP server's, `mcp__<server>`); one marked `pending` (its tools still coming) lets a script call `<namespace>__<tool>` already: the call waits for the tool, a minute at most, and fails once no part marks it pending |
 | `prompt` | one `PromptSection` (`{ key, render }`) or a list, rendered before each request |
 | `hooks` | Durable hooks (`hook(ToolTask, { beforeTool })`), installed only while a thing of the kind is held |
 | `tasks` | Durable task definitions, always installed: stored work survives a lost tick |
@@ -209,10 +223,12 @@ is `chord`'s, never `hold`'s.
 
 The open harness (`SessionHarness`) gives the same objects (`objects`, `undefined` while no live pair is applied) and
 `ready(ctx)`, for work done as the agents outside a part. Its `submit(conversation, { text, requestId, author,
-mentions? }, ctx)` takes the send's one deadline (`READY_MS` from its start), waits for one `ready`, then calls
-`mentions(deadline, ctx)`: the mentions plugin expands a send's mentions there, as the agents, by that deadline
+whenBusy?, mentions? }, ctx)` (`whenBusy` Durable's: `steer`, or `followUp` when left out) takes the send's one
+deadline (`READY_MS` from its start), waits for one `ready`, then calls `mentions(deadline, ctx)`: the mentions plugin expands a send's mentions there, as the agents, by that deadline
 (target §6, "Mentions"), each in a call scope of the session's worker of its own; a thing's mention opens the thing
-for the call with `getThing`, as a tool does (nothing is held for a mentionable kind). Each image of the expansions is fitted to the conversation's model before the input is
+for the call with `getThing`, as a tool does (nothing is held for a mentionable kind). It answers the text to place
+(`ExpandedInput`: the said text, or the one a slash rewrite gave, a prompt template filled in) and the mentions at
+their places in it; the harness places that text (`inputDraft`). Each image of the expansions is fitted to the conversation's model before the input is
 stored (Durable's `fitImages` with the model's `imageLimits`, as a tool result's); one that can't be fitted is left out
 with a note after it.
 
@@ -224,14 +240,15 @@ with a note after it.
   (`pi__providers__model_provider__models`); direct tools keep theirs; other always-installed tools are
   `<noun>__<verb>` ([names.md](names.md)). The one exception: a part's tool in a namespace of its own (Durable's
   `ToolRegistration.namespace`) is named under that namespace, which must be an MCP server's: the MCP server kind's
-  tools are named as pi names them, `mcp__<server>__<tool>` in `mcp__<server>`. A name that fails the harness's checks is left out and reported once; the
+  tools are named as pi names them, `mcp__<server>__<tool>` in `mcp__<server>`, as are those of the stdio servers of
+  `mcp.json` files the mcp plugin runs where the agents work (the things' first, names.md). A name that fails the harness's checks is left out and reported once; the
   first extension with a tool name keeps it. Many actions: one tool per verb, never a flag parameter.
 - **Ids** come from `pi__things__workspace__things`, `__workspaces` or a make's answer; each description names the
   source of every id it takes (the table above).
 - **Describe every field the model reads.** Chord's schema builders take no annotations; wrap a parameter's or an
   answer's field in `described(schema, text)` (`/v1`): code mode shows the text beside the field's type in the
   declaration `api()` gives. Say what a value means and what takes it, not its type; nothing that can be false in some
-  case (a role "below", a path "yours"). From `plugins/things/agent-tools.ts`:
+  case (a role "below", a path "yours"). From `plugins/harness/agent-tools.ts`:
   `thing: described(ThingId, "The thing's id: what to pass when a tool takes one for it.")`, which `api()` shows as
   `thing: string /* The thing's id: what to pass when a tool takes one for it */`. The other built-in tools follow with
   [ERNDL-1597 Chord: schema helpers take field descriptions, so tools explain their fields to the model](https://linear.app/earendil/issue/ERNDL-1597),
@@ -337,9 +354,15 @@ word errors so they say the fix (`invalid(...)`).
 `providers` and `env` come from the providers plugin (`plugins/providers/worker.ts`) and the environments plugin
 (`plugins/environments/worker.ts`); who chooses is in [sessions.md](sessions.md#models-and-locations). A secret's
 value never reaches the worker; a login gives it request auth, in memory, for model requests only. A program with
-plain pipes (a stdio MCP server) starts where the agents work through `MachineProcesses` (`/v1/worker`):
+plain pipes (a stdio MCP server) starts where the agents work through `MachineProcesses` (`/v1/worker/environments`):
 `start(env, options, ctx)` with an environment `OpenHarness.env` just gave; the environments plugin refuses one it did
-not give and a machine that lost Work since (target §7).
+not give and a machine that lost Work since (target §7). A program running when its machine loses Work is not
+stopped by the starter: its starter decides. The mcp plugin's file servers (`plugins/mcp/file-servers.ts`) follow
+`HeldThings` and stop theirs once `OpenHarness.env` gives none at their location, and stop every program at the end
+of their object (a worker's restart or stop, a reload). A worker killed hard (SIGKILL, a crash, out of memory) runs
+none of that, and still leaves no program: through pi-env's daemon a program ends with the daemon's connection, on
+Node without one a watchdog (a shell in a process group of its own, told each program's group over a pipe from the
+worker) kills every group still running once that pipe closes (`plugins/environments/node-process.ts`).
 
 ### Making as the agent
 
@@ -453,7 +476,7 @@ closes; the right scope for one call is `chord`'s.
 
 ```ts
 // wrong, inside execute, for one call
-const models = hold(SessionModels, { session }, context);
+const models = hold(SessionModels, { workspace: session, agents: "own" }, context);
 // right: released when the call settles
 await chord(async (ctx) => (await ctx.get(Contract, params)).method(args, ctx), context);
 ```
@@ -504,7 +527,8 @@ Paths under `apps/p4/plugins/`.
   outlives a restart: `control/worker.ts` (the agents' apply and restart, [developing.md](developing.md)).
 - Testing a part over real references: `environments/test/worker.test.ts` (`giving`); testing a kind's tools:
   `notes/test/worker.test.ts` (scripts through `testHarness`).
-- The part's types: `things/contract.worker.ts` (`HeldThing`, `HarnessTool`, `HarnessPart`).
+- The part's types: `harness/harness-part.ts` (`HeldThing`, `HarnessTool`, `HarnessPart`), through the harness's
+  `contract.worker.ts`.
 - Harness code that shows a pattern to copy: `harness/again-when.ts` (`againWhen`), `harness/waits.ts` (`Completion`: a
   shared wait callers can leave), `harness/installed-tool.ts` (`installedTool`), `harness/compose.ts` (registry compose
   with `report`), `harness/worker.ts`, `harness/codemode.ts` (`sessionCodemode`: a lazy sandbox), `harness/settings.ts`
@@ -519,8 +543,8 @@ Paths under `apps/p4/plugins/`.
 ## Planned (target-api §6, §13)
 
 - `pi__things__workspace__request` (target §13, [ERNDL-1280 Inbox: requests](https://linear.app/earendil/issue/ERNDL-1280))
-  and `__ask_role` ([ERNDL-1551 Agents ask for a role](https://linear.app/earendil/issue/ERNDL-1551)) in the things
-  plugin's namespace. Once they land, `getThingWith`'s refusal names them as its fix (today "ask a person for a role
+  and `__ask_role` ([ERNDL-1551 Agents ask for a role](https://linear.app/earendil/issue/ERNDL-1551)) in the
+  harness's things tools' namespace (`pi__things__workspace`). Once they land, `getThingWith`'s refusal names them as its fix (today "ask a person for a role
   there"), one place for every kind's tools.
 - A sleeping worker stops ([ERNDL-1414 The waker: sleeping workers stop, the server wakes them (takes over Durable's sleeps)](https://linear.app/earendil/issue/ERNDL-1414)).
 - Subagents: [sessions.md](sessions.md).

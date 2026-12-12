@@ -9,16 +9,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { WorkspaceId } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, PHONE } from "@earendil-works/p4/v1/testing";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { BROWSER_SKIP, DESKTOP, ids, type PageWorld, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
-import { type PageWorld, pageWorld } from "./page-world.ts";
 
 /** The move probe. */
 const PLUGINS = ["test/plugins/move-probe"];
 
 /** `workspace`'s parent as stored. */
 function parentOf(w: PageWorld, workspace: WorkspaceId): Promise<string | undefined> {
-	return w.store(async (store, ctx) => (await store.workspaces.one.page({ workspace }, 1, ctx)).items[0]?.parent);
+	return w.store(async (store, ctx) => (await store.workspace(workspace, ctx))?.parent);
 }
 
 /** Whether the first element `selector` matches is disabled. */
@@ -39,7 +39,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 				const a = await w.workspace("A", w.team);
 				const b = await w.workspace("B", w.team);
 				const moved = await w.workspace("W", ids.workspace(a));
-				await w.thing("Notes of A", { workspace: ids.workspace(a) });
+				await w.thing("Notes of A", { kind: NotesKind.name, workspace: ids.workspace(a) });
 				await w.probe("dialog", { w: a, ws: moved });
 				// Its own level first: the moved one listed, never a destination, never entered.
 				await w.shows(`[data-things-move-destination="${moved}"]`);
@@ -99,7 +99,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 			const b = await w.workspace("B", w.team);
 			const moved = await w.workspace("W", ids.workspace(a));
 			const archived = await w.workspace("Old", ids.workspace(moved));
-			await w.thing("Notes of A", { workspace: ids.workspace(a) });
+			await w.thing("Notes of A", { kind: NotesKind.name, workspace: ids.workspace(a) });
 			await w.person("Bob", ids.workspace(a));
 			await w.store((store, ctx) =>
 				store.setArchived(
@@ -114,7 +114,7 @@ describe("MoveDialog", { skip: BROWSER_SKIP }, () => {
 				"Stops coming here: Notes of A",
 				"No longer here: Bob",
 				"Probe choice: 2 here use Notes of A",
-				"Archived sessions below aren't counted.",
+				"Archived places below aren't counted.",
 			]) {
 				assert.ok(text.includes(line), `the report draws "${line}": ${text}`);
 			}

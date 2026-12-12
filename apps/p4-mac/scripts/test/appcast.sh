@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2154 # lib.sh's variables ($scratch, $feed, $key, $dl): test-scripts.sh sources it first
 # scripts/appcast.sh (ERNDL-1384): the channel's next appcast and deltas, with the Sparkle tools of PiKit's resolved
 # package (the version scripts/sparkle.env pins), a throwaway EdDSA key, apps holding Sparkle (lib.sh) in HFS+ DMGs as
 # dmg.sh makes them, and a stand-in of dl (scripts/test/stand-in-dl.py) on which each test publishes what the script
@@ -6,7 +8,8 @@
 # feed whose signature fails; one signed with the channel's key all the same but listing a build elsewhere, by a bare
 # name, with no signature of Sparkle's form, or a version twice; a feed not in the state the channel was found in; a
 # build not newer than the channel's, carrying another key, following another feed, for another minimum macOS, whose
-# code signature does not hold, or that breaks a rule of Sparkle's deltas; a key that is none, never said. What these
+# code signature does not hold, or that breaks a rule of Sparkle's deltas; a key that is none, never said. A mount
+# that comes up empty, as on CI's runner, is copied from again; one that never mounts fails, said. What these
 # tests cannot reach, as generate_appcast makes none of them: a new feed whose signature fails, older items it changed
 # or dropped, a delta that applies but gives another app, duplicate deltas; the script checks them anyway.
 
@@ -48,8 +51,16 @@ dmg() {
 	local stage
 	stage="$scratch/stage-$(version "$1")"
 	ln -s /Applications "$stage/Applications"
-	rm -f "$scratch/Pi-$(version "$1").dmg"
-	hdiutil create -quiet -volname Pi -srcfolder "$stage" -fs HFS+ -format ULMO "$scratch/Pi-$(version "$1").dmg"
+	local dmg attempt said
+	dmg="$scratch/Pi-$(version "$1").dmg"
+	rm -f "$dmg"
+	# hdiutil create fails now and then on CI's runner ("Resource busy"): tried again, its last answer said.
+	for attempt in 1 2 3 4 5; do
+		said="$(hdiutil create -volname Pi -srcfolder "$stage" -fs HFS+ -format ULMO "$dmg" 2>&1)" && break
+		[ "$attempt" != 5 ] || fail "hdiutil create: $said"
+		rm -f "$dmg"
+		sleep 2
+	done
 	rm -rf "$stage"
 }
 
@@ -97,6 +108,8 @@ channel_with() {
 	said="$(printf '%s' "$secret" | CFFIXED_USER_HOME="$scratch/home" "$tools/generate_appcast" --ed-key-file - \
 		--download-url-prefix "${feed%/*}/files/" --maximum-versions 7 "$archives" 2>&1)" ||
 		fail "generate_appcast failed: $said"
+	# Its unmounts may still be running: appcast.sh mounts the same DMGs' copies (scripts/settle-images.sh).
+	scripts/settle-images.sh "$scratch"
 	cp "$archives"/*.dmg "$archives"/*.delta "$channel/files/"
 	cp "$archives/appcast.xml" "$channel/"
 	current="$(version $(($1 - 1)))"
@@ -240,6 +253,37 @@ test_a_build_breaking_a_rule_of_sparkles_deltas_is_refused() {
 	sign_sparkle_app "$app"
 	dmg 1
 	expect_failure "the new item's deltas start from not from each of $(version 0)" appcast 1
+}
+
+# A `hdiutil` first on the PATH whose first $1 attaches answer success and mount nothing, as an attach answered with a
+# mount about to go does on CI's runner; every other call is the real one's (generate_appcast calls /usr/bin/hdiutil).
+flaky_hdiutil() {
+	mkdir -p "$scratch/bin"
+	echo "$1" >"$scratch/bin/misses"
+	cat >"$scratch/bin/hdiutil" <<-'HDIUTIL'
+		#!/bin/bash
+		misses="$(dirname "$0")/misses"
+		if [ "$1" = attach ] && [ "$(cat "$misses")" -gt 0 ]; then
+			echo $(($(cat "$misses") - 1)) >"$misses"
+			exit 0
+		fi
+		exec /usr/bin/hdiutil "$@"
+	HDIUTIL
+	chmod +x "$scratch/bin/hdiutil"
+}
+
+test_a_mount_that_goes_away_is_copied_from_again() {
+	stand_in_channel
+	build 0
+	flaky_hdiutil 2
+	PATH="$scratch/bin:$PATH" expect_success appcast 0 >/dev/null
+}
+
+test_a_dmg_that_never_mounts_fails_said() {
+	stand_in_channel
+	build 0
+	flaky_hdiutil 9
+	PATH="$scratch/bin:$PATH" expect_failure "/Pi-$(version 0).dmg in 3 tries" appcast 0
 }
 
 test_a_key_that_is_no_sparkle_key_is_refused_unsaid() {

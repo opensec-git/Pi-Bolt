@@ -24,19 +24,10 @@ import {
 	createRegistry,
 	defineExtension,
 	defineTask,
-	defineTool,
 	type Extension,
 	fauxProvider,
-	type HarnessPart,
-	type HeldThing,
-	type Holding,
 	hook,
-	type InterfaceHarness,
-	interfaceSlot,
-	type KindPart,
-	type KindToolsEntry,
 	type Registry,
-	type SessionObjects,
 	ToolTask,
 } from "@earendil-works/p4/v1/worker";
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
@@ -51,8 +42,13 @@ import {
 	type Plugins,
 	type Tables,
 } from "../agent-parts.ts";
+import type { Holding } from "../contract.worker.ts";
 import { effectsOf } from "../effects.ts";
+import type { HarnessPart, HeldThing, SessionObjects } from "../harness-part.ts";
+import { defineTool } from "../harness-part.ts";
 import type { Own } from "../installs.ts";
+import { type InterfaceHarness, interfaceSlot, type KindPart } from "../thing-harness.ts";
+import type { KindToolsEntry } from "../thing-tools.ts";
 
 const testNames = plugin("test");
 

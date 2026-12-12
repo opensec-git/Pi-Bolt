@@ -2,11 +2,12 @@
 // reaches it from the session (`Files { workspace: session, machine }`), at the spot its piece names, shown by its
 // viewers in a card whose media starts whole (`file-view.tsx`). The Files pane and `FileLink` open it (no toggle does);
 // opened again it shows the next file where it is. A refused hold shows the refusal, a path that names a folder (a
-// folder's mention) says so and offers it in the Files pane, and no spot says no file is open.
+// link, or an answer's folder written without its slash) says so and offers it in the Files pane, and no spot says no file is open.
 
 import { Button, Text } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/p4/v1";
-import { type SidePartProps, useMessages, useSessionSide } from "@earendil-works/p4/v1/web";
+import { useMessages } from "@earendil-works/p4/v1/web";
+import { type SidePartProps, useSessionSide } from "@earendil-works/p4/v1/web/transcript";
 import { HeldPart, Spot } from "./answer.tsx";
 import { FilesPane } from "./contract.web.ts";
 import { FileView } from "./file-view.tsx";

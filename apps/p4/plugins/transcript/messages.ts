@@ -30,6 +30,11 @@ const CENTS: Intl.NumberFormatOptions = { style: "currency", currency: "USD" };
 const FRACTION: Intl.NumberFormatOptions = { style: "currency", currency: "USD", maximumSignificantDigits: 2 };
 const PERCENT: Intl.NumberFormatOptions = { style: "percent" };
 
+/** `why` ending as a sentence does: a reason given as words gets its full stop, one given as a sentence keeps its own. */
+function sentence(why: string): string {
+	return /[.!?]$/.test(why) ? why : `${why}.`;
+}
+
 /** An amount as exact as it is worth reading: "$12.40", "$0.031", "$0.00". */
 function exactDollars(amount: number): string {
 	return formatNumber(amount, amount === 0 || amount >= 1 ? CENTS : FRACTION);
@@ -53,6 +58,8 @@ export const messages = transcriptPlugin.messages({
 		copyAnswer: "Copy answer",
 		copied: "Copied",
 		thought: "Thought",
+		/** At detail 1, an answer's text that calls follow, a step of its run. */
+		note: "Note",
 		compacted: "Context compacted",
 		handoff: "Context handed off",
 		reset: "New context",
@@ -61,7 +68,8 @@ export const messages = transcriptPlugin.messages({
 		answerFailed: "The answer failed",
 		runFailed: "The run ended without an answer",
 		pickModel: "Pick a model",
-		used: (count: number) => (count === 1 ? "Used a tool" : `Used ${count} tools`),
+		/** A run's summary for a tool without its own: its name and count ("used web_fetch 3 times"). */
+		used: (tool: string, count: number) => (count === 1 ? `used ${tool}` : `used ${tool} ${count} times`),
 		failures: (count: number) => (count === 1 ? "1 failed" : `${count} failed`),
 		/** A run's line: before its first step, a thought being written, the count of its steps, its time. */
 		working: "Working…",
@@ -69,8 +77,14 @@ export const messages = transcriptPlugin.messages({
 		steps: (count: number) => (count === 1 ? "1 step" : `${count} steps`),
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,
-		/** A summary's parts joined: "Ran 4 commands, edited 2 files". */
-		joined: (parts: readonly string[]) => parts.join(", "),
+		/** A summary's parts joined, the first capitalized and the rest not: "Ran 4 commands, edited 2 files". */
+		joined: (parts: readonly string[]) =>
+			parts
+				.map(
+					(part, index) =>
+						(index === 0 ? part.charAt(0).toUpperCase() : part.charAt(0).toLowerCase()) + part.slice(1),
+				)
+				.join(", "),
 		running: (tool: string) => `Running ${tool}`,
 		statusRunning: "Running",
 		statusParked: "Waiting",
@@ -85,18 +99,36 @@ export const messages = transcriptPlugin.messages({
 			`${count === 1 ? "1 call" : `${count} calls`}${failed === 0 ? "" : `, ${failed} failed`}`,
 		script: "Script",
 		output: "Output",
+		/** The steps view: its title, what it says without a run, a step's sections. */
+		stepsTitle: "Steps",
+		stepsEmpty: "Press a run of the agent's work in the transcript to see its steps.",
+		input: "Input",
+		error: "Error",
+		images: (count: number): string => (count === 1 ? "Image" : "Images"),
+		noOutput: "No output.",
+		runningNow: "Running…",
+		copy: "Copy",
+		/** The detail level on /me: its title and each level's name. */
+		detail: "Transcript detail",
+		detailLevel: (level: number): string =>
+			level === 1 ? "Answers only" : level === 2 ? "Standard" : level === 3 ? "With thinking" : "Every step",
 		message: "Message",
 		placeholder: "Message the agent…",
 		placeholderTo: (name: string) => `Message ${name}…`,
 		// Above an archived subagent's composer: a send brings it back.
 		restoresSubagent: "Sending restores this subagent",
 		send: "Send",
+		// Send's menu: how the message reaches an agent that is working (at its next step, or once its run ended).
+		steer: "Steer",
+		queue: "Queue",
 		stop: "Stop",
 		close: "Close",
 		draftNotSaved: "This draft can't be saved on this device: the browser's storage is full or turned off.",
 		suggestions: "Suggestions",
 		nothingFound: "Nothing found",
 		searching: "Searching…",
+		// A folder's arrow in the suggestions: a press, or Tab, goes into it instead of mentioning it.
+		goInto: "Go into this folder",
 		more: "More",
 		mentioned: (label: string, what: string) => `${label} · ${what}`,
 		mentionOpens: (label: string, what: string) => `@${label}, ${what}`,
@@ -113,6 +145,22 @@ export const messages = transcriptPlugin.messages({
 			`${name}, ${description}, selected. Press ${key} to remove it`,
 		chipRemoved: (name: string) => `Removed ${name}`,
 		quote: "Quote",
+		/** A file attached from this browser (`uploads.ts`): its chip's place, its look while it goes, the notices. */
+		upload: "Upload",
+		uploadedFile: "file",
+		attach: "Attach files",
+		uploading: (name: string) => `Uploading ${name}`,
+		uploadFailedTip: (why: string) => `Upload failed: ${why}`,
+		didntUpload: (failed: readonly { readonly name: string; readonly why: string }[]) =>
+			failed.length === 1
+				? `${failed[0]?.name} didn't upload: ${sentence(failed[0]?.why ?? "")}`
+				: `${failed.length} files didn't upload: ${failed.map(({ name, why }) => `${name} (${why})`).join(", ")}.`,
+		retry: "Retry",
+		leftOut: (names: readonly string[], limit: string) =>
+			`${names.length === 1 ? "1 file wasn't" : `${names.length} files weren't`} attached: ${names
+				.map((name) => `${name} is larger than ${limit}`)
+				.join(", and ")}.`,
+		dropFiles: "Drop files to attach",
 		modelRefused: (name: string, reason: string) => `${name} wasn't chosen: ${reason}`,
 		levelRefused: (level: string, reason: string) => `Thinking level ${level} wasn't set: ${reason}`,
 		/**

@@ -9,9 +9,7 @@ import {
 	allow,
 	arr,
 	bool,
-	ConversationKey,
 	constant,
-	InputAuthor,
 	int,
 	method,
 	obj,
@@ -21,6 +19,7 @@ import {
 	SessionId,
 	str,
 } from "@earendil-works/p4/v1";
+import { ConversationKey, InputAuthor } from "@earendil-works/p4/v1/harness";
 import { transcriptAnswerPlugin } from "./plugin.ts";
 
 /** The answer writer on a session's worker (anyone may hold it: a test's). */
@@ -58,10 +57,21 @@ export const TranscriptAnswer = transcriptAnswerPlugin.remote("writer", {
 		 */
 		step: method(obj({ text: str(), tool: str() })),
 		/**
-		 * Appends a call of tool `tool` with the argument `what` (and `path`, if given), and its result `result`, to the
+		 * Appends a call of tool `tool` with the argument `what` (and `path`, if given), or with `args` (an object's JSON)
+		 * instead, and its result `result` (failed with `isError`, with `details`, a value's JSON, when given), to the
 		 * main conversation.
 		 */
-		call: method(obj({ tool: str(), what: str(), result: str(), path: opt(str()) })),
+		call: method(
+			obj({
+				tool: str(),
+				what: str(),
+				result: str(),
+				path: opt(str()),
+				args: opt(str()),
+				isError: opt(bool()),
+				details: opt(str()),
+			}),
+		),
 		/**
 		 * A script (call `call`) calling `open` on each of `things` for `to`, as Durable writes it, one `step` at a time:
 		 * `start`, `to`'s input, the script's call and its running slot with its calls running; `quick`, the same with its

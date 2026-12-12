@@ -1,7 +1,7 @@
 // German catalog for pi.coding.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../coding/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/coding";
 
 export const catalog = {
 	namespace: "pi.coding",
@@ -32,6 +32,9 @@ export const catalog = {
 		make: "Erstellen",
 		rail: "Projekte und Sitzungen",
 		openRail: "Projekte und Sitzungen",
+		collapseRail: "Seitenleiste einklappen",
+		expandRail: "Seitenleiste ausklappen",
+		resizeRail: "Größe der Seitenleiste ändern",
 		settings: "Einstellungen",
 		settingsOf: (name: string) => `Einstellungen von ${name}`,
 		new: "Neu",

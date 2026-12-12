@@ -14,11 +14,10 @@ import {
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { McpServerKind, RadiusAccess } from "@earendil-works/p4/v1/server";
-import { person } from "@earendil-works/p4/v1/testing";
-import { eventually, within } from "../../../test/until.ts";
-import { McpStore } from "../../mcp/store.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
+import { type McpServerId, McpServerKind } from "@earendil-works/p4/v1/mcp";
+import { person, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { eventually } from "../../../test/until.ts";
+import { RadiusAccess } from "../contract.server.ts";
 import { McpSync } from "../mcp-sync.ts";
 import { radiusPlugin } from "../plugin.ts";
 import { type RadiusWorld, radiusWorld } from "./radius-world.ts";
@@ -40,8 +39,8 @@ type Server = { readonly thing: ThingId; readonly name: string };
 
 /** The MCP servers living in Pi. */
 async function servers(): Promise<readonly Server[]> {
-	const store = await w.t.host.get(ThingsStore, {}, context);
-	const here = (await store.places.here.page({ workspace: w.pi }, 1000, context)).items;
+	const store = await thingsStore(w.t.host, context);
+	const here = await store.placesIn(w.pi, context);
 	return here.filter((place) => place.kind === McpServerKind.name).map(({ thing, name }) => ({ thing, name }));
 }
 
@@ -59,6 +58,26 @@ function setTools(on: boolean): Promise<null> {
 async function settle(): Promise<void> {
 	const sync = await w.t.host.get(McpSync, {}, context);
 	await sync.setOn({ on: sync.on.value }, context);
+}
+
+/** MCP server `thing`'s transport and sign-in source, as the owner (Edit) reads them on the thing. */
+function serverAsOwner(thing: ThingId) {
+	return w.t.host.root(
+		async (ctx) => {
+			const ref = await ctx.get(McpServerKind.contract, { workspace: w.pi, thing: thing as McpServerId });
+			try {
+				const edit = withTicks(ref, "edit")!;
+				return {
+					transport: await until(edit.transport, () => true, ctx),
+					source: await until(edit.source, () => true, ctx),
+				};
+			} finally {
+				ref.release();
+			}
+		},
+		context,
+		{ principal: w.owner },
+	);
 }
 
 /** Deletes thing `thing` in Pi by hand, as the owner. */
@@ -84,8 +103,8 @@ describe("Radius's MCP server kept in Pi", () => {
 		const [made] = await serversUntil((now) => now.length === 1);
 		assert.equal(made?.name, "radius");
 		const row = await w.t.host.root(async (ctx) => {
-			const store = await ctx.get(ThingsStore, {});
-			return (await store.things.one.page({ thing: made!.thing }, 1, ctx)).items[0];
+			const store = await thingsStore(w.t.host, ctx);
+			return await store.thing(made!.thing, ctx);
 		}, context);
 		assert.equal(
 			sourceKey(row!.madeBy),
@@ -93,9 +112,9 @@ describe("Radius's MCP server kept in Pi", () => {
 			"made by the plugin",
 		);
 		const access = (await w.t.host.registry(RadiusAccess, context)).value!;
-		const stored = await (await w.t.host.get(McpStore, {}, context)).servers.get(made!.thing, context);
-		assert.deepEqual(stored?.transport, { kind: "http", url: `${access.gateway.replace(/\/+$/, "")}/mcp` });
-		assert.equal(stored?.source, "pi.radius");
+		const held = await serverAsOwner(made!.thing);
+		assert.deepEqual(held.transport, { kind: "http", url: `${access.gateway.replace(/\/+$/, "")}/mcp` });
+		assert.notEqual(held.source, null, "reached through the plugin's sign-in source");
 		await settle();
 		assert.equal((await servers()).length, 1, "exactly one");
 	});
@@ -142,7 +161,7 @@ describe("Radius's MCP server kept in Pi", () => {
 	it("is the plugin's alone: nobody else makes one with its source, nor changes its address", async () => {
 		await w.signIn();
 		const [made] = await serversUntil((now) => now.length === 1);
-		const url = (await (await w.t.host.get(McpStore, {}, context)).servers.get(made!.thing, context))?.transport;
+		const url = (await serverAsOwner(made!.thing)).transport;
 		const input = { transport: url!, source: "pi.radius" };
 		const byOwner = w.ownerAtPi(async (pi, ctx) =>
 			withTicks(pi, "make")!.makeThing({ kind: McpServerKind.name, name: "mine", input }, ctx),

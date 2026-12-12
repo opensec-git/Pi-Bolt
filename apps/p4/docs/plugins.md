@@ -7,8 +7,11 @@ Copy notes (`plugins/notes/`).
 ```text
 plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/, one repository)
   plugin.ts           export const <plugin>Plugin = plugin("<name>"): the maker of every name it declares
-  contract.ts         kinds and shared schemas: data only, imported by every facet (/v1 re-exports a built-in's)
-  contract.server.ts  what other plugins' server code reaches: registries, local contracts (also .worker.ts, .web.ts)
+  contract.ts         the plugin's API for every host: kinds, interfaces, tokens, shared schemas; data only
+                      (a built-in's is `@earendil-works/p4/v1/<plugin>`)
+  contract.server.ts  its API for other plugins' server code only: registries, local contracts, server helpers
+                      (also contract.worker.ts, contract.web.ts; a built-in's are `/v1/<facet>/<plugin>`)
+  own.ts              names only the plugin's own facets share, no other plugin's (also own.server.ts, ...)
   messages.ts         <plugin>Plugin.messages(…): every text a person reads
   store.ts            the store object: tables, named queries, writes
   server.ts           server facet: thingServer, the store, routes
@@ -22,7 +25,8 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/,
 
 - Each facet is `export default defineFacet((host, self) => { … })`, found by file name; nothing registers a plugin.
   `plugin()` makes the names, and the facets register what they serve with `defineFacet` and the things layer's
-  helpers (`thingServer`, `thingPage`, `thingTools`, `thingHarness`).
+  helpers (`thingServer` from `/v1/server`, `thingPage` from `/v1/web`) and the harness's (`thingTools`,
+  `thingHarness` from `/v1/worker/harness`).
 - **Names** ([target-api.md](target-api.md) §2 "Names"): `plugin.ts`'s `notesPlugin = plugin("pi.notes")` makes every
   name the plugin declares: `notesPlugin.thing("notes", …)` is `pi.notes.notes`, `notesPlugin.table("rows", …)`,
   `notesPlugin.messages(catalog)`, `notesPlugin.view("notes")`; and `notesPlugin.id(short)` every other name in a space
@@ -72,31 +76,75 @@ acme-tools/                          apps/p4/plugins/      (the root is one repo
 - **A plugin repository's `package.json`** lists `@earendil-works/p4` as a peer and a dev dependency (types and tests;
   the running p4's instance is the one the plugin gets), never in `dependencies`; nor React, React DOM, Elanor or the
   other host packages (target §2, "Host packages"). Its `name` plays no role in p4.
-- **Everything a plugin imports is its own copy, but the host packages.** A file imported by relative path (another
-  plugin's `contract.ts`, a repository's `shared/`) or a package bundled from the dependencies is a second module
+- **Everything a plugin imports is its own copy, but the host packages.** A built-in plugin's contract, a file
+  imported by relative path (a repository's `shared/`) or a package bundled from the dependencies is a second module
   instance in each importer, frozen at its build; an edit rebuilds every importer. So plugins share identity only
-  through what the base serves: component tokens (`useComponent`), registries, and contracts Chord binds by name and
-  version, never by object.
-- **Imports:** `@earendil-works/p4/v1`; `/v1/server`, `/v1/worker`, `/v1/web` in their facets; `/v1/testing` in
-  `test/`; your own files; other files of your root by relative path (copies); your npm dependencies (bundled). A web
-  facet also gets the host packages (React, React DOM, Elanor, Marked, Elanor's Base UI parts), never as dependencies.
+  through what the base serves: component tokens (`useComponent`), registries, named React contexts (a contract
+  declares its context with `namedContext(name, fallback)`, `/v1/web`: one per name on the page, whichever copy asks;
+  a plain `createContext` would be one per copy, its provider and readers never meeting), and contracts Chord binds by
+  name and version, never by object.
+- **Imports:** the base's entry points: `@earendil-works/p4/v1`; `/v1/server`, `/v1/worker`, `/v1/web` in their
+  facets; `/v1/testing` in `test/`. A built-in plugin's contract files: `@earendil-works/p4/v1/<plugin>` (its
+  `contract.ts`) and `/v1/<facet>/<plugin>` (`contract.server.ts`, `.worker.ts`, `.web.ts`: only that facet's part):
+  the shared names from the one, the facet's from the other (`import { MachineV1 } from
+  "@earendil-works/p4/v1/environments"`, `import { checkMachine } from "@earendil-works/p4/v1/server/environments"`). Your own files; other files of your root by relative path (copies); your
+  npm dependencies (bundled). A web facet also gets the host packages (React, React DOM with `react-dom/client`,
+  Elanor, Marked, Elanor's Markdown, Elanor's Base UI parts), never as dependencies; any other path of a host package
+  (`@base-ui/react/menu`) is refused by the build (a second copy), a base change to ask for.
   No facet imports Chord directly or uses `import()`, but for one name: a server or worker facet reads a file it ships
   (a `.wasm`, which only a page's build makes an asset) through `pluginFile(path)` from `@earendil-works/chord/plugins`,
   bound to its own folder by the facet's loader (`terminals/ghostty-wasm.ts`; awaiting Mario's yes). A path out of the
   root is a build error.
-- **Another plugin's kind or contract comes through `/v1*` for the built-ins**, and from another repository through
-  plain npm: a dependency on that repository pinned to a version (`"@acme/polls": "1.2.0"`, then
+- **Another plugin's kind or contract comes through its contract files for the built-ins** (above: bundled as a
+  tracked copy, the build reading `apps/p4/package.json`'s four `exports` patterns), and from another repository
+  through plain npm: a dependency on that repository pinned to a version (`"@acme/polls": "1.2.0"`, then
   `import { PollsKind } from "@acme/polls/contract"`): the contract is copied into your plugin, and the polls plugin
-  must be installed in the Pi too for anything to serve it. A path into a sibling of your root builds as a copy, a
-  second module whose contexts and registries are not the shared ones (sign-in, sessions and coding still reach into
-  `things/` this way: don't copy).
-- **Tests** import `/v1*` and `/v1/testing`; built-in plugins' tests may import more: [testing.md](testing.md),
-  "What runs where".
+  must be installed in the Pi too for anything to serve it. Never a path into another plugin's folder or the base's
+  `src/`: `test/api-surface.test.ts` refuses it for the built-ins.
+- **Tests** import `/v1*`, `/v1/testing` and their own plugin's files; built-in plugins' tests also the shared helpers
+  under `apps/p4/test/`: [testing.md](testing.md), "What runs where".
 - **Built-in or under test:** a folder in `apps/p4/plugins/` is built-in, loaded by every Pi and test server; a plugin
   elsewhere is loaded with `testServer({ plugins: [dir] })` (`dir` a repository: its plugins load from a root of their
   own). A built-in folder passed there is refused as a duplicate.
-- **Apply** rebuilds changed plugins and restarts their objects; tables stay. Changing what `/v1*` re-exports (a
-  built-in kind's `contract.ts` too) answers "restart needed".
+- **Apply** rebuilds changed plugins and restarts their objects; tables stay. A built-in plugin's contract is bundled
+  as a copy into every plugin that imports it, so editing it (a kind's `contract.ts` too) is a reload of those plugins;
+  only the base (`src/`, the `/v1*` entry points) answers "restart needed".
+
+**Your plugin's API is its contract files.** What other plugins use goes there and nowhere else: your kinds,
+interfaces, view and app ids and component tokens, the registries others contribute to, the objects others call, and
+what their shapes reach (a kind's input, a member's schema, a limit a member's doc names). Everything your own facets
+share but nobody else may use goes in `own.ts`: no pattern maps it, so it is not public, and another built-in's import
+of it fails the boundary test. Split both by facet, because a facet's build bundles everything its imports reach: a
+`contract.ts` that held server code (a local contract over your store, a server helper) would put it into every page
+that imports one of your kinds. So `contract.ts` and `own.ts` hold what every host may load; what only one facet kind
+uses goes in `contract.<facet>.ts` (others' server code, workers or pages) or `own.<facet>.ts` (yours). A facet's file
+holds only that facet's part: it imports from `contract.ts` what it needs but never re-exports it, and an importer takes
+the shared names from `/v1/<plugin>` and the facet's from `/v1/<facet>/<plugin>` (the boundary test refuses a facet
+contract re-exporting `./contract.ts`). Models: `plugins/environments/` (`contract.ts`, `contract.server.ts`,
+`contract.worker.ts`, `contract.web.ts`, `own.server.ts`), `plugins/files/own.ts`.
+
+A third party's plugin in its own repository has the same files; its repository's `package.json` publishes the
+contracts (and never `own*.ts`), and other plugins import them through npm:
+
+```text
+acme-polls/                 one plugin, flat (layout A)
+  package.json              { "name": "@acme/polls",
+                              "exports": { "./contract": "./contract.ts", "./contract.web": "./contract.web.ts" },
+                              "peerDependencies": { "@earendil-works/p4": "…" } }
+  plugin.ts                 export const pollsPlugin = plugin("acme.polls")
+  contract.ts               PollsKind, PollId, Vote: what any host of another plugin may use
+  contract.web.ts           PollChip (a component token), the page's API only
+  own.ts                    PollRow: the row shape server.ts and web.tsx share
+  own.server.ts             VotesStore: the store's local contract, for server.ts and its files only
+  server.ts  worker.ts  web.tsx  messages.ts  test/
+
+another repository:         "dependencies": { "@acme/polls": "1.2.0" }
+  import { PollsKind } from "@acme/polls/contract";        // in any facet: bundled as a copy
+  import { PollChip } from "@acme/polls/contract.web";     // in its web facet only
+```
+
+The built-ins follow the same split; `apps/p4/package.json` maps theirs as `/v1/<plugin>` and `/v1/<facet>/<plugin>`
+(target §2, "What goes in a contract").
 
 ## 2. A kind: `<plugin>Plugin.thing`
 
@@ -176,6 +224,23 @@ export const NotesKind = notesPlugin.thing("notes", {
   `givesTo`) holds the ticks with every tick they give, no members. Never expand either by hand.
 
 ## 3. Serving it: the store and `thingServer`
+
+**A value per thing needs no store.** A kind whose data is one value per thing (a counter's count, a switch, a text)
+declares it with `<plugin>Plugin.thingValue` and serves it through `thingServer`'s `values`: the base keeps it (a keyed
+document of its own, one per thing), runs each `update` in one transaction, versions it and retires it with its thing
+(target-api §4, "A value per thing"; the recipe `rc-counter`). Keep a store, as below, once anything reads across
+things (a list, an order, a sum), keeps several rows per thing, or commits with another table.
+
+```ts
+const Count = counterPlugin.thingValue(CounterKind, "count", { version: 1, schema: int(), empty: 0 });
+thingServer(host, CounterKind, {
+	values: [Count], // served, and retired with the thing: no `deleted`
+	implement: ({ thing, self }) => {
+		const count = Count.at(self, thing); // in the factory only
+		return { count: () => count.value, increment: (ctx) => count.update((n) => n + 1, ctx) };
+	},
+});
+```
 
 **The store** is a `local` with empty params, `<plugin>Plugin.local("store", …)` (`NotesStore`, `serveStore` in
 `notes/store.ts`): it owns the tables, keys rows by thing id, reads through named queries, writes one transaction each,
@@ -292,7 +357,7 @@ const useOff = (read: ReadOf<typeof CodingToolsKind> | undefined) => useWatch(re
 ```
 
 Agents are offered only kinds that give agents a tick. Server code calls `makeThing(things, Kind, { workspace, name,
-input, by }, ctx)`, the page `useMakeIn()`, the agents `makeAsAgents` and `makeWorkspaceAsAgents` (`/v1/worker`, harness.md). `by` is a
+input, by }, ctx)`, the page `useMakeIn()`, the agents `makeAsAgents` and `makeWorkspaceAsAgents` (`/v1/worker/harness`, harness.md). `by` is a
 `Source`; `callerOf(by)` makes it an author. The maker is Admin of what they made (a row the things layer writes).
 
 **Workspace kinds** are data plus hooks, unversioned ([things.md](things.md)):
@@ -512,8 +577,6 @@ Under `apps/p4/plugins/`.
 
 - `environments/worker.ts` (`envsByKind`), `environments/hosts.ts` (`byKind`), `providers/registries.ts` (`firstByKey`),
   `backup/targets.ts` (`BackupTargets`' compose): hand-made keyed compose (footgun above).
-- `providers/session-models.ts` (`admitPresent`): a caller built by hand (use `callerOfPrincipal`) and `now[ws] ===
-  undefined` (a prototype key passes; use `Object.hasOwn`).
 - History in comments, also in the model files: the head of `notes/messages.ts` ("decision 65"), the backup plugin's
   file heads (issue keys).
 

@@ -43,8 +43,14 @@
 #   SPARKLE_PRIVATE_KEY=<base64> ./scripts/appcast.sh <Sparkle's bin> <Pi.dmg> <feed URL> <channel version> <folder>
 set -euo pipefail
 usage="usage: SPARKLE_PRIVATE_KEY=<base64> appcast.sh <Sparkle's bin> <Pi.dmg> <feed URL> <channel version> <folder>"
-[ $# = 5 ] || { echo "$usage" >&2; exit 1; }
-fail() { echo "appcast: $*" >&2; exit 1; }
+[ $# = 5 ] || {
+	echo "$usage" >&2
+	exit 1
+}
+fail() {
+	echo "appcast: $*" >&2
+	exit 1
+}
 sparkle_key="${SPARKLE_PRIVATE_KEY:-}"
 unset SPARKLE_PRIVATE_KEY
 # An environment that had a variable of this name would hand the key to every program run here.
@@ -95,11 +101,26 @@ keyed() {
 printf 'probe' >"$work/probe"
 keyed sign_update -p -- "$work/probe" >/dev/null 2>&1 || fail "$bad_key"
 
-# Mounts DMG $1 read-only; its mount point is then $mounted.
-attach() {
-	mounted="$(mktemp -d "$work/mount-XXXXXX")"
-	hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mounted" "$1" || fail "cannot mount $1"
-	mounts+=("$mounted")
+# Copies Pi.app out of DMG $1 to $2, through a mount of its own that is unmounted again; a copy that failed is made
+# again, up to 3 times. The one place a DMG's app is read: on CI's runner a mount can go away while it is read (an
+# unmount goes on after hdiutil reported it done, generate_appcast's and this script's own, and takes the device
+# handed out again meanwhile: an empty mount point, or a tree gone in the middle of a read), so nothing here reads
+# from a mount but this copy, which fails when that happens.
+copy_app() {
+	local attempt point said=""
+	for attempt in 1 2 3; do
+		point="$(mktemp -d "$work/mount-XXXXXX")"
+		mounts+=("$point")
+		rm -rf "$2"
+		if said="$(hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$point" "$1" 2>&1)" &&
+			said="$(ditto "$point/Pi.app" "$2" 2>&1)" && [ -f "$2/Contents/Info.plist" ]; then
+			hdiutil detach -quiet "$point" || hdiutil detach -quiet -force "$point" || true
+			return 0
+		fi
+		hdiutil detach -quiet -force "$point" 2>/dev/null || true
+		./scripts/settle-images.sh "$work" 60 || true
+	done
+	fail "cannot copy Pi.app out of $1 in $attempt tries: ${said:-no Pi.app at its mount point}"
 }
 
 # Fails unless file $1 has length $2 and Sparkle's EdDSA signature $3 under the key.
@@ -130,8 +151,8 @@ modes() { (cd "$1" && find . -print0 | xargs -0 stat -f '%p %N' | LC_ALL=C sort)
 read_feed() { /usr/bin/python3 -I scripts/appcast-feed.py "$1" >"$2" || fail "$1 cannot be read"; }
 
 # 1. The new app.
-attach "$dmg"
-new_app="$mounted/Pi.app"
+new_app="$work/new/Pi.app"
+copy_app "$dmg" "$new_app"
 info="$new_app/Contents/Info.plist"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" || fail "$dmg holds no Pi.app with a version"
 [[ "$version" =~ ^[0-9]{12}$ ]] || fail "the app's version $version is no commit minute (scripts/build-version.sh)"
@@ -178,6 +199,8 @@ cp "$dmg" "$archives/$name"
 mkdir "$work/home"
 CFFIXED_USER_HOME="$work/home" keyed generate_appcast --download-url-prefix "$prefix" \
 	--maximum-versions "$versions" --maximum-deltas "$versions" "$archives" || fail "generate_appcast failed"
+# Its unmounts of the DMGs it mounted may still be running: the deltas' checks mount some of the same DMGs.
+./scripts/settle-images.sh "$work"
 
 # 4. What it made.
 made="$archives/$feed_name"
@@ -210,11 +233,12 @@ while IFS=$'\t' read -r _ _ url length signature from; do
 	file="Pi$version-$from.delta"
 	check_enclosure "$url" "$file" "$length" "$signature"
 	check_signed "$archives/$file" "$length" "$signature"
-	attach "$archives/Pi-$from.dmg"
+	copy_app "$archives/Pi-$from.dmg" "$work/before-$from/Pi.app"
 	mkdir "$work/applied-$from"
 	applied="$work/applied-$from/Pi.app"
-	"$bin/BinaryDelta" apply "$mounted/Pi.app" "$applied" "$archives/$file" >/dev/null ||
+	"$bin/BinaryDelta" apply "$work/before-$from/Pi.app" "$applied" "$archives/$file" >/dev/null ||
 		fail "$file does not apply to $from"
+	rm -rf "$work/before-$from"
 	diff -r --no-dereference "$new_app" "$applied" >"$work/diff" ||
 		fail "$file applied to $from is not the new app: $(head -5 "$work/diff")"
 	modes "$applied" "$work/applied-modes"

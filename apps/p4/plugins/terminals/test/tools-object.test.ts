@@ -8,12 +8,12 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, MachineV1, withAbortSignal } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/p4/v1";
+import { MachineV1 } from "@earendil-works/p4/v1/environments";
+import { ids, refused, thingsStore } from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { BY, refused } from "../../things/test/kind-server.ts";
-import { TerminalTools } from "../contract.ts";
+import { TerminalTools } from "../own.ts";
 import { asAgents, done, keptOf, type World, world } from "./server-world.ts";
 
 let w: World;
@@ -131,7 +131,7 @@ describe("opening", () => {
 
 	it("refuses a machine the agents may not work on", async () => {
 		await w.server.host.root(async (ctx) => {
-			const things = await ctx.get(ThingsStore, {});
+			const things = await thingsStore(w.server.host, ctx);
 			const party = { kind: "agent", session: w.session } as const;
 			await things.setRole({ workspace: w.session, party, role: "none", source: BY, by: BY }, ctx);
 		}, context);

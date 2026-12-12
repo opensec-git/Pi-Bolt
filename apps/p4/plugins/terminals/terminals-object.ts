@@ -15,18 +15,21 @@ import {
 	type FacetHost,
 	forbidden,
 	invalid,
-	type Location,
-	type MachineId,
 	type P4Principal,
 	type Reference,
 	type SessionId,
 	type Watchable,
 } from "@earendil-works/p4/v1";
-import { callerOfPrincipal, checkMachine, givesTo, machineAnswer, SignIns, Things } from "@earendil-works/p4/v1/server";
-import { attachPath, type Closed, type TerminalId, type TerminalScreen, Terminals } from "./contract.ts";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
+import type { Location } from "@earendil-works/p4/v1/harness";
+import { callerOfPrincipal, givesTo, Things } from "@earendil-works/p4/v1/server";
+import { checkMachine, machineAnswer } from "@earendil-works/p4/v1/server/environments";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+import type { TerminalId } from "./contract.ts";
 import { liveHost, RunningTerminalsRegistry } from "./host.ts";
 import { locationOf, sessionLocations } from "./locations.ts";
 import { messages } from "./messages.ts";
+import { attachPath, type Closed, type TerminalScreen, Terminals } from "./own.ts";
 import type { RunningTerminal } from "./running.ts";
 import { noTerminal, TerminalsStore } from "./store.ts";
 

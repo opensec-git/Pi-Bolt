@@ -11,7 +11,6 @@
 import { Button, Heading, Stack, Text } from "@earendil-works/elanor-react";
 import { type WithTicks, withTicks } from "@earendil-works/p4/v1";
 import {
-	MachineSettingsExtras,
 	type ThingSettingsProps,
 	useAction,
 	useHeld,
@@ -20,10 +19,12 @@ import {
 	useMessageText,
 	useWatch,
 } from "@earendil-works/p4/v1/web";
+import { MachineSettingsExtras } from "@earendil-works/p4/v1/web/environments";
 import { useRef, useState } from "react";
 import { type AddressDraft, AddressFields, addressOf } from "./address-fields.tsx";
-import { type SignInView, type SshAddress, SshDraft, type SshHost, type TestArgs } from "./contract.ts";
+import type { SignInView, SshAddress, SshHost } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { SshDraft, type TestArgs } from "./own.ts";
 import { freshSignIn, PublicKey, readySignIn, SignInFields, signInComplete } from "./sign-in-fields.tsx";
 import { Details, TestPanel } from "./test-panel.tsx";
 

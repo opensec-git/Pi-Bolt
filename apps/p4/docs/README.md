@@ -3,10 +3,11 @@
 p4 is one Pi per person: a server on the person's machine, one worker process per session, and everything else as
 plugins, built on Chord (`packages/chord`: objects, admission, tables, lists, reload) and Durable (`packages/durable`:
 the agent's runtime). A plugin runs as facets on three hosts: the server (`server.ts`), a session's worker
-(`worker.ts`) and the page (`web.tsx`), and imports p4 only through its API (`plugins.md` §1). A plugin is a folder of
+(`worker.ts`) and the page (`web.tsx`), and imports p4 only through its API: the base's entry points and the built-in
+plugins' contracts (`plugins.md` §1). A plugin is a folder of
 a repository, named by its one `plugin("<name>")` call (the built-ins `pi.<plugin>`); a repository is one plugin or the
 folders its `package.json` lists in `chord.plugins` (`plugins.md` §1, "Layouts"). The things layer
-(`plugins/things`) is the shared model: workspaces hold things of kinds; a grant gives a party a tick on a thing; the
+(`src/things`, in the base) is the shared model: workspaces hold things of kinds; a grant gives a party a tick on a thing; the
 World answers who may do what and serves the lists. Pages are React on Elanor, for desktop and phone.
 
 **How we work** ([process.md](process.md)): small commits on main, seen running first in a Pi served from your own
@@ -28,13 +29,14 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 ### A kind: a thing with a store and ticks
 - **Docs:** core alone for a kind with neither view nor tools; `page.md` for its view, `harness.md` for its tools;
   about 16k, 29k with both.
-- **Recipes:** "I want a kind with a state and a method", "I want to say who may do what: ticks and their rungs", "I
-  want to say who may make one, and what a make hands over", "I want to test my kind's server side"; a setting, one
-  thing in Pi, events or a later change only when you need them. Its tests: `testing.md` "A kind's tests".
+- **Recipes:** "I want the smallest plugin: a counter" (the whole of a kind with a view, to copy), "I want a kind
+  with a state and a method", "I want to say who may do what: ticks and their rungs", "I want to say who may make one,
+  and what a make hands over", "I want to test my kind's server side"; a setting, one thing in Pi, events or a later
+  change only when you need them. Its tests: `testing.md` "A kind's tests".
 - **target-api:** §3, §4, §24; §14 for lists. Changing stored data: the next task.
 - **Source:** notes, the model kind: `plugins/notes/contract.ts` (`NotesKind`), `store.ts` (`NotesStore`),
   `server.ts` (a paged list per caller `notesList`, a page read now `pageOf`); tested in `test/server.test.ts`, its
-  plans with the things store's in `plugins/things/test/plans.test.ts` (the `notes.ofNotebook` rows). The smallest
+  plans in `test/plans.test.ts` (the `notes.ofNotebook` rows). The smallest
   kind with data: `plugins/sessions/defaults.ts`. A kind with tools and no view: `plugins/tools/`. A kind with a
   Settings part and no view: `plugins/prompt/`.
 - **Chord:** plugin-authoring "Values you hand to Chord", "Tables shown live", "Queries other objects read".
@@ -54,7 +56,7 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 - **Recipes:** "I want many kinds behind one contract: an interface".
 - **target-api:** §7.
 - **Source:** `plugins/environments/` (`contract.ts`, `contract.server.ts`, `machines.ts`); the smallest implementing
-  kind: `src/api/v1/test-model-provider.ts` with `src/api/v1/faux-model-provider/`.
+  kind: `src/api/v1/testing/test-model-provider.ts` with `src/api/v1/testing/faux-model-provider/`.
 - **Chord:** plugin-authoring "Contracts and versions"; design §27. **Skip:** as for a kind.
 
 ### A workspace kind (made with fixed or starter things)
@@ -62,7 +64,7 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 - **Recipes:** "I want a workspace kind".
 - **target-api:** §8 "A workspace kind", "Things a workspace is made with", "`makes` and `make`".
 - **Source:** `plugins/coding/contract.ts`, `project.ts`; `plugins/sessions/session.ts`; a starter thing:
-  `plugins/things/test/kinds.ts` (`Badge`'s "Starter").
+  `test/things/kinds.ts` (`Badge`'s "Starter").
 - **Skip:** `things.md`, `base.md`; Durable.
 
 ### The agent: a kind's tools, a harness part, prompt sections, hooks
@@ -95,8 +97,8 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
   "I want a sheet that Back closes", "I want the built-in Settings and Share", "I want texts in the
   reader's language".
 - **target-api:** §5, §18; §21 "The address", "Back, reload, links" for addresses and sheets.
-- **Source:** `plugins/notes/notes-view.tsx`, `plugins/things/thing-page.ts`, `src/api/v1/held.ts`,
-  `plugins/things/lists-page.ts`, `plugins/coding/rail-sections.tsx` (a list) (`page.md` "Reference code").
+- **Source:** `plugins/notes/notes-view.tsx`, `src/things/thing-page.ts`, `src/api/v1/web/held.ts`,
+  `src/things/lists-page.ts`, `plugins/coding/rail-sections.tsx` (a list) (`page.md` "Reference code").
 - **Chord:** `packages/chord/docs/shared-holds/design.md`; `packages/chord/src/react/`.
 - **Skip:** `things.md`, `base.md`, `harness.md`; Durable.
 
@@ -120,14 +122,14 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
   and remove them", "I want a role on one thing", "I want to make a session and send it an input", "I want to test
   against a real server, with a model".
 - **target-api:** only to look up a call: §8 "`makes` and `make`", §10, §11, §9.
-- **Source:** `makeThing`, `makeWorkspace`: `plugins/things/things-object.ts` (re-exported by
+- **Source:** `makeThing`, `makeWorkspace`: `src/things/things-object.ts` (re-exported by
   `/v1/server`); a once-per-Pi seed: `plugins/coding/starter.ts`; tests: `testServer` in `src/api/v1/testing.ts`.
 - **Skip:** the rest of `plugins.md` and `testing.md`; `things.md`, `base.md`, `page.md`, `apps.md`; Durable.
 
 ### Understanding or debugging the things layer
 - **Docs:** core, `things.md`; `page.md` for the page side; about 22k, 27k with `page.md`.
 - **target-api:** the section of the part in question: §3, §7, §8, §10, §11, §14, §22.
-- **Source:** `things.md` maps each part to its files: start at the write path in `plugins/things/store.ts`, then
+- **Source:** `things.md` maps each part to its files: start at the write path in `src/things/store.ts`, then
   `checks.ts`, `access-rules.ts`, `world.ts`.
 - **Chord:** design §10 "Cached tables"; plugin-authoring "Tables in memory: cached tables"; design §11 "Lists".
 - **Skip:** `harness.md`, `sessions.md`, `apps.md`; Durable.
@@ -143,7 +145,7 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 ### Performance work: measuring, profiling, cutting cost
 - **Docs:** core, `performance.md`; `page.md` for the page's cost, `things.md` for the World's; about 21k.
 - **Source:** `bench/skeleton.ts`, `bench/support/result.ts`, `bench/support/memory.ts`, `bench/compare/`; counted work
-  in `plugins/things/test/admission.test.ts`; the page's waves in `test/open-request-waves.test.ts`
+  in `test/things/admission.test.ts`; the page's waves in `test/open-request-waves.test.ts`
   (`performance.md` "Reference code").
 - **Chord:** design §29, §30; `src/remote/provider.ts` (the flow window).
 - **Skip:** `apps.md`, `sessions.md`; Durable.

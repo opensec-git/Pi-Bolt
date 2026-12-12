@@ -13,7 +13,6 @@ import {
 	and,
 	arr,
 	bool,
-	ConversationKey,
 	type Ctx,
 	EpochMs,
 	epochNow,
@@ -23,8 +22,6 @@ import {
 	inArray,
 	int,
 	invalid,
-	Location,
-	type MachineId,
 	method,
 	NO_TIME,
 	nul,
@@ -32,18 +29,19 @@ import {
 	opt,
 	type P4Principal,
 	PersonId,
-	type ProviderId,
 	queries,
 	query,
 	SessionId,
 	type Static,
 	str,
 	ThingId,
-	ToolsAllowlist,
 	type Tx,
 	union,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
+import { ConversationKey, Location, ToolsAllowlist } from "@earendil-works/p4/v1/harness";
+import type { ProviderId } from "@earendil-works/p4/v1/providers";
 import { ServerRuntime } from "@earendil-works/p4/v1/server";
 import {
 	AddAgent,
@@ -53,11 +51,10 @@ import {
 	ConversationSetting,
 	LocationOrNull,
 	ModelChoiceOrNull,
-	Report,
-	ReportAnswer,
 	RunState,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { Report, ReportAnswer } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 import {
 	type AgentLine,

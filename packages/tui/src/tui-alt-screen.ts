@@ -553,7 +553,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (transformed) {
 					line = transformed[row] ?? "";
 				} else {
-					const resolved = this.resolveFakeCursorLine(document[row]!);
+					const resolved = this.resolveFakeCursor(document[row]!);
 					single[0] = resolved.replace(OSC133_ZONE_PREFIX, "").replaceAll(CURSOR_MARKER, "");
 					line = this.applyLineResets(single)[0]!;
 				}
@@ -2068,7 +2068,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const resolve = (line: string): string => {
 			const stripped = line.startsWith("\x1b]133;") ? line.replace(OSC133_ZONE_PREFIX, "") : line;
 			return this.resolveFakeCursors === super.resolveFakeCursors
-				? this.resolveFakeCursorLine(stripped)
+				? this.resolveFakeCursor(stripped)
 				: this.resolveFakeCursors([stripped])[0]!;
 		};
 		const resolved = nextLayout.lines.map((line, row) => {

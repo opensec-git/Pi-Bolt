@@ -1,5 +1,5 @@
-// The coding app's own registries and view tokens (target §19 "an app's own registries", §20). Page-only: entries carry
-// components. `/v1/web` re-exports them, so any plugin contributes:
+// The coding app's own registries and view tokens (`@earendil-works/p4/v1/web/coding`, target §19 "an app's own
+// registries", §20). Page-only: entries carry components. Any plugin contributes:
 // - `CodingRailSections`: the groups of the rail, in order (Active and Places are the coding plugin's own entries);
 // - `CodingRailRows`: how rows of one kind look in the rail and what their menu adds;
 // - `CodingRailActions`: menu items on rows of any kind.
@@ -12,6 +12,8 @@ import { plugin } from "@earendil-works/p4/v1/web";
 import type { ComponentType } from "react";
 import { codingPlugin } from "./plugin.ts";
 import type { RailModel } from "./rail-model.ts";
+
+export type { RailModel } from "./rail-model.ts";
 
 /**
  * What a rail row is: a workspace (a level row or a session), or, in the things view, a thing listed at a level

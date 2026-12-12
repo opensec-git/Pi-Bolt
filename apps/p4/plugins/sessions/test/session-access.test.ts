@@ -22,10 +22,10 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { callerKey, SessionAccess } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { collected, within } from "../../../test/until.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { TestArea } from "../../things/test/kinds.ts";
+import { ids, Place, within } from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
+import { BOARD } from "../../../test/things/kinds.ts";
+import { collected } from "../../../test/until.ts";
 import { SessionDefaultsKind, SessionWorkspace } from "../contract.ts";
 import {
 	onWorkspace as holding,
@@ -38,7 +38,9 @@ import {
 let s: SessionsServer;
 
 beforeEach(async () => {
-	s = await sessionsServer(context);
+	// The board kind beside: a session keeps something for an Editor to make once its defaults thing (one per place)
+	// lives there, so Kim's hold of S keeps its `make` (and its admission) through her own make.
+	s = await sessionsServer(context, [BOARD]);
 });
 
 afterEach(() => s.close());
@@ -95,7 +97,7 @@ describe("the answer", () => {
 	it("is null for a workspace, an archived session and a private session's outsider", async () => {
 		const ann = await s.n.person("Ann");
 		const area = await s.n.things.makeWorkspace(
-			{ kind: TestArea.name, workspace: s.n.pi, name: "Area", input: {}, by: BY },
+			{ kind: Place.name, workspace: s.n.pi, name: "Area", input: {}, by: BY },
 			context,
 		);
 		// Asked about a workspace that is no session.
@@ -121,7 +123,7 @@ describe("ERNDL-1503's own case: a group's Editor row on a project", () => {
 	it("gives Kim, in the group, every Editor tick in a session another made below: the agent's and the place's", async () => {
 		const things = s.n.things;
 		const p = await things.makeWorkspace(
-			{ kind: TestArea.name, workspace: s.n.pi, name: "P", input: {}, by: BY },
+			{ kind: Place.name, workspace: s.n.pi, name: "P", input: {}, by: BY },
 			context,
 		);
 		const person = await things.createPerson({ name: "Kim", madeBy: BY }, context);

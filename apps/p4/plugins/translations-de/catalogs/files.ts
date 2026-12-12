@@ -1,7 +1,7 @@
 // German catalog for pi.files.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../files/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/files";
 
 export const catalog = {
 	namespace: "pi.files",
@@ -32,6 +32,9 @@ export const catalog = {
 		failedRetry: (why: string) => `${why} · Erneut versuchen`,
 		uploadRefused: "Du darfst hier nichts hochladen.",
 		uploadFailed: "Upload fehlgeschlagen.",
+		attachRefused: "du darfst auf diese Maschine nichts hochladen",
+		attachLost: "Verbindung verloren",
+		attachAnswered: (status: number) => `die Maschine antwortete ${status}`,
 		tooLarge: "Diese Datei kann hier nicht angezeigt werden.",
 		imageFailed: "Dieses Bild kann nicht angezeigt werden.",
 		loadFailed: "Diese Datei kann nicht geladen werden.",

@@ -11,7 +11,7 @@
 
 import { type Ctx, type P4Principal, type PersonId, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
 import type { HttpResponse, HttpRoute } from "@earendil-works/p4/v1/server";
-import { type RefusalReason, ThingsStore } from "../things/contract.server.ts";
+import { People, type RefusalReason } from "@earendil-works/p4/v1/server";
 import { messages } from "./messages.ts";
 
 /** The page's storage key, as script text. */
@@ -102,9 +102,7 @@ export async function signedInPerson(ctx: Ctx): Promise<SignedInPerson | undefin
 	// The server authenticated it: a p4 principal (Chord types an HTTP route's principal as any app's).
 	const me = ctx.principal as P4Principal | undefined;
 	if (me?.kind !== "person") return undefined;
-	const store = await ctx.get(ThingsStore, {});
-	const [row] = (await store.persons.one.page({ person: me.person }, 1, ctx)).items;
-	return row === undefined ? undefined : { person: row.person, name: row.name };
+	return (await (await ctx.get(People, {})).named({ person: me.person }, ctx)) ?? undefined;
 }
 
 /**
@@ -120,8 +118,8 @@ export function linkRefused(signedIn: SignedInPerson | undefined, reason?: Refus
 	return { kind: "json", status: 403, value };
 }
 
-/** The stylesheets every page of p4 links (the base serves them at these stable paths): Inter, the brand's tokens. */
-const PAGE_STYLESHEETS = ["/fonts/inter/index.css", "/tokens.css"];
+/** The stylesheets of p4's pages a link page needs (the base serves them at stable paths): Niphra Sans, the tokens. */
+const PAGE_STYLESHEETS = ["/fonts/elanor/niphra-sans.css", "/tokens.css"];
 
 /** Where a provider serves the stylesheet, relative to its page (`/_p4/sign-in/<name>/`). */
 const LINK_STYLESHEET = "link.css";
@@ -190,8 +188,8 @@ function prelude(path: string): string[] {
  * least 48 px high, a phone's touch target.
  */
 const STYLESHEET = Buffer.from(`
-/* The page's UI font as the page sets it (src/web/page.css): Inter, served by the base, over the brand's serif. */
-:root { --semantic-font-family-ui: "Inter Variable", var(--primitive-font-family-sans-serif); }
+/* The page's UI font as the page sets it (src/web/page.css): the brand's sans (Niphra Sans) over its serif. */
+:root { --semantic-font-family-ui: var(--primitive-font-family-sans-serif); }
 body {
 	margin: 0;
 	min-block-size: 100dvh;

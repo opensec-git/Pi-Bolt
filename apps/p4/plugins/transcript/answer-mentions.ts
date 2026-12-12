@@ -6,7 +6,9 @@
 // reads paths, which decides what it names (`PathReader`, `path-mentions.ts`). Everything else stays as written. Pure
 // functions; `known-mentions.ts` keeps a conversation's labels, `answer-chips.tsx` draws.
 
-import { inputMentions, type MentionTypeName, PartyMention, type PersonId } from "@earendil-works/p4/v1";
+import type { PersonId } from "@earendil-works/p4/v1";
+import { inputMentions } from "@earendil-works/p4/v1/harness";
+import { type MentionTypeName, PartyMention } from "@earendil-works/p4/v1/mentions";
 import type { TranscriptItem } from "@earendil-works/p4/v1/web";
 
 /** A mention an answer may name by its label: its type, what it names, and the label. */
@@ -22,14 +24,6 @@ export type KnownLabels = {
 
 /** No mention known by label. */
 export const NO_LABELS: KnownLabels = { byLabel: new Map(), labels: [] };
-
-/**
- * Whether Markdown source `raw` may name a mention by label: only with an `@` or a code span (`deploy.md` in
- * backticks), so a block without either draws nothing new when the labels change.
- */
-export function namesByLabel(raw: string): boolean {
-	return raw.includes("@") || raw.includes("`");
-}
 
 /** A person of the session as its people list gives them: the party and the name. */
 export type Person = { readonly person: PersonId; readonly name: string };

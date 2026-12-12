@@ -1,12 +1,11 @@
-// The Radius plugin's data (target §7, §15): the Pi's one Radius sign-in, the owner's, as the thing seeded in Pi
-// (`RadiusAccount`: Manage, an Admin's, shows it, signs in and out, and the owner's machines at Radius with whether each
-// is in Pi), what its page shows of it (`AccountState`, `MachineListing`), the Radius machine (`RadiusMachine`, a
-// machine running `pi-env agent` enrolled with that Radius, implementing `pi.environments.machine`, made only by this
-// plugin's sync), the owner's machines at Radius (`RadiusMachines`: list, enroll, remove), a session's worker's way to a
-// Radius machine (`RadiusTargets`, the server's relay: the worker never gets the bearer), and the Radius model provider
-// that uses the sign-in (`RadiusModelProvider`, a model provider kind with no sign-in of its own). Every other use of
-// Radius on the server reads the sign-in through the base's `RadiusAccess`. Data (and the machines' file namespace)
-// only: every facet imports it.
+// The Radius plugin's contract (`@earendil-works/p4/v1/radius`, target §7, §15): the Pi's one Radius sign-in, the
+// owner's, as the thing seeded in Pi (`RadiusAccount`: Manage, an Admin's, shows it, signs in and out, the owner's
+// machines at Radius with whether each is in Pi, and this Pi's registration with Radius), what its page shows of it
+// (`AccountState`, `MachineListing`, `RemoteLink`), the Radius machine (`RadiusMachine`, a machine running `pi-env
+// agent` enrolled with that Radius, implementing `pi.environments.machine`, made only by this plugin's sync), and the
+// Radius model provider that uses the sign-in (`RadiusModelProvider`, a model provider kind with no sign-in of its
+// own). The owner's machines at Radius (list, enroll, remove) and a session's worker's way to a Radius machine (the
+// server's relay: the worker never gets the bearer) are the plugin's own (`own.ts`).
 
 import {
 	arr,
@@ -15,32 +14,23 @@ import {
 	editor,
 	type IdOf,
 	lit,
-	MachineV1,
-	MessageSchema,
-	ModelProviderV1,
 	method,
 	nul,
 	obj,
 	oneOf,
 	opt,
-	type ProviderTypeId,
-	Server,
+	Problem,
 	type Static,
 	str,
 	union,
-	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { MachineV1 } from "@earendil-works/p4/v1/environments";
+import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
 import { messages } from "./messages.ts";
 import { radiusPlugin } from "./plugin.ts";
 
-/**
- * What went wrong signing in, refreshing, or with a request to Radius or a connection through it: in plain words with
- * what to do (`message`), and what Radius or pi-env said for the person to expand or copy (`details`, `""`: none).
- */
-export const Problem = obj({ message: MessageSchema, details: str() });
-
-/** What went wrong (see `Problem`). */
-export type Problem = Static<typeof Problem>;
+// The plugin's message catalog, for translations (`translations-de`).
+export { messages } from "./messages.ts";
 
 /** The account as Radius names it: the gateway, its organization and the person signed in (names, ids without). */
 const Account = { gateway: str(), organization: str(), user: str() };
@@ -81,9 +71,9 @@ export const ListedMachine = obj(Listed);
 export type ListedMachine = Static<typeof ListedMachine>;
 
 /**
- * Where a machine Radius lists is in Pi: `made` (a Radius machine of it is in Pi, wherever it lives now), `deleted` (one
- * was deleted by hand: the sync makes none again until an owner adds it back), `none` (not yet: the sync is off, or
- * hasn't run since Radius listed it).
+ * Where a machine Radius lists is in Pi: `made` (a Radius machine of it is in Pi, wherever it lives now), `deleted`
+ * (one was deleted by hand: the sync makes none again until an owner adds it back), `none` (not yet: the sync is off,
+ * or hasn't run since Radius listed it).
  */
 export const InPi = oneOf("made", "deleted", "none");
 
@@ -107,11 +97,11 @@ export const MachineListing = union([
 export type MachineListing = Static<typeof MachineListing>;
 
 /**
- * Version 1 of the Pi's Radius sign-in: one in Pi, seeded, fixed there. Manage (people, an Admin's) shows it, whether the owner's
- * machines at Radius are added to Pi by themselves (`sync`, on until an owner turns it off), and those machines with
- * where each is in Pi, and whether a Radius model provider is kept in Pi while signed in (`models`, on until an owner
- * turns it off or deletes that provider); only an owner signs in, cancels, signs out, turns either switch on or off and
- * adds a machine (back) to Pi, as the sign-in is the owner's (`account.ts`).
+ * Version 1 of the Pi's Radius sign-in: one in Pi, seeded, fixed there. Manage (people, an Admin's) shows it, whether
+ * the owner's machines at Radius are added to Pi by themselves (`sync`, on until an owner turns it off), and those
+ * machines with where each is in Pi, and whether a Radius model provider is kept in Pi while signed in (`models`, on
+ * until an owner turns it off or deletes that provider); only an owner signs in, cancels, signs out, turns either
+ * switch on or off and adds a machine (back) to Pi, as the sign-in is the owner's (`account.ts`).
  */
 const RadiusAccountV1 = radiusPlugin.thing("account", {
 	version: 1,
@@ -127,9 +117,15 @@ const RadiusAccountV1 = radiusPlugin.thing("account", {
 		signOut: method(obj({})),
 		/** Turns adding the owner's machines at Radius to Pi by themselves on or off; on, they sync at once. */
 		setSync: method(obj({ on: bool() })),
-		/** Adds machine `server`, one Radius lists now, to Pi: one deleted by hand comes back, and syncs from then on. */
+		/**
+		 * Adds machine `server`, one Radius lists now, to Pi: one deleted by hand comes back, and syncs from then on.
+		 *
+		 */
 		addMachine: method(obj({ server: RadiusServerId })),
-		/** Turns keeping a Radius model provider in Pi on or off: on, one is made while signed in; off, it is deleted. */
+		/**
+		 * Turns keeping a Radius model provider in Pi on or off: on, one is made while signed in; off, it is deleted.
+		 *
+		 */
 		setModels: method(obj({ on: bool() })),
 	},
 	ticks: {
@@ -157,7 +153,7 @@ const RadiusAccountV1 = radiusPlugin.thing("account", {
  * in (`tools`, on until an owner turns it off or deletes that server; `setTools`, an owner's), so agents can use
  * Radius's tools. Version 1's holders are refused (a page from before reloads).
  */
-export const RadiusAccount = RadiusAccountV1.evolve((e) =>
+const RadiusAccountV2 = RadiusAccountV1.evolve((e) =>
 	e
 		.addState("tools", bool())
 		/** Turns keeping Radius's MCP server in Pi on or off: on, one is made while signed in; off, it is deleted. */
@@ -176,6 +172,53 @@ export const RadiusAccount = RadiusAccountV1.evolve((e) =>
 				"addMachine",
 				"setModels",
 				"setTools",
+			],
+		}),
+);
+
+/**
+ * The Pi's registration with Radius as the Radius thing shows it: off (the switch is off, or the Pi is signed out),
+ * connecting, connected (the Pi's page in the Radius shell, `null` while the shell of the gateway is unknown), or
+ * retrying after a failure (why).
+ */
+export const RemoteLink = union([
+	obj({ status: lit("off") }),
+	obj({ status: lit("connecting") }),
+	obj({ status: lit("connected"), url: union([str(), nul()]) }),
+	obj({ status: lit("retrying"), problem: Problem }),
+]);
+
+/** The Pi's registration with Radius as the Radius thing shows it (see `RemoteLink`). */
+export type RemoteLink = Static<typeof RemoteLink>;
+
+/**
+ * The Pi's Radius sign-in (see versions 1 and 2 above), version 3: also whether this Pi is registered with Radius
+ * (`remote`, off until an owner turns it on: it opens the Pi to the owner through Radius; `setRemote`, an owner's) and
+ * how its link to Radius stands (`link`). Version 2's holders are refused (a page from before reloads).
+ */
+export const RadiusAccount = RadiusAccountV2.evolve((e) =>
+	e
+		.addState("remote", bool())
+		.addState("link", RemoteLink)
+		/** Turns registering this Pi with Radius on or off: on, it connects to Radius's relay; off, it disconnects. */
+		.addMethod("setRemote", obj({ on: bool() }), nul())
+		.changeTick("manage", {
+			gives: [
+				"account",
+				"sync",
+				"machines",
+				"models",
+				"tools",
+				"remote",
+				"link",
+				"signIn",
+				"cancel",
+				"signOut",
+				"setSync",
+				"addMachine",
+				"setModels",
+				"setTools",
+				"setRemote",
 			],
 		}),
 );
@@ -213,56 +256,6 @@ export const RadiusMachine = radiusPlugin.thing("machine", {
 export type RadiusMachineId = IdOf<typeof RadiusMachine>;
 export const RadiusMachineId = str<RadiusMachineId>();
 
-/** The file namespace of machine `machine`'s environments (`FileSystem.id`): the same on the server and workers. */
-export function filesOf(machine: RadiusMachineId): string {
-	return `pi.radius:${machine}`;
-}
-
-/** An enrollment code, valid once until `expiresAt`, with the commands that install the agent with it. */
-export const Enrollment = obj({
-	code: str(),
-	expiresAt: str(),
-	install: obj({ sh: str(), ps1: str() }),
-});
-
-/** An enrollment code (see `Enrollment`). */
-export type Enrollment = Static<typeof Enrollment>;
-
-/**
- * The owner's machines at Radius (servers of kind `env`, each running `pi-env agent`): `list` them, `enroll` one (a new
- * code with the install commands, the name a hint the agent may override; the sync then looks at once), `remove` one
- * (Radius forgets it and disconnects its agent; the sync then deletes its thing). Owners only.
- */
-export const RadiusMachines = radiusPlugin.remote("machines", {
-	version: 1,
-	params: {},
-	hostAddress: () => Server(),
-	admission: obj({}),
-	methods: {
-		list: method(undefined, arr(ListedMachine)),
-		enroll: method(obj({ name: opt(str({ min: 1, max: 100 })) }), Enrollment),
-		remove: method(obj({ server: RadiusServerId }), nul()),
-	},
-});
-
-/** Where a worker reaches a machine: the server's relay socket and the machine's ticket on it. */
-export const RadiusTarget = obj({ socket: str(), ticket: str() });
-
-/** Where a worker reaches a machine (see `RadiusTarget`). */
-export type RadiusTarget = Static<typeof RadiusTarget>;
-
-/**
- * A session's worker's way to its Radius machines: for the session's agent with Work on `machine` in `workspace` (the
- * machine rule), `target` answers the server's relay, which opens each of the worker's connections through Radius.
- */
-export const RadiusTargets = radiusPlugin.remote("targets", {
-	version: 1,
-	params: { workspace: WorkspaceId, machine: RadiusMachineId },
-	hostAddress: () => Server(),
-	admission: obj({}),
-	methods: { target: method(undefined, RadiusTarget) },
-});
-
 /**
  * The Radius model provider: Radius's models through the Pi's Radius sign-in, no credential of its own. Made by an
  * owner (its requests bill the owner's organization), by hand or by this plugin's provider sync (`provider-sync.ts`) in
@@ -279,7 +272,3 @@ export const RadiusModelProvider = radiusPlugin.thing("model-provider", {
 /** A Radius model provider's id. */
 export type RadiusModelProviderId = IdOf<typeof RadiusModelProvider>;
 export const RadiusModelProviderId = str<RadiusModelProviderId>();
-
-/** pi-ai's id of the Radius provider, whose models and request code the Radius model provider uses. */
-// pi-ai's provider id, written out here once: the brand is made here.
-export const RADIUS_PROVIDER = "radius" as ProviderTypeId;

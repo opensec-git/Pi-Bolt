@@ -308,7 +308,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		for (let i = shownRawTail ? rebuildFrom : 0; i < source.length; i++) {
 			let line = source[i]!;
 			if (line.startsWith("\x1b]133;")) line = line.replace(OSC133_ZONE_PREFIX, "");
-			if (defaultResolver) raw[i] = this.resolveFakeCursorLine(line);
+			if (defaultResolver) raw[i] = this.resolveFakeCursor(line);
 			else {
 				single[0] = line;
 				raw[i] = this.resolveFakeCursors(single)[0]!;
@@ -321,15 +321,22 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 		const cursorPos = this.extractCursorPosition(raw, height);
 		this.rawLines = raw;
+		// An overlay that registers a taller image while it renders makes hideImagesUnderOverlay() reach further up than
+		// imageMargin: those rows are indexed again now and rebuilt on the next frame too.
+		const imageReach = this.hasOverlayEntries ? Math.max(imageMargin, getMaxKittyImageRows()) : 0;
 		const decoratedFrom = this.hasOverlayEntries
 			? standardOverlay
-				? Math.max(0, raw.length - height - imageMargin)
+				? Math.max(0, raw.length - height - imageReach)
 				: 0
 			: (cursorPos?.row ?? source.length);
 		this.frameLive = live
 			? { live, revision: live.revision, hardwareCursor, decoratedFrom: Math.min(source.length, decoratedFrom) }
 			: undefined;
-		this.images = indexKittyImages(raw, unchanged, previousImages);
+		this.images = indexKittyImages(
+			raw,
+			imageReach > imageMargin ? Math.min(unchanged, Math.max(0, raw.length - height - imageReach)) : unchanged,
+			previousImages,
+		);
 		const frameLength = raw.length;
 		const frame: FrameRows = {
 			length: frameLength,

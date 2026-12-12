@@ -1,7 +1,6 @@
 // German catalog for pi.things.
 
-import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../things/messages.ts";
+import type { MessagesOf, thingsMessages as messages, Translation } from "@earendil-works/p4/v1";
 
 export const catalog = {
 	namespace: "pi.things",
@@ -21,13 +20,13 @@ export const catalog = {
 		tickRename: "Umbenennen",
 		tickShare: "Teilen",
 		tickSetHome: "Startseite für alle festlegen",
-		tickChange: "Mitglieder ändern",
+		tickChange: "Gruppe verwalten",
 		notOffered:
 			"Diese Person kann hier nicht hinzugefügt werden: Weise ihr zuerst eine Rolle an einem gemeinsamen Ort zu oder lade sie ein.",
 		markBelow: "Hier wurde bereits ein neuerer Wert gespeichert.",
 		groupNotManaged: "Die Mitglieder dieser Gruppe werden von ihrer Verwaltung geändert, nicht hier.",
 		ownersOnly: "Nur Eigentümer können das tun.",
-		ownerNotRemoved: "Eigentümer können hier nicht entfernt oder abgemeldet werden.",
+		ownerNotRemoved: "Eigentümer können hier nicht entfernt werden.",
 		fromAboveOnly: "Nur geerbte Dinge können hier deaktiviert oder aktiviert werden.",
 		staysPrivate: "Dies bleibt privat, solange seine Agenten außerhalb davon eine Rolle haben.",
 		ownerRow:
@@ -55,8 +54,6 @@ export const catalog = {
 		fixedStays: "Dies gehört zu seinem Arbeitsbereich: Es kann nicht entfernt oder verschoben werden.",
 		requirementLost:
 			"Dies konnte nicht erstellt werden: Eine Voraussetzung steht dir nicht mehr zur Verfügung. Versuche es erneut.",
-		modelNotOffered:
-			"Dies konnte nicht erstellt werden: Das Modell wird hier nicht mehr angeboten. Wähle ein anderes.",
 		aThing: "Ein Ding",
 		workspaces: "Arbeitsbereiche",
 		root: "Global",

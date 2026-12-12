@@ -18,26 +18,21 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	type FileEntry,
-	Files,
-	type FilesCursor,
 	type Host,
 	isChordError,
-	type MachineId,
 	type P4Principal,
 	type Reference,
 	type SignInId,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { OneThing, SignIns } from "@earendil-works/p4/v1/server";
-import { person, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { NO_PARENT } from "../../things/tables.ts";
-import { BY, type Person, refused } from "../../things/test/kind-server.ts";
-import { downloadPath, FILES_PAGE, FILES_TEXT_MAX, pagePath } from "../contract.ts";
+import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { OneThing } from "@earendil-works/p4/v1/server";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+import { person, refused, type TestServer, testServer, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { BY, type Person } from "../../../test/things/kind-server.ts";
+import { FILES_PAGE, FILES_TEXT_MAX, type FileEntry, Files, type FilesCursor } from "../contract.ts";
+import { downloadPath, pagePath } from "../own.ts";
 
 let server: TestServer;
 /** Pi's workspace. */
@@ -50,8 +45,8 @@ let dir: string;
 beforeEach(async () => {
 	server = await testServer({}, context);
 	await server.host.root(async (ctx) => {
-		const things = await ctx.get(ThingsStore, {});
-		pi = (await things.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+		const things = await thingsStore(server.host, ctx);
+		pi = things.pi;
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		// This device's one thing implements the machine interface.
 		device = (await until(one.thing, (thing) => thing !== "", within("This device", ctx))) as MachineId;
@@ -70,7 +65,7 @@ const someone = (name = "Ann") => person(server, { name, in: [pi] }, context);
 /** Gives `who` Use on This device in Pi (Participant there), or only Read (Viewer: no Use). */
 async function use(who: P4Principal & { kind: "person" }, gives: boolean): Promise<void> {
 	await server.host.root(async (ctx) => {
-		const things = await ctx.get(ThingsStore, {});
+		const things = await thingsStore(server.host, ctx);
 		const party = { kind: "person", person: who.person } as const;
 		const role = gives ? "participant" : "viewer";
 		await things.setRole({ workspace: pi, thing: device, party, role, source: BY, by: BY }, ctx);

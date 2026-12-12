@@ -861,10 +861,10 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "code mode: a tool behind it must declare structuredOutputSchema (the type)",
-		file: "plugins/things/contract.worker.ts",
+		file: "plugins/harness/harness-part.ts",
 		find: "\treadonly direct?: undefined;\n\treadonly structuredOutputSchema: object;",
 		replace: "\treadonly direct?: undefined;\n\treadonly structuredOutputSchema?: object;",
-		tests: ["plugins/things/test/contract.worker.test.ts"],
+		tests: ["test/things/contract.worker.test.ts"],
 		types: true,
 	},
 	{
@@ -883,10 +883,10 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "code mode: a tool gives neither deferred nor callers (the type)",
-		file: "plugins/things/contract.worker.ts",
+		file: "plugins/harness/harness-part.ts",
 		find: 'Omit<ToolRegistration<P, D, C>, "deferred" | "callers"> & {\n\treadonly scope?: "main";\n\treadonly direct?: undefined;',
 		replace: 'ToolRegistration<P, D, C> & {\n\treadonly scope?: "main";\n\treadonly direct?: undefined;',
-		tests: ["plugins/things/test/contract.worker.test.ts"],
+		tests: ["test/things/contract.worker.test.ts"],
 		types: true,
 	},
 	{
@@ -989,7 +989,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1485: the sender block escapes every value",
-		file: `${H}/contract.ts`,
+		file: `${H}/own.ts`,
 		find: '.replaceAll(\'"\', "&quot;")',
 		replace: "",
 		tests: CONTRACT,
@@ -997,7 +997,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1485: the sender block orders its attributes per kind",
-		file: `${H}/contract.ts`,
+		file: `${H}/own.ts`,
 		find: '\t\t\t\t["kind", "agent"],\n\t\t\t\t["session", author.session],\n\t\t\t\t["name", author.name],',
 		replace: '\t\t\t\t["name", author.name],\n\t\t\t\t["session", author.session],\n\t\t\t\t["kind", "agent"],',
 		tests: CONTRACT,

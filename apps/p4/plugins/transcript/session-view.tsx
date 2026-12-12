@@ -9,35 +9,32 @@
 // (`~c/<conversation>`, target §9 "Subagents"): the subagents' bar (`SubagentsBar`) sits above the main conversation's
 // composer; above a subagent's transcript, the view's one header line: its breadcrumb (`SubagentTitle`) and where it
 // works (`SessionLocation` for its conversation); the view's conversation opener (`OpenConversationProvider`) pushes a
-// subagent's piece and goes back to the main conversation.
+// subagent's piece and goes back to the main conversation. The whole view is a drop zone for files, which go to its
+// composer (`AttachDrop`).
 
 import { Notice } from "@earendil-works/elanor-react";
+import { checkValue, type EpochMs, MyMarks, type SessionId, sessionOf, withTicks } from "@earendil-works/p4/v1";
+import { ConversationKey } from "@earendil-works/p4/v1/harness";
+import { AgentConversation } from "@earendil-works/p4/v1/sessions";
 import {
-	AgentConversation,
-	ConversationKey,
-	checkValue,
-	type EpochMs,
-	MyMarks,
-	type SessionId,
-	sessionOf,
-	withTicks,
-} from "@earendil-works/p4/v1";
-import {
-	type OpenConversation,
-	OpenConversationProvider,
 	type RouteShape,
-	SessionLocation,
-	SubagentsBar,
-	SubagentTitle,
 	useAction,
 	useHeld,
 	useLive,
-	useMainConversation,
 	type ViewRoute,
 	type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import { SessionLocation, useMainConversation } from "@earendil-works/p4/v1/web/sessions";
+import { SubagentsBar, SubagentTitle } from "@earendil-works/p4/v1/web/subagents";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SessionComposer, type SessionComposerHandle, Transcript } from "./contract.web.ts";
+import {
+	AttachDrop,
+	type OpenConversation,
+	OpenConversationProvider,
+	SessionComposer,
+	type SessionComposerHandle,
+	Transcript,
+} from "./contract.web.ts";
 import { markRead } from "./mark-read.ts";
 import styles from "./session-view.module.css";
 
@@ -68,34 +65,36 @@ function SessionContents({ workspace, route }: WorkspaceViewProps<ConversationKe
 	const open = useConversationOpener(route, main);
 	return (
 		<OpenConversationProvider value={open}>
-			<div className={styles.view} data-transcript-session={session}>
-				{error === undefined ? null : (
-					<Notice.Root data-notice="warning" semantic="warning">
-						<Notice.Icon />
-						<Notice.Title>{error}</Notice.Title>
-					</Notice.Root>
-				)}
-				{subagent ? (
-					<div className={styles.subagent} data-transcript-subagent={shown}>
-						<SubagentTitle conversation={shown} session={session} />
-						<SessionLocation conversation={shown} session={session} />
-					</div>
-				) : null}
-				<Transcript
-					conversation={shown}
-					session={session}
-					// The session's read mark follows its main conversation's answers, never a subagent's.
-					onShown={subagent ? undefined : onShown}
-					onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
-					onPickModel={writes ? () => composer.current?.pickModel() : undefined}
-				/>
-				{main !== undefined && !subagent ? <SubagentsBar session={session} /> : null}
-				{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing itself.
+			<AttachDrop to={composer}>
+				<div className={styles.view} data-transcript-session={session}>
+					{error === undefined ? null : (
+						<Notice.Root data-notice="warning" semantic="warning">
+							<Notice.Icon />
+							<Notice.Title>{error}</Notice.Title>
+						</Notice.Root>
+					)}
+					{subagent ? (
+						<div className={styles.subagent} data-transcript-subagent={shown}>
+							<SubagentTitle conversation={shown} session={session} />
+							<SessionLocation conversation={shown} session={session} />
+						</div>
+					) : null}
+					<Transcript
+						conversation={shown}
+						session={session}
+						// The session's read mark follows its main conversation's answers, never a subagent's.
+						onShown={subagent ? undefined : onShown}
+						onQuote={writes ? (quote) => composer.current?.quote(quote) : undefined}
+						onPickModel={writes ? () => composer.current?.pickModel() : undefined}
+					/>
+					{main !== undefined && !subagent ? <SubagentsBar session={session} /> : null}
+					{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing itself.
 				Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
-				{writes && shown !== undefined ? (
-					<SessionComposer conversation={shown} key={shown} ref={composer} session={session} />
-				) : null}
-			</div>
+					{writes && shown !== undefined ? (
+						<SessionComposer conversation={shown} key={shown} ref={composer} session={session} />
+					) : null}
+				</div>
+			</AttachDrop>
 		</OpenConversationProvider>
 	);
 }

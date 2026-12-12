@@ -14,18 +14,19 @@ import { BACKGROUND_CONTEXT as context, type P4Principal, PI_WORKSPACE, type Wor
 import {
 	BROWSER_SKIP,
 	DESKTOP,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	PHONE,
 	SHOTS,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
+	thingsStore,
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
-import { starterOpensWith } from "../../coding/test/starter-coding.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { recordFrames, sentHolds } from "../../things/test/page-world.ts";
+import { recordFrames, sentHolds } from "../../../test/page-tools.ts";
+import { starterOpensWith } from "../../../test/starter-coding.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 
 /** The page's person. */
 type Person = Extract<P4Principal, { kind: "person" }>;
@@ -42,11 +43,11 @@ async function freshPi(
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					pi = (await store.workspaces.children.page({ parent: PI_WORKSPACE }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					pi = store.pi;
 					await starterOpensWith(store, pi, ctx);
 					if (who === "owner")
-						return { kind: "person", person: (await store.machineOwner({}, ctx)).person, name: "Anna" } as const;
+						return { kind: "person", person: (await machineOwner(server, ctx)).person, name: "Anna" } as const;
 					const leo = await store.createPerson({ name: "Leo", madeBy: BY }, ctx);
 					await store.setRole(
 						{ workspace: pi, party: { kind: "person", person: leo }, role: "viewer", source: BY, by: BY },
@@ -138,7 +139,7 @@ describe("the home app", { skip: BROWSER_SKIP }, () => {
 				);
 				await browser.wait(`!${present("[data-sessions-first-login]")}`);
 				await page.server.host.root(async (ctx) => {
-					const store = await ctx.get(ThingsStore, {});
+					const store = await thingsStore(page.server.host, ctx);
 					for (const thing of providers) await store.remove({ workspace: pi, thing }, ctx);
 				}, context);
 				await browser.wait(present("[data-sessions-sign-in]"));

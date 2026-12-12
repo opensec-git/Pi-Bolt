@@ -15,7 +15,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type Location, ThisDevice, until } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
+import type { Location } from "@earendil-works/p4/v1/harness";
 import { OneThing } from "@earendil-works/p4/v1/server";
 import {
 	ids,
@@ -25,11 +27,12 @@ import {
 	type TestServer,
 	testHarness,
 	testServer,
+	thingsStore,
+	within,
 } from "@earendil-works/p4/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/p4/v1/worker";
-import { eventually, within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { TerminalTools, type ToolRead } from "../contract.ts";
+import { eventually } from "../../../test/until.ts";
+import { TerminalTools, type ToolRead } from "../own.ts";
 
 /** The terminals plugin's folder: its worker facet is the session's. */
 const TERMINALS = fileURLToPath(new URL("../", import.meta.url));
@@ -173,7 +176,7 @@ describe("a replayed open", () => {
 
 describe("refusals", () => {
 	it("refuse open while the agents hold no Work on This device", async () => {
-		const store = await t.host.get(ThingsStore, {}, context);
+		const store = await thingsStore(t.host, context);
 		await store.setSwitch(
 			{ workspace: h.workspace, item: { kind: "thing", thing: location.machine }, shown: false },
 			context,

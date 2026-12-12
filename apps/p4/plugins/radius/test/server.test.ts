@@ -1,12 +1,12 @@
 // The Radius plugin on a real server against a stand-in Radius's sign-in side: the Pi's one Radius sign-in (a device
 // code an owner starts and approves at Radius, then who it is; a declined code says so; only an owner signs in, cancels
-// and signs out; Manage is an Admin's, and anyone but an owner sees no device code), the base's `RadiusAccess` following
-// it live (a fresh access token, refreshed once for every caller asking meanwhile, the rotated refresh token kept also
-// when the plugin reloads mid-refresh; a refused refresh asks to sign in again and takes the access away; a new sign-in a
-// new access, the old one's tokens refused; signing out removes the credential from the vault), the sign-in kept
-// across a restart and a reload of the plugin, its server commands, and the Radius model provider over it (only an
-// owner makes one; signed out it says so and refuses requests; signed in, a request's auth is the sign-in's access
-// token at the signed-in gateway).
+// and signs out; Manage is an Admin's, and anyone but an owner sees no device code), `RadiusAccess` following it live
+// (a fresh access token, refreshed once for every caller asking meanwhile, the rotated refresh token kept also when the
+// plugin reloads mid-refresh; a refused refresh asks to sign in again and takes the access away; a new sign-in a new
+// access, the old one's tokens refused; signing out removes the credential from the vault), the sign-in kept across a
+// restart and a reload of the plugin, its server commands, and the Radius model provider over it (only an owner makes
+// one; signed out it says so and refuses requests; signed in, a request's auth is the sign-in's access token at the
+// signed-in gateway).
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -15,7 +15,6 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type KindName,
 	type P4Principal,
-	SessionWorkspace,
 	sessionOf,
 	type ThingId,
 	until,
@@ -24,18 +23,12 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import {
-	makeWorkspace,
-	OneThing,
-	RadiusAccess,
-	type RadiusAccessValue,
-	SecretRecords,
-	ServerCommands,
-	Things,
-} from "@earendil-works/p4/v1/server";
-import { owner as machineOwner, person, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
-import { eventually, within } from "../../../test/until.ts";
-import { kindE2E } from "../../things/test/kind-e2e.ts";
+import { makeWorkspace, OneThing, ServerCommands, ThingRecords, Things } from "@earendil-works/p4/v1/server";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { ids, owner as machineOwner, person, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
+import { kindE2E } from "../../../test/things/kind-e2e.ts";
+import { eventually } from "../../../test/until.ts";
+import { RadiusAccess, type RadiusAccessValue } from "../contract.server.ts";
 import { type AccountState, RadiusAccount, RadiusModelProvider } from "../contract.ts";
 import {
 	ORGANIZATION,
@@ -47,6 +40,9 @@ import {
 	USER_CODE,
 } from "./oauth-stand-in.ts";
 import { syncNow } from "./radius-world.ts";
+
+/** The secrets plugin's records' owner on the things store: its name. */
+const SECRETS_OWNER = ids.plugin("pi.secrets");
 
 let radius: StandInRadius;
 let t: TestServer;
@@ -263,7 +259,7 @@ describe("the Pi's Radius sign-in", () => {
 		});
 		const left = await t.host.root(async (ctx) => {
 			const thing = await oneOf(RadiusAccount.name, ctx);
-			return (await ctx.get(SecretRecords, {})).secrets.ofThing.page({ thing }, 10, ctx);
+			return (await ctx.get(ThingRecords, {})).records.ofThing.page({ owner: SECRETS_OWNER, thing }, 10, ctx);
 		}, context);
 		assert.deepEqual(left.items, [], "the vault keeps no credential once signed out");
 	});

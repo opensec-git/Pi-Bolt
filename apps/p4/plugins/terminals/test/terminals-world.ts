@@ -11,33 +11,32 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as context,
-	type MachineId,
 	type SessionId,
-	SessionWorkspace,
 	SIGN_IN_STORAGE,
 	sessionOf,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { OneThing, SignIns } from "@earendil-works/p4/v1/server";
+import { Project } from "@earendil-works/p4/v1/coding";
+import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { OneThing } from "@earendil-works/p4/v1/server";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	ids,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	SHOTS,
 	TEST_MODEL_PROVIDER,
 	type TestServer,
+	thingsStore,
 	type Viewport,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { Project } from "../../coding/contract.ts";
-import { starterOpensWith } from "../../coding/test/starter-coding.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { NO_PARENT } from "../../things/tables.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { recordHistory } from "../../things/test/test-app-page.ts";
-
+import { recordHistory } from "../../../test/page-tools.ts";
+import { starterOpensWith } from "../../../test/starter-coding.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 /**
  * The Terminals pane's part (`TerminalsPane.part`, `contract.web.ts`), spelled out: that module reaches `/v1/web`,
  * which Node can't load outside a page.
@@ -92,8 +91,8 @@ export async function terminalsWorld(viewport: Viewport, options: WorldOptions =
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					const pi = store.pi;
 					const one = await rctx.get(OneThing, { kind: ThisDevice.name });
 					// This device's one thing is a machine.
 					const device = (await until(
@@ -109,7 +108,7 @@ export async function terminalsWorld(viewport: Viewport, options: WorldOptions =
 					made.session = sessionOf(await make(SessionWorkspace.name, project, "Deploy fix", { location }));
 					made.path = [pi, project, made.session];
 					made.device = device;
-					const owner = (await store.machineOwner({}, ctx)).person;
+					const owner = (await machineOwner(server, ctx)).person;
 					return { kind: "person", person: owner, name: "Anna" } as const;
 				}, ctx),
 		},

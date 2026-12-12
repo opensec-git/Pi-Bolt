@@ -7,15 +7,15 @@
 // pi-env reports, its kept terminals through the same connection. The keeper closes what a connect opened.
 
 import { BACKGROUND_CONTEXT, type Context, type FolderPath, type Reference } from "@earendil-works/p4/v1";
+import { Connection, RemoteExecutionEnv } from "@earendil-works/p4/v1/server";
 import {
-	Connection,
 	keptTerminals,
 	type MachineConnection,
 	type MachineConnector,
-	RemoteExecutionEnv,
-} from "@earendil-works/p4/v1/server";
-import { filesOf, RadiusMachine, type RadiusMachineId } from "./contract.ts";
+} from "@earendil-works/p4/v1/server/environments";
+import { RadiusMachine, type RadiusMachineId } from "./contract.ts";
 import type { RadiusChannels } from "./machine-channels.ts";
+import { filesOf } from "./own.ts";
 import { relayed } from "./relayed.ts";
 
 /** The Radius machine kind's connector, its channels opened through `channels`. */

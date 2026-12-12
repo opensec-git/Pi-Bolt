@@ -6,18 +6,16 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { NotesKind } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, ids } from "@earendil-works/p4/v1/testing";
+import { NotesKind, NotesView } from "@earendil-works/p4/v1/notes";
+import { BROWSER_SKIP, ids, pageWorld } from "@earendil-works/p4/v1/testing";
 import type { ThingPartProps } from "@earendil-works/p4/v1/web";
-import { notesPlugin } from "../../notes/plugin.ts";
-import { pageWorld } from "./page-world.ts";
 
 /** The lists probe (`ThingPart` and `KindMake` on its page). */
 const PLUGINS = ["test/plugins/lists-probe"];
 
 describe("ThingPart's part, typed", () => {
 	it("takes Settings or one of the kind's declared views", () => {
-		const parts: ThingPartProps<typeof NotesKind>["part"][] = ["Settings", notesPlugin.view("notes")];
+		const parts: ThingPartProps<typeof NotesKind>["part"][] = ["Settings", NotesView];
 		// @ts-expect-error a view notes doesn't declare
 		const other: ThingPartProps<typeof NotesKind>["part"] = "notes.other";
 		const untyped: ThingPartProps["part"] = ids.view("any.view");
@@ -38,7 +36,7 @@ describe("a kind's parts on the page", { skip: BROWSER_SKIP }, () => {
 			await part("none", "Settings");
 			assert.equal(await browser.evaluate(shown), false, "not located: nothing");
 			// Notes' Settings part and its view, holding the notebook as Anna.
-			const plans = await w.thing("Plans");
+			const plans = await w.thing("Plans", { kind: NotesKind.name });
 			await part(plans, "Settings");
 			await browser.wait(shown);
 			// Anna writes the notebook: its order is a dropdown; shown read-only, the order as text.
@@ -51,7 +49,7 @@ describe("a kind's parts on the page", { skip: BROWSER_SKIP }, () => {
 			await part(plans, "notes.other");
 			assert.equal(await browser.evaluate(shown), false, "a part the kind doesn't have");
 			// A notebook Anna isn't let in on (her own None row on it): Move gives her its bare row, which has no part.
-			const ledger = await w.thing("Ledger");
+			const ledger = await w.thing("Ledger", { kind: NotesKind.name });
 			await w.role(w.party, "none", { thing: ledger });
 			await w.probe("locate", { t: ledger });
 			await browser.wait(`document.querySelector("[data-answer]")?.textContent.includes('"letIn":false')`);

@@ -8,7 +8,9 @@
 // only). Then the first-login ask while no model reaches a new session there, and the session composer's own layout:
 // the field (its draft the screen's own) and its footer with the model and thinking level (the model picker, as in a
 // session: the models a new session there gets, prefilled from the nearest Defaults the person reads, else the first
-// model the nearest provider offers). Nothing under it. Send makes the session in the chosen place as the session
+// model the nearest provider offers). Nothing under it. The composer's `@` looks at the chosen place, working where the
+// session would (the composer's `location`: its files there), and in the places its chips add, as a session's composer
+// does; a chip naming another place moves nothing (the agent moves itself if asked). Send makes the session in the chosen place as the session
 // kind's make does (the model, the privacy the Defaults there give, the location; named by the kind's title, a stand-in
 // its first message replaces: `nameFromFirstMessage`), then sends the message as its first input through the new
 // session's conversation, and opens the session in the app (a push: Back returns to the start). A send made before the
@@ -17,35 +19,26 @@
 
 import { Heading } from "@earendil-works/elanor-react";
 import {
-	AgentConversation,
 	awaitWithContext,
 	type Context,
-	type Location,
-	type ModelChoice,
-	type ProviderRows,
-	type SendPart,
 	type SessionId,
-	SessionWorkspace,
 	sessionOf,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/p4/v1";
+import type { Location, ModelChoice } from "@earendil-works/p4/v1/harness";
+import type { ProviderRows } from "@earendil-works/p4/v1/providers";
+import { AgentConversation, type SendPart, SessionWorkspace, type WhenBusy } from "@earendil-works/p4/v1/sessions";
+import { PiMark, useHeld, useLive, useMessages, useViewHost, useWorkspace } from "@earendil-works/p4/v1/web";
+import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
 import {
-	Composer,
 	FirstLogin,
-	ModelPicker,
-	PiMark,
 	StartLocationPicker,
-	useHeld,
-	useLive,
 	useMainConversation,
-	useMessages,
 	useNearestDefaults,
-	useNewSessionModels,
-	useViewHost,
-	useWorkspace,
-} from "@earendil-works/p4/v1/web";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+} from "@earendil-works/p4/v1/web/sessions";
+import { Composer } from "@earendil-works/p4/v1/web/transcript";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./coding.module.css";
 import { messages } from "./messages.ts";
 import { PlacePicker } from "./place-picker.tsx";
@@ -69,7 +62,7 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 	const [where, setWhere] = useState(place);
 	const held = useWorkspace(where);
 	const ref = held.kind === "ready" ? held.ref : undefined;
-	const models = useNewSessionModels(where);
+	const models = useSessionModels(where, "new");
 	const { defaults, known } = useNearestDefaults(where);
 	// Untouched, the model shows the nearest readable Defaults' one, else the first one the nearest provider offers, and
 	// that is what the make sends.
@@ -87,7 +80,8 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 			? undefined
 			: { make: withTicks(ref, "make"), model: shownModel, shared: defaults?.shared !== false, location };
 	const whenKnown = useWhenKnown(start);
-	const send = async (parts: readonly SendPart[], context: Context) => {
+	// A session not made yet has no run to steer or wait for: `whenBusy` means nothing here.
+	const send = async (parts: readonly SendPart[], _whenBusy: WhenBusy, context: Context) => {
 		const { make, model, shared, location } = await whenKnown(context);
 		if (make === undefined) throw new Error(t("cantStartHere"));
 		// A session with no model could only fail its first run: the message stays, the picker is right there.
@@ -118,6 +112,8 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 	const footer = (
 		<ModelPicker addProvidersAt={where} models={models} onChange={setModel} value={shownModel} variant="ghost" />
 	);
+	// Where the composer writes: the chosen place, its completions' files where the session would work there.
+	const writes = useMemo(() => ({ workspace: where }), [where]);
 	return (
 		<div className={styles.startComposer} data-coding-start-composer={place}>
 			<div className={styles.startHead}>
@@ -135,7 +131,7 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 				</span>
 			</div>
 			<FirstLogin workspace={where} />
-			<Composer draft={`start/${place}`} footer={footer} send={send} where={{ workspace: where }} />
+			<Composer draft={`start/${place}`} footer={footer} location={shownLocation} send={send} where={writes} />
 			{first === undefined ? null : (
 				<FirstSend first={first} key={first.session} onEnd={() => setFirst(undefined)} />
 			)}
@@ -197,7 +193,8 @@ function FirstSend({ first, onEnd }: { readonly first: FirstMessage; readonly on
 		if (sender === undefined || sent.current) return;
 		sent.current = true;
 		sender
-			.submit({ parts: [...first.parts], requestId: crypto.randomUUID() }, first.context)
+			// The first input of a new conversation starts its run, steering or not.
+			.submit({ parts: [...first.parts], whenBusy: "steer", requestId: crypto.randomUUID() }, first.context)
 			.then(
 				() => {
 					first.done({ ok: true });

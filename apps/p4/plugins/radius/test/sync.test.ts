@@ -16,12 +16,12 @@ import {
 	Workspace,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { RadiusAccess, ServerCommands } from "@earendil-works/p4/v1/server";
-import { ids, person } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { kindE2E } from "../../things/test/kind-e2e.ts";
-import { type MachineListing, RadiusMachines } from "../contract.ts";
+import { ServerCommands } from "@earendil-works/p4/v1/server";
+import { ids, owner as machineOwner, person, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { kindE2E } from "../../../test/things/kind-e2e.ts";
+import { RadiusAccess } from "../contract.server.ts";
+import type { MachineListing } from "../contract.ts";
+import { RadiusMachines } from "../own.ts";
 import { signInRadius } from "./oauth-stand-in.ts";
 import { type StandInRadius, startRadius } from "./radius.ts";
 import { machinesIn, type RadiusWorld, radiusWorld, syncNow } from "./radius-world.ts";
@@ -68,8 +68,8 @@ describe("the sync of the owner's machines into Pi", () => {
 		assert.deepEqual(await names(), [["Build box", box]], "the machine in Pi");
 		const [made] = await w.inPi();
 		const row = await w.t.host.root(async (ctx) => {
-			const store = await ctx.get(ThingsStore, {});
-			return (await store.things.one.page({ thing: made!.thing }, 1, ctx)).items[0];
+			const store = await thingsStore(w.t.host, ctx);
+			return await store.thing(made!.thing, ctx);
 		}, context);
 		assert.equal(sourceKey(row!.madeBy), sourceKey({ kind: "person", person: w.owner.person }), "made by the owner");
 		assert.equal(await inPiOf(box), "made");
@@ -262,7 +262,7 @@ describe("a reload of the Radius plugin", () => {
 			await syncNow(e.t.host);
 			const [made] = await machinesIn(e.t.host, e.pi);
 			assert.equal(made?.name, "Build box");
-			const { person: owner, name } = await (await e.t.host.get(ThingsStore, {}, context)).machineOwner({}, context);
+			const { person: owner, name } = await machineOwner(e.t, context);
 			await e.t.host.root(
 				async (ctx) => {
 					const pi = withTicks(await ctx.get(Workspace, { workspace: e.pi }), "move")!;
@@ -290,8 +290,8 @@ describe("a reload of the Radius plugin", () => {
 /** Asserts thing `thing` is gone from the things layer. */
 async function assertGone(thing: ThingId): Promise<void> {
 	const row = await w.t.host.root(async (ctx) => {
-		const store = await ctx.get(ThingsStore, {});
-		return (await store.things.one.page({ thing }, 1, ctx)).items[0];
+		const store = await thingsStore(w.t.host, ctx);
+		return await store.thing(thing, ctx);
 	}, context);
 	assert.equal(row, undefined, "the thing is gone");
 }

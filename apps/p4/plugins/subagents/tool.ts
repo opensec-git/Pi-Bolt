@@ -20,19 +20,15 @@
 // the subagents not archived), whether or not the script still waits.
 
 import {
+	AssistantEntry,
 	arr,
 	bool,
 	type Context,
-	type ConversationKey,
-	conversationId,
-	conversationKey,
 	described,
 	forbidden,
-	type InputAuthor,
 	invalid,
 	type JsonValue,
 	lit,
-	ModelChoice,
 	map,
 	nul,
 	obj,
@@ -40,33 +36,40 @@ import {
 	opt,
 	type Static,
 	str,
-	ToolsAllowlist,
 	union,
 	unknown,
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
 import {
-	AssistantEntry,
-	answered,
+	type ConversationKey,
+	conversationId,
+	conversationKey,
+	type InputAuthor,
+	ModelChoice,
+	ToolsAllowlist,
+} from "@earendil-works/p4/v1/harness";
+import {
 	CODEMODE_TOOL_NAME,
 	type ConversationId,
 	chord,
-	defineTool,
 	type EntryId,
-	type HarnessTool,
-	type KnownSettings,
 	LiveDoc,
 	namespacesOf,
-	type OpenHarness,
-	PlaceInput,
-	placeOf,
-	type SessionObjects,
 	type TaskId,
 	type ToolExecutionApi,
 	type Tx,
-	topLevel,
 } from "@earendil-works/p4/v1/worker";
+import {
+	answered,
+	defineTool,
+	type HarnessTool,
+	type KnownSettings,
+	type OpenHarness,
+	type SessionObjects,
+	topLevel,
+} from "@earendil-works/p4/v1/worker/harness";
+import { PlaceInput, placeOf } from "@earendil-works/p4/v1/worker/sessions";
 import { MAIN_NAME, REPLY_TOOL, SUBAGENT_TOOL } from "./names.ts";
 import { answeredAt, ended, type Outcome } from "./outcome.ts";
 import {

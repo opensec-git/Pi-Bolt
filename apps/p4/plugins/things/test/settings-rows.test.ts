@@ -7,10 +7,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { NotesKind } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, PHONE } from "@earendil-works/p4/v1/testing";
-import { pageWorld } from "./page-world.ts";
-import { FACE, inPi, press, renameIn } from "./share-page.ts";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { BROWSER_SKIP, DESKTOP, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
+import { press, THINGS_PROBE } from "../../../test/page-tools.ts";
+import { FACE, inPi, renameIn } from "./share-page.ts";
 
 describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 	for (const [form, viewport] of [
@@ -18,9 +18,9 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 		["phone", PHONE],
 	] as const) {
 		it(`a thing here: its row's sheet renames it in place, offers Move…, opens it, deletes it after asking (${form})`, async () => {
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
-				const plan = await w.thing("Plan");
+				const plan = await w.thing("Plan", { kind: NotesKind.name });
 				const sheet = `[data-things-thing-sheet="${plan}"]`;
 				const row = `${FACE} [data-things-here] [data-things-row="${plan}"]`;
 				await w.probe("settings");
@@ -41,9 +41,7 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 				await press(w, `[data-things-confirm-delete="${plan}"] [data-things-confirm-go]`);
 				await w.page.browser.wait(`document.querySelector(${JSON.stringify(sheet)}) === null`);
 				await w.page.browser.wait(`document.querySelector(${JSON.stringify(row)}) === null`);
-				const left = await w.store(
-					async (store, ctx) => (await store.places.one.page({ thing: plan }, 1, ctx)).items.length,
-				);
+				const left = await w.store(async (store, ctx) => ((await store.placeOf(plan, ctx)) === undefined ? 0 : 1));
 				assert.equal(left, 0, "deleted");
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {
@@ -52,10 +50,10 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 		});
 
 		it(`a thing from above: its row's sheet hides it here, where it stays; Hidden here shows it again (${form})`, async () => {
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
 				await inPi(w);
-				const up = await w.thing("Groceries", { workspace: w.pi });
+				const up = await w.thing("Groceries", { kind: NotesKind.name, workspace: w.pi });
 				const sheet = `[data-things-thing-sheet="${up}"]`;
 				const row = `${FACE} [data-things-from="${w.pi}"] [data-things-row="${up}"]`;
 				await w.probe("settings");
@@ -68,9 +66,7 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 				await w.page.browser.wait(`document.querySelector(${JSON.stringify(sheet)}) === null`);
 				await w.page.browser.wait(`document.querySelector(${JSON.stringify(row)}) === null`);
 				// It stays where it lives.
-				const at = await w.store(
-					async (store, ctx) => (await store.places.one.page({ thing: up }, 1, ctx)).items[0]?.workspace,
-				);
+				const at = await w.store(async (store, ctx) => (await store.placeOf(up, ctx))?.workspace);
 				assert.equal(at, w.pi);
 				await press(w, `[data-things-hidden-here="1"] [data-things-hidden-open]`);
 				await w.page.browser.settled("[data-things-hidden-sheet]");
@@ -85,10 +81,10 @@ describe("a workspace's Settings face's rows", { skip: BROWSER_SKIP }, () => {
 		});
 
 		it(`a kind's things past one: one row with their count, opening their list, a pick its sheet (${form})`, async () => {
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
-				const plan = await w.thing("Plan");
-				await w.thing("Map");
+				const plan = await w.thing("Plan", { kind: NotesKind.name });
+				await w.thing("Map", { kind: NotesKind.name });
 				const group = `${FACE} [data-things-here] [data-things-kind-group="${NotesKind.name}"]`;
 				await w.probe("settings");
 				await w.page.browser.wait(`document.querySelector(${JSON.stringify(group)})?.textContent.endsWith("2")`);

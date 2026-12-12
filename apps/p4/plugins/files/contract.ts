@@ -1,11 +1,13 @@
-// Files (target §4, "Calls naming another thing"): a person's view of one machine's files from a workspace, the whole
-// machine as its connection reaches it. `Files { workspace, machine }` answers the machine's home folder, what a path
-// names, a folder's entries a page at a time (folders first, then by name), the files below a folder best matching a
-// query (`search`: the `file` mention type's source), a folder's entries best matching a name's start (`complete`: the
-// `@` path completion's step), a text file's content, and the addresses of a download, a page and an upload: the
-// download route streams a file's bytes, with ranges; the page route shows an HTML file in a sandboxed frame; the
-// upload route lands a file whole. For a person with Use on the machine there (the machine rule), live: no Files kind,
-// no ticks of its own. Data only: every facet imports it, and `/v1` promises it.
+// Files' contract (`@earendil-works/p4/v1/files`, target §4, "Calls naming another thing"): a person's view of one
+// machine's files from a workspace, the whole machine as its connection reaches it. `Files { workspace, machine }`
+// answers the machine's home folder, what a path names, a folder's entries a page at a time (folders first, then by
+// name), the files below a folder best matching a query (`search`: the `file` mention type's source), a folder's
+// entries best matching a name's start (`complete`: the `@` path completion's step), a text file's content, and the
+// addresses of a download, a page and an upload (into any folder, or into the workspace's uploads folder for a file
+// attached to a message: `attach`): the download route streams a file's bytes, with ranges; the page route shows an
+// HTML file in a sandboxed frame; the upload route lands a file whole. For a person with Use on the machine there (the
+// machine rule), live: no Files kind, no ticks of its own. The routes' paths are the plugin's own (`own.ts`): others
+// get the addresses from `Files`.
 
 import {
 	arr,
@@ -14,7 +16,6 @@ import {
 	FolderPath,
 	int,
 	lit,
-	type MachineId,
 	method,
 	obj,
 	oneOf,
@@ -25,7 +26,11 @@ import {
 	union,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { MachineId } from "@earendil-works/p4/v1/environments";
 import { filesPlugin } from "./plugin.ts";
+
+// The plugin's message catalog, for translations (`translations-de`).
+export { messages } from "./messages.ts";
 
 /** A full path on a machine (POSIX: starting with `/`), a file's or a folder's, checked at the wire. */
 export const FilePath = str({ min: 1, max: 4096, pattern: "^/" });
@@ -35,9 +40,6 @@ export const FilePath = str({ min: 1, max: 4096, pattern: "^/" });
  * checked at the wire.
  */
 export const FileName = str({ min: 1, max: 255, pattern: "^(?!\\.\\.?$)[^/\\\\\\x00]+$" });
-
-/** A machine's id as Files' params and the download route's query take it. */
-export const FilesMachine = str<MachineId>({ min: 1, max: 200 });
 
 /** What an entry is: a link is listed as itself, never followed (`info` resolves it). */
 export const FileEntryKind = oneOf("file", "directory", "symlink");
@@ -125,13 +127,13 @@ export const FILES_PAGE = 200;
 /**
  * One machine's files as a person reaches them from `workspace`: for a person with Use on `machine` there, live (Use
  * withdrawn ends the hold), else denied with the machine rule's message. Every path is placed first: full, resolved
- * through links. `/v1` re-exports it.
+ * through links.
  */
 export const Files = filesPlugin.remote("files", {
-	// 2: `search` (ERNDL-710); 3: `complete`; 4: `page`. An older holder gets `contract_mismatch` (a page from before
-	// reloads).
-	version: 4,
-	params: { workspace: WorkspaceId, machine: FilesMachine },
+	// 2: `search`; 3: `complete`; 4: `page`; 5: `attach`. An older holder gets `contract_mismatch` (a page
+	// from before reloads).
+	version: 5,
+	params: { workspace: WorkspaceId, machine: MachineId },
 	hostAddress: () => Server(),
 	// An admitted person's admission carries no data.
 	admission: obj({}),
@@ -141,7 +143,10 @@ export const Files = filesPlugin.remote("files", {
 		home: method(obj({}), FolderPath),
 		/** What `path` names, resolved through links (never `symlink`). */
 		info: method(obj({ path: FilePath }), FileEntry),
-		/** Folder `path`'s entries after `after` (else from the start), `FILES_PAGE` at most, folders first, by name. */
+		/**
+		 * Folder `path`'s entries after `after` (else from the start), `FILES_PAGE` at most, folders first, by name.
+		 *
+		 */
 		entries: method(obj({ path: FilePath, after: opt(FilesCursor) }), FilesPage),
 		/**
 		 * The files and folders below folder `folder` best matching `query` on their paths relative to it (the
@@ -157,7 +162,7 @@ export const Files = filesPlugin.remote("files", {
 		/** File `path`'s content: its text when it is UTF-8 of at most `FILES_TEXT_MAX` bytes, else only its size. */
 		read: method(obj({ path: FilePath }), FileContent),
 		/**
-		 * Where a browser downloads file `path` from: its download address (`downloadPath`), signed in as the calling
+		 * Where a browser downloads file `path` from: its download address, signed in as the calling
 		 * sign-in for that file only (a link carries no bearer token), lasting as `lasts` says (`once` when left out).
 		 */
 		download: method(obj({ path: FilePath, lasts: opt(DownloadLasts) }), obj({ url: str() })),
@@ -175,44 +180,20 @@ export const Files = filesPlugin.remote("files", {
 		 * 60 s, for that target only. It lands whole once every byte came, replacing a file of that name.
 		 */
 		upload: method(obj({ folder: FilePath, name: FileName }), obj({ url: str() })),
+		/**
+		 * Where a browser sends a file attached to a message in the workspace (a composer's upload): the workspace's
+		 * uploads folder on the machine, `UPLOADS_FOLDER/<workspace>` in its home, made when missing; the file's full
+		 * path there, under a name no other upload takes (a random prefix before `name`, `<8 hex>-<name>`, `name` cut
+		 * to fit the machine's longest), and its upload address as `upload` answers it.
+		 */
+		attach: method(obj({ name: FileName }), obj({ url: str(), path: FilePath })),
 		/** What `name` in folder `folder` is, its last component not followed: absent only when the machine says so. */
 		entry: method(obj({ folder: FilePath, name: FileName }), FoundEntry),
 	},
 });
 
-/** The download route's path: below it, the file's workspace and machine, then its full path's names. */
-export const DOWNLOAD_PATH = filesPlugin.route("download");
-
-/** The page route's path: below it, as below the download's, the page's workspace, machine and path. */
-export const PAGE_PATH = filesPlugin.route("page");
-
-/** The upload route's path (`PUT`): below it, as below the download's, the target's workspace, machine and path. */
-export const UPLOAD_PATH = filesPlugin.route("upload");
+/** The uploads folders' folder in a machine's home, relative to it: one folder per workspace below it. */
+export const UPLOADS_FOLDER = ".pi/p4/uploads";
 
 /** The most bytes one upload carries: 2 GiB. */
 export const FILES_UPLOAD_MAX = 2 * 1024 * 1024 * 1024;
-
-/**
- * The download route's address of file `path` (full) of `machine` from `workspace`: the target is in the path, so a
- * sign-in for the address (`Files.download`'s URL) is one for that file only.
- */
-export function downloadPath(workspace: WorkspaceId, machine: MachineId, path: string): string {
-	return transferPath(DOWNLOAD_PATH, workspace, machine, path);
-}
-
-/** The page route's address of HTML file `path` (full) of `machine` from `workspace`, as `downloadPath`'s. */
-export function pagePath(workspace: WorkspaceId, machine: MachineId, path: string): string {
-	return transferPath(PAGE_PATH, workspace, machine, path);
-}
-
-/** The upload route's address of new file `path` (full) of `machine` from `workspace`, as `downloadPath`'s. */
-export function uploadPath(workspace: WorkspaceId, machine: MachineId, path: string): string {
-	return transferPath(UPLOAD_PATH, workspace, machine, path);
-}
-
-/** Route `route`'s address of file `path` of `machine` from `workspace`: each id, then each name, a segment. */
-function transferPath(route: string, workspace: WorkspaceId, machine: MachineId, path: string): string {
-	return [route, workspace, machine, ...path.split("/").filter((name) => name !== "")]
-		.map((segment, at) => (at === 0 ? segment : encodeURIComponent(segment)))
-		.join("/");
-}

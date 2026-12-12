@@ -13,11 +13,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, sourceKey } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { makeThing, Things } from "@earendil-works/p4/v1/server";
-import { BROWSER_SKIP, DESKTOP, ids, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, DESKTOP, ids, type PageWorld, PHONE, pageWorld, SHOTS } from "@earendil-works/p4/v1/testing";
+import { LOOKS, THINGS_PROBE } from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
-import { LOOKS, type PageWorld, pageWorld } from "../../things/test/page-world.ts";
 import { SshAccess } from "../access.ts";
 import { SshHost, type SshHostId } from "../contract.ts";
 import { SshStore } from "../store.ts";
@@ -66,7 +66,7 @@ describe("making an SSH host", { skip: BROWSER_SKIP === false ? SSHD_SKIP : BROW
 		it(`tests the connection live, trusts the new key, and makes the host named user@host (${look})`, async () => {
 			const sshd = await startSshd();
 			const dir = await mkdtemp(join(tmpdir(), "p4-ssh-web-"));
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
 				execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "key")]);
 				const key = execFileSync("cat", [join(dir, "key")], { encoding: "utf8" });
@@ -103,13 +103,9 @@ describe("making an SSH host", { skip: BROWSER_SKIP === false ? SSHD_SKIP : BROW
 				);
 				await w.page.browser.screenshot(join(SHOTS, `ssh-host-make-${look}.png`));
 				await w.page.browser.click("[data-things-make-go]");
-				const maker = sourceKey({ kind: "person", person: personOf(w) });
+				const maker = { kind: "person", person: personOf(w) } as const;
 				const made = await eventually(
-					() =>
-						w.store(
-							async (store, ctx) =>
-								(await store.things.ofMaker.page({ sourceKey: maker, kind: SshHost.name }, 1, ctx)).items[0],
-						),
+					() => w.store(async (store, ctx) => (await store.madeBy(maker, SshHost.name, ctx))[0]),
 					(row) => row !== undefined,
 				);
 				assert.equal(made?.name, `${user}@127.0.0.1`, "named user@host");
@@ -127,7 +123,7 @@ describe("an SSH host's Settings", { skip: BROWSER_SKIP }, () => {
 	for (const { viewport, colorScheme } of LOOKS) {
 		const look = `${viewport.phone ? "phone" : "desktop"}, ${colorScheme}`;
 		it(`shows Anna, an Editor, its sections, and saves the user she adds (${look})`, async () => {
-			const w = await pageWorld({ viewport, colorScheme });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport, colorScheme });
 			try {
 				const box = await buildBox(w);
 				await w.probe("settings-thing", { t: box });
@@ -170,7 +166,7 @@ describe("an SSH host's Settings", { skip: BROWSER_SKIP }, () => {
 
 	for (const viewport of [DESKTOP, PHONE]) {
 		it(`shows Anna, an Editor, its state read only, nothing to press (${viewport.phone ? "phone" : "desktop"})`, async () => {
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
 				const box = await buildBox(w);
 				await w.probe("settings-part-read-only", { t: box });
@@ -204,7 +200,7 @@ describe("an SSH host's Settings", { skip: BROWSER_SKIP }, () => {
 	}
 
 	it("shows Anna as a Participant, with Use only, nothing of it", async () => {
-		const w = await pageWorld({ ...LOOKS[0]!, as: "participant" });
+		const w = await pageWorld({ plugins: [THINGS_PROBE], ...LOOKS[0]!, as: "participant" });
 		try {
 			const box = await w.page.server.host.root(async (ctx) => {
 				const things = await ctx.get(Things, {});

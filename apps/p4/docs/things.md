@@ -1,7 +1,9 @@
 # The things layer
 
-How the things plugin (`apps/p4/plugins/things/`) works, for reading and debugging; the decided target is
-[target-api.md](target-api.md). Each file in it starts with a comment saying what it is for: read the heads first.
+How the things layer works, for reading and debugging: the base's `apps/p4/src/things/` (store, World, server objects,
+lists, page registries and hooks, served by the core facets `pi.things`), the things plugin's pages and components
+(`apps/p4/plugins/things/`, its catalog contract `/v1/things`) and the harness plugin's parts and agents' tools
+(`apps/p4/plugins/harness/`); the decided target is [target-api.md](target-api.md). Each file in it starts with a comment saying what it is for: read the heads first.
 
 ## What runs where
 
@@ -10,7 +12,8 @@ caller, thing and workspace: its ticks with every tick they give, the kind and c
 the depth of its place above the workspace, the name (`Answer`, `contract.server.ts`).
 
 **One store, one writer.** `ThingsStore` (`store.ts`, server) owns every table (`tables.ts`; people in `people.ts`)
-and is their only writer; it is internal to the things plugin. Other plugins' server code uses `Things` and `People`
+and is their only writer; it is internal to the base (no entry point exports it). Plugins' server code uses `Things`
+and `People`
 (`things-object.ts`: `makeThing`, `makeWorkspace`, `answerOf`, `archivedOf`, `setRowFacts`, names); pages and agents
 use `Workspace` (`workspace-object.ts`), `Group`, `Person` and the list objects. Every write goes through the store's
 `write`:
@@ -26,9 +29,17 @@ move: ({ caller, ...args }, ctx) =>
    permission first (none for server code), then the structure. A refused caller learns nothing about the target.
 2. The body only stages rows (`tree.ts`, `ticks.ts`, `people.ts`, `archive.ts`, `invites.ts`).
 3. In the same commit: `cleanup.settle` (the persons a removed source made), then the persisted jobs:
-   `pi.things.retire` per removed thing (`lifecycle.ts`, runs its `deleted` hook),
+   `pi.things.retire` per removed thing (`lifecycle.ts`, runs its `deleted` hook; a kind with thing values gets one
+   from `thingServer` that retires them after its own, `thing-value.ts`),
    `pi.things.remove` per cut workspace (`removal.ts`, which starts `pi.things.gone` per
-   cleared one: `workspaceGone` hooks), sign-outs (`sign-outs.ts`).
+   cleared one: `workspaceGone` hooks), the plugins' steps for removed persons (`persons-removed.ts`, the job
+   `pi.things.sign-out` running every `PersonsRemoved` step: the sign-in plugin ends their sign-ins).
+
+**Records bound to things** (`thing-records.ts`, `ThingRecords` in `/v1/server`): a plugin reserves a row naming
+itself (`owner`), a token and a thing on the store's transaction line, so it is atomic with the thing's make, then
+commits it; the layer knows nothing of what the token stands for (the secrets plugin's encrypted values). When the
+thing is retired, `pi.things.retire` runs, after the kind's `deleted`, the `ThingCleanups` step of each owner holding a
+record of it, waiting for an owner's step until its plugin contributes one.
 4. Chord adopts the commit into the caches; `self.subscribeCommit` runs `World.apply` inside the commit's
    publication, so every frame the commit causes goes out before the write answers.
 5. After the commit: the archive lists it changed are read again; pending `made` hooks of removed things abort.
@@ -38,7 +49,9 @@ checked; a wire caller's kind is checked against `makes` before anything is writ
 down first (`pi.things.making`, `pending-makes.ts`). One commit then writes every part and starts
 `pi.things.made` per `made` hook, checked for: `makes` still offering the kind, every part's
 registration unchanged (a reload of its plugin refuses the make), the tree's rules, and the workspace kind's `requires`
-(`requires.ts`). A refusal or a `making` throw runs `deleted` for every part whose `making` started. `made` waits while
+(`requires.ts`): an `answer` (a caller's answer for a thing there, with a tick) checked in the commit's check, a `check`
+(the kind's own question about what no commit reads, the sessions plugin's model check) run as the server just before
+the commit. A refusal or a `making` throw runs `deleted` for every part whose `making` started. `made` waits while
 the kind's plugin is away or its code can't read the stored input, and retries with backoff (`madePending` shows
 attempts and the last error). `makes.ts` computes offers from each kind's `make` and the caller's rung; `one.ts` makes a
 kind's seeded thing in Pi through the same path.
@@ -119,17 +132,18 @@ denied.
 | A Selection's rows or order | `selection-spec.ts`, `world-view.ts` (order fields, settle); a row that stays past its window: `expiries.ts` |
 | A make is refused | `make.ts`, `requires.ts`, `makes.ts` (the offer), `tree.ts` refusal functions |
 | A `made` hook never ran or keeps failing | `pending-makes.ts`; `Things.madePending` |
-| A `deleted` or `workspaceGone` hook | `lifecycle.ts`, `removal.ts`, `jobs.ts` |
+| A `deleted` or `workspaceGone` hook | `lifecycle.ts`, `removal.ts`, `jobs.ts`; a kind's thing values (their owners, `ThingValueWriters`, their retirement after `deleted`): `thing-value.ts` |
 | An archived workspace, the archive list | `archive.ts`, `archived-lists.ts`; what asks the list again: `list-watches.ts` |
 | Inert crumbs or children | `presence-paths.ts`, `world-view.ts` |
 | A page says Not available, or the wrong view or app opens | `page-view.ts`, `located.ts`, `view-order.ts`, `app-order.ts` (the last two pure: one rule per step) |
 | A rung's ticks, a kind's table | `rung-table.ts` (the table, computed at declaration: `kind.ts`), `rungs.ts` (a tick's reach), `kind-forms.ts` (the table's record), `role-at.ts` (`roleAt`, who wins), `thing-rung.ts` (rule (c): the rung of a thing reached from below its place), `rules.ts` (what a place has, a role's ticks), `role-rows.ts` (the system's rows, the role writes) |
 | An interface hold refused | `binding.ts`, `interface-accepts.ts`, `thing-as.ts` |
-| A move refused, or its report | `tree.ts` (`moving`, `moveWorkspaceRefusal`), `checks.ts` `moveWorkspaceCheck`, `store.ts` `moveReport`; `test/move-workspace.test.ts` |
-| A Selection or an open page after a move | `world-views.ts` `#moved`; `shown-targets.ts`, `page-view.ts`; `test/page-follow.test.ts` |
+| A move refused, or its report | `tree.ts` (`moving`, `moveWorkspaceRefusal`), `checks.ts` `moveWorkspaceCheck`, `store.ts` `moveReport`; `test/things/move-workspace.test.ts` |
+| A Selection or an open page after a move | `world-views.ts` `#moved`; `shown-targets.ts`, `page-view.ts`; `plugins/things/test/page-follow.test.ts` |
 
-The layer's own test hosts: `test/world.ts` (the plugin on a SQLite file with counted work, `reload`, `rows`),
-`test/world-probe.ts` (the World alone), `test/reference.ts` (the dumb model the differential test compares with);
+The layer's own test hosts (under `apps/p4/test/things/`): `world.ts` (the layer's core facet on a SQLite file with
+counted work, `reload`, `rows`), `world-probe.ts` (the World alone), `reference.ts` (the dumb model the differential
+test compares with);
 the rest are [testing.md](testing.md)'s.
 
 ## What the layer guarantees
@@ -253,7 +267,7 @@ const row = listed.kind === "ready" ? listed.rows.findLast((each) => !each.hidde
 
 ## Reference code
 
-Under `apps/p4/plugins/things/`. The page's hooks are cited in [page.md](page.md). Models for plugin
+Under `apps/p4/src/things/`. The page's hooks are cited in [page.md](page.md). Models for plugin
 code from the layer's contract:
 
 | What | Where |

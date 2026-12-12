@@ -64,7 +64,6 @@ import * as v1server from "@earendil-works/p4/v1/server";
 import {
 	LinkOpened,
 	type LinkOpenedHook,
-	RadiusAccess,
 	ServerCommands,
 	ServerRuntime,
 	SessionAccess,
@@ -77,7 +76,6 @@ import {
 	WorkerRunnerWraps,
 } from "@earendil-works/p4/v1/server";
 import {
-	API,
 	callerKey,
 	HEAD_SIGNED_OUT,
 	KINDS,
@@ -91,19 +89,20 @@ import { ApplyRecords } from "./apply-records.ts";
 import { Applying } from "./applying.ts";
 import { BaseRecords, type Bases, INSTALLED_BASES } from "./base-code.ts";
 import { CurrentWorkers } from "./current-workers.ts";
-import { openDataDir, openPrivateStore, privateDirectory, takeStaged } from "./files.ts";
-import { WEB_ENTRY } from "./install.ts";
+import { openPiDirs, openPrivateStore, type PiDirs, privateDirectory, takeStaged } from "./files.ts";
+import { PLUGIN_API, WEB_ENTRY } from "./install.ts";
 import { A_DAY, INSTALLABLE_CSP, INSTALLABLE_HEAD, installableFiles } from "./installable.ts";
 import { SignInLinks } from "./links.ts";
 import { type ServerAnswer, type ServerStatus, serverSocket, takeSocket } from "./local-socket.ts";
-import { personalLocaleFacet } from "./locale-choice.ts";
 import { ObservedPlugins } from "./observed-plugins.ts";
 import { PluginFailures } from "./plugin-failures.ts";
 import { RouteRecovery } from "./route-recovery.ts";
+import thingsServerFacet from "./things/server.ts";
 
 /** What the server's start takes. */
 export type ServerOptions = {
-	readonly dataDir: string;
+	/** The Pi's directories (`files.ts`): each opened private at the start; the server's own files in `data`. */
+	readonly dirs: PiDirs;
 	/** This device's home folder, where a new session works unless it names another: `os.homedir()` unless given. */
 	readonly home?: string;
 	/**
@@ -186,7 +185,8 @@ export const SERVER_MODULE = import.meta.filename;
 
 /** Starts the server: resolves once its plugins are loaded and it listens; a failure closes what it opened. */
 export async function startServer(options: ServerOptions, context: Context): Promise<RunningServer> {
-	const dataDir = await openDataDir(options.dataDir);
+	const dirs = await openPiDirs(options.dirs);
+	const dataDir = dirs.data;
 	const home = await homeFolder(options.home ?? homedir());
 	const answering: Answering = {
 		status: { kind: "starting" },
@@ -282,7 +282,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			createPlugins(
 				{
 					roots: options.roots,
-					api: API,
+					api: PLUGIN_API,
 					kinds: KINDS,
 					// Where the page surface serves the plugins' web assets (a `?url` import, a stylesheet's `url()`).
 					publicPath: `${WEB_PREFIX}assets/`,
@@ -387,6 +387,8 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		let listening: ListenAddress | undefined;
 		const runtime: ServerRuntime = {
 			dataDir,
+			stateDir: dirs.state,
+			cacheDir: dirs.cache,
 			home,
 			machine: { user: userInfo().username, hostname: hostname() },
 			host,
@@ -406,6 +408,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			},
 			workerReported: (session, report) => failures.worker(session, report),
 			currentWorker: (session) => current.of(session),
+			followWorker: (session) => current.follow(session),
 			runner: (ctx) => used.now(ctx),
 			supervised: options.supervised,
 			stop: () => options.onStop({ kind: "stopped" }),
@@ -415,10 +418,9 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		const core = [
 			{ name: "chord.http", facet: http.facet },
 			{ name: "chord.web", facet: web.facet },
-			// Chord's startPage follows LocaleChoice; p4 serves it from the person's preference.
-			{ name: "chord.locale.choice", facet: personalLocaleFacet },
 			{ name: "pi.page", facet: pageFacet(await pageAssets()) },
 			{ name: "pi.server", facet: serverCoreFacet(runtime) },
+			{ name: "pi.things", facet: thingsServerFacet },
 			{ name: "pi.signed-in", facet: SIGNED_IN },
 			...(options.facets ?? []),
 		];
@@ -631,8 +633,7 @@ export const SIGNED_IN: Facet<P4Principal> = defineFacet<P4Principal>((_host, se
  * The base's facet: it serves `ServerRuntime` (the process values), `WorkerRunners` (the one runner: the first by
  * plugin name, a second one reported as a conflict), `WorkerRunnerWraps` (in plugin order), `LinkOpened` (every hook
  * called, in plugin order), `SignedOutPageScripts` (in plugin order, composed into the page's inline script once),
- * `ServerCommands` (each name's first command by plugin name; a second one of a name is reported as a conflict) and
- * `RadiusAccess` (the first by plugin name, a second reported as a conflict).
+ * and `ServerCommands` (each name's first command by plugin name; a second one of a name is reported as a conflict).
  */
 export function serverCoreFacet(runtime: ServerRuntime): Facet<P4Principal> {
 	return defineFacet<P4Principal>((host) => {
@@ -656,13 +657,6 @@ export function serverCoreFacet(runtime: ServerRuntime): Facet<P4Principal> {
 			compose: (table, { report }) => {
 				const keyed = keyedEntries(table, (command) => ({ [command.name]: command }), report);
 				return new Map([...keyed].map(([name, { value }]) => [name, value] as const));
-			},
-		});
-		host.serve(RadiusAccess, {
-			compose: ([first, ...others], { report }) => {
-				for (const other of others)
-					report({ message: "a second Radius access is contributed", plugins: [first!.plugin, other.plugin] });
-				return first?.value;
 			},
 		});
 	});
@@ -773,18 +767,17 @@ function signedOutHead(scripts: readonly SignedOutPageScript[]): string {
 	].join("\n");
 }
 
-/** The stylesheets every page of p4 links before its own: the fonts (Elanor's, Inter) and the `pi` brand's tokens. */
+/** The stylesheets every page of p4 links before its own: Elanor's Niphra fonts and the `pi` brand's tokens. */
 export const PAGE_STYLESHEETS = [
-	"/fonts/elanor/mallos-serif.css",
-	"/fonts/elanor/commit-mono.css",
-	"/fonts/inter/index.css",
+	"/fonts/elanor/niphra-sans.css",
+	"/fonts/elanor/niphra-serif.css",
+	"/fonts/elanor/niphra-mono.css",
 	"/tokens.css",
 ];
 
 /** The content types of the page's files the server serves. */
 const MIME_TYPES: Readonly<Record<string, string>> = {
 	".css": "text/css; charset=utf-8",
-	".otf": "font/otf",
 	".txt": "text/plain; charset=utf-8",
 	".woff2": "font/woff2",
 };
@@ -801,10 +794,10 @@ export type PageAsset = {
 };
 
 /**
- * The page's stable files, read once at the start: Elanor's fonts at `/fonts/elanor/` (their stylesheets, files and
- * licenses), Inter at `/fonts/inter/` (Fontsource's stylesheet of its variable weights, upright, every subset by
- * `unicode-range` so a page loads only those its text uses, the files it names, its license), each unchanged so their
- * relative URLs hold, and the `pi` brand's tokens at `/tokens.css`, from the installed packages: stable URLs every page
+ * The page's stable files, read once at the start: Elanor's Niphra fonts at `/fonts/elanor/` (Sans, Serif and Mono:
+ * their stylesheets, files and licenses; each family splits its files by script with `unicode-range`, so a page loads
+ * only those its text uses; the package's DepartureMono is not p4's and stays out), each unchanged so their relative
+ * URLs hold, and the `pi` brand's tokens at `/tokens.css`, from the installed packages: stable URLs every page
  * links, the owner link's too, kept a day (they change only with an update of p4); then the installable app's files
  * (`installable.ts`). All public: fonts, colors, icons and the page's code are no secret.
  */
@@ -818,19 +811,14 @@ export async function pageAssets(): Promise<ReadonlyMap<string, PageAsset>> {
 			cacheControl: A_DAY,
 			disposition: "inline",
 		});
-	const elanor = dirname(require.resolve("@earendil-works/elanor-fonts/mallos-serif.css"));
-	const files = ["mallos-serif.css", "commit-mono.css"];
+	const elanor = dirname(require.resolve("@earendil-works/elanor-fonts/niphra-sans.css"));
+	const files = ["niphra-sans.css", "niphra-serif.css", "niphra-mono.css"];
 	for (const directory of ["files", "licenses"]) {
-		for (const file of await readdir(join(elanor, directory))) files.push(`${directory}/${file}`);
+		for (const file of await readdir(join(elanor, directory))) {
+			if (file.toLowerCase().startsWith("niphra")) files.push(`${directory}/${file}`);
+		}
 	}
 	for (const file of files) await serve(`/fonts/elanor/${file}`, join(elanor, file));
-	const inter = dirname(require.resolve("@fontsource-variable/inter/package.json"));
-	const sheet = await readFile(join(inter, "index.css"), "utf8");
-	await serve("/fonts/inter/index.css", join(inter, "index.css"));
-	for (const [, file] of sheet.matchAll(/url\(\.\/(files\/[^)]+\.woff2)\)/g)) {
-		await serve(`/fonts/inter/${file}`, join(inter, file!));
-	}
-	await serve("/fonts/inter/LICENSE", join(inter, "LICENSE"), MIME_TYPES[".txt"]);
 	await serve("/tokens.css", require.resolve("@earendil-works/design-tokens/pi.css"), MIME_TYPES[".css"]);
 	return assets;
 }

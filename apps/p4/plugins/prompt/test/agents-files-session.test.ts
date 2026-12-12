@@ -1,44 +1,39 @@
-// The AGENTS.md files' Settings part seen from a session (`agents-files-form.tsx`, `useSessionFiles`) in a browser, in
-// the coding app, at the phone's and the desktop's widths: opened from the session's Settings, Pi's AGENTS.md files
-// (from above) list the files the session's agent gets in one row under the switches, one path a line, in prompt order,
-// the home shown as `~`, each path whole and wrapped in the row (a long one too), the row as wide as the list; a switch
-// turned off takes its files out of the row; with no file at all the part says no AGENTS.md files apply; with a nearer
-// AGENTS.md files thing above the session, Pi's says that a nearer setting applies; opened from a project's Settings it
-// shows only the note and the switches. The session works on This device in a folder of the case's own, the server's
-// machine's home in a short folder of its own. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// The AGENTS.md files' Settings part in a browser (`agents-files-form.tsx`), in the coding app, at the phone's and the
+// desktop's widths, Pi's AGENTS.md files opened from a place's Settings: from a session, the files the session's agent
+// gets in one row under the switches, under "This session's agent gets:", one full path a line, in prompt order, each
+// path whole and wrapped in the row (a long one too), the row as wide as the list; a switch turned off
+// takes its files out of the row; with no file at all the part says no AGENTS.md files apply; with a nearer AGENTS.md
+// files thing above the session, Pi's says that a nearer setting applies; from a project, the files new sessions there
+// get, where its defaults start them; from Global, those of This device's home. The session works on This device in a
+// folder of the case's own, the server's machine's home in a short folder of its own. Skipped without
+// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	type KindName,
-	type MachineId,
-	SessionWorkspace,
-	ThisDevice,
-	until,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type KindName, until, type WorkspaceId } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
+import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { makeThing, OneThing, Things } from "@earendil-works/p4/v1/server";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	PHONE,
 	SHOTS,
 	TEST_MODEL_PROVIDER,
+	thingsStore,
 	type Viewport,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { Project } from "../../coding/contract.ts";
-import { address } from "../../coding/test/area-world.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { NO_PARENT } from "../../things/tables.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { press } from "../../things/test/share-page.ts";
+import { address } from "../../../test/coding-area.ts";
+import { press } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { AgentsFilesStore } from "../agents-files-store.ts";
 import { type AgentsFilesId, AgentsFilesKind } from "../contract.ts";
 
@@ -83,8 +78,8 @@ async function filesWorld(viewport: Viewport): Promise<FilesWorld> {
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					const pi = store.pi;
 					const one = await rctx.get(OneThing, { kind: ThisDevice.name });
 					// This device's one thing is a machine.
 					const machine = (await until(
@@ -99,7 +94,7 @@ async function filesWorld(viewport: Viewport): Promise<FilesWorld> {
 						location: { machine, folder: work },
 					});
 					made.path = [pi, project, session];
-					const owner = (await store.machineOwner({}, ctx)).person;
+					const owner = (await machineOwner(server, ctx)).person;
 					return { kind: "person", person: owner, name: "Anna" } as const;
 				}, ctx),
 		},
@@ -190,6 +185,12 @@ async function line(w: FilesWorld, state: string): Promise<string> {
 	return w.page.browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 }
 
+/** The heading over the files' row, once it shows. */
+async function heading(w: FilesWorld): Promise<string> {
+	await shows(w, "[data-agents-files-heading]");
+	return w.page.browser.evaluate<string>(`document.querySelector("[data-agents-files-heading]").textContent`);
+}
+
 /** Waits until `selector` shows. */
 function shows(w: FilesWorld, selector: string): Promise<void> {
 	return w.page.browser.wait(`document.querySelector(${JSON.stringify(selector)}) !== null`);
@@ -201,12 +202,12 @@ function noErrors(w: FilesWorld): void {
 	assert.deepEqual(w.page.server.errors, []);
 }
 
-describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () => {
+describe("the AGENTS.md files a place's Settings list", { skip: BROWSER_SKIP }, () => {
 	for (const [form, viewport] of [
 		["desktop", DESKTOP],
 		["phone", PHONE],
 	] as const) {
-		it(`lists the files in one row under the switches, in prompt order, the home as ~, each path whole (${form})`, async () => {
+		it(`lists the files in one row under the switches, in prompt order, each path whole (${form})`, async () => {
 			const w = await filesWorld(viewport);
 			try {
 				await openFromSettings(w, 2);
@@ -214,8 +215,9 @@ describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () =
 				await lists(w, workFile);
 				const row = await filesRow(w);
 				const paths = row.text.split("\n");
-				assert.equal(paths[0], "~/.pi/p4/AGENTS.md", "the global file first, the home as ~");
+				assert.equal(paths[0], w.global, "the global file first");
 				assert.equal(paths.at(-1), workFile, "the working folder's file last");
+				assert.equal(await heading(w), "This session's agent gets:", "the session's heading");
 				assert.equal(row.underSwitches, true, "the row under the switches");
 				assert.equal(row.visible, true, "the row visible");
 				assert.equal(row.fitsRow, true, "the paths inside the row");
@@ -236,7 +238,7 @@ describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () =
 				const files = await w.page.server.host.get(AgentsFilesStore, {}, context);
 				await files.set({ thing: w.thing, switches: { workingFolder: false } }, context);
 				await openFromSettings(w, 2);
-				await lists(w, "~/.pi/p4/AGENTS.md");
+				await lists(w, w.global);
 				const paths = (await filesRow(w)).text.split("\n");
 				assert.ok(!paths.includes(join(w.work, "AGENTS.md")), "the working folder's file gone with its switch");
 				noErrors(w);
@@ -263,7 +265,7 @@ describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () =
 			const w = await filesWorld(viewport);
 			try {
 				await w.page.server.host.root(async (ctx) => {
-					const owner = await (await ctx.get(ThingsStore, {})).machineOwner({}, ctx);
+					const owner = await machineOwner(w.page.server, ctx);
 					await makeThing(
 						await ctx.get(Things, {}),
 						AgentsFilesKind,
@@ -281,7 +283,7 @@ describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () =
 				await w.page.browser.wait(`document.querySelector("[data-agents-files-note]") !== null`);
 				assert.equal(
 					await line(w, "other"),
-					"A nearer AGENTS.md files setting applies in this session.",
+					"A nearer AGENTS.md files setting applies here.",
 					"the nearer setting's line",
 				);
 				noErrors(w);
@@ -290,20 +292,26 @@ describe("the AGENTS.md files seen from a session", { skip: BROWSER_SKIP }, () =
 			}
 		});
 
-		it(`shows only the switches at a project (${form})`, async () => {
+		it(`lists what new sessions get at a project, where its defaults start them (${form})`, async () => {
 			const w = await filesWorld(viewport);
 			try {
 				await openFromSettings(w, 1);
-				// The face draws once its Locate answered, the same one the part reads to tell a session.
-				await w.page.browser.wait(`document.querySelector("[data-things-thing-settings]") !== null`);
-				await w.page.browser.wait(`document.querySelector('[data-agents-files-switch="workingFolder"]') !== null`);
-				assert.equal(
-					await w.page.browser.evaluate<boolean>(
-						`document.querySelector("[data-agents-files-files], [data-agents-files-state]") === null`,
-					),
-					true,
-					"no list of files at a project",
-				);
+				const workFile = join(w.work, "AGENTS.md");
+				await lists(w, workFile);
+				assert.deepEqual((await filesRow(w)).text.split("\n"), [w.global, workFile], "the files");
+				assert.equal(await heading(w), "New sessions here get:", "the new sessions' heading");
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it(`lists what new sessions get at Global, in This device's home (${form})`, async () => {
+			const w = await filesWorld(viewport);
+			try {
+				await openFromSettings(w, 0);
+				await lists(w, w.global);
+				assert.deepEqual((await filesRow(w)).text.split("\n"), [w.global], "the global file only");
 				noErrors(w);
 			} finally {
 				await w.close();

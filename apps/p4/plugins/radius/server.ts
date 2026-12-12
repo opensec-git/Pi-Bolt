@@ -1,23 +1,21 @@
 // The Radius plugin on the server: the Pi's one Radius sign-in (`sign-in.ts`), the Radius thing that shows it to the
-// owner (`account.ts`), and the sign-in as every other plugin's server code uses it: the base's `RadiusAccess` (the
-// gateway, the organization and a fresh access token, `undefined` while signed out or refused, changing live) and the
-// sign-in's commands (`commands.ts`). On it: the Radius machines (the kind `machine.ts` over its store `store.ts`, the
-// sync of the owner's machines at Radius into Pi `sync.ts`, the owner's machines for their pages `machines.ts` over
-// Radius's API `radius-api.ts`, every channel to a machine through the server's relay `machine-channels.ts`, its
-// connector for the keeper `connector.ts`, and its workers' way to their machines `targets.ts`), and the Radius model
-// provider (`model-provider.ts`, its models `models.ts`, the one the plugin keeps in Pi `provider-sync.ts`).
+// owner (`account.ts`), and the sign-in as server code uses it: `RadiusAccess` (`contract.server.ts`: the gateway, the
+// organization and a fresh access token, `undefined` while signed out or refused, changing live) and the sign-in's
+// commands (`commands.ts`). On it: the Radius machines (the kind `machine.ts` over its store `store.ts`, the sync of
+// the owner's machines at Radius into Pi `sync.ts`, the owner's machines for their pages `machines.ts` over Radius's
+// API `radius-api.ts`, every channel to a machine through the server's relay `machine-channels.ts`, its connector for
+// the keeper `connector.ts`, and its workers' way to their machines `targets.ts`), and the Radius model provider
+// (`model-provider.ts`, its models `models.ts`, the one the plugin keeps in Pi `provider-sync.ts`), and this Pi's
+// registration with Radius: its link to Radius's relay and its sign-in through it (`remote.ts`).
 
 import { contribute, defineFacet, type Reference } from "@earendil-works/p4/v1";
-import {
-	MachineHosts,
-	ModelDefinitions,
-	RadiusAccess,
-	type RadiusAccessValue,
-	ServerCommands,
-} from "@earendil-works/p4/v1/server";
+import { ServerCommands } from "@earendil-works/p4/v1/server";
+import { MachineHosts } from "@earendil-works/p4/v1/server/environments";
+import { ModelDefinitions } from "@earendil-works/p4/v1/server/providers";
 import { serveAccount } from "./account.ts";
 import { RADIUS_COMMANDS, runCommand } from "./commands.ts";
 import { radiusConnector } from "./connector.ts";
+import { RadiusAccess, type RadiusAccessValue } from "./contract.server.ts";
 import { serveMachine } from "./machine.ts";
 import { RadiusChannels, serveChannels } from "./machine-channels.ts";
 import { serveMachines } from "./machines.ts";
@@ -27,6 +25,7 @@ import { serveModels } from "./models.ts";
 import { radiusPlugin } from "./plugin.ts";
 import { serveProviderSync } from "./provider-sync.ts";
 import { serveApi } from "./radius-api.ts";
+import { serveRemote } from "./remote.ts";
 import { RadiusSignIn, type SignedIn, serveSignIn } from "./sign-in.ts";
 import { serveStore } from "./store.ts";
 import { serveSync } from "./sync.ts";
@@ -49,8 +48,16 @@ export default defineFacet((host, self) => {
 	serveModelProvider(host);
 	serveProviderSync(host);
 	serveMcpSync(host);
+	serveRemote(host);
 	self.contribute(ModelDefinitions, [radiusModelDefinitions]);
-	contribute(host, radiusPlugin.id("access"), (object) => {
+	host.serve(RadiusAccess, {
+		compose: ([first, ...others], { report }) => {
+			for (const other of others)
+				report({ message: "a second Radius access is contributed", plugins: [first!.plugin, other.plugin] });
+			return first?.value;
+		},
+	});
+	contribute(host, radiusPlugin.id("access-source"), (object) => {
 		const signIn = object.get(RadiusSignIn, {});
 		const access = object.writable<RadiusAccessValue | undefined>(undefined);
 		let shown: string | undefined;

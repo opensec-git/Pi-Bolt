@@ -1,7 +1,7 @@
 // German catalog for pi.sessions.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../sessions/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/sessions";
 
 export const catalog = {
 	namespace: "pi.sessions",
@@ -28,12 +28,18 @@ export const catalog = {
 		noConversation: "Diese Unterhaltung gehört nicht zu dieser Sitzung.",
 		tooManyMentions: (max: number) => `Eine Nachricht kann höchstens ${max} Personen und Dinge erwähnen.`,
 		modelNotOffered: "Dieses Modell wird für diese Sitzung nicht angeboten.",
+		modelNotOfferedHere:
+			"Dies konnte nicht erstellt werden: Das Modell wird hier nicht mehr angeboten. Wähle ein anderes.",
 		notFullPath: "Der Ordner muss ein vollständiger Pfad sein.",
 		workEnded: "Die Arbeit dieser Sitzung ist beendet: Sie wurde archiviert oder entfernt.",
 		noRecent: "Nur Personen haben zuletzt verwendete Ordner.",
 		noModelYet: "Noch kein Modell: Melde dich bei einem Modellanbieter an, um eine Sitzung zu starten.",
 		noModelMember: "Noch kein Modellanbieter: Der Eigentümer dieses Pi meldet sich bei einem an.",
 		signIn: "Anmelden",
+		loginTitle: "Bei einem Anbieter anmelden",
+		waySignIn: "Anmelden",
+		waySignInWhy:
+			"Mit einem Abo-Konto (ChatGPT, Claude, GitHub Copilot…) oder einem API-Schlüssel: Wähle den Anbieter, dann wie.",
 		save: "Speichern",
 		noModel: "Kein Modell",
 		defaultsNote: "Womit neue Sitzungen hier beginnen.",

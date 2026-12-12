@@ -4,15 +4,15 @@
 
 Apps are page data: the server never reads them. Every app is global; a place picks its app with Opens with.
 
-| File (`apps/p4/plugins/`) | What it holds |
+| File (`apps/p4/`) | What it holds |
 | --- | --- |
-| `things/apps.ts` | `appView`, `AppProps`, the `Apps` registry |
-| `things/app-order.ts` | `pickApp`, `pickHomeApp`, `appOfMove`: which app draws and where a move goes, pure functions |
-| `things/default-app.ts` | `DefaultApp`: the install's home app, set by an owner |
-| `things/page-view.ts` | the page host: resolves the address, writes what draws into it |
-| `chrome/switcher.ts` | the app switcher: Home and every listed app |
-| `things/app-cannot-show.tsx` | `AppCannotShow`: what an app shows for a place it can't show |
-| `coding/` | the app `pi.coding.app`, which Pi opens with (its starter pass) |
+| `src/things/apps.ts` | `appView`, `AppProps`, the `Apps` registry (the base's, `/v1/web`) |
+| `src/things/app-order.ts` | `pickApp`, `pickHomeApp`, `appOfMove`: which app draws and where a move goes, pure functions |
+| `src/things/default-app.ts` | `DefaultApp`: the install's home app, set by an owner |
+| `src/things/page-view.ts` | the page host: resolves the address, writes what draws into it |
+| `plugins/chrome/switcher.ts` | the app switcher: Home and every listed app |
+| `plugins/things/app-cannot-show.tsx` | `AppCannotShow`: what an app shows for a place it can't show (the base's token, the things plugin's component) |
+| `plugins/coding/` | the app `pi.coding.app`, which Pi opens with (its starter pass) |
 
 An app draws where the address names it (`?app=`), where a place on the path opens with it, and at home:
 
@@ -43,8 +43,8 @@ An app nobody should pick registers with `listed: false`: the switcher, the app 
 with still shows it where it is the choice already), and it is never home's first app; it draws wherever the address
 names it (the test app's `p4-test-app.unlisted`, `test/plugins/test-app/web.tsx`).
 
-An app that decides on the chrome itself (a child's game lab) registers with `chrome: "app"` and calls
-`useChrome(visible)` while it renders: the frame (`chrome/frame.tsx`, through `ChromeChoice`) keeps the chrome hidden
+An app that decides on the chrome itself (a child's game lab) registers with `frame: "app"` and calls
+`useChrome(visible)` (`/v1/web/chrome`) while it renders: the frame (`chrome/frame.tsx`, through `ChromeChoice`) keeps the chrome hidden
 until the first call, so it never flashes, then shows or hides it as the app says, live; unmounted, the app's choice is
 forgotten. While the page's first address loads, no chrome draws for anyone (what draws it isn't known yet). The lab says `useChrome(editor && !viewAsChild)`: its child gets the robot alone, its parent the chrome and
 the switcher out.
@@ -53,7 +53,7 @@ An install's default home app (`DefaultApp`) that is no longer registered (its p
 draws the first listed app (`pickHomeApp`); nothing to migrate.
 
 An app id is made by `<plugin>Plugin.app(name)` (`pi.coding.app`); a
-duplicate id is reported and stays with the first plugin by name (`things/apps.ts`; no registration checks whose
+duplicate id is reported and stays with the first plugin by name (`src/things/apps.ts`; no registration checks whose
 name an id is: make yours unique with your plugin name), and the address carries it as page.md "The address and
 openTarget" says.
 
@@ -84,7 +84,7 @@ the app drawn last stays mounted, so its frame survives every move inside it.
 else the first listed app in plugin order (`pickHomeApp`; Chord's plugin order, by `PluginPath`, the folder path). A
 fresh Pi's default is the home plugin's app `pi.home.app`: its server calls `Things.offerDefaultApp({ app })` at start,
 which sets the default only while none is set, so an owner's choice (This Pi's Start app on Pi's Settings face) is
-never replaced. It draws every listed app as tiles (`AppTiles`, `/v1/web`: the switcher's entries, `chrome/switcher.ts`,
+never replaced. It draws every listed app as tiles (`AppTiles`, `/v1/web/chrome`: the switcher's entries, `chrome/switcher.ts`,
 `entriesOf`); the tiles leave out the app drawing the page.
 
 ## Rules
@@ -112,8 +112,17 @@ never replaced. It draws every listed app as tiles (`AppTiles`, `/v1/web`: the s
 - **Where an app draws comes from Opens with:** `coding/starter.ts` sets Pi's Opens with to the coding app once per
   Pi, while it is `null`, and records that it decided, so an owner's later choice in Pi's Settings is never undone.
   Read then set, two steps: an owner changing it in the very instant of the plugin's first start is out of scope.
-- **Desktop and phone.** From 48rem the rail is a sidebar; below, a left drawer that is a sheet
-  ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens.
+- **Desktop and phone.** From 48rem the rail is a sidebar (Elanor's `Sidebar`); below, a left drawer that is a sheet
+  ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens. The
+  sidebar's control at the end of its head collapses it to a narrow rail and opens it again (the name and tooltip of `Sidebar.Trigger`
+  say what it will do, its expanded state says what is shown): π, the app's icon (the switcher), the control, the person's initial and
+  ⚙ one above the other, each named in a tooltip, the list hidden but kept mounted (its folds and scroll position wait
+  for its return) and the chrome's statuses in the main area's header, so the main area takes the room; nothing
+  animates, and nothing is a history step. In the expanded sidebar, the header and New follow the session rows: π,
+  plus and status mark share a centre; the labels start together; the panel icon ends where both ellipses end.
+  When expanded, the border is a splitter: drag it or use the arrow keys to resize. Reopening restores that width,
+  kept per browser (`coding/rail-width.ts`); the compact rail has no splitter. The collapse choice is kept per person on the device (`useStoredGrid`, its own record beside the things switch: a window's
+  width is the device's). A phone has no collapse: the drawer is already out of the way.
 - **A session's area** (the coding app's): the transcript and the views opened there (the side entries of
   `SessionParts`, things) in the layout plugin's pane grid, stored per session with `useStoredGrid`, the focused view
   and its piece in the app's piece (`~side/<part>/…`, `~thing/<thing>/…`); on a phone one view under a strip of chips,
@@ -144,13 +153,14 @@ where moves go. It reads only page-wide holds, so it costs a page no wave.
 ### The chrome around an app
 
 By default the chrome draws its bar above an app (π and the switcher, the Plugins chip, the connection, the account).
-An app may take parts of it (`appView`'s options, target §21): `bar: "own"` draws its one bar itself at both widths,
-placing `AppSwitcher` and `ChromeMenu` (the connection while not connected, the Plugins chip, the account: its sheet on
-a phone, its menu on a desktop) in it, the chrome drawing none over it (the coding app: the switcher and the menu in its
-rail's head on a desktop; on a phone the switcher at its drawer's top, the menu at the end of its main area's header),
+An app may take parts of it (`appView`'s `frame`, target §21): `frame: "own"` draws the page's top bar and the account
+itself at both widths, placing `AppSwitcher`, `ChromeMenu` (the connection while not connected, the Plugins chip) and
+`Account` in it, the chrome drawing none over it (the coding app: the switcher and the menu in its
+rail's head on a desktop; on a phone the switcher at its drawer's top, the menu at the end of its main area's header,
+as on a desktop while its sidebar is collapsed, which shows the switcher and the account compact: `variant="compact"`),
 and its main area reaches the window's edges, no padding, the app insetting what it draws (the coding app: its sidebar
-and screens as the chrome would, a session's header and tabs to the edges on a desktop); `account: "own"` places the
-person itself (`Account`, the coding rail's foot), the bar and the menu leaving it out while the app draws; `chrome: "app"` decides at run time with `useChrome(visible)` (the game lab: none for the child). The
+and screens as the chrome would, a session's header and tabs to the edges on a desktop; the person at its rail's foot,
+`Account`); `frame: "app"` decides at run time with `useChrome(visible)` (the game lab: none for the child). The
 parts an app places draw only while the frame draws its bar (none while the app hides the chrome); while its view has
 failed, the chrome draws its own bar, the account in it, so the way Home stays.
 
@@ -177,7 +187,11 @@ Never send the reader to the address without `?app=` yourself: the path's Opens 
 
 An app's settings are best the base's Settings face (`Settings`, target §18; §20 "A place's Settings"): an app that
 declares its Settings piece (`appView`'s `settings`) draws every Settings face opened while it shows in its own main
-area, as the coding app does. An app that draws a settings screen of its own applies the face's rules below through
+area, as the coding app does. **An app with Move, Archive and Delete of its own** (a rail's ⋯, row sheets) passes the
+Manage rows it still wants on the face: `<Settings target={target} manage={["opensWith", "inheritThings"]} />` (the
+coding app's `CODING_MANAGE`), so the face doesn't repeat them; an app with no other way to archive or delete (a game
+lab, a page no app draws) passes nothing and gets every row the kind's face allows (target §5 `face`, §8). Never a
+choice of what makes sense for a kind: that is the kind's `face`. An app that draws a settings screen of its own applies the face's rules below through
 the things layer's rule set, `overrideStateOf` and `onePerPlaceStateOf` (`/v1/web`; the add sheet's offers use it):
 1. **Read the effective value:** one whole management listing of the level (nearest last); per `override` kind
    (`ThingKindsView`), the last row the reader is let in on and not hidden there applies, labelled with `FromLabel`.
@@ -207,7 +221,7 @@ Settings face"); an install-wide setting of Pi's own is a `PiSettings` row in Th
 
 The coding app's rail keeps every rule in a headless model and draws it with replaceable views, so a
 redesign (Max's and Ramiz's) changes views and CSS only, never the rules, the data or a plugin's contribution:
-- **Model:** `railModelOf(inputs)` (`coding/rail-model.ts`; its types in `/v1/web`, the function the coding plugin's),
+- **Model:** `railModelOf(inputs)` (`coding/rail-model.ts`; its types in `/v1/web/coding`, the function the coding plugin's),
   a pure function of plain inputs (the frame's holds, the composed registries, the tick sets as booleans,
   callbacks); the gathering hook (`coding/rail-data.tsx`) feeds it. It answers everything a view needs: sections in
   order, rows with their looks, links (`hrefOf` the address, `linkOf` its `href` under the link base), menus
@@ -316,7 +330,7 @@ Addresses built from an id and frames not keyed by their target: [page.md "Footg
   `coding/area-grid.ts` (the stored area and the placement rule), `coding/area-moves.ts` (the address and history),
   `coding/session-area.tsx` and `coding/session-strip.tsx` (desktop grid, phone strip); `things/add-thing.tsx` (`AddThing`'s `added`: a late make opens nothing).
 - Settings screens: `things/workspace-settings.tsx` (a place's Settings face: Here, From <place>, of an `override`
-  kind the one in effect), `things/override-state.ts` (`overrideStateOf`, for an app's own screen),
+  kind the one in effect), `src/things/override-state.ts` (`overrideStateOf`, for an app's own screen),
   `coding/settings-route.tsx` (the app's gear: its Settings piece `~settings`, a history entry, closed in place).
 - Once per Pi: `coding/starter.ts` (Pi's Opens with set while `null`, a record), `coding/test/starter.test.ts`.
 
@@ -332,5 +346,5 @@ Addresses built from an id and frames not keyed by their target: [page.md "Footg
 - [recipes.md](recipes.md): "I want an app", "I want my app's sidebar to stay loaded", the coding app's extension
   points ("I want my plugin's settings on a place's Settings face", "I want my own group in the coding rail", …), "I
   want a settings screen per level in my app", "I want an app for home".
-- Source: `things/page-view.ts`, `view-host.ts`, `use-view-order.ts`; tests `things/test/app-order.test.ts`,
+- Source: `src/things/page-view.ts`, `view-host.ts`, `use-view-order.ts`; tests `test/things/app-order.test.ts`,
   `coding/test/`, `chrome/test/workspace-switcher.test.ts`.

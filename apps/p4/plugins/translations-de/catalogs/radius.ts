@@ -1,7 +1,7 @@
 // German catalog for pi.radius.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../radius/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/radius";
 
 export const catalog = {
 	namespace: "pi.radius",
@@ -69,6 +69,14 @@ export const catalog = {
 		modelsSwitch: "Radius-Modelle zu Pi hinzufügen",
 		modelsHint:
 			"Ein Radius-Modellanbieter erscheint in Pi, solange dieses Pi angemeldet ist. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
+		tools: "Radius-Werkzeuge",
+		toolsSwitch: "Radius-Werkzeuge zu Pi hinzufügen",
+		toolsHint:
+			"Ein MCP-Server namens radius erscheint in Pi, solange dieses Pi angemeldet ist, damit Agenten die Werkzeuge von Radius mit dieser Anmeldung verwenden können. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
+		ownerOnlyTools:
+			"Nur ein Eigentümer darf ändern, ob Radius-Werkzeuge in Pi sind: Sie handeln mit der Radius-Anmeldung des Eigentümers.",
+		mcpSource: "die Radius-Anmeldung dieses Pi",
+		mcpSignedOut: "Dieses Pi ist nicht bei Radius angemeldet: Melde es über Radius in Pis Dingen an.",
 		noMachines: "Noch keine Rechner bei Radius: Füge oben einen hinzu.",
 		listing: "Rechner werden bei Radius abgefragt…",
 		online: "Online",
@@ -107,5 +115,28 @@ export const catalog = {
 			"Der Rechner ist nicht mit Radius verbunden: Er ist ausgeschaltet, im Ruhezustand oder sein pi-env-Agent läuft nicht. Starte ihn und versuche es erneut.",
 		machineRemoved: "Der Rechner wurde von Radius entfernt: Registriere ihn erneut oder lösche dieses Ding.",
 		connectFailed: "Die Verbindung zum Rechner über Radius ist fehlgeschlagen: Die Details enthalten die Ursache.",
+		remote: "Fernzugriff",
+		remoteSwitch: "Dieses Pi bei Radius registrieren",
+		remoteHint:
+			"Dieses Pi erscheint in deinen Pis bei Radius, und du öffnest es dort von überall, angemeldet als du. Nur du: Niemand sonst kommt über Radius hinein.",
+		remoteStatus: "Verbindung",
+		remoteOff: "Aus",
+		remoteConnecting: "Verbindet…",
+		remoteConnected: "Verbunden",
+		remoteRetrying: "Neuer Versuch",
+		remoteOpen: "Bei Radius öffnen",
+		ownerOnlyRemote:
+			"Nur ein Eigentümer darf dieses Pi bei Radius registrieren: Es öffnet das Pi für das Radius-Konto des Eigentümers.",
+		remoteFailed: "Radius hat die Verbindung dieses Pi abgelehnt: Die Details enthalten die Antwort.",
+		remoteNotEnabled:
+			"Radius hat Pis für dieses Konto noch nicht freigeschaltet. Frage deine Radius-Administration; dieses Pi versucht es weiter.",
+		remoteTaken:
+			"Ein anderes Pi mit dieser Registrierung ist mit Radius verbunden (eine Kopie der Daten dieses Pi?). Dieses Pi verbindet sich, sobald es geht.",
+		remoteRateLimited: "Dieses Pi hat sich zu oft mit Radius verbunden. Es versucht es in einer Minute erneut.",
+		remoteLost: "Die Verbindung zu Radius ist abgebrochen. Dieses Pi verbindet sich erneut.",
+		remoteSignIn: "Radius",
+		remoteSigningIn: "Anmeldung…",
+		remoteSignInFailed:
+			"Radius konnte dich nicht bei diesem Pi anmelden. Lade die Seite neu, um es erneut zu versuchen.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

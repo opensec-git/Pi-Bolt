@@ -6,19 +6,10 @@
 // machine's row goes from the live list: the make, checking the machine rule, refuses it, never a silent switch to this
 // device. Until a folder is picked the frame's Make is held, saying so.
 
-import type { Location, ModelChoice } from "@earendil-works/p4/v1";
-import {
-	LocationPicker,
-	type MakeProps,
-	ModelPicker,
-	PrivateChoice,
-	RowList,
-	useMakeState,
-	useMessages,
-	useNearestDefaults,
-	useNewSessionModels,
-	ValueRow,
-} from "@earendil-works/p4/v1/web";
+import type { Location, ModelChoice } from "@earendil-works/p4/v1/harness";
+import { type MakeProps, PrivateChoice, RowList, useMakeState, useMessages, ValueRow } from "@earendil-works/p4/v1/web";
+import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
+import { LocationPicker, useNearestDefaults } from "@earendil-works/p4/v1/web/sessions";
 import { useState } from "react";
 import type { ProjectInput } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -26,7 +17,7 @@ import { messages } from "./messages.ts";
 /** The make form (see the file's head). */
 export function ProjectMake({ workspace, onState }: MakeProps<ProjectInput>) {
 	const { t } = useMessages(messages);
-	const models = useNewSessionModels(workspace);
+	const models = useSessionModels(workspace, "new");
 	const { defaults, known } = useNearestDefaults(workspace);
 	const [location, setLocation] = useState<Location | null>(null);
 	// Untouched, it shows the nearest readable defaults' model, and that is what is sent.

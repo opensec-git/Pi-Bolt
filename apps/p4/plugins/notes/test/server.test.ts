@@ -21,11 +21,18 @@ import {
 	type Reference,
 	until,
 } from "@earendil-works/p4/v1";
-import { makeThing, Things } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { collected, eventually, within } from "../../../test/until.ts";
-import { KindHooks, ThingKinds } from "../../things/contract.server.ts";
-import { BY, type KindServer, kindServer, type Person, refused } from "../../things/test/kind-server.ts";
+import { makeThing, ThingKinds, Things } from "@earendil-works/p4/v1/server";
+import {
+	ids,
+	type KindServer,
+	kindServer,
+	owner as machineOwner,
+	refused,
+	within,
+} from "@earendil-works/p4/v1/testing";
+import { kindHooks } from "../../../test/things/kind-hooks.ts";
+import { BY, type Person } from "../../../test/things/kind-server.ts";
+import { collected, eventually } from "../../../test/until.ts";
 import { type NotebookId, NotesKind } from "../contract.ts";
 import notesServer from "../server.ts";
 import { NotesStore } from "../store.ts";
@@ -128,8 +135,8 @@ describe("the kind", () => {
 			(rows) => rows.length === 0,
 		);
 		// The things layer runs `deleted` again after a failure or a restart: a second run finds nothing and succeeds.
-		const hook = (await n.host.registry(KindHooks, context)).value.get(NotesKind.name)?.value.deleted;
-		await n.host.root((ctx) => hook!(notebook, ctx), context);
+		const { deleted } = await kindHooks(n.host, NotesKind.name, context);
+		await n.host.root((ctx) => deleted!(notebook, ctx), context);
 		assert.deepEqual(
 			(await stored(other)).map(({ text }) => text),
 			["kept"],
@@ -196,7 +203,7 @@ describe("who gets what in a notebook", () => {
 	});
 
 	it("gives the owner Read and Write by their Admin row at Pi, also with a None row of theirs on the notebook", async () => {
-		const owner = await n.things.machineOwner({}, context);
+		const owner = await machineOwner(n, context);
 		const notebook = await n.thingIn(n.pi);
 		await n.role(n.pi, notebook, { kind: "person", person: owner.person }, "none");
 		assert.deepEqual(

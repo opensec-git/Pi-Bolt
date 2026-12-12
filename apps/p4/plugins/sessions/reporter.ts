@@ -19,35 +19,35 @@
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
-	type ConversationKey,
 	contribute,
-	conversationId,
 	type EpochMs,
 	epochNow,
 	epochOf,
 	type FacetHost,
-	type ModelChoice,
-	type ModelId,
 	NO_TIME,
 	type P4Principal,
-	type ProviderId,
 	type Reference,
 	type RegistryValue,
 	reportError,
 	untilAborted,
 } from "@earendil-works/p4/v1";
+import { type ConversationKey, conversationId, type ModelChoice } from "@earendil-works/p4/v1/harness";
+import type { ModelId, ProviderId } from "@earendil-works/p4/v1/providers";
 import {
 	type ConversationView,
 	LiveDoc,
 	type LiveState,
 	type Message,
+	WorkerRuntime,
+} from "@earendil-works/p4/v1/worker";
+import {
 	type OpenHarness,
 	SessionHarness,
 	SessionSettings,
 	type SessionSettings as Settings,
-	WorkerRuntime,
-} from "@earendil-works/p4/v1/worker";
-import { type ConversationInfo, type ModelChoiceOrNull, OwnAgent, type Report, type RunState } from "./contract.ts";
+} from "@earendil-works/p4/v1/worker/harness";
+import type { ConversationInfo, ModelChoiceOrNull, RunState } from "./contract.ts";
+import { OwnAgent, type Report } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
 /** Serves the reporter on `host`. */

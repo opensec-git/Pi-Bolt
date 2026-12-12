@@ -30,6 +30,7 @@ export const messages = sessionsPlugin.messages({
 		noConversation: "This conversation is not one of this session's.",
 		tooManyMentions: (max: number) => `A message can mention at most ${max} people and things.`,
 		modelNotOffered: "This model is not offered to this session.",
+		modelNotOfferedHere: "This could not be made: its model is not offered here any more. Choose another.",
 		notFullPath: "The folder must be a full path.",
 		workEnded: "This session's work ended: it was archived or removed.",
 		noRecent: "Only a person has recent folders.",
@@ -37,6 +38,10 @@ export const messages = sessionsPlugin.messages({
 		noModelYet: "No model yet: sign in to a model provider to start a session.",
 		noModelMember: "No model provider yet: the owner of this Pi signs in to one.",
 		signIn: "Sign in",
+		loginTitle: "Log in to a provider",
+		waySignIn: "Sign in",
+		waySignInWhy:
+			"With a subscription account (ChatGPT, Claude, GitHub Copilot…) or an API key: pick the provider, then how.",
 		save: "Save",
 		noModel: "No model",
 		defaultsNote: "What new sessions here start with.",

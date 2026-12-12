@@ -1,7 +1,7 @@
 // German catalog for pi.transcript.
 
 import { formatNumber, formatTime, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../transcript/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/transcript";
 
 const CLOCK: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const WEEKDAY: Intl.DateTimeFormatOptions = { weekday: "long" };
@@ -29,6 +29,11 @@ function exactDollars(amount: number): string {
 	return formatNumber(amount, amount === 0 || amount >= 1 ? CENTS : FRACTION);
 }
 
+/** `why` ending as a sentence does: a reason given as words gets its full stop, one given as a sentence keeps its own. */
+function sentence(why: string): string {
+	return /[.!?]$/.test(why) ? why : `${why}.`;
+}
+
 export const catalog = {
 	namespace: "pi.transcript",
 	locale: "de",
@@ -47,6 +52,7 @@ export const catalog = {
 		copyAnswer: "Antwort kopieren",
 		copied: "Kopiert",
 		thought: "Nachgedacht",
+		note: "Notiz",
 		compacted: "Kontext zusammengefasst",
 		handoff: "Kontext übergeben",
 		reset: "Neuer Kontext",
@@ -55,14 +61,19 @@ export const catalog = {
 		answerFailed: "Die Antwort ist fehlgeschlagen",
 		runFailed: "Der Durchlauf endete ohne Antwort",
 		pickModel: "Modell auswählen",
-		used: (count: number) => (count === 1 ? "Ein Werkzeug verwendet" : `${count} Werkzeuge verwendet`),
+		used: (tool: string, count: number) => (count === 1 ? `${tool} verwendet` : `${tool} ${count}-mal verwendet`),
 		failures: (count: number) => `${count} fehlgeschlagen`,
 		working: "Arbeitet…",
 		thinking: "Denkt nach…",
 		steps: (count: number) => (count === 1 ? "1 Schritt" : `${count} Schritte`),
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
-		joined: (parts: readonly string[]) => parts.join(", "),
+		joined: (parts: readonly string[]) =>
+			parts
+				.map((part, index) =>
+					index === 0 || !part.startsWith("Ein") ? part : part.charAt(0).toLowerCase() + part.slice(1),
+				)
+				.join(", "),
 		running: (tool: string) => `${tool} wird ausgeführt`,
 		statusRunning: "Läuft",
 		statusParked: "Wartet",
@@ -77,11 +88,24 @@ export const catalog = {
 			`${count === 1 ? "1 Aufruf" : `${count} Aufrufe`}${failed === 0 ? "" : `, ${failed} fehlgeschlagen`}`,
 		script: "Skript",
 		output: "Ausgabe",
+		stepsTitle: "Schritte",
+		stepsEmpty: "Wähle in der Unterhaltung eine Arbeitszeile des Agenten, um ihre Schritte zu sehen.",
+		detail: "Detailgrad der Unterhaltung",
+		detailLevel: (level: number): string =>
+			level === 1 ? "Nur Antworten" : level === 2 ? "Standard" : level === 3 ? "Mit Gedanken" : "Jeder Schritt",
+		input: "Eingabe",
+		error: "Fehler",
+		images: (count: number) => (count === 1 ? "Bild" : "Bilder"),
+		noOutput: "Keine Ausgabe.",
+		runningNow: "Läuft…",
+		copy: "Kopieren",
 		message: "Nachricht",
 		placeholder: "Nachricht an den Agenten…",
 		placeholderTo: (name: string) => `Nachricht an ${name}…`,
 		restoresSubagent: "Senden stellt diesen Subagenten wieder her",
 		send: "Senden",
+		steer: "Steuern",
+		queue: "Einreihen",
 		stop: "Stoppen",
 		close: "Schließen",
 		draftNotSaved:
@@ -89,6 +113,7 @@ export const catalog = {
 		suggestions: "Vorschläge",
 		nothingFound: "Nichts gefunden",
 		searching: "Suche läuft…",
+		goInto: "In diesen Ordner wechseln",
 		more: "Mehr",
 		mentioned: (label: string, what: string) => `${label} · ${what}`,
 		mentionOpens: (label: string, what: string) => `@${label}, ${what}`,
@@ -105,6 +130,21 @@ export const catalog = {
 			`${name}, ${description}, ausgewählt. Drücke ${key}, um es zu entfernen`,
 		chipRemoved: (name: string) => `${name} entfernt`,
 		quote: "Zitieren",
+		upload: "Upload",
+		uploadedFile: "Datei",
+		attach: "Dateien anhängen",
+		uploading: (name: string) => `${name} wird hochgeladen`,
+		uploadFailedTip: (why: string) => `Upload fehlgeschlagen: ${why}`,
+		didntUpload: (failed: readonly { readonly name: string; readonly why: string }[]) =>
+			failed.length === 1
+				? `${failed[0]?.name} wurde nicht hochgeladen: ${sentence(failed[0]?.why ?? "")}`
+				: `${failed.length} Dateien wurden nicht hochgeladen: ${failed.map(({ name, why }) => `${name} (${why})`).join(", ")}.`,
+		retry: "Erneut versuchen",
+		leftOut: (names: readonly string[], limit: string) =>
+			`${names.length === 1 ? "1 Datei wurde" : `${names.length} Dateien wurden`} nicht angehängt: ${names
+				.map((name) => `${name} ist größer als ${limit}`)
+				.join(", und ")}.`,
+		dropFiles: "Dateien zum Anhängen ablegen",
 		modelRefused: (name: string, reason: string) => `${name} wurde nicht ausgewählt: ${reason}`,
 		levelRefused: (level: string, reason: string) => `Denkstufe ${level} wurde nicht eingestellt: ${reason}`,
 		sentToday: (at: number) => formatTime(at, CLOCK),
@@ -125,6 +165,9 @@ export const catalog = {
 		morePictures: (count: number) => `+${formatNumber(count)}`,
 		queuedSteer: "Wartend (Steuerung)",
 		queuedFollowUp: "Wartend (Folgenachricht)",
+		editQueued: "Bearbeiten",
+		cancelQueued: "Abbrechen",
+		queuedGone: "Diese Nachricht wartete nicht mehr.",
 		contextSize: (size: number | null) => `/${size === null ? "–" : formatNumber(size, TOKENS)}`,
 		contextFigureName: (used: number, size: number | null) =>
 			size === null

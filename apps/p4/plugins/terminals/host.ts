@@ -19,8 +19,6 @@ import {
 	type FacetHost,
 	type FolderPath,
 	invalid,
-	type Location,
-	type MachineId,
 	type P4Principal,
 	type Reference,
 	type RegistryTable,
@@ -31,22 +29,22 @@ import {
 	type Writable,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
+import type { Location } from "@earendil-works/p4/v1/harness";
+import { callerKey, type RemoteTerminal, SessionAccess, Things } from "@earendil-works/p4/v1/server";
 import {
-	callerKey,
 	type KeptTerminals,
 	MachineConnections,
 	type MachineHost,
 	type MachineKeep,
-	type RemoteTerminal,
 	reachMachine,
-	SessionAccess,
-	Things,
-} from "@earendil-works/p4/v1/server";
-import type { TerminalId, TerminalScreen } from "./contract.ts";
+} from "@earendil-works/p4/v1/server/environments";
+import type { TerminalId } from "./contract.ts";
 import type { Ghostty } from "./ghostty.ts";
 import { loadGhostty } from "./ghostty-wasm.ts";
 import { type KeptTag, tagOf } from "./kept-tag.ts";
 import { messages } from "./messages.ts";
+import type { TerminalScreen } from "./own.ts";
 import { terminalsPlugin } from "./plugin.ts";
 import { RunningTerminal } from "./running.ts";
 import { type CallResult, type StoredTerminal, TerminalsStore } from "./store.ts";

@@ -7,6 +7,7 @@
 import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const P = "plugins/providers";
+const A = "plugins/auth";
 
 const MUTATIONS: readonly Mutation[] = [
 	{
@@ -20,10 +21,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1612: models are listed only for a match of 50 or more",
 		file: `${P}/model-mention-web.ts`,
-		find: "if (score < MATCH_MIN) continue;",
-		replace: "if (score <= 0) continue;",
+		find: "if (score >= MATCH_MIN) items.push(",
+		replace: "if (score > 0) items.push(",
 		tests: [`${P}/test/model-mention-web.test.ts`],
 		fails: "letters merely in order are left out",
+	},
+	{
+		rule: "a bare @ lists every model in the picker's order",
+		file: `${P}/model-mention-web.ts`,
+		find: 'query.trim() === "" ? everyModel(rows) : rankedModels(rows, query)',
+		replace: "rankedModels(rows, query)",
+		tests: [`${P}/test/model-mention-web.test.ts`],
+		fails: "the group shows them in the picker's order",
 	},
 	{
 		rule: "ERNDL-1612: thinking levels keep Durable's order among equal matches",
@@ -53,7 +62,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1612: a Use taken back while a model's block is made leaves it unavailable",
 		file: `${P}/model-expansion.ts`,
-		find: 'if (!found.listed.providers.value.includes(subject.provider)) return { kind: "unavailable" };',
+		find: "if (!found.listed.providers.value.includes(subject.provider)) return NOT_OFFERED_HERE;",
 		replace: "",
 		tests: [`${P}/test/model-expansion.test.ts`],
 		fails: "no id goes out once the Use is gone",
@@ -85,9 +94,9 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "an attempt is adopted once",
-		file: `${P}/credential-sign-ins.ts`,
-		find: "drop(id);\n\t\t\t\t\t\treturn { flow: found.flow, credential: found.credential };",
-		replace: "return { flow: found.flow, credential: found.credential };",
+		file: `${A}/credential-sign-ins.ts`,
+		find: "drop(id);\n\t\t\t\t\t\tconst { source } = found;",
+		replace: "const { source } = found;",
 		tests: [`${P}/test/model-provider.test.ts`],
 	},
 	{
@@ -116,26 +125,26 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "concurrent sign-ins retained a displaced secret",
 	},
 	{
-		rule: "activation removes unselected credentials",
-		file: `${P}/model-provider-store.ts`,
-		find: "if (binding.token !== token) await secrets.remove(binding, ctx);",
-		replace: "",
+		rule: "activation removes unselected credentials (the secrets plugin's keepOnly)",
+		file: "plugins/secrets/server.ts",
+		find: "if (token !== kept) await removeValue(things, values, { token, thing }, context);",
+		replace: "void kept;",
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "activation retained an unused credential",
 	},
 	{
-		rule: "activation waits for queued credential promotions",
-		file: `${P}/model-provider-store.ts`,
-		find: "await things.pending({}, ctx);",
-		replace: "",
+		rule: "activation waits for queued credential promotions (the secrets plugin's keepOnly)",
+		file: "plugins/secrets/server.ts",
+		find: "land first, so none outlives this.\n\t\t\t\t\tawait things.pending({ owner: SECRETS_OWNER }, context);",
+		replace: "land first, so none outlives this.",
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "activation missed a queued credential promotion",
 	},
 	{
-		rule: "activation reconciles all credential pages",
-		file: `${P}/model-provider-store.ts`,
-		find: "after = bindings.next;",
-		replace: "after = undefined;",
+		rule: "activation reconciles all credential pages (the secrets plugin's keepOnly)",
+		file: "plugins/secrets/server.ts",
+		find: "after = page.next;\n\t} while (after !== undefined);",
+		replace: "after = undefined;\n\t} while (after !== undefined);",
 		tests: [`${P}/test/model-provider-store.test.ts`],
 		fails: "activation skipped unused credentials in a page",
 	},
@@ -211,10 +220,19 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${P}/test/session-models.test.ts`],
 	},
 	{
+		rule: "a session's own list is its own agents', not a new session's there",
+		file: `${P}/session-models.ts`,
+		find: 'agents === "own"\n\t\t\t\t? givesTo(self, workspace, { kind: "agent", session: sessionOf(workspace) })',
+		replace:
+			'agents === "nobody"\n\t\t\t\t? givesTo(self, workspace, { kind: "agent", session: sessionOf(workspace) })',
+		tests: [`${P}/test/session-models.test.ts`],
+		fails: "the session's own agents may not Use it",
+	},
+	{
 		rule: "only the session's own worker and the server get definitions",
 		file: `${P}/session-models.ts`,
-		find: "(answer === null ? NOT_LET_IN : READER)",
-		replace: "(answer === null ? NOT_LET_IN : WORKER)",
+		find: "answer === null ? NOT_LET_IN : READER",
+		replace: "answer === null ? NOT_LET_IN : WORKER",
 		tests: [`${P}/test/session-models.test.ts`],
 	},
 	{
@@ -281,22 +299,15 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${P}/test/models-in-use.test.ts`],
 	},
 	{
-		rule: "a model requirement refuses a model no longer offered",
-		file: "plugins/things/requires.ts",
-		find: "if (!(await offered(workspace, model, context))) {",
-		replace: "if (false) {",
-		tests: ["plugins/things/test/requires.test.ts"],
-	},
-	{
 		rule: "a model requirement asks for the model, not only its provider",
 		file: `${P}/list-offers.ts`,
 		find: "const offered = rows.value.some((info) => info.model === model.model);",
 		replace: "const offered = true;",
-		tests: ["plugins/things/test/requires.test.ts"],
+		tests: ["test/things/requires.test.ts"],
 	},
 	{
 		rule: "a cancelled sign-in holds up no later one",
-		file: `${P}/credential-sign-ins.ts`,
+		file: `${A}/credential-sign-ins.ts`,
 		find: "current.end();\n\t\t\t\t\t\t\tcurrent = undefined;",
 		replace: "current.end();\n\t\t\t\t\t\t\tawait current.done;",
 		tests: [`${P}/test/credential-sign-ins.test.ts`],
@@ -454,7 +465,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "no model offered is said above the composer's field",
-		file: `${P}/contract.web.ts`,
+		file: `${P}/model-offer.ts`,
 		find: 'return models.some((row) => row.models.length !== 0) ? "offered" : "none";',
 		replace: 'return "offered";',
 		tests: ["plugins/transcript/test/composer.test.ts"],
@@ -462,7 +473,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a choice no longer offered is said above the composer's field",
-		file: `${P}/contract.web.ts`,
+		file: `${P}/model-offer.ts`,
 		find: 'return offeredModel(models, choice) === undefined ? "gone" : "offered";',
 		replace: 'return "offered";',
 		tests: ["plugins/transcript/test/composer.test.ts"],

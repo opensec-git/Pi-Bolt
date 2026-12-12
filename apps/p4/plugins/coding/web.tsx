@@ -6,7 +6,9 @@
 // rail as its two component tokens' implementations; what "+ New" recommends; a new session's start elsewhere (the
 // app's start screen at the place, `MakeElsewhere`); its texts.
 
-import { defineFacet, NotesKind, Pi, SessionWorkspace, Translations } from "@earendil-works/p4/v1";
+import { defineFacet, Pi, Translations } from "@earendil-works/p4/v1";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	appView,
 	CodeIcon,
@@ -53,10 +55,9 @@ export default defineFacet((host, self) => {
 		route: codingRoute,
 		// A Settings face opened in the app, or a `/settings` address the app draws, shows in its main area.
 		settings: SETTINGS,
-		// Its own bar at both widths: the rail's head on a desktop (the switcher and the chrome's menu), its headers and
-		// drawer on a phone; the person at the rail's foot.
-		bar: "own",
-		account: "own",
+		// The page's top bar and the account its own at both widths: the rail's head on a desktop (the switcher and the
+		// chrome's menu), its headers and drawer on a phone; the person at the rail's foot.
+		frame: "own",
 	});
 	self.contribute(CodingRailSections, [{ id: codingPlugin.id("places"), order: 50, Section: PlacesSection }]);
 	self.contribute(CodingRailRows, [{ kind: SessionWorkspace.name, Icon: SessionMarkIcon, Line: SessionTime }]);

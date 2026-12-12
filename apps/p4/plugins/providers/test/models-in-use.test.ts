@@ -14,7 +14,6 @@ import {
 	type Context,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	conversationKey,
 	type Model,
 	type P4Principal,
 	PluginError,
@@ -23,27 +22,25 @@ import {
 	until,
 	withCancel,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { conversationKey } from "@earendil-works/p4/v1/harness";
+import { ids, within } from "@earendil-works/p4/v1/testing";
 import {
 	createModels,
 	fauxAssistantMessage,
 	fauxProvider,
-	type InterfaceHeld,
 	ROOT_CONVERSATION_ID,
-	type SessionObjects,
-	type SessionSettings,
 	withChordHost,
 } from "@earendil-works/p4/v1/worker";
-import { within } from "../../../test/until.ts";
+import type { InterfaceHeld, SessionObjects, SessionSettings } from "@earendil-works/p4/v1/worker/harness";
 import {
 	BUILT_IN_MODEL_PROVIDERS,
 	type ModelId,
 	ModelProviderV1,
-	NOT_OFFERED,
 	type ProviderId,
 	SessionModels,
 } from "../contract.ts";
 import { ModelsInUse } from "../models-in-use.ts";
+import { NOT_OFFERED } from "../own.ts";
 import { own } from "./own-ids.ts";
 import { type ProvidersServer, providersServer } from "./server-world.ts";
 

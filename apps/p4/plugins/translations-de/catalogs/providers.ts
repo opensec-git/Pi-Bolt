@@ -1,7 +1,7 @@
 // German catalog for pi.providers.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../providers/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/providers";
 
 export const catalog = {
 	namespace: "pi.providers",
@@ -14,29 +14,15 @@ export const catalog = {
 		tickUse: "Verwenden",
 		tickManage: "Verwalten",
 		providerText: (value: string) => value,
-		method: "Anmeldemethode",
-		openProvider: (provider: string) => `${provider} zur Anmeldung öffnen`,
-		deviceCode: "Dein Code",
-		copy: "Kopieren",
-		copied: "Kopiert",
-		submit: "Weiter",
-		show: "Anzeigen",
-		hide: "Ausblenden",
-		working: "Anmeldung läuft…",
-		done: "Angemeldet",
-		tryAgain: "Erneut versuchen",
-		cancel: "Abbrechen",
-		noSignIn: "Für diesen Anbieter gibt es hier keine Anmeldung.",
-		failed: "Die Anmeldung ist fehlgeschlagen.",
-		failedWith: (why: string) => why,
-		expired: "Die Anmeldung hat zu lange gedauert.",
-		stopped: "Die Anmeldung wurde unterbrochen. Starte sie erneut.",
 		provider: "Anbieter",
 		status: "Status",
 		signedIn: "Angemeldet",
 		signedInHow: (how: string) => `Angemeldet · ${how}`,
 		methodSubscription: "Abonnement",
 		methodApiKey: "API-Schlüssel",
+		fromVariable: (variable: string) => `Aus Umgebungsvariable ${variable}`,
+		fromVariableNotFollowed: (variable: string) =>
+			`Aus Umgebungsvariable ${variable} · Änderungen werden erst nach einem Neustart von Pi übernommen`,
 		signInAgain: "Erneut anmelden",
 		finishSignIn: "Schließe zuerst die Anmeldung ab.",
 		models: "Modelle",

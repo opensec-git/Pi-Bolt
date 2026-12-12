@@ -16,9 +16,6 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type SessionId } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, DESKTOP, SHOTS } from "@earendil-works/p4/v1/testing";
-import { eventually } from "../../../test/until.ts";
-import { at, historyMoves } from "../../things/test/test-app-page.ts";
-import { areaGridKey, TRANSCRIPT } from "../area-grid.ts";
 import {
 	address,
 	areaWorld,
@@ -36,7 +33,10 @@ import {
 	thingPane,
 	visible,
 	writeCall,
-} from "./area-world.ts";
+} from "../../../test/coding-area.ts";
+import { at, historyMoves } from "../../../test/page-tools.ts";
+import { eventually } from "../../../test/until.ts";
+import { areaGridKey, TRANSCRIPT } from "../area-grid.ts";
 
 /** The shares of the area's splits, in document order, as the grid writes them. */
 const SHARES = `[...document.querySelectorAll("[data-coding-area] [data-share]")].map((cell) => cell.dataset.share)`;
@@ -122,7 +122,6 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 				await makeNotes(w, "Ideas"),
 			];
 			for (const thing of [plan, notes, ideas]) await writeCall(w, "thing_open", thing);
-			await page.browser.click("[data-transcript-activity]");
 			await page.browser.wait(`document.querySelectorAll("[data-thing-open]").length === 3`);
 			let seen = (await historyMoves(page)).length;
 			await page.browser.click(`[data-thing-open='${plan}']`);
@@ -174,7 +173,6 @@ describe("a session's area on a desktop", { skip: BROWSER_SKIP }, () => {
 			const { page } = w;
 			const [plan, notes] = [await makeNotes(w, "Plan"), await makeNotes(w, "Deploy notes")];
 			for (const thing of [plan, notes]) await writeCall(w, "thing_open", thing);
-			await page.browser.click("[data-transcript-activity]");
 			await page.browser.wait(`document.querySelectorAll("[data-thing-show]").length === 2`);
 			const before = await page.browser.history();
 			await page.browser.click(`[data-thing-show='${plan}']`);

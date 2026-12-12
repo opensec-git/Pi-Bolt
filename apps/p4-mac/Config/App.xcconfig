@@ -3,6 +3,11 @@
 #include "Shared.xcconfig"
 
 PRODUCT_NAME = Pi
+// An app target is isolated to the main actor by default, as Xcode's app template sets it.
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+// The strings of the app's Swift code are extracted into string catalogs, as Xcode's app template sets it.
+LOCALIZATION_PREFERS_STRING_CATALOGS = YES
+SWIFT_EMIT_LOC_STRINGS = YES
 // The development identifier, so it never collides with an installed app: the released app is com.earendil.pi
 // (ERNDL-1084, Identifiers).
 PRODUCT_BUNDLE_IDENTIFIER = com.earendil.pi.dev
@@ -24,8 +29,9 @@ LD_RUNPATH_SEARCH_PATHS = @executable_path/../Frameworks
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor
 
-// Not sandboxed: the app reaches the Pi's socket in ~/.pi/p4 (ERNDL-1087). Xcode's builds are ad hoc without the
-// hardened runtime; a release gets it from scripts/sign-app.sh, with the same entitlements (ERNDL-1326).
+// Not sandboxed: the app reaches the Pi's socket in ~/Library/Application Support/Pi/Pis (ERNDL-1087). Xcode's builds
+// are ad hoc without the hardened runtime; a release gets it from scripts/sign-app.sh, with the same entitlements
+// (ERNDL-1326).
 ENABLE_APP_SANDBOX = NO
 ENABLE_HARDENED_RUNTIME = NO
 CODE_SIGN_ENTITLEMENTS = App/Pi.entitlements

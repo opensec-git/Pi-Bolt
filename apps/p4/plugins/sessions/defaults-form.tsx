@@ -9,11 +9,10 @@
 // defaults above, else the first ones, each start kept once read while the sheet is open; always ready, the frame's
 // Make hands the whole defaults on). One column, desktop and phone alike.
 
-import { SessionDefaultsKind, type ThingId, type WorkspaceId, withTicks } from "@earendil-works/p4/v1";
+import { type ThingId, type WorkspaceId, withTicks } from "@earendil-works/p4/v1";
 import {
 	ErrorLine,
 	type MakeProps,
-	ModelPicker,
 	type OverriddenStart,
 	type ReadOf,
 	RowList,
@@ -23,13 +22,13 @@ import {
 	useAction,
 	useMakeState,
 	useMessages,
-	useNewSessionModels,
 	useOverriddenStart,
 	useWatch,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
+import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
 import { useState } from "react";
-import { FIRST_DEFAULTS, type SessionDefaults } from "./contract.ts";
+import { FIRST_DEFAULTS, type SessionDefaults, SessionDefaultsKind } from "./contract.ts";
 import { LocationPickerView } from "./location-picker.tsx";
 import { LocationWords } from "./location-words.tsx";
 import { messages } from "./messages.ts";
@@ -147,7 +146,7 @@ function DefaultsRows({
 	readonly onChange: ((changed: Partial<SessionDefaults>) => void) | undefined;
 	readonly disabled?: boolean;
 }) {
-	const models = useNewSessionModels(workspace);
+	const models = useSessionModels(workspace, "new");
 	const { t } = useMessages(messages);
 	return (
 		<>

@@ -7,9 +7,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BROWSER_SKIP, SHOTS } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, pageWorld, SHOTS } from "@earendil-works/p4/v1/testing";
+import { THINGS_PROBE } from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
-import { pageWorld } from "./page-world.ts";
 
 // Mario, 2026-12-08 (things-decisions 235): an override kind's thing from above can be hidden; its sheet says what that
 // means in the kind's words.
@@ -19,13 +19,11 @@ describe("an override thing's row sheet from above", { skip: BROWSER_SKIP }, () 
 		{ width: 1300, height: 900, phone: false },
 	]) {
 		it(`says what hiding it means in its kind's words, hides it, and Show brings it back (${viewport.width} px)`, async () => {
-			const w = await pageWorld({ viewport });
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
 			try {
 				const files = await w.store(
 					async (store, ctx) =>
-						(await store.places.here.page({ workspace: w.pi }, 50, ctx)).items.find(
-							({ kind }) => kind === "pi.prompt.agents-files",
-						)!.thing,
+						(await store.placesIn(w.pi, ctx)).find(({ kind }) => kind === "pi.prompt.agents-files")!.thing,
 				);
 				await w.probe("settings");
 				await w.page.browser.click(`[data-things-row="${files}"]`);
@@ -39,8 +37,7 @@ describe("an override thing's row sheet from above", { skip: BROWSER_SKIP }, () 
 				await w.page.browser.click("[data-things-row-hide]");
 				await w.shows(`[data-things-hidden-here="1"]`);
 				await eventually(
-					() =>
-						w.store(async (store, ctx) => (await store.switches.here.page({ workspace: w.team }, 10, ctx)).items),
+					() => w.store(async (store, ctx) => await store.switchesIn(w.team, ctx)),
 					(rows) => rows.some((row) => row.shown === false),
 				);
 				await w.page.browser.click("[data-things-hidden-open]");

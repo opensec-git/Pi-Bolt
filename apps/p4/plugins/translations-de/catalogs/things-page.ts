@@ -1,7 +1,7 @@
 // German catalog for pi.things.page.
 
 import { formatTime, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
-import type { page } from "../../things/page-messages.ts";
+import type { messages as page } from "@earendil-works/p4/v1/things";
 
 const UNTIL: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
 const DAY_MONTH: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
@@ -18,6 +18,7 @@ export const catalog = {
 		opensWithAbove: (app: string) => `Geerbt: ${app}`,
 		settings: "Einstellungen",
 		settingsOf: (name: string) => `Einstellungen von ${name}`,
+		settingsUp: (place: string) => `Einstellungen von ${place}`,
 		archive: "Archivieren",
 		setHere: "hier festgelegt",
 		fromNamed: (name: string) => `aus ${name}`,
@@ -120,7 +121,7 @@ export const catalog = {
 		byRemoved: "eine entfernte Person",
 		bySystemOwner: "das System als Eigentümer",
 		bySystemMaker: "das System als Ersteller",
-		bySystemOwnAgents: "das System als eigene Agenten dieser Sitzung",
+		bySystemOwnAgents: "das System als eigene Agenten dieses Orts",
 		byPlugin: (name: string) => `das Plugin ${name}`,
 		privateLabel: "Privat",
 		privateHint: "Geerbte Rollen enden hier; geerbte Admins behalten Zugriff.",
@@ -167,7 +168,7 @@ export const catalog = {
 		deleteTitle: (name: string) => `„${name}“ löschen?`,
 		deleteOpen: "Löschen…",
 		deletePlaceText:
-			"Alles darin wird mitgelöscht: die untergeordneten Orte und Sitzungen und alle dort liegenden Dinge, auch diejenigen, die du nicht sehen kannst. Das lässt sich nicht rückgängig machen.",
+			"Alles darin wird mitgelöscht: die untergeordneten Orte und alle dort liegenden Dinge, auch diejenigen, die du nicht sehen kannst. Das lässt sich nicht rückgängig machen.",
 		deleteNote: "Löschen entfernt es für alle, überall.",
 		hideNote: (place: string) =>
 			`Hier deaktivieren schaltet es an diesem Ort und darunter ab; es bleibt in ${place}.`,
@@ -270,6 +271,8 @@ export const catalog = {
 		membersHidden: "Du kannst nicht sehen, wer in dieser Gruppe ist.",
 		addMember: "Mitglied hinzufügen",
 		removeMember: "Entfernen",
+		deleteGroupText: (name: string, members: number) =>
+			`${members === 0 ? `Niemand ist in ${name}.` : members === 1 ? "Das Mitglied bleibt in diesem Pi und verlässt die Gruppe." : `Die ${members} Mitglieder bleiben in diesem Pi und verlassen die Gruppe.`} Die Rollen und offenen Einladungslinks von ${name} entfallen. Das lässt sich nicht rückgängig machen.`,
 		account: "Konto",
 		yourSignIns: "Deine Anmeldungen",
 		managedByNamed: (name: string) => `Verwaltet von ${name}`,
@@ -298,23 +301,9 @@ export const catalog = {
 				: `${count} Verwendungen dort nicht nutzbarer Gruppen werden entfernt`,
 		moveChoices: (count: number, what: string, thing: string) => `${what}: ${count} verwenden hier ${thing}`,
 		moveUnseenThing: "ein Ding, das du nicht sehen kannst",
-		moveArchivedLeftOut: "Archivierte Sitzungen darunter werden nicht mitgezählt.",
+		moveArchivedLeftOut: "Archivierte Orte darunter werden nicht mitgezählt.",
 		movedTo: (name: string, to: string) => `${name} nach ${to} verschoben`,
 		moveUndo: "Rückgängig",
 		rowActions: (name: string) => `Aktionen für ${name}`,
-		cardShowed: "Ein Ding angezeigt",
-		cardShowing: "Ein Ding wird angezeigt",
-		cardShowedThings: (count: number) => (count === 1 ? "Ein Ding angezeigt" : `${count} Dinge angezeigt`),
-		cardShownTo: (name: string) => `angezeigt für ${name}`,
-		cardShown: "angezeigt",
-		cardShowedSomething: "Etwas angezeigt",
-		cardOpen: "Öffnen",
-		cardRenamed: "Umbenannt in",
-		cardRenaming: "Wird umbenannt in",
-		cardRenamedTimes: (count: number) => (count === 1 ? "Einmal umbenannt" : `${count}-mal umbenannt`),
-		cardRemovedThing: "Ein Ding entfernt",
-		cardRemovedPlace: "Einen Ort entfernt",
-		cardRemoving: "Wird entfernt",
-		cardRemovedTimes: (count: number) => (count === 1 ? "Eines entfernt" : `${count} entfernt`),
 	} satisfies Partial<MessagesOf<typeof page>>,
 } satisfies Translation;

@@ -7,12 +7,10 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { type Api, BACKGROUND_CONTEXT as context, type Model, until, withCancel } from "@earendil-works/p4/v1";
-import { callAnswer, ids, testModelProvider } from "@earendil-works/p4/v1/testing";
-import { createModels, type InterfaceHeld, type SessionObjects, withChordHost } from "@earendil-works/p4/v1/worker";
-import { FauxModelProvider } from "../../../src/api/v1/faux-model-provider/contract.ts";
-import fauxServer from "../../../src/api/v1/faux-model-provider/server.ts";
-import { scripted } from "../../../src/api/v1/faux-model-provider/worker.ts";
-import { within } from "../../../test/until.ts";
+import { callAnswer, ids, testModelProvider, within } from "@earendil-works/p4/v1/testing";
+import { createModels, withChordHost } from "@earendil-works/p4/v1/worker";
+import type { InterfaceHeld, SessionObjects } from "@earendil-works/p4/v1/worker/harness";
+import { FauxModelProvider, fauxServer, scripted } from "../../../test/faux-model-provider.ts";
 import type { ModelProviderV1 } from "../contract.ts";
 import { SessionModels } from "../contract.ts";
 import { ModelsInUse } from "../models-in-use.ts";
@@ -37,7 +35,7 @@ describe("testModelProvider", () => {
 		);
 		await s.host.root(
 			async (ctx) => {
-				const list = await ctx.get(SessionModels, { session });
+				const list = await ctx.get(SessionModels, { workspace: session, agents: "own" });
 				await until(list.complete, (complete) => complete, within("the list", context));
 				assert.deepEqual(list.providers.value, [thing]);
 				const [rows] = await list.list!({}, ctx);

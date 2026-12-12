@@ -13,15 +13,8 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-	BackupKind,
-	BACKGROUND_CONTEXT as context,
-	type P4Principal,
-	SessionWorkspace,
-	sessionOf,
-	ThisDevice,
-	withTicks,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type P4Principal, sessionOf, withTicks } from "@earendil-works/p4/v1";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import {
 	FileSyncStateStore,
 	FileSystemSyncRemote,
@@ -32,13 +25,22 @@ import {
 	Things,
 	uploadSession,
 } from "@earendil-works/p4/v1/server";
-import { ids, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import {
+	ids,
+	owner as machineOwner,
+	refused,
+	type TestServer,
+	testServer,
+	thingsStore,
+} from "@earendil-works/p4/v1/testing";
 import { BackupProbe } from "../../../test/plugins/backup-probe/contract.ts";
+import { storeWithWriter } from "../../../test/store-with-writer.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { SPACES, TestArea } from "../../../test/things/kinds.ts";
 import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { BY, refused } from "../../things/test/kind-server.ts";
-import { SPACES, TestArea } from "../../things/test/kinds.ts";
 import type { TargetChoice } from "../contract.ts";
+import { BackupKind } from "../contract.ts";
 import { BackupDevice } from "../device.ts";
 import {
 	archive,
@@ -50,7 +52,6 @@ import {
 	oneOf,
 	withBackup,
 } from "./backup-world.ts";
-import { storeWithWriter } from "./store-with-writer.ts";
 
 /**
  * Backs up a Pi's server store as device `device` into the world's folder: a store of three commits, uploaded as
@@ -102,7 +103,7 @@ describe("whether a Pi is new", () => {
 	it("is new with a workspace of another kind and no session", async () => {
 		await withBackup(
 			async (world) => {
-				const store = await world.t.host.get(ThingsStore, {}, context);
+				const store = await thingsStore(world.t.host, context);
 				const args = { kind: TestArea.name, workspace: world.pi, name: "Family", input: {}, by: BY };
 				await store.makeWorkspace(args, context);
 				assert.equal(await isNew(world), true, "only a session makes it used");
@@ -189,7 +190,7 @@ const PROBE_BY = { kind: "plugin", plugin: ids.plugin("p4-test-backup-probe") } 
 
 /** Runs `fn` with the backup thing held by `t`'s owner, through a client of theirs. */
 async function heldByOwner<T>(t: TestServer, fn: (backup: Managed) => Promise<T>): Promise<T> {
-	const { person, name } = await (await t.host.get(ThingsStore, {}, context)).machineOwner({}, context);
+	const { person, name } = await machineOwner(t, context);
 	const owner: P4Principal = { kind: "person", person, name };
 	const client = await t.client(owner, context);
 	try {
