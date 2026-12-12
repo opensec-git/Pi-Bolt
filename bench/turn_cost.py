@@ -190,12 +190,25 @@ def signal_prof(pid, prof):
         time.sleep(0.3)  # (the hook writes its file from the signal handler; give it the event loop)
 
 
+# --extension KIND: an extension loaded with -e. Undeclared, any extension turns the request cache off; one with a `context`
+# handler also has the conversation copied for every request. `-declared` ones declare messages read-only
+# (docs/extensions.md#read-only-messages): the cache stays on and the handler gets the messages without a copy.
+DECLARE = "pi.registerCapabilities({ messagesReadOnly: true });"
+READ_CONTEXT = 'pi.on("context", (event) => { void event.messages.length; });'
+EXTENSIONS = {
+    "empty": "export default function () {}\n",
+    "empty-declared": f"export default function (pi) {{ {DECLARE} }}\n",
+    "context": f"export default function (pi) {{ {READ_CONTEXT} }}\n",
+    "context-declared": f"export default function (pi) {{ {DECLARE} {READ_CONTEXT} }}\n",
+}
+
+
 def extension_args(a, cwd):
-    """--extension: an extension that registers nothing (with any extension loaded, the request cache is off)."""
+    """--extension: the extension of that kind (EXTENSIONS), as `-e FILE`."""
     if not a.extension:
         return []
-    path = Path(cwd) / "empty-extension.ts"
-    path.write_text("export default function () {}\n")
+    path = Path(cwd) / f"{a.extension}-extension.ts"
+    path.write_text(EXTENSIONS[a.extension])
     return ["-e", str(path)]
 
 
@@ -314,7 +327,9 @@ def main():
     ap.add_argument("--sample", type=float, help="macOS: `sample` the process for this many seconds from the first measured prompt")
     ap.add_argument("--scenario", help="a fake_model_stress.py scenario per prompt instead of the reads (md:SIZE: one Markdown answer)")
     ap.add_argument("--stderr", help="TUI modes: Pi's standard error to PREFIX.<build>.<mode>.<n> (e.g. with --env BUN_JSC_logGC=1)")
-    ap.add_argument("--extension", action="store_true", help="load an extension that registers nothing (-e)")
+    ap.add_argument("--extension", nargs="?", const="empty", choices=sorted(EXTENSIONS),
+                    help="load an extension (-e): empty (registers nothing, the default), context (a context handler that reads "
+                         "the messages), and the same declaring messages read-only (empty-declared, context-declared)")
     ap.add_argument("--env", action="append", default=[], help="NAME=VALUE for Pi's environment (repeatable)")
     a = ap.parse_args()
     EXTRA_ENV.update(e.split("=", 1) for e in a.env)

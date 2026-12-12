@@ -7,6 +7,9 @@ On Windows (ConPTY, winproc.py) memory is the working set and, as "own", the pri
 working set; the last row also has the session's peaks (working set, private working set, private bytes) and the rise of the
 system's commit charge.
 
+On macOS each row also has the instructions Pi retired per prompt. --package PATH adds a Pi package (a local folder or a source
+such as npm:NAME) to the session's settings.
+
 --think-ms N waits N ms after each answer before the next prompt, as a user reading it does (Pi does some of its work, e.g.
 garbage collection, while it is idle). The wait is not counted in ms/prompt; what Pi does meanwhile is counted in cpu.
 
@@ -26,20 +29,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_model import FILES
 from harness import (
-    MODEL_ARGS, PROMPT, WINDOWS, Tty, cpu_ms, done, fake_model, memory_mb, parse_builds, pi_env, pi_home, pinned, workdir,
+    MACOS, MODEL_ARGS, PROMPT, WINDOWS, Tty, _rusage_macos, cpu_ms, done, fake_model, memory_mb, parse_builds, pi_env, pi_home,
+    pinned, workdir,
 )
 
 
-def session(build, prompts, every, cpus, think_ms=0, edit_fixtures=False, rewrite_fixtures=False, *, observe_after=None):
+def instructions_m(pid):
+    """macOS: the instructions the process retired so far, in millions; None elsewhere."""
+    ri = _rusage_macos(pid) if MACOS else None
+    return ri[29] / 1e6 if ri else None
+
+
+def session(build, prompts, every, cpus, think_ms=0, edit_fixtures=False, rewrite_fixtures=False, *, observe_after=None,
+            packages=()):
     sizes = tempfile.NamedTemporaryFile(prefix="pibolt-sizes-", delete=False).name
     rows = []
     with fake_model(log_sizes=sizes) as port, pi_home(port) as home, workdir() as cwd:
+        if packages:
+            settings = home / "settings.json"
+            settings.write_text(json.dumps({**json.loads(settings.read_text()), "packages": list(packages)}))
         tty = Tty(pinned([*build.argv, "--no-session", *MODEL_ARGS], cpus), pi_env(home), cwd)
         deadline = time.perf_counter() + 7200
         if not tty.wait_for("fake-model", 0, deadline):
             return [{"error": "never became interactive"}], None
         tty.settle(0.1, deadline)
-        t_block, c_block = time.perf_counter(), cpu_ms(tty.pid)
+        t_block, c_block, i_block = time.perf_counter(), cpu_ms(tty.pid), instructions_m(tty.pid)
         for i in range(1, prompts + 1):
             if edit_fixtures or rewrite_fixtures:
                 edit_start = time.perf_counter()
@@ -75,6 +89,10 @@ def session(build, prompts, every, cpus, think_ms=0, edit_fixtures=False, rewrit
                 rows.append({"prompt": i, "ms_per_prompt": round((now - t_block) * 1000 / every, 1),
                              "cpu_ms_per_prompt": round((c - c_block) / every, 1), "rss_mb": m.get("rss"), "own_mb": m.get("own"),
                              "request_mb": round(last / 1e6, 2), "tokens_m": round(last / 4e6, 2)})
+                i_now = instructions_m(tty.pid)
+                if i_now is not None:
+                    rows[-1]["instr_m_per_prompt"] = round((i_now - i_block) / every, 1)
+                    i_block = i_now
                 if WINDOWS:
                     # (own_mb is the private bytes, the commit charge; the private working set is what of it is resident.)
                     rows[-1]["private_ws_mb"] = m.get("private_ws")
@@ -104,10 +122,13 @@ def main():
     edits = ap.add_mutually_exclusive_group()
     edits.add_argument("--edit-fixtures", action="store_true", help="edit the start of all four files before each prompt")
     edits.add_argument("--rewrite-fixtures", action="store_true", help="change text throughout all four files before each prompt")
+    ap.add_argument("--package", action="append", default=[],
+                    help="a Pi package (a local path or source) for the session's settings (repeatable)")
     ap.add_argument("--out", help="append the results to this JSONL file")
     a = ap.parse_args()
     for build in parse_builds(a.build):
-        rows, status = session(build, a.prompts, a.every, a.cpus, a.think_ms, a.edit_fixtures, a.rewrite_fixtures)
+        rows, status = session(build, a.prompts, a.every, a.cpus, a.think_ms, a.edit_fixtures, a.rewrite_fixtures,
+                               packages=a.package)
         print(f"== {build.name} (exit {status})")
         for row in rows:
             if "error" in row:
@@ -115,7 +136,8 @@ def main():
                 continue
             print(f"   {row['prompt']:4d}: {row['ms_per_prompt']:7.1f} ms/prompt   cpu {row['cpu_ms_per_prompt']:7.1f} ms/prompt   "
                   f"memory {row['rss_mb']} MB (own {row['own_mb']} MB)   request {row['request_mb']:5.1f} MB (~{row['tokens_m']:.1f}M tokens)"
-                  + (f"   private working set {row['private_ws_mb']} MB" if "private_ws_mb" in row else ""))
+                  + (f"   private working set {row['private_ws_mb']} MB" if "private_ws_mb" in row else "")
+                  + (f"   {row['instr_m_per_prompt']} M instructions/prompt" if "instr_m_per_prompt" in row else ""))
             if "peak_mb" in row:
                 print(f"         peaks: working set {row['peak_mb']} MB, private working set {row['peak_private_ws_mb']} MB, "
                       f"private bytes {row['peak_private_mb']} MB, system commit +{row['system_commit_peak_mb']} MB")
