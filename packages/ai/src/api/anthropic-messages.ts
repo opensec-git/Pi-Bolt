@@ -57,7 +57,7 @@ import {
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-retry.ts";
 import { cacheRequestBody } from "../utils/request-body.ts";
-import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.ts";
+import { beginRequestCache, type Checkpoint, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { iterateSseMessages } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -615,7 +615,7 @@ function recordThreadReply(
 		claudeCodeToolNames,
 		undefined,
 		allowEmptySignature,
-	).messages.filter((message) => message.role === "assistant");
+	).filter((message) => message.role === "assistant");
 	thread.fingerprint.append(reply);
 	setThreadState(thread.sessionId, {
 		prefixCount: thread.fingerprint.count,
@@ -1352,7 +1352,7 @@ function streamSimpleWith(
 		options.thinkingBudgets,
 	);
 
-	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens);
+	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
 
 	return stream(model, context, {
 		...base,
@@ -1601,10 +1601,27 @@ function buildParams(
 	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
+	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
+	const thinkingDisabled =
+		model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
+	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
+	const initialTools = initialSystemMessage?.toolsAdded ?? [];
+	const nativeToolChanges =
+		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
+	const managedProvider = effortMessages ? model.provider : undefined;
+	const drops = collectReasoningDrops(context.messages, ANTHROPIC_REASONING_DROPS, model);
+	// What converting the messages before a checkpoint's boundary reads besides them and the cache context
+	// (request-cache.ts); the leading system message is not converted with them.
+	const extras = [nativeToolChanges, managedProvider, drops];
+	const resumed = cache?.resume<undefined>(context.messages, extras);
 	const sources: (Message | undefined)[] | undefined = cache ? [] : undefined;
 	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId, cache, sources);
-	const conversationMessages = initialSystemMessage ? transformedMessages.slice(1) : transformedMessages;
-	const conversationSources = initialSystemMessage ? sources?.slice(1) : sources;
+	// When the run continues from a checkpoint, transformMessages' result starts at its boundary, after the leading
+	// system message.
+	const leading = initialSystemMessage && !resumed ? 1 : 0;
+	const conversationMessages = leading ? transformedMessages.slice(1) : transformedMessages;
+	const conversationSources = leading ? sources?.slice(1) : sources;
+	const boundary = cache?.boundaryIndex();
 	// Native tool changes keep the request-level tool list fixed and define every later tool
 	// by value in a `tool_addition` block, which also expresses same-name redefinitions.
 	// Anthropic rejects a tool list where every tool is deferred, so there must be an initial
@@ -1617,25 +1634,21 @@ function buildParams(
 			compat.supportsStrictTools,
 			toolCacheControl,
 		);
-	const initialTools = initialSystemMessage?.toolsAdded ?? [];
-	const nativeToolChanges =
-		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
-	const thinkingDisabled =
-		model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
-	// Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
-	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
-	const converted = convertMessages(
+	const activeEffort = options?.effort ?? "high";
+	const messages = convertMessages(
 		conversationMessages,
 		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
-		effortMessages ? model.provider : undefined,
+		managedProvider,
 		nativeToolChanges ? convertToolDefinitions : undefined,
 		cache,
 		conversationSources,
-		collectReasoningDrops(context.messages, ANTHROPIC_REASONING_DROPS, model),
+		drops,
+		cache && { resumed, boundary: boundary === undefined ? undefined : boundary - leading, extras },
 	);
-	const activeEffort = options?.effort ?? "high";
+	// The effort of the reply being generated, after the messages' own.
+	if (effortMessages) messages.push({ role: "system", content: [], output_config: { effort: activeEffort } });
 	const betaFeatures = getBetaFeatures(model, context, options, {
 		isOAuthToken,
 		nativeToolChanges,
@@ -1643,7 +1656,7 @@ function buildParams(
 	});
 	const params: MessageCreateParamsStreaming = {
 		model: model.id,
-		messages: effortMessages ? insertThinkingLevelMessages(converted, activeEffort) : converted.messages,
+		messages,
 		max_tokens: options?.maxTokens ?? model.maxTokens,
 		stream: true,
 		...(betaFeatures.length > 0 ? { betas: betaFeatures } : {}),
@@ -1773,9 +1786,16 @@ function convertToolResult(msg: ToolResultMessage, content = msg.content): Conte
 	};
 }
 
-interface ConvertedAnthropicMessages {
-	messages: MessageParam[];
-	assistantLevels: Map<number, AnthropicEffort>;
+/** How convertMessages uses and makes request-cache.ts checkpoints. */
+interface AnthropicCheckpointing {
+	/**
+	 * The checkpoint the run continues from: `transformedMessages` start at its boundary. The loop carries no state but
+	 * the values themselves (system messages are never held at a boundary).
+	 */
+	resumed: Checkpoint<undefined> | undefined;
+	/** Index in `transformedMessages` at which to capture this run's checkpoint. */
+	boundary: number | undefined;
+	extras: readonly unknown[];
 }
 
 function convertMessages(
@@ -1783,6 +1803,7 @@ function convertMessages(
 	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
+	/** The provider whose replies' effort is replayed in markers before them; undefined for no markers. */
 	managedProvider?: string,
 	/** Converts tool definitions for native `tool_addition` blocks; undefined when tool changes are not native. */
 	convertToolDefinitions?: (tools: Tool[]) => BetaTool[],
@@ -1791,7 +1812,8 @@ function convertMessages(
 	sources?: (Message | undefined)[],
 	/** Thinking blocks the API removed for good, which are left out (ANTHROPIC_REASONING_DROPS). */
 	drops?: ReadonlySet<string>,
-): ConvertedAnthropicMessages {
+	checkpointing?: AnthropicCheckpointing,
+): MessageParam[] {
 	const params: MessageParam[] = [];
 	/**
 	 * Converts one unit (a message, or a run of tool results) from `first` to `end` with `convert`, which pushes what it
@@ -1821,7 +1843,6 @@ function convertMessages(
 		}
 	};
 	const assistantOptions: AnthropicAssistantConversion = { claudeCodeToolNames, allowEmptySignature, drops };
-	const assistantLevels = new Map<number, AnthropicEffort>();
 	// Later system messages are held back and emitted directly before the next assistant
 	// message that is sent (or at the end of the transcript). Assistant messages that convert to
 	// no blocks are dropped, so holding past them keeps an update from landing before a user
@@ -1835,8 +1856,16 @@ function convertMessages(
 		pendingSystemMessages.length = 0;
 	};
 
+	const resumed = checkpointing?.resumed;
+	if (resumed) cache?.pushResumed(params);
+	const boundary = checkpointing?.boundary;
+
 	for (let i = 0; i < transformedMessages.length; i++) {
 		const msg = transformedMessages[i];
+		// No checkpoint while system messages are held: they would land after the boundary's message.
+		if (i === boundary && checkpointing && pendingSystemMessages.length === 0) {
+			cache?.capture(checkpointing.extras, params.slice(), undefined);
+		}
 
 		if (msg.role === "system") {
 			// Later system messages only reach this point when the model accepts them natively;
@@ -1874,19 +1903,23 @@ function convertMessages(
 			const dropped = droppedBlocksOf(msg, drops, ANTHROPIC_REASONING_DROPS);
 			unit(i, i + 1, dropped, assistantParams, convertAnthropicAssistant, msg, dropped, assistantOptions);
 			if (assistantParams.length === before) continue;
-			const messageIndex = held ? params.length + pendingSystemMessages.length : before;
-			if (held) {
-				flushPendingSystemMessages();
-				params.push(...assistantParams);
-			}
+			if (held) flushPendingSystemMessages();
+			// The effort the reply was generated with goes directly before it (after the held system messages).
 			if (
 				managedProvider !== undefined &&
 				msg.api === "anthropic-messages" &&
 				msg.provider === managedProvider &&
 				isAnthropicEffort(msg.providerThinkingLevel)
 			) {
-				assistantLevels.set(messageIndex, msg.providerThinkingLevel);
+				const marker: MessageParam = {
+					role: "system",
+					content: [],
+					output_config: { effort: msg.providerThinkingLevel },
+				};
+				if (held) params.push(marker);
+				else params.splice(before, 0, marker);
 			}
+			if (held) params.push(...assistantParams);
 		} else if (msg.role === "toolResult") {
 			// Collect all consecutive toolResult messages, needed for z.ai Anthropic endpoint.
 			let j = i;
@@ -1943,7 +1976,7 @@ function convertMessages(
 		}
 	}
 
-	return { messages: params, assistantLevels };
+	return params;
 }
 
 /** What converting an assistant message reads besides the message: the same for every message of a request. */
@@ -2078,22 +2111,6 @@ function convertAnthropicToolResults(out: unknown[], messages: readonly Message[
 
 function isAnthropicEffort(value: unknown): value is AnthropicEffort {
 	return value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
-}
-
-function insertThinkingLevelMessages(
-	converted: ConvertedAnthropicMessages,
-	activeEffort: AnthropicEffort,
-): MessageParam[] {
-	const messages: MessageParam[] = [];
-	for (let index = 0; index < converted.messages.length; index++) {
-		const historicalEffort = converted.assistantLevels.get(index);
-		if (historicalEffort !== undefined) {
-			messages.push({ role: "system", content: [], output_config: { effort: historicalEffort } });
-		}
-		messages.push(converted.messages[index]);
-	}
-	messages.push({ role: "system", content: [], output_config: { effort: activeEffort } });
-	return messages;
 }
 
 function shouldUseFineGrainedToolStreamingBeta(
