@@ -323,8 +323,8 @@ jobs:
             tar -C .work/unpacked -xf "$archive"
             dir=.work/unpacked/$(basename "$archive" .tar.xz)
             "$dir/pi" --version | tee /dev/stderr | grep -q "Pi-Bolt $VERSION"
-            # macOS: the libSystem beside pi-bin (scripts/lib/darwin_libsystem.py) is only for speed, so build-pi.sh goes on
-            # without it; a release without it starts with ~15 M more instructions (1.0.3-1.0.5 shipped so).
+            # macOS: the libSystem beside pi-bin (scripts/lib/darwin_libsystem.py) is only for speed; build-pi.sh stops
+            # without it, and this checks the archive too: a release without it starts with ~15 M more instructions (1.0.3-1.0.5 shipped so).
             if [ "${{ matrix.platform }}" = darwin-arm64 ] && [ ! -f "$dir/libsystem/libSystem.B.dylib" ]; then
               echo "::error::$dir has no libsystem/ (see 'libsystem:' in the build's output)"; exit 1
             fi
@@ -332,6 +332,8 @@ jobs:
           done
           # macOS: every executable and library still runs on macOS 13, whatever macOS and Xcode built it.
           if [ "${{ matrix.platform }}" = darwin-arm64 ]; then scripts/check-macos-floor.sh .work/unpacked; fi
+          # macOS: libsystem/ is made whatever path TMPDIR is reached by, and its absence stops a build.
+          if [ "${{ matrix.platform }}" = darwin-arm64 ]; then python3 tests/pi/libsystem.py .work/runtime/bun; fi
           # pi-bolt compile with this release's own kit and runtime, as a user's machine runs it.
           python3 tests/pi/compile.py ".work/unpacked/pi-bolt-${{ matrix.platform }}/pi" "dist/$VERSION/pi-bolt-kit-${{ matrix.platform }}.tar.gz" .work/runtime/bun
           tests/aot/run.sh
