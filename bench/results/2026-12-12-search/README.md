@@ -6,9 +6,10 @@ during the runs: instruction counts only), ripgrep 15.2.0, fd 10.5.0.
 
 ## Corpus (`bench/search-corpus/`)
 
-- `pibolt.json`: 85 calls on Pi-Bolt's own repository (9,443 searched files, 155 MB; 48,000 files with the ignored
+- `pibolt.json`: 83 calls on Pi-Bolt's own repository (85 when the tables below were measured; two that name unpublished
+  code were taken out afterwards) (9,443 searched files, 155 MB; 48,000 files with the ignored
   node_modules). 75 are replayed agent searches: the recursive `grep`/`find` commands of 1,096 agent sessions on this
-  repository (Claude Code transcripts of the Pi-Bolt worktrees, 29,823 recursive searches), converted to the grep/find tool's
+  repository (29,823 recursive searches), converted to the grep/find tool's
   arguments (BRE to Rust syntax, `--include` to `glob`, `-i`, `-F`, `-A/-B/-C`), deduplicated (1,713 left) and sampled by kind:
   identifier 14, alternation of names 14, other regex 12, `-l` style 8 (searched as content: the tool has no such mode),
   context 6, case-insensitive 6, literal 1, find 14. Ten more are typical: a common word, no match, `TODO|FIXME|XXX`,

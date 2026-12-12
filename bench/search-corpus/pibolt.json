@@ -72,17 +72,6 @@
   }
  },
  {
-  "id": "identifier-8",
-  "kind": "identifier",
-  "origin": "replayed",
-  "tool": "grep",
-  "args": {
-   "pattern": "hostCard",
-   "glob": "*.kt",
-   "path": "."
-  }
- },
- {
   "id": "identifier-9",
   "kind": "identifier",
   "origin": "replayed",
@@ -110,16 +99,6 @@
   "tool": "grep",
   "args": {
    "pattern": "imePadding",
-   "path": "."
-  }
- },
- {
-  "id": "identifier-12",
-  "kind": "identifier",
-  "origin": "replayed",
-  "tool": "grep",
-  "args": {
-   "pattern": "VoiceButton",
    "path": "."
   }
  },
