@@ -12,7 +12,8 @@
  * - Messages are not changed once they are in a conversation that was sent: the caller says so (`immutableMessages`;
  *   off by default). The coding agent does for its sessions, whose messages are written to the session file when they
  *   are added and only ever replaced by new objects (compaction, branches, edits, an extension's `context` handler),
- *   and only while no extension other than Pi's own is loaded. A unit's messages must be the same objects as before.
+ *   and only while every loaded extension is Pi's own or declares that it never changes a message it is handed. A unit's
+ *   messages must be the same objects as before.
  *   The one message that does change in place, a reply while it streams (stop reason "pending"), is never reused.
  * - Everything else the conversion of a unit reads is the same: the run's context (model, compatibility settings, the
  *   options that affect conversion) and the unit's `extra` (what depends on its place in the conversation: an index,

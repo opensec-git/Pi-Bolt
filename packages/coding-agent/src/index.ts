@@ -97,6 +97,7 @@ export type {
 	Extension,
 	ExtensionActions,
 	ExtensionAPI,
+	ExtensionCapabilities,
 	ExtensionCommandContext,
 	ExtensionCommandContextActions,
 	ExtensionContext,

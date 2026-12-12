@@ -113,6 +113,7 @@ import type {
 	WriteToolInput,
 } from "../tools/index.ts";
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import type { MessageCheck } from "./message-check.ts";
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
 export type {
@@ -1697,6 +1698,16 @@ export interface ResolvedCommand extends RegisteredCommand {
 // biome-ignore lint/suspicious/noConfusingVoidType: void allows bare return statements
 export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContext) => Promise<R | void> | R | void;
 
+/** What an extension declares with `pi.registerCapabilities()`. */
+export interface ExtensionCapabilities {
+	/**
+	 * `true`: the extension never changes a message object it is handed (event payloads, `ctx.sessionManager` entries, the
+	 * `context` event's messages); it may return new lists and new messages. Pi then keeps its request cache on and hands
+	 * `context` handlers the messages without copying them. `false` withdraws a declaration of the package.json.
+	 */
+	messagesReadOnly?: boolean;
+}
+
 /**
  * ExtensionAPI passed to extension factory functions.
  */
@@ -1847,6 +1858,16 @@ export interface ExtensionAPI {
 
 	/** Choose how tool calls are drawn. Resolvers run in extension load order. */
 	registerToolRenderer(resolver: ToolRendererResolver): void;
+
+	// =========================================================================
+	// Capabilities
+	// =========================================================================
+
+	/**
+	 * Declare what the extension promises about its behaviour (docs/extensions.md#read-only-messages). Only while the
+	 * factory runs; a later call throws. Overrides the declaration of the extension's package.json.
+	 */
+	registerCapabilities(capabilities: ExtensionCapabilities): void;
 
 	// =========================================================================
 	// Actions
@@ -2287,6 +2308,8 @@ export interface ExtensionRuntimeState {
 	pendingNamespaces: Map<string, PendingNamespace>;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
+	/** The `PI_CHECK_MESSAGES=1` check of extensions that declare messages read-only; undefined without it. */
+	messageCheck: MessageCheck | undefined;
 }
 
 /**
@@ -2391,6 +2414,12 @@ export interface Extension {
 	pages?: Map<string, RegisteredPage>;
 	flags: Map<string, ExtensionFlag>;
 	shortcuts: Map<KeyId, ExtensionShortcut>;
+	/**
+	 * Whether the extension never changes a message object it is handed: built in, or declared by its package.json
+	 * (`"pi": { "messages": "read-only" }`) or `pi.registerCapabilities({ messagesReadOnly: true })`. Cleared for the rest
+	 * of the session when the `PI_CHECK_MESSAGES=1` check finds it changed one. Absent: not declared.
+	 */
+	messagesReadOnly?: boolean;
 }
 
 /** Result of loading extensions. */

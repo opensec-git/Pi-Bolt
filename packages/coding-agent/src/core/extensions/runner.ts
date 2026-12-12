@@ -28,6 +28,7 @@ import { assertView } from "../mobile-ui/validate.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { SessionManager } from "../session-manager.ts";
+import { BUILTIN_PATH_PREFIX } from "../source-info.ts";
 import {
 	type BuildSystemPromptOptions,
 	buildSystemPrompt,
@@ -36,6 +37,7 @@ import {
 } from "../system-prompt.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import { extensionDisplayName, extensionOfStack, isJitRequiredMessage, withJitHint } from "./jit-hint.ts";
+import type { MessageCheck } from "./message-check.ts";
 import type {
 	AgentBeforeSettleEvent,
 	BeforeAgentStartCustomEvent,
@@ -305,6 +307,11 @@ function snapshotEventHandlers(
 		if (handlers !== undefined && handlers.length > 0) snapshot.push({ ext, handlers: handlers.slice() });
 	}
 	return snapshot;
+}
+
+/** Whether `PI_CHECK_MESSAGES=1` checks the extension: it declares messages read-only and is not built in. */
+function isCheckedExtension(ext: Extension): boolean {
+	return ext.messagesReadOnly === true && !ext.path.startsWith(BUILTIN_PATH_PREFIX);
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -894,6 +901,87 @@ export class ExtensionRunner {
 		return this.extensions.map((e) => e.path);
 	}
 
+	/**
+	 * Whether no loaded extension changes a message object in place: each is built in or declares messages read-only.
+	 * Read for every request (the providers' request cache).
+	 */
+	messagesImmutable(): boolean {
+		for (const ext of this.extensions) {
+			if (!ext.messagesReadOnly) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * The handlers of `event` per extension (snapshotEventHandlers). With `PI_CHECK_MESSAGES=1`, the handlers of extensions
+	 * that declare messages read-only are checked.
+	 */
+	private handlersOf(event: ExtensionEvent["type"]): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
+		const snapshot = snapshotEventHandlers(this.extensions, event);
+		const check = this.runtime.messageCheck;
+		if (check === undefined) return snapshot;
+		for (const entry of snapshot) {
+			if (!isCheckedExtension(entry.ext)) continue;
+			const ext = entry.ext;
+			entry.handlers = entry.handlers.map((handler) => this.checkedHandler(check, ext, event, handler));
+		}
+		return snapshot;
+	}
+
+	/** `handler` with the tracked messages compared before it runs and after it returns or settles. */
+	private checkedHandler(
+		check: MessageCheck,
+		ext: Extension,
+		event: string,
+		handler: ExtensionHandler,
+	): ExtensionHandler {
+		const during = { ext, event };
+		const after = () => this.checkMessages(check, during);
+		// Returns what the handler returns, a promise or not: dispatch() runs synchronous handlers without an await.
+		return ((...args: unknown[]) => {
+			this.checkMessages(check, undefined);
+			let result: unknown;
+			try {
+				result = handler(...args);
+			} catch (err) {
+				after();
+				throw err;
+			}
+			if (!isPromiseLike(result)) {
+				after();
+				return result;
+			}
+			return Promise.resolve(result).finally(after);
+		}) as ExtensionHandler;
+	}
+
+	/**
+	 * `PI_CHECK_MESSAGES=1`: when a tracked message changed, reports the extension that broke its declaration and treats it
+	 * as one that may change messages for the rest of the session. `during` is the handler that just ran; without it the
+	 * change happened outside a checked handler, which only a declared extension can be blamed for when every loaded
+	 * extension declares messages read-only.
+	 */
+	private checkMessages(check: MessageCheck, during: { ext: Extension; event: string } | undefined): void {
+		const change = check.findChange();
+		if (!change) return;
+		check.retrack();
+		if (!during && !this.messagesImmutable()) return;
+		const culprits = during ? [during.ext] : this.extensions.filter(isCheckedExtension);
+		const where = during
+			? `in its ${during.event} handler`
+			: culprits.length > 1
+				? `outside its event handlers (one of ${culprits.length} extensions that declare messages read-only)`
+				: "outside its event handlers";
+		for (const ext of culprits) {
+			ext.messagesReadOnly = false;
+			this.emitError({
+				extensionPath: ext.path,
+				event: "messages_read_only",
+				error: `changed message ${change.index} (${change.message.role}) of the conversation ${where}, although it declares messages read-only (PI_CHECK_MESSAGES=1); it is treated as an extension that changes messages for the rest of the session`,
+			});
+		}
+	}
+
 	/** Get all registered tools from all extensions (first registration per name wins). */
 	getAllRegisteredTools(): RegisteredTool[] {
 		const toolsByName = new Map<string, RegisteredTool>();
@@ -1337,7 +1425,7 @@ export class ExtensionRunner {
 		let context = await buildContext(entries);
 		let valid = true;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, baseEvent.type)) {
+		for (const { ext, handlers } of this.handlersOf(baseEvent.type)) {
 			for (const handler of handlers) {
 				const event = {
 					...baseEvent,
@@ -1393,7 +1481,7 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let result: SessionBeforeEventResult | undefined;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+		for (const { ext, handlers } of this.handlersOf(event.type)) {
 			for (const handler of handlers) {
 				try {
 					const handlerResult = await handler(event, ctx);
@@ -1429,7 +1517,7 @@ export class ExtensionRunner {
 	dispatch(event: Exclude<RunnerEmitEvent, SessionBeforeEvent>): Promise<void> | undefined {
 		if (!this.hasHandlers(event.type)) return undefined;
 		const ctx = this.createContext();
-		const snapshot = snapshotEventHandlers(this.extensions, event.type);
+		const snapshot = this.handlersOf(event.type);
 		for (let extensionIndex = 0; extensionIndex < snapshot.length; extensionIndex++) {
 			const { ext, handlers } = snapshot[extensionIndex];
 			for (let handlerIndex = 0; handlerIndex < handlers.length; handlerIndex++) {
@@ -1487,7 +1575,7 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let action = event.action;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+		for (const { ext, handlers } of this.handlersOf(event.type)) {
 			for (const handler of handlers) {
 				try {
 					const result = (await handler(event, ctx)) as CacheWarmingDecisionEventResult | undefined;
@@ -1511,7 +1599,7 @@ export class ExtensionRunner {
 		let currentMessage = event.message;
 		let modified = false;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "message_end")) {
+		for (const { ext, handlers } of this.handlersOf("message_end")) {
 			for (const handler of handlers) {
 				try {
 					const currentEvent: MessageEndEvent = { ...event, message: currentMessage };
@@ -1550,7 +1638,7 @@ export class ExtensionRunner {
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "tool_result")) {
+		for (const { ext, handlers } of this.handlersOf("tool_result")) {
 			for (const handler of handlers) {
 				try {
 					const handlerResult = (await handler(currentEvent, ctx)) as ToolResultEventResult | undefined;
@@ -1608,7 +1696,7 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
 
-		for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {
+		for (const { handlers } of this.handlersOf("tool_call")) {
 			for (const handler of handlers) {
 				const handlerResult = await handler(event, ctx);
 
@@ -1627,7 +1715,7 @@ export class ExtensionRunner {
 	async emitUserBash(event: UserBashEvent): Promise<UserBashEventResult | undefined> {
 		const ctx = this.createContext();
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "user_bash")) {
+		for (const { ext, handlers } of this.handlersOf("user_bash")) {
 			for (const handler of handlers) {
 				try {
 					const handlerResult = await handler(event, ctx);
@@ -1659,15 +1747,32 @@ export class ExtensionRunner {
 	 * Run the request-time transforms in two phases. `context` handlers see the conversation
 	 * only and Pi restores the prompt and tool state after each; `context_with_system`
 	 * handlers then see the full transcript and their output is used as returned.
+	 *
+	 * Handlers get a fresh array. Extensions that declare messages read-only get the message
+	 * objects themselves; the first handler of an extension that does not declare it, and every
+	 * handler after it, get copies, made once right before it runs so that handlers keep their order.
 	 */
 	async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
-		// The copy only protects the transcript from handlers that edit it in place. Without
-		// handlers it would duplicate the whole context, images included, on every request.
+		const check = this.runtime.messageCheck;
+		if (check !== undefined && this.extensions.some(isCheckedExtension)) {
+			this.checkMessages(check, undefined);
+			check.track(messages);
+		}
 		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
 		const ctx = this.createContext();
-		let currentMessages = structuredClone(messages);
+		let currentMessages = messages.slice();
+		let copied = false;
+		const copyBefore = (ext: Extension) => {
+			if (copied || ext.messagesReadOnly) return;
+			// Protects the transcript from handlers that edit its messages in place. It copies the whole context, images
+			// included, so it is made only for an extension that may need it. Messages that earlier handlers made are
+			// copied too: they may share objects with the transcript's.
+			currentMessages = structuredClone(currentMessages);
+			copied = true;
+		};
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context")) {
+		for (const { ext, handlers } of this.handlersOf("context")) {
+			copyBefore(ext);
 			for (const handler of handlers) {
 				try {
 					const visibleMessages = currentMessages.filter((message) => message.role !== "system");
@@ -1694,7 +1799,8 @@ export class ExtensionRunner {
 			}
 		}
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "context_with_system")) {
+		for (const { ext, handlers } of this.handlersOf("context_with_system")) {
+			copyBefore(ext);
 			for (const handler of handlers) {
 				try {
 					const hadLeadingSystemMessage = currentMessages[0]?.role === "system";
@@ -1730,7 +1836,7 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let currentPayload = payload;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_request")) {
+		for (const { ext, handlers } of this.handlersOf("before_provider_request")) {
 			for (const handler of handlers) {
 				try {
 					const event: BeforeProviderRequestEvent = {
@@ -1760,7 +1866,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
 		const ctx = this.createContext();
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_provider_headers")) {
+		for (const { ext, handlers } of this.handlersOf("before_provider_headers")) {
 			for (const handler of handlers) {
 				try {
 					// Handlers mutate `headers` in place; the return value is ignored.
@@ -1801,7 +1907,7 @@ export class ExtensionRunner {
 		};
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "before_agent_start")) {
+		for (const { ext, handlers } of this.handlersOf("before_agent_start")) {
 			for (const handler of handlers) {
 				try {
 					const event: BeforeAgentStartEvent = {
@@ -1850,7 +1956,7 @@ export class ExtensionRunner {
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "resources_discover")) {
+		for (const { ext, handlers } of this.handlersOf("resources_discover")) {
 			for (const handler of handlers) {
 				try {
 					const event: ResourcesDiscoverEvent = { type: "resources_discover", cwd, reason };
@@ -1893,7 +1999,7 @@ export class ExtensionRunner {
 		let currentText = text;
 		let currentImages = images;
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "input")) {
+		for (const { ext, handlers } of this.handlersOf("input")) {
 			for (const handler of handlers) {
 				try {
 					const event: InputEvent = {
