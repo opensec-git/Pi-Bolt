@@ -103,10 +103,15 @@ def summarize(sites, data, top):
     stack_ok = 0
     stack_ok_bytes = 0
     unknown = 0
+    loop_bounds = collections.Counter()
     for site, n in counts.items():
         s = sites.get(site)
         if not s:
             unknown += n
+            continue
+        if s["status"] == "loop-bound":
+            # Not an allocation: how often a loop with a narrowed bound was entered (narrowLoopBounds()).
+            loop_bounds[site] += n
             continue
         c = classify(s["status"], s["first"], s["reasons"])
         by_class[c] += n
@@ -127,7 +132,9 @@ def summarize(sites, data, top):
         top_rows.append(dict(site=site, count=n, bytes=nbytes[site], kind=s.get("kind"), opcode=s.get("opcode"),
                              cls=classify(s["status"], s["first"], s["reasons"]) if s else "?", reasons=s.get("reasons"),
                              where=s.get("where"), code=s.get("code"), outer=s.get("outer"), text=s.get("text", "")[:70]))
-    return dict(processes=data["processes"], heap_bytes=data["heap"], counted=total, counted_bytes=total_bytes, unknown_sites=unknown,
+    bound_rows = [dict(site=site, count=n, code=sites[site]["code"], text=sites[site]["text"][:90]) for site, n in loop_bounds.most_common(top)]
+    return dict(loop_bound_sites=sum(1 for s in sites.values() if s["status"] == "loop-bound"), loop_bound_entries=sum(loop_bounds.values()),
+                loop_bounds_entered=len(loop_bounds), loop_bounds_top=bound_rows, processes=data["processes"], heap_bytes=data["heap"], counted=total, counted_bytes=total_bytes, unknown_sites=unknown,
                 by_class=dict(by_class), by_class_bytes=dict(by_class_bytes), by_kind=dict(by_kind), by_kind_bytes=dict(by_kind_bytes),
                 by_first=dict(by_first.most_common(30)), stack_ok=stack_ok, stack_ok_bytes=stack_ok_bytes, top=top_rows)
 
@@ -154,6 +161,15 @@ def print_summary(name, r):
     print("|---|---:|---:|")
     for k, n in r["by_first"].items():
         print(f"| {k} | {n:,} | {pct(n, r['counted'])} |")
+    if r["loop_bound_sites"]:
+        print(f"Loops with a narrowed bound or start: {r['loop_bound_sites']:,} narrowings compiled, {r['loop_bounds_entered']:,} of them entered, "
+              f"{r['loop_bound_entries']:,} entries in all\n")
+        print("| site | entries | code | text |")
+        print("|---:|---:|---|---|")
+        for t in r["loop_bounds_top"]:
+            text = (t["text"] or "").replace("|", "\\|")
+            print(f"| {t['site']} | {t['count']:,} | {t['code']} | `{text}` |")
+        print()
     print("\n| site | count | bytes | kind | class | reasons | in | code | text |")
     print("|---:|---:|---:|---|---|---|---|---|---|")
     for t in r["top"]:

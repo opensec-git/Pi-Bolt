@@ -19955,3 +19955,99 @@ index d73735c0..5a21c74f 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:45:37 -0600
+Subject: [PATCH] GC timer: the first idle full collection is skipped only when
+ collections since the last full one kept little
+
+adaptive_first_idle skipped the first idle full collection when the heap was under 12 MB and less than
+1 MB had been allocated since the last collection. At that point the timer's own eden collection has
+just run, so the second condition always held and the rule came down to "under 12 MB": a session that
+ends small kept the old garbage of its work until the 10-minute collection. Now it is skipped when the
+heap is under 12 MB and what the collections since the last full one kept (the heap after the last
+collection less the heap after the last full one; all of it when there has been none) is under 1 MB.
+JSC__VM__keptSinceLastFullCollection gives that.
+
+Pi after 5 prompts in the TUI, 25 s later (Linux x64, n = 6 each, interleaved): own memory
+19.1 -> 15.4 MB (-19.8%, p < 0.05), the heap's mimalloc arenas 15.7 -> 11.9 MB; CPU +13 ms for the
+collection and what it frees.
+---
+ src/jsc/GarbageCollectionController.rs | 10 ++++++----
+ src/jsc/VM.rs                          |  7 +++++++
+ src/jsc/bindings/bindings.cpp          |  9 +++++++++
+ 3 files changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
+index b345387c..a22b44ab 100644
+--- a/src/jsc/GarbageCollectionController.rs
++++ b/src/jsc/GarbageCollectionController.rs
+@@ -186,14 +186,16 @@ impl GarbageCollectionController {
+         let dues = dues.into_iter().filter(|&due| due != 0);
+         let crossed = |due: u32| before < due && quiet >= due;
+         let mut full = dues.clone().any(crossed);
+-        // A small heap that just survived collection can go quiet with only a few KB of new
+-        // allocation. Walking the entire old generation again cost more CPU than the answer's
+-        // first collection. Retain the final footprint trim and normal allocation-pressure GC.
++        // A small heap that a full collection has already gone through, and that the collections since have
++        // added little to, has nothing for the first idle one to find: walking the whole old generation again
++        // cost more CPU than the answer's first collection. What eden collections since the last full one kept
++        // (the old garbage of a run of work) is what it is for. Retain the final footprint trim and normal
++        // allocation-pressure GC.
+         if full && self.adaptive_first_idle.get() && crossed(self.idle_gc_at_ms.get()[0]) {
+             let heap = vm.jsc_vm();
+             let footprint = heap.block_bytes_allocated();
+             if footprint != 0 && footprint < 12 * 1024 * 1024
+-                && heap.bytes_allocated_since_last_collection() < 1024 * 1024
++                && heap.kept_since_last_full_collection() < 1024 * 1024
+             {
+                 full = false;
+             }
+diff --git a/src/jsc/VM.rs b/src/jsc/VM.rs
+index a919eceb..8f81785f 100644
+--- a/src/jsc/VM.rs
++++ b/src/jsc/VM.rs
+@@ -42,6 +42,7 @@ unsafe extern "C" {
+     safe fn JSC__VM__drainMicrotasks(vm: &VM);
+     safe fn JSC__VM__blockBytesAllocated(vm: &VM) -> usize;
+     safe fn JSC__VM__bytesAllocatedSinceLastCollection(vm: &VM) -> usize;
++    safe fn JSC__VM__keptSinceLastFullCollection(vm: &VM) -> usize;
+     safe fn JSC__VM__collectionUnfinished(vm: &VM) -> bool;
+ }
+ 
+@@ -180,6 +181,12 @@ impl VM {
+         JSC__VM__bytesAllocatedSinceLastCollection(self)
+     }
+ 
++    /// What the collections since the last full one kept (the heap after the last collection less the heap after the last full
++    /// one): what a full collection could look at again. The whole heap if there has been no full collection. JS thread only.
++    pub(crate) fn kept_since_last_full_collection(&self) -> usize {
++        JSC__VM__keptSinceLastFullCollection(self)
++    }
++
+     /// A collection (an idle one among them) has been requested and has not finished yet.
+     pub(crate) fn collection_unfinished(&self) -> bool {
+         JSC__VM__collectionUnfinished(self)
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index bcfe41a8..2f0412a4 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -3200,6 +3200,15 @@ size_t JSC__VM__bytesAllocatedSinceLastCollection(JSC::VM* vm)
+     return vm->heap.bytesAllocatedSinceLastCollection();
+ }
+ 
++// What collections since the last full one kept (cells they found alive and extra memory): what a full collection could look at
++// again. The whole heap when there has been no full collection (GarbageCollectionController: the first idle one).
++size_t JSC__VM__keptSinceLastFullCollection(JSC::VM* vm)
++{
++    size_t after = vm->heap.sizeAfterLastCollection();
++    size_t afterFull = vm->heap.sizeAfterLastFullCollection();
++    return after > afterFull ? after - afterFull : 0;
++}
++
+ // Whether a collection (an idle one JSC__VM__collectAsyncIdle requested among them) has not finished yet.
+ bool JSC__VM__collectionUnfinished(JSC::VM* vm)
+ {
+-- 
+2.53.0
+

@@ -1,0 +1,12 @@
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 44.1, "cpu_at_first_ms": 49.6, "cpu_settled_ms": 65.2, "own_mb": 26.5, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.9, "cpu_at_first_ms": 48.5, "cpu_settled_ms": 63.8, "own_mb": 26.2, "bytes": 9887}}
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.8, "cpu_at_first_ms": 48.0, "cpu_settled_ms": 63.2, "own_mb": 26.9, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.5, "cpu_at_first_ms": 45.9, "cpu_settled_ms": 60.3, "own_mb": 26.2, "bytes": 9887}}
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.4, "cpu_at_first_ms": 49.3, "cpu_settled_ms": 61.8, "own_mb": 26.3, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 40.6, "cpu_at_first_ms": 43.9, "cpu_settled_ms": 57.3, "own_mb": 26.1, "bytes": 9887}}
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.0, "cpu_at_first_ms": 48.6, "cpu_settled_ms": 63.1, "own_mb": 26.3, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.7, "cpu_at_first_ms": 48.3, "cpu_settled_ms": 62.5, "own_mb": 26.8, "bytes": 9887}}
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 43.9, "cpu_at_first_ms": 49.4, "cpu_settled_ms": 63.5, "own_mb": 26.3, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.4, "cpu_at_first_ms": 46.3, "cpu_settled_ms": 61.8, "own_mb": 25.9, "bytes": 9887}}
+{"build": "old", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.6, "cpu_at_first_ms": 47.3, "cpu_settled_ms": 59.9, "own_mb": 26.0, "bytes": 9887}}
+{"build": "r2", "record": {"entries": 2292, "mode": "fullscreen", "first_frame_ms": 42.5, "cpu_at_first_ms": 47.8, "cpu_settled_ms": 63.1, "own_mb": 26.6, "bytes": 9887}}
