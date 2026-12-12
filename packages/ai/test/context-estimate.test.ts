@@ -42,6 +42,24 @@ const model: Model<"openai-responses"> = {
 };
 
 describe("context token estimation", () => {
+	it("anchors usage only on finite timestamps (NaN, infinite, missing and non-number ones are skipped)", () => {
+		for (const odd of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined, "300"]) {
+			const context = normalizeContext({
+				messages: [
+					{ role: "user", content: "before", timestamp: odd as number },
+					createAssistant(100, 2_000),
+					{ role: "user", content: "x".repeat(350), timestamp: 200 },
+				],
+			});
+			expect(estimateContextTokens(context).lastUsageIndex, String(odd)).toBe(1);
+		}
+		// A later finite timestamp before the reply still makes its usage stale.
+		const stale = normalizeContext({
+			messages: [{ role: "user", content: "inserted", timestamp: 150 }, createAssistant(100, 2_000)],
+		});
+		expect(estimateContextTokens(stale).lastUsageIndex).toBeNull();
+	});
+
 	// Regression for #10497: large new inputs need more room than chars/4 allows.
 	it("reserves 3.5 characters per token for new text when limiting output", () => {
 		const context = normalizeContext({

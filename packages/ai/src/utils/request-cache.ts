@@ -252,7 +252,23 @@ export class RequestCacheRun {
 	 * messages) that are put into the request as they are and that nothing changes afterwards.
 	 */
 	unit<M>(sources: readonly object[], extra: unknown, out: unknown[], convert: (out: unknown[]) => M): M {
-		if (!this.active || sources.length === 0) return convert(out);
+		return this.unitWith(sources, extra, out, callConvert, convert, undefined, undefined);
+	}
+
+	/**
+	 * `unit` with a `convert` that is given its inputs: a converter that converts every message of every request passes
+	 * a module function and what it reads, and a reused unit costs no closure.
+	 */
+	unitWith<M, A, B, C>(
+		sources: readonly object[],
+		extra: unknown,
+		out: unknown[],
+		convert: (out: unknown[], a: A, b: B, c: C) => M,
+		a: A,
+		b: B,
+		c: C,
+	): M {
+		if (!this.active || sources.length === 0) return convert(out, a, b, c);
 		const order = this.active.units;
 		const position = order.length;
 		let entry = order.take(sources[0]);
@@ -263,16 +279,64 @@ export class RequestCacheRun {
 			}
 		}
 		// Nothing to keep: converted straight into the request.
-		if (entry === false) return convert(out);
+		if (entry === false) return convert(out, a, b, c);
 		if (entry !== undefined && entry.extra === extra && sameSources(entry.sources, sources)) {
-			stats.units++;
-			if (entry.items.length > 0) this.handedEntries.push(entry);
-			for (let i = 0; i < entry.items.length; i++) out.push(entry.items[i]);
-			return entry.meta as M;
+			return this.reuse(entry, out) as M;
 		}
 		if (entry !== undefined) order.set(position, sources[0], undefined);
 		const items: unknown[] = [];
-		const meta = convert(items);
+		const meta = convert(items, a, b, c);
+		this.keepConversion(order, position, sources, extra, meta, items, out);
+		return meta;
+	}
+
+	/**
+	 * `unitWith` for a unit of one message (most of them): no array of its messages is made while its conversion is
+	 * reused.
+	 */
+	unitOf<M, A, B, C>(
+		source: object,
+		extra: unknown,
+		out: unknown[],
+		convert: (out: unknown[], a: A, b: B, c: C) => M,
+		a: A,
+		b: B,
+		c: C,
+	): M {
+		if (!this.active) return convert(out, a, b, c);
+		const order = this.active.units;
+		const position = order.length;
+		const entry = order.take(source);
+		if (entry === false) return convert(out, a, b, c);
+		// (take() found `source` first in the kept unit, so a kept unit of one message is this one.)
+		if (entry !== undefined && entry.extra === extra && entry.sources.length === 1) {
+			return this.reuse(entry, out) as M;
+		}
+		if (entry !== undefined) order.set(position, source, undefined);
+		const items: unknown[] = [];
+		const meta = convert(items, a, b, c);
+		this.keepConversion(order, position, [source], extra, meta, items, out);
+		return meta;
+	}
+
+	/** A kept unit's values onto `out`; its meta value. */
+	private reuse(entry: Entry, out: unknown[]): unknown {
+		stats.units++;
+		if (entry.items.length > 0) this.handedEntries.push(entry);
+		for (let i = 0; i < entry.items.length; i++) out.push(entry.items[i]);
+		return entry.meta;
+	}
+
+	/** Keeps a unit's new conversion for the next request (when its values are objects) and pushes them onto `out`. */
+	private keepConversion(
+		order: RequestOrder<Entry>,
+		position: number,
+		sources: readonly object[],
+		extra: unknown,
+		meta: unknown,
+		items: unknown[],
+		out: unknown[],
+	): void {
 		let keep = true;
 		for (let i = 0; keep && i < items.length; i++) {
 			const item = items[i];
@@ -292,7 +356,6 @@ export class RequestCacheRun {
 			if (items.length > 0) this.handedEntries.push(kept);
 		}
 		for (let i = 0; i < items.length; i++) out.push(items[i]);
-		return meta;
 	}
 
 	/**
@@ -350,6 +413,10 @@ export class RequestCacheRun {
 
 function callMake<T>(make: () => T): T {
 	return make();
+}
+
+function callConvert<M>(out: unknown[], convert: (out: unknown[]) => M): M {
+	return convert(out);
 }
 
 const MAX_TABLES = 4;
