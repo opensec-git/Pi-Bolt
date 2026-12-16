@@ -6,528 +6,645 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
 <title>Pi-Bolt: the Pi coding agent, compiled to native code</title>
-<meta name="description" content="Pi-Bolt is the Pi coding agent compiled ahead of time to native code, for Linux, macOS, Windows and Android. Against Pi on Node it writes large files over 100 times faster and uses 8 times less CPU while an answer streams.">
+<meta name="description" content="Pi-Bolt is the Pi coding agent compiled ahead of time to native code: one executable for Linux, macOS, Windows and Android, with the same extensions and config. Against Pi on Node it writes large files 120 times faster and uses 8 times less CPU while an answer streams.">
 <meta property="og:title" content="Pi-Bolt: the Pi coding agent, compiled to native code">
-<meta property="og:description" content="Same Pi, same extensions, same config. Up to 120 times faster large file writes, 8 times less CPU while streaming, 7 times less CPU per session than Pi on Node.">
+<meta property="og:description" content="Same Pi, same extensions, same config. One native executable for Linux, macOS, Windows and Android.">
 <meta property="og:url" content="https://pi-bolt.opensec.in/">
-<meta property="og:image" content="https://pi-bolt.opensec.in/video-poster.jpg">
+<meta property="og:image" content="https://pi-bolt.opensec.in/assets/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://pi-bolt.opensec.in/">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="preload" href="departure-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/space-grotesk-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/space-grotesk-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-  /* Departure Mono by Helena Zhang, SIL Open Font License 1.1 (departure-mono-LICENSE.txt). */
-  @font-face { font-family: "Departure Mono"; src: url("departure-mono.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
-  :root {
-    color-scheme: dark;
-    /* OpenSec's design (opensec.in): canvas, hairlines, lime accent, Space Grotesk, IBM Plex Mono and a pixel face. */
-    --canvas: #050505;
-    --surface: #080808;
-    --surface-2: #0c0d0c;
-    --line: rgba(222, 235, 224, 0.15);
-    --line-soft: rgba(222, 235, 224, 0.08);
-    --text: #f1f3ef;
-    --soft: #b7bcb8;
-    --muted: #858d86;
-    --dim: #5f665f;
-    --accent: #bafc6b;
-    --accent-deep: #a3ea4f;
-    --on-accent: #10150d;
-    --bar: #59605a;
-    --bar-2: rgba(255, 255, 255, 0.06);
-    --sans: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --pixel: "Departure Mono", "IBM Plex Mono", ui-monospace, monospace;
-    --ease: cubic-bezier(.2, .7, .2, 1);
-    --frame: 1240px;
-    accent-color: var(--accent);
-  }
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; background: var(--canvas); scroll-behavior: smooth; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--canvas); color: var(--text); font: 400 1rem/1.6 var(--sans); overflow-x: hidden; }
-  ::selection { background: rgba(186, 252, 107, 0.28); color: #fff; }
-  a { color: var(--accent); text-underline-offset: 0.18em; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
-  code, kbd, pre { font-family: var(--mono); }
-  img, video { max-width: 100%; display: block; }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 400; font-display: swap; src: url(assets/fonts/space-grotesk-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500; font-display: swap; src: url(assets/fonts/space-grotesk-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(assets/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(assets/fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2"); }
+/* Metric-matched fallbacks (as on opensec.in), so the swap to the web fonts moves nothing. */
+@font-face { font-family: "Space Grotesk Fallback"; src: local("Arial"), local("ArialMT"), local("Helvetica"); font-weight: 300 700; size-adjust: 108.5%; ascent-override: 90.69%; descent-override: 26.91%; line-gap-override: 0%; }
+@font-face { font-family: "IBM Plex Mono Fallback"; src: local("Menlo"), local("Courier New"), local("CourierNewPSMT"), local("DejaVu Sans Mono"), local("Roboto Mono"); font-weight: 300 700; size-adjust: 100%; ascent-override: 102.5%; descent-override: 27.5%; line-gap-override: 0%; }
 
-  /* The frame: two hairlines down the page, and a + where a section's rule meets them. */
-  .frame { position: relative; max-width: var(--frame); margin: 0 auto; border-left: 1px solid var(--line-soft); border-right: 1px solid var(--line-soft); }
-  .rule { position: relative; height: 0; border-top: 1px solid var(--line); }
-  .rule::before, .rule::after { content: "+"; position: absolute; top: -0.78em; font: 300 15px/1 var(--mono); color: var(--muted); }
-  .rule::before { left: -0.34em; }
-  .rule::after { right: -0.34em; }
-  .pad { padding: 0 48px; }
+:root {
+  color-scheme: dark;
+  --bg: #050505;
+  --fg: #f1f3ef;
+  --fg-2: #a7aca8;
+  --fg-3: #858a84;
+  --head-2: #7d827c;
+  --line: rgba(241, 243, 239, .075);
+  --line-2: rgba(241, 243, 239, .13);
+  --soft: rgba(241, 243, 239, .028);
+  --soft-2: rgba(241, 243, 239, .05);
+  --accent: #bafc6b;
+  --sans: "Space Grotesk", "Space Grotesk Fallback", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", "IBM Plex Mono Fallback", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --pad: 56px;
+  --t-bg: #0b0c0c;
+  --t-fg: #d9dcd8;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 72px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+a { color: inherit; }
+img, video { display: block; max-width: 100%; }
+h1, h2, h3, p { margin: 0; }
+code, pre, kbd { font-family: var(--mono); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+::selection { background: rgba(186, 252, 107, .28); }
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip { position: absolute; left: 16px; top: -48px; z-index: 30; padding: 8px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-weight: 500; text-decoration: none; }
+.skip:focus { top: 12px; }
 
-  /* Labels */
-  .micro { font: 400 11px/1.4 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
-  .micro.accent { color: var(--accent); }
-  .index { font: 400 11px/1 var(--mono); letter-spacing: 0.12em; color: var(--dim); }
-  .bracket::before { content: "[ "; color: var(--dim); }
-  .bracket::after { content: " ]"; color: var(--dim); }
+/* Frame: two hairline rails, as on opensec.in */
+.wrap { position: relative; max-width: 1200px; margin: 0 auto; border-inline: 1px solid var(--line); }
+.in { padding-inline: var(--pad); }
 
-  /* Header */
-  header.site { position: sticky; top: 0; z-index: 40; background: rgba(6, 6, 6, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
-  header.site .in { max-width: var(--frame); margin: 0 auto; height: 72px; padding: 0 32px; display: flex; align-items: center; gap: 28px; }
-  .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 600; font-size: 1.22rem; letter-spacing: -0.035em; }
-  .brand img { width: 30px; height: 30px; }
-  .brand b { font-weight: 600; color: var(--accent); }
-  nav.top { display: flex; gap: 26px; margin: 0 auto; }
-  nav.top a { color: var(--soft); text-decoration: none; font-size: 13px; transition: color .18s; }
-  nav.top a:hover { color: var(--text); }
-  .actions { display: flex; align-items: center; gap: 12px; }
+/* Navigation */
+.top { position: sticky; top: 0; z-index: 20; background: rgba(5, 5, 5, .78); -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%); border-bottom: 1px solid var(--line); }
+.top .bar { max-width: 1200px; margin: 0 auto; height: 64px; display: flex; align-items: center; gap: 28px; padding-inline: calc(var(--pad) - 4px); }
+.brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 500; font-size: 18px; letter-spacing: -.02em; }
+.brand img { width: 26px; height: 26px; }
+.nav { display: flex; gap: 26px; margin-left: 24px; }
+.nav a { color: var(--fg-2); text-decoration: none; font-size: 15px; transition: color .15s; }
+.nav a:hover { color: var(--fg); }
+.top .end { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 44px; padding: 0 20px; border-radius: 10px; font: 500 15px/1 var(--sans); text-decoration: none; border: 1px solid transparent; cursor: pointer; transition: background .15s, border-color .15s, color .15s; white-space: nowrap; }
+.btn.primary { background: var(--fg); color: #0a0a0a; }
+.btn.primary:hover { background: #fff; }
+.btn.ghost { border-color: var(--line-2); color: var(--fg); background: transparent; }
+.btn.ghost:hover { border-color: rgba(241, 243, 239, .28); background: var(--soft); }
+.btn.small { height: 36px; padding: 0 14px; font-size: 14px; border-radius: 9px; }
+.btn i { font-style: normal; color: currentColor; opacity: .7; }
 
-  /* Buttons, as opensec.in draws them: a label and an arrow in its own cell. */
-  .btn { display: inline-flex; align-items: stretch; border-radius: 3px; text-decoration: none; font: 500 13px/1 var(--sans); letter-spacing: -0.015em; border: 1px solid transparent; transition: background .18s, border-color .18s, color .18s; }
-  .btn > span { display: inline-flex; align-items: center; padding: 12px 16px; }
-  .btn > i { display: inline-flex; align-items: center; justify-content: center; width: 40px; font-style: normal; border-left: 1px solid rgba(16, 21, 13, 0.2); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  .btn.primary:hover { background: var(--accent-deep); border-color: var(--accent-deep); }
-  .btn.ghost { border-color: var(--line); color: var(--text); }
-  .btn.ghost > i { border-left-color: var(--line); }
-  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
-  .btn.small > span { padding: 9px 13px; }
-  .btn.small > i { width: 34px; }
-  .link { color: var(--text); text-decoration: none; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; }
-  .link:hover { color: var(--accent); }
+/* Section scaffolding */
+.sec { position: relative; padding-block: 112px; border-top: 1px solid var(--line); }
+.sec::before, .sec::after { content: ""; position: absolute; top: -6px; width: 11px; height: 11px; background: linear-gradient(var(--line-2), var(--line-2)) 5px 0 / 1px 11px no-repeat, linear-gradient(var(--line-2), var(--line-2)) 0 5px / 11px 1px no-repeat; }
+.sec::before { left: -6px; }
+.sec::after { right: -6px; }
+.label { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; font: 400 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.label::before { content: ""; width: 14px; height: 1px; background: currentColor; }
+.h2 { font-size: 46px; line-height: 1.06; font-weight: 500; letter-spacing: -.035em; text-wrap: balance; }
+.h2 span { color: var(--head-2); }
+.lede { color: var(--fg-2); font-size: 17px; line-height: 1.6; max-width: 34em; text-wrap: pretty; }
+.head { display: grid; grid-template-columns: 1.1fr 1fr; gap: 48px; align-items: end; margin-bottom: 56px; }
+.head .lede { justify-self: end; }
+.mono-note { font: 400 12px/1.7 var(--mono); color: var(--fg-3); }
+.mono-note a { color: var(--fg-2); text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+.mono-note a:hover { color: var(--fg); }
+.link { color: var(--fg); text-decoration: none; font-weight: 500; display: inline-flex; gap: 8px; align-items: center; }
+.link:hover span { transform: translateX(2px); }
+.link span { transition: transform .15s; }
 
-  /* Hero */
-  .hero { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 56px; align-items: center; padding: 88px 48px 96px; }
-  h1 { margin: 22px 0 26px; font-size: clamp(2.6rem, 5.2vw, 4.35rem); line-height: 1.02; letter-spacing: -0.065em; font-weight: 500; }
-  h1 .pix { display: inline-block; font-family: var(--pixel); font-weight: 400; color: var(--accent); letter-spacing: -0.02em; font-size: 0.9em; white-space: nowrap; }
-  .lede-1 { margin: 0 0 34px; color: var(--accent); font-weight: 500; font-size: 15px; }
-  .lede { margin: 0 0 34px; color: var(--soft); font-size: 15px; line-height: 1.65; max-width: 32em; }
+/* Hero */
+.hero { position: relative; padding-top: 80px; padding-bottom: 88px; text-align: center; overflow: hidden; }
+.dots { position: absolute; inset: 0; pointer-events: none; background-image: radial-gradient(rgba(241, 243, 239, .17) 1px, transparent 1.4px); background-size: 15px 15px; background-position: center top; -webkit-mask-image: radial-gradient(ellipse 62% 46% at 50% 36%, #000 0%, rgba(0,0,0,.55) 42%, transparent 78%); mask-image: radial-gradient(ellipse 62% 46% at 50% 36%, #000 0%, rgba(0,0,0,.55) 42%, transparent 78%); opacity: .7; }
+.hero > * { position: relative; }
+.pill { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 14px 0 12px; border: 1px solid var(--line-2); border-radius: 999px; background: rgba(5, 5, 5, .6); color: var(--fg-2); font-size: 13.5px; text-decoration: none; transition: border-color .15s, color .15s; }
+.pill:hover { border-color: rgba(241, 243, 239, .26); color: var(--fg); }
+.pill b { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(186, 252, 107, .14); }
+.pill i { font-style: normal; opacity: .6; }
+h1 { margin: 28px auto 0; font-size: 72px; line-height: 1; font-weight: 500; letter-spacing: -.045em; max-width: 12.5em; text-wrap: balance; }
+.sub { margin: 24px auto 0; max-width: 33em; color: var(--fg-2); font-size: 18px; line-height: 1.6; text-wrap: balance; }
 
-  .install { border: 1px solid var(--line); background: var(--surface); max-width: 36rem; }
-  .install .tabs { display: flex; border-bottom: 1px solid var(--line); }
-  .install .tabs button { flex: none; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--muted); font: 400 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; padding: 11px 16px; cursor: pointer; }
-  .install .tabs button[aria-selected="true"] { color: var(--accent); background: var(--surface-2); }
-  .install .cmd { display: flex; align-items: stretch; }
-  .install code { flex: 1; min-width: 0; padding: 16px; font-size: 13px; white-space: nowrap; overflow-x: auto; scrollbar-width: none; color: var(--text); }
-  .install code::before { content: "$ "; color: var(--accent); }
-  .install code.ps::before { content: "PS> "; }
-  .copy { flex: none; border: 0; border-left: 1px solid var(--line); background: transparent; color: var(--soft); font: 400 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; padding: 0 16px; cursor: pointer; min-width: 84px; }
-  .copy:hover { color: var(--accent); }
-  /* Higher specificity than the display rules below, so hidden always wins. */
-  .install .cmd[hidden], .install .apk[hidden] { display: none; }
-  .install .apk { display: flex; align-items: stretch; color: var(--text); text-decoration: none; }
-  .install .apk span { flex: 1; min-width: 0; padding: 13px 16px; display: flex; flex-direction: column; gap: 3px; }
-  .install .apk b { font: 500 14px/1.3 var(--sans); letter-spacing: -0.015em; }
-  .install .apk small { font: 400 11px/1.4 var(--mono); color: var(--muted); }
-  .install .apk i { flex: none; display: flex; align-items: center; justify-content: center; min-width: 84px; font-style: normal; background: var(--accent); color: var(--on-accent); font-size: 16px; }
-  .install .apk:hover b { color: var(--accent); }
-  .install .apk:hover i { background: var(--accent-deep); }
-  .install .apk-inapp { border-top: 1px solid var(--line); padding: 13px 16px; font-size: 13px; line-height: 1.5; color: var(--soft); }
-  .install .apk-inapp[hidden] { display: none; }
-  .install .apk-inapp p { margin: 0; }
-  .install .apk-inapp .inapp-actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
-  .install .apk-inapp button.btn { background: transparent; padding: 0; cursor: pointer; }
-  .hero-links { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; margin-top: 28px; }
+.install { margin: 36px auto 0; max-width: 580px; text-align: left; border: 1px solid var(--line-2); border-radius: 14px; background: #0a0a0a; box-shadow: 0 1px 0 rgba(255, 255, 255, .03) inset, 0 24px 60px -30px rgba(0, 0, 0, .9); }
+.tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); }
+.tabs button { position: relative; appearance: none; border: 0; background: none; color: var(--fg-3); font: 400 13px/1 var(--sans); padding: 10px 10px 12px; cursor: pointer; border-radius: 6px 6px 0 0; transition: color .15s; }
+.tabs button:hover { color: var(--fg-2); }
+.tabs button[aria-selected="true"] { color: var(--fg); }
+.tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 1px; background: var(--fg); }
+.cmd { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 18px; }
+.cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; font-size: 14px; color: var(--fg); padding-block: 6px; }
+.cmd code::-webkit-scrollbar { display: none; }
+.cmd code::before { content: "$ "; color: var(--fg-3); }
+.cmd code.ps::before { content: "PS> "; }
+.copy { flex: none; appearance: none; height: 32px; min-width: 70px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--soft); color: var(--fg); font: 500 13px/1 var(--sans); cursor: pointer; transition: background .15s, border-color .15s; }
+.copy:hover { background: var(--soft-2); border-color: rgba(241, 243, 239, .24); }
+.apk { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 10px; padding: 12px 16px; border-radius: 10px; background: var(--fg); color: #0a0a0a; text-decoration: none; }
+.apk[hidden], .apk-inapp[hidden], .cmd[hidden] { display: none; }
+.apk span { display: grid; gap: 2px; }
+.apk b { font-weight: 500; }
+.apk small { font-size: 13px; opacity: .7; }
+.apk i { font-style: normal; }
+.apk-inapp { padding: 4px 18px 16px; color: var(--fg-2); font-size: 14px; }
+.apk-inapp p + p { margin-top: 10px; display: flex; gap: 8px; }
+.cta { display: flex; justify-content: center; gap: 12px; margin-top: 28px; }
+.meta { margin-top: 26px; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; color: var(--fg-3); font-size: 13.5px; }
+.meta span + span::before { content: "·"; margin-right: 18px; color: var(--line-2); }
 
-  /* The startup race, in a panel with opensec.in's corner marks. */
-  .panel { position: relative; border: 1px solid var(--line); background: rgba(8, 8, 8, 0.8); }
-  .panel .corner { position: absolute; width: 12px; height: 12px; border-color: var(--accent); border-style: solid; pointer-events: none; }
-  .panel .tl { top: -1px; left: -1px; border-width: 1px 0 0 1px; }
-  .panel .tr { top: -1px; right: -1px; border-width: 1px 1px 0 0; }
-  .panel .bl { bottom: -1px; left: -1px; border-width: 0 0 1px 1px; }
-  .panel .br { bottom: -1px; right: -1px; border-width: 0 1px 1px 0; }
-  .race { padding: 22px 22px 18px; }
-  .race-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 26px; }
-  .replay { border: 1px solid var(--line); background: transparent; color: var(--soft); border-radius: 2px; padding: 7px 11px; font: 400 11px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
-  .replay:hover { border-color: var(--accent); color: var(--accent); }
-  .lane { padding: 14px 0; }
-  .lane + .lane { border-top: 1px dashed var(--line-soft); }
-  .lane .row1 { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
-  .lane.bolt .row1 { color: var(--text); }
-  .lane .ms { font: 400 22px/1 var(--pixel); color: var(--dim); font-variant-numeric: tabular-nums; }
-  .lane.bolt .ms { color: var(--accent); }
-  .lane .ms small { font: 400 11px var(--mono); margin-left: 3px; }
-  .track { position: relative; height: 8px; background: var(--bar-2); overflow: hidden; }
-  .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--bar); }
-  .lane.bolt .fill { background: var(--accent); box-shadow: 0 0 18px rgba(186, 252, 107, 0.45); }
-  .race-foot { margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--line-soft); display: flex; justify-content: space-between; gap: 12px; }
+/* Terminal window */
+.term { --fs: 14px; container-type: inline-size; margin: 64px auto 0; max-width: 916px; text-align: left; }
+.win { border-radius: 14px; background: var(--t-bg); border: 1px solid rgba(241, 243, 239, .1); box-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 50px 120px -50px rgba(0, 0, 0, 1), 0 0 0 6px rgba(241, 243, 239, .02); overflow: hidden; }
+.chrome { position: relative; display: flex; align-items: center; height: 40px; padding: 0 14px; border-bottom: 1px solid rgba(241, 243, 239, .07); background: #0e0f0f; }
+.lights { display: flex; gap: 8px; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+.lights i:nth-child(2) { background: #febc2e; }
+.lights i:nth-child(3) { background: #28c840; }
+.title { position: absolute; left: 0; right: 0; text-align: center; pointer-events: none; font: 400 12px/1 var(--mono); color: var(--fg-3); }
+.chips { margin-left: auto; display: flex; gap: 8px; align-items: center; position: relative; }
+.chip { font: 400 11px/1 var(--mono); letter-spacing: .02em; color: var(--fg-3); border: 1px solid rgba(241, 243, 239, .1); border-radius: 999px; padding: 5px 9px; }
+.chip.speed { color: #0a0a0a; background: var(--accent); border-color: transparent; opacity: 0; transition: opacity .2s; }
+.chip.speed.on { opacity: 1; }
+.screen { --cw: min(var(--fs), calc((100cqw - 36px) / 62.4)); font: 400 var(--cw)/1.43 var(--mono); color: var(--t-fg); padding: calc(var(--cw) * 1.1) calc(var(--cw) * 1.3) calc(var(--cw) * 1.3); font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+.screen .r { height: 1.43em; white-space: pre; overflow: hidden; }
+.screen span, .screen i { display: inline-block; height: 1.43em; vertical-align: top; white-space: pre; }
+.screen i { font-style: normal; overflow: hidden; text-align: center; background-repeat: no-repeat; }
+.screen i.hl { background-image: linear-gradient(currentColor, currentColor); background-position: 0 50%; background-size: 100% max(1px, .07em); }
+.screen i.bf { background-image: linear-gradient(currentColor, currentColor); }
+.screen i.bu { background-image: linear-gradient(currentColor 50%, transparent 50%); }
+.screen i.bl { background-image: linear-gradient(transparent 50%, currentColor 50%); }
+.screen i.lc { background-image: linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor); background-position: 35% 0, 100% 55%; background-size: max(1px, .07em) 56%, 65% max(1px, .07em); }
+.screen i.rc::before { content: ""; display: block; height: 100%; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M12.6 5.2A5.3 5.3 0 1 0 13.3 9' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M13.6 2.2v3.6H10' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 96% auto no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M12.6 5.2A5.3 5.3 0 1 0 13.3 9' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3Cpath d='M13.6 2.2v3.6H10' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 96% auto no-repeat; }
+.progress { height: 2px; background: rgba(241, 243, 239, .05); }
+.progress i { display: block; height: 100%; width: 0; background: rgba(241, 243, 239, .45); transform-origin: left; }
+.under { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px; padding-inline: 4px; }
+.under p { font: 400 12px/1.6 var(--mono); color: var(--fg-3); text-align: left; }
+.play { flex: none; display: inline-flex; align-items: center; gap: 8px; appearance: none; border: 1px solid var(--line-2); background: transparent; color: var(--fg-2); height: 30px; padding: 0 12px; border-radius: 999px; font: 400 12px/1 var(--mono); cursor: pointer; }
+.play:hover { color: var(--fg); border-color: rgba(241, 243, 239, .26); }
+.play svg { width: 10px; height: 10px; fill: currentColor; }
+.play .i-play, .play[aria-pressed="true"] .i-pause { display: block; }
+.play .i-pause, .play[aria-pressed="true"] .i-play { display: none; }
+/*tui:css*/
+.c0{color:#e48a7a;background:#4f8eb3;}
+.c1{color:#e48a7a;}
+.c2{color:#7e888e;}
+.c3{color:#4f8eb3;}
+.c4{color:#eab65d;}
+.c5{color:#9da5a9;}
+.c6{color:#cd9a22;}
+.c7{color:#5489a4;}
+.c8{color:var(--t-bg);background:var(--t-fg);}
+.c9{background:#213b49;}
+.c10{color:#dee0e1;background:#213b49;}
+.c11{color:#96a0a4;font-style:italic;}
+.c12{background:#34383a;}
+.c13{color:#dee0e1;background:#34383a;font-weight:500;}
+.c14{color:#9da5a9;background:#34383a;}
+.c15{color:#a798d7;background:#34383a;}
+.c16{background:#254131;}
+.c17{color:#dee0e1;background:#254131;font-weight:500;}
+.c18{color:#9da5a9;background:#254131;}
+.c19{color:#7e888e;background:#254131;}
+.c20{color:#a798d7;background:#254131;}
+.c21{color:#cd9a22;background:#34383a;}
+.c22{color:#cd9a22;background:#254131;}
+.c23{background:#5b282a;}
+.c24{color:#dee0e1;background:#5b282a;font-weight:500;}
+.c25{color:#9da5a9;background:#5b282a;}
+.c26{color:#7e888e;background:#5b282a;}
+.c27{color:#9da5a9;background:#34383a;font-weight:500;}
+.c28{color:#68b78d;background:#254131;}
+.c29{color:#7e888e;background:#34383a;}
+.c30{color:#a798d7;}
+.c31{font-weight:500;}
+/*/tui:css*/
 
-  /* Strip under the hero */
-  .strip { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 18px 48px; flex-wrap: wrap; }
-  .strip .plats { display: flex; gap: 22px; flex-wrap: wrap; }
-  .strip .plats span + span::before { content: "+"; margin-right: 22px; color: var(--dim); }
+/* Stats */
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+.stat { padding: 36px 32px 34px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.num { display: flex; align-items: baseline; gap: 10px; font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.num small { font: 400 13px/1 var(--mono); letter-spacing: 0; color: var(--fg-3); }
+.stat p { margin-top: 16px; color: var(--fg-2); font-size: 15px; line-height: 1.5; max-width: 19em; }
+.stat p em { font-style: normal; color: var(--fg-3); }
+.foot-note { margin-top: 22px; max-width: 70em; }
 
-  /* Sections */
-  section { padding: 104px 48px; }
-  .sec-head { margin-bottom: 48px; }
-  h2 { margin: 16px 0 0; font-size: clamp(2.1rem, 4vw, 2.85rem); line-height: 1.09; letter-spacing: -0.055em; font-weight: 500; }
-  h2 .muted { color: var(--muted); }
-  h2 .pix { font-family: var(--pixel); font-weight: 400; color: var(--accent); letter-spacing: -0.02em; font-size: 0.92em; }
+.bezel { border-radius: 18px; padding: 10px; background: linear-gradient(rgba(241, 243, 239, .045), rgba(241, 243, 239, .02)); border: 1px solid var(--line); }
+.bezel > * { border-radius: 10px; overflow: hidden; }
+.video { margin-top: 72px; display: grid; grid-template-columns: 1fr 2fr; gap: 48px; align-items: center; }
+.video h3, .card h3, .panel h3 { font-size: 22px; font-weight: 500; letter-spacing: -.02em; line-height: 1.25; }
+.video p { margin-top: 12px; color: var(--fg-2); }
+.video video { width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; }
 
-  /* Video */
-  .video { padding: 10px; }
-  .video video { width: 100%; aspect-ratio: 16 / 9; background: #000; }
-  .video-foot { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); margin-top: 10px; }
-  .video-foot div { padding: 16px 16px 6px; }
-  .video-foot div + div { border-left: 1px solid var(--line-soft); }
-  .video-foot b { display: block; margin-top: 8px; font: 400 26px/1 var(--pixel); color: var(--accent); font-weight: 400; }
-  .video-foot span.what { display: block; margin-top: 6px; font-size: 13px; color: var(--soft); }
+/* Models */
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: start; }
+.panel { border: 1px solid var(--line); border-radius: 14px; background: var(--soft); padding: 28px; }
+.providers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.providers li { list-style: none; font-size: 14px; color: var(--fg-2); padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: rgba(5, 5, 5, .5); }
+.providers { padding: 0; margin: 0; }
+.lines { margin: 22px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.lines div { display: flex; gap: 16px; align-items: baseline; font-size: 14px; color: var(--fg-2); }
+.lines code { flex: none; width: 13.5em; color: var(--fg); font-size: 13px; }
+.points { list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 0; border-top: 1px solid var(--line); max-width: 30em; }
+.points li { padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--fg-2); font-size: 15px; display: flex; gap: 12px; }
+.points li::before { content: ""; flex: none; width: 4px; height: 4px; margin-top: .7em; border-radius: 50%; background: var(--fg-3); }
 
-  /* Benchmarks */
-  .plat-tabs { display: flex; gap: 1px; background: var(--line); border: 1px solid var(--line); width: fit-content; margin-bottom: 28px; }
-  .plat-tabs button { border: 0; background: var(--canvas); color: var(--muted); font: 400 11px var(--mono); letter-spacing: 0.09em; text-transform: uppercase; padding: 12px 18px; cursor: pointer; }
-  .plat-tabs button:hover { color: var(--text); }
-  .plat-tabs button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); }
-  .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
-  .metric { padding: 26px 26px 24px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0; }
-  .metric .name { margin: 10px 0 18px; font-size: 16px; font-weight: 500; letter-spacing: -0.02em; min-height: 2.6em; }
-  .metric .x { font: 400 clamp(46px, 5vw, 64px)/0.9 var(--pixel); color: var(--accent); letter-spacing: -0.03em; }
-  .metric .x small { font: 400 12px var(--mono); color: var(--text); letter-spacing: 0.04em; margin-left: 6px; }
-  .metric .vs { margin: 10px 0 22px; font: 400 12px/1.5 var(--mono); color: var(--muted); }
-  .bars { display: grid; gap: 11px; }
-  .bar .l { display: flex; justify-content: space-between; font: 400 11.5px var(--mono); color: var(--muted); margin-bottom: 5px; }
-  .bar.bolt .l { color: var(--text); }
-  .bar .t { height: 5px; background: var(--bar-2); }
-  .bar .t i { display: block; height: 100%; background: var(--bar); width: 0; transition: width .9s var(--ease); }
-  .bar.bolt .t i { background: var(--accent); }
-  .bench-foot { margin-top: 26px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-  .bench-foot p { margin: 0; color: var(--muted); font-size: 13px; max-width: 46em; }
+/* Snippet window (static terminal rows) */
+.snip .screen { padding-block: calc(var(--cw) * .9); }
+.snip.term { margin: 0; max-width: none; --fs: 99px; }
 
-  /* Why: problem, then what Pi-Bolt does */
-  .why { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); }
-  .why article { padding: 30px 30px 10px 0; }
-  .why article + article { padding-left: 30px; border-left: 1px solid var(--line); }
-  .why h3 { margin: 14px 0 12px; font-size: 21px; line-height: 1.2; letter-spacing: -0.035em; font-weight: 500; }
-  .why p { margin: 0 0 14px; color: var(--soft); font-size: 14.5px; line-height: 1.65; }
-  .why p.fix { color: var(--text); }
-  .why p.fix::before { content: "→ "; color: var(--accent); }
+/* Cards */
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.cards > *, .duo > *, .split > *, .head > *, .faq > * { min-width: 0; }
+.card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--soft); padding: 24px; min-height: 260px; }
+.card .k { font: 400 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.card h3 { margin-top: 18px; font-size: 18px; }
+.card h3 a { text-decoration: none; }
+.card h3 a:hover { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--line-2); }
+.card p { margin-top: 10px; color: var(--fg-2); font-size: 15px; line-height: 1.55; }
+.card .run { margin-top: auto; padding-top: 22px; }
+.run code { display: block; font-size: 12px; line-height: 1.55; color: var(--fg-2); background: rgba(5, 5, 5, .6); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; overflow-wrap: anywhere; }
+.run code::-webkit-scrollbar { display: none; }
 
-  /* Extensions */
-  .ext { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
-  .ext article { padding: 26px; display: flex; flex-direction: column; }
-  .ext h3 { margin: 14px 0 10px; font-size: 19px; letter-spacing: -0.03em; font-weight: 500; }
-  .ext h3 a { color: var(--text); text-decoration: none; }
-  .ext h3 a:hover { color: var(--accent); }
-  .ext p { margin: 0 0 20px; color: var(--soft); font-size: 14.5px; flex: 1; }
-  .ext pre { margin: 0; padding: 12px 14px; border: 1px solid var(--line); background: var(--canvas); overflow-x: auto; font-size: 12.5px; color: var(--text); scrollbar-width: none; }
+/* Editors */
+.duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.panel .k { font: 400 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.panel h3 { margin-top: 16px; }
+.panel p { margin-top: 10px; color: var(--fg-2); font-size: 15px; }
+pre.code { margin: 22px 0 0; padding: 16px 18px; border-radius: 10px; background: #0a0b0b; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.7; color: var(--fg-2); overflow-x: auto; }
+pre.code .s { color: #a8d38b; }
+pre.code .p { color: var(--fg-3); }
+.panel .link { margin-top: 18px; font-size: 15px; }
+.also { margin-top: 22px; color: var(--fg-3); font-size: 14px; }
+.also a { color: var(--fg-2); text-underline-offset: 3px; text-decoration-color: var(--line-2); }
 
-  /* FAQ */
-  .faq { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 56px; }
-  .faq .side p { margin: 22px 0 0; }
-  .qs { border-top: 1px solid var(--line); }
-  details { border-bottom: 1px solid var(--line); }
-  summary { list-style: none; display: grid; grid-template-columns: 1fr 34px; gap: 18px; align-items: center; padding: 22px 0; cursor: pointer; }
-  summary::-webkit-details-marker { display: none; }
-  summary .q { display: block; margin-top: 8px; font-size: 19px; font-weight: 500; letter-spacing: -0.02em; color: #fff; }
-  summary .plus { width: 34px; height: 34px; border: 1px solid var(--line); display: grid; place-items: center; color: var(--soft); font: 300 18px var(--mono); transition: border-color .18s, color .18s; }
-  summary .plus i { font-style: normal; transition: transform .32s var(--ease); }
-  summary:hover .plus { border-color: var(--soft); }
-  details[open] summary .plus { border-color: var(--accent); color: var(--accent); }
-  details[open] summary .plus i { transform: rotate(45deg); }
-  summary .index { text-transform: uppercase; }
-  details .a { padding: 0 52px 24px 0; color: var(--soft); font-size: 15px; line-height: 1.7; }
-  details .a p { margin: 0 0 10px; }
-  details .a code { color: var(--text); font-size: 0.9em; }
+/* Desktop */
+.shot { margin-top: 8px; }
+.shot img { width: 100%; height: auto; aspect-ratio: 1280 / 800; background: #111; }
 
-  /* Closing */
-  .closing { text-align: center; padding: 120px 48px; background: radial-gradient(600px 300px at 50% 60%, rgba(186, 252, 107, 0.07), transparent 70%); }
-  .closing h2 { font-size: clamp(2.4rem, 5vw, 3.9rem); margin: 18px 0 34px; }
-  .closing .row { display: flex; justify-content: center; flex-wrap: wrap; gap: 16px; align-items: center; }
-  .closing .install { margin: 0 auto 26px; text-align: left; }
-  .closing .micro { margin-top: 22px; }
+/* FAQ */
+.faq { display: grid; grid-template-columns: 1fr 1.5fr; gap: 64px; }
+.faq dl { margin: 0; border-top: 1px solid var(--line); }
+details { border-bottom: 1px solid var(--line); }
+summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px 0; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; flex: none; width: 11px; height: 11px; background: linear-gradient(var(--fg-3), var(--fg-3)) 5px 0 / 1px 11px no-repeat, linear-gradient(var(--fg-3), var(--fg-3)) 0 5px / 11px 1px no-repeat; transition: transform .2s; }
+details[open] summary::after { transform: rotate(45deg); }
+details p { padding: 0 48px 24px 0; color: var(--fg-2); }
+details code, .lede code, .stat code, .panel p code, .card p code { font-size: .88em; color: var(--fg); background: var(--soft-2); border-radius: 5px; padding: 1px 5px; }
 
-  /* Footer */
-  footer { padding: 0; }
-  .foot-top { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); }
-  .foot-top > div { padding: 40px 32px 44px; }
-  .foot-top > div + div { border-left: 1px solid var(--line-soft); }
-  .foot-top .about p { margin: 18px 0 0; color: var(--soft); font-size: 14px; max-width: 24em; }
-  .foot-top h4 { margin: 0 0 18px; }
-  .foot-top ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-  .foot-top li a { color: var(--soft); text-decoration: none; font-size: 14px; }
-  .foot-top li a:hover { color: var(--accent); }
-  .foot-bottom { display: flex; justify-content: space-between; gap: 18px; flex-wrap: wrap; padding: 20px 32px; color: var(--muted); font-size: 12.5px; }
-  .foot-bottom a { color: var(--soft); text-decoration: none; }
-  .foot-bottom a:hover { color: var(--accent); }
-  .wordmark { overflow: hidden; padding: 6px 0 0; user-select: none; }
-  .wordmark div { font: 600 clamp(88px, 19vw, 260px)/0.82 var(--sans); letter-spacing: -0.07em; color: transparent; -webkit-text-stroke: 1px rgba(186, 252, 107, 0.32); white-space: nowrap; text-align: center; transform: translateY(14%); }
+/* Closing call */
+.close { text-align: center; padding-block: 128px; overflow: hidden; }
+.close .h2 { font-size: 56px; }
+.close .install { margin-top: 40px; }
 
-  /* Reveal on scroll */
-  .reveal { opacity: 0; transform: translateY(12px); transition: opacity .5s var(--ease), transform .5s var(--ease); }
-  .reveal.on { opacity: 1; transform: none; }
+/* Footer */
+footer { border-top: 1px solid var(--line); }
+.foot { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 40px; padding-block: 64px 48px; }
+.foot p { margin-top: 14px; color: var(--fg-3); font-size: 14px; max-width: 22em; }
+.foot h4 { margin: 0 0 16px; font: 400 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--fg-3); }
+.foot ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.foot ul a { color: var(--fg-2); text-decoration: none; font-size: 14px; }
+.foot ul a:hover { color: var(--fg); }
+.legal { display: flex; justify-content: space-between; gap: 16px; padding-block: 22px 28px; border-top: 1px solid var(--line); color: var(--fg-3); font-size: 13px; }
+.legal a { color: var(--fg-3); text-decoration: none; }
+.legal a:hover { color: var(--fg-2); }
 
-  @media (max-width: 1000px) {
-    nav.top { display: none; }
-    .actions { margin-left: auto; }
-    .hero { grid-template-columns: minmax(0, 1fr); padding: 64px 32px 72px; gap: 44px; }
-    .faq { grid-template-columns: minmax(0, 1fr); }
-    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .why, .ext { grid-template-columns: minmax(0, 1fr); }
-    .why article, .why article + article { padding: 28px 0 10px; border-left: 0; }
-    .why article + article { border-top: 1px solid var(--line); }
-    .foot-top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .foot-top > div:nth-child(3) { border-left: 0; }
-    .foot-top > div:nth-child(n+3) { border-top: 1px solid var(--line-soft); }
-    section, .strip, .closing { padding-left: 32px; padding-right: 32px; }
-    .video-foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .video-foot div:nth-child(3) { border-left: 0; }
-  }
-  @media (max-width: 640px) {
-    header.site .in { padding: 0 16px; height: 64px; }
-    .actions .ghost { display: none; }
-    .hero { padding: 48px 16px 56px; }
-    section, .strip, .closing { padding-left: 16px; padding-right: 16px; }
-    section { padding-top: 72px; padding-bottom: 72px; }
-    .metrics { grid-template-columns: minmax(0, 1fr); }
-    .plat-tabs { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
-    .install .tabs { display: grid; grid-template-columns: 1.4fr 1fr 1fr; }
-    .install .tabs button { padding: 10px 8px; line-height: 1.3; }
-    .install .tabs button:last-child { border-right: 0; }
-    .install .apk i { min-width: 60px; }
-    .foot-top { grid-template-columns: minmax(0, 1fr); }
-    .foot-top > div + div { border-left: 0; border-top: 1px solid var(--line-soft); }
-    .foot-bottom { padding: 18px 16px; }
-    .video { padding: 6px; }
-    details .a { padding-right: 0; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    html { scroll-behavior: auto; }
-    .reveal { opacity: 1; transform: none; transition: none; }
-    .bar .t i { transition: none; }
-  }
+@media (max-width: 1080px) {
+  :root { --pad: 40px; }
+  .nav { display: none; }
+  .cards { grid-template-columns: 1fr 1fr; }
+  .video { grid-template-columns: 1fr; gap: 24px; }
+}
+@media (max-width: 820px) {
+  :root { --pad: 24px; }
+  .wrap { border-inline: 0; }
+  .sec::before, .sec::after { display: none; }
+  .sec { padding-block: 80px; }
+  h1 { font-size: 46px; letter-spacing: -.04em; }
+  .hero { padding-top: 64px; padding-bottom: 64px; }
+  .sub { font-size: 16.5px; }
+  .h2, .close .h2 { font-size: 36px; }
+  .head, .split, .faq, .duo { grid-template-columns: 1fr; gap: 28px; }
+  .head .lede { justify-self: start; }
+  .head { margin-bottom: 40px; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .stat { padding: 26px 20px; }
+  .num { font-size: 44px; }
+  .foot { grid-template-columns: 1fr 1fr; }
+  .foot > div:first-child { grid-column: 1 / -1; }
+  .term { margin-top: 52px; }
+  .under { flex-direction: column; align-items: flex-start; }
+  .top .end .ghost { display: none; }
+  .chips .chip:not(.speed) { display: none; }
+  .title { display: none; }
+}
+@media (max-width: 520px) {
+  .cards { grid-template-columns: 1fr; }
+  .card { min-height: 0; }
+  .stats { grid-template-columns: 1fr; }
+  .cta { flex-direction: column; align-items: stretch; max-width: 340px; margin-inline: auto; }
+  .tabs button { padding-inline: 8px; font-size: 12.5px; }
+  .meta { gap: 4px 12px; }
+  .meta span + span::before { margin-right: 12px; }
+  .legal { flex-direction: column; }
+  .lines code { width: auto; }
+  .lines div { flex-direction: column; gap: 2px; }
+  .cmd code { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+  details p { padding-right: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
 </style>
 </head>
 <body>
-<header class="site">
-  <div class="in">
-    <a class="brand" href="./"><img src="logo.svg" alt=""><span>Pi-<b>Bolt</b></span></a>
-    <nav class="top" aria-label="Main">
-      <a href="#video">Video</a>
-      <a href="#benchmarks">Benchmarks</a>
-      <a href="#why">How it works</a>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="./" aria-label="Pi-Bolt home"><img src="logo.svg" alt="" width="26" height="26">Pi-Bolt</a>
+    <nav class="nav" aria-label="Main">
+      <a href="#benchmarks">Speed</a>
+      <a href="#models">Models</a>
       <a href="#extensions">Extensions</a>
-      <a href="#faq">FAQ</a>
+      <a href="#editors">Editors</a>
+      <a href="#desktop">Desktop</a>
       <a href="docs/">Docs</a>
     </nav>
-    <div class="actions">
-      <a class="btn ghost small" href="https://github.com/opensec-git/Pi-Bolt"><span>GitHub</span><i aria-hidden="true">↗</i></a>
-      <a class="btn primary small" href="#install"><span>Install</span><i aria-hidden="true">↓</i></a>
+    <div class="end">
+      <a class="btn ghost small" href="https://github.com/opensec-git/Pi-Bolt">GitHub <i aria-hidden="true">↗</i></a>
+      <a class="btn primary small" href="#install" data-install-link>Install</a>
     </div>
   </div>
 </header>
 
-<main class="frame">
-  <div class="hero">
-    <div>
-      <span class="micro accent bracket">Pi-Bolt 1.0.0 · Pi 1.4.0</span>
-      <h1>The Pi coding agent,<br>compiled to <span class="pix" id="scramble" data-text="native code.">native code.</span></h1>
-      <p class="lede-1">Same Pi. Same extensions. Same config.</p>
-      <div class="install" id="install">
-        <div class="tabs" role="tablist" aria-label="Your system">
-          <button type="button" role="tab" aria-selected="true" data-os="sh">Linux · macOS · Termux</button>
-          <button type="button" role="tab" aria-selected="false" data-os="ps">Windows</button>
-          <button type="button" role="tab" aria-selected="false" data-os="apk">Android app</button>
-        </div>
-        <div class="cmd">
-          <code id="cmd">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
-          <button class="copy" type="button" data-copy="cmd" aria-label="Copy the install command">Copy</button>
-        </div>
-        <a class="apk" href="android" hidden><span><b>Download the Android app</b><small class="apk-meta">APK · Pi-Bolt on your phone</small></span><i aria-hidden="true">↓</i></a>
-        <div class="apk-inapp" role="status" hidden>
-          <p>This app's built-in browser can't download files. Open this page in Chrome (or your browser) to get the APK.</p>
-          <p class="inapp-actions"><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android"><span>Open in browser</span></a>
-            <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
-        </div>
-      </div>
-      <div class="hero-links">
-        <a class="btn primary" href="docs/quickstart.html"><span>Get started</span><i aria-hidden="true">→</i></a>
-        <a class="link" href="#video">Watch it race Pi on Node <span aria-hidden="true">→</span></a>
-      </div>
-    </div>
+<main id="main">
+<div class="wrap">
 
-    <div class="panel race" aria-labelledby="race-title">
-      <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-      <div class="race-head">
-        <span class="micro" id="race-title">// Launch to prompt</span>
-        <button class="replay" type="button" id="replay">Run again</button>
-      </div>
-      <div class="lane bolt" data-ms="41"><div class="row1"><span>Pi-Bolt</span><span class="ms" data-v="41">0<small>ms</small></span></div><div class="track"><span class="fill"></span></div></div>
-      <div class="lane" data-ms="366"><div class="row1"><span>Pi on Bun 1.4.4</span><span class="ms" data-v="366">0<small>ms</small></span></div><div class="track"><span class="fill"></span></div></div>
-      <div class="lane" data-ms="423"><div class="row1"><span>Pi on Node 24</span><span class="ms" data-v="423">0<small>ms</small></span></div><div class="track"><span class="fill"></span></div></div>
-      <div class="race-foot"><span class="micro">Linux x86-64</span></div>
-    </div>
-  </div>
+  <section class="hero in" aria-labelledby="hero-title">
+    <div class="dots" aria-hidden="true"></div>
+    <a class="pill" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><b aria-hidden="true"></b>Pi-Bolt 1.4.9, built on Pi 1.10.0 <i aria-hidden="true">→</i></a>
+    <h1 id="hero-title">The Pi coding agent, compiled to native code.</h1>
+    <p class="sub">One executable for Linux, macOS, Windows and Android. Same Pi, same extensions, same config.</p>
 
-  <div class="rule"></div>
-  <div class="strip">
-    <span class="micro">Runs on</span>
-    <div class="plats micro"><span>Linux x86-64</span><span>Linux ARM64</span><span>macOS Apple silicon</span><span>Windows x64</span><span>Android (Termux)</span></div>
-  </div>
-
-  <div class="rule"></div>
-  <section id="video" aria-labelledby="video-title">
-    <div class="sec-head">
-      <div>
-        <span class="index">// 01</span> <span class="micro">Side by side</span>
-        <h2 id="video-title">Pi on Node vs Pi-Bolt.<br><span class="muted">Side by side.</span></h2>
-      </div>
-    </div>
-    <div class="panel video reveal">
-      <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-      <video controls preload="none" playsinline poster="video-poster.jpg" src="pi-bolt.mp4" aria-label="Pi-Bolt and Pi on Node 24 side by side, 2 minutes 11 seconds"></video>
-      <div class="video-foot">
-        <div><span class="micro">Ready to type</span><b>6×</b><span class="what">sooner: 133 ms, not 840 ms</span></div>
-        <div><span class="micro">Building a game</span><b>3×</b><span class="what">less CPU and memory</span></div>
-        <div><span class="micro">Streaming into tmux</span><b>4×</b><span class="what">less CPU</span></div>
-        <div><span class="micro">Every platform</span><b>4/4</b><span class="what">Linux, ARM64, macOS, Windows</span></div>
-      </div>
-    </div>
-  </section>
-
-  <div class="rule"></div>
-  <section id="benchmarks" aria-labelledby="bench-title">
-    <div class="sec-head">
-      <div>
-        <span class="index">// 02</span> <span class="micro">Benchmarks</span>
-        <h2 id="bench-title">Faster where you feel it.<br><span class="muted">On every platform.</span></h2>
-      </div>
-    </div>
-    <div class="plat-tabs" role="group" aria-label="Platform">
-      <button type="button" data-platform="lx" aria-pressed="true">Linux x86-64</button>
-      <button type="button" data-platform="la" aria-pressed="false">Linux ARM64</button>
-      <button type="button" data-platform="mac" aria-pressed="false">macOS</button>
-      <button type="button" data-platform="win" aria-pressed="false">Windows</button>
-    </div>
-    <div class="metrics" id="metrics"></div>
-    <div class="bench-foot">
-      <span></span>
-      <a class="link" href="https://github.com/opensec-git/Pi-Bolt/tree/pi-bolt/bench/results/2026-10-23-stock-bun-1.0.0">Method and raw data <span aria-hidden="true">↗</span></a>
-    </div>
-  </section>
-
-  <div class="rule"></div>
-  <section id="why" aria-labelledby="why-title">
-    <div class="sec-head">
-      <div>
-        <span class="index">// 03</span> <span class="micro">How it works</span>
-        <h2 id="why-title">Same output.<br><span class="muted">Far less work.</span></h2>
-      </div>
-    </div>
-    <div class="why">
-      <article class="reveal">
-        <span class="index">// 01</span> <span class="micro">Streaming</span>
-        <h3>Redraws only what changed</h3>
-        <p class="fix">Stock Pi re-renders the whole answer on every chunk. Pi-Bolt redoes only the last block.</p>
-      </article>
-      <article class="reveal">
-        <span class="index">// 02</span> <span class="micro">Large files and long sessions</span>
-        <h3>Never starts over</h3>
-        <p class="fix">Stock Pi re-parses the whole file and conversation every time. Pi-Bolt adds only what's new.</p>
-      </article>
-      <article class="reveal">
-        <span class="index">// 03</span> <span class="micro">Start-up</span>
-        <h3>Compiled ahead of time</h3>
-        <p class="fix">Every function is machine code before you run it. One executable, no Node.js or Bun.</p>
-      </article>
-    </div>
-  </section>
-
-  <div class="rule"></div>
-  <section id="extensions" aria-labelledby="ext-title">
-    <div class="sec-head">
-      <div>
-        <span class="index">// 04</span> <span class="micro">Extensions</span>
-        <h2 id="ext-title">Your extensions work.<br><span class="muted">Ours are built for it.</span></h2>
-      </div>
-    </div>
-    <div class="ext">
-      <article class="panel reveal">
-        <span class="micro accent">Subagents</span>
-        <h3><a href="https://www.npmjs.com/package/opensec-pi-subagents">opensec-pi-subagents</a></h3>
-        <p>Specialized agents in separate sessions, parallel workflows and scheduled jobs.</p>
-        <pre><code>pi-bolt install npm:opensec-pi-subagents</code></pre>
-      </article>
-      <article class="panel reveal">
-        <span class="micro accent">Todo</span>
-        <h3><a href="https://www.npmjs.com/package/opensec-pi-todo">opensec-pi-todo</a></h3>
-        <p>A todo list for the model, shown as a live panel above the editor.</p>
-        <pre><code>pi-bolt install npm:opensec-pi-todo</code></pre>
-      </article>
-      <article class="panel reveal">
-        <span class="micro accent">Search</span>
-        <h3><a href="https://www.npmjs.com/package/opensec-pi-fff">opensec-pi-fff</a></h3>
-        <p>pi-fff's fast fuzzy find, grep and <code>@</code>-mentions, at full speed on the default build.</p>
-        <pre><code>pi-bolt install npm:opensec-pi-fff</code></pre>
-      </article>
-    </div>
-  </section>
-
-  <div class="rule"></div>
-  <section id="faq" aria-labelledby="faq-title">
-    <div class="faq">
-      <div class="side">
-        <span class="micro">The details</span>
-        <h2 id="faq-title">A few <span class="pix">questions.</span></h2>
-        <p><a class="link" href="docs/faq.html">All questions <span aria-hidden="true">→</span></a></p>
-      </div>
-      <div class="qs">
-        <details>
-          <summary><span><span class="index">// 01 Extensions</span><span class="q">Do my extensions work?</span></span><span class="plus" aria-hidden="true"><i>+</i></span></summary>
-          <div class="a"><p>Yes, unchanged. Pi's own code is compiled to machine code; an extension loaded at run time is interpreted, which light
-            extensions don't notice. For heavy ones, <code>pi-bolt compile</code> compiles them into your build, or install the JIT build.</p></div>
-        </details>
-        <details>
-          <summary><span><span class="index">// 02 Pi</span><span class="q">Does it replace Pi?</span></span><span class="plus" aria-hidden="true"><i>+</i></span></summary>
-          <div class="a"><p>No. It installs next to Pi as <code>pi-bolt</code> and uses your configuration in <code>~/.pi/agent</code> as it is,
-            so both can stay installed and you can switch back anytime.</p></div>
-        </details>
-        <details>
-          <summary><span><span class="index">// 03 Platforms</span><span class="q">Where does it run?</span></span><span class="plus" aria-hidden="true"><i>+</i></span></summary>
-          <div class="a"><p>Linux x86-64 and ARM64 with glibc 2.17 or later, macOS 13 or later on Apple silicon, Windows 10 (1809) or 11 on x64,
-            and Android 7 or later in Termux. Windows on ARM runs the x64 build.</p></div>
-        </details>
-        <details>
-          <summary><span><span class="index">// 04 Updates</span><span class="q">How do I update, or go back?</span></span><span class="plus" aria-hidden="true"><i>+</i></span></summary>
-          <div class="a"><p><code>pi-bolt update</code> installs the latest release, and <code>pi-bolt update --rollback</code> puts back the build
-            it replaced. Every release is signed, and the installer and the updater check the signature before installing anything.</p></div>
-        </details>
-      </div>
-    </div>
-  </section>
-
-  <div class="rule"></div>
-  <div class="closing">
-    <span class="micro accent">The same Pi</span>
-    <h2>Less waiting.<br>More <span class="pix">building.</span></h2>
-    <div class="install">
+    <div class="install" id="install">
       <div class="tabs" role="tablist" aria-label="Your system">
         <button type="button" role="tab" aria-selected="true" data-os="sh">Linux · macOS · Termux</button>
-        <button type="button" role="tab" aria-selected="false" data-os="ps">Windows</button>
-        <button type="button" role="tab" aria-selected="false" data-os="apk">Android app</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="ps">Windows</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="apk">Android app</button>
       </div>
       <div class="cmd">
-        <code id="cmd2">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
-        <button class="copy" type="button" data-copy="cmd2" aria-label="Copy the install command">Copy</button>
+        <code id="cmd">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
+        <button class="copy" type="button" data-copy="cmd" aria-label="Copy the install command">Copy</button>
       </div>
       <a class="apk" href="android" hidden><span><b>Download the Android app</b><small class="apk-meta">APK · Pi-Bolt on your phone</small></span><i aria-hidden="true">↓</i></a>
       <div class="apk-inapp" role="status" hidden>
         <p>This app's built-in browser can't download files. Open this page in Chrome (or your browser) to get the APK.</p>
-        <p class="inapp-actions"><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android"><span>Open in browser</span></a>
+        <p><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android">Open in browser</a>
           <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
       </div>
     </div>
-    <div class="row">
-      <a class="btn primary" href="https://github.com/opensec-git/Pi-Bolt"><span>Star it on GitHub</span><i aria-hidden="true">↗</i></a>
-      <a class="link" href="docs/">Read the documentation <span aria-hidden="true">→</span></a>
-    </div>
-  </div>
 
-  <div class="rule"></div>
-  <footer>
-    <div class="foot-top">
-      <div class="about">
-        <a class="brand" href="./"><img src="logo.svg" alt=""><span>Pi-<b>Bolt</b></span></a>
-        <p>An independent fork of <a href="https://github.com/earendil-works/pi">Pi</a> by OpenSec.</p>
+    <div class="cta">
+      <a class="btn primary" href="docs/quickstart.html">Get started <i aria-hidden="true">→</i></a>
+      <a class="btn ghost" href="docs/">Read the docs</a>
+    </div>
+    <p class="meta"><span>Linux x86-64 and ARM64</span><span>macOS on Apple silicon</span><span>Windows x64</span><span>Android in Termux</span></p>
+
+    <figure class="term" data-tui data-src="assets/tui.json">
+      <div class="win">
+        <div class="chrome">
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="title" aria-hidden="true">pi-bolt — ~/ms</div>
+          <div class="chips"><span class="chip speed" aria-hidden="true">4× time-lapse</span><span class="chip">Replay</span></div>
+        </div>
+        <div class="screen" aria-hidden="true"><!--tui:poster--><div class="r"></div><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"><span class="c16"> </span><i class="w c16" style="width:1ch">▸</i><span class="c16"> </span><span class="c17">Agent</span><span class="c16">  </span><span class="c18">Check format rounding edge cases</span><span class="c16">                                                              </span></div><div class="r"><span class="c16"> </span><i class="w c28" style="width:1ch">✓</i><span class="c16"> </span><span class="c19">deepseek v4.1 flash</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">twin</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">thinking: low</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><i class="rc c19" style="width:1ch"></i><span class="c19">4</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">4 tool uses</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">9.0k token</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">15.9s</span><span class="c16">                   </span></div><div class="r"><span class="c16"> </span><span class="c19">  </span><i class="lc c19" style="width:1ch"></i><span class="c19">  Done</span><span class="c16">                                                                                              </span></div><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"></div><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"><span class="c16"> </span><i class="w c16" style="width:1ch">▸</i><span class="c16"> </span><span class="c17">Agent</span><span class="c16">  </span><span class="c18">Verify README examples</span><span class="c16">                                                                        </span></div><div class="r"><span class="c16"> </span><i class="w c28" style="width:1ch">✓</i><span class="c16"> </span><span class="c19">deepseek v4.1 flash</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">twin</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">thinking: low</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><i class="rc c19" style="width:1ch"></i><span class="c19">9</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">11 tool uses</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">21.5k token</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">29.6s</span><span class="c16">                 </span></div><div class="r"><span class="c16"> </span><span class="c19">  </span><i class="lc c19" style="width:1ch"></i><span class="c19">  Done</span><span class="c16">                                                                                              </span></div><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"></div><div class="r"> <span class="c11">Thinking...</span></div><div class="r"></div><div class="r"> <span class="c30">- </span><span class="c31">Format rounding edge cases:</span> <span class="c30">format()</span> rounds negative half-way values asymmetrically (<span class="c30">format(-1500)</span> <i class="w" style="width:1ch">→</i></div><div class="r">   <span class="c30">"-1s"</span>, while <span class="c30">format(1500)</span> <i class="w" style="width:1ch">→</i> <span class="c30">"2s"</span>), and <span class="c30">plural()</span> can pick the wrong suffix (<span class="c30">format(-1500, { long:     </span></div><div class="r">   <span class="c30">true })</span> <i class="w" style="width:1ch">→</i> <span class="c30">"-1 seconds"</span>). Existing tests only cover whole-unit negatives.</div><div class="r"> <span class="c30">- </span><span class="c31">Minor format artifacts:</span> values just below a unit boundary can round within the lower unit</div><div class="r">   (<span class="c30">format(3599999)</span> <i class="w" style="width:1ch">→</i> <span class="c30">"60m"</span>), and sub-millisecond/extreme values emit exponent notation (<span class="c30">format(1e-7)</span> <i class="w" style="width:1ch">→</i></div><div class="r">   <span class="c30">"1e-7ms"</span>) that <span class="c30">parse()</span> cannot round-trip. Both match upstream behavior; no changes made.</div><div class="r"> <span class="c30">- </span><span class="c31">README:</span> All 27 runtime examples/claims hold against current <span class="c30">src/index.ts</span>. One minor typo at</div><div class="r">   <span class="c30">README.md:170-171</span>: <span class="c30">parseStrict(str)</span> references undefined <span class="c30">str</span> instead of <span class="c30">s</span>, producing the wrong</div><div class="r">   TypeScript error.</div><div class="r"></div><div class="r"><i class="hl c7" style="width:104ch"></i></div><div class="r"><span class="c8"> </span></div><div class="r"><i class="hl c7" style="width:104ch"></i></div><div class="r"><span class="c2">~/ms (main)</span></div><div class="r"><i class="w c2" style="width:1ch">↑</i><span class="c2">6.4k </span><i class="w c2" style="width:1ch">↓</i><span class="c2">1.7k R115k CH91.0% $0.005 1.9%/1.0M (auto)                                   deepseek-flash </span><i class="w c2" style="width:1ch">•</i><span class="c2"> low</span></div><!--/tui:poster--></div>
+        <div class="progress" aria-hidden="true"><i></i></div>
+      </div>
+      <figcaption class="under">
+        <p>A real session on vercel/ms, recorded in a terminal: Pi-Bolt 1.4.9 on DeepSeek Flash fixes <code>ms('+5m')</code>, adds tests, runs them, then sends two subagents out in parallel. Model waits are time-lapsed. It cost $0.02.</p>
+        <button class="play" type="button" aria-pressed="false" aria-label="Play the session replay"><svg class="i-play" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 .8v8.4L9 5z"/></svg><svg class="i-pause" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1h2.4v8H1.5zM6.1 1h2.4v8H6.1z"/></svg><span>Play</span></button>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="sec in" id="benchmarks" aria-labelledby="speed-title">
+    <div class="head">
+      <div>
+        <p class="label">Speed</p>
+        <h2 class="h2" id="speed-title">Quietly fast.<br><span>Measured, not promised.</span></h2>
+      </div>
+      <p class="lede">Every function is machine code before you run it. Long answers and large tool calls redraw only what changed, so a session stays light from the first prompt to the fortieth.</p>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="num">120×<small>faster</small></div><p>writing a 400 KB file through a tool call: 1.2 s, <em>against 144 s on Node 24</em></p></div>
+      <div class="stat"><div class="num">8×<small>less CPU</small></div><p>while a 60,000-character answer streams: 2.3 s, <em>against 18.6 s</em></p></div>
+      <div class="stat"><div class="num">7.7×<small>less CPU</small></div><p>per prompt, prompts 21 to 40 of a session: 46 ms, <em>against 352 ms</em></p></div>
+      <div class="stat"><div class="num">4.5×<small>less memory</small></div><p>after 40 prompts: 117 MB, <em>against 521 MB</em></p></div>
+      <div class="stat"><div class="num">24<small>ms</small></div><p>until you can type, on an Apple M5, <em>against 151 ms for Pi on Node 24</em></p></div>
+      <div class="stat"><div class="num">11<small>ms</small></div><p>to a ready RPC session for Pi-Bolt 1.4.9 on an Apple M5, <em>as editors and apps start it</em></p></div>
+    </div>
+    <p class="mono-note foot-note">Pi-Bolt 1.0.0 against Pi 1.4.0 as released, same work against the same local model; Linux x86-64 on one CPU unless noted, macOS on an Apple M5. The RPC figure is our median of 10 cold starts of <code>pi-bolt --mode rpc</code> answering <code>get_state</code>, no extensions, December 2026. <a href="docs/benchmarks.html">Method, every platform and raw data</a></p>
+
+    <div class="video" id="video">
+      <div>
+        <h3>Pi on Node and Pi-Bolt, side by side.</h3>
+        <p>The same prompts in two terminals: start-up, a game built from scratch, and a long answer streaming into tmux.</p>
+      </div>
+      <div class="bezel"><video controls preload="none" playsinline poster="video-poster.jpg" src="pi-bolt.mp4" width="1280" height="720" aria-label="Pi-Bolt and Pi on Node 24 side by side, 2 minutes 11 seconds"></video></div>
+    </div>
+  </section>
+
+  <section class="sec in" id="models" aria-labelledby="models-title">
+    <div class="split">
+      <div>
+        <p class="label">Models</p>
+        <h2 class="h2" id="models-title">Any model Pi speaks.<br><span>Your logins carry over.</span></h2>
+        <p class="lede" style="margin-top:24px">Pi-Bolt reads Pi's configuration in <code>~/.pi/agent</code>: providers, API keys, custom models, settings and sessions. Nothing to migrate, and Pi keeps working next to it.</p>
+        <ul class="points">
+          <li>Sign in with <code>/login</code>, or set a provider's API key</li>
+          <li>Switch models and thinking levels mid-session</li>
+          <li>Resume any session Pi started, and the other way round</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <p class="k">Providers in Pi-Bolt 1.4.9</p>
+        <ul class="providers" style="margin-top:18px">
+          <li>Anthropic</li><li>OpenAI</li><li>Google Gemini</li><li>Azure OpenAI</li><li>Amazon Bedrock</li><li>GitHub Copilot</li><li>DeepSeek</li><li>xAI</li><li>Mistral</li><li>Groq</li><li>Cerebras</li><li>OpenRouter</li><li>Vercel AI Gateway</li><li>Fireworks</li><li>Together</li><li>Hugging Face</li><li>NVIDIA</li><li>Moonshot</li><li>Kimi</li><li>MiniMax</li><li>Z.ai</li><li>Xiaomi</li><li>OpenCode</li><li>Baseten</li>
+        </ul>
+        <div class="lines">
+          <div><code>pi-bolt --model sonnet:high</code><span>a model, with a thinking level</span></div>
+          <div><code>/model</code><span>switch in the session</span></div>
+          <div><code>pi-bolt -c</code><span>continue the last session here</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec in" id="subagents" aria-labelledby="sub-title">
+    <div class="head">
+      <div>
+        <p class="label">Subagents</p>
+        <h2 class="h2" id="sub-title">Fan out.<br><span>Watch every agent.</span></h2>
+      </div>
+      <p class="lede">With <code>opensec-pi-subagents</code>, Pi-Bolt runs agents in their own sessions, in parallel, and shows each one live: its model, turns, tool calls and tokens. Press <code>←</code> to step into any of them.</p>
+    </div>
+    <figure class="term snip" style="margin:0">
+      <div class="win">
+        <div class="chrome">
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="title" aria-hidden="true">pi-bolt — ~/ms</div>
+          <div class="chips"><span class="chip">Still from the session above</span></div>
+        </div>
+        <div class="screen" aria-hidden="true"><!--tui:agents--><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"><span class="c16"> </span><i class="w c16" style="width:1ch">▸</i><span class="c16"> </span><span class="c17">Agent</span><span class="c16">  </span><span class="c18">Check format rounding edge cases</span><span class="c16">                                                              </span></div><div class="r"><span class="c16"> </span><i class="w c28" style="width:1ch">✓</i><span class="c16"> </span><span class="c19">deepseek v4.1 flash</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">twin</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">thinking: low</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><i class="rc c19" style="width:1ch"></i><span class="c19">4</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">4 tool uses</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">9.0k token</span><span class="c16"> </span><i class="w c19" style="width:1ch">·</i><span class="c16"> </span><span class="c19">15.9s</span><span class="c16">                   </span></div><div class="r"><span class="c16"> </span><span class="c19">  </span><i class="lc c19" style="width:1ch"></i><span class="c19">  Done</span><span class="c16">                                                                                              </span></div><div class="r"><span class="c16">                                                                                                        </span></div><div class="r"></div><div class="r"><span class="c12">                                                                                                        </span></div><div class="r"><span class="c12"> </span><i class="w c12" style="width:1ch">▸</i><span class="c12"> </span><span class="c13">Agent</span><span class="c12">  </span><span class="c14">Verify README examples</span><span class="c12">                                                                        </span></div><div class="r"><span class="c12"> </span><i class="w c15" style="width:1ch">⠹</i><span class="c12"> </span><span class="c29">deepseek v4.1 flash</span><span class="c12"> </span><i class="w c29" style="width:1ch">·</i><span class="c12"> </span><span class="c29">twin</span><span class="c12"> </span><i class="w c29" style="width:1ch">·</i><span class="c12"> </span><span class="c29">thinking: low</span><span class="c12"> </span><i class="w c29" style="width:1ch">·</i><span class="c12"> </span><i class="rc c29" style="width:1ch"></i><span class="c29">5</span><span class="c12"> </span><i class="w c29" style="width:1ch">·</i><span class="c12"> </span><span class="c29">8 tool uses</span><span class="c12"> </span><i class="w c29" style="width:1ch">·</i><span class="c12"> </span><span class="c29">12.6k token</span><span class="c12">                          </span></div><div class="r"><span class="c12"> </span><span class="c29">  </span><i class="lc c29" style="width:1ch"></i><span class="c29">  thinking</span><i class="w c29" style="width:1ch">…</i><span class="c12">                                                                                         </span></div><div class="r"><span class="c12"> </span><span class="c29">     (ctrl+b to run in background)</span><span class="c12">                                                                     </span></div><div class="r"><span class="c12">                                                                                                        </span></div><div class="r"></div><div class="r"><i class="hl c7" style="width:2ch"></i><span class="c7"> </span><i class="w c7" style="width:1ch">⠹</i> <span class="c7">Working </span><i class="hl c7" style="width:91ch"></i></div><div class="r"><span class="c8"> </span></div><div class="r"><i class="hl c7" style="width:104ch"></i></div><div class="r">  <span class="c2">esc to interrupt </span><i class="w c2" style="width:1ch">·</i><span class="c2"> </span><i class="w c2" style="width:1ch">←</i><span class="c2"> for agents </span><i class="w c2" style="width:1ch">·</i><span class="c2"> </span><i class="w c2" style="width:1ch">↓</i><span class="c2"> to manage</span></div><div class="r"></div><div class="r">  <i class="w c30" style="width:1ch">●</i> main</div><div class="r">  <i class="w c2" style="width:1ch">○</i> <span class="c5">Agent</span>  Check format rounding edge cases                                          <span class="c2">16s </span><i class="w c2" style="width:1ch">·</i><span class="c2"> </span><i class="w c2" style="width:1ch">↓</i><span class="c2"> 9.0k tokens</span></div><div class="r">  <i class="w c2" style="width:1ch">○</i> <span class="c5">Agent</span>  Verify README examples                                                   <span class="c2">19s </span><i class="w c2" style="width:1ch">·</i><span class="c2"> </span><i class="w c2" style="width:1ch">↓</i><span class="c2"> 12.6k tokens</span></div><div class="r"></div><div class="r"><span class="c2">~/ms (main)</span></div><div class="r"><i class="w c2" style="width:1ch">↑</i><span class="c2">4.7k </span><i class="w c2" style="width:1ch">↓</i><span class="c2">1.5k R98k CH98.5% $0.004 1.7%/1.0M (auto)                                    deepseek-flash </span><i class="w c2" style="width:1ch">•</i><span class="c2"> low</span></div><!--/tui:agents--></div>
+      </div>
+      <figcaption class="sr">Two subagents in Pi-Bolt's terminal: one checking format() rounding edge cases has finished in 15.9 seconds with 4 tool uses; the other, verifying the README examples, is still running with 8 tool uses and 12.6k tokens. Below the input, a list of the main session and both agents with their running times and tokens.</figcaption>
+    </figure>
+  </section>
+
+  <section class="sec in" id="extensions" aria-labelledby="ext-title">
+    <div class="head">
+      <div>
+        <p class="label">Extensions</p>
+        <h2 class="h2" id="ext-title">Your extensions work.<br><span>Ours are built for it.</span></h2>
+      </div>
+      <p class="lede">Pi extensions and packages run unchanged, found and configured exactly as in Pi. The ones you use every day can be compiled into the executable.</p>
+    </div>
+    <div class="cards">
+      <article class="card">
+        <p class="k">Subagents</p>
+        <h3><a href="https://www.npmjs.com/package/opensec-pi-subagents">opensec-pi-subagents</a></h3>
+        <p>Specialised agents in separate sessions, parallel workflows and scheduled jobs.</p>
+        <div class="run"><code>pi-bolt install npm:opensec-pi-subagents</code></div>
+      </article>
+      <article class="card">
+        <p class="k">Todo</p>
+        <h3><a href="https://www.npmjs.com/package/opensec-pi-todo">opensec-pi-todo</a></h3>
+        <p>A todo list for the model, shown as a live panel above the editor.</p>
+        <div class="run"><code>pi-bolt install npm:opensec-pi-todo</code></div>
+      </article>
+      <article class="card">
+        <p class="k">Search</p>
+        <h3><a href="https://www.npmjs.com/package/opensec-pi-fff">opensec-pi-fff</a></h3>
+        <p>pi-fff's fast fuzzy find, grep and <code>@</code>-mentions, at full speed on the default build.</p>
+        <div class="run"><code>pi-bolt install npm:opensec-pi-fff</code></div>
+      </article>
+      <article class="card">
+        <p class="k">Compiled in</p>
+        <h3><a href="docs/extensions.html">pi-bolt compile</a></h3>
+        <p>Compiles the extensions installed on this machine into your Pi-Bolt, where they run as machine code. Linux and macOS.</p>
+        <div class="run"><code>pi-bolt compile</code></div>
+      </article>
+    </div>
+  </section>
+
+  <section class="sec in" id="editors" aria-labelledby="ed-title">
+    <div class="head">
+      <div>
+        <p class="label">Editors and agents</p>
+        <h2 class="h2" id="ed-title">In your editor.<br><span>And inside other agents.</span></h2>
+      </div>
+      <p class="lede">The same agent, with your settings, extensions, skills and sessions, wherever you work. Anything that runs Pi runs Pi-Bolt.</p>
+    </div>
+    <div class="duo">
+      <div class="panel">
+        <p class="k">ACP · <code style="background:none;padding:0;color:inherit">pi-bolt --acp</code></p>
+        <h3>Zed, JetBrains IDEs, VS Code, Neovim</h3>
+        <p>Pi-Bolt runs in the agent panel of any Agent Client Protocol editor. In Zed's settings:</p>
+<pre class="code"><span class="p">"agent_servers"</span>: {
+  <span class="p">"Pi-Bolt"</span>: {
+    <span class="p">"type"</span>: <span class="s">"custom"</span>,
+    <span class="p">"command"</span>: <span class="s">"/full/path/to/pi-bolt"</span>,
+    <span class="p">"args"</span>: [<span class="s">"--acp"</span>]
+  }
+}</pre>
+      </div>
+      <div class="panel">
+        <p class="k">MCP · <code style="background:none;padding:0;color:inherit">pi-bolt --mcp</code></p>
+        <h3>Claude Code and other MCP clients</h3>
+        <p>Other agents hand Pi-Bolt a task with its <code>prompt</code> tool, and continue the session in later calls.</p>
+<pre class="code"><span class="p">$</span> claude mcp add pi-bolt -- /full/path/to/pi-bolt --mcp</pre>
+        <p class="also">Also: <a href="https://herdr.dev">Herdr</a> panes, <a href="https://paseo.sh">Paseo</a> as a provider, and Pi's print, JSON and RPC modes for scripts. <a href="docs/integrations.html">Integrations</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec in" id="desktop" aria-labelledby="desk-title">
+    <div class="head">
+      <div>
+        <p class="label">OpenSec Desktop</p>
+        <h2 class="h2" id="desk-title">Prefer a window?<br><span>Try OpenSec Desktop.</span></h2>
       </div>
       <div>
-        <h4><span class="index">// 01</span> <span class="micro">Use it</span></h4>
+        <p class="lede">A native Mac app built on Pi-Bolt: every subagent, tool call and diff in one calm transcript, on this Mac or your own servers.</p>
+        <p style="margin-top:20px"><a class="link" href="https://opensec.in/desktop">About OpenSec Desktop <span aria-hidden="true">→</span></a></p>
+      </div>
+    </div>
+    <div class="bezel shot">
+      <picture>
+        <source type="image/avif" srcset="assets/img/window-800.avif 800w, assets/img/window-1280.avif 1280w, assets/img/window-2560.avif 2560w" sizes="(max-width: 1200px) 100vw, 1088px">
+        <source type="image/webp" srcset="assets/img/window-800.webp 800w, assets/img/window-1280.webp 1280w" sizes="(max-width: 1200px) 100vw, 1088px">
+        <img src="assets/img/window-1280.webp" width="1280" height="800" loading="lazy" decoding="async" alt="OpenSec Desktop during a real run: a session auditing cJSON with four subagents, their tool calls streaming in the transcript, and the Agents panel showing two running and two finished.">
+      </picture>
+    </div>
+  </section>
+
+  <section class="sec in" id="faq" aria-labelledby="faq-title">
+    <div class="faq">
+      <div>
+        <p class="label">Questions</p>
+        <h2 class="h2" id="faq-title">A few questions.</h2>
+        <p style="margin-top:24px"><a class="link" href="docs/faq.html">All questions <span aria-hidden="true">→</span></a></p>
+      </div>
+      <div>
+        <details>
+          <summary>Does it replace Pi?</summary>
+          <p>No. It installs next to Pi as <code>pi-bolt</code> and uses your configuration in <code>~/.pi/agent</code> as it is, so both can stay installed and you can switch back anytime.</p>
+        </details>
+        <details>
+          <summary>Do my extensions work?</summary>
+          <p>Yes, unchanged. Pi's own code is compiled to machine code; an extension loaded at run time is interpreted, which light extensions don't notice. For heavy ones, <code>pi-bolt compile</code> compiles them into your build, or install the JIT build.</p>
+        </details>
+        <details>
+          <summary>Does it make the model faster?</summary>
+          <p>No. The model's speed is the provider's. Pi-Bolt makes everything around it lighter: launching, drawing long answers, handling large tool calls and long sessions. That matters most on laptops, with several agents at once, and in scripts.</p>
+        </details>
+        <details>
+          <summary>Where does it run?</summary>
+          <p>Linux x86-64 and ARM64 with glibc 2.17 or later, or x86-64 with musl (Alpine 3.23 or later), macOS 13 or later on Apple silicon, Windows 10 (1809) or 11 on x64, and Android 7 or later in Termux. Windows on ARM runs the x64 build.</p>
+        </details>
+        <details>
+          <summary>How do I update, or go back?</summary>
+          <p><code>pi-bolt update</code> installs the latest release, and <code>pi-bolt update --rollback</code> puts back the build it replaced. Every release is signed, and the installer and the updater check the signature before installing anything.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec in close" aria-labelledby="close-title">
+    <div class="dots" aria-hidden="true"></div>
+    <div style="position:relative">
+      <p class="label" style="justify-content:center">The same Pi</p>
+      <h2 class="h2" id="close-title">Less waiting.<br><span>More building.</span></h2>
+      <div class="install">
+        <div class="tabs" role="tablist" aria-label="Your system">
+          <button type="button" role="tab" aria-selected="true" data-os="sh">Linux · macOS · Termux</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="ps">Windows</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="apk">Android app</button>
+        </div>
+        <div class="cmd">
+          <code id="cmd2">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
+          <button class="copy" type="button" data-copy="cmd2" aria-label="Copy the install command">Copy</button>
+        </div>
+        <a class="apk" href="android" hidden><span><b>Download the Android app</b><small class="apk-meta">APK · Pi-Bolt on your phone</small></span><i aria-hidden="true">↓</i></a>
+        <div class="apk-inapp" role="status" hidden>
+          <p>This app's built-in browser can't download files. Open this page in Chrome (or your browser) to get the APK.</p>
+          <p><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android">Open in browser</a>
+            <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
+        </div>
+      </div>
+      <div class="cta">
+        <a class="btn ghost" href="https://github.com/opensec-git/Pi-Bolt">Star it on GitHub <i aria-hidden="true">↗</i></a>
+        <a class="btn ghost" href="docs/">Read the documentation <i aria-hidden="true">→</i></a>
+      </div>
+    </div>
+  </section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap in">
+    <div class="foot">
+      <div>
+        <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Pi-Bolt</a>
+        <p>An independent fork of <a href="https://github.com/earendil-works/pi" style="color:inherit">Pi</a> by <a href="https://opensec.in" style="color:inherit">OpenSec</a>.</p>
+      </div>
+      <div>
+        <h4>Use it</h4>
         <ul>
           <li><a href="docs/quickstart.html">Getting started</a></li>
           <li><a href="docs/installation.html">Installation</a></li>
@@ -537,7 +654,7 @@
         </ul>
       </div>
       <div>
-        <h4><span class="index">// 02</span> <span class="micro">Learn</span></h4>
+        <h4>Learn</h4>
         <ul>
           <li><a href="docs/">Documentation</a></li>
           <li><a href="docs/how-it-works.html">How it works</a></li>
@@ -546,7 +663,7 @@
         </ul>
       </div>
       <div>
-        <h4><span class="index">// 03</span> <span class="micro">Project</span></h4>
+        <h4>Project</h4>
         <ul>
           <li><a href="https://github.com/opensec-git/Pi-Bolt">Source on GitHub</a></li>
           <li><a href="https://github.com/opensec-git/Pi-Bolt/issues">Issues</a></li>
@@ -555,17 +672,16 @@
         </ul>
       </div>
     </div>
-    <div class="rule"></div>
-    <div class="foot-bottom">
+    <div class="legal">
       <span>© 2026 OpenSec · MIT licensed</span>
-      <a href="#top" onclick="window.scrollTo(0, 0); return false;">Back to top ↑</a>
+      <a href="#main">Back to top ↑</a>
     </div>
-    <div class="wordmark" aria-hidden="true"><div>Pi-Bolt</div></div>
-  </footer>
-</main>
+  </div>
+</footer>
 
 <script>
-  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+(function () {
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   // Install commands, per system.
   var commands = {
@@ -574,22 +690,30 @@
   };
   var isAndroid = /Android/i.test(navigator.userAgent) || (navigator.userAgentData && navigator.userAgentData.platform === "Android");
   // In-app browsers (WhatsApp, Telegram, Gmail, Instagram, X and others) are Android WebViews, which drop file
-  // downloads silently: the Android app button would do nothing there. As on the Android page, they get a way to a real
-  // browser instead.
+  // downloads silently: the Android app button would do nothing there. They get a way to a real browser instead.
   var inApp = isAndroid && (/; wv\)/.test(navigator.userAgent) || /FBAN|FBAV|Instagram|Line\/|Snapchat|MicroMessenger|Twitter|GSA\//.test(navigator.userAgent));
 
   document.querySelectorAll(".install").forEach(function (box) {
     var code = box.querySelector("code");
-    box.querySelectorAll("[data-os]").forEach(function (tab) {
-      tab.addEventListener("click", function () {
-        var apk = tab.dataset.os === "apk";
-        box.querySelectorAll("[data-os]").forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
-        box.querySelector(".cmd").hidden = apk;
-        box.querySelector(".apk").hidden = !apk;
-        box.querySelector(".apk-inapp").hidden = !(apk && inApp);
-        if (apk) return;
-        code.textContent = commands[tab.dataset.os];
-        code.classList.toggle("ps", tab.dataset.os === "ps");
+    var tabs = Array.prototype.slice.call(box.querySelectorAll("[data-os]"));
+    function select(tab, focus) {
+      var apk = tab.dataset.os === "apk";
+      tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); t.tabIndex = t === tab ? 0 : -1; });
+      if (focus) tab.focus();
+      box.querySelector(".cmd").hidden = apk;
+      box.querySelector(".apk").hidden = !apk;
+      box.querySelector(".apk-inapp").hidden = !(apk && inApp);
+      if (apk) return;
+      code.textContent = commands[tab.dataset.os];
+      code.classList.toggle("ps", tab.dataset.os === "ps");
+    }
+    tabs.forEach(function (tab, n) {
+      tab.addEventListener("click", function () { select(tab); });
+      tab.addEventListener("keydown", function (e) {
+        var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!d) return;
+        e.preventDefault();
+        select(tabs[(n + d + tabs.length) % tabs.length], true);
       });
     });
   });
@@ -600,8 +724,6 @@
   (function () {
     var page = "https://pi-bolt.opensec.in/android";
     if (inApp) {
-      // intent:// hands the Android page (which starts the download) to the default browser; a WebView that cannot
-      // follow it keeps the plain link.
       var intent = "intent://pi-bolt.opensec.in/android#Intent;scheme=https;action=android.intent.action.VIEW;S.browser_fallback_url=" + encodeURIComponent(page) + ";end";
       document.querySelectorAll("a.apk, .apk-inapp .open-browser").forEach(function (a) { a.href = intent; });
       document.querySelectorAll(".apk-inapp .copy-link").forEach(function (button) {
@@ -621,8 +743,8 @@
       .catch(function () {});
     if (!isAndroid) return;
     document.querySelectorAll('[data-os="apk"]').forEach(function (t) { t.click(); });
-    var install = document.querySelector('header .btn.primary[href="#install"]');
-    if (install) install.querySelector("span").textContent = "Get the app";
+    var install = document.querySelector("[data-install-link]");
+    if (install) install.textContent = "Get the app";
   })();
 
   // Copy buttons.
@@ -637,124 +759,82 @@
     });
   });
 
-  // The headline's last words resolve from scrambled glyphs, as on opensec.in.
+  // The session replay: a real Pi-Bolt session recorded in a pseudo-terminal, replayed from row snapshots
+  // (assets/tui.json: a table of rendered rows and, per frame, the rows that changed). The poster in the page is its last frame.
   (function () {
-    var el = document.getElementById("scramble");
-    var target = el.dataset.text, glyphs = "/#<[+{%0>]}=*";
-    // A background tab throttles timers, which would leave the glyphs on screen: show the words as they are there.
-    if (reduce || document.hidden) return;
-    el.style.minWidth = el.offsetWidth + "px";
-    var frame = 0, total = 26, done = false;
-    function finish() {
-      done = true;
-      el.textContent = target;
-      document.removeEventListener("visibilitychange", finish);
+    var root = document.querySelector("[data-tui]");
+    if (!root) return;
+    var rows = root.querySelector(".screen").children;
+    var bar = root.querySelector(".progress i");
+    var chip = root.querySelector(".chip.speed");
+    var btn = root.querySelector(".play");
+    var label = btn.querySelector("span");
+    var data = null, loading = null, idx = 0, t = 0, last = 0, raf = 0, playing = false, inView = false, userPaused = false, cur = [];
+
+    function load() {
+      if (!loading) loading = fetch(root.dataset.src).then(function (r) { return r.json(); }).then(function (d) { data = d; });
+      return loading;
     }
-    // Hiding the page ends the animation at once, not at the next (throttled) tick.
-    document.addEventListener("visibilitychange", finish);
-    function tick() {
-      if (done) return;
-      var out = "";
-      for (var i = 0; i < target.length; i++) {
-        var settle = (i / target.length) * total * 0.8 + 6;
-        out += target[i] === " " || frame >= settle ? target[i] : glyphs[(Math.random() * glyphs.length) | 0];
+    function apply(changes) {
+      for (var k = 0; k < changes.length; k += 2) {
+        var y = changes[k], id = changes[k + 1];
+        if (cur[y] !== id) { rows[y].innerHTML = data.dict[id]; cur[y] = id; }
       }
-      el.textContent = out;
-      if (++frame <= total + 2) setTimeout(tick, 45);
-      else finish();
     }
-    tick();
+    function seek(ms) {
+      idx = 0; cur = [];
+      while (idx < data.frames.length && data.frames[idx][0] <= ms) { apply(data.frames[idx][1]); idx++; }
+      t = ms;
+    }
+    function paint() {
+      bar.style.width = (100 * Math.min(1, t / data.dur)).toFixed(2) + "%";
+      var fast = false;
+      for (var m = 0; m < data.marks.length; m++) if (t >= data.marks[m][0] && t < data.marks[m][1]) fast = true;
+      chip.classList.toggle("on", fast);
+    }
+    function frame(now) {
+      raf = 0;
+      if (!playing) return;
+      t += Math.min(100, now - last); last = now;
+      while (idx < data.frames.length && data.frames[idx][0] <= t) { apply(data.frames[idx][1]); idx++; }
+      if (t >= data.dur) { seek(0); }
+      paint();
+      raf = requestAnimationFrame(frame);
+    }
+    function setButton() {
+      btn.setAttribute("aria-pressed", String(playing));
+      btn.setAttribute("aria-label", playing ? "Pause the session replay" : "Play the session replay");
+      label.textContent = playing ? "Pause" : "Play";
+    }
+    function play() {
+      if (playing) return;
+      load().then(function () {
+        if (playing) return;
+        if (t === 0 || t >= data.dur) seek(0);
+        playing = true; last = performance.now();
+        setButton();
+        if (!raf) raf = requestAnimationFrame(frame);
+      });
+    }
+    function pause() {
+      playing = false;
+      if (raf) cancelAnimationFrame(raf), raf = 0;
+      setButton();
+    }
+    btn.addEventListener("click", function () {
+      if (playing) { userPaused = true; pause(); } else { userPaused = false; play(); }
+    });
+    function auto() {
+      if (inView && !document.hidden && !userPaused && !reduce.matches) play(); else if (playing && (!inView || document.hidden)) pause();
+    }
+    document.addEventListener("visibilitychange", auto);
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (entries) { inView = entries[0].isIntersecting; auto(); }, { threshold: .25 }).observe(root);
+    }
+    // The data waits until the page has loaded, so it never competes with the first paint.
+    if (document.readyState === "complete") setTimeout(load, 200); else addEventListener("load", function () { setTimeout(load, 200); });
   })();
-
-  // The start-up race: each lane fills in its measured time, ten times slower, and counts up.
-  function race() {
-    var lanes = document.querySelectorAll(".lane"), longest = 0;
-    lanes.forEach(function (lane) { longest = Math.max(longest, +lane.dataset.ms); });
-    lanes.forEach(function (lane) {
-      var ms = +lane.dataset.ms, fill = lane.querySelector(".fill"), label = lane.querySelector(".ms");
-      var width = (100 * ms / longest).toFixed(1) + "%";
-      var show = function (v) { label.firstChild.nodeValue = String(Math.round(v)); };
-      fill.getAnimations().forEach(function (a) { a.cancel(); });
-      if (reduce) { fill.style.width = width; show(ms); return; }
-      fill.style.width = "0";
-      show(0);
-      var start = performance.now() + 250, duration = ms * 10;
-      fill.animate([{ width: "0" }, { width: width }], { duration: duration, easing: "linear", fill: "forwards", delay: 250 })
-        .onfinish = function () { fill.style.width = width; };
-      (function count(now) {
-        var t = Math.min(1, Math.max(0, (now - start) / duration));
-        show(ms * t);
-        if (t < 1) requestAnimationFrame(count);
-      })(performance.now());
-    });
-  }
-  document.getElementById("replay").addEventListener("click", race);
-  race();
-
-  // Benchmarks: Pi-Bolt 1.0.0 against Pi 1.4.0 as released (bench/results/2026-10-23-stock-bun-1.0.0).
-  // [Pi-Bolt, Pi on Bun 1.4.4, Pi on Node 22, Pi on Node 24]
-  var builds = ["Pi-Bolt", "Pi on Bun", "Pi on Node 22", "Pi on Node 24"];
-  var metrics = [
-    ["Writing a 400 KB file through a tool call", "s", "faster", "write"],
-    ["CPU while a 60,000-character answer streams", "s", "less", "answer"],
-    ["CPU per prompt, prompts 21 to 40 of a session", "ms", "less", "prompt"],
-    ["CPU for an interactive session", "ms", "less", "session"],
-    ["Memory after 40 prompts", "MB", "less", "memory"],
-    ["Ready to type", "ms", "sooner", "ready"]
-  ];
-  var data = {
-    lx: { write: [1.2, 194.8, 189.6, 143.7], answer: [2.34, 21.92, 22.17, 18.62], prompt: [45.6, 327.7, 381.0, 351.9],
-      session: [167, 1087, 1248, 1180], memory: [117.1, 309.2, 505.8, 521.2], ready: [41, 366, 396, 423] },
-    la: { write: [1.3, 164.1, 177.1, 134.5], answer: [2.32, 18.82, 21.10, 18.19], prompt: [42.2, 279.6, 326.3, 298.5],
-      session: [156, 1021, 1140, 1099], memory: [119.8, 299.1, 532.6, 639.8], ready: [37, 334, 348, 390] },
-    mac: { write: [0.6, 76.2, 143.8, 96.7], answer: [1.35, 7.10, 8.01, 6.47], prompt: [16.9, 111.3, 209.3, 149.0],
-      session: [80, 485, 580, 523], memory: [88.8, 746.4, 1031.2, 1362.7], ready: [24, 120, 155, 151] },
-    win: { write: [1.8, 131.0, 172.9, 110.1], answer: [2.69, 44.86, 42.17, 39.01], prompt: [52.7, 278.3, 445.6, 379.4],
-      session: [213, 1266, 1490, 1286], memory: [79.2, 286.4, 352.4, 378.3], ready: [78, 300, 425, 363] }
-  };
-  function fmt(v, unit) {
-    if (unit === "s") return (v < 10 ? v.toFixed(1) : Math.round(v)) + " s";
-    return Math.round(v).toLocaleString("en-US") + " " + unit;
-  }
-  function times(x) { return (x >= 10 ? Math.round(x) : x.toFixed(1)) + "×"; }
-  function render(key) {
-    var set = data[key], root = document.getElementById("metrics");
-    root.textContent = "";
-    metrics.forEach(function (m, n) {
-      var values = set[m[3]], top = Math.max.apply(null, values);
-      var card = document.createElement("div");
-      card.className = "metric";
-      var head = '<span class="index">// 0' + (n + 1) + "</span>";
-      var bars = values.map(function (v, i) {
-        return '<div class="bar' + (i === 0 ? " bolt" : "") + '"><div class="l"><span>' + builds[i] + "</span><span>" + fmt(v, m[1]) +
-          '</span></div><div class="t"><i data-w="' + Math.max(1.5, 100 * v / top).toFixed(1) + '%"></i></div></div>';
-      }).join("");
-      card.innerHTML = head + '<div class="name">' + m[0] + '</div><div class="x">' + times(values[3] / values[0]) + "<small>" + m[2] +
-        '</small></div><div class="vs">than Pi on Node 24 · ' + times(values[1] / values[0]) + " than on Bun</div>" +
-        '<div class="bars">' + bars + "</div>";
-      root.appendChild(card);
-    });
-    requestAnimationFrame(function () {
-      root.querySelectorAll(".t i").forEach(function (i) { i.style.width = i.dataset.w; });
-    });
-  }
-  document.querySelectorAll("[data-platform]").forEach(function (button) {
-    button.addEventListener("click", function () {
-      document.querySelectorAll("[data-platform]").forEach(function (b) { b.setAttribute("aria-pressed", String(b === button)); });
-      render(button.dataset.platform);
-    });
-  });
-  render("lx");
-
-  // Reveal sections as they scroll in.
-  if ("IntersectionObserver" in window && !reduce) {
-    var seen = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("on"); seen.unobserve(e.target); } });
-    }, { rootMargin: "0px 0px -8% 0px" });
-    document.querySelectorAll(".reveal").forEach(function (el) { seen.observe(el); });
-  } else {
-    document.querySelectorAll(".reveal").forEach(function (el) { el.classList.add("on"); });
-  }
+})();
 </script>
 </body>
 </html>
