@@ -462,6 +462,17 @@ named in [`sources.json`](sources.json) with Pi-Bolt's changes on top; the engin
 - [Troubleshooting](docs/TROUBLESHOOTING.md): diagnostics, environment variables, known limitations
 - [Releasing](docs/RELEASING.md): CI, releases, signing
 
+## Maintainers
+
+Pi-Bolt is built and maintained by [OpenSec Intelligence](https://opensec.in):
+
+- [@Kushalkhemka](https://github.com/Kushalkhemka) (Kushal Khemka), primary maintainer: reviews and merges pull requests,
+  triages issues, ships releases
+- [@opensec-intelligence](https://github.com/opensec-intelligence), OpenSec's account: core maintainer
+
+Pi's commit history is kept in this repository, so Pi's authors appear in the contributor list. See
+[CONTRIBUTING.md](CONTRIBUTING.md#maintainers).
+
 ## Contributing
 
 Bug reports, benchmarks on other hardware and fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security
