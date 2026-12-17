@@ -309,7 +309,8 @@ def render(name, L, outdir, png=False):
         e = math.hypot((x - wx) / wrx, (y - wy) / wry)
         calm = 0.3 + 0.7 * smooth(0.55, 1.25, e)
         edges = smooth(f0, f1, y) * (1 - smooth(scene.hz + 40 * L["k"], H - 10, y))
-        edges *= smooth(-20, 90, x) * smooth(-20, 90, W - x)
+        if L.get("fade_x", True):  # the hero fades out at its sides; a card fills its frame (cards.py)
+            edges *= smooth(-20, 90, x) * smooth(-20, 90, W - x)
         return calm, edges
 
     HS = 8
