@@ -279,9 +279,14 @@ $vars = @{
 	BUN_JSC_useJIT = '0'; BUN_STATIC_HEAP = '1'; BUN_AOT = '1'
 	BUN_JSC_useAOTLoopSplitting = $(if ($env:BUN_JSC_useAOTLoopSplitting) { $env:BUN_JSC_useAOTLoopSplitting } else { '1' })
 	BUN_JSC_aotLoopSplittingPolicy = $(if ($env:BUN_JSC_aotLoopSplittingPolicy) { $env:BUN_JSC_aotLoopSplittingPolicy } else { '5' })
+	BUN_JSC_useAOTInlineFastPathsInHotLoops = $(if ($env:BUN_JSC_useAOTInlineFastPathsInHotLoops) { $env:BUN_JSC_useAOTInlineFastPathsInHotLoops } else { '1' })
+	BUN_JSC_aotColdLoopSplittingPolicy = $(if ($env:BUN_JSC_aotColdLoopSplittingPolicy) { $env:BUN_JSC_aotColdLoopSplittingPolicy } else { '3' })
 	BUN_JSC_useImmutableIntrinsics = $(if ($env:BUN_JSC_useImmutableIntrinsics) { $env:BUN_JSC_useImmutableIntrinsics } else { '1' })
 }
-if ($Jit -eq 'off') { $vars.BUN_AOT_JIT = '0' }
+if ($Jit -eq 'off') {
+	$vars.BUN_AOT_JIT = '0'
+	if ($env:BUN_JSC_aotMax16BitRegExpCodeBytes) { $vars.BUN_JSC_aotMax16BitRegExpCodeBytes = $env:BUN_JSC_aotMax16BitRegExpCodeBytes }
+}
 if ($Cpu -eq 'baseline') { $vars.BUN_AOT_CPU = 'baseline' }
 if (-not $KeepBytecode) { $vars.BUN_JSC_omitBytecodeFromStaticHeap = '1' }
 if ($Regexps) { $vars.BUN_JSC_aotRegExpsPath = $Regexps }
