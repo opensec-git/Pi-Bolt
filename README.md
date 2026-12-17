@@ -27,7 +27,7 @@
 <p align="center">
   <a href="https://github.com/opensec-git/Pi-Bolt"><img alt="Star Pi-Bolt on GitHub" src="https://img.shields.io/github/stars/opensec-git/Pi-Bolt?style=for-the-badge&logo=github&logoColor=white&label=Star%20Pi-Bolt&labelColor=1c1a17&color=f7c04a" height="36"></a>
   &nbsp;
-  <a href="https://buymeacoffee.com/REPLACE-WITH-YOUR-PAGE"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
+  <a href="https://buymeacoffee.com/pibolt"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
 </p>
 
 <br>
@@ -559,7 +559,7 @@ Pi's commit history is kept in this repository, so Pi's authors appear in the co
 <p align="center">
   <a href="https://github.com/opensec-git/Pi-Bolt"><img alt="Star Pi-Bolt on GitHub" src="https://img.shields.io/github/stars/opensec-git/Pi-Bolt?style=for-the-badge&logo=github&logoColor=white&label=Star%20Pi-Bolt&labelColor=1c1a17&color=f7c04a" height="36"></a>
   &nbsp;
-  <a href="https://buymeacoffee.com/REPLACE-WITH-YOUR-PAGE"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
+  <a href="https://buymeacoffee.com/pibolt"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
 </p>
 
 ## License
