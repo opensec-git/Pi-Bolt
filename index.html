@@ -445,7 +445,25 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 .stack { list-style: none; padding: 0; margin: 0; display: grid; gap: 28px; }
 .sk { position: sticky; top: calc(92px + var(--i) * 14px); }
 .sk-in { display: grid; grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); gap: 48px; align-items: center; min-height: min(560px, calc(100vh - 140px)); padding: 36px 36px 36px 44px; border-radius: 26px; background: linear-gradient(180deg, #181614, #0f0e0c); box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 0 rgba(255, 255, 255, .05) inset, 0 -30px 60px -30px rgba(0, 0, 0, .9), 0 40px 90px -40px #000; transform-origin: 50% 0; transform: scale(var(--s, 1)); filter: brightness(calc(1 - var(--dim, 0))); will-change: transform, filter; }
+/* each card's storm (assets/backdrop/cards.py: the hero's engine, its own scene per card), set when it nears the screen */
+.sk:nth-child(1) .sk-in { --art: url("assets/backdrop/backdrop-card-1.webp"); }
+.sk:nth-child(2) .sk-in { --art: url("assets/backdrop/backdrop-card-2.webp"); }
+.sk:nth-child(3) .sk-in { --art: url("assets/backdrop/backdrop-card-3.webp"); }
+.sk:nth-child(4) .sk-in { --art: url("assets/backdrop/backdrop-card-4.webp"); }
+.sk:nth-child(5) .sk-in { --art: url("assets/backdrop/backdrop-card-5.webp"); }
+.sk:nth-child(6) .sk-in { --art: url("assets/backdrop/backdrop-card-6.webp"); }
+@supports (background-image: image-set(url("x.avif") type("image/avif"))) {
+  .sk:nth-child(1) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-1.avif") type("image/avif"), url("assets/backdrop/backdrop-card-1.webp") type("image/webp")); }
+  .sk:nth-child(2) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-2.avif") type("image/avif"), url("assets/backdrop/backdrop-card-2.webp") type("image/webp")); }
+  .sk:nth-child(3) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-3.avif") type("image/avif"), url("assets/backdrop/backdrop-card-3.webp") type("image/webp")); }
+  .sk:nth-child(4) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-4.avif") type("image/avif"), url("assets/backdrop/backdrop-card-4.webp") type("image/webp")); }
+  .sk:nth-child(5) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-5.avif") type("image/avif"), url("assets/backdrop/backdrop-card-5.webp") type("image/webp")); }
+  .sk:nth-child(6) .sk-in { --art: image-set(url("assets/backdrop/backdrop-card-6.avif") type("image/avif"), url("assets/backdrop/backdrop-card-6.webp") type("image/webp")); }
+}
+.sk-in.lit { background: var(--art) center / cover no-repeat, linear-gradient(180deg, #181614, #0f0e0c); }
+.sk-copy { padding-right: 60px; }
 .sk-copy > * { max-width: 30em; }
+.sk-copy :is(h3, p) { text-shadow: 0 0 14px rgba(12, 11, 10, .9), 0 0 2px rgba(12, 11, 10, .8); }
 .sk-n { font: 400 12px/1 var(--mono); color: var(--fg-3); letter-spacing: .04em; margin-bottom: 28px; }
 .sk-copy .k { font: 400 12px/1 var(--mono); letter-spacing: .04em; color: var(--amber); }
 .sk-copy h3 { margin-top: 14px; font-size: 34px; line-height: 1.1; font-weight: 500; letter-spacing: -.03em; text-wrap: balance; }
@@ -458,19 +476,19 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 .sk-vis { min-width: 0; }
 .sk-vis .still { margin: 0; }
 .sk-vis .bezel { padding: 8px; border-radius: 18px; }
-.sk-vis--panel { padding: 26px; border-radius: 18px; background: rgba(0, 0, 0, .28); box-shadow: 0 0 0 1px var(--line) inset; }
+.sk-vis--panel { padding: 26px; border-radius: 18px; background: rgba(12, 11, 10, .8); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line-2) inset, 0 30px 60px -30px #000; }
 .sk-vis--panel .providers li { font-size: 13px; padding: 5px 11px; }
-.sk-vis .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sk-vis .cards { grid-template-columns: minmax(0, 1fr); }
 .sk-vis .cards { gap: 10px; }
-.sk-vis .card { min-height: 0; padding: 16px 18px; background: rgba(0, 0, 0, .28); }
+.sk-vis .card { min-height: 0; padding: 16px 18px; background: rgba(12, 11, 10, .8); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line-2) inset; }
 .sk-vis .card h3 { margin-top: 10px; font-size: 15.5px; }
 .sk-vis .card p { margin-top: 6px; font-size: 13.5px; line-height: 1.5; }
 .sk-vis .card .run { padding-top: 12px; }
 .sk-vis .card .run code { font-size: 11.5px; padding: 7px 9px; }
 .sk-vis .duo { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.sk-vis .duo .panel { padding: 18px 20px; background: rgba(0, 0, 0, .28); }
+.sk-vis .duo .panel { padding: 18px 20px; background: rgba(12, 11, 10, .8); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line-2) inset; }
 .sk-vis .duo h3 { margin-top: 10px; font-size: 16px; }
-.sk-vis .duo .panel > p { display: none; }
+.sk-vis .duo .panel > p:not(.k) { display: none; }
 .sk-vis .duo pre.code { margin-top: 12px; padding: 10px 14px; font-size: 12px; line-height: 1.6; }
 .sk-bars { display: grid; gap: 14px; margin-top: 22px; }
 .sk-bars > div { display: grid; grid-template-columns: 120px minmax(0, 1fr) 64px; align-items: center; gap: 14px; font: 400 13px/1 var(--mono); color: var(--fg-2); }
@@ -478,11 +496,13 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 .sk-bars .on { color: var(--fg); }
 .sk-bars .on b { background: linear-gradient(90deg, #f7c04a, #e8a33a); box-shadow: 0 0 18px rgba(247, 192, 74, .35); }
 .sk-bars em { font-style: normal; text-align: right; }
-.sk-facts { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sk-facts { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .sk-facts li { padding: 14px; border-radius: 12px; background: rgba(245, 243, 238, .035); box-shadow: 0 0 0 1px var(--line) inset; }
 .sk-facts b { display: block; font-size: 17px; font-weight: 500; letter-spacing: -.01em; }
 .sk-facts span { display: block; margin-top: 6px; color: var(--fg-3); font-size: 13px; line-height: 1.4; }
 @media (max-width: 900px) {
+  .sk-copy { padding-right: 0; }
+  .sk-in.lit { background: linear-gradient(rgba(12, 11, 10, .5), rgba(12, 11, 10, .5)), var(--art) 37% 100% / auto 100% no-repeat, #0f0e0c; }
   .sk { position: relative; top: auto; }
   .sk-in { grid-template-columns: minmax(0, 1fr); gap: 28px; min-height: 0; padding: 26px 22px; transform: none; filter: none; }
   .sk-copy h3 { font-size: 27px; }
@@ -587,7 +607,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         
       </div>
       <div class="bench-panel" id="bench-panel" role="tabpanel" aria-labelledby="bt-x64" tabindex="0"><div class="brow"><div class="bh"><h3>Writing a 400 KB file through a tool call</h3><p class="bx"><strong>120×</strong> faster <span>than Pi on Node 24</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:2.08%"></b></span><span class="v">1.2 s</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">194.8 s</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:97.92%"></b></span><span class="v">189.6 s</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:72.92%"></b></span><span class="v">143.7 s</span></div></div></div><div class="brow"><div class="bh"><h3>CPU while a 60,000-character answer streams</h3><p class="bx"><strong>8.0×</strong> less CPU <span>than Pi on Node 24</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:10.42%"></b></span><span class="v">2.34 s</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:97.92%"></b></span><span class="v">21.92 s</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">22.17 s</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:83.33%"></b></span><span class="v">18.62 s</span></div></div></div><div class="brow"><div class="bh"><h3>CPU per prompt, prompts 21 to 40 of a session</h3><p class="bx"><strong>7.1×</strong> less CPU <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:12.50%"></b></span><span class="v">46 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:85.42%"></b></span><span class="v">328 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">381 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:91.67%"></b></span><span class="v">352 ms</span></div></div></div><div class="brow"><div class="bh"><h3>Memory after 40 prompts</h3><p class="bx"><strong>2.6×</strong> less memory <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:22.92%"></b></span><span class="v">117 MB</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:58.33%"></b></span><span class="v">309 MB</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:97.92%"></b></span><span class="v">506 MB</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">521 MB</span></div></div></div><div class="brow"><div class="bh"><h3>CPU for a whole interactive session</h3><p class="bx"><strong>6.5×</strong> less CPU <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:12.50%"></b></span><span class="v">167 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:87.50%"></b></span><span class="v">1,087 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">1,248 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:93.75%"></b></span><span class="v">1,180 ms</span></div></div></div><div class="brow"><div class="bh"><h3>Ready to type</h3><p class="bx"><strong>8.9×</strong> sooner <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b style="--w:10.42%"></b></span><span class="v">41 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b style="--w:87.50%"></b></span><span class="v">366 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b style="--w:93.75%"></b></span><span class="v">396 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b style="--w:100.00%"></b></span><span class="v">423 ms</span></div></div></div></div>
-      <p class="mono-note bench-where" id="bench-where">GitHub's ubuntu-24.04 runner, Intel Xeon Platinum 8573C, every build pinned to one CPU.</p>
     </div>
     <p class="mono-note foot-note"><a href="docs/benchmarks.html">Method and raw data</a></p>
 
@@ -605,7 +624,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         <p class="label">Features</p>
         <h2 class="h2" id="feat-title">Everything Pi does.<br><span>Compiled to native code.</span></h2>
       </div>
-      <p class="lede">76 releases since October 2026, every one on GitHub with its notes.</p>
     </div>
     <ol class="stack" data-stack>
       <li class="sk" id="subagents" style="--i:0">
@@ -615,7 +633,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="k">Subagents and todos</p>
             <h3>A team of agents in your terminal.</h3>
             <p>Parallel agents, each in its own session, streaming live under the prompt. Step into any one with <code>←</code>.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.6.1">Since 0.6.1</a> · live streams in 1.1.5</p>
           </div>
           <div class="sk-vis">
             <figure class="still" style="margin:0">
@@ -640,8 +657,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="sk-n">02 / 06</p>
             <p class="k">Models</p>
             <h3>Every Pi model. Your logins.</h3>
-            <p>Pi-Bolt reads your <code>~/.pi/agent</code>: logins, models, settings and sessions. <code>/usage</code> shows your balance where the provider exposes it.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.1.0">Since 0.1.0</a> · on Pi 1.10.0 in 1.4.9</p>
+            <p>Pi-Bolt reads your <code>~/.pi/agent</code>: logins, models, settings and sessions.</p>
           </div>
           <div class="sk-vis sk-vis--panel">
             <p class="k">Providers</p>
@@ -664,33 +680,23 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="k">Extensions</p>
             <h3>Your extensions, compiled in.</h3>
             <p>Every Pi extension runs unchanged. <code>pi-bolt compile</code> builds the ones you install into the binary: a compiled-in extension loads in under a millisecond instead of 10–90 ms.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.9.1">Since 0.9.1</a></p>
           </div>
           <div class="sk-vis">
             <div class="cards">
       <article class="card">
-        <p class="k">Subagents</p>
         <h3><a href="https://www.npmjs.com/package/opensec-pi-subagents">opensec-pi-subagents</a></h3>
         <p>Parallel agents, workflows and scheduled jobs.</p>
         <div class="run"><code>pi-bolt install npm:opensec-pi-subagents</code></div>
       </article>
       <article class="card">
-        <p class="k">Todo</p>
         <h3><a href="https://www.npmjs.com/package/opensec-pi-todo">opensec-pi-todo</a></h3>
         <p>A live todo list for every run.</p>
         <div class="run"><code>pi-bolt install npm:opensec-pi-todo</code></div>
       </article>
       <article class="card">
-        <p class="k">Search</p>
         <h3><a href="https://www.npmjs.com/package/opensec-pi-fff">opensec-pi-fff</a></h3>
         <p>Instant fuzzy find, grep and <code>@</code>-mentions.</p>
         <div class="run"><code>pi-bolt install npm:opensec-pi-fff</code></div>
-      </article>
-      <article class="card">
-        <p class="k">Compiled in</p>
-        <h3><a href="docs/extensions.html">pi-bolt compile</a></h3>
-        <p>Your installed extensions, as machine code.</p>
-        <div class="run"><code>pi-bolt compile</code></div>
       </article>
     </div>
           </div>
@@ -702,11 +708,10 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="sk-n">04 / 06</p>
             <p class="k">Search</p>
             <h3>grep and find, built in.</h3>
-            <p>Agents search your code without ripgrep or fd installed, with the same results. Repeated searches of a repository take about a fifth of 1.4.1's time.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.9.1">Since 0.9.1</a> · faster again in 1.4.9</p>
+            <p>Agents search your code without ripgrep or fd installed, with the same results.</p>
           </div>
           <div class="sk-vis sk-vis--panel">
-            <p class="k">83 searches agents made in Pi-Bolt's repository · Linux</p>
+            <p class="k">83 agent searches · Linux</p>
             <div class="sk-bars">
               <div><span>Pi-Bolt 1.4.1</span><b style="--w:100%"></b><em>27.2 s</em></div>
               <div class="on"><span>Pi-Bolt 1.4.9</span><b style="--w:14%"></b><em>3.8 s</em></div>
@@ -721,13 +726,11 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="k">Editors and agents</p>
             <h3>In your editor and inside other agents.</h3>
             <p>Runs in the agent panel of Zed, JetBrains IDEs, VS Code, Neovim and Emacs, and as an MCP server for Claude Code, Codex and Cursor.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.8.7">Since 0.8.7</a> · MCP in 0.9.1</p>
           </div>
           <div class="sk-vis">
             <div class="duo">
       <div class="panel">
         <p class="k">ACP · pi-bolt --acp</p>
-        <h3>Zed, JetBrains IDEs, VS Code, Neovim</h3>
         <p>Runs in the agent panel of any ACP editor.</p>
 <pre class="code"><span class="p">"agent_servers"</span>: {
   <span class="p">"Pi-Bolt"</span>: {
@@ -739,7 +742,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       </div>
       <div class="panel">
         <p class="k">MCP · pi-bolt --mcp</p>
-        <h3>Claude Code and other MCP clients</h3>
         <p>Other agents hand Pi-Bolt the task.</p>
 <pre class="code"><span class="p">$</span> claude mcp add pi-bolt -- /full/path/to/pi-bolt --mcp</pre>
         
@@ -754,8 +756,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <p class="sk-n">06 / 06</p>
             <p class="k">Remote control</p>
             <h3>Drive a session from your phone.</h3>
-            <p>Pair the Android app to follow and steer a session running on your computer, over your LAN, Tailscale or a Cloudflare tunnel. The app also runs Pi-Bolt on the phone itself.</p>
-            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v1.1.2">Since 1.1.2</a></p>
+            <p>Pair the Android app to follow and steer a session running on your computer, over your LAN, Tailscale or a Cloudflare tunnel.</p>
           </div>
           <div class="sk-vis sk-vis--panel">
             <div class="term">
@@ -766,7 +767,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
             <ul class="sk-facts">
               <li><b>End to end</b><span>Encrypted with Noise</span></li>
               <li><b>Single use</b><span>Pairing secrets expire in 10 minutes</span></li>
-              <li><b>Up to 3</b><span>Sessions at once on Android</span></li>
             </ul>
           </div>
         </article>
@@ -801,8 +801,8 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         <p class="label">FAQ</p>
         <h2 class="h2" id="faq-title">Common questions</h2>
         <div class="faq-links">
-          <a class="flink" href="docs/faq.html"><span><b>All questions</b><small>The full FAQ in the docs</small></span><i aria-hidden="true">→</i></a>
-          <a class="flink" href="https://github.com/opensec-git/Pi-Bolt/issues"><span><b>Ask on GitHub</b><small>Open an issue</small></span><i aria-hidden="true">↗</i></a>
+          <a class="flink" href="docs/faq.html"><span><b>All questions</b></span><i aria-hidden="true">→</i></a>
+          <a class="flink" href="https://github.com/opensec-git/Pi-Bolt/issues"><span><b>Ask on GitHub</b></span><i aria-hidden="true">↗</i></a>
         </div>
       </div>
       <div class="qa">
@@ -836,7 +836,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       <div class="get-copy">
         <p class="label">Install</p>
         <h2 class="h2" id="close-title">Run Pi at native speed.</h2>
-        <p class="lede">One command on Linux, macOS, Windows and Android. Your Pi setup stays as it is.</p>
+        <p class="lede">One command on Linux, macOS, Windows and Android.</p>
         <div class="cta">
           <a class="btn primary" href="https://github.com/opensec-git/Pi-Bolt">Star it on GitHub <i aria-hidden="true">↗</i></a>
           <a class="btn ghost" href="docs/">Documentation <i aria-hidden="true">→</i></a>
@@ -861,12 +861,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
           <p><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android">Open in browser</a>
             <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
         </div>
-        <div class="then">
-          <p class="k">Then</p>
-          <div><code>pi-bolt</code><span>Start in any project</span></div>
-          <div><code>pi-bolt update</code><span>Install the latest release</span></div>
-          <div><code>pi-bolt update --rollback</code><span>Put back the build it replaced</span></div>
-        </div>
         <div class="ifoot"><a class="vs" href="install.sh">View install.sh <span aria-hidden="true">↗</span></a><a href="docs/installation.html">Requirements and other ways <span aria-hidden="true">→</span></a></div>
       </div>
     </div>
@@ -881,7 +875,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       <div>
         <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Pi-Bolt</a>
         <p>A coding agent compiled to native code, by <a href="https://opensec.in" style="color:inherit">OpenSec</a>. An independent fork of <a href="https://github.com/earendil-works/pi" style="color:inherit">Pi</a>.</p>
-        <a class="ver" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><i aria-hidden="true"></i><b>1.4.9</b> · built on Pi 1.10.0 <span aria-hidden="true">↗</span></a>
+        
       </div>
       <div>
         <h4>Use it</h4>
@@ -967,14 +961,14 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
           for (var i = 2; i < 4; i++) if (vals[i] < vals[best]) best = i;
           html += card(row[0], row[1], row[2], row[3], SHORT, vals, x(vals[0], vals[best]), RT[best - 1]);
         });
-        where.textContent = DATA[current].note;
+        if (where) where.textContent = DATA[current].note;
       } else {
         AG.rows.forEach(function (row) {
           var labels = ["Pi-Bolt"], vals = [row[4]], stock = row[4];
           row[5].forEach(function (c) { labels.push(c[0]); vals.push(c[1]); if (c[0] === "Stock Pi") stock = c[1]; });
           html += card(row[0], row[1], row[2], row[3], labels, vals, x(row[4], stock), "stock Pi");
         });
-        where.textContent = AG.note;
+        if (where) where.textContent = AG.note;
       }
       panel.innerHTML = html;
       panel.classList.remove("grow");
@@ -1227,6 +1221,16 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     addEventListener("scroll", ask, { passive: true });
     addEventListener("resize", ask);
     paint();
+  })();
+
+  // Feature cards: each card's storm loads as it nears the screen.
+  (function () {
+    var arts = [].slice.call(document.querySelectorAll("[data-stack] .sk-in"));
+    if (!("IntersectionObserver" in window)) { arts.forEach(function (a) { a.classList.add("lit"); }); return; }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("lit"); io.unobserve(e.target); } });
+    }, { rootMargin: "900px 0px" });
+    arts.forEach(function (a) { io.observe(a); });
   })();
 </script>
 </body>
