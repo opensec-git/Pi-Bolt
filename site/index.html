@@ -224,9 +224,51 @@ pre.code .p { color: var(--fg-3); }
 .also { margin-top: 22px; color: var(--fg-3); font-size: 14px; }
 .also a { color: var(--fg-2); text-underline-offset: 3px; text-decoration-color: var(--line-2); }
 
-/* Desktop */
-.shot .screen { background: #111; }
-.shot img { width: 100%; height: auto; aspect-ratio: 1280 / 800; }
+/* Benchmarks: glyph bars, one panel per platform */
+.bench-top { display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap; margin-bottom: 26px; }
+.bench-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 999px; box-shadow: 0 0 0 1px var(--line-2) inset; }
+.bench-tabs button { appearance: none; border: 0; background: none; color: var(--fg-3); font: 400 14px/1 var(--sans); padding: 9px 14px; border-radius: 999px; cursor: pointer; transition: color .15s, background .15s; }
+.bench-tabs button:hover { color: var(--fg-2); }
+.bench-tabs button[aria-selected="true"] { color: var(--fg); background: var(--soft-2); }
+.bench-tabs button:focus-visible, .bench-panel:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.bench-key { display: flex; gap: 18px; flex-wrap: wrap; }
+.bench-key .k { color: var(--fg-3); } .bench-key .k.me { color: var(--amber); }
+.bench-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; border-radius: 16px; }
+.brow { padding: 24px 26px 22px; border-radius: 16px; background: var(--soft); box-shadow: 0 0 0 1px var(--line) inset; min-width: 0; }
+.bh { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 16px; }
+.bh h3 { font-size: 15.5px; font-weight: 500; letter-spacing: -.01em; line-height: 1.35; }
+.bx { flex: none; font-size: 13.5px; color: var(--fg-2); text-align: right; }
+.bx strong { font-weight: 500; color: var(--amber); font-size: 15.5px; font-variant-numeric: tabular-nums; }
+.bx span { display: block; color: var(--fg-3); font-size: 12px; }
+.bls { display: grid; gap: 7px; }
+.bl { display: grid; grid-template-columns: 64px minmax(0, 1fr) 78px; gap: 12px; align-items: center; font: 400 12px/1 var(--mono); }
+.bl .rt { color: var(--fg-3); white-space: nowrap; }
+.bl .track { white-space: nowrap; overflow: hidden; font-size: 11px; line-height: 1; letter-spacing: -.02em; }
+.bl .track b { font-weight: 400; color: #6f6b64; } .bl .track i { font-style: normal; color: rgba(245, 243, 238, .09); }
+.bl .v { text-align: right; color: var(--fg-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl.me .rt, .bl.me .v { color: var(--fg); } .bl.me .track b { color: var(--amber); }
+.bench-where { margin-top: 14px; }
+
+/* Arcova */
+.xlink { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.45fr); gap: 44px; align-items: center; padding: 48px; border-radius: 28px; background: rgba(245, 243, 238, .025); box-shadow: 0 0 0 1px var(--line) inset; }
+.xglyph { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.xcopy, .xshot { position: relative; z-index: 1; min-width: 0; }
+.xcopy .lede { margin: 18px 0 28px; }
+.btn.ghost { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 999px; color: var(--fg); text-decoration: none; font-weight: 500; box-shadow: 0 0 0 1px var(--line-2) inset; background: rgba(12, 11, 10, .55); transition: background .15s; }
+.btn.ghost:hover { background: var(--soft-2); }
+.xshot .screen { background: #111; }
+.nw { white-space: nowrap; }
+.xshot img { width: 100%; height: auto; aspect-ratio: 1280 / 800; }
+@media (max-width: 1080px) {
+  .bench-panel { grid-template-columns: 1fr; }
+}
+@media (max-width: 820px) {
+  .xlink { grid-template-columns: 1fr; padding: 30px 22px 22px; gap: 30px; border-radius: 20px; }
+  .brow { padding: 20px 18px 18px; }
+  .bh { flex-direction: column; gap: 6px; } .bx { text-align: left; } .bx span { display: inline; }
+  .bl { grid-template-columns: 54px minmax(0, 1fr) 70px; gap: 10px; }
+  .bench-tabs { width: 100%; overflow-x: auto; scrollbar-width: none; justify-content: space-between; } .bench-tabs button { flex: none; padding: 8px 9px; font-size: 12.5px; }
+}
 
 /* FAQ */
 .faq { display: grid; grid-template-columns: 1fr 1.5fr; gap: 64px; }
@@ -399,17 +441,17 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
         <p class="label">Speed</p>
         <h2 class="h2" id="speed-title">Quietly fast.<br><span>Measured, not promised.</span></h2>
       </div>
-      <p class="lede">Pi-Bolt is machine code before you run it. Long answers and large tool calls redraw only what changed, so a session stays light from the first prompt to the fortieth.</p>
+      <p class="lede">Pi-Bolt is machine code before you run it. The same work, head to head with Pi on stock Bun, Node 22 and Node 24, on four platforms.</p>
     </div>
-    <div class="stats">
-      <div class="stat"><div class="num">120×<small>faster</small></div><p>writing a 400 KB file through a tool call: 1.2 s, <em>against 144 s for Pi on Node 24</em></p></div>
-      <div class="stat"><div class="num">8×<small>less CPU</small></div><p>while a 60,000-character answer streams: 2.3 s, <em>against 18.6 s</em></p></div>
-      <div class="stat"><div class="num">7.7×<small>less CPU</small></div><p>per prompt, prompts 21 to 40 of a session: 46 ms, <em>against 352 ms</em></p></div>
-      <div class="stat"><div class="num">4.5×<small>less memory</small></div><p>after 40 prompts: 117 MB, <em>against 521 MB</em></p></div>
-      <div class="stat"><div class="num">24<small>ms</small></div><p>until you can type, on an Apple M5, <em>against 151 ms for Pi on Node 24</em></p></div>
-      <div class="stat"><div class="num">11<small>ms</small></div><p>to a ready RPC session for Pi-Bolt 1.4.9 on an Apple M5, <em>as editors and apps start it</em></p></div>
+    <div class="bench" id="bench">
+      <div class="bench-top">
+        <div class="bench-tabs" role="tablist" aria-label="Platform"><button type="button" role="tab" id="bt-x64" aria-controls="bench-panel" aria-selected="true" data-bench="x64">Linux x86-64</button><button type="button" role="tab" id="bt-arm" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="arm">Linux ARM64</button><button type="button" role="tab" id="bt-m5" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="m5">Apple M5</button><button type="button" role="tab" id="bt-win" aria-controls="bench-panel" aria-selected="false" tabindex="-1" data-bench="win">Windows</button></div>
+        <p class="bench-key mono-note"><span class="k me">█ Pi-Bolt 1.0.0</span><span class="k">█ Pi 1.4.0 on stock Bun 1.4.4, Node 22, Node 24</span><span>Lower is better</span></p>
+      </div>
+      <div class="bench-panel" id="bench-panel" role="tabpanel" aria-labelledby="bt-x64" tabindex="0"><div class="brow"><div class="bh"><h3>Writing a 400 KB file through a tool call</h3><p class="bx"><strong>120×</strong> faster <span>than Pi on Node 24</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>█</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">1.2 s</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">194.8 s</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>███████████████████████████████████████████████</b><i>░</i></span><span class="v">189.6 s</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>███████████████████████████████████</b><i>░░░░░░░░░░░░░</i></span><span class="v">143.7 s</span></div></div></div><div class="brow"><div class="bh"><h3>CPU while a 60,000-character answer streams</h3><p class="bx"><strong>8.0×</strong> less CPU <span>than Pi on Node 24</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>█████</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">2.34 s</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>███████████████████████████████████████████████</b><i>░</i></span><span class="v">21.92 s</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">22.17 s</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████</b><i>░░░░░░░░</i></span><span class="v">18.62 s</span></div></div></div><div class="brow"><div class="bh"><h3>CPU per prompt, prompts 21 to 40 of a session</h3><p class="bx"><strong>7.1×</strong> less CPU <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>██████</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">46 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>█████████████████████████████████████████</b><i>░░░░░░░</i></span><span class="v">328 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">381 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████</b><i>░░░░</i></span><span class="v">352 ms</span></div></div></div><div class="brow"><div class="bh"><h3>Memory after 40 prompts</h3><p class="bx"><strong>2.6×</strong> less memory <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>███████████</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">117 MB</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>████████████████████████████</b><i>░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">309 MB</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>███████████████████████████████████████████████</b><i>░</i></span><span class="v">506 MB</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">521 MB</span></div></div></div><div class="brow"><div class="bh"><h3>CPU for a whole interactive session</h3><p class="bx"><strong>6.5×</strong> less CPU <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>██████</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">167 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>██████████████████████████████████████████</b><i>░░░░░░</i></span><span class="v">1,087 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">1,248 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>█████████████████████████████████████████████</b><i>░░░</i></span><span class="v">1,180 ms</span></div></div></div><div class="brow"><div class="bh"><h3>Ready to type</h3><p class="bx"><strong>8.9×</strong> sooner <span>than Pi on Bun 1.4.4</span></p></div><div class="bls"><div class="bl me"><span class="rt">Pi-Bolt</span><span class="track" aria-hidden="true"><b>█████</b><i>░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░</i></span><span class="v">41 ms</span></div><div class="bl"><span class="rt">Bun</span><span class="track" aria-hidden="true"><b>██████████████████████████████████████████</b><i>░░░░░░</i></span><span class="v">366 ms</span></div><div class="bl"><span class="rt">Node 22</span><span class="track" aria-hidden="true"><b>█████████████████████████████████████████████</b><i>░░░</i></span><span class="v">396 ms</span></div><div class="bl"><span class="rt">Node 24</span><span class="track" aria-hidden="true"><b>████████████████████████████████████████████████</b><i></i></span><span class="v">423 ms</span></div></div></div></div>
+      <p class="mono-note bench-where" id="bench-where">GitHub's ubuntu-24.04 runner, Intel Xeon Platinum 8573C, every build pinned to one CPU.</p>
     </div>
-    <p class="mono-note foot-note">Pi-Bolt 1.0.0 against Pi 1.4.0 as released, same work against the same local model; Linux x86-64 on one CPU unless noted, macOS on an Apple M5. The RPC figure is our median of 10 cold starts of <code>pi-bolt --mode rpc</code> answering <code>get_state</code>, no extensions, December 2026. <a href="docs/benchmarks.html">Method, every platform and raw data</a></p>
+    <p class="mono-note foot-note">Pi-Bolt 1.0.0 against Pi 1.4.0 as released, run by stock Bun 1.4.4, Node 22 and Node 24: the same prompts against a local server that replays the same model responses, builds interleaved, medians of 21 runs. Pi-Bolt 1.4.9 reaches a ready RPC session in 11 ms on an Apple M5 (median of 10 cold starts of <code>pi-bolt --mode rpc</code>, December 2026). <a href="docs/benchmarks.html">Method, every row and raw data</a></p>
 
     <div class="video" id="video">
       <div>
@@ -538,24 +580,23 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     </div>
   </section>
 
-  <section class="sec in" id="desktop" aria-labelledby="desk-title">
-    <div class="head">
-      <div>
-        <p class="label">OpenSec Desktop</p>
-        <h2 class="h2" id="desk-title">Prefer a window?<br><span>Try OpenSec Desktop.</span></h2>
+  <section class="sec in" id="arcova" aria-labelledby="desk-title">
+    <div class="xlink">
+      <canvas class="xglyph" aria-hidden="true"></canvas>
+      <div class="xcopy">
+        <p class="label">Arcova</p>
+        <h2 class="h2" id="desk-title">Prefer a window?<br><span>Arcova runs on <span class="nw">Pi-Bolt.</span></span></h2>
+        <p class="lede">Every subagent, tool call and diff in one calm transcript, on this Mac or your own servers.</p>
+        <a class="btn ghost" href="https://opensec.in/desktop">About Arcova <span aria-hidden="true">→</span></a>
       </div>
-      <div>
-        <p class="lede">A native Mac app built on Pi-Bolt: every subagent, tool call and diff in one calm transcript, on this Mac or your own servers.</p>
-        <p style="margin-top:20px"><a class="link" href="https://opensec.in/desktop">About OpenSec Desktop <span aria-hidden="true">→</span></a></p>
-      </div>
-    </div>
-    <div class="bezel shot">
-      <div class="screen">
-        <picture>
-          <source type="image/avif" srcset="assets/img/window-800.avif 800w, assets/img/window-1280.avif 1280w, assets/img/window-2560.avif 2560w" sizes="(max-width: 1240px) 100vw, 1104px">
-          <source type="image/webp" srcset="assets/img/window-800.webp 800w, assets/img/window-1280.webp 1280w" sizes="(max-width: 1240px) 100vw, 1104px">
-          <img src="assets/img/window-1280.webp" width="1280" height="800" loading="lazy" decoding="async" alt="OpenSec Desktop during a real run: a session auditing cJSON with four subagents, their tool calls streaming in the transcript, and the Agents panel showing two running and two finished.">
-        </picture>
+      <div class="bezel xshot">
+        <div class="screen">
+          <picture>
+            <source type="image/avif" srcset="assets/img/arcova-800.avif 800w, assets/img/arcova-1280.avif 1280w, assets/img/arcova-2000.avif 2000w" sizes="(max-width: 820px) 100vw, 760px">
+            <source type="image/webp" srcset="assets/img/arcova-800.webp 800w, assets/img/arcova-1280.webp 1280w, assets/img/arcova-2000.webp 2000w" sizes="(max-width: 820px) 100vw, 760px">
+            <img src="assets/img/arcova-1280.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Arcova during a real run: a session auditing cJSON with four subagents running in parallel, their tool calls streaming in the transcript and the Agents panel listing all four.">
+          </picture>
+        </div>
       </div>
     </div>
   </section>
@@ -673,6 +714,89 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
   function stuck() { top.classList.toggle("stuck", window.scrollY > 8); }
   addEventListener("scroll", stuck, { passive: true });
   stuck();
+
+  // Benchmarks: one panel per platform. Bars are drawn in characters, as many as the track holds, scaled to each row's
+  // largest value (lower is better), so a row reads the same at any width.
+  (function () {
+    var bench = document.getElementById("bench");
+    if (!bench) return;
+    var DATA = {"x64": {"name": "Linux x86-64", "note": "GitHub's ubuntu-24.04 runner, Intel Xeon Platinum 8573C, every build pinned to one CPU.", "rows": [[1.2, 194.8, 189.6, 143.7], [2.34, 21.92, 22.17, 18.62], [46, 328, 381, 352], [117, 309, 506, 521], [167, 1087, 1248, 1180], [41, 366, 396, 423]]}, "arm": {"name": "Linux ARM64", "note": "GitHub's ubuntu-24.04-arm runner, Neoverse-N2, every build pinned to one CPU.", "rows": [[1.3, 164.1, 177.1, 134.5], [2.32, 18.82, 21.1, 18.19], [42, 280, 326, 299], [120, 299, 533, 640], [156, 1021, 1140, 1099], [37, 334, 348, 390]]}, "m5": {"name": "Apple M5", "note": "An Apple M5 Mac, not pinned.", "rows": [[0.6, 76.2, 143.8, 96.7], [1.35, 7.1, 8.01, 6.47], [17, 111, 209, 149], [89, 746, 1031, 1363], [80, 485, 580, 523], [24, 120, 155, 151]]}, "win": {"name": "Windows", "note": "GitHub's windows-2025 runner, AMD EPYC 9V74, 2 cores. Memory is the working set.", "rows": [[1.8, 131.0, 172.9, 110.1], [2.69, 44.86, 42.17, 39.01], [53, 278, 446, 379], [79, 286, 352, 378], [213, 1266, 1490, 1286], [78, 300, 425, 363]]}}, ROWS = [["Writing a 400 KB file through a tool call", "s", 1, "faster"], ["CPU while a 60,000-character answer streams", "s", 2, "less CPU"], ["CPU per prompt, prompts 21 to 40 of a session", "ms", 0, "less CPU"], ["Memory after 40 prompts", "MB", 0, "less memory"], ["CPU for a whole interactive session", "ms", 0, "less CPU"], ["Ready to type", "ms", 0, "sooner"]], RT = ["Pi on Bun 1.4.4", "Pi on Node 22", "Pi on Node 24"], SHORT = ["Pi-Bolt", "Bun", "Node 22", "Node 24"];
+    var panel = document.getElementById("bench-panel"), where = document.getElementById("bench-where");
+    var tabs = Array.prototype.slice.call(bench.querySelectorAll("[data-bench]")), current = "x64", cw = 0;
+    function fmt(v, unit, d) { return v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) + " " + unit; }
+    function cells() {
+      var t = panel.querySelector(".track");
+      if (!cw) { var probe = document.createElement("span"); probe.textContent = "██████████"; t.appendChild(probe); cw = probe.getBoundingClientRect().width / 10; t.removeChild(probe); }
+      return Math.max(8, Math.floor(t.getBoundingClientRect().width / cw));
+    }
+    function render() {
+      var n = cells(), html = "";
+      DATA[current].rows.forEach(function (vals, r) {
+        var row = ROWS[r], m = Math.max.apply(null, vals), best = 1;
+        for (var i = 2; i < 4; i++) if (vals[i] < vals[best]) best = i;
+        var x = vals[best] / vals[0], ratio = x >= 10 ? x.toFixed(0) : x.toFixed(1);
+        html += '<div class="brow"><div class="bh"><h3>' + row[0] + '</h3><p class="bx"><strong>' + ratio + '×</strong> ' + row[3] + ' <span>than ' + RT[best - 1] + '</span></p></div><div class="bls">';
+        vals.forEach(function (v, i) {
+          var k = Math.max(1, Math.round(v / m * n));
+          html += '<div class="bl' + (i ? "" : " me") + '"><span class="rt">' + SHORT[i] + '</span><span class="track" aria-hidden="true"><b>' + "█".repeat(k) + '</b><i>' + "░".repeat(n - k) + '</i></span><span class="v">' + fmt(v, row[1], row[2]) + '</span></div>';
+        });
+        html += "</div></div>";
+      });
+      panel.innerHTML = html;
+      where.textContent = DATA[current].note;
+    }
+    function select(tab, focus) {
+      tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); t.tabIndex = t === tab ? 0 : -1; });
+      panel.setAttribute("aria-labelledby", tab.id);
+      if (focus) tab.focus();
+      current = tab.dataset.bench;
+      render();
+    }
+    tabs.forEach(function (tab, n) {
+      tab.addEventListener("click", function () { select(tab); });
+      tab.addEventListener("keydown", function (e) {
+        var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (e.key === "Home") { e.preventDefault(); return select(tabs[0], true); }
+        if (e.key === "End") { e.preventDefault(); return select(tabs[tabs.length - 1], true); }
+        if (!d) return;
+        e.preventDefault();
+        select(tabs[(n + d + tabs.length) % tabs.length], true);
+      });
+    });
+    var w = 0, timer;
+    function resize() { if (innerWidth === w) return; w = innerWidth; clearTimeout(timer); timer = setTimeout(render, 80); }
+    addEventListener("resize", resize, { passive: true });
+    (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () { cw = 0; w = innerWidth; render(); });
+  })();
+
+  // Arcova panel: a field of monospace characters rising from its lower left, drawn once per size.
+  (function () {
+    var cv = document.querySelector(".xglyph");
+    if (!cv) return;
+    var RAMP = " .:-=+*#";
+    function rnd(i) { var x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+    function draw() {
+      var dpr = Math.min(2, window.devicePixelRatio || 1), W = cv.clientWidth, H = cv.clientHeight;
+      if (!W || !H) return;
+      cv.width = W * dpr; cv.height = H * dpr;
+      var g = cv.getContext("2d"); g.scale(dpr, dpr);
+      g.font = '11px "IBM Plex Mono", ui-monospace, monospace'; g.textBaseline = "top";
+      var cw = 7.6, ch = 13, cols = Math.ceil(W / cw), rows = Math.ceil(H / ch);
+      for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) {
+        var u = c * cw / W, v = r * ch / H, n = rnd(r * 977 + c);
+        var e = Math.max(0, .95 - Math.hypot((u - .15) * .9, (v - 1.25) * 1.15));
+        if (e < .08) continue;
+        var val = Math.min(1, e * (.55 + .7 * n));
+        var chr = RAMP[Math.min(RAMP.length - 1, Math.floor(val * (RAMP.length - 1) + n * .6))];
+        if (chr === " ") continue;
+        g.fillStyle = "rgba(220, 216, 208, " + (.06 + val * .34).toFixed(3) + ")";
+        g.fillText(chr, c * cw, r * ch);
+      }
+    }
+    var w = 0, t;
+    addEventListener("resize", function () { if (innerWidth === w) return; w = innerWidth; clearTimeout(t); t = setTimeout(draw, 100); }, { passive: true });
+    (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () { w = innerWidth; draw(); });
+  })();
 
   // Install commands, per system.
   var commands = {
