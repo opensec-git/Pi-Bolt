@@ -48,9 +48,9 @@ int main(int argc, char **argv) {
     if (!name || (size_t)(name - target) + sizeof("/pi") > sizeof(target))
         return 127;
     strcpy(name, "/pi");
-    if (!(argc == 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))))
+    if (!(argc == 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version") ||
+                        !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))))
         read_ahead(target);
-    argv[0] = target;
     execv(target, argv);
     perror("pi-start: cannot start pi");
     return 127;

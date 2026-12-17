@@ -31,9 +31,11 @@ import {
 import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { collectSoon } from "../idle-gc.ts";
-import { requiredLiterals } from "./regex-literals.ts";
-import { type RegexWork, regexWork } from "./regex-work.ts";
+import { nativeByteScans } from "../native-byte-scans.ts";
+import { exactLiterals, requiredLiterals } from "./regex-literals.ts";
+import { parse, type RegexWork, regexWork, type Term } from "./regex-work.ts";
 import type { SearchPool } from "./search-pool.ts";
 
 // --- globs --------------------------------------------------------------------------------------------------------------
@@ -410,15 +412,14 @@ export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 }
 
 /** Whether the rules ignore the entry at `rel` (relative to the top folder): the last rule that matches decides. */
-function isIgnored(rules: readonly IgnoreRule[], rel: string, isDir: boolean): boolean {
+function isIgnored(rules: readonly IgnoreRule[], index: RuleIndex, rel: string, isDir: boolean): boolean {
 	const name = rel.slice(rel.lastIndexOf("/") + 1);
-	const index = ruleIndexOf(rules);
 	// The last rule that matches, among those that can: by name, by path, by the name's last character, and the others.
 	let last = lastMatch(rules, index.byName.get(name), rel, name, isDir);
 	last = Math.max(last, lastMatch(rules, index.byPath.get(rel), rel, name, isDir));
 	last = Math.max(last, lastMatch(rules, index.byLastChar.get(name[name.length - 1]), rel, name, isDir));
 	last = Math.max(last, lastMatch(rules, index.others, rel, name, isDir));
-	return last !== -1 && !rules[last].negate;
+	return last !== -1 && !rules[last]!.negate;
 }
 
 /**
@@ -434,31 +435,31 @@ interface RuleIndex {
 	others: number[];
 }
 
-const ruleIndexes = new WeakMap<readonly IgnoreRule[], RuleIndex>();
+function addRuleIndex(map: Map<string, number[]>, key: string, ruleIdx: number): void {
+	const list = map.get(key);
+	if (list !== undefined) list.push(ruleIdx);
+	else map.set(key, [ruleIdx]);
+}
 
-function ruleIndexOf(rules: readonly IgnoreRule[]): RuleIndex {
-	let index = ruleIndexes.get(rules);
-	if (index) return index;
-	index = { byName: new Map(), byPath: new Map(), byLastChar: new Map(), others: [] };
+function getRuleIndex(ruleSet: RuleSets): RuleIndex {
+	if (ruleSet.index !== undefined) return ruleSet.index;
+	const rules = ruleSet.all;
+	const index: RuleIndex = { byName: new Map(), byPath: new Map(), byLastChar: new Map(), others: [] };
 	for (let k = 0; k < rules.length; k++) {
-		const { pattern, anchored, base } = rules[k];
-		let key: { map: Map<string, number[]>; value: string } | undefined;
-		if (!anchored && !GLOB_META.test(pattern)) key = { map: index.byName, value: pattern };
-		else if (anchored && base === "" && !GLOB_META.test(pattern)) key = { map: index.byPath, value: pattern };
-		else if (!anchored && pattern.length > 1 && !/[*?[\]\\]/.test(pattern.slice(-2))) {
+		const { pattern, anchored, base } = rules[k]!;
+		if (!anchored && !GLOB_META.test(pattern)) {
+			addRuleIndex(index.byName, pattern, k);
+		} else if (anchored && base === "" && !GLOB_META.test(pattern)) {
+			addRuleIndex(index.byPath, pattern, k);
+		} else if (!anchored && pattern.length > 1 && !/[*?[\]\\]/.test(pattern.slice(-2))) {
 			// (A name the rule matches ends with the rule's own last character, when that is a plain one: not a class's end
 			// or an escaped character.)
-			key = { map: index.byLastChar, value: pattern[pattern.length - 1] };
-		}
-		if (!key) {
+			addRuleIndex(index.byLastChar, pattern[pattern.length - 1]!, k);
+		} else {
 			index.others.push(k);
-			continue;
 		}
-		const list = key.map.get(key.value);
-		if (list) list.push(k);
-		else key.map.set(key.value, [k]);
 	}
-	ruleIndexes.set(rules, index);
+	ruleSet.index = index;
 	return index;
 }
 
@@ -603,10 +604,11 @@ interface RuleSets {
 	git: IgnoreRule[];
 	ignore: IgnoreRule[];
 	all: IgnoreRule[];
+	index: RuleIndex | undefined;
 }
 
 function ruleSets(global: IgnoreRule[], git: IgnoreRule[], ignore: IgnoreRule[]): RuleSets {
-	return { global, git, ignore, all: [...global, ...git, ...ignore] };
+	return { global, git, ignore, all: [...global, ...git, ...ignore], index: undefined };
 }
 
 interface DirTask {
@@ -726,25 +728,40 @@ export async function* walkInParts(
 			return []; // (Unreadable: passed over, as ripgrep and fd do.)
 		}
 		let { rules: taskRules, git: taskGit } = task;
-		const names = new Set(dirents.map((d) => d.name));
+		let hasGit = false;
+		let hasGitignore = false;
+		let hasIgnore = false;
+		for (let i = 0; i < dirents.length; i++) {
+			const name = dirents[i]!.name;
+			if (name.charCodeAt(0) === 46) {
+				if (name === ".git") hasGit = true;
+				else if (name === ".gitignore") hasGitignore = true;
+				else if (name === ".ignore") hasIgnore = true;
+			}
+		}
 		const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
 		const base = topRel(task.rel);
-		if (task.rel !== "" && names.has(".git")) {
+		if (task.rel !== "" && hasGit) {
 			// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
 			const outer = nestedStartsAfresh ? [] : taskRules.git;
 			const exclude = read(excludeFileOf(task.abs), base);
 			taskRules = ruleSets(taskGit ? taskRules.global : globalExcludes(), [...outer, ...exclude], taskRules.ignore);
 			taskGit = true;
 		}
-		const gitignore = taskGit && names.has(".gitignore") ? read(path.join(task.abs, ".gitignore"), base) : [];
-		const ignore = names.has(".ignore") ? read(path.join(task.abs, ".ignore"), base) : [];
+		const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+		const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
 		if (gitignore.length > 0 || ignore.length > 0) {
 			taskRules = ruleSets(taskRules.global, [...taskRules.git, ...gitignore], [...taskRules.ignore, ...ignore]);
 		}
 
+		const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+		const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
+		const relPrefix = task.rel ? `${task.rel}/` : "";
 		const subdirs: DirTask[] = [];
-		for (const dirent of dirents) {
-			if (dirent.name === ".git") continue;
+		for (let i = 0; i < dirents.length; i++) {
+			const dirent = dirents[i]!;
+			const name = dirent.name;
+			if (name === ".git") continue;
 			const kind = dirent.isDirectory()
 				? "dir"
 				: dirent.isSymbolicLink()
@@ -753,32 +770,125 @@ export async function* walkInParts(
 						? "file"
 						: undefined;
 			if (!kind) continue;
-			const rel = task.rel ? `${task.rel}/${dirent.name}` : dirent.name;
-			if (taskRules.all.length > 0 && isIgnored(taskRules.all, topRel(rel), kind === "dir")) {
+			const rel = relPrefix.length > 0 ? relPrefix + name : name;
+			if (ruleIndex !== undefined && isIgnored(taskRules.all, ruleIndex, topRel(rel), kind === "dir")) {
 				if (!options.override?.(rel)) continue;
 			}
 			if (kind === "dir" && options.skipDir?.(rel)) continue;
 			walked++;
-			const abs = path.join(task.abs, dirent.name);
-			const entry: WalkEntry = { rel, abs, kind };
-			if (!options.keep || options.keep(rel, kind)) entries.push(entry);
+			const kept = !options.keep || options.keep(rel, kind);
+			let abs: string | undefined;
+			if (kept) {
+				abs = dirPrefix + name;
+				entries.push({ rel, abs, kind });
+			}
 			if (recording) {
 				batchPaths.push(rel);
 				recording.kinds.push(KIND_CODES[kind]);
-				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + abs.length);
+				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
 			}
-			if (kind === "dir") subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
+			if (kind === "dir") {
+				if (abs === undefined) abs = dirPrefix + name;
+				subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
+			}
 		}
 		return subdirs;
 	};
 
 	// Several folders at once: reading a folder waits on the disk, not on the processor.
+	const nativeReadDirs = nativeByteScans()?.readDirsBatch;
 	const pending: DirTask[] = [{ abs: root, rel: "", rules, git }];
 	while (pending.length > 0) {
 		if (options.signal?.aborted) throw new Error("Operation aborted");
 		const batch = pending.splice(0, 64);
-		const found = await Promise.all(batch.map(visit));
-		for (const subdirs of found) pending.push(...subdirs);
+		let handledNatively = false;
+		if (nativeReadDirs !== undefined) {
+			const dirPaths: string[] = [];
+			for (let b = 0; b < batch.length; b++) dirPaths.push(batch[b]!.abs);
+			const res = nativeReadDirs(dirPaths);
+			if (res !== null) {
+				handledNatively = true;
+				const { names, kinds, offsets } = res;
+				for (let b = 0; b < batch.length; b++) {
+					const task = batch[b]!;
+					recording?.folders.push(task.abs);
+					const start = offsets[b]!;
+					const end = offsets[b + 1]!;
+					if (start === end) continue;
+					let { rules: taskRules, git: taskGit } = task;
+					let hasGit = false;
+					let hasGitignore = false;
+					let hasIgnore = false;
+					for (let i = start; i < end; i++) {
+						const name = names[i]!;
+						if (name.charCodeAt(0) === 46) {
+							if (name === ".git") hasGit = true;
+							else if (name === ".gitignore") hasGitignore = true;
+							else if (name === ".ignore") hasIgnore = true;
+						}
+					}
+					const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
+					const base = topRel(task.rel);
+					if (task.rel !== "" && hasGit) {
+						const outer = nestedStartsAfresh ? [] : taskRules.git;
+						const exclude = read(excludeFileOf(task.abs), base);
+						taskRules = ruleSets(
+							taskGit ? taskRules.global : globalExcludes(),
+							[...outer, ...exclude],
+							taskRules.ignore,
+						);
+						taskGit = true;
+					}
+					const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+					const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
+					if (gitignore.length > 0 || ignore.length > 0) {
+						taskRules = ruleSets(
+							taskRules.global,
+							[...taskRules.git, ...gitignore],
+							[...taskRules.ignore, ...ignore],
+						);
+					}
+					const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+					const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
+					const relPrefix = task.rel ? `${task.rel}/` : "";
+					for (let i = start; i < end; i++) {
+						const name = names[i]!;
+						if (name === ".git") continue;
+						const kindCode = kinds[i]!;
+						const kind = KINDS[kindCode];
+						if (!kind) continue;
+						const rel = relPrefix.length > 0 ? relPrefix + name : name;
+						if (ruleIndex !== undefined && isIgnored(taskRules.all, ruleIndex, topRel(rel), kindCode === 1)) {
+							if (!options.override?.(rel)) continue;
+						}
+						if (kindCode === 1 && options.skipDir?.(rel)) continue;
+						walked++;
+						const kept = !options.keep || options.keep(rel, kind);
+						let abs: string | undefined;
+						if (kept) {
+							abs = dirPrefix + name;
+							entries.push({ rel, abs, kind });
+						}
+						if (recording) {
+							batchPaths.push(rel);
+							recording.kinds.push(kindCode);
+							recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
+						}
+						if (kindCode === 1) {
+							if (abs === undefined) abs = dirPrefix + name;
+							pending.push({ abs, rel, rules: taskRules, git: taskGit });
+						}
+					}
+				}
+			}
+		}
+		if (!handledNatively) {
+			const found = await Promise.all(batch.map(visit));
+			for (let i = 0; i < found.length; i++) {
+				const subdirs = found[i]!;
+				for (let j = 0; j < subdirs.length; j++) pending.push(subdirs[j]!);
+			}
+		}
 		if (recording) {
 			recording.paths.push(batchPaths.join("\0"));
 			batchPaths = [];
@@ -936,32 +1046,44 @@ function keptWalk(key: string): KeptWalk | undefined {
 	return walk;
 }
 
+const STAT_NO_THROW = { throwIfNoEntry: false } as const;
+
 /** Whether no folder of `walk` changed since it was read; stamps them the first time (see KeptWalk). */
 function foldersUnchanged(walk: KeptWalk): boolean {
 	const { folders } = walk;
 	const first = walk.folderStamps === undefined;
 	const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
 	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
+	const nativeCheckStamps = nativeByteScans()?.checkFolderStamps;
+	if (nativeCheckStamps !== undefined) {
+		if (!nativeCheckStamps(folders, stamps, first, changedBefore)) return false;
+		walk.folderStamps = stamps;
+		return true;
+	}
 	for (let k = 0; k < folders.length; k++) {
 		let stats: Stats | undefined;
 		try {
-			stats = statSync(folders[k], { throwIfNoEntry: false });
+			stats = statSync(folders[k]!, STAT_NO_THROW);
 		} catch {
 			return false;
 		}
 		if (!stats?.isDirectory()) return false;
+		const mtimeMs = Number(stats.mtimeMs);
+		const ctimeMs = Number(stats.ctimeMs);
+		const size = Number(stats.size);
+		const ino = Number(stats.ino);
 		const at = 4 * k;
 		if (first) {
-			if (!(stats.mtimeMs < changedBefore && stats.ctimeMs < changedBefore)) return false;
-			stamps[at] = stats.mtimeMs;
-			stamps[at + 1] = stats.ctimeMs;
-			stamps[at + 2] = stats.size;
-			stamps[at + 3] = stats.ino;
+			if (!(mtimeMs < changedBefore && ctimeMs < changedBefore)) return false;
+			stamps[at] = mtimeMs;
+			stamps[at + 1] = ctimeMs;
+			stamps[at + 2] = size;
+			stamps[at + 3] = ino;
 		} else if (
-			stamps[at] !== stats.mtimeMs ||
-			stamps[at + 1] !== stats.ctimeMs ||
-			stamps[at + 2] !== stats.size ||
-			stamps[at + 3] !== stats.ino
+			stamps[at] !== mtimeMs ||
+			stamps[at + 1] !== ctimeMs ||
+			stamps[at + 2] !== size ||
+			stamps[at + 3] !== ino
 		) {
 			return false;
 		}
@@ -1086,10 +1208,14 @@ export async function nativeFind(options: NativeFindOptions): Promise<string[]> 
 		for (const entry of part) found.push(entry);
 		if (found.length >= options.limit) break;
 	}
-	return found
-		.sort(byPath)
-		.slice(0, Math.max(0, options.limit))
-		.map((entry) => (entry.kind === "dir" ? `${entry.rel}/` : entry.rel));
+	found.sort(byPath);
+	const count = Math.min(found.length, Math.max(0, options.limit));
+	const out: string[] = [];
+	for (let i = 0; i < count; i++) {
+		const entry = found[i]!;
+		out.push(entry.kind === "dir" ? `${entry.rel}/` : entry.rel);
+	}
+	return out;
 }
 
 // --- grep ---------------------------------------------------------------------------------------------------------------
@@ -1139,6 +1265,8 @@ export interface NativeGrepOptions {
 	 */
 	inProcessFiles?: number;
 	inProcessMs?: number;
+	/** Optional number of context lines before/after each match to extract directly from in-memory whole files. */
+	context?: number;
 }
 
 /** A line of a file. */
@@ -1158,6 +1286,8 @@ export interface NativeGrepResult {
 	slowLines: NativeGrepLine[];
 	/** How many lines were passed over in all. */
 	slowLineCount: number;
+	/** Pre-extracted context lines (for whole files <= wholeFileBytes) keyed by filePath -> (lineNumber -> lineText). */
+	contextLines?: Map<string, Map<number, string>>;
 }
 
 /** How many of the lines passed over are named. */
@@ -1314,6 +1444,10 @@ type SlowLine = (filePath: string, lineNumber: number) => void;
 interface Matcher {
 	/** Bytes every matching file has one of (a fast check before anything else). */
 	prefilters?: Buffer[];
+	/** Lowercase ASCII bytes every matching file has one of under ignoreCase (used by native C/SIMD prefilter). */
+	icasePrefilters?: Buffer[];
+	/** Fast precheck before NUL scanning for ignoreCase searches where `prefilters` is undefined. */
+	hasMatch?: (buffer: Buffer) => boolean;
 	/**
 	 * Searches whole lines: a file, or a part of one that ends with a line break; `firstLine` is the number of its first. A
 	 * regular expression can take long on a line (the engine backtracks), so a search that has to run one checks the time
@@ -1334,22 +1468,54 @@ interface Matcher {
 
 const isAscii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 
+/** Find a non-letter byte in a lower-case ASCII needle to halve case-insensitive memchr passes (1 vs 2). */
+function nonLetterPivot(needle: Buffer): number {
+	for (let i = 0; i < needle.length; i++) {
+		const b = needle[i]!;
+		if (b < 97 || b > 122) return i;
+	}
+	return -1;
+}
+
 /** Where `needle` (lower case, ASCII) is in `buffer` from `from` on, letters in either case; -1 if nowhere. */
-function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number): number {
-	const first = needle[0];
+function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number, pivotIdx = -2): number {
+	const needleLen = needle.length;
+	if (needleLen === 0) return from <= buffer.length ? from : -1;
+	if (from + needleLen > buffer.length) return -1;
+	const pIdx = pivotIdx === -2 ? nonLetterPivot(needle) : pivotIdx;
+	if (pIdx >= 0) {
+		const pivot = needle[pIdx]!;
+		let at = buffer.indexOf(pivot, from + pIdx);
+		const maxStart = buffer.length - needleLen;
+		while (at !== -1) {
+			const start = at - pIdx;
+			if (start > maxStart) return -1;
+			let k = 0;
+			for (; k < needleLen; k++) {
+				if (k === pIdx) continue;
+				let c = buffer[start + k]!;
+				if (c >= 65 && c <= 90) c += 32;
+				if (c !== needle[k]) break;
+			}
+			if (k === needleLen) return start;
+			at = buffer.indexOf(pivot, at + 1);
+		}
+		return -1;
+	}
+	const first = needle[0]!;
 	const firstUpper = first >= 97 && first <= 122 ? first - 32 : first;
 	let lower = buffer.indexOf(first, from);
 	let upper = firstUpper === first ? -1 : buffer.indexOf(firstUpper, from);
 	while (lower !== -1 || upper !== -1) {
 		const at = upper === -1 || (lower !== -1 && lower < upper) ? lower : upper;
-		if (at + needle.length > buffer.length) return -1;
+		if (at + needleLen > buffer.length) return -1;
 		let k = 1;
-		for (; k < needle.length; k++) {
-			let c = buffer[at + k];
+		for (; k < needleLen; k++) {
+			let c = buffer[at + k]!;
 			if (c >= 65 && c <= 90) c += 32;
 			if (c !== needle[k]) break;
 		}
-		if (k === needle.length) return at;
+		if (k === needleLen) return at;
 		if (at === lower) lower = buffer.indexOf(first, at + 1);
 		else upper = buffer.indexOf(firstUpper, at + 1);
 	}
@@ -1358,7 +1524,14 @@ function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number): numb
 
 /** Whether `buffer` has one of `needles`. */
 function hasAny(buffer: Buffer, needles: Buffer[]): boolean {
-	for (const needle of needles) if (buffer.indexOf(needle) !== -1) return true;
+	for (let i = 0; i < needles.length; i++) if (buffer.indexOf(needles[i]!) !== -1) return true;
+	return false;
+}
+
+function hasAnyIgnoringCase(buffer: Buffer, needles: Buffer[], pivots: number[]): boolean {
+	for (let i = 0; i < needles.length; i++) {
+		if (indexOfIgnoringCase(buffer, needles[i]!, 0, pivots[i]!) !== -1) return true;
+	}
 	return false;
 }
 
@@ -1445,38 +1618,48 @@ function searchLines(
 	buffer: Buffer,
 	next: (from: number) => number,
 	test: LineTest | undefined,
-	match: { filePath: string; budget: number; keepChars: number; out: NativeGrepMatch[]; firstLine: number },
+	filePath: string,
+	budget: number,
+	keepChars: number,
+	out: NativeGrepMatch[],
+	firstLine: number,
 	deadline: number,
 ): SearchRest | undefined {
-	let line = match.firstLine;
+	let line = firstLine;
 	let counted = 0;
 	let found = 0;
 	let at = next(0);
-	const run = (deadline: number): SearchRest | undefined => {
-		while (at !== -1 && found < match.budget) {
+	const maxKeepBytes = keepChars * 4;
+	const run = (currentDeadline: number): SearchRest | undefined => {
+		let checked = 0;
+		while (at !== -1 && found < budget) {
 			const start = at === 0 ? 0 : buffer.lastIndexOf(NEWLINE, at - 1) + 1;
 			let end = buffer.indexOf(NEWLINE, at);
 			if (end === -1) end = buffer.length;
 			// (A long line is decoded whole only when an expression has to see all of it.)
-			const text = buffer.toString("utf8", start, test ? end : Math.min(end, start + match.keepChars * 4));
-			const verdict = !test ? "match" : lineVerdict(text, test.test, test.work);
+			const sliceEnd = test !== undefined ? end : end - start > maxKeepBytes ? start + maxKeepBytes : end;
+			const text = String(buffer.toString("utf8", start, sliceEnd));
+			const verdict = test === undefined ? "match" : lineVerdict(text, test.test, test.work);
 			if (verdict !== "none") {
 				line += countLines(buffer, counted, start);
 				counted = start;
 				if (verdict === "slow") {
-					test?.slow(match.filePath, line);
+					test?.slow(filePath, line);
 				} else {
-					match.out.push({
-						filePath: match.filePath,
+					out.push({
+						filePath,
 						lineNumber: line,
-						lineText: stripCr(text.slice(0, match.keepChars)),
+						lineText: stripCr(text.length > keepChars ? text.slice(0, keepChars) : text),
 					});
 					found++;
 				}
 			}
 			if (end >= buffer.length) break;
 			at = next(end + 1);
-			if (test && performance.now() > deadline) return run;
+			if (test !== undefined && (++checked >= 16 || text.length > 256)) {
+				checked = 0;
+				if (performance.now() > currentDeadline) return run;
+			}
 		}
 		return undefined;
 	};
@@ -1487,13 +1670,20 @@ function searchLines(
 function literalMatcher(pattern: string, ignoreCase: boolean): Matcher {
 	if (ignoreCase) {
 		const needle = Buffer.from(pattern.toLowerCase(), "utf8");
+		const pivot = nonLetterPivot(needle);
 		return {
+			icasePrefilters: needle.length > 0 ? [needle] : undefined,
+			hasMatch: needle.length > 0 ? (buffer) => indexOfIgnoringCase(buffer, needle, 0, pivot) !== -1 : undefined,
 			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 				searchLines(
 					buffer,
-					(from) => indexOfIgnoringCase(buffer, needle, from),
+					(from) => indexOfIgnoringCase(buffer, needle, from, pivot),
 					undefined,
-					{ filePath, budget, keepChars, out, firstLine },
+					filePath,
+					budget,
+					keepChars,
+					out,
+					firstLine,
 					deadline,
 				),
 		};
@@ -1506,13 +1696,63 @@ function literalMatcher(pattern: string, ignoreCase: boolean): Matcher {
 				buffer,
 				(from) => (needle.length > 0 ? buffer.indexOf(needle, from) : from < buffer.length ? from : -1),
 				undefined,
-				{ filePath, budget, keepChars, out, firstLine },
+				filePath,
+				budget,
+				keepChars,
+				out,
+				firstLine,
 				deadline,
 			),
 	};
 }
 
-function regexMatcher(source: string, ignoreCase: boolean): Matcher {
+/** Finite alternation of exact literals: direct multi-needle byte search without RegExp compilation or regexWork. */
+function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
+	const needles: Buffer[] = [];
+	const pivots: number[] = [];
+	for (let i = 0; i < literals.length; i++) {
+		const buf = Buffer.from(ignoreCase ? literals[i]!.toLowerCase() : literals[i]!, "utf8");
+		needles.push(buf);
+		if (ignoreCase) pivots.push(nonLetterPivot(buf));
+	}
+	if (ignoreCase) {
+		const indexOf = (buffer: Buffer, needle: Buffer, from: number) => indexOfIgnoringCase(buffer, needle, from);
+		return {
+			icasePrefilters: needles,
+			hasMatch: (buffer) => hasAnyIgnoringCase(buffer, needles, pivots),
+			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
+				searchLines(
+					buffer,
+					firstOfAny(buffer, needles, indexOf),
+					undefined,
+					filePath,
+					budget,
+					keepChars,
+					out,
+					firstLine,
+					deadline,
+				),
+		};
+	}
+	const indexOf = (buffer: Buffer, needle: Buffer, from: number) => buffer.indexOf(needle, from);
+	return {
+		prefilters: needles,
+		search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
+			searchLines(
+				buffer,
+				firstOfAny(buffer, needles, indexOf),
+				undefined,
+				filePath,
+				budget,
+				keepChars,
+				out,
+				firstLine,
+				deadline,
+			),
+	};
+}
+
+function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: Term[][] | undefined): Matcher {
 	const flags = ignoreCase ? "i" : "";
 	// One line at a time, without the m flag: in it `^` and `$` also match after and before a CR (and U+2028, U+2029),
 	// where for ripgrep, as here, only "\n" ends a line. A line's CRLF ending counts as its end too (ripgrep's --crlf):
@@ -1527,24 +1767,34 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 	const test = anchored
 		? (line: string) => one.test(line) || (line.endsWith("\r") && one.test(line.slice(0, -1)))
 		: (line: string) => one.test(line);
-	const work = regexWork(source, ignoreCase);
+	const work = regexWork(source, ignoreCase, parsedAlternatives);
 	// Texts every match contains one of: only the lines that have one are run through the expression.
-	const literals = requiredLiterals(source, ignoreCase);
+	const literals = requiredLiterals(source, ignoreCase, parsedAlternatives);
 	if (literals) {
 		const needles = literals.map((literal) => Buffer.from(literal, "utf8"));
+		const pivots = ignoreCase ? needles.map(nonLetterPivot) : [];
 		const indexOf = ignoreCase
 			? indexOfIgnoringCase
 			: (buffer: Buffer, needle: Buffer, from: number) => buffer.indexOf(needle, from);
 		return {
 			prefilters: ignoreCase ? undefined : needles,
+			icasePrefilters: ignoreCase ? needles : undefined,
+			hasMatch: ignoreCase ? (buffer) => hasAnyIgnoringCase(buffer, needles, pivots) : undefined,
 			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) =>
 				searchLines(
 					buffer,
 					needles.length === 1
-						? (from) => indexOf(buffer, needles[0], from)
+						? (from) =>
+								ignoreCase
+									? indexOfIgnoringCase(buffer, needles[0]!, from, pivots[0]!)
+									: buffer.indexOf(needles[0]!, from)
 						: firstOfAny(buffer, needles, indexOf),
 					{ test, work, slow },
-					{ filePath, budget, keepChars, out, firstLine },
+					filePath,
+					budget,
+					keepChars,
+					out,
+					firstLine,
 					deadline,
 				),
 		};
@@ -1577,7 +1827,8 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 				knownAt = from;
 				return knownLine;
 			};
-			const run = (deadline: number): SearchRest | undefined => {
+			const run = (currentDeadline: number): SearchRest | undefined => {
+				let stepCount = 0;
 				while (found < budget) {
 					if (lastIndex === -1) {
 						if (to >= buffer.length) return undefined;
@@ -1585,7 +1836,7 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 						const lastBreak =
 							from + windowBytes < buffer.length ? buffer.indexOf(NEWLINE, from + windowBytes - 1) : -1;
 						to = lastBreak === -1 ? buffer.length : lastBreak + 1;
-						text = buffer.toString("utf8", from, to);
+						text = String(buffer.toString("utf8", from, to));
 						line = -1;
 						if (!work.fitsByCounts(text)) {
 							const firstBreak = text.indexOf("\n");
@@ -1593,7 +1844,7 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 								// (More than a line: again, with half of it.)
 								windowBytes = Math.max(1, Math.floor(Math.min(windowBytes, to - from) / 2));
 								to = from;
-								if (performance.now() > deadline) return run;
+								if (performance.now() > currentDeadline) return run;
 								continue;
 							}
 							// (The line alone: `text` up to its line break, if it has one.)
@@ -1611,7 +1862,7 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 									slow(filePath, lineAtFrom());
 								}
 							}
-							if (performance.now() > deadline) return run;
+							if (performance.now() > currentDeadline) return run;
 							continue;
 						}
 						windowBytes = Math.min(WINDOW_BYTES, windowBytes * 2);
@@ -1649,7 +1900,10 @@ function regexMatcher(source: string, ignoreCase: boolean): Matcher {
 							lastIndex = end + 1;
 						}
 					}
-					if (performance.now() > deadline) return run;
+					if (++stepCount >= 16) {
+						stepCount = 0;
+						if (performance.now() > currentDeadline) return run;
+					}
 				}
 				return undefined;
 			};
@@ -1700,8 +1954,9 @@ const IN_PROCESS_MS = 100;
  * of that at a time: a request on its own wakes a worker thread, and its answer the main thread; a batch keeps them busy.
  * (With a request per file and 32 files read at once, grep over 20,000 small files took 10-20% longer.)
  */
-const READ_AHEAD = 64;
-const STAT_AHEAD = 256;
+const READ_AHEAD = isMainThread ? 64 : 16;
+const STAT_AHEAD = isMainThread ? 256 : 64;
+const MAX_READ_AHEAD_BYTES = 8 * 1024 * 1024;
 
 /** How long grep searches before the rest of Pi (the screen, the Escape that aborts the search) has a turn. */
 const TURN_MS = 50;
@@ -1709,7 +1964,7 @@ const TURN_MS = 50;
 /** grep's turns: it searches for TURN_MS, then lets the event loop run; and stops when it is aborted. */
 class Turns {
 	/** When this turn ends (`performance.now()`). */
-	deadline: number;
+	deadline = 0;
 	private readonly signal: AbortSignal | undefined;
 
 	constructor(signal: AbortSignal | undefined) {
@@ -1896,20 +2151,87 @@ export interface GrepPattern {
 	literal?: boolean;
 }
 
+const MAX_MATCHER_CACHE = 64;
+const matcherCache = new Map<string, Matcher>();
+
 /** The matcher of a pattern; throws for an expression that does not parse or that only ripgrep has. */
 function createMatcher(spec: GrepPattern): Matcher {
+	const key = `${spec.literal ? 1 : 0}\0${spec.ignoreCase ? 1 : 0}\0${spec.pattern}`;
+	const cached = matcherCache.get(key);
+	if (cached !== undefined) return cached;
+	let matcher: Matcher;
 	if (spec.literal) {
-		return spec.ignoreCase && !isAscii(spec.pattern)
-			? regexMatcher(spec.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)
-			: literalMatcher(spec.pattern, Boolean(spec.ignoreCase));
+		matcher =
+			spec.ignoreCase && !isAscii(spec.pattern)
+				? regexMatcher(spec.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)
+				: literalMatcher(spec.pattern, Boolean(spec.ignoreCase));
+	} else {
+		const { source, ignoreCase, ripgrepOnly } = translatePattern(spec.pattern);
+		if (ripgrepOnly) {
+			throw new Error(
+				`regex parse error: ${ripgrepOnly} is ripgrep's syntax, which the built-in search does not have, and ripgrep (rg) is not available`,
+			);
+		}
+		const effectiveIgnoreCase = Boolean(spec.ignoreCase) || ignoreCase;
+		const parsed = parse(source);
+		const exact = parsed !== undefined ? exactLiterals(parsed, effectiveIgnoreCase) : undefined;
+		if (exact !== undefined) {
+			matcher =
+				exact.length === 1
+					? literalMatcher(exact[0]!, effectiveIgnoreCase)
+					: multiLiteralMatcher(exact, effectiveIgnoreCase);
+		} else {
+			matcher = regexMatcher(source, effectiveIgnoreCase, parsed);
+		}
 	}
-	const { source, ignoreCase, ripgrepOnly } = translatePattern(spec.pattern);
-	if (ripgrepOnly) {
-		throw new Error(
-			`regex parse error: ${ripgrepOnly} is ripgrep's syntax, which the built-in search does not have, and ripgrep (rg) is not available`,
-		);
+	if (matcherCache.size >= MAX_MATCHER_CACHE) matcherCache.clear();
+	matcherCache.set(key, matcher);
+	return matcher;
+}
+
+/** Extract merged `[line - context, line + context]` context lines directly from an already-loaded whole-file Buffer. */
+function extractContextFromBuffer(
+	contents: Buffer,
+	matches: NativeGrepMatch[],
+	startIndex: number,
+	context: number,
+	keepChars: number,
+): Map<number, string> {
+	const ranges: Array<[number, number]> = [];
+	for (let i = startIndex; i < matches.length; i++) {
+		const lineNumber = matches[i]!.lineNumber;
+		const from = lineNumber > context ? lineNumber - context : 1;
+		const to = lineNumber + context;
+		const last = ranges.length > 0 ? ranges[ranges.length - 1] : undefined;
+		if (last !== undefined && from <= last[1] + 1) {
+			if (to > last[1]) last[1] = to;
+		} else {
+			ranges.push([from, to]);
+		}
 	}
-	return regexMatcher(source, Boolean(spec.ignoreCase) || ignoreCase);
+	const lines = new Map<number, string>();
+	if (ranges.length === 0) return lines;
+	const lastLine = ranges[ranges.length - 1]![1];
+	const maxKeepBytes = keepChars * 4;
+	const len = contents.length;
+	let lineNumber = 1;
+	let rangeIndex = 0;
+	let pos = 0;
+	while (pos < len && lineNumber <= lastLine) {
+		while (rangeIndex < ranges.length && ranges[rangeIndex]![1] < lineNumber) rangeIndex++;
+		if (rangeIndex >= ranges.length) break;
+		const nl = contents.indexOf(NEWLINE, pos);
+		const end = nl === -1 ? len : nl;
+		if (ranges[rangeIndex]![0] <= lineNumber) {
+			const sliceEnd = end - pos > maxKeepBytes ? pos + maxKeepBytes : end;
+			const text = String(contents.toString("utf8", pos, sliceEnd));
+			lines.set(lineNumber, stripCr(text.length > keepChars ? text.slice(0, keepChars) : text));
+		}
+		lineNumber++;
+		if (nl === -1) break;
+		pos = nl + 1;
+	}
+	return lines;
 }
 
 /**
@@ -1920,6 +2242,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 	const matcher = createMatcher(options);
 	const matches: NativeGrepMatch[] = [];
 	const slowLines: NativeGrepLine[] = [];
+	const contextLines = options.context && options.context > 0 ? new Map<string, Map<number, string>>() : undefined;
 	let slowLineCount = 0;
 	const slow: SlowLine = (filePath, lineNumber) => {
 		slowLineCount++;
@@ -1930,8 +2253,19 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 		if (!options.isDirectory) {
 			// A file named on its own is searched even with a NUL byte, as ripgrep searches it (NAMED_FILE_NULS).
 			const nuls = options.namedFileNuls ?? NAMED_FILE_NULS;
-			const { limitReached } = await searchFiles([options.root], matcher, matches, slow, nuls, options);
-			return { matches, limitReached, slowLines, slowLineCount };
+			const { limitReached } = await searchFiles(
+				[options.root],
+				matcher,
+				matches,
+				slow,
+				nuls,
+				options,
+				"async",
+				undefined,
+				Number.POSITIVE_INFINITY,
+				contextLines,
+			);
+			return { matches, limitReached, slowLines, slowLineCount, contextLines };
 		}
 		// A part of the walk at a time, each in path order: the search ends at the limit without walking the rest.
 		const { take, include, skipDir } = globFilter(options.glob);
@@ -1944,8 +2278,59 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			keep,
 			signal: options.signal,
 		};
+		const nativeFilter = nativeByteScans()?.filterFiles;
+		const nativeNeedles = matcher.prefilters ?? matcher.icasePrefilters;
+		const nativeIgnoreCase = matcher.prefilters === undefined && matcher.icasePrefilters !== undefined;
+		const canNativeFilter =
+			nativeFilter !== undefined &&
+			nativeNeedles !== undefined &&
+			nativeNeedles.length > 0 &&
+			nativeNeedles.length <= 64;
+		const wholeFileBytes = options.wholeFileBytes ?? WHOLE_FILE_BYTES;
 		for await (const part of walkInParts(walkOptions, options.walkPartEntries)) {
-			let files = part.sort(byPath).map((entry) => entry.abs);
+			part.sort(byPath);
+			let files: string[] = [];
+			for (let i = 0; i < part.length; i++) files.push(part[i]!.abs);
+			if (canNativeFilter && files.length >= 16) {
+				let pos = 0;
+				let chunkSize = 256;
+				let fallbackToJs = false;
+				while (pos < files.length) {
+					if (options.signal?.aborted) throw new Error("Operation aborted");
+					const end = Math.min(files.length, pos + chunkSize);
+					const batch = pos === 0 && end === files.length ? files : files.slice(pos, end);
+					const flags = nativeFilter(batch, nativeNeedles, nativeIgnoreCase, wholeFileBytes);
+					if (flags === null) {
+						files = pos === 0 ? files : files.slice(pos);
+						fallbackToJs = true;
+						break;
+					}
+					const candidates: string[] = [];
+					for (let i = 0; i < flags.length; i++) {
+						if (flags[i] !== 0) candidates.push(batch[i]!);
+					}
+					if (candidates.length > 0) {
+						const searched = await searchFiles(
+							candidates,
+							matcher,
+							matches,
+							slow,
+							"skip",
+							options,
+							"async",
+							undefined,
+							Number.POSITIVE_INFINITY,
+							contextLines,
+						);
+						if (searched.limitReached) {
+							return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+						}
+					}
+					pos = end;
+					if (chunkSize < 2048) chunkSize *= 2;
+				}
+				if (!fallbackToJs) continue;
+			}
 			const pool =
 				files.length >= (options.parallelMinFiles ?? PARALLEL_MIN_FILES) ? options.workers?.() : undefined;
 			if (pool && pool.started === 0) {
@@ -1962,35 +2347,56 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					"async",
 					undefined,
 					until,
+					contextLines,
 				);
-				if (searched.limitReached) return { matches, limitReached: true, slowLines, slowLineCount };
+				if (searched.limitReached) return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
 				files = files.slice(searched.next);
 			}
 			const limitReached = pool
-				? await searchInWorkers(pool, files, matches, slow, options)
-				: (await searchFiles(files, matcher, matches, slow, "skip", options)).limitReached;
+				? await searchInWorkers(pool, files, matches, slow, options, contextLines)
+				: (
+						await searchFiles(
+							files,
+							matcher,
+							matches,
+							slow,
+							"skip",
+							options,
+							"async",
+							undefined,
+							Number.POSITIVE_INFINITY,
+							contextLines,
+						)
+					).limitReached;
 			if (limitReached) {
-				return { matches, limitReached: true, slowLines, slowLineCount };
+				return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
 			}
 		}
-		return { matches, limitReached: false, slowLines, slowLineCount };
+		return { matches, limitReached: false, slowLines, slowLineCount, contextLines };
 	} catch (error) {
-		if (error instanceof StopAtSlowLine) return { matches, limitReached: false, slowLines, slowLineCount };
+		if (error instanceof StopAtSlowLine)
+			return { matches, limitReached: false, slowLines, slowLineCount, contextLines };
 		throw error;
 	}
 }
+
+let utf16leDecoder: InstanceType<typeof TextDecoder> | undefined;
+let utf16beDecoder: InstanceType<typeof TextDecoder> | undefined;
 
 /**
  * A file's text as UTF-8 without a byte order mark, as ripgrep searches it: a UTF-8 one left out, and a file that starts
  * with a UTF-16 one decoded (a Windows tool's output, PowerShell's `>`); any other as it is. Line numbers stay the file's.
  */
 export function withoutByteOrderMark(contents: Buffer): Buffer {
-	if (contents[0] === 0xef && contents[1] === 0xbb && contents[2] === 0xbf) return contents.subarray(3);
-	if (contents[0] === 0xff && contents[1] === 0xfe) {
-		return Buffer.from(new TextDecoder("utf-16le").decode(contents.subarray(2)), "utf8");
+	const len = contents.length;
+	if (len >= 3 && contents[0] === 0xef && contents[1] === 0xbb && contents[2] === 0xbf) return contents.subarray(3);
+	if (len >= 2 && contents[0] === 0xff && contents[1] === 0xfe) {
+		utf16leDecoder ??= new TextDecoder("utf-16le");
+		return Buffer.from(utf16leDecoder.decode(contents.subarray(2)), "utf8");
 	}
-	if (contents[0] === 0xfe && contents[1] === 0xff) {
-		return Buffer.from(new TextDecoder("utf-16be").decode(contents.subarray(2)), "utf8");
+	if (len >= 2 && contents[0] === 0xfe && contents[1] === 0xff) {
+		utf16beDecoder ??= new TextDecoder("utf-16be");
+		return Buffer.from(utf16beDecoder.decode(contents.subarray(2)), "utf8");
 	}
 	return contents;
 }
@@ -2085,6 +2491,7 @@ const SYNC_READS_MEASURED = 8;
 interface SearchSettings {
 	limit: number;
 	keepChars: number;
+	context?: number;
 	signal?: AbortSignal;
 	wholeFileBytes?: number;
 	pieceBytes?: number;
@@ -2110,97 +2517,186 @@ async function searchFiles(
 	reading: Reading = "async",
 	cancelled?: () => boolean,
 	until = Number.POSITIVE_INFINITY,
+	contextLines?: Map<string, Map<number, string>>,
 ): Promise<FilesSearched> {
 	const adaptive = reading === "async" ? undefined : reading;
 	const wholeFileBytes = settings.wholeFileBytes ?? WHOLE_FILE_BYTES;
+	const contextCount = settings.context && settings.context > 0 ? settings.context : 0;
 	const skip = () => undefined;
 	// The files' sizes, then their contents: `sizes[i]` and `reads[i]` for the files from `index` on, as far as they have been
 	// asked for. Only regular files are read: a device or a pipe (a search of one path names what it likes) would be read
 	// without end, or wait.
 	const sizes: (Promise<Stats | undefined> | undefined)[] = [];
 	const reads: (Promise<Contents> | undefined)[] = [];
+	const reservedSizes: number[] = [];
 	let sized = 0;
 	let requested = 0;
 	const turns = new Turns(settings.signal);
 	const scratch = { buffer: Buffer.allocUnsafe(0) };
-	for (let index = 0; index < files.length; index++) {
-		if (turns.due()) await turns.check();
-		if (cancelled?.() || (index > 0 && performance.now() > until)) return { limitReached: false, next: index };
-		let contents: Contents;
-		if (adaptive?.synchronous) {
-			const start = performance.now();
-			contents = readWholeSync(files[index], wholeFileBytes, scratch);
-			const took = performance.now() - start;
-			adaptive.time += took;
-			adaptive.reads++;
-			if (
-				took > SLOW_SYNC_READ_MS ||
-				(adaptive.reads >= SYNC_READS_MEASURED && adaptive.time > SYNC_READ_AVERAGE_MS * adaptive.reads)
-			) {
-				adaptive.synchronous = false;
-				sized = requested = index + 1;
+	let bufferedBytes = 0;
+	let finished = false;
+	let wakeReaders: (() => void)[] | undefined;
+	const releaseBufferedBytes = (bytes: number) => {
+		if (bytes <= 0) return;
+		bufferedBytes = Math.max(0, bufferedBytes - bytes);
+		if (wakeReaders && bufferedBytes < MAX_READ_AHEAD_BYTES) {
+			const pending = wakeReaders;
+			wakeReaders = undefined;
+			for (let w = 0; w < pending.length; w++) pending[w]!();
+		}
+	};
+	let currentIndex = 0;
+	const readWithBackpressure = async (slot: number, file: string, size: number): Promise<Contents> => {
+		while (!finished && slot > currentIndex && bufferedBytes >= MAX_READ_AHEAD_BYTES) {
+			await new Promise<void>((resolve) => {
+				wakeReaders ??= [];
+				wakeReaders.push(resolve);
+			});
+		}
+		if (finished) return undefined;
+		bufferedBytes += size;
+		reservedSizes[slot] = size;
+		const data = await readFile(file).catch(skip);
+		if (finished || !data) {
+			reservedSizes[slot] = 0;
+			releaseBufferedBytes(size);
+			return undefined;
+		}
+		return data;
+	};
+	try {
+		for (let index = 0; index < files.length; index++) {
+			currentIndex = index;
+			if (wakeReaders) {
+				const pending = wakeReaders;
+				wakeReaders = undefined;
+				for (let w = 0; w < pending.length; w++) pending[w]!();
 			}
-		} else {
-			if (sized <= index + STAT_AHEAD / 2) {
-				for (const end = Math.min(files.length, index + STAT_AHEAD); sized < end; sized++) {
-					sizes[sized] = stat(files[sized]).catch(skip);
+			if (turns.due()) await turns.check();
+			if (cancelled?.() || (index > 0 && performance.now() > until)) return { limitReached: false, next: index };
+			let contents: Contents;
+			let trackedBytes = 0;
+			if (adaptive?.synchronous) {
+				const start = performance.now();
+				contents = readWholeSync(files[index]!, wholeFileBytes, scratch);
+				const took = performance.now() - start;
+				adaptive.time += took;
+				adaptive.reads++;
+				if (
+					took > SLOW_SYNC_READ_MS ||
+					(adaptive.reads >= SYNC_READS_MEASURED && adaptive.time > SYNC_READ_AVERAGE_MS * adaptive.reads)
+				) {
+					adaptive.synchronous = false;
+					sized = requested = index + 1;
 				}
+			} else {
+				if (sized <= index + STAT_AHEAD / 2) {
+					for (const end = Math.min(files.length, index + STAT_AHEAD); sized < end; sized++) {
+						sizes[sized] = stat(files[sized]!).catch(skip);
+					}
+				}
+				if (requested <= index || (requested <= index + READ_AHEAD / 2 && bufferedBytes < MAX_READ_AHEAD_BYTES)) {
+					const maxEnd = Math.min(files.length, index + READ_AHEAD);
+					for (; requested < maxEnd; requested++) {
+						const slot = requested;
+						const file = files[slot]!;
+						reads[slot] = (sizes[slot] ?? stat(file).catch(skip)).then((stats): Contents | Promise<Contents> => {
+							if (finished || !stats?.isFile()) return undefined;
+							const size = Number(stats.size);
+							if (size > wholeFileBytes) return size;
+							if (slot > currentIndex && bufferedBytes >= MAX_READ_AHEAD_BYTES) {
+								return readWithBackpressure(slot, file, size);
+							}
+							bufferedBytes += size;
+							reservedSizes[slot] = size;
+							return readFile(file).then(
+								(data) => {
+									if (finished) {
+										reservedSizes[slot] = 0;
+										releaseBufferedBytes(size);
+										return undefined;
+									}
+									return data;
+								},
+								() => {
+									reservedSizes[slot] = 0;
+									releaseBufferedBytes(size);
+									return undefined;
+								},
+							);
+						});
+						sizes[slot] = undefined;
+					}
+				}
+				contents = await reads[index];
+				reads[index] = undefined; // (Done with it: let it go.)
+				trackedBytes = reservedSizes[index] ?? 0;
+				reservedSizes[index] = 0;
 			}
-			if (requested <= index + READ_AHEAD / 2) {
-				for (const end = Math.min(files.length, index + READ_AHEAD); requested < end; requested++) {
-					const file = files[requested];
-					reads[requested] = (sizes[requested] ?? stat(file).catch(skip)).then(
-						(stats): Contents | Promise<Contents> =>
-							!stats?.isFile()
-								? undefined
-								: stats.size > wholeFileBytes
-									? stats.size
-									: readFile(file).catch(skip),
+			try {
+				if (typeof contents === "number") {
+					const budget = settings.limit - matches.length;
+					const pieceBytes = settings.pieceBytes ?? PIECE_BYTES;
+					const found = await searchInPieces(
+						files[index]!,
+						matcher,
+						budget,
+						settings.keepChars,
+						pieceBytes,
+						turns,
+						slow,
+						binary,
 					);
-					sizes[requested] = undefined;
+					if (found) matches.push(...found);
+				} else {
+					if (!contents || contents.length === 0) continue;
+					const b0 = contents[0];
+					if (b0 === 0xef || b0 === 0xff || b0 === 0xfe) {
+						contents = withoutByteOrderMark(contents);
+					}
+					if (matcher.prefilters !== undefined) {
+						if (!hasAny(contents, matcher.prefilters)) continue;
+					} else if (matcher.hasMatch !== undefined) {
+						if (!matcher.hasMatch(contents)) continue;
+					}
+					if (binary !== "nulIsText" && contents.indexOf(0) !== -1) {
+						if (binary === "skip") continue; // (Binary.)
+						nulsToLineBreaks(contents);
+					}
+					const beforeCount = matches.length;
+					const budget = settings.limit - beforeCount;
+					const rest = matcher.search(
+						contents,
+						files[index]!,
+						budget,
+						settings.keepChars,
+						matches,
+						1,
+						turns.deadline,
+						slow,
+					);
+					if (rest) await turns.finish(rest);
+					if (contextCount > 0 && contextLines !== undefined && matches.length > beforeCount) {
+						contextLines.set(
+							files[index]!,
+							extractContextFromBuffer(contents, matches, beforeCount, contextCount, settings.keepChars),
+						);
+					}
 				}
+			} finally {
+				releaseBufferedBytes(trackedBytes);
 			}
-			contents = await reads[index];
-			reads[index] = undefined; // (Done with it: let it go.)
+			if (matches.length >= settings.limit) return { limitReached: true, next: index + 1 };
 		}
-		if (typeof contents === "number") {
-			const budget = settings.limit - matches.length;
-			const pieceBytes = settings.pieceBytes ?? PIECE_BYTES;
-			const found = await searchInPieces(
-				files[index],
-				matcher,
-				budget,
-				settings.keepChars,
-				pieceBytes,
-				turns,
-				slow,
-				binary,
-			);
-			if (found) matches.push(...found);
-		} else {
-			if (!contents || contents.length === 0) continue;
-			contents = withoutByteOrderMark(contents);
-			if (matcher.prefilters && !hasAny(contents, matcher.prefilters)) continue;
-			if (binary !== "nulIsText" && contents.indexOf(0) !== -1) {
-				if (binary === "skip") continue; // (Binary.)
-				nulsToLineBreaks(contents);
-			}
-			const budget = settings.limit - matches.length;
-			const rest = matcher.search(
-				contents,
-				files[index],
-				budget,
-				settings.keepChars,
-				matches,
-				1,
-				turns.deadline,
-				slow,
-			);
-			if (rest) await turns.finish(rest);
+		return { limitReached: false, next: files.length };
+	} finally {
+		finished = true;
+		if (wakeReaders) {
+			const pending = wakeReaders;
+			wakeReaders = undefined;
+			for (let w = 0; w < pending.length; w++) pending[w]!();
 		}
-		if (matches.length >= settings.limit) return { limitReached: true, next: index + 1 };
 	}
-	return { limitReached: false, next: files.length };
 }
 
 // --- search workers -----------------------------------------------------------------------------------------------------
@@ -2214,6 +2710,7 @@ export interface ChunkRequest {
 	/** The most matches wanted from these files: the grep's limit, less what the files before them are known to have. */
 	limit: number;
 	keepChars: number;
+	context?: number;
 	slowLines: "stop" | "skip";
 	wholeFileBytes?: number;
 	pieceBytes?: number;
@@ -2228,6 +2725,8 @@ export interface ChunkResult {
 	chunk: number;
 	matches: NativeGrepMatch[];
 	slowLines: Array<NativeGrepLine & { after: number }>;
+	/** Pre-extracted context lines for matched whole files in this chunk. */
+	contextLines?: Array<[string, Array<[number, string]>]>;
 	/** The error the search of the chunk ended with: its other results are not to be used. */
 	error?: string;
 }
@@ -2249,13 +2748,32 @@ export async function searchChunk(
 		result.slowLines.push({ filePath, lineNumber, after: result.matches.length });
 		if (request.slowLines !== "skip") throw new StopAtSlowLine();
 	};
+	const chunkContext = request.context && request.context > 0 ? new Map<string, Map<number, string>>() : undefined;
 	try {
 		if (lastJob?.job !== request.job) {
 			const reads = { synchronous: true, reads: 0, time: 0 };
 			lastJob = { job: request.job, matcher: createMatcher(request.pattern), reads };
 		}
 		const reads = reading ?? lastJob.reads;
-		await searchFiles(request.files, lastJob.matcher, result.matches, slow, "skip", request, reads, cancelled);
+		await searchFiles(
+			request.files,
+			lastJob.matcher,
+			result.matches,
+			slow,
+			"skip",
+			request,
+			reads,
+			cancelled,
+			Number.POSITIVE_INFINITY,
+			chunkContext,
+		);
+		if (chunkContext !== undefined && chunkContext.size > 0) {
+			const serialized: Array<[string, Array<[number, string]>]> = [];
+			for (const [filePath, map] of chunkContext) {
+				serialized.push([filePath, [...map.entries()]]);
+			}
+			result.contextLines = serialized;
+		}
 	} catch (error) {
 		if (!(error instanceof StopAtSlowLine)) result.error = error instanceof Error ? error.message : String(error);
 	}
@@ -2272,10 +2790,12 @@ async function searchInWorkers(
 	matches: NativeGrepMatch[],
 	slow: SlowLine,
 	options: NativeGrepOptions,
+	contextLines?: Map<string, Map<number, string>>,
 ): Promise<boolean> {
 	const template = {
 		pattern: { pattern: options.pattern, ignoreCase: options.ignoreCase, literal: options.literal },
 		keepChars: options.keepChars,
+		context: options.context,
 		slowLines: options.slowLines ?? "stop",
 		wholeFileBytes: options.wholeFileBytes,
 		pieceBytes: options.pieceBytes,
@@ -2288,11 +2808,17 @@ async function searchInWorkers(
 		inProcess,
 		options.signal,
 	)) {
+		if (contextLines !== undefined && result.contextLines !== undefined) {
+			for (let c = 0; c < result.contextLines.length; c++) {
+				const entry = result.contextLines[c]!;
+				contextLines.set(entry[0], new Map(entry[1]));
+			}
+		}
 		let taken = 0;
 		// Matches up to `until` of the chunk's; whether that reached the limit.
 		const take = (until: number) => {
 			for (; taken < until; taken++) {
-				matches.push(result.matches[taken]);
+				matches.push(result.matches[taken]!);
 				if (matches.length >= options.limit) return true;
 			}
 			return false;

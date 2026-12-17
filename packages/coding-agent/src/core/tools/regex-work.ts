@@ -76,10 +76,57 @@ export interface RegexWork {
 	local: boolean;
 }
 
-export function regexWork(source: string, ignoreCase: boolean): RegexWork {
-	const alternatives = parse(source);
+export function regexWork(source: string, ignoreCase: boolean, parsedAlternatives?: Term[][] | undefined): RegexWork {
+	const alternatives = parsedAlternatives !== undefined ? parsedAlternatives : parse(source);
 	const runExpressions = new Map<string, RegExp>();
 	const runOf = (set: string, text: string): number => {
+		if (set === ".") {
+			let longest = 0;
+			let cur = 0;
+			for (let i = 0; i < text.length; i++) {
+				const c = text.charCodeAt(i);
+				if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) {
+					cur = 0;
+				} else if (++cur > longest) {
+					longest = cur;
+				}
+			}
+			return longest;
+		}
+		if (set === "\\d" || set === "\\D" || set === "\\w" || set === "\\W" || set === "\\s" || set === "\\S") {
+			let longest = 0;
+			let cur = 0;
+			const invert = set === "\\D" || set === "\\W" || set === "\\S";
+			const kind = set.charCodeAt(1) | 32; // 'd'=100, 'w'=119, 's'=115
+			for (let i = 0; i < text.length; i++) {
+				const c = text.charCodeAt(i);
+				let match = false;
+				if (kind === 100) {
+					match = c >= 48 && c <= 57;
+				} else if (kind === 119) {
+					match = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+				} else {
+					match =
+						c === 32 ||
+						(c >= 9 && c <= 13) ||
+						c === 0xa0 ||
+						c === 0xfeff ||
+						c === 0x1680 ||
+						(c >= 0x2000 && c <= 0x200a) ||
+						c === 0x2028 ||
+						c === 0x2029 ||
+						c === 0x202f ||
+						c === 0x205f ||
+						c === 0x3000;
+				}
+				if (invert ? !match : match) {
+					if (++cur > longest) longest = cur;
+				} else {
+					cur = 0;
+				}
+			}
+			return longest;
+		}
 		let expression = runExpressions.get(set);
 		if (!expression) {
 			expression = new RegExp(`(?:${set})+`, ignoreCase ? "gi" : "g");
@@ -352,29 +399,104 @@ function firstClass(term: Term): string | undefined {
 	return undefined;
 }
 
+interface ClassDescriptor {
+	w0: number;
+	w1: number;
+	w2: number;
+	w3: number;
+	wide: boolean;
+}
+
+function makeAsciiBits(pred: (code: number) => boolean, wide: boolean): ClassDescriptor {
+	let w0 = 0;
+	let w1 = 0;
+	let w2 = 0;
+	let w3 = 0;
+	for (let code = 0; code < 128; code++) {
+		if (!pred(code)) continue;
+		const bit = 1 << (code & 31);
+		if (code < 32) w0 |= bit;
+		else if (code < 64) w1 |= bit;
+		else if (code < 96) w2 |= bit;
+		else w3 |= bit;
+	}
+	return { w0, w1, w2, w3, wide };
+}
+
+const BUILTIN_CLASS_BITS: Record<string, ClassDescriptor> = {
+	".": makeAsciiBits((c) => c !== 10 && c !== 13, true),
+	"\\d": makeAsciiBits((c) => c >= 48 && c <= 57, false),
+	"\\D": makeAsciiBits((c) => c < 48 || c > 57, true),
+	"\\w": makeAsciiBits(
+		(c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95,
+		false,
+	),
+	"\\W": makeAsciiBits(
+		(c) => !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95),
+		true,
+	),
+	"\\s": makeAsciiBits((c) => c === 32 || (c >= 9 && c <= 13), true),
+	"\\S": makeAsciiBits((c) => c !== 32 && !(c >= 9 && c <= 13), true),
+};
+
+const MAX_CLASS_CACHE = 256;
+const classCacheCase = new Map<string, ClassDescriptor>();
+const classCacheIcase = new Map<string, ClassDescriptor>();
+
+function singleCharDescriptor(code: number, ignoreCase: boolean): ClassDescriptor {
+	if (code > 127) return { w0: 0, w1: 0, w2: 0, w3: 0, wide: true };
+	let w0 = 0;
+	let w1 = 0;
+	let w2 = 0;
+	let w3 = 0;
+	const setBit = (c: number) => {
+		const bit = 1 << (c & 31);
+		if (c < 32) w0 |= bit;
+		else if (c < 64) w1 |= bit;
+		else if (c < 96) w2 |= bit;
+		else w3 |= bit;
+	};
+	setBit(code);
+	if (ignoreCase) {
+		if (code >= 65 && code <= 90) setBit(code + 32);
+		else if (code >= 97 && code <= 122) setBit(code - 32);
+	}
+	return { w0, w1, w2, w3, wide: false };
+}
+
 /**
  * Whether two one-character expressions share no character (`\s` and `\w`, `\w` and `(`), cached: compared on the 128 ASCII
- * characters, and either may match a character past them unless it is known not to (`\d`, `\w`, a class of ASCII
- * characters only: without the u flag, case folding never maps such a character into ASCII).
+ * characters via 4x32-bit bitmasks, and either may match a character past them unless it is known not to.
  */
 function disjointClasses(ignoreCase: boolean): (a: string, b: string) => boolean {
-	const classes = new Map<string, { ascii: boolean[]; wide: boolean }>();
-	const describe = (source: string) => {
-		let described = classes.get(source);
-		if (!described) {
+	const cache = ignoreCase ? classCacheIcase : classCacheCase;
+	const describe = (source: string): ClassDescriptor => {
+		const builtin = BUILTIN_CLASS_BITS[source];
+		if (builtin !== undefined) return builtin;
+		let described = cache.get(source);
+		if (described !== undefined) return described;
+		if (source.length === 1) {
+			described = singleCharDescriptor(source.charCodeAt(0), ignoreCase);
+		} else if (source.length === 2 && source.charCodeAt(0) === 92 && !/[A-Za-z0-9]/.test(source[1]!)) {
+			described = singleCharDescriptor(source.charCodeAt(1), ignoreCase);
+		} else {
 			const expression = new RegExp(`^(?:${source})$`, ignoreCase ? "i" : "");
-			const ascii = Array.from({ length: 128 }, (_, code) => expression.test(String.fromCharCode(code)));
-			described = { ascii, wide: mayMatchPastAscii(source) };
-			classes.set(source, described);
+			described = makeAsciiBits((code) => expression.test(String.fromCharCode(code)), mayMatchPastAscii(source));
 		}
+		if (cache.size >= MAX_CLASS_CACHE) cache.clear();
+		cache.set(source, described);
 		return described;
 	};
 	return (a, b) => {
 		const first = describe(a);
 		const second = describe(b);
 		if (first.wide && second.wide) return false;
-		for (let code = 0; code < 128; code++) if (first.ascii[code] && second.ascii[code]) return false;
-		return true;
+		return (
+			(first.w0 & second.w0) === 0 &&
+			(first.w1 & second.w1) === 0 &&
+			(first.w2 & second.w2) === 0 &&
+			(first.w3 & second.w3) === 0
+		);
 	};
 }
 

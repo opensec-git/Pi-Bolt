@@ -28,8 +28,12 @@ const MAX_COPIES = 4;
  * MAX_LITERALS). With `ignoreCase` they are in lower case, and only ASCII: without the u flag a letter outside ASCII matches
  * other letters (`k` and the Kelvin sign) that a byte search does not find.
  */
-export function requiredLiterals(source: string, ignoreCase: boolean): string[] | undefined {
-	const alternatives = parse(source);
+export function requiredLiterals(
+	source: string,
+	ignoreCase: boolean,
+	parsedAlternatives?: Term[][] | undefined,
+): string[] | undefined {
+	const alternatives = parsedAlternatives ?? parse(source);
 	if (!alternatives) return undefined;
 	let literals = requiredOf(alternatives);
 	if (!literals) return undefined;
@@ -49,6 +53,86 @@ export function requiredLiterals(source: string, ignoreCase: boolean): string[] 
 		return undefined;
 	}
 	return literals;
+}
+
+/**
+ * When `alternatives` matches ONLY a small finite set of plain literal strings (no anchors, lookarounds, character classes,
+ * wildcards, backreferences, or unbounded repeats), returns that exact set so grep can bypass RegExp compilation and
+ * per-line regex execution completely.
+ */
+export function exactLiterals(alternatives: Term[][], ignoreCase: boolean): string[] | undefined {
+	const all: string[] = [];
+	for (let a = 0; a < alternatives.length; a++) {
+		const terms = alternatives[a]!;
+		let strings: string[] | undefined = [""];
+		for (let i = 0; i < terms.length; i++) {
+			const inner = exactPureLiteral(terms[i]!);
+			if (!inner) return undefined;
+			strings = product(strings, inner);
+			if (!strings) return undefined;
+		}
+		for (let j = 0; j < strings.length; j++) all.push(strings[j]!);
+		if (all.length > MAX_EXACT) return undefined;
+	}
+	let literals = all;
+	if (ignoreCase) {
+		for (let i = 0; i < literals.length; i++) {
+			if (!/^[\x00-\x7f]*$/.test(literals[i]!)) return undefined;
+		}
+		literals = literals.map((literal) => literal.toLowerCase());
+	}
+	literals = [...new Set(literals)].filter(
+		(literal, index, list) =>
+			!list.some((other, at) => at !== index && other.length < literal.length && literal.includes(other)),
+	);
+	if (literals.length === 0 || literals.length > MAX_LITERALS) return undefined;
+	for (let i = 0; i < literals.length; i++) {
+		const literal = literals[i]!;
+		if (literal.length === 0 || /[\0\n\uFFFD\uD800-\uDFFF]/.test(literal)) return undefined;
+	}
+	return literals;
+}
+
+/** Strict subset of `exact()`: rejects anchors (`assert`) and lookarounds (`look`) which affect matchability. */
+function exactPureLiteral(term: Term): string[] | undefined {
+	switch (term.kind) {
+		case "char":
+			return [term.char];
+		case "group": {
+			const all: string[] = [];
+			for (let a = 0; a < term.alternatives.length; a++) {
+				const terms = term.alternatives[a]!;
+				let strings: string[] | undefined = [""];
+				for (let i = 0; i < terms.length; i++) {
+					const inner = exactPureLiteral(terms[i]!);
+					if (!inner) return undefined;
+					strings = product(strings, inner);
+					if (!strings) return undefined;
+				}
+				for (let j = 0; j < strings.length; j++) all.push(strings[j]!);
+				if (all.length > MAX_EXACT) return undefined;
+			}
+			return [...new Set(all)];
+		}
+		case "repeat": {
+			if (term.max > MAX_COPIES) return undefined;
+			const inner = exactPureLiteral(term.term);
+			if (!inner) return undefined;
+			const all: string[] = term.min === 0 ? [""] : [];
+			let copies: string[] | undefined = [""];
+			for (let count = 1; count <= term.max; count++) {
+				copies = product(copies, inner);
+				if (!copies) return undefined;
+				if (count >= term.min) {
+					for (let j = 0; j < copies.length; j++) all.push(copies[j]!);
+				}
+				if (all.length > MAX_EXACT) return undefined;
+			}
+			return [...new Set(all)];
+		}
+		default:
+			return undefined;
+	}
 }
 
 /** The texts every match of one of `alternatives` contains one of: theirs together. */
