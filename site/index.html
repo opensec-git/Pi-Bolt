@@ -6,9 +6,9 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0b0a">
 <title>Pi-Bolt: a coding agent compiled to native code</title>
-<meta name="description" content="Pi-Bolt is a coding agent compiled ahead of time to native code: one executable for Linux, macOS, Windows and Android, ready to type in 24 ms on an Apple M5. Built on Pi 1.9.1, so Pi's extensions and config work unchanged.">
+<meta name="description" content="Pi-Bolt is a coding agent compiled ahead of time to native code: one executable for Linux, macOS, Windows and Android, ready to type in 24 ms on an Apple M5. Built on Pi 1.10.0, so Pi's extensions and config work unchanged.">
 <meta property="og:title" content="Pi-Bolt: a coding agent compiled to native code">
-<meta property="og:description" content="One native executable for Linux, macOS, Windows and Android, light for the whole session. Built on Pi 1.9.1.">
+<meta property="og:description" content="One native executable for Linux, macOS, Windows and Android, light for the whole session. Built on Pi 1.10.0.">
 <meta property="og:url" content="https://pi-bolt.opensec.in/">
 <meta property="og:image" content="https://pi-bolt.opensec.in/assets/img/og-v3.jpg">
 <meta property="og:image:width" content="1200">
@@ -153,7 +153,7 @@ h1 { margin: 26px auto 0; font-size: 72px; line-height: 1; font-weight: 500; let
 .win .name { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; font: 500 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", var(--sans); color: #a9a9a9; }
 .win .screen { position: relative; overflow: hidden; background: #1e1e1e; }
 .session { margin: 64px auto 0; max-width: 1192px; text-align: left; }
-.session .screen { aspect-ratio: 1984 / 1254; }
+.session .screen { aspect-ratio: 1984 / 1244; }
 .session img, .session video { position: absolute; inset: 0; width: 100%; height: 100%; }
 .session video { opacity: 0; transition: opacity .35s; }
 .session video.on { opacity: 1; }
@@ -161,6 +161,7 @@ h1 { margin: 26px auto 0; font-size: 72px; line-height: 1; font-weight: 500; let
 @keyframes rise { from { transform: translateY(28px); } to { transform: none; } }
 .lapse { position: absolute; top: 12px; right: 12px; z-index: 2; height: 24px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: 999px; background: rgba(12, 11, 10, .82); box-shadow: 0 0 0 1px rgba(245, 243, 238, .14); color: var(--fg); font: 400 11.5px/1 var(--mono); opacity: 0; transition: opacity .2s; }
 .lapse.on { opacity: 1; }
+.session .lapse { top: calc(5% + 10px); }
 .under { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-top: 16px; padding-inline: 6px; }
 .under p { font: 400 12px/1.6 var(--mono); color: var(--fg-3); text-align: left; max-width: 82em; }
 .under code { color: var(--fg-2); }
@@ -197,7 +198,7 @@ h1 { margin: 26px auto 0; font-size: 72px; line-height: 1; font-weight: 500; let
 .points li::before { content: ""; flex: none; width: 4px; height: 4px; margin-top: .7em; border-radius: 50%; background: var(--fg-3); }
 
 /* Subagents still */
-.still .screen { aspect-ratio: 1984 / 1254; }
+.still .screen { aspect-ratio: 1984 / 1244; }
 .still img { width: 100%; height: 100%; }
 .still figcaption { margin-top: 14px; padding-inline: 6px; }
 
@@ -397,7 +398,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
 <div class="wrap">
 
   <section class="hero in" aria-labelledby="hero-title">
-    <a class="proof" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><b>1.4.9</b>The latest Pi-Bolt, built on Pi 1.9.1 <i aria-hidden="true">→</i></a>
+    <a class="proof" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><b>1.4.9</b>The latest Pi-Bolt, built on Pi 1.10.0 <i aria-hidden="true">→</i></a>
     <h1 id="hero-title">Pi-Bolt is a coding agent compiled to native code.</h1>
     <p class="sub">One small binary for Linux, macOS, Windows and Android. Your Pi extensions, logins and sessions work unchanged.</p>
 
@@ -423,18 +424,17 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     <figure class="session rise" data-session>
       <div class="bezel">
         <div class="win">
-          <div class="bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="name">Pi-Bolt — ~/ms</span></div>
           <div class="screen">
             <picture>
               <source type="image/avif" srcset="assets/hero/pibolt-poster-992.avif 992w, assets/hero/pibolt-poster-1984.avif 1984w" sizes="(max-width: 1240px) 100vw, 1144px">
               <source type="image/webp" srcset="assets/hero/pibolt-poster-992.webp 992w, assets/hero/pibolt-poster-1984.webp 1984w" sizes="(max-width: 1240px) 100vw, 1144px">
-              <img src="assets/hero/pibolt-poster-992.webp" width="1984" height="1254" decoding="async" alt="Pi-Bolt 1.4.9's terminal on the vercel/ms repository: two Explore subagents have finished, one checking format() rounding edge cases in 8.5 seconds and one verifying the README examples in 21.8 seconds, and Pi-Bolt sums up their findings in three bullets.">
+              <img src="assets/hero/pibolt-poster-992.webp" width="1984" height="1244" decoding="async" alt="Pi-Bolt 1.4.9 in cmux on the vercel/ms repository with DeepSeek Flash at max thinking: ms('+5m') now parses, all 168 tests pass, and two subagents, one checking format() rounding edge cases in 32.1 seconds and one verifying the README examples in 23.7 seconds, report back in three bullets.">
             </picture>
-            <video muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" width="1984" height="1254"
+            <video muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" width="1984" height="1244"
               data-wide-mp4="assets/hero/pibolt-session-1984.mp4" data-wide-webm="assets/hero/pibolt-session-1984.webm"
               data-mp4="assets/hero/pibolt-session-992.mp4" data-webm="assets/hero/pibolt-session-992.webm"
-              data-lapse='[[3.42,6.75,"Typing at 2×"],[6.75,8.17,"4× time-lapse"],[8.17,9.75,"1.5× speed"],[9.75,11.42,"3× time-lapse"],[14.42,19.08,"Typing at 2×"],[19.08,22.33,"2× time-lapse"],[22.33,25.83,"6× time-lapse"]]'></video>
-            <span class="lapse" aria-hidden="true">Typing at 2×</span>
+              data-lapse='[[24.2,29.6,"4× time-lapse"],[29.6,37.93,"1.5× speed"]]'></video>
+            <span class="lapse" aria-hidden="true">4× time-lapse</span>
           </div>
         </div>
       </div>
@@ -508,12 +508,11 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     <figure class="still" style="margin:0">
       <div class="bezel">
         <div class="win">
-          <div class="bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="name">Pi-Bolt — ~/ms</span></div>
           <div class="screen">
             <picture>
               <source type="image/avif" srcset="assets/hero/pibolt-agents-992.avif 992w, assets/hero/pibolt-agents-1984.avif 1984w" sizes="(max-width: 1240px) 100vw, 1080px">
               <source type="image/webp" srcset="assets/hero/pibolt-agents-992.webp 992w, assets/hero/pibolt-agents-1984.webp 1984w" sizes="(max-width: 1240px) 100vw, 1080px">
-              <img src="assets/hero/pibolt-agents-992.webp" width="1984" height="1254" loading="lazy" decoding="async" alt="Two Explore subagents in Pi-Bolt's terminal: one checking format() rounding edge cases has finished in 8.5 seconds with 4 tool uses; the other, verifying the README examples, is still thinking after 11 tool uses and 16.8k tokens. Below the input, the main session and both agents with their times and tokens.">
+              <img src="assets/hero/pibolt-agents-992.webp" width="1984" height="1244" loading="lazy" decoding="async" alt="Two subagents in Pi-Bolt's terminal: the one verifying the README examples has finished in 23.7 seconds with 9 tool uses; the one checking format() rounding edge cases is still thinking after 11 tool uses and 15.4k tokens. Below the input, the main session and both agents with their times and tokens.">
             </picture>
           </div>
         </div>
@@ -619,7 +618,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
       <div>
         <details>
           <summary>How does Pi-Bolt relate to Pi?</summary>
-          <p>Pi-Bolt is an independent fork of Pi, compiled ahead of time to native code; 1.4.9 is built on Pi 1.9.1. It installs next to Pi as <code>pi-bolt</code> and uses your configuration in <code>~/.pi/agent</code> as it is, so both can stay installed and you can switch back anytime.</p>
+          <p>Pi-Bolt is an independent fork of Pi, compiled ahead of time to native code; 1.4.9 is built on Pi 1.10.0. It installs next to Pi as <code>pi-bolt</code> and uses your configuration in <code>~/.pi/agent</code> as it is, so both can stay installed and you can switch back anytime.</p>
         </details>
         <details>
           <summary>Do my extensions work?</summary>
@@ -901,7 +900,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     });
   });
 
-  // The session recording: a still of its last frame is the poster; the loop (34 s, opening on that same frame) is
+  // The session recording: a still of its last frame is the poster; the loop (43 s, opening on the start-up banner) is
   // attached after the page has loaded, plays while it is in view, and marks the stretches that are time-lapsed.
   (function () {
     var root = document.querySelector("[data-session]");
