@@ -9,6 +9,7 @@ import {
 	getActiveBackgroundAnsi,
 	getGraphemeCellRange,
 	sliceByColumn,
+	sliceWithWidth,
 	visibleWidth,
 } from "./utils.ts";
 
@@ -155,7 +156,13 @@ function layoutComponent(
 		const allocatedHeight = height === undefined ? lines.length : Math.max(0, Math.floor(height));
 		let lineOffset = 0;
 		if (lines.length > allocatedHeight && allocatedHeight > 0) {
-			const cursorLine = lines.findIndex((line) => line.includes(CURSOR_MARKER));
+			let cursorLine = -1;
+			for (let i = 0; i < lines.length; i++) {
+				if (lines[i]!.includes(CURSOR_MARKER)) {
+					cursorLine = i;
+					break;
+				}
+			}
 			if (cursorLine >= allocatedHeight) lineOffset = cursorLine - allocatedHeight + 1;
 		}
 		const rect = { x, y, width: safeWidth, height: allocatedHeight };
@@ -208,11 +215,12 @@ function layoutComponent(
 	const entries = visibleStackEntries(node.entries, context.viewport);
 	if (node.type === "vstack") {
 		// (Loops rather than map() and reduce() with closures: a frame lays out every stack.)
-		const intrinsicHeights: number[] = new Array(entries.length);
+		const intrinsicHeights: number[] = [];
 		for (let index = 0; index < entries.length; index++) {
 			const entry = entries[index]!;
-			intrinsicHeights[index] =
-				typeof entry.basis === "number" ? entry.basis : measureHeight(context, entry.component, safeWidth);
+			intrinsicHeights.push(
+				typeof entry.basis === "number" ? entry.basis : measureHeight(context, entry.component, safeWidth),
+			);
 		}
 		const sizes = allocateStackSizes(entries, intrinsicHeights, height, node.gap);
 		let allocatedHeight = 0;
@@ -243,17 +251,22 @@ function layoutComponent(
 		return box;
 	}
 
-	const intrinsicWidths = entries.map((entry) =>
-		typeof entry.basis === "number" ? entry.basis : measureWidth(context, entry.component, safeWidth),
-	);
+	const intrinsicWidths: number[] = [];
+	for (let index = 0; index < entries.length; index++) {
+		const entry = entries[index]!;
+		intrinsicWidths.push(
+			typeof entry.basis === "number" ? entry.basis : measureWidth(context, entry.component, safeWidth),
+		);
+	}
 	const widths = allocateStackSizes(entries, intrinsicWidths, safeWidth, node.gap);
-	const intrinsicHeights = entries.map((entry, index) =>
-		measureHeight(context, entry.component, Math.max(1, widths[index]!)),
-	);
-	const allocatedHeight =
-		height === undefined
-			? intrinsicHeights.reduce((max, childHeight) => Math.max(max, childHeight), 0)
-			: Math.max(0, height);
+	const intrinsicHeights: number[] = [];
+	let maxChildHeight = 0;
+	for (let index = 0; index < entries.length; index++) {
+		const h = measureHeight(context, entries[index]!.component, Math.max(1, widths[index]!));
+		intrinsicHeights.push(h);
+		if (h > maxChildHeight) maxChildHeight = h;
+	}
+	const allocatedHeight = height === undefined ? maxChildHeight : Math.max(0, height);
 	const rect = { x, y, width: safeWidth, height: allocatedHeight };
 	const box: LayoutBox = {
 		component,
@@ -298,29 +311,57 @@ function replaceScrollbarCell(
 	totalWidth: number,
 	replacement: string,
 	preserveTargetBackground: boolean,
+	atRightEdge: boolean,
+	emptyPrefix: string,
 ): string {
+	if (line.length === 0) {
+		return emptyPrefix + replacement;
+	}
 	if (isImageLine(line)) return line;
+	if (atRightEdge && !line.includes("\x1b_")) {
+		const w = visibleWidth(line);
+		if ((!preserveTargetBackground && w <= column) || (preserveTargetBackground && w < column)) {
+			return `${line}${" ".repeat(column - w)}\x1b[0m\x1b]8;;\x07${replacement}`;
+		}
+		// Fast path for full-width padded lines ending with a plain ASCII space (Markdown.renderBlock pads every line to width).
+		if (w === column + 1 && line.charCodeAt(line.length - 1) === 32) {
+			const lastEsc = line.lastIndexOf("\x1b");
+			if (lastEsc === -1) {
+				return `${line.slice(0, line.length - 1)}\x1b[0m\x1b]8;;\x07${replacement}`;
+			}
+			const lastAnsi = extractAnsiCode(line, lastEsc);
+			if (lastAnsi !== null && lastEsc + lastAnsi.length < line.length - 1) {
+				const before = line.slice(0, line.length - 1);
+				const bg = preserveTargetBackground ? getActiveBackgroundAnsi(before) : "";
+				return `${before}\x1b[0m\x1b]8;;\x07${bg}${replacement}`;
+			}
+		}
+	}
 
 	const graphemeRange = getGraphemeCellRange(line, column);
 	const start = graphemeRange?.start ?? column;
 	const end = graphemeRange?.end ?? column + 1;
-	const before = sliceByColumn(line, 0, start, true);
-	const target = sliceByColumn(line, start, end - start, true);
-	const after = sliceByColumn(line, end, Math.max(0, totalWidth - end), true);
+	const beforeSlice = sliceWithWidth(line, 0, start, true);
+	const before = beforeSlice.text;
+	const after = end >= totalWidth ? "" : sliceByColumn(line, end, totalWidth - end, true);
 
-	let targetPrefix = "";
-	let targetIndex = 0;
-	while (targetIndex < target.length) {
-		const ansi = extractAnsiCode(target, targetIndex);
-		if (!ansi) break;
-		targetPrefix += ansi.code;
-		targetIndex += ansi.length;
+	let bg = "";
+	if (preserveTargetBackground) {
+		const target = sliceByColumn(line, start, end - start, true);
+		let targetPrefix = "";
+		let targetIndex = 0;
+		while (targetIndex < target.length) {
+			const ansi = extractAnsiCode(target, targetIndex);
+			if (!ansi) break;
+			targetPrefix += ansi.code;
+			targetIndex += ansi.length;
+		}
+		bg = getActiveBackgroundAnsi(targetPrefix);
 	}
-	const beforePadding = " ".repeat(Math.max(0, start - visibleWidth(before)));
-	const cellPaddingBefore = " ".repeat(Math.max(0, column - start));
-	const cellPaddingAfter = " ".repeat(Math.max(0, end - column - 1));
-	const targetStyle = `\x1b[0m\x1b]8;;\x07${preserveTargetBackground ? getActiveBackgroundAnsi(targetPrefix) : ""}`;
-	return `${before}${beforePadding}${targetStyle}${cellPaddingBefore}${replacement}${cellPaddingAfter}${after}`;
+	const beforePadding = start > beforeSlice.width ? " ".repeat(start - beforeSlice.width) : "";
+	const cellPaddingBefore = column > start ? " ".repeat(column - start) : "";
+	const cellPaddingAfter = end > column + 1 ? " ".repeat(end - column - 1) : "";
+	return `${before}${beforePadding}\x1b[0m\x1b]8;;\x07${bg}${cellPaddingBefore}${replacement}${cellPaddingAfter}${after}`;
 }
 
 export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false): ScrollbarGeometry | undefined {
@@ -358,24 +399,33 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
 
+	const thumbGlyph = box.scrollView.scrollbarThumbStyle(box.scrollView.isScrollbarActive ? "█" : "┃");
+	const trackGlyph = box.scrollView.scrollbarTrackStyle("│");
+	const preserveBg = box.scrollView.scrollbar !== "always";
+	const atRightEdge = geometry.column + 1 >= totalWidth;
+	const thumbEnd = geometry.thumbTop + geometry.thumbHeight;
+	const clipTop = Math.max(box.clip.y, 0);
+	const clipBottom = Math.min(box.clip.y + box.clip.height, screen.length);
+	const emptyPrefix = `${" ".repeat(geometry.column)}\x1b[0m\x1b]8;;\x07`;
+
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
-		if (row < box.clip.y || row >= box.clip.y + box.clip.height || row < 0 || row >= screen.length) continue;
-		const isThumb = row >= geometry.thumbTop && row < geometry.thumbTop + geometry.thumbHeight;
-		const replacement = isThumb
-			? box.scrollView.scrollbarThumbStyle(box.scrollView.isScrollbarActive ? "█" : "┃")
-			: box.scrollView.scrollbarTrackStyle("│");
+		if (row < clipTop || row >= clipBottom) continue;
+		const replacement = row >= geometry.thumbTop && row < thumbEnd ? thumbGlyph : trackGlyph;
 		screen[row] = replaceScrollbarCell(
 			screen[row] ?? "",
 			geometry.column,
 			totalWidth,
 			replacement,
-			box.scrollView.scrollbar !== "always",
+			preserveBg,
+			atRightEdge,
+			emptyPrefix,
 		);
 	}
 }
 
 function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
+	const maxImageRows = getMaxKittyImageRows();
 	if (box.lines) {
 		const offset = box.lineOffset ?? 0;
 		const firstRow = Math.max(box.rect.y, box.clip.y, 0);
@@ -388,18 +438,24 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 				sourceLine.charCodeAt(0) === 0x1b && sourceLine.startsWith("\x1b]133;")
 					? sourceLine.replace(OSC133_ZONE_PREFIX, "")
 					: sourceLine;
-			const imageMetadata = getKittyImageMetadata(line);
-			if (imageMetadata) {
-				const clipBottom = Math.min(screen.length, box.clip.y + box.clip.height);
-				const visibleRows = Math.min(imageMetadata.rows, clipBottom - row);
-				if (visibleRows < imageMetadata.rows) line = cropKittyImageLine(line, 0, visibleRows);
+			if (maxImageRows > 0) {
+				const imageMetadata = getKittyImageMetadata(line);
+				if (imageMetadata) {
+					const clipBottom = Math.min(screen.length, box.clip.y + box.clip.height);
+					const visibleRows = Math.min(imageMetadata.rows, clipBottom - row);
+					if (visibleRows < imageMetadata.rows) line = cropKittyImageLine(line, 0, visibleRows);
+				}
 			}
 			// Fast path: a full-width box painting onto an untouched row can use the
 			// source line reference directly. Compositing here would rebuild the row
 			// string through ANSI/grapheme segmentation every frame; padding is
 			// unnecessary because rows are written with erase-line and the final
 			// width clamp still truncates over-wide lines.
-			if (box.rect.x === 0 && box.rect.width >= totalWidth && (!screen[row] || isImageLine(line))) {
+			if (
+				box.rect.x === 0 &&
+				box.rect.width >= totalWidth &&
+				(!screen[row] || (maxImageRows > 0 && isImageLine(line)))
+			) {
 				screen[row] = line;
 			} else {
 				screen[row] = compositeTuiLine(screen[row] ?? "", line, box.rect.x, box.rect.width, totalWidth);
@@ -409,12 +465,18 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 	const children = box.children;
 	for (let i = 0; i < children.length; i++) paintBox(children[i]!, screen, totalWidth);
 
-	if (box.scrollView && box.scrollContentLines && box.scrollView.scrollTop > 0 && box.rect.height > 0) {
+	if (
+		box.scrollView &&
+		box.scrollContentLines &&
+		box.scrollView.scrollTop > 0 &&
+		box.rect.height > 0 &&
+		maxImageRows > 0
+	) {
 		// Find the nearest image line above the viewport. Placeholder rows below an
 		// image line may contain padding, borders, or side-by-side text, so the search
 		// is bounded by the tallest registered image instead of by row content.
 		const scrollTop = box.scrollView.scrollTop;
-		const minRow = Math.max(0, scrollTop - getMaxKittyImageRows());
+		const minRow = Math.max(0, scrollTop - maxImageRows);
 		for (let imageRow = scrollTop - 1; imageRow >= minRow; imageRow--) {
 			const imageLine = box.scrollContentLines[imageRow] ?? "";
 			if (!isImageLine(imageLine)) continue;
@@ -430,7 +492,7 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 		}
 	}
 
-	paintScrollbar(box, screen, totalWidth);
+	if (box.scrollView) paintScrollbar(box, screen, totalWidth);
 }
 
 /**
@@ -474,7 +536,7 @@ export function renderLayoutFrame(
 		width: safeWidth,
 		height: safeHeight,
 		lines,
-		...(context.primaryScrollView === undefined ? {} : { primaryScrollView: context.primaryScrollView }),
+		primaryScrollView: context.primaryScrollView,
 		renderCache,
 	};
 }

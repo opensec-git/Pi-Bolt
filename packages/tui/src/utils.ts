@@ -147,13 +147,10 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 			continue;
 		}
 
-		let end = i;
-		while (end < text.length && text[end] !== "\t") {
-			const nextAnsi = extractAnsiCode(text, end);
-			if (nextAnsi) {
-				break;
-			}
-			end++;
+		let end = textRunEnd(text, i);
+		const tabIndex = text.indexOf("\t", i);
+		if (tabIndex !== -1 && tabIndex < end) {
+			end = tabIndex;
 		}
 
 		const run = text.slice(i, end);
@@ -922,10 +919,10 @@ function simpleVisibleWidth(str: string): number {
 function ansiCodeLength(str: string, pos: number): number {
 	if (pos >= str.length || str.charCodeAt(pos) !== 0x1b) return 0;
 
-	const next = str[pos + 1];
+	const next = str.charCodeAt(pos + 1);
 
 	// CSI sequence: ESC [ ... m/G/K/H/J
-	if (next === "[") {
+	if (next === 0x5b) {
 		for (let j = pos + 2; j < str.length; j++) {
 			const c = str.charCodeAt(j);
 			// m, G, K, H, J
@@ -938,11 +935,11 @@ function ansiCodeLength(str: string, pos: number): number {
 	// Used for hyperlinks (OSC 8), window titles, etc.
 	// APC sequence: ESC _ ... BEL or ESC _ ... ST (ESC \)
 	// Used for cursor marker and application-specific commands
-	if (next === "]" || next === "_") {
+	if (next === 0x5d || next === 0x5f) {
 		for (let j = pos + 2; j < str.length; j++) {
 			const c = str.charCodeAt(j);
 			if (c === 0x07) return j + 1 - pos;
-			if (c === 0x1b && str[j + 1] === "\\") return j + 2 - pos;
+			if (c === 0x1b && str.charCodeAt(j + 1) === 0x5c) return j + 2 - pos;
 		}
 		return 0;
 	}
@@ -1026,61 +1023,99 @@ class AnsiCodeTracker {
 	private activeHyperlink: ActiveHyperlink | null = null;
 
 	process(ansiCode: string): void {
-		// OSC 8 hyperlink: \x1b]8;;<url>\x1b\\ (open) or \x1b]8;;\x1b\\ (close).
-		// Preserve the original terminator because some terminals only make BEL-terminated
-		// links clickable. OAuth login URLs use BEL, so reopening wrapped lines with ST
-		// made only the first physical line clickable in those terminals.
-		const hyperlink = parseOsc8Hyperlink(ansiCode);
-		if (hyperlink !== undefined) {
-			this.activeHyperlink = hyperlink;
+		const len = ansiCode.length;
+		if (len < 3 || ansiCode.charCodeAt(0) !== 0x1b) {
+			return;
+		}
+		const second = ansiCode.charCodeAt(1);
+		if (second === 0x5d) {
+			// OSC 8 hyperlink: \x1b]8;;<url>\x1b\\ (open) or \x1b]8;;\x1b\\ (close).
+			// Preserve the original terminator because some terminals only make BEL-terminated
+			// links clickable. OAuth login URLs use BEL, so reopening wrapped lines with ST
+			// made only the first physical line clickable in those terminals.
+			const hyperlink = parseOsc8Hyperlink(ansiCode);
+			if (hyperlink !== undefined) {
+				this.activeHyperlink = hyperlink;
+			}
 			return;
 		}
 
-		if (!ansiCode.endsWith("m")) {
+		if (second !== 0x5b || ansiCode.charCodeAt(len - 1) !== 0x6d) {
 			return;
 		}
 
-		// Extract the parameters between \x1b[ and m
-		const match = ansiCode.match(/\x1b\[([\d;]*)m/);
-		if (!match) return;
-
-		const params = match[1];
-		if (params === "" || params === "0") {
-			// Full reset
+		const end = len - 1;
+		// Fast paths for "\x1b[m" and "\x1b[0m"
+		if (end === 2 || (end === 3 && ansiCode.charCodeAt(2) === 0x30)) {
 			this.reset();
 			return;
 		}
 
-		// Parse parameters (can be semicolon-separated)
-		const parts = params.split(";");
-		let i = 0;
-		while (i < parts.length) {
-			const code = Number.parseInt(parts[i], 10);
+		// Validate all parameter bytes are digits or ';' (matching /\x1b\[([\d;]*)m/)
+		for (let k = 2; k < end; k++) {
+			const c = ansiCode.charCodeAt(k);
+			if (c !== 0x3b && (c < 0x30 || c > 0x39)) return;
+		}
+
+		let pos = 2;
+		while (pos <= end) {
+			const tokenStart = pos;
+			let code = 0;
+			let hasDigits = false;
+			while (pos < end) {
+				const c = ansiCode.charCodeAt(pos);
+				if (c === 0x3b) break;
+				code = code * 10 + (c - 0x30);
+				hasDigits = true;
+				pos++;
+			}
+			const nextPos = pos + 1;
+			if (!hasDigits) {
+				pos = nextPos;
+				if (pos > end) break;
+				continue;
+			}
 
 			// Handle 256-color and RGB codes which consume multiple parameters
-			if (code === 38 || code === 48) {
-				// 38;5;N (256 color fg) or 38;2;R;G;B (RGB fg)
-				// 48;5;N (256 color bg) or 48;2;R;G;B (RGB bg)
-				if (parts[i + 1] === "5" && parts[i + 2] !== undefined) {
+			if ((code === 38 || code === 48) && nextPos <= end) {
+				let p1 = nextPos;
+				let sub = 0;
+				let subHasDigits = false;
+				while (p1 < end && ansiCode.charCodeAt(p1) !== 0x3b) {
+					sub = sub * 10 + (ansiCode.charCodeAt(p1) - 0x30);
+					subHasDigits = true;
+					p1++;
+				}
+				if (subHasDigits && sub === 5 && p1 < end) {
 					// 256 color: 38;5;N or 48;5;N
-					const colorCode = `${parts[i]};${parts[i + 1]};${parts[i + 2]}`;
-					if (code === 38) {
-						this.fgColor = colorCode;
-					} else {
-						this.bgColor = colorCode;
-					}
-					i += 3;
+					let p2 = p1 + 1;
+					while (p2 < end && ansiCode.charCodeAt(p2) !== 0x3b) p2++;
+					const colorCode = String(ansiCode.slice(tokenStart, p2));
+					if (code === 38) this.fgColor = colorCode;
+					else this.bgColor = colorCode;
+					pos = p2 + 1;
+					if (pos > end) break;
 					continue;
-				} else if (parts[i + 1] === "2" && parts[i + 4] !== undefined) {
+				}
+				if (subHasDigits && sub === 2 && p1 < end) {
 					// RGB color: 38;2;R;G;B or 48;2;R;G;B
-					const colorCode = `${parts[i]};${parts[i + 1]};${parts[i + 2]};${parts[i + 3]};${parts[i + 4]}`;
-					if (code === 38) {
-						this.fgColor = colorCode;
-					} else {
-						this.bgColor = colorCode;
+					let p2 = p1 + 1;
+					let semis = 0;
+					while (p2 < end) {
+						if (ansiCode.charCodeAt(p2) === 0x3b) {
+							semis++;
+							if (semis === 3) break;
+						}
+						p2++;
 					}
-					i += 5;
-					continue;
+					if (semis === 2 || semis === 3) {
+						const colorCode = String(ansiCode.slice(tokenStart, p2));
+						if (code === 38) this.fgColor = colorCode;
+						else this.bgColor = colorCode;
+						pos = p2 + 1;
+						if (pos > end) break;
+						continue;
+					}
 				}
 			}
 
@@ -1155,7 +1190,8 @@ class AnsiCodeTracker {
 					}
 					break;
 			}
-			i++;
+			pos = nextPos;
+			if (pos > end) break;
 		}
 	}
 
@@ -1359,7 +1395,7 @@ function splitIntoTokensWithAnsi(text: string, widths?: number[]): string[] {
 			if (isStandaloneRun(chunk)) {
 				for (const segment of chunk) take(segment);
 			} else {
-				for (const { segment } of getGraphemeSegmenter().segment(chunk)) take(segment);
+				for (const { segment } of getGraphemeSegmenter().segment(chunk)) take(String(segment));
 			}
 		}
 
@@ -1483,6 +1519,7 @@ export interface AnsiWrapCheckpoint {
 	prefix: string;
 	offset: number;
 	rows: number;
+	plainAscii?: boolean;
 }
 
 interface StreamingWrap {
@@ -1719,11 +1756,19 @@ function wrapScannedLine(
 /** A plain ASCII output row is one contiguous slice, including any indentation.
  * Emit it at the next word boundary or cut a single overlong word at the column limit.
  */
-function wrapPlainAscii(line: string, width: number): string[] {
+function wrapPlainAscii(
+	line: string,
+	width: number,
+	checkpoint?: StreamingWrap,
+	previous?: AnsiWrapCheckpoint,
+): string[] {
 	if (line.length <= width) return [line];
 	const rows: string[] = [];
-	let rowStart = 0;
-	let pos = 0;
+	let rowStart = previous?.offset ?? 0;
+	let pos = rowStart;
+	let nextOffset = 0;
+	let nextRows = 0;
+	let nextPrefixEnd = 0;
 	while (pos < line.length) {
 		const space = line.charCodeAt(pos) === 32;
 		let end: number;
@@ -1736,6 +1781,11 @@ function wrapPlainAscii(line: string, width: number): string[] {
 		}
 		if (end - rowStart > width && pos > rowStart) {
 			rows.push(line.slice(rowStart, pos).trimEnd());
+			if (!space && checkpoint && end < line.length) {
+				nextOffset = pos;
+				nextRows = rows.length;
+				nextPrefixEnd = end + 1;
+			}
 			rowStart = space ? end : pos;
 		}
 		if (!space) {
@@ -1749,8 +1799,21 @@ function wrapPlainAscii(line: string, width: number): string[] {
 	if (rowStart < line.length) rows.push(line.slice(rowStart).trimEnd());
 	// A short slice can keep a multi-megabyte input alive after wrapping drops
 	// its whitespace. Detach the small result in this case; plain rows contain no LF.
-	if (line.length >= 65536 && rows.length * width < line.length / 4) {
+	if (!previous && line.length >= 65536 && rows.length * width < line.length / 4) {
 		return new TextDecoder().decode(new TextEncoder().encode(rows.join("\n"))).split("\n");
+	}
+	if (checkpoint) {
+		if (previous) checkpoint.shared = previous.rows;
+		checkpoint.next =
+			nextOffset > 0
+				? {
+						width,
+						prefix: line.slice(0, nextPrefixEnd),
+						offset: nextOffset,
+						rows: (previous?.rows ?? 0) + nextRows,
+						plainAscii: true,
+					}
+				: previous;
 	}
 	return rows;
 }
@@ -1762,9 +1825,21 @@ function wrapSingleLine(line: string, width: number, checkpoint?: StreamingWrap)
 	// ASCII and its control sequences occupy at most one cell per code unit, except for tabs.
 	if (line.length <= width && !/[\t\x7f-\uffff]/.test(line)) return [line];
 
-	if (width > 0 && Number.isInteger(width) && isPrintableAscii(line)) return wrapPlainAscii(line, width);
-
 	const previous = checkpoint?.previous;
+	const canUsePlainAscii = width > 0 && Number.isInteger(width);
+	if (
+		canUsePlainAscii &&
+		checkpoint &&
+		previous?.plainAscii &&
+		previous.width === width &&
+		startsWithText(line, previous.prefix) &&
+		isPrintableAscii(line.slice(previous.offset))
+	) {
+		return wrapPlainAscii(line, width, checkpoint, previous);
+	}
+
+	if (canUsePlainAscii && isPrintableAscii(line)) return wrapPlainAscii(line, width, checkpoint);
+
 	if (checkpoint && previous && previous.width === width && startsWithText(line, previous.prefix)) {
 		if (scanPrintableAscii(line.slice(previous.offset)) !== -1) {
 			const lines = wrapScannedLine(line, width, checkpoint, previous);
@@ -1930,7 +2005,7 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): s
 			if (isStandaloneRun(chunk)) {
 				for (const segment of chunk) take(segment);
 			} else {
-				for (const { segment } of getGraphemeSegmenter().segment(chunk)) take(segment);
+				for (const { segment } of getGraphemeSegmenter().segment(chunk)) take(String(segment));
 			}
 			i = end;
 		}
@@ -2231,16 +2306,18 @@ export function sliceWithWidth(
 		pendingAnsi = "";
 
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
+		const ansiLen = ansiCodeLength(line, i);
+		if (ansiLen > 0) {
 			// APC sequences (cursor markers) are positional one-shot commands, not persistent style
 			// state, so codes before the range carry over only when they are not APC.
 			if (currentCol >= startCol && currentCol < endCol) {
 				// Keep original order: codes from before the range must precede codes at the boundary
-				result += pendingAnsi + ansi.code;
+				result += pendingAnsi + line.slice(i, i + ansiLen);
 				pendingAnsi = "";
-			} else if (currentCol < startCol && !ansi.code.startsWith("\x1b_")) pendingAnsi += ansi.code;
-			i += ansi.length;
+			} else if (currentCol < startCol && line.charCodeAt(i + 1) !== 0x5f) {
+				pendingAnsi += line.slice(i, i + ansiLen);
+			}
+			i += ansiLen;
 			continue;
 		}
 
@@ -2309,23 +2386,24 @@ export function extractSegments(
 	pooledStyleTracker.clear();
 
 	while (i < line.length) {
-		const ansi = extractAnsiCode(line, i);
-		if (ansi) {
+		const ansiLen = ansiCodeLength(line, i);
+		if (ansiLen > 0) {
+			const code = line.slice(i, i + ansiLen);
 			// Track all SGR codes to know styling state at afterStart
-			pooledStyleTracker.process(ansi.code);
+			pooledStyleTracker.process(code);
 			// Include ANSI codes in their respective segments
 			if (currentCol < beforeEnd) {
-				pendingAnsiBefore += ansi.code;
+				pendingAnsiBefore += code;
 			} else if (
 				currentCol >= afterStart &&
 				currentCol < afterEnd &&
-				(afterStarted || ansi.code.startsWith("\x1b_"))
+				(afterStarted || line.charCodeAt(i + 1) === 0x5f)
 			) {
 				// SGR codes are only included after "after" started (styling already prepended). Zero-width APC
 				// markers like CURSOR_MARKER are not tracked styling, so keep them at the boundary too.
-				after += ansi.code;
+				after += code;
 			}
-			i += ansi.length;
+			i += ansiLen;
 			continue;
 		}
 

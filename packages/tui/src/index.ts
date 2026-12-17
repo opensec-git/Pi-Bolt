@@ -183,6 +183,7 @@ export {
 	type LiveLines,
 	markLiveRender,
 	markReportsChanges,
+	markSharedRender,
 	markStableRender,
 	type OverlayAnchor,
 	type OverlayBounds,

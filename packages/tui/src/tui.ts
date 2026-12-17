@@ -403,6 +403,22 @@ export function markStableRender(componentClass: { prototype: Component }): void
 	stableRenders.add(componentClass.prototype.render);
 }
 
+const sharedRenders = new WeakMap<Component["render"], (this: Component, width: number) => readonly string[]>();
+
+/**
+ * Mark a component class whose renderShared(width) returns cached lines that the caller must not modify, while render(width)
+ * returns a defensive copy.
+ */
+export function markSharedRender<T extends Component>(
+	componentClass: { prototype: T },
+	renderShared: (this: T, width: number) => readonly string[],
+): void {
+	sharedRenders.set(
+		componentClass.prototype.render,
+		renderShared as (this: Component, width: number) => readonly string[],
+	);
+}
+
 /**
  * Whether `component` keeps its lines (markStableRender()). A Container that does not override render() does:
  * renderSharedLines() takes its lines from renderShared().
@@ -410,18 +426,21 @@ export function markStableRender(componentClass: { prototype: Component }): void
 export function isStableRender(component: Component): boolean {
 	return (
 		(component instanceof Container && component.render === Container.prototype.render) ||
-		stableRenders.has(component.render)
+		stableRenders.has(component.render) ||
+		sharedRenders.has(component.render)
 	);
 }
 
 /**
  * A component's lines, without the copy Container.render() makes: Container.renderShared() for a Container that does
- * not override render(). The caller must not modify them.
+ * not override render(), or a component registered with markSharedRender(). The caller must not modify them.
  */
 export function renderSharedLines(component: Component, width: number): readonly string[] {
-	return component instanceof Container && component.render === Container.prototype.render
-		? component.renderShared(width)
-		: component.render(width);
+	if (component instanceof Container && component.render === Container.prototype.render) {
+		return component.renderShared(width);
+	}
+	const shared = sharedRenders.get(component.render);
+	return shared ? shared.call(component, width) : component.render(width);
 }
 
 /**
@@ -601,28 +620,17 @@ const reportingRenders = new WeakSet<object>();
  */
 const unreportedSubtrees = new WeakSet<Component>();
 
-/** The components that render each component's lines into theirs, told of its changes (reportRenderChange()). */
-const renderOwners = new WeakMap<Component, WeakRef<Component> | WeakRef<Component>[]>();
-
-function liveRenderOwners(child: Component): WeakRef<Component> | WeakRef<Component>[] | undefined {
-	const owners = renderOwners.get(child);
-	if (owners === undefined) return undefined;
-	if (!Array.isArray(owners)) {
-		if (owners.deref() !== undefined) return owners;
-		renderOwners.delete(child);
-		return undefined;
+/** Concrete monomorphic holder for render owners of a component (eliminates WeakMap union AOT guards & double deref). */
+class OwnerSlot {
+	single: WeakRef<Component>;
+	extra: WeakRef<Component>[] | null = null;
+	constructor(owner: Component) {
+		this.single = new WeakRef(owner);
 	}
-	let count = 0;
-	for (const ref of owners) {
-		if (ref.deref() !== undefined) owners[count++] = ref;
-	}
-	owners.length = count;
-	if (count > 1) return owners;
-	const remaining = owners[0];
-	if (remaining === undefined) renderOwners.delete(child);
-	else renderOwners.set(child, remaining);
-	return remaining;
 }
+
+/** The components that render each component's lines into theirs, told of its changes (reportRenderChange()). */
+const renderOwners = new WeakMap<Component, OwnerSlot>();
 
 /** The Container method that takes a child's report (Container[CHILD_CHANGED]). */
 const CHILD_CHANGED = Symbol("pi-tui.childChanged");
@@ -675,21 +683,74 @@ export function setSubtreeReportsChanges(component: Component, reports: boolean)
 
 /** Records that `owner` renders `child`'s lines into its own: `owner` is told of `child`'s reported changes. */
 export function setRenderOwner(child: Component, owner: Component): void {
-	const owners = liveRenderOwners(child);
-	if (owners === undefined) renderOwners.set(child, new WeakRef(owner));
-	else if (Array.isArray(owners)) {
-		if (!owners.some((ref) => ref.deref() === owner)) owners.push(new WeakRef(owner));
-	} else if (owners.deref() !== owner) renderOwners.set(child, [owners, new WeakRef(owner)]);
+	const slot = renderOwners.get(child);
+	if (!(slot instanceof OwnerSlot)) {
+		renderOwners.set(child, new OwnerSlot(owner));
+		return;
+	}
+	const extra = slot.extra;
+	if (extra === null) {
+		const first = slot.single.deref();
+		if (first === owner) return;
+		if (first === undefined) {
+			slot.single = new WeakRef(owner);
+			return;
+		}
+		slot.extra = [new WeakRef(owner)];
+		return;
+	}
+	const first = slot.single.deref();
+	if (first === owner) return;
+	let write = 0;
+	let found = false;
+	for (let i = 0; i < extra.length; i++) {
+		const ref = extra[i]!;
+		const live = ref.deref();
+		if (live !== undefined) {
+			if (live === owner) found = true;
+			extra[write++] = ref;
+		}
+	}
+	extra.length = write;
+	if (first === undefined) {
+		if (found) {
+			slot.single = extra.shift()!;
+			if (extra.length === 0) slot.extra = null;
+			return;
+		}
+		slot.single = new WeakRef(owner);
+		if (extra.length === 0) slot.extra = null;
+		return;
+	}
+	if (!found) extra.push(new WeakRef(owner));
+	if (extra.length === 0) slot.extra = null;
 }
 
 function dropRenderOwner(child: Component, owner: Component): void {
-	const owners = liveRenderOwners(child);
-	if (owners === undefined) return;
-	if (Array.isArray(owners)) {
-		const index = owners.findIndex((ref) => ref.deref() === owner);
-		if (index !== -1) owners.splice(index, 1);
-		liveRenderOwners(child);
-	} else if (owners.deref() === owner) renderOwners.delete(child);
+	const slot = renderOwners.get(child);
+	if (!(slot instanceof OwnerSlot)) return;
+	const extra = slot.extra;
+	if (extra === null) {
+		const first = slot.single.deref();
+		if (first === undefined || first === owner) renderOwners.delete(child);
+		return;
+	}
+	const first = slot.single.deref();
+	let write = 0;
+	for (let i = 0; i < extra.length; i++) {
+		const ref = extra[i]!;
+		const live = ref.deref();
+		if (live !== undefined && live !== owner) extra[write++] = ref;
+	}
+	extra.length = write;
+	if (first === undefined || first === owner) {
+		if (write === 0) {
+			renderOwners.delete(child);
+			return;
+		}
+		slot.single = extra.shift()!;
+	}
+	if (extra.length === 0) slot.extra = null;
 }
 
 /** renderSharedLines() for `owner`, which renders `child`'s lines into its own: `owner` is told of `child`'s changes. */
@@ -703,16 +764,38 @@ export function renderChildLines(owner: Component, child: Component, width: numb
  * render it again at their next render.
  */
 export function reportRenderChange(component: Component): void {
-	const owners = liveRenderOwners(component);
-	if (owners === undefined) return;
-	if (Array.isArray(owners)) {
-		for (const ref of owners.slice()) {
-			const owner = ref.deref();
-			if (owner !== undefined) notifyOwner(owner, component);
-		}
-	} else {
-		const owner = owners.deref();
+	const slot = renderOwners.get(component);
+	if (!(slot instanceof OwnerSlot)) return;
+	const extra = slot.extra;
+	if (extra === null) {
+		const owner = slot.single.deref();
 		if (owner !== undefined) notifyOwner(owner, component);
+		else renderOwners.delete(component);
+		return;
+	}
+	const liveOwners: Component[] = [];
+	const first = slot.single.deref();
+	if (first !== undefined) liveOwners.push(first);
+	let write = 0;
+	for (let i = 0; i < extra.length; i++) {
+		const ref = extra[i]!;
+		const live = ref.deref();
+		if (live !== undefined) {
+			liveOwners.push(live);
+			extra[write++] = ref;
+		}
+	}
+	extra.length = write;
+	if (first === undefined) {
+		if (write === 0) {
+			renderOwners.delete(component);
+			return;
+		}
+		slot.single = extra.shift()!;
+	}
+	if (extra.length === 0) slot.extra = null;
+	for (let i = 0; i < liveOwners.length; i++) {
+		notifyOwner(liveOwners[i]!, component);
 	}
 }
 
@@ -1695,7 +1778,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	protected getMountedRoots(): readonly Component[] {
-		return this.children;
+		return this.childComponents();
 	}
 
 	private isComponentMounted(component: Component): boolean {
@@ -2013,6 +2096,17 @@ export abstract class TuiBase extends Container implements TUI {
 			clearTimeout(this.deferredRenderTimer);
 			this.deferredRenderTimer = undefined;
 		}
+		if (this.pendingTerminalColorQueries.length > 0) {
+			const pending = this.pendingTerminalColorQueries.splice(0);
+			for (const query of pending) {
+				if (query.timedOut) {
+					query.deliver = undefined;
+					clearTimeout(query.timer);
+				} else {
+					this.completeTerminalColorQuery(query);
+				}
+			}
+		}
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031l");
 		}
@@ -2113,6 +2207,10 @@ export abstract class TuiBase extends Container implements TUI {
 		const spacing =
 			this.nextFrameUnspaced || this.nextFrameForInput ? 0 : FRAME_SPACING_FACTOR * this.lastFrameDuration;
 		const delay = Math.max(0, Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, spacing) - elapsed);
+		if (delay === 0) {
+			this.renderTimedFrame();
+			return;
+		}
 		this.renderTimer = setTimeout(() => this.renderTimedFrame(), delay);
 	}
 
@@ -2550,7 +2648,10 @@ export abstract class TuiBase extends Container implements TUI {
 
 				// Strip all markers from the selected line. The first marker determines the
 				// hardware cursor position; any others are stale internal sentinels.
-				lines[row] = line.replaceAll(CURSOR_MARKER, "");
+				const rest = line.slice(markerIndex + CURSOR_MARKER.length);
+				lines[row] = rest.includes(CURSOR_MARKER)
+					? beforeMarker + rest.replaceAll(CURSOR_MARKER, "")
+					: beforeMarker + rest;
 
 				return { row, col };
 			}

@@ -6,6 +6,7 @@ import {
 	type Component,
 	CURSOR_MARKER,
 	type Focusable,
+	markSharedRender,
 	renderFakeCursor,
 	type TUI,
 	type TuiMouseEvent,
@@ -408,16 +409,25 @@ function cloneEditorSnapshot(snapshot: EditorSnapshot): EditorSnapshot {
 }
 
 /** A logical line and how it wraps at one width (Editor.lineChunks()). */
-interface LineLayout {
-	text: string;
-	/** Undefined when the line fits in the width. */
-	chunks: TextChunk[] | undefined;
+class LineLayout {
+	readonly text: string;
+	/** Null when the line fits in the width. */
+	readonly chunks: TextChunk[] | null;
+	constructor(text: string, chunks: TextChunk[] | null) {
+		this.text = text;
+		this.chunks = chunks;
+	}
 }
 
-interface LayoutLine {
-	text: string;
-	hasCursor: boolean;
-	cursorPos?: number;
+class LayoutLine {
+	readonly text: string;
+	readonly hasCursor: boolean;
+	readonly cursorPos: number;
+	constructor(text: string, hasCursor: boolean, cursorPos: number) {
+		this.text = text;
+		this.hasCursor = hasCursor;
+		this.cursorPos = cursorPos;
+	}
 }
 
 export interface EditorTheme {
@@ -581,18 +591,18 @@ export class Editor implements Component, Focusable {
 	 * were: measuring every line again for each frame and for each up or down arrow (three times) made a key cost
 	 * O(text): 11.5 M instructions per key at 1,000 lines on the M5, against 1.4 M with the cache.
 	 */
+	private pastesVersion = 0;
 	private wrapCache: {
 		width: number;
-		pasteIds: string;
-		lines: Array<LineLayout | undefined>;
-	} = { width: -1, pasteIds: "", lines: [] };
+		pastesVersion: number;
+		lines: Array<LineLayout | null>;
+	} = { width: -1, pastesVersion: -1, lines: [] };
 
-	/** The wrap cache for `width`, emptied when the width or the paste IDs changed. */
-	private wrapCacheFor(width: number): Array<LineLayout | undefined> {
-		const pasteIds = this.pastes.size === 0 ? "" : [...this.pastes.keys()].join(",");
+	/** The wrap cache for `width`, emptied when the width or the paste version changed. */
+	private wrapCacheFor(width: number): Array<LineLayout | null> {
 		const cache = this.wrapCache;
-		if (cache.width !== width || cache.pasteIds !== pasteIds) {
-			this.wrapCache = { width, pasteIds, lines: [] };
+		if (cache.width !== width || cache.pastesVersion !== this.pastesVersion) {
+			this.wrapCache = { width, pastesVersion: this.pastesVersion, lines: [] };
 		} else if (cache.lines.length > this.state.lines.length) {
 			cache.lines.length = this.state.lines.length;
 		}
@@ -600,18 +610,13 @@ export class Editor implements Component, Focusable {
 	}
 
 	/**
-	 * The wrapped chunks of logical line `index` at `width`, from the wrap cache when the line is unchanged; undefined
+	 * The wrapped chunks of logical line `index` at `width`, from the wrap cache when the line is unchanged; null
 	 * when the line fits (editorLineWidth(line) <= width).
 	 */
-	private lineChunks(
-		cache: Array<LineLayout | undefined>,
-		index: number,
-		line: string,
-		width: number,
-	): TextChunk[] | undefined {
-		const known = cache[index];
-		if (known !== undefined && known.text === line) return known.chunks;
-		let chunks: TextChunk[] | undefined;
+	private lineChunks(cache: Array<LineLayout | null>, index: number, line: string, width: number): TextChunk[] | null {
+		const known = index < cache.length ? cache[index] : null;
+		if (known instanceof LineLayout && known.text === line) return known.chunks;
+		let chunks: TextChunk[] | null = null;
 		if (editorLineWidth(line) > width) {
 			// A line of standalone characters without paste markers wraps the same from its plain graphemes, which
 			// wordWrapStandaloneLine() does without segmenting it.
@@ -620,7 +625,8 @@ export class Editor implements Component, Focusable {
 				? wordWrapStandaloneLine(line, width, standaloneWidth)
 				: wordWrapLine(line, width, [...this.segment(line, "grapheme")]);
 		}
-		cache[index] = { text: line, chunks };
+		while (cache.length <= index) cache.push(null);
+		cache[index] = new LineLayout(line, chunks);
 		return chunks;
 	}
 
@@ -633,7 +639,7 @@ export class Editor implements Component, Focusable {
 		const line = this.state.lines[this.state.cursorLine] || "";
 		const chunks = this.lineChunks(this.wrapCacheFor(width), this.state.cursorLine, line, width);
 		const col = this.state.cursorCol;
-		if (chunks === undefined) return { index: col >= 0 && col <= line.length ? 0 : -1, count: 1 };
+		if (chunks === null) return { index: col >= 0 && col <= line.length ? 0 : -1, count: 1 };
 		for (let i = 0; i < chunks.length; i++) {
 			const chunk = chunks[i]!;
 			const offset = col - chunk.startIndex;
@@ -844,7 +850,7 @@ export class Editor implements Component, Focusable {
 		paddingX: number;
 		terminalRows: number;
 		focused: boolean;
-		pasteIds: string;
+		pastesVersion: number;
 		lines: readonly string[];
 		cursorLine: number;
 		cursorCol: number;
@@ -858,19 +864,14 @@ export class Editor implements Component, Focusable {
 	};
 
 	/** Whether the text lines in `known` are what render() would draw now (renderedText). */
-	private isRenderedText(
-		known: NonNullable<Editor["renderedText"]>,
-		width: number,
-		terminalRows: number,
-		pasteIds: string,
-	): boolean {
+	private isRenderedText(known: NonNullable<Editor["renderedText"]>, width: number, terminalRows: number): boolean {
 		const lines = this.state.lines;
 		if (
 			known.width !== width ||
 			known.paddingX !== this.paddingX ||
 			known.terminalRows !== terminalRows ||
 			known.focused !== this.focused ||
-			known.pasteIds !== pasteIds ||
+			known.pastesVersion !== this.pastesVersion ||
 			known.cursorLine !== this.state.cursorLine ||
 			known.cursorCol !== this.state.cursorCol ||
 			known.scrollOffset !== this.scrollOffset ||
@@ -885,24 +886,32 @@ export class Editor implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
+		return this.renderShared(width).slice();
+	}
+
+	renderShared(width: number): readonly string[] {
 		const terminalRows = this.tui.terminal.rows;
 		const showAutocomplete = Boolean(this.autocompleteState && this.autocompleteList);
 		const known = this.renderedText;
 		if (!showAutocomplete && known !== undefined) {
-			const pasteIds = this.pastes.size === 0 ? "" : [...this.pastes.keys()].join(",");
-			if (this.isRenderedText(known, width, terminalRows, pasteIds)) {
+			if (this.isRenderedText(known, width, terminalRows)) {
 				this.lastWidth = known.layoutWidth;
 				this.renderedVisibleLineCount = known.visibleLineCount;
 				this.renderedAutocompleteHeight = 0;
+				const samePlainBorder =
+					this.scrollOffset === 0 &&
+					known.linesBelow === 0 &&
+					this.renderTopBorder === Editor.prototype.renderTopBorder &&
+					this.renderBottomBorder === Editor.prototype.renderBottomBorder;
 				const top = this.renderTopBorder(width, this.scrollOffset);
-				const bottom = this.renderBottomBorder(width, known.linesBelow);
+				const bottom = samePlainBorder ? top : this.renderBottomBorder(width, known.linesBelow);
 				const result = known.result;
 				if (top === result[0] && bottom === result[result.length - 1]) {
-					return result.slice();
+					return result;
 				}
 				const lines = [top, ...known.textLines, bottom];
 				known.result = lines;
-				return lines.slice();
+				return lines;
 			}
 		}
 		this.renderedText = undefined;
@@ -923,8 +932,13 @@ export class Editor implements Component, Focusable {
 		const maxVisibleLines = Math.max(5, Math.floor(terminalRows * 0.3));
 
 		// Find the cursor line index in layoutLines
-		let cursorLineIndex = layoutLines.findIndex((line) => line.hasCursor);
-		if (cursorLineIndex === -1) cursorLineIndex = 0;
+		let cursorLineIndex = 0;
+		for (let i = 0; i < layoutLines.length; i++) {
+			if (layoutLines[i]!.hasCursor) {
+				cursorLineIndex = i;
+				break;
+			}
+		}
 
 		// Adjust scroll offset to keep cursor visible
 		if (cursorLineIndex < this.scrollOffset) {
@@ -937,16 +951,19 @@ export class Editor implements Component, Focusable {
 		const maxScrollOffset = Math.max(0, layoutLines.length - maxVisibleLines);
 		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, maxScrollOffset));
 
-		// Get visible lines slice
-		const visibleLines = layoutLines.slice(this.scrollOffset, this.scrollOffset + maxVisibleLines);
-		this.renderedVisibleLineCount = visibleLines.length;
+		// Iterate visible lines directly without slicing into a new array
+		const visibleStart = this.scrollOffset;
+		const visibleEnd = Math.min(layoutLines.length, visibleStart + maxVisibleLines);
+		const visibleCount = visibleEnd - visibleStart;
+		this.renderedVisibleLineCount = visibleCount;
 
 		const result: string[] = [];
 		const leftPadding = " ".repeat(paddingX);
 		const rightPadding = leftPadding;
 
 		// Render top border (with scroll indicator if scrolled down)
-		result.push(this.renderTopBorder(width, this.scrollOffset));
+		const topBorder = this.renderTopBorder(width, this.scrollOffset);
+		result.push(topBorder);
 
 		// Render each visible layout line
 		// Emit hardware cursor marker when focused so TUI can position the
@@ -954,13 +971,14 @@ export class Editor implements Component, Focusable {
 		// autocomplete (e.g. slash-command menu) is visible.
 		const emitCursorMarker = this.focused;
 
-		for (const layoutLine of visibleLines) {
+		for (let idx = visibleStart; idx < visibleEnd; idx++) {
+			const layoutLine = layoutLines[idx]!;
 			let displayText = layoutLine.text;
 			let lineVisibleWidth = visibleWidth(layoutLine.text);
 			let cursorInPadding = false;
 
 			// Add cursor if this line has it
-			if (layoutLine.hasCursor && layoutLine.cursorPos !== undefined) {
+			if (layoutLine.hasCursor && layoutLine.cursorPos >= 0) {
 				const before = displayText.slice(0, layoutLine.cursorPos);
 				const after = displayText.slice(layoutLine.cursorPos);
 
@@ -996,8 +1014,13 @@ export class Editor implements Component, Focusable {
 		}
 
 		// Render bottom border (with scroll indicator if more content below)
-		const linesBelow = layoutLines.length - (this.scrollOffset + visibleLines.length);
-		result.push(this.renderBottomBorder(width, linesBelow));
+		const linesBelow = layoutLines.length - visibleEnd;
+		const samePlainBorder =
+			this.scrollOffset === 0 &&
+			linesBelow === 0 &&
+			this.renderTopBorder === Editor.prototype.renderTopBorder &&
+			this.renderBottomBorder === Editor.prototype.renderBottomBorder;
+		result.push(samePlainBorder ? topBorder : this.renderBottomBorder(width, linesBelow));
 
 		if (!showAutocomplete) {
 			this.renderedText = {
@@ -1006,12 +1029,12 @@ export class Editor implements Component, Focusable {
 				paddingX: this.paddingX,
 				terminalRows,
 				focused: this.focused,
-				pasteIds: this.pastes.size === 0 ? "" : [...this.pastes.keys()].join(","),
+				pastesVersion: this.pastesVersion,
 				lines: this.state.lines.slice(),
 				cursorLine: this.state.cursorLine,
 				cursorCol: this.state.cursorCol,
 				scrollOffset: this.scrollOffset,
-				visibleLineCount: visibleLines.length,
+				visibleLineCount: visibleCount,
 				linesBelow,
 				textLines: result.slice(1, -1),
 				result: result.slice(),
@@ -1372,11 +1395,7 @@ export class Editor implements Component, Focusable {
 
 		if (this.state.lines.length === 0 || (this.state.lines.length === 1 && this.state.lines[0] === "")) {
 			// Empty editor
-			layoutLines.push({
-				text: "",
-				hasCursor: true,
-				cursorPos: 0,
-			});
+			layoutLines.push(new LayoutLine("", true, 0));
 			return layoutLines;
 		}
 
@@ -1387,19 +1406,12 @@ export class Editor implements Component, Focusable {
 			const isCurrentLine = i === this.state.cursorLine;
 			const chunks = this.lineChunks(wrapCache, i, line, contentWidth);
 
-			if (chunks === undefined) {
+			if (chunks === null) {
 				// Line fits in one layout line
 				if (isCurrentLine) {
-					layoutLines.push({
-						text: line,
-						hasCursor: true,
-						cursorPos: this.state.cursorCol,
-					});
+					layoutLines.push(new LayoutLine(line, true, this.state.cursorCol));
 				} else {
-					layoutLines.push({
-						text: line,
-						hasCursor: false,
-					});
+					layoutLines.push(new LayoutLine(line, false, -1));
 				}
 			} else {
 				// Line needs wrapping - use word-aware wrapping
@@ -1436,16 +1448,9 @@ export class Editor implements Component, Focusable {
 					}
 
 					if (hasCursorInChunk) {
-						layoutLines.push({
-							text: chunk.text,
-							hasCursor: true,
-							cursorPos: adjustedCursorPos,
-						});
+						layoutLines.push(new LayoutLine(chunk.text, true, adjustedCursorPos));
 					} else {
-						layoutLines.push({
-							text: chunk.text,
-							hasCursor: false,
-						});
+						layoutLines.push(new LayoutLine(chunk.text, false, -1));
 					}
 				}
 			}
@@ -1493,6 +1498,7 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 		}
 		this.pastes.clear();
+		this.pastesVersion++;
 		this.pasteCounter = 0;
 		this.setTextInternal(normalized);
 	}
@@ -1676,6 +1682,7 @@ export class Editor implements Component, Focusable {
 			this.pasteCounter++;
 			const pasteId = this.pasteCounter;
 			this.pastes.set(pasteId, filteredText);
+			this.pastesVersion++;
 
 			// Insert marker like "[paste #1 +123 lines]" or "[paste #1 1234 chars]"
 			const marker =
@@ -1738,6 +1745,7 @@ export class Editor implements Component, Focusable {
 
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
 		this.pastes.clear();
+		this.pastesVersion++;
 		this.pasteCounter = 0;
 		this.exitHistoryBrowsing();
 		this.scrollOffset = 0;
@@ -1768,6 +1776,7 @@ export class Editor implements Component, Focusable {
 			const targetId = isPastedSegmented ? Number(isPastedSegmented[1]) : 0;
 			if (isPastedSegmented && this.canDropPasteAndRenumber(targetId)) {
 				this.pastes.delete(targetId);
+				this.pastesVersion++;
 				this.pasteCounter--;
 
 				// Shift registry entries down in ascending id order, independent
@@ -2229,7 +2238,7 @@ export class Editor implements Component, Focusable {
 		for (let i = 0; i < this.state.lines.length; i++) {
 			const line = this.state.lines[i] || "";
 			const chunks = this.lineChunks(wrapCache, i, line, width);
-			if (chunks === undefined) {
+			if (chunks === null) {
 				// (An empty line still takes one visual line.)
 				visualLines.push({ logicalLine: i, startCol: 0, length: line.length });
 			} else {
@@ -2935,3 +2944,5 @@ export class Editor implements Component, Focusable {
 		this.requestAutocomplete({ force: this.autocompleteState === "force", explicitTab: false });
 	}
 }
+
+markSharedRender(Editor, Editor.prototype.renderShared);

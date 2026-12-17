@@ -1,4 +1,4 @@
-import { type Component, markReportsChanges, reportRenderChange } from "../tui.ts";
+import { type Component, markReportsChanges, markStableRender, reportRenderChange } from "../tui.ts";
 import { truncateToWidth, visibleWidth } from "../utils.ts";
 
 /**
@@ -8,6 +8,9 @@ export class TruncatedText implements Component {
 	private text: string;
 	private paddingX: number;
 	private paddingY: number;
+	private cachedText?: string;
+	private cachedWidth?: number;
+	private cachedLines?: string[];
 
 	constructor(text: string, paddingX: number = 0, paddingY: number = 0) {
 		this.text = text;
@@ -18,14 +21,23 @@ export class TruncatedText implements Component {
 	setText(text: string): void {
 		if (text === this.text) return;
 		this.text = text;
+		this.cachedText = undefined;
+		this.cachedWidth = undefined;
+		this.cachedLines = undefined;
 		reportRenderChange(this);
 	}
 
 	invalidate(): void {
+		this.cachedText = undefined;
+		this.cachedWidth = undefined;
+		this.cachedLines = undefined;
 		reportRenderChange(this);
 	}
 
 	render(width: number): string[] {
+		if (this.cachedLines !== undefined && this.cachedText === this.text && this.cachedWidth === width) {
+			return this.cachedLines;
+		}
 		const result: string[] = [];
 
 		// Empty line padded to width
@@ -66,8 +78,12 @@ export class TruncatedText implements Component {
 			result.push(emptyLine);
 		}
 
+		this.cachedText = this.text;
+		this.cachedWidth = width;
+		this.cachedLines = result;
 		return result;
 	}
 }
 
+markStableRender(TruncatedText);
 markReportsChanges(TruncatedText);
