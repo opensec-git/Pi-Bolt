@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME } from "../config.ts";
 import { waitForLockRetry } from "../utils/lock-retry.ts";
+import { getLockfile } from "../utils/lockfile.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 
@@ -152,7 +152,7 @@ function acquireTrustLockSync(path: string): () => void {
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		try {
-			return lockfile.lockSync(trustDir, { realpath: false, lockfilePath: `${path}.lock` });
+			return getLockfile().lockSync(trustDir, { realpath: false, lockfilePath: `${path}.lock` });
 		} catch (error) {
 			const code =
 				typeof error === "object" && error !== null && "code" in error

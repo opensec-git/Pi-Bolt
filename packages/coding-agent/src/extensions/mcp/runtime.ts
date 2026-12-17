@@ -6,7 +6,6 @@
 
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
 	type AuthProvider,
@@ -50,6 +49,28 @@ import type { McpToolCaller } from "./tools.ts";
 export { McpSignInCancelledError } from "@earendil-works/pi-mcp/oauth";
 export { McpServerLog } from "./log.ts";
 export { McpOAuthCredentialStore, signInMcpServer } from "./oauth.ts";
+
+function sleep(ms: number, _value: undefined, options?: { signal?: AbortSignal }): Promise<void> {
+	const signal = options?.signal;
+	if (signal?.aborted) {
+		const err = new Error("The operation was aborted");
+		err.name = "AbortError";
+		return Promise.reject(err);
+	}
+	return new Promise<void>((resolvePromise, reject) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			const err = new Error("The operation was aborted");
+			err.name = "AbortError";
+			reject(err);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolvePromise();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
 const STDERR_TAIL_CHARS = 2_000;

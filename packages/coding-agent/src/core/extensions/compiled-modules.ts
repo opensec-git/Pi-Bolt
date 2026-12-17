@@ -73,14 +73,15 @@ interface BunPlugins {
 	}): void;
 }
 
-/** What a runtime has been given: the names, and Pi's modules once they are loaded. */
+declare const Bun: BunPlugins | undefined;
+
+/** What the runtime has been given: the names, and Pi's modules once they are loaded. */
 interface Provided {
 	names: Set<string>;
 	modules?: Record<string, unknown>;
 }
 
-/** By runtime (its `Bun` object): the process has one. */
-const providedTo = new WeakMap<BunPlugins, Provided>();
+let provided: Provided | undefined;
 
 /**
  * Gives the runtime Pi's modules (`load` loads them, with the names `names` among them) by those names, each name once.
@@ -92,12 +93,9 @@ export function provideModulesToFiles(
 	load: () => Promise<Record<string, unknown>>,
 	loaded?: Record<string, unknown>,
 ): void {
-	const bun = (globalThis as { Bun?: BunPlugins }).Bun;
-	if (!bun) return;
-	let provided = providedTo.get(bun);
+	if (typeof Bun === "undefined" || typeof Bun.plugin !== "function") return;
 	if (!provided) {
 		provided = { names: new Set() };
-		providedTo.set(bun, provided);
 	}
 	const state = provided;
 	state.modules ??= loaded;
@@ -108,7 +106,7 @@ export function provideModulesToFiles(
 		exports: modules[name] as Record<string, unknown>,
 		loader: "object",
 	});
-	bun.plugin({
+	Bun.plugin({
 		name: "pi-bolt: Pi's modules",
 		setup(build) {
 			for (const name of added) {

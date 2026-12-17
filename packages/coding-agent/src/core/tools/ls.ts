@@ -50,21 +50,39 @@ interface LsEntry {
 	isDirectory: boolean | undefined;
 }
 
+let lsNameCollator: Intl.Collator | undefined;
+function getLsNameCollator(): Intl.Collator {
+	lsNameCollator ??= new Intl.Collator();
+	return lsNameCollator;
+}
+
 /**
  * The entries of `dirPath`. On the local filesystem one readdir also gives each entry's type, so only symbolic links and
  * entries of unknown type need a stat to tell whether they are directories: a stat per entry, awaited one after the
  * other, took 44-79 ms for a folder of 1,161 entries.
  */
 async function readEntries(ops: LsOperations, dirPath: string): Promise<LsEntry[]> {
+	const entries: LsEntry[] = [];
 	if (ops !== defaultLsOperations) {
-		return (await ops.readdir(dirPath)).map((name) => ({ name, key: name.toLowerCase(), isDirectory: undefined }));
+		const names = await ops.readdir(dirPath);
+		for (let i = 0; i < names.length; i++) {
+			const name = String(names[i]!);
+			entries.push({ name, key: name.toLowerCase(), isDirectory: undefined });
+		}
+		return entries;
 	}
-	return (await fsReaddir(dirPath, { withFileTypes: true })).map((dirent) => ({
-		name: dirent.name,
-		key: dirent.name.toLowerCase(),
-		// A symbolic link's dirent is neither a file nor a directory.
-		isDirectory: dirent.isDirectory() ? true : dirent.isFile() ? false : undefined,
-	}));
+	const dirents = await fsReaddir(dirPath, { withFileTypes: true });
+	for (let i = 0; i < dirents.length; i++) {
+		const dirent = dirents[i]!;
+		const name = String(dirent.name);
+		entries.push({
+			name,
+			key: name.toLowerCase(),
+			// A symbolic link's dirent is neither a file nor a directory.
+			isDirectory: dirent.isDirectory() ? true : dirent.isFile() ? false : undefined,
+		});
+	}
+	return entries;
 }
 
 export interface LsToolOptions {
@@ -128,7 +146,8 @@ export function createLsToolDefinition(
 						}
 
 						// Sort alphabetically, case-insensitive.
-						entries.sort((a, b) => a.key.localeCompare(b.key));
+						const collator = getLsNameCollator();
+						entries.sort((a, b) => collator.compare(a.key, b.key));
 
 						// Format entries with directory indicators.
 						const results: string[] = [];
@@ -137,7 +156,8 @@ export function createLsToolDefinition(
 						// stat-ed: in a folder that can be read but not searched, readdir works and every stat fails, and
 						// those entries are skipped.
 						let typesConfirmed = false;
-						for (const entry of entries) {
+						for (let i = 0; i < entries.length; i++) {
+							const entry = entries[i]!;
 							if (results.length >= effectiveLimit) {
 								entryLimitReached = true;
 								break;

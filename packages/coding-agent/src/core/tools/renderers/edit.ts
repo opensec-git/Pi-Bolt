@@ -53,13 +53,20 @@ type BuiltEditCall = {
 	bodyText?: Text;
 	spacer?: Spacer;
 };
+class EditCallBox extends Box implements EditCallRenderComponent {
+	preview: EditPreview | undefined = undefined;
+	previewArgsKey: string | undefined = undefined;
+	previewPending = false;
+	settledError = false;
+	built: BuiltEditCall | undefined = undefined;
+
+	constructor() {
+		super(1, 1, (text: string) => text);
+	}
+}
+
 function createEditCallRenderComponent(): EditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
-		preview: undefined as EditPreview | undefined,
-		previewArgsKey: undefined as string | undefined,
-		previewPending: false,
-		settledError: false,
-	});
+	return new EditCallBox();
 }
 function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
 	if (lastComponent instanceof Box) {

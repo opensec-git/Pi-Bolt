@@ -11,6 +11,7 @@
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
 
+import type { AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type {
 	ExtensionUIDialogOptions,
@@ -63,6 +64,48 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
+
+	let lastUsageObj: unknown;
+	let lastUsageInput = -1;
+	let lastUsageOutput = -1;
+	let lastUsageCacheRead = -1;
+	let lastUsageCacheWrite = -1;
+	let lastUsageTotalTokens = -1;
+	let lastUsageCostTotal = -1;
+	let lastUsageJson = "";
+	const writeMessageUpdateFast = (event: Extract<AgentSessionEvent, { type: "message_update" }>): boolean => {
+		const ame = event.assistantMessageEvent;
+		const type = ame.type;
+		if (type !== "text_delta" && type !== "thinking_delta" && type !== "toolcall_delta") {
+			return false;
+		}
+		if (event.message.role !== "assistant") {
+			return false;
+		}
+		const usage = event.message.usage;
+		if (
+			usage !== lastUsageObj ||
+			usage.input !== lastUsageInput ||
+			usage.output !== lastUsageOutput ||
+			usage.cacheRead !== lastUsageCacheRead ||
+			usage.cacheWrite !== lastUsageCacheWrite ||
+			usage.totalTokens !== lastUsageTotalTokens ||
+			usage.cost.total !== lastUsageCostTotal
+		) {
+			lastUsageObj = usage;
+			lastUsageInput = usage.input;
+			lastUsageOutput = usage.output;
+			lastUsageCacheRead = usage.cacheRead;
+			lastUsageCacheWrite = usage.cacheWrite;
+			lastUsageTotalTokens = usage.totalTokens;
+			lastUsageCostTotal = usage.cost.total;
+			lastUsageJson = JSON.stringify(usage);
+		}
+		writeRawStdout(
+			`{"type":"message_update","usage":${lastUsageJson},"assistantMessageEvent":{"type":"${type}","contentIndex":${ame.contentIndex},"delta":${JSON.stringify(ame.delta)}}}\n`,
+		);
+		return true;
+	};
 
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
 		writeRawStdout(serializeJsonLine(obj));
@@ -370,7 +413,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			output(toJsonEvent(event));
+			if (event.type !== "message_update" || !writeMessageUpdateFast(event)) {
+				output(toJsonEvent(event));
+			}
 			if (event.type === "agent_settled") {
 				checkShutdownRequested();
 			}

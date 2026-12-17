@@ -381,7 +381,7 @@ function clearTranscriptForRebuild(renderer: TuiMainScreen | TuiAltScreen, trans
 }
 
 function residentChildren(container: Container): Iterable<Component> {
-	return container instanceof TranscriptContainer ? container.residentChildren : container.children;
+	return container instanceof TranscriptContainer ? container.residentChildren : container.childComponents();
 }
 
 function createTranscriptSpacer(): Spacer {
@@ -701,6 +701,7 @@ export class InteractiveMode {
 	private editorComponentFactory: EditorFactory | undefined;
 	private autocompleteProvider: AutocompleteProvider | undefined;
 	private autocompleteProviderWrappers: AutocompleteProviderFactory[] = [];
+	private pendingChangelogVersionToPersist: string | undefined;
 	private fdPath: string | undefined;
 	private editorContainer: Container;
 	private activeSelectorToken?: object;
@@ -1371,17 +1372,7 @@ export class InteractiveMode {
 
 		await this.applyThemeAndShowStartupHeader();
 
-		// Ensure fd and rg are available after mounting the TUI (downloads if missing, adds to PATH via getBinDir)
-		// so slow downloads do not make startup appear frozen.
-		// Both are needed: fd for autocomplete, rg for grep tool and bash commands.
-		const [fdPath] = await Promise.all([
-			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
-			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
-		]);
-		this.fdPath = fdPath;
-		ttiTrace("tools.checked");
-
-		// Enable the remaining input handlers only after managed-tool setup completes.
+		// Enable input handlers immediately; managed tools (fd/rg) are resolved in the background after startup.done.
 		this.setupKeyHandlers();
 		this.setupEditorSubmitHandler();
 		this.ui.requestRender();
@@ -1415,9 +1406,36 @@ export class InteractiveMode {
 			this.settingsManager.setRadiusIntroShown();
 		}
 		ttiTrace("startup.done");
+		if (this.pendingChangelogVersionToPersist !== undefined) {
+			const versionToPersist = this.pendingChangelogVersionToPersist;
+			this.pendingChangelogVersionToPersist = undefined;
+			this.settingsManager.setLastChangelogVersion(versionToPersist);
+		}
+		void this.ensureManagedToolsAfterStartup();
 		this.footerDataProvider.startGitWatcher();
 		this.loadDeferredPromptTemplates();
 		this.startTranscriptMaintenance();
+	}
+
+	private async ensureManagedToolsAfterStartup(): Promise<void> {
+		try {
+			const [fdPath] = await Promise.all([
+				ensureTool("fd", (status) => {
+					if (this.isInitialized) this.showManagedToolStatus(status);
+				}),
+				ensureTool("rg", (status) => {
+					if (this.isInitialized) this.showManagedToolStatus(status);
+				}),
+			]);
+			if (!this.isInitialized) return;
+			ttiTrace("tools.checked");
+			if (fdPath && fdPath !== this.fdPath) {
+				this.fdPath = fdPath;
+				this.setupAutocompleteProvider();
+			}
+		} catch {
+			// Best-effort background check; grep/find tools check ensureTool on demand if needed.
+		}
 	}
 
 	/** Keep a viewport of scroll margin. A permanently visible scrollbar also needs enough rows for its minimum thumb. */
@@ -1763,8 +1781,8 @@ export class InteractiveMode {
 		const lastVersion = this.settingsManager.getLastChangelogVersion();
 
 		if (!lastVersion) {
-			// Fresh install - record the version, don't show changelog
-			this.settingsManager.setLastChangelogVersion(VERSION);
+			// Fresh install - defer recording the version until after startup.done so we don't block first frame on disk write.
+			this.pendingChangelogVersionToPersist = VERSION;
 			return undefined;
 		}
 
@@ -4280,13 +4298,23 @@ export class InteractiveMode {
 			case "message_update":
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
-					this.streamingComponent.updateContent(this.streamingMessage, true);
-
+					const deltaType = event.assistantMessageEvent.type;
+					let hasNewToolCall = false;
+					for (const content of this.streamingMessage.content) {
+						if (content.type === "toolCall" && !this.pendingTools.has(content.id)) {
+							hasNewToolCall = true;
+							break;
+						}
+					}
 					// A tool call's argument delta changes only that call's arguments, and the providers parse them again
 					// only when they have grown by an eighth (parseStreamingJsonWhileStreaming): until then the call has
 					// the same arguments object and nothing on the screen changes. A large argument (a file passed to the
 					// write tool) streams in thousands of deltas, and a frame for each would draw the same screen.
-					let changed = event.assistantMessageEvent.type !== "toolcall_delta";
+					let changed = false;
+					if (deltaType !== "toolcall_delta" || hasNewToolCall) {
+						changed = this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
+						if (deltaType === "toolcall_delta") changed = false;
+					}
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
 							if (!this.pendingTools.has(content.id)) {
@@ -4951,7 +4979,7 @@ export class InteractiveMode {
 					((message.role === "branchSummary" || message.role === "compactionSummary") &&
 						transformed.has("summary"));
 				this.addMessageToChat(message, {
-					...options,
+					populateHistory: options.populateHistory,
 					defer: fullscreen && !usesExtensionMarkdown,
 					markdownTransformers: usesExtensionMarkdown ? undefined : markdownTransformers,
 					messageId: meta?.id,

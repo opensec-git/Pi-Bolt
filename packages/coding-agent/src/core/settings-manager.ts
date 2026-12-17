@@ -3,10 +3,10 @@ import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { PIBOLT } from "../pi-bolt.ts";
 import { waitForLockRetry } from "../utils/lock-retry.ts";
+import { getLockfile } from "../utils/lockfile.ts";
 import { getFileRevision, normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import type { CompactionSettings as ResolvedCompactionSettings } from "./compaction/compaction.ts";
@@ -242,7 +242,7 @@ export class FileSettingsStorage implements SettingsStorage {
 
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 			try {
-				return lockfile.lockSync(path, { realpath: false });
+				return getLockfile().lockSync(path, { realpath: false });
 			} catch (error) {
 				const code =
 					typeof error === "object" && error !== null && "code" in error
@@ -281,10 +281,16 @@ export class FileSettingsStorage implements SettingsStorage {
 			return shared.content;
 		}
 		let content: string | undefined;
-		this.withLock(scope, (current) => {
-			content = current;
-			return undefined;
-		});
+		try {
+			content = readFileSync(path, "utf-8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				delete this.reads[scope];
+				if (lastSettingsFileRead[scope]?.path === path) delete lastSettingsFileRead[scope];
+				return undefined;
+			}
+			throw error;
+		}
 		// Kept only if the file is what it was before it was read.
 		if (content !== undefined && getFileRevision(path) === revision) {
 			this.reads[scope] = lastSettingsFileRead[scope] = { path, revision, content };
@@ -569,8 +575,10 @@ export class SettingsManager {
 		}
 
 		let content: string | undefined;
+		let usedUnlockedRead = false;
 		if (storage.read) {
 			content = storage.read(scope);
+			usedUnlockedRead = true;
 		} else {
 			storage.withLock(scope, (current) => {
 				content = current;
@@ -581,7 +589,22 @@ export class SettingsManager {
 		if (!content) {
 			return {};
 		}
-		let settings = JSON.parse(stripBom(content));
+		let settings: Record<string, unknown>;
+		try {
+			settings = JSON.parse(stripBom(content));
+		} catch (error) {
+			// An optimistic unlocked read can observe a concurrent writer mid-write: retry once under the file lock.
+			if (usedUnlockedRead && error instanceof SyntaxError) {
+				storage.withLock(scope, (current) => {
+					content = current;
+					return undefined;
+				});
+				if (!content) return {};
+				settings = JSON.parse(stripBom(content));
+			} else {
+				throw error;
+			}
+		}
 		if (PIBOLT !== undefined) {
 			const baseDir = getPackageBaseDir(scope, settingsPaths);
 			const migrated = withPiBoltPackagesMigrated(settings, scope, baseDir);

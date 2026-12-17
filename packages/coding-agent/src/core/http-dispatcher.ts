@@ -24,6 +24,9 @@ let undiciModule: typeof Undici | undefined;
  * time and memory. esbuild bundles the literal require() into the Node bundle; elsewhere it resolves from node_modules.
  */
 function undici(): typeof Undici {
+	if (isBunRuntime) {
+		throw new Error("undici is not used on Bun");
+	}
 	undiciModule ??= (isBundledNode ? require("undici") : createRequire(import.meta.url)("undici")) as typeof Undici;
 	return undiciModule;
 }

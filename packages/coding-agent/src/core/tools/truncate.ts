@@ -182,7 +182,7 @@ export function truncateHeadView(content: string, options: TruncationOptions = {
 		if (end <= nextNonAscii) {
 			lineBytes = end - start;
 		} else {
-			lineBytes = Buffer.byteLength(content.slice(start, end), "utf-8");
+			lineBytes = Number(Buffer.byteLength(content.slice(start, end), "utf-8"));
 			nextNonAscii = findNonAscii(content, end);
 		}
 		if (outputLines > 0) lineBytes++; // +1 for newline
@@ -267,7 +267,8 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 	for (let i = totalLines - 1; i >= 0 && outputLines < maxLines; i--) {
 		const start = i === 0 ? 0 : content.lastIndexOf("\n", end - 1) + 1;
 		const lineBytes =
-			(ascii ? end - start : Buffer.byteLength(content.slice(start, end), "utf-8")) + (outputLines > 0 ? 1 : 0); // +1 for newline
+			(ascii ? end - start : Number(Buffer.byteLength(content.slice(start, end), "utf-8"))) +
+			(outputLines > 0 ? 1 : 0); // +1 for newline
 
 		if (outputBytesCount + lineBytes > maxBytes) {
 			truncatedBy = "bytes";

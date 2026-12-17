@@ -721,11 +721,15 @@ function extensionTransformCache(): { fsCache?: string } {
  * The runtime makes it when the process ends and takes an entry only for the same file text and the same bytecode version;
  * anything else is compiled from source. NODE_DISABLE_COMPILE_CACHE turns it off.
  */
+declare const Bun: { revision?: string } | undefined;
+
 let extensionBytecodeCacheEnabled = false;
 function enableExtensionBytecodeCache(): void {
-	if (extensionBytecodeCacheEnabled || !isBunBinary || !PIBOLT?.runtimeStamp) return;
+	if (extensionBytecodeCacheEnabled || !isBunBinary) return;
+	const stamp = PIBOLT?.runtimeStamp ?? (typeof Bun !== "undefined" ? Bun.revision?.slice(0, 16) : undefined);
+	if (!stamp) return;
 	extensionBytecodeCacheEnabled = true;
-	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
+	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", stamp));
 }
 
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {

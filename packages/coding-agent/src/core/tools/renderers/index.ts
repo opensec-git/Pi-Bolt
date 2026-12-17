@@ -29,24 +29,41 @@ export {
 };
 
 // Shell renderers carry their prompt in closures. Construct those only for a requested shell.
-const builtInRenderers: Record<ToolName, ToolRenderers> = {
-	read: readRenderers,
-	get bash() {
-		return createShellRenderers("$");
-	},
-	get powershell() {
-		return createShellRenderers("PS>");
-	},
-	edit: editRenderers,
-	write: writeRenderers,
-	grep: grepRenderers,
-	find: findRenderers,
-	ls: lsRenderers,
-};
+function getBuiltInRenderer(toolName: string): ToolRenderers | undefined {
+	switch (toolName) {
+		case "read":
+			return readRenderers;
+		case "bash":
+			return createShellRenderers("$");
+		case "powershell":
+			return createShellRenderers("PS>");
+		case "edit":
+			return editRenderers;
+		case "write":
+			return writeRenderers;
+		case "grep":
+			return grepRenderers;
+		case "find":
+			return findRenderers;
+		case "ls":
+			return lsRenderers;
+		default:
+			return undefined;
+	}
+}
 
 /** Renderers for every built-in tool, keyed by tool name. */
 export function createAllToolRenderers(): Record<ToolName, ToolRenderers> {
-	return { ...builtInRenderers };
+	return {
+		read: readRenderers,
+		bash: createShellRenderers("$"),
+		powershell: createShellRenderers("PS>"),
+		edit: editRenderers,
+		write: writeRenderers,
+		grep: grepRenderers,
+		find: findRenderers,
+		ls: lsRenderers,
+	};
 }
 
 /**
@@ -59,7 +76,7 @@ export function withBuiltInRenderers<TDefinition extends ToolRenderers>(
 	toolName: string,
 	definition: TDefinition | undefined,
 ): TDefinition | ToolRenderers | undefined {
-	const builtIn = builtInRenderers[toolName as ToolName];
+	const builtIn = getBuiltInRenderer(toolName);
 	if (!definition) return builtIn;
 	if (!builtIn) return definition;
 	return {

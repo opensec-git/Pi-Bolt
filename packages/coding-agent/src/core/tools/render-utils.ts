@@ -208,6 +208,7 @@ export function toolTimerText(context: ToolRenderContext<ToolTimerState>, isPart
 	const state = context.state;
 	if (state.startedAt !== undefined && state.endedAt === undefined && isPartial && !state.interval) {
 		state.interval = setInterval(() => context.invalidate(), 1000);
+		state.interval.unref?.();
 	}
 	if (!isPartial || context.isError) {
 		state.endedAt ??= Date.now();

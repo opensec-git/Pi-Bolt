@@ -12,7 +12,6 @@ import {
 	reportRenderChange,
 	Spacer,
 	sanitizeTerminalText,
-	startsWithText,
 	Text,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -24,6 +23,7 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
+const OSC133_ZONE_END_FINAL = OSC133_ZONE_END + OSC133_ZONE_FINAL;
 
 // One function for every render: the Markdown component keeps what it rendered for as long as its style is the same.
 const thinkingTextColor = (text: string): string => theme.fg("thinkingText", text);
@@ -38,35 +38,23 @@ export function mentionsAny(text: string, names: ReadonlySet<string>): boolean {
 	return false;
 }
 
-/** A text or thinking block's text, trimmed (BlockText.trim()). */
-interface TrimmedText {
-	/** The text. */
-	raw: string;
-	/** raw.trim(). */
-	trimmed: string;
-	/** Whether `raw` has a character that is not white space: `trimmed` is not empty. */
-	visible: boolean;
-	/** The white space `raw` ends with after its last visible character, when it has one. */
-	pending: string;
-}
-
 /**
- * A text or thinking block of a message streaming in, trimmed without reading all of it for each chunk. A provider adds each
- * delta to the text (`text += delta`), and the engine keeps the result as the two strings joined until it is read; reading
- * it (trim(), a regular expression) then copies all of it into one string, a copy of the whole reply for each chunk. Here
- * each text the block is seen with (updateContent(), for each delta) is compared with the one seen before as a part of it
- * (startsWithText(): the text before is that part, so this reads neither), and what it adds is kept. Trimming then reads
- * the text added only: the result is the text trimmed before with what was added (and the white space before it) after
- * it, the same strings joined, which the Markdown component it is given reads in the same way. The comparisons are real:
- * a text that is not the one before with more after it is trimmed in full.
+ * A text or thinking block's text while a reply streams in, kept as flat primitives so Bun AOT proves every field
+ * and trim() allocates zero intermediate objects on every streaming frame.
  */
 class BlockText {
 	/** The text as it was seen last. */
 	raw: string;
-	/** The text as it was trimmed last (trim()). */
-	private trimmed?: TrimmedText;
-	/** What `raw` adds to `trimmed.raw`, when it is that text with more after it. */
-	private added?: string;
+	/** raw.trim() as of the last trim(). */
+	trimmed = "";
+	/** trimmed.length > 0 as of the last trim(). */
+	visible = false;
+	/** Trailing whitespace after `trimmed` in `raw` as of the last trim(). */
+	private pending = "";
+	private hasTrimmed = false;
+	private hasAdded = false;
+	/** What `raw` adds to the text as of the last trim(), when `hasAdded` is true. */
+	private added = "";
 
 	constructor(raw: string) {
 		this.raw = raw;
@@ -77,50 +65,64 @@ class BlockText {
 		if (raw === this.raw) return;
 		const before = this.raw;
 		this.raw = raw;
-		if (this.added !== undefined && raw.length > before.length && startsWithText(raw, before)) {
-			this.added += raw.slice(before.length);
+		if (this.hasAdded && raw.length > before.length && raw.slice(0, before.length) === before) {
+			const chunk = raw.slice(before.length);
+			this.added = this.added.length === 0 ? chunk : this.added + chunk;
 		} else {
-			this.added = undefined;
+			this.hasAdded = false;
+			this.added = "";
 		}
 	}
 
-	/** raw.trim(), whether it is not empty, from what was trimmed last and what was added since (follow()). */
-	trim(): TrimmedText {
-		const previous = this.trimmed;
+	/** Updates `this.trimmed` and `this.visible` in place; returns `this.visible`. */
+	trim(): boolean {
+		if (this.hasTrimmed && this.hasAdded && this.added.length === 0) {
+			return this.visible;
+		}
 		const raw = this.raw;
-		const added = this.added;
-		let result: TrimmedText;
-		if (previous === undefined || added === undefined) {
+		if (!this.hasTrimmed || !this.hasAdded) {
 			const trimmed = raw.trim();
 			const visible = trimmed.length > 0;
-			result = { raw, trimmed, visible, pending: visible ? raw.slice(raw.trimEnd().length) : "" };
-		} else if (added === "") {
-			result = previous;
-		} else if (!previous.visible) {
+			this.trimmed = trimmed;
+			this.visible = visible;
+			if (visible) {
+				const trimmedEndLen = raw.trimEnd().length;
+				this.pending = trimmedEndLen < raw.length ? raw.slice(trimmedEndLen) : "";
+			} else {
+				this.pending = "";
+			}
+			this.hasTrimmed = true;
+			this.hasAdded = true;
+			this.added = "";
+			return visible;
+		}
+		const added = this.added;
+		this.added = "";
+		if (!this.visible) {
 			// (White space is what trim() removes, which is what /\s/ matches.)
 			const start = added.search(/\S/);
 			if (start < 0) {
-				result = { raw, trimmed: "", visible: false, pending: "" };
-			} else {
-				const rest = added.slice(start);
-				const trimmed = rest.trimEnd();
-				result = { raw, trimmed, visible: true, pending: rest.slice(trimmed.length) };
+				this.trimmed = "";
+				this.visible = false;
+				this.pending = "";
+				return false;
 			}
-		} else {
-			const visibleAdded = added.trimEnd();
-			result =
-				visibleAdded.length === 0
-					? { raw, trimmed: previous.trimmed, visible: true, pending: previous.pending + added }
-					: {
-							raw,
-							trimmed: previous.trimmed + (previous.pending + visibleAdded),
-							visible: true,
-							pending: added.slice(visibleAdded.length),
-						};
+			const rest = start === 0 ? added : added.slice(start);
+			const trimmed = rest.trimEnd();
+			this.trimmed = trimmed;
+			this.visible = true;
+			this.pending = trimmed.length < rest.length ? rest.slice(trimmed.length) : "";
+			return true;
 		}
-		this.trimmed = result;
-		this.added = "";
-		return result;
+		const visibleAdded = added.trimEnd();
+		if (visibleAdded.length === 0) {
+			this.pending = this.pending.length === 0 ? added : this.pending + added;
+		} else {
+			const pending = this.pending;
+			this.trimmed = pending.length === 0 ? this.trimmed + visibleAdded : this.trimmed + (pending + visibleAdded);
+			this.pending = visibleAdded.length < added.length ? added.slice(visibleAdded.length) : "";
+		}
+		return true;
 	}
 }
 
@@ -133,13 +135,28 @@ interface MarkdownBlock {
 	component: Markdown;
 }
 
-/** A part of what buildContent() adds to the content container (planContent()). */
-type ContentPart =
-	| { kind: "spacer" }
-	| { kind: "text"; text: string }
-	| { kind: "thinking"; runIndex: number; hidden: boolean; text: string }
-	| { kind: "toolCalls"; present: boolean }
-	| { kind: "error"; text: string };
+type ContentPartKind = "spacer" | "text" | "thinking" | "toolCalls" | "error";
+
+/** Concrete monomorphic part of what buildContent() adds to the content container (planContent()). */
+class ContentPart {
+	readonly kind: ContentPartKind;
+	readonly text: string;
+	readonly runIndex: number;
+	readonly hidden: boolean;
+	readonly present: boolean;
+
+	constructor(kind: ContentPartKind, text = "", runIndex = 0, hidden = false, present = false) {
+		this.kind = kind;
+		this.text = text;
+		this.runIndex = runIndex;
+		this.hidden = hidden;
+		this.present = present;
+	}
+}
+
+const SPACER_PART = new ContentPart("spacer");
+const TOOL_CALLS_FALSE_PART = new ContentPart("toolCalls", "", 0, false, false);
+const TOOL_CALLS_TRUE_PART = new ContentPart("toolCalls", "", 0, false, true);
 
 /**
  * Component that renders a complete assistant message
@@ -179,7 +196,7 @@ export class AssistantMessageComponent extends Container {
 	 * What the content was last built for while the reply streamed in (buildContent()): the plan's key and the theme. Dropped
 	 * when anything the components were made with may have changed (invalidate() and the setters).
 	 */
-	private built?: { key: string; theme: unknown };
+	private built?: { key: string; theme: unknown; simpleText: boolean };
 	/** The text and thinking blocks of the message, by index (BlockText). */
 	private blockTexts: Array<BlockText | undefined> = [];
 	/**
@@ -331,7 +348,7 @@ export class AssistantMessageComponent extends Container {
 		if (lines !== this.markedShared?.from) {
 			const marked = lines.slice();
 			marked[0] = OSC133_ZONE_START + marked[0];
-			marked[marked.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + marked[marked.length - 1];
+			marked[marked.length - 1] = OSC133_ZONE_END_FINAL + marked[marked.length - 1];
 			this.markedShared = { from: lines, lines: marked };
 		}
 		this.noteLines(width, undefined, this.markedShared.lines);
@@ -377,7 +394,7 @@ export class AssistantMessageComponent extends Container {
 		for (let index = start; index < count; index++) {
 			let line = children.lines[index]!;
 			if (index === 0) line = OSC133_ZONE_START + line;
-			if (index === count - 1) line = OSC133_ZONE_END + OSC133_ZONE_FINAL + line;
+			if (index === count - 1) line = OSC133_ZONE_END_FINAL + line;
 			marked.lines.lines.push(line);
 		}
 		marked.revision = children.revision;
@@ -477,7 +494,35 @@ export class AssistantMessageComponent extends Container {
 		return super.handleMouse(event);
 	}
 
-	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
+	updateContent(message: AssistantMessage, isStreaming = this.isStreaming, deltaType?: string): boolean {
+		if (
+			isStreaming &&
+			deltaType === "thinking_delta" &&
+			!this.contentIsStale &&
+			this.compacted === undefined &&
+			this.built !== undefined &&
+			this.lastMessage === message
+		) {
+			let runIndex = -1;
+			let inRun = false;
+			let lastThinkingIdx = -1;
+			for (let i = 0; i < message.content.length; i++) {
+				if (message.content[i]!.type === "thinking") {
+					if (!inRun) {
+						runIndex++;
+						inRun = true;
+					}
+					lastThinkingIdx = i;
+				} else {
+					inRun = false;
+				}
+			}
+			const hidden = runIndex >= 0 && (this.visibilityOverrides?.get(runIndex) ?? this.hideThinkingBlock);
+			if (hidden && lastThinkingIdx >= 0 && this.blockTexts[lastThinkingIdx]?.trim()) {
+				this.followTexts(message);
+				return false;
+			}
+		}
 		this.compacted = undefined;
 		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		this.lastMessage = message;
@@ -489,9 +534,10 @@ export class AssistantMessageComponent extends Container {
 		// copy of all of it so far, each time).
 		if (isStreaming) {
 			this.contentIsStale = true;
-			return;
+			return true;
 		}
 		this.buildContent(message);
+		return true;
 	}
 
 	/**
@@ -512,6 +558,15 @@ export class AssistantMessageComponent extends Container {
 		if (index === -1 && this.isStreaming) {
 			index = previous.findIndex(matches);
 			if (index !== -1) previous[index]!.component.setText(text);
+		} else if (index === -1 && !this.isStreaming && this.markdownTransformers.length === 0) {
+			index = previous.findIndex(
+				(block) => block.kind === kind && block.isStreaming && block.outputPad === this.outputPad,
+			);
+			if (index !== -1) {
+				const reused = previous[index]!;
+				if (reused.text !== text) reused.component.setText(text);
+				reused.component.markComplete();
+			}
 		}
 		const component = index === -1 ? create() : previous.splice(index, 1)[0]!.component;
 		this.markdownBlocks.push({ kind, text, isStreaming: this.isStreaming, outputPad: this.outputPad, component });
@@ -522,11 +577,11 @@ export class AssistantMessageComponent extends Container {
 	private followTexts(message: AssistantMessage): void {
 		const content = message.content;
 		const blockTexts = this.blockTexts;
-		blockTexts.length = content.length;
+		if (blockTexts.length !== content.length) blockTexts.length = content.length;
 		for (let i = 0; i < content.length; i++) {
-			const block = content[i];
+			const block = content[i]!;
 			const raw = block.type === "text" ? block.text : block.type === "thinking" ? block.thinking : undefined;
-			if (raw === undefined) {
+			if (typeof raw !== "string") {
 				blockTexts[i] = undefined;
 			} else {
 				const known = blockTexts[i];
@@ -550,34 +605,31 @@ export class AssistantMessageComponent extends Container {
 		// line before the first visible block and after each visible thinking run that is followed
 		// by more visible content, while hidden thinking runs without a label contribute nothing.
 		let needsSpacer = true;
-		const addVisiblePart = (part: ContentPart) => {
-			if (needsSpacer) {
-				parts.push({ kind: "spacer" });
-				needsSpacer = false;
-			}
-			parts.push(part);
-		};
 
 		// Render content in order
 		let thinkingRunIndex = 0;
 		let hasToolCalls = false;
 		for (let i = 0; i < content.length; i++) {
-			const block = content[i];
+			const block = content[i]!;
 			if (block.type === "text") {
-				const trimmed = this.blockTexts[i]?.trim();
-				if (!trimmed?.visible) continue;
+				const bt = this.blockTexts[i];
+				if (bt === undefined || !bt.trim()) continue;
 				// Assistant text messages with no background - trim the text
 				// Set paddingY=0 to avoid extra spacing before tool executions
-				addVisiblePart({ kind: "text", text: trimmed.trimmed });
+				if (needsSpacer) {
+					parts.push(SPACER_PART);
+					needsSpacer = false;
+				}
+				parts.push(new ContentPart("text", bt.trimmed));
 			} else if (block.type === "thinking") {
 				const thinkingBlocks: string[] = [];
 				for (; i < content.length; i++) {
-					if (content[i].type !== "thinking") {
+					if (content[i]!.type !== "thinking") {
 						break;
 					}
-					const thinking = this.blockTexts[i]?.trim();
-					if (thinking?.visible) {
-						thinkingBlocks.push(thinking.trimmed);
+					const bt = this.blockTexts[i];
+					if (bt?.trim()) {
+						thinkingBlocks.push(bt.trimmed);
 					}
 				}
 				i--;
@@ -593,8 +645,12 @@ export class AssistantMessageComponent extends Container {
 					continue;
 				}
 				// (One block's text as it is: the same text as joined, and the strings it was trimmed to, see BlockText.)
-				const text = hidden ? "" : thinkingBlocks.length === 1 ? thinkingBlocks[0] : thinkingBlocks.join("\n\n");
-				addVisiblePart({ kind: "thinking", runIndex, hidden, text });
+				const text = hidden ? "" : thinkingBlocks.length === 1 ? thinkingBlocks[0]! : thinkingBlocks.join("\n\n");
+				if (needsSpacer) {
+					parts.push(SPACER_PART);
+					needsSpacer = false;
+				}
+				parts.push(new ContentPart("thinking", text, runIndex, hidden));
 				// Add spacing only when another visible assistant content block follows.
 				// This avoids a superfluous blank line before separately-rendered tool execution blocks.
 				needsSpacer = true;
@@ -606,22 +662,22 @@ export class AssistantMessageComponent extends Container {
 		// Check if incomplete/failed - show after partial content.
 		// For aborted/error tool calls, tool execution components show the error.
 		// Length stops can happen before a tool call is complete, so surface them here too.
-		parts.push({ kind: "toolCalls", present: hasToolCalls });
+		parts.push(hasToolCalls ? TOOL_CALLS_TRUE_PART : TOOL_CALLS_FALSE_PART);
 		if (message.stopReason === "length") {
-			parts.push({ kind: "spacer" });
-			parts.push({ kind: "error", text: "Response was truncated before completion." });
+			parts.push(SPACER_PART);
+			parts.push(new ContentPart("error", "Response was truncated before completion."));
 		} else if (!hasToolCalls) {
 			if (message.stopReason === "aborted") {
 				const abortMessage =
 					message.errorMessage && message.errorMessage !== "Request was aborted"
 						? message.errorMessage
 						: "Operation aborted";
-				parts.push({ kind: "spacer" });
-				parts.push({ kind: "error", text: abortMessage });
+				parts.push(SPACER_PART);
+				parts.push(new ContentPart("error", abortMessage));
 			} else if (message.stopReason === "error") {
 				const errorMsg = message.errorMessage || "Unknown error";
-				parts.push({ kind: "spacer" });
-				parts.push({ kind: "error", text: `Error: ${errorMsg}` });
+				parts.push(SPACER_PART);
+				parts.push(new ContentPart("error", `Error: ${errorMsg}`));
 			}
 		}
 		return parts;
@@ -633,7 +689,8 @@ export class AssistantMessageComponent extends Container {
 	 */
 	private planKey(parts: readonly ContentPart[]): string {
 		let key = `${this.isStreaming}|${this.outputPad}|${this.hiddenThinkingLabel}`;
-		for (const part of parts) {
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i]!;
 			if (part.kind === "thinking") key += `|thinking:${part.runIndex}:${part.hidden}`;
 			else if (part.kind === "toolCalls") key += `|toolCalls:${part.present}`;
 			else if (part.kind === "error") key += `|error:${part.text}`;
@@ -646,14 +703,48 @@ export class AssistantMessageComponent extends Container {
 		this.compacted = undefined;
 		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		this.contentIsStale = false;
+		const built = this.built;
+		// Zero-allocation fast path for the dominant streaming case: a single growing text block.
+		if (
+			this.isStreaming &&
+			built !== undefined &&
+			built.simpleText &&
+			built.theme === theme &&
+			message.content.length === 1 &&
+			message.content[0]!.type === "text" &&
+			message.stopReason !== "length" &&
+			message.stopReason !== "aborted" &&
+			message.stopReason !== "error" &&
+			this.markdownBlocks.length === 1
+		) {
+			const raw = message.content[0]!.text;
+			if (typeof raw === "string") {
+				let bt = this.blockTexts[0];
+				if (bt === undefined) {
+					bt = new BlockText(raw);
+					this.blockTexts[0] = bt;
+				} else {
+					bt.follow(raw);
+				}
+				if (this.blockTexts.length !== 1) this.blockTexts.length = 1;
+				if (bt.trim()) {
+					const block = this.markdownBlocks[0]!;
+					if (block.text !== bt.trimmed) {
+						block.text = bt.trimmed;
+						block.component.setText(bt.trimmed);
+					}
+					return;
+				}
+			}
+		}
 		const parts = this.planContent(message);
 		const key = this.planKey(parts);
 		// A reply streaming in, built the last time with the same plan, the same theme and nothing invalidated since: the same
 		// components, each Markdown component given its text as markdownFor() gives it (the text changed, or none).
-		const built = this.built;
 		if (this.isStreaming && built !== undefined && built.key === key && built.theme === theme) {
 			let index = 0;
-			for (const part of parts) {
+			for (let i = 0; i < parts.length; i++) {
+				const part = parts[i]!;
 				if (part.kind !== "text" && (part.kind !== "thinking" || part.hidden)) continue;
 				const block = this.markdownBlocks[index++]!;
 				if (block.text !== part.text) {
@@ -663,14 +754,23 @@ export class AssistantMessageComponent extends Container {
 			}
 			return;
 		}
-		this.built = this.isStreaming ? { key, theme } : undefined;
+		const simpleText =
+			this.isStreaming &&
+			parts.length === 3 &&
+			parts[0]!.kind === "spacer" &&
+			parts[1]!.kind === "text" &&
+			parts[2]!.kind === "toolCalls" &&
+			!parts[2]!.present;
+		this.built = this.isStreaming ? { key, theme, simpleText } : undefined;
 
 		const previousBlocks = this.markdownBlocks;
 		this.markdownBlocks = [];
 		// Clear content container
 		this.content.clear();
 
-		for (const part of parts) {
+		const hasTransformers = this.markdownTransformers.length > 0;
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i]!;
 			if (part.kind === "spacer") {
 				this.content.addChild(new Spacer(1));
 			} else if (part.kind === "text") {
@@ -682,19 +782,23 @@ export class AssistantMessageComponent extends Container {
 						previousBlocks,
 						() =>
 							new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
-								transform: createMarkdownTransform(
-									"assistant",
-									() => this.isStreaming,
-									this.markdownTransformers,
-									this.messageId,
-									this.timestamp,
-								),
+								transform: hasTransformers
+									? createMarkdownTransform(
+											"assistant",
+											() => this.isStreaming,
+											this.markdownTransformers,
+											this.messageId,
+											this.timestamp,
+										)
+									: undefined,
 								complete: !this.isStreaming,
 							}),
 					),
 				);
 			} else if (part.kind === "thinking") {
-				const { runIndex, hidden, text: thinkingText } = part;
+				const runIndex = part.runIndex;
+				const hidden = part.hidden;
+				const thinkingText = part.text;
 				const thinkingComponent = hidden
 					? new Text(theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)), this.outputPad, 0)
 					: this.markdownFor(
@@ -712,13 +816,15 @@ export class AssistantMessageComponent extends Container {
 										italic: true,
 									},
 									{
-										transform: createMarkdownTransform(
-											"assistant-thinking",
-											() => this.isStreaming,
-											this.markdownTransformers,
-											this.messageId,
-											this.timestamp,
-										),
+										transform: hasTransformers
+											? createMarkdownTransform(
+													"assistant-thinking",
+													() => this.isStreaming,
+													this.markdownTransformers,
+													this.messageId,
+													this.timestamp,
+												)
+											: undefined,
 										complete: !this.isStreaming,
 									},
 								),

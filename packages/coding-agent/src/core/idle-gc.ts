@@ -29,14 +29,12 @@ export interface IdleCollectorOptions {
 	delayMs?: number;
 }
 
-type BunWithGc = { gc(force: boolean): void };
+declare const Bun: { gc?(force?: boolean): void } | undefined;
 
 /** The runtime's full collection: Bun.gc(true). Undefined on Node. */
 export function runtimeFullCollection(): (() => void) | undefined {
-	const bun = (globalThis as { Bun?: Partial<BunWithGc> }).Bun;
-	const gc = bun?.gc;
-	if (typeof gc !== "function") return undefined;
-	return () => gc.call(bun, true);
+	if (typeof Bun === "undefined" || typeof Bun.gc !== "function") return undefined;
+	return () => Bun.gc!(true);
 }
 
 let collectTimer: ReturnType<typeof setTimeout> | undefined;

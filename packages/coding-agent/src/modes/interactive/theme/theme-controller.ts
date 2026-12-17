@@ -3,7 +3,6 @@ import type { SettingsManager } from "../../../core/settings-manager.ts";
 import {
 	getTerminalTheme,
 	getThemeInstance,
-	initTheme,
 	markTerminalColorsPending,
 	parseAutoThemeSetting,
 	resolveThemeSetting,
@@ -66,6 +65,8 @@ export class InteractiveThemeController {
 	// Last reported colors; a query that times out keeps them instead of erasing them.
 	private terminalColors: TerminalColors | undefined;
 	private activeThemeName: string | undefined;
+	private initialThemeResult: ThemeResult | undefined;
+	private initialThemeAttemptedName: string | undefined;
 	private autoSyncEnabled = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 	// Settles when the latest color query completed or timed out, and its colors applied.
@@ -85,10 +86,16 @@ export class InteractiveThemeController {
 		this.showError = options.showError;
 		this.onChanged = options.onChanged;
 		this.currentThemeSetting = options.initialThemeSetting;
-		this.activeThemeName = this.resolveThemeName();
+		const initialThemeName = this.resolveThemeName();
+		this.activeThemeName = initialThemeName;
 		// The system theme starts in grayscale; color follows once the terminal reports its colors.
 		markTerminalColorsPending();
-		initTheme(this.activeThemeName, true);
+		const initialResult = setTheme(initialThemeName, true);
+		this.initialThemeResult = initialResult;
+		this.initialThemeAttemptedName = initialThemeName;
+		if (!initialResult.success) {
+			this.activeThemeName = SYSTEM_THEME_NAME;
+		}
 		this.bindTerminalColorSchemeListener();
 	}
 
@@ -106,7 +113,21 @@ export class InteractiveThemeController {
 		const themeSetting = this.getThemeSetting();
 		const themeName = this.resolveThemeName();
 		this.setAutoSync(parseAutoThemeSetting(themeSetting) !== undefined || themeName === SYSTEM_THEME_NAME);
-		this.applyThemeName(themeName, themeSetting !== undefined);
+		const initialResult = this.initialThemeResult;
+		const initialAttempted = this.initialThemeAttemptedName;
+		this.initialThemeResult = undefined;
+		this.initialThemeAttemptedName = undefined;
+		if (initialResult !== undefined && themeName === initialAttempted) {
+			// Already loaded in constructor: avoid re-reading theme JSON and restarting fs.watch before first frame.
+			this.notifyChanged();
+			if (!initialResult.success && themeSetting !== undefined) {
+				this.showError(
+					`Failed to load theme "${themeName}": ${initialResult.error}\nFell back to the system theme.`,
+				);
+			}
+		} else {
+			this.applyThemeName(themeName, themeSetting !== undefined);
+		}
 		this.queryTerminalColors();
 	}
 

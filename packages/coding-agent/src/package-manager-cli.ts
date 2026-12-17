@@ -13,7 +13,6 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import { ModelsError } from "@earendil-works/pi-ai";
 import { Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
-import lockfile from "proper-lockfile";
 import { selectConfig } from "./cli/config-selector.ts";
 import { getPiBoltPackageFlagError, isPackageManagementCommand } from "./cli/package-commands.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
@@ -74,6 +73,7 @@ import { isInProfile, updatePiBoltWindows } from "./pi-bolt-update-windows.ts";
 import { stripAnsi } from "./utils/ansi.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./utils/child-process.ts";
 import { chalk } from "./utils/lazy-packages.ts";
+import { getLockfile } from "./utils/lockfile.ts";
 import { canonicalizePath, getCwdRelativePath } from "./utils/paths.ts";
 import { getPiUserAgent } from "./utils/pi-user-agent.ts";
 import { stripBom } from "./utils/text.ts";
@@ -249,7 +249,7 @@ export function cleanupManagedInstall(): void {
 	if (!managedRoot) return;
 
 	try {
-		const releaseLock = lockfile.lockSync(join(managedRoot, "update"), { realpath: false });
+		const releaseLock = getLockfile().lockSync(join(managedRoot, "update"), { realpath: false });
 		try {
 			cleanupManagedStaging(managedRoot);
 		} finally {
@@ -267,7 +267,7 @@ async function runManagedSelfUpdate(managedRoot: string, version: string): Promi
 
 	let releaseLock: () => Promise<void>;
 	try {
-		releaseLock = await lockfile.lock(join(managedRoot, "update"), { realpath: false });
+		releaseLock = await getLockfile().lock(join(managedRoot, "update"), { realpath: false });
 	} catch (error: unknown) {
 		if (error instanceof Error && "code" in error && error.code === "ELOCKED") {
 			throw new Error("Another managed Pi update is already running.");
@@ -946,7 +946,7 @@ async function runPiBoltBackgroundUpdate(currentVersion: string): Promise<number
 	if (!installDir) return 1;
 	let release: () => Promise<void>;
 	try {
-		release = await lockfile.lock(autoUpdatePaths(installDir).lock, {
+		release = await getLockfile().lock(autoUpdatePaths(installDir).lock, {
 			realpath: false,
 			stale: AUTO_UPDATE_LOCK_STALE_MS,
 			// (A lock it could not renew is taken over by the next update after AUTO_UPDATE_LOCK_STALE_MS: nothing to stop here.)

@@ -292,6 +292,8 @@ export async function emitSessionShutdownEvent(
 
 type ExtensionHandler = Extension["handlers"] extends Map<string, Array<infer Handler>> ? Handler : never;
 
+const EMPTY_HANDLER_SNAPSHOT: Array<{ ext: Extension; handlers: ExtensionHandler[] }> = [];
+
 /**
  * The handlers of `event` per extension, copied so that handlers registered or removed during the dispatch do not change
  * it. Extensions without a handler are left out: they would contribute nothing, and an entry for each of them cost more
@@ -301,12 +303,18 @@ function snapshotEventHandlers(
 	extensions: Extension[],
 	event: ExtensionEvent["type"],
 ): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
-	const snapshot: Array<{ ext: Extension; handlers: ExtensionHandler[] }> = [];
-	for (const ext of extensions) {
-		const handlers = ext.handlers.get(event);
-		if (handlers !== undefined && handlers.length > 0) snapshot.push({ ext, handlers: handlers.slice() });
+	let snapshot: Array<{ ext: Extension; handlers: ExtensionHandler[] }> | null = null;
+	for (let i = 0; i < extensions.length; i++) {
+		const ext = extensions[i]!;
+		const map = ext.handlers;
+		if (map.size === 0) continue;
+		const handlers = map.get(event);
+		if (handlers !== undefined && handlers.length > 0) {
+			snapshot ??= [];
+			snapshot.push({ ext, handlers: handlers.slice() });
+		}
 	}
-	return snapshot;
+	return snapshot ?? EMPTY_HANDLER_SNAPSHOT;
 }
 
 /** Whether `PI_CHECK_MESSAGES=1` checks the extension: it declares messages read-only and is not built in. */
@@ -1133,9 +1141,12 @@ export class ExtensionRunner {
 	}
 
 	hasHandlers(eventType: string): boolean {
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
+		const exts = this.extensions;
+		for (let i = 0; i < exts.length; i++) {
+			const map = exts[i]!.handlers;
+			if (map.size === 0) continue;
+			const handlers = map.get(eventType);
+			if (handlers !== undefined && handlers.length > 0) {
 				return true;
 			}
 		}

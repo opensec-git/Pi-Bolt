@@ -20,21 +20,40 @@ export type JsonAgentSessionEvent = Exclude<AgentSessionEvent, { type: "message_
 function toJsonAssistantMessageEvent(
 	event: MessageUpdateEvent["assistantMessageEvent"],
 ): JsonMessageUpdateEvent["assistantMessageEvent"] {
-	if (event.type === "toolcall_start") {
-		const toolCall = event.partial.content[event.contentIndex];
-		if (toolCall?.type !== "toolCall") {
-			throw new Error(`toolcall_start content at index ${event.contentIndex} is not a tool call`);
+	switch (event.type) {
+		case "text_delta":
+			return { type: "text_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "thinking_delta":
+			return { type: "thinking_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "toolcall_delta":
+			return { type: "toolcall_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "text_start":
+			return { type: "text_start", contentIndex: event.contentIndex };
+		case "text_end":
+			return { type: "text_end", contentIndex: event.contentIndex, content: event.content };
+		case "thinking_start":
+			return { type: "thinking_start", contentIndex: event.contentIndex };
+		case "thinking_end":
+			return { type: "thinking_end", contentIndex: event.contentIndex, content: event.content };
+		case "toolcall_start": {
+			const toolCall = event.partial.content[event.contentIndex];
+			if (toolCall?.type !== "toolCall") {
+				throw new Error(`toolcall_start content at index ${event.contentIndex} is not a tool call`);
+			}
+			return { type: "toolcall_start", contentIndex: event.contentIndex, id: toolCall.id, toolName: toolCall.name };
 		}
-		const { partial: _partial, ...deltaEvent } = event;
-		return { ...deltaEvent, id: toolCall.id, toolName: toolCall.name };
+		case "toolcall_end":
+			return { type: "toolcall_end", contentIndex: event.contentIndex, toolCall: event.toolCall };
+		case "start":
+			return { type: "start" };
+		default: {
+			if (!("partial" in event)) {
+				return event;
+			}
+			const { partial: _partial, ...deltaEvent } = event;
+			return deltaEvent;
+		}
 	}
-
-	if (!("partial" in event)) {
-		return event;
-	}
-
-	const { partial: _partial, ...deltaEvent } = event;
-	return deltaEvent;
 }
 
 /**

@@ -126,8 +126,11 @@ function splitProviderPrefix(
 	// Provider ids may contain "/" themselves (e.g. URL-derived ids), so match known ids, longest first
 	if (!text.includes("/")) return undefined;
 	const lowerText = text.toLowerCase();
+	const seen = new Set<string>();
 	let best: { provider: string; modelText: string } | undefined;
 	for (const { provider } of models) {
+		if (seen.has(provider)) continue;
+		seen.add(provider);
 		const prefix = provider.trim().toLowerCase();
 		if (!prefix || (best && best.provider.length >= provider.length)) continue;
 		const slashIndex = lowerText.indexOf("/", prefix.length);

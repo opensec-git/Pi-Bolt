@@ -315,9 +315,12 @@ interface WindowsJobs {
 let windowsJobs: WindowsJobs | null | undefined;
 const windowsJobOfPid = new Map<number, unknown>();
 
+declare const PI_PLATFORM: string | undefined;
+
 function getWindowsJobs(): WindowsJobs | null {
 	if (windowsJobs !== undefined) return windowsJobs;
 	windowsJobs = null;
+	if (typeof PI_PLATFORM === "string" && PI_PLATFORM !== "win32") return null;
 	if (process.platform !== "win32" || !("Bun" in globalThis)) return null;
 	try {
 		const { dlopen, FFIType } = createRequire(import.meta.url)("bun:ffi");

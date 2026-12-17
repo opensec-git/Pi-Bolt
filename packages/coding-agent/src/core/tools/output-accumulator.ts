@@ -167,15 +167,15 @@ export class OutputAccumulator {
 					maxLines: Number.MAX_SAFE_INTEGER,
 					maxBytes: tailBytes,
 				}).content;
-				const omitted = this.totalRawBytes - bytesRead - byteLength(tailText);
+				const omitted = Math.max(0, this.totalRawBytes - bytesRead - byteLength(tailText));
 				return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 			}
 			const tail = Buffer.alloc(tailBytes);
-			await file.read(tail, 0, tailBytes, size - tailBytes);
+			const { bytesRead: tailRead } = await file.read(tail, 0, tailBytes, size - tailBytes);
 			let tailStart = 0;
-			while (tailStart < tail.length && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
-			const tailText = new TextDecoder().decode(tail.subarray(tailStart));
-			const omitted = size - headBytes - tailBytes;
+			while (tailStart < tailRead && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
+			const tailText = new TextDecoder().decode(tail.subarray(tailStart, tailRead));
+			const omitted = Math.max(0, size - bytesRead - (tailRead - tailStart));
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
 			await file.close();
@@ -191,7 +191,7 @@ export class OutputAccumulator {
 			bytes = bytes.subarray(start);
 		}
 		const tail = bytes.toString("utf-8");
-		const omitted = this.totalDecodedBytes - bytes.length;
+		const omitted = Math.max(0, this.totalDecodedBytes - bytes.length);
 		if (omitted === 0) {
 			return { content: tail, truncated: false };
 		}
@@ -244,7 +244,9 @@ export class OutputAccumulator {
 			this.appendText(encoded, encoded.length, lineFeeds);
 		} else {
 			const bytes = byteLength(text);
-			this.sawMultibyteText = bytes !== text.length && !text.includes("\ufffd");
+			if (bytes !== text.length && !text.includes("\ufffd")) {
+				this.sawMultibyteText = true;
+			}
 			this.appendText(text, bytes, lineFeeds);
 		}
 	}

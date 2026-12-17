@@ -313,7 +313,7 @@ export class ModelRuntime implements Models {
 		// refresh() configures and composes the providers itself, first thing.
 		if (options.refreshOnCreate === false) {
 			runtime.configureRadiusProviders();
-			runtime.rebuildProviders();
+			runtime.rebuildProviders(false);
 		}
 		const refreshFromNetwork = runtime.modelNetworkEnabled && options.allowModelNetwork === true;
 		const controller =
@@ -390,12 +390,12 @@ export class ModelRuntime implements Models {
 		}
 	}
 
-	private rebuildProviders(): void {
+	private rebuildProviders(updateSnapshot = true): void {
 		this.composedConfig = this.config;
 		this.models.clearProviders();
 		this.compositionErrors.clear();
 		for (const providerId of this.providerIds()) this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
+		if (updateSnapshot) this.updateModelSnapshot();
 	}
 
 	/**
@@ -1075,8 +1075,8 @@ export class ModelRuntime implements Models {
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
-		this.updateModelSnapshot();
 		if (options.providers) {
+			this.updateModelSnapshot();
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
 					try {
@@ -1092,7 +1092,8 @@ export class ModelRuntime implements Models {
 			try {
 				await this.queueAvailabilityRefresh(options.signal);
 			} catch {
-				// Availability errors are recorded by the latest pass; refreshed models remain usable.
+				// Availability errors are recorded by the latest pass; ensure refreshed models remain visible.
+				this.updateModelSnapshot();
 			}
 		}
 		return { aborted: result.aborted || (options.signal?.aborted ?? false), errors };
@@ -1122,12 +1123,14 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
 		this.recomposeProvider(provider.id);
-		this.updateModelSnapshot();
-		this.markProvisionallyConfigured(
-			provider.id,
-			configuredRequestAuthStatus(this.config.getProvider(provider.id), undefined),
-			provider.auth.oauth && !provider.auth.apiKey ? "oauth" : "api_key",
-		);
+		if (!this.registeringWithoutRefresh) {
+			this.updateModelSnapshot();
+			this.markProvisionallyConfigured(
+				provider.id,
+				configuredRequestAuthStatus(this.config.getProvider(provider.id), undefined),
+				provider.auth.oauth && !provider.auth.apiKey ? "oauth" : "api_key",
+			);
+		}
 		this.refreshAfterChange();
 	}
 

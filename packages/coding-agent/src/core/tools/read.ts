@@ -1,13 +1,7 @@
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { isUtf8 } from "buffer";
-import { type BigIntStats, constants } from "fs";
-import {
-	type FileHandle,
-	access as fsAccess,
-	open as fsOpen,
-	readFile as fsReadFile,
-	stat as fsStat,
-} from "fs/promises";
+import { type BigIntStats, constants, type Stats } from "fs";
+import { type FileHandle, access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
 import type { Static } from "typebox";
 import { TextDecoder } from "util";
 import { markProcessedImageBlock, processImage } from "../../utils/image-process.ts";
@@ -602,17 +596,47 @@ export function createReadToolDefinition(
 						try {
 							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
 							if (aborted) return;
-							// Check if file exists and is readable.
-							await ops.access(absolutePath);
+							let stat: Stats | undefined;
+							let smallFile: Buffer | undefined;
+							let sniffBytes: Buffer | undefined;
+							if (ops === defaultReadOperations) {
+								let handle: FileHandle | undefined;
+								try {
+									try {
+										handle = await fsOpen(absolutePath, "r");
+									} catch (openError) {
+										if (aborted) return;
+										await ops.access(absolutePath);
+										throw openError;
+									}
+									if (aborted) return;
+									stat = await handle.stat();
+									if (aborted) return;
+									if (stat.isFile()) {
+										if (stat.size < CHUNKED_READ_MIN_BYTES) {
+											smallFile = await handle.readFile();
+										} else {
+											const sniffLen = Math.min(IMAGE_TYPE_SNIFF_BYTES, stat.size);
+											const buf = Buffer.allocUnsafe(sniffLen);
+											const { bytesRead } = await handle.read(buf, 0, sniffLen, 0);
+											sniffBytes = buf.subarray(0, bytesRead);
+										}
+									}
+								} finally {
+									if (handle) await handle.close().catch(() => {});
+								}
+							} else {
+								// Check if file exists and is readable.
+								await ops.access(absolutePath);
+							}
 							if (aborted) return;
-							const stat = ops === defaultReadOperations ? await fsStat(absolutePath) : undefined;
-							const smallFile =
-								stat?.isFile() && stat.size > 0 && stat.size < CHUNKED_READ_MIN_BYTES
-									? await ops.readFile(absolutePath)
-									: undefined;
 							const mimeType = smallFile
 								? detectSupportedImageMimeType(smallFile.subarray(0, IMAGE_TYPE_SNIFF_BYTES))
-								: await ops.detectImageMimeType?.(absolutePath);
+								: sniffBytes
+									? detectSupportedImageMimeType(sniffBytes)
+									: stat?.isFile() && stat.size === 0
+										? null
+										: await ops.detectImageMimeType?.(absolutePath);
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
 							if (mimeType) {

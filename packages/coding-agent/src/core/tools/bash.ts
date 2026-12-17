@@ -402,10 +402,21 @@ export function createShellToolDefinition(
 				acceptingOutput = false;
 				output.finish();
 				clearUpdateTimer();
-				emitOutputUpdate();
 				// The file's result is only final after closing: closing it can still fail.
 				output.closeTempFile();
-				return output.snapshot({ persistIfTruncated: true });
+				const snapshot = output.snapshot({ persistIfTruncated: true });
+				if (onUpdate && updateDirty) {
+					updateDirty = false;
+					lastUpdateAt = Date.now();
+					onUpdate({
+						content: [{ type: "text", text: snapshot.content || "" }],
+						details: {
+							truncation: snapshot.truncation.truncated ? truncationDetails(snapshot.truncation) : undefined,
+							...outputFileDetails(snapshot),
+						},
+					});
+				}
+				return snapshot;
 			};
 
 			const formatOutput = (snapshot: OutputSnapshot, emptyText = "(no output)") => {
@@ -471,7 +482,10 @@ export function createShellToolDefinition(
 					throw new Error(appendStatus(outputText, "Command terminated without an exit code"));
 				}
 				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
-				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
+				const fullOutput =
+					!snapshot.truncation.truncated && !snapshot.fullOutputFile
+						? { content: snapshot.content, truncated: false }
+						: await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
 				const structuredContent: BashToolOutput = {
 					output: fullOutput.content,
 					truncated: fullOutput.truncated,

@@ -46,20 +46,22 @@ import {
 // provider-agnostic and does not import pi-ai/compat itself.
 setDefaultStreamFn(streamSimple);
 
-const cliStreamRunners = new WeakMap<AgentSession, { runner: ExtensionRunner; mode: "print" | "interactive" }>();
+const cliStreamRunners = new WeakMap<
+	AgentSession,
+	{ runner: ExtensionRunner; mode: "print" | "interactive"; builtinOnly: boolean }
+>();
 
 /** @internal Only the standalone CLI controls the observing renderer of these sessions. */
 export function enableCliStreamOptimization(session: AgentSession, mode: "print" | "interactive"): void {
 	const runner = session.extensionRunner;
-	if (runner.getExtensionPaths().every((path) => path.startsWith(BUILTIN_PATH_PREFIX))) {
-		cliStreamRunners.set(session, { runner, mode });
-	}
+	const builtinOnly = runner.getExtensionPaths().every((path) => path.startsWith(BUILTIN_PATH_PREFIX));
+	cliStreamRunners.set(session, { runner, mode, builtinOnly });
 }
 
 /** The standalone TUI owns this runner, including every extension that can observe its startup. */
 export function isBuiltinOnlyInteractiveCli(session: AgentSession): boolean {
 	const cli = cliStreamRunners.get(session);
-	return cli?.mode === "interactive" && cli.runner === session.extensionRunner;
+	return cli?.mode === "interactive" && cli.builtinOnly && cli.runner === session.extensionRunner;
 }
 
 export interface CreateAgentSessionOptions {
@@ -446,7 +448,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			const requestOptions = buildRequestOptions(options);
 			const cli = cliStreamRunners.get(session);
 			if (
-				cli &&
+				cli?.builtinOnly &&
 				cli.runner === extensionRunnerRef.current &&
 				options?.signal &&
 				options.signal === agent.signal &&

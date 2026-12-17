@@ -1068,10 +1068,14 @@ function highlightedLines(code: string, lang: string): string[] {
 	const growing = growingCode;
 	const extendsGrowing = growing !== undefined && growing.lang === lang && extendsCode(code, growing.code);
 	if (extendsGrowing && code.length === growing.code.length) return growing.lines.slice();
-	// The same text highlighted before (the same reply streamed again) is taken as it was, unless the block being written
-	// has final lines already: its next lines then cost less than looking the whole text up.
+	// A growing block with final lines already costs less to extend directly than keying and looking up the whole text.
+	if (extendsGrowing && growing.highlighter.finalLength > 0) {
+		growing.lines = growing.highlighter.lines(code);
+		growing.code = code;
+		return growing.lines.slice();
+	}
 	const key = `${lang}\n${code}`;
-	const known = extendsGrowing && growing.highlighter.finalLength > 0 ? undefined : highlightedCode.get(key);
+	const known = highlightedCode.get(key);
 	if (known) {
 		// (Most recent last.)
 		highlightedCode.delete(key);
@@ -1104,7 +1108,7 @@ function highlightedLines(code: string, lang: string): string[] {
 
 /** Whether `code` is `before` with text added at its end, or `before` itself. */
 function extendsCode(code: string, before: string): boolean {
-	return code.length >= before.length && code.startsWith(before);
+	return code.length >= before.length && code.slice(0, before.length) === before;
 }
 
 /**

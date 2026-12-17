@@ -172,6 +172,44 @@ function getScopeFromSpanTag(tag: string): string | undefined {
 	return undefined;
 }
 
+const themeScopeFormatters = new WeakMap<HighlightTheme, Map<string, HighlightFormatter | null>>();
+
+function getCachedScopeFormatter(
+	scope: string,
+	theme: HighlightTheme,
+	cache: Map<string, HighlightFormatter | null>,
+): HighlightFormatter | undefined {
+	const cached = cache.get(scope);
+	if (cached !== undefined) return cached === null ? undefined : cached;
+	const found = getScopeFormatter(scope, theme);
+	cache.set(scope, found ?? null);
+	return found;
+}
+
+function getScopeCacheForTheme(theme: HighlightTheme): Map<string, HighlightFormatter | null> {
+	let cache = themeScopeFormatters.get(theme);
+	if (cache === undefined) {
+		cache = new Map();
+		themeScopeFormatters.set(theme, cache);
+	}
+	return cache;
+}
+
+function formatTextPreservingNewlines(text: string, formatter: HighlightFormatter): string {
+	let nl = text.indexOf("\n");
+	if (nl === -1) return formatter(text);
+	let out = "";
+	let start = 0;
+	while (nl !== -1) {
+		if (nl > start) out += formatter(text.slice(start, nl));
+		out += "\n";
+		start = nl + 1;
+		nl = text.indexOf("\n", start);
+	}
+	if (start < text.length) out += formatter(text.slice(start));
+	return out;
+}
+
 function getScopeFormatter(scope: string, theme: HighlightTheme): HighlightFormatter | undefined {
 	const exact = theme[scope];
 	if (exact) {
@@ -229,12 +267,23 @@ export function renderHighlightedHtml(html: string, theme: HighlightTheme = {}):
 			return;
 		}
 		const formatter = getActiveFormatter(scopes, theme);
-		output += formatter
-			? textBuffer
-					.split("\n")
-					.map((line) => (line ? formatter(line) : line))
-					.join("\n")
-			: textBuffer;
+		if (formatter) {
+			let nl = textBuffer.indexOf("\n");
+			if (nl === -1) {
+				output += formatter(textBuffer);
+			} else {
+				let start = 0;
+				while (nl !== -1) {
+					if (nl > start) output += formatter(textBuffer.slice(start, nl));
+					output += "\n";
+					start = nl + 1;
+					nl = textBuffer.indexOf("\n", start);
+				}
+				if (start < textBuffer.length) output += formatter(textBuffer.slice(start));
+			}
+		} else {
+			output += textBuffer;
+		}
 		textBuffer = "";
 	};
 
@@ -307,6 +356,17 @@ function spanClass(node: { kind?: string; sublanguage?: boolean }, classPrefix: 
 	return node.sublanguage ? node.kind : `${classPrefix}${node.kind}`;
 }
 
+class TreeFrame {
+	children: Array<string | TokenNode>;
+	next: number;
+	wrapped: boolean;
+	constructor(children: Array<string | TokenNode>, wrapped: boolean) {
+		this.children = children;
+		this.next = 0;
+		this.wrapped = wrapped;
+	}
+}
+
 /** Visit in emission order. Reuse a frame at each depth so nesting uses heap space bounded by tree depth. */
 function visitTokenTree(
 	root: TokenNode,
@@ -315,7 +375,7 @@ function visitTokenTree(
 	open: (className: string) => boolean,
 	close: () => void,
 ): boolean {
-	const frames = [{ children: [root], next: 0, wrapped: false }];
+	const frames: TreeFrame[] = [new TreeFrame([root], false)];
 	let depth = 0;
 	while (depth >= 0) {
 		const frame = frames[depth]!;
@@ -334,12 +394,12 @@ function visitTokenTree(
 		if (className !== undefined && !open(className)) return false;
 		depth++;
 		const next = frames[depth];
-		if (next) {
+		if (next !== undefined) {
 			next.children = node.children;
 			next.next = 0;
 			next.wrapped = className !== undefined;
 		} else {
-			frames.push({ children: node.children, next: 0, wrapped: className !== undefined });
+			frames.push(new TreeFrame(node.children, className !== undefined));
 		}
 	}
 	return true;
@@ -365,9 +425,15 @@ function tokenTreeHtml(node: TokenNode, classPrefix: string): string {
 	return html;
 }
 
+/** Sentinel returned by FastHtmlEmitter.toHTML() when highlight() / traceHighlight() will render directly from rootNode. */
+const SKIPPED_HTML_SENTINEL = "\0__pi_skipped_html__";
+
 /** The HTML each emitter's toHTML() returned, and the class prefix it was made with (FastHtmlEmitter). */
 const emittedHtml = new WeakMap<object, { html: string; classPrefix: string }>();
 let fastEmitterInstalled = false;
+let hasPlugins = false;
+let skipHtmlSerialization = false;
+let fastEmitterClass: (new (options: unknown) => TreeEmitter & { emittedClassPrefix: string }) | undefined;
 
 /**
  * Has highlight.js make its HTML with tokenTreeHtml(): the same HTML as its own renderer, which escapes every text with five
@@ -377,18 +443,32 @@ let fastEmitterInstalled = false;
 function installFastHtmlEmitter(): void {
 	if (fastEmitterInstalled) return;
 	fastEmitterInstalled = true;
+	const hljsWithPlugins = hljs as unknown as { addPlugin?: (plugin: unknown) => void };
+	if (typeof hljsWithPlugins.addPlugin === "function") {
+		const origAddPlugin = hljsWithPlugins.addPlugin.bind(hljs);
+		hljsWithPlugins.addPlugin = (plugin: unknown) => {
+			hasPlugins = true;
+			return origAddPlugin(plugin);
+		};
+	}
 	// (The emitter highlight.js is set up with: highlightAuto() of no languages makes one and runs no plugin.)
 	const base = (hljs.highlightAuto("", []).emitter as { constructor: new (options: unknown) => TreeEmitter })
 		.constructor;
 	if (base.name !== "TokenTreeEmitter" || typeof base.prototype.toHTML !== "function") return;
 	class FastHtmlEmitter extends base {
+		emittedClassPrefix = "";
 		override toHTML(): string {
 			const classPrefix = this.options.classPrefix;
+			if (skipHtmlSerialization) {
+				this.emittedClassPrefix = classPrefix;
+				return SKIPPED_HTML_SENTINEL;
+			}
 			const html = tokenTreeHtml(this.rootNode, classPrefix);
 			emittedHtml.set(this, { html, classPrefix });
 			return html;
 		}
 	}
+	fastEmitterClass = FastHtmlEmitter;
 	hljs.configure({ __emitter: FastHtmlEmitter });
 }
 
@@ -401,43 +481,70 @@ const scopesOfClasses = new Map<string, string | undefined>();
 function renderHighlightedTree(root: TokenNode, classPrefix: string, theme: HighlightTheme): string | undefined {
 	let output = "";
 	let textBuffer = "";
-	const scopes: Array<string | undefined> = [];
-	const flushText = () => {
-		if (!textBuffer) return;
-		const formatter = getActiveFormatter(scopes, theme);
-		if (!formatter) output += textBuffer;
-		else if (!textBuffer.includes("\n")) output += formatter(textBuffer);
-		else
-			output += textBuffer
-				.split("\n")
-				.map((line) => (line ? formatter(line) : line))
-				.join("\n");
-		textBuffer = "";
-	};
-	const rendered = visitTokenTree(
-		root,
-		classPrefix,
-		(text) => {
-			textBuffer += text;
-		},
-		(className) => {
-			if (className.includes(">")) return false;
+	const scopeCache = getScopeCacheForTheme(theme);
+	const defaultFormatter = theme.default;
+	let currentFormatter: HighlightFormatter | undefined = defaultFormatter;
+	const formatterStack: Array<HighlightFormatter | undefined> = [];
+	const frames: TreeFrame[] = [new TreeFrame([root], false)];
+	let depth = 0;
+
+	while (depth >= 0) {
+		const frame = frames[depth]!;
+		if (frame.next === frame.children.length) {
+			if (frame.wrapped) {
+				if (textBuffer.length > 0) {
+					output +=
+						currentFormatter === undefined
+							? textBuffer
+							: formatTextPreservingNewlines(textBuffer, currentFormatter);
+					textBuffer = "";
+				}
+				formatterStack.pop();
+				currentFormatter = formatterStack.length > 0 ? formatterStack[formatterStack.length - 1] : defaultFormatter;
+			}
+			depth--;
+			continue;
+		}
+		const node = frame.children[frame.next++]!;
+		if (typeof node === "string") {
+			textBuffer = textBuffer.length === 0 ? node : textBuffer + node;
+			continue;
+		}
+		if (!node.children) continue;
+		const className = spanClass(node, classPrefix);
+		if (className !== undefined) {
+			if (className.includes(">")) return undefined;
 			let scope = scopesOfClasses.get(className);
 			if (scope === undefined && !scopesOfClasses.has(className)) {
 				scope = getScopeFromSpanTag(`<span class="${className}">`);
 				scopesOfClasses.set(className, scope);
 			}
-			flushText();
-			scopes.push(scope);
-			return true;
-		},
-		() => {
-			flushText();
-			scopes.pop();
-		},
-	);
-	if (!rendered) return undefined;
-	flushText();
+			if (textBuffer.length > 0) {
+				output +=
+					currentFormatter === undefined ? textBuffer : formatTextPreservingNewlines(textBuffer, currentFormatter);
+				textBuffer = "";
+			}
+			const nextFmt =
+				scope !== undefined
+					? (getCachedScopeFormatter(scope, theme, scopeCache) ?? currentFormatter)
+					: currentFormatter;
+			formatterStack.push(nextFmt);
+			currentFormatter = nextFmt;
+		}
+		depth++;
+		const next = frames[depth];
+		if (next !== undefined) {
+			next.children = node.children;
+			next.next = 0;
+			next.wrapped = className !== undefined;
+		} else {
+			frames.push(new TreeFrame(node.children, className !== undefined));
+		}
+	}
+	if (textBuffer.length > 0) {
+		output +=
+			currentFormatter === undefined ? textBuffer : formatTextPreservingNewlines(textBuffer, currentFormatter);
+	}
 	return output;
 }
 
@@ -445,12 +552,19 @@ export function highlight(code: string, options: HighlightOptions = {}): string 
 	if (options.language) registerEagerLanguage(options.language);
 	else registerEagerLanguages();
 	installFastHtmlEmitter();
-	const result = options.language
-		? hljs.highlight(code, {
-				language: options.language,
-				ignoreIllegals: options.ignoreIllegals,
-			})
-		: hljs.highlightAuto(code, options.languageSubset);
+	const prevSkip = skipHtmlSerialization;
+	if (!hasPlugins) skipHtmlSerialization = true;
+	let result: ReturnType<typeof hljs.highlight>;
+	try {
+		result = options.language
+			? hljs.highlight(code, {
+					language: options.language,
+					ignoreIllegals: options.ignoreIllegals,
+				})
+			: hljs.highlightAuto(code, options.languageSubset);
+	} finally {
+		skipHtmlSerialization = prevSkip;
+	}
 	return renderResult(result, options.theme);
 }
 
@@ -458,6 +572,15 @@ export function highlight(code: string, options: HighlightOptions = {}): string 
 function renderResult(result: { value: string; emitter: unknown }, theme: HighlightTheme | undefined): string {
 	// The HTML is what the emitter made of its tree, unless the result is not (an illegal match or an error gives the code
 	// escaped) or a plugin changed it: the tree is rendered then as the HTML would be.
+	if (
+		result.value === SKIPPED_HTML_SENTINEL &&
+		fastEmitterClass !== undefined &&
+		result.emitter instanceof fastEmitterClass
+	) {
+		const rendered = renderHighlightedTree(result.emitter.rootNode, result.emitter.emittedClassPrefix, theme ?? {});
+		if (rendered !== undefined) return rendered;
+		return renderHighlightedHtml(tokenTreeHtml(result.emitter.rootNode, result.emitter.emittedClassPrefix), theme);
+	}
 	const emitter = result.emitter as TreeEmitter;
 	const emitted = emittedHtml.get(emitter);
 	if (emitted !== undefined && emitted.html === result.value) {
@@ -507,25 +630,31 @@ type ModeCallback = (match: MatcherMatch, response: CallbackResponse) => void;
 const CALLBACK_KEYS = ["on:begin", "on:end", "__beforeBegin"] as const;
 
 /** What the grammar of a language allows the incremental highlighter (GrowingHighlighter) to rely on. */
-interface GrammarFacts {
-	root: CompiledMode;
+class GrammarFacts {
+	readonly root: CompiledMode;
 	/**
 	 * The lines with text there must be after a line for it to be final: one more than the most line breaks an expression
 	 * of the grammar that reads across at most MAX_MARGIN_LINES of them (analyse()) can read across.
 	 */
-	margin: number;
+	readonly margin: number;
 	/** For each other expression: where an attempt of it reads the end of the input. */
-	hitEnd: HitEndCheck[];
+	readonly hitEnd: HitEndCheck[];
+
+	constructor(root: CompiledMode, margin: number, hitEnd: HitEndCheck[]) {
+		this.root = root;
+		this.margin = margin;
+		this.hitEnd = hitEnd;
+	}
 }
 
 /**
  * An expression of the grammar that can read across more lines than the margin: its "hit end" expression (regex-reach.ts),
  * sticky, and the modes that look for it (an attempt of it is made only where one of them looks for its next match), or
- * every mode (a mode's end expression is also tried where a mode inside it ends).
+ * null for every mode (a mode's end expression is also tried where a mode inside it ends).
  */
 interface HitEndCheck {
 	expression: RegExp;
-	modes: Set<CompiledMode> | "all";
+	modes: Set<CompiledMode> | null;
 	/** The grammar's expressions it was made for. */
 	sources: string[];
 }
@@ -616,11 +745,11 @@ let activeTrace: Trace | undefined;
 
 /** The grammar facts of a compiled language (highlight.js compiles it on its first use), finding them the first time. */
 function getGrammarFacts(language: object): GrammarFacts | null {
-	let facts = grammarFacts.get(language);
-	if (facts === undefined) {
-		facts = findGrammarFacts(language as CompiledMode);
-		grammarFacts.set(language, facts);
-	}
+	const cached = grammarFacts.get(language);
+	if (cached instanceof GrammarFacts) return cached;
+	if (cached === null) return null;
+	const facts = findGrammarFacts(language as CompiledMode);
+	grammarFacts.set(language, facts);
 	return facts;
 }
 
@@ -659,8 +788,8 @@ function findGrammarFacts(root: CompiledMode): GrammarFacts | null {
 				hitEnd.set(analysis.hitEnd, check);
 			}
 			if (!check.sources.includes(source)) check.sources.push(source);
-			if (end) check.modes = "all";
-			else if (check.modes !== "all") check.modes.add(mode);
+			if (end) check.modes = null;
+			else if (check.modes !== null) check.modes.add(mode);
 		}
 		for (const child of mode.contains ?? []) pending.push(child);
 		if (mode.starts) pending.push(mode.starts);
@@ -668,7 +797,7 @@ function findGrammarFacts(root: CompiledMode): GrammarFacts | null {
 	// The text before a match in the top mode is looked through for keywords as one: they must not cross a line break.
 	if (root.keywordPatternRe !== undefined && analyseRegex(root.keywordPatternRe.source)?.lines !== 0) return null;
 	for (const mode of modes) traceMode(mode);
-	return { root, margin: margin + 1, hitEnd: [...hitEnd.values()] };
+	return new GrammarFacts(root, margin + 1, [...hitEnd.values()]);
 }
 
 /**
@@ -711,18 +840,20 @@ function traceMode(mode: CompiledMode): void {
 	const matcher = mode.matcher;
 	if (matcher !== undefined) {
 		const exec = matcher.exec;
+		const hasSubLanguage = mode.subLanguage !== undefined && mode.subLanguage !== null;
 		matcher.exec = function (this: ModeMatcher, text: string): MatcherMatch | null {
 			const trace = activeTrace;
 			if (trace === undefined || text !== trace.tail) return exec.call(this, text);
 			// (After a match was ignored, the scan goes on at the position with the rules after it: not as a new run would.)
-			const from = this.regexIndex === 0 ? this.lastIndex : this.lastIndex + 1;
+			const lastIdx = this.lastIndex;
+			const from = this.regexIndex === 0 ? lastIdx : lastIdx + 1;
 			const result = exec.call(this, text);
 			const to = result === null ? text.length : result.index;
 			if (mode === trace.root) trace.top.push(from, to);
-			trace.scans.push(this.lastIndex, to);
+			trace.scans.push(lastIdx, to);
 			trace.scanModes.push(mode);
-			if (mode.subLanguage !== undefined && mode.subLanguage !== null && this.lastIndex < trace.barrier) {
-				trace.barrier = this.lastIndex;
+			if (hasSubLanguage && lastIdx < trace.barrier) {
+				trace.barrier = lastIdx;
 			}
 			return result;
 		};
@@ -836,10 +967,13 @@ function traceHighlight(
 		callbacks: [],
 	};
 	activeTrace = trace;
+	const prevSkip = skipHtmlSerialization;
+	if (!hasPlugins) skipHtmlSerialization = true;
 	let result: ReturnType<typeof hljs.highlight>;
 	try {
 		result = hljs.highlight(tail, { language, ignoreIllegals: true });
 	} finally {
+		skipHtmlSerialization = prevSkip;
 		activeTrace = undefined;
 	}
 	if (result.illegal === true || result.errorRaised !== undefined) return undefined;
@@ -897,6 +1031,7 @@ export class GrowingHighlighter {
 	private readonly theme: HighlightTheme | undefined;
 	/** The compiled language the state is for (it is replaced when every grammar is loaded). */
 	private grammar: object | undefined;
+	private cachedFacts: GrammarFacts | undefined;
 	/**
 	 * Where the lines that are final end (a line start, or 0), and the text when that was found. (What was done before the
 	 * checkpoint read no further than the end of that text: it holds for that text with anything after it, not for one
@@ -960,7 +1095,12 @@ export class GrowingHighlighter {
 		// (A short text costs less highlighted in full than followed: what following costs before any line is final.)
 		if (this.fellBack || code.length < this.minLength) return this.full(code, undefined);
 		// (The grammar is compiled on its first use, and its facts can be found only then.)
-		const facts = (grammar as CompiledMode).matcher === undefined ? null : getGrammarFacts(grammar);
+		let facts: GrammarFacts | null;
+		if (grammar === this.grammar && this.cachedFacts !== undefined) {
+			facts = this.cachedFacts;
+		} else {
+			facts = (grammar as CompiledMode).matcher === undefined ? null : getGrammarFacts(grammar);
+		}
 		if (facts === null) {
 			const lines = this.full(code, undefined);
 			// (A grammar is compiled by its first use: the next text can be traced.)
@@ -970,9 +1110,17 @@ export class GrowingHighlighter {
 		this.fullWork += code.length;
 		if (grammar !== this.grammar) {
 			this.reset(grammar);
-		} else if (!code.startsWith(this.checkpointText) || !this.callbacksHold(code)) {
+			this.cachedFacts = facts;
+		} else if (
+			!(
+				code.length >= this.checkpointText.length &&
+				code.slice(0, this.checkpointText.length) === this.checkpointText
+			) ||
+			!this.callbacksHold(code)
+		) {
 			if (this.fellBack) return this.full(code, undefined);
 			this.reset(grammar);
+			this.cachedFacts = facts;
 		}
 		const offset = this.checkpoint;
 		const tail = offset === 0 ? code : code.slice(offset);
@@ -1020,6 +1168,7 @@ export class GrowingHighlighter {
 
 	private reset(grammar: object | undefined): void {
 		this.grammar = grammar;
+		this.cachedFacts = undefined;
 		this.checkpoint = 0;
 		this.checkpointText = "";
 		this.settled = [];
@@ -1047,7 +1196,7 @@ export class GrowingHighlighter {
 		let marginStart = 0;
 		for (;;) {
 			const lineStart = lineEnd === 0 ? 0 : tail.lastIndexOf("\n", lineEnd - 1) + 1;
-			if (/\S/.test(tail.slice(lineStart, lineEnd)) && ++withText === facts.margin) {
+			if (hasNonWhitespace(tail, lineStart, lineEnd) && ++withText === facts.margin) {
 				marginStart = lineStart;
 				break;
 			}
@@ -1085,6 +1234,15 @@ export class GrowingHighlighter {
 		this.checkpointText = code;
 		this.indent = found.indent;
 	}
+}
+
+function hasNonWhitespace(text: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 32 && c !== 0xa0 && c !== 0xfeff && (c < 0x2000 || c > 0x200a) && c !== 0x3000) return true;
+		if (c < 9 || (c > 13 && c < 32)) return true;
+	}
+	return false;
 }
 
 /** The number of lines of `text` (line breaks plus one). */
@@ -1159,7 +1317,7 @@ function firstHitEnd(
 	const scans = trace.scans;
 	let first: number | undefined;
 	for (let i = 0; i < scans.length; i += 2) {
-		if (modes !== "all" && !modes.has(trace.scanModes[i / 2]!)) continue;
+		if (modes !== null && !modes.has(trace.scanModes[i / 2]!)) continue;
 		const end = Math.min(scans[i + 1]!, to - 1, first === undefined ? Number.POSITIVE_INFINITY : first - 1);
 		for (let position = Math.max(scans[i]!, from); position <= end; position++) {
 			expression.lastIndex = trace.offset + position;

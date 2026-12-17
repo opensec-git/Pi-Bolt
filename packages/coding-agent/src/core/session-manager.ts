@@ -332,7 +332,8 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 	const ids = new Set<string>();
 	let prevId: string | null = null;
 
-	for (const entry of entries) {
+	for (let idx = 0; idx < entries.length; idx++) {
+		const entry = entries[idx]!;
 		if (entry.type === "session") {
 			entry.version = 2;
 			continue;
@@ -351,7 +352,8 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 				if (targetEntry && targetEntry.type !== "session") {
 					comp.firstKeptEntryId = targetEntry.id;
 				}
-				delete comp.firstKeptEntryIndex;
+				const { firstKeptEntryIndex: _removed, ...cleaned } = comp;
+				entries[idx] = cleaned;
 			}
 		}
 	}
@@ -1809,11 +1811,20 @@ export class SessionManager {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		let unlinked = false;
-		for (const entry of this.fileEntries) {
+		let linear = true;
+		const linearPath: SessionEntry[] = [];
+		const fileEntries = this.fileEntries;
+		for (let i = 0; i < fileEntries.length; i++) {
+			const entry = fileEntries[i]!;
 			if (entry.type === "session") continue;
 			// (Appended entries name the entry before them: one comparison, no lookup.)
 			const parentId = entry.parentId;
-			if (parentId && parentId !== this.leafId && !this.byId.has(parentId)) unlinked = true;
+			if (parentId !== this.leafId) {
+				linear = false;
+				if (parentId && !this.byId.has(parentId)) unlinked = true;
+			} else if (linear) {
+				linearPath.push(entry);
+			}
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
 			if (entry.type === "session_info") this.latestSessionInfo = entry;
@@ -1827,12 +1838,16 @@ export class SessionManager {
 				}
 			}
 		}
-		this.linksMayCycle = unlinked || this.byId.size + 1 !== this.fileEntries.length;
+		this.linksMayCycle = unlinked || this.byId.size + 1 !== fileEntries.length;
+		if (linear && !this.linksMayCycle && this.leafId !== null) {
+			this.leafPath = { leafId: this.leafId, path: linearPath };
+		}
 		return unlinked;
 	}
 
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
+		this._closeAppendFile();
 		mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
 		const fd = openSessionFile(this.sessionFile, "w");
 		try {
@@ -1951,6 +1966,12 @@ export class SessionManager {
 			this.leafId = previousLeafId;
 			this.latestSessionInfo = previousSessionInfo;
 			throw error;
+		}
+		if (this.leafPath !== undefined && this.leafPath.leafId === previousLeafId && entry.parentId === previousLeafId) {
+			this.leafPath.path.push(entry);
+			this.leafPath.leafId = entry.id;
+		} else if (this.leafPath === undefined && previousLeafId === null && entry.parentId === null) {
+			this.leafPath = { leafId: entry.id, path: [entry] };
 		}
 	}
 
@@ -2476,7 +2497,7 @@ export class SessionManager {
 		}
 
 		for (const parent of forks) {
-			parent.children.sort((a, b) => new Date(a.entry.timestamp).getTime() - new Date(b.entry.timestamp).getTime());
+			parent.children.sort((a, b) => Number(Date.parse(a.entry.timestamp)) - Number(Date.parse(b.entry.timestamp)));
 		}
 		return roots;
 	}
@@ -2641,6 +2662,7 @@ export class SessionManager {
 			labelEntries.push({ type: "label", id, parentId, timestamp: labelTimestamp, targetId, label });
 			parentId = id;
 		}
+		this._closeAppendFile();
 		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
 		this.sessionId = newSessionId;
 		if (this.persist) this.sessionFile = newSessionFile;
