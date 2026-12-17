@@ -1,7 +1,7 @@
 """Draw the pi-bolt.opensec.in hero backdrop: a thunderstorm over the sea, printed in monospace glyphs.
 
 Fully procedural and original (no photograph or input image; the only input is the site's own IBM Plex Mono, OFL-1.1,
-assets/fonts/). The technique follows opensec.in/desktop's lighthouse backdrop: every cell of a monospace grid takes
+assets/fonts/). The technique follows opensec.in/arcova's lighthouse backdrop: every cell of a monospace grid takes
 a character whose ink coverage matches the scene's brightness there, each material with its own alphabet, so up close
 it reads as a memory dump and from a distance as an engraving.
 
