@@ -1,6 +1,8 @@
-<a href="https://pi-bolt.opensec.in">
-  <img alt="Pi-Bolt: Pi, the coding agent, compiled to native code" src="docs/images/readme-banner.webp" width="100%">
-</a>
+<p align="center">
+  <a href="https://pi-bolt.opensec.in"><img alt="Pi-Bolt" src="docs/images/logo.svg" width="88"></a>
+</p>
+
+<h1 align="center">Pi-Bolt</h1>
 
 <p align="center">
   <b>The <a href="https://github.com/earendil-works/pi">Pi</a> coding agent, compiled ahead of time to native code.</b><br>
@@ -23,7 +25,7 @@
 
 <br>
 
-<img alt="Pi-Bolt in a terminal on the vercel/ms repository: two background agents have added compound durations, so ms('1h 30m') returns 5400000, with tests and README docs, and all 175 tests pass" src="site/assets/hero/pibolt-poster-1984.webp" width="100%">
+<a href="https://pi-bolt.opensec.in"><img alt="Pi-Bolt in a terminal on the vercel/ms repository, over the website's storm: two background agents have added compound durations, so ms('1h 30m') returns 5400000, with tests and README docs, and all 175 tests pass" src="docs/images/readme-hero.webp" width="100%"></a>
 
 <a id="quick-start"></a>
 
@@ -83,7 +85,7 @@ Herdr, Paseo, `pi-bolt doctor` and running Pi and Pi-Bolt side by side: [integra
 
 Prefer a window? [Arcova](https://opensec.in/arcova) is the Mac app for Pi-Bolt: agents side by side, plan mode, diff review and security built in.
 
-<a href="https://opensec.in/arcova"><img alt="Arcova on a Mac: a cJSON audit with four subagents running, each one's reads and commands streaming in the transcript, and the Agents panel" src="https://opensec.in/product/desktop/window-1280.webp" width="100%"></a>
+<a href="https://opensec.in/arcova"><img alt="Arcova over opensec.in's lighthouse: a cJSON audit with four subagents running, each one's reads and commands streaming in the transcript, and the Agents panel" src="docs/images/readme-arcova.webp" width="100%"></a>
 
 ## How it works
 
