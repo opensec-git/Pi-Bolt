@@ -161,15 +161,18 @@ h1 { margin: 26px auto 0; font-size: 72px; line-height: 1; font-weight: 500; let
 @keyframes rise { from { transform: translateY(28px); } to { transform: none; } }
 .lapse { position: absolute; top: 12px; right: 12px; z-index: 2; height: 24px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: 999px; background: rgba(12, 11, 10, .82); box-shadow: 0 0 0 1px rgba(245, 243, 238, .14); color: var(--fg); font: 400 11.5px/1 var(--mono); opacity: 0; transition: opacity .2s; }
 .lapse.on { opacity: 1; }
-.session .lapse { top: calc(5% + 10px); }
-.under { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-top: 16px; padding-inline: 6px; }
-.under p { font: 400 12px/1.6 var(--mono); color: var(--fg-3); text-align: left; max-width: 82em; }
-.under code { color: var(--fg-2); }
+.session .lapse { top: calc(5% + 10px); right: 60px; }
 .play { flex: none; display: inline-flex; align-items: center; gap: 8px; appearance: none; border: 1px solid var(--line-2); background: transparent; color: var(--fg-2); height: 30px; padding: 0 12px; border-radius: 999px; font: 400 12px/1 var(--mono); cursor: pointer; }
 .play:hover { color: var(--fg); border-color: rgba(245, 243, 238, .26); }
 .play svg { width: 10px; height: 10px; fill: currentColor; }
 .play .i-play, .play[aria-pressed="true"] .i-pause { display: block; }
 .play .i-pause, .play[aria-pressed="true"] .i-play { display: none; }
+/* On the recording: an icon button at its upper right, under cmux's tab bar, shown while it is paused, on hover and on focus. */
+.screen .play { position: absolute; right: 12px; top: calc(5% + 3px); z-index: 3; width: 38px; height: 38px; padding: 0; justify-content: center; border-radius: 50%; background: rgba(12, 11, 10, .72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border-color: rgba(245, 243, 238, .16); color: var(--fg); opacity: 0; transform: translateY(4px); transition: opacity .2s, transform .2s var(--ease), background .15s, border-color .15s; }
+.screen .play svg { width: 12px; height: 12px; }
+.screen .play:hover { background: rgba(28, 26, 23, .86); border-color: rgba(245, 243, 238, .3); }
+.session:hover .play, .screen .play:focus-visible, .screen .play[aria-pressed="false"] { opacity: 1; transform: none; }
+@media (hover: none) { .screen .play { opacity: .8; transform: none; } }
 
 /* Stats */
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
@@ -190,9 +193,22 @@ h1 { margin: 26px auto 0; font-size: 72px; line-height: 1; font-weight: 500; let
 .panel { border-radius: 16px; background: var(--soft); box-shadow: 0 0 0 1px var(--line) inset; padding: 28px; }
 .providers { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 18px 0 0; }
 .providers li { list-style: none; font-size: 14px; color: var(--fg-2); padding: 6px 12px; border-radius: 999px; background: var(--soft-2); }
-.lines { margin: 22px 0 0; padding: 18px 0 0; border-top: 1px solid var(--line); display: grid; gap: 10px; }
-.lines div { display: flex; gap: 16px; align-items: baseline; font-size: 14px; color: var(--fg-2); }
-.lines code { flex: none; min-width: 15.5em; white-space: nowrap; color: var(--fg); font-size: 13px; }
+/* Models: a terminal card of commands; each row copies its command. */
+.term { margin-top: 24px; border-radius: 12px; background: #0a0908; box-shadow: 0 0 0 1px var(--line-2) inset, 0 24px 48px -32px rgba(0, 0, 0, .9); overflow: hidden; }
+.term-bar { display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 14px; border-bottom: 1px solid var(--line); font: 400 11.5px/1 var(--mono); color: var(--fg-3); }
+.term-bar .dots { display: flex; gap: 6px; }
+.term-bar .dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(245, 243, 238, .14); }
+.trow { display: grid; grid-template-columns: 14px auto 1fr; align-items: baseline; gap: 12px; width: 100%; appearance: none; border: 0; background: transparent; color: var(--fg); text-align: left; padding: 12px 14px; font: inherit; cursor: pointer; transition: background .15s; }
+.trow + .trow { border-top: 1px solid rgba(245, 243, 238, .04); }
+.trow:hover { background: rgba(245, 243, 238, .035); }
+.trow .pr { font: 400 13px/1 var(--mono); color: var(--amber); }
+.trow code { font-size: 13px; white-space: nowrap; }
+.trow .cm, .trow .cp { grid-column: 3; grid-row: 1; justify-self: end; }
+.trow .cm { font-size: 13.5px; color: var(--fg-3); text-align: right; transition: opacity .15s; }
+.trow .cp { font: 400 11.5px/1 var(--mono); color: var(--fg-3); padding: 4px 7px; border-radius: 6px; box-shadow: 0 0 0 1px var(--line-2) inset; opacity: 0; transition: opacity .15s, color .15s; }
+.trow:hover .cp, .trow:focus-visible .cp, .trow.done .cp { opacity: 1; }
+@media (hover: hover) { .trow:hover .cm, .trow:focus-visible .cm, .trow.done .cm { opacity: 0; } }
+.trow.done .cp { color: var(--amber); }
 .points { list-style: none; padding: 0; margin: 28px 0 0; display: grid; border-top: 1px solid var(--line); max-width: 30em; }
 .points li { padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--fg-2); font-size: 15px; display: flex; gap: 12px; }
 .points li::before { content: ""; flex: none; width: 4px; height: 4px; margin-top: .7em; border-radius: 50%; background: var(--fg-3); }
@@ -282,7 +298,32 @@ pre.code .p { color: var(--fg-3); }
 }
 
 /* FAQ */
-.faq { display: grid; grid-template-columns: 1fr 1.5fr; gap: 64px; }
+.faq { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.6fr); gap: 72px; align-items: start; }
+.faq-head { position: sticky; top: 104px; }
+.faq-links { display: grid; gap: 10px; margin-top: 32px; max-width: 340px; }
+.flink { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 18px; border-radius: 14px; background: var(--soft); box-shadow: 0 0 0 1px var(--line) inset; text-decoration: none; transition: background .15s, box-shadow .15s; }
+.flink b { display: block; font-weight: 500; font-size: 15px; }
+.flink small { display: block; margin-top: 2px; color: var(--fg-3); font-size: 13px; }
+.flink i { font-style: normal; color: var(--fg-3); transition: transform .2s var(--ease), color .15s; }
+.flink:hover { background: var(--soft-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.flink:hover i { color: var(--amber); transform: translateX(3px); }
+.qa { display: grid; gap: 10px; interpolate-size: allow-keywords; }
+.qa details, .qa details:first-child { border: 0; border-radius: 16px; background: var(--soft); box-shadow: 0 0 0 1px var(--line) inset; transition: background .2s, box-shadow .2s; }
+.qa details:hover { background: var(--soft-2); }
+.qa details[open] { background: rgba(247, 192, 74, .035); box-shadow: 0 0 0 1px rgba(247, 192, 74, .22) inset; }
+.qa summary { justify-content: flex-start; gap: 18px; padding: 20px 22px; font-size: 17px; }
+.qa summary::after { display: none; }
+.qn { flex: none; width: 22px; font: 400 12px/1 var(--mono); color: var(--fg-3); transition: color .2s; }
+.qt { flex: 1; min-width: 0; }
+.qi { flex: none; position: relative; width: 28px; height: 28px; border-radius: 50%; box-shadow: 0 0 0 1px var(--line-2) inset; transition: transform .35s var(--ease), background .2s, box-shadow .2s; }
+.qi::before, .qi::after { content: ""; position: absolute; left: 50%; top: 50%; width: 10px; height: 1.5px; margin: -.75px 0 0 -5px; border-radius: 1px; background: var(--fg-2); transition: background .2s; }
+.qi::after { transform: rotate(90deg); }
+.qa details[open] .qn { color: var(--amber); }
+.qa details[open] .qi { transform: rotate(45deg); background: rgba(247, 192, 74, .12); box-shadow: 0 0 0 1px rgba(247, 192, 74, .35) inset; }
+.qa details[open] .qi::before, .qa details[open] .qi::after { background: var(--amber); }
+.qa details p { padding: 0 64px 22px 62px; }
+.qa details::details-content { block-size: 0; overflow: hidden; transition: block-size .35s var(--ease), content-visibility .35s allow-discrete; }
+.qa details[open]::details-content { block-size: auto; }
 details { border-bottom: 1px solid var(--line); }
 details:first-child { border-top: 1px solid var(--line); }
 summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 22px 0; font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
@@ -293,20 +334,46 @@ details p { padding: 0 48px 24px 0; color: var(--fg-2); }
 details code, .lede code, .stat code, .panel p code, .card p code { font-size: .88em; color: var(--fg); background: var(--soft-2); border-radius: 5px; padding: 1px 5px; }
 
 /* Closing call */
-.close { text-align: center; padding-block: 136px; }
-.close .h2 { font-size: 56px; }
-.close .label { justify-content: center; }
-.close .install { margin-top: 40px; }
+/* Install: copy and checks on the left, the command card on the right, over a warm glyph field. */
+.get-card { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.3fr); gap: 48px; align-items: center; padding: 52px 48px; border-radius: 28px; background: radial-gradient(110% 90% at 100% 100%, rgba(247, 192, 74, .07), transparent 62%), rgba(245, 243, 238, .02); box-shadow: 0 0 0 1px var(--line) inset; }
+.get-card > :not(canvas) { position: relative; z-index: 1; }
+.get .h2 { font-size: 52px; }
+.get .lede { margin-top: 20px; }
+.checks { list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 12px; }
+.checks li { display: flex; gap: 12px; align-items: flex-start; color: var(--fg-2); font-size: 15px; line-height: 1.5; }
+.checks li::before { content: ""; flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; background: rgba(247, 192, 74, .12) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2l2 2L8 3' fill='none' stroke='%23f7c04a' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px no-repeat; box-shadow: 0 0 0 1px rgba(247, 192, 74, .3) inset; }
+.checks code { font-size: .88em; color: var(--fg); background: var(--soft-2); border-radius: 5px; padding: 1px 5px; }
 .cta { display: flex; justify-content: center; gap: 12px; margin-top: 28px; }
+.get .cta { justify-content: flex-start; margin-top: 32px; margin-inline: 0; }
+.install--big { margin: 0; max-width: none; border-radius: 18px; background: rgba(12, 11, 10, .88); }
+.install--big .tabs { overflow-x: auto; scrollbar-width: none; }
+.install--big .tabs::-webkit-scrollbar { display: none; }
+.install--big .tabs button { flex: none; white-space: nowrap; }
+.install--big .cmd { padding-block: 14px; }
+.then { display: grid; gap: 10px; padding: 16px 18px 18px; border-top: 1px solid var(--line); }
+.then .k { margin: 0 0 2px; font: 400 11.5px/1 var(--mono); letter-spacing: .04em; color: var(--fg-3); }
+.then div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 13.5px; color: var(--fg-3); }
+.then code { font-size: 13px; color: var(--fg); white-space: nowrap; }
+.then code::before { content: "$ "; color: var(--fg-3); }
+.ifoot { display: flex; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid var(--line); border-radius: 0 0 18px 18px; background: rgba(245, 243, 238, .015); font-size: 13px; }
+.ifoot a { color: var(--fg-3); text-decoration: none; transition: color .15s; }
+.ifoot a:hover { color: var(--fg); }
+.ifoot a[hidden] { display: none; }
 
 /* Footer */
-footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
+footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid var(--line); background: linear-gradient(180deg, transparent, rgba(247, 192, 74, .03)); }
+.ver { display: inline-flex; align-items: center; gap: 8px; margin-top: 20px; height: 30px; padding: 0 12px; border-radius: 999px; box-shadow: 0 0 0 1px var(--line-2) inset; color: var(--fg-3); font: 400 12px/1 var(--mono); text-decoration: none; transition: box-shadow .15s, color .15s; }
+.ver b { color: var(--fg); font-weight: 500; }
+.ver i { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 3px rgba(247, 192, 74, .16); }
+.ver:hover { color: var(--fg-2); box-shadow: 0 0 0 1px rgba(245, 243, 238, .26) inset; }
+.wordmark { position: relative; margin: 12px 0 -.07em; text-align: center; font: 600 clamp(72px, 21vw, 300px)/.8 var(--sans); letter-spacing: 0; white-space: nowrap; color: transparent; background: linear-gradient(180deg, rgba(245, 243, 238, .12), rgba(245, 243, 238, 0) 82%); -webkit-background-clip: text; background-clip: text; user-select: none; pointer-events: none; }
+.wordmark::after { content: attr(data-text); position: absolute; inset: 0; color: transparent; background: radial-gradient(300px circle at var(--mx, 50%) var(--my, -1000px), rgba(247, 192, 74, .5), transparent 70%); -webkit-background-clip: text; background-clip: text; }
 .foot { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr); gap: 40px; padding-block: 64px 48px; }
 .foot p { margin-top: 14px; color: var(--fg-3); font-size: 14px; max-width: 22em; }
 .foot h4 { margin: 0 0 16px; font: 400 12px/1 var(--mono); color: var(--fg-3); }
 .foot ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.foot ul a { color: var(--fg-2); text-decoration: none; font-size: 14px; }
-.foot ul a:hover { color: var(--fg); }
+.foot ul a { display: inline-block; color: var(--fg-2); text-decoration: none; font-size: 14px; transition: color .15s, transform .2s var(--ease); }
+.foot ul a:hover { color: var(--fg); transform: translateX(2px); }
 .legal { display: flex; justify-content: space-between; gap: 16px; padding-block: 22px 28px; border-top: 1px solid var(--line); color: var(--fg-3); font-size: 13px; }
 .legal a { color: var(--fg-3); text-decoration: none; }
 .legal a:hover { color: var(--fg-2); }
@@ -331,7 +398,12 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
   h1 { font-size: 44px; letter-spacing: -.04em; }
   .hero { padding-top: 48px; }
   .sub { font-size: 16.5px; }
-  .h2, .close .h2 { font-size: 36px; }
+  .h2, .get .h2 { font-size: 36px; }
+  .get-card { grid-template-columns: minmax(0, 1fr); gap: 36px; padding: 32px 20px; border-radius: 22px; }
+  .faq-head { position: static; }
+  .faq-links { max-width: none; }
+  .screen .play { right: 8px; top: calc(5% + 2px); width: 30px; height: 30px; }
+  .session .lapse { top: calc(5% + 7px); right: 46px; }
   .head, .split, .faq, .duo { grid-template-columns: 1fr; gap: 28px; }
   .head .lede { justify-self: start; }
   .head { margin-bottom: 40px; }
@@ -344,7 +416,6 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
   .bezel { padding: 6px; border-radius: 14px; }
   .bezel > .screen, .win { border-radius: 8px; }
   .lapse { top: 6px; right: 6px; height: 20px; font-size: 10.5px; padding: 0 8px; }
-  .under { flex-direction: column; align-items: flex-start; }
   .top .end .ghost { display: none; }
 }
 @media (max-width: 520px) {
@@ -356,10 +427,14 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
   .meta { gap: 4px 12px; }
   .meta span + span::before { margin-right: 12px; }
   .legal { flex-direction: column; }
-  .lines code { width: auto; }
-  .lines div { flex-direction: column; gap: 2px; }
+  .trow { grid-template-columns: 14px 1fr auto; row-gap: 4px; }
+  .trow .cm { grid-column: 2; grid-row: 2; justify-self: start; text-align: left; opacity: 1 !important; }
+  .trow .cp { grid-column: 3; grid-row: 1; }
+  .then div { flex-direction: column; gap: 2px; }
+  .ifoot { flex-direction: column; gap: 8px; }
+  .qa summary { padding: 18px 16px; gap: 12px; font-size: 16px; }
+  .qa details p { padding: 0 16px 18px 50px; }
   .cmd code { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
-  details p { padding-right: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -435,12 +510,10 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
               data-mp4="assets/hero/pibolt-session-992.mp4" data-webm="assets/hero/pibolt-session-992.webm"
               data-lapse='[[19.5,36.17,"1.5× speed"],[36.17,48.04,"16× time-lapse"]]'></video>
             <span class="lapse" aria-hidden="true">16× time-lapse</span>
+            <button class="play" type="button" aria-pressed="false" aria-label="Play the session recording"><svg class="i-play" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 .8v8.4L9 5z"/></svg><svg class="i-pause" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1h2.4v8H1.5zM6.1 1h2.4v8H6.1z"/></svg><span class="sr">Play</span></button>
           </div>
         </div>
       </div>
-      <figcaption class="under">
-        <button class="play" type="button" aria-pressed="false" aria-label="Play the session recording"><svg class="i-play" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 .8v8.4L9 5z"/></svg><svg class="i-pause" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1h2.4v8H1.5zM6.1 1h2.4v8H6.1z"/></svg><span>Play</span></button>
-      </figcaption>
     </figure>
   </section>
 
@@ -488,10 +561,11 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
         <ul class="providers">
           <li>Anthropic</li><li>OpenAI</li><li>Google Gemini</li><li>Azure OpenAI</li><li>Amazon Bedrock</li><li>GitHub Copilot</li><li>DeepSeek</li><li>xAI</li><li>Mistral</li><li>Groq</li><li>Cerebras</li><li>OpenRouter</li><li>Vercel AI Gateway</li><li>Fireworks</li><li>Together</li><li>Hugging Face</li><li>NVIDIA</li><li>Moonshot</li><li>Kimi</li><li>MiniMax</li><li>Z.ai</li><li>Xiaomi</li><li>OpenCode</li><li>Baseten</li>
         </ul>
-        <div class="lines">
-          <div><code>pi-bolt --model sonnet:high</code><span>a model, with a thinking level</span></div>
-          <div><code>/model</code><span>switch in the session</span></div>
-          <div><code>pi-bolt -c</code><span>continue the last session here</span></div>
+        <div class="term">
+          <div class="term-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>pi-bolt</span></div>
+          <button class="trow" type="button" data-text="pi-bolt --model sonnet:high"><span class="pr" aria-hidden="true">$</span><code>pi-bolt --model sonnet:high</code><span class="cm">Pick a model and thinking level</span><span class="cp" aria-hidden="true">Copy</span></button>
+          <button class="trow" type="button" data-text="/model"><span class="pr" aria-hidden="true">›</span><code>/model</code><span class="cm">Switch models mid-session</span><span class="cp" aria-hidden="true">Copy</span></button>
+          <button class="trow" type="button" data-text="pi-bolt -c"><span class="pr" aria-hidden="true">$</span><code>pi-bolt -c</code><span class="cm">Continue the last session here</span><span class="cp" aria-hidden="true">Copy</span></button>
         </div>
       </div>
     </div>
@@ -594,7 +668,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
         <p class="label">Arcova</p>
         <h2 class="h2" id="desk-title">Prefer a window?<br><span>Arcova runs on <span class="nw">Pi-Bolt.</span></span></h2>
         <p class="lede">The Mac app for Pi-Bolt, with security built in.</p>
-        <a class="btn ghost" href="https://opensec.in/desktop">About Arcova <span aria-hidden="true">→</span></a>
+        <a class="btn ghost" href="https://opensec.in/arcova">About Arcova <span aria-hidden="true">→</span></a>
       </div>
       <div class="bezel xshot">
         <div class="screen">
@@ -610,59 +684,83 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
 
   <section class="sec in" id="faq" aria-labelledby="faq-title">
     <div class="faq">
-      <div>
-        <p class="label">Questions</p>
-        <h2 class="h2" id="faq-title">Questions</h2>
-        <p style="margin-top:24px"><a class="link" href="docs/faq.html">All questions <span aria-hidden="true">→</span></a></p>
+      <div class="faq-head">
+        <p class="label">FAQ</p>
+        <h2 class="h2" id="faq-title">Common questions</h2>
+        <div class="faq-links">
+          <a class="flink" href="docs/faq.html"><span><b>All questions</b><small>The full FAQ in the docs</small></span><i aria-hidden="true">→</i></a>
+          <a class="flink" href="https://github.com/opensec-git/Pi-Bolt/issues"><span><b>Ask on GitHub</b><small>Open an issue</small></span><i aria-hidden="true">↗</i></a>
+        </div>
       </div>
-      <div>
-        <details>
-          <summary>How does Pi-Bolt relate to Pi?</summary>
+      <div class="qa">
+        <details open>
+          <summary><span class="qn" aria-hidden="true">01</span><span class="qt">How does Pi-Bolt relate to Pi?</span><span class="qi" aria-hidden="true"></span></summary>
           <p>Pi-Bolt is an independent fork of Pi, compiled ahead of time to native code; 1.4.9 is built on Pi 1.10.0. It installs next to Pi as <code>pi-bolt</code> and uses your configuration in <code>~/.pi/agent</code> as it is, so both can stay installed and you can switch back anytime.</p>
         </details>
         <details>
-          <summary>Do my extensions work?</summary>
+          <summary><span class="qn" aria-hidden="true">02</span><span class="qt">Do my extensions work?</span><span class="qi" aria-hidden="true"></span></summary>
           <p>Yes, unchanged. Pi-Bolt's own code is compiled to machine code; an extension loaded at run time is interpreted, which light extensions don't notice. For heavy ones, <code>pi-bolt compile</code> compiles them into your build, or install the JIT build.</p>
         </details>
         <details>
-          <summary>Does it make the model faster?</summary>
+          <summary><span class="qn" aria-hidden="true">03</span><span class="qt">Does it make the model faster?</span><span class="qi" aria-hidden="true"></span></summary>
           <p>No. The model's speed is the provider's. Pi-Bolt makes everything around it lighter: launching, drawing long answers, handling large tool calls and long sessions. That matters most on laptops, with several agents at once, and in scripts.</p>
         </details>
         <details>
-          <summary>Where does it run?</summary>
+          <summary><span class="qn" aria-hidden="true">04</span><span class="qt">Where does it run?</span><span class="qi" aria-hidden="true"></span></summary>
           <p>Linux x86-64 and ARM64 with glibc 2.17 or later, or x86-64 with musl (Alpine 3.23 or later), macOS 13 or later on Apple silicon, Windows 10 (1809) or 11 on x64, and Android 7 or later in Termux. Windows on ARM runs the x64 build.</p>
         </details>
         <details>
-          <summary>How do I update, or go back?</summary>
+          <summary><span class="qn" aria-hidden="true">05</span><span class="qt">How do I update, or go back?</span><span class="qi" aria-hidden="true"></span></summary>
           <p><code>pi-bolt update</code> installs the latest release, and <code>pi-bolt update --rollback</code> puts back the build it replaced. Every release is signed, and the installer and the updater check the signature before installing anything.</p>
         </details>
       </div>
     </div>
   </section>
 
-  <section class="sec in close" aria-labelledby="close-title">
-    <p class="label">Pi-Bolt</p>
-    <h2 class="h2" id="close-title">Run Pi at native speed.</h2>
-    <div class="install">
-      <div class="tabs" role="tablist" aria-label="Your system">
-        <button type="button" role="tab" aria-selected="true" data-os="sh">Linux · macOS · Termux</button>
-        <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="ps">Windows</button>
-        <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="apk">Android app</button>
+  <section class="sec in get" id="get" aria-labelledby="close-title">
+    <div class="get-card">
+      <canvas class="xglyph" data-ox=".92" data-oy="1.2" data-tint="247,192,74" aria-hidden="true"></canvas>
+      <div class="get-copy">
+        <p class="label">Install</p>
+        <h2 class="h2" id="close-title">Run Pi at native speed.</h2>
+        <p class="lede">One command on Linux, macOS, Windows and Android. Your Pi setup stays as it is.</p>
+        <ul class="checks">
+          <li><span>Every release checked against its SHA256SUMS and Ed25519 signature</span></li>
+          <li><span>Installs to <code>~/.pi-bolt</code>, no admin rights</span></li>
+          <li><span>Leaves your Pi installation untouched</span></li>
+        </ul>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/opensec-git/Pi-Bolt">Star it on GitHub <i aria-hidden="true">↗</i></a>
+          <a class="btn ghost" href="docs/">Documentation <i aria-hidden="true">→</i></a>
+        </div>
       </div>
-      <div class="cmd">
-        <code id="cmd2">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
-        <button class="copy" type="button" data-copy="cmd2" aria-label="Copy the install command">Copy</button>
+      <div class="install install--big">
+        <div class="tabs" role="tablist" aria-label="How to install">
+          <button type="button" role="tab" aria-selected="true" data-os="sh">Linux · macOS · Termux</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="ps">Windows</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="brew">Homebrew</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="npm">npm</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="scoop">Scoop</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-os="apk">Android app</button>
+        </div>
+        <div class="cmd">
+          <code id="cmd2">curl -fsSL https://pi-bolt.opensec.in/install.sh | sh</code>
+          <button class="copy" type="button" data-copy="cmd2" aria-label="Copy the install command">Copy</button>
+        </div>
+        <a class="apk" href="android" hidden><span><b>Download the Android app</b><small class="apk-meta">APK · Pi-Bolt on your phone</small></span><i aria-hidden="true">↓</i></a>
+        <div class="apk-inapp" role="status" hidden>
+          <p>This app's built-in browser can't download files. Open this page in Chrome (or your browser) to get the APK.</p>
+          <p><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android">Open in browser</a>
+            <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
+        </div>
+        <div class="then">
+          <p class="k">Then</p>
+          <div><code>pi-bolt</code><span>Start in any project</span></div>
+          <div><code>pi-bolt update</code><span>Install the latest release</span></div>
+          <div><code>pi-bolt update --rollback</code><span>Put back the build it replaced</span></div>
+        </div>
+        <div class="ifoot"><a class="vs" href="install.sh">View install.sh <span aria-hidden="true">↗</span></a><a href="docs/installation.html">Requirements and other ways <span aria-hidden="true">→</span></a></div>
       </div>
-      <a class="apk" href="android" hidden><span><b>Download the Android app</b><small class="apk-meta">APK · Pi-Bolt on your phone</small></span><i aria-hidden="true">↓</i></a>
-      <div class="apk-inapp" role="status" hidden>
-        <p>This app's built-in browser can't download files. Open this page in Chrome (or your browser) to get the APK.</p>
-        <p><a class="btn primary small open-browser" href="https://pi-bolt.opensec.in/android">Open in browser</a>
-          <button class="btn ghost small copy-link" type="button"><span>Copy link</span></button></p>
-      </div>
-    </div>
-    <div class="cta">
-      <a class="btn ghost" href="https://github.com/opensec-git/Pi-Bolt">Star it on GitHub <i aria-hidden="true">↗</i></a>
-      <a class="btn ghost" href="docs/">Read the documentation <i aria-hidden="true">→</i></a>
     </div>
   </section>
 
@@ -675,6 +773,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
       <div>
         <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Pi-Bolt</a>
         <p>A coding agent compiled to native code, by <a href="https://opensec.in" style="color:inherit">OpenSec</a>. An independent fork of <a href="https://github.com/earendil-works/pi" style="color:inherit">Pi</a>.</p>
+        <a class="ver" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><i aria-hidden="true"></i><b>1.4.9</b> · built on Pi 1.10.0 <span aria-hidden="true">↗</span></a>
       </div>
       <div>
         <h4>Use it</h4>
@@ -710,6 +809,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
       <a href="#main">Back to top ↑</a>
     </div>
   </div>
+  <div class="wordmark" data-text="Pi-Bolt" aria-hidden="true">Pi-Bolt</div>
 </footer>
 
 <script>
@@ -795,11 +895,11 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     render();
   })();
 
-  // Arcova panel: a field of monospace characters rising from its lower left, drawn once per size.
-  (function () {
-    var cv = document.querySelector(".xglyph");
-    if (!cv) return;
+  // Arcova and install panels: a field of monospace characters rising from a corner (data-ox/oy, default the lower
+  // left) in a tint (data-tint), drawn once per size.
+  document.querySelectorAll(".xglyph").forEach(function (cv) {
     var RAMP = " .:-=+*#";
+    var ox = Number(cv.dataset.ox || .15), oy = Number(cv.dataset.oy || 1.25), tint = cv.dataset.tint || "220, 216, 208";
     function rnd(i) { var x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
     function draw() {
       var dpr = Math.min(2, window.devicePixelRatio || 1), W = cv.clientWidth, H = cv.clientHeight;
@@ -810,25 +910,29 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
       var cw = 7.6, ch = 13, cols = Math.ceil(W / cw), rows = Math.ceil(H / ch);
       for (var r = 0; r < rows; r++) for (var c = 0; c < cols; c++) {
         var u = c * cw / W, v = r * ch / H, n = rnd(r * 977 + c);
-        var e = Math.max(0, .95 - Math.hypot((u - .15) * .9, (v - 1.25) * 1.15));
+        var e = Math.max(0, .95 - Math.hypot((u - ox) * .9, (v - oy) * 1.15));
         if (e < .08) continue;
         var val = Math.min(1, e * (.55 + .7 * n));
         var chr = RAMP[Math.min(RAMP.length - 1, Math.floor(val * (RAMP.length - 1) + n * .6))];
         if (chr === " ") continue;
-        g.fillStyle = "rgba(220, 216, 208, " + (.06 + val * .34).toFixed(3) + ")";
+        g.fillStyle = "rgba(" + tint + ", " + (.06 + val * .34).toFixed(3) + ")";
         g.fillText(chr, c * cw, r * ch);
       }
     }
     var w = 0, t;
     addEventListener("resize", function () { if (innerWidth === w) return; w = innerWidth; clearTimeout(t); t = setTimeout(draw, 100); }, { passive: true });
     (document.fonts ? document.fonts.ready : Promise.resolve()).then(function () { w = innerWidth; draw(); });
-  })();
+  });
 
   // Install commands, per system.
   var commands = {
     sh: "curl -fsSL https://pi-bolt.opensec.in/install.sh | sh",
-    ps: "irm https://pi-bolt.opensec.in/install.ps1 | iex"
+    ps: "irm https://pi-bolt.opensec.in/install.ps1 | iex",
+    brew: "brew install opensec-git/tap/pi-bolt",
+    npm: "npm install -g --allow-scripts=pi-bolt pi-bolt",
+    scoop: "scoop bucket add opensec-git https://github.com/opensec-git/scoop-bucket; scoop install opensec-git/pi-bolt"
   };
+  var scripts = { sh: "install.sh", ps: "install.ps1" };
   var isAndroid = /Android/i.test(navigator.userAgent) || (navigator.userAgentData && navigator.userAgentData.platform === "Android");
   // In-app browsers (WhatsApp, Telegram, Gmail, Instagram, X and others) are Android WebViews, which drop file
   // downloads silently: the Android app button would do nothing there. They get a way to a real browser instead.
@@ -845,8 +949,13 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
       box.querySelector(".apk").hidden = !apk;
       box.querySelector(".apk-inapp").hidden = !(apk && inApp);
       if (apk) return;
-      code.textContent = commands[tab.dataset.os];
-      code.classList.toggle("ps", tab.dataset.os === "ps");
+      var os = tab.dataset.os, vs = box.querySelector(".vs");
+      code.textContent = commands[os];
+      code.classList.toggle("ps", os === "ps" || os === "scoop");
+      if (vs) {
+        vs.hidden = !scripts[os];
+        if (scripts[os]) { vs.href = scripts[os]; vs.firstChild.textContent = "View " + scripts[os] + " "; }
+      }
     }
     tabs.forEach(function (tab, n) {
       tab.addEventListener("click", function () { select(tab); });
@@ -888,6 +997,31 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     if (install) install.textContent = "Get the app";
   })();
 
+  // The models card: each row copies its command.
+  document.querySelectorAll(".trow").forEach(function (row) {
+    var t;
+    row.setAttribute("aria-label", "Copy " + row.dataset.text);
+    row.addEventListener("click", function () {
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(row.dataset.text).then(function () {
+        var cp = row.querySelector(".cp");
+        row.classList.add("done"); cp.textContent = "Copied";
+        clearTimeout(t);
+        t = setTimeout(function () { row.classList.remove("done"); cp.textContent = "Copy"; }, 1600);
+      }, function () {});
+    });
+  });
+  // The footer's wordmark catches a warm light where the pointer is.
+  (function () {
+    var foot = document.querySelector("footer"), mark = document.querySelector(".wordmark");
+    if (!foot || !mark || !matchMedia("(hover: hover)").matches) return;
+    foot.addEventListener("pointermove", function (e) {
+      var r = mark.getBoundingClientRect();
+      mark.style.setProperty("--mx", (e.clientX - r.left) + "px");
+      mark.style.setProperty("--my", (e.clientY - r.top) + "px");
+    }, { passive: true });
+    foot.addEventListener("pointerleave", function () { mark.style.removeProperty("--mx"); mark.style.removeProperty("--my"); });
+  })();
   // Copy buttons.
   document.querySelectorAll("[data-copy]").forEach(function (button) {
     button.addEventListener("click", function () {
