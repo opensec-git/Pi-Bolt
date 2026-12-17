@@ -109,11 +109,32 @@ Prefer a window? [Arcova](https://opensec.in/arcova) is the Mac app for Pi-Bolt:
 - [Building](docs/BUILDING.md): the runtime and Pi from source, training profiles, tests
 - [Troubleshooting](docs/TROUBLESHOOTING.md): diagnostics, environment variables, known limitations
 
+## Maintainers
+
+Pi-Bolt is built and maintained by [OpenSec Intelligence](https://opensec.in).
+
+<table>
+  <tr>
+    <td align="center" width="200">
+      <a href="https://github.com/Kushalkhemka"><img src="https://github.com/Kushalkhemka.png?size=160" width="80" height="80" alt=""><br><b>Kushal Khemka</b></a><br>
+      <a href="https://github.com/Kushalkhemka">@Kushalkhemka</a><br>
+      <sub>Primary maintainer</sub>
+    </td>
+    <td align="center" width="200">
+      <a href="https://github.com/opensec-intelligence"><img src="https://github.com/opensec-intelligence.png?size=160" width="80" height="80" alt=""><br><b>OpenSec Intelligence</b></a><br>
+      <a href="https://github.com/opensec-intelligence">@opensec-intelligence</a><br>
+      <sub>Core maintainer</sub>
+    </td>
+  </tr>
+</table>
+
+The primary maintainer reviews and merges pull requests, triages issues and ships releases. Pi's commit history is kept in
+this repository, so Pi's authors appear in the contributor list too: see [CONTRIBUTING.md](CONTRIBUTING.md#maintainers).
+
 ## Contributing
 
 Bug reports, benchmarks on other hardware and fixes are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues
-privately, as [SECURITY.md](SECURITY.md) describes. Maintained by [OpenSec Intelligence](https://opensec.in):
-[@Kushalkhemka](https://github.com/Kushalkhemka) (primary) and [@opensec-intelligence](https://github.com/opensec-intelligence).
+privately, as [SECURITY.md](SECURITY.md) describes.
 
 Written about Pi-Bolt: [Pi-Bolt: A Compiled Coding Agent That Can Afford Guardrails](https://blog.arihantdeva.com/blog/pi-bolt-compiled-coding-agent-guardrails) by Arihant Deva, an independent write-up with its own measurements ([#253](https://github.com/opensec-git/Pi-Bolt/issues/253)).
 
