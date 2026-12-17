@@ -634,6 +634,63 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 .top .nav .nav-ind { top: 9px; bottom: 9px; }
 .top.stuck .nav .nav-ind { top: 7px; bottom: 7px; }
 @media (max-width: 900px) { .top .nav { display: none; } .top .bar > .brand, .top .bar > .end { align-self: center; } }
+
+/* Phones: a section menu under the header, install platforms as a grid of icon tiles, code that wraps instead of
+   running off the card, the card art quieter behind text, tighter sections and 40px touch targets. */
+.mbtn { display: none; }
+.msheet { display: none; }
+@media (max-width: 900px) {
+  .mbtn { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 999px; background: rgba(12, 11, 10, .5); box-shadow: inset 0 0 0 1px rgba(245, 243, 238, .08); color: var(--fg); cursor: pointer; }
+  .mbtn .lu { grid-area: 1 / 1; width: 18px; height: 18px; transition: opacity .15s, transform .2s var(--ease); }
+  .mbtn .m-x, .top.menu .mbtn .m-open { opacity: 0; transform: rotate(-45deg) scale(.7); }
+  .top.menu .mbtn .m-x { opacity: 1; transform: none; }
+  .top .end > a { transition: opacity .15s; }
+  .top.menu .end > a { opacity: 0; pointer-events: none; }
+  .top.menu { background: #0f0e0c; border-bottom-color: var(--line); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .msheet { display: block; position: absolute; left: 0; right: 0; top: 100%; height: calc(100vh - 56px); height: calc(100dvh - 56px); overflow-y: auto; overscroll-behavior: contain; padding: 6px 22px 22px; background: #0f0e0c; border-bottom: 1px solid var(--line); box-shadow: 0 30px 60px -20px #000; opacity: 0; transform: translateY(-8px); visibility: hidden; transition: opacity .2s, transform .25s var(--ease), visibility 0s .25s; }
+  .top.menu .msheet { opacity: 1; transform: none; visibility: visible; transition: opacity .2s, transform .25s var(--ease); }
+  .msheet a.mrow { display: flex; align-items: center; justify-content: space-between; height: 54px; color: var(--fg); text-decoration: none; font-size: 18px; letter-spacing: -.01em; border-bottom: 1px solid var(--line); }
+  .msheet a.mrow .lu { width: 18px; height: 18px; color: var(--fg-3); }
+  .msheet a.mrow.on { color: var(--amber); }
+  .msheet .mcta { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
+  .msheet .mcta .hbtn { height: 46px; justify-content: center; font-size: 15px; }
+  .msheet .mcta .hbtn.gh { width: auto; padding: 0 14px; }
+}
+@media (max-width: 560px) {
+  .sec { padding-block: 64px; }
+  .hero { padding-bottom: 8px; }
+  .video { margin-top: 56px; }
+  .h2, .get .h2 { font-size: 33px; }
+  /* platforms: equal tiles, icon over label, every one visible */
+  .install .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 6px; overflow: visible; -webkit-mask-image: none !important; mask-image: none !important; }
+  .install .tabs button { flex-direction: column; justify-content: center; gap: 6px; height: 56px; padding: 0 2px; border-radius: 10px; font-size: 12px; }
+  .install .tabs .ti { width: 17px; height: 17px; }
+  .install .cmd { padding: 10px 10px 10px 16px; }
+  .install .copy { width: 40px; height: 40px; }
+  /* code wraps inside its card */
+  .trow { padding-block: 14px; }
+  .trow code, .sk-vis .card .run code { white-space: normal; overflow-wrap: anywhere; }
+  .sk-vis .duo pre.code, pre.code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* the storm stays as texture but sits back from the words */
+  .sk-in.lit { background: linear-gradient(180deg, rgba(15, 14, 12, .9), rgba(15, 14, 12, .72) 42%, rgba(15, 14, 12, .45)), var(--art) 37% 100% / auto 100% no-repeat, #0f0e0c; }
+  .sk-in { padding: 24px 18px 18px; border-radius: 22px; }
+  .stack { gap: 16px; }
+  /* one box deep: the panel inside a card loses its own frame, so terminals get the width */
+  .sk-vis--panel { padding: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .sk-vis--panel .term { margin-top: 16px; }
+  .trow { position: relative; grid-template-columns: 14px minmax(0, 1fr); padding-right: 14px; }
+  .trow .cm { grid-column: 2; }
+  .trow .cp { position: absolute; top: 10px; right: 10px; }
+  .trow code { overflow-wrap: normal; word-break: normal; }
+  .bench-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; overflow: visible; border-radius: 16px; }
+  .bench-tabs button { padding: 8px 4px; font-size: 13px; white-space: nowrap; border-radius: 12px; }
+  /* touch targets */
+  .bench-tabs button, .bench-modes button { min-height: 40px; }
+  .screen .play { width: 36px; height: 36px; }
+  .foot ul a { padding-block: 6px; }
+  .mono-note a { display: inline-block; padding-block: 8px; }
+  .ifoot a { display: inline-flex; align-items: center; min-height: 40px; }
+}
 </style>
 </head>
 <body>
@@ -664,8 +721,17 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         <span class="gh-t">GitHub</span><span class="gh-stars" hidden><svg class="lu star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></svg><b></b></span>
       </a>
       <a class="hbtn hbtn-primary" href="#install" data-install-link>Install</a>
+      <button class="mbtn" type="button" aria-expanded="false" aria-controls="msheet" aria-label="Menu"><svg class="lu m-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg><svg class="lu m-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
     </div>
   </div>
+  <nav class="msheet" id="msheet" aria-label="Sections">
+      <a class="mrow" href="#benchmarks" data-spy="benchmarks">Speed<svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+      <a class="mrow" href="#features" data-spy="features">Features<svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+      <a class="mrow" href="#arcova" data-spy="arcova">Arcova<svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+      <a class="mrow" href="#faq" data-spy="faq">FAQ<svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+      <a class="mrow" href="docs/">Docs<svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>
+    <div class="mcta"><a class="hbtn gh" href="https://github.com/opensec-git/Pi-Bolt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span>GitHub</span></a><a class="hbtn hbtn-primary" href="#install">Install</a></div>
+  </nav>
 </header>
 
 <main id="main">
@@ -1437,6 +1503,33 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       .then(function (d) { if (!d) return; put(d.stargazers_count); try { sessionStorage.setItem("pb-stars", JSON.stringify({ n: d.stargazers_count, t: Date.now() })); } catch (e) {} })
       .catch(function () {});
   })();
+</script>
+<script>
+/* Phone menu: opens under the header, closes on a link, Escape, or a wider window. */
+(function () {
+  var top = document.querySelector(".top"), btn = document.querySelector(".mbtn"), sheet = document.getElementById("msheet");
+  if (!top || !btn || !sheet) return;
+  function set(open) {
+    top.classList.toggle("menu", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    btn.setAttribute("aria-label", open ? "Close menu" : "Menu");
+    y0 = scrollY;
+  }
+  var y0 = 0;
+  // the page behind keeps its scroll; scrolling it closes the menu
+  addEventListener("scroll", function () { if (top.classList.contains("menu") && Math.abs(scrollY - y0) > 40) set(false); }, { passive: true });
+  btn.addEventListener("click", function () { set(!top.classList.contains("menu")); });
+  sheet.addEventListener("click", function (e) { if (e.target.closest("a")) set(false); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && top.classList.contains("menu")) { set(false); btn.focus(); } });
+  matchMedia("(min-width: 901px)").addEventListener("change", function (m) { if (m.matches) set(false); });
+  // the section in view, as the header's nav shows it
+  var on = null;
+  new MutationObserver(function () {
+    var a = document.querySelector(".top .nav a.on"), k = a && a.getAttribute("data-spy");
+    if (k === on) return; on = k;
+    sheet.querySelectorAll("a[data-spy]").forEach(function (r) { r.classList.toggle("on", r.getAttribute("data-spy") === k); });
+  }).observe(document.querySelector(".top .nav"), { subtree: true, attributes: true, attributeFilter: ["class"] });
+})();
 </script>
 </body>
 </html>
