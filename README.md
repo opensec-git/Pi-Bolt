@@ -55,10 +55,7 @@ packages, manual downloads, the JIT build and requirements: [installation guide]
 
 Every function is compiled to machine code when the executable is built, so nothing is parsed or JIT-compiled at launch.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bench-hero-dark.svg">
-  <img alt="Pi-Bolt compared with Pi on Bun and on Node" src="docs/images/bench-hero-light.svg" width="100%">
-</picture>
+<img alt="Pi-Bolt 1.0.0 against Pi 1.4.0 as released, Linux x86-64: writing a 400 KB file 120 times faster than on Node 24 (162 times than on Bun), 8 times less CPU while a long answer streams, 7.1 times less CPU over an interactive session, 4.5 times less memory after 40 prompts" src="docs/images/pi-bolt-benchmarks.png" width="100%">
 
 | | Pi on Node&nbsp;24 | Pi&#8209;Bolt |
 |---|---:|---:|
