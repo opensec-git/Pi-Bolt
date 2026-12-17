@@ -545,6 +545,19 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   .gh-t, .gh-stars { display: none; }
   .hbtn.gh { width: 36px; padding: 0; justify-content: center; }
 }
+
+/* Footer: star the repository (with its live count) and buy the maintainers a coffee. */
+.support { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.sup { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 999px; font: 500 13.5px/1 var(--sans); text-decoration: none; transition: background .15s, box-shadow .15s, transform .15s; }
+.sup svg { width: 15px; height: 15px; flex: none; }
+.sup:hover { transform: translateY(-1px); }
+.sup-star { color: var(--fg); background: rgba(247, 192, 74, .08); box-shadow: inset 0 0 0 1px rgba(247, 192, 74, .35); }
+.sup-star svg { fill: var(--amber); }
+.sup-star:hover { background: rgba(247, 192, 74, .15); }
+.sup-n { margin-left: 2px; padding-left: 9px; border-left: 1px solid rgba(247, 192, 74, .3); color: var(--fg-2); font: 400 12.5px/1 var(--mono); }
+.sup-coffee { color: #1a1408; background: #ffdd00; box-shadow: 0 6px 18px -8px rgba(255, 221, 0, .45); }
+.sup-coffee svg { fill: #1a1408; stroke: #1a1408; stroke-width: 1.3; stroke-linecap: round; }
+.sup-coffee:hover { background: #ffe433; }
 </style>
 </head>
 <body>
@@ -909,7 +922,10 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       <div>
         <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Pi-Bolt</a>
         <p>A coding agent compiled to native code, by <a href="https://opensec.in" style="color:inherit">OpenSec</a>. An independent fork of <a href="https://github.com/earendil-works/pi" style="color:inherit">Pi</a>.</p>
-        
+        <div class="support">
+          <a class="sup sup-star" href="https://github.com/opensec-git/Pi-Bolt"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2l2.06 4.18 4.6.67-3.33 3.25.79 4.59L8 11.72l-4.12 2.17.79-4.59L1.34 6.05l4.6-.67Z"/></svg>Star on GitHub<span class="sup-n" data-stars hidden></span></a>
+          <a class="sup sup-coffee" href="https://buymeacoffee.com/pibolt"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h8.5v4.25a3.25 3.25 0 0 1-3.25 3.25h-2a3.25 3.25 0 0 1-3.25-3.25Z"/><path d="M11 6.5h.75a1.75 1.75 0 0 1 0 3.5H11" fill="none"/><path d="M5 1.75c-.5.6-.5 1.4 0 2M7.5 1.75c-.5.6-.5 1.4 0 2" fill="none"/></svg>Buy me a coffee</a>
+        </div>
       </div>
       <div>
         <h4>Use it</h4>
@@ -1292,7 +1308,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   (function () {
     var box = document.querySelector(".gh-stars");
     if (!box || !window.fetch) return;
-    function put(n) { if (!(n >= 1)) return; box.querySelector("b").textContent = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); box.hidden = false; }
+    function put(n) { if (!(n >= 1)) return; var t = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); box.querySelector("b").textContent = t; box.hidden = false; document.querySelectorAll("[data-stars]").forEach(function (e) { e.textContent = t; e.hidden = false; }); }
     try { var c = JSON.parse(sessionStorage.getItem("pb-stars") || "null"); if (c && Date.now() - c.t < 36e5) return put(c.n); } catch (e) {}
     fetch("https://api.github.com/repos/opensec-git/Pi-Bolt", { headers: { Accept: "application/vnd.github+json" } })
       .then(function (r) { return r.ok ? r.json() : null; })

@@ -1,89 +1,57 @@
-<p align="center">
-  <a href="https://github.com/opensec-git/Pi-Bolt">
-    <img alt="Pi-Bolt logo" src="docs/images/logo.svg" width="128">
-  </a>
-</p>
-
-<h1 align="center">Pi-Bolt</h1>
+<a href="https://pi-bolt.opensec.in">
+  <img alt="Pi-Bolt: Pi, the coding agent, compiled to native code" src="docs/images/readme-banner.webp" width="100%">
+</a>
 
 <p align="center">
-  <b>The <a href="https://github.com/earendil-works/pi">Pi</a> coding agent, compiled ahead of time to native code.</b><br>
-  One executable for Linux x86-64 and ARM64, Android (Termux), macOS on Apple silicon and Windows x64.<br>
-  No JIT, no Node.js or Bun required.
+  <b>The <a href="https://github.com/earendil-works/pi">Pi</a> coding agent, compiled ahead of time to one native executable.</b><br>
+  Linux, macOS, Windows and Android. No Node.js, no Bun, no JIT. Your Pi setup works unchanged.
 </p>
 
 <p align="center">
-  <a href="https://github.com/opensec-git/Pi-Bolt/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/opensec-git/Pi-Bolt/ci.yml?branch=pi-bolt&event=push&style=flat-square&label=ci&logo=githubactions&logoColor=white" /></a>
-  <a href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><img alt="Latest release" src="https://img.shields.io/npm/v/pi-bolt?style=flat-square&label=release&color=2a78d6" /></a>
-  <a href="https://www.npmjs.com/package/pi-bolt"><img alt="npm downloads" src="https://img.shields.io/npm/dm/pi-bolt?style=flat-square&logo=npm&logoColor=white&label=downloads&color=2a78d6" /></a>
-  <a href="https://github.com/opensec-git/Pi-Bolt/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/opensec-git/Pi-Bolt?style=flat-square&logo=github&logoColor=white&color=f0b03a" /></a>
-  <a href="sources.json"><img alt="The Pi release Pi-Bolt is built on" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fopensec-git%2FPi-Bolt%2Fpi-bolt%2Fsources.json&query=%24.pi.tag&label=built%20on%20pi&color=f0b03a&style=flat-square" /></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1baf7a?style=flat-square" /></a>
-  <br>
-  <a href="#requirements"><img alt="Linux x86-64" src="https://img.shields.io/badge/Linux-x86--64-FCC624?style=flat-square&logo=linux&logoColor=white" /></a>
-  <a href="#requirements"><img alt="Linux ARM64" src="https://img.shields.io/badge/Linux-ARM64-FCC624?style=flat-square&logo=linux&logoColor=white" /></a>
-  <a href="#requirements"><img alt="macOS on Apple silicon" src="https://img.shields.io/badge/macOS-Apple%20silicon-000000?style=flat-square&logo=apple&logoColor=white" /></a>
-  <a href="#requirements"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eiIvPjwvc3ZnPg%3D%3D" /></a>
-  <a href="#android-termux"><img alt="Android in Termux" src="https://img.shields.io/badge/Android-ARM64%20%C2%B7%20Termux-3DDC84?style=flat-square&logo=android&logoColor=white" /></a>
-  <br>
-  <a href="#quick-start"><img alt="Install with curl or PowerShell" src="https://img.shields.io/badge/install-curl%20%C2%B7%20PowerShell-555?style=flat-square&logo=gnubash&logoColor=white" /></a>
-  <a href="#quick-start"><img alt="Homebrew" src="https://img.shields.io/badge/Homebrew-opensec--git%2Ftap-FBB040?style=flat-square&logo=homebrew&logoColor=black" /></a>
-  <a href="#quick-start"><img alt="Scoop" src="https://img.shields.io/badge/Scoop-opensec--git-3d8fd1?style=flat-square&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoMTEuNHYxMS40SDB6TTEyLjYgMEgyNHYxMS40SDEyLjZ6TTAgMTIuNmgxMS40VjI0SDB6TTEyLjYgMTIuNkgyNFYyNEgxMi42eiIvPjwvc3ZnPg%3D%3D" /></a>
-  <a href="#quick-start"><img alt="npm" src="https://img.shields.io/badge/npm-pi--bolt-CB3837?style=flat-square&logo=npm&logoColor=white" /></a>
-  <a href="#quick-start"><img alt="mise" src="https://img.shields.io/badge/mise-github%20backend-6c47ff?style=flat-square" /></a>
-  <a href="https://aur.archlinux.org/packages/pi-bolt-bin"><img alt="AUR" src="https://img.shields.io/badge/AUR-pi--bolt-1793d1?style=flat-square&logo=archlinux&logoColor=white" /></a>
+  <a href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><img alt="Latest release" src="https://img.shields.io/npm/v/pi-bolt?style=flat-square&label=release&color=f7c04a&labelColor=1c1a17" /></a>
+  <a href="sources.json"><img alt="The Pi release Pi-Bolt is built on" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fopensec-git%2FPi-Bolt%2Fpi-bolt%2Fsources.json&query=%24.pi.tag&label=built%20on%20pi&color=4c96ea&labelColor=1c1a17&style=flat-square" /></a>
+  <a href="https://www.npmjs.com/package/pi-bolt"><img alt="npm downloads" src="https://img.shields.io/npm/dm/pi-bolt?style=flat-square&label=downloads&color=4c96ea&labelColor=1c1a17" /></a>
+  <a href="https://github.com/opensec-git/Pi-Bolt/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/opensec-git/Pi-Bolt/ci.yml?branch=pi-bolt&event=push&style=flat-square&label=ci&labelColor=1c1a17" /></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2fbf71?style=flat-square&labelColor=1c1a17" /></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start"><b>Install</b></a> ·
-  <a href="#benchmarks"><b>Benchmarks</b></a> ·
-  <a href="#documentation"><b>Docs</b></a> ·
-  <a href="https://pi-bolt.opensec.in"><b>Website</b></a>
+  <a href="https://pi-bolt.opensec.in"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="#install"><b>Install</b></a> &nbsp;·&nbsp;
+  <a href="#features"><b>Features</b></a> &nbsp;·&nbsp;
+  <a href="#benchmarks"><b>Benchmarks</b></a> &nbsp;·&nbsp;
+  <a href="https://pi-bolt.opensec.in/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="https://opensec.in/arcova"><b>Mac app</b></a>
 </p>
 
-Pi-Bolt is the Pi you already use, with the same commands, sessions, settings, providers and extensions, but every function is
-compiled to machine code when the executable is built, so nothing is parsed or JIT-compiled at launch. Against Pi as released on
-Node 24, it writes a 400 KB file 120 times faster, uses 8 times less CPU while a long answer streams, 7 times less over a session
-and a quarter of the memory; against Pi on stock Bun, much the same.
+<p align="center">
+  <a href="https://github.com/opensec-git/Pi-Bolt"><img alt="Star Pi-Bolt on GitHub" src="https://img.shields.io/github/stars/opensec-git/Pi-Bolt?style=for-the-badge&logo=github&logoColor=white&label=Star%20Pi-Bolt&labelColor=1c1a17&color=f7c04a" height="36"></a>
+  &nbsp;
+  <a href="https://buymeacoffee.com/pibolt"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
+</p>
 
-<img alt="Pi-Bolt 1.0.0 against Pi 1.4.0 as released, Linux x86-64: writing a 400 KB file 120 times faster than on Node 24 (162 times than on Bun), 8 times less CPU while a long answer streams, 7.1 times less CPU over an interactive session, 4.5 times less memory after 40 prompts" src="docs/images/pi-bolt-benchmarks.png" width="880">
+<br>
 
-<img alt="Pi-Bolt 1.0.0 against Pi 1.4.0 as released on Node 24 and on Bun, on Linux x86-64, Linux ARM64, macOS and Windows: 61 to 162 times faster writing a 400 KB file, 4.8 to 17 times less CPU streaming a long answer, 5.3 to 8.8 times less CPU per prompt, 5.9 to 7.1 times less CPU over a session, 2.5 to 15 times less memory, 3.8 to 11 times sooner ready to type" src="docs/images/pi-bolt-every-platform.png" width="880">
+<p align="center">
+  <img alt="Pi-Bolt in a terminal on the vercel/ms repository: two background agents have added compound durations, so ms('1h 30m') returns 5400000, with tests and README docs, and all 175 tests pass" src="site/assets/hero/pibolt-poster-1984.webp" width="920">
+</p>
 
-https://github.com/user-attachments/assets/d043eb7d-ecb2-4837-a3ee-cbd98079adf9
+<a id="quick-start"></a>
 
-## Why Pi-Bolt
-
-| | Pi on Node&nbsp;24 | Pi&#8209;Bolt |
-|---|---:|---:|
-| Ready to type | 423 ms | **41 ms**<br><sub>10×&nbsp;sooner</sub> |
-| Writing a 400 KB file through a tool call | 143.7 s | **1.2 s**<br><sub>120×&nbsp;faster</sub> |
-| CPU while a long answer streams | 18.6 s | **2.3 s**<br><sub>8×&nbsp;less</sub> |
-| CPU per prompt, 40 prompts into a session | 352 ms | **46 ms**<br><sub>7.7×&nbsp;less</sub> |
-| Memory after 40 prompts | 521 MB | **117 MB**<br><sub>4.5×&nbsp;less</sub> |
-
-<sub>Pi-Bolt 1.0.0 against Pi 1.4.0 as released, Linux x86-64, one CPU. Every platform: [Benchmarks](#benchmarks).</sub>
-
-- **Nothing to install first:** one executable; no Node.js, Bun or npm to run it.
-- **The same Pi:** same commands, sessions, settings and providers; every Pi extension works unchanged.
-- **Long sessions stay fast:** a frame costs about the same with 4,000 messages as with none, and typing stays responsive.
-- **Everywhere:** Linux x86-64 and ARM64 (Android too, in Termux), macOS on Apple silicon, Windows x64.
-
-## Quick start
-
-**Linux, macOS, Android (Termux)**
+## Install
 
 ```bash
-curl -fsSL https://pi-bolt.opensec.in/install.sh | sh
+curl -fsSL https://pi-bolt.opensec.in/install.sh | sh        # Linux, macOS, Android (Termux)
 ```
-
-**Windows** (PowerShell)
 
 ```powershell
-irm https://pi-bolt.opensec.in/install.ps1 | iex
+irm https://pi-bolt.opensec.in/install.ps1 | iex             # Windows (PowerShell)
 ```
 
-Or:
+Then run `pi-bolt` in any project. New to Pi? `/login` connects a provider; your `~/.pi/agent` is used as is.
+
+<details>
+<summary><b>Homebrew, Scoop, npm, Bun, mise, AUR</b></summary>
 
 - Command Prompt: `powershell -c "irm https://pi-bolt.opensec.in/install.ps1 | iex"`
 - Homebrew (macOS on Apple silicon, Linux): `brew install opensec-git/tap/pi-bolt`, updated with `brew upgrade pi-bolt`
@@ -98,10 +66,12 @@ Or:
   baseline and ARM64 builds), `paru -S pi-bolt-bin`, or [`pi-bolt-avx2-bin`](https://aur.archlinux.org/packages/pi-bolt-avx2-bin)
   for the x86-64 AVX2 build; both check the download against the release's checksum
 
-Then, in your project:
+</details>
+
+<details>
+<summary><b>Updates and rollback</b></summary>
 
 ```bash
-pi-bolt                         # start
 pi-bolt update                  # install the latest release
 pi-bolt update --rollback       # put back the build it replaced
 pi-bolt update --channel beta   # take pre-releases too
@@ -121,6 +91,8 @@ running the installer again updates, reinstalls or uninstalls it.
 The Google AI Ultra plan sign-in (`/login google-ai-ultra`) uses a Google OAuth client registered for Pi-Bolt, which it
 reads from `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_BOLT_GOOGLE_AI_ULTRA_CLIENT_SECRET`. Without both, the sign-in stops
 with an error naming them, before a browser opens.
+
+</details>
 
 <details>
 <summary><b>Optional extensions the installer offers</b></summary>
@@ -216,7 +188,77 @@ and `hosts` to `$PREFIX/glibc/etc`, where Termux's glibc reads them.
 
 </details>
 
+## Why Pi-Bolt
+
+| | Pi on Node&nbsp;24 | Pi&#8209;Bolt |
+|---|---:|---:|
+| Ready to type | 423 ms | **41 ms**<br><sub>10×&nbsp;sooner</sub> |
+| Writing a 400 KB file through a tool call | 143.7 s | **1.2 s**<br><sub>120×&nbsp;faster</sub> |
+| CPU while a long answer streams | 18.6 s | **2.3 s**<br><sub>8×&nbsp;less</sub> |
+| CPU per prompt, 40 prompts into a session | 352 ms | **46 ms**<br><sub>7.7×&nbsp;less</sub> |
+| Memory after 40 prompts | 521 MB | **117 MB**<br><sub>4.5×&nbsp;less</sub> |
+
+<sub>Pi-Bolt 1.0.0 against Pi 1.4.0 as released, Linux x86-64, one CPU. Every platform: [Benchmarks](#benchmarks).</sub>
+
+<img alt="Pi-Bolt 1.0.0 against Pi 1.4.0 as released, Linux x86-64: writing a 400 KB file 120 times faster than on Node 24 (162 times than on Bun), 8 times less CPU while a long answer streams, 7.1 times less CPU over an interactive session, 4.5 times less memory after 40 prompts" src="docs/images/pi-bolt-benchmarks.png" width="100%">
+
 ## Features
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### Subagents
+Parallel agents, each in its own session, streaming live under the prompt.
+
+`pi-bolt install npm:opensec-pi-subagents`
+
+</td>
+<td width="33%" valign="top">
+
+### Every Pi model
+Your logins, models, settings and sessions from `~/.pi/agent`.
+
+`pi-bolt --model sonnet:high`
+
+</td>
+<td width="33%" valign="top">
+
+### Compiled extensions
+Every Pi extension runs unchanged; compiled in, one loads in under a millisecond.
+
+`pi-bolt compile`
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Built-in search
+`grep` and `find` in-process, following `.gitignore`. No ripgrep or fd to install.
+
+</td>
+<td valign="top">
+
+### Editors and agents
+The agent panel of Zed, JetBrains IDEs, VS Code and Neovim; an MCP server for other agents.
+
+`pi-bolt --acp` · `pi-bolt --mcp`
+
+</td>
+<td valign="top">
+
+### Remote control
+Follow and steer a session from the Android app, over your LAN, Tailscale or a Cloudflare tunnel.
+
+`pi-bolt remote-control enable`
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>Every feature in detail</b></summary>
 
 - **Editors:** `pi-bolt --acp` runs Pi-Bolt in the agent panel of Zed, JetBrains IDEs, VS Code, Neovim and other
   [ACP](https://agentclientprotocol.com) editors, with your Pi settings, extensions, skills and sessions. [Setup](docs/ACP.md)
@@ -243,6 +285,8 @@ and `hosts` to `$PREFIX/glibc/etc`, where Termux's glibc reads them.
 
 Pi extensions work unchanged. The default build has no JIT, so an extension loaded at run time is interpreted; compile the ones
 you use every day into Pi-Bolt with `pi-bolt compile`, or use the [JIT build](#jit-build-for-heavy-plugins).
+
+</details>
 
 <details>
 <summary><b>Setup in Zed and Claude Code</b></summary>
@@ -462,17 +506,6 @@ named in [`sources.json`](sources.json) with Pi-Bolt's changes on top; the engin
 - [Troubleshooting](docs/TROUBLESHOOTING.md): diagnostics, environment variables, known limitations
 - [Releasing](docs/RELEASING.md): CI, releases, signing
 
-## Maintainers
-
-Pi-Bolt is built and maintained by [OpenSec Intelligence](https://opensec.in):
-
-- [@Kushalkhemka](https://github.com/Kushalkhemka) (Kushal Khemka), primary maintainer: reviews and merges pull requests,
-  triages issues, ships releases
-- [@opensec-intelligence](https://github.com/opensec-intelligence), OpenSec's account: core maintainer
-
-Pi's commit history is kept in this repository, so Pi's authors appear in the contributor list. See
-[CONTRIBUTING.md](CONTRIBUTING.md#maintainers).
-
 ## Contributing
 
 Bug reports, benchmarks on other hardware and fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security
@@ -491,6 +524,23 @@ tests/aot/run.sh                    # engine tests
 
 </details>
 
+## Maintainers
+
+Pi-Bolt is built and maintained by [OpenSec Intelligence](https://opensec.in):
+
+- [@Kushalkhemka](https://github.com/Kushalkhemka) (Kushal Khemka), primary maintainer: reviews and merges pull requests,
+  triages issues, ships releases
+- [@opensec-intelligence](https://github.com/opensec-intelligence), OpenSec's account: core maintainer
+
+Pi's commit history is kept in this repository, so Pi's authors appear in the contributor list. See
+[CONTRIBUTING.md](CONTRIBUTING.md#maintainers).
+
+## Written about Pi-Bolt
+
+- [Pi-Bolt: A Compiled Coding Agent That Can Afford Guardrails](https://blog.arihantdeva.com/blog/pi-bolt-compiled-coding-agent-guardrails)
+  by Arihant Deva, an independent write-up with its own measurements
+  ([#253](https://github.com/opensec-git/Pi-Bolt/issues/253)).
+
 ## Star history
 
 <a href="https://www.star-history.com/#opensec-git/pi-bolt&Date">
@@ -500,11 +550,17 @@ tests/aot/run.sh                    # engine tests
   </picture>
 </a>
 
-## Written about Pi-Bolt
+<br>
 
-- [Pi-Bolt: A Compiled Coding Agent That Can Afford Guardrails](https://blog.arihantdeva.com/blog/pi-bolt-compiled-coding-agent-guardrails)
-  by Arihant Deva, an independent write-up with its own measurements
-  ([#253](https://github.com/opensec-git/Pi-Bolt/issues/253)).
+<p align="center">
+  <b>If Pi-Bolt saves you time, star the repository: it helps other Pi users find it.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/opensec-git/Pi-Bolt"><img alt="Star Pi-Bolt on GitHub" src="https://img.shields.io/github/stars/opensec-git/Pi-Bolt?style=for-the-badge&logo=github&logoColor=white&label=Star%20Pi-Bolt&labelColor=1c1a17&color=f7c04a" height="36"></a>
+  &nbsp;
+  <a href="https://buymeacoffee.com/pibolt"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" height="36"></a>
+</p>
 
 ## License
 
