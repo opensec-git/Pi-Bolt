@@ -20430,3 +20430,568 @@ index 81e96164a8..8c359a2f85 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:09:19 +0530
+Subject: [PATCH 1/7] AOT: profile-guided inline fast paths in hot loops and
+ cold loop splitting policy
+
+---
+ Source/JavaScriptCore/aot/AOTCompiler.cpp     | 12 +++++++-----
+ Source/JavaScriptCore/aot/AOTCompiler.h       |  2 +-
+ Source/JavaScriptCore/aot/AOTGraph.cpp        |  5 +++--
+ Source/JavaScriptCore/aot/AOTGraph.h          |  1 +
+ Source/JavaScriptCore/aot/AOTLowering.h       |  3 ++-
+ Source/JavaScriptCore/runtime/CachedTypes.cpp |  3 ++-
+ Source/JavaScriptCore/runtime/OptionsList.h   |  2 ++
+ 7 files changed, 18 insertions(+), 10 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTCompiler.cpp b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+index 39370597a1..7cde0b53b5 100644
+--- a/Source/JavaScriptCore/aot/AOTCompiler.cpp
++++ b/Source/JavaScriptCore/aot/AOTCompiler.cpp
+@@ -346,7 +346,7 @@ static bool loopsWillDoWhole(Graph& graph)
+     return hasLoop;
+ }
+ 
+-static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHints* hints, const ModuleLinkage* linkage, CompiledCode& result, ASCIILiteral& reason, OpcodeID& reasonOpcode, const FunctionSummary* summary, VariableSummaries* variableSummaries, const CodeOfProgram* program, bool triesLoopsWhole = true)
++static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHints* hints, const ModuleLinkage* linkage, CompiledCode& result, ASCIILiteral& reason, OpcodeID& reasonOpcode, const FunctionSummary* summary, VariableSummaries* variableSummaries, const CodeOfProgram* program, bool isHot = false, bool triesLoopsWhole = true)
+ {
+     Graph graph(vm, unlinkedCodeBlock, unknownScopeChain());
+     triesLoopsWhole &= Options::preferUnsplitAOTLoops() && Options::useImmutableIntrinsics() && !Options::useAOTFunctionSplitting();
+@@ -356,6 +356,7 @@ static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHi
+     graph.setVariableSummaries(variableSummaries);
+     graph.setLinkage(linkage, declaredNamesFor(unlinkedCodeBlock));
+     graph.startsCold = mayStartCold(unlinkedCodeBlock);
++    graph.isHot = isHot;
+     auto declined = [&] {
+         reason = graph.failureReason();
+         reasonOpcode = graph.failureOpcode();
+@@ -386,8 +387,9 @@ static bool compile(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const CalleeHi
+     inferTypes(graph);
+     planMultiValueReturns(graph);
+     // (With no loop split there is no choice to make: LoopOptimizer::viewArrays() looks at each loop by itself.)
+-    if (triesLoopsWhole && Options::useAOTLoopSplitting() && Options::aotLoopSplittingPolicy() && !loopsWillDoWhole(graph))
+-        return compile(vm, unlinkedCodeBlock, hints, linkage, result, reason, reasonOpcode, summary, variableSummaries, program, false);
++    unsigned loopPolicy = (!graph.isHot && Options::aotColdLoopSplittingPolicy()) ? Options::aotColdLoopSplittingPolicy() : Options::aotLoopSplittingPolicy();
++    if (triesLoopsWhole && Options::useAOTLoopSplitting() && loopPolicy && !loopsWillDoWhole(graph))
++        return compile(vm, unlinkedCodeBlock, hints, linkage, result, reason, reasonOpcode, summary, variableSummaries, program, isHot, false);
+     inferRanges(graph);
+     optimizeLoops(graph);
+     graph.elideReadsOfCalleesNotPassed();
+@@ -609,11 +611,11 @@ Type inferReturnTypeForImage(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, const
+     return result;
+ }
+ 
+-bool compileForImage(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, CompiledCode& result, const CalleeHints* hints, const ModuleLinkage* linkage, const FunctionSummary* summary, VariableSummaries* variableSummaries, const CodeOfProgram* program, ASCIILiteral* whyNot, OpcodeID* whyNotOpcode)
++bool compileForImage(VM& vm, UnlinkedCodeBlock* unlinkedCodeBlock, CompiledCode& result, const CalleeHints* hints, const ModuleLinkage* linkage, const FunctionSummary* summary, VariableSummaries* variableSummaries, const CodeOfProgram* program, ASCIILiteral* whyNot, OpcodeID* whyNotOpcode, bool isHot)
+ {
+     ASCIILiteral reason;
+     OpcodeID reasonOpcode = op_nop;
+-    bool ok = compile(vm, unlinkedCodeBlock, hints, linkage, result, reason, reasonOpcode, summary, variableSummaries, program);
++    bool ok = compile(vm, unlinkedCodeBlock, hints, linkage, result, reason, reasonOpcode, summary, variableSummaries, program, isHot);
+     if (!ok && Options::verboseAOTCompilation()) [[unlikely]]
+         dataLogLn("AOT: declined: ", reason, " ", reasonOpcode != op_nop ? opcodeNames[reasonOpcode] : ""_s);
+     if (!ok && whyNot)
+diff --git a/Source/JavaScriptCore/aot/AOTCompiler.h b/Source/JavaScriptCore/aot/AOTCompiler.h
+index bce45c02f8..2d670e4ca4 100644
+--- a/Source/JavaScriptCore/aot/AOTCompiler.h
++++ b/Source/JavaScriptCore/aot/AOTCompiler.h
+@@ -30,7 +30,7 @@ JS_EXPORT_PRIVATE bool recordUsesOfKnownFunctionsForImage(VM&, UnlinkedCodeBlock
+ // See KnownFunction::returnType. Any thread, likewise.
+ JS_EXPORT_PRIVATE Type inferReturnTypeForImage(VM&, UnlinkedCodeBlock*, const CalleeHints*, const ModuleLinkage*, const FunctionSummary*, VariableSummaries*, unsigned summaryReader, Vector<const KnownFunction*>& calleesRead, Vector<const KnownFunction*>& calleesWithWidenedInputs, uint32_t& escapingParameters, const String& nameForLog = String());
+ // When it declines: `whyNot` is why, and `whyNotOpcode` the opcode it is about (op_nop if none).
+-JS_EXPORT_PRIVATE bool compileForImage(VM&, UnlinkedCodeBlock*, CompiledCode&, const CalleeHints* = nullptr, const ModuleLinkage* = nullptr, const FunctionSummary* = nullptr, VariableSummaries* = nullptr, const CodeOfProgram* = nullptr, ASCIILiteral* whyNot = nullptr, OpcodeID* whyNotOpcode = nullptr);
++JS_EXPORT_PRIVATE bool compileForImage(VM&, UnlinkedCodeBlock*, CompiledCode&, const CalleeHints* = nullptr, const ModuleLinkage* = nullptr, const FunctionSummary* = nullptr, VariableSummaries* = nullptr, const CodeOfProgram* = nullptr, ASCIILiteral* whyNot = nullptr, OpcodeID* whyNotOpcode = nullptr, bool isHot = false);
+ // Whether inlineCalls() could pick it.
+ bool mayBecomePartOfAnother(UnlinkedCodeBlock*, const FunctionSummary*);
+ void noteEverySiteOf(Graph&);
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.cpp b/Source/JavaScriptCore/aot/AOTGraph.cpp
+index 227e74a72d..c3544bc7b5 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.cpp
++++ b/Source/JavaScriptCore/aot/AOTGraph.cpp
+@@ -2823,7 +2823,8 @@ private:
+     // With the blocks and the loops known: where the guards go. False if nowhere.
+     bool chooseGuards()
+     {
+-        if (!Options::useAOTLoopSplitting() || !Options::aotLoopSplittingPolicy() || !usesStubs || m_graph.loopsAreNotSplit)
++        unsigned loopPolicy = (!m_graph.isHot && Options::aotColdLoopSplittingPolicy()) ? Options::aotColdLoopSplittingPolicy() : Options::aotLoopSplittingPolicy();
++        if (!Options::useAOTLoopSplitting() || !loopPolicy || !usesStubs || m_graph.loopsAreNotSplit)
+             return false;
+         unsigned size = m_instructions.size();
+         // Options::useAOTFunctionSplitting(): there are two copies of all of it, not just of the loops.
+@@ -2945,7 +2946,7 @@ private:
+                 hasRealCall |= ofBlocks[index].hasRealCall;
+             }
+             bool isProfitable = true;
+-            switch (Options::aotLoopSplittingPolicy()) {
++            switch (loopPolicy) {
+             case 2:
+                 isProfitable = hasWhatIsBetter;
+                 break;
+diff --git a/Source/JavaScriptCore/aot/AOTGraph.h b/Source/JavaScriptCore/aot/AOTGraph.h
+index ccb90a9d3a..5750149a59 100644
+--- a/Source/JavaScriptCore/aot/AOTGraph.h
++++ b/Source/JavaScriptCore/aot/AOTGraph.h
+@@ -721,6 +721,7 @@ public:
+     void setLinkage(const ModuleLinkage*, const DeclaredNamesLink*);
+     bool usesStaticImports { false }; // The code is only valid for a module linked as its ModuleLinkage describes.
+     bool startsCold { false }; // CompiledFunctionInfo::startsCold
++    bool isHot { false }; // Marked LinkClass::Hot by the link's order file (bytecode.order).
+     bool m_needsFunctionObject { true };
+     bool m_scopeIsEnvironmentOfModule { false };
+     BitVector m_homed;
+diff --git a/Source/JavaScriptCore/aot/AOTLowering.h b/Source/JavaScriptCore/aot/AOTLowering.h
+index 3792ab61a8..6a6dced4c3 100644
+--- a/Source/JavaScriptCore/aot/AOTLowering.h
++++ b/Source/JavaScriptCore/aot/AOTLowering.h
+@@ -284,7 +284,8 @@ private:
+     // loops). The only hotness information available ahead of time is whether code is in a loop.
+     bool isCompact() const
+     {
+-        if (!Options::useAOTInlineFastPathsInLoops() || m_block->isGeneric)
++        bool inlineFastPaths = Options::useAOTInlineFastPathsInLoops() || (m_graph.isHot && Options::useAOTInlineFastPathsInHotLoops());
++        if (!inlineFastPaths || m_block->isGeneric)
+             return true;
+         return (!m_block->isInLoop || m_block->isOnlyInLoopOfBuiltin) && !m_graph.callsItself;
+     }
+diff --git a/Source/JavaScriptCore/runtime/CachedTypes.cpp b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+index 05bc07df00..985ec5f713 100644
+--- a/Source/JavaScriptCore/runtime/CachedTypes.cpp
++++ b/Source/JavaScriptCore/runtime/CachedTypes.cpp
+@@ -6850,7 +6850,8 @@ struct BytecodeLinkEncoder::Impl {
+                 bool isDeclinedForTesting = false;
+                 if (const char* name = Options::aotDeclineFunctionsNamed()) [[unlikely]]
+                     isDeclinedForTesting = jobs[index].executable && jobs[index].executable->name().string() == String::fromUTF8(name);
+-                if (!isDeclinedForTesting && AOT::compileForImage(vm, jobs[index].codeBlock, code, hints[jobs[index].module].get(), linkages[jobs[index].module].get(), summariesByCodeBlock.get(jobs[index].codeBlock), variableSummaries, &codeOfProgram, &whyNot.reason, &whyNot.opcode)) {
++                bool isHot = (jobs[index].rank & classOfHotCode) != 0;
++                if (!isDeclinedForTesting && AOT::compileForImage(vm, jobs[index].codeBlock, code, hints[jobs[index].module].get(), linkages[jobs[index].module].get(), summariesByCodeBlock.get(jobs[index].codeBlock), variableSummaries, &codeOfProgram, &whyNot.reason, &whyNot.opcode, isHot)) {
+                     // (A function's key says where its source starts, if it is a function that somebody wrote.)
+                     {
+                         auto kindOfFunction = static_cast<OrderFunctionKind>(jobs[index].key.kind >> 1);
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 49edf4a30e..fd9324b1a6 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -161,6 +161,8 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, aotInferNonEscapingModuleBindings, false, Normal, "With aotInferModuleBindings: also take the inferred variables not to escape, other than as the compiler finds in the code it compiles. Only sound if every function of the program is compiled: a build that declines one fails."_s) \
+     v(Bool, useAOTLightStubs, true, Normal, "x86-64: calls to the stubs that keep to the caller-saved registers (stubPreservesCalleeSaves()) leave rbx and r12 to the compiled code, which can keep values in them across the call. Off: every stub call clobbers them, as before. Build-time option."_s) \
+     v(Bool, useAOTInlineFastPathsInLoops, false, Normal, "The AOT compiler emits fast paths inline, instead of calling shared stubs, in loops and in recursive functions. Faster in hot code, at the cost of about 10% more code."_s) \
++    v(Bool, useAOTInlineFastPathsInHotLoops, false, Normal, "The AOT compiler emits fast paths inline, instead of calling shared stubs, in loops and in recursive functions marked hot by the link's order file."_s) \
++    v(Unsigned, aotColdLoopSplittingPolicy, 0, Normal, "With useAOTLoopSplitting: when non-zero, cold functions (not marked hot by the order file) use this loop splitting policy instead of aotLoopSplittingPolicy."_s) \
+     v(Bool, useAOTLoopSplitting, false, Normal, "The AOT compiler emits two copies of each loop: a fast copy with no slow paths, and a generic copy that the fast copy exits to."_s) \
+     v(Bool, useGuardPagesForShortFunctionExecutables, false, Normal, "For testing. Place each short-form FunctionExecutable at the end of a page followed by an unmapped page, so that reading past it crashes."_s) \
+     v(OptionString, aotTypeTablePath, nullptr, Normal, "When compiling: path to the program's type table (AOT::TypeTable), which the source refers to by index (see useTypeTags)."_s) \
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:10:26 +0530
+Subject: [PATCH 2/7] AOT: cap 16-bit Yarr RegExp machine code size in code
+ images
+
+---
+ Source/JavaScriptCore/aot/AOTImage.cpp      | 2 +-
+ Source/JavaScriptCore/runtime/OptionsList.h | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTImage.cpp b/Source/JavaScriptCore/aot/AOTImage.cpp
+index 10dac26123..75a226c9d3 100644
+--- a/Source/JavaScriptCore/aot/AOTImage.cpp
++++ b/Source/JavaScriptCore/aot/AOTImage.cpp
+@@ -460,7 +460,7 @@ bool ImageBuilder::addRegExp(VM& vm, const String& pattern, OptionSet<Yarr::Flag
+         if (!yarrPattern.m_atom.isNull())
+             return false;
+         auto code = Yarr::jitCompileForImage(yarrPattern, pattern, charSize, &vm, Yarr::ExecutionMode::IncludeSubpatterns);
+-        if (!code && charSize == Yarr::CharSize::Char16) {
++        if (charSize == Yarr::CharSize::Char16 && (!code || (Options::aotMax16BitRegExpCodeBytes() && code->bytes.size() > Options::aotMax16BitRegExpCodeBytes()))) {
+             // Most text is Latin-1: keep the 8-bit code, and have 16-bit subjects interpreted (ImageRegExp::lacks16BitCode).
+             result.code[1] = { codeThatReturnsJITCodeFailure(), { } };
+             result.lacks16BitCode = true;
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index fd9324b1a6..0cf461cc50 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -163,6 +163,7 @@ bool hasCapacityToUseLargeGigacage();
+     v(Bool, useAOTInlineFastPathsInLoops, false, Normal, "The AOT compiler emits fast paths inline, instead of calling shared stubs, in loops and in recursive functions. Faster in hot code, at the cost of about 10% more code."_s) \
+     v(Bool, useAOTInlineFastPathsInHotLoops, false, Normal, "The AOT compiler emits fast paths inline, instead of calling shared stubs, in loops and in recursive functions marked hot by the link's order file."_s) \
+     v(Unsigned, aotColdLoopSplittingPolicy, 0, Normal, "With useAOTLoopSplitting: when non-zero, cold functions (not marked hot by the order file) use this loop splitting policy instead of aotLoopSplittingPolicy."_s) \
++    v(Unsigned, aotMax16BitRegExpCodeBytes, 0, Normal, "When compiling an AOT image: if non-zero, leave out 16-bit Yarr machine code larger than this many bytes so 16-bit subjects fall back to the Yarr interpreter while 8-bit code stays native."_s) \
+     v(Bool, useAOTLoopSplitting, false, Normal, "The AOT compiler emits two copies of each loop: a fast copy with no slow paths, and a generic copy that the fast copy exits to."_s) \
+     v(Bool, useGuardPagesForShortFunctionExecutables, false, Normal, "For testing. Place each short-form FunctionExecutable at the end of a page followed by an unmapped page, so that reading past it crashes."_s) \
+     v(OptionString, aotTypeTablePath, nullptr, Normal, "When compiling: path to the program's type table (AOT::TypeTable), which the source refers to by index (see useTypeTags)."_s) \
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:10:40 +0530
+Subject: [PATCH 3/7] AOT: handle write barriers in Array.prototype.push and
+ Map.prototype.set intrinsic stubs
+
+---
+ Source/JavaScriptCore/aot/AOTStubs.cpp       | 37 +++++++++++--------
+ Source/JavaScriptCore/aot/AOTStubsX86_64.cpp | 38 ++++++++++++--------
+ 2 files changed, 46 insertions(+), 29 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTStubs.cpp b/Source/JavaScriptCore/aot/AOTStubs.cpp
+index 31fbfc096e..4947a0a5d8 100644
+--- a/Source/JavaScriptCore/aot/AOTStubs.cpp
++++ b/Source/JavaScriptCore/aot/AOTStubs.cpp
+@@ -3281,7 +3281,7 @@ static void generateCallIntrinsic(CCallHelpers& jit, StubIntrinsic intrinsic, CC
+         break;
+     }
+     case StubIntrinsic::Push: {
+-        // Push onto an array with spare capacity, whose storage can hold the value as it is, where no write barrier is needed.
++        // Push onto an array with spare capacity whose storage can hold the value as it is.
+         loadThisOfType(ArrayType);
+         jit.load8(Address(A1, JSCell::indexingTypeAndMiscOffset()), A3);
+         jit.and32(TrustedImm32(IndexingShapeMask | CopyOnWrite), A3);
+@@ -3291,12 +3291,6 @@ static void generateCallIntrinsic(CCallHelpers& jit, StubIntrinsic intrinsic, CC
+         otherwise.append(jit.branchIfNotInt32(A2));
+         Jump isInt32 = jit.jump();
+         contiguousCase.link(&jit);
+-        Jump notCell = jit.branchIfNotCell(A2);
+-        jit.load8(Address(A1, JSCell::cellStateOffset()), T11);
+-        loadInstance(jit, T12);
+-        jit.loadPtr(Address(T12, Instance::offsetOfVM()), T12);
+-        otherwise.append(jit.branch32(CCallHelpers::BelowOrEqual, T11, Address(T12, VM::offsetOfHeapBarrierThreshold())));
+-        notCell.link(&jit);
+         isInt32.link(&jit);
+         checkCallee(Entry::HostArrayPush);
+         jit.loadPtr(Address(A1, JSObject::butterflyOffset()), A4);
+@@ -3305,7 +3299,19 @@ static void generateCallIntrinsic(CCallHelpers& jit, StubIntrinsic intrinsic, CC
+         jit.store64(A2, CCallHelpers::BaseIndex(A4, A5, CCallHelpers::TimesEight));
+         jit.add32(TrustedImm32(1), A5);
+         jit.store32(A5, Address(A4, Butterfly::offsetOfPublicLength()));
+-        returnInt32(A5);
++        jit.move(CCallHelpers::TrustedImm64(JSValue::NumberTag), A0);
++        jit.or64(A5, A0);
++        Jump notCell = jit.branchIfNotCell(A2);
++        jit.load8(Address(A1, JSCell::cellStateOffset()), T11);
++        loadInstance(jit, T12);
++        jit.loadPtr(Address(T12, Instance::offsetOfVM()), T12);
++        Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, T11, Address(T12, VM::offsetOfHeapBarrierThreshold()));
++        notCell.link(&jit);
++        jit.ret();
++        barrier.link(&jit);
++        RELEASE_ASSERT(s_longWayOfWriteBarrier.isSet());
++        jit.move(A1, T9);
++        jit.jump().linkTo(s_longWayOfWriteBarrier, &jit);
+         break;
+     }
+     case StubIntrinsic::Pop: {
+@@ -3400,17 +3406,20 @@ static void generateCallIntrinsic(CCallHelpers& jit, StubIntrinsic intrinsic, CC
+                 returnValue(jsBoolean(false));
+                 break;
+             default: {
+-                // Overwrite the existing value, if no write barrier is needed.
++                // Overwrite the existing value.
++                jit.store64(A3, Address(GPRInfo::argumentGPR6, sizeof(EncodedJSValue)));
++                jit.move(A1, A0);
+                 Jump notCell = jit.branchIfNotCell(A3);
+-                jit.loadPtr(Address(A1, JSMap::offsetOfStorage()), T11);
+-                jit.load8(Address(T11, JSCell::cellStateOffset()), T11);
++                jit.loadPtr(Address(A1, JSMap::offsetOfStorage()), T9);
++                jit.load8(Address(T9, JSCell::cellStateOffset()), T11);
+                 loadInstance(jit, T12);
+                 jit.loadPtr(Address(T12, Instance::offsetOfVM()), T12);
+-                putBack.append(jit.branch32(CCallHelpers::BelowOrEqual, T11, Address(T12, VM::offsetOfHeapBarrierThreshold())));
++                Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, T11, Address(T12, VM::offsetOfHeapBarrierThreshold()));
+                 notCell.link(&jit);
+-                jit.store64(A3, Address(GPRInfo::argumentGPR6, sizeof(EncodedJSValue)));
+-                jit.move(A1, A0);
+                 jit.ret();
++                barrier.link(&jit);
++                RELEASE_ASSERT(s_longWayOfWriteBarrier.isSet());
++                jit.jump().linkTo(s_longWayOfWriteBarrier, &jit);
+                 notThere.link(&jit);
+                 if (intrinsic == StubIntrinsic::Set)
+                     putBack.append(jit.jump());
+diff --git a/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp b/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
+index 98e038cbd8..2693a6f864 100644
+--- a/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
++++ b/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
+@@ -3614,7 +3614,7 @@ static void generateCallIntrinsic(CCallHelpers& jit)
+             break;
+         }
+         case StubIntrinsic::Push: {
+-            // Push onto an array with spare capacity, whose storage can hold the value as it is, where no write barrier is needed.
++            // Push onto an array with spare capacity whose storage can hold the value as it is.
+             constexpr GPRReg shape = A3;
+             constexpr GPRReg butterfly = A4;
+             constexpr GPRReg length = A5;
+@@ -3627,11 +3627,6 @@ static void generateCallIntrinsic(CCallHelpers& jit)
+             otherwise.append(jit.branchIfNotInt32(argumentGPR(0)));
+             Jump isInt32 = jit.jump();
+             contiguousCase.link(&jit);
+-            Jump notCell = jit.branchIfNotCell(argumentGPR(0));
+-            jit.load8(Address(thisGPR, JSCell::cellStateOffset()), shape);
+-            jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), temp);
+-            otherwise.append(jit.branch32(CCallHelpers::BelowOrEqual, shape, Address(temp, VM::offsetOfHeapBarrierThreshold())));
+-            notCell.link(&jit);
+             isInt32.link(&jit);
+             checkCallee(otherwise, Entry::HostArrayPush);
+             jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
+@@ -3640,7 +3635,18 @@ static void generateCallIntrinsic(CCallHelpers& jit)
+             jit.store64(argumentGPR(0), CCallHelpers::BaseIndex(butterfly, length, CCallHelpers::TimesEight));
+             jit.add32(TrustedImm32(1), length);
+             jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+-            returnInt32(length);
++            jit.move(thisGPR, T9);
++            jit.move(length, result);
++            jit.or64(GPRInfo::numberTagRegister, result);
++            Jump notCell = jit.branchIfNotCell(argumentGPR(0));
++            jit.load8(Address(T9, JSCell::cellStateOffset()), shape);
++            jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), temp);
++            Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, shape, Address(temp, VM::offsetOfHeapBarrierThreshold()));
++            notCell.link(&jit);
++            jit.ret();
++            barrier.link(&jit);
++            RELEASE_ASSERT(s_longWayOfWriteBarrier.isSet());
++            jit.jump().linkTo(s_longWayOfWriteBarrier, &jit);
+             break;
+         }
+         case StubIntrinsic::Pop: {
+@@ -3736,19 +3742,21 @@ static void generateCallIntrinsic(CCallHelpers& jit)
+                     break;
+                 default: {
+                     ASSERT(hasValue);
+-                    // Overwrite the existing value, if no write barrier is needed.
+-                    restoreTagRegisters(jit);
+-                    Jump notCell = jit.branchIfNotCell(value);
+-                    jit.loadPtr(Address(thisGPR, JSMap::offsetOfStorage()), T12);
+-                    jit.load8(Address(T12, JSCell::cellStateOffset()), T12);
+-                    jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), T13);
+-                    putBack.append(jit.branch32(CCallHelpers::BelowOrEqual, T12, Address(T13, VM::offsetOfHeapBarrierThreshold())));
+-                    notCell.link(&jit);
++                    // Overwrite the existing value.
+                     jit.store64(value, CCallHelpers::BaseIndex(data, index, CCallHelpers::TimesEight, sizeof(EncodedJSValue)));
+                     restoreTagRegisters(jit);
+                     // `map.set()` returns the map, which is `this`, already in the result register.
+                     static_assert(thisGPR == result);
++                    Jump notCell = jit.branchIfNotCell(value);
++                    jit.loadPtr(Address(thisGPR, JSMap::offsetOfStorage()), T9);
++                    jit.load8(Address(T9, JSCell::cellStateOffset()), T12);
++                    jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), T13);
++                    Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, T12, Address(T13, VM::offsetOfHeapBarrierThreshold()));
++                    notCell.link(&jit);
+                     jit.ret();
++                    barrier.link(&jit);
++                    RELEASE_ASSERT(s_longWayOfWriteBarrier.isSet());
++                    jit.jump().linkTo(s_longWayOfWriteBarrier, &jit);
+                     notThere.link(&jit);
+                     putBack.append(jit.jump());
+                     break;
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:10:55 +0530
+Subject: [PATCH 4/7] AOT: lower single-character constant
+ String.prototype.indexOf and includes to one-char operation
+
+---
+ .../JavaScriptCore/aot/AOTLowerBuiltins.cpp   | 19 +++++++++++++------
+ Source/JavaScriptCore/aot/AOTRuntime.h        |  1 +
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp b/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
+index 8f40f9d915..616d9c54ad 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
+@@ -614,13 +614,20 @@ bool Lowering::lowerCallOfBuiltin(Node* node, Node* calleeNode, unsigned argc, u
+         LValue returned = atStart ? searchInString(Entry::operationStringStartsWith, Entry::operationStringStartsWithWithIndex) : searchInString(Entry::operationStringEndsWith, Entry::operationStringEndsWithWithEndPosition);
+         return returned && finishBoolean(isYes(returned));
+     }
+-    case Builtin::StringIndexOf: {
+-        LValue returned = searchInString(Entry::operationStringIndexOf, Entry::operationStringIndexOfWithIndex);
+-        return returned && finish(m_out.castToInt32(returned), Rep::Int32);
+-    }
++    case Builtin::StringIndexOf:
+     case Builtin::StringIncludes: {
+-        LValue returned = searchInString(Entry::operationStringIndexOf, Entry::operationStringIndexOfWithIndex);
+-        return returned && finishBoolean(m_out.greaterThanOrEqual(m_out.castToInt32(returned), m_out.int32Zero));
++        LValue returned = nullptr;
++        if (auto written = (count == 1 || (count == 2 && mustBeInt32(2))) ? stringWrittenInProgram(nodeAt(1)) : std::nullopt; written && written->length() == 1) {
++            begin();
++            LValue position = count == 2 ? asInt32(2) : m_out.int32Zero;
++            returned = vmCall(node, Int64, Entry::operationStringIndexOfWithIndexWithOneChar, m_globalObject, thisValue, position, m_out.constInt32((*written)[0]));
++        } else
++            returned = searchInString(Entry::operationStringIndexOf, Entry::operationStringIndexOfWithIndex);
++        if (!returned)
++            return false;
++        if (builtin == Builtin::StringIndexOf)
++            return finish(m_out.castToInt32(returned), Rep::Int32);
++        return finishBoolean(m_out.greaterThanOrEqual(m_out.castToInt32(returned), m_out.int32Zero));
+     }
+     case Builtin::StringLastIndexOf: {
+         LValue returned = searchInString(Entry::operationStringLastIndexOf, std::nullopt);
+diff --git a/Source/JavaScriptCore/aot/AOTRuntime.h b/Source/JavaScriptCore/aot/AOTRuntime.h
+index 7088c22f91..1e1690f5f5 100644
+--- a/Source/JavaScriptCore/aot/AOTRuntime.h
++++ b/Source/JavaScriptCore/aot/AOTRuntime.h
+@@ -118,6 +118,7 @@ namespace AOT {
+     v(operationStringEndsWithWithEndPosition) \
+     v(operationStringIndexOf) \
+     v(operationStringIndexOfWithIndex) \
++    v(operationStringIndexOfWithIndexWithOneChar) \
+     v(operationStringLastIndexOf) \
+     v(operationStringSlice) \
+     v(operationStringSliceWithEnd) \
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:35 +0530
+Subject: [PATCH 5/7] AOT: widen PolymorphicSlots from 4 to 6 entries
+
+---
+ Source/JavaScriptCore/aot/AOTRuntime.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTRuntime.h b/Source/JavaScriptCore/aot/AOTRuntime.h
+index 1e1690f5f5..f99c16b4ad 100644
+--- a/Source/JavaScriptCore/aot/AOTRuntime.h
++++ b/Source/JavaScriptCore/aot/AOTRuntime.h
+@@ -355,7 +355,7 @@ struct Data;
+ // The state of a polymorphic property read site (Slot::isPolymorphic()): one Slot for each of the last few Structures seen. Each is
+ // an ordinary Slot as far as the stubs, the GC and the watchpoints are concerned.
+ struct PolymorphicSlots {
+-    static constexpr unsigned numberOfSlots = 4;
++    static constexpr unsigned numberOfSlots = 6;
+     // On a miss the stub probes the megamorphic cache, which is cheaper than calling the slow path to add an entry. New entries are
+     // therefore only added occasionally: on each of the first few misses...
+     static constexpr uint32_t timesToLearnAtOnce = 12;
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:49 +0530
+Subject: [PATCH 6/7] JSC: add missing inline headers for non-LTO and PGO
+ builds
+
+---
+ Source/JavaScriptCore/aot/AOTOperations.cpp      | 1 +
+ Source/JavaScriptCore/runtime/JSModuleLoader.cpp | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/Source/JavaScriptCore/aot/AOTOperations.cpp b/Source/JavaScriptCore/aot/AOTOperations.cpp
+index 7c8454479e..b005321737 100644
+--- a/Source/JavaScriptCore/aot/AOTOperations.cpp
++++ b/Source/JavaScriptCore/aot/AOTOperations.cpp
+@@ -26,6 +26,7 @@
+ #include "MegamorphicCache.h"
+ #include "PutByIdFlags.h"
+ #include "StructureChain.h"
++#include "SymbolTableInlines.h"
+ #include "VMTrapsInlines.h"
+ #include <wtf/ProcessID.h>
+ #include <wtf/text/MakeString.h>
+diff --git a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+index bda17b3be6..c9756631ab 100644
+--- a/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
++++ b/Source/JavaScriptCore/runtime/JSModuleLoader.cpp
+@@ -39,6 +39,7 @@
+ #include "JSSourceCode.h"
+ #include "JSWebAssembly.h"
+ #include "Microtask.h"
++#include "MicrotaskQueueInlines.h"
+ #include "ModuleAnalyzer.h"
+ #include "ModuleLoadingContext.h"
+ #include "ModuleRegistryEntry.h"
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-Air.bbrouter>
+Date: Thu, 17 Dec 2026 20:12:42 +0530
+Subject: [PATCH 7/7] AOT: fix x86-64 write-barrier stub ordering and tag
+ registers, check string literal before int32 guard, hash PolymorphicSlots
+ size
+
+---
+ Source/JavaScriptCore/aot/AOTImage.cpp         | 1 +
+ Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp | 3 ++-
+ Source/JavaScriptCore/aot/AOTStubs.h           | 4 ++--
+ Source/JavaScriptCore/aot/AOTStubsX86_64.cpp   | 6 +++---
+ 4 files changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/Source/JavaScriptCore/aot/AOTImage.cpp b/Source/JavaScriptCore/aot/AOTImage.cpp
+index 75a226c9d3..e26e4db4c7 100644
+--- a/Source/JavaScriptCore/aot/AOTImage.cpp
++++ b/Source/JavaScriptCore/aot/AOTImage.cpp
+@@ -61,6 +61,7 @@ uint64_t imageStamp()
+     mix(sizeof(JSGlobalObject));
+     mix(sizeof(CodeBlock));
+     mix(sizeof(Data));
++    mix(sizeof(PolymorphicSlots));
+     mix(VM::offsetOfSoftStackLimit());
+     mix(VM::offsetOfHeapBarrierThreshold());
+     mix(CodeBlock::offsetOfJITData());
+diff --git a/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp b/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
+index 616d9c54ad..79969749e4 100644
+--- a/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
++++ b/Source/JavaScriptCore/aot/AOTLowerBuiltins.cpp
+@@ -617,7 +617,8 @@ bool Lowering::lowerCallOfBuiltin(Node* node, Node* calleeNode, unsigned argc, u
+     case Builtin::StringIndexOf:
+     case Builtin::StringIncludes: {
+         LValue returned = nullptr;
+-        if (auto written = (count == 1 || (count == 2 && mustBeInt32(2))) ? stringWrittenInProgram(nodeAt(1)) : std::nullopt; written && written->length() == 1) {
++        auto written = (count == 1 || count == 2) ? stringWrittenInProgram(nodeAt(1)) : std::nullopt;
++        if (written && written->length() == 1 && (count == 1 || mustBeInt32(2))) {
+             begin();
+             LValue position = count == 2 ? asInt32(2) : m_out.int32Zero;
+             returned = vmCall(node, Int64, Entry::operationStringIndexOfWithIndexWithOneChar, m_globalObject, thisValue, position, m_out.constInt32((*written)[0]));
+diff --git a/Source/JavaScriptCore/aot/AOTStubs.h b/Source/JavaScriptCore/aot/AOTStubs.h
+index 0d9c5f1037..d3ad8a444f 100644
+--- a/Source/JavaScriptCore/aot/AOTStubs.h
++++ b/Source/JavaScriptCore/aot/AOTStubs.h
+@@ -144,6 +144,8 @@ static constexpr unsigned shiftOfGranuleOfCode = 10;
+     /* CallVarargs in tail position. The caller has restored its callee-saved registers but still has its frame. It calls this */ \
+     /* stub, which does not return: the callee returns directly to the caller's caller, and the caller's frame is gone by then. */ \
+     v(TailCallVarargs) \
++    /* A0 = the cell that was stored to. Clobbers only T9-T11. Generated before CallIntrinsic so x86-64 intrinsic stubs can tail-jump to s_longWayOfWriteBarrier. */ \
++    v(WriteBarrier) \
+     /* Like Call, where the callee may be the function of a StubIntrinsic. T9 = which intrinsic. There is one thunk per */ \
+     /* intrinsic, and the stub is only entered through them. */ \
+     v(CallIntrinsic) \
+@@ -179,8 +181,6 @@ static constexpr unsigned shiftOfGranuleOfCode = 10;
+     v(PlainOperation) \
+     v(PlainOperationWithGlobalObject) \
+     v(PlainOperationWithVM) \
+-    /* A0 = the cell that was stored to. Clobbers only T9-T11. */ \
+-    v(WriteBarrier) \
+     /* A0 = a value. Returns its truthiness (0 or 1) in A0. Clobbers only A0 and T9-T11. */ \
+     v(ToBoolean) \
+     /* A0, A1 = values. Returns whether they are equal (0 or 1) in A0. */ \
+diff --git a/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp b/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
+index 2693a6f864..16689ab549 100644
+--- a/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
++++ b/Source/JavaScriptCore/aot/AOTStubsX86_64.cpp
+@@ -3749,9 +3749,9 @@ static void generateCallIntrinsic(CCallHelpers& jit)
+                     static_assert(thisGPR == result);
+                     Jump notCell = jit.branchIfNotCell(value);
+                     jit.loadPtr(Address(thisGPR, JSMap::offsetOfStorage()), T9);
+-                    jit.load8(Address(T9, JSCell::cellStateOffset()), T12);
+-                    jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), T13);
+-                    Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, T12, Address(T13, VM::offsetOfHeapBarrierThreshold()));
++                    jit.load8(Address(T9, JSCell::cellStateOffset()), data);
++                    jit.loadPtr(Address(instanceGPR, Instance::offsetOfVM()), index);
++                    Jump barrier = jit.branch32(CCallHelpers::BelowOrEqual, data, Address(index, VM::offsetOfHeapBarrierThreshold()));
+                     notCell.link(&jit);
+                     jit.ret();
+                     barrier.link(&jit);
+-- 
+2.54.0 (Apple Git-157)
+
