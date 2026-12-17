@@ -514,6 +514,37 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   .sk-vis--panel { padding: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .sk-in { transform: none; filter: none; } }
+
+/* Header: brand left, the section nav centred with a highlight that slides to the section in view, GitHub (with its
+   live star count) and Install right. It turns to glass, a little shorter, with an amber hairline, once the page scrolls. */
+.top .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 24px; transition: height .25s var(--ease); }
+.top.stuck .bar { height: 56px; }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: linear-gradient(90deg, transparent, rgba(247, 192, 74, .28) 30%, rgba(76, 150, 234, .22) 70%, transparent); opacity: 0; transition: opacity .25s; pointer-events: none; }
+.top.stuck::after { opacity: 1; }
+.top.stuck { border-bottom-color: transparent; }
+.brand { justify-self: start; }
+.top .nav { position: relative; margin: 0; justify-self: center; padding: 3px; gap: 0; background: rgba(12, 11, 10, .5); border-color: rgba(245, 243, 238, .1); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
+.top .nav a { position: relative; z-index: 1; padding: 9px 15px; font-size: 13.5px; line-height: 1; letter-spacing: -.005em; }
+.top .nav a:hover { background: transparent; color: var(--fg); }
+.top .nav a.on { color: var(--fg); }
+.nav-ind { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 0; width: 0; border-radius: 999px; background: rgba(245, 243, 238, .085); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(245, 243, 238, .06); opacity: 0; transform: translateX(var(--x, 0)); transition: transform .35s var(--ease), width .35s var(--ease), opacity .2s; }
+.nav-ind.on { opacity: 1; }
+.top .end { margin: 0; justify-self: end; gap: 8px; }
+.hbtn { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 999px; font: 500 13.5px/1 var(--sans); color: var(--fg); text-decoration: none; white-space: nowrap; transition: background .15s, box-shadow .15s, color .15s; }
+.hbtn.gh { padding: 0 12px; background: rgba(12, 11, 10, .5); box-shadow: inset 0 0 0 1px rgba(245, 243, 238, .12); }
+.hbtn.gh:hover { background: var(--soft-2); box-shadow: inset 0 0 0 1px rgba(245, 243, 238, .24); }
+.hbtn.gh > svg { width: 16px; height: 16px; fill: currentColor; }
+.gh-stars { display: inline-flex; align-items: center; gap: 5px; margin-left: 2px; padding-left: 10px; border-left: 1px solid rgba(245, 243, 238, .12); color: var(--fg-2); font: 400 12.5px/1 var(--mono); }
+.gh-stars svg { width: 11px; height: 11px; fill: var(--amber); }
+.gh-stars b { font-weight: 400; }
+.hbtn-primary { background: var(--fg); color: #0c0b0a; box-shadow: 0 0 0 1px rgba(255, 255, 255, .2) inset, 0 6px 20px -8px rgba(247, 192, 74, .45); }
+.hbtn-primary:hover { background: #fff; }
+@media (max-width: 900px) {
+  .top .bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .top .nav { display: none; }
+  .gh-t, .gh-stars { display: none; }
+  .hbtn.gh { width: 36px; padding: 0; justify-content: center; }
+}
 </style>
 </head>
 <body>
@@ -530,16 +561,19 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   <div class="bar">
     <a class="brand" href="./" aria-label="Pi-Bolt home"><img src="logo.svg" alt="" width="26" height="26">Pi-Bolt</a>
     <nav class="nav" aria-label="Main">
-      <a href="#benchmarks">Speed</a>
-      <a href="#models">Models</a>
-      <a href="#subagents">Subagents</a>
-      <a href="#extensions">Extensions</a>
-      <a href="#editors">Editors</a>
+      <span class="nav-ind" aria-hidden="true"></span>
+      <a href="#benchmarks" data-spy="benchmarks">Speed</a>
+      <a href="#features" data-spy="features">Features</a>
+      <a href="#arcova" data-spy="arcova">Arcova</a>
+      <a href="#faq" data-spy="faq">FAQ</a>
       <a href="docs/">Docs</a>
     </nav>
     <div class="end">
-      <a class="btn ghost small" href="https://github.com/opensec-git/Pi-Bolt">GitHub <i aria-hidden="true">↗</i></a>
-      <a class="btn primary small" href="#install" data-install-link>Install</a>
+      <a class="hbtn gh" href="https://github.com/opensec-git/Pi-Bolt" aria-label="Pi-Bolt on GitHub">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.67.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+        <span class="gh-t">GitHub</span><span class="gh-stars" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2l2.06 4.18 4.6.67-3.33 3.25.79 4.59L8 11.72l-4.12 2.17.79-4.59L1.34 6.05l4.6-.67Z"/></svg><b></b></span>
+      </a>
+      <a class="hbtn hbtn-primary" href="#install" data-install-link>Install</a>
     </div>
   </div>
 </header>
@@ -1231,6 +1265,39 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
       entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("lit"); io.unobserve(e.target); } });
     }, { rootMargin: "900px 0px" });
     arts.forEach(function (a) { io.observe(a); });
+  })();
+
+  // Header: the nav's highlight slides to the section in view; the GitHub button shows the repository's star count.
+  (function () {
+    var nav = document.querySelector(".top .nav"), ind = nav && nav.querySelector(".nav-ind");
+    if (!nav || !ind) return;
+    var links = [].slice.call(nav.querySelectorAll("[data-spy]")), seen = {};
+    function show(id) {
+      var a = null;
+      links.forEach(function (l) { var on = l.dataset.spy === id; l.classList.toggle("on", on); if (on) { a = l; l.setAttribute("aria-current", "location"); } else l.removeAttribute("aria-current"); });
+      ind.classList.toggle("on", !!a);
+      if (a) { ind.style.setProperty("--x", a.offsetLeft + "px"); ind.style.width = a.offsetWidth + "px"; }
+    }
+    if ("IntersectionObserver" in window) {
+      var io = new IntersectionObserver(function (es) {
+        es.forEach(function (e) { seen[e.target.id] = e.isIntersecting; });
+        var cur = null;
+        links.forEach(function (l) { if (seen[l.dataset.spy]) cur = l.dataset.spy; });
+        show(cur);
+      }, { rootMargin: "-40% 0px -55% 0px" });
+      links.forEach(function (l) { var t = document.getElementById(l.dataset.spy); if (t) io.observe(t); });
+    }
+    addEventListener("resize", function () { var on = nav.querySelector("a.on"); if (on) show(on.dataset.spy); });
+  })();
+  (function () {
+    var box = document.querySelector(".gh-stars");
+    if (!box || !window.fetch) return;
+    function put(n) { if (!(n >= 1)) return; box.querySelector("b").textContent = n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n); box.hidden = false; }
+    try { var c = JSON.parse(sessionStorage.getItem("pb-stars") || "null"); if (c && Date.now() - c.t < 36e5) return put(c.n); } catch (e) {}
+    fetch("https://api.github.com/repos/opensec-git/Pi-Bolt", { headers: { Accept: "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (!d) return; put(d.stargazers_count); try { sessionStorage.setItem("pb-stars", JSON.stringify({ n: d.stargazers_count, t: Date.now() })); } catch (e) {} })
+      .catch(function () {});
   })();
 </script>
 </body>
