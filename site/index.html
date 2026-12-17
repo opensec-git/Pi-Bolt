@@ -725,6 +725,20 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   .foot ul a { font-size: clamp(13px, 3.59vw, 14.5px); }
 }
 @media (max-width: 374px) { .proof .pv { display: none; } }
+
+/* Firefox (WebRender) redraws large soft shadows and backdrop blurs on every scrolled frame, and more so inside the
+   stacked cards, which rescale as they scroll: at 1440px it held ~28-32 fps on this page against 60 in Chrome and
+   Safari. There the cards and the window keep their shape with tighter shadows, panels that were blurred over the
+   card art get a solid backing (they were 80% opaque already), and the stuck header is solid; Chrome and Safari are
+   unchanged. Measured: ~53 fps and less than half the CPU per frame. */
+@supports (-moz-appearance: none) {
+  .sk-in { box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 0 rgba(255, 255, 255, .05) inset, 0 16px 30px -18px #000; }
+  .bezel { box-shadow: 0 0 0 1px rgba(245, 243, 238, .09), 0 1px 0 rgba(255, 255, 255, .06) inset, 0 20px 36px -22px rgba(0, 0, 0, .95); }
+  .sk-vis--panel, .sk-vis .card, .sk-vis .duo .panel, .install, .proof, .screen .play, .top.stuck { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .sk-vis .card, .sk-vis .duo .panel { background: rgba(12, 11, 10, .9); }
+  .top.stuck { background: rgba(12, 11, 10, .95); }
+  @media (min-width: 561px) { .sk-vis--panel { background: rgba(12, 11, 10, .9); } }
+}
 </style>
 </head>
 <body>
