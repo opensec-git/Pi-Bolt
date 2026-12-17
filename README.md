@@ -21,7 +21,7 @@
   <a href="#features"><b>Features</b></a> &nbsp;·&nbsp;
   <a href="#benchmarks"><b>Benchmarks</b></a> &nbsp;·&nbsp;
   <a href="https://pi-bolt.opensec.in/docs/"><b>Docs</b></a> &nbsp;·&nbsp;
-  <a href="https://pi-bolt.opensec.in/arcova"><b>Mac app</b></a>
+  <a href="https://opensec.in/arcova"><b>Mac app</b></a>
 </p>
 
 <p align="center">
@@ -35,6 +35,8 @@
 <p align="center">
   <img alt="Pi-Bolt in a terminal on the vercel/ms repository: two background agents have added compound durations, so ms('1h 30m') returns 5400000, with tests and README docs, and all 175 tests pass" src="site/assets/hero/pibolt-poster-1984.webp" width="920">
 </p>
+
+<a id="quick-start"></a>
 
 ## Install
 
