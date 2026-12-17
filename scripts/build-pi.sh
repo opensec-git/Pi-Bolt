@@ -209,9 +209,12 @@ BUILD_ENV=(BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1)
 BUILD_ENV+=("BUN_JSC_useAOTLoopSplitting=${BUN_JSC_useAOTLoopSplitting:-1}")
 BUILD_ENV+=("BUN_JSC_aotLoopSplittingPolicy=${BUN_JSC_aotLoopSplittingPolicy:-5}")
 # Profile-guided hot-loop inline fast paths + compact cold loop splitting: inline polymorphic GetById/PutById and hot-loop fast
-# paths only in functions marked hot by bytecode.order, while keeping cold functions on policy 3.
-BUILD_ENV+=("BUN_JSC_useAOTInlineFastPathsInHotLoops=${BUN_JSC_useAOTInlineFastPathsInHotLoops:-1}")
-BUILD_ENV+=("BUN_JSC_aotColdLoopSplittingPolicy=${BUN_JSC_aotColdLoopSplittingPolicy:-3}")
+# paths only in functions marked hot by bytecode.order, while keeping cold functions on policy 3. Probe the runtime first so
+# building against an older prebuilt runtime (e.g. CI before a runtime release) skips unknown JSC options cleanly.
+if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
+	BUILD_ENV+=("BUN_JSC_useAOTInlineFastPathsInHotLoops=${BUN_JSC_useAOTInlineFastPathsInHotLoops:-1}")
+	BUILD_ENV+=("BUN_JSC_aotColdLoopSplittingPolicy=${BUN_JSC_aotColdLoopSplittingPolicy:-3}")
+fi
 # Optional cap on 16-bit Yarr RegExp machine-code blobs in JIT-off builds (default 0 = disabled; setting e.g. 8192 saves ~3.5 MiB
 # of binary size at the cost of falling back to the Yarr interpreter on large 16-bit subjects).
 if [ "$JIT" = off ] && [ -n "${BUN_JSC_aotMax16BitRegExpCodeBytes:-}" ]; then
