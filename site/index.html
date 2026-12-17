@@ -444,7 +444,9 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
    down and dims (the script sets --s and --dim). Phones and reduced motion get a plain list. */
 .stack { list-style: none; padding: 0; margin: 0; display: grid; gap: 28px; }
 .sk { position: sticky; top: calc(92px + var(--i) * 14px); }
-.sk-in { display: grid; grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); gap: 48px; align-items: center; min-height: min(560px, calc(100vh - 140px)); padding: 36px 36px 36px 44px; border-radius: 26px; background: linear-gradient(180deg, #181614, #0f0e0c); box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 0 rgba(255, 255, 255, .05) inset, 0 -30px 60px -30px rgba(0, 0, 0, .9), 0 40px 90px -40px #000; transform-origin: 50% 0; transform: scale(var(--s, 1)); filter: brightness(calc(1 - var(--dim, 0))); will-change: transform, filter; }
+.sk-in { display: grid; grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); gap: 48px; align-items: center; min-height: min(560px, calc(100vh - 140px)); padding: 36px 36px 36px 44px; border-radius: 26px; background: linear-gradient(180deg, #181614, #0f0e0c); box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 0 rgba(255, 255, 255, .05) inset, 0 -30px 60px -30px rgba(0, 0, 0, .9), 0 40px 90px -40px #000; position: relative; transform-origin: 50% 0; transform: scale(var(--s, 1)); will-change: transform; }
+/* the covered card dims under an overlay (its opacity is cheap to change), not a filter over a large image */
+.sk-in::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; background: #0c0b0a; opacity: var(--dim, 0); pointer-events: none; }
 /* each card's storm (assets/backdrop/cards.py: the hero's engine, its own scene per card), set when it nears the screen */
 .sk:nth-child(1) .sk-in { --art: url("assets/backdrop/backdrop-card-1.webp"); }
 .sk:nth-child(2) .sk-in { --art: url("assets/backdrop/backdrop-card-2.webp"); }
@@ -618,6 +620,19 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 .gh-stars { border-left-color: rgba(245, 243, 238, .08); }
 .sup-star { box-shadow: inset 0 0 0 1px rgba(247, 192, 74, .2); }
 .sup-n { border-left-color: rgba(247, 192, 74, .18); }
+
+/* Header notch: the nav hangs from the top edge as a tab (opensec.in's shoulder curve), a shade lighter than the page,
+   with an amber-to-blue lamp along its lower edge. */
+.top .bar { align-items: start; }
+.top .bar > .brand, .top .bar > .end { align-self: center; }
+.top .nav { --notch: #161411; align-self: start; height: 54px; padding: 0 10px; display: flex; align-items: center; border: 0; border-radius: 0 0 18px 18px; background: var(--notch); box-shadow: 0 10px 24px -14px rgba(0, 0, 0, .9); -webkit-backdrop-filter: none; backdrop-filter: none; transition: height .25s var(--ease); }
+.top.stuck .nav { height: 50px; }
+.top .nav::before, .top .nav::after { content: ""; position: absolute; top: 0; width: 30px; height: 100%; background: var(--notch); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 56' preserveAspectRatio='none'%3E%3Cpath d='M0 0C13 0 18 5 21 15L27 41C30 51 35 56 44 56V0Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 56' preserveAspectRatio='none'%3E%3Cpath d='M0 0C13 0 18 5 21 15L27 41C30 51 35 56 44 56V0Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat; pointer-events: none; }
+.top .nav::before { right: calc(100% - 1px); }
+.top .nav::after { left: calc(100% - 1px); transform: scaleX(-1); }
+.nav-lamp { position: absolute; left: 22px; right: 22px; bottom: 0; height: 1px; background: linear-gradient(90deg, rgba(247, 192, 74, 0), #f7c04a 22%, #ffe7ad 50%, #4c96ea 78%, rgba(76, 150, 234, 0)); box-shadow: 0 1px 6px rgba(247, 192, 74, .45), 0 2px 16px rgba(76, 150, 234, .25); pointer-events: none; }
+.top .nav .nav-ind { top: 9px; bottom: 9px; }
+.top.stuck .nav .nav-ind { top: 7px; bottom: 7px; }
 </style>
 </head>
 <body>
@@ -635,6 +650,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     <a class="brand" href="./" aria-label="Pi-Bolt home"><img src="logo.svg" alt="" width="26" height="26">Pi-Bolt</a>
     <nav class="nav" aria-label="Main">
       <span class="nav-ind" aria-hidden="true"></span>
+      <span class="nav-lamp" aria-hidden="true"></span>
       <a href="#benchmarks" data-spy="benchmarks">Speed</a>
       <a href="#features" data-spy="features">Features</a>
       <a href="#arcova" data-spy="arcova">Arcova</a>
@@ -1342,15 +1358,17 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     var wide = window.matchMedia("(min-width: 901px)");
     var still = window.matchMedia("(prefers-reduced-motion: reduce)");
     var ticking = false;
+    var last = [];
     function paint() {
       ticking = false;
-      var on = wide.matches && !still.matches;
-      for (var i = 0; i < cards.length; i++) {
-        var inner = cards[i].firstElementChild, f = 0;
-        if (on && i < cards.length - 1) {
-          var r = cards[i].getBoundingClientRect(), n = cards[i + 1].getBoundingClientRect();
-          f = Math.min(1, Math.max(0, (r.bottom - n.top) / r.height));
-        }
+      var on = wide.matches && !still.matches, rects = [], i;
+      if (on) for (i = 0; i < cards.length; i++) rects.push(cards[i].getBoundingClientRect());
+      for (i = 0; i < cards.length; i++) {
+        var f = on && i < cards.length - 1 ? Math.min(1, Math.max(0, (rects[i].bottom - rects[i + 1].top) / rects[i].height)) : 0;
+        f = Math.round(f * 200) / 200;
+        if (last[i] === f) continue;
+        last[i] = f;
+        var inner = cards[i].firstElementChild;
         inner.style.setProperty("--s", (1 - 0.06 * f).toFixed(4));
         inner.style.setProperty("--dim", (0.5 * f).toFixed(3));
       }
@@ -1361,14 +1379,29 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     paint();
   })();
 
-  // Feature cards: each card's storm loads as it nears the screen.
+  // Feature cards: every card's storm loads as soon as the page has, so none arrives late while scrolling, and each is
+  // fitted to its card (cover, 1160x580 art) with its bolt (at 38.8% of the art's width) in the gap between the copy and
+  // the picture, whatever the card's width.
   (function () {
     var arts = [].slice.call(document.querySelectorAll("[data-stack] .sk-in"));
-    if (!("IntersectionObserver" in window)) { arts.forEach(function (a) { a.classList.add("lit"); }); return; }
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("lit"); io.unobserve(e.target); } });
-    }, { rootMargin: "900px 0px" });
-    arts.forEach(function (a) { io.observe(a); });
+    var wide = window.matchMedia("(min-width: 901px)");
+    function fit() {
+      var m = arts.map(function (a) {
+        var c = a.querySelector(".sk-copy").getBoundingClientRect(), v = a.querySelector(".sk-vis").getBoundingClientRect(), r = a.getBoundingClientRect();
+        return { w: a.clientWidth, h: a.clientHeight, gap: (c.right + v.left) / 2 - r.left };
+      });
+      arts.forEach(function (a, i) {
+        if (!wide.matches) { a.style.backgroundSize = ""; a.style.backgroundPosition = ""; return; }
+        // grown past "cover" as far as needed for the bolt to sit in the gap; anchored at the bottom (the sea)
+        var g = m[i].gap, aw = Math.max(m[i].w, 2 * m[i].h, g / 0.388, (m[i].w - g) / 0.612), ah = aw / 2;
+        var x = Math.min(0, Math.max(m[i].w - aw, g - 0.388 * aw));
+        a.style.backgroundSize = Math.ceil(aw) + "px " + Math.ceil(ah) + "px, auto";
+        a.style.backgroundPosition = Math.round(x) + "px " + Math.round(m[i].h - ah) + "px, 0 0";
+      });
+    }
+    function light() { arts.forEach(function (a) { a.classList.add("lit"); }); fit(); }
+    if (document.readyState === "complete") light(); else addEventListener("load", light);
+    var t; addEventListener("resize", function () { clearTimeout(t); t = setTimeout(fit, 80); });
   })();
 
   // Header: the nav's highlight slides to the section in view; the GitHub button shows the repository's star count.
