@@ -691,6 +691,40 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
   .mono-note a { display: inline-block; padding-block: 8px; }
   .ifoot a { display: inline-flex; align-items: center; min-height: 40px; }
 }
+
+/* Phones: sizes follow the screen. Each value is what a 390px phone shows, scaled with the width (vw) and held
+   between a floor that stays readable on a 320px phone and a ceiling a little above the 390px size. */
+@media (max-width: 560px) {
+  :root { --pad: clamp(16px, 5.64vw, 24px); }
+  .brand { font-size: clamp(16.5px, 4.62vw, 19px); gap: clamp(8px, 2.56vw, 10px); }
+  .brand img { width: clamp(22px, 6.67vw, 27px); height: clamp(22px, 6.67vw, 27px); }
+  .proof { max-width: 100%; white-space: nowrap; font-size: clamp(12px, 3.46vw, 14px); }
+  .bench-modes button { white-space: nowrap; font-size: clamp(12.5px, 3.59vw, 14.5px); }
+  h1 { font-size: clamp(34px, 11.28vw, 47px); margin-top: clamp(20px, 6.67vw, 28px); }
+  .sub { font-size: clamp(15px, 4.23vw, 17.5px); margin-top: clamp(18px, 6.15vw, 26px); }
+  .install { margin-top: clamp(26px, 9.23vw, 38px); }
+  .install .tabs button { height: clamp(50px, 14.36vw, 58px); font-size: clamp(11px, 3.08vw, 12.5px); }
+  .install .cmd code { font-size: clamp(11.5px, 3.33vw, 14px); }
+  .h2, .get .h2 { font-size: clamp(27px, 8.46vw, 35px); }
+  .lede { font-size: clamp(15px, 4.36vw, 18px); }
+  .label { margin-bottom: clamp(14px, 5.13vw, 20px); }
+  .brow { padding: clamp(16px, 5.13vw, 22px) clamp(14px, 4.62vw, 20px) clamp(14px, 4.62vw, 18px); }
+  .bl { grid-template-columns: clamp(64px, 21.5vw, 90px) minmax(0, 1fr) clamp(54px, 16.9vw, 70px); gap: clamp(8px, 2.56vw, 11px); font-size: clamp(11px, 2.95vw, 12px); }
+  .sk-in { padding: clamp(18px, 6.15vw, 26px) clamp(14px, 4.62vw, 20px) clamp(14px, 4.62vw, 20px); gap: clamp(20px, 7.18vw, 30px); }
+  .sk-n { margin-bottom: clamp(12px, 4.62vw, 18px); }
+  .sk-copy h3 { font-size: clamp(22px, 6.92vw, 29px); }
+  .sk-copy p:not(.k):not(.sk-n):not(.since) { font-size: clamp(14.5px, 4.23vw, 17px); }
+  .sk-bars > div { grid-template-columns: clamp(78px, 24.6vw, 104px) minmax(0, 1fr) clamp(44px, 13.3vw, 56px); font-size: clamp(11px, 3.08vw, 12.5px); }
+  .trow code, .trow .pr { font-size: clamp(12px, 3.33vw, 13.5px); }
+  .trow .cm { font-size: clamp(12.5px, 3.46vw, 14px); }
+  .video h3 { font-size: clamp(19px, 5.64vw, 23px); }
+  .qa summary { font-size: clamp(15px, 4.1vw, 17px); padding: clamp(15px, 4.62vw, 19px) clamp(12px, 4.1vw, 17px); }
+  .qa details p { padding-left: clamp(40px, 12.8vw, 52px); padding-right: clamp(12px, 4.1vw, 17px); }
+  .get-card { padding: clamp(24px, 8.2vw, 34px) clamp(14px, 5.13vw, 22px); }
+  .msheet a.mrow { height: clamp(48px, 13.85vw, 56px); font-size: clamp(16.5px, 4.62vw, 19px); }
+  .foot ul a { font-size: clamp(13px, 3.59vw, 14.5px); }
+}
+@media (max-width: 374px) { .proof .pv { display: none; } }
 </style>
 </head>
 <body>
@@ -738,7 +772,7 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 <div class="wrap">
 
   <section class="hero in" aria-labelledby="hero-title">
-    <a class="proof" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><b>1.4.9</b>The latest Pi-Bolt, built on Pi 1.10.0 <i aria-hidden="true"><svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></i></a>
+    <a class="proof" href="https://github.com/opensec-git/Pi-Bolt/releases/latest"><b>1.4.9</b>The latest Pi-Bolt<span class="pv">, built on Pi 1.10.0</span> <i aria-hidden="true"><svg class="lu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></i></a>
     <h1 id="hero-title">Pi-Bolt is a coding agent compiled to native code.</h1>
     <p class="sub">One small binary for Linux, macOS, Windows and Android. Your Pi extensions, logins and sessions work unchanged.</p>
 
