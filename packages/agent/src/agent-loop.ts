@@ -14,6 +14,7 @@ import {
 	PI_ATTRIBUTION,
 	type SystemMessage,
 	type Tool,
+	type ToolCall,
 	type ToolResultMessage,
 	type ToolStateChanges,
 	toToolDeclaration,
@@ -60,7 +61,7 @@ export function agentLoop(
 		prompts,
 		context,
 		config,
-		async (event) => {
+		(event) => {
 			stream.push(event);
 		},
 		signal,
@@ -99,7 +100,7 @@ export function agentLoopContinue(
 	void runAgentLoopContinue(
 		context,
 		config,
-		async (event) => {
+		(event) => {
 			stream.push(event);
 		},
 		signal,
@@ -286,7 +287,12 @@ async function runLoop(
 			}
 
 			// Check for tool calls
-			const toolCalls = message.content.filter((c) => c.type === "toolCall");
+			const toolCalls: ToolCall[] = [];
+			const messageContent = message.content;
+			for (let i = 0; i < messageContent.length; i++) {
+				const block = messageContent[i]!;
+				if (block.type === "toolCall") toolCalls.push(block);
+			}
 
 			const toolResults: ToolResultMessage[] = [];
 			hasMoreToolCalls = false;
@@ -299,7 +305,7 @@ async function runLoop(
 					executedToolBatch =
 						message.stopReason === "length"
 							? await failToolCallsFromTruncatedMessage(toolCalls, emit)
-							: await executeToolCalls(currentContext, message, config, signal, emit, earlyToolCalls);
+							: await executeToolCalls(currentContext, message, toolCalls, config, signal, emit, earlyToolCalls);
 				} finally {
 					earlyToolCalls?.discard();
 				}
@@ -401,15 +407,81 @@ const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 /** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
 function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
 	const tools = new Map<string, Tool>();
-	for (const messages of [transcript, pending]) {
-		for (const message of messages) {
-			if (message.role !== "system") continue;
-			for (const tool of (message as SystemMessage).toolsRemoved ?? []) tools.delete(tool.name);
-			for (const tool of (message as SystemMessage).toolsAdded ?? []) tools.set(tool.name, tool);
+	for (let i = 0; i < transcript.length; i++) {
+		const message = transcript[i]!;
+		if (message.role !== "system") continue;
+		const sys = message as SystemMessage;
+		const removed = sys.toolsRemoved;
+		if (removed !== undefined) {
+			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+		}
+		const added = sys.toolsAdded;
+		if (added !== undefined) {
+			for (let j = 0; j < added.length; j++) {
+				const tool = added[j]!;
+				tools.set(tool.name, tool);
+			}
+		}
+	}
+	for (let i = 0; i < pending.length; i++) {
+		const message = pending[i]!;
+		if (message.role !== "system") continue;
+		const sys = message as SystemMessage;
+		const removed = sys.toolsRemoved;
+		if (removed !== undefined) {
+			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+		}
+		const added = sys.toolsAdded;
+		if (added !== undefined) {
+			for (let j = 0; j < added.length; j++) {
+				const tool = added[j]!;
+				tools.set(tool.name, tool);
+			}
 		}
 	}
 	return [...tools.values()];
 }
+
+/**
+ * Allocation-free structural equality for plain JSON schema values (`previous` came from `toToolDeclaration`, so it is
+ * already JSON-normalized). Returns false on any special/non-plain value (`toJSON`, `undefined`, functions, etc.) so
+ * callers fall back to `declarationKey` for exact JSON semantics.
+ */
+function plainJsonEqual(a: unknown, b: unknown): boolean {
+	if (a === b) {
+		return (
+			typeof a === "string" || typeof a === "boolean" || a === null || (typeof a === "number" && Number.isFinite(a))
+		);
+	}
+	if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+	if (Array.isArray(a)) {
+		if (!Array.isArray(b) || a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			if (!plainJsonEqual(a[i], b[i])) return false;
+		}
+		return true;
+	}
+	if (Array.isArray(b)) return false;
+	if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+	if (typeof (b as { toJSON?: unknown }).toJSON === "function") return false;
+	const recA = a as Record<string, unknown>;
+	const recB = b as Record<string, unknown>;
+	let countA = 0;
+	for (const key in recA) {
+		if (!Object.hasOwn(recA, key)) continue;
+		if (!Object.hasOwn(recB, key)) return false;
+		if (!plainJsonEqual(recA[key], recB[key])) return false;
+		countA++;
+	}
+	let countB = 0;
+	for (const key in recB) {
+		if (!Object.hasOwn(recB, key)) continue;
+		countB++;
+	}
+	return countA === countB;
+}
+
+const EMPTY_TOOL_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
 /**
  * `JSON.stringify(toToolDeclaration(tool))`, which is what `declarationsEqual` compares, with one serialization instead of
@@ -440,7 +512,46 @@ function declarationKey(tool: Tool): string {
  * and serializing both sides of every comparison again (about nine JSON passes per tool per request).
  */
 function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
-	const currentKeys = current.map(declarationKey);
+	if (previous.length === 0) {
+		return {
+			toolsAdded: current.map(toToolDeclaration),
+			toolsRemoved: [],
+		};
+	}
+	if (current.length === 0) {
+		return {
+			toolsAdded: [],
+			toolsRemoved: previous.map((tool) => ({ name: tool.name })),
+		};
+	}
+	// Allocation-free fast path for the common case: same tool list in the same order with unchanged schemas.
+	if (previous.length === current.length) {
+		let allMatch = true;
+		for (let i = 0; i < previous.length; i++) {
+			const prev = previous[i]!;
+			const curr = current[i]!;
+			if (prev === curr) continue;
+			if (
+				prev.name !== curr.name ||
+				prev.description !== curr.description ||
+				!plainJsonEqual(prev.constrainedSampling, curr.constrainedSampling) ||
+				!plainJsonEqual(prev.parameters, curr.parameters)
+			) {
+				allMatch = false;
+				break;
+			}
+		}
+		if (allMatch) return EMPTY_TOOL_CHANGES;
+	}
+	const currentKeys = new Array<string | undefined>(current.length);
+	const currentKey = (index: number): string => {
+		let key = currentKeys[index];
+		if (key === undefined) {
+			key = declarationKey(current[index]!);
+			currentKeys[index] = key;
+		}
+		return key;
+	};
 	const previousKeys = new Map<Tool, string>();
 	const previousKey = (tool: Tool): string => {
 		let key = previousKeys.get(tool);
@@ -456,13 +567,18 @@ function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): To
 		toolsAdded: current
 			.filter((tool, index) => {
 				const previousTool = previousTools.get(tool.name);
-				return previousTool === undefined || previousKey(previousTool) !== currentKeys[index];
+				return (
+					previousTool === undefined || (previousTool !== tool && previousKey(previousTool) !== currentKey(index))
+				);
 			})
 			.map(toToolDeclaration),
 		toolsRemoved: previous
 			.filter((tool) => {
 				const currentIndex = currentIndexes.get(tool.name);
-				return currentIndex === undefined || previousKey(tool) !== currentKeys[currentIndex];
+				return (
+					currentIndex === undefined ||
+					(current[currentIndex] !== tool && previousKey(tool) !== currentKey(currentIndex))
+				);
 			})
 			.map((tool) => ({ name: tool.name })),
 	};
@@ -512,7 +628,11 @@ async function streamAssistantResponse(
 		signal,
 	});
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		const msg = await response.result();
+		msg.thinkingLevel = config.reasoning ?? "off";
+		return msg;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
@@ -622,12 +742,12 @@ async function failToolCallsFromTruncatedMessage(
 async function executeToolCalls(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
+	toolCalls: ToolCall[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<ExecutedToolCallBatch> {
-	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
 	if (config.toolExecution === "sequential") {
 		return executeToolCallsSequential(
 			currentContext,
@@ -1201,11 +1321,13 @@ class EarlyToolCalls {
 		if (block?.type !== "toolCall") return;
 		let streamed = this.streamedArguments.get(index);
 		if (event.type === "toolcall_delta") {
-			streamed ??= { json: "", endsWithBrace: false };
+			if (streamed === undefined) {
+				streamed = { json: "", endsWithBrace: false };
+				this.streamedArguments.set(index, streamed);
+			}
 			streamed.json += event.delta;
 			const delta = event.delta.trimEnd();
 			if (delta) streamed.endsWithBrace = delta.endsWith("}");
-			this.streamedArguments.set(index, streamed);
 		}
 		if (!block.name) return;
 		if (!this.candidates.has(index)) {

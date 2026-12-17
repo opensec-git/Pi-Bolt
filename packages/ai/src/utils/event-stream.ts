@@ -75,18 +75,18 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		}
 	}
 
-	async *[Symbol.asyncIterator](): AsyncIterator<T> {
-		while (true) {
-			if (this.queue.length > 0) {
-				yield this.queue.dequeue()!;
-			} else if (this.done) {
-				return;
-			} else {
-				const result = await new Promise<IteratorResult<T>>((resolve) => this.waiting.enqueue(resolve));
-				if (result.done) return;
-				yield result.value;
-			}
-		}
+	[Symbol.asyncIterator](): AsyncIterator<T> {
+		return {
+			next: (): Promise<IteratorResult<T>> => {
+				if (this.queue.length > 0) {
+					return Promise.resolve({ value: this.queue.dequeue()!, done: false });
+				}
+				if (this.done) {
+					return Promise.resolve({ value: undefined as any, done: true });
+				}
+				return new Promise<IteratorResult<T>>((resolve) => this.waiting.enqueue(resolve));
+			},
+		};
 	}
 
 	result(): Promise<R> {
@@ -120,7 +120,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	readonly #skipTextDeltas: boolean;
 	readonly #coalesceTextDeltas: boolean;
 	#lastTextAt = -Infinity;
-	#pendingText?: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }>;
+	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }> | null = null;
 	#textTimer?: ReturnType<typeof setTimeout>;
 
 	constructor(options?: Pick<StreamOptions, "skipToolArgumentPreviews" | "skipTextDeltas" | "coalesceTextDeltas">) {
@@ -152,15 +152,33 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 					this.#flushText();
 				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
 				const wait = 4 - (now - this.#lastTextAt);
-				if (wait > 0 || this.#pendingText) {
-					this.#pendingText = { ...event, delta: (this.#pendingText?.delta ?? "") + event.delta };
+				if (wait > 0 || this.#pendingText !== null) {
+					const pending = this.#pendingText;
+					if (pending !== null) {
+						pending.delta += event.delta;
+						pending.partial = event.partial;
+					} else if (event.type === "text_delta") {
+						this.#pendingText = {
+							type: "text_delta",
+							contentIndex: event.contentIndex,
+							delta: event.delta,
+							partial: event.partial,
+						};
+					} else {
+						this.#pendingText = {
+							type: "thinking_delta",
+							contentIndex: event.contentIndex,
+							delta: event.delta,
+							partial: event.partial,
+						};
+					}
 					if (wait <= 0) this.#flushText();
 					else this.#textTimer ??= setTimeout(() => this.#flushText(), wait);
 					return;
 				}
 				this.#lastTextAt = now;
 			}
-		} else if (this.#pendingText) this.#flushText();
+		} else if (this.#pendingText !== null) this.#flushText();
 		if (event.type === "done" || event.type === "error") {
 			this.#finalize();
 			this.#time(event.type === "done" ? event.message : event.error);
@@ -169,17 +187,17 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	}
 
 	#flushText(): void {
-		if (!this.#pendingText) return;
+		const pending = this.#pendingText;
+		if (pending === null) return;
 		clearTimeout(this.#textTimer);
 		this.#textTimer = undefined;
-		const pending = this.#pendingText;
-		this.#pendingText = undefined;
+		this.#pendingText = null;
 		this.#lastTextAt = performance.now();
 		super.push(pending);
 	}
 
 	override end(result?: AssistantMessage): void {
-		if (this.#pendingText) this.#flushText();
+		if (this.#pendingText !== null) this.#flushText();
 		this.#finalize();
 		if (result !== undefined) this.#time(result);
 		super.end(result);

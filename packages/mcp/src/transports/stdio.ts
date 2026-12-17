@@ -1,11 +1,24 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { lstatSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { delimiter, isAbsolute, join } from "node:path";
 import process from "node:process";
-import crossSpawn from "cross-spawn";
 import { type JsonRpcMessage, McpConnectionClosedError } from "../protocol/jsonrpc.ts";
 import { JsonRpcLineReader } from "./lines.ts";
 import { type McpTransport, TransportEvents } from "./transport.ts";
+
+declare const PI_BUNDLED_NODE: boolean;
+const hasRequire = !!process.versions.bun || (typeof PI_BUNDLED_NODE !== "undefined" && PI_BUNDLED_NODE);
+
+let windowsCrossSpawn: typeof import("cross-spawn") | undefined;
+function getWindowsCrossSpawn(): typeof import("cross-spawn") {
+	if (!windowsCrossSpawn) {
+		windowsCrossSpawn = (
+			hasRequire ? require("cross-spawn") : createRequire(import.meta.url)("cross-spawn")
+		) as typeof import("cross-spawn");
+	}
+	return windowsCrossSpawn;
+}
 
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 /** How long a server gets to exit on its own after stdin closes, before it is sent SIGTERM. */
@@ -162,9 +175,10 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		if (this.closed) throw new McpConnectionClosedError();
 		this.started = true;
 		const env = this.options.inheritEnv === false ? { ...this.options.env } : { ...process.env, ...this.options.env };
-		const command =
-			process.platform === "win32" ? resolveWindowsCommand(this.options.command, env) : this.options.command;
-		const child = crossSpawn(command, this.options.args ?? [], {
+		const isWin32 = process.platform === "win32";
+		const command = isWin32 ? resolveWindowsCommand(this.options.command, env) : this.options.command;
+		const spawnFn = isWin32 ? getWindowsCrossSpawn() : spawn;
+		const child = spawnFn(command, this.options.args ?? [], {
 			cwd: this.options.cwd,
 			env,
 			stdio: ["pipe", "pipe", this.options.stderr === "inherit" ? "inherit" : "pipe"],

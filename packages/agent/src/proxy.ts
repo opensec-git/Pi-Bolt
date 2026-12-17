@@ -360,7 +360,14 @@ function processProxyEvent(
 		case "toolcall_end": {
 			const content = partial.content[proxyEvent.contentIndex];
 			if (content?.type === "toolCall") {
-				Object.assign(content, proxyEvent.toolCall);
+				const tc = proxyEvent.toolCall;
+				content.id = tc.id;
+				content.name = tc.name;
+				content.arguments = tc.arguments;
+				if (tc.thoughtSignature !== undefined) content.thoughtSignature = tc.thoughtSignature;
+				if (tc.namespace !== undefined) content.namespace = tc.namespace;
+				if (tc.argumentsError !== undefined) content.argumentsError = tc.argumentsError;
+				if (tc.rawArguments !== undefined) content.rawArguments = tc.rawArguments;
 				toolArguments.delete(proxyEvent.contentIndex);
 				return {
 					type: "toolcall_end",

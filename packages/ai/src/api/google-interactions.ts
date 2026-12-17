@@ -167,8 +167,12 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 
 			eventStream.push({ type: "start", partial: output });
 			const converter = new StepConverter(model, output, (event) => eventStream.push(event));
+			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			for await (const event of readSseEvents(response.body)) {
-				await options?.onProviderStreamEvent?.(event, model);
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(event, model);
+					if (pending) await pending;
+				}
 				converter.handle(event);
 				if (converter.status !== undefined) break;
 			}
@@ -414,7 +418,9 @@ class StepConverter {
 		} else if (block.type === "toolCall") {
 			const args = this.toolArguments.get(index);
 			this.toolArguments.delete(index);
-			Object.assign(block, parseToolCallArguments(args?.text));
+			const finished = parseToolCallArguments(args?.text);
+			block.arguments = finished.arguments;
+			if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
 	}

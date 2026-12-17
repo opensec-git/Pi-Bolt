@@ -351,8 +351,12 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				await options?.onResponse?.({ status: response.$metadata.httpStatusCode, headers: responseHeaders }, model);
 			}
 
+			const onProviderStreamEvent = options.onProviderStreamEvent;
 			for await (const item of response.stream!) {
-				await options.onProviderStreamEvent?.(item, model);
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(item, model);
+					if (pending) await pending;
+				}
 				if (item.messageStart) {
 					if (item.messageStart.role !== ConversationRole.ASSISTANT) {
 						throw new Error("Unexpected assistant message start but got user message start instead");
@@ -801,7 +805,11 @@ function handleContentBlockStop(
 			stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
 			break;
 		case "toolCall":
-			if (open.arguments !== undefined) Object.assign(block, open.arguments.finish());
+			if (open.arguments !== undefined) {
+				const finished = open.arguments.finish();
+				block.arguments = finished.arguments;
+				if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
+			}
 			stream.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: output });
 			break;
 	}

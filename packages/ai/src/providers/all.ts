@@ -99,7 +99,7 @@ export function getBuiltinProviders(): BuiltinProvider[] {
 
 /** Generation timestamp shared by all built-in provider catalogs. */
 export function getBuiltinModelDataGeneratedAt(): number | undefined {
-	const generatedAt = Date.parse(modelDataManifest.generatedAt);
+	const generatedAt = Date.parse((modelDataManifest as { generatedAt: string }).generatedAt);
 	return Number.isNaN(generatedAt) ? undefined : generatedAt;
 }
 

@@ -253,6 +253,22 @@ function createPartialJsonScan(): PartialJsonScan {
 	};
 }
 
+function resetPartialJsonScan(scan: PartialJsonScan): void {
+	scan.text = "";
+	scan.valid = true;
+	scan.protoKey = false;
+	scan.state = VALUE;
+	scan.closers.length = 0;
+	scan.committed.length = 0;
+	scan.stringStart = 0;
+	scan.escapeStart = -1;
+	scan.hexLeft = 0;
+	scan.keyHasEscape = false;
+	scan.literal = "";
+	scan.literalIndex = 0;
+	scan.numberState = NUMBER_MINUS;
+}
+
 function isHexDigit(code: number): boolean {
 	return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
 }
@@ -505,7 +521,7 @@ function parsePartialJsonPrefix<T>(scan: PartialJsonScan, text: string): T | und
 		// A text that starts with one that is not the start of a JSON object or array is not one either.
 		if (scan.valid) scanPartialJson(scan, text, scan.text.length);
 	} else {
-		Object.assign(scan, createPartialJsonScan());
+		resetPartialJsonScan(scan);
 		scanPartialJson(scan, text, 0);
 	}
 	scan.text = text;

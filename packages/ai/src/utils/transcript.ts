@@ -106,12 +106,43 @@ export function getCurrentSystemPrompt(messages: TranscriptMessages): string {
  * system message leads, and every later system message is dropped.
  */
 export function collapseSystemMessages(context: TranscriptContext): TranscriptContext {
+	const input = context.messages;
+	let systemCount = 0;
+	let firstSystemIndex = -1;
+	for (let i = 0; i < input.length; i++) {
+		if (input[i]!.role === "system") {
+			if (firstSystemIndex === -1) firstSystemIndex = i;
+			systemCount++;
+		}
+	}
+	if (systemCount === 0) return context;
+	if (systemCount === 1 && firstSystemIndex === 0) {
+		const sole = input[0] as SystemMessage;
+		if (typeof sole.content === "string" && sole.timestamp !== undefined && !sole.sections && !sole.toolsRemoved) {
+			if (!sole.toolsAdded) return context;
+			if (sole.toolsAdded.length > 0) {
+				let unique = true;
+				for (let i = 0; i < sole.toolsAdded.length; i++) {
+					const name = sole.toolsAdded[i]!.name;
+					for (let j = 0; j < i; j++) {
+						if (sole.toolsAdded[j]!.name === name) {
+							unique = false;
+							break;
+						}
+					}
+					if (!unique) break;
+				}
+				if (unique) return context;
+			}
+		}
+	}
 	const system: SystemMessage[] = [];
-	const messages = context.messages.filter((message) => {
-		if (message.role !== "system") return true;
-		system.push(message);
-		return false;
-	});
+	const messages: TranscriptMessages[number][] = [];
+	for (let i = 0; i < input.length; i++) {
+		const message = input[i]!;
+		if (message.role === "system") system.push(message);
+		else messages.push(message);
+	}
 	const head = getCurrentSystemMessage(system);
 	if (head) messages.unshift(head);
 	return { messages } as TranscriptContext;

@@ -805,8 +805,12 @@ export async function processResponsesStream<TApi extends Api>(
 		}
 	};
 
+	const onProviderStreamEvent = options?.onProviderStreamEvent;
 	for await (const event of openaiStream) {
-		await options?.onProviderStreamEvent?.(event, model);
+		if (onProviderStreamEvent) {
+			const pending = onProviderStreamEvent(event, model);
+			if (pending) await pending;
+		}
 		if (event.type === "response.created") {
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {
@@ -910,7 +914,8 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replaceFor(slot.block, item.arguments);
 				const finished = slot.input.arguments.finish();
-				Object.assign(slot.block, finished);
+				slot.block.arguments = finished.arguments;
+				if (finished.argumentsError !== undefined) slot.block.argumentsError = finished.argumentsError;
 				// Keep the exact text for replay when it does not serialize back the same (#12444). Malformed or empty
 				// text keeps the old replay of the parsed (empty) arguments.
 				const text = slot.input.arguments.text;

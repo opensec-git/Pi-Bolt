@@ -319,6 +319,47 @@ describe("jsonBodyParts", () => {
 		expect(await encode({ messages: items }, "messages", "c")).toBeUndefined();
 		expect(await encode({ messages: items }, "messages", "c", toJSON)).toBe(JSON.stringify({ messages: items }));
 	});
+
+	it("coalesces long stable prefixes into >= 128 KiB contiguous Blobs while staying byte-identical across edits and compaction", async () => {
+		const messages: Record<string, unknown>[] = [{ role: "system", content: "System prompt" }];
+		const conversation = "coalesce-prefix";
+		// Grow past two 128 KiB coalescing thresholds (~300 KiB total across ~150 small messages).
+		for (let i = 0; i < 150; i++) {
+			messages.push({ role: i % 2 === 0 ? "user" : "assistant", content: long(`msg-${i} café 漢 `, 2048) });
+			if (i === 40 || i === 80 || i === 149) {
+				const body = { model: "m", messages: [...messages], stream: true };
+				const parts = jsonBodyParts(body, "messages", conversation)!;
+				expect(await new Blob(parts).text()).toBe(JSON.stringify(body));
+				if (i === 149) {
+					// 151 items would be 153 parts without coalescing; coalesced prefix should be drastically fewer parts
+					// with at least two >= 128 KiB chunks.
+					expect(parts.length).toBeLessThan(60);
+					expect(parts.filter((part) => part.size >= 128 * 1024).length).toBeGreaterThanOrEqual(2);
+				}
+			}
+		}
+		// Appending a new turn keeps the coalesced chunks and stays byte-identical.
+		messages.push({ role: "user", content: "follow-up" });
+		const afterAppend = { model: "m", messages: [...messages], stream: true };
+		const partsAfterAppend = jsonBodyParts(afterAppend, "messages", conversation)!;
+		expect(partsAfterAppend.length).toBeLessThan(65);
+		expect(await new Blob(partsAfterAppend).text()).toBe(JSON.stringify(afterAppend));
+
+		// Mutating an item inside the first coalesced chunk invalidates cleanly and stays byte-identical.
+		messages[10] = { role: "user", content: "edited inside chunk" };
+		await expectSame({ model: "m", messages: [...messages], stream: true }, "messages", conversation);
+
+		// Truncating/compacting back below the coalesced range and growing again stays byte-identical.
+		messages.splice(1, 120, { role: "user", content: "compacted summary" });
+		await expectSame({ model: "m", messages: [...messages], stream: true }, "messages", conversation);
+		for (let i = 0; i < 80; i++) {
+			messages.push({ role: "assistant", content: long(`post-compact-${i} `, 2048) });
+		}
+		const regrown = { model: "m", messages: [...messages], stream: true };
+		const regrownParts = jsonBodyParts(regrown, "messages", conversation)!;
+		expect(regrownParts.filter((part) => part.size >= 128 * 1024).length).toBeGreaterThanOrEqual(1);
+		expect(await new Blob(regrownParts).text()).toBe(JSON.stringify(regrown));
+	});
 });
 
 function createModel<TApi extends Api>(api: TApi): Model<TApi> {

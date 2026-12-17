@@ -196,6 +196,7 @@ type ActiveRun = {
 export class Agent {
 	private _state: MutableAgentState;
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
+	private singleListener: ((event: AgentEvent, signal: AbortSignal) => Promise<void> | void) | null = null;
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 
@@ -279,7 +280,18 @@ export class Agent {
 	 */
 	subscribe(listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void): () => void {
 		this.listeners.add(listener);
-		return () => this.listeners.delete(listener);
+		this.singleListener = this.listeners.size === 1 ? listener : null;
+		return () => {
+			this.listeners.delete(listener);
+			if (this.listeners.size === 1) {
+				for (const remaining of this.listeners) {
+					this.singleListener = remaining;
+					break;
+				}
+			} else {
+				this.singleListener = null;
+			}
+		};
 	}
 
 	/**
@@ -633,6 +645,24 @@ export class Agent {
 		if (!signal) {
 			throw new Error("Agent listener invoked outside active run");
 		}
+		const single = this.singleListener;
+		if (single !== null) {
+			const result = single(event, signal);
+			if (isPromiseLike(result)) {
+				return this.awaitSingleListener(result, single, event, signal);
+			}
+			// Fast path: the single listener did not subscribe another listener during dispatch.
+			if (this.singleListener === single || this.listeners.size === 0) return undefined;
+			// A new listener was subscribed during dispatch: deliver to any remaining listeners in insertion order.
+			const listeners = this.listeners.values();
+			for (let next = listeners.next(); !next.done; next = listeners.next()) {
+				if (next.value === single) continue;
+				const nextResult = next.value(event, signal);
+				if (isPromiseLike(nextResult)) return this.awaitListeners(nextResult, listeners, event, signal);
+			}
+			return undefined;
+		}
+		if (this.listeners.size === 0) return undefined;
 		// The iterator, not a copy: listeners added or removed by a listener are seen as with for...of.
 		const listeners = this.listeners.values();
 		for (let next = listeners.next(); !next.done; next = listeners.next()) {
@@ -640,6 +670,21 @@ export class Agent {
 			if (isPromiseLike(result)) return this.awaitListeners(result, listeners, event, signal);
 		}
 		return undefined;
+	}
+
+	private async awaitSingleListener(
+		pending: PromiseLike<void>,
+		single: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
+		event: AgentEvent,
+		signal: AbortSignal,
+	): Promise<void> {
+		await pending;
+		if (this.singleListener === single || this.listeners.size === 0) return;
+		const listeners = this.listeners.values();
+		for (let next = listeners.next(); !next.done; next = listeners.next()) {
+			if (next.value === single) continue;
+			await next.value(event, signal);
+		}
 	}
 
 	private async awaitListeners(
