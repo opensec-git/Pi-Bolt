@@ -845,15 +845,14 @@ function traceMode(mode: CompiledMode): void {
 			const trace = activeTrace;
 			if (trace === undefined || text !== trace.tail) return exec.call(this, text);
 			// (After a match was ignored, the scan goes on at the position with the rules after it: not as a new run would.)
-			const lastIdx = this.lastIndex;
-			const from = this.regexIndex === 0 ? lastIdx : lastIdx + 1;
+			const from = this.regexIndex === 0 ? this.lastIndex : this.lastIndex + 1;
 			const result = exec.call(this, text);
 			const to = result === null ? text.length : result.index;
 			if (mode === trace.root) trace.top.push(from, to);
-			trace.scans.push(lastIdx, to);
+			trace.scans.push(this.lastIndex, to);
 			trace.scanModes.push(mode);
-			if (hasSubLanguage && lastIdx < trace.barrier) {
-				trace.barrier = lastIdx;
+			if (hasSubLanguage && this.lastIndex < trace.barrier) {
+				trace.barrier = this.lastIndex;
 			}
 			return result;
 		};

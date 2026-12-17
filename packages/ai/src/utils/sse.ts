@@ -139,9 +139,9 @@ class SseDecoderStateImpl implements SseDecoderState {
 					if (onEvent(eventName, flushed) === false) return false;
 				}
 			}
-			if (this.data.length > 0) {
+			if (this.event || this.data.length > 0) {
 				const eventName = this.event;
-				const data = this.data.length === 1 ? this.data[0]! : this.data.join("\n");
+				const data = this.data.length === 0 ? "" : this.data.length === 1 ? this.data[0]! : this.data.join("\n");
 				this.event = null;
 				this.data.length = 0;
 				if (onEvent(eventName, data) === false) return false;
@@ -190,8 +190,8 @@ export function createSseDecoder(options: { stripLineBom?: boolean; captureRaw?:
 }
 
 function flushSseEvent(state: SseDecoderState, captureRaw: boolean): ServerSentEvent | null {
-	if (state.data.length === 0) {
-		// Per WHATWG SSE spec, an event with no `data:` lines is ignored and its event type is discarded.
+	if (!state.event && state.data.length === 0) {
+		// An empty event name or comment lines of an event without data are not carried into the next event.
 		state.event = null;
 		if (captureRaw && state.raw.length > 0) state.raw = [];
 		return null;
@@ -199,7 +199,7 @@ function flushSseEvent(state: SseDecoderState, captureRaw: boolean): ServerSentE
 
 	const event: ServerSentEvent = {
 		event: state.event,
-		data: state.data.length === 1 ? state.data[0]! : state.data.join("\n"),
+		data: state.data.length === 0 ? "" : state.data.length === 1 ? state.data[0]! : state.data.join("\n"),
 		// Handed over rather than copied: the state gets a new array below.
 		raw: captureRaw ? state.raw : EMPTY_RAW,
 	};
@@ -219,11 +219,11 @@ function decodeSseLineData(line: string, state: SseDecoderState, fragments: stri
 		line = line.slice(1);
 	}
 	if (line === "") {
-		if (state.data.length === 0) {
+		if (!state.event && state.data.length === 0) {
 			state.event = null;
 			return null;
 		}
-		const data = state.data.length === 1 ? state.data[0]! : state.data.join("\n");
+		const data = state.data.length === 0 ? "" : state.data.length === 1 ? state.data[0]! : state.data.join("\n");
 		state.data.length = 0;
 		return data;
 	}

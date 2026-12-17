@@ -997,14 +997,14 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const projection = this.sessionManager.peekSessionProjection();
+		const projection = this.sessionManager.buildSessionProjection();
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
 		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
-			return { ...context, messages: projection.messages.slice() };
+			return { ...context, messages: projection.messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
-		return { ...context, messages: this.sessionManager.peekSessionProjection().messages.slice() };
+		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1013,10 +1013,10 @@ export class AgentSession {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
-				const projection = this.sessionManager.peekSessionProjection();
+				const projection = this.sessionManager.buildSessionProjection();
 				const canonicalContext = {
 					...request.context,
-					messages: projection.messages.slice(),
+					messages: projection.messages,
 					// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 					tools: this.agent.state.tools.slice(),
 				};

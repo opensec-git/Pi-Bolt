@@ -281,16 +281,10 @@ export class FileSettingsStorage implements SettingsStorage {
 			return shared.content;
 		}
 		let content: string | undefined;
-		try {
-			content = readFileSync(path, "utf-8");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				delete this.reads[scope];
-				if (lastSettingsFileRead[scope]?.path === path) delete lastSettingsFileRead[scope];
-				return undefined;
-			}
-			throw error;
-		}
+		this.withLock(scope, (current) => {
+			content = current;
+			return undefined;
+		});
 		// Kept only if the file is what it was before it was read.
 		if (content !== undefined && getFileRevision(path) === revision) {
 			this.reads[scope] = lastSettingsFileRead[scope] = { path, revision, content };
@@ -575,10 +569,8 @@ export class SettingsManager {
 		}
 
 		let content: string | undefined;
-		let usedUnlockedRead = false;
 		if (storage.read) {
 			content = storage.read(scope);
-			usedUnlockedRead = true;
 		} else {
 			storage.withLock(scope, (current) => {
 				content = current;
@@ -589,22 +581,7 @@ export class SettingsManager {
 		if (!content) {
 			return {};
 		}
-		let settings: Record<string, unknown>;
-		try {
-			settings = JSON.parse(stripBom(content));
-		} catch (error) {
-			// An optimistic unlocked read can observe a concurrent writer mid-write: retry once under the file lock.
-			if (usedUnlockedRead && error instanceof SyntaxError) {
-				storage.withLock(scope, (current) => {
-					content = current;
-					return undefined;
-				});
-				if (!content) return {};
-				settings = JSON.parse(stripBom(content));
-			} else {
-				throw error;
-			}
-		}
+		let settings = JSON.parse(stripBom(content));
 		if (PIBOLT !== undefined) {
 			const baseDir = getPackageBaseDir(scope, settingsPaths);
 			const migrated = withPiBoltPackagesMigrated(settings, scope, baseDir);

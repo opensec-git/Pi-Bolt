@@ -249,12 +249,15 @@ function canCompressRequestBodyZstd(): boolean {
 }
 
 // Returns the zstd-compressed body bytes, or null when compression is
-// unavailable (browser/Vite builds). Uses async zstdCompress on Node/Bun so large
-// request payloads do not stall the TUI event loop.
+// unavailable (browser/Vite builds). Uses async zstdCompress on Node/Bun only
+// for large payloads (>= 64 KiB) so small requests stay synchronous and avoid
+// threadpool wakeup overhead while large payloads do not stall the event loop.
+const ASYNC_ZSTD_MIN_BYTES = 64 * 1024;
+
 async function compressRequestBodyZstd(bodyUtf8: Uint8Array): Promise<Uint8Array<ArrayBuffer> | null> {
 	const zlib = loadNodeZlib();
 	if (!zlib) return null;
-	if (typeof zlib.zstdCompress === "function") {
+	if (bodyUtf8.byteLength >= ASYNC_ZSTD_MIN_BYTES && typeof zlib.zstdCompress === "function") {
 		try {
 			const options = {
 				params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
@@ -271,6 +274,22 @@ async function compressRequestBodyZstd(bodyUtf8: Uint8Array): Promise<Uint8Array
 		}
 	}
 	if (typeof zlib.zstdCompressSync !== "function") {
+		if (typeof zlib.zstdCompress === "function") {
+			try {
+				const options = {
+					params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
+				};
+				const compressed = await new Promise<Buffer>((resolve, reject) => {
+					zlib.zstdCompress(bodyUtf8, options, (err, result) => {
+						if (err) reject(err);
+						else resolve(result);
+					});
+				});
+				return new Uint8Array(compressed);
+			} catch {
+				return null;
+			}
+		}
 		return null;
 	}
 	try {
@@ -507,9 +526,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
 			}
-			const canSendBlobBody = options?.fetch === undefined || options.fetch === globalThis.fetch;
-			let sseBody: Uint8Array<ArrayBuffer> | Blob | string =
-				compressedBody ?? (canSendBlobBody ? getBodyBytes() : JSON.stringify(body));
+			let sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? JSON.stringify(body);
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -555,7 +572,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						// without using a retry, and keep the session's later SSE requests uncompressed.
 						compressedBody = null;
 						sseHeaders.delete("content-encoding");
-						sseBody = canSendBlobBody ? getBodyBytes() : JSON.stringify(body);
+						sseBody = JSON.stringify(body);
 						if (compressionSessionId !== undefined) uncompressedSseSessions.add(compressionSessionId);
 						attempt--;
 						continue;

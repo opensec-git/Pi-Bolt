@@ -96,8 +96,10 @@ import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, Model, StreamOptions } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
+import { forgetReusableClients } from "../src/utils/sdk-client.ts";
 
 beforeEach(() => {
+	forgetReusableClients();
 	googleGenAiMock.streamChunks = undefined;
 });
 

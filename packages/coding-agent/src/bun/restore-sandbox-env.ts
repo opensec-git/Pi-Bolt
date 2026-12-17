@@ -10,23 +10,20 @@
  * for direct consumers that do not go through this coding-agent entrypoint.
  */
 
+import { readFileSync } from "node:fs";
+
 /**
  * Restore environment variables from `/proc/self/environ` when running
  * inside a sandbox where Bun's `process.env` is empty.
  */
 export function restoreSandboxEnv(): void {
-	if (process.platform !== "linux" || !process.versions?.bun) return;
+	if (!process.versions?.bun) return;
 
 	// If process.env already has entries, nothing to fix.
 	if (Object.prototype.propertyIsEnumerable.call(process.env, "PATH") || Object.keys(process.env).length > 0) return;
 
 	try {
-		const fs =
-			typeof process.getBuiltinModule === "function"
-				? (process.getBuiltinModule("node:fs") as typeof import("node:fs") | undefined)
-				: undefined;
-		if (!fs) return;
-		const data = fs.readFileSync("/proc/self/environ", "utf-8");
+		const data = readFileSync("/proc/self/environ", "utf-8");
 		for (const entry of data.split("\0")) {
 			const idx = entry.indexOf("=");
 			if (idx > 0) {

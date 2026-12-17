@@ -381,7 +381,11 @@ function clearTranscriptForRebuild(renderer: TuiMainScreen | TuiAltScreen, trans
 }
 
 function residentChildren(container: Container): Iterable<Component> {
-	return container instanceof TranscriptContainer ? container.residentChildren : container.childComponents();
+	return container instanceof TranscriptContainer
+		? container.residentChildren
+		: typeof container.childComponents === "function"
+			? container.childComponents()
+			: container.children;
 }
 
 function createTranscriptSpacer(): Spacer {

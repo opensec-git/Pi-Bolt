@@ -234,6 +234,26 @@ export async function* iterateOpenAIStream<T>(
 					receivedCompletionSentinel = true;
 					break;
 				}
+				if (i > 0) {
+					try {
+						const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+						if (sse.event === null || !sse.event.startsWith("thread.")) {
+							if (sse.event === "error") {
+								throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+							}
+							if (data?.error) {
+								throw new APIError(undefined, data.error as object, undefined, response.headers);
+							}
+							yield data as T;
+						} else {
+							yield { event: sse.event, data } as T;
+						}
+					} catch (error) {
+						await Promise.resolve();
+						throw error;
+					}
+					continue;
+				}
 				const data = parseEventData(sse.data, client) as { error?: unknown } | null;
 				if (sse.event === null || !sse.event.startsWith("thread.")) {
 					if (sse.event === "error") {
@@ -258,6 +278,26 @@ export async function* iterateOpenAIStream<T>(
 				if (sse.data === "[DONE]") {
 					receivedCompletionSentinel = true;
 					break;
+				}
+				if (i > 0) {
+					try {
+						const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+						if (sse.event === null || !sse.event.startsWith("thread.")) {
+							if (sse.event === "error") {
+								throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+							}
+							if (data?.error) {
+								throw new APIError(undefined, data.error as object, undefined, response.headers);
+							}
+							yield data as T;
+						} else {
+							yield { event: sse.event, data } as T;
+						}
+					} catch (error) {
+						await Promise.resolve();
+						throw error;
+					}
+					continue;
 				}
 				const data = parseEventData(sse.data, client) as { error?: unknown } | null;
 				if (sse.event === null || !sse.event.startsWith("thread.")) {

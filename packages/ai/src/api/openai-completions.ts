@@ -90,7 +90,7 @@ import {
 	parseOpenAIReasoningDetail,
 } from "./openai-completions-reasoning.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { consumeOpenAIStream } from "./openai-sse.ts";
+import { iterateOpenAIStream } from "./openai-sse.ts";
 import {
 	buildBaseOptions,
 	clampThinkingBudgetToAnswerRoom,
@@ -651,20 +651,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				}
 			};
 
-			await consumeOpenAIStream(
-				openaiStream,
-				response,
-				onProviderStreamEvent
-					? (chunk) => {
-							const pending = onProviderStreamEvent(chunk, model);
-							if (pending) {
-								return pending.then(() => processChunk(chunk));
-							}
-							processChunk(chunk);
-						}
-					: processChunk,
-				client,
-			);
+			for await (const chunk of iterateOpenAIStream(openaiStream, response, client)) {
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(chunk, model);
+					if (pending) await pending;
+				}
+				processChunk(chunk);
+			}
 
 			for (let i = 0; i < blocks.length; i++) {
 				finishBlock(blocks[i]!, i);

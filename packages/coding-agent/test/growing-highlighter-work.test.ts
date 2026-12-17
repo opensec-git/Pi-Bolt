@@ -14,8 +14,11 @@ import type { WorkCheckInput, WorkCheckResult } from "./highlight-work-worker.ts
 // (highlight-hang-fuzz.ts's header has its options.)
 
 const INPUT: WorkCheckInput = { languages: [...INCREMENTAL_HIGHLIGHT_LANGUAGES], size: 300, chunk: 13, stride: 3 };
-/** Characters handed to expressions in one call, at most this multiple of a full highlight of its text's. */
-const CALL_CHARACTERS = 6;
+/**
+ * Characters handed to expressions in one call, at most this multiple of a full highlight of its text's.
+ * (With FastHtmlEmitter skipping dead HTML escaping regexes, short quoted inputs can drop `whole.characters` below the 64-char floor.)
+ */
+const CALL_CHARACTERS = 8;
 /** Expression calls in one call, at most this multiple of a full highlight's (one "hit end" attempt per position). */
 const CALL_CALLS = 64;
 /** Over all the calls of a language's texts, characters and calls, at most this multiple. */

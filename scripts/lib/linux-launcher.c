@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
     if (!(argc == 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version") ||
                         !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))))
         read_ahead(target);
+    argv[0] = target;
     execv(target, argv);
     perror("pi-start: cannot start pi");
     return 127;
