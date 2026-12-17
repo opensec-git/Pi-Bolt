@@ -428,13 +428,13 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
             <picture>
               <source type="image/avif" srcset="assets/hero/pibolt-poster-992.avif 992w, assets/hero/pibolt-poster-1984.avif 1984w" sizes="(max-width: 1240px) 100vw, 1144px">
               <source type="image/webp" srcset="assets/hero/pibolt-poster-992.webp 992w, assets/hero/pibolt-poster-1984.webp 1984w" sizes="(max-width: 1240px) 100vw, 1144px">
-              <img src="assets/hero/pibolt-poster-992.webp" width="1984" height="1244" decoding="async" alt="Pi-Bolt 1.4.9 in cmux on the vercel/ms repository with DeepSeek Flash at max thinking: ms('+5m') now parses, all 168 tests pass, and two subagents, one checking format() rounding edge cases in 32.1 seconds and one verifying the README examples in 23.7 seconds, report back in three bullets.">
+              <img src="assets/hero/pibolt-poster-992.webp" width="1984" height="1244" decoding="async" alt="Pi-Bolt 1.4.9 in cmux on the vercel/ms repository with DeepSeek Flash at max thinking: two background agents have added compound durations, so ms('1h 30m') returns 5400000, with tests and README docs, and all 175 tests pass.">
             </picture>
             <video muted loop playsinline preload="none" aria-hidden="true" tabindex="-1" width="1984" height="1244"
               data-wide-mp4="assets/hero/pibolt-session-1984.mp4" data-wide-webm="assets/hero/pibolt-session-1984.webm"
               data-mp4="assets/hero/pibolt-session-992.mp4" data-webm="assets/hero/pibolt-session-992.webm"
-              data-lapse='[[24.2,29.6,"4× time-lapse"],[29.6,37.93,"1.5× speed"]]'></video>
-            <span class="lapse" aria-hidden="true">4× time-lapse</span>
+              data-lapse='[[19.5,36.17,"1.5× speed"],[36.17,48.04,"16× time-lapse"]]'></video>
+            <span class="lapse" aria-hidden="true">16× time-lapse</span>
           </div>
         </div>
       </div>
@@ -512,7 +512,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
             <picture>
               <source type="image/avif" srcset="assets/hero/pibolt-agents-992.avif 992w, assets/hero/pibolt-agents-1984.avif 1984w" sizes="(max-width: 1240px) 100vw, 1080px">
               <source type="image/webp" srcset="assets/hero/pibolt-agents-992.webp 992w, assets/hero/pibolt-agents-1984.webp 1984w" sizes="(max-width: 1240px) 100vw, 1080px">
-              <img src="assets/hero/pibolt-agents-992.webp" width="1984" height="1244" loading="lazy" decoding="async" alt="Two subagents in Pi-Bolt's terminal: the one verifying the README examples has finished in 23.7 seconds with 9 tool uses; the one checking format() rounding edge cases is still thinking after 11 tool uses and 15.4k tokens. Below the input, the main session and both agents with their times and tokens.">
+              <img src="assets/hero/pibolt-agents-992.webp" width="1984" height="1244" loading="lazy" decoding="async" alt="Pi-Bolt hands a feature to two background agents: one implements compound durations in src/index.ts with tests, the other documents them in README.md. Below the transcript, both agents run live with their tool uses and tokens, and the footer reads 2 running agents.">
             </picture>
           </div>
         </div>
@@ -900,7 +900,7 @@ footer { position: relative; z-index: 1; border-top: 1px solid var(--line); }
     });
   });
 
-  // The session recording: a still of its last frame is the poster; the loop (43 s, opening on the start-up banner) is
+  // The session recording: a still of its last frame is the poster; the loop (66 s, opening on the start-up banner) is
   // attached after the page has loaded, plays while it is in view, and marks the stretches that are time-lapsed.
   (function () {
     var root = document.querySelector("[data-session]");
