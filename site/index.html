@@ -439,6 +439,61 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* Features: stacking cards. Each card sticks a little below the one before; as the next slides over it, it scales
+   down and dims (the script sets --s and --dim). Phones and reduced motion get a plain list. */
+.stack { list-style: none; padding: 0; margin: 0; display: grid; gap: 28px; }
+.sk { position: sticky; top: calc(92px + var(--i) * 14px); }
+.sk-in { display: grid; grid-template-columns: minmax(0, .74fr) minmax(0, 1.26fr); gap: 48px; align-items: center; min-height: min(560px, calc(100vh - 140px)); padding: 36px 36px 36px 44px; border-radius: 26px; background: linear-gradient(180deg, #181614, #0f0e0c); box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 0 rgba(255, 255, 255, .05) inset, 0 -30px 60px -30px rgba(0, 0, 0, .9), 0 40px 90px -40px #000; transform-origin: 50% 0; transform: scale(var(--s, 1)); filter: brightness(calc(1 - var(--dim, 0))); will-change: transform, filter; }
+.sk-copy > * { max-width: 30em; }
+.sk-n { font: 400 12px/1 var(--mono); color: var(--fg-3); letter-spacing: .04em; margin-bottom: 28px; }
+.sk-copy .k { font: 400 12px/1 var(--mono); letter-spacing: .04em; color: var(--amber); }
+.sk-copy h3 { margin-top: 14px; font-size: 34px; line-height: 1.1; font-weight: 500; letter-spacing: -.03em; text-wrap: balance; }
+.sk-copy p:not(.k):not(.sk-n):not(.since) { margin-top: 16px; color: var(--fg-2); font-size: 16.5px; line-height: 1.6; text-wrap: pretty; }
+.sk-copy code { font-size: .88em; color: var(--fg); background: var(--soft-2); border-radius: 5px; padding: 1px 5px; }
+.since { margin-top: 28px; font: 400 12px/1 var(--mono); color: var(--fg-3); }
+.since a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; margin-right: 6px; border-radius: 999px; color: var(--fg); text-decoration: none; box-shadow: 0 0 0 1px rgba(247, 192, 74, .35) inset; background: rgba(247, 192, 74, .07); transition: background .15s; }
+.since a::before { content: ""; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: var(--amber); }
+.since a:hover { background: rgba(247, 192, 74, .14); }
+.sk-vis { min-width: 0; }
+.sk-vis .still { margin: 0; }
+.sk-vis .bezel { padding: 8px; border-radius: 18px; }
+.sk-vis--panel { padding: 26px; border-radius: 18px; background: rgba(0, 0, 0, .28); box-shadow: 0 0 0 1px var(--line) inset; }
+.sk-vis--panel .providers li { font-size: 13px; padding: 5px 11px; }
+.sk-vis .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sk-vis .cards { gap: 10px; }
+.sk-vis .card { min-height: 0; padding: 16px 18px; background: rgba(0, 0, 0, .28); }
+.sk-vis .card h3 { margin-top: 10px; font-size: 15.5px; }
+.sk-vis .card p { margin-top: 6px; font-size: 13.5px; line-height: 1.5; }
+.sk-vis .card .run { padding-top: 12px; }
+.sk-vis .card .run code { font-size: 11.5px; padding: 7px 9px; }
+.sk-vis .duo { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sk-vis .duo .panel { padding: 18px 20px; background: rgba(0, 0, 0, .28); }
+.sk-vis .duo h3 { margin-top: 10px; font-size: 16px; }
+.sk-vis .duo .panel > p { display: none; }
+.sk-vis .duo pre.code { margin-top: 12px; padding: 10px 14px; font-size: 12px; line-height: 1.6; }
+.sk-bars { display: grid; gap: 14px; margin-top: 22px; }
+.sk-bars > div { display: grid; grid-template-columns: 120px minmax(0, 1fr) 64px; align-items: center; gap: 14px; font: 400 13px/1 var(--mono); color: var(--fg-2); }
+.sk-bars b { display: block; height: 14px; width: var(--w); border-radius: 999px; background: rgba(245, 243, 238, .16); }
+.sk-bars .on { color: var(--fg); }
+.sk-bars .on b { background: linear-gradient(90deg, #f7c04a, #e8a33a); box-shadow: 0 0 18px rgba(247, 192, 74, .35); }
+.sk-bars em { font-style: normal; text-align: right; }
+.sk-facts { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sk-facts li { padding: 14px; border-radius: 12px; background: rgba(245, 243, 238, .035); box-shadow: 0 0 0 1px var(--line) inset; }
+.sk-facts b { display: block; font-size: 17px; font-weight: 500; letter-spacing: -.01em; }
+.sk-facts span { display: block; margin-top: 6px; color: var(--fg-3); font-size: 13px; line-height: 1.4; }
+@media (max-width: 900px) {
+  .sk { position: relative; top: auto; }
+  .sk-in { grid-template-columns: minmax(0, 1fr); gap: 28px; min-height: 0; padding: 26px 22px; transform: none; filter: none; }
+  .sk-copy h3 { font-size: 27px; }
+  .sk-n { margin-bottom: 18px; }
+}
+@media (max-width: 560px) {
+  .sk-vis .cards, .sk-facts { grid-template-columns: minmax(0, 1fr); }
+  .sk-bars > div { grid-template-columns: 96px minmax(0, 1fr) 52px; font-size: 12px; }
+  .sk-vis--panel { padding: 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .sk-in { transform: none; filter: none; } }
 </style>
 </head>
 <body>
@@ -544,42 +599,26 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     </div>
   </section>
 
-  <section class="sec in" id="models" aria-labelledby="models-title">
-    <div class="split">
-      <div>
-        <p class="label">Models</p>
-        <h2 class="h2" id="models-title">Every model. Your logins.</h2>
-        <p class="lede" style="margin-top:24px">Works with your Pi setup in <code>~/.pi/agent</code>. Nothing to migrate.</p>
-        <ul class="points">
-          <li>Sign in with <code>/login</code> or an API key</li>
-          <li>Switch models mid-session</li>
-          <li>Resume any Pi session</li>
-        </ul>
-      </div>
-      <div class="panel">
-        <p class="k">Providers</p>
-        <ul class="providers">
-          <li>Anthropic</li><li>OpenAI</li><li>Google Gemini</li><li>Azure OpenAI</li><li>Amazon Bedrock</li><li>GitHub Copilot</li><li>DeepSeek</li><li>xAI</li><li>Mistral</li><li>Groq</li><li>Cerebras</li><li>OpenRouter</li><li>Vercel AI Gateway</li><li>Fireworks</li><li>Together</li><li>Hugging Face</li><li>NVIDIA</li><li>Moonshot</li><li>Kimi</li><li>MiniMax</li><li>Z.ai</li><li>Xiaomi</li><li>OpenCode</li><li>Baseten</li>
-        </ul>
-        <div class="term">
-          <div class="term-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>pi-bolt</span></div>
-          <button class="trow" type="button" data-text="pi-bolt --model sonnet:high"><span class="pr" aria-hidden="true">$</span><code>pi-bolt --model sonnet:high</code><span class="cm">Pick a model and thinking level</span><span class="cp" aria-hidden="true">Copy</span></button>
-          <button class="trow" type="button" data-text="/model"><span class="pr" aria-hidden="true">›</span><code>/model</code><span class="cm">Switch models mid-session</span><span class="cp" aria-hidden="true">Copy</span></button>
-          <button class="trow" type="button" data-text="pi-bolt -c"><span class="pr" aria-hidden="true">$</span><code>pi-bolt -c</code><span class="cm">Continue the last session here</span><span class="cp" aria-hidden="true">Copy</span></button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="sec in" id="subagents" aria-labelledby="sub-title">
+  <section class="sec in" id="features" aria-labelledby="feat-title">
     <div class="head">
       <div>
-        <p class="label">Subagents</p>
-        <h2 class="h2" id="sub-title">A team of agents in your terminal.</h2>
+        <p class="label">Features</p>
+        <h2 class="h2" id="feat-title">Everything Pi does.<br><span>Compiled to native code.</span></h2>
       </div>
-      <p class="lede">Parallel agents, each in its own session, live on screen. Step into any one with <code>←</code>.</p>
+      <p class="lede">76 releases since October 2026, every one on GitHub with its notes.</p>
     </div>
-    <figure class="still" style="margin:0">
+    <ol class="stack" data-stack>
+      <li class="sk" id="subagents" style="--i:0">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">01 / 06</p>
+            <p class="k">Subagents and todos</p>
+            <h3>A team of agents in your terminal.</h3>
+            <p>Parallel agents, each in its own session, streaming live under the prompt. Step into any one with <code>←</code>.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.6.1">Since 0.6.1</a> · live streams in 1.1.5</p>
+          </div>
+          <div class="sk-vis">
+            <figure class="still" style="margin:0">
       <div class="bezel">
         <div class="win">
           <div class="screen">
@@ -592,17 +631,43 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         </div>
       </div>
     </figure>
-  </section>
-
-  <section class="sec in" id="extensions" aria-labelledby="ext-title">
-    <div class="head">
-      <div>
-        <p class="label">Extensions</p>
-        <h2 class="h2" id="ext-title">Your extensions, compiled in.</h2>
-      </div>
-      <p class="lede">Every Pi extension runs unchanged. Compile your favourites into the binary for native speed.</p>
-    </div>
-    <div class="cards">
+          </div>
+        </article>
+      </li>
+      <li class="sk" id="models" style="--i:1">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">02 / 06</p>
+            <p class="k">Models</p>
+            <h3>Every Pi model. Your logins.</h3>
+            <p>Pi-Bolt reads your <code>~/.pi/agent</code>: logins, models, settings and sessions. <code>/usage</code> shows your balance where the provider exposes it.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.1.0">Since 0.1.0</a> · on Pi 1.10.0 in 1.4.9</p>
+          </div>
+          <div class="sk-vis sk-vis--panel">
+            <p class="k">Providers</p>
+            <ul class="providers">
+          <li>Anthropic</li><li>OpenAI</li><li>Google Gemini</li><li>Azure OpenAI</li><li>Amazon Bedrock</li><li>GitHub Copilot</li><li>DeepSeek</li><li>xAI</li><li>Mistral</li><li>Groq</li><li>Cerebras</li><li>OpenRouter</li><li>Vercel AI Gateway</li><li>Fireworks</li><li>Together</li><li>Hugging Face</li><li>NVIDIA</li><li>Moonshot</li><li>Kimi</li><li>MiniMax</li><li>Z.ai</li><li>Xiaomi</li><li>OpenCode</li><li>Baseten</li>
+        </ul>
+            <div class="term">
+          <div class="term-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>pi-bolt</span></div>
+          <button class="trow" type="button" data-text="pi-bolt --model sonnet:high"><span class="pr" aria-hidden="true">$</span><code>pi-bolt --model sonnet:high</code><span class="cm">Pick a model and thinking level</span><span class="cp" aria-hidden="true">Copy</span></button>
+          <button class="trow" type="button" data-text="/model"><span class="pr" aria-hidden="true">›</span><code>/model</code><span class="cm">Switch models mid-session</span><span class="cp" aria-hidden="true">Copy</span></button>
+          <button class="trow" type="button" data-text="pi-bolt -c"><span class="pr" aria-hidden="true">$</span><code>pi-bolt -c</code><span class="cm">Continue the last session here</span><span class="cp" aria-hidden="true">Copy</span></button>
+            </div>
+          </div>
+        </article>
+      </li>
+      <li class="sk" id="extensions" style="--i:2">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">03 / 06</p>
+            <p class="k">Extensions</p>
+            <h3>Your extensions, compiled in.</h3>
+            <p>Every Pi extension runs unchanged. <code>pi-bolt compile</code> builds the ones you install into the binary: a compiled-in extension loads in under a millisecond instead of 10–90 ms.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.9.1">Since 0.9.1</a></p>
+          </div>
+          <div class="sk-vis">
+            <div class="cards">
       <article class="card">
         <p class="k">Subagents</p>
         <h3><a href="https://www.npmjs.com/package/opensec-pi-subagents">opensec-pi-subagents</a></h3>
@@ -628,17 +693,38 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         <div class="run"><code>pi-bolt compile</code></div>
       </article>
     </div>
-  </section>
-
-  <section class="sec in" id="editors" aria-labelledby="ed-title">
-    <div class="head">
-      <div>
-        <p class="label">Editors and agents</p>
-        <h2 class="h2" id="ed-title">In your editor and inside other agents.</h2>
-      </div>
-      <p class="lede">Your settings, extensions and sessions, wherever you work.</p>
-    </div>
-    <div class="duo">
+          </div>
+        </article>
+      </li>
+      <li class="sk" id="search" style="--i:3">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">04 / 06</p>
+            <p class="k">Search</p>
+            <h3>grep and find, built in.</h3>
+            <p>Agents search your code without ripgrep or fd installed, with the same results. Repeated searches of a repository take about a fifth of 1.4.1's time.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.9.1">Since 0.9.1</a> · faster again in 1.4.9</p>
+          </div>
+          <div class="sk-vis sk-vis--panel">
+            <p class="k">83 searches agents made in Pi-Bolt's repository · Linux</p>
+            <div class="sk-bars">
+              <div><span>Pi-Bolt 1.4.1</span><b style="--w:100%"></b><em>27.2 s</em></div>
+              <div class="on"><span>Pi-Bolt 1.4.9</span><b style="--w:14%"></b><em>3.8 s</em></div>
+            </div>
+          </div>
+        </article>
+      </li>
+      <li class="sk" id="editors" style="--i:4">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">05 / 06</p>
+            <p class="k">Editors and agents</p>
+            <h3>In your editor and inside other agents.</h3>
+            <p>Runs in the agent panel of Zed, JetBrains IDEs, VS Code, Neovim and Emacs, and as an MCP server for Claude Code, Codex and Cursor.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v0.8.7">Since 0.8.7</a> · MCP in 0.9.1</p>
+          </div>
+          <div class="sk-vis">
+            <div class="duo">
       <div class="panel">
         <p class="k">ACP · pi-bolt --acp</p>
         <h3>Zed, JetBrains IDEs, VS Code, Neovim</h3>
@@ -659,6 +745,33 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         
       </div>
     </div>
+          </div>
+        </article>
+      </li>
+      <li class="sk" id="remote" style="--i:5">
+        <article class="sk-in">
+          <div class="sk-copy">
+            <p class="sk-n">06 / 06</p>
+            <p class="k">Remote control</p>
+            <h3>Drive a session from your phone.</h3>
+            <p>Pair the Android app to follow and steer a session running on your computer, over your LAN, Tailscale or a Cloudflare tunnel. The app also runs Pi-Bolt on the phone itself.</p>
+            <p class="since"><a href="https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v1.1.2">Since 1.1.2</a></p>
+          </div>
+          <div class="sk-vis sk-vis--panel">
+            <div class="term">
+              <div class="term-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>pi-bolt</span></div>
+              <button class="trow" type="button" data-text="pi-bolt remote-control enable"><span class="pr" aria-hidden="true">$</span><code>pi-bolt remote-control enable</code><span class="cm">Turn remote control on</span><span class="cp" aria-hidden="true">Copy</span></button>
+              <button class="trow" type="button" data-text="/remote-control"><span class="pr" aria-hidden="true">›</span><code>/remote-control</code><span class="cm">Pair a phone to this session</span><span class="cp" aria-hidden="true">Copy</span></button>
+            </div>
+            <ul class="sk-facts">
+              <li><b>End to end</b><span>Encrypted with Noise</span></li>
+              <li><b>Single use</b><span>Pairing secrets expire in 10 minutes</span></li>
+              <li><b>Up to 3</b><span>Sessions at once on Android</span></li>
+            </ul>
+          </div>
+        </article>
+      </li>
+    </ol>
   </section>
 
   <section class="sec in" id="arcova" aria-labelledby="desk-title">
@@ -724,11 +837,6 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
         <p class="label">Install</p>
         <h2 class="h2" id="close-title">Run Pi at native speed.</h2>
         <p class="lede">One command on Linux, macOS, Windows and Android. Your Pi setup stays as it is.</p>
-        <ul class="checks">
-          <li><span>Every release checked against its SHA256SUMS and Ed25519 signature</span></li>
-          <li><span>Installs to <code>~/.pi-bolt</code>, no admin rights</span></li>
-          <li><span>Leaves your Pi installation untouched</span></li>
-        </ul>
         <div class="cta">
           <a class="btn primary" href="https://github.com/opensec-git/Pi-Bolt">Star it on GitHub <i aria-hidden="true">↗</i></a>
           <a class="btn ghost" href="docs/">Documentation <i aria-hidden="true">→</i></a>
@@ -1094,6 +1202,32 @@ footer { position: relative; z-index: 1; overflow: hidden; border-top: 1px solid
     if (document.readyState === "complete") setTimeout(start, 150); else addEventListener("load", function () { setTimeout(start, 150); });
   })();
 })();
+
+  // Features: as the next card slides over a stuck one, the stuck one scales down a little and dims.
+  (function () {
+    var cards = [].slice.call(document.querySelectorAll("[data-stack] > .sk"));
+    if (cards.length < 2) return;
+    var wide = window.matchMedia("(min-width: 901px)");
+    var still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    var ticking = false;
+    function paint() {
+      ticking = false;
+      var on = wide.matches && !still.matches;
+      for (var i = 0; i < cards.length; i++) {
+        var inner = cards[i].firstElementChild, f = 0;
+        if (on && i < cards.length - 1) {
+          var r = cards[i].getBoundingClientRect(), n = cards[i + 1].getBoundingClientRect();
+          f = Math.min(1, Math.max(0, (r.bottom - n.top) / r.height));
+        }
+        inner.style.setProperty("--s", (1 - 0.06 * f).toFixed(4));
+        inner.style.setProperty("--dim", (0.5 * f).toFixed(3));
+      }
+    }
+    function ask() { if (!ticking) { ticking = true; requestAnimationFrame(paint); } }
+    addEventListener("scroll", ask, { passive: true });
+    addEventListener("resize", ask);
+    paint();
+  })();
 </script>
 </body>
 </html>
