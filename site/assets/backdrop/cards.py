@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_file_location("storm", Path(__file__).resolve().
 storm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(storm)
 
-BASE = dict(W=1160, H=580, SCALE=1.6, k=0.72, horizon=488, top_fade=(0, 50), wash=(250, 250, 300, 230))
+BASE = dict(W=1160, H=580, SCALE=1.6, k=0.72, horizon=488, top_fade=(0, 50), wash=(250, 250, 300, 230), fade_x=False)
 
 
 def card(**over):
