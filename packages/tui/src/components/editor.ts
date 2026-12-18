@@ -1166,7 +1166,13 @@ export class Editor implements Component, Focusable {
 				}
 				return;
 			}
-			return;
+			// If a bracketed paste end marker was lost, let Ctrl+C abort the stuck paste instead of wedging the editor.
+			if (data.includes("\x03")) {
+				this.isInPaste = false;
+				this.pasteBuffer = "";
+			} else {
+				return;
+			}
 		}
 
 		// Ctrl+C - let parent handle (exit/clear)
@@ -1654,7 +1660,15 @@ export class Editor implements Component, Focusable {
 		});
 
 		// Clean the pasted text: normalize line endings, expand tabs
-		const cleanText = this.normalizeText(decodedText);
+		let cleanText = this.normalizeText(decodedText);
+
+		// Strip complete ANSI CSI/OSC escape sequences before deleting lone control characters so pasted
+		// terminal escapes do not leave printable parameter tails behind (#11383).
+		if (cleanText.includes("\x1b")) {
+			cleanText = cleanText
+				.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+				.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+		}
 
 		// Filter out non-printable characters except newlines (avoid per-character array allocation on large pastes).
 		let filteredText = /[\x00-\x09\x0b-\x1f]/.test(cleanText)

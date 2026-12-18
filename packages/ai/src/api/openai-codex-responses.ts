@@ -431,10 +431,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = options?.transport || "auto";
+			const fallbackSessionId = options?.sessionId;
 			let startEmitted = false;
-			const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(cacheSessionId);
+			const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(fallbackSessionId);
 			if (websocketDisabledForSession) {
-				recordWebSocketSseFallback(cacheSessionId);
+				recordWebSocketSseFallback(fallbackSessionId);
 			}
 
 			if (transport !== "sse" && !websocketDisabledForSession) {
@@ -471,7 +472,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw new Error("Request was aborted");
 						}
 						assertSuccessfulOutput(output);
-						recordWebSocketSuccess(cacheSessionId);
+						recordWebSocketSuccess(fallbackSessionId);
 						stream.push({
 							type: "done",
 							reason: output.stopReason,
@@ -504,11 +505,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								requestBytes: getBodyBytes().size,
 							}),
 						);
-						recordWebSocketFailure(cacheSessionId, error);
+						recordWebSocketFailure(fallbackSessionId, error);
 						if (websocketStarted) {
 							throw error;
 						}
-						recordWebSocketSseFallback(cacheSessionId);
+						recordWebSocketSseFallback(fallbackSessionId);
 						break;
 					}
 				}
@@ -588,13 +589,15 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						continue;
 					}
 
-					// Parse error for friendly message on final attempt or non-retryable error
+					// Parse error for friendly message on final attempt or non-retryable error.
+					// Break directly instead of throwing into the retryable network-error catch block.
 					const fakeResponse = new Response(errorText, {
 						status: response.status,
 						statusText: response.statusText,
 					});
 					const info = await parseErrorResponse(fakeResponse);
-					throw new Error(info.friendlyMessage || info.message);
+					lastError = new Error(info.friendlyMessage || info.message);
+					break;
 				} catch (error) {
 					if (error instanceof Error) {
 						if (error.name === "AbortError" || error.message === "Request was aborted") {

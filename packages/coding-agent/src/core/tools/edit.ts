@@ -100,17 +100,18 @@ function prepareEditArguments(input: unknown): EditToolInput {
 		return input as EditToolInput;
 	}
 
-	const args = input as Record<string, unknown>;
+	let args = input as Record<string, unknown>;
 
 	// Some models (Opus 4.6, GLM-5.1) send edits as a JSON string instead of an array.
 	// Others send a single edit object instead of a one-element edits array.
+	// Never mutate `input` in place so the transcript keeps the exact arguments the model sent (#13117).
 	if (typeof args.edits === "string") {
 		const parsedEdits = parseEditsJson(args.edits);
 		if (parsedEdits !== undefined) {
-			args.edits = parsedEdits;
+			args = { ...args, edits: parsedEdits };
 		}
 	} else if (isSingleEditInput(args.edits)) {
-		args.edits = [{ oldText: String(args.edits.oldText), newText: String(args.edits.newText) }];
+		args = { ...args, edits: [{ oldText: String(args.edits.oldText), newText: String(args.edits.newText) }] };
 	}
 
 	const legacy = args as LegacyEditToolInput;

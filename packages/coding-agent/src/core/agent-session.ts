@@ -632,6 +632,8 @@ export class AgentSession {
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
 
+	private _disposed = false;
+
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
@@ -1071,6 +1073,7 @@ export class AgentSession {
 		message: AssistantMessage,
 		toolResults: ToolResultMessage[],
 	): Promise<boolean> {
+		if (!this._unsubscribeAgent || this._disposed) return false;
 		this._lastActivityOutcome =
 			message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" ? "error" : "completed";
 		const messageEntryId = this._findPersistedMessageEntryId(message);
@@ -1250,6 +1253,7 @@ export class AgentSession {
 
 	private _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): void {
 		const appended = this._applyBoundaryDrafts(this.sessionManager, drafts);
+		if (appended.length === 0) return;
 		this._refreshFinalizedContext(appended.some((entry) => entry.type === "compaction"));
 		for (const entry of appended) this._emit({ type: "entry_appended", entry });
 	}
@@ -1676,11 +1680,17 @@ export class AgentSession {
 		}
 	}
 
+	/** Mark the session as closing before session_shutdown runs so concurrent prompts cannot start on it (#12243). */
+	markClosing(): void {
+		this._disposed = true;
+	}
+
 	/**
 	 * Remove all listeners and disconnect from agent.
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		this._disposed = true;
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -2199,6 +2209,9 @@ export class AgentSession {
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+		if (this._disposed) {
+			throw new Error("Session has been disposed");
+		}
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
 		let messages: AgentMessage[];
@@ -2421,6 +2434,9 @@ export class AgentSession {
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
+		if (this._disposed) {
+			throw new Error("Session has been disposed");
+		}
 		if (this._isEmittingAgentSettled) {
 			this._deferredSettledActions.push(async () => await this.prompt(text, options));
 			return;
@@ -2463,6 +2479,9 @@ export class AgentSession {
 		}
 		// An abort while the prompt was checked (input handlers, credential check) found no run to abort: it cancels
 		// the prompt (RPC abort, the interactive Esc).
+		if (this._disposed) {
+			throw new Error("Session has been disposed");
+		}
 		if (this._abortCount !== abortsBefore) {
 			preflightResult?.("handled");
 			return;
@@ -3452,7 +3471,7 @@ export class AgentSession {
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
 		const messageModel = this._modelForMessage(assistantMessage);
-		const contextWindow = (messageModel ?? this.model)?.contextWindow ?? 0;
+		const contextWindow = (messageModel ?? this._limitsModel())?.contextWindow ?? 0;
 		const settings = this.settingsManager.getCompactionSettings(this.model, contextWindow);
 
 		// Skip compaction checks if this assistant message is older than the latest
@@ -3536,6 +3555,9 @@ export class AgentSession {
 			contextTokens = estimate.tokens;
 		} else {
 			contextTokens = directContextTokens;
+		}
+		if (contextWindow <= 0) {
+			return false;
 		}
 		if (shouldCompact(contextTokens, contextWindow, settings)) {
 			return await this._runAutoCompaction("threshold", false, undefined, contextWindow);
