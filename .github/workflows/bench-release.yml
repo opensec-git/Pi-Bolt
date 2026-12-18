@@ -20,13 +20,17 @@ jobs:
       RUNTIME_RUN: "50392735090" # the runtime.yml run that built the release's runtimes
       OLD_TAG: bolt-v1.4.9
       NEW_SUBAGENTS: "0.21.0" # the opensec-pi-subagents the new release pins
+      SUITE_ONLY: "search" # bench/release-suite.sh --only (empty: every step)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq tmux
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tmux ripgrep fd-find
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          rg --version | head -1 && fd --version
       - name: Runtime of the release's runtime run
         run: |
           mkdir -p .work/dl .work/runtime
@@ -74,7 +78,8 @@ jobs:
           new_ext=$NEW_SUBAGENTS
           new=out/pi-bolt/pi; [ -x out/pi-bolt/pi-start ] && new=out/pi-bolt/pi-start
           bench/release-suite.sh results "$PWD/.work/old/pi-bolt-linux-arm64/pi" "$PWD/$new" --old-name 1.4.9 --new-name 1.5.0 \
-            --old-extension "$PWD/.work/ext/$old_ext/package" --new-extension "$PWD/.work/ext/$new_ext/package"
+            --old-extension "$PWD/.work/ext/$old_ext/package" --new-extension "$PWD/.work/ext/$new_ext/package" \
+            ${SUITE_ONLY:+--only "$SUITE_ONLY"}
           cat results/summary.txt
       - name: Results
         if: always()
