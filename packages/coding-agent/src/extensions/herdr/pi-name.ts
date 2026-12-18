@@ -7,7 +7,8 @@
  * there, so a Windows build has to start from a file named `pi.exe`.
  *
  * The mode is this process's own: it is not passed on in the environment, so a `pi-bolt` started from a tool in the same
- * pane reports as itself unless it is given the option too.
+ * pane reports as itself unless it is given the option too, or an explicit `-e` path to Herdr's installed Pi integration
+ * file asks for it (main.ts maps that to the option and Pi-Bolt's built-in Herdr reporter).
  */
 
 import { existsSync } from "node:fs";

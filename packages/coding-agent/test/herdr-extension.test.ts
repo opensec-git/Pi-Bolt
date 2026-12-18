@@ -12,7 +12,7 @@ import {
 	RESUME_RETRY_MS,
 	resumeArgv,
 } from "../src/extensions/herdr/index.ts";
-import { isHerdrPiIntegration } from "../src/extensions/herdr/integration-file.ts";
+import { applyHerdrPiExtensionArgs, isHerdrPiIntegration } from "../src/extensions/herdr/integration-file.ts";
 import {
 	executableTransport,
 	type HerdrRequest,
@@ -1020,6 +1020,98 @@ describe("Herdr's own Pi integration file", () => {
 	test("Pi-Bolt leaves it out, and loads the rest", async () => {
 		const { dir, herdrFile, other } = extensionsDir();
 		expect(await loadedCommands("0.7.5 arm64 jit-off", [herdrFile, other], dir)).toEqual(["other"]);
+	});
+
+	test("Pi-Bolt skips the integration file with surrounding whitespace or a Unicode space", async () => {
+		const { dir, herdrFile, other } = extensionsDir();
+		const spacedDir = join(dir, "with space");
+		mkdirSync(spacedDir);
+		const spacedFile = join(spacedDir, "herdr-agent-state.ts");
+		writeFileSync(spacedFile, HERDR_PI_FILE);
+		const unicodeSpacePath = spacedFile.replace(" ", "\u00a0");
+		expect(await loadedCommands("0.7.5 arm64 jit-off", [` ${herdrFile} `, unicodeSpacePath, other], dir)).toEqual([
+			"other",
+		]);
+	});
+
+	// #425: Pi-Bolt's built-in Herdr reporter takes the place of the official integration file, also when an explicit -e
+	// path names it in a launch that passes --no-extensions.
+	test("an explicit integration path maps to Pi-Bolt's built-in Herdr extension and --herdr-pi", () => {
+		const { dir, herdrFile, other } = extensionsDir();
+		expect(applyHerdrPiExtensionArgs([herdrFile, other], dir, false)).toEqual({
+			extensions: ["builtin:herdr", other],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs([` ${herdrFile} `], dir, false)).toEqual({
+			extensions: ["builtin:herdr"],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs(["herdr-agent-state.ts"], dir, false)).toEqual({
+			extensions: ["builtin:herdr"],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs([other], dir, false)).toEqual({
+			extensions: [other],
+			herdrPi: false,
+		});
+		expect(applyHerdrPiExtensionArgs(undefined, dir, false)).toEqual({
+			extensions: undefined,
+			herdrPi: false,
+		});
+	});
+
+	test("--herdr-pi keeps the built-in Herdr extension in the explicit paths", () => {
+		const { dir, herdrFile, other } = extensionsDir();
+		expect(applyHerdrPiExtensionArgs(undefined, dir, true)).toEqual({
+			extensions: ["builtin:herdr"],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs([other], dir, true)).toEqual({
+			extensions: [other, "builtin:herdr"],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs(["builtin:herdr"], dir, true)).toEqual({
+			extensions: ["builtin:herdr"],
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs(undefined, dir, true, { loadBuiltinForOption: false })).toEqual({
+			extensions: undefined,
+			herdrPi: true,
+		});
+		expect(applyHerdrPiExtensionArgs([herdrFile], dir, true, { loadBuiltinForOption: false })).toEqual({
+			extensions: ["builtin:herdr"],
+			herdrPi: true,
+		});
+	});
+
+	test("Pi-Bolt with --no-extensions and an explicit integration path loads its built-in reporter", async () => {
+		const { dir, herdrFile, other } = extensionsDir();
+		vi.stubEnv("HERDR_ENV", "1");
+		vi.stubEnv("HERDR_PANE_ID", "p1");
+		vi.stubEnv("HERDR_SOCKET_PATH", join(dir, "herdr.sock"));
+		cleanups.push(() => {
+			vi.unstubAllEnvs();
+		});
+		(globalThis as { PIBOLT_BUILD?: string }).PIBOLT_BUILD = "0.7.5 arm64 jit-off";
+		vi.resetModules();
+		const { builtInExtensions } = await import("../src/extensions/index.ts");
+		const { DefaultResourceLoader } = await import("../src/core/resource-loader.ts");
+		const mapped = applyHerdrPiExtensionArgs([herdrFile, other], dir, false);
+		expect(mapped.herdrPi).toBe(true);
+		const loader = new DefaultResourceLoader({
+			cwd: dir,
+			agentDir: join(dir, "agent"),
+			noExtensions: true,
+			additionalExtensionPaths: mapped.extensions,
+			extensionFactories: builtInExtensions,
+		});
+		await loader.reload();
+		expect(loader.getExtensions().errors).toEqual([]);
+		const paths = loader.getExtensions().extensions.map((extension) => extension.path);
+		expect(paths).toHaveLength(2);
+		expect(paths).toContain("builtin:herdr");
+		expect(paths).toContain(other);
+		expect(paths).not.toContain(herdrFile);
 	});
 
 	test("only Pi-Bolt has the built-in Herdr extension, and only in a Herdr pane", async () => {

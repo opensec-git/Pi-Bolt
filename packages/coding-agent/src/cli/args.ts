@@ -61,7 +61,10 @@ export interface Args {
 	tuiMode?: TuiMode;
 	verbose?: boolean;
 	projectTrustOverride?: boolean;
-	/** Pi-Bolt, Herdr: report as Herdr's official Pi integration and re-exec under the name `pi` (herdr/pi-name.ts). */
+	/**
+	 * Pi-Bolt, Herdr: report as Herdr's official Pi integration and re-exec under the name `pi` (herdr/pi-name.ts).
+	 * Also turned on when an explicit `-e` path names Herdr's installed Pi integration file.
+	 */
 	herdrPi?: boolean;
 	messages: string[];
 	fileArgs: string[];
