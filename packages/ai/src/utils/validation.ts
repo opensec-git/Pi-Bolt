@@ -51,12 +51,46 @@ export function validateToolCall(tools: Tool[], toolCall: ToolCall): any {
  * @returns The validated (and potentially coerced) arguments
  * @throws Error with formatted message if validation fails
  */
+/**
+ * Clones plain JSON values (objects and arrays) while sharing immutable JS primitives (strings, numbers, booleans).
+ * Falls back to `structuredClone` for non-plain objects (Date, Uint8Array, Map, Set, etc.) so tools that mutate
+ * their arguments never mutate the tool call in the transcript, without copying multi-hundred-KB string payloads.
+ */
+function cloneToolArguments(value: unknown): unknown {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		const len = value.length;
+		const out = new Array<unknown>(len);
+		for (let i = 0; i < len; i++) {
+			out[i] = cloneToolArguments(value[i]);
+		}
+		return out;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) {
+		return structuredClone(value);
+	}
+	const src = value as Record<string, unknown>;
+	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	for (const key in src) {
+		if (Object.hasOwn(src, key)) {
+			const cloned = cloneToolArguments(src[key]);
+			if (key === "__proto__") {
+				Object.defineProperty(out, key, { value: cloned, enumerable: true, writable: true, configurable: true });
+			} else {
+				out[key] = cloned;
+			}
+		}
+	}
+	return out;
+}
+
 export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 	if (toolCall.argumentsError) {
 		throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
 	}
 	// A copy, so tools that modify their arguments never modify the tool call in the transcript.
-	const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
+	const result = getValidator(tool.parameters).parse(cloneToolArguments(toolCall.arguments));
 	if (result.ok) {
 		return result.value;
 	}

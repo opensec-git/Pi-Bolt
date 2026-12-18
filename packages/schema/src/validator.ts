@@ -20,10 +20,11 @@ export function compile<S extends JsonSchema>(
 	schema: S,
 	options: CompileOptions = NO_OPTIONS,
 ): Validator<Static<S>> | CoercingValidator<Static<S>> {
-	const check = compileCheck(schema, options);
+	const compiled = compiler(schema, options);
+	const check = compiled.root();
 	return options.coerce === true
-		? new CoercingValidator(schema, options, check)
-		: new Validator(schema, options, check);
+		? new CoercingValidator(schema, options, check, compiled)
+		: new Validator(schema, options, check, compiled);
 }
 
 const NO_OPTIONS: CompileOptions = Object.freeze({});
@@ -34,13 +35,22 @@ export class Validator<T = unknown> {
 	readonly check: (value: unknown) => value is T;
 	protected readonly schema: JsonSchema;
 	protected readonly options: CompileOptions;
+	protected compiled: Compiler | undefined;
 	private explainer: Explainer | undefined = undefined;
 
-	constructor(schema: JsonSchema, options: CompileOptions, check: Check) {
+	constructor(schema: JsonSchema, options: CompileOptions, check: Check, compiled?: Compiler) {
 		// A compiled check is exactly the test that a value has the schema's static type.
 		this.check = check as (value: unknown) => value is T;
 		this.schema = schema;
 		this.options = options;
+		this.compiled = compiled;
+	}
+
+	protected getCompiler(): Compiler {
+		if (!this.compiled) {
+			this.compiled = compiler(this.schema, this.options);
+		}
+		return this.compiled;
 	}
 
 	/**
@@ -49,7 +59,7 @@ export class Validator<T = unknown> {
 	 */
 	errors(value: unknown): ValidationError[] {
 		if (this.check(value)) return [];
-		this.explainer ??= new Explainer(compiler(this.schema, this.options), this.schema);
+		this.explainer ??= new Explainer(this.getCompiler(), this.schema);
 		return this.explainer.errors(value);
 	}
 
@@ -77,18 +87,15 @@ export class CoercingValidator<T = unknown> extends Validator<T> {
 	 * that cannot be coerced stay as they are. The rules are built on the first call.
 	 */
 	coerce(value: unknown): unknown {
-		this.coercer ??= new Coercer(compiler(this.schema, this.options), this.schema);
+		this.coercer ??= new Coercer(this.getCompiler(), this.schema);
 		return this.coercer.coerce(value);
 	}
 
 	/** Coerces `value`, then checks it: the coerced value when it is valid, else its errors. */
 	parse(value: unknown): ParseResult<T> {
+		if (this.check(value)) return { ok: true, value };
 		return this.validate(this.coerce(value));
 	}
-}
-
-function compileCheck(schema: JsonSchema, options: CompileOptions): Check {
-	return compiler(schema, options).root();
 }
 
 // Most schemas compile without tracking the dynamic scope; one with a bookended $dynamicRef compiles again with it.

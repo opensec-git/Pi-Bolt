@@ -1274,7 +1274,10 @@ class EarlyToolCalls {
 	private readonly decide: EarlyToolExecution;
 	private readonly signal: AbortSignal | undefined;
 	/** Streamed JSON arguments of calls whose arguments are not complete yet, by content index. */
-	private readonly streamedArguments = new Map<number, { json: string; endsWithBrace: boolean }>();
+	private readonly streamedArguments = new Map<
+		number,
+		{ json: string; depth: number; inString: boolean; escaped: boolean; startedObject: boolean }
+	>();
 	/** Calls with complete arguments, waiting for the calls before them to start, by content index. */
 	private readonly complete = new Map<number, AgentToolCall>();
 	/** Started calls by content index. */
@@ -1304,14 +1307,19 @@ class EarlyToolCalls {
 		const index = event.contentIndex;
 		if (event.type === "toolcall_end") {
 			this.streamedArguments.delete(index);
-			const toolCall: AgentToolCall = { ...event.toolCall, arguments: cloneJson(event.toolCall.arguments) };
 			const started = this.started.get(index);
 			if (started) {
 				// Started from its streamed arguments: keep it if the provider's final arguments are the same.
-				if (started.id === toolCall.id && started.argumentsJson === JSON.stringify(toolCall.arguments)) return;
+				if (
+					started.id === event.toolCall.id &&
+					started.argumentsJson === JSON.stringify(event.toolCall.arguments)
+				) {
+					return;
+				}
 				this.started.delete(index);
 				this.drop(started.id);
 			}
+			const toolCall: AgentToolCall = { ...event.toolCall, arguments: cloneJson(event.toolCall.arguments) };
 			this.complete.set(index, toolCall);
 			this.startReady(event.partial);
 			return;
@@ -1322,12 +1330,38 @@ class EarlyToolCalls {
 		let streamed = this.streamedArguments.get(index);
 		if (event.type === "toolcall_delta") {
 			if (streamed === undefined) {
-				streamed = { json: "", endsWithBrace: false };
+				streamed = { json: "", depth: 0, inString: false, escaped: false, startedObject: false };
 				this.streamedArguments.set(index, streamed);
 			}
-			streamed.json += event.delta;
-			const delta = event.delta.trimEnd();
-			if (delta) streamed.endsWithBrace = delta.endsWith("}");
+			const delta = event.delta;
+			streamed.json += delta;
+			let depth = streamed.depth;
+			let inString = streamed.inString;
+			let escaped = streamed.escaped;
+			let startedObject = streamed.startedObject;
+			for (let i = 0; i < delta.length; i++) {
+				const c = delta.charCodeAt(i);
+				if (inString) {
+					if (escaped) {
+						escaped = false;
+					} else if (c === 92) {
+						escaped = true;
+					} else if (c === 34) {
+						inString = false;
+					}
+				} else if (c === 34) {
+					inString = true;
+				} else if (c === 123) {
+					startedObject = true;
+					depth++;
+				} else if (c === 125) {
+					depth--;
+				}
+			}
+			streamed.depth = depth;
+			streamed.inString = inString;
+			streamed.escaped = escaped;
+			streamed.startedObject = startedObject;
 		}
 		if (!block.name) return;
 		if (!this.candidates.has(index)) {
@@ -1340,7 +1374,7 @@ class EarlyToolCalls {
 			this.candidates.add(index);
 		}
 		// A complete JSON object cannot be continued: these are the call's arguments, unless the provider changes them.
-		if (!streamed?.endsWithBrace || !block.id) return;
+		if (!streamed?.startedObject || streamed.depth !== 0 || streamed.inString || !block.id) return;
 		let args: unknown;
 		try {
 			args = JSON.parse(streamed.json);

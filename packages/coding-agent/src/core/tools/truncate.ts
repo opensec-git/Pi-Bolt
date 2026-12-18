@@ -82,15 +82,20 @@ function findNonAscii(content: string, from: number): number {
  * (most tool output) is copied as Latin-1: the runtime keeps such a string at one byte per character, and a copy made
  * through UTF-16 takes two for as long as the tool result lives (a 50 KB bash tail: 100 KB, for the rest of the session).
  */
-function copyString(text: string): string {
-	const encoding = NOT_LATIN1.test(text) ? "utf16le" : "latin1";
+function copyString(text: string, knownLatin1 = false): string {
+	const encoding = knownLatin1 || !NOT_LATIN1.test(text) ? "latin1" : "utf16le";
 	return Buffer.from(text, encoding).toString(encoding);
 }
 
 const NOT_LATIN1 = /[^\u0000-\u00ff]/;
 
-function isBlankLine(line: string): boolean {
-	return line.trim().length === 0;
+function isBlankRange(text: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 32 && c !== 0xa0 && c !== 0xfeff && (c < 0x2000 || c > 0x200a) && c !== 0x3000) return false;
+		if (c < 9 || (c > 13 && c < 32)) return false;
+	}
+	return true;
 }
 
 /**
@@ -225,15 +230,23 @@ export function truncateHeadView(content: string, options: TruncationOptions = {
  *
  * May return partial first line if the last line of original content exceeds byte limit.
  */
-export function truncateTail(content: string, options: TruncationOptions = {}): TruncationResult {
+export interface TruncateTailInternalOptions extends TruncationOptions {
+	/** Skip counting total lines across the entire input when caller overwrites `totalLines` (e.g. OutputAccumulator). */
+	skipTotalLines?: boolean;
+	/** Precomputed UTF-8 byte length of `content`, avoiding a redundant `Buffer.byteLength` scan. */
+	knownTotalBytes?: number;
+}
+
+export function truncateTail(content: string, options: TruncateTailInternalOptions = {}): TruncationResult {
 	const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
 	const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
 
-	const totalBytes = Buffer.byteLength(content, "utf-8");
-	const totalLines = countLines(content);
+	const totalBytes = options.knownTotalBytes ?? Number(Buffer.byteLength(content, "utf-8"));
+	const skipTotalLines = options.skipTotalLines === true && totalBytes > maxBytes;
+	const totalLines = skipTotalLines ? 0 : countLines(content);
 
 	// Check if no truncation needed
-	if (totalLines <= maxLines && totalBytes <= maxBytes) {
+	if (!skipTotalLines && totalLines <= maxLines && totalBytes <= maxBytes) {
 		return {
 			content,
 			truncated: false,
@@ -264,8 +277,9 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 	let truncatedBy: "lines" | "bytes" = "lines";
 
 	let end = contentEnd;
-	for (let i = totalLines - 1; i >= 0 && outputLines < maxLines; i--) {
-		const start = i === 0 ? 0 : content.lastIndexOf("\n", end - 1) + 1;
+	while (end >= 0 && outputLines < maxLines) {
+		const prevNewline = end === 0 ? -1 : content.lastIndexOf("\n", end - 1);
+		const start = prevNewline + 1;
 		const lineBytes =
 			(ascii ? end - start : Number(Buffer.byteLength(content.slice(start, end), "utf-8"))) +
 			(outputLines > 0 ? 1 : 0); // +1 for newline
@@ -275,23 +289,21 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 			// Edge case: if this line exceeds the limit and nothing or only blank lines come after it,
 			// take the end of the line (partial) so the output is not just the blank lines
 			const remainingBytes = maxBytes - outputBytesCount - (outputLines > 0 ? 1 : 0);
-			if (
-				outputLines === 0 ||
-				(keptOnlyBlankLines && remainingBytes > 0 && !isBlankLine(content.slice(start, end)))
-			) {
+			if (outputLines === 0 || (keptOnlyBlankLines && remainingBytes > 0 && !isBlankRange(content, start, end))) {
 				partialLine = truncateStringToBytesFromEnd(content.slice(start, end), remainingBytes);
 				partialLineFollowedBy = outputLines;
-				outputBytesCount += (outputLines > 0 ? 1 : 0) + Buffer.byteLength(partialLine, "utf-8");
+				outputBytesCount += (outputLines > 0 ? 1 : 0) + Number(Buffer.byteLength(partialLine, "utf-8"));
 				outputLines++;
 			}
 			break;
 		}
 
-		keptOnlyBlankLines &&= isBlankLine(content.slice(start, end));
+		if (keptOnlyBlankLines) keptOnlyBlankLines = isBlankRange(content, start, end);
 		outputLines++;
 		outputBytesCount += lineBytes;
 		outputStart = start;
-		end = start - 1;
+		if (prevNewline === -1) break;
+		end = prevNewline;
 	}
 
 	// If we exited due to line limit
@@ -299,13 +311,14 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 		truncatedBy = "lines";
 	}
 
+	const sliced = content.slice(outputStart, contentEnd);
 	return {
 		content:
 			partialLine === undefined
-				? copyString(content.slice(outputStart, contentEnd))
+				? copyString(sliced, ascii)
 				: partialLineFollowedBy === 0
 					? partialLine
-					: `${partialLine}\n${content.slice(outputStart, contentEnd)}`,
+					: `${partialLine}\n${sliced}`,
 		truncated: true,
 		truncatedBy,
 		totalLines,

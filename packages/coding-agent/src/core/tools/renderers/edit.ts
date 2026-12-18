@@ -62,6 +62,7 @@ class EditCallBox extends Box implements EditCallRenderComponent {
 
 	constructor() {
 		super(1, 1, (text: string) => text);
+		this.setBackgroundReported(true);
 	}
 }
 
@@ -222,7 +223,10 @@ function setEditPreview(
 export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const component = getEditCallRenderComponent(context.state, context.lastComponent);
-		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
+		const previewInput =
+			context.argsComplete || component.preview !== undefined
+				? getRenderablePreviewInput(args as RenderableEditArgs | undefined)
+				: null;
 		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
 
 		if (component.previewArgsKey !== argsKey) {

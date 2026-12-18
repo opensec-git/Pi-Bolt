@@ -36,6 +36,15 @@ function byteLength(text: string): number {
  * and open a temp file when the full output needs
  * to be preserved.
  */
+function hasNonWhitespaceText(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c > 32 && c !== 0xa0 && c !== 0xfeff && (c < 0x2000 || c > 0x200a) && c !== 0x3000) return true;
+		if (c < 9 || (c > 13 && c < 32)) return true;
+	}
+	return false;
+}
+
 export class OutputAccumulator {
 	private readonly maxLines: number;
 	private readonly maxBytes: number;
@@ -97,9 +106,14 @@ export class OutputAccumulator {
 	}
 
 	snapshot(options: { persistIfTruncated?: boolean } = {}): OutputSnapshot {
-		const tailTruncation = truncateTail(this.getRetainedText(), {
+		const retained = this.getRetainedText();
+		const knownTotalBytes =
+			!this.tailIsBytes && this.tailStartsAtLineBoundary && retained === this.tailText ? this.tailBytes : undefined;
+		const tailTruncation = truncateTail(retained, {
 			maxLines: this.maxLines,
 			maxBytes: this.maxBytes,
+			skipTotalLines: true,
+			knownTotalBytes,
 		});
 		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
 		const truncatedBy = truncated
@@ -329,7 +343,7 @@ export class OutputAccumulator {
 	 */
 	private getRetainedText(): string {
 		const clippedText = this.getSnapshotText();
-		if (clippedText.trim().length > 0) return clippedText;
+		if (hasNonWhitespaceText(clippedText)) return clippedText;
 		return this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 	}
 
