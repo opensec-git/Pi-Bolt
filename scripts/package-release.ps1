@@ -67,15 +67,17 @@ foreach ($dir in $(if ($RuntimeOnly) { @() } else { @($Out, $OutJit) })) {
 	if ($WithOpenSec -and -not $compiledIn) { Die "$dir has no plugins compiled in: rebuild it, or run without -WithOpenSec" }
 }
 if (-not $RuntimeOnly) {
-	$exe = Join-Path $Out 'pi.exe'
-	[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', '1')
-	# (What it says on stderr is what is looked for; Windows PowerShell makes each such line an error, which 'Stop' would end the
-	# script at.)
-	$ErrorActionPreference = 'Continue'
-	$check = (& $exe --version 2>&1 | Out-String)
-	$ErrorActionPreference = 'Stop'
-	[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', $null)
-	if ($check -notmatch 'image registered: true') { Die "$exe does not use its compiled code" }
+	foreach ($dir in @($Out, $OutJit)) {
+		$exe = Join-Path $dir 'pi.exe'
+		[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', '1')
+		# (What it says on stderr is what is looked for; Windows PowerShell makes each such line an error, which 'Stop' would end the
+		# script at.)
+		$ErrorActionPreference = 'Continue'
+		$check = (& $exe --version 2>&1 | Out-String)
+		$ErrorActionPreference = 'Stop'
+		[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', $null)
+		if ($check -notmatch 'image registered: true') { Die "$exe does not use its compiled code" }
+	}
 }
 
 $Dist = Join-Path $Root "dist\$Version"

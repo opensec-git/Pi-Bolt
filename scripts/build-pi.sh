@@ -84,6 +84,7 @@ VERSION="$(pi_version "$AGENT")"
 for package in "$(dirname "$AGENT")"/*/; do
 	[ -d "$package/src" ] && [ -d "$package/dist" ] || continue
 	built="$(find "$package/dist" -maxdepth 1 -name '*.js' -print -quit)"
+	[ -n "$built" ] || built="$(find "$package/dist" -name '*.js' -print -quit)"
 	[ -n "$built" ] || continue
 	stale="$(find "$package/src" -name '*.ts' ! -name '*.d.ts' -newer "$built" -print -quit)"
 	[ -z "$stale" ] || die "Pi's sources changed since it was built ($stale): build it again (scripts/prepare-pi.sh, or npm run build:offline in $(dirname "$(dirname "$AGENT")"))"
@@ -109,8 +110,16 @@ if [ -n "$FROM_INSTALLED" ]; then
 fi
 
 ENTRY=""
+CLEANUP_PATHS=()
+cleanup_build_temps() {
+	local p
+	for p in "${CLEANUP_PATHS[@]}"; do
+		[ -n "$p" ] && rm -rf "$p"
+	done
+}
+trap cleanup_build_temps EXIT
 if [ -n "$PLUGINS" ]; then
-	trap 'rm -rf "$AGENT/.pibolt-plugins"' EXIT
+	CLEANUP_PATHS+=("$AGENT/.pibolt-plugins")
 	ENTRY="$(stage_plugins "$AGENT" "$PLUGINS")"
 fi
 mapfile -t ENTRIES < <(pi_entries "$AGENT" "$ENTRY")
@@ -213,21 +222,15 @@ BUILD_ENV+=("BUN_JSC_useAOTLoopSplitting=${BUN_JSC_useAOTLoopSplitting:-1}")
 BUILD_ENV+=("BUN_JSC_aotLoopSplittingPolicy=${BUN_JSC_aotLoopSplittingPolicy:-5}")
 # Profile-guided hot-loop inline fast paths + compact cold loop splitting: inline polymorphic GetById/PutById and hot-loop fast
 # paths only in functions marked hot by bytecode.order, while keeping cold functions on policy 3. Probe the runtime first so
-# building against an older prebuilt runtime skips unknown JSC options cleanly.
+# building against an older prebuilt runtime (e.g. CI before a runtime release) skips unknown JSC options cleanly.
 if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
 	BUILD_ENV+=("BUN_JSC_useAOTInlineFastPathsInHotLoops=${BUN_JSC_useAOTInlineFastPathsInHotLoops:-1}")
 	BUILD_ENV+=("BUN_JSC_aotColdLoopSplittingPolicy=${BUN_JSC_aotColdLoopSplittingPolicy:-3}")
 fi
-if env BUN_JSC_useAOTHotFunctionInlining=1 "$BUN" -e "1" >/dev/null 2>&1; then
-	BUILD_ENV+=("BUN_JSC_useAOTHotFunctionInlining=${BUN_JSC_useAOTHotFunctionInlining:-1}")
-fi
-if [ "$JIT" = off ]; then
-	DEFAULT_MAX_16BIT_RX=""
-	[ "$PIBOLT_PLATFORM" = linux-x64 ] && DEFAULT_MAX_16BIT_RX=8192
-	MAX_16BIT_RX="${BUN_JSC_aotMax16BitRegExpCodeBytes:-$DEFAULT_MAX_16BIT_RX}"
-	if [ -n "$MAX_16BIT_RX" ] && [ "$MAX_16BIT_RX" != 0 ] && env "BUN_JSC_aotMax16BitRegExpCodeBytes=$MAX_16BIT_RX" "$BUN" -e "1" >/dev/null 2>&1; then
-		BUILD_ENV+=("BUN_JSC_aotMax16BitRegExpCodeBytes=$MAX_16BIT_RX")
-	fi
+# Optional cap on 16-bit Yarr RegExp machine-code blobs in JIT-off builds (default 0 = disabled; setting e.g. 8192 saves ~3.5 MiB
+# of binary size at the cost of falling back to the Yarr interpreter on large 16-bit subjects).
+if [ "$JIT" = off ] && [ -n "${BUN_JSC_aotMax16BitRegExpCodeBytes:-}" ]; then
+	BUILD_ENV+=("BUN_JSC_aotMax16BitRegExpCodeBytes=${BUN_JSC_aotMax16BitRegExpCodeBytes}")
 fi
 # The standard objects' own methods (Array.prototype.map, Math.floor, ...) are what they were when the realm was made: the
 # compiler then inlines them, callbacks and all (forEach, map, filter, reduce: 5-10x in loops). Code that overwrites one of
@@ -253,7 +256,7 @@ if ! (
 	# What `pi --version` and `pi update` know themselves by (packages/coding-agent/src/pi-bolt.ts).
 	env "${BUILD_ENV[@]}" "$BUN" "${BUILD_ARGS[@]}" \
 		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $CPU_VARIANT jit-$JIT${RUNTIME_STAMP:+ $RUNTIME_STAMP}\"" \
-		"${ENTRIES[@]}" --outfile "$OUT/pi" 2>&1 | tee "$BUILD_LOG" | grep -v "^AOT: " | tail -3
+		"${ENTRIES[@]}" --outfile "$OUT/pi" 2>&1 | tee "$BUILD_LOG" | { grep -v "^AOT: " || true; } | tail -3
 ); then
 	tail -n 12 "$BUILD_LOG" >&2
 	die "the build stopped (above: the end of what the compiler printed; all of it: $BUILD_LOG)"
@@ -285,8 +288,9 @@ if [ "$PIBOLT_OS" = darwin ]; then
 fi
 # Keep pi usable as a standalone executable. The npm launcher uses the optional
 # companion to overlap Linux executable reads with startup on a cold page cache.
-if [[ "$PIBOLT_PLATFORM" = linux-x64 && -z "$PLUGINS" ]]; then
+if [[ "$PIBOLT_OS" = linux && ( "$JIT" = off || "$PIBOLT_PLATFORM" = linux-x64 ) && -z "$PLUGINS" ]]; then
 	hot_dir="$(mktemp -d "${TEMP_DIR%/}/pibolt-pages.XXXXXX")"
+	CLEANUP_PATHS+=("$hot_dir")
 	if python3 "$PIBOLT_ROOT/scripts/lib/linux_hot_pages.py" "$OUT/pi" >"$hot_dir/linux-hot-pages.h" &&
 		"${CC:-cc}" -static -Os -s -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -I"$hot_dir" "$PIBOLT_ROOT/scripts/lib/linux-launcher.c" -o "$hot_dir/pi-start"; then
 		mv "$hot_dir/pi-start" "$OUT/pi-start"
@@ -300,6 +304,7 @@ log "done: $OUT/pi ($(du -h "$executable" | cut -f1), Pi $(tail -1 <<<"$check"))
 # The compile kit: what this build read and how it was compiled, for `pi-bolt compile` (packages/coding-agent/src/pi-bolt-compile.ts).
 if [ -n "$KIT" ]; then
 	record="$(mktemp "${TEMP_DIR%/}/pibolt-kit.XXXXXX")"
+	CLEANUP_PATHS+=("$record")
 	python3 -c 'import json, sys
 argv = sys.argv[2:]
 n = int(argv[0]); env = argv[1:1 + n]; argv = argv[1 + n:]

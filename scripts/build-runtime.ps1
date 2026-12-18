@@ -72,4 +72,32 @@ foreach ($extra in 'bun-profile.exe', 'bun-profile.pdb', 'bun.pdb') {
 	$from = Join-Path $BunSrc "$BuildDir\$extra"
 	if (Test-Path $from) { Copy-Item $from (Join-Path $Runtime $extra) -Force }
 }
+# Which engine it is (same hash as scripts/runtime-stamp.sh, read by scripts/build-pi.ps1 for `pi-bolt doctor`).
+$stampFile = Join-Path $Runtime 'RUNTIME_STAMP'
+$stampScript = @'
+import glob, hashlib, json, os, sys
+root = sys.argv[1]
+h = hashlib.sha256()
+with open(os.path.join(root, "sources.json"), "r", encoding="utf-8") as f:
+    s = json.load(f)
+h.update((json.dumps({"webkit": s["webkit"], "bun": s["bun"]}, sort_keys=True) + "\n").encode("utf-8"))
+files = [
+    os.path.join(root, "patches", "webkit.patch"),
+    os.path.join(root, "patches", "bun.patch"),
+    os.path.join(root, "scripts", "build-runtime.sh"),
+    os.path.join(root, "scripts", "build-runtime.ps1"),
+    *sorted(glob.glob(os.path.join(root, "scripts", "toolchain", "*.sh"))),
+    *sorted(glob.glob(os.path.join(root, "profiles", "runtime-*.hints"))),
+]
+for path in files:
+    with open(path, "rb") as f:
+        h.update(f.read())
+print(h.hexdigest()[:16])
+'@
+$stamp = (& py -3 -c $stampScript $Root 2>$null | Select-Object -First 1)
+if ($LASTEXITCODE -eq 0 -and $stamp -match '^[0-9a-f]{16}$') {
+	[IO.File]::WriteAllText($stampFile, "$stamp`n")
+} elseif (Test-Path $stampFile) {
+	Remove-Item $stampFile -Force
+}
 Log "runtime: $Runtime\bun.exe ($(& (Join-Path $Runtime 'bun.exe') --version))"
