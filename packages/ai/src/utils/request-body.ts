@@ -181,6 +181,11 @@ interface Conversation {
 	headBytes: Bytes;
 	tail: string;
 	tailBytes: Bytes;
+	/** Snapshot of non-`key` top-level body fields to skip re-stringifying unchanged headers/tools on every turn. */
+	bodyKey?: string;
+	bodyKeys?: string[];
+	bodySnapshots?: unknown[];
+	bodyRefs?: unknown[];
 	lastUse: number;
 	lastTimeMs: number;
 }
@@ -491,6 +496,51 @@ export function jsonBodyParts(
 	return jsonBodyPartsInternal(body, key, conversation, allowedToJSON, sent, true);
 }
 
+function matchesBodyHeader(state: Conversation, body: Record<string, unknown>, key: string): boolean {
+	if (
+		state.bodyKey !== key ||
+		state.bodyKeys === undefined ||
+		state.bodySnapshots === undefined ||
+		state.bodyRefs === undefined
+	) {
+		return false;
+	}
+	const keys = state.bodyKeys;
+	const snaps = state.bodySnapshots;
+	const refs = state.bodyRefs;
+	let i = 0;
+	for (const k in body) {
+		if (i >= keys.length || k !== keys[i]) return false;
+		if (k !== key) {
+			const val = body[k];
+			if (typeof val !== "object" || val === null) {
+				if (!Object.is(val, refs[i])) return false;
+			} else if (snaps[i] === UNCACHEABLE || !matches(snaps[i], val)) {
+				return false;
+			}
+		}
+		i++;
+	}
+	return i === keys.length;
+}
+
+function captureBodyHeader(state: Conversation, body: Record<string, unknown>, key: string): void {
+	const keys = Object.keys(body);
+	const snaps = new Array<unknown>(keys.length);
+	const refs = new Array<unknown>(keys.length);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i]!;
+		if (k === key) continue;
+		const val = body[k];
+		refs[i] = val;
+		snaps[i] = typeof val === "object" && val !== null ? snapshot(val) : val;
+	}
+	state.bodyKey = key;
+	state.bodyKeys = keys;
+	state.bodySnapshots = snaps;
+	state.bodyRefs = refs;
+}
+
 function jsonBodyPartsInternal(
 	body: Record<string, unknown>,
 	key: string,
@@ -503,15 +553,26 @@ function jsonBodyPartsInternal(
 	if (!Array.isArray(items) || !isPlainItems(items, allowedToJSON) || !isPlainRecord(body) || hasToJSON(body)) {
 		return undefined;
 	}
-	const text = JSON.stringify({ ...body, [key]: PLACEHOLDER });
-	const at = text.indexOf(PLACEHOLDER_JSON);
-	if (at < 0 || text.lastIndexOf(PLACEHOLDER_JSON) !== at) return undefined;
-	const head = `${text.slice(0, at)}[`;
-	const tail = `]${text.slice(at + PLACEHOLDER_JSON.length)}`;
-
 	const state = conversationFor(conversation);
-	const headBytes = head === state.head ? state.headBytes : utf8(head);
-	const tailBytes = tail === state.tail ? state.tailBytes : utf8(tail);
+	let head: string;
+	let tail: string;
+	let headBytes: Bytes;
+	let tailBytes: Bytes;
+	if (state.head.length > 0 && matchesBodyHeader(state, body, key)) {
+		head = state.head;
+		tail = state.tail;
+		headBytes = state.headBytes;
+		tailBytes = state.tailBytes;
+	} else {
+		const text = JSON.stringify({ ...body, [key]: PLACEHOLDER });
+		const at = text.indexOf(PLACEHOLDER_JSON);
+		if (at < 0 || text.lastIndexOf(PLACEHOLDER_JSON) !== at) return undefined;
+		head = `${text.slice(0, at)}[`;
+		tail = `]${text.slice(at + PLACEHOLDER_JSON.length)}`;
+		headBytes = head === state.head ? state.headBytes : utf8(head);
+		tailBytes = tail === state.tail ? state.tailBytes : utf8(tail);
+		captureBodyHeader(state, body, key);
+	}
 	const { items: previousItems, snapshots, bytes, parts, ends } = state;
 
 	// The items that have the bytes the previous request sent at the same places: a request almost always starts with

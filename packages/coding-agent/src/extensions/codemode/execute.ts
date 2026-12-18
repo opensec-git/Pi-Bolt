@@ -484,6 +484,33 @@ async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextC
 	return result.flat();
 }
 
+function countSplitLines(text: string): number {
+	let lines = 1;
+	for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+		lines++;
+	}
+	return lines;
+}
+
+const toolSampleCache = new WeakMap<AgentTool<any>, { guideline: readonly string[] | undefined; sample: string }>();
+
+function sameGuidelines(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function getCachedToolSample(tool: AgentTool<any>, guideline: readonly string[] | undefined): string {
+	const cached = toolSampleCache.get(tool);
+	if (cached && sameGuidelines(cached.guideline, guideline)) return cached.sample;
+	const sample = renderToolSample(toCodemodeDeclaration(tool, guideline));
+	toolSampleCache.set(tool, { guideline, sample });
+	return sample;
+}
+
 /**
  * Apply the token budget: when the combined text exceeds it, the text items become one
  * item that keeps the start and end of the text, and images follow it. The full text is written to
@@ -502,7 +529,7 @@ async function truncateOutput(
 	const removed = combined.length - headChars - tailChars;
 	const head = sliceHead(combined, headChars);
 	const tail = sliceTail(combined, tailChars);
-	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(removed / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
+	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${countSplitLines(combined)}\n\n${head}…${Math.ceil(removed / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
 	const spilled = await spillOutput(combined);
 	text +=
 		"path" in spilled
@@ -611,9 +638,7 @@ export async function executeCodemode(
 	const callable = ctx ? getCodemodeCallableTools(ctx.tools) : [];
 	// ALL_TOOLS entries carry the declaration.
 	const guidelines = options.getToolGuidelines?.();
-	const samples = new Map(
-		callable.map((tool) => [tool.name, renderToolSample(toCodemodeDeclaration(tool, guidelines?.get(tool.name)))]),
-	);
+	const samples = new Map(callable.map((tool) => [tool.name, getCachedToolSample(tool, guidelines?.get(tool.name))]));
 	const rows: NestedRows = {
 		start: (name, args) => {
 			const record: CodemodeNestedCall = { id: `${toolCallId}/?`, name, args: previewArgs(args), status: "running" };

@@ -817,12 +817,11 @@ export function getOsc8LinkAtColumn(line: string, column: number): string | unde
  * expanded to the fixed width used by layout so terminal tab stops cannot wrap
  * a logical line, while tabs inside terminal string sequences stay untouched.
  */
-const THAI_LAO_AM_REGEX = /[\u0e33\u0eb3]/;
 const THAI_LAO_AM_GLOBAL_REGEX = /[\u0e33\u0eb3]/g;
 
 export function normalizeTerminalOutput(str: string): string {
 	let normalized = str;
-	if (THAI_LAO_AM_REGEX.test(normalized)) {
+	if (normalized.includes("\u0e33") || normalized.includes("\u0eb3")) {
 		normalized = normalized.replace(THAI_LAO_AM_GLOBAL_REGEX, (char) =>
 			char === "\u0e33" ? "\u0e4d\u0e32" : "\u0ecd\u0eb2",
 		);
@@ -857,8 +856,6 @@ export function extractAnsiCode(str: string, pos: number): { code: string; lengt
 	return length > 0 ? { code: str.substring(pos, pos + length), length } : null;
 }
 
-const ASCII_WIDTH_SPECIAL = /[^\x20-\x7e]/g;
-
 /**
  * Width of a string made of printable ASCII, tabs, ANSI escape sequences and characters that are always a grapheme of
  * their own (Latin, punctuation, arrows, box drawing, block elements, kana, CJK), or -1 if it contains something that
@@ -867,16 +864,13 @@ const ASCII_WIDTH_SPECIAL = /[^\x20-\x7e]/g;
 function simpleVisibleWidth(str: string): number {
 	let width = 0;
 	let i = 0;
-	while (i < str.length) {
-		let code = str.charCodeAt(i);
+	const len = str.length;
+	while (i < len) {
+		const code = str.charCodeAt(i);
 		if (code >= 0x20 && code <= 0x7e) {
-			// Count the whole printable span before interpreting the next escape or Unicode character.
-			ASCII_WIDTH_SPECIAL.lastIndex = i + 1;
-			if (!ASCII_WIDTH_SPECIAL.test(str)) return width + str.length - i;
-			const end = ASCII_WIDTH_SPECIAL.lastIndex - 1;
-			width += end - i;
-			i = end;
-			code = str.charCodeAt(i);
+			width++;
+			i++;
+			continue;
 		}
 		if (code === 0x09) {
 			width += 3;
@@ -1290,11 +1284,14 @@ function updateTrackerFromText(text: string, tracker: AnsiCodeTracker): void {
 	}
 }
 
+const bgAnsiTracker = new AnsiCodeTracker();
+
 /** Return only the background color active at the end of an ANSI-styled string. */
 export function getActiveBackgroundAnsi(text: string): string {
-	const tracker = new AnsiCodeTracker();
-	updateTrackerFromText(text, tracker);
-	return tracker.getActiveBackgroundCode();
+	if (!text.includes("\x1b")) return "";
+	bgAnsiTracker.clear();
+	updateTrackerFromText(text, bgAnsiTracker);
+	return bgAnsiTracker.getActiveBackgroundCode();
 }
 
 /**
@@ -1665,6 +1662,8 @@ function scanPrintableAscii(text: string): number {
  * over code-free tokens that only look for codes. Undefined when a token is wider than the line, which the general path
  * breaks up.
  */
+const wrapScannedTracker = new AnsiCodeTracker();
+
 function wrapScannedLine(
 	line: string,
 	width: number,
@@ -1673,7 +1672,8 @@ function wrapScannedLine(
 ): string[] | undefined {
 	const offset = previous?.offset ?? 0;
 	const wrapped: string[] = [];
-	const tracker = new AnsiCodeTracker();
+	const tracker = wrapScannedTracker;
+	tracker.clear();
 	// (A tracker that has seen no codes has none to give.)
 	let tracked = false;
 	let currentLine = "";
@@ -1736,7 +1736,7 @@ function wrapScannedLine(
 	}
 
 	if (currentLine) {
-		wrapped.push(currentLine);
+		wrapped.push(currentLine.trimEnd());
 	}
 
 	if (checkpoint) {
@@ -1750,7 +1750,7 @@ function wrapScannedLine(
 					}
 				: previous;
 	}
-	return wrapped.length > 0 ? wrapped.map((wrappedLine) => wrappedLine.trimEnd()) : [""];
+	return wrapped.length > 0 ? wrapped : [""];
 }
 
 /** A plain ASCII output row is one contiguous slice, including any indentation.

@@ -272,13 +272,13 @@ export class FileSettingsStorage implements SettingsStorage {
 
 	read(scope: SettingsScope): string | undefined {
 		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
-		const stats = statSync(path, { throwIfNoEntry: false });
+		const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
 		if (!stats) {
 			delete this.reads[scope];
 			if (lastSettingsFileRead[scope]?.path === path) delete lastSettingsFileRead[scope];
 			return undefined;
 		}
-		const revision = `${stats.mtimeMs}:${stats.size}:${stats.ino}`;
+		const revision = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
 		const local = this.reads[scope];
 		if (local?.revision === revision) return local.content;
 		const shared = lastSettingsFileRead[scope];

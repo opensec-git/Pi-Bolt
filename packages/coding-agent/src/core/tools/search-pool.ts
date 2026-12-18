@@ -36,7 +36,7 @@ const IN_FLIGHT_PER_WORKER = 2;
 const IDLE_MS = 15_000;
 
 /** Jobs that can be cancelled at once (searches running side by side): a job's slot is `job % CANCEL_SLOTS`. */
-const CANCEL_SLOTS = 64;
+const CANCEL_SLOTS = 512;
 
 /** What a job's chunks have in common. */
 export type ChunkTemplate = Omit<ChunkRequest, "job" | "chunk" | "files" | "limit">;
@@ -61,7 +61,7 @@ export class SearchPool {
 	readonly size: number;
 	private readonly slots: Slot[] = [];
 	private readonly cancelled = new Int32Array(new SharedArrayBuffer(4 * CANCEL_SLOTS));
-	private readonly pending = new Map<string, PendingChunk>();
+	private readonly pending = new Map<number, PendingChunk>();
 	private nextJob = 1;
 	private running = 0;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -147,6 +147,7 @@ export class SearchPool {
 		clearTimeout(this.idleTimer);
 		const results: (Promise<ChunkResult> | undefined)[] = [];
 		let sent = 0;
+		let finished = false;
 		try {
 			for (let next = 0; next < chunks; next++) {
 				for (
@@ -161,13 +162,17 @@ export class SearchPool {
 						files: files.slice(sent * CHUNK_FILES, (sent + 1) * CHUNK_FILES),
 						limit: remaining(),
 					};
-					results[sent] = this.send(request).catch(() => inProcess(request));
+					results[sent] = this.send(request).catch((err) => {
+						if (finished || signal?.aborted) throw err;
+						return inProcess(request);
+					});
 				}
 				const result = await unlessAborted(results[next] as Promise<ChunkResult>, signal);
 				results[next] = undefined;
 				yield result;
 			}
 		} finally {
+			finished = true;
 			Atomics.store(this.cancelled, job % CANCEL_SLOTS, job);
 			this.running--;
 			if (this.running === 0) {
@@ -196,14 +201,15 @@ export class SearchPool {
 			if (other.inFlight < slot.inFlight) slot = other;
 		}
 		slot.inFlight++;
+		const key = request.job * 1_048_576 + request.chunk;
 		return new Promise((resolve, reject) => {
-			this.pending.set(`${request.job}:${request.chunk}`, { slot, resolve, reject });
+			this.pending.set(key, { slot, resolve, reject });
 			slot.worker.postMessage(request);
 		});
 	}
 
 	private settle(slot: Slot, result: ChunkResult): void {
-		const key = `${result.job}:${result.chunk}`;
+		const key = result.job * 1_048_576 + result.chunk;
 		const chunk = this.pending.get(key);
 		if (!chunk) return;
 		this.pending.delete(key);

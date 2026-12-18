@@ -65,6 +65,27 @@ export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 	return [...tools.values()];
 }
 
+/** Replay system message section patches without scanning tools or content. */
+export function getCurrentSystemSections(messages: TranscriptMessages): Record<string, string> {
+	let sections: Record<string, string> | undefined;
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i];
+		if (!isSystemMessage(message) || !message.sections) continue;
+		const patch = message.sections;
+		for (const name in patch) {
+			if (!Object.hasOwn(patch, name)) continue;
+			const value = patch[name];
+			if (value === null) {
+				if (sections) delete sections[name];
+			} else if (value !== undefined) {
+				if (!sections) sections = {};
+				sections[name] = value;
+			}
+		}
+	}
+	return sections ?? {};
+}
+
 /**
  * Replay every system message into one leading system message holding the current
  * prompt and tools. Later `content` is appended to the base prompt, `sections` are

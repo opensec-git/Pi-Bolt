@@ -235,6 +235,15 @@ export interface TruncateTailInternalOptions extends TruncationOptions {
 	skipTotalLines?: boolean;
 	/** Precomputed UTF-8 byte length of `content`, avoiding a redundant `Buffer.byteLength` scan. */
 	knownTotalBytes?: number;
+	/** Precomputed line count of `content`, avoiding a redundant `countLines` scan. */
+	knownTotalLines?: number;
+}
+
+function hasNonAsciiRange(text: string, start: number, end: number): boolean {
+	for (let i = start; i < end; i++) {
+		if (text.charCodeAt(i) >= 0x80) return true;
+	}
+	return false;
 }
 
 export function truncateTail(content: string, options: TruncateTailInternalOptions = {}): TruncationResult {
@@ -243,7 +252,7 @@ export function truncateTail(content: string, options: TruncateTailInternalOptio
 
 	const totalBytes = options.knownTotalBytes ?? Number(Buffer.byteLength(content, "utf-8"));
 	const skipTotalLines = options.skipTotalLines === true && totalBytes > maxBytes;
-	const totalLines = skipTotalLines ? 0 : countLines(content);
+	const totalLines = options.knownTotalLines ?? (skipTotalLines ? 0 : countLines(content));
 
 	// Check if no truncation needed
 	if (!skipTotalLines && totalLines <= maxLines && totalBytes <= maxBytes) {
@@ -266,6 +275,7 @@ export function truncateTail(content: string, options: TruncateTailInternalOptio
 	// that "\n", which is cut once instead of slicing every line and joining them again.
 	const ascii = totalBytes === content.length;
 	const contentEnd = content.endsWith("\n") ? content.length - 1 : content.length;
+	const firstNonAscii = ascii ? contentEnd : findNonAscii(content, 0);
 	let outputLines = 0;
 	let outputBytesCount = 0;
 	let outputStart = contentEnd;
@@ -280,8 +290,9 @@ export function truncateTail(content: string, options: TruncateTailInternalOptio
 	while (end >= 0 && outputLines < maxLines) {
 		const prevNewline = end === 0 ? -1 : content.lastIndexOf("\n", end - 1);
 		const start = prevNewline + 1;
+		const lineAscii = end <= firstNonAscii || !hasNonAsciiRange(content, start, end);
 		const lineBytes =
-			(ascii ? end - start : Number(Buffer.byteLength(content.slice(start, end), "utf-8"))) +
+			(lineAscii ? end - start : Number(Buffer.byteLength(content.slice(start, end), "utf-8"))) +
 			(outputLines > 0 ? 1 : 0); // +1 for newline
 
 		if (outputBytesCount + lineBytes > maxBytes) {

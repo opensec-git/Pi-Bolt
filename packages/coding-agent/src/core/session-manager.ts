@@ -1511,6 +1511,21 @@ async function listSessionsFromDir(
 
 /** How long a session file stays open for appends after the last one. */
 const APPEND_FILE_IDLE_MS = 1000;
+/** Max concurrently open session append handles across all sessions (prevents FD exhaustion at 50-100+ subagents). */
+const MAX_OPEN_APPEND_FILES = process.platform === "linux" ? 256 : 16;
+/** Shared idle-reaper interval; keeps idle close well under 1.3 s with 1 timer instead of N. */
+const APPEND_FILE_REAP_INTERVAL_MS = 250;
+
+const knownSessionDirs = new Set<string>();
+function ensureSessionDir(dir: string): void {
+	if (knownSessionDirs.has(dir)) return;
+	mkdirSync(dir, { recursive: true, mode: SESSION_DIR_MODE });
+	if (knownSessionDirs.size >= 64) {
+		const oldest = knownSessionDirs.values().next().value;
+		if (oldest !== undefined) knownSessionDirs.delete(oldest);
+	}
+	knownSessionDirs.add(dir);
+}
 
 /**
  * Ends a line that an earlier write left unfinished (a full disk, a process killed mid-append), so the next entry
@@ -1527,6 +1542,18 @@ function endPartialLine(fd: number, size: number): void {
  * already written is cut off again, so the file holds no entry that the session rolled back (_appendEntry()).
  */
 function writeWholeLine(fd: number, line: string): void {
+	if (line.length > 256) {
+		const bytes = Buffer.from(line);
+		let written = writeSync(fd, bytes, 0, bytes.length);
+		if (written === bytes.length) return;
+		try {
+			while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
+		} catch (error) {
+			cutPartialLine(fd, bytes.subarray(0, written));
+			throw error;
+		}
+		return;
+	}
 	let written = writeSync(fd, line);
 	const length = Buffer.byteLength(line);
 	if (written === length) return;
@@ -1567,16 +1594,41 @@ function cutPartialLine(fd: number, part: Buffer): void {
  * opened (also after a failed append), a line left unfinished at its end is ended first, so entries never fuse.
  */
 class SessionAppendFile {
+	private static readonly openFiles = new Set<SessionAppendFile>();
+	private static reaperTimer: ReturnType<typeof setInterval> | undefined;
+
 	private readonly path: string;
 	private readonly fd: number;
 	private readonly dev: number;
 	private readonly ino: number;
 	private lastAppend = 0;
-	private timer: ReturnType<typeof setTimeout> | undefined;
 	private closed = false;
+
+	private static ensureReaper(): void {
+		if (SessionAppendFile.reaperTimer !== undefined) return;
+		SessionAppendFile.reaperTimer = setInterval(() => {
+			const now = performance.now();
+			for (const file of SessionAppendFile.openFiles) {
+				if (now - file.lastAppend >= APPEND_FILE_IDLE_MS) file.close();
+			}
+		}, APPEND_FILE_REAP_INTERVAL_MS);
+		SessionAppendFile.reaperTimer.unref();
+	}
+
+	private static stopReaperIfEmpty(): void {
+		if (SessionAppendFile.openFiles.size === 0 && SessionAppendFile.reaperTimer !== undefined) {
+			clearInterval(SessionAppendFile.reaperTimer);
+			SessionAppendFile.reaperTimer = undefined;
+		}
+	}
 
 	constructor(path: string) {
 		this.path = path;
+		while (SessionAppendFile.openFiles.size >= MAX_OPEN_APPEND_FILES) {
+			const oldest = SessionAppendFile.openFiles.values().next().value;
+			if (!oldest) break;
+			oldest.close();
+		}
 		this.fd = openSync(path, "a+", SESSION_FILE_MODE);
 		try {
 			const stats = fstatSync(this.fd);
@@ -1588,6 +1640,9 @@ class SessionAppendFile {
 			closeSync(this.fd);
 			throw error;
 		}
+		this.lastAppend = performance.now();
+		SessionAppendFile.openFiles.add(this);
+		SessionAppendFile.ensureReaper();
 	}
 
 	/** Whether `path` still names this open file. */
@@ -1600,29 +1655,21 @@ class SessionAppendFile {
 	append(line: string): void {
 		writeWholeLine(this.fd, line);
 		this.lastAppend = performance.now();
-		if (!this.timer) this.scheduleClose(APPEND_FILE_IDLE_MS);
+		// Refresh LRU position so active sessions stay open under heavy concurrency.
+		SessionAppendFile.openFiles.delete(this);
+		SessionAppendFile.openFiles.add(this);
 	}
 
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
-		if (this.timer) clearTimeout(this.timer);
-		this.timer = undefined;
+		SessionAppendFile.openFiles.delete(this);
+		SessionAppendFile.stopReaperIfEmpty();
 		try {
 			closeSync(this.fd);
 		} catch {
 			// Nothing is buffered: every append was written before it returned.
 		}
-	}
-
-	private scheduleClose(delay: number): void {
-		this.timer = setTimeout(() => {
-			this.timer = undefined;
-			const idle = performance.now() - this.lastAppend;
-			if (idle >= APPEND_FILE_IDLE_MS) this.close();
-			else this.scheduleClose(APPEND_FILE_IDLE_MS - idle);
-		}, delay);
-		this.timer.unref();
 	}
 }
 
@@ -1907,8 +1954,20 @@ export class SessionManager {
 
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
-			mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
-			const fd = openSessionFile(this.sessionFile, "wx");
+			const dir = dirname(this.sessionFile);
+			ensureSessionDir(dir);
+			let fd: number;
+			try {
+				fd = openSessionFile(this.sessionFile, "wx");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+					knownSessionDirs.delete(dir);
+					ensureSessionDir(dir);
+					fd = openSessionFile(this.sessionFile, "wx");
+				} else {
+					throw error;
+				}
+			}
 			try {
 				writeSessionEntries(fd, this.fileEntries);
 			} finally {

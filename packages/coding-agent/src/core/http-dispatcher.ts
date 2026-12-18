@@ -107,31 +107,108 @@ function idleTimeoutError(timeoutMs: number): DOMException {
 }
 
 /**
+ * Shared idle-timeout sweep for long body timeouts (>= 2 s), avoiding per-chunk setTimeout/clearTimeout
+ * churn when 50-100 streaming subagents read thousands of SSE chunks per second.
+ */
+interface ActiveBodyRead {
+	deadline: number;
+	onTimeout: () => void;
+}
+const activeBodyReads = new Set<ActiveBodyRead>();
+let bodyReadSweepTimer: ReturnType<typeof setInterval> | undefined;
+const BODY_READ_SWEEP_MS = 500;
+const SHARED_SWEEP_MIN_TIMEOUT_MS = 2_000;
+
+function registerBodyRead(entry: ActiveBodyRead): void {
+	activeBodyReads.add(entry);
+	if (bodyReadSweepTimer === undefined) {
+		bodyReadSweepTimer = setInterval(() => {
+			const now = performance.now();
+			for (const item of activeBodyReads) {
+				if (now >= item.deadline) {
+					activeBodyReads.delete(item);
+					item.onTimeout();
+				}
+			}
+			if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
+				clearInterval(bodyReadSweepTimer);
+				bodyReadSweepTimer = undefined;
+			}
+		}, BODY_READ_SWEEP_MS);
+		bodyReadSweepTimer.unref?.();
+	}
+}
+
+function unregisterBodyRead(entry: ActiveBodyRead): void {
+	activeBodyReads.delete(entry);
+	if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
+		clearInterval(bodyReadSweepTimer);
+		bodyReadSweepTimer = undefined;
+	}
+}
+
+/**
  * Body of `response` that fails with a TimeoutError, and aborts the request through `controller`, when a read waits
  * longer than `timeoutMs` for the server. Time the consumer spends between reads does not count.
  */
 function withBodyIdleTimeout(response: Response, controller: AbortController, timeoutMs: number): Response {
 	const reader = (response.body as ReadableStream<Uint8Array>).getReader();
 	let timedOut: DOMException | undefined;
+	const useSharedSweep = timeoutMs >= SHARED_SWEEP_MIN_TIMEOUT_MS;
+	const sharedEntry: ActiveBodyRead | undefined = useSharedSweep
+		? {
+				deadline: Number.POSITIVE_INFINITY,
+				onTimeout: () => {
+					timedOut = idleTimeoutError(timeoutMs);
+					controller.abort(timedOut);
+				},
+			}
+		: undefined;
+	let sharedRegistered = false;
+	const cleanupShared = () => {
+		if (sharedEntry !== undefined && sharedRegistered) {
+			sharedRegistered = false;
+			unregisterBodyRead(sharedEntry);
+		}
+	};
 	const body = new ReadableStream<Uint8Array>({
 		async pull(streamController) {
-			const timer = setTimeout(() => {
-				timedOut = idleTimeoutError(timeoutMs);
-				controller.abort(timedOut);
-			}, timeoutMs);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			if (sharedEntry !== undefined) {
+				sharedEntry.deadline = performance.now() + timeoutMs;
+				if (!sharedRegistered) {
+					sharedRegistered = true;
+					registerBodyRead(sharedEntry);
+				}
+			} else {
+				timer = setTimeout(() => {
+					timedOut = idleTimeoutError(timeoutMs);
+					controller.abort(timedOut);
+				}, timeoutMs);
+			}
 			let result: Awaited<ReturnType<typeof reader.read>>;
 			try {
 				result = await reader.read();
 			} catch (error) {
+				cleanupShared();
 				throw timedOut ?? error;
 			} finally {
-				clearTimeout(timer);
+				if (sharedEntry !== undefined) sharedEntry.deadline = Number.POSITIVE_INFINITY;
+				else clearTimeout(timer);
 			}
-			if (timedOut) throw timedOut;
-			if (result.done) streamController.close();
-			else streamController.enqueue(result.value);
+			if (timedOut) {
+				cleanupShared();
+				throw timedOut;
+			}
+			if (result.done) {
+				cleanupShared();
+				streamController.close();
+			} else {
+				streamController.enqueue(result.value);
+			}
 		},
 		cancel(reason) {
+			cleanupShared();
 			return reader.cancel(reason);
 		},
 	});
@@ -191,7 +268,22 @@ export function createBunIdleTimeoutFetch(
 }
 
 /** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
-const CONNECTION_CLOSED_CODES: ReadonlySet<unknown> = new Set(["ECONNRESET", "EPIPE"]);
+const CONNECTION_CLOSED_CODES: ReadonlySet<unknown> = new Set([
+	"ECONNRESET",
+	"EPIPE",
+	"ECONNABORTED",
+	"ConnectionClosed",
+]);
+
+function extractErrorCode(error: unknown): unknown {
+	if (typeof error !== "object" || error === null) return undefined;
+	const rec = error as { code?: unknown; cause?: unknown };
+	if (rec.code !== undefined) return rec.code;
+	if (typeof rec.cause === "object" && rec.cause !== null) {
+		return (rec.cause as { code?: unknown }).code;
+	}
+	return undefined;
+}
 
 /** `scheme://host:port` of a request: the connections Bun keeps for reuse are per origin. */
 function originOf(input: Parameters<typeof globalThis.fetch>[0]): string {
@@ -231,15 +323,26 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	): Promise<Response> => {
 		const origin = originOf(input);
 		const mayReuse = answered.has(origin);
-		try {
-			const response = await bunFetch(input, init);
-			if (!mayReuse) answered.add(origin);
-			return response;
-		} catch (error) {
-			const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-			const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-			if (!mayReuse || !CONNECTION_CLOSED_CODES.has(code) || signal?.aborted || !canResend(input, init)) throw error;
-			return bunFetch(input, init);
+		let retries = 0;
+		for (;;) {
+			try {
+				const response = await bunFetch(input, init);
+				if (!mayReuse) answered.add(origin);
+				return response;
+			} catch (error) {
+				const code = extractErrorCode(error);
+				const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+				if (
+					retries >= 2 ||
+					!mayReuse ||
+					!CONNECTION_CLOSED_CODES.has(code) ||
+					signal?.aborted ||
+					!canResend(input, init)
+				) {
+					throw error;
+				}
+				retries++;
+			}
 		}
 	};
 	// The request body reaches `bunFetch` unchanged (see createBunIdleTimeoutFetch).

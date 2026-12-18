@@ -105,6 +105,7 @@ import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { IDLE_GC_DELAY_MS, IdleCollector, processHeapBytes, runtimeFullCollection } from "../../core/idle-gc.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
+import { liveSessions } from "../../core/live-sessions.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import type { ViewChannel } from "../../core/mobile-ui/host.ts";
 import {
@@ -953,7 +954,10 @@ export class InteractiveMode {
 			? new IdleCollector({
 					collect,
 					heapBytes: processHeapBytes,
-					isBusy: () => this.session.isStreaming || this.session.isCompacting,
+					isBusy: () =>
+						this.session.isStreaming ||
+						this.session.isCompacting ||
+						liveSessions().some((s) => s.isStreaming || s.isCompacting),
 					watchActivity: (onActivity) =>
 						this.ui.addInputListener(() => {
 							onActivity();

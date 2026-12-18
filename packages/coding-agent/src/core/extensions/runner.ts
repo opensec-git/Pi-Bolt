@@ -1191,10 +1191,9 @@ export class ExtensionRunner {
 
 	/** Whether an extension other than those loaded from `extensionPaths` handles `eventType`. */
 	hasHandlersOutside(eventType: string, extensionPaths: ReadonlySet<string>): boolean {
-		for (const ext of this.extensions) {
-			if (extensionPaths.has(ext.path)) continue;
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
+		const cached = this.getCachedHandlers(eventType);
+		for (let i = 0; i < cached.length; i++) {
+			if (!extensionPaths.has(cached[i]!.ext.path)) {
 				return true;
 			}
 		}
@@ -1414,37 +1413,68 @@ export class ExtensionRunner {
 		return Object.create(this.getSharedContext()) as ExtensionContext;
 	}
 
-	/**
-	 * Create the context for executing the tool call `toolCallId`: the extension context plus
-	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
-	 */
-	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
+	private sharedToolContextProto: ExtensionToolContext | undefined;
+
+	private getSharedToolContextProto(): ExtensionToolContext {
+		if (this.sharedToolContextProto) return this.sharedToolContextProto;
 		const runner = this;
-		// createContext() returns a fresh object, so adding properties does not affect other contexts.
-		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
+		const proto = Object.create(this.getSharedContext()) as ExtensionToolContext & {
+			_toolCallId: string;
+			_toolSignal: AbortSignal | undefined;
+		};
+		Object.defineProperties(proto, {
 			tools: {
 				get() {
 					runner.assertActive();
 					return runner.getCallableToolsFn();
 				},
+				enumerable: false,
+				configurable: true,
 			},
 			executeTool: {
-				value: async (name: string, args: unknown, options: ExecuteToolOptions = {}) => {
+				value: function (
+					this: { _toolCallId: string; _toolSignal: AbortSignal | undefined },
+					name: string,
+					args: unknown,
+					options: ExecuteToolOptions = {},
+				) {
 					runner.assertActive();
 					if (!runner.executeToolFn) {
-						return {
-							toolCall: { type: "toolCall", id: `${toolCallId}/0`, name, arguments: {} },
+						return Promise.resolve({
+							toolCall: { type: "toolCall", id: `${this._toolCallId}/0`, name, arguments: {} },
 							result: {
 								content: [{ type: "text", text: "Nested tool calls are not available in this context" }],
 								details: {},
 							},
 							isError: true,
-						};
+						});
 					}
-					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: options.signal ?? signal });
+					return runner.executeToolFn(this._toolCallId, name, args, {
+						...options,
+						signal: options.signal ?? this._toolSignal,
+					});
 				},
+				enumerable: false,
+				configurable: true,
+				writable: true,
 			},
 		});
+		this.sharedToolContextProto = proto;
+		return proto;
+	}
+
+	/**
+	 * Create the context for executing the tool call `toolCallId`: the extension context plus
+	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
+	 */
+	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
+		const ctx = Object.create(this.getSharedToolContextProto()) as ExtensionToolContext & {
+			_toolCallId: string;
+			_toolSignal: AbortSignal | undefined;
+		};
+		ctx._toolCallId = toolCallId;
+		ctx._toolSignal = signal;
+		return ctx;
 	}
 
 	createCommandContext(): ExtensionCommandContext {
@@ -1792,16 +1822,21 @@ export class ExtensionRunner {
 		};
 	}
 
-	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
+	emitToolCall(event: ToolCallEvent): ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined> {
+		const groups = this.getCachedHandlers("tool_call");
+		if (groups.length === 0) return undefined;
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
 
-		for (const { handlers } of this.handlersOf("tool_call")) {
-			for (const handler of handlers) {
-				const handlerResult = await handler(event, ctx);
-
-				if (handlerResult) {
-					result = handlerResult as ToolCallEventResult;
+		for (let gi = 0; gi < groups.length; gi++) {
+			const handlers = groups[gi]!.handlers;
+			for (let hi = 0; hi < handlers.length; hi++) {
+				const raw = handlers[hi]!(event, ctx);
+				if (raw !== undefined && typeof (raw as PromiseLike<unknown>)?.then === "function") {
+					return this.finishEmitToolCallAsync(raw as Promise<unknown>, groups, gi, hi + 1, event, ctx, result);
+				}
+				if (raw) {
+					result = raw as ToolCallEventResult;
 					if (result.block) {
 						return result;
 					}
@@ -1809,6 +1844,34 @@ export class ExtensionRunner {
 			}
 		}
 
+		return result;
+	}
+
+	private async finishEmitToolCallAsync(
+		pending: Promise<unknown>,
+		groups: readonly { ext: Extension; handlers: ((...args: any[]) => any)[] }[],
+		groupIndex: number,
+		handlerIndex: number,
+		event: ToolCallEvent,
+		ctx: ExtensionContext,
+		initialResult: ToolCallEventResult | undefined,
+	): Promise<ToolCallEventResult | undefined> {
+		let result = initialResult;
+		const first = await pending;
+		if (first) {
+			result = first as ToolCallEventResult;
+			if (result.block) return result;
+		}
+		for (let gi = groupIndex; gi < groups.length; gi++) {
+			const handlers = groups[gi]!.handlers;
+			for (let hi = gi === groupIndex ? handlerIndex : 0; hi < handlers.length; hi++) {
+				const handlerResult = await handlers[hi]!(event, ctx);
+				if (handlerResult) {
+					result = handlerResult as ToolCallEventResult;
+					if (result.block) return result;
+				}
+			}
+		}
 		return result;
 	}
 

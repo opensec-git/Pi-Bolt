@@ -417,7 +417,9 @@ interface ScrollbarRowCache {
 	column: number;
 	totalWidth: number;
 	preserveBg: boolean;
-	rows: Map<number, { src: string; rep: string; out: string }>;
+	srcs: Array<string | undefined>;
+	reps: Array<string | undefined>;
+	outs: Array<string | undefined>;
 }
 const scrollbarCacheByView = new WeakMap<object, ScrollbarRowCache>();
 
@@ -441,21 +443,19 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 		cache.totalWidth !== totalWidth ||
 		cache.preserveBg !== preserveBg
 	) {
-		cache = { column: geometry.column, totalWidth, preserveBg, rows: new Map() };
+		cache = { column: geometry.column, totalWidth, preserveBg, srcs: [], reps: [], outs: [] };
 		scrollbarCacheByView.set(box.scrollView, cache);
 	}
-	const cachedRows = cache.rows;
-	const nextRows = new Map<number, { src: string; rep: string; out: string }>();
+	const { srcs, reps, outs } = cache;
 
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
 		if (row < clipTop || row >= clipBottom) continue;
 		const src = screen[row] ?? "";
 		const replacement = row >= geometry.thumbTop && row < thumbEnd ? thumbGlyph : trackGlyph;
-		const prev = cachedRows.get(row);
 		let out: string;
-		if (prev !== undefined && prev.src === src && prev.rep === replacement) {
-			out = prev.out;
+		if (srcs[row] === src && reps[row] === replacement) {
+			out = outs[row]!;
 		} else {
 			out = replaceScrollbarCell(
 				src,
@@ -466,11 +466,17 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 				atRightEdge,
 				emptyPrefix,
 			);
+			srcs[row] = src;
+			reps[row] = replacement;
+			outs[row] = out;
 		}
 		screen[row] = out;
-		nextRows.set(row, { src, rep: replacement, out });
 	}
-	cache.rows = nextRows;
+	if (srcs.length > screen.length) {
+		srcs.length = screen.length;
+		reps.length = screen.length;
+		outs.length = screen.length;
+	}
 }
 
 function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {

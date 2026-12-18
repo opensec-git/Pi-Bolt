@@ -79,6 +79,8 @@ export class ToolExecutionComponent extends Container {
 	private readonly emptyLines: string[] = [];
 	private callComponent?: Component;
 	private resultComponent?: Component;
+	private callRegion?: { child: Component; region: MouseRegion };
+	private resultRegion?: { child: Component; region: MouseRegion };
 	private rendererState: any = {};
 	/** Only image-bearing rows retain image children and the inputs needed to reuse their converted PNG data. */
 	private images?: Array<{ component: Image; spacer: Spacer; data: string; mimeType: string; widthCells: number }>;
@@ -409,6 +411,24 @@ export class ToolExecutionComponent extends Container {
 		return new Text(formatTextPreview(output, theme, this.expanded ? undefined : FALLBACK_PREVIEW_LINES), 0, 0);
 	}
 
+	private getCallRegion(component: Component): MouseRegion {
+		if (this.callRegion && this.callRegion.child === component) {
+			return this.callRegion.region;
+		}
+		const region = this.createResultRegion(component);
+		this.callRegion = { child: component, region };
+		return region;
+	}
+
+	private getResultRegion(component: Component): MouseRegion {
+		if (this.resultRegion && this.resultRegion.child === component) {
+			return this.resultRegion.region;
+		}
+		const region = this.createResultRegion(component);
+		this.resultRegion = { child: component, region };
+		return region;
+	}
+
 	private createResultRegion(component: Component): MouseRegion {
 		return new MouseRegion(component, (event) => {
 			if (!this.result || event.type !== "click" || event.button !== "left") return undefined;
@@ -445,13 +465,23 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	markExecutionStarted(): void {
+		if (this.executionStarted) return;
 		this.executionStarted = true;
 		this.updateDisplay();
 		this.ui.requestRender();
 	}
 
 	setArgsComplete(): void {
+		if (this.argsComplete) return;
 		this.argsComplete = true;
+		if (this.shell !== undefined && this.shell.kind !== "self") {
+			this.thaw(false);
+			if (this.lastRendered !== undefined) this.lastRendered.current = false;
+			this.argsPending = true;
+			reportRenderChange(this);
+			this.ui.requestRender();
+			return;
+		}
 		this.updateDisplay();
 		this.ui.requestRender();
 	}
@@ -539,6 +569,8 @@ export class ToolExecutionComponent extends Container {
 		this.shell = undefined;
 		this.callComponent = undefined;
 		this.resultComponent = undefined;
+		this.callRegion = undefined;
+		this.resultRegion = undefined;
 		return true;
 	}
 
@@ -679,22 +711,22 @@ export class ToolExecutionComponent extends Container {
 				renderContainer.setBgFn(bgFn);
 				renderContainer.setPaddingX(this.outputPad);
 			}
-			renderContainer.clear();
+			const nextChildren: Component[] = [];
 
 			const callRenderer = this.getCallRenderer();
 			if (!callRenderer) {
-				renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
+				nextChildren.push(this.getCallRegion(this.createCallFallback()));
 				hasContent = true;
 			} else {
 				try {
 					// (liveTheme: a renderer may keep it in what it returns, which is handed back to it, and a theme may change.)
 					const component = callRenderer(this.args, liveTheme, this.getRenderContext(this.callComponent));
 					this.callComponent = component;
-					renderContainer.addChild(this.createResultRegion(component));
+					nextChildren.push(this.getCallRegion(component));
 					hasContent = true;
 				} catch {
 					this.callComponent = undefined;
-					renderContainer.addChild(this.createResultRegion(this.createCallFallback()));
+					nextChildren.push(this.getCallRegion(this.createCallFallback()));
 					hasContent = true;
 				}
 			}
@@ -704,7 +736,7 @@ export class ToolExecutionComponent extends Container {
 				if (!resultRenderer) {
 					const component = this.createResultFallback();
 					if (component) {
-						renderContainer.addChild(this.createResultRegion(component));
+						nextChildren.push(this.getResultRegion(component));
 						hasContent = true;
 					}
 				} else {
@@ -716,16 +748,34 @@ export class ToolExecutionComponent extends Container {
 							this.getRenderContext(this.resultComponent),
 						);
 						this.resultComponent = component;
-						renderContainer.addChild(this.createResultRegion(component));
+						nextChildren.push(this.getResultRegion(component));
 						hasContent = true;
 					} catch {
 						this.resultComponent = undefined;
 						const component = this.createResultFallback();
 						if (component) {
-							renderContainer.addChild(this.createResultRegion(component));
+							nextChildren.push(this.getResultRegion(component));
 							hasContent = true;
 						}
 					}
+				}
+			}
+
+			// Avoid tearing down Box/Container children (and invalidating Box line caches) when child refs are unchanged.
+			const existing = renderContainer.children;
+			let childrenChanged = existing.length !== nextChildren.length;
+			if (!childrenChanged) {
+				for (let i = 0; i < nextChildren.length; i++) {
+					if (existing[i] !== nextChildren[i]) {
+						childrenChanged = true;
+						break;
+					}
+				}
+			}
+			if (childrenChanged) {
+				renderContainer.clear();
+				for (let i = 0; i < nextChildren.length; i++) {
+					renderContainer.addChild(nextChildren[i]!);
 				}
 			}
 		} else {

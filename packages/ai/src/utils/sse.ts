@@ -111,6 +111,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 		}
 		let carriageReturn = text.indexOf("\r", lineStart);
 		let newline = text.indexOf("\n", lineStart);
+		const stripBom = this.stripLineBom;
 		while (carriageReturn !== -1 || newline !== -1) {
 			const lineEnd =
 				carriageReturn === -1 ? newline : newline === -1 ? carriageReturn : Math.min(carriageReturn, newline);
@@ -118,6 +119,36 @@ class SseDecoderStateImpl implements SseDecoderState {
 			if (lineEnd === carriageReturn) {
 				if (newline === next) next += 1;
 				else if (next === text.length) this.skipLeadingNewline = !final;
+			}
+			// Fast path: common single-line `data: {...}\n\n` (or `\r\n\r\n`) SSE event skips array push/pop & double dispatch.
+			if (
+				!stripBom &&
+				fragments.length === 0 &&
+				this.event === null &&
+				this.data.length === 0 &&
+				lineEnd - lineStart >= 5 &&
+				text.charCodeAt(lineStart) === 100 && // 'd'
+				text.charCodeAt(lineStart + 1) === 97 && // 'a'
+				text.charCodeAt(lineStart + 2) === 116 && // 't'
+				text.charCodeAt(lineStart + 3) === 97 && // 'a'
+				text.charCodeAt(lineStart + 4) === 58 && // ':'
+				next < text.length
+			) {
+				const nextChar = text.charCodeAt(next);
+				if (
+					nextChar === 0x0a ||
+					(nextChar === 0x0d && next + 1 < text.length && text.charCodeAt(next + 1) === 0x0a)
+				) {
+					const valStart =
+						lineStart + 5 < lineEnd && text.charCodeAt(lineStart + 5) === 32 ? lineStart + 6 : lineStart + 5;
+					const afterBlank = nextChar === 0x0a ? next + 1 : next + 2;
+					if (onEvent(null, text.slice(valStart, lineEnd)) === false) return false;
+					lineStart = afterBlank;
+					if (carriageReturn !== -1 && carriageReturn < afterBlank)
+						carriageReturn = text.indexOf("\r", afterBlank);
+					if (newline !== -1 && newline < afterBlank) newline = text.indexOf("\n", afterBlank);
+					continue;
+				}
 			}
 			const flushed = decodeSseLineDataRange(text, lineStart, lineEnd, this, fragments);
 			if (flushed !== null) {

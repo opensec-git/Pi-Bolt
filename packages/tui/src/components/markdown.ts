@@ -38,16 +38,45 @@ const SGR_SEQUENCE_ALL = /\x1b\[([0-9;:]*)m/g;
  * the shading.
  */
 function endsBackground(params: string): boolean {
-	const codes = params.split(/[;:]/);
+	const len = params.length;
+	if (len === 0) return true;
 	let reset = false;
-	for (let i = 0; i < codes.length; i++) {
-		const code = Number(codes[i] || 0);
-		if (code === 0 || code === 49) reset = true;
-		else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) reset = false;
-		// (An extended color's operands are not codes: 38;5;N, 48;2;R;G;B.)
-		if (code === 38 || code === 48 || code === 58) {
+	let pos = 0;
+	let skip = 0;
+	let awaitingExtType = false;
+	while (pos <= len) {
+		let code = 0;
+		let invalid = false;
+		const start = pos;
+		while (pos < len) {
+			const ch = params.charCodeAt(pos);
+			if (ch === 59 || ch === 58) break; // ';' or ':'
+			if (ch >= 48 && ch <= 57) {
+				code = code * 10 + (ch - 48);
+			} else {
+				invalid = true;
+			}
+			pos++;
+		}
+		const tokLen = pos - start;
+		pos++; // step past separator (or past len)
+		if (awaitingExtType) {
+			awaitingExtType = false;
+			skip = !invalid && tokLen === 1 && code === 5 ? 1 : 3;
+			continue;
+		}
+		if (skip > 0) {
+			skip--;
+			continue;
+		}
+		if (invalid) continue;
+		if (tokLen === 0 || code === 0 || code === 49) {
+			reset = true;
+		} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+			reset = false;
+		} else if (code === 38 || code === 48 || code === 58) {
 			if (code === 48) reset = false;
-			i += codes[i + 1] === "5" ? 2 : 4;
+			awaitingExtType = true;
 		}
 	}
 	return reset;

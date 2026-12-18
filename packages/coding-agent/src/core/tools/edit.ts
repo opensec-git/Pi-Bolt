@@ -1,4 +1,4 @@
-import { constants } from "fs";
+import { accessSync, constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } from "fs/promises";
 import type { Static } from "typebox";
 import { splitBom } from "../../utils/text.ts";
@@ -170,19 +170,33 @@ export function createEditToolDefinition(
 
 				throwIfAborted();
 
-				// Check if file exists.
-				try {
-					await ops.access(absolutePath);
-				} catch (error: unknown) {
+				let buffer: Buffer;
+				if (ops === defaultEditOperations) {
+					// 2-hop local fast path: sync access + async readFile + async writeFile avoids 4 extra FileHandle hops.
+					try {
+						accessSync(absolutePath, constants.R_OK | constants.W_OK);
+					} catch (error: unknown) {
+						throwIfAborted();
+						const errorMessage =
+							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
+					}
+					buffer = await ops.readFile(absolutePath);
+				} else {
+					// Check if file exists.
+					try {
+						await ops.access(absolutePath);
+					} catch (error: unknown) {
+						throwIfAborted();
+						const errorMessage =
+							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
+					}
 					throwIfAborted();
-					const errorMessage =
-						error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-					throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
-				}
-				throwIfAborted();
 
-				// Read the file.
-				const buffer = await ops.readFile(absolutePath);
+					// Read the file.
+					buffer = await ops.readFile(absolutePath);
+				}
 				throwIfAborted();
 				if (buffer.byteLength >= LARGE_EDIT_BYTES) {
 					const collect = runtimeFullCollection();

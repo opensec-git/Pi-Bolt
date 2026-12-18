@@ -371,9 +371,17 @@ export function buildSystemPromptState(input: BuildSystemPromptOptions): {
 	return { content: "", sections: buildSystemPromptSections(input) };
 }
 
+const renderedSectionsTextCache = new WeakMap<SystemPromptSections, string>();
+
 /** Build the system prompt text, rendered exactly as the transcript's system message replays it. */
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {
-	return getSystemMessageText({ role: "system", ...buildSystemPromptState(input), timestamp: 0 });
+	const state = buildSystemPromptState(input);
+	if (!state.sections) return state.content;
+	const cached = renderedSectionsTextCache.get(state.sections);
+	if (cached !== undefined) return cached;
+	const text = getSystemMessageText({ role: "system", ...state, timestamp: 0 });
+	renderedSectionsTextCache.set(state.sections, text);
+	return text;
 }
 
 /**

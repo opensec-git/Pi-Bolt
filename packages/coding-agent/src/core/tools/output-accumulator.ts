@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { open } from "node:fs/promises";
+import { type FileHandle, open as openFileAsync } from "node:fs/promises";
 import { createOutputFile, type OutputFile, type OutputFileResult } from "../../utils/output-files.ts";
 import { nativeByteScans } from "../native-byte-scans.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
@@ -68,6 +68,9 @@ export class OutputAccumulator {
 	private currentLineBytes = 0;
 	private hasOpenLine = false;
 	private finished = false;
+	private tailTrimmed = false;
+	private version = 0;
+	private cachedSnapshot: { version: number; persistIfTruncated: boolean; snapshot: OutputSnapshot } | undefined;
 
 	/** The full output file, kept after it is closed for its result. */
 	private tempFile: OutputFile | undefined;
@@ -84,6 +87,7 @@ export class OutputAccumulator {
 			throw new Error("Cannot append to a finished output accumulator");
 		}
 
+		this.version++;
 		this.totalRawBytes += data.length;
 		this.appendChunk(data);
 
@@ -99,6 +103,7 @@ export class OutputAccumulator {
 			return;
 		}
 		this.finished = true;
+		this.version++;
 		this.appendDecodedText(this.decoder.decode());
 		if (this.shouldUseTempFile()) {
 			this.ensureTempFile();
@@ -106,6 +111,41 @@ export class OutputAccumulator {
 	}
 
 	snapshot(options: { persistIfTruncated?: boolean } = {}): OutputSnapshot {
+		const persistIfTruncated = options.persistIfTruncated === true;
+		if (
+			this.cachedSnapshot &&
+			this.cachedSnapshot.version === this.version &&
+			(this.cachedSnapshot.persistIfTruncated || !persistIfTruncated)
+		) {
+			return this.cachedSnapshot.snapshot;
+		}
+
+		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
+
+		if (!truncated && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
+			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
+			if (this.tempFile) this.tempFile.flush();
+			const result: OutputSnapshot = {
+				content,
+				truncation: {
+					content,
+					truncated: false,
+					truncatedBy: null,
+					totalLines: this.totalLines,
+					totalBytes: this.totalDecodedBytes,
+					outputLines: this.totalLines,
+					outputBytes: this.totalDecodedBytes,
+					lastLinePartial: false,
+					firstLineExceedsLimit: false,
+					maxLines: this.maxLines,
+					maxBytes: this.maxBytes,
+				},
+				fullOutputFile: this.tempFile?.result,
+			};
+			this.cachedSnapshot = { version: this.version, persistIfTruncated, snapshot: result };
+			return result;
+		}
+
 		const retained = this.getRetainedText();
 		const knownTotalBytes =
 			!this.tailIsBytes && this.tailStartsAtLineBoundary && retained === this.tailText ? this.tailBytes : undefined;
@@ -115,7 +155,6 @@ export class OutputAccumulator {
 			skipTotalLines: true,
 			knownTotalBytes,
 		});
-		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
 		const truncatedBy = truncated
 			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > this.maxBytes ? "bytes" : "lines"))
 			: null;
@@ -129,16 +168,28 @@ export class OutputAccumulator {
 			maxBytes: this.maxBytes,
 		};
 
-		if (options.persistIfTruncated && truncation.truncated) {
+		if (persistIfTruncated && truncation.truncated) {
 			this.ensureTempFile();
 		}
+		if (this.tempFile) {
+			this.tempFile.flush();
+		}
 
-		return { content: truncation.content, truncation, fullOutputFile: this.tempFile?.result };
+		const result: OutputSnapshot = {
+			content: truncation.content,
+			truncation,
+			fullOutputFile: this.tempFile?.result,
+		};
+		this.cachedSnapshot = { version: this.version, persistIfTruncated, snapshot: result };
+		return result;
 	}
 
 	/** Close the full output file. Never throws: a failed file shows up as `failed` in later snapshots. */
 	closeTempFile(): void {
-		this.tempFile?.close();
+		if (this.tempFile) {
+			this.tempFile.close();
+			this.version++;
+		}
 	}
 
 	/**
@@ -149,6 +200,11 @@ export class OutputAccumulator {
 	 * missing.
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
+		const capped = this.tempFile?.capped ?? false;
+		if (!this.tailTrimmed && this.tailStartsAtLineBoundary && this.totalRawBytes <= maxBytes && !capped) {
+			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
+			return { content, truncated: false };
+		}
 		const fullOutputFile = this.tempFile?.result;
 		if (!fullOutputFile) {
 			return { content: new TextDecoder().decode(Buffer.concat(this.rawChunks)), truncated: false };
@@ -156,22 +212,23 @@ export class OutputAccumulator {
 		if (fullOutputFile.kind === "failed") {
 			return this.readRetainedOutput(maxBytes);
 		}
-		let file: Awaited<ReturnType<typeof open>>;
+		let handle: FileHandle;
 		try {
-			file = await open(fullOutputFile.path, "r");
+			handle = await openFileAsync(fullOutputFile.path, "r");
 		} catch {
 			return this.readRetainedOutput(maxBytes);
 		}
-		const capped = this.tempFile?.capped ?? false;
 		try {
-			const size = (await file.stat()).size;
+			const size = this.tempFile?.writtenBytes ?? (await handle.stat()).size;
 			if (size <= maxBytes && !capped) {
-				return { content: new TextDecoder().decode(await file.readFile()), truncated: false };
+				const buf = Buffer.allocUnsafe(size);
+				const read = await readRangeAsync(handle, buf, size, 0);
+				return { content: new TextDecoder().decode(buf.subarray(0, read)), truncated: false };
 			}
 			const headBytes = Math.floor(maxBytes / 2);
 			const tailBytes = maxBytes - headBytes;
-			const head = Buffer.alloc(headBytes);
-			const { bytesRead } = await file.read(head, 0, headBytes, 0);
+			const head = Buffer.allocUnsafe(headBytes);
+			const bytesRead = await readRangeAsync(handle, head, headBytes, 0);
 			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
 			// and the tail skips leading continuation bytes.
 			const headText = new TextDecoder().decode(head.subarray(0, bytesRead), { stream: true });
@@ -184,15 +241,15 @@ export class OutputAccumulator {
 				const omitted = Math.max(0, this.totalRawBytes - bytesRead - byteLength(tailText));
 				return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 			}
-			const tail = Buffer.alloc(tailBytes);
-			const { bytesRead: tailRead } = await file.read(tail, 0, tailBytes, size - tailBytes);
+			const tail = Buffer.allocUnsafe(tailBytes);
+			const tailRead = await readRangeAsync(handle, tail, tailBytes, size - tailBytes);
 			let tailStart = 0;
 			while (tailStart < tailRead && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
 			const tailText = new TextDecoder().decode(tail.subarray(tailStart, tailRead));
 			const omitted = Math.max(0, size - bytesRead - (tailRead - tailStart));
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
-			await file.close();
+			await handle.close().catch(() => {});
 		}
 	}
 
@@ -282,6 +339,7 @@ export class OutputAccumulator {
 			this.tailStartsAtLineBoundary = before === 0x0a;
 			this.tailText = start >= tailLength ? text.slice(start - tailLength) : this.tailText.slice(start) + text;
 			this.tailBytes = tailLength + bytes - start;
+			this.tailTrimmed = true;
 		} else {
 			this.tailText += text;
 			this.tailBytes += bytes;
@@ -334,6 +392,7 @@ export class OutputAccumulator {
 		this.tailStartsAtLineBoundary = start === 0 ? this.tailStartsAtLineBoundary : buffer[start - 1] === 0x0a;
 		this.tailText = buffer.subarray(start).toString("utf-8");
 		this.tailBytes = byteLength(this.tailText);
+		this.tailTrimmed = true;
 	}
 
 	/**
@@ -367,10 +426,22 @@ export class OutputAccumulator {
 		// output keeps its tail in memory.
 		const file = createOutputFile(this.tempFilePrefix, ".log");
 		this.tempFile = file;
-		for (const chunk of this.rawChunks) {
-			file.write(chunk);
+		if (this.rawChunks.length === 1) {
+			file.write(this.rawChunks[0]);
+		} else if (this.rawChunks.length > 1) {
+			file.write(Buffer.concat(this.rawChunks));
 		}
 		this.rawChunks = [];
 		return file;
 	}
+}
+
+async function readRangeAsync(handle: FileHandle, buf: Buffer, length: number, position: number): Promise<number> {
+	let total = 0;
+	while (total < length) {
+		const { bytesRead } = await handle.read(buf, total, length - total, position + total);
+		if (bytesRead === 0) break;
+		total += bytesRead;
+	}
+	return total;
 }

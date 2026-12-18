@@ -71,12 +71,26 @@ export function createWriteToolDefinition(
 				};
 
 				throwIfAborted();
-				// Create parent directories if needed.
-				await ops.mkdir(dir);
-				throwIfAborted();
+				if (ops === defaultWriteOperations) {
+					// Fast path: write directly; only create parent directories on ENOENT/ENOTDIR.
+					try {
+						await fsWriteFile(absolutePath, content, "utf-8");
+					} catch (error: unknown) {
+						const code = error instanceof Error && "code" in error ? error.code : undefined;
+						if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+						throwIfAborted();
+						await fsMkdir(dir, { recursive: true });
+						throwIfAborted();
+						await fsWriteFile(absolutePath, content, "utf-8");
+					}
+				} else {
+					// Create parent directories if needed.
+					await ops.mkdir(dir);
+					throwIfAborted();
 
-				// Write the file contents.
-				await ops.writeFile(absolutePath, content);
+					// Write the file contents.
+					await ops.writeFile(absolutePath, content);
+				}
 				throwIfAborted();
 
 				return {

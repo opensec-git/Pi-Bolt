@@ -815,10 +815,34 @@ type ToolCallSegment = {
  * `executionMode: "sequential"` is a segment of its own, and each run of other calls between them is one parallel
  * segment.
  */
+function buildToolMap(tools: readonly AgentTool<any>[] | undefined): Map<string, AgentTool<any>> | undefined {
+	if (!tools || tools.length <= 8) return undefined;
+	const map = new Map<string, AgentTool<any>>();
+	for (let i = 0; i < tools.length; i++) {
+		const t = tools[i]!;
+		if (!map.has(t.name)) map.set(t.name, t);
+	}
+	return map;
+}
+
+function findTool(
+	tools: readonly AgentTool<any>[],
+	name: string,
+	toolMap?: Map<string, AgentTool<any>>,
+): AgentTool<any> | undefined {
+	if (toolMap) return toolMap.get(name);
+	for (let i = 0; i < tools.length; i++) {
+		if (tools[i]!.name === name) return tools[i];
+	}
+	return undefined;
+}
+
 function splitAtSequentialToolCalls(currentContext: AgentContext, toolCalls: AgentToolCall[]): ToolCallSegment[] {
 	const segments: ToolCallSegment[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 	for (const toolCall of toolCalls) {
-		const sequential = currentContext.tools?.find((t) => t.name === toolCall.name)?.executionMode === "sequential";
+		const sequential = findTool(tools, toolCall.name, toolMap)?.executionMode === "sequential";
 		const last = segments.at(-1);
 		if (!sequential && last?.mode === "parallel") last.toolCalls.push(toolCall);
 		else segments.push({ mode: sequential ? "sequential" : "parallel", toolCalls: [toolCall] });
@@ -842,16 +866,27 @@ async function executeToolCallsSequential(
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 
 	for (const toolCall of toolCalls) {
-		await emit({
+		const startPending = emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		if (startPending) await startPending;
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(
+			currentContext,
+			assistantMessage,
+			toolCall,
+			config,
+			signal,
+			tools,
+			toolMap,
+		);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
 			earlyToolCalls?.drop(toolCall.id);
@@ -874,9 +909,11 @@ async function executeToolCallsSequential(
 			);
 		}
 
-		await emitToolExecutionEnd(finalized, emit);
+		const endPending = emitToolExecutionEnd(finalized, emit);
+		if (endPending) await endPending;
 		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
+		const msgPending = emitToolResultMessage(toolResultMessage, emit);
+		if (msgPending) await msgPending;
 		finalizedCalls.push(finalized);
 		messages.push(toolResultMessage);
 	}
@@ -897,16 +934,27 @@ async function executeToolCallsParallel(
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 
 	for (const toolCall of toolCalls) {
-		await emit({
+		const startPending = emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		if (startPending) await startPending;
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(
+			currentContext,
+			assistantMessage,
+			toolCall,
+			config,
+			signal,
+			tools,
+			toolMap,
+		);
 		if (preparation.kind === "immediate") {
 			earlyToolCalls?.drop(toolCall.id);
 			const finalized = {
@@ -914,7 +962,8 @@ async function executeToolCallsParallel(
 				result: preparation.result,
 				isError: preparation.isError,
 			} satisfies FinalizedToolCallOutcome;
-			await emitToolExecutionEnd(finalized, emit);
+			const endPending = emitToolExecutionEnd(finalized, emit);
+			if (endPending) await endPending;
 			finalizedCalls.push(finalized);
 			continue;
 		}
@@ -926,7 +975,8 @@ async function executeToolCallsParallel(
 					result: createErrorToolResult("Operation aborted"),
 					isError: true,
 				} satisfies FinalizedToolCallOutcome;
-				await emitToolExecutionEnd(finalized, emit);
+				const endPending = emitToolExecutionEnd(finalized, emit);
+				if (endPending) await endPending;
 				return finalized;
 			}
 			const onUpdate = emitToolExecutionUpdate(toolCall, emit);
@@ -940,7 +990,8 @@ async function executeToolCallsParallel(
 				config,
 				signal,
 			);
-			await emitToolExecutionEnd(finalized, emit);
+			const endPending = emitToolExecutionEnd(finalized, emit);
+			if (endPending) await endPending;
 			return finalized;
 		});
 	}
@@ -951,7 +1002,8 @@ async function executeToolCallsParallel(
 	const messages: ToolResultMessage[] = [];
 	for (const finalized of orderedFinalizedCalls) {
 		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
+		const msgPending = emitToolResultMessage(toolResultMessage, emit);
+		if (msgPending) await msgPending;
 		messages.push(toolResultMessage);
 	}
 
@@ -1014,6 +1066,7 @@ async function prepareToolCall(
 	config: ToolCallHooks,
 	signal: AbortSignal | undefined,
 	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
+	toolMap?: Map<string, AgentTool<any>>,
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
 	// is left without one (#9986).
@@ -1024,7 +1077,7 @@ async function prepareToolCall(
 			isError: true,
 		};
 	}
-	const tool = tools.find((t) => t.name === toolCall.name);
+	const tool = findTool(tools, toolCall.name, toolMap);
 	if (!tool) {
 		return {
 			kind: "immediate",
@@ -1249,8 +1302,8 @@ function createErrorToolResult(message: string): AgentToolResult<any> {
 	};
 }
 
-async function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> {
-	await emit({
+function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> | void {
+	return emit({
 		type: "tool_execution_end",
 		toolCallId: finalized.toolCall.id,
 		toolName: finalized.toolCall.name,
@@ -1276,9 +1329,12 @@ function createToolResultMessage(finalized: FinalizedToolCallOutcome): ToolResul
 	};
 }
 
-async function emitToolResultMessage(toolResultMessage: ToolResultMessage, emit: AgentEventSink): Promise<void> {
-	await emit({ type: "message_start", message: toolResultMessage });
-	await emit({ type: "message_end", message: toolResultMessage });
+function emitToolResultMessage(toolResultMessage: ToolResultMessage, emit: AgentEventSink): Promise<void> | void {
+	const first = emit({ type: "message_start", message: toolResultMessage });
+	if (first) {
+		return first.then(() => emit({ type: "message_end", message: toolResultMessage }));
+	}
+	return emit({ type: "message_end", message: toolResultMessage });
 }
 
 type ToolCallStreamEvent = Extract<
@@ -1291,10 +1347,10 @@ type EarlyToolCall = {
 	id: string;
 	name: string;
 	tool: AgentTool<any>;
-	/** The call's arguments as JSON, to see whether the provider's final arguments are the ones it started with. */
-	argumentsJson: string;
-	/** The validated arguments it runs with, as JSON. */
-	argsJson: string;
+	/** Unmutated snapshot of the call's raw arguments when started, for structural equality at toolcall_end. */
+	argumentsSnapshot: unknown;
+	/** Unmutated snapshot of the validated arguments it runs with, for structural equality at take(). */
+	argsSnapshot: unknown;
 	stillValid: () => boolean;
 	controller: AbortController;
 	outcome: Promise<ExecutedToolCallOutcome>;
@@ -1309,6 +1365,7 @@ type EarlyToolCall = {
  */
 class EarlyToolCalls {
 	private readonly tools: readonly AgentTool<any>[];
+	private readonly toolMap: Map<string, AgentTool<any>> | undefined;
 	private readonly decide: EarlyToolExecution;
 	private readonly signal: AbortSignal | undefined;
 	/** Streamed JSON arguments of calls whose arguments are not complete yet, by content index. */
@@ -1335,6 +1392,7 @@ class EarlyToolCalls {
 
 	constructor(tools: readonly AgentTool<any>[], decide: EarlyToolExecution, signal: AbortSignal | undefined) {
 		this.tools = tools;
+		this.toolMap = buildToolMap(tools);
 		this.decide = decide;
 		this.signal = signal;
 	}
@@ -1350,14 +1408,14 @@ class EarlyToolCalls {
 				// Started from its streamed arguments: keep it if the provider's final arguments are the same.
 				if (
 					started.id === event.toolCall.id &&
-					started.argumentsJson === JSON.stringify(event.toolCall.arguments)
+					plainJsonEqual(started.argumentsSnapshot, event.toolCall.arguments)
 				) {
 					return;
 				}
 				this.started.delete(index);
 				this.drop(started.id);
 			}
-			const toolCall: AgentToolCall = { ...event.toolCall, arguments: cloneJson(event.toolCall.arguments) };
+			const toolCall: AgentToolCall = { ...event.toolCall, arguments: clonePlainJson(event.toolCall.arguments) };
 			this.complete.set(index, toolCall);
 			this.startReady(event.partial);
 			return;
@@ -1404,7 +1462,7 @@ class EarlyToolCalls {
 		if (!block.name) return;
 		if (!this.candidates.has(index)) {
 			// A call that cannot start early means no later call may, so stop following the message.
-			const tool = this.tools.find((t) => t.name === block.name);
+			const tool = findTool(this.tools, block.name, this.toolMap);
 			if (!tool || !this.decide(block, tool)) {
 				this.close();
 				return;
@@ -1438,7 +1496,7 @@ class EarlyToolCalls {
 			run.name !== prepared.toolCall.name ||
 			this.signal?.aborted ||
 			run.controller.signal.aborted ||
-			run.argsJson !== JSON.stringify(prepared.args) ||
+			!plainJsonEqual(run.argsSnapshot, prepared.args) ||
 			!run.stillValid()
 		) {
 			run.controller.abort();
@@ -1502,7 +1560,7 @@ class EarlyToolCalls {
 
 	private start(toolCall: AgentToolCall): EarlyToolCall | undefined {
 		if (!toolCall.id || this.runs.has(toolCall.id) || this.signal?.aborted) return undefined;
-		const tool = this.tools.find((t) => t.name === toolCall.name);
+		const tool = findTool(this.tools, toolCall.name, this.toolMap);
 		if (!tool) return undefined;
 		const stillValid = this.decide(toolCall, tool);
 		if (!stillValid) return undefined;
@@ -1518,7 +1576,7 @@ class EarlyToolCalls {
 		}
 		const controller = new AbortController();
 		const updates: EarlyToolCall["updates"] = { sink: undefined, buffered: [] };
-		const argsJson = JSON.stringify(args);
+		const argsSnapshot = clonePlainJson(args);
 		this.unsettled.add(controller);
 		const outcome = executePreparedToolCall(
 			{ kind: "prepared", toolCall, tool, args },
@@ -1533,8 +1591,8 @@ class EarlyToolCalls {
 			id: toolCall.id,
 			name: toolCall.name,
 			tool,
-			argumentsJson: JSON.stringify(toolCall.arguments),
-			argsJson,
+			argumentsSnapshot: toolCall.arguments,
+			argsSnapshot,
 			stillValid,
 			controller,
 			outcome,
@@ -1545,6 +1603,24 @@ class EarlyToolCalls {
 	}
 }
 
-function cloneJson<T>(value: T): T {
-	return value === undefined ? value : JSON.parse(JSON.stringify(value));
+function clonePlainJson<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		const out = new Array<unknown>(value.length);
+		for (let i = 0; i < value.length; i++) out[i] = clonePlainJson(value[i]);
+		return out as T;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) {
+		return JSON.parse(JSON.stringify(value));
+	}
+	const src = value as Record<string, unknown>;
+	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	for (const key in src) {
+		if (Object.hasOwn(src, key)) {
+			const v = src[key];
+			if (v !== undefined) out[key] = clonePlainJson(v);
+		}
+	}
+	return out as T;
 }

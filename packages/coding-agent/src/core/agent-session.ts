@@ -32,7 +32,13 @@ import {
 	type StreamFn,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
+import {
+	contentText,
+	getCurrentSystemMessage,
+	getCurrentSystemSections,
+	getCurrentTools,
+	retryDelayMs,
+} from "@earendil-works/pi-ai";
 import type {
 	Api,
 	AssistantMessage,
@@ -121,6 +127,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { collectSoon, schedulePostDisposeCollection } from "./idle-gc.ts";
 import { liveSessions, registerLiveSession, unregisterLiveSession } from "./live-sessions.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
@@ -506,6 +513,34 @@ function getNextCycleIndex(
 	return direction === "forward" ? (currentIndex + 1) % length : (currentIndex - 1 + length) % length;
 }
 
+const MAX_BUILTIN_TOOL_DEFS_CACHE = 16;
+const builtinToolDefsCache = new Map<string, Record<string, ToolDefinition>>();
+
+function getCachedBuiltinToolDefinitions(
+	cwd: string,
+	autoResizeImages: boolean,
+	shellCommandPrefix: string | undefined,
+	shellPath: string | undefined,
+): Record<string, ToolDefinition> {
+	const key = `${cwd}\0${autoResizeImages ? 1 : 0}\0${shellCommandPrefix ?? ""}\0${shellPath ?? ""}`;
+	const cached = builtinToolDefsCache.get(key);
+	if (cached) {
+		builtinToolDefsCache.delete(key);
+		builtinToolDefsCache.set(key, cached);
+		return cached;
+	}
+	const created = createAllToolDefinitions(cwd, {
+		read: { autoResizeImages },
+		bash: { commandPrefix: shellCommandPrefix, shellPath },
+	}) as Record<string, ToolDefinition>;
+	if (builtinToolDefsCache.size >= MAX_BUILTIN_TOOL_DEFS_CACHE) {
+		const oldest = builtinToolDefsCache.keys().next().value;
+		if (oldest !== undefined) builtinToolDefsCache.delete(oldest);
+	}
+	builtinToolDefsCache.set(key, created);
+	return created;
+}
+
 export class AgentSession {
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
@@ -857,38 +892,73 @@ export class AgentSession {
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
-	private async _beforeToolCall(
+	private _beforeToolCall(
 		{ toolCall, args }: BeforeToolCallContext,
 		parentToolCallId?: string,
 	): Promise<BeforeToolCallResult | undefined> {
 		const runner = this._extensionRunner;
 		if (!runner.hasHandlers("tool_call")) {
-			return undefined;
+			return Promise.resolve(undefined);
 		}
 
 		try {
-			return await runner.emitToolCall({
+			const res = runner.emitToolCall({
 				type: "tool_call",
 				toolName: toolCall.name,
 				toolCallId: toolCall.id,
 				...(parentToolCallId ? { parentToolCallId } : {}),
 				input: args as Record<string, unknown>,
 			});
+			if (res === undefined || typeof (res as PromiseLike<unknown>)?.then !== "function") {
+				return Promise.resolve(res as BeforeToolCallResult | undefined);
+			}
+			return (res as Promise<BeforeToolCallResult | undefined>).catch((err) => {
+				if (err instanceof Error) throw err;
+				throw new Error(`Extension failed, blocking execution: ${String(err)}`);
+			});
 		} catch (err) {
 			if (err instanceof Error) {
-				throw err;
+				return Promise.reject(err);
 			}
-			throw new Error(`Extension failed, blocking execution: ${String(err)}`);
+			return Promise.reject(new Error(`Extension failed, blocking execution: ${String(err)}`));
 		}
 	}
 
 	/** `tool_result` handlers and image normalization. `parentToolCallId` is set for calls another tool made. */
-	private async _afterToolCall(
+	private _afterToolCall(
 		{ toolCall, args, result, isError }: AfterToolCallContext,
 		parentToolCallId?: string,
 	): Promise<AfterToolCallResult | undefined> {
 		const runner = this._extensionRunner;
-		const hookResult = runner.hasHandlers("tool_result")
+		const hasHook = runner.hasHandlers("tool_result");
+		if (!hasHook) {
+			const content = result.content;
+			let hasImage = false;
+			if (content) {
+				for (let i = 0; i < content.length; i++) {
+					if (content[i]?.type === "image") {
+						hasImage = true;
+						break;
+					}
+				}
+			}
+			if (!hasImage) {
+				return Promise.resolve(undefined);
+			}
+		}
+		return this._afterToolCallAsync(toolCall, args, result, isError, hasHook, parentToolCallId);
+	}
+
+	private async _afterToolCallAsync(
+		toolCall: AfterToolCallContext["toolCall"],
+		args: AfterToolCallContext["args"],
+		result: AfterToolCallContext["result"],
+		isError: AfterToolCallContext["isError"],
+		hasHook: boolean,
+		parentToolCallId?: string,
+	): Promise<AfterToolCallResult | undefined> {
+		const runner = this._extensionRunner;
+		const hookResult = hasHook
 			? await runner.emitToolResult({
 					type: "tool_result",
 					toolName: toolCall.name,
@@ -905,11 +975,20 @@ export class AgentSession {
 
 		const content = hookResult?.content ?? result.content ?? [];
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
-		const resizeOptions = this._limitsModel()?.inputLimits?.images?.resize;
-		const normalizedContent = await normalizeToolResultImages(content, {
-			autoResizeImages: this.settingsManager.getImageAutoResize(),
-			...(resizeOptions ? { resizeOptions } : {}),
-		});
+		let hasImage = false;
+		for (let i = 0; i < content.length; i++) {
+			if (content[i]?.type === "image") {
+				hasImage = true;
+				break;
+			}
+		}
+		const resizeOptions = hasImage ? this._limitsModel()?.inputLimits?.images?.resize : undefined;
+		const normalizedContent = hasImage
+			? await normalizeToolResultImages(content, {
+					autoResizeImages: this.settingsManager.getImageAutoResize(),
+					...(resizeOptions ? { resizeOptions } : {}),
+				})
+			: content;
 
 		if (!hookResult && normalizedContent === content) {
 			return undefined;
@@ -999,11 +1078,11 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const projection = this.sessionManager.buildSessionProjection();
+		const messages = this.sessionManager.buildSessionProjection().messages;
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
 		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
-			return { ...context, messages: projection.messages };
+			return { ...context, messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
 		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
@@ -1014,26 +1093,34 @@ export class AgentSession {
 		this.agent.prepareRequest = async (request, signal) => {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
+			const buildCanonical = () => ({
+				...request.context,
+				messages: this.sessionManager.buildSessionProjection().messages,
+				// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
+				tools: this.agent.state.tools.slice(),
+			});
 			const prepare = async () => {
-				const projection = this.sessionManager.buildSessionProjection();
-				const canonicalContext = {
-					...request.context,
-					messages: projection.messages,
-					// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
-					tools: this.agent.state.tools.slice(),
-				};
-				const previous = await previousPrepareRequest?.(
-					{
-						...request,
-						context: canonicalContext,
-						model: this.agent.state.model,
-						thinkingLevel: this.agent.state.thinkingLevel,
-					},
-					signal,
-				);
+				const canonicalContext = buildCanonical();
+				const previous = previousPrepareRequest
+					? await previousPrepareRequest(
+							{
+								...request,
+								context: canonicalContext,
+								model: this.agent.state.model,
+								thinkingLevel: this.agent.state.thinkingLevel,
+							},
+							signal,
+						)
+					: undefined;
 				return { previous, context: previous?.context ?? canonicalContext };
 			};
-			let { previous, context } = await prepare();
+			let previous: Awaited<ReturnType<NonNullable<typeof previousPrepareRequest>>>;
+			let context: AgentContext;
+			if (!previousPrepareRequest) {
+				context = buildCanonical();
+			} else {
+				({ previous, context } = await prepare());
+			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
@@ -1122,6 +1209,43 @@ export class AgentSession {
 		};
 	}
 
+	private _lastNextTurnPromptCache:
+		| {
+				baseOptions: NormalizedBuildSystemPromptOptions;
+				runOptions: NormalizedBuildSystemPromptOptions;
+				model: Model<any> | undefined;
+				activeTools: AgentTool[];
+				messageCount: number;
+				lastSystemIdx: number;
+				lastSystemMsg: AgentMessage | undefined;
+		  }
+		| undefined;
+
+	private _canSkipNextTurnPromptRebuild(
+		runOptions: NormalizedBuildSystemPromptOptions,
+		messages: AgentMessage[],
+	): boolean {
+		const cache = this._lastNextTurnPromptCache;
+		if (!cache) return false;
+		if (
+			cache.baseOptions !== this._baseSystemPromptOptions ||
+			cache.runOptions !== runOptions ||
+			cache.model !== this.model ||
+			cache.activeTools !== this.agent.state.tools
+		) {
+			return false;
+		}
+		if (messages.length < cache.messageCount) return false;
+		if (cache.lastSystemIdx >= 0 && messages[cache.lastSystemIdx] !== cache.lastSystemMsg) return false;
+		for (let i = cache.messageCount; i < messages.length; i++) {
+			if (messages[i]?.role === "system") return false;
+		}
+		for (let i = 0; i < cache.activeTools.length; i++) {
+			if (this._toolDefinitions.get(cache.activeTools[i]!.name)?.definition.prepareLoadout) return false;
+		}
+		return true;
+	}
+
 	private _installAgentNextTurnRefresh(): void {
 		const previousPrepareNextTurnWithContext =
 			this.agent.prepareNextTurnWithContext ??
@@ -1130,18 +1254,45 @@ export class AgentSession {
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
 			const context = await this._compactBeforeNextAssistantResponse(turn.context);
-			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
+			const previousSnapshot = previousPrepareNextTurnWithContext
+				? await previousPrepareNextTurnWithContext({ ...turn, context }, signal)
+				: undefined;
 			const nextContext = previousSnapshot?.context ?? context;
 			const runOptions = this._runSystemPromptOptions ?? this._baseSystemPromptOptions;
-			const options = normalizeBuildSystemPromptOptions({
-				...runOptions,
-				selectedTools: this.getActiveToolNames(),
-				toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-				toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
-			});
-			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
-			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
-			this._runSystemPromptOptions = options;
+			let updateMessage: SystemMessage | undefined;
+			if (!this._canSkipNextTurnPromptRebuild(runOptions, nextContext.messages)) {
+				const options = normalizeBuildSystemPromptOptions({
+					...runOptions,
+					selectedTools: this.getActiveToolNames(),
+					toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
+					toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
+				});
+				updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
+				// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
+				this._runSystemPromptOptions = options;
+				if (!updateMessage) {
+					let lastSystemIdx = -1;
+					let lastSystemMsg: AgentMessage | undefined;
+					for (let i = nextContext.messages.length - 1; i >= 0; i--) {
+						if (nextContext.messages[i]?.role === "system") {
+							lastSystemIdx = i;
+							lastSystemMsg = nextContext.messages[i];
+							break;
+						}
+					}
+					this._lastNextTurnPromptCache = {
+						baseOptions: this._baseSystemPromptOptions,
+						runOptions: options,
+						model: this.model,
+						activeTools: this.agent.state.tools,
+						messageCount: nextContext.messages.length,
+						lastSystemIdx,
+						lastSystemMsg,
+					};
+				} else {
+					this._lastNextTurnPromptCache = undefined;
+				}
+			}
 
 			return {
 				...previousSnapshot,
@@ -1730,6 +1881,24 @@ export class AgentSession {
 		this._deferredSettledActions.length = 0;
 		this._disconnectFromAgent();
 		this._eventListeners = [];
+		this._toolRegistry.clear();
+		this._toolDefinitions.clear();
+		this._baseToolDefinitions.clear();
+		this._toolPromptSnippets.clear();
+		this._toolPromptGuidelines.clear();
+		// Break closure references from this.agent back into this disposed session so child subagent heaps reclaim immediately.
+		this.agent.transformContext = undefined;
+		this.agent.getApiKey = undefined;
+		this.agent.onPayload = undefined;
+		this.agent.onResponse = undefined;
+		this.agent.onProviderStreamEvent = undefined;
+		this.agent.beforeToolCall = undefined;
+		this.agent.afterToolCall = undefined;
+		this.agent.earlyToolExecution = undefined;
+		this.agent.finishTurn = undefined;
+		this.agent.prepareRequest = undefined;
+		this.agent.prepareNextTurn = undefined;
+		this.agent.prepareNextTurnWithContext = undefined;
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
 			this._cacheWarmer.cancel();
@@ -1738,7 +1907,13 @@ export class AgentSession {
 		this.sessionManager.close();
 		unregisterLiveSession(this);
 		// The search workers and the walks kept for the next search serve any session in this process: they go with the last.
-		if (liveSessions().length === 0) releaseSearchMemory();
+		const remaining = liveSessions();
+		if (remaining.length === 0) {
+			releaseSearchMemory();
+			collectSoon();
+		} else {
+			schedulePostDisposeCollection(() => liveSessions().some((s) => s.isStreaming));
+		}
 	}
 
 	// =========================================================================
@@ -2160,10 +2335,7 @@ export class AgentSession {
 		options.hiddenTools = [...this._hiddenDeclarations];
 		// The model may have changed since the options were built (setModel, cycleModel, extensions).
 		options.model = this._promptModel();
-		const sections = diffSystemPromptSections(
-			getCurrentSystemMessage(messages)?.sections ?? {},
-			buildSystemPromptSections(options),
-		);
+		const sections = diffSystemPromptSections(getCurrentSystemSections(messages), buildSystemPromptSections(options));
 		return sections ? { role: "system", content: "", sections, timestamp: Date.now() } : undefined;
 	}
 
@@ -4276,10 +4448,7 @@ export class AgentSession {
 						createToolDefinitionFromAgentTool(tool),
 					]),
 				)
-			: createAllToolDefinitions(this._cwd, {
-					read: { autoResizeImages },
-					bash: { commandPrefix: shellCommandPrefix, shellPath },
-				});
+			: getCachedBuiltinToolDefinitions(this._cwd, autoResizeImages, shellCommandPrefix, shellPath);
 
 		this._baseToolDefinitions = new Map(
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),

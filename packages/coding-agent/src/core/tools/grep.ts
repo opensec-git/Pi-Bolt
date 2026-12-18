@@ -109,11 +109,20 @@ function grepResult(
 	},
 ): { content: Array<{ type: "text"; text: string }>; details: GrepToolDetails | undefined } {
 	const { effectiveLimit, matchLimitReached, linesTruncated, notSearched } = options;
-	// Apply byte truncation. There is no line limit here because the match limit already capped rows.
-	const truncation = truncateHead(outputLines.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
-	truncation.totalLines = options.outputLineCount;
-	truncation.totalBytes = options.outputBytes;
-	let output = truncation.content;
+	const joined = outputLines.join("\n");
+	// Fast path: when known byte total is within DEFAULT_MAX_BYTES, skip truncateHead's full byte/line scans.
+	let output: string;
+	let truncation: TruncationResult | undefined;
+	if (options.outputBytes <= DEFAULT_MAX_BYTES) {
+		output = joined;
+	} else {
+		// Apply byte truncation. There is no line limit here because the match limit already capped rows.
+		const res = truncateHead(joined, { maxLines: Number.MAX_SAFE_INTEGER });
+		res.totalLines = options.outputLineCount;
+		res.totalBytes = options.outputBytes;
+		output = res.content;
+		if (res.truncated) truncation = res;
+	}
 	const details: GrepToolDetails = {};
 	// Build actionable notices for truncation and match limits.
 	const notices: string[] = [];
@@ -123,7 +132,7 @@ function grepResult(
 		);
 		details.matchLimitReached = effectiveLimit;
 	}
-	if (truncation.truncated) {
+	if (truncation) {
 		notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
 		details.truncation = truncationDetails(truncation);
 	}
@@ -499,14 +508,26 @@ export function createGrepToolDefinition(
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 						// rg never matches a leading "./" ("./src/*.ts" finds nothing), so drop it; "!" negates.
 						const effectiveGlob = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
+						const searchPathWithSep = searchPath.endsWith(path.sep) ? searchPath : searchPath + path.sep;
+						let lastRawPath: string | undefined;
+						let lastFormattedPath = "";
 						const formatPath = (filePath: string): string => {
+							if (filePath === lastRawPath) return lastFormattedPath;
+							lastRawPath = filePath;
 							if (isDirectory) {
+								if (filePath.startsWith(searchPathWithSep)) {
+									const rel = filePath.slice(searchPathWithSep.length);
+									lastFormattedPath = path.sep === "\\" ? rel.replace(/\\/g, "/") : rel;
+									return lastFormattedPath;
+								}
 								const relative = path.relative(searchPath, path.resolve(searchPath, filePath));
 								if (relative && !relative.startsWith("..")) {
-									return relative.replace(/\\/g, "/");
+									lastFormattedPath = path.sep === "\\" ? relative.replace(/\\/g, "/") : relative;
+									return lastFormattedPath;
 								}
 							}
-							return path.basename(filePath);
+							lastFormattedPath = path.basename(filePath);
+							return lastFormattedPath;
 						};
 
 						// A pattern in a form of ripgrep's own that the in-process search does not have (`\p{L}`, `(?s)`) is searched
@@ -635,7 +656,9 @@ export function createGrepToolDefinition(
 						};
 
 						rl.on("line", (line) => {
-							if (done || !line.trim()) return;
+							if (done || line.length === 0) return;
+							// Skip JSON.parse for non-match/context ripgrep events (begin, end, summary).
+							if (!line.includes('"type":"match"') && !line.includes('"type":"context"')) return;
 							let event: any;
 							try {
 								event = JSON.parse(line);

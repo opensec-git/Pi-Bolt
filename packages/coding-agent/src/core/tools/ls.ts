@@ -2,6 +2,7 @@ import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import nodePath from "path";
 import type { Static } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { nativeByteScans } from "../native-byte-scans.ts";
 import { pathExists, resolveToCwd } from "./path-utils.ts";
 import { lsRenderers } from "./renderers/ls.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -48,6 +49,8 @@ interface LsEntry {
 	key: string;
 	/** Undefined for symbolic links (a stat follows them, and drops broken ones) and for entries of unknown type. */
 	isDirectory: boolean | undefined;
+	/** True when native fstatat already confirmed the entry cannot be stat-ed (e.g. broken symlink or chmod 0444). */
+	unstatable?: boolean;
 }
 
 let lsNameCollator: Intl.Collator | undefined;
@@ -61,7 +64,10 @@ function getLsNameCollator(): Intl.Collator {
  * entries of unknown type need a stat to tell whether they are directories: a stat per entry, awaited one after the
  * other, took 44-79 ms for a folder of 1,161 entries.
  */
-async function readEntries(ops: LsOperations, dirPath: string): Promise<LsEntry[]> {
+async function readEntries(
+	ops: LsOperations,
+	dirPath: string,
+): Promise<{ entries: LsEntry[]; typesPreconfirmed: boolean }> {
 	const entries: LsEntry[] = [];
 	if (ops !== defaultLsOperations) {
 		const names = await ops.readdir(dirPath);
@@ -69,7 +75,35 @@ async function readEntries(ops: LsOperations, dirPath: string): Promise<LsEntry[
 			const name = String(names[i]!);
 			entries.push({ name, key: name.toLowerCase(), isDirectory: undefined });
 		}
-		return entries;
+		return { entries, typesPreconfirmed: false };
+	}
+	const nativeReadDirLs = nativeByteScans()?.readDirLs;
+	if (nativeReadDirLs) {
+		const res = nativeReadDirLs(dirPath, 1024);
+		if (res !== null) {
+			if (res.errorCode !== undefined) {
+				const err = new Error(res.errorMessage) as NodeJS.ErrnoException;
+				err.code = res.errorCode;
+				throw err;
+			}
+			const kinds = res.kinds;
+			if (kinds.length > 0) {
+				const names = Buffer.from(res.namesBuf.buffer, res.namesBuf.byteOffset, res.namesBuf.byteLength)
+					.toString("utf8")
+					.split("\0");
+				for (let i = 0; i < kinds.length; i++) {
+					const name = names[i]!;
+					const k = kinds[i]!;
+					entries.push({
+						name,
+						key: name.toLowerCase(),
+						isDirectory: k === 1 ? true : k === 0 ? false : undefined,
+						unstatable: k === 2 ? true : undefined,
+					});
+				}
+			}
+			return { entries, typesPreconfirmed: true };
+		}
 	}
 	const dirents = await fsReaddir(dirPath, { withFileTypes: true });
 	for (let i = 0; i < dirents.length; i++) {
@@ -82,7 +116,7 @@ async function readEntries(ops: LsOperations, dirPath: string): Promise<LsEntry[
 			isDirectory: dirent.isDirectory() ? true : dirent.isFile() ? false : undefined,
 		});
 	}
-	return entries;
+	return { entries, typesPreconfirmed: false };
 }
 
 export interface LsToolOptions {
@@ -123,26 +157,47 @@ export function createLsToolDefinition(
 						// A limit of 0 would list nothing and report "(empty directory)", so it means 1.
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 
-						// Check if path exists.
-						if (!(await ops.exists(dirPath))) {
-							reject(new Error(`Path not found: ${dirPath}`));
-							return;
-						}
-
-						// Check if path is a directory.
-						const stat = await ops.stat(dirPath);
-						if (!stat.isDirectory()) {
-							reject(new Error(`Not a directory: ${dirPath}`));
-							return;
-						}
-
-						// Read directory entries.
+						// Read directory entries (on local fs, readdir directly distinguishes ENOENT/ENOTDIR without 2 pre-syscalls).
 						let entries: LsEntry[];
-						try {
-							entries = await readEntries(ops, dirPath);
-						} catch (e: any) {
-							reject(new Error(`Cannot read directory: ${e.message}`));
-							return;
+						let typesConfirmed = false;
+						if (ops === defaultLsOperations) {
+							try {
+								const loaded = await readEntries(ops, dirPath);
+								entries = loaded.entries;
+								typesConfirmed = loaded.typesPreconfirmed;
+							} catch (e: any) {
+								const code = e?.code;
+								if (code === "ENOENT") {
+									reject(new Error(`Path not found: ${dirPath}`));
+								} else if (code === "ENOTDIR") {
+									reject(new Error(`Not a directory: ${dirPath}`));
+								} else {
+									reject(new Error(`Cannot read directory: ${e.message}`));
+								}
+								return;
+							}
+						} else {
+							// Check if path exists.
+							if (!(await ops.exists(dirPath))) {
+								reject(new Error(`Path not found: ${dirPath}`));
+								return;
+							}
+
+							// Check if path is a directory.
+							const stat = await ops.stat(dirPath);
+							if (!stat.isDirectory()) {
+								reject(new Error(`Not a directory: ${dirPath}`));
+								return;
+							}
+
+							try {
+								const loaded = await readEntries(ops, dirPath);
+								entries = loaded.entries;
+								typesConfirmed = loaded.typesPreconfirmed;
+							} catch (e: any) {
+								reject(new Error(`Cannot read directory: ${e.message}`));
+								return;
+							}
 						}
 
 						// Sort alphabetically, case-insensitive.
@@ -155,7 +210,7 @@ export function createLsToolDefinition(
 						// Whether a stat has confirmed that the entries' own types can be used. Until then every entry is
 						// stat-ed: in a folder that can be read but not searched, readdir works and every stat fails, and
 						// those entries are skipped.
-						let typesConfirmed = false;
+						const STAT_BATCH_SIZE = 32;
 						for (let i = 0; i < entries.length; i++) {
 							const entry = entries[i]!;
 							if (results.length >= effectiveLimit) {
@@ -163,18 +218,50 @@ export function createLsToolDefinition(
 								break;
 							}
 
-							let isDirectory: boolean;
+							if (entry.unstatable) {
+								continue;
+							}
+
 							if (entry.isDirectory !== undefined && typesConfirmed) {
-								isDirectory = entry.isDirectory;
-							} else {
-								try {
-									isDirectory = (await ops.stat(nodePath.join(dirPath, entry.name))).isDirectory();
-								} catch {
-									// Skip entries we cannot stat.
+								results.push(entry.isDirectory ? `${entry.name}/` : entry.name);
+								continue;
+							}
+
+							// Batch consecutive unknown/symlink entries (e.g. node_modules/.bin) in parallel waves.
+							if (entry.isDirectory === undefined) {
+								const remaining = effectiveLimit - results.length;
+								const batchEnd = Math.min(entries.length, i + Math.min(STAT_BATCH_SIZE, remaining));
+								let end = i + 1;
+								while (end < batchEnd && entries[end]!.isDirectory === undefined && !entries[end]!.unstatable)
+									end++;
+								if (end - i > 1) {
+									const stats = await Promise.all(
+										entries.slice(i, end).map(async (item) => {
+											try {
+												const s = await ops.stat(nodePath.join(dirPath, item.name));
+												return s.isDirectory() ? `${item.name}/` : item.name;
+											} catch {
+												return undefined;
+											}
+										}),
+									);
+									for (let j = 0; j < stats.length; j++) {
+										const formatted = stats[j];
+										if (formatted !== undefined) results.push(formatted);
+									}
+									i = end - 1;
 									continue;
 								}
-								if (entry.isDirectory !== undefined) typesConfirmed = true;
 							}
+
+							let isDirectory: boolean;
+							try {
+								isDirectory = (await ops.stat(nodePath.join(dirPath, entry.name))).isDirectory();
+							} catch {
+								// Skip entries we cannot stat.
+								continue;
+							}
+							if (entry.isDirectory !== undefined) typesConfirmed = true;
 							results.push(isDirectory ? `${entry.name}/` : entry.name);
 						}
 
@@ -186,9 +273,17 @@ export function createLsToolDefinition(
 						}
 
 						const rawOutput = results.join("\n");
-						// Apply byte truncation. There is no separate line limit because entry count is already capped.
-						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
-						let output = truncation.content;
+						// Fast path: max 3 UTF-8 bytes per UTF-16 code unit, so short listings can never exceed DEFAULT_MAX_BYTES.
+						let output: string;
+						let truncation: TruncationResult | undefined;
+						if (rawOutput.length * 3 <= DEFAULT_MAX_BYTES) {
+							output = rawOutput;
+						} else {
+							// Apply byte truncation. There is no separate line limit because entry count is already capped.
+							const res = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+							output = res.content;
+							if (res.truncated) truncation = res;
+						}
 						const details: LsToolDetails = {};
 						// Build actionable notices for truncation and entry limits.
 						const notices: string[] = [];
@@ -196,7 +291,7 @@ export function createLsToolDefinition(
 							notices.push(`${effectiveLimit} entries limit reached. Use limit=${effectiveLimit * 2} for more`);
 							details.entryLimitReached = effectiveLimit;
 						}
-						if (truncation.truncated) {
+						if (truncation) {
 							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
 							details.truncation = truncationDetails(truncation);
 						}

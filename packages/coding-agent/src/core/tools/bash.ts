@@ -106,6 +106,209 @@ class ShellTimeoutError extends Error {
 	}
 }
 
+const EXIT_STDIO_GRACE_MS = 100;
+
+interface BunSubprocessLike {
+	pid: number;
+	stdout: ReadableStream<Uint8Array>;
+	stderr: ReadableStream<Uint8Array>;
+	exited: Promise<number>;
+	exitCode: number | null;
+	signalCode: string | null;
+}
+
+type BunSpawnFn = (
+	cmd: string[],
+	options: {
+		cwd: string;
+		env: NodeJS.ProcessEnv;
+		stdio: ["ignore", "pipe", "pipe"];
+		detached: boolean;
+	},
+) => BunSubprocessLike;
+
+function getBunSpawn(): BunSpawnFn | undefined {
+	const bun = (globalThis as { Bun?: { spawn?: BunSpawnFn } }).Bun;
+	return typeof bun?.spawn === "function" ? bun.spawn : undefined;
+}
+
+async function ensureCwdExists(cwd: string, shellName: string): Promise<void> {
+	try {
+		await fsAccess(cwd, constants.F_OK);
+	} catch {
+		throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
+	}
+}
+
+async function execUnixWithBunSpawn(
+	bunSpawn: BunSpawnFn,
+	shellName: string,
+	shellExe: string,
+	shellArgs: string[],
+	cwd: string,
+	shellEnv: NodeJS.ProcessEnv,
+	{
+		onData,
+		waitForOutputDrain,
+		signal,
+		timeout,
+		timeoutMs,
+	}: {
+		onData: (data: Buffer) => void;
+		waitForOutputDrain?: () => Promise<void> | undefined;
+		signal?: AbortSignal;
+		timeout?: number;
+		timeoutMs: number | undefined;
+	},
+): Promise<{ exitCode: number | null }> {
+	let proc: BunSubprocessLike;
+	try {
+		proc = bunSpawn([shellExe, ...shellArgs], {
+			cwd,
+			env: shellEnv,
+			stdio: ["ignore", "pipe", "pipe"],
+			detached: true,
+		});
+	} catch (err) {
+		await ensureCwdExists(cwd, shellName);
+		throw err;
+	}
+
+	if (proc.pid) trackDetachedChildPid(proc.pid);
+	const startedAt = performance.now();
+	let shellExitedAfterMs: number | undefined;
+	let timedOut = false;
+	let exited = false;
+	let exitedBeforeDeadlineAfterMs: number | undefined;
+	let timeoutHandle: NodeJS.Timeout | undefined;
+	const onAbort = () => {
+		if (proc.pid) killProcessTree(proc.pid, exited);
+	};
+
+	try {
+		if (timeoutMs !== undefined) {
+			timeoutHandle = setTimeout(() => {
+				timedOut = true;
+				exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+				if (proc.pid) killProcessTree(proc.pid, exited);
+			}, timeoutMs);
+		}
+		if (signal) {
+			if (signal.aborted) onAbort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		}
+
+		const stdoutReader = proc.stdout.getReader();
+		const stderrReader = proc.stderr.getReader();
+		let exitCode: number | null = null;
+		let openStreams = 2;
+		let settled = false;
+		let postExitTimer: NodeJS.Timeout | undefined;
+		let resolveExited!: () => void;
+		const exitedSignal = new Promise<void>((resolve) => {
+			resolveExited = resolve;
+		});
+
+		const done = new Promise<number | null>((resolve, reject) => {
+			const finalize = (code: number | null) => {
+				if (settled) return;
+				settled = true;
+				if (postExitTimer) {
+					clearTimeout(postExitTimer);
+					postExitTimer = undefined;
+				}
+				void stdoutReader.cancel().catch(() => {});
+				void stderrReader.cancel().catch(() => {});
+				resolve(code);
+			};
+
+			const armIdleTimer = () => {
+				if (postExitTimer) clearTimeout(postExitTimer);
+				postExitTimer = setTimeout(() => finalize(exitCode), EXIT_STDIO_GRACE_MS);
+			};
+
+			const pump = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+				try {
+					while (!settled) {
+						const { done: streamDone, value } = await reader.read();
+						if (streamDone) break;
+						if (value && value.byteLength > 0) {
+							onData(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+							if (exited && !settled && !timedOut && !signal?.aborted) {
+								armIdleTimer();
+							}
+							if (waitForOutputDrain && !exited && !signal?.aborted) {
+								const drain = waitForOutputDrain();
+								if (drain) await Promise.race([drain, exitedSignal]);
+							}
+						}
+					}
+				} catch {
+					// Stream cancelled or closed on finalize.
+				} finally {
+					openStreams--;
+					if (openStreams === 0 && exited) {
+						finalize(exitCode);
+					}
+				}
+			};
+
+			void pump(stdoutReader);
+			void pump(stderrReader);
+
+			proc.exited.then(
+				(code) => {
+					exited = true;
+					exitCode = code;
+					shellExitedAfterMs = performance.now() - startedAt;
+					resolveExited();
+					if (openStreams === 0 || timedOut || signal?.aborted) {
+						finalize(exitCode);
+					} else {
+						armIdleTimer();
+					}
+				},
+				(err) => {
+					resolveExited();
+					if (!settled) {
+						settled = true;
+						if (postExitTimer) clearTimeout(postExitTimer);
+						void stdoutReader.cancel().catch(() => {});
+						void stderrReader.cancel().catch(() => {});
+						reject(err);
+					}
+				},
+			);
+		});
+
+		let finalCode: number | null;
+		try {
+			finalCode = await done;
+		} catch (err) {
+			await ensureCwdExists(cwd, shellName);
+			throw err;
+		}
+		if (signal?.aborted) {
+			throw new Error("aborted");
+		}
+		const signalCode = proc.signalCode as NodeJS.Signals | null;
+		const resolvedExitCode = finalCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
+		if (timedOut) {
+			throw new ShellTimeoutError(
+				timeout,
+				exitedBeforeDeadlineAfterMs !== undefined
+					? { exitCode: resolvedExitCode, afterSeconds: Math.round(exitedBeforeDeadlineAfterMs / 100) / 10 }
+					: undefined,
+			);
+		}
+		return { exitCode: resolvedExitCode };
+	} finally {
+		if (proc.pid) untrackDetachedChildPid(proc.pid);
+		if (timeoutHandle) clearTimeout(timeoutHandle);
+		if (signal) signal.removeEventListener("abort", onAbort);
+	}
+}
+
 /** Shared process execution used by the built-in shell tools. */
 export function createLocalShellOperations(shellName: string, resolveShellConfig: () => ShellConfig): BashOperations {
 	return {
@@ -115,14 +318,24 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				throw new Error("aborted");
 			}
 			const shellConfig = resolveShellConfig();
-			try {
-				await fsAccess(cwd, constants.F_OK);
-			} catch {
-				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
-			}
-
 			const transport = shellConfig.commandTransport ?? "argv";
 			const commandFromStdin = transport === "stdin";
+
+			if (process.platform !== "win32" && transport === "argv") {
+				const bunSpawn = getBunSpawn();
+				if (bunSpawn) {
+					const shellEnv = env ?? getShellEnv();
+					const shellArgs = [...shellConfig.args, command];
+					return execUnixWithBunSpawn(bunSpawn, shellName, shellConfig.shell, shellArgs, cwd, shellEnv, {
+						onData,
+						waitForOutputDrain,
+						signal,
+						timeout,
+						timeoutMs,
+					});
+				}
+			}
+
 			// Windows, Git Bash (or MSYS2, Cygwin): a variable of this command's own that its processes inherit, by which
 			// stopping it finds them all (getMsysBash, killProcessTree).
 			const msysBash = getMsysBash(shellConfig.shell);
@@ -209,7 +422,13 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				}
 				// Handle shell spawn errors and wait for the process to terminate without hanging
 				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child);
+				let exitCode: number | null;
+				try {
+					exitCode = await waitForChildProcess(child);
+				} catch (err) {
+					await ensureCwdExists(cwd, shellName);
+					throw err;
+				}
 				if (signal?.aborted) {
 					throw new Error("aborted");
 				}

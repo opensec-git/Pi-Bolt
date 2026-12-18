@@ -200,6 +200,7 @@ interface ExtensionCacheToken {
 export function clearExtensionCache(): void {
 	extensionCacheByCwd.clear();
 	inFlightExtensionLoads.clear();
+	packageMessagesDeclCache.clear();
 	extensionCacheGeneration++;
 	cachedJitiKey = undefined;
 	cachedJitiInstance = undefined;
@@ -901,19 +902,35 @@ async function initializeExtension(
  * The `pi.messages` declaration that covers an extension file: that of the nearest package.json at or above the file's
  * directory (the file's package, as Node.js finds it), with that package.json's path.
  */
+const packageMessagesDeclCache = new Map<
+	string,
+	{ packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined
+>();
+
 function packageMessagesDeclaration(
 	resolvedPath: string,
 ): { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined {
+	if (packageMessagesDeclCache.has(resolvedPath)) {
+		return packageMessagesDeclCache.get(resolvedPath);
+	}
 	let dir = path.dirname(resolvedPath);
+	let result: { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined;
 	for (;;) {
 		const packageJsonPath = path.join(dir, "package.json");
 		if (fs.existsSync(packageJsonPath)) {
-			return { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
+			result = { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
+			break;
 		}
 		const parent = path.dirname(dir);
-		if (parent === dir) return undefined;
+		if (parent === dir) break;
 		dir = parent;
 	}
+	if (packageMessagesDeclCache.size >= 256) {
+		const oldest = packageMessagesDeclCache.keys().next().value;
+		if (oldest !== undefined) packageMessagesDeclCache.delete(oldest);
+	}
+	packageMessagesDeclCache.set(resolvedPath, result);
+	return result;
 }
 
 async function loadExtension(

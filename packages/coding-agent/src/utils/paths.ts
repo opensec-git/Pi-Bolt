@@ -167,7 +167,7 @@ export function normalizePath(input: string, options: PathInputOptions = {}): st
 		}
 	}
 
-	if (/^file:\/\//.test(normalized)) {
+	if (normalized.startsWith("file://")) {
 		return fileURLToPath(normalized);
 	}
 
@@ -176,8 +176,8 @@ export function normalizePath(input: string, options: PathInputOptions = {}): st
 
 export function resolvePath(input: string, baseDir: string = process.cwd(), options: PathInputOptions = {}): string {
 	const normalized = normalizePath(input, options);
-	const normalizedBaseDir = normalizePath(baseDir);
-	return isAbsolute(normalized) ? nodeResolvePath(normalized) : nodeResolvePath(normalizedBaseDir, normalized);
+	if (isAbsolute(normalized)) return nodeResolvePath(normalized);
+	return nodeResolvePath(normalizePath(baseDir), normalized);
 }
 
 export function getCwdRelativePath(filePath: string, cwd: string): string | undefined {

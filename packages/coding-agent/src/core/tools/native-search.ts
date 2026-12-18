@@ -33,7 +33,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { collectSoon } from "../idle-gc.ts";
-import { nativeByteScans } from "../native-byte-scans.ts";
+import { type NativeGrepBatchResult, nativeByteScans } from "../native-byte-scans.ts";
 import { exactLiterals, requiredLiterals } from "./regex-literals.ts";
 import { parse, type RegexWork, regexWork, type Term } from "./regex-work.ts";
 import type { SearchPool } from "./search-pool.ts";
@@ -372,7 +372,91 @@ export function compileGlob(pattern: string): (text: string) => boolean {
 		const name = compileGlob(pattern.slice(3));
 		return (text) => name(text.slice(text.lastIndexOf("/") + 1));
 	}
+	const dstar = pattern.indexOf("/**/");
+	if (dstar > 0 && !GLOB_META.test(pattern.slice(0, dstar))) {
+		const prefixSlash = pattern.slice(0, dstar + 1);
+		const rest = pattern.slice(dstar + 4);
+		if (!rest.includes("/")) {
+			const matchName = compileGlob(rest);
+			return (text) => text.startsWith(prefixSlash) && matchName(text.slice(text.lastIndexOf("/") + 1));
+		}
+	}
+	if (pattern.endsWith("/**") && !GLOB_META.test(pattern.slice(0, -3))) {
+		const prefixSlash = pattern.slice(0, -2);
+		return (text) => text.startsWith(prefixSlash);
+	}
 	return (text) => globFrom(pattern, 0, text, 0);
+}
+
+/** Extract the literal directory prefix before the first glob metacharacter, or undefined if none. */
+function extractStaticDirPrefix(pattern: string): string | undefined {
+	let firstMeta = pattern.length;
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern.charCodeAt(i);
+		// '*', '?', '[', '\\'
+		if (c === 42 || c === 63 || c === 91 || c === 92) {
+			firstMeta = i;
+			break;
+		}
+	}
+	const prefixPart = pattern.slice(0, firstMeta);
+	if (firstMeta === pattern.length) {
+		const trimmed = prefixPart.replace(/\/+$/, "");
+		return trimmed.length > 0 ? trimmed : undefined;
+	}
+	const lastSlash = prefixPart.lastIndexOf("/");
+	if (lastSlash <= 0) return undefined;
+	return prefixPart.slice(0, lastSlash);
+}
+
+/**
+ * Directory pruning predicate for anchored path globs (e.g. `packages/coding-agent/src/**\/*.ts`).
+ * Skips any directory that is neither an ancestor of, equal to, nor inside any static prefix.
+ */
+function buildPrefixSkipDir(
+	expandedPatterns: readonly string[],
+	anyCase: boolean,
+): { skipDir: (rel: string) => boolean; key: string } | undefined {
+	if (expandedPatterns.length === 0) return undefined;
+	const rawPrefixes: string[] = [];
+	for (let i = 0; i < expandedPatterns.length; i++) {
+		const p = extractStaticDirPrefix(expandedPatterns[i]!);
+		if (!p) return undefined;
+		const normalized = anyCase ? p.toLowerCase() : p;
+		if (!rawPrefixes.includes(normalized)) rawPrefixes.push(normalized);
+	}
+	if (rawPrefixes.length === 1) {
+		const prefix = rawPrefixes[0]!;
+		const prefixSlash = `${prefix}/`;
+		const prefixLen = prefix.length;
+		return {
+			key: `p:${prefix}${anyCase ? "\x01i" : ""}`,
+			skipDir: (rel: string) => {
+				const r = anyCase ? rel.toLowerCase() : rel;
+				if (r === prefix || r.startsWith(prefixSlash)) return false;
+				if (r.length < prefixLen && prefix.charCodeAt(r.length) === 47 && prefix.startsWith(r)) return false;
+				return true;
+			},
+		};
+	}
+	const prefixesSlash = rawPrefixes.map((p) => `${p}/`);
+	return {
+		key: `p:${rawPrefixes.join("\x02")}${anyCase ? "\x01i" : ""}`,
+		skipDir: (rel: string) => {
+			const r = anyCase ? rel.toLowerCase() : rel;
+			for (let i = 0; i < rawPrefixes.length; i++) {
+				const prefix = rawPrefixes[i]!;
+				if (r === prefix || r.startsWith(prefixesSlash[i]!)) return false;
+				if (r.length < prefix.length && prefix.charCodeAt(r.length) === 47 && prefix.startsWith(r)) return false;
+			}
+			return true;
+		},
+	};
+}
+
+function packPathsNul(paths: readonly string[]): Buffer {
+	if (paths.length === 0) return Buffer.alloc(0);
+	return Buffer.from(`${paths.join("\0")}\0`, "utf8");
 }
 
 // --- ignore files -------------------------------------------------------------------------------------------------------
@@ -380,6 +464,8 @@ export function compileGlob(pattern: string): (text: string) => boolean {
 interface IgnoreRule {
 	/** The folder of the file it is from, relative to the walk's top folder ("" for the top). */
 	base: string;
+	/** Precomputed `base + "/"` when `base !== ""`, avoiding per-entry string allocations in `lastMatch`. */
+	baseSlash: string;
 	pattern: string;
 	matches: (text: string) => boolean;
 	negate: boolean;
@@ -391,6 +477,7 @@ interface IgnoreRule {
 /** The rules of a .gitignore-style file (gitignore(5)). */
 export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 	const rules: IgnoreRule[] = [];
+	const baseSlash = base === "" ? "" : `${base}/`;
 	for (const raw of text.split(/\r?\n/)) {
 		let line = raw.replace(/(?<!\\) +$/, "");
 		if (!line || line.startsWith("#")) continue;
@@ -406,19 +493,20 @@ export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 		if (!line) continue;
 		const anchored = line.includes("/");
 		if (line.startsWith("/")) line = line.slice(1);
-		rules.push({ base, pattern: line, matches: compileGlob(line), negate, dirOnly, anchored });
+		rules.push({ base, baseSlash, pattern: line, matches: compileGlob(line), negate, dirOnly, anchored });
 	}
 	return rules;
 }
 
 /** Whether the rules ignore the entry at `rel` (relative to the top folder): the last rule that matches decides. */
-function isIgnored(rules: readonly IgnoreRule[], index: RuleIndex, rel: string, isDir: boolean): boolean {
-	const name = rel.slice(rel.lastIndexOf("/") + 1);
+function isIgnored(rules: readonly IgnoreRule[], index: RuleIndex, rel: string, name: string, isDir: boolean): boolean {
 	// The last rule that matches, among those that can: by name, by path, by the name's last character, and the others.
-	let last = lastMatch(rules, index.byName.get(name), rel, name, isDir);
-	last = Math.max(last, lastMatch(rules, index.byPath.get(rel), rel, name, isDir));
-	last = Math.max(last, lastMatch(rules, index.byLastChar.get(name[name.length - 1]), rel, name, isDir));
-	last = Math.max(last, lastMatch(rules, index.others, rel, name, isDir));
+	let last = index.byName.size > 0 ? lastMatch(rules, index.byName.get(name), rel, name, isDir) : -1;
+	if (index.byPath.size > 0) last = Math.max(last, lastMatch(rules, index.byPath.get(rel), rel, name, isDir));
+	if (index.byLastChar.size > 0) {
+		last = Math.max(last, lastMatch(rules, index.byLastChar.get(name[name.length - 1]!), rel, name, isDir));
+	}
+	if (index.others.length > 0) last = Math.max(last, lastMatch(rules, index.others, rel, name, isDir));
 	return last !== -1 && !rules[last]!.negate;
 }
 
@@ -477,7 +565,7 @@ function lastMatch(
 		if (rule.dirOnly && !isDir) continue;
 		let below: string;
 		if (rule.base === "") below = rel;
-		else if (rel.startsWith(`${rule.base}/`)) below = rel.slice(rule.base.length + 1);
+		else if (rel.startsWith(rule.baseSlash)) below = rel.slice(rule.baseSlash.length);
 		else continue;
 		if (rule.matches(rule.anchored ? below : name)) return candidates[k];
 	}
@@ -510,9 +598,28 @@ function readSmallFile(file: string): string {
 	}
 }
 
-function readRules(file: string, base: string): IgnoreRule[] {
+const PARSED_RULES_CACHE_MAX = 256;
+const parsedRulesCache = new Map<string, { stamp: string; rules: IgnoreRule[] }>();
+
+function readRules(file: string, base: string, knownStamp?: string): IgnoreRule[] {
+	const stamp = knownStamp ?? stampOf(file);
+	if (stamp === "-") return [];
+	const cacheKey = `${file}\0${base}`;
+	const cached = parsedRulesCache.get(cacheKey);
+	if (cached && cached.stamp === stamp) {
+		return cached.rules;
+	}
 	try {
-		return parseIgnoreFile(readSmallFile(file), base);
+		const rules = parseIgnoreFile(readSmallFile(file), base);
+		if (stamp !== "?") {
+			parsedRulesCache.delete(cacheKey);
+			parsedRulesCache.set(cacheKey, { stamp, rules });
+			if (parsedRulesCache.size > PARSED_RULES_CACHE_MAX) {
+				const oldest = parsedRulesCache.keys().next().value;
+				if (oldest !== undefined) parsedRulesCache.delete(oldest);
+			}
+		}
+		return rules;
 	} catch {
 		return [];
 	}
@@ -591,6 +698,10 @@ export interface WalkOptions {
 	 * held while the walk goes on (a walk through a whole disk finds millions of entries).
 	 */
 	keep?: (rel: string, kind: WalkEntry["kind"]) => boolean;
+	/** Optional cache qualifier so globbed or prefix-pruned walks can reuse keptWalks safely. */
+	cacheKey?: string;
+	/** When false, callers (e.g. nativeFind) do not read `entry.abs`, skipping per-entry absolute path concatenation. */
+	needAbs?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -647,6 +758,153 @@ export async function walk(options: WalkOptions): Promise<WalkEntry[]> {
  */
 const WALK_PART_ENTRIES = 10_000;
 
+interface SharedWalkBatch {
+	rels: string[];
+	kinds: number[];
+	more: boolean;
+}
+
+class SharedWalk {
+	readonly root: string;
+	readonly key: string;
+	readonly batches: SharedWalkBatch[] = [];
+	done = false;
+	cancelled = false;
+	error: unknown;
+	activeConsumers = 0;
+	private waiters: Array<() => void> = [];
+
+	constructor(root: string, key: string) {
+		this.root = root;
+		this.key = key;
+	}
+
+	pushBatch(batch: SharedWalkBatch): void {
+		this.batches.push(batch);
+		this.wake();
+	}
+
+	finish(error?: unknown): void {
+		if (error !== undefined) this.error = error;
+		this.done = true;
+		this.wake();
+	}
+
+	private wake(): void {
+		if (this.waiters.length === 0) return;
+		const list = this.waiters;
+		this.waiters = [];
+		const WAKE_CHUNK = 6;
+		if (list.length <= WAKE_CHUNK) {
+			for (let i = 0; i < list.length; i++) list[i]!();
+			return;
+		}
+		// Stagger large concurrent fan-out wakeups (20-100 subagents) so RPC/TUI/SSE I/O stays responsive.
+		const scheduleNext = typeof setImmediate === "function" ? setImmediate : (fn: () => void) => setTimeout(fn, 0);
+		for (let i = 0; i < WAKE_CHUNK; i++) list[i]!();
+		let offset = WAKE_CHUNK;
+		const flushNext = () => {
+			const end = Math.min(list.length, offset + WAKE_CHUNK);
+			for (let i = offset; i < end; i++) list[i]!();
+			offset = end;
+			if (offset < list.length) scheduleNext(flushNext);
+		};
+		scheduleNext(flushNext);
+	}
+
+	waitForBatch(cursor: number, signal?: AbortSignal): Promise<void> {
+		if (cursor < this.batches.length || this.done) {
+			if (signal?.aborted) return Promise.reject(new Error("Operation aborted"));
+			return Promise.resolve();
+		}
+		if (signal?.aborted) return Promise.reject(new Error("Operation aborted"));
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const onWake = () => {
+				if (settled) return;
+				settled = true;
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			};
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				const idx = this.waiters.indexOf(onWake);
+				if (idx !== -1) this.waiters.splice(idx, 1);
+				reject(new Error("Operation aborted"));
+			};
+			this.waiters.push(onWake);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+	}
+}
+
+const inFlightWalks = new Map<string, SharedWalk>();
+
+async function* consumeSharedWalk(
+	shared: SharedWalk,
+	options: WalkOptions,
+	partEntries: number,
+	applySkipDir: boolean,
+): AsyncGenerator<WalkEntry[]> {
+	shared.activeConsumers++;
+	const needAbs = options.needAbs !== false;
+	const prefix = shared.root.endsWith(path.sep) ? shared.root : shared.root + path.sep;
+	const skipDir = applySkipDir ? options.skipDir : undefined;
+	const skipped = skipDir ? new Set<string>() : undefined;
+	let part: WalkEntry[] = [];
+	let walked = 0;
+	let cursor = 0;
+	try {
+		for (;;) {
+			if (options.signal?.aborted) throw new Error("Operation aborted");
+			if (cursor >= shared.batches.length) {
+				if (shared.done) break;
+				await shared.waitForBatch(cursor, options.signal);
+				if (cursor >= shared.batches.length) {
+					if (shared.error !== undefined) throw shared.error;
+					if (shared.done) break;
+					continue;
+				}
+			}
+			const batch = shared.batches[cursor++]!;
+			const { rels, kinds, more } = batch;
+			for (let k = 0; k < rels.length; k++) {
+				const rel = rels[k]!;
+				const kindCode = kinds[k]!;
+				const kind = KINDS[kindCode]!;
+				if (skipped !== undefined) {
+					if (kindCode === 1) {
+						if ((skipped.size > 0 && isUnderSkippedDir(rel, skipped)) || skipDir!(rel)) {
+							skipped.add(rel);
+							continue;
+						}
+					} else if (skipped.size > 0 && isUnderSkippedDir(rel, skipped)) {
+						continue;
+					}
+				}
+				walked++;
+				if (!options.keep || options.keep(rel, kind)) {
+					const abs = needAbs ? prefix + (path.sep === "/" ? rel : rel.replaceAll("/", path.sep)) : "";
+					part.push({ rel, abs, kind });
+				}
+			}
+			if (walked >= partEntries && more) {
+				yield part;
+				part = [];
+				walked = 0;
+			}
+		}
+		if (shared.error !== undefined) throw shared.error;
+		yield part;
+	} finally {
+		shared.activeConsumers--;
+		if (shared.activeConsumers === 0 && !shared.done) {
+			shared.cancelled = true;
+		}
+	}
+}
+
 /**
  * `walk` a part at a time: what `keep` took, each time the walk has gone through `partEntries` more entries, and at its
  * end. Leaving the loop over it stops the walk.
@@ -662,34 +920,342 @@ export async function* walkInParts(
 	// outside one, the highest folder above with an ignore file (.ignore; .gitignore too where git's files count anywhere).
 	const top = repository ?? highestWith(root, git ? [".ignore", ".gitignore"] : [".ignore"]) ?? root;
 	const rootRel = toPosix(path.relative(top, root));
-	// A walk that a --glob changes is not kept, nor answered from one kept (keptWalks).
-	const key = options.override || options.skipDir ? undefined : `${options.requireGit}\0${top}\0${root}`;
-	const kept = key === undefined ? undefined : keptWalk(key);
+	// Inside a git repo, `git` and `nestedStartsAfresh` are identical regardless of `requireGit`, so grep and find share one walk.
+	const effectiveGitKey = repository !== undefined ? "git" : String(options.requireGit);
+	const baseKey = `${effectiveGitKey}\0${top}\0${root}`;
+	// Negative globs and prefix-pruned walks (no `override`) can replay an existing plain keptWalk directly.
+	if (!options.override && options.skipDir) {
+		const baseKept = await keptWalkAsync(baseKey);
+		if (baseKept) {
+			yield* replayWalk(baseKept, options, partEntries);
+			return;
+		}
+	}
+	const key =
+		!options.override && !options.skipDir
+			? baseKey
+			: options.cacheKey
+				? `${baseKey}\0${options.cacheKey}`
+				: undefined;
+	const kept = key === undefined ? undefined : await keptWalkAsync(key);
 	if (kept) {
 		yield* replayWalk(kept, options, partEntries);
 		return;
 	}
-	// A first walk of a folder is kept only while it is small (see KeptWalk).
-	const firstWalk = key !== undefined && !walkedBefore(key);
-	let recording: KeptWalk | undefined =
-		key === undefined
-			? undefined
-			: {
-					root,
-					paths: [],
-					kinds: [],
-					entries: undefined,
-					batches: [],
-					stamps: new Map(),
-					folders: [],
-					folderStamps: undefined,
-					startedAt: Date.now(),
-					bytes: 0,
-					usedAt: 0,
+	// Coalesce concurrent walks of the same folder tree (e.g. 20-100 parallel subagents searching the same repo).
+	if (!options.override && key !== undefined) {
+		const baseInFlight = options.skipDir ? inFlightWalks.get(baseKey) : undefined;
+		if (baseInFlight && !baseInFlight.cancelled) {
+			yield* consumeSharedWalk(baseInFlight, options, partEntries, true);
+			return;
+		}
+		const sameInFlight = inFlightWalks.get(key);
+		if (sameInFlight && !sameInFlight.cancelled) {
+			yield* consumeSharedWalk(sameInFlight, options, partEntries, false);
+			return;
+		}
+		const shared = new SharedWalk(root, key);
+		inFlightWalks.set(key, shared);
+		const firstWalk = !walkedBefore(key);
+		const producerSkipDir = options.skipDir;
+		void (async () => {
+			let recording: KeptWalk | undefined = {
+				root,
+				paths: [],
+				kinds: [],
+				entries: undefined,
+				batches: [],
+				stamps: new Map(),
+				folders: [],
+				foldersBuf: undefined,
+				folderStamps: undefined,
+				startedAt: Date.now(),
+				bytes: 0,
+				usedAt: 0,
+			};
+			try {
+				const read = (file: string, base: string) => {
+					const stamp = stampOf(file);
+					recording?.stamps.set(file, stamp);
+					return readRules(file, base, stamp);
 				};
+				let globalRules: IgnoreRule[] | undefined;
+				const globalExcludes = () => {
+					recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+					globalRules ??= read(globalExcludesFile(), "");
+					return globalRules;
+				};
+				const gitRules = repository ? read(excludeFileOf(repository), "") : [];
+				const ignoreRules: IgnoreRule[] = [];
+				let dir = top;
+				for (const segment of rootRel ? rootRel.split("/") : []) {
+					const base = toPosix(path.relative(top, dir));
+					if (git) gitRules.push(...read(path.join(dir, ".gitignore"), base));
+					ignoreRules.push(...read(path.join(dir, ".ignore"), base));
+					dir = path.join(dir, segment);
+				}
+				const rules = ruleSets(git ? globalExcludes() : [], gitRules, ignoreRules);
+				const nestedStartsAfresh = options.requireGit || repository !== undefined;
+				const nativeScans = nativeByteScans();
+				const nativeReadDirsPackedAsync = nativeScans?.readDirsBatchPackedAsync;
+				const nativeReadDirsPacked = nativeScans?.readDirsBatchPacked;
+				const nativeReadDirs = nativeScans?.readDirsBatch;
+				const pending: DirTask[] = [{ abs: root, rel: "", rules, git }];
+				let pendingHead = 0;
+
+				const visitJs = async (task: DirTask, batchRels: string[], batchKinds: number[]): Promise<DirTask[]> => {
+					recording?.folders.push(task.abs);
+					let dirents: Dirent[];
+					try {
+						dirents = await readdir(task.abs, { withFileTypes: true });
+					} catch {
+						return [];
+					}
+					let { rules: taskRules, git: taskGit } = task;
+					let hasGit = false;
+					let hasGitignore = false;
+					let hasIgnore = false;
+					for (let i = 0; i < dirents.length; i++) {
+						const name = dirents[i]!.name;
+						if (name.charCodeAt(0) === 46) {
+							if (name === ".git") hasGit = true;
+							else if (name === ".gitignore") hasGitignore = true;
+							else if (name === ".ignore") hasIgnore = true;
+						}
+					}
+					const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
+					const base = topRel(task.rel);
+					if (task.rel !== "" && hasGit) {
+						const outer = nestedStartsAfresh ? [] : taskRules.git;
+						const exclude = read(excludeFileOf(task.abs), base);
+						taskRules = ruleSets(
+							taskGit ? taskRules.global : globalExcludes(),
+							[...outer, ...exclude],
+							taskRules.ignore,
+						);
+						taskGit = true;
+					}
+					const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+					const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
+					if (gitignore.length > 0 || ignore.length > 0) {
+						taskRules = ruleSets(
+							taskRules.global,
+							[...taskRules.git, ...gitignore],
+							[...taskRules.ignore, ...ignore],
+						);
+					}
+					const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+					const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
+					const relPrefix = task.rel ? `${task.rel}/` : "";
+					const subdirs: DirTask[] = [];
+					for (let i = 0; i < dirents.length; i++) {
+						const dirent = dirents[i]!;
+						const name = dirent.name;
+						if (name === ".git") continue;
+						const kindCode = dirent.isDirectory() ? 1 : dirent.isSymbolicLink() ? 2 : dirent.isFile() ? 0 : -1;
+						if (kindCode === -1) continue;
+						const rel = relPrefix.length > 0 ? relPrefix + name : name;
+						if (
+							ruleIndex !== undefined &&
+							isIgnored(taskRules.all, ruleIndex, topRel(rel), name, kindCode === 1)
+						) {
+							continue;
+						}
+						if (kindCode === 1 && producerSkipDir?.(rel)) continue;
+						batchRels.push(rel);
+						batchKinds.push(kindCode);
+						if (recording) {
+							recording.kinds.push(kindCode);
+							recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
+						}
+						if (kindCode === 1) {
+							subdirs.push({ abs: dirPrefix + name, rel, rules: taskRules, git: taskGit });
+						}
+					}
+					return subdirs;
+				};
+
+				while (pendingHead < pending.length && !shared.cancelled) {
+					const batchEnd = Math.min(pending.length, pendingHead + 256);
+					const batch = pending.slice(pendingHead, batchEnd);
+					pendingHead = batchEnd;
+					if (pendingHead >= 1024 && pendingHead * 2 >= pending.length) {
+						pending.splice(0, pendingHead);
+						pendingHead = 0;
+					}
+					const batchRels: string[] = [];
+					const batchKinds: number[] = [];
+					let handledNatively = false;
+					if (
+						nativeReadDirsPackedAsync !== undefined ||
+						nativeReadDirsPacked !== undefined ||
+						nativeReadDirs !== undefined
+					) {
+						const dirPaths: string[] = [];
+						for (let b = 0; b < batch.length; b++) dirPaths.push(batch[b]!.abs);
+						let names: string[] | undefined;
+						let kinds: Uint8Array | undefined;
+						let offsets: Uint32Array | undefined;
+						let dirFlags: Uint8Array | undefined;
+						if (nativeReadDirsPackedAsync !== undefined) {
+							const packedRes = await nativeReadDirsPackedAsync(packPathsNul(dirPaths));
+							if (shared.cancelled) break;
+							if (packedRes !== null) {
+								kinds = packedRes.kinds;
+								offsets = packedRes.offsets;
+								dirFlags = packedRes.dirFlags;
+								names =
+									packedRes.kinds.length === 0
+										? []
+										: Buffer.from(
+												packedRes.namesBuf.buffer,
+												packedRes.namesBuf.byteOffset,
+												packedRes.namesBuf.byteLength,
+											)
+												.toString("utf8")
+												.split("\0");
+							}
+						} else if (nativeReadDirsPacked !== undefined) {
+							const packedRes = nativeReadDirsPacked(packPathsNul(dirPaths));
+							if (packedRes !== null) {
+								kinds = packedRes.kinds;
+								offsets = packedRes.offsets;
+								dirFlags = packedRes.dirFlags;
+								names =
+									packedRes.kinds.length === 0
+										? []
+										: Buffer.from(
+												packedRes.namesBuf.buffer,
+												packedRes.namesBuf.byteOffset,
+												packedRes.namesBuf.byteLength,
+											)
+												.toString("utf8")
+												.split("\0");
+							}
+						} else if (nativeReadDirs !== undefined) {
+							const res = nativeReadDirs(dirPaths);
+							if (res !== null) {
+								names = res.names;
+								kinds = res.kinds;
+								offsets = res.offsets;
+							}
+						}
+						if (names !== undefined && kinds !== undefined && offsets !== undefined) {
+							handledNatively = true;
+							for (let b = 0; b < batch.length; b++) {
+								const task = batch[b]!;
+								recording?.folders.push(task.abs);
+								const start = offsets[b]!;
+								const end = offsets[b + 1]!;
+								if (start === end) continue;
+								let { rules: taskRules, git: taskGit } = task;
+								let hasGit = false;
+								let hasGitignore = false;
+								let hasIgnore = false;
+								if (dirFlags !== undefined) {
+									const df = dirFlags[b]!;
+									hasGit = (df & 1) !== 0;
+									hasGitignore = (df & 2) !== 0;
+									hasIgnore = (df & 4) !== 0;
+								} else {
+									for (let i = start; i < end; i++) {
+										const name = names[i]!;
+										if (name.charCodeAt(0) === 46) {
+											if (name === ".git") hasGit = true;
+											else if (name === ".gitignore") hasGitignore = true;
+											else if (name === ".ignore") hasIgnore = true;
+										}
+									}
+								}
+								const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
+								const base = topRel(task.rel);
+								if (task.rel !== "" && hasGit) {
+									const outer = nestedStartsAfresh ? [] : taskRules.git;
+									const exclude = read(excludeFileOf(task.abs), base);
+									taskRules = ruleSets(
+										taskGit ? taskRules.global : globalExcludes(),
+										[...outer, ...exclude],
+										taskRules.ignore,
+									);
+									taskGit = true;
+								}
+								const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+								const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
+								if (gitignore.length > 0 || ignore.length > 0) {
+									taskRules = ruleSets(
+										taskRules.global,
+										[...taskRules.git, ...gitignore],
+										[...taskRules.ignore, ...ignore],
+									);
+								}
+								const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+								const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
+								const relPrefix = task.rel ? `${task.rel}/` : "";
+								for (let i = start; i < end; i++) {
+									const name = names[i]!;
+									if (name === ".git") continue;
+									const kindCode = kinds[i]!;
+									if (kindCode > 2) continue;
+									const rel = relPrefix.length > 0 ? relPrefix + name : name;
+									if (
+										ruleIndex !== undefined &&
+										isIgnored(taskRules.all, ruleIndex, topRel(rel), name, kindCode === 1)
+									) {
+										continue;
+									}
+									if (kindCode === 1 && producerSkipDir?.(rel)) continue;
+									batchRels.push(rel);
+									batchKinds.push(kindCode);
+									if (recording) {
+										recording.kinds.push(kindCode);
+										recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
+									}
+									if (kindCode === 1) {
+										pending.push({ abs: dirPrefix + name, rel, rules: taskRules, git: taskGit });
+									}
+								}
+							}
+						}
+					}
+					if (!handledNatively) {
+						const found = await Promise.all(batch.map((task) => visitJs(task, batchRels, batchKinds)));
+						if (shared.cancelled) break;
+						for (let i = 0; i < found.length; i++) {
+							const subdirs = found[i]!;
+							for (let j = 0; j < subdirs.length; j++) pending.push(subdirs[j]!);
+						}
+					}
+					const hasMore = pendingHead < pending.length;
+					if (recording) {
+						recording.paths.push(batchRels.join("\0"));
+						recording.batches.push({ end: recording.kinds.length, more: hasMore });
+						if (
+							recording.bytes > MAX_KEPT_BYTES ||
+							(firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)
+						) {
+							recording = undefined;
+						}
+					}
+					shared.pushBatch({ rels: batchRels, kinds: batchKinds, more: hasMore });
+				}
+				if (inFlightWalks.get(key) === shared) inFlightWalks.delete(key);
+				if (!shared.cancelled && recording) keepWalk(key, recording);
+				shared.finish();
+			} catch (err) {
+				if (inFlightWalks.get(key) === shared) inFlightWalks.delete(key);
+				shared.finish(err);
+			}
+		})();
+		yield* consumeSharedWalk(shared, options, partEntries, false);
+		return;
+	}
+	// Fallback direct walk for non-cacheable override globs (e.g. mixed positive + negative overrides).
+	const firstWalk = false;
+	let recording: KeptWalk | undefined;
 	const read = (file: string, base: string) => {
-		recording?.stamps.set(file, stampOf(file));
-		return readRules(file, base);
+		const stamp = stampOf(file);
+		recording?.stamps.set(file, stamp);
+		return readRules(file, base, stamp);
 	};
 	// git's global excludes file counts in every repository, nested ones too, and anywhere where git's files do (find).
 	let globalRules: IgnoreRule[] | undefined;
@@ -757,6 +1323,7 @@ export async function* walkInParts(
 		const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
 		const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
 		const relPrefix = task.rel ? `${task.rel}/` : "";
+		const needAbs = options.needAbs !== false;
 		const subdirs: DirTask[] = [];
 		for (let i = 0; i < dirents.length; i++) {
 			const dirent = dirents[i]!;
@@ -771,7 +1338,7 @@ export async function* walkInParts(
 						: undefined;
 			if (!kind) continue;
 			const rel = relPrefix.length > 0 ? relPrefix + name : name;
-			if (ruleIndex !== undefined && isIgnored(taskRules.all, ruleIndex, topRel(rel), kind === "dir")) {
+			if (ruleIndex !== undefined && isIgnored(taskRules.all, ruleIndex, topRel(rel), name, kind === "dir")) {
 				if (!options.override?.(rel)) continue;
 			}
 			if (kind === "dir" && options.skipDir?.(rel)) continue;
@@ -779,7 +1346,7 @@ export async function* walkInParts(
 			const kept = !options.keep || options.keep(rel, kind);
 			let abs: string | undefined;
 			if (kept) {
-				abs = dirPrefix + name;
+				abs = needAbs ? dirPrefix + name : "";
 				entries.push({ rel, abs, kind });
 			}
 			if (recording) {
@@ -788,7 +1355,7 @@ export async function* walkInParts(
 				recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
 			}
 			if (kind === "dir") {
-				if (abs === undefined) abs = dirPrefix + name;
+				if (!abs) abs = dirPrefix + name;
 				subdirs.push({ abs, rel, rules: taskRules, git: taskGit });
 			}
 		}
@@ -796,19 +1363,79 @@ export async function* walkInParts(
 	};
 
 	// Several folders at once: reading a folder waits on the disk, not on the processor.
-	const nativeReadDirs = nativeByteScans()?.readDirsBatch;
+	const nativeScans = nativeByteScans();
+	const nativeReadDirsPackedAsync = nativeScans?.readDirsBatchPackedAsync;
+	const nativeReadDirsPacked = nativeScans?.readDirsBatchPacked;
+	const nativeReadDirs = nativeScans?.readDirsBatch;
+	const needAbs = options.needAbs !== false;
 	const pending: DirTask[] = [{ abs: root, rel: "", rules, git }];
-	while (pending.length > 0) {
+	let pendingHead = 0;
+	while (pendingHead < pending.length) {
 		if (options.signal?.aborted) throw new Error("Operation aborted");
-		const batch = pending.splice(0, 64);
+		const batchEnd = Math.min(pending.length, pendingHead + 256);
+		const batch = pending.slice(pendingHead, batchEnd);
+		pendingHead = batchEnd;
+		if (pendingHead >= 1024 && pendingHead * 2 >= pending.length) {
+			pending.splice(0, pendingHead);
+			pendingHead = 0;
+		}
 		let handledNatively = false;
-		if (nativeReadDirs !== undefined) {
+		if (
+			nativeReadDirsPackedAsync !== undefined ||
+			nativeReadDirsPacked !== undefined ||
+			nativeReadDirs !== undefined
+		) {
 			const dirPaths: string[] = [];
 			for (let b = 0; b < batch.length; b++) dirPaths.push(batch[b]!.abs);
-			const res = nativeReadDirs(dirPaths);
-			if (res !== null) {
+			let names: string[] | undefined;
+			let kinds: Uint8Array | undefined;
+			let offsets: Uint32Array | undefined;
+			let dirFlags: Uint8Array | undefined;
+			if (nativeReadDirsPackedAsync !== undefined) {
+				const packedRes = await nativeReadDirsPackedAsync(packPathsNul(dirPaths));
+				if (options.signal?.aborted) throw new Error("Operation aborted");
+				if (packedRes !== null) {
+					kinds = packedRes.kinds;
+					offsets = packedRes.offsets;
+					dirFlags = packedRes.dirFlags;
+					names =
+						packedRes.kinds.length === 0
+							? []
+							: Buffer.from(
+									packedRes.namesBuf.buffer,
+									packedRes.namesBuf.byteOffset,
+									packedRes.namesBuf.byteLength,
+								)
+									.toString("utf8")
+									.split("\0");
+				}
+			} else if (nativeReadDirsPacked !== undefined) {
+				const packedRes = nativeReadDirsPacked(packPathsNul(dirPaths));
+				if (packedRes !== null) {
+					kinds = packedRes.kinds;
+					offsets = packedRes.offsets;
+					dirFlags = packedRes.dirFlags;
+					names =
+						packedRes.kinds.length === 0
+							? []
+							: Buffer.from(
+									packedRes.namesBuf.buffer,
+									packedRes.namesBuf.byteOffset,
+									packedRes.namesBuf.byteLength,
+								)
+									.toString("utf8")
+									.split("\0");
+				}
+			} else if (nativeReadDirs !== undefined) {
+				const res = nativeReadDirs(dirPaths);
+				if (res !== null) {
+					names = res.names;
+					kinds = res.kinds;
+					offsets = res.offsets;
+				}
+			}
+			if (names !== undefined && kinds !== undefined && offsets !== undefined) {
 				handledNatively = true;
-				const { names, kinds, offsets } = res;
 				for (let b = 0; b < batch.length; b++) {
 					const task = batch[b]!;
 					recording?.folders.push(task.abs);
@@ -819,12 +1446,19 @@ export async function* walkInParts(
 					let hasGit = false;
 					let hasGitignore = false;
 					let hasIgnore = false;
-					for (let i = start; i < end; i++) {
-						const name = names[i]!;
-						if (name.charCodeAt(0) === 46) {
-							if (name === ".git") hasGit = true;
-							else if (name === ".gitignore") hasGitignore = true;
-							else if (name === ".ignore") hasIgnore = true;
+					if (dirFlags !== undefined) {
+						const df = dirFlags[b]!;
+						hasGit = (df & 1) !== 0;
+						hasGitignore = (df & 2) !== 0;
+						hasIgnore = (df & 4) !== 0;
+					} else {
+						for (let i = start; i < end; i++) {
+							const name = names[i]!;
+							if (name.charCodeAt(0) === 46) {
+								if (name === ".git") hasGit = true;
+								else if (name === ".gitignore") hasGitignore = true;
+								else if (name === ".ignore") hasIgnore = true;
+							}
 						}
 					}
 					const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
@@ -858,7 +1492,10 @@ export async function* walkInParts(
 						const kind = KINDS[kindCode];
 						if (!kind) continue;
 						const rel = relPrefix.length > 0 ? relPrefix + name : name;
-						if (ruleIndex !== undefined && isIgnored(taskRules.all, ruleIndex, topRel(rel), kindCode === 1)) {
+						if (
+							ruleIndex !== undefined &&
+							isIgnored(taskRules.all, ruleIndex, topRel(rel), name, kindCode === 1)
+						) {
 							if (!options.override?.(rel)) continue;
 						}
 						if (kindCode === 1 && options.skipDir?.(rel)) continue;
@@ -866,7 +1503,7 @@ export async function* walkInParts(
 						const kept = !options.keep || options.keep(rel, kind);
 						let abs: string | undefined;
 						if (kept) {
-							abs = dirPrefix + name;
+							abs = needAbs ? dirPrefix + name : "";
 							entries.push({ rel, abs, kind });
 						}
 						if (recording) {
@@ -875,7 +1512,7 @@ export async function* walkInParts(
 							recording.bytes += KEPT_ENTRY_BYTES + 2 * (rel.length + dirPrefix.length + name.length);
 						}
 						if (kindCode === 1) {
-							if (abs === undefined) abs = dirPrefix + name;
+							if (!abs) abs = dirPrefix + name;
 							pending.push({ abs, rel, rules: taskRules, git: taskGit });
 						}
 					}
@@ -889,15 +1526,16 @@ export async function* walkInParts(
 				for (let j = 0; j < subdirs.length; j++) pending.push(subdirs[j]!);
 			}
 		}
+		const hasMore = pendingHead < pending.length;
 		if (recording) {
 			recording.paths.push(batchPaths.join("\0"));
 			batchPaths = [];
-			recording.batches.push({ end: recording.kinds.length, more: pending.length > 0 });
+			recording.batches.push({ end: recording.kinds.length, more: hasMore });
 			if (recording.bytes > MAX_KEPT_BYTES || (firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)) {
 				recording = undefined;
 			}
 		}
-		if (walked >= partEntries && pending.length > 0) {
+		if (walked >= partEntries && hasMore) {
 			const part = entries;
 			entries = [];
 			walked = 0;
@@ -951,8 +1589,16 @@ interface KeptWalk {
 	stamps: Map<string, string>;
 	/** Each folder walked. */
 	folders: string[];
+	/** Packed NUL-terminated UTF-8 buffer of `folders` for zero-marshalling native stamp checks. */
+	foldersBuf: Buffer | undefined;
 	/** Each folder's mtime, ctime, size and inode, from the first use (see above); undefined before it. */
 	folderStamps: Float64Array | undefined;
+	/** In-flight async folder stamp check shared across concurrent subagents hitting the same walk. */
+	checkingStamps?: Promise<boolean>;
+	/** True when `entries` was sorted once in place for single-batch replay fast paths. */
+	sorted?: boolean;
+	/** Lazily pre-sorted copy of `entries` for single-part replays (avoids sorting 50-100x across concurrent subagents). */
+	sortedEntries?: WalkEntry[];
 	/** When the walk started (Date.now()), before it read a folder. */
 	startedAt: number;
 	/** About how much memory it holds. */
@@ -1018,10 +1664,16 @@ function keptEntries(walk: KeptWalk): WalkEntry[] {
 		start = end;
 	}
 	walk.entries = entries;
+	if (walk.batches.length <= 1) {
+		entries.sort(byPath);
+		walk.sorted = true;
+	}
 	walk.paths = [];
 	walk.kinds = [];
 	return entries;
 }
+
+const sortedWalkParts = new WeakSet<WalkEntry[]>();
 
 /** What stat says of `file` that changes when it, or a folder's list of entries, does; "-" if there is none. */
 function stampOf(file: string): string {
@@ -1033,20 +1685,56 @@ function stampOf(file: string): string {
 	}
 }
 
-/** The kept walk of `key` if its folders and ignore files are as they were (it is let go otherwise). */
-function keptWalk(key: string): KeptWalk | undefined {
+/** Async version of keptWalk: off-main-thread native folder & ignore-file stamp verification with in-flight coalescing. */
+async function keptWalkAsync(key: string): Promise<KeptWalk | undefined> {
 	const walk = keptWalks.get(key);
 	if (!walk) return undefined;
-	keptWalks.delete(key);
-	for (const [file, stamp] of walk.stamps) if (stampOf(file) !== stamp) return undefined;
-	if (!foldersUnchanged(walk)) return undefined;
-	walk.usedAt = Date.now();
-	keptWalks.set(key, walk);
+	const unchanged = await foldersUnchangedAsync(walk);
+	if (!unchanged) {
+		if (keptWalks.get(key) === walk) keptWalks.delete(key);
+		return undefined;
+	}
+	if (keptWalks.get(key) === walk) {
+		keptWalks.delete(key);
+		walk.usedAt = Date.now();
+		keptWalks.set(key, walk);
+	} else {
+		walk.usedAt = Date.now();
+	}
 	keptWalkReplays++;
 	return walk;
 }
 
 const STAT_NO_THROW = { throwIfNoEntry: false } as const;
+
+/** Whether no ignore file or folder of `walk` changed since it was read, off the main thread when available, coalescing concurrent callers. */
+function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
+	if (walk.checkingStamps !== undefined) return walk.checkingStamps;
+	for (const [file, stamp] of walk.stamps) {
+		if (stampOf(file) !== stamp) {
+			return Promise.resolve(false);
+		}
+	}
+	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
+	if (nativeCheckStampsAsync === undefined) {
+		return Promise.resolve(foldersUnchanged(walk));
+	}
+	const { folders } = walk;
+	const first = walk.folderStamps === undefined;
+	const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
+	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
+	if (!walk.foldersBuf) walk.foldersBuf = packPathsNul(folders);
+	const check = nativeCheckStampsAsync(walk.foldersBuf, stamps, first, changedBefore)
+		.then((unchanged) => {
+			if (unchanged) walk.folderStamps = stamps;
+			return unchanged;
+		})
+		.finally(() => {
+			if (walk.checkingStamps === check) walk.checkingStamps = undefined;
+		});
+	walk.checkingStamps = check;
+	return check;
+}
 
 /** Whether no folder of `walk` changed since it was read; stamps them the first time (see KeptWalk). */
 function foldersUnchanged(walk: KeptWalk): boolean {
@@ -1056,7 +1744,8 @@ function foldersUnchanged(walk: KeptWalk): boolean {
 	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
 	const nativeCheckStamps = nativeByteScans()?.checkFolderStamps;
 	if (nativeCheckStamps !== undefined) {
-		if (!nativeCheckStamps(folders, stamps, first, changedBefore)) return false;
+		if (!walk.foldersBuf) walk.foldersBuf = packPathsNul(folders);
+		if (!nativeCheckStamps(walk.foldersBuf, stamps, first, changedBefore)) return false;
 		walk.folderStamps = stamps;
 		return true;
 	}
@@ -1093,6 +1782,24 @@ function foldersUnchanged(walk: KeptWalk): boolean {
 }
 
 function keepWalk(key: string, walk: KeptWalk): void {
+	const prefixMarker = key.indexOf("\0p:");
+	if (prefixMarker !== -1) {
+		const baseKey = key.slice(0, prefixMarker);
+		const existingBase = keptWalks.get(baseKey);
+		if (existingBase !== undefined) {
+			// Base full walk already answers every prefix-pruned query under it; don't thrash the 4-slot LRU.
+			existingBase.usedAt = Date.now();
+			keptWalks.delete(baseKey);
+			keptWalks.set(baseKey, existingBase);
+			return;
+		}
+	} else {
+		// Full base walk subsumes any narrower prefix-pruned walks for the same root.
+		const prefixHead = `${key}\0p:`;
+		for (const existingKey of [...keptWalks.keys()]) {
+			if (existingKey.startsWith(prefixHead)) keptWalks.delete(existingKey);
+		}
+	}
 	walk.usedAt = Date.now();
 	keptWalks.delete(key);
 	keptWalks.set(key, walk);
@@ -1141,30 +1848,103 @@ export function releaseKeptWalks(): void {
 	clearTimeout(keptWalksTimer);
 	keptWalksTimer = undefined;
 	keptWalks.clear();
+	inFlightWalks.clear();
 	walkedFolders.clear();
+	parsedRulesCache.clear();
 }
 
-/** `walkInParts` from a kept walk: the same entries in the same parts as the walk it kept. */
-function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: number): Generator<WalkEntry[]> {
-	const entries = keptEntries(walk);
-	let part: WalkEntry[] = [];
-	let walked = 0;
-	let start = 0;
-	for (const { end, more } of walk.batches) {
-		if (options.signal?.aborted) throw new Error("Operation aborted");
-		for (let k = start; k < end; k++) {
-			const entry = entries[k];
-			walked++;
-			if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
-		}
-		start = end;
-		if (walked >= partEntries && more) {
-			yield part;
-			part = [];
-			walked = 0;
-		}
+function isUnderSkippedDir(rel: string, skipped: Set<string>): boolean {
+	let slash = rel.indexOf("/");
+	while (slash !== -1) {
+		if (skipped.has(rel.slice(0, slash))) return true;
+		slash = rel.indexOf("/", slash + 1);
 	}
-	yield part;
+	return false;
+}
+
+let activeReplayWalks = 0;
+const yieldMacrotask = () =>
+	new Promise<void>((resolve) => {
+		if (typeof setImmediate === "function") setImmediate(resolve);
+		else setTimeout(resolve, 0);
+	});
+
+/** `walkInParts` from a kept walk: the same entries in the same parts as the walk it kept. */
+async function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: number): AsyncGenerator<WalkEntry[]> {
+	activeReplayWalks++;
+	try {
+		const entries = keptEntries(walk);
+		const skipDir = options.skipDir;
+		const skipped = skipDir ? new Set<string>() : undefined;
+		// Single-part fast path: when all entries fit in one part, reuse one pre-sorted array across all concurrent callers.
+		if (entries.length <= partEntries) {
+			if (options.signal?.aborted) throw new Error("Operation aborted");
+			let sorted = walk.sortedEntries;
+			if (!sorted) {
+				sorted = walk.sorted ? entries : entries.slice().sort(byPath);
+				walk.sortedEntries = sorted;
+			}
+			const part: WalkEntry[] = [];
+			for (let k = 0; k < sorted.length; k++) {
+				if (activeReplayWalks > 1 && k > 0 && (k & 2047) === 0) {
+					await yieldMacrotask();
+					if (options.signal?.aborted) throw new Error("Operation aborted");
+				}
+				const entry = sorted[k]!;
+				if (skipped !== undefined) {
+					if (entry.kind === "dir") {
+						if ((skipped.size > 0 && isUnderSkippedDir(entry.rel, skipped)) || skipDir!(entry.rel)) {
+							skipped.add(entry.rel);
+							continue;
+						}
+					} else if (skipped.size > 0 && isUnderSkippedDir(entry.rel, skipped)) {
+						continue;
+					}
+				}
+				if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
+			}
+			sortedWalkParts.add(part);
+			yield part;
+			return;
+		}
+		let part: WalkEntry[] = [];
+		let walked = 0;
+		let start = 0;
+		let processed = 0;
+		for (const { end, more } of walk.batches) {
+			if (options.signal?.aborted) throw new Error("Operation aborted");
+			for (let k = start; k < end; k++) {
+				if (activeReplayWalks > 1 && processed > 0 && (processed & 2047) === 0) {
+					await yieldMacrotask();
+					if (options.signal?.aborted) throw new Error("Operation aborted");
+				}
+				processed++;
+				const entry = entries[k]!;
+				if (skipped !== undefined) {
+					if (entry.kind === "dir") {
+						if ((skipped.size > 0 && isUnderSkippedDir(entry.rel, skipped)) || skipDir!(entry.rel)) {
+							skipped.add(entry.rel);
+							continue;
+						}
+					} else if (skipped.size > 0 && isUnderSkippedDir(entry.rel, skipped)) {
+						continue;
+					}
+				}
+				walked++;
+				if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
+			}
+			start = end;
+			if (walked >= partEntries && more) {
+				yield part;
+				part = [];
+				walked = 0;
+			}
+		}
+		if (walk.sorted && walk.batches.length <= 1) sortedWalkParts.add(part);
+		yield part;
+	} finally {
+		activeReplayWalks--;
+	}
 }
 
 const byPath = (a: WalkEntry, b: WalkEntry) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
@@ -1194,21 +1974,49 @@ export async function nativeFind(options: NativeFindOptions): Promise<string[]> 
 	const fullPath = pattern.includes("/");
 	const rootPrefix =
 		fullPath && path.isAbsolute(pattern) ? `${options.root.split(path.sep).join("/").replace(/\/+$/, "")}/` : "";
-	const patterns = expandBraces(pattern).map(compileGlob);
+	const expanded = expandBraces(pattern);
+	const patterns = expanded.map(compileGlob);
 	// (A pattern without letters is the same in either case: no subject is lowered for it.)
 	const anyCase = pattern === pattern.toLowerCase() && pattern !== pattern.toUpperCase();
-	const keep = (rel: string) => {
-		const name = fullPath ? rootPrefix + rel : rel.slice(rel.lastIndexOf("/") + 1);
-		const subject = anyCase ? name.toLowerCase() : name;
-		return patterns.some((matches) => matches(subject));
-	};
+	const prefixPruning = fullPath && !rootPrefix ? buildPrefixSkipDir(expanded, anyCase) : undefined;
+	const keep =
+		patterns.length === 1
+			? (() => {
+					const singleMatch = patterns[0]!;
+					return (rel: string) => {
+						const name = fullPath ? (rootPrefix ? rootPrefix + rel : rel) : rel.slice(rel.lastIndexOf("/") + 1);
+						return singleMatch(anyCase ? name.toLowerCase() : name);
+					};
+				})()
+			: (rel: string) => {
+					const name = fullPath ? (rootPrefix ? rootPrefix + rel : rel) : rel.slice(rel.lastIndexOf("/") + 1);
+					const subject = anyCase ? name.toLowerCase() : name;
+					for (let i = 0; i < patterns.length; i++) {
+						if (patterns[i]!(subject)) return true;
+					}
+					return false;
+				};
 	const found: WalkEntry[] = [];
-	const walkOptions = { root: options.root, requireGit: false, keep, signal: options.signal };
+	const walkOptions: WalkOptions = {
+		root: options.root,
+		requireGit: false,
+		skipDir: prefixPruning?.skipDir,
+		cacheKey: prefixPruning?.key,
+		keep,
+		needAbs: false,
+		signal: options.signal,
+	};
+	let partsCount = 0;
+	let singlePart: WalkEntry[] | undefined;
 	for await (const part of walkInParts(walkOptions, options.walkPartEntries)) {
+		partsCount++;
+		singlePart = partsCount === 1 ? part : undefined;
 		for (const entry of part) found.push(entry);
 		if (found.length >= options.limit) break;
 	}
-	found.sort(byPath);
+	if (singlePart === undefined || !sortedWalkParts.has(singlePart)) {
+		found.sort(byPath);
+	}
 	const count = Math.min(found.length, Math.max(0, options.limit));
 	const out: string[] = [];
 	for (let i = 0; i < count; i++) {
@@ -1446,6 +2254,8 @@ interface Matcher {
 	prefilters?: Buffer[];
 	/** Lowercase ASCII bytes every matching file has one of under ignoreCase (used by native C/SIMD prefilter). */
 	icasePrefilters?: Buffer[];
+	/** True when any hit of `prefilters`/`icasePrefilters` is an exact match (eligible for single-pass native C grepFiles). */
+	pureLiteral?: true;
 	/** Fast precheck before NUL scanning for ignoreCase searches where `prefilters` is undefined. */
 	hasMatch?: (buffer: Buffer) => boolean;
 	/**
@@ -1542,7 +2352,8 @@ function hasAnyIgnoringCase(buffer: Buffer, needles: Buffer[], pivots: number[])
 function firstOfAny(
 	buffer: Buffer,
 	needles: Buffer[],
-	indexOf: (buffer: Buffer, needle: Buffer, from: number) => number,
+	indexOf: (buffer: Buffer, needle: Buffer, from: number, pivot?: number) => number,
+	pivots?: readonly number[],
 ): (from: number) => number {
 	// (-2: not looked for yet; -1: none after the last place looked from.)
 	const places = new Array<number>(needles.length).fill(-2);
@@ -1551,7 +2362,7 @@ function firstOfAny(
 		for (let k = 0; k < needles.length; k++) {
 			let at = places[k];
 			if (at !== -1 && at < from) {
-				at = indexOf(buffer, needles[k], from);
+				at = indexOf(buffer, needles[k]!, from, pivots?.[k]);
 				places[k] = at;
 			}
 			if (at !== -1 && (first === -1 || at < first)) first = at;
@@ -1673,6 +2484,7 @@ function literalMatcher(pattern: string, ignoreCase: boolean): Matcher {
 		const pivot = nonLetterPivot(needle);
 		return {
 			icasePrefilters: needle.length > 0 ? [needle] : undefined,
+			pureLiteral: needle.length > 0 ? true : undefined,
 			hasMatch: needle.length > 0 ? (buffer) => indexOfIgnoringCase(buffer, needle, 0, pivot) !== -1 : undefined,
 			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 				searchLines(
@@ -1691,6 +2503,7 @@ function literalMatcher(pattern: string, ignoreCase: boolean): Matcher {
 	const needle = Buffer.from(pattern, "utf8");
 	return {
 		prefilters: needle.length > 0 ? [needle] : undefined,
+		pureLiteral: needle.length > 0 ? true : undefined,
 		search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 			searchLines(
 				buffer,
@@ -1716,14 +2529,14 @@ function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
 		if (ignoreCase) pivots.push(nonLetterPivot(buf));
 	}
 	if (ignoreCase) {
-		const indexOf = (buffer: Buffer, needle: Buffer, from: number) => indexOfIgnoringCase(buffer, needle, from);
 		return {
 			icasePrefilters: needles,
+			pureLiteral: true,
 			hasMatch: (buffer) => hasAnyIgnoringCase(buffer, needles, pivots),
 			search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 				searchLines(
 					buffer,
-					firstOfAny(buffer, needles, indexOf),
+					firstOfAny(buffer, needles, indexOfIgnoringCase, pivots),
 					undefined,
 					filePath,
 					budget,
@@ -1737,6 +2550,7 @@ function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
 	const indexOf = (buffer: Buffer, needle: Buffer, from: number) => buffer.indexOf(needle, from);
 	return {
 		prefilters: needles,
+		pureLiteral: true,
 		search: (buffer, filePath, budget, keepChars, out, firstLine, deadline) =>
 			searchLines(
 				buffer,
@@ -1788,7 +2602,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 								ignoreCase
 									? indexOfIgnoringCase(buffer, needles[0]!, from, pivots[0]!)
 									: buffer.indexOf(needles[0]!, from)
-						: firstOfAny(buffer, needles, indexOf),
+						: firstOfAny(buffer, needles, indexOf, ignoreCase ? pivots : undefined),
 					{ test, work, slow },
 					filePath,
 					budget,
@@ -1921,17 +2735,29 @@ function globFilter(glob: string | undefined): {
 	take: (rel: string) => boolean;
 	include?: (rel: string) => boolean;
 	skipDir?: (rel: string) => boolean;
+	cacheKey?: string;
 } {
 	if (!glob) return { take: () => true };
 	const exclude = glob.startsWith("!");
 	const pattern = exclude ? glob.slice(1) : glob;
 	const fullPath = pattern.includes("/");
-	const patterns = expandBraces(pattern.startsWith("/") ? pattern.slice(1) : pattern).map(compileGlob);
+	const normalized = pattern.startsWith("/") ? pattern.slice(1) : pattern;
+	const expanded = expandBraces(normalized);
+	const patterns = expanded.map(compileGlob);
 	const matches = (rel: string) => {
 		const subject = fullPath ? rel : rel.slice(rel.lastIndexOf("/") + 1);
 		return patterns.some((matchesPattern) => matchesPattern(subject));
 	};
-	return exclude ? { take: (rel) => !matches(rel), skipDir: matches } : { take: matches, include: matches };
+	if (exclude) {
+		return { take: (rel) => !matches(rel), skipDir: matches, cacheKey: `g:${glob}` };
+	}
+	const prefixPruning = fullPath ? buildPrefixSkipDir(expanded, false) : undefined;
+	return {
+		take: matches,
+		include: matches,
+		skipDir: prefixPruning?.skipDir,
+		cacheKey: `g:${glob}`,
+	};
 }
 
 /** How much of a file an expression without a literal is run over at once (whole lines). */
@@ -2234,15 +3060,308 @@ function extractContextFromBuffer(
 	return lines;
 }
 
+interface PendingFilterQuery {
+	files: readonly string[];
+	needles: Uint8Array[];
+	ignoreCase: boolean;
+	wholeFileBytes: number;
+	resolve: (candidates: string[] | null) => void;
+}
+
+const DEFAULT_MAX_COALESCED_FILTER_QUERIES = 64;
+const pendingFilterQueries: PendingFilterQuery[] = [];
+let filterBatchInFlight = false;
+let filterDrainScheduled = false;
+
+function hasNonAsciiNeedle(needles: readonly Uint8Array[]): boolean {
+	for (let k = 0; k < needles.length; k++) {
+		const n = needles[k]!;
+		for (let j = 0; j < n.length; j++) {
+			if (n[j]! >= 0x80) return true;
+		}
+	}
+	return false;
+}
+
+function hasLineBreakOrNulNeedle(needles: readonly Uint8Array[]): boolean {
+	for (let k = 0; k < needles.length; k++) {
+		const n = needles[k]!;
+		for (let j = 0; j < n.length; j++) {
+			const b = n[j]!;
+			if (b === 10 || b === 0) return true;
+		}
+	}
+	return false;
+}
+
+let activeNativeGreps = 0;
+
+/**
+ * Apply a packed NativeGrepBatchResult in strict ascending file order, running JS `searchFiles` on any
+ * fallback files (> wholeFileBytes or UTF-16) at their exact position. Returns true if `options.limit` was reached.
+ */
+async function applyNativeGrepBatch(
+	batch: readonly string[],
+	res: NativeGrepBatchResult,
+	matcher: Matcher,
+	matches: NativeGrepMatch[],
+	slow: SlowLine,
+	options: NativeGrepOptions,
+	contextLines: Map<string, Map<number, string>> | undefined,
+): Promise<boolean> {
+	const { fileIndices, lineNumbers, recordFlags, textOffsets, textBuf, fallbackIndices } = res;
+	const numRecs = fileIndices.length;
+	const numFb = fallbackIndices.length;
+	if (numRecs === 0 && numFb === 0) return false;
+	const textNode =
+		textBuf.byteLength > 0 ? Buffer.from(textBuf.buffer, textBuf.byteOffset, textBuf.byteLength) : undefined;
+	const keepChars = options.keepChars;
+	const limit = options.limit;
+	const contextCount = options.context && options.context > 0 ? options.context : 0;
+
+	const decodeRec = (idx: number): string => {
+		const off = textOffsets[idx]!;
+		const end = textOffsets[idx + 1]!;
+		if (off === end || textNode === undefined) return "";
+		const raw = textNode.toString("utf8", off, end);
+		if ((recordFlags[idx]! & 2) !== 0) {
+			return stripCr(raw.length > keepChars ? raw.slice(0, keepChars) : raw);
+		}
+		return raw;
+	};
+
+	let r = 0;
+	let fb = 0;
+	while (r < numRecs || fb < numFb) {
+		if (matches.length >= limit) return true;
+		const nextRecFile = r < numRecs ? fileIndices[r]! : 0xffffffff;
+		const nextFbFile = fb < numFb ? fallbackIndices[fb]! : 0xffffffff;
+		if (nextFbFile < nextRecFile) {
+			const searched = await searchFiles(
+				[batch[nextFbFile]!],
+				matcher,
+				matches,
+				slow,
+				"skip",
+				options,
+				"async",
+				undefined,
+				Number.POSITIVE_INFINITY,
+				contextLines,
+			);
+			fb++;
+			if (searched.limitReached || matches.length >= limit) return true;
+			continue;
+		}
+		const fileIdx = nextRecFile;
+		const filePath = batch[fileIdx]!;
+		let fileCtx: Map<number, string> | undefined;
+		let lastKeptLine = -1;
+		while (r < numRecs && fileIndices[r] === fileIdx) {
+			const isContext = (recordFlags[r]! & 1) !== 0;
+			const lineNumber = lineNumbers[r]!;
+			if (!isContext && matches.length < limit) {
+				const lineText = decodeRec(r);
+				matches.push({ filePath, lineNumber, lineText });
+				lastKeptLine = lineNumber;
+				if (contextLines !== undefined) {
+					if (fileCtx === undefined) {
+						fileCtx = contextLines.get(filePath);
+						if (fileCtx === undefined) {
+							fileCtx = new Map<number, string>();
+							contextLines.set(filePath, fileCtx);
+						}
+					}
+					fileCtx.set(lineNumber, lineText);
+				}
+			} else if (
+				contextLines !== undefined &&
+				contextCount > 0 &&
+				(matches.length < limit || (lastKeptLine !== -1 && lineNumber <= lastKeptLine + contextCount))
+			) {
+				if (fileCtx === undefined) {
+					fileCtx = contextLines.get(filePath);
+					if (fileCtx === undefined) {
+						fileCtx = new Map<number, string>();
+						contextLines.set(filePath, fileCtx);
+					}
+				}
+				fileCtx.set(lineNumber, decodeRec(r));
+			}
+			r++;
+		}
+		if (matches.length >= limit) return true;
+	}
+	return res.limitReached && numFb === 0;
+}
+
+function resolveSingleFilterFlags(files: readonly string[], flags: Uint8Array | null): string[] | null {
+	if (flags === null) return null;
+	const candidates: string[] = [];
+	for (let i = 0; i < flags.length; i++) {
+		if (flags[i] !== 0) candidates.push(files[i]!);
+	}
+	return candidates;
+}
+
+function drainFilterQueue(): void {
+	filterDrainScheduled = false;
+	if (filterBatchInFlight || pendingFilterQueries.length === 0) return;
+	const nativeScans = nativeByteScans();
+	const nativeFilterAsync = nativeScans?.filterFilesAsync;
+	const nativeFilterMultiAsync = nativeScans?.filterFilesMultiAsync;
+	if (!nativeFilterAsync) {
+		while (pendingFilterQueries.length > 0) pendingFilterQueries.shift()!.resolve(null);
+		return;
+	}
+	filterBatchInFlight = true;
+	const maxCoalesced = nativeScans?.maxMultiQueries ?? DEFAULT_MAX_COALESCED_FILTER_QUERIES;
+	const maskWords = maxCoalesced >>> 5;
+	const targetWholeFileBytes = pendingFilterQueries[0]!.wholeFileBytes;
+	const wave: PendingFilterQuery[] = [];
+	for (let i = 0; i < pendingFilterQueries.length && wave.length < maxCoalesced; ) {
+		if (pendingFilterQueries[i]!.wholeFileBytes === targetWholeFileBytes) {
+			wave.push(pendingFilterQueries[i]!);
+			pendingFilterQueries.splice(i, 1);
+		} else {
+			i++;
+		}
+	}
+
+	const finish = () => {
+		filterBatchInFlight = false;
+		if (pendingFilterQueries.length > 0) drainFilterQueue();
+	};
+
+	if (wave.length === 1 || !nativeFilterMultiAsync) {
+		const q = wave[0]!;
+		nativeFilterAsync(packPathsNul(q.files), q.needles, q.ignoreCase, q.wholeFileBytes)
+			.then(
+				(flags) => q.resolve(resolveSingleFilterFlags(q.files, flags)),
+				() => q.resolve(null),
+			)
+			.finally(finish);
+		return;
+	}
+
+	// Coalesce 2..128 waiting grep queries into ONE native multi-query pass: each unique file is opened/read once.
+	const uniquePaths: string[] = [];
+	const pathToIdx = new Map<string, number>();
+	const refToIndices = new Map<readonly string[], Int32Array>();
+	const queryFileIndices: Int32Array[] = new Array(wave.length);
+	for (let q = 0; q < wave.length; q++) {
+		const files = wave[q]!.files;
+		let idxs = refToIndices.get(files);
+		if (idxs === undefined) {
+			idxs = new Int32Array(files.length);
+			for (let i = 0; i < files.length; i++) {
+				const file = files[i]!;
+				let idx = pathToIdx.get(file);
+				if (idx === undefined) {
+					idx = uniquePaths.length;
+					pathToIdx.set(file, idx);
+					uniquePaths.push(file);
+				}
+				idxs[i] = idx;
+			}
+			refToIndices.set(files, idxs);
+		}
+		queryFileIndices[q] = idxs;
+	}
+	const fileMasks = new Uint32Array(uniquePaths.length * maskWords);
+	const queryNeedles: Uint8Array[][] = new Array(wave.length);
+	const queryIgnoreCase = new Uint8Array(wave.length);
+	for (let q = 0; q < wave.length; q++) {
+		const idxs = queryFileIndices[q]!;
+		const wordOffset = q >>> 5;
+		const bit = (1 << (q & 31)) >>> 0;
+		for (let i = 0; i < idxs.length; i++) {
+			fileMasks[idxs[i]! * maskWords + wordOffset] |= bit;
+		}
+		queryNeedles[q] = wave[q]!.needles;
+		queryIgnoreCase[q] = wave[q]!.ignoreCase ? 1 : 0;
+	}
+
+	const scheduleNext = typeof setImmediate === "function" ? setImmediate : (fn: () => void) => setTimeout(fn, 0);
+	const resolveChunk = (outMasks: Uint32Array | null, start: number, end: number) => {
+		for (let q = start; q < end; q++) {
+			if (outMasks === null) {
+				wave[q]!.resolve(null);
+				continue;
+			}
+			const files = wave[q]!.files;
+			const idxs = queryFileIndices[q]!;
+			const wordOffset = q >>> 5;
+			const bit = (1 << (q & 31)) >>> 0;
+			const candidates: string[] = [];
+			for (let i = 0; i < files.length; i++) {
+				if ((outMasks[idxs[i]! * maskWords + wordOffset]! & bit) !== 0) {
+					candidates.push(files[i]!);
+				}
+			}
+			wave[q]!.resolve(candidates);
+		}
+	};
+
+	const resolveWaveStaggered = (outMasks: Uint32Array | null) => {
+		const RESOLVE_CHUNK = 8;
+		if (wave.length <= RESOLVE_CHUNK) {
+			resolveChunk(outMasks, 0, wave.length);
+			return;
+		}
+		resolveChunk(outMasks, 0, RESOLVE_CHUNK);
+		let offset = RESOLVE_CHUNK;
+		const flushNext = () => {
+			const end = Math.min(wave.length, offset + RESOLVE_CHUNK);
+			resolveChunk(outMasks, offset, end);
+			offset = end;
+			if (offset < wave.length) scheduleNext(flushNext);
+		};
+		scheduleNext(flushNext);
+	};
+
+	nativeFilterMultiAsync(packPathsNul(uniquePaths), fileMasks, queryNeedles, queryIgnoreCase, targetWholeFileBytes)
+		.then(
+			(outMasks) => resolveWaveStaggered(outMasks),
+			() => resolveWaveStaggered(null),
+		)
+		.finally(finish);
+}
+
+/**
+ * Run native file prefiltering off the main thread. Microtask-coalesces bursts of concurrent subagents
+ * arriving in the same turn so up to 128 queries share a single file-read pass via filterFilesMultiAsync
+ * with zero added latency for a single agent.
+ */
+function runNativeFilterCoalesced(
+	files: readonly string[],
+	needles: Uint8Array[],
+	ignoreCase: boolean,
+	wholeFileBytes: number,
+): Promise<string[] | null> {
+	if (ignoreCase && hasNonAsciiNeedle(needles)) return Promise.resolve(null);
+	const nativeFilterAsync = nativeByteScans()?.filterFilesAsync;
+	if (!nativeFilterAsync) return Promise.resolve(null);
+	return new Promise<string[] | null>((resolve) => {
+		pendingFilterQueries.push({ files, needles, ignoreCase, wholeFileBytes, resolve });
+		if (!filterBatchInFlight && !filterDrainScheduled) {
+			filterDrainScheduled = true;
+			queueMicrotask(drainFilterQueue);
+		}
+	});
+}
+
 /**
  * The lines that match, file by file in path order, at most `limit`; whether the limit stopped the search; and the lines the
  * expression was not run on.
  */
 export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrepResult> {
+	activeNativeGreps++;
 	const matcher = createMatcher(options);
 	const matches: NativeGrepMatch[] = [];
 	const slowLines: NativeGrepLine[] = [];
 	const contextLines = options.context && options.context > 0 ? new Map<string, Map<number, string>>() : undefined;
+	const contextCount = options.context && options.context > 0 ? options.context : 0;
 	let slowLineCount = 0;
 	const slow: SlowLine = (filePath, lineNumber) => {
 		slowLineCount++;
@@ -2268,29 +3387,99 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			return { matches, limitReached, slowLines, slowLineCount, contextLines };
 		}
 		// A part of the walk at a time, each in path order: the search ends at the limit without walking the rest.
-		const { take, include, skipDir } = globFilter(options.glob);
+		const { take, include, skipDir, cacheKey } = globFilter(options.glob);
 		const keep = (rel: string, kind: WalkEntry["kind"]) => kind === "file" && take(rel);
-		const walkOptions = {
+		const walkOptions: WalkOptions = {
 			root: options.root,
 			requireGit: true,
 			override: include,
 			skipDir,
+			cacheKey,
 			keep,
 			signal: options.signal,
 		};
-		const nativeFilter = nativeByteScans()?.filterFiles;
+		const nativeScans = nativeByteScans();
+		const nativeFilterAsync = nativeScans?.filterFilesAsync;
+		const nativeFilter = nativeScans?.filterFiles;
+		const nativeGrepAsync = nativeScans?.grepFilesAsync;
+		const nativeGrepSync = nativeScans?.grepFiles;
 		const nativeNeedles = matcher.prefilters ?? matcher.icasePrefilters;
 		const nativeIgnoreCase = matcher.prefilters === undefined && matcher.icasePrefilters !== undefined;
+		const wholeFileBytes = options.wholeFileBytes ?? WHOLE_FILE_BYTES;
 		const canNativeFilter =
-			nativeFilter !== undefined &&
+			(nativeFilterAsync !== undefined || nativeFilter !== undefined) &&
 			nativeNeedles !== undefined &&
 			nativeNeedles.length > 0 &&
 			nativeNeedles.length <= 64;
-		const wholeFileBytes = options.wholeFileBytes ?? WHOLE_FILE_BYTES;
+		const canNativeGrep =
+			matcher.pureLiteral === true &&
+			wholeFileBytes > 0 &&
+			nativeNeedles !== undefined &&
+			nativeNeedles.length > 0 &&
+			nativeNeedles.length <= 64 &&
+			(!nativeIgnoreCase || !hasNonAsciiNeedle(nativeNeedles)) &&
+			!hasLineBreakOrNulNeedle(nativeNeedles) &&
+			(nativeGrepAsync !== undefined || nativeGrepSync !== undefined);
 		for await (const part of walkInParts(walkOptions, options.walkPartEntries)) {
-			part.sort(byPath);
+			if (!sortedWalkParts.has(part)) part.sort(byPath);
 			let files: string[] = [];
 			for (let i = 0; i < part.length; i++) files.push(part[i]!.abs);
+			if (canNativeGrep && activeNativeGreps === 1 && files.length >= 8) {
+				// Single-agent fast path: one C/SIMD pass opens, reads, searches, counts lines, and extracts matches + context.
+				let pos = 0;
+				let chunkSize = 256;
+				let fallbackToJs = false;
+				while (pos < files.length) {
+					if (options.signal?.aborted) throw new Error("Operation aborted");
+					const remainingLimit = options.limit - matches.length;
+					if (remainingLimit <= 0) {
+						return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+					}
+					const end = Math.min(files.length, pos + chunkSize);
+					const batch = pos === 0 && end === files.length ? files : files.slice(pos, end);
+					const res =
+						nativeGrepAsync !== undefined
+							? await nativeGrepAsync(
+									packPathsNul(batch),
+									nativeNeedles,
+									nativeIgnoreCase,
+									wholeFileBytes,
+									remainingLimit,
+									options.keepChars,
+									contextCount,
+								)
+							: nativeGrepSync!(
+									packPathsNul(batch),
+									nativeNeedles,
+									nativeIgnoreCase,
+									wholeFileBytes,
+									remainingLimit,
+									options.keepChars,
+									contextCount,
+								);
+					if (options.signal?.aborted) throw new Error("Operation aborted");
+					if (res === null) {
+						files = pos === 0 ? files : files.slice(pos);
+						fallbackToJs = true;
+						break;
+					}
+					const limitReached = await applyNativeGrepBatch(
+						batch,
+						res,
+						matcher,
+						matches,
+						slow,
+						options,
+						contextLines,
+					);
+					if (limitReached) {
+						return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+					}
+					pos = end;
+					if (chunkSize < 2048) chunkSize *= 2;
+				}
+				if (!fallbackToJs) continue;
+			}
 			if (canNativeFilter && files.length >= 16) {
 				let pos = 0;
 				let chunkSize = 256;
@@ -2299,31 +3488,65 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					if (options.signal?.aborted) throw new Error("Operation aborted");
 					const end = Math.min(files.length, pos + chunkSize);
 					const batch = pos === 0 && end === files.length ? files : files.slice(pos, end);
-					const flags = nativeFilter(batch, nativeNeedles, nativeIgnoreCase, wholeFileBytes);
-					if (flags === null) {
+					let candidates: string[] | null;
+					if (nativeFilterAsync !== undefined) {
+						candidates = await runNativeFilterCoalesced(batch, nativeNeedles, nativeIgnoreCase, wholeFileBytes);
+						if (options.signal?.aborted) throw new Error("Operation aborted");
+					} else {
+						const flags = nativeFilter!(packPathsNul(batch), nativeNeedles, nativeIgnoreCase, wholeFileBytes);
+						candidates = resolveSingleFilterFlags(batch, flags);
+					}
+					if (candidates === null) {
 						files = pos === 0 ? files : files.slice(pos);
 						fallbackToJs = true;
 						break;
 					}
-					const candidates: string[] = [];
-					for (let i = 0; i < flags.length; i++) {
-						if (flags[i] !== 0) candidates.push(batch[i]!);
-					}
 					if (candidates.length > 0) {
-						const searched = await searchFiles(
-							candidates,
-							matcher,
-							matches,
-							slow,
-							"skip",
-							options,
-							"async",
-							undefined,
-							Number.POSITIVE_INFINITY,
-							contextLines,
-						);
-						if (searched.limitReached) {
-							return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+						let handledCandidates = false;
+						if (canNativeGrep && candidates.length >= 4 && nativeGrepAsync !== undefined) {
+							const remainingLimit = options.limit - matches.length;
+							const res = await nativeGrepAsync(
+								packPathsNul(candidates),
+								nativeNeedles,
+								nativeIgnoreCase,
+								wholeFileBytes,
+								remainingLimit,
+								options.keepChars,
+								contextCount,
+							);
+							if (options.signal?.aborted) throw new Error("Operation aborted");
+							if (res !== null) {
+								handledCandidates = true;
+								const limitReached = await applyNativeGrepBatch(
+									candidates,
+									res,
+									matcher,
+									matches,
+									slow,
+									options,
+									contextLines,
+								);
+								if (limitReached) {
+									return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+								}
+							}
+						}
+						if (!handledCandidates) {
+							const searched = await searchFiles(
+								candidates,
+								matcher,
+								matches,
+								slow,
+								"skip",
+								options,
+								"async",
+								undefined,
+								Number.POSITIVE_INFINITY,
+								contextLines,
+							);
+							if (searched.limitReached) {
+								return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
+							}
 						}
 					}
 					pos = end;
@@ -2377,6 +3600,8 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 		if (error instanceof StopAtSlowLine)
 			return { matches, limitReached: false, slowLines, slowLineCount, contextLines };
 		throw error;
+	} finally {
+		activeNativeGreps--;
 	}
 }
 
@@ -2503,6 +3728,8 @@ interface FilesSearched {
 	next: number;
 }
 
+let activeSearchFilesCount = 0;
+
 /**
  * Searches `files` in order into `matches`. `cancelled`, checked before each file, ends it early (a search worker's job that
  * is no longer wanted); so does `until` (a `performance.now()` time) once it has passed.
@@ -2519,6 +3746,7 @@ async function searchFiles(
 	until = Number.POSITIVE_INFINITY,
 	contextLines?: Map<string, Map<number, string>>,
 ): Promise<FilesSearched> {
+	activeSearchFilesCount++;
 	const adaptive = reading === "async" ? undefined : reading;
 	const wholeFileBytes = settings.wholeFileBytes ?? WHOLE_FILE_BYTES;
 	const contextCount = settings.context && settings.context > 0 ? settings.context : 0;
@@ -2590,13 +3818,19 @@ async function searchFiles(
 					sized = requested = index + 1;
 				}
 			} else {
-				if (sized <= index + STAT_AHEAD / 2) {
-					for (const end = Math.min(files.length, index + STAT_AHEAD); sized < end; sized++) {
+				const concurrency = activeSearchFilesCount > 1 ? activeSearchFilesCount : 1;
+				const effStatAhead = Math.max(8, Math.floor(STAT_AHEAD / concurrency));
+				const effReadAhead = Math.max(4, Math.floor(READ_AHEAD / concurrency));
+				if (sized <= index + (effStatAhead >>> 1)) {
+					for (const end = Math.min(files.length, index + effStatAhead); sized < end; sized++) {
 						sizes[sized] = stat(files[sized]!).catch(skip);
 					}
 				}
-				if (requested <= index || (requested <= index + READ_AHEAD / 2 && bufferedBytes < MAX_READ_AHEAD_BYTES)) {
-					const maxEnd = Math.min(files.length, index + READ_AHEAD);
+				if (
+					requested <= index ||
+					(requested <= index + (effReadAhead >>> 1) && bufferedBytes < MAX_READ_AHEAD_BYTES)
+				) {
+					const maxEnd = Math.min(files.length, index + effReadAhead);
 					for (; requested < maxEnd; requested++) {
 						const slot = requested;
 						const file = files[slot]!;
@@ -2690,6 +3924,7 @@ async function searchFiles(
 		}
 		return { limitReached: false, next: files.length };
 	} finally {
+		activeSearchFilesCount--;
 		finished = true;
 		if (wakeReaders) {
 			const pending = wakeReaders;

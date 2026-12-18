@@ -81,7 +81,8 @@ export async function executeBashWithOperations(
 
 	const appendText = (rawText: string) => {
 		// Sanitize: strip ANSI, replace binary garbage, normalize newlines
-		const text = sanitizeBinaryOutput(stripAnsi(rawText)).replace(/\r/g, "");
+		const stripped = sanitizeBinaryOutput(stripAnsi(rawText));
+		const text = stripped.includes("\r") ? stripped.replace(/\r/g, "") : stripped;
 		if (!text) {
 			return;
 		}

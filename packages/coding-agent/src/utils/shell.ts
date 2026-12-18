@@ -64,9 +64,11 @@ function gitBashCandidates(): string[] {
 const WINDOWS_ENV_COMMAND_RUNNER = `: "\${${SHELL_COMMAND_ENV_VAR}?pi: the command was not passed in ${SHELL_COMMAND_ENV_VAR}}"; eval -- "unset ${SHELL_COMMAND_ENV_VAR}; $${SHELL_COMMAND_ENV_VAR}"`;
 
 function getBashShellConfig(shell: string): ShellConfig {
-	if (isLegacyWslBashPath(shell)) return { shell, args: ["-s"], commandTransport: "stdin" };
-	if (process.platform === "win32" && isWindowsBashPath(shell)) {
-		return { shell, args: ["-c", WINDOWS_ENV_COMMAND_RUNNER], commandTransport: "env" };
+	if (process.platform === "win32") {
+		if (isLegacyWslBashPath(shell)) return { shell, args: ["-s"], commandTransport: "stdin" };
+		if (isWindowsBashPath(shell)) {
+			return { shell, args: ["-c", WINDOWS_ENV_COMMAND_RUNNER], commandTransport: "env" };
+		}
 	}
 	return { shell, args: ["-c"] };
 }
@@ -92,9 +94,11 @@ function shellPathExists(path: string): boolean {
 	}
 }
 
-// Windows: what a PATH lookup found, by PATH and name. The shell tools look their shell up on every call, and starting
-// `where` for it took a process start each time.
-const foundOnWindowsPath = new Map<string, string>();
+// Windows: what a PATH lookup found (including misses), by PATH and name. The shell tools look their shell up on every
+// call, and starting `where` or scanning every PATH dir on miss cost repeated syscalls.
+const foundOnWindowsPath = new Map<string, string | null>();
+// Unix: what `which` found, by PATH and name.
+const foundOnUnixPath = new Map<string, string>();
 
 function findExecutableOnPath(executable: string, accept?: (file: string) => boolean): string | null {
 	if (process.platform === "win32") {
@@ -102,8 +106,10 @@ function findExecutableOnPath(executable: string, accept?: (file: string) => boo
 		// directory first, so a project's own bash.exe or pwsh.exe would have been taken for the shell.)
 		const path = process.env.PATH ?? "";
 		const key = `${path}\0${executable}\0${accept ? "filtered" : ""}`;
-		const cached = foundOnWindowsPath.get(key);
-		if (cached && shellPathExists(cached)) return cached;
+		if (foundOnWindowsPath.has(key)) {
+			const cached = foundOnWindowsPath.get(key) ?? null;
+			if (cached === null || shellPathExists(cached)) return cached;
+		}
 		for (const dir of windowsPathDirectories(path)) {
 			if (!win32.isAbsolute(dir)) continue;
 			const file = win32.join(dir, executable);
@@ -112,15 +118,22 @@ function findExecutableOnPath(executable: string, accept?: (file: string) => boo
 				return file;
 			}
 		}
+		foundOnWindowsPath.set(key, null);
 		return null;
 	}
 
 	// Unix: Use 'which' and trust its output (handles Termux and special filesystems)
+	const unixKey = `${process.env.PATH ?? ""}\0${executable}`;
+	const cachedUnix = foundOnUnixPath.get(unixKey);
+	if (cachedUnix && shellPathExists(cachedUnix)) {
+		return cachedUnix;
+	}
 	try {
 		const result = spawnSync("which", [executable], { encoding: "utf-8", timeout: 5000 });
 		if (result.status === 0 && result.stdout) {
 			const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
 			if (firstMatch) {
+				foundOnUnixPath.set(unixKey, firstMatch);
 				return firstMatch;
 			}
 		}
@@ -224,8 +237,11 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	}
 
 	// Unix: try /bin/bash, then bash on PATH, then fallback to sh
-	if (shellPathExists("/bin/bash")) {
-		return getBashShellConfig("/bin/bash");
+	if (cachedUnixDefaultBash === undefined) {
+		cachedUnixDefaultBash = shellPathExists("/bin/bash");
+	}
+	if (cachedUnixDefaultBash) {
+		return UNIX_DEFAULT_BASH_CONFIG;
 	}
 
 	const bashOnPath = findExecutableOnPath("bash");
@@ -235,6 +251,9 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 
 	return { shell: "sh", args: ["-c"] };
 }
+
+let cachedUnixDefaultBash: boolean | undefined;
+const UNIX_DEFAULT_BASH_CONFIG: ShellConfig = { shell: "/bin/bash", args: ["-c"] };
 
 export const POWERSHELL_ARGS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"] as const;
 
@@ -266,16 +285,37 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
+function hasPathEntry(pathStr: string, entry: string): boolean {
+	if (!pathStr || !entry) return false;
+	const entryLen = entry.length;
+	const pathLen = pathStr.length;
+	let pos = pathStr.indexOf(entry, 0);
+	while (pos !== -1) {
+		const atStart = pos === 0 || pathStr[pos - 1] === delimiter;
+		const end = pos + entryLen;
+		const atEnd = end === pathLen || pathStr[end] === delimiter;
+		if (atStart && atEnd) return true;
+		pos = pathStr.indexOf(entry, end);
+	}
+	return false;
+}
+
 export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
 	const env = { ...process.env };
-	const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+	let pathKey = "PATH";
+	if (process.platform === "win32") {
+		for (const key in env) {
+			if (key.length === 4 && (key === "PATH" || key.toLowerCase() === "path")) {
+				pathKey = key;
+				break;
+			}
+		}
+	}
 	const currentPath = env[pathKey] ?? "";
-	const pathEntries = currentPath.split(delimiter).filter(Boolean);
-	const hasBinDir = pathEntries.includes(binDir);
-	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
-
-	env[pathKey] = updatedPath;
+	if (!hasPathEntry(currentPath, binDir)) {
+		env[pathKey] = currentPath ? `${binDir}${delimiter}${currentPath}` : binDir;
+	}
 	return env;
 }
 
@@ -557,7 +597,7 @@ function getTaskkillPath(): string {
 /**
  * Kill a process and all its children (cross-platform)
  */
-export function killProcessTree(pid: number): void {
+export function killProcessTree(pid: number, groupOnly = false): void {
 	if (process.platform === "win32") {
 		const killRest = takeWindowsTreeCleanup(pid);
 		// The trusted System32 executable, so cleanup does not depend on PATH.
@@ -594,11 +634,14 @@ export function killProcessTree(pid: number): void {
 		try {
 			process.kill(-pid, "SIGKILL");
 		} catch {
-			// Fallback to killing just the child if process group kill fails
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {
-				// Process already dead
+			// Only fall back to killing `pid` directly while the shell leader is still alive:
+			// after the leader has exited, `pid` may have been reused by an unrelated process.
+			if (!groupOnly) {
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// Process already dead
+				}
 			}
 		}
 	}

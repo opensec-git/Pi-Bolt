@@ -1,6 +1,6 @@
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { isUtf8 } from "buffer";
-import { type BigIntStats, constants, type Stats } from "fs";
+import { type BigIntStats, constants } from "fs";
 import { type FileHandle, access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
 import type { Static } from "typebox";
 import { TextDecoder } from "util";
@@ -12,7 +12,8 @@ import {
 } from "../../utils/mime.ts";
 import { detachSharedString } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
-import { resolveReadPathAsync } from "./path-utils.ts";
+import { nativeByteScans } from "../native-byte-scans.ts";
+import { readPathVariants, resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { readOutputSchema, readSchema } from "./tool-schemas.generated.ts";
@@ -395,44 +396,97 @@ async function readSelectionInChunks(
 	};
 }
 
-/** Keep at most one file's sparse line counts per tool. File content always comes from the opened handle. */
-class LargeFileReader {
-	private last?: LineIndex;
+const EMPTY_BUFFER = Buffer.alloc(0);
+const LARGE_FILE_CACHE_MAX = 8;
 
-	async select(path: string, startLine: number, endLine: number, isAborted: () => boolean) {
-		const file = await fsOpen(path, "r");
-		try {
-			const stat = await file.stat({ bigint: true });
-			const read = (index?: LineIndex) =>
-				readSelectionInChunks(file, startLine, endLine, DEFAULT_MAX_BYTES + 4, isAborted, index);
-			if (!stat.isFile() || stat.ino === 0n) return await read();
-			const index: LineIndex =
-				this.last?.storedAt !== undefined &&
-				sameFileVersion(this.last.stat, stat) &&
-				Number(stat.ctimeNs / 1_000_000n) + RACY_CHANGE_MS < this.last.storedAt
-					? this.last
-					: {
-							stat,
-							checkpoints: [],
-							spacing: Math.max(INDEXED_PAGE_BYTES, Math.ceil(Number(stat.size) / 256)),
-						};
-			const selection = await read(index);
-			if (!selection) return undefined;
-			if (sameFileVersion(stat, await file.stat({ bigint: true }))) {
-				index.totalLines = selection.totalLines;
-				index.nextPage = selection.nextPage;
-				if (selection.lastOpenPage) index.lastOpenPage = selection.lastOpenPage;
-				if (selection.byteExactSuffix) index.byteExactSuffix = selection.byteExactSuffix;
-				index.storedAt = Date.now();
-				this.last = index;
-			} else if (index.totalLines !== undefined) {
-				// The ranged read raced a write. Positional reads left the handle at byte zero for a fresh scan.
-				return await read();
-			}
-			return selection;
-		} finally {
-			await file.close();
+async function readSizedFromHandle(handle: FileHandle, size: number): Promise<Buffer> {
+	if (size === 0) {
+		// On Linux, virtual files under /proc and /sys report isFile() === true with stat.size === 0.
+		if (process.platform !== "linux") return EMPTY_BUFFER;
+		const probe = Buffer.allocUnsafe(4096);
+		const first = await handle.read(probe, 0, probe.length, 0);
+		if (first.bytesRead === 0) return EMPTY_BUFFER;
+		const chunks: Buffer[] = [probe.subarray(0, first.bytesRead)];
+		let total = first.bytesRead;
+		while (total < CHUNKED_READ_MIN_BYTES) {
+			const next = Buffer.allocUnsafe(8192);
+			const { bytesRead } = await handle.read(next, 0, next.length, total);
+			if (bytesRead === 0) break;
+			chunks.push(next.subarray(0, bytesRead));
+			total += bytesRead;
 		}
+		return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+	}
+	const buf = Buffer.allocUnsafe(size);
+	let offset = 0;
+	while (offset < size) {
+		const { bytesRead } = await handle.read(buf, offset, size - offset, offset);
+		if (bytesRead === 0) return buf.subarray(0, offset);
+		offset += bytesRead;
+	}
+	return buf;
+}
+
+/** Keep up to 8 files' sparse line counts per tool (LRU). File content always comes from the opened handle. */
+class LargeFileReader {
+	private readonly cache = new Map<string, LineIndex>();
+
+	private getValidIndex(stat: BigIntStats): LineIndex | undefined {
+		if (!stat.isFile() || stat.ino === 0n) return undefined;
+		const key = `${stat.dev}:${stat.ino}`;
+		const cached = this.cache.get(key);
+		if (
+			cached?.storedAt !== undefined &&
+			sameFileVersion(cached.stat, stat) &&
+			Number(stat.ctimeNs / 1_000_000n) + RACY_CHANGE_MS < cached.storedAt
+		) {
+			this.cache.delete(key);
+			this.cache.set(key, cached);
+			return cached;
+		}
+		return undefined;
+	}
+
+	isKnownNonImage(stat: BigIntStats): boolean {
+		return this.getValidIndex(stat) !== undefined;
+	}
+
+	async selectHandle(
+		file: FileHandle,
+		stat: BigIntStats,
+		startLine: number,
+		endLine: number,
+		isAborted: () => boolean,
+	) {
+		const read = (index?: LineIndex) =>
+			readSelectionInChunks(file, startLine, endLine, DEFAULT_MAX_BYTES + 4, isAborted, index);
+		if (!stat.isFile() || stat.ino === 0n) return await read();
+		const key = `${stat.dev}:${stat.ino}`;
+		const existing = this.getValidIndex(stat);
+		const index: LineIndex = existing ?? {
+			stat,
+			checkpoints: [],
+			spacing: Math.max(INDEXED_PAGE_BYTES, Math.ceil(Number(stat.size) / 256)),
+		};
+		const selection = await read(index);
+		if (!selection) return undefined;
+		if (sameFileVersion(stat, await file.stat({ bigint: true }))) {
+			index.totalLines = selection.totalLines;
+			index.nextPage = selection.nextPage;
+			if (selection.lastOpenPage) index.lastOpenPage = selection.lastOpenPage;
+			if (selection.byteExactSuffix) index.byteExactSuffix = selection.byteExactSuffix;
+			index.storedAt = Date.now();
+			this.cache.delete(key);
+			this.cache.set(key, index);
+			if (this.cache.size > LARGE_FILE_CACHE_MAX) {
+				const oldest = this.cache.keys().next().value;
+				if (oldest !== undefined) this.cache.delete(oldest);
+			}
+		} else if (index.totalLines !== undefined) {
+			// The ranged read raced a write. Positional reads left the handle at byte zero for a fresh scan.
+			return await read();
+		}
+		return selection;
 	}
 }
 
@@ -593,55 +647,133 @@ export function createReadToolDefinition(
 					signal?.addEventListener("abort", onAbort, { once: true });
 
 					(async () => {
+						let localHandle: FileHandle | undefined;
 						try {
-							const absolutePath = await resolveReadPathAsync(path, ctx?.cwd || cwd);
-							if (aborted) return;
-							let stat: Stats | undefined;
+							const baseCwd = ctx?.cwd || cwd;
+							let absolutePath: string;
+							let stat: BigIntStats | undefined;
+							let fileSize = 0;
 							let smallFile: Buffer | undefined;
+							let nativeHeadMeta:
+								| {
+										size: number;
+										totalNewlines: number;
+										firstLineBytes: number;
+										endsWithNewline: boolean;
+								  }
+								| undefined;
 							let sniffBytes: Buffer | undefined;
+							let knownNonImage = false;
 							if (ops === defaultReadOperations) {
-								let handle: FileHandle | undefined;
-								try {
-									try {
-										handle = await fsOpen(absolutePath, "r");
-									} catch (openError) {
-										if (aborted) return;
-										await ops.access(absolutePath);
-										throw openError;
-									}
+								// Open directly first; only probe macOS/NFD/curly-quote path variants on ENOENT.
+								absolutePath = resolveToCwd(path, baseCwd);
+								const nativeReadSmall = nativeByteScans()?.readFileSmallAsync;
+								const headLimit = !offset && limit === undefined ? DEFAULT_MAX_BYTES : 0;
+								if (nativeReadSmall !== undefined) {
+									let nativeRes = await nativeReadSmall(absolutePath, CHUNKED_READ_MIN_BYTES, headLimit);
 									if (aborted) return;
-									stat = await handle.stat();
-									if (aborted) return;
-									if (stat.isFile()) {
-										if (stat.size < CHUNKED_READ_MIN_BYTES) {
-											smallFile = await handle.readFile();
-										} else {
-											const sniffLen = Math.min(IMAGE_TYPE_SNIFF_BYTES, stat.size);
-											const buf = Buffer.allocUnsafe(sniffLen);
-											const { bytesRead } = await handle.read(buf, 0, sniffLen, 0);
-											sniffBytes = buf.subarray(0, bytesRead);
+									if (nativeRes?.status === "error" && nativeRes.code === "ENOENT") {
+										const variants = readPathVariants(absolutePath);
+										for (const variant of variants) {
+											const vRes = await nativeReadSmall(variant, CHUNKED_READ_MIN_BYTES, headLimit);
+											if (aborted) return;
+											if (vRes && (vRes.status !== "error" || vRes.code !== "ENOENT")) {
+												absolutePath = variant;
+												nativeRes = vRes;
+												break;
+											}
 										}
 									}
-								} finally {
-									if (handle) await handle.close().catch(() => {});
+									if (nativeRes?.status === "ok") {
+										smallFile = Buffer.from(
+											nativeRes.data.buffer,
+											nativeRes.data.byteOffset,
+											nativeRes.data.byteLength,
+										);
+										fileSize = nativeRes.size;
+										if (nativeRes.truncatedToHead) {
+											nativeHeadMeta = {
+												size: nativeRes.size,
+												totalNewlines: nativeRes.totalNewlines,
+												firstLineBytes: nativeRes.firstLineBytes,
+												endsWithNewline: nativeRes.endsWithNewline,
+											};
+										}
+									}
+								}
+								if (!smallFile) {
+									try {
+										localHandle = await fsOpen(absolutePath, "r");
+									} catch (openError: any) {
+										if (aborted) return;
+										if (openError?.code === "ENOENT") {
+											const variants = readPathVariants(absolutePath);
+											for (const variant of variants) {
+												try {
+													localHandle = await fsOpen(variant, "r");
+													absolutePath = variant;
+													break;
+												} catch {
+													if (aborted) return;
+												}
+											}
+										}
+										if (!localHandle) {
+											await ops.access(absolutePath);
+											throw openError;
+										}
+									}
+									if (aborted) return;
+									stat = await localHandle.stat({ bigint: true });
+									if (aborted) return;
+									fileSize = Number(stat.size);
+									if (stat.isFile()) {
+										if (fileSize < CHUNKED_READ_MIN_BYTES) {
+											smallFile = await readSizedFromHandle(localHandle, fileSize);
+											await localHandle.close().catch(() => {});
+											localHandle = undefined;
+										} else if (largeFiles.isKnownNonImage(stat)) {
+											knownNonImage = true;
+										} else {
+											const sniffLen = Math.min(IMAGE_TYPE_SNIFF_BYTES, fileSize);
+											const buf = Buffer.allocUnsafe(sniffLen);
+											const { bytesRead } = await localHandle.read(buf, 0, sniffLen, 0);
+											sniffBytes = buf.subarray(0, bytesRead);
+										}
+									} else {
+										await localHandle.close().catch(() => {});
+										localHandle = undefined;
+									}
 								}
 							} else {
+								absolutePath = await resolveReadPathAsync(path, baseCwd);
+								if (aborted) return;
 								// Check if file exists and is readable.
 								await ops.access(absolutePath);
 							}
 							if (aborted) return;
-							const mimeType = smallFile
-								? detectSupportedImageMimeType(smallFile.subarray(0, IMAGE_TYPE_SNIFF_BYTES))
-								: sniffBytes
-									? detectSupportedImageMimeType(sniffBytes)
-									: stat?.isFile() && stat.size === 0
-										? null
-										: await ops.detectImageMimeType?.(absolutePath);
+							const mimeType = knownNonImage
+								? null
+								: smallFile
+									? detectSupportedImageMimeType(smallFile.subarray(0, IMAGE_TYPE_SNIFF_BYTES))
+									: sniffBytes
+										? detectSupportedImageMimeType(sniffBytes)
+										: stat?.isFile() && fileSize === 0
+											? null
+											: await ops.detectImageMimeType?.(absolutePath);
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
 							if (mimeType) {
-								// Read image as binary.
-								const buffer = smallFile ?? (await ops.readFile(absolutePath));
+								// Read image as binary (reusing open handle if we already opened a >= 1 MiB image).
+								const buffer =
+									smallFile ??
+									(localHandle && stat?.isFile()
+										? await readSizedFromHandle(localHandle, fileSize)
+										: await ops.readFile(absolutePath));
+								if (localHandle) {
+									await localHandle.close().catch(() => {});
+									localHandle = undefined;
+								}
 								const processOptions = {
 									autoResizeImages,
 									resizeOptions: ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
@@ -671,23 +803,45 @@ export function createReadToolDefinition(
 								let totalFileLines: number;
 								let truncation: TruncationResult;
 								let firstLineBytes: () => number;
-								if (stat && isStreamableRange(offset, limit)) {
+								let outputIsStandalone = false;
+								if ((stat || smallFile) && isStreamableRange(offset, limit)) {
 									// Pi-Bolt: lines are found in the bytes, and only the selected ones are decoded; a large
 									// file is read in chunks (readSelectionInChunks), a smaller one whole without splitting it.
 									const requestedEndLine = limit !== undefined ? startLine + limit : Number.POSITIVE_INFINITY;
-									if (stat.size >= CHUNKED_READ_MIN_BYTES) {
-										const selection = await largeFiles.select(
-											absolutePath,
+									if (fileSize >= CHUNKED_READ_MIN_BYTES && localHandle && stat) {
+										const selection = await largeFiles.selectHandle(
+											localHandle,
+											stat,
 											startLine,
 											requestedEndLine,
 											() => aborted,
 										);
+										await localHandle.close().catch(() => {});
+										localHandle = undefined;
 										if (!selection) return;
 										totalFileLines = selection.totalLines;
 										truncation = selection.truncation;
 										const selectedFirstLineBytes = selection.firstLineBytes;
 										firstLineBytes = () => selectedFirstLineBytes;
+										outputIsStandalone = !truncation.truncated;
+									} else if (nativeHeadMeta && smallFile) {
+										// Native 1-hop head-only decode: only the first ~50 KB was decoded, while C AVX-512BW counted all lines.
+										const headText = smallFile.toString("utf-8");
+										const headTrunc = truncateHeadView(headText);
+										totalFileLines = nativeHeadMeta.totalNewlines + 1;
+										truncation = {
+											...headTrunc,
+											totalLines: nativeHeadMeta.totalNewlines + (nativeHeadMeta.endsWithNewline ? 0 : 1),
+											totalBytes: nativeHeadMeta.size,
+										};
+										const flBytes = nativeHeadMeta.firstLineBytes;
+										firstLineBytes = () => flBytes;
+										outputIsStandalone = !truncation.truncated;
 									} else {
+										if (localHandle) {
+											await localHandle.close().catch(() => {});
+											localHandle = undefined;
+										}
 										const textContent = (smallFile ?? (await ops.readFile(absolutePath))).toString("utf-8");
 										let selectedContent = textContent;
 										if (startLine === 0 && limit === undefined) {
@@ -695,6 +849,7 @@ export function createReadToolDefinition(
 											// The read tool counts the final empty line as a selectable line.
 											totalFileLines =
 												truncation.totalLines + (textContent === "" || textContent.endsWith("\n") ? 1 : 0);
+											outputIsStandalone = !truncation.truncated;
 										} else {
 											const located = locateLines(textContent, startLine, requestedEndLine);
 											totalFileLines = located.totalLines;
@@ -710,6 +865,10 @@ export function createReadToolDefinition(
 										};
 									}
 								} else {
+									if (localHandle) {
+										await localHandle.close().catch(() => {});
+										localHandle = undefined;
+									}
 									const selected =
 										ops.createReadStream && isStreamableRange(offset, limit)
 											? await selectLinesFromStream(
@@ -741,6 +900,7 @@ export function createReadToolDefinition(
 									const firstLineSize = formatSize(firstLineBytes());
 									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
 									details = { truncation: truncationDetails(truncation) };
+									outputIsStandalone = true;
 								} else if (truncation.truncated) {
 									// Truncation occurred. Build an actionable continuation notice.
 									const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
@@ -752,18 +912,20 @@ export function createReadToolDefinition(
 										outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
 									}
 									details = { truncation: truncationDetails(truncation) };
+									outputIsStandalone = false;
 								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < totalFileLines) {
 									// User-specified limit stopped early, but the file still has more content.
 									const remaining = totalFileLines - (startLine + userLimitedLines);
 									const nextOffset = startLine + userLimitedLines + 1;
 									outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
+									outputIsStandalone = false;
 								} else {
 									// No truncation and no remaining user-limited content.
 									outputText = truncation.content;
 								}
 								// The output can be a substring of the whole file's text, which it would keep in memory for as
 								// long as the session holds the result. A file read again unchanged gives the same string.
-								content = [{ type: "text", text: detachSharedString(outputText) }];
+								content = [{ type: "text", text: detachSharedString(outputText, outputIsStandalone) }];
 							}
 
 							if (aborted) return;
@@ -772,6 +934,8 @@ export function createReadToolDefinition(
 						} catch (error: any) {
 							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(error);
+						} finally {
+							if (localHandle) await localHandle.close().catch(() => {});
 						}
 					})();
 				},

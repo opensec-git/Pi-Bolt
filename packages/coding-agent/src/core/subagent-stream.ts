@@ -865,7 +865,7 @@ class SubagentStream {
 			// A string longer than the whole budget cannot fit, even before JSON escaping.
 			if (!(typeof update.delta === "string" && update.delta.length > max)) {
 				const json = JSON.stringify(event);
-				const bytes = json.length * 3 <= max ? json.length : Buffer.byteLength(json);
+				const bytes = Buffer.byteLength(json);
 				if (bytes <= max) {
 					this.enqueueJson(json, bytes);
 					return;

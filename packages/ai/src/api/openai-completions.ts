@@ -1715,11 +1715,37 @@ function resolveReasoningReplay(
 	return firstWithTextField;
 }
 
+interface CachedConvertedTools {
+	grammar: boolean;
+	strict: boolean;
+	snapshot: Tool[];
+	converted: OpenAI.Chat.Completions.ChatCompletionTool[];
+}
+const convertedToolsCache = new WeakMap<Tool[], CachedConvertedTools>();
+
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
-	return tools.map((tool) => {
+	const grammarEnabled = Boolean(compat.supportsOpenAIGrammarTools);
+	const strictEnabled = compat.supportsStrictMode !== false;
+	const cached = convertedToolsCache.get(tools);
+	if (
+		cached !== undefined &&
+		cached.grammar === grammarEnabled &&
+		cached.strict === strictEnabled &&
+		cached.snapshot.length === tools.length
+	) {
+		let same = true;
+		for (let i = 0; i < tools.length; i++) {
+			if (cached.snapshot[i] !== tools[i]) {
+				same = false;
+				break;
+			}
+		}
+		if (same) return cached.converted;
+	}
+	const converted = tools.map((tool): OpenAI.Chat.Completions.ChatCompletionTool => {
 		const grammar = resolveGrammarConstrainedSampling(tool, compat.supportsOpenAIGrammarTools);
 		if (grammar) {
 			return {
@@ -1738,7 +1764,7 @@ function convertTools(
 			};
 		}
 
-		const strict = resolveJsonSchemaStrictSampling(tool, compat.supportsStrictMode !== false);
+		const strict = resolveJsonSchemaStrictSampling(tool, strictEnabled);
 		return {
 			type: "function",
 			function: {
@@ -1746,10 +1772,17 @@ function convertTools(
 				description: tool.description,
 				parameters: getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>,
 				// Only include strict if provider supports it. Some reject unknown fields.
-				...(compat.supportsStrictMode !== false && { strict: strict ?? false }),
+				...(strictEnabled && { strict: strict ?? false }),
 			},
 		};
 	});
+	convertedToolsCache.set(tools, {
+		grammar: grammarEnabled,
+		strict: strictEnabled,
+		snapshot: tools.slice(),
+		converted,
+	});
+	return converted;
 }
 
 function parseChunkUsage(

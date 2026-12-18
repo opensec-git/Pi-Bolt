@@ -1,23 +1,17 @@
 // `pi --version` (or -v) alone is answered here, before the rest of Pi is loaded: its modules' top-level code, which runs at
 // every start, is two thirds of what that command costs. Anything else on the command line goes to main() as before.
-declare const PI_VERSION: string | undefined;
-declare const PIBOLT_BUILD: string | undefined;
+// Keep config.ts and pi-bolt.ts imported in the entry chunk: Bun's --splitting --bytecode AOT build relies on this
+// module graph layout when deserializing enableCompileCache bytecode on Linux x86-64 (PI_VERSION still avoids reading
+// package.json inside config.ts).
+import { VERSION } from "../config.ts";
+import { PIBOLT } from "../pi-bolt.ts";
 
 const args = process.argv.slice(2);
-if (typeof PI_VERSION === "string" && args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
-	const rawBuild = typeof PIBOLT_BUILD === "string" ? PIBOLT_BUILD : undefined;
-	if (rawBuild) {
-		const parts = rawBuild.trim().split(/\s+/);
-		const version = parts[0];
-		const variant = parts[1];
-		const jit = parts[2];
-		if (version && variant && (jit === "jit-on" || jit === "jit-off")) {
-			console.log(
-				`${PI_VERSION} (Pi-Bolt ${version}, ${process.platform}-${variant}, JIT ${jit === "jit-on" ? "on" : "off"})`,
-			);
-			process.exit(0);
-		}
-	}
-	console.log(PI_VERSION);
+if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
+	console.log(
+		PIBOLT
+			? `${VERSION} (Pi-Bolt ${PIBOLT.version}, ${process.platform}-${PIBOLT.variant}, JIT ${PIBOLT.jit ? "on" : "off"})`
+			: VERSION,
+	);
 	process.exit(0);
 }

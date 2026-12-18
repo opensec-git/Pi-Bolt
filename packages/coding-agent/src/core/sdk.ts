@@ -377,13 +377,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
 			// Replaces the agent loop's default identity.
 			identity: getClientIdentity(),
-			// The runner of the moment of each call, as in the other hooks: the cache warmer replays these options
-			// later, also after a /reload replaced the runner (claim A4).
-			transformHeaders: async (headers) => {
+			// Only attach transformHeaders when a before_provider_headers handler is active (live via getter for /reload).
+			get transformHeaders() {
 				const headerRunner = extensionRunnerRef.current;
 				return headerRunner?.hasHandlers("before_provider_headers")
-					? headerRunner.emitBeforeProviderHeaders(headers)
-					: headers;
+					? (headers: Parameters<typeof headerRunner.emitBeforeProviderHeaders>[0]) =>
+							headerRunner.emitBeforeProviderHeaders(headers)
+					: undefined;
 			},
 		};
 	};
@@ -446,7 +446,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			messages: existingSession.messages,
 		},
 		convertToLlm: convertToLlmWithBlockImages,
-		streamFn: async (model, context, options) => {
+		streamFn: (model, context, options) => {
 			const requestOptions = buildRequestOptions(options);
 			const cli = cliStreamRunners.get(session);
 			const runner = extensionRunnerRef.current;
@@ -514,9 +514,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		onResponse: handleProviderResponse,
 		onProviderStreamEvent: handleProviderStreamEvent,
 		sessionId: sessionManager.getSessionId(),
-		transformContext: async (messages) => {
+		transformContext: (messages) => {
 			const runner = extensionRunnerRef.current;
-			if (!runner) return messages;
+			if (!runner || (!runner.hasHandlers("context") && !runner.hasHandlers("context_with_system"))) {
+				return Promise.resolve(messages);
+			}
 			return runner.emitContext(messages);
 		},
 		steeringMode: settingsManager.getSteeringMode(),

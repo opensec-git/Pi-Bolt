@@ -165,6 +165,8 @@ export class StreamingJsonParser {
 		let index = start;
 		let dirty = false;
 		const len = text.length;
+		let nextQuote = -2;
+		let nextSlash = -2;
 		while (index < len) {
 			if (open.escape !== "") {
 				if (this.#continueEscape(open, text[index]!)) {
@@ -175,8 +177,8 @@ export class StreamingJsonParser {
 				dirty = true;
 				// Fall through to handle text[index] as a normal character.
 			}
-			const nextQuote = text.indexOf('"', index);
-			const nextSlash = text.indexOf("\\", index);
+			if (nextQuote !== -1 && nextQuote < index) nextQuote = text.indexOf('"', index);
+			if (nextSlash !== -1 && nextSlash < index) nextSlash = text.indexOf("\\", index);
 			if (nextQuote === -1 && nextSlash === -1) {
 				if (index < len) {
 					this.#appendStringDeferred(open, text.slice(index));

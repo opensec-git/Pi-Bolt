@@ -114,8 +114,14 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 	if (toolCall.argumentsError) {
 		throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
 	}
-	// A copy, so tools that modify their arguments never modify the tool call in the transcript.
-	const result = getValidator(tool.parameters).parse(cloneToolArguments(toolCall.arguments));
+	const validator = getValidator(tool.parameters);
+	// Fast path: check before cloning so already-valid arguments avoid the parse() result wrapper,
+	// and invalid arguments avoid cloning before formatting errors. We still return a clone when valid
+	// so tools that modify their arguments never mutate the tool call in the transcript.
+	if (validator.check(toolCall.arguments)) {
+		return cloneToolArguments(toolCall.arguments);
+	}
+	const result = validator.parse(cloneToolArguments(toolCall.arguments));
 	if (result.ok) {
 		return result.value;
 	}

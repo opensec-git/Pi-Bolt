@@ -5,8 +5,8 @@
  * directory of this process inside the OS temp directory.
  */
 
-import { closeSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,15 +42,18 @@ function getOutputDir(): string {
 		return base;
 	}
 	outputDir = { base, dir };
-	removeStaleOutputDirs(base, dir);
+	const cleanupTimer = setTimeout(() => {
+		void removeStaleOutputDirs(base, dir);
+	}, 0);
+	cleanupTimer.unref?.();
 	return dir;
 }
 
 /** Remove output directories of processes that ended more than a day ago. Best effort. */
-function removeStaleOutputDirs(base: string, own: string): void {
+async function removeStaleOutputDirs(base: string, own: string): Promise<void> {
 	let names: string[];
 	try {
-		names = readdirSync(base);
+		names = await readdir(base);
 	} catch {
 		return;
 	}
@@ -61,8 +64,8 @@ function removeStaleOutputDirs(base: string, own: string): void {
 		const path = join(base, name);
 		if (!Number.isInteger(pid) || path === own || isProcessAlive(pid)) continue;
 		try {
-			if (now - statSync(path).mtimeMs < STALE_OUTPUT_DIR_MS) continue;
-			rmSync(path, { recursive: true, force: true });
+			if (now - (await stat(path)).mtimeMs < STALE_OUTPUT_DIR_MS) continue;
+			await rm(path, { recursive: true, force: true });
 		} catch {
 			// Another user's directory, or removed meanwhile.
 		}
@@ -106,6 +109,8 @@ export type OutputFileResult = { kind: "saved"; path: string } | { kind: "failed
  * gets. Writing each chunk before the next one is read keeps memory bounded: while the disk is slow the
  * pipe fills up and the command waits.
  */
+const OUTPUT_FILE_STAGE_BYTES = 64 * 1024;
+
 export class OutputFile {
 	readonly path: string;
 	/** Whether the file was created. When it was not, `result` says why, and there is no file at `path`. */
@@ -115,6 +120,9 @@ export class OutputFile {
 	private error: Error | undefined;
 	private bytesWritten = 0;
 	private reachedMaxBytes = false;
+	private wroteFirst = false;
+	private stage: Buffer | undefined;
+	private stageLen = 0;
 
 	constructor(path: string, maxBytes = MAX_OUTPUT_FILE_BYTES) {
 		this.path = path;
@@ -148,6 +156,34 @@ export class OutputFile {
 		return this.reachedMaxBytes;
 	}
 
+	/** Total bytes accepted for this file (including any buffered bytes awaiting flush). */
+	get writtenBytes(): number {
+		return this.bytesWritten;
+	}
+
+	/** Flush any buffered bytes to the underlying file descriptor. Never throws. */
+	flush(): void {
+		if (this.fd === undefined || this.stageLen === 0 || !this.stage) {
+			return;
+		}
+		try {
+			this.writeAllToFd(this.stage, 0, this.stageLen);
+			this.stageLen = 0;
+		} catch (error) {
+			this.stageLen = 0;
+			this.fail(error);
+			this.closeFd();
+		}
+	}
+
+	private writeAllToFd(buf: Uint8Array, offset: number, length: number): void {
+		if (this.fd === undefined) return;
+		let written = 0;
+		while (written < length) {
+			written += writeSync(this.fd, buf, offset + written, length - written);
+		}
+	}
+
 	/**
 	 * Append `data`. After a failed write the file stops taking data, and `result` says why. Past `maxBytes` the file
 	 * ends with a note and takes no more data.
@@ -158,35 +194,78 @@ export class OutputFile {
 		}
 		try {
 			const room = this.maxBytes - this.bytesWritten;
-			let offset = 0;
 			if (typeof data === "string") {
 				const length = Buffer.byteLength(data);
+				if (length === 0) return;
 				if (length < room) {
-					if (length === 0) return;
-					offset = writeSync(this.fd, data);
-					if (offset === length) {
+					if (this.wroteFirst && length < OUTPUT_FILE_STAGE_BYTES) {
+						if (!this.stage) this.stage = Buffer.allocUnsafe(OUTPUT_FILE_STAGE_BYTES);
+						if (this.stageLen + length > OUTPUT_FILE_STAGE_BYTES) {
+							this.writeAllToFd(this.stage, 0, this.stageLen);
+							this.stageLen = 0;
+						}
+						this.stage.write(data, this.stageLen, length, "utf8");
+						this.stageLen += length;
 						this.bytesWritten += length;
 						return;
 					}
+					if (this.stageLen > 0 && this.stage) {
+						this.writeAllToFd(this.stage, 0, this.stageLen);
+						this.stageLen = 0;
+					}
+					this.wroteFirst = true;
+					const written = writeSync(this.fd, data);
+					if (written === length) {
+						this.bytesWritten += length;
+						return;
+					}
+					const bytes = Buffer.from(data, "utf-8");
+					this.writeAllToFd(bytes, written, bytes.length - written);
+					this.bytesWritten += length;
+					return;
+				}
+			} else {
+				const length = data.length;
+				if (length === 0) return;
+				if (length < room) {
+					if (this.wroteFirst && length < OUTPUT_FILE_STAGE_BYTES) {
+						if (!this.stage) this.stage = Buffer.allocUnsafe(OUTPUT_FILE_STAGE_BYTES);
+						if (this.stageLen + length > OUTPUT_FILE_STAGE_BYTES) {
+							this.writeAllToFd(this.stage, 0, this.stageLen);
+							this.stageLen = 0;
+						}
+						this.stage.set(data, this.stageLen);
+						this.stageLen += length;
+						this.bytesWritten += length;
+						return;
+					}
+					if (this.stageLen > 0 && this.stage) {
+						this.writeAllToFd(this.stage, 0, this.stageLen);
+						this.stageLen = 0;
+					}
+					this.wroteFirst = true;
+					this.writeAllToFd(data, 0, length);
+					this.bytesWritten += length;
+					return;
 				}
 			}
-			let bytes = typeof data === "string" ? Buffer.from(data, "utf-8") : data;
-			const full = bytes.length >= room;
-			if (full) {
-				bytes = Buffer.concat([
-					bytes.subarray(0, Math.max(0, room)),
-					Buffer.from(`\n[Output beyond ${this.maxBytes} bytes was not saved]\n`),
-				]);
+			// Reached or exceeded maxBytes: flush stage first, then write truncated tail + cap notice.
+			if (this.stageLen > 0 && this.stage) {
+				this.writeAllToFd(this.stage, 0, this.stageLen);
+				this.stageLen = 0;
 			}
-			while (offset < bytes.length) {
-				offset += writeSync(this.fd, bytes, offset, bytes.length - offset);
-			}
+			this.wroteFirst = true;
+			const rawBytes = typeof data === "string" ? Buffer.from(data, "utf-8") : data;
+			const bytes = Buffer.concat([
+				rawBytes.subarray(0, Math.max(0, room)),
+				Buffer.from(`\n[Output beyond ${this.maxBytes} bytes was not saved]\n`),
+			]);
+			this.writeAllToFd(bytes, 0, bytes.length);
 			this.bytesWritten += bytes.length;
-			if (full) {
-				this.reachedMaxBytes = true;
-				this.closeFd();
-			}
+			this.reachedMaxBytes = true;
+			this.closeFd();
 		} catch (error) {
+			this.stageLen = 0;
 			this.fail(error);
 			this.closeFd();
 		}
@@ -203,6 +282,15 @@ export class OutputFile {
 			return;
 		}
 		const fd = this.fd;
+		if (!this.error && this.stageLen > 0 && this.stage) {
+			try {
+				this.writeAllToFd(this.stage, 0, this.stageLen);
+			} catch (error) {
+				this.fail(error);
+			}
+			this.stageLen = 0;
+		}
+		this.stage = undefined;
 		this.fd = undefined;
 		try {
 			closeSync(fd);
