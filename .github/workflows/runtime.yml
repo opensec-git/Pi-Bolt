@@ -237,8 +237,9 @@ jobs:
           # The newest 23.1 release that has the Windows build: one can be published before its Windows archive is uploaded.
           $tag = $null
           foreach ($t in (& gh release list -R llvm/llvm-project --limit 60 --json tagName --jq '.[].tagName') | Where-Object { $_ -match '^llvmorg-23\.1\.\d+$' }) {
-            $assets = & gh release view $t -R llvm/llvm-project --json assets --jq '[.assets[].name | select(endswith("x86_64-pc-windows-msvc.tar.xz"))] | length'
-            if ([int]$assets -gt 0) { $tag = $t; break }
+            # (The asset names, matched here: Windows PowerShell drops the double quotes of a jq string passed to gh.)
+            $names = & gh release view $t -R llvm/llvm-project --json assets --jq '.assets[].name'
+            if ($names | Where-Object { $_ -like 'clang+llvm-*-x86_64-pc-windows-msvc.tar.xz' }) { $tag = $t; break }
             Write-Host "$t has no Windows build yet"
           }
           if (-not $tag) { Write-Host 'no LLVM 23.1 release with a Windows build'; exit 1 }
