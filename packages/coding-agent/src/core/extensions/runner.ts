@@ -855,7 +855,7 @@ export class ExtensionRunner {
 
 	/** A context with every value read now: it keeps working after the runner goes stale (a page's cleanup). */
 	private cleanupContext(): ExtensionContext {
-		const live = this.createContext() as unknown as Record<string, unknown>;
+		const live = this.getSharedContext() as unknown as Record<string, unknown>;
 		const values: Record<string, unknown> = {};
 		for (const name of Object.keys(Object.getOwnPropertyDescriptors(live))) {
 			try {
@@ -1270,15 +1270,16 @@ export class ExtensionRunner {
 		return this.runtime.getActiveTools();
 	}
 
+	private sharedContext: ExtensionContext | undefined;
+
 	/**
-	 * Create an ExtensionContext for use in event handlers and tool execution.
-	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
+	 * Reusable ExtensionContext for internal event dispatch. Every property resolves live via `runner`,
+	 * avoiding 19 closure allocations per emitted event.
 	 */
-	createContext(): ExtensionContext {
+	private getSharedContext(): ExtensionContext {
+		if (this.sharedContext !== undefined) return this.sharedContext;
 		const runner = this;
-		const getModel = this.getModel;
-		const getScopedModels = this.getScopedModels;
-		return {
+		this.sharedContext = {
 			get ui() {
 				runner.assertActive();
 				return runner.uiContext;
@@ -1305,11 +1306,11 @@ export class ExtensionRunner {
 			},
 			get model() {
 				runner.assertActive();
-				return getModel();
+				return runner.getModel();
 			},
 			get scopedModels() {
 				runner.assertActive();
-				return getScopedModels();
+				return runner.getScopedModels();
 			},
 			get thinkingLevel() {
 				runner.assertActive();
@@ -1352,6 +1353,15 @@ export class ExtensionRunner {
 				return runner.getSystemPromptFn();
 			},
 		};
+		return this.sharedContext;
+	}
+
+	/**
+	 * Create an ExtensionContext for use in event handlers and tool execution.
+	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
+	 */
+	createContext(): ExtensionContext {
+		return Object.create(this.getSharedContext()) as ExtensionContext;
 	}
 
 	/**
@@ -1388,12 +1398,11 @@ export class ExtensionRunner {
 	}
 
 	createCommandContext(): ExtensionCommandContext {
-		// Use property descriptors instead of object spread so the guarded getters from
-		// createContext() stay lazy. A spread would eagerly read them once and freeze the
-		// old values into the returned object, bypassing stale-instance checks.
+		// Use property descriptors instead of object spread so the guarded getters stay lazy
+		// and remain own properties for callers such as createReplacedSessionContext().
 		const context = Object.defineProperties(
 			{},
-			Object.getOwnPropertyDescriptors(this.createContext()),
+			Object.getOwnPropertyDescriptors(this.getSharedContext()),
 		) as ExtensionCommandContext;
 		context.getSystemPromptOptions = () => {
 			this.assertActive();
@@ -1430,7 +1439,7 @@ export class ExtensionRunner {
 		baseEvent: BoundaryBaseEvent,
 		buildContext: (entries: SessionBoundaryDraft[]) => BoundaryContextPreview | Promise<BoundaryContextPreview>,
 	): Promise<BoundaryDispatchResult> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let entries: SessionBoundaryDraft[] = [];
 		let shouldContinue = false;
 		let context = await buildContext(entries);
@@ -1489,7 +1498,7 @@ export class ExtensionRunner {
 	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
 		// Streaming emits an event per delta, and most have no handler: skip building the context and the snapshot.
 		if (!this.hasHandlers(event.type)) return undefined as RunnerEmitResult<TEvent>;
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let result: SessionBeforeEventResult | undefined;
 
 		for (const { ext, handlers } of this.handlersOf(event.type)) {
@@ -1527,7 +1536,7 @@ export class ExtensionRunner {
 	 */
 	dispatch(event: Exclude<RunnerEmitEvent, SessionBeforeEvent>): Promise<void> | undefined {
 		if (!this.hasHandlers(event.type)) return undefined;
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		const snapshot = this.handlersOf(event.type);
 		for (let extensionIndex = 0; extensionIndex < snapshot.length; extensionIndex++) {
 			const { ext, handlers } = snapshot[extensionIndex];
@@ -1583,7 +1592,7 @@ export class ExtensionRunner {
 
 	/** Returns the event's own action unless a handler overrides it; the last override wins. */
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let action = event.action;
 
 		for (const { ext, handlers } of this.handlersOf(event.type)) {
@@ -1606,7 +1615,7 @@ export class ExtensionRunner {
 	}
 
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let currentMessage = event.message;
 		let modified = false;
 
@@ -1645,7 +1654,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -1704,7 +1713,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let result: ToolCallEventResult | undefined;
 
 		for (const { handlers } of this.handlersOf("tool_call")) {
@@ -1724,7 +1733,7 @@ export class ExtensionRunner {
 	}
 
 	async emitUserBash(event: UserBashEvent): Promise<UserBashEventResult | undefined> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 
 		for (const { ext, handlers } of this.handlersOf("user_bash")) {
 			for (const handler of handlers) {
@@ -1770,7 +1779,7 @@ export class ExtensionRunner {
 			check.track(messages);
 		}
 		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let currentMessages = messages.slice();
 		let copied = false;
 		const copyBefore = (ext: Extension) => {
@@ -1844,7 +1853,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let currentPayload = payload;
 
 		for (const { ext, handlers } of this.handlersOf("before_provider_request")) {
@@ -1875,7 +1884,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 
 		for (const { ext, handlers } of this.handlersOf("before_provider_headers")) {
 			for (const handler of handlers) {
@@ -1908,10 +1917,7 @@ export class ExtensionRunner {
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
-		const ctx = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this.createContext()),
-		) as ExtensionContext;
+		const ctx = Object.create(this.getSharedContext()) as ExtensionContext;
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
 			return renderCurrentSystemPrompt();
@@ -1962,7 +1968,7 @@ export class ExtensionRunner {
 		promptPaths: Array<{ path: string; extensionPath: string }>;
 		themePaths: Array<{ path: string; extensionPath: string }>;
 	}> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		const skillPaths: Array<{ path: string; extensionPath: string }> = [];
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
@@ -2006,7 +2012,7 @@ export class ExtensionRunner {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<InputEventResult> {
-		const ctx = this.createContext();
+		const ctx = this.getSharedContext();
 		let currentText = text;
 		let currentImages = images;
 

@@ -279,6 +279,16 @@ export function createHerdrExtension(
 			}
 		}
 
+		let cachedResumeKey = "";
+		let cachedResumeArgv: string[] | undefined;
+		const getCachedResumeArgv = (): string[] | undefined => {
+			const key = `${sessionFile ?? ""}\0${sessionCwd ?? ""}\0${piIntegration ? "1" : "0"}`;
+			if (key === cachedResumeKey) return cachedResumeArgv;
+			cachedResumeKey = key;
+			cachedResumeArgv = resumeArgv(sessionFile, piIntegration, sessionCwd);
+			return cachedResumeArgv;
+		};
+
 		function publish(force = false, sessionStartSource?: string) {
 			if (!reporting) return;
 			const next = { ...desiredState(), sessionFile };
@@ -296,7 +306,7 @@ export function createHerdrExtension(
 			}
 			last = next;
 			if (piIntegration && (force || sessionChanged || !sessionReported)) queueSession(sessionStartSource);
-			const argv = resumeArgv(sessionFile, piIntegration, sessionCwd);
+			const argv = getCachedResumeArgv();
 			const params = {
 				pane_id: paneId,
 				source,

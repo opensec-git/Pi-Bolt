@@ -154,8 +154,7 @@ function toProvider(value: unknown): string | undefined {
 
 /** Catalog entry for scripts. `headers` is dropped because models.json headers can carry credentials. */
 function toModelInfo(model: AnyModel): Record<string, unknown> {
-	const info: Record<string, unknown> = { ...model };
-	delete info.headers;
+	const { headers: _headers, ...info } = model as AnyModel & { headers?: unknown };
 	return info;
 }
 
@@ -895,10 +894,11 @@ function createDiscoveryGlobals(
 	let catalog: { built: DiscoveryCatalog; settled: number } | undefined;
 	const buildCatalog = (): DiscoveryCatalog => {
 		const guidelines = options.getToolGuidelines?.();
+		const toolNamespaces = options.getToolNamespaces?.();
 		const namespaces = new Map<string, DiscoveryNamespace>();
 		const known = new Set(tools.map((tool) => tool.name));
 		const catalogTools = [...tools, ...pending.arrived().filter((tool) => !known.has(tool.name))].map((tool) => {
-			const namespace = options.getToolNamespace?.(tool.name);
+			const namespace = toolNamespaces ? toolNamespaces.get(tool.name) : options.getToolNamespace?.(tool.name);
 			if (namespace && !namespaces.has(namespace.name)) namespaces.set(namespace.name, namespace);
 			return { ...toCodemodeDeclaration(tool, guidelines?.get(tool.name)), namespace: namespace?.name };
 		});

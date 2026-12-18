@@ -63,6 +63,7 @@ const SURROGATE_PAIRS = /[\ud800-\udbff][\udc00-\udfff]/g;
  * `…N chars truncated…` marker. Cuts only at character boundaries. Undefined when `text` fits.
  */
 function truncateMiddle(text: string, maxBytes: number): MiddleTruncation | undefined {
+	if (text.length * 3 <= maxBytes || Buffer.byteLength(text, "utf-8") <= maxBytes) return undefined;
 	const buf = Buffer.from(text, "utf-8");
 	if (buf.length <= maxBytes) return undefined;
 	// Continuation bytes (10xxxxxx) are not character starts.

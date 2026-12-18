@@ -65,6 +65,8 @@ export type CodemodeModelRuntime = Pick<
 export interface CodemodeToolOptions {
 	/** Namespace of a tool, for `api()` and `searchTools()`. */
 	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
+	/** Batch lookup of namespaces by tool name; preferred over `getToolNamespace` when building the discovery catalog. */
+	getToolNamespaces?: () => ReadonlyMap<string, ToolNamespace>;
 	/**
 	 * Namespaces whose tools are still coming (`pi.getPendingNamespaces()`). A script may call their tools before they
 	 * are registered, and its lookups that name one wait for it. Without it, no namespace is pending.
