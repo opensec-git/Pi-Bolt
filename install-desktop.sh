@@ -59,7 +59,9 @@ BUNDLE_ID="in.opensec.arcova"
 APP_NAME="Arcova.app" # the bundle inside the package archive, and the name it is installed as
 # Earlier names, only to recognise an install of 0.7.6 or older (to update it in place, uninstall or clean it up):
 LEGACY_BUNDLE_ID="in.opensec.pibolt.desktop"
-LEGACY_APP_NAMES="OpenSec.app Pi-Bolt.app" # 0.6.8 to 0.7.0 installed as OpenSec.app, before that Pi-Bolt.app
+# The app's legacy names: 0.6.8 to 0.7.0 installed as OpenSec.app, before that Pi-Bolt.app. Written out literally where
+# they are looped over (app_in, legacy_names_to_arcova, remove_legacy_links, our_link), never as a list in a variable:
+# a list split on spaces breaks when a caller has set IFS to a newline (as reading a list of paths does).
 LEGACY_PKG="@kushalkhemka/pi-bolt-desktop" # the package an older `bun add -g` installed the command from
 AGENT_INSTALLER="${PIBOLT_DESKTOP_AGENT_INSTALLER:-https://pi-bolt.opensec.in/install.sh}"
 ACCEPT_PACKUMENT="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
@@ -948,7 +950,7 @@ search_dirs() {
 # app_in DIR: the installed app in DIR: Arcova.app, else one under a legacy name (OpenSec.app, Pi-Bolt.app) that 0.7.0 or
 # older never renamed (a link, as an older rename left at the old names, resolves to its target).
 app_in() {
-	for n in "$APP_NAME" $LEGACY_APP_NAMES; do
+	for n in "$APP_NAME" OpenSec.app Pi-Bolt.app; do
 		[ -d "$1/$n" ] || continue
 		(cd -P "$1/$n" 2>/dev/null && pwd) || printf '%s\n' "$1/$n"
 		return 0
@@ -963,15 +965,16 @@ find_installed() {
 		find_installed_linux
 		return
 	fi
-	old_ifs=$IFS
-	IFS='
-'
-	for dir in $(search_dirs); do
+	# One folder a line, read without changing IFS (so nothing called in the loop sees a changed IFS), and in this shell
+	# (a here-document, not a pipe), so EXISTING and OTHERS stay set.
+	while IFS= read -r dir; do
+		[ -n "$dir" ] || continue
 		found=$(app_in "$dir") || continue
 		if [ -z "$EXISTING" ]; then EXISTING="$found"; else OTHERS="$OTHERS$found
 "; fi
-	done
-	IFS=$old_ifs
+	done <<SEARCH_DIRS
+$(search_dirs)
+SEARCH_DIRS
 	[ -n "$EXISTING" ] || return 0
 	id=$(plist "$EXISTING" CFBundleIdentifier)
 	our_id "$id" || fail "$(tilde "$EXISTING") is another app (${id:-no bundle id}); not touching it."
@@ -1086,7 +1089,7 @@ legacy_names_to_arcova() {
 	if [ -n "$2" ] && [ -d "$2" ] && [ ! -L "$2" ]; then
 		rm -rf "$2" || printf '%sCould not remove the old copy at %s.%s\n' "$dim" "$(tilde "$2")" "$reset"
 	fi
-	for n in $LEGACY_APP_NAMES; do
+	for n in OpenSec.app Pi-Bolt.app; do
 		link="$1/$n"
 		if our_link "$link" || { [ -n "$2" ] && [ "$(basename "$2")" = "$n" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; }; then
 			rm -f "$link" && ln -s "$APP_NAME" "$link" && chflags -h hidden "$link" 2>/dev/null || true
@@ -1103,7 +1106,7 @@ our_link() {
 
 # remove_legacy_links DIR: removes the hidden links at the legacy names in DIR (on uninstall).
 remove_legacy_links() {
-	for n in $LEGACY_APP_NAMES; do
+	for n in OpenSec.app Pi-Bolt.app; do
 		if our_link "$1/$n"; then rm -f "$1/$n"; fi
 	done
 }
@@ -1830,23 +1833,26 @@ uninstall() {
 	apps=""
 	[ -z "$EXISTING" ] || apps="$EXISTING
 $OTHERS"
-	old_ifs=$IFS
-	IFS='
-'
-	for app in $apps; do
+	# One path a line, read without changing IFS (as in find_installed), in this shell so REMOVED stays set.
+	while IFS= read -r app; do
+		[ -n "$app" ] || continue
 		id=$(plist "$app" CFBundleIdentifier)
 		our_id "$id" || fail "$(tilde "$app") is another app (${id:-no bundle id}); not removing it."
 		if is_running "$app"; then
 			printf '%serror:%s Arcova is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$app")" >&2
 			exit 3
 		fi
-	done
-	for app in $apps; do
+	done <<APPS
+$apps
+APPS
+	while IFS= read -r app; do
+		[ -n "$app" ] || continue
 		rm -rf "$app" || fail "could not remove $(tilde "$app")."
 		printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$app")"
 		REMOVED=1
-	done
-	IFS=$old_ifs
+	done <<APPS
+$apps
+APPS
 	# The hidden links at the legacy names (an older rename's, or this installer's).
 	search_dirs | while IFS= read -r d; do remove_legacy_links "$d"; done
 	remove_cli
