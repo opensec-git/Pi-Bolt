@@ -33,7 +33,8 @@ import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type { StreamOptions } from "../types.ts";
 
 /** Comma-prefixed JSON for one array item. A repeated tool result can share its quoted UTF-8 payload independently of its call ID. */
-export type EncodedItem = Blob | [Blob, ...Blob[]];
+export type EncodedChunk = Uint8Array | Blob;
+export type EncodedItem = EncodedChunk | [EncodedChunk, ...EncodedChunk[]];
 
 /** A unit's conversion: the values it produced and what is needed to hand them out again. */
 interface Entry {
@@ -64,73 +65,134 @@ interface Derived {
  * latest request did not use (messages compacted away, a branch left) is dropped with the previous run's lists.
  * Messages that moved (after compaction, on a branch switch) convert again once.
  */
-interface Order<T> {
+interface UnitOrderData {
 	sources: object[];
-	values: (T | undefined)[];
+	values: (Entry | null)[];
+}
+
+interface DerivedOrderData {
+	sources: object[];
+	values: (Derived | null)[];
 }
 
 /** Stage only the positions that differ. An in-flight conversion keeps its original order until it ends. */
-class RequestOrder<T> {
-	private readonly base: Order<T>;
-	private changes?: { at: number; source: object; value: T | undefined }[];
+class UnitOrder {
+	private readonly base: UnitOrderData;
+	private changes?: { at: number; source: object; value: Entry | null }[];
 	length = 0;
-	/**
-	 * Keep a message's conversion the first time it is made (undefined from `take`, not false). Set when the run
-	 * continues from a checkpoint: its messages are the same objects as before, and a message converted after the
-	 * boundary is not converted again by the requests that continue past it, so waiting for a second conversion would
-	 * leave it out of the order for good, and a request that converts from the start (after an edit or a removed
-	 * reasoning block) would convert it again.
-	 */
 	keepFirst = false;
+	lastTakeStore = false;
 
-	constructor(base: Order<T>) {
+	constructor(base: UnitOrderData) {
 		this.base = base;
 	}
 
-	take(source: object): T | undefined | false {
+	take(source: object): Entry | null {
 		const at = this.length++;
 		const isSettled = settled(source);
-		if (this.base.sources[at] === source && isSettled) return this.base.values[at];
-		this.set(at, source, undefined);
-		return this.keepFirst && isSettled ? undefined : false;
+		if (this.base.sources[at] === source && isSettled) {
+			this.lastTakeStore = true;
+			const value = this.base.values[at];
+			return value !== undefined && value !== null ? value : null;
+		}
+		this.set(at, source, null);
+		this.lastTakeStore = this.keepFirst && isSettled;
+		return null;
 	}
 
-	set(at: number, source: object, value: T | undefined): void {
+	set(at: number, source: object, value: Entry | null): void {
 		if (this.base.sources[at] === source && this.base.values[at] === value) return;
 		this.changes ??= [];
 		this.changes.push({ at, source, value });
 	}
 
-	finish(exclusive: boolean): Order<T> {
+	finish(exclusive: boolean): UnitOrderData {
 		const order = exclusive
 			? this.base
 			: {
 					sources: this.base.sources.slice(0, this.length),
 					values: this.base.values.slice(0, this.length),
 				};
-		if (this.changes) {
-			for (const { at, source, value } of this.changes) {
-				order.sources[at] = source;
-				order.values[at] = value;
+		const changes = this.changes;
+		if (changes !== undefined) {
+			for (let i = 0; i < changes.length; i++) {
+				const change = changes[i]!;
+				order.sources[change.at] = change.source;
+				order.values[change.at] = change.value;
 			}
 		}
-		order.sources.length = order.values.length = this.length;
+		order.sources.length = this.length;
+		order.values.length = this.length;
+		return order;
+	}
+}
+
+/** Stage only the positions that differ for derived values. */
+class DerivedOrder {
+	private readonly base: DerivedOrderData;
+	private changes?: { at: number; source: object; value: Derived | null }[];
+	length = 0;
+	keepFirst = false;
+	lastTakeStore = false;
+
+	constructor(base: DerivedOrderData) {
+		this.base = base;
+	}
+
+	take(source: object): Derived | null {
+		const at = this.length++;
+		const isSettled = settled(source);
+		if (this.base.sources[at] === source && isSettled) {
+			this.lastTakeStore = true;
+			const value = this.base.values[at];
+			return value !== undefined && value !== null ? value : null;
+		}
+		this.set(at, source, null);
+		this.lastTakeStore = this.keepFirst && isSettled;
+		return null;
+	}
+
+	set(at: number, source: object, value: Derived | null): void {
+		if (this.base.sources[at] === source && this.base.values[at] === value) return;
+		this.changes ??= [];
+		this.changes.push({ at, source, value });
+	}
+
+	finish(exclusive: boolean): DerivedOrderData {
+		const order = exclusive
+			? this.base
+			: {
+					sources: this.base.sources.slice(0, this.length),
+					values: this.base.values.slice(0, this.length),
+				};
+		const changes = this.changes;
+		if (changes !== undefined) {
+			for (let i = 0; i < changes.length; i++) {
+				const change = changes[i]!;
+				order.sources[change.at] = change.source;
+				order.values[change.at] = change.value;
+			}
+		}
+		order.sources.length = this.length;
+		order.values.length = this.length;
 		return order;
 	}
 }
 
 interface CachedOrder {
 	readers: number;
-	units: Order<Entry>;
-	derived: Order<Derived>;
+	units: UnitOrderData;
+	derived: DerivedOrderData;
 }
 
 interface Table {
+	key: string;
 	sessionId: string;
 	order: CachedOrder;
 	/** Where the latest request that made one stopped converting at a boundary; the next one may continue there. */
 	checkpoint: Checkpoint | undefined;
 	lastUse: number;
+	lastTimeMs: number;
 }
 
 /**
@@ -233,6 +295,9 @@ export class SentValues {
 	/** The values a converter continued with from a checkpoint, and the index of the first in the request. */
 	private readonly continuedValues: readonly unknown[] | undefined;
 	private readonly continuedAt: number = 0;
+	private readonly explicitItems: readonly unknown[] | undefined;
+	private readonly explicitIndexes: readonly number[] | undefined;
+	private explicitNext = 0;
 
 	/**
 	 * Construct a cursor over the nonempty units handed out by one request, and the values its converter continued
@@ -250,27 +315,14 @@ export class SentValues {
 			this.entries = args[0] as readonly Entry[];
 			this.continuedValues = args[1] as readonly unknown[] | undefined;
 			this.continuedAt = args[2];
+			this.explicitItems = undefined;
+			this.explicitIndexes = undefined;
 			return;
 		}
 		this.continuedValues = undefined;
-		const [items, entries, indexes] = args as [readonly unknown[], readonly Entry[], readonly number[]];
-		this.entries = entries;
-		let next = 0;
-		this.bytes = (item) => {
-			let at = next;
-			if (at + 1 < items.length && items[at] !== item && items[at + 1] === item) at++;
-			if (at >= items.length || items[at] !== item) return undefined;
-			next = at + 1;
-			this.last = entries[at];
-			this.lastIndex = indexes[at];
-			return this.last.bytes?.[this.lastIndex] ?? null;
-		};
-		this.keep = (bytes) => {
-			if (!this.last) return;
-			this.last.bytes ??= new Array(this.last.items.length);
-			this.last.bytes[this.lastIndex] = bytes;
-			this.last = undefined;
-		};
+		this.explicitItems = args[0] as readonly unknown[];
+		this.entries = args[1] as readonly Entry[];
+		this.explicitIndexes = args[2] as readonly number[];
 	}
 
 	/**
@@ -278,6 +330,17 @@ export class SentValues {
 	 * when it is one sent for the first time (then `keep` its bytes), undefined for any other item.
 	 */
 	bytes(item: unknown): EncodedItem | null | undefined {
+		const explicitItems = this.explicitItems;
+		if (explicitItems !== undefined) {
+			let at = this.explicitNext;
+			if (at + 1 < explicitItems.length && explicitItems[at] !== item && explicitItems[at + 1] === item) at++;
+			if (at >= explicitItems.length || explicitItems[at] !== item) return undefined;
+			this.explicitNext = at + 1;
+			const entry = this.entries[at]!;
+			this.last = entry;
+			this.lastIndex = this.explicitIndexes![at]!;
+			return entry.bytes?.[this.lastIndex] ?? null;
+		}
 		let position = this.nextEntry;
 		let index = this.nextItem;
 		let entry = this.entries[position];
@@ -311,6 +374,7 @@ export class SentValues {
 
 	/** The first value the run handed out (the first `bytes` will look for), or undefined. */
 	first(): unknown {
+		if (this.explicitItems !== undefined) return this.explicitItems[0];
 		const entry = this.entries[0];
 		return entry === undefined ? undefined : entry.singleItem !== undefined ? entry.singleItem : entry.items[0];
 	}
@@ -326,17 +390,24 @@ export class SentValues {
 		return at >= 0 && at < values.length && values[at] === item;
 	}
 
-	/** The bytes of the item `bytes` returned null for. */
-	keep(bytes: EncodedItem): void {
+	/** The bytes of the item `bytes` returned null for; returns a replacer so callers can swap in a coalesced slice. */
+	keep(bytes: EncodedItem): ((nextBytes: EncodedItem) => void) | undefined {
 		const entry = this.last;
-		if (entry === undefined) return;
-		if (entry.singleItem !== undefined) {
+		if (entry === undefined) return undefined;
+		const index = this.lastIndex;
+		if (this.explicitItems === undefined && entry.singleItem !== undefined) {
 			entry.singleBytes = bytes;
-		} else {
-			entry.bytes ??= new Array<EncodedItem | undefined>(entry.items.length);
-			entry.bytes[this.lastIndex] = bytes;
+			this.last = undefined;
+			return (nextBytes: EncodedItem) => {
+				entry.singleBytes = nextBytes;
+			};
 		}
+		entry.bytes ??= new Array<EncodedItem | undefined>(entry.items.length);
+		entry.bytes[index] = bytes;
 		this.last = undefined;
+		return (nextBytes: EncodedItem) => {
+			if (entry.bytes) entry.bytes[index] = nextBytes;
+		};
 	}
 }
 
@@ -346,7 +417,7 @@ export class RequestCacheRun {
 	private readonly table: Table;
 	/** Nonempty units handed out in request order. Each unit already owns its ordered items. */
 	private readonly handedEntries: Entry[] = [];
-	private active?: { base: CachedOrder; units: RequestOrder<Entry>; derived: RequestOrder<Derived> };
+	private active?: { base: CachedOrder; units: UnitOrder; derived: DerivedOrder };
 	/** The checkpoint this run continues from (`resume`). */
 	resumed: Checkpoint | undefined;
 	/** Where the checkpoint's output went in the request's values (`pushResumed`). */
@@ -361,7 +432,7 @@ export class RequestCacheRun {
 		this.table = table;
 		const base = table.order;
 		base.readers++;
-		this.active = { base, units: new RequestOrder(base.units), derived: new RequestOrder(base.derived) };
+		this.active = { base, units: new UnitOrder(base.units), derived: new DerivedOrder(base.derived) };
 	}
 
 	/**
@@ -457,19 +528,20 @@ export class RequestCacheRun {
 		if (!this.active || sources.length === 0) return convert(out, a, b, c);
 		const order = this.active.units;
 		const position = order.length;
-		let entry = order.take(sources[0]);
-		for (let i = 1; entry !== false && i < sources.length; i++) {
+		const entry = order.take(sources[0]);
+		let canStore = order.lastTakeStore;
+		for (let i = 1; canStore && i < sources.length; i++) {
 			if (!settled(sources[i])) {
-				order.set(position, sources[0], undefined);
-				entry = false;
+				order.set(position, sources[0], null);
+				canStore = false;
 			}
 		}
 		// Nothing to keep: converted straight into the request.
-		if (entry === false) return convert(out, a, b, c);
-		if (entry !== undefined && entry.extra === extra && sameSources(entry.sources, sources)) {
+		if (!canStore) return convert(out, a, b, c);
+		if (entry !== null && entry.extra === extra && sameSources(entry.sources, sources)) {
 			return this.reuse(entry, out) as M;
 		}
-		if (entry !== undefined) order.set(position, sources[0], undefined);
+		if (entry !== null) order.set(position, sources[0], null);
 		const items: unknown[] = [];
 		const meta = convert(items, a, b, c);
 		this.keepConversion(order, position, sources, extra, meta, items, out);
@@ -493,12 +565,12 @@ export class RequestCacheRun {
 		const order = this.active.units;
 		const position = order.length;
 		const entry = order.take(source);
-		if (entry === false) return convert(out, a, b, c);
+		if (!order.lastTakeStore) return convert(out, a, b, c);
 		// (take() found `source` first in the kept unit, so a kept unit of one message is this one.)
-		if (entry !== undefined && entry.extra === extra && entry.sources.length === 1) {
+		if (entry !== null && entry.extra === extra && entry.sources.length === 1) {
 			return this.reuse(entry, out) as M;
 		}
-		if (entry !== undefined) order.set(position, source, undefined);
+		if (entry !== null) order.set(position, source, null);
 		const items: unknown[] = [];
 		const meta = convert(items, a, b, c);
 		this.keepConversion(order, position, [source], extra, meta, items, out);
@@ -508,14 +580,20 @@ export class RequestCacheRun {
 	/** A kept unit's values onto `out`; its meta value. */
 	private reuse(entry: Entry, out: unknown[]): unknown {
 		stats.units++;
-		if (entry.items.length > 0) this.handedEntries.push(entry);
-		for (let i = 0; i < entry.items.length; i++) out.push(entry.items[i]);
+		if (entry.singleItem !== undefined) {
+			this.handedEntries.push(entry);
+			out.push(entry.singleItem);
+			return entry.meta;
+		}
+		const items = entry.items;
+		if (items.length > 0) this.handedEntries.push(entry);
+		for (let i = 0; i < items.length; i++) out.push(items[i]);
 		return entry.meta;
 	}
 
 	/** Keeps a unit's new conversion for the next request (when its values are objects) and pushes them onto `out`. */
 	private keepConversion(
-		order: RequestOrder<Entry>,
+		order: UnitOrder,
 		position: number,
 		sources: readonly object[],
 		extra: unknown,
@@ -568,13 +646,14 @@ export class RequestCacheRun {
 		const order = this.active.derived;
 		const position = order.length;
 		const slot = order.take(source);
-		if (slot && slot.extra === extra) {
+		const canStore = order.lastTakeStore;
+		if (slot !== null && slot.extra === extra) {
 			stats.derived++;
 			return slot.value as T;
 		}
-		if (slot) order.set(position, source, undefined);
+		if (slot !== null) order.set(position, source, null);
 		const value = make(a, b, c);
-		if (slot !== false) order.set(position, source, { extra, value });
+		if (canStore) order.set(position, source, { extra, value });
 		return value;
 	}
 
@@ -622,12 +701,30 @@ function callConvert<M>(out: unknown[], convert: (out: unknown[]) => M): M {
 	return convert(out);
 }
 
-const MAX_TABLES = 4;
+const MAX_TABLES = 128;
 /** A table that none of the latest runs used is dropped. */
-const MAX_IDLE_RUNS = 64;
+const MAX_IDLE_RUNS = 1024;
+/** Drop cached conversion tables (and any UTF-8 Blob slices they retain) after 10 minutes idle. */
+const MAX_IDLE_MS = 10 * 60 * 1000;
 
 const tables = new Map<string, Table>();
+let idleSweepTimer: ReturnType<typeof setTimeout> | undefined;
 let disabled = false;
+
+function scheduleIdleSweep(): void {
+	if (idleSweepTimer !== undefined || tables.size === 0) return;
+	idleSweepTimer = setTimeout(() => {
+		idleSweepTimer = undefined;
+		const now = Date.now();
+		for (const [k, t] of tables) {
+			if (now - t.lastTimeMs >= MAX_IDLE_MS) {
+				tables.delete(k);
+			}
+		}
+		if (tables.size > 0) scheduleIdleSweep();
+	}, MAX_IDLE_MS);
+	idleSweepTimer.unref?.();
+}
 
 /**
  * Starts a request's use of the cache. `converter` names the conversion, `context` everything besides the messages
@@ -659,25 +756,36 @@ export function beginRequestCache(
 	} catch {
 		return undefined;
 	}
-	for (const [other, table] of tables) {
-		if (runs - table.lastUse > MAX_IDLE_RUNS) tables.delete(other);
+	const now = Date.now();
+	// Evict stale head entries (Map iterates oldest-first since hits re-insert at tail).
+	for (const [k, t] of tables) {
+		if (runs - t.lastUse > MAX_IDLE_RUNS || now - t.lastTimeMs >= MAX_IDLE_MS) {
+			tables.delete(k);
+		} else {
+			break;
+		}
 	}
 	let table = tables.get(key);
 	if (table) {
 		tables.delete(key);
+		tables.set(key, table);
 	} else {
 		table = {
+			key,
 			sessionId: conversation,
 			order: { readers: 0, units: { sources: [], values: [] }, derived: { sources: [], values: [] } },
 			checkpoint: undefined,
 			lastUse: 0,
+			lastTimeMs: now,
 		};
 		if (tables.size >= MAX_TABLES) {
 			const oldest = tables.keys().next().value;
 			if (oldest !== undefined) tables.delete(oldest);
 		}
+		tables.set(key, table);
 	}
-	tables.set(key, table);
+	table.lastTimeMs = now;
+	scheduleIdleSweep();
 	const run = new RequestCacheRun(table);
 	table.lastUse = run.id;
 	return run;
@@ -685,8 +793,17 @@ export function beginRequestCache(
 
 /** Release the message references for one finished session, or for every session when called without an ID. */
 export function clearRequestCache(sessionId?: string): void {
-	if (sessionId === undefined) tables.clear();
-	else for (const [key, table] of tables) if (table.sessionId === sessionId) tables.delete(key);
+	if (sessionId === undefined) {
+		tables.clear();
+	} else {
+		for (const [k, t] of tables) {
+			if (t.sessionId === sessionId) tables.delete(k);
+		}
+	}
+	if (tables.size === 0 && idleSweepTimer !== undefined) {
+		clearTimeout(idleSweepTimer);
+		idleSweepTimer = undefined;
+	}
 }
 
 registerSessionResourceCleanup(clearRequestCache, "request-cache");

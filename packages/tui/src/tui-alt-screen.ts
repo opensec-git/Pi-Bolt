@@ -233,6 +233,7 @@ export interface TuiAltScreenOptions {
 // Terminals that forward the right-click to mouse-tracking apps and also paste
 // the clipboard themselves. pi's synthetic paste would duplicate their paste.
 const RIGHT_CLICK_PASTING_TERMINALS = new Set(["vscode", "tabby"]);
+const EMPTY_IMAGE_ROWS: ReadonlySet<string> = new Set();
 
 function terminalPastesOnRightClick(): boolean {
 	const termProgram = process.env.TERM_PROGRAM?.toLowerCase();
@@ -246,13 +247,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private previousScreen: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
+	private previousCursorState = "";
 	// Each row has two forms: resolved for composition, then finished for the terminal. Keep the
 	// input of each stage so stationary rows and rows moved by scrolling can reuse their output.
 	private resolvedRows: string[] = [];
 	private resolvedRowsCursor = false;
 	private finishInputs: string[] = [];
 	private frameScrollTop = 0;
-	private imageRows = new Set<string>();
+	private imageRows: ReadonlySet<string> = EMPTY_IMAGE_ROWS;
+	private readonly scrollRowsDisabled: boolean;
+	private readonly requestViewRenderBound: () => void;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	private readonly implicitDocument: Component;
@@ -341,6 +345,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.onRightClickPaste = options.onRightClickPaste;
 		this.copyOnSelect = options.copyOnSelect ?? true;
 		this.copySelection = options.copySelection;
+		this.scrollRowsDisabled = process.env.PI_TUI_SCROLL_ROWS === "0";
+		this.requestViewRenderBound = () => this.requestViewRender();
 		this.addInputListener((data) => this.handleViewportInput(data));
 	}
 
@@ -462,7 +468,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override getMountedRoots(): readonly Component[] {
-		return this.layoutRoot ? [this.layoutRoot] : this.children;
+		return this.layoutRoot ? [this.layoutRoot] : this.childComponents();
 	}
 
 	private getPrimaryScrollView(): ScrollView {
@@ -643,9 +649,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreen = [];
 		this.finishInputs = [];
 		this.resolvedRows = [];
-		this.imageRows = new Set();
+		this.imageRows = EMPTY_IMAGE_ROWS;
 		this.previousScreenWidth = 0;
 		this.previousScreenHeight = 0;
+		this.previousCursorState = "";
 		this.currentLayout = undefined;
 	}
 
@@ -700,6 +707,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			view.updateLayout(height + added, view.viewportHeight, () => this.requestRender());
 			if (!following) view.scrollTo(top + added, { disableFollow: true });
 		}
+		this.contentChanged = true;
 		return true;
 	}
 
@@ -1613,7 +1621,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				}
 			}
 			if (this.copyOnSelect) void this.copySelectionToClipboard();
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 		if ((event.button & 32) !== 0) {
@@ -1623,7 +1631,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.pressedUrl = undefined;
 			this.updateSelectionFocus(point);
 			this.updateSelectionAutoScroll(event);
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 		this.stopSelectionAutoScroll();
@@ -1651,7 +1659,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "",
 					Math.max(0, Math.min(this.terminal.columns - 1, event.x)),
 				);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	private getSelectionBounds(): { start: SelectionPoint; end: SelectionPoint } | undefined {
@@ -1728,7 +1736,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// "Copied!" while leaving the system clipboard untouched (e.g. macOS Terminal.app, tmux
 		// without OSC 52 clipboard passthrough), so only report success when it actually copies.
 		if (this.copySelection) {
-			const result = await this.copySelection(text);
+			let result: boolean | string;
+			try {
+				result = await this.copySelection(text);
+			} catch (err) {
+				result = err instanceof Error && err.message ? err.message : "Copy failed";
+			}
 			const ok = result === true;
 			this.flash(
 				ok ? "Copied!" : typeof result === "string" ? result : "Copy failed",
@@ -1926,6 +1939,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private compositeFlashes(screen: string[], width: number, height: number): string[] {
+		if (!this.flashes.hasEntries) return screen;
 		const flashLines = this.flashes.render(width).slice(-height);
 		if (flashLines.length === 0) return screen;
 		const result = [...screen];
@@ -1974,9 +1988,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		for (let distance = 1; distance <= maxDistance && span - distance > best; distance++) {
 			let sameUp = 0;
 			let sameDown = 0;
-			for (let row = top; row + distance <= bottom; row++) {
+			const last = bottom - distance;
+			for (let row = top; row <= last; row++) {
 				if (screen[row] === previous[row + distance]) sameUp++;
 				if (screen[row + distance] === previous[row]) sameDown++;
+				const remaining = last - row;
+				if (sameUp + remaining <= best && sameDown + remaining <= best) break;
 			}
 			if (sameUp > best) {
 				best = sameUp;
@@ -2030,7 +2047,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			documentChanged = true;
 		}
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		const requestViewRender = () => this.requestViewRender();
+		const requestViewRender = this.requestViewRenderBound;
 		// Without a component change since the last frame (a scroll or selection frame), its output is reused: the frame
 		// then costs O(viewport). Completing or trimming the document above changed it.
 		const reusableOutput = this.contentChanged || documentChanged ? undefined : this.currentLayout?.renderCache;
@@ -2065,19 +2082,26 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const scrollTop = nextLayout.primaryScrollView?.scrollTop ?? 0;
 		const shift = scrollTop - this.frameScrollTop;
 		const previousLayout = this.resolvedRowsCursor === showHardwareCursor ? this.currentLayout?.lines : undefined;
-		const resolve = (line: string): string => {
-			const stripped = line.startsWith("\x1b]133;") ? line.replace(OSC133_ZONE_PREFIX, "") : line;
-			return this.resolveFakeCursors === super.resolveFakeCursors
-				? this.resolveFakeCursor(stripped)
-				: this.resolveFakeCursors([stripped])[0]!;
-		};
-		const resolved = nextLayout.lines.map((line, row) => {
-			if (previousLayout?.[row] === line) return this.resolvedRows[row]!;
-			if (shift && previousLayout?.[row + shift] === line) return this.resolvedRows[row + shift]!;
-			return resolve(line);
-		});
+		const rawLines = nextLayout.lines;
+		const rawCount = rawLines.length;
+		const defaultFakeCursors = this.resolveFakeCursors === super.resolveFakeCursors;
+		const resolved: string[] = [];
 		// extractCursorPosition edits its input; the resolved rows still include the markers.
-		let screen = resolved.slice();
+		let screen: string[] = [];
+		for (let row = 0; row < rawCount; row++) {
+			const line = rawLines[row]!;
+			let r: string;
+			if (previousLayout !== undefined && previousLayout[row] === line) {
+				r = this.resolvedRows[row]!;
+			} else if (shift !== 0 && previousLayout !== undefined && previousLayout[row + shift] === line) {
+				r = this.resolvedRows[row + shift]!;
+			} else {
+				const stripped = line.startsWith("\x1b]133;") ? line.replace(OSC133_ZONE_PREFIX, "") : line;
+				r = defaultFakeCursors ? this.resolveFakeCursor(stripped) : this.resolveFakeCursors([stripped])[0]!;
+			}
+			resolved.push(r);
+			screen.push(r);
+		}
 		screen = this.applySearchHighlights(screen, nextLayout);
 		screen = this.compositeScrollToEndIndicator(screen, nextLayout, width);
 		screen = this.compositeOverlays(screen, width, height);
@@ -2090,26 +2114,65 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		// that one was, and is that same string: comparing it with what is shown then reads neither.
 		const previousInputs = this.previousScreenWidth === width ? this.finishInputs : undefined;
 		const previousImageRows = this.imageRows;
-		const imageRows = new Set<string>();
+		const prevHasImages = previousImageRows.size > 0;
+		let mutableImageRows: Set<string> | undefined;
 		const finishInputs = screen;
-		screen = screen.map((line, row) => {
-			const from = previousInputs?.[row] === line ? row : row + shift;
-			if (previousInputs?.[from] === line) {
-				const finished = this.previousScreen[from]!;
-				if (previousImageRows.size && previousImageRows.has(finished)) imageRows.add(finished);
-				return finished;
+		const standardResets = this.applyLineResets === super.applyLineResets;
+		const single = standardResets ? undefined : [""];
+		const screenCount = screen.length;
+		const finishedScreen: string[] = [];
+		for (let row = 0; row < screenCount; row++) {
+			const line = screen[row]!;
+			if (previousInputs !== undefined) {
+				const from = previousInputs[row] === line ? row : row + shift;
+				if (previousInputs[from] === line) {
+					const finished = this.previousScreen[from]!;
+					if (prevHasImages && previousImageRows.has(finished)) {
+						mutableImageRows ??= new Set<string>();
+						mutableImageRows.add(finished);
+					}
+					finishedScreen.push(finished);
+					continue;
+				}
 			}
-			const finished = this.applyLineResets([line])[0]!;
-			if (isImageLine(finished)) imageRows.add(finished);
-			// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
-			else if (visibleWidth(finished) > width) return sliceByColumn(finished, 0, width, true) + ROW_RESET;
-			return finished;
-		});
+			if (standardResets) {
+				if (line.includes("\x1b") && isImageLine(line)) {
+					mutableImageRows ??= new Set<string>();
+					mutableImageRows.add(line);
+					finishedScreen.push(line);
+					continue;
+				}
+				const prepared = this.prepareTextLine(line);
+				// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
+				finishedScreen.push(
+					visibleWidth(prepared) > width
+						? sliceByColumn(prepared, 0, width, true) + ROW_RESET
+						: prepared + ROW_RESET,
+				);
+			} else {
+				single![0] = line;
+				const finished = this.applyLineResets(single!)[0]!;
+				if (isImageLine(finished)) {
+					mutableImageRows ??= new Set<string>();
+					mutableImageRows.add(finished);
+					finishedScreen.push(finished);
+				} else if (visibleWidth(finished) > width) {
+					// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
+					finishedScreen.push(sliceByColumn(finished, 0, width, true) + ROW_RESET);
+				} else {
+					finishedScreen.push(finished);
+				}
+			}
+		}
+		screen = finishedScreen;
+		const imageRows: ReadonlySet<string> = mutableImageRows ?? EMPTY_IMAGE_ROWS;
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
+		const hasImages = imageRows.size > 0;
+		const anyImages = hasImages || prevHasImages;
 		const imageAnchorsNeedRedraw =
-			(imageRows.size > 0 || previousImageRows.size > 0) &&
+			anyImages &&
 			screen.some(
 				(line, row) =>
 					line !== this.previousScreen[row] &&
@@ -2118,7 +2181,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const imageCellsNeedRedraw =
 			!imageAnchorsNeedRedraw &&
 			this.imageProtocol === "kitty" &&
-			imageRows.size > 0 &&
+			hasImages &&
 			screen.some((line, row) => {
 				if (!imageRows.has(line)) return false;
 				const placementRows = getKittyImagePlacementRows(line);
@@ -2131,10 +2194,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const imagesNeedRedraw = imageAnchorsNeedRedraw || imageCellsNeedRedraw;
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
-		const preparedKittyScreen =
-			redrawImages && this.imageProtocol === "kitty"
-				? this.prepareKittyScreen(screen)
-				: { lines: screen, evictedImageDeletion: "" };
+		let drawLines = screen;
+		let evictedImageDeletion = "";
+		if (redrawImages && this.imageProtocol === "kitty") {
+			const preparedKittyScreen = this.prepareKittyScreen(screen);
+			drawLines = preparedKittyScreen.lines;
+			evictedImageDeletion = preparedKittyScreen.evictedImageDeletion;
+		}
 
 		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
 		if (fullRedraw) {
@@ -2150,67 +2216,87 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (this.imageProtocol === "iterm2") buffer += "\x1b[2J";
 			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
 		}
-		buffer += preparedKittyScreen.evictedImageDeletion;
+		buffer += evictedImageDeletion;
 
 		// Some terminals store Kitty images in the cells they cover (WezTerm, xterm.js's image addon in Orca),
 		// so clearing or writing a covered row erases that part of the image. Draw placements after every clear
 		// and text write so nothing later intersects them. Terminals that keep images on a separate layer
 		// (Kitty, Ghostty) render the same result; text-only frames keep the interleaved output.
-		const drawKittyImagesLast = redrawImages && this.imageProtocol === "kitty" && imageRows.size > 0;
+		const drawKittyImagesLast = redrawImages && this.imageProtocol === "kitty" && hasImages;
+		let anyRowWritten = false;
+		let moved: { top: number; bottom: number; up: number } | undefined;
 		if (drawKittyImagesLast) {
+			anyRowWritten = true;
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
 				buffer += `\x1b[${row + 1};1H\x1b[2K`;
 			}
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
+				if (isImageLine(drawLines[row] ?? "")) continue;
+				buffer += `\x1b[${row + 1};1H${drawLines[row] ?? ""}`;
 			}
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				if (!isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
+				if (!isImageLine(drawLines[row] ?? "")) continue;
+				buffer += `\x1b[${row + 1};1H${drawLines[row] ?? ""}`;
 			}
 		} else {
 			// Rows that only moved are scrolled: a scroll region around them, then line feeds at its bottom (they move up) or
 			// reverse line feeds at its top (down), which every terminal has. The rows scrolled in are empty.
-			const moved =
-				fullRedraw || redrawImages || process.env.PI_TUI_SCROLL_ROWS === "0"
+			moved =
+				fullRedraw || redrawImages || this.scrollRowsDisabled
 					? undefined
 					: // (A row of the frame before is an image row exactly when it is in previousImageRows: the set was made of the
 						// finished rows that are, as imageRows is made now.)
-						this.findMovedRows(screen, height, imageRows.size > 0 || previousImageRows.size > 0);
-			if (moved) {
-				buffer += `\x1b[${moved.top + 1};${moved.bottom + 1}r`;
+						this.findMovedRows(screen, height, anyImages);
+			const hasMoved = moved !== undefined;
+			let movedTop = 0;
+			let movedBottom = -1;
+			let movedUp = 0;
+			if (moved !== undefined) {
+				movedTop = moved.top;
+				movedBottom = moved.bottom;
+				movedUp = moved.up;
+				buffer += `\x1b[${movedTop + 1};${movedBottom + 1}r`;
 				buffer +=
-					moved.up > 0
-						? `\x1b[${moved.bottom + 1};1H${"\n".repeat(moved.up)}`
-						: `\x1b[${moved.top + 1};1H${"\x1bM".repeat(-moved.up)}`;
+					movedUp > 0
+						? `\x1b[${movedBottom + 1};1H${movedUp === 1 ? "\n" : "\n".repeat(movedUp)}`
+						: `\x1b[${movedTop + 1};1H${movedUp === -1 ? "\x1bM" : "\x1bM".repeat(-movedUp)}`;
 				buffer += "\x1b[r";
 			}
 
+			const prevScreen = this.previousScreen;
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw) {
-					let shown: string | undefined = this.previousScreen[row];
-					if (moved && row >= moved.top && row <= moved.bottom) {
-						const from = row + moved.up;
-						shown = from >= moved.top && from <= moved.bottom ? this.previousScreen[from] : undefined;
+					let shown: string | undefined = prevScreen[row];
+					if (hasMoved && row >= movedTop && row <= movedBottom) {
+						const from = row + movedUp;
+						shown = from >= movedTop && from <= movedBottom ? prevScreen[from] : undefined;
 					}
 					if (screen[row] === shown) continue;
 				}
-				buffer += `\x1b[${row + 1};1H\x1b[2K${preparedKittyScreen.lines[row] ?? ""}`;
+				anyRowWritten = true;
+				buffer += `\x1b[${row + 1};1H\x1b[2K${drawLines[row] ?? ""}`;
 			}
 		}
 
-		if (cursorPos) {
-			buffer += `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
-			buffer += this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l";
-		} else {
-			buffer += "\x1b[?25l";
+		const cursorState = cursorPos
+			? `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H${showHardwareCursor ? "\x1b[?25h" : "\x1b[?25l"}`
+			: "\x1b[?25l";
+		if (
+			fullRedraw ||
+			redrawImages ||
+			moved !== undefined ||
+			anyRowWritten ||
+			evictedImageDeletion.length > 0 ||
+			cursorState !== this.previousCursorState
+		) {
+			buffer += cursorState;
+			buffer += END_SYNCHRONIZED_OUTPUT;
+			this.terminal.write(buffer);
+			this.previousCursorState = cursorState;
 		}
-		buffer += END_SYNCHRONIZED_OUTPUT;
-		this.terminal.write(buffer);
 
 		this.resolvedRows = resolved;
 		this.resolvedRowsCursor = showHardwareCursor;

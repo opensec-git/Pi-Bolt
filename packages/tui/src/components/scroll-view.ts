@@ -46,7 +46,7 @@ export class ScrollView extends Container {
 			throw new Error(`Unsupported ScrollView axis: ${options.axis}`);
 		}
 		this.child = component;
-		this.children.push(component);
+		super.addChild(component);
 		this.followEnd = (options.follow ?? "none") === "end";
 		this.followingEnd = this.followEnd;
 		this.primary = options.primary ?? false;
@@ -220,7 +220,12 @@ export class ScrollView extends Container {
 		return contentWidth === width ? lines : lines.map((line) => `${line} `);
 	}
 
+	private cachedLayoutNode: ScrollLayoutNode | undefined;
+
 	[LAYOUT_NODE](): ScrollLayoutNode {
-		return { type: "scroll", component: this.child, state: this };
+		if (this.cachedLayoutNode === undefined) {
+			this.cachedLayoutNode = { type: "scroll", component: this.child, state: this };
+		}
+		return this.cachedLayoutNode;
 	}
 }

@@ -23,10 +23,10 @@ export function attachJsonlLineReader(stream: Readable, onLine: (line: string) =
 	// Text of the unfinished line, in the pieces it arrived in. Only new text is searched for "\n": searching and
 	// growing one buffer per chunk makes a line of N bytes cost O(N^2) (a 40 MB line, such as a prompt with images,
 	// took 620 ms instead of 6 ms).
-	let pending: string[] = [];
+	const pending: string[] = [];
 
 	const emitLine = (line: string) => {
-		onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+		onLine(line.length > 0 && line.charCodeAt(line.length - 1) === 13 ? line.slice(0, -1) : line);
 	};
 
 	const onData = (chunk: string | Buffer) => {
@@ -38,7 +38,7 @@ export function attachJsonlLineReader(stream: Readable, onLine: (line: string) =
 				pending.push(piece);
 				const line = pending.join("");
 				// Cleared first: a handler that throws must not leave this line to be joined with the next one.
-				pending = [];
+				pending.length = 0;
 				emitLine(line);
 			} else {
 				emitLine(piece);
@@ -50,7 +50,7 @@ export function attachJsonlLineReader(stream: Readable, onLine: (line: string) =
 
 	const onEnd = () => {
 		const rest = pending.join("") + decoder.end();
-		pending = [];
+		pending.length = 0;
 		if (rest.length > 0) {
 			emitLine(rest);
 		}

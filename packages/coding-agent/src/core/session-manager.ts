@@ -332,7 +332,8 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 	const ids = new Set<string>();
 	let prevId: string | null = null;
 
-	for (const entry of entries) {
+	for (let idx = 0; idx < entries.length; idx++) {
+		const entry = entries[idx]!;
 		if (entry.type === "session") {
 			entry.version = 2;
 			continue;
@@ -351,7 +352,8 @@ function migrateV1ToV2(entries: FileEntry[]): void {
 				if (targetEntry && targetEntry.type !== "session") {
 					comp.firstKeptEntryId = targetEntry.id;
 				}
-				delete comp.firstKeptEntryIndex;
+				const { firstKeptEntryIndex: _removed, ...cleaned } = comp;
+				entries[idx] = cleaned;
 			}
 		}
 	}
@@ -843,7 +845,9 @@ function visitSessionEntries(filePath: string, visit: (entry: FileEntry, line: s
 	const fd = openSync(resolvedFilePath, "r");
 	try {
 		const decoder = new StringDecoder("utf8");
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+		const fileSize = fstatSync(fd).size;
+		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
+		const buffer = Buffer.allocUnsafe(bufferSize);
 		// A stored image can span dozens of reads. Scan each chunk once and assemble the line only at its end.
 		const fragments: string[] = [];
 		while (true) {
@@ -1507,6 +1511,21 @@ async function listSessionsFromDir(
 
 /** How long a session file stays open for appends after the last one. */
 const APPEND_FILE_IDLE_MS = 1000;
+/** Max concurrently open session append handles across all sessions (prevents FD exhaustion at 50-100+ subagents). */
+const MAX_OPEN_APPEND_FILES = process.platform === "linux" ? 256 : 16;
+/** Shared idle-reaper interval; keeps idle close well under 1.3 s with 1 timer instead of N. */
+const APPEND_FILE_REAP_INTERVAL_MS = 250;
+
+const knownSessionDirs = new Set<string>();
+function ensureSessionDir(dir: string): void {
+	if (knownSessionDirs.has(dir)) return;
+	mkdirSync(dir, { recursive: true, mode: SESSION_DIR_MODE });
+	if (knownSessionDirs.size >= 64) {
+		const oldest = knownSessionDirs.values().next().value;
+		if (oldest !== undefined) knownSessionDirs.delete(oldest);
+	}
+	knownSessionDirs.add(dir);
+}
 
 /**
  * Ends a line that an earlier write left unfinished (a full disk, a process killed mid-append), so the next entry
@@ -1523,6 +1542,18 @@ function endPartialLine(fd: number, size: number): void {
  * already written is cut off again, so the file holds no entry that the session rolled back (_appendEntry()).
  */
 function writeWholeLine(fd: number, line: string): void {
+	if (line.length > 256) {
+		const bytes = Buffer.from(line);
+		let written = writeSync(fd, bytes, 0, bytes.length);
+		if (written === bytes.length) return;
+		try {
+			while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
+		} catch (error) {
+			cutPartialLine(fd, bytes.subarray(0, written));
+			throw error;
+		}
+		return;
+	}
 	let written = writeSync(fd, line);
 	const length = Buffer.byteLength(line);
 	if (written === length) return;
@@ -1563,16 +1594,41 @@ function cutPartialLine(fd: number, part: Buffer): void {
  * opened (also after a failed append), a line left unfinished at its end is ended first, so entries never fuse.
  */
 class SessionAppendFile {
+	private static readonly openFiles = new Set<SessionAppendFile>();
+	private static reaperTimer: ReturnType<typeof setInterval> | undefined;
+
 	private readonly path: string;
 	private readonly fd: number;
 	private readonly dev: number;
 	private readonly ino: number;
 	private lastAppend = 0;
-	private timer: ReturnType<typeof setTimeout> | undefined;
 	private closed = false;
+
+	private static ensureReaper(): void {
+		if (SessionAppendFile.reaperTimer !== undefined) return;
+		SessionAppendFile.reaperTimer = setInterval(() => {
+			const now = performance.now();
+			for (const file of SessionAppendFile.openFiles) {
+				if (now - file.lastAppend >= APPEND_FILE_IDLE_MS) file.close();
+			}
+		}, APPEND_FILE_REAP_INTERVAL_MS);
+		SessionAppendFile.reaperTimer.unref();
+	}
+
+	private static stopReaperIfEmpty(): void {
+		if (SessionAppendFile.openFiles.size === 0 && SessionAppendFile.reaperTimer !== undefined) {
+			clearInterval(SessionAppendFile.reaperTimer);
+			SessionAppendFile.reaperTimer = undefined;
+		}
+	}
 
 	constructor(path: string) {
 		this.path = path;
+		while (SessionAppendFile.openFiles.size >= MAX_OPEN_APPEND_FILES) {
+			const oldest = SessionAppendFile.openFiles.values().next().value;
+			if (!oldest) break;
+			oldest.close();
+		}
 		this.fd = openSync(path, "a+", SESSION_FILE_MODE);
 		try {
 			const stats = fstatSync(this.fd);
@@ -1584,6 +1640,9 @@ class SessionAppendFile {
 			closeSync(this.fd);
 			throw error;
 		}
+		this.lastAppend = performance.now();
+		SessionAppendFile.openFiles.add(this);
+		SessionAppendFile.ensureReaper();
 	}
 
 	/** Whether `path` still names this open file. */
@@ -1596,29 +1655,21 @@ class SessionAppendFile {
 	append(line: string): void {
 		writeWholeLine(this.fd, line);
 		this.lastAppend = performance.now();
-		if (!this.timer) this.scheduleClose(APPEND_FILE_IDLE_MS);
+		// Refresh LRU position so active sessions stay open under heavy concurrency.
+		SessionAppendFile.openFiles.delete(this);
+		SessionAppendFile.openFiles.add(this);
 	}
 
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
-		if (this.timer) clearTimeout(this.timer);
-		this.timer = undefined;
+		SessionAppendFile.openFiles.delete(this);
+		SessionAppendFile.stopReaperIfEmpty();
 		try {
 			closeSync(this.fd);
 		} catch {
 			// Nothing is buffered: every append was written before it returned.
 		}
-	}
-
-	private scheduleClose(delay: number): void {
-		this.timer = setTimeout(() => {
-			this.timer = undefined;
-			const idle = performance.now() - this.lastAppend;
-			if (idle >= APPEND_FILE_IDLE_MS) this.close();
-			else this.scheduleClose(APPEND_FILE_IDLE_MS - idle);
-		}, delay);
-		this.timer.unref();
 	}
 }
 
@@ -1809,11 +1860,20 @@ export class SessionManager {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		let unlinked = false;
-		for (const entry of this.fileEntries) {
+		let linear = true;
+		const linearPath: SessionEntry[] = [];
+		const fileEntries = this.fileEntries;
+		for (let i = 0; i < fileEntries.length; i++) {
+			const entry = fileEntries[i]!;
 			if (entry.type === "session") continue;
 			// (Appended entries name the entry before them: one comparison, no lookup.)
 			const parentId = entry.parentId;
-			if (parentId && parentId !== this.leafId && !this.byId.has(parentId)) unlinked = true;
+			if (parentId !== this.leafId) {
+				linear = false;
+				if (parentId && !this.byId.has(parentId)) unlinked = true;
+			} else if (linear) {
+				linearPath.push(entry);
+			}
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
 			if (entry.type === "session_info") this.latestSessionInfo = entry;
@@ -1827,12 +1887,16 @@ export class SessionManager {
 				}
 			}
 		}
-		this.linksMayCycle = unlinked || this.byId.size + 1 !== this.fileEntries.length;
+		this.linksMayCycle = unlinked || this.byId.size + 1 !== fileEntries.length;
+		if (linear && !this.linksMayCycle && this.leafId !== null) {
+			this.leafPath = { leafId: this.leafId, path: linearPath };
+		}
 		return unlinked;
 	}
 
 	private _rewriteFile(): void {
 		if (!this.persist || !this.sessionFile) return;
+		this._closeAppendFile();
 		mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
 		const fd = openSessionFile(this.sessionFile, "w");
 		try {
@@ -1890,8 +1954,20 @@ export class SessionManager {
 
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
-			mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
-			const fd = openSessionFile(this.sessionFile, "wx");
+			const dir = dirname(this.sessionFile);
+			ensureSessionDir(dir);
+			let fd: number;
+			try {
+				fd = openSessionFile(this.sessionFile, "wx");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+					knownSessionDirs.delete(dir);
+					ensureSessionDir(dir);
+					fd = openSessionFile(this.sessionFile, "wx");
+				} else {
+					throw error;
+				}
+			}
 			try {
 				writeSessionEntries(fd, this.fileEntries);
 			} finally {
@@ -1927,6 +2003,11 @@ export class SessionManager {
 		}
 	}
 
+	/** Close any open append file handle immediately (e.g. on session disposal). */
+	close(): void {
+		this._closeAppendFile();
+	}
+
 	private _closeAppendFile(): void {
 		this.appendFile?.close();
 		this.appendFile = undefined;
@@ -1951,6 +2032,12 @@ export class SessionManager {
 			this.leafId = previousLeafId;
 			this.latestSessionInfo = previousSessionInfo;
 			throw error;
+		}
+		if (this.leafPath !== undefined && this.leafPath.leafId === previousLeafId && entry.parentId === previousLeafId) {
+			this.leafPath.path.push(entry);
+			this.leafPath.leafId = entry.id;
+		} else if (this.leafPath === undefined && previousLeafId === null && entry.parentId === null) {
+			this.leafPath = { leafId: entry.id, path: [entry] };
 		}
 	}
 
@@ -2310,7 +2397,13 @@ export class SessionManager {
 
 	/** Fresh projected entries and messages for extension handlers inspecting the active branch before any drafts. */
 	buildContextPreview(): Pick<SessionProjection, "entries" | "messages"> {
-		return projectContextEntries(contextEntriesOfPath(this._leafPath()));
+		const { entries, messages } = this._projection().projection;
+		const copiedEntries: ProjectedSessionEntry[] = new Array(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i]!;
+			copiedEntries[i] = { sourceEntry: e.sourceEntry, messages: e.messages.slice() };
+		}
+		return { entries: copiedEntries, messages: messages.slice() };
 	}
 
 	/**
@@ -2373,6 +2466,9 @@ export class SessionManager {
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
 	getEntries(): SessionEntry[] {
+		if (this.fileEntries.length === this.byId.size + 1 && this.fileEntries[0]?.type === "session") {
+			return this.fileEntries.slice(1) as SessionEntry[];
+		}
 		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
 	}
 
@@ -2476,7 +2572,7 @@ export class SessionManager {
 		}
 
 		for (const parent of forks) {
-			parent.children.sort((a, b) => new Date(a.entry.timestamp).getTime() - new Date(b.entry.timestamp).getTime());
+			parent.children.sort((a, b) => Number(Date.parse(a.entry.timestamp)) - Number(Date.parse(b.entry.timestamp)));
 		}
 		return roots;
 	}
@@ -2641,6 +2737,7 @@ export class SessionManager {
 			labelEntries.push({ type: "label", id, parentId, timestamp: labelTimestamp, targetId, label });
 			parentId = id;
 		}
+		this._closeAppendFile();
 		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
 		this.sessionId = newSessionId;
 		if (this.persist) this.sessionFile = newSessionFile;

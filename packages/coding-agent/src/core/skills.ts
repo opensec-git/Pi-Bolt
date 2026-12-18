@@ -3,7 +3,7 @@ import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
-import { isPathWithin, resolvePath } from "../utils/paths.ts";
+import { getFileRevision, isPathWithin, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { ResourcePathKeys } from "./resource-path-keys.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
@@ -275,10 +275,44 @@ function loadSkillsFromDirInternal(
 	return { skills, diagnostics };
 }
 
+interface CachedSkillParse {
+	revision: string;
+	skill: {
+		name: string;
+		description: string;
+		baseDir: string;
+		disableModelInvocation: boolean;
+	} | null;
+	diagnostics: ResourceDiagnostic[];
+}
+
+const MAX_SKILL_FILE_CACHE = 512;
+const skillFileCache = new Map<string, CachedSkillParse>();
+
 function loadSkillFromFile(
 	filePath: string,
 	source: string,
 ): { skill: Skill | null; diagnostics: ResourceDiagnostic[] } {
+	const revision = getFileRevision(filePath);
+	if (revision !== undefined) {
+		const cached = skillFileCache.get(filePath);
+		if (cached && cached.revision === revision) {
+			return {
+				skill: cached.skill
+					? {
+							name: cached.skill.name,
+							description: cached.skill.description,
+							filePath,
+							baseDir: cached.skill.baseDir,
+							sourceInfo: createSkillSourceInfo(filePath, cached.skill.baseDir, source),
+							disableModelInvocation: cached.skill.disableModelInvocation,
+						}
+					: null,
+				diagnostics: cached.diagnostics.length > 0 ? cached.diagnostics.slice() : [],
+			};
+		}
+	}
+
 	const diagnostics: ResourceDiagnostic[] = [];
 	const isDeclaredSkill = basename(filePath) === "SKILL.md";
 
@@ -299,12 +333,26 @@ function loadSkillFromFile(
 			const message = error instanceof Error ? error.message : "failed to parse skill file";
 			diagnostics.push({ type: "warning", message, path: filePath });
 		}
+		if (revision !== undefined) {
+			if (skillFileCache.size >= MAX_SKILL_FILE_CACHE) {
+				const oldest = skillFileCache.keys().next().value;
+				if (oldest !== undefined) skillFileCache.delete(oldest);
+			}
+			skillFileCache.set(filePath, { revision, skill: null, diagnostics: diagnostics.slice() });
+		}
 		return { skill: null, diagnostics };
 	}
 
 	const description = frontmatter.description;
 	const hasDescription = typeof description === "string" && description.trim() !== "";
 	if (!isDeclaredSkill && !hasDescription) {
+		if (revision !== undefined) {
+			if (skillFileCache.size >= MAX_SKILL_FILE_CACHE) {
+				const oldest = skillFileCache.keys().next().value;
+				if (oldest !== undefined) skillFileCache.delete(oldest);
+			}
+			skillFileCache.set(filePath, { revision, skill: null, diagnostics: [] });
+		}
 		return { skill: null, diagnostics };
 	}
 
@@ -329,17 +377,45 @@ function loadSkillFromFile(
 
 	// Still load the skill even with warnings, unless description is missing or empty.
 	if (!hasDescription) {
+		if (revision !== undefined) {
+			if (skillFileCache.size >= MAX_SKILL_FILE_CACHE) {
+				const oldest = skillFileCache.keys().next().value;
+				if (oldest !== undefined) skillFileCache.delete(oldest);
+			}
+			skillFileCache.set(filePath, { revision, skill: null, diagnostics: diagnostics.slice() });
+		}
 		return { skill: null, diagnostics };
+	}
+
+	const flatName = copyString(name);
+	const flatDescription = copyString(description);
+	const disableModelInvocation = frontmatter["disable-model-invocation"] === true;
+
+	if (revision !== undefined) {
+		if (skillFileCache.size >= MAX_SKILL_FILE_CACHE) {
+			const oldest = skillFileCache.keys().next().value;
+			if (oldest !== undefined) skillFileCache.delete(oldest);
+		}
+		skillFileCache.set(filePath, {
+			revision,
+			skill: {
+				name: flatName,
+				description: flatDescription,
+				baseDir: skillDir,
+				disableModelInvocation,
+			},
+			diagnostics: diagnostics.slice(),
+		});
 	}
 
 	return {
 		skill: {
-			name: copyString(name),
-			description: copyString(description),
+			name: flatName,
+			description: flatDescription,
 			filePath,
 			baseDir: skillDir,
 			sourceInfo: createSkillSourceInfo(filePath, skillDir, source),
-			disableModelInvocation: frontmatter["disable-model-invocation"] === true,
+			disableModelInvocation,
 		},
 		diagnostics,
 	};

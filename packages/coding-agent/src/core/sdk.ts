@@ -46,20 +46,24 @@ import {
 // provider-agnostic and does not import pi-ai/compat itself.
 setDefaultStreamFn(streamSimple);
 
-const cliStreamRunners = new WeakMap<AgentSession, { runner: ExtensionRunner; mode: "print" | "interactive" }>();
+export type CliStreamMode = "print" | "interactive" | "rpc" | "json" | "acp" | "mcp";
+
+const cliStreamRunners = new WeakMap<
+	AgentSession,
+	{ runner: ExtensionRunner; mode: CliStreamMode; builtinOnly: boolean }
+>();
 
 /** @internal Only the standalone CLI controls the observing renderer of these sessions. */
-export function enableCliStreamOptimization(session: AgentSession, mode: "print" | "interactive"): void {
+export function enableCliStreamOptimization(session: AgentSession, mode: CliStreamMode): void {
 	const runner = session.extensionRunner;
-	if (runner.getExtensionPaths().every((path) => path.startsWith(BUILTIN_PATH_PREFIX))) {
-		cliStreamRunners.set(session, { runner, mode });
-	}
+	const builtinOnly = runner.getExtensionPaths().every((path) => path.startsWith(BUILTIN_PATH_PREFIX));
+	cliStreamRunners.set(session, { runner, mode, builtinOnly });
 }
 
 /** The standalone TUI owns this runner, including every extension that can observe its startup. */
 export function isBuiltinOnlyInteractiveCli(session: AgentSession): boolean {
 	const cli = cliStreamRunners.get(session);
-	return cli?.mode === "interactive" && cli.runner === session.extensionRunner;
+	return cli?.mode === "interactive" && cli.builtinOnly && cli.runner === session.extensionRunner;
 }
 
 export interface CreateAgentSessionOptions {
@@ -373,13 +377,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
 			// Replaces the agent loop's default identity.
 			identity: getClientIdentity(),
-			// The runner of the moment of each call, as in the other hooks: the cache warmer replays these options
-			// later, also after a /reload replaced the runner (claim A4).
-			transformHeaders: async (headers) => {
+			// Only attach transformHeaders when a before_provider_headers handler is active (live via getter for /reload).
+			get transformHeaders() {
 				const headerRunner = extensionRunnerRef.current;
 				return headerRunner?.hasHandlers("before_provider_headers")
-					? headerRunner.emitBeforeProviderHeaders(headers)
-					: headers;
+					? (headers: Parameters<typeof headerRunner.emitBeforeProviderHeaders>[0]) =>
+							headerRunner.emitBeforeProviderHeaders(headers)
+					: undefined;
 			},
 		};
 	};
@@ -423,7 +427,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 		// A reload or a late subscription can change the observer between chunks. The empty path stays synchronous.
 		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("provider_stream_event")) return;
+		if (!runner?.hasProviderStreamEventHandlers()) return;
 		return runner.emit({
 			data,
 			type: "provider_stream_event",
@@ -442,21 +446,29 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			messages: existingSession.messages,
 		},
 		convertToLlm: convertToLlmWithBlockImages,
-		streamFn: async (model, context, options) => {
+		streamFn: (model, context, options) => {
 			const requestOptions = buildRequestOptions(options);
 			const cli = cliStreamRunners.get(session);
+			const runner = extensionRunnerRef.current;
 			if (
-				cli &&
-				cli.runner === extensionRunnerRef.current &&
 				options?.signal &&
 				options.signal === agent.signal &&
-				!cli.runner.hasHandlers("message_start") &&
-				!cli.runner.hasHandlers("message_update")
+				runner &&
+				!runner.hasHandlers("message_start") &&
+				!runner.hasHandlers("message_update")
 			) {
-				if (cli.mode === "print") {
-					requestOptions.skipToolArgumentPreviews = true;
-					requestOptions.skipTextDeltas = true;
-				} else {
+				if (cli && cli.runner === runner && (cli.builtinOnly || runner.messagesImmutable())) {
+					if (cli.mode === "print" || cli.mode === "mcp") {
+						requestOptions.skipToolArgumentPreviews = true;
+						requestOptions.skipTextDeltas = true;
+					} else if (cli.mode === "interactive") {
+						requestOptions.coalesceTextDeltas = true;
+					} else {
+						// rpc, json, acp: none of these protocols read partial toolcall arguments during streaming.
+						requestOptions.skipToolArgumentPreviews = true;
+					}
+				} else if (!cli && runner.messagesImmutable()) {
+					// In-process subagent / SDK sessions without message_update extension observers: coalesce 4ms bursts.
 					requestOptions.coalesceTextDeltas = true;
 				}
 			}
@@ -490,7 +502,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
-				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
+				cacheWarmer.start(
+					{ model, context: { ...context, messages: context.messages.slice() }, options: requestOptions },
+					cacheContextIsCurrent(model),
+				);
 			}
 			if (isTtiTraceEnabled()) {
 				firstEventPending = true;
@@ -502,9 +517,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		onResponse: handleProviderResponse,
 		onProviderStreamEvent: handleProviderStreamEvent,
 		sessionId: sessionManager.getSessionId(),
-		transformContext: async (messages) => {
+		transformContext: (messages) => {
 			const runner = extensionRunnerRef.current;
-			if (!runner) return messages;
+			if (!runner || (!runner.hasHandlers("context") && !runner.hasHandlers("context_with_system"))) {
+				return Promise.resolve(messages);
+			}
 			return runner.emitContext(messages);
 		},
 		steeringMode: settingsManager.getSteeringMode(),

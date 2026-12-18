@@ -1,7 +1,7 @@
 import type OpenAI from "openai";
 import { APIError } from "openai/core/error";
 import { Stream } from "openai/core/streaming";
-import { createSseDecoder, decodeSseText, type ServerSentEvent } from "../utils/sse.ts";
+import { createSseDecoder, forEachSseEventFields, forEachSseText, type ServerSentEvent } from "../utils/sse.ts";
 
 function isAbortError(error: unknown): boolean {
 	return (
@@ -26,70 +26,6 @@ function logError(client: Pick<OpenAI, "logger" | "logLevel"> | undefined, messa
 	}
 }
 
-/**
- * The server-sent events of a response body, read as the OpenAI SDK reads them (openai/core/streaming, _iterSSEMessages):
- * every line decoded on its own (a byte order mark at the start of any line is dropped), the reads stopped and the body
- * cancelled as soon as `signal` aborts, and the body cancelled when the iteration stops before its end.
- */
-async function* iterateOpenAISseMessages(
-	body: ReadableStream<Uint8Array>,
-	signal: AbortSignal,
-): AsyncGenerator<ServerSentEvent> {
-	const reader = body.getReader();
-	// The byte order mark is removed from every line (stripLineBom), so the decoder must keep it.
-	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-	const state = createSseDecoder({ stripLineBom: true });
-	let closed = false;
-	let failed = false;
-	let cancellation: Promise<void> | undefined;
-	const cancel = (): Promise<void> | undefined => {
-		if (closed || cancellation) return cancellation;
-		cancellation = reader.cancel();
-		cancellation.catch(() => undefined);
-		return cancellation;
-	};
-	// A pending read ends (done) when the body is cancelled.
-	const onAbort = () => queueMicrotask(() => void cancel());
-	signal.addEventListener("abort", onAbort, { once: true });
-	if (signal.aborted) onAbort();
-
-	try {
-		while (true) {
-			if (signal.aborted) return;
-			let result: Awaited<ReturnType<typeof reader.read>>;
-			try {
-				result = await reader.read();
-			} catch (error) {
-				if (signal.aborted && (isAbortError(error) || error === signal.reason)) return;
-				throw error;
-			}
-			if (signal.aborted) return;
-			if (result.done) {
-				closed = true;
-				break;
-			}
-			for (const event of decodeSseText(state, decoder.decode(result.value, { stream: true }), false)) {
-				if (signal.aborted) return;
-				yield event;
-			}
-		}
-		for (const event of decodeSseText(state, decoder.decode(), true)) {
-			if (signal.aborted) return;
-			yield event;
-		}
-	} catch (error) {
-		failed = true;
-		if (!signal.aborted || (!isAbortError(error) && error !== signal.reason)) throw error;
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-		if (!closed) {
-			const pending = cancel();
-			if (pending && !failed && !signal.aborted) await pending;
-		}
-		reader.releaseLock();
-	}
-}
-
 function parseEventData(data: string, client: Pick<OpenAI, "logger" | "logLevel"> | undefined): unknown {
 	try {
 		return JSON.parse(data);
@@ -101,17 +37,161 @@ function parseEventData(data: string, client: Pick<OpenAI, "logger" | "logLevel"
 }
 
 /**
+ * Callback-driven consumer of a streamed OpenAI SDK response (`create(...).withResponse()` with `stream: true`).
+ * Processes all SSE events in each chunk synchronously without async-generator yield or per-event Promise allocations;
+ * only suspends if `onChunk` returns a Promise.
+ */
+export async function consumeOpenAIStream<T>(
+	stream: AsyncIterable<T>,
+	response: Response,
+	onChunk: (chunk: T) => void | Promise<void>,
+	client?: Pick<OpenAI, "logger" | "logLevel">,
+): Promise<void> {
+	if (!(stream instanceof Stream) || !response.body) {
+		for await (const item of stream) {
+			const pending = onChunk(item);
+			if (pending !== undefined) await pending;
+		}
+		return;
+	}
+
+	const controller = stream.controller;
+	const signal = controller.signal;
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+	const state = createSseDecoder({ stripLineBom: true, captureRaw: false });
+	let closed = false;
+	let failed = false;
+	let done = false;
+	let receivedCompletionSentinel = false;
+	let cancellation: Promise<void> | undefined;
+	const cancel = (): Promise<void> | undefined => {
+		if (closed || cancellation) return cancellation;
+		cancellation = reader.cancel();
+		cancellation.catch(() => undefined);
+		return cancellation;
+	};
+	const onAbort = () => queueMicrotask(() => void cancel());
+	signal.addEventListener("abort", onAbort, { once: true });
+	if (signal.aborted) onAbort();
+
+	let pendingPromise: Promise<void> | undefined;
+	const deferredEvents: Array<string | null> = [];
+	const deferredData: string[] = [];
+
+	const processFields = (event: string | null, rawData: string): boolean | undefined => {
+		if (signal.aborted) return false;
+		if (rawData === "[DONE]") {
+			receivedCompletionSentinel = true;
+			return false;
+		}
+		const parsed = parseEventData(rawData, client) as { error?: unknown } | null;
+		let item: T;
+		if (event === null || !event.startsWith("thread.")) {
+			if (event === "error") {
+				throw new APIError(undefined, (parsed?.error ?? parsed) as object, undefined, response.headers);
+			}
+			if (parsed?.error) {
+				throw new APIError(undefined, parsed.error as object, undefined, response.headers);
+			}
+			item = parsed as T;
+		} else {
+			item = { event, data: parsed } as T;
+		}
+		const res = onChunk(item);
+		if (res !== undefined) {
+			pendingPromise = res;
+		}
+		return undefined;
+	};
+
+	const handleFields = (event: string | null, rawData: string): boolean | undefined => {
+		if (signal.aborted) return false;
+		if (pendingPromise !== undefined) {
+			deferredEvents.push(event);
+			deferredData.push(rawData);
+			return undefined;
+		}
+		return processFields(event, rawData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredData.length === 0) break;
+				const events = deferredEvents.splice(0, deferredEvents.length);
+				const data = deferredData.splice(0, deferredData.length);
+				for (let i = 0; i < data.length; i++) {
+					if (signal.aborted) return;
+					const stop = processFields(events[i]!, data[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+					if (stop === false) return;
+				}
+			}
+		} finally {
+			deferredEvents.length = 0;
+			deferredData.length = 0;
+		}
+	};
+
+	try {
+		while (true) {
+			if (signal.aborted) break;
+			let result: Awaited<ReturnType<typeof reader.read>>;
+			try {
+				result = await reader.read();
+			} catch (error) {
+				if (signal.aborted && (isAbortError(error) || error === signal.reason)) break;
+				throw error;
+			}
+			if (signal.aborted) break;
+			if (result.done) {
+				closed = true;
+				break;
+			}
+			forEachSseEventFields(state, decoder.decode(result.value, { stream: true }), false, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+			if (receivedCompletionSentinel) break;
+		}
+		if (!receivedCompletionSentinel && !signal.aborted) {
+			forEachSseEventFields(state, decoder.decode(), true, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+		done = true;
+	} catch (error) {
+		failed = true;
+		if (
+			receivedCompletionSentinel ||
+			(!(error instanceof APIError) && isAbortError(error)) ||
+			(signal.aborted && error === signal.reason)
+		) {
+			return;
+		}
+		throw error;
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+		try {
+			if (!done && !receivedCompletionSentinel) controller.abort();
+			if (!closed) {
+				const pending = cancel();
+				if (pending && !failed && !signal.aborted) await pending.catch(() => undefined);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+	}
+}
+
+/**
  * The events of a streamed OpenAI SDK response (`create(...).withResponse()` with `stream: true`), read from the response
- * body with decodeSseText() instead of the SDK's Stream. The SDK looks at the body one byte at a time to find line and
- * event ends, decodes every line separately and keeps its state in private fields; this costs a few microseconds per
- * event rather than tens.
- *
- * What comes out, and when, is what iterating `stream` gives (openai/core/streaming, Stream.fromSSEResponse): `[DONE]` ends
- * the events and cancels the body; an `error` event or an event whose data has an `error` throws an APIError; `thread.*`
- * events come as `{ event, data }`; an aborted request ends the events without an error; and if the iteration stops before
- * the end, the request is aborted through the stream's controller. `client` is the client that made the request, whose
- * logger reports data that is not JSON. `stream` itself is iterated when it is not the SDK's Stream (a client whose
- * `create()` returns something else) or the response has no body.
+ * body with forEachSseText() in a single async generator instead of stacked generators or the SDK's byte-by-byte Stream.
  */
 export async function* iterateOpenAIStream<T>(
 	stream: AsyncIterable<T>,
@@ -124,45 +204,156 @@ export async function* iterateOpenAIStream<T>(
 	}
 
 	const controller = stream.controller;
+	const signal = controller.signal;
+	const reader = response.body.getReader();
+	// The byte order mark is removed from every line (stripLineBom), so the decoder must keep it.
+	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+	const state = createSseDecoder({ stripLineBom: true, captureRaw: false });
+	let closed = false;
+	let failed = false;
 	let done = false;
 	let receivedCompletionSentinel = false;
-	const messages = iterateOpenAISseMessages(response.body, controller.signal);
-	const closeMessages = messages.return.bind(messages);
-	messages.return = (value) => {
-		// Abort before the body's cancellation, which could wait on the network.
-		if (!receivedCompletionSentinel) controller.abort();
-		return closeMessages(value);
+	let cancellation: Promise<void> | undefined;
+	const cancel = (): Promise<void> | undefined => {
+		if (closed || cancellation) return cancellation;
+		cancellation = reader.cancel();
+		cancellation.catch(() => undefined);
+		return cancellation;
 	};
+	const onAbort = () => queueMicrotask(() => void cancel());
+	signal.addEventListener("abort", onAbort, { once: true });
+	if (signal.aborted) onAbort();
+
+	const batch: ServerSentEvent[] = [];
+	const pushEvent = (event: ServerSentEvent): boolean | undefined => {
+		batch.push(event);
+		return undefined;
+	};
+
 	try {
-		for await (const sse of messages) {
-			if (sse.data === "[DONE]") {
-				receivedCompletionSentinel = true;
+		while (true) {
+			if (signal.aborted) break;
+			let result: Awaited<ReturnType<typeof reader.read>>;
+			try {
+				result = await reader.read();
+			} catch (error) {
+				if (signal.aborted && (isAbortError(error) || error === signal.reason)) break;
+				throw error;
+			}
+			if (signal.aborted) break;
+			if (result.done) {
+				closed = true;
 				break;
 			}
-			const data = parseEventData(sse.data, client) as { error?: unknown } | null;
-			if (sse.event === null || !sse.event.startsWith("thread.")) {
-				if (sse.event === "error") {
-					throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+			batch.length = 0;
+			forEachSseText(state, decoder.decode(result.value, { stream: true }), false, pushEvent);
+			for (let i = 0; i < batch.length; i++) {
+				if (signal.aborted) break;
+				const sse = batch[i]!;
+				if (sse.data === "[DONE]") {
+					receivedCompletionSentinel = true;
+					break;
 				}
-				if (data?.error) {
-					throw new APIError(undefined, data.error as object, undefined, response.headers);
+				if (i > 0) {
+					try {
+						const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+						if (sse.event === null || !sse.event.startsWith("thread.")) {
+							if (sse.event === "error") {
+								throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+							}
+							if (data?.error) {
+								throw new APIError(undefined, data.error as object, undefined, response.headers);
+							}
+							yield data as T;
+						} else {
+							yield { event: sse.event, data } as T;
+						}
+					} catch (error) {
+						await Promise.resolve();
+						throw error;
+					}
+					continue;
 				}
-				yield data as T;
-			} else {
-				yield { event: sse.event, data } as T;
+				const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+				if (sse.event === null || !sse.event.startsWith("thread.")) {
+					if (sse.event === "error") {
+						throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+					}
+					if (data?.error) {
+						throw new APIError(undefined, data.error as object, undefined, response.headers);
+					}
+					yield data as T;
+				} else {
+					yield { event: sse.event, data } as T;
+				}
+			}
+			if (receivedCompletionSentinel) break;
+		}
+		if (!receivedCompletionSentinel && !signal.aborted) {
+			batch.length = 0;
+			forEachSseText(state, decoder.decode(), true, pushEvent);
+			for (let i = 0; i < batch.length; i++) {
+				if (signal.aborted) break;
+				const sse = batch[i]!;
+				if (sse.data === "[DONE]") {
+					receivedCompletionSentinel = true;
+					break;
+				}
+				if (i > 0) {
+					try {
+						const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+						if (sse.event === null || !sse.event.startsWith("thread.")) {
+							if (sse.event === "error") {
+								throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+							}
+							if (data?.error) {
+								throw new APIError(undefined, data.error as object, undefined, response.headers);
+							}
+							yield data as T;
+						} else {
+							yield { event: sse.event, data } as T;
+						}
+					} catch (error) {
+						await Promise.resolve();
+						throw error;
+					}
+					continue;
+				}
+				const data = parseEventData(sse.data, client) as { error?: unknown } | null;
+				if (sse.event === null || !sse.event.startsWith("thread.")) {
+					if (sse.event === "error") {
+						throw new APIError(undefined, (data?.error ?? data) as object, undefined, response.headers);
+					}
+					if (data?.error) {
+						throw new APIError(undefined, data.error as object, undefined, response.headers);
+					}
+					yield data as T;
+				} else {
+					yield { event: sse.event, data } as T;
+				}
 			}
 		}
 		done = true;
 	} catch (error) {
+		failed = true;
 		if (
 			receivedCompletionSentinel ||
 			(!(error instanceof APIError) && isAbortError(error)) ||
-			(controller.signal.aborted && error === controller.signal.reason)
+			(signal.aborted && error === signal.reason)
 		) {
 			return;
 		}
 		throw error;
 	} finally {
-		if (!done) controller.abort();
+		signal.removeEventListener("abort", onAbort);
+		try {
+			if (!done && !receivedCompletionSentinel) controller.abort();
+			if (!closed) {
+				const pending = cancel();
+				if (pending && !failed && !signal.aborted) await pending.catch(() => undefined);
+			}
+		} finally {
+			reader.releaseLock();
+		}
 	}
 }

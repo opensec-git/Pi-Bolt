@@ -14,6 +14,7 @@ import {
 	PI_ATTRIBUTION,
 	type SystemMessage,
 	type Tool,
+	type ToolCall,
 	type ToolResultMessage,
 	type ToolStateChanges,
 	toToolDeclaration,
@@ -60,7 +61,7 @@ export function agentLoop(
 		prompts,
 		context,
 		config,
-		async (event) => {
+		(event) => {
 			stream.push(event);
 		},
 		signal,
@@ -99,7 +100,7 @@ export function agentLoopContinue(
 	void runAgentLoopContinue(
 		context,
 		config,
-		async (event) => {
+		(event) => {
 			stream.push(event);
 		},
 		signal,
@@ -286,7 +287,12 @@ async function runLoop(
 			}
 
 			// Check for tool calls
-			const toolCalls = message.content.filter((c) => c.type === "toolCall");
+			const toolCalls: ToolCall[] = [];
+			const messageContent = message.content;
+			for (let i = 0; i < messageContent.length; i++) {
+				const block = messageContent[i]!;
+				if (block.type === "toolCall") toolCalls.push(block);
+			}
 
 			const toolResults: ToolResultMessage[] = [];
 			hasMoreToolCalls = false;
@@ -299,7 +305,7 @@ async function runLoop(
 					executedToolBatch =
 						message.stopReason === "length"
 							? await failToolCallsFromTruncatedMessage(toolCalls, emit)
-							: await executeToolCalls(currentContext, message, config, signal, emit, earlyToolCalls);
+							: await executeToolCalls(currentContext, message, toolCalls, config, signal, emit, earlyToolCalls);
 				} finally {
 					earlyToolCalls?.discard();
 				}
@@ -401,15 +407,81 @@ const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 /** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
 function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
 	const tools = new Map<string, Tool>();
-	for (const messages of [transcript, pending]) {
-		for (const message of messages) {
-			if (message.role !== "system") continue;
-			for (const tool of (message as SystemMessage).toolsRemoved ?? []) tools.delete(tool.name);
-			for (const tool of (message as SystemMessage).toolsAdded ?? []) tools.set(tool.name, tool);
+	for (let i = 0; i < transcript.length; i++) {
+		const message = transcript[i]!;
+		if (message.role !== "system") continue;
+		const sys = message as SystemMessage;
+		const removed = sys.toolsRemoved;
+		if (removed !== undefined) {
+			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+		}
+		const added = sys.toolsAdded;
+		if (added !== undefined) {
+			for (let j = 0; j < added.length; j++) {
+				const tool = added[j]!;
+				tools.set(tool.name, tool);
+			}
+		}
+	}
+	for (let i = 0; i < pending.length; i++) {
+		const message = pending[i]!;
+		if (message.role !== "system") continue;
+		const sys = message as SystemMessage;
+		const removed = sys.toolsRemoved;
+		if (removed !== undefined) {
+			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+		}
+		const added = sys.toolsAdded;
+		if (added !== undefined) {
+			for (let j = 0; j < added.length; j++) {
+				const tool = added[j]!;
+				tools.set(tool.name, tool);
+			}
 		}
 	}
 	return [...tools.values()];
 }
+
+/**
+ * Allocation-free structural equality for plain JSON schema values (`previous` came from `toToolDeclaration`, so it is
+ * already JSON-normalized). Returns false on any special/non-plain value (`toJSON`, `undefined`, functions, etc.) so
+ * callers fall back to `declarationKey` for exact JSON semantics.
+ */
+function plainJsonEqual(a: unknown, b: unknown): boolean {
+	if (a === b) {
+		return (
+			typeof a === "string" || typeof a === "boolean" || a === null || (typeof a === "number" && Number.isFinite(a))
+		);
+	}
+	if (typeof a !== "object" || a === null || typeof b !== "object" || b === null) return false;
+	if (Array.isArray(a)) {
+		if (!Array.isArray(b) || a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			if (!plainJsonEqual(a[i], b[i])) return false;
+		}
+		return true;
+	}
+	if (Array.isArray(b)) return false;
+	if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+	if (typeof (b as { toJSON?: unknown }).toJSON === "function") return false;
+	const recA = a as Record<string, unknown>;
+	const recB = b as Record<string, unknown>;
+	let countA = 0;
+	for (const key in recA) {
+		if (!Object.hasOwn(recA, key)) continue;
+		if (!Object.hasOwn(recB, key)) return false;
+		if (!plainJsonEqual(recA[key], recB[key])) return false;
+		countA++;
+	}
+	let countB = 0;
+	for (const key in recB) {
+		if (!Object.hasOwn(recB, key)) continue;
+		countB++;
+	}
+	return countA === countB;
+}
+
+const EMPTY_TOOL_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
 /**
  * `JSON.stringify(toToolDeclaration(tool))`, which is what `declarationsEqual` compares, with one serialization instead of
@@ -440,7 +512,46 @@ function declarationKey(tool: Tool): string {
  * and serializing both sides of every comparison again (about nine JSON passes per tool per request).
  */
 function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
-	const currentKeys = current.map(declarationKey);
+	if (previous.length === 0) {
+		return {
+			toolsAdded: current.map(toToolDeclaration),
+			toolsRemoved: [],
+		};
+	}
+	if (current.length === 0) {
+		return {
+			toolsAdded: [],
+			toolsRemoved: previous.map((tool) => ({ name: tool.name })),
+		};
+	}
+	// Allocation-free fast path for the common case: same tool list in the same order with unchanged schemas.
+	if (previous.length === current.length) {
+		let allMatch = true;
+		for (let i = 0; i < previous.length; i++) {
+			const prev = previous[i]!;
+			const curr = current[i]!;
+			if (prev === curr) continue;
+			if (
+				prev.name !== curr.name ||
+				prev.description !== curr.description ||
+				!plainJsonEqual(prev.constrainedSampling, curr.constrainedSampling) ||
+				!plainJsonEqual(prev.parameters, curr.parameters)
+			) {
+				allMatch = false;
+				break;
+			}
+		}
+		if (allMatch) return EMPTY_TOOL_CHANGES;
+	}
+	const currentKeys = new Array<string | undefined>(current.length);
+	const currentKey = (index: number): string => {
+		let key = currentKeys[index];
+		if (key === undefined) {
+			key = declarationKey(current[index]!);
+			currentKeys[index] = key;
+		}
+		return key;
+	};
 	const previousKeys = new Map<Tool, string>();
 	const previousKey = (tool: Tool): string => {
 		let key = previousKeys.get(tool);
@@ -456,13 +567,18 @@ function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): To
 		toolsAdded: current
 			.filter((tool, index) => {
 				const previousTool = previousTools.get(tool.name);
-				return previousTool === undefined || previousKey(previousTool) !== currentKeys[index];
+				return (
+					previousTool === undefined || (previousTool !== tool && previousKey(previousTool) !== currentKey(index))
+				);
 			})
 			.map(toToolDeclaration),
 		toolsRemoved: previous
 			.filter((tool) => {
 				const currentIndex = currentIndexes.get(tool.name);
-				return currentIndex === undefined || previousKey(tool) !== currentKeys[currentIndex];
+				return (
+					currentIndex === undefined ||
+					(current[currentIndex] !== tool && previousKey(tool) !== currentKey(currentIndex))
+				);
 			})
 			.map((tool) => ({ name: tool.name })),
 	};
@@ -512,19 +628,23 @@ async function streamAssistantResponse(
 		signal,
 	});
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		const msg = await response.result();
+		msg.thinkingLevel = config.reasoning ?? "off";
+		return msg;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
+	let terminalMessage: AssistantMessage | null = null;
 
-	for await (const event of response) {
+	const handleStreamEvent = (event: AssistantMessageEvent): boolean | undefined | Promise<boolean> | Promise<void> => {
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;
 				context.messages.push(partialMessage);
 				addedPartial = true;
-				await emit({ type: "message_start", message: { ...partialMessage } });
-				break;
+				return emit({ type: "message_start", message: { ...partialMessage } }) as Promise<void> | undefined;
 
 			case "text_start":
 			case "text_delta":
@@ -545,30 +665,54 @@ async function streamAssistantResponse(
 						earlyToolCalls.observe(event);
 					}
 					// One event per delta: await only a sink that returned a promise.
-					const pending = emit({
+					return emit({
 						type: "message_update",
 						assistantMessageEvent: event,
 						message: { ...partialMessage },
 					}) as Promise<void> | undefined;
-					if (pending) await pending;
 				}
-				break;
+				return undefined;
 
 			case "done":
-			case "error": {
-				const finalMessage = await result();
-				if (addedPartial) {
-					context.messages[context.messages.length - 1] = finalMessage;
-				} else {
-					context.messages.push(finalMessage);
+			case "error":
+				return result().then<boolean>(async (finalMessage) => {
+					if (addedPartial) {
+						context.messages[context.messages.length - 1] = finalMessage;
+					} else {
+						context.messages.push(finalMessage);
+					}
+					if (!addedPartial) {
+						await emit({ type: "message_start", message: { ...finalMessage } });
+					}
+					await emit({ type: "message_end", message: finalMessage });
+					terminalMessage = finalMessage;
+					return false;
+				});
+		}
+	};
+
+	const consumable = response as {
+		consume?: (
+			onEvent: (event: AssistantMessageEvent) => boolean | undefined | Promise<boolean> | Promise<void>,
+		) => Promise<void>;
+	};
+	if (typeof consumable.consume === "function") {
+		await consumable.consume(handleStreamEvent);
+	} else {
+		for await (const event of response) {
+			const res = handleStreamEvent(event);
+			if (res !== undefined) {
+				if (res === false) break;
+				if (typeof (res as PromiseLike<unknown>).then === "function") {
+					const awaited = await res;
+					if (awaited === false) break;
 				}
-				if (!addedPartial) {
-					await emit({ type: "message_start", message: { ...finalMessage } });
-				}
-				await emit({ type: "message_end", message: finalMessage });
-				return finalMessage;
 			}
 		}
+	}
+
+	if (terminalMessage !== null) {
+		return terminalMessage;
 	}
 
 	const finalMessage = await result();
@@ -622,12 +766,12 @@ async function failToolCallsFromTruncatedMessage(
 async function executeToolCalls(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
+	toolCalls: ToolCall[],
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<ExecutedToolCallBatch> {
-	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
 	if (config.toolExecution === "sequential") {
 		return executeToolCallsSequential(
 			currentContext,
@@ -673,10 +817,34 @@ type ToolCallSegment = {
  * `executionMode: "sequential"` is a segment of its own, and each run of other calls between them is one parallel
  * segment.
  */
+function buildToolMap(tools: readonly AgentTool<any>[] | undefined): Map<string, AgentTool<any>> | undefined {
+	if (!tools || tools.length <= 8) return undefined;
+	const map = new Map<string, AgentTool<any>>();
+	for (let i = 0; i < tools.length; i++) {
+		const t = tools[i]!;
+		if (!map.has(t.name)) map.set(t.name, t);
+	}
+	return map;
+}
+
+function findTool(
+	tools: readonly AgentTool<any>[],
+	name: string,
+	toolMap?: Map<string, AgentTool<any>>,
+): AgentTool<any> | undefined {
+	if (toolMap) return toolMap.get(name);
+	for (let i = 0; i < tools.length; i++) {
+		if (tools[i]!.name === name) return tools[i];
+	}
+	return undefined;
+}
+
 function splitAtSequentialToolCalls(currentContext: AgentContext, toolCalls: AgentToolCall[]): ToolCallSegment[] {
 	const segments: ToolCallSegment[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 	for (const toolCall of toolCalls) {
-		const sequential = currentContext.tools?.find((t) => t.name === toolCall.name)?.executionMode === "sequential";
+		const sequential = findTool(tools, toolCall.name, toolMap)?.executionMode === "sequential";
 		const last = segments.at(-1);
 		if (!sequential && last?.mode === "parallel") last.toolCalls.push(toolCall);
 		else segments.push({ mode: sequential ? "sequential" : "parallel", toolCalls: [toolCall] });
@@ -700,16 +868,27 @@ async function executeToolCallsSequential(
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 
 	for (const toolCall of toolCalls) {
-		await emit({
+		const startPending = emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		if (startPending) await startPending;
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(
+			currentContext,
+			assistantMessage,
+			toolCall,
+			config,
+			signal,
+			tools,
+			toolMap,
+		);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
 			earlyToolCalls?.drop(toolCall.id);
@@ -732,9 +911,11 @@ async function executeToolCallsSequential(
 			);
 		}
 
-		await emitToolExecutionEnd(finalized, emit);
+		const endPending = emitToolExecutionEnd(finalized, emit);
+		if (endPending) await endPending;
 		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
+		const msgPending = emitToolResultMessage(toolResultMessage, emit);
+		if (msgPending) await msgPending;
 		finalizedCalls.push(finalized);
 		messages.push(toolResultMessage);
 	}
@@ -755,16 +936,27 @@ async function executeToolCallsParallel(
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
+	const tools = currentContext.tools ?? [];
+	const toolMap = buildToolMap(tools);
 
 	for (const toolCall of toolCalls) {
-		await emit({
+		const startPending = emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		if (startPending) await startPending;
 
-		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
+		const preparation = await prepareToolCall(
+			currentContext,
+			assistantMessage,
+			toolCall,
+			config,
+			signal,
+			tools,
+			toolMap,
+		);
 		if (preparation.kind === "immediate") {
 			earlyToolCalls?.drop(toolCall.id);
 			const finalized = {
@@ -772,7 +964,8 @@ async function executeToolCallsParallel(
 				result: preparation.result,
 				isError: preparation.isError,
 			} satisfies FinalizedToolCallOutcome;
-			await emitToolExecutionEnd(finalized, emit);
+			const endPending = emitToolExecutionEnd(finalized, emit);
+			if (endPending) await endPending;
 			finalizedCalls.push(finalized);
 			continue;
 		}
@@ -784,7 +977,8 @@ async function executeToolCallsParallel(
 					result: createErrorToolResult("Operation aborted"),
 					isError: true,
 				} satisfies FinalizedToolCallOutcome;
-				await emitToolExecutionEnd(finalized, emit);
+				const endPending = emitToolExecutionEnd(finalized, emit);
+				if (endPending) await endPending;
 				return finalized;
 			}
 			const onUpdate = emitToolExecutionUpdate(toolCall, emit);
@@ -798,7 +992,8 @@ async function executeToolCallsParallel(
 				config,
 				signal,
 			);
-			await emitToolExecutionEnd(finalized, emit);
+			const endPending = emitToolExecutionEnd(finalized, emit);
+			if (endPending) await endPending;
 			return finalized;
 		});
 	}
@@ -809,7 +1004,8 @@ async function executeToolCallsParallel(
 	const messages: ToolResultMessage[] = [];
 	for (const finalized of orderedFinalizedCalls) {
 		const toolResultMessage = createToolResultMessage(finalized);
-		await emitToolResultMessage(toolResultMessage, emit);
+		const msgPending = emitToolResultMessage(toolResultMessage, emit);
+		if (msgPending) await msgPending;
 		messages.push(toolResultMessage);
 	}
 
@@ -872,6 +1068,7 @@ async function prepareToolCall(
 	config: ToolCallHooks,
 	signal: AbortSignal | undefined,
 	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
+	toolMap?: Map<string, AgentTool<any>>,
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
 	// is left without one (#9986).
@@ -882,7 +1079,7 @@ async function prepareToolCall(
 			isError: true,
 		};
 	}
-	const tool = tools.find((t) => t.name === toolCall.name);
+	const tool = findTool(tools, toolCall.name, toolMap);
 	if (!tool) {
 		return {
 			kind: "immediate",
@@ -985,11 +1182,15 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
  * Deliver a progress update. A listener that fails must neither fail the tool call nor leave a rejection unhandled
  * while the tool still runs: Node and Bun end the process on an unhandled rejection (claim A9).
  */
-function deliverUpdate(onUpdate: ToolUpdateSink, partialResult: AgentToolResult<any>): Promise<void> {
+function deliverUpdate(onUpdate: ToolUpdateSink, partialResult: AgentToolResult<any>): Promise<void> | undefined {
 	try {
-		return Promise.resolve(onUpdate(partialResult)).catch(() => {});
+		const res = onUpdate(partialResult);
+		if (res !== undefined && typeof (res as PromiseLike<void>).then === "function") {
+			return Promise.resolve(res).catch(() => {});
+		}
+		return undefined;
 	} catch {
-		return Promise.resolve();
+		return undefined;
 	}
 }
 
@@ -998,10 +1199,15 @@ async function executePreparedToolCall(
 	signal: AbortSignal | undefined,
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
-	const updateEvents: Promise<void>[] = [];
+	let inFlightUpdates: Set<Promise<void>> | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
 	const elapsed = () => Math.round(performance.now() - startedAt);
+	const drainUpdates = async (): Promise<void> => {
+		if (inFlightUpdates && inFlightUpdates.size > 0) {
+			await Promise.all(inFlightUpdates);
+		}
+	};
 
 	try {
 		const result = await prepared.tool.execute(
@@ -1010,17 +1216,24 @@ async function executePreparedToolCall(
 			signal,
 			(partialResult) => {
 				if (!acceptingUpdates) return;
-				updateEvents.push(deliverUpdate(onUpdate, partialResult));
+				const pending = deliverUpdate(onUpdate, partialResult);
+				if (pending !== undefined) {
+					inFlightUpdates ??= new Set();
+					const tracked = pending.finally(() => {
+						inFlightUpdates?.delete(tracked);
+					});
+					inFlightUpdates.add(tracked);
+				}
 			},
 		);
 		const durationMs = elapsed();
 		acceptingUpdates = false;
-		await Promise.all(updateEvents);
+		await drainUpdates();
 		return { result, isError: result.isError === true, durationMs };
 	} catch (error) {
 		const durationMs = elapsed();
 		acceptingUpdates = false;
-		await Promise.all(updateEvents);
+		await drainUpdates();
 		return {
 			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
 			isError: true,
@@ -1091,8 +1304,8 @@ function createErrorToolResult(message: string): AgentToolResult<any> {
 	};
 }
 
-async function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> {
-	await emit({
+function emitToolExecutionEnd(finalized: FinalizedToolCallOutcome, emit: AgentEventSink): Promise<void> | void {
+	return emit({
 		type: "tool_execution_end",
 		toolCallId: finalized.toolCall.id,
 		toolName: finalized.toolCall.name,
@@ -1118,9 +1331,12 @@ function createToolResultMessage(finalized: FinalizedToolCallOutcome): ToolResul
 	};
 }
 
-async function emitToolResultMessage(toolResultMessage: ToolResultMessage, emit: AgentEventSink): Promise<void> {
-	await emit({ type: "message_start", message: toolResultMessage });
-	await emit({ type: "message_end", message: toolResultMessage });
+function emitToolResultMessage(toolResultMessage: ToolResultMessage, emit: AgentEventSink): Promise<void> | void {
+	const first = emit({ type: "message_start", message: toolResultMessage });
+	if (first) {
+		return first.then(() => emit({ type: "message_end", message: toolResultMessage }));
+	}
+	return emit({ type: "message_end", message: toolResultMessage });
 }
 
 type ToolCallStreamEvent = Extract<
@@ -1133,10 +1349,10 @@ type EarlyToolCall = {
 	id: string;
 	name: string;
 	tool: AgentTool<any>;
-	/** The call's arguments as JSON, to see whether the provider's final arguments are the ones it started with. */
-	argumentsJson: string;
-	/** The validated arguments it runs with, as JSON. */
-	argsJson: string;
+	/** Unmutated snapshot of the call's raw arguments when started, for structural equality at toolcall_end. */
+	argumentsSnapshot: unknown;
+	/** Unmutated snapshot of the validated arguments it runs with, for structural equality at take(). */
+	argsSnapshot: unknown;
 	stillValid: () => boolean;
 	controller: AbortController;
 	outcome: Promise<ExecutedToolCallOutcome>;
@@ -1151,10 +1367,14 @@ type EarlyToolCall = {
  */
 class EarlyToolCalls {
 	private readonly tools: readonly AgentTool<any>[];
+	private readonly toolMap: Map<string, AgentTool<any>> | undefined;
 	private readonly decide: EarlyToolExecution;
 	private readonly signal: AbortSignal | undefined;
 	/** Streamed JSON arguments of calls whose arguments are not complete yet, by content index. */
-	private readonly streamedArguments = new Map<number, { json: string; endsWithBrace: boolean }>();
+	private readonly streamedArguments = new Map<
+		number,
+		{ json: string; depth: number; inString: boolean; escaped: boolean; startedObject: boolean }
+	>();
 	/** Calls with complete arguments, waiting for the calls before them to start, by content index. */
 	private readonly complete = new Map<number, AgentToolCall>();
 	/** Started calls by content index. */
@@ -1174,6 +1394,7 @@ class EarlyToolCalls {
 
 	constructor(tools: readonly AgentTool<any>[], decide: EarlyToolExecution, signal: AbortSignal | undefined) {
 		this.tools = tools;
+		this.toolMap = buildToolMap(tools);
 		this.decide = decide;
 		this.signal = signal;
 	}
@@ -1184,14 +1405,19 @@ class EarlyToolCalls {
 		const index = event.contentIndex;
 		if (event.type === "toolcall_end") {
 			this.streamedArguments.delete(index);
-			const toolCall: AgentToolCall = { ...event.toolCall, arguments: cloneJson(event.toolCall.arguments) };
 			const started = this.started.get(index);
 			if (started) {
 				// Started from its streamed arguments: keep it if the provider's final arguments are the same.
-				if (started.id === toolCall.id && started.argumentsJson === JSON.stringify(toolCall.arguments)) return;
+				if (
+					started.id === event.toolCall.id &&
+					plainJsonEqual(started.argumentsSnapshot, event.toolCall.arguments)
+				) {
+					return;
+				}
 				this.started.delete(index);
 				this.drop(started.id);
 			}
+			const toolCall: AgentToolCall = { ...event.toolCall, arguments: clonePlainJson(event.toolCall.arguments) };
 			this.complete.set(index, toolCall);
 			this.startReady(event.partial);
 			return;
@@ -1201,16 +1427,44 @@ class EarlyToolCalls {
 		if (block?.type !== "toolCall") return;
 		let streamed = this.streamedArguments.get(index);
 		if (event.type === "toolcall_delta") {
-			streamed ??= { json: "", endsWithBrace: false };
-			streamed.json += event.delta;
-			const delta = event.delta.trimEnd();
-			if (delta) streamed.endsWithBrace = delta.endsWith("}");
-			this.streamedArguments.set(index, streamed);
+			if (streamed === undefined) {
+				streamed = { json: "", depth: 0, inString: false, escaped: false, startedObject: false };
+				this.streamedArguments.set(index, streamed);
+			}
+			const delta = event.delta;
+			streamed.json += delta;
+			let depth = streamed.depth;
+			let inString = streamed.inString;
+			let escaped = streamed.escaped;
+			let startedObject = streamed.startedObject;
+			for (let i = 0; i < delta.length; i++) {
+				const c = delta.charCodeAt(i);
+				if (inString) {
+					if (escaped) {
+						escaped = false;
+					} else if (c === 92) {
+						escaped = true;
+					} else if (c === 34) {
+						inString = false;
+					}
+				} else if (c === 34) {
+					inString = true;
+				} else if (c === 123) {
+					startedObject = true;
+					depth++;
+				} else if (c === 125) {
+					depth--;
+				}
+			}
+			streamed.depth = depth;
+			streamed.inString = inString;
+			streamed.escaped = escaped;
+			streamed.startedObject = startedObject;
 		}
 		if (!block.name) return;
 		if (!this.candidates.has(index)) {
 			// A call that cannot start early means no later call may, so stop following the message.
-			const tool = this.tools.find((t) => t.name === block.name);
+			const tool = findTool(this.tools, block.name, this.toolMap);
 			if (!tool || !this.decide(block, tool)) {
 				this.close();
 				return;
@@ -1218,7 +1472,7 @@ class EarlyToolCalls {
 			this.candidates.add(index);
 		}
 		// A complete JSON object cannot be continued: these are the call's arguments, unless the provider changes them.
-		if (!streamed?.endsWithBrace || !block.id) return;
+		if (!streamed?.startedObject || streamed.depth !== 0 || streamed.inString || !block.id) return;
 		let args: unknown;
 		try {
 			args = JSON.parse(streamed.json);
@@ -1244,7 +1498,7 @@ class EarlyToolCalls {
 			run.name !== prepared.toolCall.name ||
 			this.signal?.aborted ||
 			run.controller.signal.aborted ||
-			run.argsJson !== JSON.stringify(prepared.args) ||
+			!plainJsonEqual(run.argsSnapshot, prepared.args) ||
 			!run.stillValid()
 		) {
 			run.controller.abort();
@@ -1308,7 +1562,7 @@ class EarlyToolCalls {
 
 	private start(toolCall: AgentToolCall): EarlyToolCall | undefined {
 		if (!toolCall.id || this.runs.has(toolCall.id) || this.signal?.aborted) return undefined;
-		const tool = this.tools.find((t) => t.name === toolCall.name);
+		const tool = findTool(this.tools, toolCall.name, this.toolMap);
 		if (!tool) return undefined;
 		const stillValid = this.decide(toolCall, tool);
 		if (!stillValid) return undefined;
@@ -1324,7 +1578,7 @@ class EarlyToolCalls {
 		}
 		const controller = new AbortController();
 		const updates: EarlyToolCall["updates"] = { sink: undefined, buffered: [] };
-		const argsJson = JSON.stringify(args);
+		const argsSnapshot = clonePlainJson(args);
 		this.unsettled.add(controller);
 		const outcome = executePreparedToolCall(
 			{ kind: "prepared", toolCall, tool, args },
@@ -1339,8 +1593,8 @@ class EarlyToolCalls {
 			id: toolCall.id,
 			name: toolCall.name,
 			tool,
-			argumentsJson: JSON.stringify(toolCall.arguments),
-			argsJson,
+			argumentsSnapshot: toolCall.arguments,
+			argsSnapshot,
 			stillValid,
 			controller,
 			outcome,
@@ -1351,6 +1605,24 @@ class EarlyToolCalls {
 	}
 }
 
-function cloneJson<T>(value: T): T {
-	return value === undefined ? value : JSON.parse(JSON.stringify(value));
+function clonePlainJson<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) {
+		const out = new Array<unknown>(value.length);
+		for (let i = 0; i < value.length; i++) out[i] = clonePlainJson(value[i]);
+		return out as T;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) {
+		return JSON.parse(JSON.stringify(value));
+	}
+	const src = value as Record<string, unknown>;
+	const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+	for (const key in src) {
+		if (Object.hasOwn(src, key)) {
+			const v = src[key];
+			if (v !== undefined) out[key] = clonePlainJson(v);
+		}
+	}
+	return out as T;
 }

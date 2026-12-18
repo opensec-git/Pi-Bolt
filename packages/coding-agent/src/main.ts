@@ -654,15 +654,39 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const startupTrustDecision = startupCwdHasTrustRequiringResources
 		? new ProjectTrustStore(agentDir).get(cwd)
 		: undefined;
-	const startupProjectTrusted =
-		parsed.projectTrustOverride ??
-		(!startupCwdHasTrustRequiringResources ||
-			startupTrustDecision === true ||
-			(startupTrustDecision === null &&
-				SettingsManager.create(cwd, agentDir, { projectTrusted: false }).getDefaultProjectTrust() === "always"));
-	const startupSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: startupProjectTrusted });
+	let untrustedSettingsManager: SettingsManager | undefined;
+	let startupProjectTrusted: boolean;
+	if (parsed.projectTrustOverride !== undefined) {
+		startupProjectTrusted = parsed.projectTrustOverride;
+	} else if (!startupCwdHasTrustRequiringResources || startupTrustDecision === true) {
+		startupProjectTrusted = true;
+	} else if (startupTrustDecision === null) {
+		untrustedSettingsManager = bootstrapSettingsManager;
+		startupProjectTrusted = untrustedSettingsManager.getDefaultProjectTrust() === "always";
+	} else {
+		startupProjectTrusted = false;
+	}
+	let startupSettingsManager: SettingsManager;
+	if (!startupProjectTrusted) {
+		startupSettingsManager = untrustedSettingsManager ?? bootstrapSettingsManager;
+	} else {
+		bootstrapSettingsManager.setProjectTrusted(true);
+		startupSettingsManager = bootstrapSettingsManager;
+	}
 	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
 	ttiTrace("settings.loaded");
+
+	if (
+		parsed.help &&
+		parsed.noExtensions &&
+		!parsed.extensions?.length &&
+		!options?.extensionFactories?.length &&
+		!options?.compiledExtensions?.length
+	) {
+		writeDiagnosticsToStderr(startupSettingsDiagnostics);
+		printHelp([]);
+		process.exit(0);
+	}
 
 	// Experimental first-time setup: analytics opt-in.
 	// Runs before any runtime services are created so the chosen settings apply everywhere.
@@ -768,6 +792,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			console.error(chalk.dim(event.message));
 		}
 	};
+	const startupCwd = cwd;
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
 		cwd,
 		agentDir,
@@ -788,7 +813,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		const projectTrusted = shouldResolveProjectTrust
 			? false
 			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
-		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		const runtimeSettingsManager =
+			isInitialRuntime &&
+			cwd === startupCwd &&
+			projectTrusted === startupProjectTrusted &&
+			parsed.useTheme === undefined
+				? startupSettingsManager
+				: SettingsManager.create(cwd, agentDir, { projectTrusted });
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
@@ -899,12 +930,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			noTools: sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
 		});
-		if (
-			(appMode === "print" || appMode === "interactive") &&
-			!options?.extensionFactories?.length &&
-			!options?.compiledExtensions?.length
-		) {
-			enableCliStreamOptimization(created.session, appMode);
+		const hasNonBuiltinInlineExtensions =
+			options?.extensionFactories?.some((ext) => typeof ext === "function" || ext.builtin !== true) ?? false;
+		if (!hasNonBuiltinInlineExtensions && !options?.compiledExtensions?.length) {
+			const streamMode =
+				parsed.mode === "mcp" ? "mcp" : parsed.mode === "acp" ? "acp" : parsed.mode === "rpc" ? "rpc" : appMode;
+			enableCliStreamOptimization(created.session, streamMode);
 		}
 		ttiTrace("session.created");
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;
@@ -997,10 +1028,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 
 	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
-	// The terminal UI draws with the theme from its first frame; the other modes only when something asks for it (an
-	// extension's renderer, an HTML export), so their starts do not read and resolve the theme file.
-	if (appMode === "interactive") initTheme(settingsManager.getTheme(), true);
-	else initThemeOnFirstUse(settingsManager.getTheme());
+	// InteractiveMode constructs InteractiveThemeController which initializes the theme and watcher once;
+	// other modes resolve the theme only on first use.
+	initThemeOnFirstUse(settingsManager.getTheme());
 	time("initTheme");
 	ttiTrace("theme.ready");
 

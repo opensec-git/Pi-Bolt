@@ -45,6 +45,7 @@ interface StdoutBatch {
 
 let firstBatch: StdoutBatch | undefined;
 let lastBatch: StdoutBatch | undefined;
+let recycledBatch: StdoutBatch | undefined;
 /** Characters queued or in flight. */
 let rawStdoutPendingLength = 0;
 let rawStdoutWriting = false;
@@ -53,11 +54,16 @@ let rawStdoutScheduled = false;
 let rawStdoutExitHookInstalled = false;
 let rawStdoutDrainWaiters: Array<() => void> = [];
 
-function getRawStdoutWrite(): StdoutTakeoverState["rawStdoutWrite"] {
+function writeToRealStdout(text: string, cb?: (error?: Error | null) => void): boolean {
 	if (stdoutTakeoverState) {
-		return stdoutTakeoverState.rawStdoutWrite;
+		return (
+			stdoutTakeoverState.originalStdoutWrite as (
+				chunk: string,
+				callback?: (error?: Error | null) => void,
+			) => boolean
+		).call(process.stdout, text, cb);
 	}
-	return process.stdout.write.bind(process.stdout) as StdoutTakeoverState["rawStdoutWrite"];
+	return process.stdout.write(text, cb);
 }
 
 async function writeRawStdoutChunk(text: string): Promise<void> {
@@ -65,7 +71,7 @@ async function writeRawStdoutChunk(text: string): Promise<void> {
 		try {
 			await new Promise<void>((resolve, reject) => {
 				try {
-					getRawStdoutWrite()(text, (error) => {
+					writeToRealStdout(text, (error) => {
 						if (error) reject(error);
 						else resolve();
 					});
@@ -195,7 +201,17 @@ export function writeRawStdout(text: string): void {
 	} else {
 		// A large record owns its write. Joining several of them would retain one
 		// large encoded buffer for as long as the consumer takes to drain it.
-		const batch = { lines: [text], length: text.length };
+		let batch: StdoutBatch;
+		if (recycledBatch !== undefined) {
+			batch = recycledBatch;
+			recycledBatch = undefined;
+			batch.lines[0] = text;
+			batch.lines.length = 1;
+			batch.length = text.length;
+			batch.next = undefined;
+		} else {
+			batch = { lines: [text], length: text.length };
+		}
 		if (lastBatch) lastBatch.next = batch;
 		else firstBatch = batch;
 		lastBatch = batch;
@@ -220,7 +236,15 @@ function takeStdoutBatch(): string {
 	const batch = firstBatch!;
 	firstBatch = batch.next;
 	if (!firstBatch) lastBatch = undefined;
-	return batch.lines.length === 1 ? batch.lines[0] : batch.lines.join("");
+	const lines = batch.lines;
+	const text = lines.length === 1 ? lines[0]! : lines.join("");
+	if (recycledBatch === undefined) {
+		lines.length = 0;
+		batch.length = 0;
+		batch.next = undefined;
+		recycledBatch = batch;
+	}
+	return text;
 }
 
 /** Submit any pending lines in order if the process exits before the next scheduled write. */
@@ -230,10 +254,10 @@ function writeQueuedRawStdoutAtExit(): void {
 	do {
 		remaining.push(takeStdoutBatch());
 	} while (firstBatch);
-	const text = remaining.length === 1 ? remaining[0] : remaining.join("");
+	const text = remaining.length === 1 ? remaining[0]! : remaining.join("");
 	rawStdoutPendingLength -= text.length;
 	try {
-		getRawStdoutWrite()(text);
+		writeToRealStdout(text);
 	} catch {
 		// Exiting anyway.
 	}
@@ -264,7 +288,7 @@ function writeQueuedRawStdout(text: string): void {
 		else advanceRawStdoutQueue();
 	};
 	try {
-		getRawStdoutWrite()(text, onWritten);
+		writeToRealStdout(text, onWritten);
 	} catch (error) {
 		onWritten(error instanceof Error ? error : new Error(String(error)));
 	} finally {

@@ -1585,8 +1585,16 @@ async function buildExecutable(
 	mkdirSync(stage, { recursive: true });
 	const darwin = process.platform === "darwin";
 	const executable = join(stage, darwin ? "pi-bin" : "pi");
+	const kitArgs = kit.args.map((arg) => arg.split(KIT_FOLDER).join(kitDir));
+	const extraDefines: string[] = [];
+	if (!kitArgs.some((arg) => arg.startsWith("PI_VERSION="))) extraDefines.push("--define", `PI_VERSION="${kit.pi}"`);
+	if (!kitArgs.some((arg) => arg.startsWith("PI_BUN_BINARY="))) extraDefines.push("--define", "PI_BUN_BINARY=true");
+	if (!kitArgs.some((arg) => arg.startsWith("PI_PLATFORM="))) {
+		extraDefines.push("--define", `PI_PLATFORM="${process.platform}"`);
+	}
 	const args = [
-		...kit.args.map((arg) => arg.split(KIT_FOLDER).join(kitDir)),
+		...kitArgs,
+		...extraDefines,
 		"--define",
 		// (The release's runtime, so its runtime stamp too.)
 		`PIBOLT_BUILD="${build.version} ${build.variant} jit-${build.jit ? "on" : "off"}${build.runtimeStamp ? ` ${build.runtimeStamp}` : ""}"`,

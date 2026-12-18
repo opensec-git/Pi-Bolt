@@ -6,14 +6,34 @@
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import lockfile from "proper-lockfile";
-import { setTimeout as sleep } from "timers/promises";
 import { getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { waitForLockRetry } from "../utils/lock-retry.ts";
+import { getLockfile } from "../utils/lockfile.ts";
 import { getFileRevision, getFileRevisionThisTurn, normalizePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { clearConfigValueCacheEntry, isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) {
+		const err = new Error("The operation was aborted");
+		err.name = "AbortError";
+		return Promise.reject(err);
+	}
+	return new Promise<void>((resolve, reject) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			const err = new Error("The operation was aborted");
+			err.name = "AbortError";
+			reject(err);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
 
 type AuthStorageData = Record<string, Credential>;
 
@@ -85,7 +105,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		for (let attempt = 1; ; attempt++) {
 			try {
 				// Lock the resolved file so symlinked aliases of auth.json share one lock (#11655).
-				return lockfile.lockSync(path);
+				return getLockfile().lockSync(path);
 			} catch (error) {
 				if (!getRetryableLockErrorCode(error) || attempt === maxAttempts) throw error;
 				waitForLockRetry(delayMs);
@@ -127,7 +147,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			let release: (() => Promise<void>) | undefined;
 			try {
 				// Lock the resolved file so symlinked aliases of auth.json share one lock (#11655).
-				release = await lockfile.lock(this.authPath, {
+				release = await getLockfile().lock(this.authPath, {
 					retries: 0,
 					stale: staleMs,
 					onCompromised,
@@ -142,8 +162,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 				const baseDelayMs = Math.min(10 * 2 ** retry, maxDelayMs / 2);
 				retry++;
 				const delayMs = Math.min(Math.round(baseDelayMs * (1 + Math.random())), remainingMs);
-				if (signal) await sleep(delayMs, undefined, { signal });
-				else await sleep(delayMs);
+				await sleepWithSignal(delayMs, signal);
 				continue;
 			}
 			if (signal?.aborted) {

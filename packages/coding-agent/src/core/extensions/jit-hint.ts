@@ -15,6 +15,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PIBOLT, piBoltJitSwitchCommand } from "../../pi-bolt.ts";
 import { canonicalizePath } from "../../utils/paths.ts";
 
@@ -80,10 +81,16 @@ export function extensionDisplayName(extensionPath: string): string {
 function stackFiles(stack: string): string[] {
 	const files: string[] = [];
 	for (const line of stack.split("\n")) {
-		const match = /^\s*at (?:.*? \()?(.+?):\d+:\d+\)?\s*$/.exec(line);
+		const match = /^\s*at (?:.*? \()?(.+?):\d+(?::\d+)?\)?\s*$/.exec(line);
 		if (!match) continue;
-		let file = match[1];
-		if (file.startsWith("file://")) file = decodeURIComponent(new URL(file).pathname);
+		let file = match[1]!;
+		if (file.startsWith("file://")) {
+			try {
+				file = fileURLToPath(file);
+			} catch {
+				continue;
+			}
+		}
 		if (!isAbsolute(file) || file.includes("/$bunfs/") || /^[A-Za-z]:[\\/]~BUN[\\/]/.test(file)) continue;
 		files.push(file);
 	}

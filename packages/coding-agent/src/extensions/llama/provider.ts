@@ -13,8 +13,8 @@ import {
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
 import { llamaCppClassifyApi } from "@earendil-works/pi-ai/api/llama-cpp-classify.lazy";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { typesafeSystemOneApi } from "@earendil-works/pi-ai/api/typesafe-system-one.lazy";
-import { stream, streamSimple } from "@earendil-works/pi-ai/compat";
 import {
 	LlamaClient,
 	type LlamaModelInfo,
@@ -32,6 +32,7 @@ import {
 
 export const LLAMA_PROVIDER_ID = "llama.cpp";
 export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:9931";
+const DEFAULT_LLAMA_INFERENCE_URL = `${DEFAULT_LLAMA_SERVER_URL}/v1`;
 function credentialServerUrl(credential: ApiKeyCredential | undefined): string | undefined {
 	const value = credential?.env?.LLAMA_BASE_URL;
 	return typeof value === "string" && value.trim() ? normalizeLlamaServerUrl(value) : undefined;
@@ -257,9 +258,18 @@ export interface LlamaProviderController {
 
 export function createLlamaProvider(): LlamaProviderController {
 	let models: readonly Model<"openai-completions">[] = [];
-	let classifiers: readonly ClassifierModel<LlamaClassifierApi>[] = [];
-	const fallbackClassifier = llamaCppClassifyApi();
-	const decisionClassifier = typesafeSystemOneApi();
+	let allModels: readonly (Model<"openai-completions"> | ClassifierModel<LlamaClassifierApi>)[] = [];
+	let chatApi: ReturnType<typeof openAICompletionsApi> | undefined;
+	let fallbackClassifier: ReturnType<typeof llamaCppClassifyApi> | undefined;
+	let decisionClassifier: ReturnType<typeof typesafeSystemOneApi> | undefined;
+
+	const updateModels = (
+		nextModels: readonly Model<"openai-completions">[],
+		nextClassifiers: readonly ClassifierModel<LlamaClassifierApi>[],
+	): void => {
+		models = nextModels;
+		allModels = nextClassifiers.length === 0 ? nextModels : [...nextModels, ...nextClassifiers];
+	};
 
 	const setCatalog = (
 		catalog: readonly LlamaModelInfo[],
@@ -267,14 +277,16 @@ export function createLlamaProvider(): LlamaProviderController {
 		options: { routerAutoload?: boolean } = {},
 	): void => {
 		const selectable = selectableEntries(catalog, options.routerAutoload === true);
-		models = selectable.filter((entry) => isChatModel(entry.model)).map((entry) => toPiModel(entry, serverUrl));
-		classifiers = selectable.map((entry) => toPiClassifierModel(entry, serverUrl));
+		updateModels(
+			selectable.filter((entry) => isChatModel(entry.model)).map((entry) => toPiModel(entry, serverUrl)),
+			selectable.map((entry) => toPiClassifierModel(entry, serverUrl)),
+		);
 	};
 
 	const provider: Provider<"openai-completions"> = {
 		id: LLAMA_PROVIDER_ID,
 		name: "llama.cpp",
-		baseUrl: llamaInferenceUrl(DEFAULT_LLAMA_SERVER_URL),
+		baseUrl: DEFAULT_LLAMA_INFERENCE_URL,
 		auth: {
 			apiKey: {
 				name: "llama.cpp server",
@@ -319,26 +331,23 @@ export function createLlamaProvider(): LlamaProviderController {
 			},
 		},
 		getModels: () => models,
-		getAllModels: () => [...models, ...classifiers],
+		getAllModels: () => allModels,
 		refreshModels: async (context: RefreshModelsContext): Promise<void> => {
-			const cachedContextWindows = new Map<string, number>();
-			const cachedThinking = new Map<string, LlamaThinking>();
+			let restored: Model<"openai-completions">[] | undefined;
+			let restoredClassifiers: ClassifierModel<LlamaClassifierApi>[] | undefined;
 			if (context.stored) {
 				const stored = context.stored.models.filter((model) => model.provider === LLAMA_PROVIDER_ID);
-				const restored = stored.filter(
+				restored = stored.filter(
 					(model): model is Model<"openai-completions"> =>
 						isModelType(model, "chat") && model.api === "openai-completions",
 				);
-				const restoredClassifiers = stored.filter(isLlamaClassifierModel);
-				for (const model of [...restored, ...restoredClassifiers]) {
-					cachedContextWindows.set(model.id, model.contextWindow);
-				}
-				for (const model of restored) cachedThinking.set(model.id, storedThinking(model));
+				restoredClassifiers = stored.filter(isLlamaClassifierModel);
+				const nextModels = restored;
+				const nextClassifiers = restoredClassifiers;
 				if (
 					!(await context.publish({
 						update: () => {
-							models = restored;
-							classifiers = restoredClassifiers;
+							updateModels(nextModels, nextClassifiers);
 						},
 					}))
 				) {
@@ -347,6 +356,19 @@ export function createLlamaProvider(): LlamaProviderController {
 			}
 
 			if (!context.allowNetwork || context.signal.aborted) return;
+			const cachedContextWindows = new Map<string, number>();
+			const cachedThinking = new Map<string, LlamaThinking>();
+			if (restored) {
+				for (const model of restored) {
+					cachedContextWindows.set(model.id, model.contextWindow);
+					cachedThinking.set(model.id, storedThinking(model));
+				}
+			}
+			if (restoredClassifiers) {
+				for (const model of restoredClassifiers) {
+					cachedContextWindows.set(model.id, model.contextWindow);
+				}
+			}
 			const credential = context.credential?.type === "api_key" ? context.credential : undefined;
 			// Refreshes get no AuthContext; Pi's default one, which resolve() reads, is process.env.
 			const serverUrl = configuredServerUrl(credential, process.env.LLAMA_BASE_URL);
@@ -381,19 +403,26 @@ export function createLlamaProvider(): LlamaProviderController {
 			await context.publish({
 				persist: { models: [...refreshed, ...refreshedClassifiers], checkedAt: Date.now() },
 				update: () => {
-					models = refreshed;
-					classifiers = refreshedClassifiers;
+					updateModels(refreshed, refreshedClassifiers);
 				},
 			});
 		},
-		stream: (model, context, options) => stream(model, context, options as ProviderStreamOptions | undefined),
-		streamSimple: (model, context, options) => streamSimple(model, context, options),
-		classify: (model, context, options) =>
-			(model.api === "typesafe-system-one" ? decisionClassifier : fallbackClassifier).classify(
-				model,
-				context,
-				options,
-			),
+		stream: (model, context, options) => {
+			chatApi ??= openAICompletionsApi();
+			return chatApi.stream(model, context, options as ProviderStreamOptions | undefined);
+		},
+		streamSimple: (model, context, options) => {
+			chatApi ??= openAICompletionsApi();
+			return chatApi.streamSimple(model, context, options);
+		},
+		classify: (model, context, options) => {
+			if (model.api === "typesafe-system-one") {
+				decisionClassifier ??= typesafeSystemOneApi();
+				return decisionClassifier.classify(model, context, options);
+			}
+			fallbackClassifier ??= llamaCppClassifyApi();
+			return fallbackClassifier.classify(model, context, options);
+		},
 	};
 
 	return { provider, setCatalog };

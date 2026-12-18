@@ -4,19 +4,23 @@ export const IMAGE_TYPE_SNIFF_BYTES = 4100;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 export function detectSupportedImageMimeType(buffer: Uint8Array): string | null {
-	if (startsWith(buffer, [0xff, 0xd8, 0xff])) {
+	if (buffer.length < 2) return null;
+	const b0 = buffer[0];
+	// Quick 1-byte magic check eliminates ~98% of text files before multi-byte comparisons.
+	if (b0 !== 0xff && b0 !== 0x89 && b0 !== 0x47 && b0 !== 0x52 && b0 !== 0x42) return null;
+	if (b0 === 0xff && startsWith(buffer, [0xff, 0xd8, 0xff])) {
 		return buffer[3] === 0xf7 ? null : "image/jpeg";
 	}
-	if (startsWith(buffer, PNG_SIGNATURE)) {
+	if (b0 === 0x89 && startsWith(buffer, PNG_SIGNATURE)) {
 		return isPng(buffer) && !isAnimatedPng(buffer) ? "image/png" : null;
 	}
-	if (startsWithAscii(buffer, 0, "GIF87a") || startsWithAscii(buffer, 0, "GIF89a")) {
+	if (b0 === 0x47 && (startsWithAscii(buffer, 0, "GIF87a") || startsWithAscii(buffer, 0, "GIF89a"))) {
 		return "image/gif";
 	}
-	if (startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "WEBP")) {
+	if (b0 === 0x52 && startsWithAscii(buffer, 0, "RIFF") && startsWithAscii(buffer, 8, "WEBP")) {
 		return "image/webp";
 	}
-	if (startsWithAscii(buffer, 0, "BM") && isBmp(buffer)) {
+	if (b0 === 0x42 && startsWithAscii(buffer, 0, "BM") && isBmp(buffer)) {
 		return "image/bmp";
 	}
 	return null;
@@ -25,7 +29,7 @@ export function detectSupportedImageMimeType(buffer: Uint8Array): string | null 
 export async function detectSupportedImageMimeTypeFromFile(filePath: string): Promise<string | null> {
 	const fileHandle = await open(filePath, "r");
 	try {
-		const buffer = Buffer.alloc(IMAGE_TYPE_SNIFF_BYTES);
+		const buffer = Buffer.allocUnsafe(IMAGE_TYPE_SNIFF_BYTES);
 		const { bytesRead } = await fileHandle.read(buffer, 0, IMAGE_TYPE_SNIFF_BYTES, 0);
 		return detectSupportedImageMimeType(buffer.subarray(0, bytesRead));
 	} finally {

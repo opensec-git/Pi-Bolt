@@ -57,6 +57,16 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 
 	while (pos < buffer.length) {
 		if (buffer[pos] !== ESC) {
+			const code = buffer.charCodeAt(pos);
+			if (code >= 0xd800 && code <= 0xdbff) {
+				if (pos + 1 >= buffer.length) break;
+				const next = buffer.charCodeAt(pos + 1);
+				if (next >= 0xdc00 && next <= 0xdfff) {
+					sequences.push(buffer.slice(pos, pos + 2));
+					pos += 2;
+					continue;
+				}
+			}
 			sequences.push(buffer[pos++]!);
 			continue;
 		}
@@ -249,6 +259,10 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			// terminator into Ctrl+G (the external editor shortcut). Other input,
 			// including Alt+] followed by text, must retain bounded recovery.
 			if (TERMINAL_REPLY_HEADER_PATTERN.test(this.buffer)) {
+				if (this.buffer.length > 65_536) {
+					this.buffer = "";
+					return;
+				}
 				this.timeout = setTimeout(() => {
 					this.timeout = null;
 					this.buffer = "";
@@ -321,7 +335,11 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	}
 
 	private emitDataSequence(sequence: string): void {
-		const rawCodepoint = sequence.length === 1 ? sequence.codePointAt(0) : undefined;
+		const rawCodepoint =
+			sequence.length === 1 ||
+			(sequence.length === 2 && sequence.charCodeAt(0) >= 0xd800 && sequence.charCodeAt(0) <= 0xdbff)
+				? sequence.codePointAt(0)
+				: undefined;
 		if (rawCodepoint !== undefined && rawCodepoint === this.pendingKittyPrintableCodepoint) {
 			this.pendingKittyPrintableCodepoint = undefined;
 			return;

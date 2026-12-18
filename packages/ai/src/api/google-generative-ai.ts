@@ -26,6 +26,7 @@ import { providerHeadersToRecord } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { reusableClient } from "../utils/sdk-client.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel } from "./google-shared.ts";
@@ -114,8 +115,12 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			let promptBlockError: string | undefined;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
+			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			for await (const chunk of googleStream) {
-				await options?.onProviderStreamEvent?.(chunk, model);
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(chunk, model);
+					if (pending) await pending;
+				}
 				receivedChunkCount++;
 				if (chunk.promptFeedback?.blockReason) {
 					promptBlockError ??= formatGooglePromptBlockError("Google", chunk.promptFeedback);
@@ -245,23 +250,14 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 				}
 
 				if (chunk.usageMetadata) {
-					output.usage = {
-						input:
-							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
-						output:
-							(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0),
-						cacheRead: chunk.usageMetadata.cachedContentTokenCount || 0,
-						cacheWrite: 0,
-						reasoning: chunk.usageMetadata.thoughtsTokenCount || 0,
-						totalTokens: chunk.usageMetadata.totalTokenCount || 0,
-						cost: {
-							input: 0,
-							output: 0,
-							cacheRead: 0,
-							cacheWrite: 0,
-							total: 0,
-						},
-					};
+					output.usage.input =
+						(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0);
+					output.usage.output =
+						(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0);
+					output.usage.cacheRead = chunk.usageMetadata.cachedContentTokenCount || 0;
+					output.usage.cacheWrite = 0;
+					output.usage.reasoning = chunk.usageMetadata.thoughtsTokenCount || 0;
+					output.usage.totalTokens = chunk.usageMetadata.totalTokenCount || 0;
 					calculateCost(model, output.usage);
 				}
 			}
@@ -378,7 +374,16 @@ function createClient(
 		httpOptions.headers = headers;
 	}
 
-	return new GoogleGenAI({ apiKey, httpOptions });
+	return reusableClient(
+		{
+			kind: apiKey === undefined ? "google-generative-ai-none" : "google-generative-ai",
+			apiKey: apiKey ?? "",
+			baseUrl: model.baseUrl,
+			headers,
+			fetch,
+		},
+		() => new GoogleGenAI({ apiKey, httpOptions }),
+	);
 }
 
 function buildParams(

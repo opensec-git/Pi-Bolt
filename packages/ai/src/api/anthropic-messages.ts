@@ -59,7 +59,8 @@ import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-r
 import { cacheRequestBody } from "../utils/request-body.ts";
 import { beginRequestCache, type Checkpoint, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { iterateSseMessages } from "../utils/sse.ts";
+import { reusableClient } from "../utils/sdk-client.ts";
+import { createSseDecoder, forEachSseEventFields } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -395,7 +396,10 @@ function threadFingerprint(
 		betas,
 		fallbacks,
 	]);
-	const crypto = typeof process === "undefined" ? undefined : process.getBuiltinModule?.("node:crypto");
+	const crypto =
+		typeof process !== "undefined" && typeof process.getBuiltinModule === "function"
+			? (process.getBuiltinModule("node:crypto") as typeof import("node:crypto") | undefined)
+			: undefined;
 	const normalize = (key: string, value: unknown) => {
 		// Tool inputs and schemas are application data. Preserve even keys named content or cache_control.
 		if (key === "input" || key === "input_schema") value = JSON.stringify(value);
@@ -411,9 +415,11 @@ function threadFingerprint(
 			// surrogates that UTF-8 alone would replace. Escape literal markers as well.
 			// Leave room for the surrounding message fields in the 512-character normalization cache.
 			if (value.length >= 2048 || (key === "text" && value.length >= textHashThreshold)) {
-				return value.isWellFormed()
-					? "\0h" + crypto.hash("sha256", value)
-					: "\0j" + crypto.hash("sha256", JSON.stringify(value));
+				if (value.isWellFormed()) {
+					return "\0h" + crypto.hash("sha256", value);
+				}
+				const serialized = JSON.stringify(value);
+				return "\0j" + crypto.hash("sha256", typeof serialized === "string" ? serialized : "");
 			}
 			if (value.startsWith("\0")) return "\0s" + value;
 		}
@@ -832,39 +838,127 @@ function firstEventWatchdog(model: Model<"anthropic-messages">, timeoutMs: numbe
 	};
 }
 
-async function* iterateAnthropicEvents(
+async function consumeAnthropicEvents(
 	response: Response,
-	signal?: AbortSignal,
-): AsyncGenerator<RawMessageStreamEvent> {
+	signal: AbortSignal | undefined,
+	onEvent: (event: RawMessageStreamEvent) => void | Promise<void>,
+): Promise<void> {
 	if (!response.body) {
 		throw new Error("Attempted to iterate over an Anthropic response with no body");
 	}
 
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const state = createSseDecoder({ captureRaw: false });
 	let sawMessageStart = false;
 	let sawMessageEnd = false;
+	let finished = false;
+	let cancellation: Promise<void> | undefined;
+	const cancel = (): Promise<void> | undefined => {
+		if (finished || cancellation) return cancellation;
+		cancellation = reader.cancel();
+		cancellation.catch(() => undefined);
+		return cancellation;
+	};
+	const onAbort = () => {
+		void cancel();
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 
-	for await (const sse of iterateSseMessages(response.body, { signal })) {
-		if (sse.event === "error") {
-			throw new Error(sse.data);
+	let pendingPromise: Promise<void> | undefined;
+	const deferredEventNames: Array<string | null> = [];
+	const deferredData: string[] = [];
+
+	const processFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
+		if (signal?.aborted) {
+			throw new Error("Request was aborted");
 		}
-
-		if (!ANTHROPIC_MESSAGE_EVENTS.has(sse.event ?? "")) {
-			continue;
+		if (sseEvent === "error") {
+			throw new Error(sseData);
 		}
-
+		if (!sseEvent || !ANTHROPIC_MESSAGE_EVENTS.has(sseEvent)) {
+			return undefined;
+		}
+		let event: RawMessageStreamEvent;
 		try {
-			const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
-			if (event.type === "message_start") {
-				sawMessageStart = true;
-			} else if (event.type === "message_stop") {
-				sawMessageEnd = true;
-			}
-			yield event;
+			event = parseJsonWithRepair<RawMessageStreamEvent>(sseData);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			throw new Error(
-				`Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`,
-			);
+			const raw = `event: ${sseEvent}\\ndata: ${sseData}`;
+			throw new Error(`Could not parse Anthropic SSE event ${sseEvent}: ${message}; data=${sseData}; raw=${raw}`);
+		}
+		if (event.type === "message_start") {
+			sawMessageStart = true;
+		} else if (event.type === "message_stop") {
+			sawMessageEnd = true;
+		}
+		const pending = onEvent(event);
+		if (pending !== undefined) {
+			pendingPromise = pending;
+		}
+		return undefined;
+	};
+
+	const handleFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
+		if (pendingPromise !== undefined) {
+			deferredEventNames.push(sseEvent);
+			deferredData.push(sseData);
+			return undefined;
+		}
+		return processFields(sseEvent, sseData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredData.length === 0) break;
+				const names = deferredEventNames.splice(0, deferredEventNames.length);
+				const data = deferredData.splice(0, deferredData.length);
+				for (let i = 0; i < data.length; i++) {
+					if (signal?.aborted) throw new Error("Request was aborted");
+					processFields(names[i]!, data[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+				}
+			}
+		} finally {
+			deferredEventNames.length = 0;
+			deferredData.length = 0;
+		}
+	};
+
+	try {
+		while (true) {
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			const { done, value } = await reader.read();
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			if (done) {
+				finished = true;
+				break;
+			}
+			forEachSseEventFields(state, decoder.decode(value, { stream: true }), false, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+		if (!signal?.aborted) {
+			forEachSseEventFields(state, decoder.decode(), true, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			await cancel();
+		} finally {
+			reader.releaseLock();
 		}
 	}
 
@@ -917,6 +1011,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			// turned them off was accepted with; `prepareThreadRequest()` just sends no `thread`.
 			const threadSessionId = compat.supportsMessageThreads ? cacheSessionId : undefined;
 
+			let sessionAffinityHeaders: Record<string, string> | undefined;
 			if (options?.client) {
 				client = options.client;
 				isOAuth = false;
@@ -946,6 +1041,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				);
 				client = created.client;
 				isOAuth = created.isOAuthToken;
+				sessionAffinityHeaders = created.sessionAffinityHeaders;
 			}
 			const requestSignal = combineAbortSignals([options?.signal, firstEvent.signal]);
 			releaseRequestSignal = requestSignal.cleanup;
@@ -953,6 +1049,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const requestOptions = {
 				...(requestSignal.signal ? { signal: requestSignal.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+				...(sessionAffinityHeaders ? { headers: sessionAffinityHeaders } : {}),
 				maxRetries: 0,
 			};
 			cache = beginRequestCache("anthropic-messages", options, [
@@ -996,7 +1093,36 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							prepared && (prepared.prefix?.copy() ?? threadFingerprint(model, body, reuseThreadContent));
 						fingerprint?.append(body.messages.slice());
 						sentMessages = body.messages;
-						const response = await client.beta.messages.create(body, requestOptions).asResponse();
+						let response: Response;
+						if (
+							!options?.client &&
+							body.stream === true &&
+							!(body as { output_format?: unknown }).output_format &&
+							typeof client.post === "function"
+						) {
+							// Bypass beta.messages.create()'s O(messages) stainlessHelperHeader symbol walk (Pi never attaches MCP SDK symbols).
+							const { betas, user_profile_id, workspace_id, ...postBody } = body as ThreadedParams & {
+								user_profile_id?: string | null;
+								workspace_id?: string | null;
+							};
+							const betaHeaders: Record<string, string> = sessionAffinityHeaders
+								? { ...sessionAffinityHeaders }
+								: {};
+							if (betas?.toString() != null) betaHeaders["anthropic-beta"] = betas.toString();
+							if (user_profile_id != null) betaHeaders["anthropic-user-profile-id"] = user_profile_id;
+							if (workspace_id != null) betaHeaders["anthropic-workspace-id"] = workspace_id;
+							response = await client
+								.post("/v1/messages?beta=true", {
+									body: postBody,
+									timeout: requestOptions.timeout ?? 600000,
+									...requestOptions,
+									headers: betaHeaders,
+									stream: true,
+								})
+								.asResponse();
+						} else {
+							response = await client.beta.messages.create(body, requestOptions).asResponse();
+						}
 						return {
 							response,
 							thread: prepared && fingerprint ? { sessionId: prepared.sessionId, fingerprint } : undefined,
@@ -1019,20 +1145,24 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				? await sendThreadRequest(prepared, params, send, output, options?.signal)
 				: await send(params);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) {
+				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			}
 			stream.push({ type: "start", partial: output });
 
 			// Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.
-			const openBlocks = new Map<number, { contentIndex: number; arguments?: ToolCallArgumentsStream }>();
-			const openBlock = (anthropicIndex: number) => {
-				const open = openBlocks.get(anthropicIndex);
-				return open === undefined ? undefined : { ...open, block: output.content[open.contentIndex]! };
-			};
+			const openBlocks = new Map<
+				number,
+				{
+					contentIndex: number;
+					block: AssistantMessage["content"][number];
+					arguments?: ToolCallArgumentsStream;
+				}
+			>();
 
-			firstEvent.start();
-			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
-				firstEvent.stop();
-				await options?.onProviderStreamEvent?.(event, model);
+			const onProviderStreamEvent = options?.onProviderStreamEvent;
+			let sawFirstEvent = false;
+			const handleAnthropicEvent = (event: RawMessageStreamEvent): void => {
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
 					const transformations = event.message.input_transformations;
@@ -1063,46 +1193,54 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						if (output.content.length > 0) {
 							throw new Error("Anthropic performed an unsupported mid-output model fallback");
 						}
-						continue;
+						return;
 					}
 					if (event.content_block.type === "text") {
-						output.content.push({ type: "text", text: event.content_block.text ?? "" });
-						openBlocks.set(event.index, { contentIndex: output.content.length - 1 });
+						const block: AssistantMessage["content"][number] = {
+							type: "text",
+							text: event.content_block.text ?? "",
+						};
+						output.content.push(block);
+						openBlocks.set(event.index, { contentIndex: output.content.length - 1, block });
 						stream.push({ type: "text_start", contentIndex: output.content.length - 1, partial: output });
 					} else if (event.content_block.type === "thinking") {
-						output.content.push({
+						const block: AssistantMessage["content"][number] = {
 							type: "thinking",
 							thinking: event.content_block.thinking ?? "",
 							thinkingSignature: event.content_block.signature ?? "",
-						});
-						openBlocks.set(event.index, { contentIndex: output.content.length - 1 });
+						};
+						output.content.push(block);
+						openBlocks.set(event.index, { contentIndex: output.content.length - 1, block });
 						stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
 					} else if (event.content_block.type === "redacted_thinking") {
-						output.content.push({
+						const block: AssistantMessage["content"][number] = {
 							type: "thinking",
 							thinking: "[Reasoning redacted]",
 							thinkingSignature: event.content_block.data,
 							redacted: true,
-						});
-						openBlocks.set(event.index, { contentIndex: output.content.length - 1 });
+						};
+						output.content.push(block);
+						openBlocks.set(event.index, { contentIndex: output.content.length - 1, block });
 						stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
 					} else if (event.content_block.type === "tool_use") {
-						output.content.push({
+						const block: AssistantMessage["content"][number] = {
 							type: "toolCall",
 							id: event.content_block.id,
 							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, currentTools)
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
-						});
+						};
+						output.content.push(block);
 						openBlocks.set(event.index, {
 							contentIndex: output.content.length - 1,
+							block,
 							arguments: new ToolCallArgumentsStream(stream),
 						});
 						stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
 					}
 				} else if (event.type === "content_block_delta") {
-					const open = openBlock(event.index);
+					const open = openBlocks.get(event.index);
 					if (event.delta.type === "text_delta") {
 						if (open?.block.type === "text") {
 							open.block.text += event.delta.text;
@@ -1140,7 +1278,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						}
 					}
 				} else if (event.type === "content_block_stop") {
-					const open = openBlock(event.index);
+					const open = openBlocks.get(event.index);
 					openBlocks.delete(event.index);
 					if (open) {
 						const { block, contentIndex: index } = open;
@@ -1159,7 +1297,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall" && open.arguments !== undefined) {
-							Object.assign(block, open.arguments.finish());
+							const finished = open.arguments.finish();
+							block.arguments = finished.arguments;
+							if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,
@@ -1221,7 +1361,22 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						);
 					}
 				}
-			}
+			};
+
+			firstEvent.start();
+			const yieldForIterator = !stream.hasDirectConsumer();
+			await consumeAnthropicEvents(response, options?.signal, (event) => {
+				if (!sawFirstEvent) {
+					sawFirstEvent = true;
+					firstEvent.stop();
+				}
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(event, model);
+					if (pending) return pending.then(() => handleAnthropicEvent(event));
+				}
+				handleAnthropicEvent(event);
+				if (yieldForIterator && !stream.hasDirectConsumer()) return Promise.resolve();
+			});
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -1396,59 +1551,87 @@ function createClient(
 	sessionId?: string,
 	federation?: AnthropicFederationConfig,
 	identity?: ClientIdentity,
-): { client: Anthropic; isOAuthToken: boolean } {
+): { client: Anthropic; isOAuthToken: boolean; sessionAffinityHeaders?: Record<string, string> } {
 	// Copilot: Bearer auth.
 	if (model.provider === "github-copilot") {
-		const client = new PiAnthropic({
-			apiKey: null,
-			authToken: apiKey ?? null,
-			baseURL: model.baseUrl,
-			dangerouslyAllowBrowser: true,
-			fetch,
-			defaultHeaders: mergeHeaders(
-				getIdentityHeaders(model, identity),
-				{
-					accept: "application/json",
-					"anthropic-dangerous-direct-browser-access": "true",
-				},
-				model.headers,
-				dynamicHeaders,
-				optionsHeaders,
-			),
-		});
+		const defaultHeaders = mergeHeaders(
+			getIdentityHeaders(model, identity),
+			{
+				accept: "application/json",
+				"anthropic-dangerous-direct-browser-access": "true",
+			},
+			model.headers,
+			dynamicHeaders,
+			optionsHeaders,
+		);
+		const client = reusableClient(
+			{
+				kind: apiKey === undefined ? "anthropic-copilot-none" : "anthropic-copilot",
+				apiKey: apiKey ?? "",
+				baseUrl: model.baseUrl,
+				headers: defaultHeaders,
+				fetch,
+			},
+			() =>
+				new PiAnthropic({
+					apiKey: null,
+					authToken: apiKey ?? null,
+					baseURL: model.baseUrl,
+					dangerouslyAllowBrowser: true,
+					fetch,
+					defaultHeaders,
+				}),
+		);
 
 		return { client, isOAuthToken: false };
 	}
 
 	// OAuth: Bearer auth, Claude Code identity headers instead of the client identity.
 	if (apiKey && isOAuthToken(apiKey)) {
-		const client = new PiAnthropic({
-			apiKey: null,
-			authToken: apiKey,
-			baseURL: model.baseUrl,
-			dangerouslyAllowBrowser: true,
-			fetch,
-			defaultHeaders: mergeHeaders(
-				{
-					accept: "application/json",
-					"anthropic-dangerous-direct-browser-access": "true",
-					"user-agent": `claude-cli/${claudeCodeVersion}`,
-					"x-app": "cli",
-				},
-				model.headers,
-				optionsHeaders,
-			),
-		});
+		const defaultHeaders = mergeHeaders(
+			{
+				accept: "application/json",
+				"anthropic-dangerous-direct-browser-access": "true",
+				"user-agent": `claude-cli/${claudeCodeVersion}`,
+				"x-app": "cli",
+			},
+			model.headers,
+			optionsHeaders,
+		);
+		const client = reusableClient(
+			{
+				kind: "anthropic-oauth",
+				apiKey,
+				baseUrl: model.baseUrl,
+				headers: defaultHeaders,
+				fetch,
+			},
+			() =>
+				new PiAnthropic({
+					apiKey: null,
+					authToken: apiKey,
+					baseURL: model.baseUrl,
+					dangerouslyAllowBrowser: true,
+					fetch,
+					defaultHeaders,
+				}),
+		);
 
 		return { client, isOAuthToken: true };
 	}
 
 	// API key, header-owned auth, or workload identity federation.
+	// Keep session affinity headers off defaultHeaders so reusableClient shares one client across concurrent sessions.
 	const compat = getAnthropicCompat(model);
-	const sessionAffinityHeaders: ProviderHeaders = {};
+	let sessionAffinityHeaders: Record<string, string> | undefined;
 	if (sessionId && compat.sendSessionAffinityHeaders) {
 		const header = compat.sessionAffinityFormat === "openrouter" ? "x-session-id" : "x-session-affinity";
-		sessionAffinityHeaders[header] = sessionId;
+		const overridden =
+			(model.headers !== undefined && Object.keys(model.headers).some((k) => k.toLowerCase() === header)) ||
+			(optionsHeaders !== undefined && Object.keys(optionsHeaders).some((k) => k.toLowerCase() === header));
+		if (!overridden) {
+			sessionAffinityHeaders = { [header]: sessionId };
+		}
 	}
 	const defaultHeaders = mergeHeaders(
 		getIdentityHeaders(model, identity),
@@ -1456,7 +1639,6 @@ function createClient(
 			accept: "application/json",
 			"anthropic-dangerous-direct-browser-access": "true",
 		},
-		sessionAffinityHeaders,
 		model.headers,
 		optionsHeaders,
 	);
@@ -1473,19 +1655,33 @@ function createClient(
 			});
 			federationClient = { key, fetch, client };
 		}
-		return { client: federationClient.client.withOptions({ defaultHeaders }), isOAuthToken: false };
+		return {
+			client: federationClient.client.withOptions({ defaultHeaders }),
+			isOAuthToken: false,
+			sessionAffinityHeaders,
+		};
 	}
 
-	const client = new PiAnthropic({
-		apiKey: apiKey ?? null,
-		authToken: null,
-		baseURL: model.baseUrl,
-		dangerouslyAllowBrowser: true,
-		fetch,
-		defaultHeaders,
-	});
+	const client = reusableClient(
+		{
+			kind: apiKey === undefined ? "anthropic-apikey-none" : "anthropic-apikey",
+			apiKey: apiKey ?? "",
+			baseUrl: model.baseUrl,
+			headers: defaultHeaders,
+			fetch,
+		},
+		() =>
+			new PiAnthropic({
+				apiKey: apiKey ?? null,
+				authToken: null,
+				baseURL: model.baseUrl,
+				dangerouslyAllowBrowser: true,
+				fetch,
+				defaultHeaders,
+			}),
+	);
 
-	return { client, isOAuthToken: false };
+	return { client, isOAuthToken: false, sessionAffinityHeaders };
 }
 
 interface BetaFeatureFlags {
@@ -2192,12 +2388,17 @@ function convertTools(
 			...(schema.$defs === undefined ? {} : { $defs: schema.$defs }),
 			...(schema.definitions === undefined ? {} : { definitions: schema.definitions }),
 		};
-		const inputSchema =
+		const inputSchema: BetaTool["input_schema"] =
 			strict === true
-				? {
-						...(parameters as Record<string, unknown>),
-						...legacyInputSchema,
-					}
+				? (() => {
+						const merged: Record<string, unknown> = {};
+						const params = parameters as Record<string, unknown>;
+						for (const key of Object.keys(params)) merged[key] = params[key];
+						for (const key of Object.keys(legacyInputSchema)) {
+							merged[key] = (legacyInputSchema as Record<string, unknown>)[key];
+						}
+						return merged as BetaTool["input_schema"];
+					})()
 				: legacyInputSchema;
 
 		return {

@@ -305,21 +305,23 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		// above the viewport. Those lines are indexed again on this frame and rebuilt on the next (decoratedFrom), so a
 		// stripped image is drawn again once the overlay closes.
 		const imageMargin = this.hasOverlayEntries ? getMaxKittyImageRows() : 0;
-		const unchanged = Math.max(0, Math.min(rebuildFrom, source.length - height - imageMargin, shownLength - height));
+		const unchanged = this.hasOverlayEntries
+			? Math.max(0, Math.min(rebuildFrom, source.length - height - imageMargin, shownLength - height))
+			: Math.max(0, Math.min(rebuildFrom, shownLength));
 		// Preserve just the old suffix for the diff. A full rebuild swaps arrays so the old frame
 		// stays readable without copying it. The mutable array returned by a component is never ours.
 		const shownRawTail = rebuildFrom > 0 ? shownRaw.slice(unchanged) : undefined;
 		let raw = shownRawTail ? shownRaw : new Array<string>(source.length);
 		raw.length = source.length;
-		const single = [""];
 		const defaultResolver = this.resolveFakeCursors === super.resolveFakeCursors;
+		const single = defaultResolver ? undefined : this.singleLine;
 		for (let i = shownRawTail ? rebuildFrom : 0; i < source.length; i++) {
 			let line = source[i]!;
 			if (line.startsWith("\x1b]133;")) line = line.replace(OSC133_ZONE_PREFIX, "");
 			if (defaultResolver) raw[i] = this.resolveFakeCursor(line);
 			else {
-				single[0] = line;
-				raw[i] = this.resolveFakeCursors(single)[0]!;
+				single![0] = line;
+				raw[i] = this.resolveFakeCursors(single!)[0]!;
 			}
 		}
 		if (this.hasOverlayEntries) {
@@ -346,10 +348,20 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			previousImages,
 		);
 		const frameLength = raw.length;
+		const standardResets = this.applyLineResets === super.applyLineResets;
+		let writtenCache: Map<number, string> | undefined;
 		const frame: FrameRows = {
 			length: frameLength,
 			images: this.images,
-			written: (row) => this.writtenLine(raw[row]!),
+			written: (row) => {
+				let line = writtenCache?.get(row);
+				if (line === undefined) {
+					line = this.writtenLine(raw[row]!);
+					writtenCache ??= new Map();
+					writtenCache.set(row, line);
+				}
+				return line;
+			},
 		};
 		const shownSource = (row: number): string =>
 			restoredLines !== undefined
@@ -468,7 +480,10 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			if (restoredLines !== undefined) return restoredLines[i] === frame.written(i);
 			const before = shownSource(i);
 			const after = raw[i]!;
-			return before === after || this.writtenLine(before) === this.writtenLine(after);
+			return (
+				before === after ||
+				this.writtenLine(before) === (standardResets ? frame.written(i) : this.writtenLine(after))
+			);
 		};
 		const appendedLines = frameLength > shownLength;
 		let firstChanged = Math.min(unchanged, shownLength);
@@ -601,7 +616,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		for (let i = firstChanged; i <= renderEnd; i++) {
 			if (i > firstChanged) output.append("\r\n");
 			const line = frame.written(i);
-			const isImage = isImageLine(line);
+			const isImage = standardResets ? raw[i]!.includes("\x1b") && isImageLine(raw[i]!) : isImageLine(line);
 			const imageReservedRows = isImage ? this.getKittyImageReservedRows(frame, i, renderEnd) : 1;
 			if (imageReservedRows > 1) {
 				// Pre-clearing may scroll the screen when the image is appended at the bottom, like any appended line.

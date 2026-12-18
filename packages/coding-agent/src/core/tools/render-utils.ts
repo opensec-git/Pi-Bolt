@@ -84,15 +84,68 @@ export function formatReadLineRange(offset: unknown, limit: unknown): string {
 }
 
 export function replaceTabs(text: string): string {
-	return text.replace(/\t/g, "   ");
+	return text.includes("\t") ? text.replace(/\t/g, "   ") : text;
 }
 
 export function normalizeDisplayText(text: string): string {
-	return text.replace(/\r/g, "");
+	return text.includes("\r") ? text.replace(/\r/g, "") : text;
 }
 
 function cleanToolText(block: { text?: string }): string {
 	return normalizeDisplayText(sanitizeBinaryOutput(stripAnsi(block.text || "")));
+}
+
+/**
+ * Fast path for collapsed single-text-block tool results (grep/find/ls): when only the first `maxLines` lines
+ * will be shown, sanitizes only the visible prefix and counts hidden lines directly in the raw text.
+ */
+export function getTrimmedTextPreviewParts(
+	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }> } | undefined,
+	showImages: boolean,
+	maxLines?: number,
+): { visibleText: string; hiddenLines: number } {
+	if (!result) return { visibleText: "", hiddenLines: 0 };
+	if (maxLines !== undefined && result.content.length === 1 && result.content[0]?.type === "text") {
+		const raw = result.content[0].text || "";
+		if (!raw) return { visibleText: "", hiddenLines: 0 };
+		// Find first and last non-whitespace byte of raw text (safe when no ANSI codes around edges).
+		if (!raw.includes("\x1b")) {
+			const trimmed = raw.trim();
+			if (!trimmed) return { visibleText: "", hiddenLines: 0 };
+			let pos = 0;
+			let lines = 0;
+			let nl = -1;
+			while (lines < maxLines) {
+				nl = trimmed.indexOf("\n", pos);
+				if (nl === -1) break;
+				lines++;
+				pos = nl + 1;
+			}
+			if (nl === -1) {
+				return { visibleText: normalizeDisplayText(sanitizeBinaryOutput(trimmed)), hiddenLines: 0 };
+			}
+			const visibleRaw = trimmed.slice(0, nl);
+			let hidden = 1;
+			for (let i = trimmed.indexOf("\n", pos); i !== -1; i = trimmed.indexOf("\n", i + 1)) hidden++;
+			return { visibleText: normalizeDisplayText(sanitizeBinaryOutput(visibleRaw)), hiddenLines: hidden };
+		}
+	}
+	const output = getTextOutput(result, showImages).trim();
+	if (!output) return { visibleText: "", hiddenLines: 0 };
+	if (maxLines === undefined) return { visibleText: output, hiddenLines: 0 };
+	let pos = 0;
+	let lines = 0;
+	let nl = -1;
+	while (lines < maxLines) {
+		nl = output.indexOf("\n", pos);
+		if (nl === -1) break;
+		lines++;
+		pos = nl + 1;
+	}
+	if (nl === -1) return { visibleText: output, hiddenLines: 0 };
+	let hidden = 1;
+	for (let i = output.indexOf("\n", pos); i !== -1; i = output.indexOf("\n", i + 1)) hidden++;
+	return { visibleText: output.slice(0, nl), hiddenLines: hidden };
 }
 
 export function getTextOutput(
@@ -208,6 +261,7 @@ export function toolTimerText(context: ToolRenderContext<ToolTimerState>, isPart
 	const state = context.state;
 	if (state.startedAt !== undefined && state.endedAt === undefined && isPartial && !state.interval) {
 		state.interval = setInterval(() => context.invalidate(), 1000);
+		state.interval.unref?.();
 	}
 	if (!isPartial || context.isError) {
 		state.endedAt ??= Date.now();

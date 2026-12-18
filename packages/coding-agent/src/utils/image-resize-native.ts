@@ -17,10 +17,12 @@ interface NativeImagePipeline {
 
 export type NativeImageConstructor = new (input: Uint8Array, options: { autoOrient: boolean }) => NativeImagePipeline;
 
+declare const Bun: { Image?: unknown } | undefined;
+
 /** `Bun.Image` when the runtime has it (Bun, including Pi-Bolt's runtime), else undefined (Node). */
 export function getNativeImage(): NativeImageConstructor | undefined {
-	const image = (globalThis as { Bun?: { Image?: unknown } }).Bun?.Image;
-	return typeof image === "function" ? (image as NativeImageConstructor) : undefined;
+	if (typeof Bun === "undefined" || typeof Bun.Image !== "function") return undefined;
+	return Bun.Image as NativeImageConstructor;
 }
 
 /**

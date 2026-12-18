@@ -82,7 +82,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 	context: TranscriptContext,
 	options?: GoogleInteractionsOptions,
 ): AssistantMessageEventStream => {
-	const eventStream = new AssistantMessageEventStream();
+	const eventStream = new AssistantMessageEventStream(options);
 
 	void (async () => {
 		const output: AssistantMessage = {
@@ -166,9 +166,13 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
 
 			eventStream.push({ type: "start", partial: output });
-			const converter = new StepConverter(model, output, (event) => eventStream.push(event));
+			const converter = new StepConverter(model, output, eventStream);
+			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			for await (const event of readSseEvents(response.body)) {
-				await options?.onProviderStreamEvent?.(event, model);
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(event, model);
+					if (pending) await pending;
+				}
 				converter.handle(event);
 				if (converter.status !== undefined) break;
 			}
@@ -323,19 +327,19 @@ class StepConverter {
 	status: string | undefined;
 	private readonly model: Model<"google-interactions">;
 	private readonly output: AssistantMessage;
-	private readonly emit: (event: AssistantMessageEvent) => void;
+	private readonly stream: AssistantMessageEventStream;
 	/** Content index of each open step, keyed by the step index on the wire. */
 	private readonly blocks = new Map<number, number>();
 	private readonly toolArguments = new Map<number, ToolCallArgumentsStream>();
 
-	constructor(
-		model: Model<"google-interactions">,
-		output: AssistantMessage,
-		emit: (event: AssistantMessageEvent) => void,
-	) {
+	constructor(model: Model<"google-interactions">, output: AssistantMessage, stream: AssistantMessageEventStream) {
 		this.model = model;
 		this.output = output;
-		this.emit = emit;
+		this.stream = stream;
+	}
+
+	private emit(event: AssistantMessageEvent): void {
+		this.stream.push(event);
 	}
 
 	handle(event: SseEvent): void {
@@ -374,7 +378,7 @@ class StepConverter {
 		} else if (step.type === "function_call") {
 			content.push({ type: "toolCall", id: step.id, name: step.name, arguments: {} });
 			this.blocks.set(index, content.length - 1);
-			this.toolArguments.set(index, new ToolCallArgumentsStream());
+			this.toolArguments.set(index, new ToolCallArgumentsStream(this.stream));
 			this.emit({ type: "toolcall_start", contentIndex: content.length - 1, partial: this.output });
 		}
 		// Server-side tool steps (code execution, URL context, search) are not sent and not shown yet.
@@ -397,7 +401,7 @@ class StepConverter {
 		} else if (delta.type === "arguments_delta" && block.type === "toolCall") {
 			const args = this.toolArguments.get(index);
 			if (!args || !delta.arguments) return;
-			block.arguments = args.append(delta.arguments);
+			args.appendTo(block, delta.arguments);
 			this.emit({ type: "toolcall_delta", contentIndex, delta: delta.arguments, partial: this.output });
 		}
 	}
@@ -414,7 +418,9 @@ class StepConverter {
 		} else if (block.type === "toolCall") {
 			const args = this.toolArguments.get(index);
 			this.toolArguments.delete(index);
-			Object.assign(block, parseToolCallArguments(args?.text));
+			const finished = args ? args.finish() : parseToolCallArguments(undefined);
+			block.arguments = finished.arguments;
+			if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
 	}
@@ -422,15 +428,12 @@ class StepConverter {
 	private setUsage(usage: Interactions.Usage): void {
 		const cached = usage.total_cached_tokens ?? 0;
 		const thought = usage.total_thought_tokens ?? 0;
-		this.output.usage = {
-			input: (usage.total_input_tokens ?? 0) - cached,
-			output: (usage.total_output_tokens ?? 0) + thought,
-			cacheRead: cached,
-			cacheWrite: 0,
-			reasoning: thought,
-			totalTokens: usage.total_tokens ?? 0,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		};
+		this.output.usage.input = (usage.total_input_tokens ?? 0) - cached;
+		this.output.usage.output = (usage.total_output_tokens ?? 0) + thought;
+		this.output.usage.cacheRead = cached;
+		this.output.usage.cacheWrite = 0;
+		this.output.usage.reasoning = thought;
+		this.output.usage.totalTokens = usage.total_tokens ?? 0;
 		calculateCost(this.model, this.output.usage);
 	}
 }
@@ -450,7 +453,7 @@ function mapStatus(status: string): Extract<StopReason, "stop" | "toolUse" | "le
 
 async function* readSseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
 	const reader = body.getReader();
-	const sse = new SseDecoder();
+	const sse = new SseDecoder({ captureRaw: false });
 	try {
 		while (true) {
 			const { done, value } = await reader.read();

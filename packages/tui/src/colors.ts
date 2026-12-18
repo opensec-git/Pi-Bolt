@@ -142,15 +142,34 @@ export function parseColor(value: string | number): Color {
 	return remember(parsedColors, value, parseColorString(value));
 }
 
+function hexDigit(code: number): number {
+	if (code >= 48 && code <= 57) return code - 48;
+	if (code >= 65 && code <= 70) return code - 55;
+	if (code >= 97 && code <= 102) return code - 87;
+	return -1;
+}
+
 function parseColorString(value: string): Color {
-	const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(value);
-	if (hex) {
-		const digits = hex[1].length === 3 ? [...hex[1]].map((digit) => digit + digit).join("") : hex[1];
-		return rgbColor(
-			Number.parseInt(digits.slice(0, 2), 16),
-			Number.parseInt(digits.slice(2, 4), 16),
-			Number.parseInt(digits.slice(4, 6), 16),
-		);
+	if (value.charCodeAt(0) === 35) {
+		const len = value.length;
+		if (len === 7) {
+			const r1 = hexDigit(value.charCodeAt(1));
+			const r2 = hexDigit(value.charCodeAt(2));
+			const g1 = hexDigit(value.charCodeAt(3));
+			const g2 = hexDigit(value.charCodeAt(4));
+			const b1 = hexDigit(value.charCodeAt(5));
+			const b2 = hexDigit(value.charCodeAt(6));
+			if ((r1 | r2 | g1 | g2 | b1 | b2) >= 0) {
+				return rgbColor((r1 << 4) | r2, (g1 << 4) | g2, (b1 << 4) | b2);
+			}
+		} else if (len === 4) {
+			const r = hexDigit(value.charCodeAt(1));
+			const g = hexDigit(value.charCodeAt(2));
+			const b = hexDigit(value.charCodeAt(3));
+			if ((r | g | b) >= 0) {
+				return rgbColor((r << 4) | r, (g << 4) | g, (b << 4) | b);
+			}
+		}
 	}
 
 	const oklch = OKLCH_PATTERN.exec(value);

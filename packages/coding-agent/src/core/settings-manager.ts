@@ -1,12 +1,12 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { PIBOLT } from "../pi-bolt.ts";
 import { waitForLockRetry } from "../utils/lock-retry.ts";
+import { getLockfile } from "../utils/lockfile.ts";
 import { getFileRevision, normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import type { CompactionSettings as ResolvedCompactionSettings } from "./compaction/compaction.ts";
@@ -222,6 +222,8 @@ type SettingsFileRead = { path: string; revision: string; content: string };
 // Consecutive managers at startup share the last file read in each scope. A live manager
 // also keeps its own reads so switching between projects does not force it to take the lock.
 const lastSettingsFileRead: Partial<Record<SettingsScope, SettingsFileRead>> = {};
+const MAX_PARSED_SETTINGS_CACHE = 32;
+const parsedSettingsCache = new Map<string, { revision: string; settings: Settings }>();
 
 export class FileSettingsStorage implements SettingsStorage {
 	private globalSettingsPath: string;
@@ -235,6 +237,15 @@ export class FileSettingsStorage implements SettingsStorage {
 		this.projectSettingsPath = join(resolvedCwd, CONFIG_DIR_NAME, "settings.json");
 	}
 
+	getPath(scope: SettingsScope): string {
+		return scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
+	}
+
+	getRevision(scope: SettingsScope): string | undefined {
+		const path = this.getPath(scope);
+		return getFileRevision(path);
+	}
+
 	private acquireLockSyncWithRetry(path: string): () => void {
 		const maxAttempts = 10;
 		const delayMs = 20;
@@ -242,7 +253,7 @@ export class FileSettingsStorage implements SettingsStorage {
 
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 			try {
-				return lockfile.lockSync(path, { realpath: false });
+				return getLockfile().lockSync(path, { realpath: false });
 			} catch (error) {
 				const code =
 					typeof error === "object" && error !== null && "code" in error
@@ -261,18 +272,13 @@ export class FileSettingsStorage implements SettingsStorage {
 
 	read(scope: SettingsScope): string | undefined {
 		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
-		const revision = getFileRevision(path);
-		if (revision === undefined) {
+		const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+		if (!stats) {
 			delete this.reads[scope];
 			if (lastSettingsFileRead[scope]?.path === path) delete lastSettingsFileRead[scope];
-			// A failed stat is not necessarily an absent file (for example, EACCES or a symlink loop).
-			try {
-				return readFileSync(path, "utf-8");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-				throw error;
-			}
+			return undefined;
 		}
+		const revision = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
 		const local = this.reads[scope];
 		if (local?.revision === revision) return local.content;
 		const shared = lastSettingsFileRead[scope];
@@ -479,6 +485,9 @@ export class SettingsManager {
 	private writeQueue: Promise<void> = Promise.resolve();
 	private errors: SettingsError[];
 	private settingsPaths: SettingsPaths;
+	private lastLoadedRevisionsValid = false;
+	private lastLoadedGlobalRev: string | undefined;
+	private lastLoadedProjectRev: string | undefined;
 
 	private constructor(
 		storage: SettingsStorage,
@@ -499,6 +508,11 @@ export class SettingsManager {
 		this.errors = [...initialErrors];
 		this.settingsPaths = settingsPaths;
 		this.settings = this.mergeSettings();
+		if (storage instanceof FileSettingsStorage && !globalLoadError && !projectLoadError) {
+			this.lastLoadedGlobalRev = storage.getRevision("global");
+			this.lastLoadedProjectRev = projectTrusted ? storage.getRevision("project") : undefined;
+			this.lastLoadedRevisionsValid = true;
+		}
 	}
 
 	/** Create a SettingsManager that loads from files */
@@ -568,6 +582,25 @@ export class SettingsManager {
 			return {};
 		}
 
+		let fileRevision: string | undefined;
+		let parsedCacheKey: string | undefined;
+		if (storage instanceof FileSettingsStorage) {
+			const filePath = storage.getPath(scope);
+			fileRevision = storage.getRevision(scope);
+			if (fileRevision === undefined) {
+				// Fast path for missing settings.json; verify via storage.read() only if stat failed with non-ENOENT.
+				const stats = statSync(filePath, { throwIfNoEntry: false });
+				if (!stats) return {};
+			} else {
+				const baseDir = getPackageBaseDir(scope, settingsPaths);
+				parsedCacheKey = `${scope}\u0000${filePath}\u0000${baseDir}\u0000${PIBOLT !== undefined ? "1" : "0"}`;
+				const cached = parsedSettingsCache.get(parsedCacheKey);
+				if (cached && cached.revision === fileRevision) {
+					return structuredClone(cached.settings);
+				}
+			}
+		}
+
 		let content: string | undefined;
 		if (storage.read) {
 			content = storage.read(scope);
@@ -599,7 +632,20 @@ export class SettingsManager {
 				}
 			}
 		}
-		return SettingsManager.migrateSettings(settings);
+		const result = SettingsManager.migrateSettings(settings);
+		if (
+			parsedCacheKey !== undefined &&
+			fileRevision !== undefined &&
+			storage instanceof FileSettingsStorage &&
+			storage.getRevision(scope) === fileRevision
+		) {
+			if (parsedSettingsCache.size >= MAX_PARSED_SETTINGS_CACHE) {
+				const oldest = parsedSettingsCache.keys().next().value;
+				if (oldest !== undefined) parsedSettingsCache.delete(oldest);
+			}
+			parsedSettingsCache.set(parsedCacheKey, { revision: fileRevision, settings: structuredClone(result) });
+		}
+		return result;
 	}
 
 	private static tryLoadFromStorage(
@@ -730,6 +776,7 @@ export class SettingsManager {
 		if (!trusted) {
 			this.projectSettings = {};
 			this.projectSettingsLoadError = null;
+			this.lastLoadedProjectRev = undefined;
 			this.settings = this.mergeSettings();
 			return;
 		}
@@ -739,12 +786,31 @@ export class SettingsManager {
 		this.projectSettingsLoadError = projectLoad.error;
 		if (projectLoad.error) {
 			this.recordError("project", projectLoad.error);
+			this.lastLoadedRevisionsValid = false;
+		} else if (this.storage instanceof FileSettingsStorage) {
+			this.lastLoadedProjectRev = this.storage.getRevision("project");
 		}
 		this.settings = this.mergeSettings();
 	}
 
 	async reload(): Promise<void> {
 		await this.writeQueue;
+		if (
+			this.storage instanceof FileSettingsStorage &&
+			this.lastLoadedRevisionsValid &&
+			!this.globalSettingsLoadError &&
+			!this.projectSettingsLoadError &&
+			this.modifiedFields.size === 0 &&
+			this.modifiedNestedFields.size === 0 &&
+			this.modifiedProjectFields.size === 0 &&
+			this.modifiedProjectNestedFields.size === 0
+		) {
+			const globalRev = this.storage.getRevision("global");
+			const projectRev = this.projectTrusted ? this.storage.getRevision("project") : undefined;
+			if (globalRev === this.lastLoadedGlobalRev && projectRev === this.lastLoadedProjectRev) {
+				return;
+			}
+		}
 		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global", this.settingsPaths);
 		if (!globalLoad.error) {
 			this.globalSettings = globalLoad.settings;
@@ -773,11 +839,20 @@ export class SettingsManager {
 			this.recordError("project", projectLoad.error);
 		}
 
+		if (this.storage instanceof FileSettingsStorage && !globalLoad.error && !projectLoad.error) {
+			this.lastLoadedGlobalRev = this.storage.getRevision("global");
+			this.lastLoadedProjectRev = this.projectTrusted ? this.storage.getRevision("project") : undefined;
+			this.lastLoadedRevisionsValid = true;
+		} else {
+			this.lastLoadedRevisionsValid = false;
+		}
+
 		this.settings = this.mergeSettings();
 	}
 
 	/** Apply additional overrides on top of current settings */
 	applyOverrides(overrides: Partial<Settings>): void {
+		this.lastLoadedRevisionsValid = false;
 		this.settings = deepMergeSettings(this.settings, overrides);
 		this.packageSettings = deepMergeSettings(this.packageSettings, overrides);
 	}

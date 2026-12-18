@@ -2,7 +2,16 @@
  * Component for displaying bash command execution with streaming output.
  */
 
-import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+	Container,
+	Loader,
+	markReportsChanges,
+	markStableRender,
+	reportRenderChange,
+	Spacer,
+	Text,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import { bashTruncationNote } from "../../../core/messages.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -24,6 +33,57 @@ const PREVIEW_LINES = 20;
  * the whole output.
  */
 const RETAINED_OUTPUT_CHARS = DEFAULT_MAX_BYTES * 2;
+
+class BashPreviewBlock {
+	private cachedWidth: number | undefined;
+	private cachedLines: readonly string[] | undefined;
+	private styledInput: string;
+	private outputPad: number;
+
+	constructor(styledInput: string, outputPad: number) {
+		this.styledInput = styledInput;
+		this.outputPad = outputPad;
+	}
+
+	render(width: number): readonly string[] {
+		if (this.cachedLines === undefined || this.cachedWidth !== width) {
+			const result = truncateToVisualLines(this.styledInput, PREVIEW_LINES, width, this.outputPad);
+			this.cachedLines = result.visualLines;
+			this.cachedWidth = width;
+		}
+		return this.cachedLines;
+	}
+
+	invalidate(): void {
+		this.cachedWidth = undefined;
+		this.cachedLines = undefined;
+		reportRenderChange(this);
+	}
+}
+markStableRender(BashPreviewBlock);
+markReportsChanges(BashPreviewBlock);
+
+/** Extracts at most the last `maxLines` lines from `text` (bounded by `maxBytes`) without splitting the entire string. */
+function tailPreviewLines(text: string, maxLines: number, maxBytes: number): string[] {
+	if (!text) return [];
+	const end = text.endsWith("\n") ? text.length - 1 : text.length;
+	if (end === 0) return [];
+	let pos = end;
+	let found = 0;
+	let bytes = 0;
+	while (pos > 0 && found < maxLines) {
+		const nl = text.lastIndexOf("\n", pos - 1);
+		const lineStart = nl + 1;
+		const lineLen = pos - lineStart + (found > 0 ? 1 : 0);
+		if (bytes + lineLen > maxBytes && found > 0) break;
+		bytes += lineLen;
+		pos = nl;
+		found++;
+		if (nl === -1) break;
+	}
+	const start = pos === -1 ? 0 : pos + 1;
+	return text.slice(start, end).split("\n");
+}
 
 export class BashExecutionComponent extends Container {
 	private command: string;
@@ -57,7 +117,9 @@ export class BashExecutionComponent extends Container {
 		this.addChild(new Spacer(1));
 
 		// Top border
-		this.addChild(new DynamicBorder(borderColor));
+		const topBorder = new DynamicBorder(borderColor);
+		topBorder.setColorReported(true);
+		this.addChild(topBorder);
 
 		// Content container (holds dynamic content between borders)
 		this.content = new Container();
@@ -71,7 +133,9 @@ export class BashExecutionComponent extends Container {
 		);
 
 		// Bottom border
-		this.addChild(new DynamicBorder(borderColor));
+		const bottomBorder = new DynamicBorder(borderColor);
+		bottomBorder.setColorReported(true);
+		this.addChild(bottomBorder);
 
 		this.updateDisplay();
 	}
@@ -80,11 +144,13 @@ export class BashExecutionComponent extends Container {
 	 * Set whether the output is expanded (shows full output) or collapsed (preview only).
 	 */
 	setExpanded(expanded: boolean): void {
+		if (this.expanded === expanded) return;
 		this.expanded = expanded;
 		this.updateDisplay();
 	}
 
 	setOutputPad(outputPad: number): void {
+		if (this.outputPad === outputPad) return;
 		this.outputPad = outputPad;
 		this.updateDisplay();
 	}
@@ -109,6 +175,7 @@ export class BashExecutionComponent extends Container {
 
 		// Many chunks can arrive between two frames; rebuild once per frame.
 		this.displayDirty = true;
+		reportRenderChange(this);
 	}
 
 	override renderShared(width: number): string[] {
@@ -160,18 +227,32 @@ export class BashExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.displayDirty = false;
-		// Apply truncation for LLM context limits (same limits as bash tool)
-		const contextTruncation = truncateTail(this.output, {
-			maxLines: DEFAULT_MAX_LINES,
-			maxBytes: DEFAULT_MAX_BYTES,
-		});
+		reportRenderChange(this);
 
-		// Get the lines to potentially display (after context truncation)
-		const availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
+		let availableLines: string[];
+		let previewLogicalLines: string[];
+		let hiddenLineCount = 0;
+		let contextTruncated = false;
 
-		// Apply preview truncation based on expanded state
-		const previewLogicalLines = availableLines.slice(-PREVIEW_LINES);
-		const hiddenLineCount = availableLines.length - previewLogicalLines.length;
+		if (this.status === "running" && !this.expanded) {
+			// While streaming collapsed, only inspect the last PREVIEW_LINES instead of truncating 200KB every frame.
+			previewLogicalLines = tailPreviewLines(this.output, PREVIEW_LINES, DEFAULT_MAX_BYTES);
+			availableLines = previewLogicalLines;
+		} else {
+			// Apply truncation for LLM context limits (same limits as bash tool)
+			const contextTruncation = truncateTail(this.output, {
+				maxLines: DEFAULT_MAX_LINES,
+				maxBytes: DEFAULT_MAX_BYTES,
+			});
+			contextTruncated = contextTruncation.truncated;
+
+			// Get the lines to potentially display (after context truncation)
+			availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
+
+			// Apply preview truncation based on expanded state
+			previewLogicalLines = availableLines.slice(-PREVIEW_LINES);
+			hiddenLineCount = availableLines.length - previewLogicalLines.length;
+		}
 
 		// Rebuild content container
 		this.content.clear();
@@ -189,23 +270,7 @@ export class BashExecutionComponent extends Container {
 			} else {
 				// Use shared visual truncation utility with width-aware caching
 				const styledOutput = previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n");
-				const styledInput = `\n${styledOutput}`;
-				let cachedWidth: number | undefined;
-				let cachedLines: readonly string[] | undefined;
-				this.content.addChild({
-					render: (width: number) => {
-						if (cachedLines === undefined || cachedWidth !== width) {
-							const result = truncateToVisualLines(styledInput, PREVIEW_LINES, width, this.outputPad);
-							cachedLines = result.visualLines;
-							cachedWidth = width;
-						}
-						return cachedLines ?? [];
-					},
-					invalidate: () => {
-						cachedWidth = undefined;
-						cachedLines = undefined;
-					},
-				});
+				this.content.addChild(new BashPreviewBlock(`\n${styledOutput}`, this.outputPad));
 			}
 		}
 
@@ -235,7 +300,7 @@ export class BashExecutionComponent extends Container {
 			}
 
 			// Add truncation warning (context truncation, not preview truncation)
-			const wasTruncated = this.truncationResult?.truncated || contextTruncation.truncated || this.outputDropped;
+			const wasTruncated = this.truncationResult?.truncated || contextTruncated || this.outputDropped;
 			if (wasTruncated) {
 				statusParts.push(
 					theme.fg(
@@ -265,3 +330,4 @@ export class BashExecutionComponent extends Container {
 		return this.command;
 	}
 }
+markReportsChanges(BashExecutionComponent);

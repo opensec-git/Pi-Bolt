@@ -189,7 +189,10 @@ export function serializeConversation(messages: Message[]): string {
 				if (block.type === "toolCall") {
 					const args = block.arguments as Record<string, unknown>;
 					const argsStr = Object.entries(args)
-						.map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+						.map(([k, v]) => {
+							const serialized = JSON.stringify(v);
+							return `${k}=${serialized && serialized.length > TOOL_RESULT_MAX_CHARS ? truncateForSummary(serialized, TOOL_RESULT_MAX_CHARS) : serialized}`;
+						})
 						.join(", ");
 					toolCalls.push(`${block.name}(${argsStr})`);
 				}

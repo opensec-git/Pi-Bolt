@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { spawn } from "child_process";
 import { Minimatch } from "minimatch";
 import path from "path";
@@ -85,11 +85,19 @@ function formatFindResults(
 	resultLimitReached: boolean,
 	totals?: { totalLines: number; totalBytes: number },
 ): { content: Array<{ type: "text"; text: string }>; details: FindToolDetails | undefined } {
-	const truncation = {
-		...truncateHead(stored.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }),
-		...totals,
-	};
-	let resultOutput = truncation.content;
+	const joined = stored.join("\n");
+	let resultOutput: string;
+	let truncation: TruncationResult | undefined;
+	if (!totals && joined.length * 3 <= DEFAULT_MAX_BYTES) {
+		resultOutput = joined;
+	} else {
+		const res = {
+			...truncateHead(joined, { maxLines: Number.MAX_SAFE_INTEGER }),
+			...totals,
+		};
+		resultOutput = res.content;
+		if (res.truncated) truncation = res;
+	}
 	const details: FindToolDetails = {};
 	const notices: string[] = [];
 	if (resultLimitReached) {
@@ -98,7 +106,7 @@ function formatFindResults(
 		);
 		details.resultLimitReached = effectiveLimit;
 	}
-	if (truncation.truncated) {
+	if (truncation) {
 		notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
 		details.truncation = truncationDetails(truncation);
 	}
@@ -221,7 +229,7 @@ export function createFindToolDefinition(
 						if (native) {
 							let isDirectory = false;
 							try {
-								isDirectory = (await stat(searchPath)).isDirectory();
+								isDirectory = statSync(searchPath).isDirectory();
 							} catch {
 								settle(() => reject(new Error(`Path not found: ${searchPath}`)));
 								return;
@@ -238,6 +246,8 @@ export function createFindToolDefinition(
 								limit: effectiveLimit + 1,
 								signal,
 							});
+							const limitReached = found.length > effectiveLimit;
+							if (limitReached) found.length = effectiveLimit;
 							settle(() =>
 								resolve(
 									found.length === 0
@@ -245,11 +255,7 @@ export function createFindToolDefinition(
 												content: [{ type: "text", text: "No files found matching pattern" }],
 												details: undefined,
 											}
-										: formatFindResults(
-												found.slice(0, effectiveLimit),
-												effectiveLimit,
-												found.length > effectiveLimit,
-											),
+										: formatFindResults(found, effectiveLimit, limitReached),
 								),
 							);
 							return;

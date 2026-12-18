@@ -1,8 +1,9 @@
 import { execFileSync } from "child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { readdir, stat } from "fs/promises";
+import { createRequire } from "module";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLsToolDefinition } from "../src/core/tools/ls.ts";
 import { pathExists } from "../src/core/tools/path-utils.ts";
@@ -71,4 +72,63 @@ describe("ls tool entry types", () => {
 			await run(statEveryEntry(), { path: "unsearchable" }),
 		);
 	});
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"still lists entries when the first entry is a symlink into a locked directory",
+		async () => {
+			const lockedDir = join(dir, "locked");
+			mkdirSync(lockedDir);
+			writeFileSync(join(lockedDir, "secret.txt"), "x");
+			const listedDir = join(dir, "listed");
+			mkdirSync(listedDir);
+			// Create symlink into locked dir FIRST so directory iteration encounters it first.
+			symlinkSync(join(lockedDir, "secret.txt"), join(listedDir, "000-locked-link"));
+			writeFileSync(join(listedDir, "visible.txt"), "ok");
+			mkdirSync(join(listedDir, "visible-sub"));
+			chmodSync(lockedDir, 0o000);
+
+			try {
+				const jsResult = await run(createLsToolDefinition(dir), { path: "listed" });
+				const expected = await run(statEveryEntry(), { path: "listed" });
+				expect(jsResult).toStrictEqual(expected);
+				expect(jsResult.content?.[0]).toMatchObject({
+					type: "text",
+					text: expect.stringContaining("visible.txt"),
+				});
+
+				// Also exercise the native count-lines.c readDirLs directly when a C compiler and Node headers exist.
+				const cSource = resolve(import.meta.dirname, "../../../scripts/lib/count-lines.c");
+				const nodeInclude = resolve(process.execPath, "../../include/node");
+				const includeDir = existsSync(join(nodeInclude, "node_api.h"))
+					? nodeInclude
+					: existsSync("/usr/include/node/node_api.h")
+						? "/usr/include/node"
+						: undefined;
+				if (existsSync(cSource) && includeDir) {
+					const addonPath = join(dir, "count-lines-test.node");
+					const flags =
+						process.platform === "darwin"
+							? ["-shared", "-fPIC", "-O2", "-pthread", "-DNAPI_VERSION=8", "-undefined", "dynamic_lookup"]
+							: ["-shared", "-fPIC", "-O2", "-pthread", "-DNAPI_VERSION=8"];
+					execFileSync(process.env.CC || "cc", [...flags, `-I${includeDir}`, cSource, "-o", addonPath]);
+					const addon = createRequire(import.meta.url)(addonPath) as {
+						readDirLs?: (
+							dirPath: string,
+							maxEagerStats: number,
+						) => { namesBuf?: Uint8Array; kinds?: Uint8Array; errorCode?: string } | null;
+					};
+					const nativeRes = addon.readDirLs?.(listedDir, 500);
+					expect(nativeRes?.namesBuf).toBeDefined();
+					expect(nativeRes?.kinds).toBeDefined();
+					const names = Buffer.from(nativeRes!.namesBuf!).toString("utf8").split("\0");
+					const kindByName = new Map(names.map((n, idx) => [n, nativeRes!.kinds![idx]]));
+					expect(kindByName.get("000-locked-link")).toBe(2);
+					expect(kindByName.get("visible.txt")).toBe(0);
+					expect(kindByName.get("visible-sub")).toBe(1);
+				}
+			} finally {
+				chmodSync(lockedDir, 0o755);
+			}
+		},
+	);
 });

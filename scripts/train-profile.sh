@@ -33,8 +33,12 @@ mapfile -t ENTRIES < <(pi_entries "$AGENT" "$ENTRY")
 # both: in one file (as scripts/build-pi.ps1 built Windows until Pi-Bolt 1.0.5) and split (scripts/build-pi.sh and
 # scripts/build-pi.ps1). The one-file order goes first: merged the other way round, the one-file Windows build's `pi -p`
 # measured 1-2 ms slower (macOS and Linux: the same either way).
+PIBOLT_VERSION="$(<"$PIBOLT_ROOT/VERSION")"
 BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
-	--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --compile-exec-argv=--smol)
+	--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm
+	--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $PIBOLT_ARCH-native jit-off\""
+	--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
+	--compile-exec-argv=--smol)
 for kind in whole split; do
 	log "a bytecode build of Pi $VERSION to train with ($kind)"
 	mkdir -p "$TMP/$kind"

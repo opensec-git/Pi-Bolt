@@ -89,7 +89,11 @@ function fakeRuntime(
 		branch?: SessionEntry[];
 	} = {},
 ) {
-	const calls: Array<{ model: Model<Api>; options: ModelsSimpleStreamOptions | undefined }> = [];
+	const calls: Array<{
+		model: Model<Api>;
+		context: { messages: unknown[] };
+		options: ModelsSimpleStreamOptions | undefined;
+	}> = [];
 	const events: CacheWarmingDecisionEvent[] = [];
 	const warmedEntries: UsageEntry[] = [];
 	const usageManager = SessionManager.inMemory();
@@ -97,8 +101,8 @@ function fakeRuntime(
 	const state = { mode: options.mode ?? "idle", branch: options.branch ?? branchWithPrompt(100_000) };
 	const warmer = new CacheWarmer(
 		{
-			streamSimple: (model, _context, streamOptions) => {
-				calls.push({ model, options: streamOptions });
+			streamSimple: (model, context, streamOptions) => {
+				calls.push({ model, context: { messages: context.messages.slice() }, options: streamOptions });
 				return {
 					result: () => (options.result ?? (async (m: Model<Api>) => response(m)))(model),
 				} as unknown as AssistantMessageEventStream;
@@ -341,6 +345,25 @@ describe("cache warming", () => {
 		expect(formatCacheWarmingUsage(entry.usage.cost.total, entry.note)).toBe(
 			"Cache warmed (extension override): $0.029497",
 		);
+	});
+
+	it("snapshots context.messages so later in-place appends do not change the warmed replay", async () => {
+		vi.useFakeTimers();
+		const { warmer, calls } = fakeRuntime();
+		const sharedMessages = [{ role: "user" as const, content: "Hello", timestamp: 1 }];
+		const ctx = normalizeContext({ messages: sharedMessages });
+		// Simulate zero-copy transformContext/convertToLlm returning the caller's live messages array.
+		ctx.messages = sharedMessages;
+
+		warmer.start({ model: adaptiveModel, context: ctx, options: {} }, current);
+		// Agent loop appends the assistant reply to the live array in place.
+		sharedMessages.push(response(adaptiveModel) as unknown as (typeof sharedMessages)[number]);
+
+		await vi.advanceTimersByTimeAsync(270_000);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].context.messages).toHaveLength(1);
+		expect((calls[0].context.messages[0] as { role: string }).role).toBe("user");
+		warmer.cancel();
 	});
 });
 

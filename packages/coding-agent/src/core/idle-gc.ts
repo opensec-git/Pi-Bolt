@@ -11,6 +11,8 @@
  * is generational and has no such backlog (and no Bun.gc()).
  */
 
+import { nativeByteScans } from "./native-byte-scans.ts";
+
 /** Heap growth since the last idle collection that makes the next one worth it. */
 export const IDLE_GC_THRESHOLD_BYTES = 32 * 1024 * 1024;
 /** How long Pi must be idle before it collects. */
@@ -29,14 +31,15 @@ export interface IdleCollectorOptions {
 	delayMs?: number;
 }
 
-type BunWithGc = { gc(force: boolean): void };
+declare const Bun: { gc?(force?: boolean): void } | undefined;
 
-/** The runtime's full collection: Bun.gc(true). Undefined on Node. */
+/** The runtime's full collection: Bun.gc(true) + glibc malloc_trim(0) on Linux. Undefined on Node. */
 export function runtimeFullCollection(): (() => void) | undefined {
-	const bun = (globalThis as { Bun?: Partial<BunWithGc> }).Bun;
-	const gc = bun?.gc;
-	if (typeof gc !== "function") return undefined;
-	return () => gc.call(bun, true);
+	if (typeof Bun === "undefined" || typeof Bun.gc !== "function") return undefined;
+	return () => {
+		Bun.gc!(true);
+		nativeByteScans()?.trimMemory?.();
+	};
 }
 
 let collectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -54,6 +57,44 @@ export function collectSoon(delayMs = 200): void {
 		collect();
 	}, delayMs);
 	collectTimer.unref?.();
+}
+
+let disposeCollectTimer: ReturnType<typeof setTimeout> | undefined;
+let disposedSinceCollect = 0;
+let lastDisposeCollectHeapBytes = 0;
+
+/**
+ * Reclaim disposed child-session heaps (e.g. after a 20-100 subagent wave finishes in RPC or TUI mode)
+ * once active streaming settles, avoiding both mid-stream GC pauses and hundreds of MB of retained RSS.
+ */
+export function schedulePostDisposeCollection(isBusy: () => boolean, delayMs = 600): void {
+	const collect = runtimeFullCollection();
+	if (!collect) return;
+	disposedSinceCollect++;
+	if (disposeCollectTimer) return;
+	const run = (retriesLeft: number, nextDelay: number): void => {
+		disposeCollectTimer = setTimeout(() => {
+			disposeCollectTimer = undefined;
+			if (isBusy()) {
+				if (retriesLeft > 0) run(retriesLeft - 1, Math.min(nextDelay + 150, 1500));
+				return;
+			}
+			const nowBytes = processHeapBytes();
+			// Lower floor when JSC's own GC shrunk the heap between waves.
+			if (lastDisposeCollectHeapBytes > 0 && nowBytes < lastDisposeCollectHeapBytes) {
+				lastDisposeCollectHeapBytes = nowBytes;
+			}
+			const grewEnough =
+				lastDisposeCollectHeapBytes === 0 || nowBytes - lastDisposeCollectHeapBytes >= 16 * 1024 * 1024;
+			if (disposedSinceCollect >= 4 || grewEnough) {
+				disposedSinceCollect = 0;
+				collect();
+				lastDisposeCollectHeapBytes = processHeapBytes();
+			}
+		}, nextDelay);
+		disposeCollectTimer.unref?.();
+	};
+	run(24, delayMs);
 }
 
 /** heapUsed + external from process.memoryUsage(): cheap on Bun (no heap walk, unlike bun:jsc heapStats()). */

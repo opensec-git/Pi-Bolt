@@ -38,16 +38,45 @@ const SGR_SEQUENCE_ALL = /\x1b\[([0-9;:]*)m/g;
  * the shading.
  */
 function endsBackground(params: string): boolean {
-	const codes = params.split(/[;:]/);
+	const len = params.length;
+	if (len === 0) return true;
 	let reset = false;
-	for (let i = 0; i < codes.length; i++) {
-		const code = Number(codes[i] || 0);
-		if (code === 0 || code === 49) reset = true;
-		else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) reset = false;
-		// (An extended color's operands are not codes: 38;5;N, 48;2;R;G;B.)
-		if (code === 38 || code === 48 || code === 58) {
+	let pos = 0;
+	let skip = 0;
+	let awaitingExtType = false;
+	while (pos <= len) {
+		let code = 0;
+		let invalid = false;
+		const start = pos;
+		while (pos < len) {
+			const ch = params.charCodeAt(pos);
+			if (ch === 59 || ch === 58) break; // ';' or ':'
+			if (ch >= 48 && ch <= 57) {
+				code = code * 10 + (ch - 48);
+			} else {
+				invalid = true;
+			}
+			pos++;
+		}
+		const tokLen = pos - start;
+		pos++; // step past separator (or past len)
+		if (awaitingExtType) {
+			awaitingExtType = false;
+			skip = !invalid && tokLen === 1 && code === 5 ? 1 : 3;
+			continue;
+		}
+		if (skip > 0) {
+			skip--;
+			continue;
+		}
+		if (invalid) continue;
+		if (tokLen === 0 || code === 0 || code === 49) {
+			reset = true;
+		} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+			reset = false;
+		} else if (code === 38 || code === 48 || code === 58) {
 			if (code === 48) reset = false;
-			i += codes[i + 1] === "5" ? 2 : 4;
+			awaitingExtType = true;
 		}
 	}
 	return reset;
@@ -58,8 +87,6 @@ const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\
 const SETEXT_UNDERLINE = / {0,3}(?:=+|-+) *(?:\n|$)/y;
 /** A line of whitespace ended by a line break: where marked's lheading rule stops looking (`\n(?!\s*?\n|...)`). */
 const BLANK_LINE = /[^\S\n]*\n/y;
-/** Lines checked individually for an underline or a blank line before scanning the remaining text for a possible underline. */
-const SETEXT_LOOKAHEAD_LINES = 64;
 let setextGuard = true;
 
 /**
@@ -67,13 +94,11 @@ let setextGuard = true;
  * time up to the first blank line, and marked tries it at the start of every block that is not a list, a fence, a heading
  * or a table: on a long transcript, about a tenth of the time Pi takes to lay it out. The rule needs a line of `=` or `-`
  * (up to 3 spaces before, spaces after) after one of the line breaks it reads, and it reads none past a line break that
- * begins a blank line. For a long paragraph, check only for a possible underline prefix in the remaining text and let
- * marked verify any candidate.
+ * begins a blank line.
  */
 function mayStartSetextHeading(src: string): boolean {
 	let lineBreak = src.indexOf("\n");
-	for (let lines = 0; lineBreak !== -1; lines++) {
-		if (lines === SETEXT_LOOKAHEAD_LINES) return /\n {0,3}[=-]/.test(src.slice(lineBreak));
+	while (lineBreak !== -1) {
 		SETEXT_UNDERLINE.lastIndex = lineBreak + 1;
 		if (SETEXT_UNDERLINE.test(src)) return true;
 		BLANK_LINE.lastIndex = lineBreak + 1;
@@ -334,10 +359,18 @@ interface InlineCheckpoint {
 	tokens: Token[];
 	count: number;
 	end: number;
+	/** Safe settled prefix of a trailing plain-prose text token when settling inside ordinary text. */
+	textPrefix?: string;
 }
 
 // Retained for the same one lex as lexedInlines. A completed message drops both.
 let lastInlineCheckpoint: InlineCheckpoint | undefined;
+
+const UNSAFE_PLAIN_PROSE = /[^a-zA-Z0-9 ,.!?; -]/;
+
+function isAsciiAlnumCode(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
 
 /**
  * marked can restart after a closed inline span: its previous-character state resets after a non-text token.
@@ -345,15 +378,57 @@ let lastInlineCheckpoint: InlineCheckpoint | undefined;
  * or a more complicated span can acquire a different meaning when later text arrives.
  */
 function inlineCheckpoint(source: string, tokens: Token[], from?: InlineCheckpoint): InlineCheckpoint | undefined {
-	let count = from?.count ?? 0;
-	let end = from?.end ?? 0;
+	const fromCount = from?.count ?? 0;
+	const fromTextPrefix = from?.textPrefix;
+	let count = fromCount;
+	let end = fromTextPrefix !== undefined ? from!.end - fromTextPrefix.length : (from?.end ?? 0);
 	let position = end;
 	for (let i = count; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		const start = position;
 		position += token.raw.length;
 		if (token.type === "text") {
-			if (/[^a-zA-Z0-9 ,.!?:;-]/.test(token.raw)) break;
+			const verifiedLen =
+				i === fromCount && fromTextPrefix !== undefined && startsWithText(token.raw, fromTextPrefix)
+					? fromTextPrefix.length
+					: 0;
+			const tail = verifiedLen > 0 ? token.raw.slice(verifiedLen) : token.raw;
+			if (i === tokens.length - 1) {
+				if (
+					token.raw.length >= 256 &&
+					token.text === token.raw &&
+					!("tokens" in token && token.tokens) &&
+					!UNSAFE_PLAIN_PROSE.test(tail) &&
+					!tail.includes("--") &&
+					!(verifiedLen > 0 && token.raw.charCodeAt(verifiedLen - 1) === 45 && tail.charCodeAt(0) === 45)
+				) {
+					const minCut = Math.max(128, verifiedLen);
+					for (let cut = token.raw.length - 32; cut >= minCut; cut--) {
+						if (token.raw.charCodeAt(cut) !== 32) continue;
+						const prev = token.raw.charCodeAt(cut - 1);
+						if (prev === 32 || prev === 45) continue;
+						if (!isAsciiAlnumCode(token.raw.charCodeAt(cut + 1))) continue;
+						return {
+							source,
+							tokens,
+							count: i,
+							end: start + cut + 1,
+							textPrefix: token.raw.slice(0, cut + 1),
+						};
+					}
+					if (verifiedLen > 0) {
+						return {
+							source,
+							tokens,
+							count: i,
+							end: start + verifiedLen,
+							textPrefix: fromTextPrefix,
+						};
+					}
+				}
+				break;
+			}
+			if (/[^a-zA-Z0-9 ,.!?:;-]/.test(tail)) break;
 			continue;
 		}
 		if (start > 0 && source[start - 1] !== " ") break;
@@ -470,20 +545,45 @@ function defineInlineMemoLexer(Base: typeof Lexer) {
 				const last = track ? lastInlineCheckpoint : undefined;
 				// A large unresolved tail goes through the ordinary lexer without copying it.
 				const prefix =
-					last && src.length > last.source.length && src.length - last.end <= 4096 && src.startsWith(last.source)
+					last &&
+					src.length > last.source.length &&
+					src.length - last.end <= 4096 &&
+					startsWithText(src, last.source)
 						? last
 						: undefined;
-				if (prefix) {
-					for (let i = 0; i < prefix.count; i++) tokens.push(prefix.tokens[i]!);
+				if (prefix?.textPrefix !== undefined) {
+					const tailTokens: Token[] = [];
+					this.lexInlineTokens(copyInlineTail(src.slice(prefix.end)), tailTokens);
+					const firstTail = tailTokens[0];
+					if (
+						firstTail &&
+						firstTail.type === "text" &&
+						firstTail.raw === firstTail.text &&
+						!("tokens" in firstTail && firstTail.tokens)
+					) {
+						for (let i = 0; i < prefix.count; i++) tokens.push(prefix.tokens[i]!);
+						const merged = prefix.textPrefix + firstTail.raw;
+						tokens.push({ type: "text", raw: merged, text: merged } as Token);
+						for (let i = 1; i < tailTokens.length; i++) tokens.push(tailTokens[i]!);
+					} else {
+						state.inLink = false;
+						state.inRawBlock = false;
+						state.linkEmitted = false;
+						this.lexInlineTokens(src, tokens);
+					}
+				} else {
+					if (prefix) {
+						for (let i = 0; i < prefix.count; i++) tokens.push(prefix.tokens[i]!);
+					}
+					this.lexInlineTokens(prefix ? copyInlineTail(src.slice(prefix.end)) : src, tokens);
 				}
-				this.lexInlineTokens(prefix ? copyInlineTail(src.slice(prefix.end)) : src, tokens);
 				lexed = {
 					tokens: tokens.slice(),
 					inLink: state.inLink,
 					inRawBlock: state.inRawBlock,
 					linkEmitted: state.linkEmitted,
 				};
-				if (track && tokens.length > 1) this.checkpoint = inlineCheckpoint(src, lexed.tokens, prefix);
+				if (track && tokens.length > 0) this.checkpoint = inlineCheckpoint(src, lexed.tokens, prefix);
 			} else {
 				for (const token of lexed.tokens) tokens.push(token);
 				state.inLink = lexed.inLink;
@@ -556,7 +656,7 @@ function hasLinkDefinitions(tokens: Token[]): boolean {
  * whatever is in it.)
  */
 function ownString(text: string): string {
-	return JSON.parse(JSON.stringify(text)) as string;
+	return copyInlineTail(text);
 }
 
 /** Whether two tokens are the same in every field, in every token in them. */
@@ -597,6 +697,8 @@ const DISPLAY_MATH_LINE = /(?:^|\n) {0,3}(?:\$\$|\\\[)/;
  * math (`$$`, `\[`): the math block can take it and the lines after it across blank lines once its closer arrives. And
  * except one that leaves an inline `<a>` or raw block open (inlineStateKept()), whose state the next blocks are lexed in.
  */
+const settledParagraphs = new WeakMap<Token, boolean>();
+
 function lastBlockSettlesOneBefore(tokens: readonly Token[], before: number, last: number): boolean {
 	if (!fastPaths || before < 0) return false;
 	const between = tokens[before + 1];
@@ -605,13 +707,16 @@ function lastBlockSettlesOneBefore(tokens: readonly Token[], before: number, las
 		block.type === "paragraph" &&
 		between?.type === "space" &&
 		before + 1 < last &&
-		between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n") &&
-		!DISPLAY_MATH_LINE.test(block.raw) &&
-		inlineStateKept((block as Tokens.Paragraph).tokens)
+		between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n")
 	) {
-		return true;
+		let settled = settledParagraphs.get(block);
+		if (settled === undefined) {
+			settled = !DISPLAY_MATH_LINE.test(block.raw) && inlineStateKept((block as Tokens.Paragraph).tokens);
+			settledParagraphs.set(block, settled);
+		}
+		if (settled) return true;
 	}
-	if (!SELF_STARTING_BLOCKS.has(tokens[before]!.type)) return false;
+	if (!SELF_STARTING_BLOCKS.has(block.type)) return false;
 	// (A block's raw text can begin with lines of spaces.)
 	const raw = tokens[last]!.raw;
 	const text = raw.search(/\S/);
@@ -658,6 +763,41 @@ const resumedBlocks = new WeakMap<Token, { from: WeakRef<Token>; shared: number 
 const standAloneParts = new WeakMap<Token, number>();
 
 /**
+ * Incremental raw-offset memo for a list or table's settled prefix (blockResume(), lexAddedToBlock()), so growing
+ * lists and tables advance `skip` in O(delta) instead of rescanning from item/row 0 on every chunk.
+ */
+class ResumeOffset {
+	count: number;
+	skip: number;
+	head: string;
+	constructor(count: number, skip: number, head: string) {
+		this.count = count;
+		this.skip = skip;
+		this.head = head;
+	}
+}
+
+const resumeOffsets = new WeakMap<Token, ResumeOffset>();
+
+function tableCellsStandAlone(cells: readonly Tokens.TableCell[]): boolean {
+	for (let i = 0; i < cells.length; i++) {
+		if (!inlineStateKept(cells[i]!.tokens)) return false;
+	}
+	return true;
+}
+
+function tableStandAloneCount(table: Tokens.Table, wanted: number): number {
+	let count = standAloneParts.get(table) ?? 0;
+	while (count < wanted) {
+		const cells = count === 0 ? table.header : table.rows[count - 1]!;
+		if (!tableCellsStandAlone(cells)) break;
+		count++;
+	}
+	standAloneParts.set(table, count);
+	return count;
+}
+
+/**
  * Where a list or a table that text is added after can be lexed again from (lexAddedToBlock()), or undefined.
  * A list item ends where a line after it begins another item (or a block that ends the item): once the last item is past
  * its first line, that line is known and the items before it are settled; until then the one before it is not ("-"
@@ -675,8 +815,15 @@ function blockResume(block: Token): BlockResume | undefined {
 		if (shared < 1 || standAloneCount(block, items, shared, listItemStandsAlone) < shared) {
 			return undefined;
 		}
+		const cached = resumeOffsets.get(block);
 		let skip = 0;
-		for (let i = 0; i < shared; i++) skip += items[i]!.raw.length;
+		let start = 0;
+		if (cached !== undefined && cached.count <= shared) {
+			skip = cached.skip;
+			start = cached.count;
+		}
+		for (let i = start; i < shared; i++) skip += items[i]!.raw.length;
+		resumeOffsets.set(block, new ResumeOffset(shared, skip, ""));
 		return { shared, skip, head: "" };
 	}
 	if (block.type === "table") {
@@ -684,22 +831,33 @@ function blockResume(block: Token): BlockResume | undefined {
 		const shared = table.rows.length - 1;
 		if (shared < 1) return undefined;
 		// (The header is part 0: rows are lexed after it again.)
-		const parts = [table.header, ...table.rows];
-		const alone = (cells: Tokens.TableCell[]) => cells.every((cell) => inlineStateKept(cell.tokens));
-		if (standAloneCount(block, parts, shared + 1, alone) < shared + 1) {
+		if (tableStandAloneCount(table, shared + 1) < shared + 1) {
 			return undefined;
 		}
 		const raw = table.raw;
-		const headerEnd = raw.indexOf("\n");
-		const delimiterEnd = headerEnd < 0 ? -1 : raw.indexOf("\n", headerEnd + 1);
-		if (delimiterEnd < 0) return undefined;
-		let skip = delimiterEnd + 1;
-		for (let i = 0; i < shared; i++) {
+		const cached = resumeOffsets.get(block);
+		let skip: number;
+		let start: number;
+		let head: string;
+		if (cached !== undefined && cached.count <= shared) {
+			skip = cached.skip;
+			start = cached.count;
+			head = cached.head;
+		} else {
+			const headerEnd = raw.indexOf("\n");
+			const delimiterEnd = headerEnd < 0 ? -1 : raw.indexOf("\n", headerEnd + 1);
+			if (delimiterEnd < 0) return undefined;
+			skip = delimiterEnd + 1;
+			start = 0;
+			head = ownString(raw.slice(0, delimiterEnd + 1));
+		}
+		for (let i = start; i < shared; i++) {
 			const lineEnd = raw.indexOf("\n", skip);
 			if (lineEnd < 0) return undefined;
 			skip = lineEnd + 1;
 		}
-		return { shared, skip, head: ownString(raw.slice(0, delimiterEnd + 1)) };
+		resumeOffsets.set(block, new ResumeOffset(shared, skip, head));
+		return { shared, skip, head };
 	}
 	return undefined;
 }
@@ -731,16 +889,41 @@ const TASK_TEXT = /^\[[ xX]\] +\S/;
  * was not taken off. (A task item's own first text has had its marker taken off.)
  */
 function hasTaskLikeText(tokens: readonly Token[]): boolean {
-	for (const token of tokens) {
-		if ("text" in token && typeof token.text === "string" && TASK_TEXT.test(token.text)) return true;
-		if ("tokens" in token && Array.isArray(token.tokens) && hasTaskLikeText(token.tokens)) return true;
-		if (token.type === "list" && (token as Tokens.List).items.some((item) => hasTaskLikeText(item.tokens))) {
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		const text = (token as { text?: unknown }).text;
+		if (typeof text === "string" && text.length >= 5 && text.charCodeAt(0) === 91 && TASK_TEXT.test(text)) {
 			return true;
 		}
-		if (token.type === "table") {
+		const nested = (token as { tokens?: unknown }).tokens;
+		if (Array.isArray(nested) && hasTaskLikeText(nested)) return true;
+		if (token.type === "list") {
+			const items = (token as Tokens.List).items;
+			for (let j = 0; j < items.length; j++) {
+				if (hasTaskLikeText(items[j]!.tokens)) return true;
+			}
+		} else if (token.type === "table") {
 			const table = token as Tokens.Table;
-			for (const cells of [table.header, ...table.rows]) {
-				if (cells.some((cell) => TASK_TEXT.test(cell.text) || hasTaskLikeText(cell.tokens))) return true;
+			for (let j = 0; j < table.header.length; j++) {
+				const cell = table.header[j]!;
+				if (
+					(cell.text.length >= 5 && cell.text.charCodeAt(0) === 91 && TASK_TEXT.test(cell.text)) ||
+					hasTaskLikeText(cell.tokens)
+				) {
+					return true;
+				}
+			}
+			for (let r = 0; r < table.rows.length; r++) {
+				const row = table.rows[r]!;
+				for (let j = 0; j < row.length; j++) {
+					const cell = row[j]!;
+					if (
+						(cell.text.length >= 5 && cell.text.charCodeAt(0) === 91 && TASK_TEXT.test(cell.text)) ||
+						hasTaskLikeText(cell.tokens)
+					) {
+						return true;
+					}
+				}
 			}
 		}
 	}
@@ -753,17 +936,24 @@ function hasTaskLikeText(tokens: readonly Token[]): boolean {
  * only ever end those.)
  */
 function inlineStateKept(tokens: readonly Token[]): boolean {
-	for (const token of tokens) {
-		if (token.type === "html" && "inLink" in token && (token.inLink === true || token.inRawBlock === true))
-			return false;
-		if ("tokens" in token && Array.isArray(token.tokens) && !inlineStateKept(token.tokens)) return false;
-		if (token.type === "list" && !(token as Tokens.List).items.every((item) => inlineStateKept(item.tokens))) {
-			return false;
+	for (let i = 0; i < tokens.length; i++) {
+		const token = tokens[i]!;
+		if (token.type === "html") {
+			const htmlToken = token as { inLink?: boolean; inRawBlock?: boolean };
+			if (htmlToken.inLink === true || htmlToken.inRawBlock === true) return false;
 		}
-		if (token.type === "table") {
+		const nested = (token as { tokens?: unknown }).tokens;
+		if (Array.isArray(nested) && !inlineStateKept(nested)) return false;
+		if (token.type === "list") {
+			const items = (token as Tokens.List).items;
+			for (let j = 0; j < items.length; j++) {
+				if (!inlineStateKept(items[j]!.tokens)) return false;
+			}
+		} else if (token.type === "table") {
 			const table = token as Tokens.Table;
-			for (const cells of [table.header, ...table.rows]) {
-				if (!cells.every((cell) => inlineStateKept(cell.tokens))) return false;
+			if (!tableCellsStandAlone(table.header)) return false;
+			for (let r = 0; r < table.rows.length; r++) {
+				if (!tableCellsStandAlone(table.rows[r]!)) return false;
 			}
 		}
 	}
@@ -796,13 +986,13 @@ function lexAddedToBlock(
 	if (block.type === "list" && rest?.type === "list") {
 		const list = block as Tokens.List;
 		const restList = rest as Tokens.List;
-		if (
-			restList.ordered === list.ordered &&
-			restList.loose === list.loose &&
-			restList.items.every(listItemStandsAlone)
-		) {
+		let restAllStandAlone = restList.ordered === list.ordered && restList.loose === list.loose;
+		for (let i = 0; restAllStandAlone && i < restList.items.length; i++) {
+			if (!listItemStandsAlone(restList.items[i]!)) restAllStandAlone = false;
+		}
+		if (restAllStandAlone) {
 			const items = list.items.slice(0, resume.shared);
-			for (const item of restList.items) items.push(item);
+			for (let i = 0; i < restList.items.length; i++) items.push(restList.items[i]!);
 			const joinedList: Tokens.List = {
 				type: "list",
 				raw: list.raw.slice(0, resume.skip) + restList.raw,
@@ -816,13 +1006,16 @@ function lexAddedToBlock(
 	} else if (block.type === "table" && rest?.type === "table") {
 		const table = block as Tokens.Table;
 		const restTable = rest as Tokens.Table;
-		if (
+		let sameAlign =
 			restTable.raw.length >= resume.head.length &&
 			restTable.header.length === table.header.length &&
-			restTable.align.every((align, i) => align === table.align[i])
-		) {
+			restTable.align.length === table.align.length;
+		for (let i = 0; sameAlign && i < restTable.align.length; i++) {
+			if (restTable.align[i] !== table.align[i]) sameAlign = false;
+		}
+		if (sameAlign) {
 			const rows = table.rows.slice(0, resume.shared);
-			for (const row of restTable.rows) rows.push(row);
+			for (let i = 0; i < restTable.rows.length; i++) rows.push(restTable.rows[i]!);
 			const joinedTable: Tokens.Table = {
 				type: "table",
 				raw: table.raw.slice(0, resume.skip) + restTable.raw.slice(resume.head.length),
@@ -838,6 +1031,7 @@ function lexAddedToBlock(
 	resumedBlocks.set(joined, { from: new WeakRef(block), shared: resume.shared });
 	const parts = block.type === "table" ? resume.shared + 1 : resume.shared;
 	standAloneParts.set(joined, Math.min(standAloneParts.get(block) ?? 0, parts));
+	resumeOffsets.set(joined, new ResumeOffset(resume.shared, resume.skip, resume.head));
 	lastEnd = { start: offset, text: block.raw.slice(0, resume.skip) + end };
 	return lexed;
 }
@@ -1427,6 +1621,27 @@ interface InlineStyleContext {
 	stylePrefix: string;
 }
 
+const EMPTY_WRAPPED: readonly string[] = [""];
+
+const NO_STYLE_CONTEXT: InlineStyleContext = {
+	applyText: (text: string) => text,
+	stylePrefix: "",
+};
+
+function applyStyledText(text: string, applyText: (segment: string) => string): string {
+	let nl = text.indexOf("\n");
+	if (nl === -1) return applyText(text);
+	let out = applyText(text.slice(0, nl));
+	let start = nl + 1;
+	nl = text.indexOf("\n", start);
+	while (nl !== -1) {
+		out += `\n${applyText(text.slice(start, nl))}`;
+		start = nl + 1;
+		nl = text.indexOf("\n", start);
+	}
+	return `${out}\n${applyText(text.slice(start))}`;
+}
+
 export class Markdown implements Component {
 	private text: string;
 	/** What the text given to setText() last was sanitised to (sanitizeTerminalTextFrom()). */
@@ -1450,6 +1665,9 @@ export class Markdown implements Component {
 	private theme: MarkdownTheme;
 	private options: MarkdownOptions;
 	private defaultStylePrefix?: string;
+	private defaultInlineStyleContext?: InlineStyleContext;
+	private lastStyledBullet = "";
+	private lastStyledBulletWidth = 0;
 
 	// Cache for rendered output
 	private cachedText?: string;
@@ -1465,7 +1683,11 @@ export class Markdown implements Component {
 	 * last few are the lines it had the time before.
 	 */
 	private wraps?: Map<number, Map<string, readonly string[]>>;
+	private wrapsWidth = -1;
+	private wrapsMap?: Map<string, readonly string[]>;
 	private nextWraps?: Map<number, Map<string, readonly string[]>>;
+	private nextWrapsWidth = -1;
+	private nextWrapsMap?: Map<string, readonly string[]>;
 	/** The stable rows of the last long paragraph while its source is growing. */
 	private paragraphWrap?: { checkpoint: AnsiWrapCheckpoint; settings: RenderSettings; drawn: string[] };
 	/**
@@ -1495,6 +1717,8 @@ export class Markdown implements Component {
 	 */
 	private blockHighlightedCode?: Map<string, string[]>;
 	private knownHighlightedCode?: Map<string, string[]>;
+	private lastHighlight?: WeakRef<{ lang: string | undefined; code: string; lines: string[] }>;
+	private piecedTokens = false;
 	/**
 	 * The last code block drawn by renderCodeBlock(): its lines of code, highlighted, and what each was drawn to, with what
 	 * that depends on besides the line.
@@ -1567,10 +1791,34 @@ export class Markdown implements Component {
 		// the default style's prefix and the highlighted code (RenderedBlock.highlightedCode is checked by generation).
 		invalidateRenderedMarkdown();
 		this.defaultStylePrefix = undefined;
+		this.defaultInlineStyleContext = undefined;
+		this.lastStyledBullet = "";
+		this.lastStyledBulletWidth = 0;
 		this.paragraphWrap = undefined;
 		this.highlightedCode = undefined;
 		this.nextHighlightedCode = undefined;
+		this.lastHighlight = undefined;
 		reportRenderChange(this);
+	}
+
+	/** Marks a streamed Markdown component complete in place, preserving its rendered/highlighted memos when safe. */
+	markComplete(): void {
+		this.options.complete = true;
+		this.paragraphWrap = undefined;
+		this.grown = undefined;
+		this.sanitized = undefined;
+		this.lastHighlight = undefined;
+		lexedInlines = new Map();
+		lastInlineCheckpoint = undefined;
+		if (this.piecedTokens) {
+			this.cachedText = undefined;
+			this.cachedLines = undefined;
+			this.cachedTokens = undefined;
+			this.live.tokens = undefined;
+			this.live.settings = undefined;
+			this.piecedTokens = false;
+			reportRenderChange(this);
+		}
 	}
 
 	/** Everything the lines of a block rendered at `width` depend on besides its token and the next token's type. */
@@ -1599,16 +1847,36 @@ export class Markdown implements Component {
 	 * (wraps). The result is shared: not to be modified.
 	 */
 	private wrapLine(line: string, width: number): readonly string[] {
+		if (line.length === 0) return EMPTY_WRAPPED;
 		if (!markdownCaching || !memos) {
 			return wrapTextWithAnsi(line, width);
 		}
-		this.nextWraps ??= new Map();
-		let next = this.nextWraps.get(width);
-		if (next === undefined) {
-			next = new Map();
-			this.nextWraps.set(width, next);
+		let next: Map<string, readonly string[]> | undefined;
+		if (this.nextWrapsWidth === width) {
+			next = this.nextWrapsMap!;
+		} else {
+			this.nextWraps ??= new Map();
+			next = this.nextWraps.get(width);
+			if (next === undefined) {
+				next = new Map();
+				this.nextWraps.set(width, next);
+			}
+			this.nextWrapsWidth = width;
+			this.nextWrapsMap = next;
 		}
-		const wrapped = next.get(line) ?? this.wraps?.get(width)?.get(line) ?? wrapTextWithAnsi(line, width);
+		const hit = next.get(line);
+		if (hit !== undefined) return hit;
+		let prev: Map<string, readonly string[]> | undefined;
+		if (this.wrapsWidth === width) {
+			prev = this.wrapsMap;
+		} else if (this.wraps !== undefined) {
+			prev = this.wraps.get(width);
+			if (prev !== undefined) {
+				this.wrapsWidth = width;
+				this.wrapsMap = prev;
+			}
+		}
+		const wrapped = prev?.get(line) ?? wrapTextWithAnsi(line, width);
 		next.set(line, wrapped);
 		return wrapped;
 	}
@@ -1634,19 +1902,22 @@ export class Markdown implements Component {
 			known.settings.theme === settings.theme
 				? known.highlightedCode?.deref()
 				: undefined;
-		const highlightedCode = new Map<string, string[]>();
-		this.blockHighlightedCode = markdownCaching ? highlightedCode : undefined;
+		let highlightedCode: Map<string, string[]> | undefined;
+		const ensureBlockHighlightedCode = () => {
+			if (highlightedCode === undefined) {
+				highlightedCode = new Map<string, string[]>();
+				this.blockHighlightedCode = highlightedCode;
+			}
+			return highlightedCode;
+		};
+		this.blockHighlightedCode = undefined;
 
 		const width = settings.width;
 		const leftMargin = " ".repeat(this.paddingX);
 		const rightMargin = " ".repeat(this.paddingX);
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
-		const add = (line: string) => {
-			if (isImageLine(line)) {
-				lines.push(line);
-				return;
-			}
+		const addText = (line: string) => {
 			const lineWithMargins = leftMargin + line + rightMargin;
 			let drawn: string;
 			if (bgFn) {
@@ -1660,10 +1931,17 @@ export class Markdown implements Component {
 			// (Blank lines and code fences are drawn alike in every message: one copy of each, internLine().)
 			lines.push(line.length <= INTERNED_LINE_LENGTH ? internLine(drawn) : drawn);
 		};
+		const add = (line: string) => {
+			if (isImageLine(line)) {
+				lines.push(line);
+				return;
+			}
+			addText(line);
+		};
 		const addWrapped = (line: string) => {
 			// Wrap lines (NO padding, NO background yet)
 			for (const wrappedLine of this.wrapLine(line, contentWidth)) {
-				add(wrappedLine);
+				addText(wrappedLine);
 			}
 		};
 		const addRendered = (line: string) => {
@@ -1711,7 +1989,10 @@ export class Markdown implements Component {
 				for (let i = 0; i < partEnds[partEnds.length - 1]!; i++) lines.push(reusedLines[i]!);
 				// (The code highlighted for those, for a later rendering of this block: renderBlock()'s `known`.)
 				const reusedCode = reused.block.highlightedCode?.deref();
-				if (reusedCode !== undefined) for (const [key, value] of reusedCode) highlightedCode.set(key, value);
+				if (reusedCode !== undefined && reusedCode.size > 0) {
+					const target = ensureBlockHighlightedCode();
+					for (const [key, value] of reusedCode) target.set(key, value);
+				}
 			}
 			flatFrom = lines.length;
 			for (let part = partEnds.length; part < parts.count; part++) {
@@ -1719,6 +2000,7 @@ export class Markdown implements Component {
 				partEnds.push(lines.length);
 			}
 		}
+		const blockCode = this.blockHighlightedCode as Map<string, string[]> | undefined;
 		this.blockHighlightedCode = undefined;
 		this.knownHighlightedCode = undefined;
 		flattenLines(lines, flatFrom);
@@ -1729,7 +2011,7 @@ export class Markdown implements Component {
 				lines,
 				...(partEnds === undefined ? {} : { partEnds }),
 				...(parts?.columnWidths === undefined ? {} : { columnWidths: parts.columnWidths }),
-				...(highlightedCode.size > 0 ? { highlightedCode: new WeakRef(highlightedCode) } : {}),
+				...(blockCode !== undefined && blockCode.size > 0 ? { highlightedCode: new WeakRef(blockCode) } : {}),
 			});
 		}
 		return lines;
@@ -1787,16 +2069,39 @@ export class Markdown implements Component {
 	 * last rendering (a resize, or new spacing), or from the last render that highlighted code (a block lexed again).
 	 */
 	private highlightCode(highlight: (code: string, lang?: string) => string[], code: string, lang?: string): string[] {
-		const block = this.blockHighlightedCode;
-		if (block === undefined) return highlight.call(this.theme, code, lang);
+		if (!markdownCaching) return highlight.call(this.theme, code, lang);
+		const last = this.lastHighlight?.deref();
+		if (last !== undefined && last.lang === lang && last.code === code) {
+			if (this.options.complete === true) {
+				const key = `${lang ?? ""}\0${code}`;
+				this.blockHighlightedCode ??= new Map();
+				this.blockHighlightedCode.set(key, last.lines);
+				this.nextHighlightedCode ??= new Map();
+				this.nextHighlightedCode.set(key, last.lines);
+			}
+			return last.lines;
+		}
+		if (
+			this.options.complete !== true &&
+			last !== undefined &&
+			last.lang === lang &&
+			code.length > last.code.length &&
+			startsWithText(code, last.code)
+		) {
+			const lines = highlight.call(this.theme, code, lang);
+			this.lastHighlight = new WeakRef({ lang, code, lines });
+			return lines;
+		}
 		const key = `${lang ?? ""}\0${code}`;
 		let highlighted =
-			block.get(key) ??
+			this.blockHighlightedCode?.get(key) ??
 			this.knownHighlightedCode?.get(key) ??
 			this.nextHighlightedCode?.get(key) ??
 			this.highlightedCode?.deref()?.get(key);
 		if (highlighted === undefined) highlighted = highlight.call(this.theme, code, lang);
-		block.set(key, highlighted);
+		this.lastHighlight = new WeakRef({ lang, code, lines: highlighted });
+		this.blockHighlightedCode ??= new Map();
+		this.blockHighlightedCode.set(key, highlighted);
 		this.nextHighlightedCode ??= new Map();
 		this.nextHighlightedCode.set(key, highlighted);
 		return highlighted;
@@ -1831,8 +2136,9 @@ export class Markdown implements Component {
 			}
 		}
 		for (let i = reused; i < tokens.length; i++) {
-			for (const line of this.renderBlock(tokens[i], tokens[i + 1]?.type, settings, contentWidth)) {
-				lines.push(line);
+			const blockLines = this.renderBlock(tokens[i]!, tokens[i + 1]?.type, settings, contentWidth);
+			for (let j = 0; j < blockLines.length; j++) {
+				lines.push(blockLines[j]!);
 			}
 			ends.push(lines.length);
 		}
@@ -1856,8 +2162,9 @@ export class Markdown implements Component {
 
 		// Replace tabs with 3 spaces for consistent rendering
 		const grown = !transformed && this.grown?.added ? this.grown : undefined;
-		const normalized = replaceTabs(text, grown, facts?.tabs);
-		const normalizedText = normalized.text;
+		const hasTabs = facts !== undefined ? facts.tabs : text.includes("\t");
+		const normalized = hasTabs ? replaceTabs(text, grown, true) : undefined;
+		const normalizedText = normalized !== undefined ? normalized.text : text;
 
 		// Parse markdown to HTML-like tokens
 		const cached = this.cachedTokens?.deref();
@@ -1869,14 +2176,13 @@ export class Markdown implements Component {
 			// (The text as it is, without tabs: lexed from what it was lexed to before, with what setText() added since.)
 			const asIs = normalizedText === this.text;
 			const extended =
-				normalized.extended ??
+				normalized?.extended ??
 				(asIs && grown?.lexed !== undefined ? { from: grown.lexed, added: grown.added } : undefined);
 			tokens = lexMarkdown(normalizedText, this.options.complete, extended);
 			const lexed = lastLexed?.tokens === tokens ? lastLexed : undefined;
-			normalized.remember(lexed);
-			this.grown = transformed
-				? undefined
-				: { from: this.text, added: "", ...(asIs && lexed !== undefined ? { lexed } : {}) };
+			this.piecedTokens = lexed?.pieced ?? false;
+			if (normalized !== undefined) normalized.remember(lexed);
+			this.grown = transformed ? undefined : { from: this.text, added: "", lexed: asIs ? lexed : undefined };
 			this.cachedTokens = new WeakRef({ source: normalizedText, tokens });
 		}
 		// (Most texts have no HTML comment: their tokens are rendered as they are, with nothing looked at.)
@@ -1929,7 +2235,11 @@ export class Markdown implements Component {
 	private keepWraps(): void {
 		if (this.nextWraps !== undefined && this.nextWraps.size > 0) {
 			this.wraps = this.nextWraps;
+			this.wrapsWidth = this.nextWrapsWidth;
+			this.wrapsMap = this.nextWrapsMap;
 			this.nextWraps = undefined;
+			this.nextWrapsWidth = -1;
+			this.nextWrapsMap = undefined;
 		}
 		if (this.nextHighlightedCode !== undefined) {
 			this.highlightedCode = new WeakRef(this.nextHighlightedCode);
@@ -1952,8 +2262,14 @@ export class Markdown implements Component {
 	 */
 	private dropMemos(): void {
 		this.wraps = undefined;
+		this.wrapsWidth = -1;
+		this.wrapsMap = undefined;
+		this.nextWraps = undefined;
+		this.nextWrapsWidth = -1;
+		this.nextWrapsMap = undefined;
 		this.paragraphWrap = undefined;
 		this.highlightedCode = undefined;
+		this.lastHighlight = undefined;
 		this.drawnCode = undefined;
 		if (this.options.complete === true) {
 			this.live.tokens = undefined;
@@ -2178,7 +2494,7 @@ export class Markdown implements Component {
 		lines: string[],
 		addRendered: (line: string) => void,
 	): number {
-		for (const line of code.before) addRendered(line);
+		for (let b = 0; b < code.before.length; b++) addRendered(code.before[b]!);
 		flattenLines(lines);
 		const last = this.drawnCode;
 		const reuse =
@@ -2206,18 +2522,22 @@ export class Markdown implements Component {
 				for (let row = from; row < to; row++) lines.push(last.rows[row]!);
 			} else {
 				const from = lines.length;
-				for (const line of code.draw(codeLine)) addRendered(line);
+				const drawn = code.draw(codeLine);
+				for (let d = 0; d < drawn.length; d++) addRendered(drawn[d]!);
 				flattenLines(lines, from);
 			}
 			const end = lines.length - start;
 			if (ends || end !== i + 1) {
-				ends ??= new Array<number>(i + 1);
+				if (ends === undefined) {
+					ends = [];
+					for (let k = 0; k <= i; k++) ends.push(k);
+				}
 				ends.push(end);
 			}
 		}
 		this.drawnCode = { settings, shade: code.shade, indent: code.indent, code: codeLines, rows: lines, start, ends };
 		const afterCode = lines.length;
-		for (const line of code.after) addRendered(line);
+		for (let a = 0; a < code.after.length; a++) addRendered(code.after[a]!);
 		return afterCode;
 	}
 
@@ -2303,10 +2623,16 @@ export class Markdown implements Component {
 	}
 
 	private getDefaultInlineStyleContext(): InlineStyleContext {
-		return {
-			applyText: (text: string) => this.applyDefaultStyle(text),
-			stylePrefix: this.getDefaultStylePrefix(),
-		};
+		if (!this.defaultTextStyle) {
+			return NO_STYLE_CONTEXT;
+		}
+		if (this.defaultInlineStyleContext === undefined) {
+			this.defaultInlineStyleContext = {
+				applyText: (text: string) => this.applyDefaultStyle(text),
+				stylePrefix: this.getDefaultStylePrefix(),
+			};
+		}
+		return this.defaultInlineStyleContext;
 	}
 
 	private renderToken(
@@ -2500,19 +2826,26 @@ export class Markdown implements Component {
 	}
 
 	private renderInlineTokens(tokens: Token[], styleContext?: InlineStyleContext): string {
+		const hasStyle = styleContext !== undefined || this.defaultTextStyle !== undefined;
+		if (!hasStyle && tokens.length === 1) {
+			let sole = tokens[0]!;
+			while (sole.type === "text" && sole.tokens && sole.tokens.length === 1 && sole.tokens[0]!.type === "text") {
+				sole = sole.tokens[0]!;
+			}
+			if (sole.type === "text" && (!sole.tokens || sole.tokens.length === 0)) {
+				return sole.text;
+			}
+		}
 		let result = "";
 		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
-		const { applyText, stylePrefix } = resolvedStyleContext;
-		const applyTextWithNewlines = (text: string): string => {
-			const segments: string[] = text.split("\n");
-			return segments.map((segment: string) => applyText(segment)).join("\n");
-		};
+		const applyText = resolvedStyleContext.applyText;
+		const stylePrefix = resolvedStyleContext.stylePrefix;
 
 		// After a skipped HTML comment, drop the next text's leading space if the text before ended with one,
 		// so "a <!-- c --> b" renders as "a b".
 		let dropLeadingSpace = false;
 		for (let i = 0; i < tokens.length; i++) {
-			let token = tokens[i];
+			let token = tokens[i]!;
 			if (dropLeadingSpace && token.type === "text" && !token.tokens?.length && /^[ \t]/.test(token.text)) {
 				token = { ...token, text: token.text.replace(/^[ \t]+/, "") };
 			}
@@ -2524,20 +2857,22 @@ export class Markdown implements Component {
 						!latexToken.pending && this.options.renderLatex !== false
 							? (renderLatex(latexToken.text) ?? latexToken.raw)
 							: latexToken.raw;
-					result += applyTextWithNewlines(rendered);
+					result += hasStyle ? applyStyledText(rendered, applyText) : rendered;
 					break;
 				}
 
-				case "escape":
-					result += applyTextWithNewlines(this.options.preserveBackslashEscapes ? token.raw : token.text);
+				case "escape": {
+					const rawOrText = this.options.preserveBackslashEscapes ? token.raw : token.text;
+					result += hasStyle ? applyStyledText(rawOrText, applyText) : rawOrText;
 					break;
+				}
 
 				case "text":
 					// Text tokens in list items can have nested tokens for inline formatting
 					if (token.tokens && token.tokens.length > 0) {
 						result += this.renderInlineTokens(token.tokens, resolvedStyleContext);
 					} else {
-						result += applyTextWithNewlines(token.text);
+						result += hasStyle ? applyStyledText(token.text, applyText) : token.text;
 					}
 					break;
 
@@ -2602,17 +2937,19 @@ export class Markdown implements Component {
 				case "html":
 					// Render inline HTML as plain text; comments are hidden
 					if (token.raw.startsWith("<!--")) {
-						dropLeadingSpace = i === 0 || /[ \t]$/.test(tokens[i - 1].raw);
+						dropLeadingSpace = i === 0 || /[ \t]$/.test(tokens[i - 1]!.raw);
 					} else {
-						result += applyTextWithNewlines(token.raw);
+						result += hasStyle ? applyStyledText(token.raw, applyText) : token.raw;
 					}
 					break;
 
-				default:
+				default: {
 					// Handle any other inline token types as plain text
-					if ("text" in token && typeof token.text === "string") {
-						result += applyTextWithNewlines(token.text);
+					const otherText = (token as { text?: unknown }).text;
+					if (typeof otherText === "string") {
+						result += hasStyle ? applyStyledText(otherText, applyText) : otherText;
 					}
+				}
 			}
 		}
 
@@ -2653,7 +2990,7 @@ export class Markdown implements Component {
 		styleContext?: InlineStyleContext,
 	): string[] {
 		const lines: string[] = [];
-		const indent = "    ".repeat(depth);
+		const indent = depth === 0 ? "" : "    ".repeat(depth);
 		// Use the list's start property (defaults to 1 for ordered lists)
 		const startNumber = typeof token.start === "number" ? token.start : 1;
 		const item = token.items[index]!;
@@ -2667,24 +3004,69 @@ export class Markdown implements Component {
 				: "- ";
 		const taskMarker = item.task ? `[${item.checked ? "x" : " "}] ` : "";
 		const marker = bullet + taskMarker;
-		const firstPrefix = indent + this.theme.listBullet(marker) + (styleContext?.stylePrefix ?? "");
-		const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
-		const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
+		const markerWidth = marker.length;
+		const styledBullet = this.theme.listBullet(marker);
+		const stylePrefix = styleContext?.stylePrefix ?? "";
+		const firstPrefix = indent + styledBullet + stylePrefix;
+		let firstPrefixWidth: number;
+		if (stylePrefix.length === 0) {
+			let bulletWidth: number;
+			if (styledBullet === this.lastStyledBullet) {
+				bulletWidth = this.lastStyledBulletWidth;
+			} else {
+				bulletWidth = visibleWidth(styledBullet);
+				this.lastStyledBullet = styledBullet;
+				this.lastStyledBulletWidth = bulletWidth;
+			}
+			firstPrefixWidth = depth * 4 + bulletWidth;
+		} else {
+			firstPrefixWidth = visibleWidth(firstPrefix);
+		}
+		let continuationPrefix: string | undefined;
+		const itemWidth = Math.max(1, width - firstPrefixWidth);
 		let renderedAnyLine = false;
 
-		for (const itemToken of item.tokens) {
+		for (let t = 0; t < item.tokens.length; t++) {
+			const itemToken = item.tokens[t]!;
 			if (itemToken.type === "list") {
-				lines.push(...this.renderList(itemToken as Tokens.List, depth + 1, width, styleContext));
+				const nested = this.renderList(itemToken as Tokens.List, depth + 1, width, styleContext);
+				for (let n = 0; n < nested.length; n++) lines.push(nested[n]!);
 				renderedAnyLine = true;
 				continue;
 			}
 
+			if (itemToken.type === "text") {
+				const textToken = itemToken as Tokens.Text;
+				const rendered =
+					textToken.tokens && textToken.tokens.length > 0
+						? this.renderInlineTokens(textToken.tokens, styleContext)
+						: styleContext === undefined && this.defaultTextStyle === undefined
+							? textToken.text
+							: this.renderInlineTokens([textToken], styleContext);
+				const wrappedLines = this.wrapLine(rendered, itemWidth);
+				for (let w = 0; w < wrappedLines.length; w++) {
+					if (renderedAnyLine) {
+						continuationPrefix ??= indent + " ".repeat(markerWidth);
+						lines.push(continuationPrefix + wrappedLines[w]!);
+					} else {
+						lines.push(firstPrefix + wrappedLines[w]!);
+						renderedAnyLine = true;
+					}
+				}
+				continue;
+			}
+
 			const itemLines = this.renderToken(itemToken, itemWidth, undefined, styleContext);
-			for (const line of itemLines) {
-				for (const wrappedLine of this.wrapLine(line, itemWidth)) {
-					const linePrefix = renderedAnyLine ? continuationPrefix : firstPrefix;
-					lines.push(linePrefix + wrappedLine);
-					renderedAnyLine = true;
+			for (let l = 0; l < itemLines.length; l++) {
+				const wrappedLines = this.wrapLine(itemLines[l]!, itemWidth);
+				for (let w = 0; w < wrappedLines.length; w++) {
+					if (renderedAnyLine) {
+						continuationPrefix ??= indent + " ".repeat(markerWidth);
+						lines.push(continuationPrefix + wrappedLines[w]!);
+					} else {
+						lines.push(firstPrefix + wrappedLines[w]!);
+						renderedAnyLine = true;
+					}
 				}
 			}
 		}
@@ -2703,15 +3085,34 @@ export class Markdown implements Component {
 	 * Get the visible width of the longest word in a string.
 	 */
 	private getLongestWordWidth(text: string, maxWidth?: number): number {
-		const words = text.split(/\s+/).filter((word) => word.length > 0);
+		const len = text.length;
 		let longest = 0;
-		for (const word of words) {
-			longest = Math.max(longest, visibleWidth(word));
+		let i = 0;
+		while (i < len) {
+			while (i < len) {
+				const c = text.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(text[i]!))) {
+					i++;
+				} else {
+					break;
+				}
+			}
+			if (i >= len) break;
+			const start = i;
+			while (i < len) {
+				const c = text.charCodeAt(i);
+				if (c === 32 || (c >= 9 && c <= 13) || (c > 127 && /\s/.test(text[i]!))) {
+					break;
+				}
+				i++;
+			}
+			const w = visibleWidth(start === 0 && i === len ? text : text.slice(start, i));
+			if (w > longest) {
+				if (maxWidth !== undefined && w >= maxWidth) return maxWidth;
+				longest = w;
+			}
 		}
-		if (maxWidth === undefined) {
-			return longest;
-		}
-		return Math.min(longest, maxWidth);
+		return longest;
 	}
 
 	/**
@@ -2787,17 +3188,21 @@ export class Markdown implements Component {
 
 		// Calculate natural column widths (what each column needs without constraints)
 		const header = this.measureCells(token.header, styleContext, settings);
-		const rows = token.rows.map((row) => this.measureCells(row, styleContext, settings));
+		const rows: Array<MeasuredCells | Omit<MeasuredCells, "settings">> = [];
+		for (let r = 0; r < token.rows.length; r++) {
+			rows.push(this.measureCells(token.rows[r]!, styleContext, settings));
+		}
 		const naturalWidths: number[] = [];
 		const minWordWidths: number[] = [];
 		for (let i = 0; i < numCols; i++) {
-			naturalWidths[i] = header.widths[i]!;
-			minWordWidths[i] = Math.max(1, header.wordWidths[i]!);
+			naturalWidths.push(header.widths[i]!);
+			minWordWidths.push(Math.max(1, header.wordWidths[i]!));
 		}
-		for (const row of rows) {
+		for (let r = 0; r < rows.length; r++) {
+			const row = rows[r]!;
 			for (let i = 0; i < row.texts.length; i++) {
-				naturalWidths[i] = Math.max(naturalWidths[i] || 0, row.widths[i]!);
-				minWordWidths[i] = Math.max(minWordWidths[i] || 1, row.wordWidths[i]!);
+				if (row.widths[i]! > (naturalWidths[i] ?? 0)) naturalWidths[i] = row.widths[i]!;
+				if (row.wordWidths[i]! > (minWordWidths[i] ?? 1)) minWordWidths[i] = row.wordWidths[i]!;
 			}
 		}
 
@@ -2900,65 +3305,77 @@ export class Markdown implements Component {
 		const numCols = naturalWidths.length;
 		const borderOverhead = 3 * numCols + 1;
 		let minColumnWidths = minWordWidths;
-		let minCellsWidth = minColumnWidths.reduce((a, b) => a + b, 0);
+		let minCellsWidth = 0;
+		for (let i = 0; i < numCols; i++) minCellsWidth += minColumnWidths[i]!;
 
 		if (minCellsWidth > availableForCells) {
-			minColumnWidths = new Array(numCols).fill(1);
+			minColumnWidths = [];
+			for (let i = 0; i < numCols; i++) minColumnWidths.push(1);
 			const remaining = availableForCells - numCols;
 
 			if (remaining > 0) {
-				const totalWeight = minWordWidths.reduce((total, width) => total + Math.max(0, width - 1), 0);
-				const growth = minWordWidths.map((width) => {
-					const weight = Math.max(0, width - 1);
-					return totalWeight > 0 ? Math.floor((weight / totalWeight) * remaining) : 0;
-				});
-
+				let totalWeight = 0;
 				for (let i = 0; i < numCols; i++) {
-					minColumnWidths[i] += growth[i] ?? 0;
+					const w = minWordWidths[i]! - 1;
+					if (w > 0) totalWeight += w;
+				}
+				let allocated = 0;
+				if (totalWeight > 0) {
+					for (let i = 0; i < numCols; i++) {
+						const weight = Math.max(0, minWordWidths[i]! - 1);
+						const grow = Math.floor((weight / totalWeight) * remaining);
+						minColumnWidths[i]! += grow;
+						allocated += grow;
+					}
 				}
 
-				const allocated = growth.reduce((total, width) => total + width, 0);
 				let leftover = remaining - allocated;
 				for (let i = 0; leftover > 0 && i < numCols; i++) {
-					minColumnWidths[i]++;
+					minColumnWidths[i]!++;
 					leftover--;
 				}
 			}
 
-			minCellsWidth = minColumnWidths.reduce((a, b) => a + b, 0);
+			minCellsWidth = 0;
+			for (let i = 0; i < numCols; i++) minCellsWidth += minColumnWidths[i]!;
 		}
 
 		// Calculate column widths that fit within available width
-		const totalNaturalWidth = naturalWidths.reduce((a, b) => a + b, 0) + borderOverhead;
-		let columnWidths: number[];
+		let totalNaturalCells = 0;
+		for (let i = 0; i < numCols; i++) totalNaturalCells += naturalWidths[i]!;
+		const totalNaturalWidth = totalNaturalCells + borderOverhead;
+		const columnWidths: number[] = [];
 
 		if (totalNaturalWidth <= availableWidth) {
 			// Everything fits naturally
-			columnWidths = naturalWidths.map((width, index) => Math.max(width, minColumnWidths[index]));
+			for (let i = 0; i < numCols; i++) {
+				columnWidths.push(Math.max(naturalWidths[i]!, minColumnWidths[i]!));
+			}
 		} else {
 			// Need to shrink columns to fit
-			const totalGrowPotential = naturalWidths.reduce((total, width, index) => {
-				return total + Math.max(0, width - minColumnWidths[index]);
-			}, 0);
+			let totalGrowPotential = 0;
+			for (let i = 0; i < numCols; i++) {
+				const delta = naturalWidths[i]! - minColumnWidths[i]!;
+				if (delta > 0) totalGrowPotential += delta;
+			}
 			const extraWidth = Math.max(0, availableForCells - minCellsWidth);
-			columnWidths = minColumnWidths.map((minWidth, index) => {
-				const naturalWidth = naturalWidths[index];
-				const minWidthDelta = Math.max(0, naturalWidth - minWidth);
-				let grow = 0;
-				if (totalGrowPotential > 0) {
-					grow = Math.floor((minWidthDelta / totalGrowPotential) * extraWidth);
-				}
-				return minWidth + grow;
-			});
+			let allocated = 0;
+			for (let i = 0; i < numCols; i++) {
+				const minWidth = minColumnWidths[i]!;
+				const minWidthDelta = Math.max(0, naturalWidths[i]! - minWidth);
+				const grow = totalGrowPotential > 0 ? Math.floor((minWidthDelta / totalGrowPotential) * extraWidth) : 0;
+				const colWidth = minWidth + grow;
+				columnWidths.push(colWidth);
+				allocated += colWidth;
+			}
 
 			// Adjust for rounding errors - distribute remaining space
-			const allocated = columnWidths.reduce((a, b) => a + b, 0);
 			let remaining = availableForCells - allocated;
 			while (remaining > 0) {
 				let grew = false;
 				for (let i = 0; i < numCols && remaining > 0; i++) {
-					if (columnWidths[i] < naturalWidths[i]) {
-						columnWidths[i]++;
+					if (columnWidths[i]! < naturalWidths[i]!) {
+						columnWidths[i]!++;
 						remaining--;
 						grew = true;
 					}

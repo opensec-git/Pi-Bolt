@@ -229,22 +229,22 @@ function resolvePromptInput(input: string | undefined, description: string): str
 	return input;
 }
 
+const CONTEXT_FILE_CANDIDATES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+
 function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
-	const candidates = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
-	for (const filename of candidates) {
+	for (const filename of CONTEXT_FILE_CANDIDATES) {
 		const filePath = join(dir, filename);
-		if (existsSync(filePath)) {
-			try {
-				if (!statSync(filePath).isFile()) {
-					continue;
-				}
-				return {
-					path: filePath,
-					content: stripBom(readFileSync(filePath, "utf-8")),
-				};
-			} catch (error) {
-				console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
+		try {
+			const stats = statSync(filePath, { throwIfNoEntry: false });
+			if (!stats?.isFile()) {
+				continue;
 			}
+			return {
+				path: filePath,
+				content: stripBom(readFileSync(filePath, "utf-8")),
+			};
+		} catch (error) {
+			console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
 		}
 	}
 	return null;
@@ -262,6 +262,8 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 function findShadowedContextFile(cwd: string): string | undefined {
 	const gitPaths = findGitPaths(cwd);
 	if (!gitPaths) return undefined;
+	// Fast path for an ordinary repo (not a linked worktree): commonGitDir is `<repoDir>/.git`.
+	if (dirname(gitPaths.commonGitDir) === gitPaths.repoDir) return undefined;
 	const commonGitDir = canonicalizePath(gitPaths.commonGitDir);
 	const worktreeRoot = canonicalizePath(gitPaths.repoDir);
 	const mainRepoRoot = dirname(commonGitDir);
@@ -621,7 +623,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 		await this.settingsManager.reload();
 		// One realpath per resource at most for this pass (resource-path-keys.ts).
 		const pathKeys = new ResourcePathKeys();
-		const resolvedPaths = await this.packageManager.resolve(undefined, pathKeys);
+		const enabledResourceTypes = new Set<"extensions" | "skills" | "prompts" | "themes">();
+		if (!this.noExtensions) enabledResourceTypes.add("extensions");
+		if (!this.noSkills) enabledResourceTypes.add("skills");
+		if (!this.noPromptTemplates) enabledResourceTypes.add("prompts");
+		if (!this.noThemes) enabledResourceTypes.add("themes");
+		const resolvedPaths =
+			enabledResourceTypes.size === 0
+				? { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] }
+				: await this.packageManager.resolve(undefined, pathKeys, enabledResourceTypes);
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,
 			pathKeys,
@@ -650,12 +660,14 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const getEnabledPaths = (resources: ResolvedResource[]): string[] =>
 			getEnabledResources(resources).map((r) => r.path);
-		const enabledExtensions = getEnabledPaths(resolvedPaths.extensions);
-		const enabledSkillResources = getEnabledResources(resolvedPaths.skills);
-		const enabledPrompts = getEnabledPaths(resolvedPaths.prompts);
-		const enabledThemes = getEnabledPaths(resolvedPaths.themes);
+		const enabledExtensions = this.noExtensions ? [] : getEnabledPaths(resolvedPaths.extensions);
+		const enabledSkillResources = this.noSkills ? [] : getEnabledResources(resolvedPaths.skills);
+		const enabledPrompts = this.noPromptTemplates ? [] : getEnabledPaths(resolvedPaths.prompts);
+		const enabledThemes = this.noThemes ? [] : getEnabledPaths(resolvedPaths.themes);
 
-		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath));
+		const enabledSkills = this.noSkills
+			? []
+			: enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath));
 
 		// Add CLI paths metadata
 		for (const r of cliExtensionPaths.extensions) {

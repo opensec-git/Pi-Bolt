@@ -20,21 +20,40 @@ export type JsonAgentSessionEvent = Exclude<AgentSessionEvent, { type: "message_
 function toJsonAssistantMessageEvent(
 	event: MessageUpdateEvent["assistantMessageEvent"],
 ): JsonMessageUpdateEvent["assistantMessageEvent"] {
-	if (event.type === "toolcall_start") {
-		const toolCall = event.partial.content[event.contentIndex];
-		if (toolCall?.type !== "toolCall") {
-			throw new Error(`toolcall_start content at index ${event.contentIndex} is not a tool call`);
+	switch (event.type) {
+		case "text_delta":
+			return { type: "text_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "thinking_delta":
+			return { type: "thinking_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "toolcall_delta":
+			return { type: "toolcall_delta", contentIndex: event.contentIndex, delta: event.delta };
+		case "text_start":
+			return { type: "text_start", contentIndex: event.contentIndex };
+		case "text_end":
+			return { type: "text_end", contentIndex: event.contentIndex, content: event.content };
+		case "thinking_start":
+			return { type: "thinking_start", contentIndex: event.contentIndex };
+		case "thinking_end":
+			return { type: "thinking_end", contentIndex: event.contentIndex, content: event.content };
+		case "toolcall_start": {
+			const toolCall = event.partial.content[event.contentIndex];
+			if (toolCall?.type !== "toolCall") {
+				throw new Error(`toolcall_start content at index ${event.contentIndex} is not a tool call`);
+			}
+			return { type: "toolcall_start", contentIndex: event.contentIndex, id: toolCall.id, toolName: toolCall.name };
 		}
-		const { partial: _partial, ...deltaEvent } = event;
-		return { ...deltaEvent, id: toolCall.id, toolName: toolCall.name };
+		case "toolcall_end":
+			return { type: "toolcall_end", contentIndex: event.contentIndex, toolCall: event.toolCall };
+		case "start":
+			return { type: "start" };
+		default: {
+			if (!("partial" in event)) {
+				return event;
+			}
+			const { partial: _partial, ...deltaEvent } = event;
+			return deltaEvent;
+		}
 	}
-
-	if (!("partial" in event)) {
-		return event;
-	}
-
-	const { partial: _partial, ...deltaEvent } = event;
-	return deltaEvent;
 }
 
 /**
@@ -57,5 +76,54 @@ export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 		type: "message_update",
 		usage: event.message.usage,
 		assistantMessageEvent: toJsonAssistantMessageEvent(event.assistantMessageEvent),
+	};
+}
+
+/**
+ * Creates a reusable JSONL event serializer that caches stringified assistant `usage` across consecutive
+ * `text_delta`, `thinking_delta`, and `toolcall_delta` events to avoid repeated wrapper allocations and
+ * 11-field `usage` serialization on every streamed token.
+ */
+export function createJsonEventLineSerializer(): (event: AgentSessionEvent) => string {
+	let lastUsageObj: Usage | undefined;
+	let lastUsageInput = -1;
+	let lastUsageOutput = -1;
+	let lastUsageCacheRead = -1;
+	let lastUsageCacheWrite = -1;
+	let lastUsageTotalTokens = -1;
+	let lastUsageCostTotal = -1;
+	let lastUsageJson = "";
+
+	return (event: AgentSessionEvent): string => {
+		if (event.type === "message_update") {
+			const ame = event.assistantMessageEvent;
+			const type = ame.type;
+			if (
+				(type === "text_delta" || type === "thinking_delta" || type === "toolcall_delta") &&
+				event.message.role === "assistant"
+			) {
+				const usage = event.message.usage;
+				if (
+					usage !== lastUsageObj ||
+					usage.input !== lastUsageInput ||
+					usage.output !== lastUsageOutput ||
+					usage.cacheRead !== lastUsageCacheRead ||
+					usage.cacheWrite !== lastUsageCacheWrite ||
+					usage.totalTokens !== lastUsageTotalTokens ||
+					usage.cost.total !== lastUsageCostTotal
+				) {
+					lastUsageObj = usage;
+					lastUsageInput = usage.input;
+					lastUsageOutput = usage.output;
+					lastUsageCacheRead = usage.cacheRead;
+					lastUsageCacheWrite = usage.cacheWrite;
+					lastUsageTotalTokens = usage.totalTokens;
+					lastUsageCostTotal = usage.cost.total;
+					lastUsageJson = JSON.stringify(usage);
+				}
+				return `{"type":"message_update","usage":${lastUsageJson},"assistantMessageEvent":{"type":"${type}","contentIndex":${ame.contentIndex},"delta":${JSON.stringify(ame.delta)}}}\n`;
+			}
+		}
+		return `${JSON.stringify(toJsonEvent(event))}\n`;
 	};
 }

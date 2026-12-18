@@ -222,7 +222,7 @@ function runFd(
 		}
 
 		const child = spawn(fdPath, args, {
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: ["ignore", "pipe", "ignore"],
 		});
 		let resolved = false;
 

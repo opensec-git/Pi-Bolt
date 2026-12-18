@@ -31,9 +31,9 @@ import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import {
 	convertResolvedResponsesInput,
 	convertResponsesTools,
-	processResponsesStream,
+	createResponsesStreamProcessor,
 } from "./openai-responses-shared.ts";
-import { iterateOpenAIStream } from "./openai-sse.ts";
+import { consumeOpenAIStream, iterateOpenAIStream } from "./openai-sse.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
@@ -161,11 +161,11 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 	options?: OpenAIResponsesOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream(options);
-	const normalizedContext = resolveTranscript(context, getCompat(model).supportsMidConvoSystemMessages);
+	const compat = getCompat(model);
+	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 
 	// Start async processing
 	(async () => {
-		const compat = getCompat(model);
 		const configurationUpdateEffort = getConfigurationUpdateEffort(model, options, compat);
 		const output: AssistantMessage = {
 			role: "assistant",
@@ -203,8 +203,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				options?.headers,
 				options?.identity,
 				options?.fetch,
-				cacheSessionId,
 			);
+			const sessionHeaders = buildResponsesSessionAffinityHeaders(cacheSessionId, compat, options?.headers);
 			cache = beginRequestCache("openai-responses", options, [
 				model.id,
 				model.provider,
@@ -225,14 +225,17 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				configurationUpdateEffort,
 				cache,
 			);
-			const nextParams = await options?.onPayload?.(params, model);
-			if (nextParams !== undefined) {
-				params = nextParams as ResponseCreateParamsStreaming;
+			if (options?.onPayload) {
+				const nextParams = await options.onPayload(params, model);
+				if (nextParams !== undefined) {
+					params = nextParams as ResponseCreateParamsStreaming;
+				}
 			}
 			cacheRequestBody(client, params.input, "input", options?.sessionId, cache);
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+				...(sessionHeaders ? { headers: sessionHeaders } : {}),
 				maxRetries: 0,
 			};
 			const { data: openaiStream, response } = await retryProviderRequest(
@@ -245,15 +248,26 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				},
 			);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) {
+				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			}
 			stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(iterateOpenAIStream(openaiStream, response, client), output, stream, model, {
+			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				serviceTier: options?.serviceTier,
 				grammarToolInputProperties,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 			});
+			if (stream.hasDirectConsumer()) {
+				await consumeOpenAIStream(openaiStream, response, processor.processEvent, client);
+			} else {
+				for await (const event of iterateOpenAIStream(openaiStream, response, client)) {
+					const pending = processor.processEvent(event);
+					if (pending !== undefined) await pending;
+				}
+			}
+			processor.finish();
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -314,6 +328,39 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 	} satisfies OpenAIResponsesOptions);
 };
 
+function hasResponsesHeaderKeyCaseInsensitive(headers: ProviderHeaders | undefined, lowerName: string): boolean {
+	if (!headers) return false;
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === lowerName) return true;
+	}
+	return false;
+}
+
+function buildResponsesSessionAffinityHeaders(
+	sessionId: string | undefined,
+	compat: Required<OpenAIResponsesCompat>,
+	optionsHeaders: ProviderHeaders | undefined,
+): Record<string, string> | undefined {
+	if (!sessionId) return undefined;
+	const out: Record<string, string> = {};
+	let count = 0;
+	const setIfNotOverridden = (name: string) => {
+		if (!hasResponsesHeaderKeyCaseInsensitive(optionsHeaders, name)) {
+			out[name] = sessionId;
+			count++;
+		}
+	};
+	if (compat.sessionAffinityFormat === "openrouter") {
+		setIfNotOverridden("x-session-id");
+	} else {
+		if (compat.sessionAffinityFormat === "openai") {
+			setIfNotOverridden("session-id");
+		}
+		setIfNotOverridden("x-client-request-id");
+	}
+	return count > 0 ? out : undefined;
+}
+
 function createClient(
 	model: Model<"openai-responses">,
 	context: TranscriptContext,
@@ -321,9 +368,7 @@ function createClient(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: typeof globalThis.fetch,
-	sessionId?: string,
 ) {
-	const compat = getCompat(model);
 	const headers: ProviderHeaders = { ...getIdentityHeaders(model, identity), ...model.headers };
 	if (model.provider === "github-copilot") {
 		const hasImages = hasCopilotVisionInput(context.messages);
@@ -332,17 +377,6 @@ function createClient(
 			hasImages,
 		});
 		Object.assign(headers, copilotHeaders);
-	}
-
-	if (sessionId) {
-		if (compat.sessionAffinityFormat === "openrouter") {
-			headers["x-session-id"] = sessionId;
-		} else {
-			if (compat.sessionAffinityFormat === "openai") {
-				headers["session-id"] = sessionId;
-			}
-			headers["x-client-request-id"] = sessionId;
-		}
 	}
 
 	// Merge options headers last so they can override defaults

@@ -64,25 +64,38 @@ export abstract class Stack extends Container {
 		if (index !== -1) this.entries.splice(index, 1);
 	}
 
+	private cachedLayoutNode: StackLayoutNode | undefined;
+
 	override clear(): void {
 		super.clear();
 		this.entries.length = 0;
 	}
 
 	[LAYOUT_NODE](): StackLayoutNode {
-		return {
-			type: this.layoutType,
-			entries: this.entries,
-			gap: this.gap,
-			align: this.align,
-		};
+		if (this.cachedLayoutNode === undefined) {
+			this.cachedLayoutNode = {
+				type: this.layoutType,
+				entries: this.entries,
+				gap: this.gap,
+				align: this.align,
+			};
+		}
+		return this.cachedLayoutNode;
 	}
 }
 
 export function visibleStackEntries(
 	entries: readonly StackLayoutEntry[],
 	viewport: LayoutViewport,
-): StackLayoutEntry[] {
+): readonly StackLayoutEntry[] {
+	let hasPredicate = false;
+	for (let i = 0; i < entries.length; i++) {
+		if (entries[i]!.visible !== undefined) {
+			hasPredicate = true;
+			break;
+		}
+	}
+	if (!hasPredicate) return entries;
 	// (A loop rather than filter() with a closure: every frame lays out every stack.)
 	const visible: StackLayoutEntry[] = [];
 	for (let index = 0; index < entries.length; index++) {
@@ -154,9 +167,9 @@ export function allocateStackSizes(
 	availableSize: number | undefined,
 	gap: number,
 ): number[] {
-	const sizes: number[] = new Array(entries.length);
+	const sizes: number[] = [];
 	for (let index = 0; index < entries.length; index++) {
-		sizes[index] = resolveStackSize(entries[index]!, intrinsicSizes[index] ?? 0);
+		sizes.push(resolveStackSize(entries[index]!, intrinsicSizes[index] ?? 0));
 	}
 	if (availableSize === undefined) return sizes;
 

@@ -15,15 +15,21 @@ import { stripBom } from "./utils/text.ts";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+/** Compile-time build flags (passed by build-pi.sh / Bun compiled builds to enable DCE and skip package.json I/O). */
+declare const PI_BUN_BINARY: boolean | undefined;
+declare const PI_VERSION: string | undefined;
+
 /**
  * Detect if we're running as a Bun compiled binary.
  * Bun binaries have import.meta.url containing "$bunfs", "~BUN", or "%7EBUN" (Bun's virtual filesystem path)
  */
 export const isBunBinary =
-	import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN") || import.meta.url.includes("%7EBUN");
+	typeof PI_BUN_BINARY === "boolean"
+		? PI_BUN_BINARY
+		: import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN") || import.meta.url.includes("%7EBUN");
 
 /** Detect if Bun is the runtime (compiled binary or bun run) */
-export const isBunRuntime = !!process.versions.bun;
+export const isBunRuntime = (typeof PI_BUN_BINARY === "boolean" && PI_BUN_BINARY) || !!process.versions.bun;
 
 /** Detect the esbuild-bundled Node.js distribution. */
 declare const PI_BUNDLED_NODE: boolean;
@@ -592,13 +598,17 @@ interface PackageJson {
 let pkg: PackageJson = {};
 /** The package.json this process started from, if one existed. */
 let startupPackageJsonPath: string | undefined;
-try {
-	const packageJsonPath = getPackageJsonPath();
-	pkg = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson;
-	startupPackageJsonPath = packageJsonPath;
-} catch (e: unknown) {
-	const err = e as NodeJS.ErrnoException;
-	if (err.code !== "ENOENT") throw e;
+if (typeof PI_VERSION === "string") {
+	pkg = { version: PI_VERSION };
+} else {
+	try {
+		const packageJsonPath = getPackageJsonPath();
+		pkg = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as PackageJson;
+		startupPackageJsonPath = packageJsonPath;
+	} catch (e: unknown) {
+		const err = e as NodeJS.ErrnoException;
+		if (err.code !== "ENOENT") throw e;
+	}
 }
 
 const piConfigName: string | undefined = pkg.piConfig?.name;

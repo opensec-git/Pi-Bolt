@@ -18,52 +18,329 @@ export interface SseDecoderState {
 	skipLeadingNewline: boolean;
 }
 
-// Factory states can keep already-scanned pieces while exposing the same enumerable, writable rest string.
-// Text assigned by a caller must still be scanned, since it can contain line endings.
-const pendingLines = new WeakMap<SseDecoderState, { fragments: string[]; assignedRest: string }>();
+const EMPTY_RAW = Object.freeze([]) as unknown as string[];
 
-/** A new decoder state for `decodeSseText`. */
-export function createSseDecoder(options: { stripLineBom?: boolean } = {}): SseDecoderState {
-	const pending = { fragments: [] as string[], assignedRest: "" };
-	const state: SseDecoderState = {
-		event: null,
-		data: [],
-		raw: [],
-		stripLineBom: options.stripLineBom ?? false,
-		get rest() {
-			return pending.assignedRest || pending.fragments.join("");
-		},
-		set rest(text) {
-			pending.fragments.length = 0;
-			pending.assignedRest = text;
-		},
-		skipLeadingNewline: false,
-	};
-	pendingLines.set(state, pending);
-	return state;
+class SseDecoderStateImpl implements SseDecoderState {
+	event: string | null = null;
+	data: string[] = [];
+	raw: string[];
+	stripLineBom: boolean;
+	skipLeadingNewline = false;
+	#fragments: string[] = [];
+	#assignedRest = "";
+	readonly #captureRaw: boolean;
+
+	constructor(stripLineBom: boolean, captureRaw: boolean) {
+		this.raw = captureRaw ? [] : EMPTY_RAW;
+		this.stripLineBom = stripLineBom;
+		this.#captureRaw = captureRaw;
+	}
+
+	get rest(): string {
+		return this.#assignedRest || this.#fragments.join("");
+	}
+
+	set rest(text: string) {
+		this.#fragments.length = 0;
+		this.#assignedRest = text;
+	}
+
+	forEachText(text: string, final: boolean, onEvent: (event: ServerSentEvent) => boolean | undefined): boolean {
+		let lineStart = 0;
+		if (this.skipLeadingNewline && text.length > 0) {
+			this.skipLeadingNewline = false;
+			if (text.charCodeAt(0) === 0x0a) lineStart = 1;
+		}
+		const captureRaw = this.#captureRaw;
+		const fragments = this.#fragments;
+		const rest = this.#assignedRest;
+		if (rest.length > 0) {
+			text = rest + text.slice(lineStart);
+			lineStart = 0;
+			this.#assignedRest = "";
+			fragments.length = 0;
+		}
+		let carriageReturn = text.indexOf("\r", lineStart);
+		let newline = text.indexOf("\n", lineStart);
+		while (carriageReturn !== -1 || newline !== -1) {
+			const lineEnd =
+				carriageReturn === -1 ? newline : newline === -1 ? carriageReturn : Math.min(carriageReturn, newline);
+			let next = lineEnd + 1;
+			if (lineEnd === carriageReturn) {
+				if (newline === next) next += 1;
+				else if (next === text.length) this.skipLeadingNewline = !final;
+			}
+			const event = decodeSseLine(text.slice(lineStart, lineEnd), this, fragments, captureRaw);
+			if (event && onEvent(event) === false) return false;
+			lineStart = next;
+			if (carriageReturn !== -1 && carriageReturn < next) carriageReturn = text.indexOf("\r", next);
+			if (newline !== -1 && newline < next) newline = text.indexOf("\n", next);
+		}
+
+		if (final) {
+			if (lineStart < text.length || fragments.length > 0) {
+				const event = decodeSseLine(text.slice(lineStart), this, fragments, captureRaw);
+				if (event && onEvent(event) === false) return false;
+			}
+			const trailingEvent = flushSseEvent(this, captureRaw);
+			if (trailingEvent && onEvent(trailingEvent) === false) return false;
+		} else if (lineStart < text.length) {
+			this.#assignedRest = "";
+			fragments.push(text.slice(lineStart));
+		}
+		return true;
+	}
+
+	forEachFields(
+		text: string,
+		final: boolean,
+		onEvent: (event: string | null, data: string) => boolean | undefined,
+	): boolean {
+		let lineStart = 0;
+		if (this.skipLeadingNewline && text.length > 0) {
+			this.skipLeadingNewline = false;
+			if (text.charCodeAt(0) === 0x0a) lineStart = 1;
+		}
+		const fragments = this.#fragments;
+		const rest = this.#assignedRest;
+		if (rest.length > 0) {
+			text = rest + text.slice(lineStart);
+			lineStart = 0;
+			this.#assignedRest = "";
+			fragments.length = 0;
+		}
+		let carriageReturn = text.indexOf("\r", lineStart);
+		let newline = text.indexOf("\n", lineStart);
+		const stripBom = this.stripLineBom;
+		while (carriageReturn !== -1 || newline !== -1) {
+			const lineEnd =
+				carriageReturn === -1 ? newline : newline === -1 ? carriageReturn : Math.min(carriageReturn, newline);
+			let next = lineEnd + 1;
+			if (lineEnd === carriageReturn) {
+				if (newline === next) next += 1;
+				else if (next === text.length) this.skipLeadingNewline = !final;
+			}
+			// Fast path: common single-line `data: {...}\n\n` (or `\r\n\r\n`) SSE event skips array push/pop & double dispatch.
+			if (
+				!stripBom &&
+				fragments.length === 0 &&
+				this.event === null &&
+				this.data.length === 0 &&
+				lineEnd - lineStart >= 5 &&
+				text.charCodeAt(lineStart) === 100 && // 'd'
+				text.charCodeAt(lineStart + 1) === 97 && // 'a'
+				text.charCodeAt(lineStart + 2) === 116 && // 't'
+				text.charCodeAt(lineStart + 3) === 97 && // 'a'
+				text.charCodeAt(lineStart + 4) === 58 && // ':'
+				next < text.length
+			) {
+				const nextChar = text.charCodeAt(next);
+				if (
+					nextChar === 0x0a ||
+					(nextChar === 0x0d && next + 1 < text.length && text.charCodeAt(next + 1) === 0x0a)
+				) {
+					const valStart =
+						lineStart + 5 < lineEnd && text.charCodeAt(lineStart + 5) === 32 ? lineStart + 6 : lineStart + 5;
+					const afterBlank = nextChar === 0x0a ? next + 1 : next + 2;
+					if (onEvent(null, text.slice(valStart, lineEnd)) === false) return false;
+					lineStart = afterBlank;
+					if (carriageReturn !== -1 && carriageReturn < afterBlank)
+						carriageReturn = text.indexOf("\r", afterBlank);
+					if (newline !== -1 && newline < afterBlank) newline = text.indexOf("\n", afterBlank);
+					continue;
+				}
+			}
+			const flushed = decodeSseLineDataRange(text, lineStart, lineEnd, this, fragments);
+			if (flushed !== null) {
+				const eventName = this.event;
+				this.event = null;
+				if (onEvent(eventName, flushed) === false) return false;
+			}
+			lineStart = next;
+			if (carriageReturn !== -1 && carriageReturn < next) carriageReturn = text.indexOf("\r", next);
+			if (newline !== -1 && newline < next) newline = text.indexOf("\n", next);
+		}
+
+		if (final) {
+			if (lineStart < text.length || fragments.length > 0) {
+				const flushed = decodeSseLineDataRange(text, lineStart, text.length, this, fragments);
+				if (flushed !== null) {
+					const eventName = this.event;
+					this.event = null;
+					if (onEvent(eventName, flushed) === false) return false;
+				}
+			}
+			if (this.event || this.data.length > 0) {
+				const eventName = this.event;
+				const data = this.data.length === 0 ? "" : this.data.length === 1 ? this.data[0]! : this.data.join("\n");
+				this.event = null;
+				this.data.length = 0;
+				if (onEvent(eventName, data) === false) return false;
+			} else {
+				this.event = null;
+			}
+		} else if (lineStart < text.length) {
+			this.#assignedRest = "";
+			fragments.push(text.slice(lineStart));
+		}
+		return true;
+	}
+
+	get _fragments(): string[] {
+		return this.#fragments;
+	}
+
+	get _captureRaw(): boolean {
+		return this.#captureRaw;
+	}
+
+	get _assignedRest(): string {
+		return this.#assignedRest;
+	}
+
+	appendFragment(tail: string): void {
+		this.#assignedRest = "";
+		this.#fragments.push(tail);
+	}
+
+	toJSON(): SseDecoderState {
+		return {
+			event: this.event,
+			data: this.data,
+			raw: this.raw,
+			stripLineBom: this.stripLineBom,
+			rest: this.rest,
+			skipLeadingNewline: this.skipLeadingNewline,
+		};
+	}
 }
 
-function flushSseEvent(state: SseDecoderState): ServerSentEvent | null {
+/** A new decoder state for `decodeSseText`. */
+export function createSseDecoder(options: { stripLineBom?: boolean; captureRaw?: boolean } = {}): SseDecoderState {
+	return new SseDecoderStateImpl(options.stripLineBom ?? false, options.captureRaw ?? true);
+}
+
+function flushSseEvent(state: SseDecoderState, captureRaw: boolean): ServerSentEvent | null {
 	if (!state.event && state.data.length === 0) {
 		// An empty event name or comment lines of an event without data are not carried into the next event.
 		state.event = null;
-		if (state.raw.length > 0) state.raw = [];
+		if (captureRaw && state.raw.length > 0) state.raw = [];
 		return null;
 	}
 
 	const event: ServerSentEvent = {
 		event: state.event,
-		data: state.data.join("\n"),
+		data: state.data.length === 0 ? "" : state.data.length === 1 ? state.data[0]! : state.data.join("\n"),
 		// Handed over rather than copied: the state gets a new array below.
-		raw: state.raw,
+		raw: captureRaw ? state.raw : EMPTY_RAW,
 	};
 	state.event = null;
-	state.data = [];
-	state.raw = [];
+	state.data.length = 0;
+	if (captureRaw) state.raw = [];
 	return event;
 }
 
-function decodeSseLine(line: string, state: SseDecoderState, fragments: string[]): ServerSentEvent | null {
+function decodeSseLineDataRange(
+	text: string,
+	lineStart: number,
+	lineEnd: number,
+	state: SseDecoderState,
+	fragments: string[],
+): string | null {
+	if (fragments.length > 0) {
+		fragments.push(text.slice(lineStart, lineEnd));
+		const line = fragments.join("");
+		fragments.length = 0;
+		return decodeSseLineData(line, state);
+	}
+	if (state.stripLineBom && lineStart < lineEnd && text.charCodeAt(lineStart) === 0xfeff) {
+		lineStart++;
+	}
+	if (lineStart >= lineEnd) {
+		if (!state.event && state.data.length === 0) {
+			state.event = null;
+			return null;
+		}
+		const data = state.data.length === 0 ? "" : state.data.length === 1 ? state.data[0]! : state.data.join("\n");
+		state.data.length = 0;
+		return data;
+	}
+	const firstCode = text.charCodeAt(lineStart);
+	if (firstCode === 58) {
+		return null;
+	}
+	const rawColon = text.indexOf(":", lineStart);
+	const delimiterIndex = rawColon === -1 || rawColon >= lineEnd ? -1 : rawColon;
+	const fieldLen = (delimiterIndex === -1 ? lineEnd : delimiterIndex) - lineStart;
+	if (
+		fieldLen === 4 &&
+		firstCode === 100 && // 'd'
+		text.charCodeAt(lineStart + 1) === 97 && // 'a'
+		text.charCodeAt(lineStart + 2) === 116 && // 't'
+		text.charCodeAt(lineStart + 3) === 97 // 'a'
+	) {
+		if (delimiterIndex === -1) {
+			state.data.push("");
+		} else {
+			let valueStart = delimiterIndex + 1;
+			if (valueStart < lineEnd && text.charCodeAt(valueStart) === 32) valueStart++;
+			state.data.push(text.slice(valueStart, lineEnd));
+		}
+	} else if (
+		fieldLen === 5 &&
+		firstCode === 101 && // 'e'
+		text.charCodeAt(lineStart + 1) === 118 && // 'v'
+		text.charCodeAt(lineStart + 2) === 101 && // 'e'
+		text.charCodeAt(lineStart + 3) === 110 && // 'n'
+		text.charCodeAt(lineStart + 4) === 116 // 't'
+	) {
+		if (delimiterIndex === -1) {
+			state.event = "";
+		} else {
+			let valueStart = delimiterIndex + 1;
+			if (valueStart < lineEnd && text.charCodeAt(valueStart) === 32) valueStart++;
+			state.event = text.slice(valueStart, lineEnd);
+		}
+	}
+	return null;
+}
+
+function decodeSseLineData(line: string, state: SseDecoderState): string | null {
+	if (state.stripLineBom && line.charCodeAt(0) === 0xfeff) {
+		line = line.slice(1);
+	}
+	if (line === "") {
+		if (!state.event && state.data.length === 0) {
+			state.event = null;
+			return null;
+		}
+		const data = state.data.length === 0 ? "" : state.data.length === 1 ? state.data[0]! : state.data.join("\n");
+		state.data.length = 0;
+		return data;
+	}
+	if (line.charCodeAt(0) === 58) {
+		return null;
+	}
+	const delimiterIndex = line.indexOf(":");
+	const fieldName = delimiterIndex === -1 ? line : line.slice(0, delimiterIndex);
+	let value = delimiterIndex === -1 ? "" : line.slice(delimiterIndex + 1);
+	if (value.charCodeAt(0) === 32) {
+		value = value.slice(1);
+	}
+	if (fieldName === "event") {
+		state.event = value;
+	} else if (fieldName === "data") {
+		state.data.push(value);
+	}
+	return null;
+}
+
+function decodeSseLine(
+	line: string,
+	state: SseDecoderState,
+	fragments: string[],
+	captureRaw: boolean,
+): ServerSentEvent | null {
 	if (fragments.length > 0) {
 		fragments.push(line);
 		line = fragments.join("");
@@ -73,18 +350,18 @@ function decodeSseLine(line: string, state: SseDecoderState, fragments: string[]
 		line = line.slice(1);
 	}
 	if (line === "") {
-		return flushSseEvent(state);
+		return flushSseEvent(state, captureRaw);
 	}
 
-	state.raw.push(line);
-	if (line.startsWith(":")) {
+	if (captureRaw) state.raw.push(line);
+	if (line.charCodeAt(0) === 58) {
 		return null;
 	}
 
 	const delimiterIndex = line.indexOf(":");
 	const fieldName = delimiterIndex === -1 ? line : line.slice(0, delimiterIndex);
 	let value = delimiterIndex === -1 ? "" : line.slice(delimiterIndex + 1);
-	if (value.startsWith(" ")) {
+	if (value.charCodeAt(0) === 32) {
 		value = value.slice(1);
 	}
 
@@ -95,6 +372,77 @@ function decodeSseLine(line: string, state: SseDecoderState, fragments: string[]
 	}
 
 	return null;
+}
+
+/**
+ * Zero-allocation callback SSE decoder delivering `(event, data)` directly without constructing `ServerSentEvent` objects.
+ * Only intended for decoders with `captureRaw: false`. Returning `false` stops decoding early.
+ */
+export function forEachSseEventFields(
+	state: SseDecoderState,
+	text: string,
+	final: boolean,
+	onEvent: (event: string | null, data: string) => boolean | undefined,
+): boolean {
+	if (state instanceof SseDecoderStateImpl) {
+		return state.forEachFields(text, final, onEvent);
+	}
+	return forEachSseText(state, text, final, (sse) => onEvent(sse.event, sse.data));
+}
+
+/**
+ * Callback-driven SSE text decoder avoiding sync generator frame & IteratorResult allocations on hot streams.
+ * Returning `false` from `onEvent` stops decoding early.
+ */
+export function forEachSseText(
+	state: SseDecoderState,
+	text: string,
+	final: boolean,
+	onEvent: (event: ServerSentEvent) => boolean | undefined,
+): boolean {
+	if (state instanceof SseDecoderStateImpl) {
+		return state.forEachText(text, final, onEvent);
+	}
+	let lineStart = 0;
+	if (state.skipLeadingNewline && text.length > 0) {
+		state.skipLeadingNewline = false;
+		if (text.charCodeAt(0) === 0x0a) lineStart = 1;
+	}
+	const fragments: string[] = [];
+	const rest = state.rest;
+	if (rest.length > 0) {
+		text = rest + text.slice(lineStart);
+		lineStart = 0;
+		state.rest = "";
+	}
+	let carriageReturn = text.indexOf("\r", lineStart);
+	let newline = text.indexOf("\n", lineStart);
+	while (carriageReturn !== -1 || newline !== -1) {
+		const lineEnd =
+			carriageReturn === -1 ? newline : newline === -1 ? carriageReturn : Math.min(carriageReturn, newline);
+		let next = lineEnd + 1;
+		if (lineEnd === carriageReturn) {
+			if (newline === next) next += 1;
+			else if (next === text.length) state.skipLeadingNewline = !final;
+		}
+		const event = decodeSseLine(text.slice(lineStart, lineEnd), state, fragments, true);
+		if (event && onEvent(event) === false) return false;
+		lineStart = next;
+		if (carriageReturn !== -1 && carriageReturn < next) carriageReturn = text.indexOf("\r", next);
+		if (newline !== -1 && newline < next) newline = text.indexOf("\n", next);
+	}
+
+	if (final) {
+		if (lineStart < text.length) {
+			const event = decodeSseLine(text.slice(lineStart), state, fragments, true);
+			if (event && onEvent(event) === false) return false;
+		}
+		const trailingEvent = flushSseEvent(state, true);
+		if (trailingEvent && onEvent(trailingEvent) === false) return false;
+	} else if (lineStart < text.length) {
+		state.rest = text.slice(lineStart);
+	}
+	return true;
 }
 
 /**
@@ -113,9 +461,10 @@ export function* decodeSseText(state: SseDecoderState, text: string, final: bool
 		state.skipLeadingNewline = false;
 		if (text.charCodeAt(0) === 0x0a) lineStart = 1;
 	}
-	const pending = pendingLines.get(state);
-	const fragments = pending?.fragments ?? [];
-	const rest = pending?.assignedRest ?? state.rest;
+	const impl = state instanceof SseDecoderStateImpl ? state : null;
+	const captureRaw = impl !== null ? impl._captureRaw : true;
+	const fragments = impl !== null ? impl._fragments : [];
+	const rest = impl !== null ? impl._assignedRest : state.rest;
 	if (rest.length > 0) {
 		text = rest + text.slice(lineStart);
 		lineStart = 0;
@@ -131,7 +480,7 @@ export function* decodeSseText(state: SseDecoderState, text: string, final: bool
 			if (newline === next) next += 1;
 			else if (next === text.length) state.skipLeadingNewline = !final;
 		}
-		const event = decodeSseLine(text.slice(lineStart, lineEnd), state, fragments);
+		const event = decodeSseLine(text.slice(lineStart, lineEnd), state, fragments, captureRaw);
 		if (event) {
 			yield event;
 		}
@@ -142,20 +491,19 @@ export function* decodeSseText(state: SseDecoderState, text: string, final: bool
 
 	if (final) {
 		if (lineStart < text.length || fragments.length > 0) {
-			const event = decodeSseLine(text.slice(lineStart), state, fragments);
+			const event = decodeSseLine(text.slice(lineStart), state, fragments, captureRaw);
 			if (event) {
 				yield event;
 			}
 		}
-		const trailingEvent = flushSseEvent(state);
+		const trailingEvent = flushSseEvent(state, captureRaw);
 		if (trailingEvent) {
 			yield trailingEvent;
 		}
 	} else if (lineStart < text.length) {
 		const tail = text.slice(lineStart);
-		if (pending) {
-			pending.assignedRest = "";
-			fragments.push(tail);
+		if (impl !== null) {
+			impl.appendFragment(tail);
 		} else {
 			state.rest = tail;
 		}
@@ -168,16 +516,40 @@ export function* decodeSseText(state: SseDecoderState, text: string, final: bool
  */
 export class SseDecoder {
 	private readonly decoder = new TextDecoder();
-	private readonly state = createSseDecoder();
+	private readonly state: SseDecoderState;
+
+	constructor(options?: { stripLineBom?: boolean; captureRaw?: boolean }) {
+		this.state = createSseDecoder(options);
+	}
 
 	/** Takes the next bytes and returns the events they complete. */
 	push(bytes: Uint8Array): ServerSentEvent[] {
-		return [...decodeSseText(this.state, this.decoder.decode(bytes, { stream: true }), false)];
+		const events: ServerSentEvent[] = [];
+		forEachSseText(this.state, this.decoder.decode(bytes, { stream: true }), false, (event) => {
+			events.push(event);
+			return undefined;
+		});
+		return events;
+	}
+
+	/** Takes the next bytes and invokes `onEvent` directly without allocating ServerSentEvent objects or arrays. */
+	pushFields(bytes: Uint8Array, onEvent: (event: string | null, data: string) => boolean | undefined): boolean {
+		return forEachSseEventFields(this.state, this.decoder.decode(bytes, { stream: true }), false, onEvent);
 	}
 
 	/** Ends the stream and returns the remaining events, including a last one the stream ended without a blank line. */
 	end(): ServerSentEvent[] {
-		return [...decodeSseText(this.state, this.decoder.decode(), true)];
+		const events: ServerSentEvent[] = [];
+		forEachSseText(this.state, this.decoder.decode(), true, (event) => {
+			events.push(event);
+			return undefined;
+		});
+		return events;
+	}
+
+	/** Ends the stream and invokes `onEvent` for any remaining event. */
+	endFields(onEvent: (event: string | null, data: string) => boolean | undefined): boolean {
+		return forEachSseEventFields(this.state, this.decoder.decode(), true, onEvent);
 	}
 }
 
@@ -189,31 +561,66 @@ export class SseDecoder {
  */
 export async function* iterateSseMessages(
 	body: ReadableStream<Uint8Array>,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; captureRaw?: boolean } = {},
 ): AsyncGenerator<ServerSentEvent> {
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
-	const state = createSseDecoder();
+	const state = createSseDecoder({ captureRaw: options.captureRaw });
+	const signal = options.signal;
 	let finished = false;
+	let cancellation: Promise<void> | undefined;
+	const cancel = (): Promise<void> | undefined => {
+		if (finished || cancellation) return cancellation;
+		cancellation = reader.cancel();
+		cancellation.catch(() => undefined);
+		return cancellation;
+	};
+	const onAbort = () => {
+		void cancel();
+	};
+	if (signal) {
+		if (signal.aborted) onAbort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+	}
+
+	const batch: ServerSentEvent[] = [];
+	const pushEvent = (event: ServerSentEvent): boolean | undefined => {
+		batch.push(event);
+		return undefined;
+	};
 
 	try {
 		while (true) {
-			if (options.signal?.aborted) {
+			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
 
 			const { value, done } = await reader.read();
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
 			if (done) {
 				finished = true;
 				break;
 			}
 
-			yield* decodeSseText(state, decoder.decode(value, { stream: true }), false);
+			batch.length = 0;
+			forEachSseText(state, decoder.decode(value, { stream: true }), false, pushEvent);
+			for (let i = 0; i < batch.length; i++) yield batch[i]!;
 		}
 
-		yield* decodeSseText(state, decoder.decode(), true);
+		batch.length = 0;
+		forEachSseText(state, decoder.decode(), true, pushEvent);
+		for (let i = 0; i < batch.length; i++) yield batch[i]!;
 	} finally {
-		if (!finished) void reader.cancel().catch(() => {});
-		reader.releaseLock();
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			if (!finished) {
+				const pending = cancel();
+				if (pending && !signal?.aborted) await pending.catch(() => undefined);
+			}
+		} finally {
+			reader.releaseLock();
+		}
 	}
 }

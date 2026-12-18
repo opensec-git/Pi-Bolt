@@ -659,7 +659,10 @@ export class RemoteControlServer {
 
 	private subscribe(): void {
 		this.unsubscribe?.();
-		this.unsubscribe = this.options.getSession()?.subscribe((event) => this.broadcast(toJsonEvent(event)));
+		this.unsubscribe = this.options.getSession()?.subscribe((event) => {
+			if (this.connections.size === 0) return;
+			this.broadcast(toJsonEvent(event));
+		});
 	}
 
 	/** Call after the terminal switched to another session: phones get the new session's snapshot. */

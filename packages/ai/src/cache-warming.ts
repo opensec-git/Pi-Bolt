@@ -76,11 +76,13 @@ export function isCacheWarmingReplayable(model: Model<Api>, options: SimpleStrea
  * conversation's provider thread state (the refresh repeats the last request).
  */
 export function getCacheWarmingRequestOptions<T extends SimpleStreamOptions>(options: T, signal: AbortSignal): T {
-	const replay = { ...options, maxTokens: 1, disableContinuation: true, maxRetries: 0, signal };
-	delete replay.skipToolArgumentPreviews;
-	delete replay.skipTextDeltas;
-	delete replay.coalesceTextDeltas;
-	return replay;
+	const {
+		skipToolArgumentPreviews: _skipToolArgumentPreviews,
+		skipTextDeltas: _skipTextDeltas,
+		coalesceTextDeltas: _coalesceTextDeltas,
+		...rest
+	} = options;
+	return { ...rest, maxTokens: 1, disableContinuation: true, maxRetries: 0, signal } as T;
 }
 
 /** Decide whether refreshing the cache entry of a `promptTokens`-token request pays for itself in `phase`. */

@@ -39,7 +39,12 @@ function replaceTabs(text: string): string {
  * Compute word-level diff and render with inverse on changed parts.
  * Separates common indentation before diffing so a leading insertion cannot consume it.
  */
+const MAX_INTRA_LINE_DIFF_CHARS = 4096;
+
 function renderIntraLineDiff(oldContent: string, newContent: string): { removedLine: string; addedLine: string } {
+	if (oldContent.length + newContent.length > MAX_INTRA_LINE_DIFF_CHARS) {
+		return { removedLine: oldContent, addedLine: newContent };
+	}
 	let commonIndentLength = 0;
 	while (
 		commonIndentLength < oldContent.length &&

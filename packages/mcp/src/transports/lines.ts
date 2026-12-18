@@ -21,7 +21,8 @@ export class JsonRpcLineReader {
 	/** The bytes of the incomplete message received so far. */
 	private stdoutChunks: Buffer[] = [];
 	private stdoutPendingBytes = 0;
-	private stderrBuffer = Buffer.alloc(0);
+	private stderrChunks: Buffer[] = [];
+	private stderrBytes = 0;
 
 	constructor(options: JsonRpcLineReaderOptions) {
 		this.options = options;
@@ -29,7 +30,13 @@ export class JsonRpcLineReader {
 
 	/** The last `maxStderrBytes` of stderr. */
 	get stderr(): string {
-		return this.stderrBuffer.toString("utf8");
+		if (this.stderrChunks.length === 0) return "";
+		const maxStderrBytes = this.options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
+		const joined = this.stderrChunks.length === 1 ? this.stderrChunks[0]! : Buffer.concat(this.stderrChunks);
+		const trimmed = joined.length > maxStderrBytes ? joined.subarray(-maxStderrBytes) : joined;
+		this.stderrChunks = [trimmed];
+		this.stderrBytes = trimmed.length;
+		return trimmed.toString("utf8");
 	}
 
 	/**
@@ -81,9 +88,20 @@ export class JsonRpcLineReader {
 	/** Takes the next stderr bytes into the tail and passes them to `onStderr`. */
 	readStderr(chunk: Uint8Array): void {
 		const maxStderrBytes = this.options.maxStderrBytes ?? DEFAULT_MAX_STDERR_BYTES;
-		this.stderrBuffer = Buffer.concat([this.stderrBuffer, chunk]);
-		if (this.stderrBuffer.length > maxStderrBytes) this.stderrBuffer = this.stderrBuffer.subarray(-maxStderrBytes);
-		this.options.onStderr?.(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("utf8"));
+		const buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+		if (buf.length > 0) {
+			if (buf.length >= maxStderrBytes) {
+				this.stderrChunks = [Buffer.from(buf.subarray(-maxStderrBytes))];
+				this.stderrBytes = maxStderrBytes;
+			} else {
+				this.stderrChunks.push(Buffer.from(buf));
+				this.stderrBytes += buf.length;
+				while (this.stderrChunks.length > 1 && this.stderrBytes - this.stderrChunks[0]!.length >= maxStderrBytes) {
+					this.stderrBytes -= this.stderrChunks.shift()!.length;
+				}
+			}
+		}
+		this.options.onStderr?.(buf.toString("utf8"));
 	}
 
 	/** Ends stdout: a message without its newline is reported as an error and dropped. */

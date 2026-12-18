@@ -416,10 +416,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		/** Last definition registered under each tool name, to re-register withdrawn tools as hidden. */
 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
 
+		const MCP_TOOL_NAME_RE = /^mcp__(.+?)__(.+)$/;
 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
 		pi.registerToolRenderer((toolName, next) => {
-			const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
-			return next() ?? (match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined);
+			const existing = next();
+			if (existing) return existing;
+			if (!toolName.startsWith("mcp__")) return undefined;
+			const match = MCP_TOOL_NAME_RE.exec(toolName);
+			return match ? createMcpToolRenderers(`${match[1]}/${match[2]}`) : undefined;
 		});
 
 		const registerTools = (connection: McpServerConnection) => {
@@ -430,16 +434,23 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const current = new Set<string>();
 			// Like Codex, all tools whose names sanitize to the same name get the hash suffix, so which
 			// one would keep the plain name does not depend on the order of the list.
-			const plain = [...new Set(connection.tools.map((tool) => tool.name))].map((tool) =>
-				createMcpToolName(server, tool),
-			);
+			const seenOriginal = new Set<string>();
+			const seenPlain = new Set<string>();
+			const duplicatePlain = new Set<string>();
+			for (const tool of connection.tools) {
+				if (seenOriginal.has(tool.name)) continue;
+				seenOriginal.add(tool.name);
+				const plainName = createMcpToolName(server, tool.name);
+				if (seenPlain.has(plainName)) duplicatePlain.add(plainName);
+				else seenPlain.add(plainName);
+			}
 			const assignName = (tool: string, owner: string) => {
 				const name = createMcpToolName(server, tool, (candidate) => {
 					const existing = toolOwners.get(candidate);
 					return (
 						(existing !== undefined && existing !== owner) ||
 						current.has(candidate) ||
-						plain.indexOf(candidate) !== plain.lastIndexOf(candidate)
+						duplicatePlain.has(candidate)
 					);
 				});
 				toolOwners.set(name, owner);
@@ -673,8 +684,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				if (!connection || !isCurrent()) return;
 				await connection.getClient().catch(() => undefined);
 			})();
-			server.ready = ready.catch(() => undefined);
-			declarePending(server, server.ready);
+			const settledReady = ready.catch(() => undefined);
+			server.ready = settledReady;
+			void settledReady.finally(() => {
+				if (server.ready === settledReady) server.ready = undefined;
+			});
+			declarePending(server, settledReady);
 			return ready;
 		};
 
@@ -807,8 +822,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				await previous;
 				await connection.reconnect();
 			})();
-			server.ready = ready.catch(() => undefined);
-			declarePendingReconnect(server, server.ready);
+			const settledReady = ready.catch(() => undefined);
+			server.ready = settledReady;
+			void settledReady.finally(() => {
+				if (server.ready === settledReady) server.ready = undefined;
+			});
+			declarePendingReconnect(server, settledReady);
 			try {
 				await ready;
 				return undefined;
@@ -1262,25 +1281,34 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// scripts can call and the pending namespaces, this one lists only the other servers (failed, or
 		// waiting for a sign-in): taken before waiting, as that section saw them. A codemode tool that
 		// writes no such section leaves every server here.
-		pi.on("before_agent_start", async (event, ctx) => {
-			const listed = new Set(
-				event.systemPromptOptions.sections[CODEMODE_TOOL_NAME] !== undefined
-					? [
-							...pi
-								.getAllTools()
-								.filter((tool) => tool.exposure === "codemode" || tool.exposure === "deferred")
-								.map((tool) => tool.namespace?.name),
-							...pi.getPendingNamespaces().map(({ namespace }) => namespace.name),
-						]
-					: [],
-			);
-			await waitForDirectServers(ctx);
-			// A connected server's demoted tools need codemode.
-			ensureDiscoveryActive(ctx);
-			const { sections } = event.systemPromptOptions;
-			const section = renderServersSection(servers.filter((server) => !listed.has(mcpNamespace(server.entry.name))));
-			if (section) sections[MCP_SERVERS_SECTION] = section;
-			else delete sections[MCP_SERVERS_SECTION];
+		pi.on("before_agent_start", (event, ctx) => {
+			if (servers.length === 0) {
+				const { sections } = event.systemPromptOptions;
+				if (MCP_SERVERS_SECTION in sections) delete sections[MCP_SERVERS_SECTION];
+				return;
+			}
+			return (async () => {
+				const listed = new Set(
+					event.systemPromptOptions.sections[CODEMODE_TOOL_NAME] !== undefined
+						? [
+								...pi
+									.getAllTools()
+									.filter((tool) => tool.exposure === "codemode" || tool.exposure === "deferred")
+									.map((tool) => tool.namespace?.name),
+								...pi.getPendingNamespaces().map(({ namespace }) => namespace.name),
+							]
+						: [],
+				);
+				await waitForDirectServers(ctx);
+				// A connected server's demoted tools need codemode.
+				ensureDiscoveryActive(ctx);
+				const { sections } = event.systemPromptOptions;
+				const section = renderServersSection(
+					servers.filter((server) => !listed.has(mcpNamespace(server.entry.name))),
+				);
+				if (section) sections[MCP_SERVERS_SECTION] = section;
+				else if (MCP_SERVERS_SECTION in sections) delete sections[MCP_SERVERS_SECTION];
+			})();
 		});
 
 		// A tool that reaches other tools (`reachesTools`) waits for the servers it may reach, so their
@@ -1288,14 +1316,20 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		// a script's calls wait for connecting servers through pending namespaces. The resource tools reach
 		// every server, so they wait for all of them. MCP tool calls, also those of scripts, wait only for
 		// their own server, including a reconnect still closing its old transport.
-		pi.on("tool_call", async (event, ctx) => {
+		pi.on("tool_call", (event, ctx) => {
+			if (servers.length === 0) return;
+			let readyServers: McpServer[] | undefined;
+			for (let i = 0; i < servers.length; i++) {
+				const server = servers[i]!;
+				if (isEnabled(server) && server.ready) {
+					if (readyServers === undefined) readyServers = [];
+					readyServers.push(server);
+				}
+			}
+			if (readyServers === undefined) return;
 			const tool = pi.getAllTools().find((candidate) => candidate.name === event.toolName);
 			if (!tool) return;
-			// Readiness can be pending while the display state is still connected: reconnect first
-			// closes the old transport, then opens a new one. Settled promises return immediately.
-			const readyServers = servers.filter((server) => isEnabled(server) && server.ready);
-			if (readyServers.length === 0) return;
-			let waiting: McpServer[] = [];
+			let waiting: McpServer[];
 			const reach = tool.reachesTools?.(event.input);
 			if (reach !== undefined) {
 				waiting = readyServers.filter((server) => reachesServer(reach, server.entry.name));
@@ -1303,14 +1337,15 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				waiting = readyServers;
 			} else {
 				const owner = toolOwners.get(event.toolName)?.split("\0", 1)[0];
-				waiting = readyServers.filter((server) => server.entry.name === owner);
+				waiting = owner ? readyServers.filter((server) => server.entry.name === owner) : [];
 			}
-			await waitForServers(waiting, ctx.signal);
+			if (waiting.length === 0) return;
+			return waitForServers(waiting, ctx.signal);
 		});
 
 		// Pick up sign-ins done outside the session, such as `pi mcp login` run by the agent.
-		pi.on("turn_start", async (_event, ctx) => {
-			if (tokensAtSignIn.size > 0) await reconnectSignedIn(ctx);
+		pi.on("turn_start", (_event, ctx) => {
+			if (tokensAtSignIn.size > 0) return reconnectSignedIn(ctx);
 		});
 
 		// Servers registered or unregistered during the session connect or disconnect right away.
@@ -1353,6 +1388,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			session.abort();
 			const closing = connections();
 			servers = [];
+			toolOwners.clear();
+			serverTools.clear();
+			definitions.clear();
+			tokensAtSignIn.clear();
+			pending = undefined;
+			modelRegistry = undefined;
 			emitChange();
 			await Promise.all([...backgroundActions, ...closing.map((connection) => connection.close())]);
 		});

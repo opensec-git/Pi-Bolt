@@ -56,17 +56,41 @@ export function createMcpAuthProvider(
 ): McpAuthProvider {
 	const { store, redirectUrl } = options;
 	let refreshing: Promise<void> | undefined;
+	// Remember a token whose refresh already required re-authentication so repeated tool calls do not
+	// hammer the token endpoint until the stored token changes (e.g., after the user signs in again).
+	let authRequiredForToken: string | undefined;
 
 	/** Replace `staleToken`, the access token that expired or was rejected. */
 	const refresh = (staleToken: string | undefined, fetch: McpFetch = globalThis.fetch, challenge?: OAuthChallenge) => {
 		refreshing ??= store
 			.withRefreshLock(async () => {
 				const state = await store.load();
-				if (state?.tokens?.access_token !== staleToken) return;
-				if (!state?.tokens?.refresh_token) throw new McpOAuthAuthorizationRequiredError();
+				const currentToken = state?.tokens?.access_token;
+				if (currentToken !== staleToken) {
+					authRequiredForToken = undefined;
+					return;
+				}
+				if (currentToken !== undefined && authRequiredForToken === currentToken) {
+					throw new McpOAuthAuthorizationRequiredError();
+				}
+				if (!state?.tokens?.refresh_token) {
+					authRequiredForToken = currentToken;
+					throw new McpOAuthAuthorizationRequiredError();
+				}
 				const client = { ...options, settings: options.settings() };
-				const result = await refreshStoredTokens(client, state, { fetch, challenge, redirectUrl });
-				if (result === "REDIRECT") throw new McpOAuthAuthorizationRequiredError();
+				try {
+					const result = await refreshStoredTokens(client, state, { fetch, challenge, redirectUrl });
+					if (result === "REDIRECT") {
+						authRequiredForToken = currentToken;
+						throw new McpOAuthAuthorizationRequiredError();
+					}
+					authRequiredForToken = undefined;
+				} catch (error) {
+					if (error instanceof McpOAuthAuthorizationRequiredError) {
+						authRequiredForToken = currentToken;
+					}
+					throw error;
+				}
 			})
 			.finally(() => {
 				refreshing = undefined;
@@ -79,10 +103,19 @@ export function createMcpAuthProvider(
 			await refreshing?.catch(() => undefined);
 			const state = await store.load();
 			const token = state?.tokens?.access_token;
+			if (token !== authRequiredForToken) {
+				authRequiredForToken = undefined;
+			} else if (token !== undefined) {
+				throw new McpOAuthAuthorizationRequiredError();
+			}
 			const expired = state?.tokensExpireAt !== undefined && state.tokensExpireAt - REFRESH_SKEW_MS <= Date.now();
 			if (!expired || !state?.tokens?.refresh_token) return token;
-			// Failures fall through: the request goes out with the old token and a 401 decides what happens.
-			await refresh(token).catch(() => undefined);
+			// Failures fall through unless refresh determined re-authentication is required.
+			try {
+				await refresh(token);
+			} catch (error) {
+				if (error instanceof McpOAuthAuthorizationRequiredError) throw error;
+			}
 			return (await store.load())?.tokens?.access_token;
 		},
 		onUnauthorized: async (context) => {

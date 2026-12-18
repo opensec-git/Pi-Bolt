@@ -20,14 +20,16 @@ interface CapturedCompletionsPayload {
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as CapturedCompletionsPayload | undefined,
 	lastClientOptions: undefined as FakeOpenAIClientOptions | undefined,
+	lastRequestHeaders: undefined as Record<string, string> | undefined,
 }));
 
 vi.mock("openai", () => {
 	class FakeOpenAI {
 		chat = {
 			completions: {
-				create: (params: CapturedCompletionsPayload) => {
+				create: (params: CapturedCompletionsPayload, requestOptions?: { headers?: Record<string, string> }) => {
 					mockState.lastParams = params;
+					mockState.lastRequestHeaders = requestOptions?.headers;
 					const stream = {
 						async *[Symbol.asyncIterator]() {
 							yield {
@@ -72,6 +74,7 @@ describe("openai-completions prompt caching", () => {
 		forgetReusableClients();
 		mockState.lastParams = undefined;
 		mockState.lastClientOptions = undefined;
+		mockState.lastRequestHeaders = undefined;
 		delete process.env.PI_CACHE_RETENTION;
 	});
 
@@ -111,7 +114,10 @@ describe("openai-completions prompt caching", () => {
 
 		return {
 			payload: mockState.lastParams,
-			headers: mockState.lastClientOptions?.defaultHeaders ?? {},
+			headers: {
+				...mockState.lastClientOptions?.defaultHeaders,
+				...mockState.lastRequestHeaders,
+			},
 		};
 	}
 

@@ -9,7 +9,7 @@
  * connecting; pi appends the section when it changed.
  */
 
-import type { ExtensionAPI, ExtensionFactory } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionFactory, ToolNamespace } from "../../core/extensions/types.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
 import { CODEMODE_TOOL_NAME, createCodemodeSection, createCodemodeToolDefinition } from "./tool.ts";
@@ -45,6 +45,13 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 				models: options.models ?? true,
 				getPendingNamespaces: () => pi.getPendingNamespaces(),
 				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
+				getToolNamespaces: () => {
+					const namespaces = new Map<string, ToolNamespace>();
+					for (const tool of pi.getAllTools()) {
+						if (tool.namespace) namespaces.set(tool.name, tool.namespace);
+					}
+					return namespaces;
+				},
 				getToolGuidelines: () =>
 					new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []] as const)),
 				getMode,
@@ -54,22 +61,29 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 		});
 		pi.on("before_agent_start", (event) => {
 			const { sections } = event.systemPromptOptions;
-			const active = new Set(pi.getActiveTools());
+			const activeList = pi.getActiveTools();
+			if (!activeList.includes(CODEMODE_TOOL_NAME)) {
+				listed = undefined;
+				if (CODEMODE_TOOL_NAME in sections) delete sections[CODEMODE_TOOL_NAME];
+				return;
+			}
+			const active = new Set(activeList);
 			const tools = pi.getAllTools();
-			listed = new Set(
-				tools.filter((tool) => tool.exposure === "direct" && active.has(tool.name)).map((tool) => tool.name),
+			const directListed = new Set<string>();
+			for (let i = 0; i < tools.length; i++) {
+				const tool = tools[i]!;
+				if (tool.exposure === "direct" && active.has(tool.name)) directListed.add(tool.name);
+			}
+			listed = directListed;
+			const section = createCodemodeSection(
+				tools,
+				pi.getPendingNamespaces(),
+				active,
+				getMode(),
+				options.inlineBudget ?? readInlineBudget(pi),
 			);
-			const section = active.has(CODEMODE_TOOL_NAME)
-				? createCodemodeSection(
-						tools,
-						pi.getPendingNamespaces(),
-						active,
-						getMode(),
-						options.inlineBudget ?? readInlineBudget(pi),
-					)
-				: undefined;
 			if (section) sections[CODEMODE_TOOL_NAME] = section;
-			else delete sections[CODEMODE_TOOL_NAME];
+			else if (CODEMODE_TOOL_NAME in sections) delete sections[CODEMODE_TOOL_NAME];
 		});
 	};
 }

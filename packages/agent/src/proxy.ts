@@ -144,6 +144,7 @@ export function streamProxy(
 			options.signal.addEventListener("abort", abortHandler);
 		}
 
+		let sawTerminalEvent = false;
 		try {
 			const response = await fetch(`${options.proxyUrl}/api/stream`, {
 				method: "POST",
@@ -175,7 +176,6 @@ export function streamProxy(
 			reader = response.body!.getReader();
 			const decoder = new TextDecoder();
 			let buffer = "";
-			let sawTerminalEvent = false;
 			// Argument streams of open tool calls by content index, kept off the content blocks.
 			const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
@@ -206,18 +206,25 @@ export function streamProxy(
 
 				for (const line of lines) {
 					processLine(line);
+					if (sawTerminalEvent) break;
+				}
+				if (sawTerminalEvent) {
+					reader.cancel().catch(() => {});
+					break;
 				}
 			}
 
-			if (options.signal?.aborted) {
-				throw new Error("Request aborted by user");
-			}
+			if (!sawTerminalEvent) {
+				if (options.signal?.aborted) {
+					throw new Error("Request aborted by user");
+				}
 
-			// The final event may not be newline-terminated; flush the decoder and
-			// process whatever is left in the buffer.
-			buffer += decoder.decode();
-			if (buffer) {
-				processLine(buffer);
+				// The final event may not be newline-terminated; flush the decoder and
+				// process whatever is left in the buffer.
+				buffer += decoder.decode();
+				if (buffer) {
+					processLine(buffer);
+				}
 			}
 
 			if (!sawTerminalEvent) {
@@ -235,6 +242,10 @@ export function streamProxy(
 
 			stream.end();
 		} catch (error) {
+			if (sawTerminalEvent) {
+				stream.end();
+				return;
+			}
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
 			partial.stopReason = reason;
@@ -360,7 +371,14 @@ function processProxyEvent(
 		case "toolcall_end": {
 			const content = partial.content[proxyEvent.contentIndex];
 			if (content?.type === "toolCall") {
-				Object.assign(content, proxyEvent.toolCall);
+				const tc = proxyEvent.toolCall;
+				content.id = tc.id;
+				content.name = tc.name;
+				content.arguments = tc.arguments;
+				if (tc.thoughtSignature !== undefined) content.thoughtSignature = tc.thoughtSignature;
+				if (tc.namespace !== undefined) content.namespace = tc.namespace;
+				if (tc.argumentsError !== undefined) content.argumentsError = tc.argumentsError;
+				if (tc.rawArguments !== undefined) content.rawArguments = tc.rawArguments;
 				toolArguments.delete(proxyEvent.contentIndex);
 				return {
 					type: "toolcall_end",

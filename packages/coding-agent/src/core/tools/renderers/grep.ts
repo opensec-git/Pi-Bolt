@@ -10,10 +10,10 @@ import { Text } from "@earendil-works/pi-tui";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import type { GrepToolDetails } from "../grep.ts";
-import { getTextOutput, invalidArgText, shortenPath, str } from "../render-utils.ts";
+import { getTrimmedTextPreviewParts, invalidArgText, shortenPath, str } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
 import { declarePlainRenderers } from "./highlighting.ts";
-import { formatTextPreview } from "./text-preview.ts";
+import { formatTextPreviewParts } from "./text-preview.ts";
 
 function formatGrepCall(
 	args: { pattern: string; path?: string; glob?: string; limit?: number } | undefined,
@@ -43,8 +43,12 @@ function formatGrepResult(
 	theme: Theme,
 	showImages: boolean,
 ): string {
-	const output = getTextOutput(result, showImages).trim();
-	let text = output ? `\n${formatTextPreview(output, theme, options.expanded ? undefined : 15)}` : "";
+	const { visibleText, hiddenLines } = getTrimmedTextPreviewParts(
+		result,
+		showImages,
+		options.expanded ? undefined : 15,
+	);
+	let text = visibleText ? `\n${formatTextPreviewParts(visibleText, hiddenLines, theme)}` : "";
 
 	const matchLimit = result.details?.matchLimitReached;
 	const truncation = result.details?.truncation;

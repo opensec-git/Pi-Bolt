@@ -1399,4 +1399,33 @@ describe("Agent", () => {
 			{ attribution: PI_ATTRIBUTION, userAgent: "short" },
 		]);
 	});
+
+	it("delivers all events to the second listener when the first listener is async", async () => {
+		const agent = new Agent({
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					const partial = createAssistantMessage("Hello");
+					stream.push({ type: "start", partial });
+					stream.push({ type: "done", reason: "stop", message: partial });
+				});
+				return stream;
+			},
+		});
+
+		const firstEvents: string[] = [];
+		const secondEvents: string[] = [];
+		agent.subscribe(async (event) => {
+			await Promise.resolve();
+			firstEvents.push(event.type);
+		});
+		agent.subscribe((event) => {
+			secondEvents.push(event.type);
+		});
+
+		await agent.prompt("hi");
+
+		expect(firstEvents.length).toBeGreaterThan(0);
+		expect(secondEvents).toEqual(firstEvents);
+	});
 });

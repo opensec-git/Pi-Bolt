@@ -126,6 +126,45 @@ describe("withFileMutationQueue", () => {
 			expect(order).toEqual(["lower:start", "lower:end", "upper:start", "upper:end"]);
 		});
 	});
+
+	it("does not emit an unhandled rejection when key resolution fails while registration is busy", async () => {
+		const dir = await createTempDir();
+		const loopA = join(dir, "loop-a");
+		const loopB = join(dir, "loop-b");
+		await symlink(loopB, loopA);
+		await symlink(loopA, loopB);
+		const targetPath = join(dir, "target.txt");
+		await writeFile(targetPath, "ok\n", "utf8");
+
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason);
+		};
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const releaseFirst = createDeferred();
+			const firstStarted = createDeferred();
+			const first = withFileMutationQueue(targetPath, async () => {
+				firstStarted.resolve();
+				await releaseFirst.promise;
+			});
+			await firstStarted.promise;
+
+			// Queue a second mutation (triggers activeSingle promotion inside registrationQueue)
+			// and concurrently queue a mutation whose realpath rejects with ELOOP.
+			const second = withFileMutationQueue(join(dir, "other.txt"), async () => {});
+			const failing = withFileMutationQueue(loopA, async () => {});
+
+			await expect(failing).rejects.toThrow();
+			await second;
+			releaseFirst.resolve();
+			await first;
+			await delay(20);
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
 });
 
 describe("built-in edit and write tools", () => {

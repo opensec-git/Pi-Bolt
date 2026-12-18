@@ -1,4 +1,4 @@
-import type { TUI } from "../tui.ts";
+import { markReportsChanges, markStableRender, type TUI } from "../tui.ts";
 import { Text } from "./text.ts";
 
 export interface LoaderIndicatorOptions {
@@ -32,6 +32,8 @@ export class Loader extends Text {
 	private message: string = "Loading...";
 	/** The text last set: the indicator and the message, as drawn. */
 	private displayText = "";
+	private cachedSuperLines?: readonly string[];
+	private cachedLoaderLines?: string[];
 
 	constructor(
 		ui: TUI,
@@ -49,7 +51,13 @@ export class Loader extends Text {
 	}
 
 	render(width: number): string[] {
-		return ["", ...super.render(width)];
+		const superLines = super.render(width);
+		if (superLines === this.cachedSuperLines && this.cachedLoaderLines !== undefined) {
+			return this.cachedLoaderLines;
+		}
+		this.cachedSuperLines = superLines;
+		this.cachedLoaderLines = ["", ...superLines];
+		return this.cachedLoaderLines;
 	}
 
 	start(): void {
@@ -118,3 +126,6 @@ export class Loader extends Text {
 		else this.ui.requestRender();
 	}
 }
+
+markStableRender(Loader);
+markReportsChanges(Loader);
