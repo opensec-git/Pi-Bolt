@@ -1439,7 +1439,7 @@ export class ExtensionRunner {
 		baseEvent: BoundaryBaseEvent,
 		buildContext: (entries: SessionBoundaryDraft[]) => BoundaryContextPreview | Promise<BoundaryContextPreview>,
 	): Promise<BoundaryDispatchResult> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let entries: SessionBoundaryDraft[] = [];
 		let shouldContinue = false;
 		let context = await buildContext(entries);
@@ -1498,7 +1498,7 @@ export class ExtensionRunner {
 	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
 		// Streaming emits an event per delta, and most have no handler: skip building the context and the snapshot.
 		if (!this.hasHandlers(event.type)) return undefined as RunnerEmitResult<TEvent>;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let result: SessionBeforeEventResult | undefined;
 
 		for (const { ext, handlers } of this.handlersOf(event.type)) {
@@ -1536,7 +1536,7 @@ export class ExtensionRunner {
 	 */
 	dispatch(event: Exclude<RunnerEmitEvent, SessionBeforeEvent>): Promise<void> | undefined {
 		if (!this.hasHandlers(event.type)) return undefined;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const snapshot = this.handlersOf(event.type);
 		for (let extensionIndex = 0; extensionIndex < snapshot.length; extensionIndex++) {
 			const { ext, handlers } = snapshot[extensionIndex];
@@ -1592,7 +1592,7 @@ export class ExtensionRunner {
 
 	/** Returns the event's own action unless a handler overrides it; the last override wins. */
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let action = event.action;
 
 		for (const { ext, handlers } of this.handlersOf(event.type)) {
@@ -1615,7 +1615,7 @@ export class ExtensionRunner {
 	}
 
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentMessage = event.message;
 		let modified = false;
 
@@ -1654,7 +1654,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -1713,7 +1713,7 @@ export class ExtensionRunner {
 	}
 
 	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
 
 		for (const { handlers } of this.handlersOf("tool_call")) {
@@ -1733,7 +1733,7 @@ export class ExtensionRunner {
 	}
 
 	async emitUserBash(event: UserBashEvent): Promise<UserBashEventResult | undefined> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 
 		for (const { ext, handlers } of this.handlersOf("user_bash")) {
 			for (const handler of handlers) {
@@ -1779,7 +1779,7 @@ export class ExtensionRunner {
 			check.track(messages);
 		}
 		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentMessages = messages.slice();
 		let copied = false;
 		const copyBefore = (ext: Extension) => {
@@ -1853,7 +1853,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentPayload = payload;
 
 		for (const { ext, handlers } of this.handlersOf("before_provider_request")) {
@@ -1884,7 +1884,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 
 		for (const { ext, handlers } of this.handlersOf("before_provider_headers")) {
 			for (const handler of handlers) {
@@ -1968,7 +1968,7 @@ export class ExtensionRunner {
 		promptPaths: Array<{ path: string; extensionPath: string }>;
 		themePaths: Array<{ path: string; extensionPath: string }>;
 	}> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const skillPaths: Array<{ path: string; extensionPath: string }> = [];
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
@@ -2012,7 +2012,7 @@ export class ExtensionRunner {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<InputEventResult> {
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentText = text;
 		let currentImages = images;
 
