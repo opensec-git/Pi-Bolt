@@ -45,6 +45,8 @@ export default defineFacet((host) => {
 			counts,
 			waved,
 			add: async ({ session, by }, ctx) => {
+				// One add moves the count by at most 1000 either way.
+				if (!Number.isSafeInteger(by) || Math.abs(by) > 1000) return null;
 				await counts.change(
 					session,
 					(draft) => {
