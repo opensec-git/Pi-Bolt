@@ -884,7 +884,7 @@ async function consumeAnthropicEvents(
 			event = parseJsonWithRepair<RawMessageStreamEvent>(sseData);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const raw = sseEvent ? `event: ${sseEvent}\\ndata: ${sseData}` : `data: ${sseData}`;
+			const raw = `event: ${sseEvent}\\ndata: ${sseData}`;
 			throw new Error(`Could not parse Anthropic SSE event ${sseEvent}: ${message}; data=${sseData}; raw=${raw}`);
 		}
 		if (event.type === "message_start") {
