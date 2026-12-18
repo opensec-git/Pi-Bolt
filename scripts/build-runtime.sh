@@ -74,6 +74,25 @@ if [ -f "$HINTS" ]; then
 	rm -f "$ORDER.before"
 fi
 
+if [ -n "$PGO_GEN" ]; then
+	# Stage 1 instrumented binaries must not be installed to .work/runtime with a normal RUNTIME_STAMP,
+	# or a subsequent scripts/build-pi.sh / scripts/package-release.sh would ship an instrumented runtime.
+	PGO_GEN_OUT="$PIBOLT_WORK/runtime-pgo-gen"
+	mkdir -p "$PGO_GEN_OUT"
+	cp "$BUN_SRC/$BUILD_DIR/bun" "$PGO_GEN_OUT/bun"
+	cp "$BUN_SRC/$BUILD_DIR/bun-profile" "$PGO_GEN_OUT/bun-profile" 2>/dev/null || true
+	if [ "$PIBOLT_OS" = darwin ]; then
+		for executable in "$PGO_GEN_OUT/bun" "$PGO_GEN_OUT/bun-profile"; do
+			[ -f "$executable" ] || continue
+			install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
+				-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$executable"
+			codesign -s - -f -i bun "$executable"
+		done
+	fi
+	log "stage-1 instrumented runtime (not installed to $PIBOLT_WORK/runtime): $PGO_GEN_OUT/bun"
+	exit 0
+fi
+
 mkdir -p "$PIBOLT_WORK/runtime"
 cp "$BUN_SRC/$BUILD_DIR/bun" "$PIBOLT_WORK/runtime/bun"
 cp "$BUN_SRC/$BUILD_DIR/bun-profile" "$PIBOLT_WORK/runtime/bun-profile" 2>/dev/null || true

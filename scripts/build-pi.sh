@@ -83,7 +83,8 @@ VERSION="$(pi_version "$AGENT")"
 # was built would be left out.
 for package in "$(dirname "$AGENT")"/*/; do
 	[ -d "$package/src" ] && [ -d "$package/dist" ] || continue
-	built="$(find "$package/dist" -name '*.js' -print -quit)"
+	built="$(find "$package/dist" -maxdepth 1 -name '*.js' -print -quit)"
+	[ -n "$built" ] || built="$(find "$package/dist" -name '*.js' -print -quit)"
 	[ -n "$built" ] || continue
 	stale="$(find "$package/src" -name '*.ts' ! -name '*.d.ts' -newer "$built" -print -quit)"
 	[ -z "$stale" ] || die "Pi's sources changed since it was built ($stale): build it again (scripts/prepare-pi.sh, or npm run build:offline in $(dirname "$(dirname "$AGENT")"))"
