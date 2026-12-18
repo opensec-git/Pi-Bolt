@@ -502,7 +502,10 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
-				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
+				cacheWarmer.start(
+					{ model, context: { ...context, messages: context.messages.slice() }, options: requestOptions },
+					cacheContextIsCurrent(model),
+				);
 			}
 			if (isTtiTraceEnabled()) {
 				firstEventPending = true;

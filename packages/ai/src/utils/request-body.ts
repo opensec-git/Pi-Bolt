@@ -558,6 +558,7 @@ function jsonBodyPartsInternal(
 	let tail: string;
 	let headBytes: Bytes;
 	let tailBytes: Bytes;
+	let headerChanged = false;
 	if (state.head.length > 0 && matchesBodyHeader(state, body, key)) {
 		head = state.head;
 		tail = state.tail;
@@ -571,7 +572,7 @@ function jsonBodyPartsInternal(
 		tail = `]${text.slice(at + PLACEHOLDER_JSON.length)}`;
 		headBytes = head === state.head ? state.headBytes : utf8(head);
 		tailBytes = tail === state.tail ? state.tailBytes : utf8(tail);
-		captureBodyHeader(state, body, key);
+		headerChanged = true;
 	}
 	const { items: previousItems, snapshots, bytes, parts, ends } = state;
 
@@ -773,6 +774,7 @@ function jsonBodyPartsInternal(
 		state.headBytes = headBytes;
 		state.tail = tail;
 		state.tailBytes = tailBytes;
+		if (headerChanged) captureBodyHeader(state, body, key);
 		if (chunks.length === 0) return copyResult ? parts.slice() : parts;
 		const out: Bytes[] = [headBytes];
 		let cursorPart = 1;

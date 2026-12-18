@@ -1470,4 +1470,36 @@ describe("ExtensionRunner", () => {
 			expect(errors[0].error).toContain("header handler boom");
 		});
 	});
+
+	describe("context object shape", () => {
+		it("exposes own enumerable properties on createContext() and createToolContext() and supports detached executeTool", async () => {
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+			runner.bindCore(extensionActions, extensionContextActions);
+
+			const ctx = runner.createContext();
+			const ownKeys = Object.keys(ctx);
+			expect(ownKeys).toContain("ui");
+			expect(ownKeys).toContain("cwd");
+			expect(ownKeys).toContain("sessionManager");
+			expect(ownKeys).toContain("modelRegistry");
+			expect(ownKeys).toContain("getSystemPrompt");
+			const spread = { ...ctx };
+			expect(spread.cwd).toBe(tempDir);
+
+			const controller = new AbortController();
+			const toolCtx = runner.createToolContext("tc-42", controller.signal);
+			const toolKeys = Object.keys(toolCtx);
+			expect(toolKeys).toContain("cwd");
+			expect(toolKeys).not.toContain("_toolCallId");
+			expect(toolKeys).not.toContain("_toolSignal");
+			expect("_toolCallId" in toolCtx).toBe(false);
+			expect("_toolSignal" in toolCtx).toBe(false);
+
+			const { executeTool } = toolCtx;
+			const nestedResult = await executeTool("missing_tool", {});
+			expect(nestedResult.isError).toBe(true);
+			expect(nestedResult.toolCall.id).toBe("tc-42/0");
+		});
+	});
 });

@@ -1783,7 +1783,7 @@ function convertTools(
 		snapshot: tools.slice(),
 		converted,
 	});
-	return converted;
+	return converted.slice();
 }
 
 function parseChunkUsage(

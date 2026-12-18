@@ -156,6 +156,7 @@ export class CacheWarmer {
 		}
 		this.run = {
 			...request,
+			context: { ...request.context, messages: request.context.messages.slice() },
 			isCurrent,
 			ttlMs,
 			delayMs,

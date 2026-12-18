@@ -508,21 +508,26 @@ export class AssistantMessageComponent extends Container {
 					this.lastMessage.errorMessage === message.errorMessage))
 		) {
 			let runIndex = -1;
-			let inRun = false;
 			let lastThinkingIdx = -1;
 			for (let i = 0; i < message.content.length; i++) {
 				if (message.content[i]!.type === "thinking") {
-					if (!inRun) {
-						runIndex++;
-						inRun = true;
+					let runHasText = false;
+					let runLastIdx = -1;
+					for (; i < message.content.length && message.content[i]!.type === "thinking"; i++) {
+						if (this.blockTexts[i]?.trim()) {
+							runHasText = true;
+							runLastIdx = i;
+						}
 					}
-					lastThinkingIdx = i;
-				} else {
-					inRun = false;
+					i--;
+					if (runHasText) {
+						runIndex++;
+						lastThinkingIdx = runLastIdx;
+					}
 				}
 			}
 			const hidden = runIndex >= 0 && (this.visibilityOverrides?.get(runIndex) ?? this.hideThinkingBlock);
-			if (hidden && lastThinkingIdx >= 0 && this.blockTexts[lastThinkingIdx]?.trim()) {
+			if (hidden && lastThinkingIdx >= 0) {
 				this.lastMessage = message;
 				this.followTexts(message);
 				return false;

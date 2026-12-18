@@ -66,28 +66,6 @@ export function toJsonEvent(event: MessageUpdateEvent): JsonMessageUpdateEvent;
 export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent;
 export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 	if (event.type !== "message_update") {
-		if (
-			(event.type === "tool_execution_end" || event.type === "tool_execution_update") &&
-			"result" in event &&
-			event.result &&
-			typeof event.result === "object" &&
-			"structuredContent" in event.result
-		) {
-			const { structuredContent: _structuredContent, ...result } = event.result as Record<string, unknown>;
-			return { ...event, result } as JsonAgentSessionEvent;
-		}
-		if (
-			event.type === "tool_execution_update" &&
-			event.partialResult &&
-			typeof event.partialResult === "object" &&
-			"structuredContent" in event.partialResult
-		) {
-			const { structuredContent: _structuredContent, ...partialResult } = event.partialResult as Record<
-				string,
-				unknown
-			>;
-			return { ...event, partialResult } as JsonAgentSessionEvent;
-		}
 		return event;
 	}
 	if (event.message.role !== "assistant") {

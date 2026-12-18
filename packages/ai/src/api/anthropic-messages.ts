@@ -866,9 +866,10 @@ async function consumeAnthropicEvents(
 	signal?.addEventListener("abort", onAbort, { once: true });
 
 	let pendingPromise: Promise<void> | undefined;
-	const deferredEvents: RawMessageStreamEvent[] = [];
+	const deferredEventNames: Array<string | null> = [];
+	const deferredData: string[] = [];
 
-	const handleFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
+	const processFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
 		if (signal?.aborted) {
 			throw new Error("Request was aborted");
 		}
@@ -891,10 +892,6 @@ async function consumeAnthropicEvents(
 		} else if (event.type === "message_stop") {
 			sawMessageEnd = true;
 		}
-		if (pendingPromise !== undefined) {
-			deferredEvents.push(event);
-			return undefined;
-		}
 		const pending = onEvent(event);
 		if (pending !== undefined) {
 			pendingPromise = pending;
@@ -902,17 +899,38 @@ async function consumeAnthropicEvents(
 		return undefined;
 	};
 
-	const drainDeferred = async (): Promise<void> => {
-		if (pendingPromise === undefined) return;
-		const p = pendingPromise;
-		pendingPromise = undefined;
-		await p;
-		for (let i = 0; i < deferredEvents.length; i++) {
-			if (signal?.aborted) throw new Error("Request was aborted");
-			const pending = onEvent(deferredEvents[i]!);
-			if (pending !== undefined) await pending;
+	const handleFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
+		if (pendingPromise !== undefined) {
+			deferredEventNames.push(sseEvent);
+			deferredData.push(sseData);
+			return undefined;
 		}
-		deferredEvents.length = 0;
+		return processFields(sseEvent, sseData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredData.length === 0) break;
+				const names = deferredEventNames.splice(0, deferredEventNames.length);
+				const data = deferredData.splice(0, deferredData.length);
+				for (let i = 0; i < data.length; i++) {
+					if (signal?.aborted) throw new Error("Request was aborted");
+					processFields(names[i]!, data[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+				}
+			}
+		} finally {
+			deferredEventNames.length = 0;
+			deferredData.length = 0;
+		}
 	};
 
 	try {

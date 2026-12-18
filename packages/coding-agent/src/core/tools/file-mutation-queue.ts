@@ -66,6 +66,7 @@ export async function withFileMutationQueue<T>(filePath: string, fn: () => Promi
 		// Resolve realpath() concurrently outside registrationQueue so parallel edits to distinct files
 		// don't serialize their filesystem metadata lookups behind each other.
 		const keyPromise = getMutationQueueKey(filePath);
+		keyPromise.catch(() => {});
 		const registration = registrationQueue.then(async () => {
 			if (activeSingle && !activeSingle.promoted) {
 				const single = activeSingle;

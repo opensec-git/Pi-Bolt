@@ -739,7 +739,7 @@ export class Agent {
 		signal: AbortSignal,
 	): Promise<void> {
 		await pending;
-		if (this.singleListener === single || this.listeners.size === 0) return;
+		if ((this.singleListener === single && this.secondListener === null) || this.listeners.size === 0) return;
 		const listeners = this.listeners.values();
 		for (let next = listeners.next(); !next.done; next = listeners.next()) {
 			if (next.value === single) continue;

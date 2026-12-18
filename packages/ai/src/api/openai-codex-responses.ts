@@ -867,7 +867,6 @@ async function processStream(
 
 	let stopped = false;
 	let pendingPromise: Promise<void> | undefined;
-	const deferredEvents: Record<string, unknown>[] = [];
 
 	const dispatchCodexEvent = (event: Record<string, unknown>): void | Promise<void> => {
 		if (stopped) return;
@@ -921,7 +920,9 @@ async function processStream(
 		return forward();
 	};
 
-	const handleFields = (_eventName: string | null, rawData: string): boolean | undefined => {
+	const deferredRawData: string[] = [];
+
+	const processCodexRaw = (rawData: string): boolean | undefined => {
 		if (stopped) return false;
 		const data = rawData.trim();
 		if (!data || data === "[DONE]") return undefined;
@@ -934,10 +935,6 @@ async function processStream(
 				payload: data,
 			});
 		}
-		if (pendingPromise !== undefined) {
-			deferredEvents.push(parsed);
-			return undefined;
-		}
 		const pending = dispatchCodexEvent(parsed);
 		if (pending !== undefined) {
 			pendingPromise = pending;
@@ -945,18 +942,38 @@ async function processStream(
 		return stopped ? false : undefined;
 	};
 
-	const drainDeferred = async (): Promise<void> => {
-		if (pendingPromise === undefined) return;
-		const p = pendingPromise;
-		pendingPromise = undefined;
-		await p;
-		for (let i = 0; i < deferredEvents.length; i++) {
-			if (stopped) break;
-			if (signal?.aborted) throw new Error("Request was aborted");
-			const pending = dispatchCodexEvent(deferredEvents[i]!);
-			if (pending !== undefined) await pending;
+	const handleFields = (_eventName: string | null, rawData: string): boolean | undefined => {
+		if (stopped) return false;
+		if (pendingPromise !== undefined) {
+			deferredRawData.push(rawData);
+			return undefined;
 		}
-		deferredEvents.length = 0;
+		return processCodexRaw(rawData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredRawData.length === 0) break;
+				const batch = deferredRawData.splice(0, deferredRawData.length);
+				for (let i = 0; i < batch.length; i++) {
+					if (stopped) return;
+					if (signal?.aborted) throw new Error("Request was aborted");
+					const stop = processCodexRaw(batch[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+					if (stop === false) return;
+				}
+			}
+		} finally {
+			deferredRawData.length = 0;
+		}
 	};
 
 	try {
@@ -1713,13 +1730,18 @@ async function* parseWebSocket(
 			}
 			if (done) break;
 			armIdleTimer();
-			await new Promise<void>((resolve, reject) => {
-				pending = () => {
-					pendingReject = null;
-					resolve();
-				};
-				pendingReject = reject;
-			});
+			try {
+				await new Promise<void>((resolve, reject) => {
+					pending = () => {
+						clearIdleTimer();
+						pendingReject = null;
+						resolve();
+					};
+					pendingReject = reject;
+				});
+			} finally {
+				clearIdleTimer();
+			}
 		}
 		clearIdleTimer();
 

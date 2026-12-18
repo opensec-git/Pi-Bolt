@@ -3631,8 +3631,15 @@ static napi_value read_dir_ls(napi_env env, napi_callback_info info) {
                         searchable_ok = true;
                     } else if (errno == EACCES) {
                         kind = 2;
-                        searchable_checked = true;
-                        searchable_ok = false;
+                        if (!searchable_checked) {
+                            if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                                searchable_checked = true;
+                                searchable_ok = true;
+                            } else if (errno == EACCES) {
+                                searchable_checked = true;
+                                searchable_ok = false;
+                            }
+                        }
                     } else {
                         kind = 2;
                     }
@@ -3700,8 +3707,15 @@ static napi_value read_dir_ls(napi_env env, napi_callback_info info) {
                     searchable_ok = true;
                 } else if (errno == EACCES) {
                     kind = 2;
-                    searchable_checked = true;
-                    searchable_ok = false;
+                    if (!searchable_checked) {
+                        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                            searchable_checked = true;
+                            searchable_ok = true;
+                        } else if (errno == EACCES) {
+                            searchable_checked = true;
+                            searchable_ok = false;
+                        }
+                    }
                 } else {
                     kind = 2;
                 }

@@ -76,9 +76,10 @@ export async function consumeOpenAIStream<T>(
 	if (signal.aborted) onAbort();
 
 	let pendingPromise: Promise<void> | undefined;
-	const deferredChunks: T[] = [];
+	const deferredEvents: Array<string | null> = [];
+	const deferredData: string[] = [];
 
-	const handleFields = (event: string | null, rawData: string): boolean | undefined => {
+	const processFields = (event: string | null, rawData: string): boolean | undefined => {
 		if (signal.aborted) return false;
 		if (rawData === "[DONE]") {
 			receivedCompletionSentinel = true;
@@ -97,10 +98,6 @@ export async function consumeOpenAIStream<T>(
 		} else {
 			item = { event, data: parsed } as T;
 		}
-		if (pendingPromise !== undefined) {
-			deferredChunks.push(item);
-			return undefined;
-		}
 		const res = onChunk(item);
 		if (res !== undefined) {
 			pendingPromise = res;
@@ -108,17 +105,40 @@ export async function consumeOpenAIStream<T>(
 		return undefined;
 	};
 
-	const drainDeferred = async (): Promise<void> => {
-		if (pendingPromise === undefined) return;
-		const p = pendingPromise;
-		pendingPromise = undefined;
-		await p;
-		for (let i = 0; i < deferredChunks.length; i++) {
-			if (signal.aborted) break;
-			const res = onChunk(deferredChunks[i]!);
-			if (res !== undefined) await res;
+	const handleFields = (event: string | null, rawData: string): boolean | undefined => {
+		if (signal.aborted) return false;
+		if (pendingPromise !== undefined) {
+			deferredEvents.push(event);
+			deferredData.push(rawData);
+			return undefined;
 		}
-		deferredChunks.length = 0;
+		return processFields(event, rawData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredData.length === 0) break;
+				const events = deferredEvents.splice(0, deferredEvents.length);
+				const data = deferredData.splice(0, deferredData.length);
+				for (let i = 0; i < data.length; i++) {
+					if (signal.aborted) return;
+					const stop = processFields(events[i]!, data[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+					if (stop === false) return;
+				}
+			}
+		} finally {
+			deferredEvents.length = 0;
+			deferredData.length = 0;
+		}
 	};
 
 	try {

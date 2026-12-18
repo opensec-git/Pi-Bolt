@@ -517,4 +517,29 @@ describe("request bodies sent as bytes", () => {
 			}
 		});
 	}
+
+	it("does not corrupt cached body header when a request bails on an item with toJSON", async () => {
+		const conversation = "tojson-header-bail-test";
+		const body1 = { model: "model-a", messages: [{ role: "user", content: "first" }] };
+		const parts1 = jsonBodyParts(body1, "messages", conversation);
+		expect(parts1).toBeDefined();
+		expect(await new Blob(parts1!).text()).toBe(JSON.stringify(body1));
+
+		// Second request changes model header AND contains an item with toJSON (forces bail).
+		const customItem = {
+			role: "user",
+			content: "second",
+			toJSON() {
+				return { role: "user", content: "serialized" };
+			},
+		};
+		const body2 = { model: "model-b", messages: [customItem] };
+		expect(jsonBodyParts(body2, "messages", conversation)).toBeUndefined();
+
+		// Third request has model-b without toJSON — must serialize model-b, NOT stale model-a!
+		const body3 = { model: "model-b", messages: [{ role: "user", content: "third" }] };
+		const parts3 = jsonBodyParts(body3, "messages", conversation);
+		expect(parts3).toBeDefined();
+		expect(await new Blob(parts3!).text()).toBe(JSON.stringify(body3));
+	});
 });

@@ -1139,6 +1139,7 @@ export class ExtensionRunner {
 			// The session's views go with it; the next runner starts without any.
 			this.views?.dispose();
 			this.sharedContext = undefined;
+			this.sharedContextDescriptors = undefined;
 			this.handlerIndex.clear();
 			this.handlerIndexVersion = -1;
 			this.uiContext = noOpUIContext;
@@ -1320,6 +1321,14 @@ export class ExtensionRunner {
 	}
 
 	private sharedContext: ExtensionContext | undefined;
+	private sharedContextDescriptors: PropertyDescriptorMap | undefined;
+
+	private getSharedContextDescriptors(): PropertyDescriptorMap {
+		if (this.sharedContextDescriptors === undefined) {
+			this.sharedContextDescriptors = Object.getOwnPropertyDescriptors(this.getSharedContext());
+		}
+		return this.sharedContextDescriptors;
+	}
 
 	/**
 	 * Reusable ExtensionContext for internal event dispatch. Every property resolves live via `runner`,
@@ -1410,19 +1419,18 @@ export class ExtensionRunner {
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 */
 	createContext(): ExtensionContext {
-		return Object.create(this.getSharedContext()) as ExtensionContext;
+		return Object.defineProperties({}, this.getSharedContextDescriptors()) as ExtensionContext;
 	}
 
-	private sharedToolContextProto: ExtensionToolContext | undefined;
-
-	private getSharedToolContextProto(): ExtensionToolContext {
-		if (this.sharedToolContextProto) return this.sharedToolContextProto;
+	/**
+	 * Create the context for executing the tool call `toolCallId`: the extension context plus
+	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
+	 */
+	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
 		const runner = this;
-		const proto = Object.create(this.getSharedContext()) as ExtensionToolContext & {
-			_toolCallId: string;
-			_toolSignal: AbortSignal | undefined;
-		};
-		Object.defineProperties(proto, {
+		// createContext() returns a fresh object with own enumerable properties, so adding properties
+		// does not affect other contexts and detached `{ executeTool } = ctx` keeps working.
+		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
 			tools: {
 				get() {
 					runner.assertActive();
@@ -1432,58 +1440,31 @@ export class ExtensionRunner {
 				configurable: true,
 			},
 			executeTool: {
-				value: function (
-					this: { _toolCallId: string; _toolSignal: AbortSignal | undefined },
-					name: string,
-					args: unknown,
-					options: ExecuteToolOptions = {},
-				) {
+				value: async (name: string, args: unknown, options: ExecuteToolOptions = {}) => {
 					runner.assertActive();
 					if (!runner.executeToolFn) {
-						return Promise.resolve({
-							toolCall: { type: "toolCall", id: `${this._toolCallId}/0`, name, arguments: {} },
+						return {
+							toolCall: { type: "toolCall", id: `${toolCallId}/0`, name, arguments: {} },
 							result: {
 								content: [{ type: "text", text: "Nested tool calls are not available in this context" }],
 								details: {},
 							},
 							isError: true,
-						});
+						};
 					}
-					return runner.executeToolFn(this._toolCallId, name, args, {
-						...options,
-						signal: options.signal ?? this._toolSignal,
-					});
+					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: options.signal ?? signal });
 				},
 				enumerable: false,
 				configurable: true,
 				writable: true,
 			},
 		});
-		this.sharedToolContextProto = proto;
-		return proto;
-	}
-
-	/**
-	 * Create the context for executing the tool call `toolCallId`: the extension context plus
-	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
-	 */
-	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
-		const ctx = Object.create(this.getSharedToolContextProto()) as ExtensionToolContext & {
-			_toolCallId: string;
-			_toolSignal: AbortSignal | undefined;
-		};
-		ctx._toolCallId = toolCallId;
-		ctx._toolSignal = signal;
-		return ctx;
 	}
 
 	createCommandContext(): ExtensionCommandContext {
 		// Use property descriptors instead of object spread so the guarded getters stay lazy
 		// and remain own properties for callers such as createReplacedSessionContext().
-		const context = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this.getSharedContext()),
-		) as ExtensionCommandContext;
+		const context = Object.defineProperties({}, this.getSharedContextDescriptors()) as ExtensionCommandContext;
 		context.getSystemPromptOptions = () => {
 			this.assertActive();
 			return this.getSystemPromptOptionsFn();
@@ -1523,33 +1504,16 @@ export class ExtensionRunner {
 		const ctx = this.createContext();
 		let entries: SessionBoundaryDraft[] = [];
 		let shouldContinue = false;
-		let cachedContext: BoundaryContextPreview | undefined;
+		let context = await buildContext(entries);
 		let valid = true;
-
-		// Build context lazily on first read of event.context/result.context when buildContext is synchronous
-		// (the common AgentSession path). If entries change, validate eagerly via await buildContext(entries).
-		const getSyncContext = (): BoundaryContextPreview => {
-			if (cachedContext === undefined) {
-				const built = buildContext(entries);
-				if (isPromiseLike(built)) {
-					throw new Error("Async boundary context builder requires eager resolution");
-				}
-				cachedContext = built;
-			}
-			return cachedContext;
-		};
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
-				const entriesBefore = entries;
-				const lenBefore = entries.length;
 				const event = {
 					...baseEvent,
 					entries,
 					continue: shouldContinue,
-					get context(): BoundaryContextPreview {
-						return getSyncContext();
-					},
+					context,
 				} as TurnEndEvent | AgentBeforeSettleEvent;
 				try {
 					const handlerResult = (await handler(event, ctx)) as BoundaryResult | undefined;
@@ -1564,34 +1528,26 @@ export class ExtensionRunner {
 					});
 				}
 
-				const entriesChanged = entries !== entriesBefore || entries.length !== lenBefore;
-				if (entriesChanged || !valid) {
-					try {
-						cachedContext = await buildContext(entries);
-						valid = true;
-					} catch (err) {
-						valid = false;
-						this.emitError({
-							extensionPath: ext.path,
-							event: baseEvent.type,
-							error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
-							stack: err instanceof Error ? err.stack : undefined,
-						});
-					}
+				try {
+					context = await buildContext(entries);
+					valid = true;
+				} catch (err) {
+					valid = false;
+					this.emitError({
+						extensionPath: ext.path,
+						event: baseEvent.type,
+						error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
+						stack: err instanceof Error ? err.stack : undefined,
+					});
 				}
 			}
 		}
 
-		const finalEntries = valid ? entries : [];
-		const finalContinue = valid ? shouldContinue : false;
-		const finalValid = valid;
 		return {
-			entries: finalEntries,
-			continue: finalContinue,
-			get context(): BoundaryContextPreview {
-				return getSyncContext();
-			},
-			valid: finalValid,
+			entries: valid ? entries : [],
+			continue: valid ? shouldContinue : false,
+			context,
+			valid,
 		};
 	}
 

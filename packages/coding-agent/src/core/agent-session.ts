@@ -1160,7 +1160,6 @@ export class AgentSession {
 		message: AssistantMessage,
 		toolResults: ToolResultMessage[],
 	): Promise<boolean> {
-		if (!this._unsubscribeAgent || this._disposed) return false;
 		this._lastActivityOutcome =
 			message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" ? "error" : "completed";
 		if (!this._extensionRunner.hasHandlers("turn_end")) return false;
