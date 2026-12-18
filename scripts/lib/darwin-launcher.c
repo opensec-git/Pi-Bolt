@@ -97,6 +97,14 @@ int main(int argc, char** argv)
         setenv(PIBOLT_SPAWN_HELPER_ENV, value, 1);
     }
 
+    // HTTP keep-alive for multi-turn and multi-subagent sessions, as pi-start does on Linux (linux-launcher.c): a connection
+    // to the model's API is kept for 60 s instead of Bun's 4, so a tool call longer than 4 s does not cost the next request a
+    // new TLS connection. What the user set is kept.
+    if (!isVersion && !isHelp && !isHelpNoExt) {
+        setenv("BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT", "60", 0);
+        setenv("BUN_CONFIG_MAX_HTTP_REQUESTS", "512", 0);
+    }
+
     // What pi-bin's own start at its linked address looks for (c-bindings.cpp in Bun): it is started that way already.
     setenv("BUN_INTERNAL_STATIC_HEAP_AT_LINKED_ADDRESS", "1", 1);
     posix_spawnattr_t attributes;

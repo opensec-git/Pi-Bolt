@@ -6328,10 +6328,24 @@ index eebc97cc..e8abff80 100644
  // github-archive dep fetch: download tarball, extract, patch, stamp
  // ───────────────────────────────────────────────────────────────────────────
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
-index 3d40f647..59befe77 100644
+index 3d40f64..f1213fd 100644
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -499,6 +499,13 @@ export const globalFlags: Flag[] = [
+@@ -53,9 +53,11 @@ export const cpuTargetFlags: Flag[] = [
+     desc: "Target Apple M1 (works on all Apple Silicon)",
+   },
+   {
+-    flag: ["-march=armv8-a+crc", "-mtune=ampere1"],
++    // Pi-Bolt: generic tuning. Its Linux ARM64 build runs on servers (Graviton, Ampere, Cobalt) and on Android phones in
++    // Termux, and ampere1's tuning pads every function and loop to 64 bytes: a larger text and more pages read at startup.
++    flag: ["-march=armv8-a+crc", "-mtune=generic"],
+     when: c => (c.linux || c.freebsd) && c.arm64 && c.abi !== "android",
+-    desc: "ARM64 Linux/FreeBSD: ARMv8-A base + CRC, tuned for Ampere (Graviton-like)",
++    desc: "ARM64 Linux/FreeBSD: ARMv8-A base + CRC, generic tuning",
+   },
+   {
+     flag: ["-march=armv8-a+crc", "-mtune=cortex-a78"],
+@@ -499,6 +501,13 @@ export const globalFlags: Flag[] = [
      when: c => c.windows,
      desc: "Optimize TLS access (assume vars defined in executable)",
    },
@@ -6345,7 +6359,7 @@ index 3d40f647..59befe77 100644
  
    // ─── Linux-specific codegen ───
    {
-@@ -961,6 +968,13 @@ export const linkerFlags: Flag[] = [
+@@ -961,6 +970,13 @@ export const linkerFlags: Flag[] = [
      when: c => c.windows && linkRunsLto(c),
      desc: "LTO level: IR pipeline and code generation (lld-link)",
    },
@@ -6359,7 +6373,7 @@ index 3d40f647..59befe77 100644
  
    // ─── PGO (link-side) ───
    {
-@@ -1007,9 +1021,30 @@ export const linkerFlags: Flag[] = [
+@@ -1007,9 +1023,30 @@ export const linkerFlags: Flag[] = [
      desc: "Windows cross-compile: MSVC CRT + Windows SDK library search root (xwin splat)",
    },
    {
@@ -6392,7 +6406,7 @@ index 3d40f647..59befe77 100644
    },
    {
      flag: "/DEBUG:FULL",
-@@ -1333,12 +1368,22 @@ export const linkerFlags: Flag[] = [
+@@ -1333,12 +1370,22 @@ export const linkerFlags: Flag[] = [
      when: c => c.abi === "android",
      desc: "Android: bionic loader requires PIE",
    },
