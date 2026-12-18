@@ -133,8 +133,10 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	 * or microtask hops, suspending only while waiting for the next push or when `onEvent` returns a Promise.
 	 * Returning `false` from `onEvent` stops consumption early.
 	 */
-	async consume(onEvent: (event: T) => boolean | void | Promise<boolean | void>): Promise<void> {
-		let pendingAsync: PromiseLike<boolean | void> | undefined;
+	async consume(
+		onEvent: (event: T) => boolean | undefined | Promise<boolean> | Promise<undefined> | Promise<void>,
+	): Promise<void> {
+		let pendingAsync: PromiseLike<unknown> | undefined;
 		let syncError: unknown;
 		let hasSyncError = false;
 		let stopped = false;
@@ -149,8 +151,8 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 					const wake = this.wakeConsumer;
 					this.wakeConsumer = undefined;
 					wake?.();
-				} else if (result !== undefined && typeof (result as PromiseLike<boolean | void>).then === "function") {
-					pendingAsync = result as PromiseLike<boolean | void>;
+				} else if (result !== undefined && typeof (result as PromiseLike<unknown>).then === "function") {
+					pendingAsync = result as PromiseLike<unknown>;
 					this.directConsumer = undefined;
 					const wake = this.wakeConsumer;
 					this.wakeConsumer = undefined;

@@ -1166,7 +1166,8 @@ function addCacheControlToLastTool(
 	}
 
 	const lastTool = tools[tools.length - 1] as ChatCompletionToolWithCacheControl;
-	lastTool.cache_control = cacheControl;
+	// On a copy: convertTools caches tool definitions across turns, where cache_control may not apply.
+	tools[tools.length - 1] = { ...lastTool, cache_control: cacheControl } as ChatCompletionToolWithCacheControl;
 }
 
 function addCacheControlToInstructionMessage(
@@ -1743,7 +1744,7 @@ function convertTools(
 				break;
 			}
 		}
-		if (same) return cached.converted;
+		if (same) return cached.converted.slice();
 	}
 	const converted = tools.map((tool): OpenAI.Chat.Completions.ChatCompletionTool => {
 		const grammar = resolveGrammarConstrainedSampling(tool, compat.supportsOpenAIGrammarTools);

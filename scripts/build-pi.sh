@@ -150,7 +150,7 @@ stage_assets() {
 	elif [[ "$PIBOLT_OS" == linux ]]; then
 		# Portable ELF optimization flags: hidden default visibility (NAPI_MODULE_INIT exports napi_register_module_v1),
 		# no PLT overhead on libc calls, dead-section GC, stripped. Runtime CPUID in count-lines.c dispatches AVX2/AVX-512BW.
-		addon_flags+=(-fvisibility=hidden -fno-plt -fno-semantic-interposition -fomit-frame-pointer -ffunction-sections -fdata-sections -Wl,--gc-sections,--as-needed,-O1 -s)
+		addon_flags+=(-fvisibility=hidden -fno-plt -fno-semantic-interposition -fomit-frame-pointer -ffunction-sections -fdata-sections "-Wl,--gc-sections,--as-needed,-O1" -s)
 		[[ "$PIBOLT_ARCH" != x64 ]] || addon_flags+=(-march=nehalem -mtune=generic)
 	fi
 	if [[ "$PIBOLT_OS" == linux || "$PIBOLT_OS" == darwin ]] && command -v "$cc" >/dev/null; then

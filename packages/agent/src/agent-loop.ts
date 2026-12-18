@@ -638,7 +638,7 @@ async function streamAssistantResponse(
 	let addedPartial = false;
 	let terminalMessage: AssistantMessage | null = null;
 
-	const handleStreamEvent = (event: AssistantMessageEvent): boolean | void | Promise<boolean | void> => {
+	const handleStreamEvent = (event: AssistantMessageEvent): boolean | undefined | Promise<boolean> | Promise<void> => {
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;
@@ -671,11 +671,11 @@ async function streamAssistantResponse(
 						message: { ...partialMessage },
 					}) as Promise<void> | undefined;
 				}
-				return;
+				return undefined;
 
 			case "done":
 			case "error":
-				return result().then(async (finalMessage) => {
+				return result().then<boolean>(async (finalMessage) => {
 					if (addedPartial) {
 						context.messages[context.messages.length - 1] = finalMessage;
 					} else {
@@ -692,7 +692,9 @@ async function streamAssistantResponse(
 	};
 
 	const consumable = response as {
-		consume?: (onEvent: (event: AssistantMessageEvent) => boolean | void | Promise<boolean | void>) => Promise<void>;
+		consume?: (
+			onEvent: (event: AssistantMessageEvent) => boolean | undefined | Promise<boolean> | Promise<void>,
+		) => Promise<void>;
 	};
 	if (typeof consumable.consume === "function") {
 		await consumable.consume(handleStreamEvent);
@@ -701,7 +703,7 @@ async function streamAssistantResponse(
 			const res = handleStreamEvent(event);
 			if (res !== undefined) {
 				if (res === false) break;
-				if (typeof (res as PromiseLike<boolean | void>).then === "function") {
+				if (typeof (res as PromiseLike<unknown>).then === "function") {
 					const awaited = await res;
 					if (awaited === false) break;
 				}
