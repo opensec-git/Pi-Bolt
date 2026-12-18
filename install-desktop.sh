@@ -1,18 +1,23 @@
 #!/bin/sh
-# Pi-Bolt Desktop installer (macOS on Apple silicon, Linux on x86-64).
+# Arcova installer (macOS on Apple silicon, Linux on x86-64).
 #
 #   curl -fsSL https://pi-bolt.opensec.in/install-desktop.sh | sh
 #
 #
-# Downloads Pi-Bolt Desktop straight from the npm registry with curl (the registry as a CDN, fast in most places: no npm, Node
+# Downloads Arcova straight from the npm registry with curl (the registry as a CDN, fast in most places: no npm, Node
 # or Bun needed for the app), checks it against the registry's sha512 integrity and the app against its SHA-256 in the
 # package, and installs it. Run it again to update or uninstall. The app includes the Pi-Bolt agent, so nothing else is
-# needed. The optional pi-bolt-desktop command (--cli) runs on the Bun runtime inside that bundled agent: no Bun install.
+# needed. The optional arcova command (--cli) runs on the Bun runtime inside that bundled agent: no Bun install.
 #
-# On a Mac it installs Pi-Bolt.app into /Applications (or ~/Applications) from @kushalkhemka/pi-bolt-desktop. On Linux it
-# installs from @kushalkhemka/pi-bolt-desktop-linux-x64, by default for this user only and without root: the AppImage is
-# extracted (no FUSE needed) into ~/.local/share/pi-bolt-desktop/app, with a launcher in ~/.local/bin/pi-bolt-desktop-app,
+# On a Mac it installs the app (Arcova.app) into /Applications (or ~/Applications) from @kushalkhemka/arcova. On Linux it
+# installs from @kushalkhemka/arcova-linux-x64, by default for this user only and without root: the AppImage is
+# extracted (no FUSE needed) into ~/.local/share/arcova/app, with a launcher in ~/.local/bin/arcova-app,
 # an entry in the applications menu and an icon. The Pi-Bolt agent comes from Pi-Bolt's own installer (offered below).
+#
+# Until 0.7.6 the app was in.opensec.pibolt.desktop (Pi-Bolt.app, later OpenSec.app and Arcova.app; on Linux
+# ~/.local/share/pi-bolt-desktop and the pi-bolt-desktop command). Such an install is recognised (the LEGACY_ names below):
+# it is updated to Arcova in its place and its old files removed, and --uninstall removes it too. The app copies its old
+# settings and data over itself, on its first start.
 #
 # The app is a private npm package, so the registry wants a token that can read it: the installer takes
 # PIBOLT_DESKTOP_NPM_TOKEN, NPM_TOKEN, or a token in ~/.bunfig.toml or ~/.npmrc. It sends the token to the registry only, in a
@@ -20,13 +25,13 @@
 # token (published publicly), none is needed.
 #
 # Options:
-#   --cli         also install the pi-bolt-desktop command (asked when interactive)
+#   --cli         also install the arcova command (asked when interactive)
 #   --agent       also install the standalone Pi-Bolt agent (the pi-bolt command) when it is missing; the app has its own
 #   --no-agent    do not install the standalone Pi-Bolt agent
 #   --no-cli      do not install or update the command
 #   --user        macOS: use ~/Applications instead of /Applications; Linux: the user install (the default)
 #   --force       reinstall the same version, or replace a newer one
-#   --open        open Pi-Bolt when done (asked when interactive)
+#   --open        open Arcova when done (asked when interactive)
 #   --uninstall   remove the app and the command; --purge also removes the app's data (~/Library, or ~/.local/share,
 #                 ~/.config and ~/.cache on Linux)
 #   --version V   install version V (default: latest)
@@ -42,16 +47,20 @@
 #   PIBOLT_DESKTOP_CONNECTIONS   connections to download over at once (default: 4; 1 for a single connection)
 #   PIBOLT_DESKTOP_TGZ           install from this local package .tgz instead of the registry (offline, testing)
 #   PIBOLT_DESKTOP_DIR           macOS: install to and look for the app only in this folder; Linux: the folder for the app
-#                                instead of ~/.local/share/pi-bolt-desktop (it goes into its app/ folder)
+#                                instead of ~/.local/share/arcova (it goes into its app/ folder)
 #   BUN_INSTALL                  where an older Bun-based install of the command is removed from (default: ~/.bun)
 #   PIBOLT_DESKTOP_AGENT_INSTALLER  Pi-Bolt's installer to run for the agent (default: https://pi-bolt.opensec.in/install.sh)
 
-PKG="@kushalkhemka/pi-bolt-desktop"
+PKG="@kushalkhemka/arcova"
 PKG_SCOPE="@kushalkhemka"
-PKG_PATH="@kushalkhemka%2fpi-bolt-desktop"
-PKG_BASE="pi-bolt-desktop"
-BUNDLE_ID="in.opensec.pibolt.desktop"
-APP_NAME="Pi-Bolt.app"
+PKG_PATH="@kushalkhemka%2farcova"
+PKG_BASE="arcova"
+BUNDLE_ID="in.opensec.arcova"
+APP_NAME="Arcova.app" # the bundle inside the package archive, and the name it is installed as
+# Earlier names, only to recognise an install of 0.7.6 or older (to update it in place, uninstall or clean it up):
+LEGACY_BUNDLE_ID="in.opensec.pibolt.desktop"
+LEGACY_APP_NAMES="OpenSec.app Pi-Bolt.app" # 0.6.8 to 0.7.0 installed as OpenSec.app, before that Pi-Bolt.app
+LEGACY_PKG="@kushalkhemka/pi-bolt-desktop" # the package an older `bun add -g` installed the command from
 AGENT_INSTALLER="${PIBOLT_DESKTOP_AGENT_INSTALLER:-https://pi-bolt.opensec.in/install.sh}"
 ACCEPT_PACKUMENT="application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
 
@@ -64,19 +73,26 @@ setup_platform() {
 	OS=$(uname -s 2>/dev/null || echo unknown)
 	NATIVE=Mac PLATFORM_LABEL="Apple silicon"
 	[ "$OS" = Linux ] || return 0
-	PKG="@kushalkhemka/pi-bolt-desktop-linux-x64"
-	PKG_PATH="@kushalkhemka%2fpi-bolt-desktop-linux-x64"
-	PKG_BASE="pi-bolt-desktop-linux-x64"
+	PKG="@kushalkhemka/arcova-linux-x64"
+	PKG_PATH="@kushalkhemka%2farcova-linux-x64"
+	PKG_BASE="arcova-linux-x64"
+	LEGACY_PKG="@kushalkhemka/pi-bolt-desktop-linux-x64"
 	NATIVE=desktop PLATFORM_LABEL="Linux x86-64"
 	DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-	APP_HOME="${PIBOLT_DESKTOP_DIR:-$DATA_HOME/pi-bolt-desktop}"
+	APP_HOME="${PIBOLT_DESKTOP_DIR:-$DATA_HOME/arcova}"
 	APP_HOME="${APP_HOME%/}"
 	APP_DIR="$APP_HOME/app"
 	BIN_DIR="$HOME/.local/bin"
-	LAUNCHER="$BIN_DIR/pi-bolt-desktop-app"
-	DESKTOP_FILE="$DATA_HOME/applications/pi-bolt-desktop.desktop"
+	LAUNCHER="$BIN_DIR/arcova-app"
+	DESKTOP_FILE="$DATA_HOME/applications/arcova.desktop"
 	ICON_THEME="$DATA_HOME/icons/hicolor"
-	ICON_FILE="$ICON_THEME/256x256/apps/pi-bolt-desktop.png"
+	ICON_FILE="$ICON_THEME/256x256/apps/arcova.png"
+	# 0.7.6 and older: the same files under the old names. With PIBOLT_DESKTOP_DIR the app's folder is the one given.
+	if [ -n "${PIBOLT_DESKTOP_DIR:-}" ]; then LEGACY_APP_HOME=""; else LEGACY_APP_HOME="$DATA_HOME/pi-bolt-desktop"; fi
+	LEGACY_APP_DIR="${LEGACY_APP_HOME:+$LEGACY_APP_HOME/app}"
+	LEGACY_LAUNCHER="$BIN_DIR/pi-bolt-desktop-app"
+	LEGACY_DESKTOP_FILE="$DATA_HOME/applications/pi-bolt-desktop.desktop"
+	LEGACY_ICON_FILE="$ICON_THEME/256x256/apps/pi-bolt-desktop.png"
 }
 
 main() {
@@ -112,7 +128,7 @@ main() {
 	[ -z "$LOCAL_TGZ" ] || [ -f "$LOCAL_TGZ" ] || usage_error "PIBOLT_DESKTOP_TGZ: no such file: $LOCAL_TGZ"
 	setup_style
 
-	TMP=$(mktemp -d "${TMPDIR:-/tmp}/pi-bolt-desktop.XXXXXX")
+	TMP=$(mktemp -d "${TMPDIR:-/tmp}/arcova.XXXXXX")
 	STAGE="" DEST="" PIDS=""
 	trap cleanup EXIT
 	trap 'finish_progress; exit 130' INT TERM
@@ -131,7 +147,7 @@ main() {
 	fi
 	logo_animation
 	if wait "$check_pid"; then check_status=0; else check_status=$?; fi
-	printf '%s  Pi-Bolt Desktop Installer%s\n%s  The Pi-Bolt agent as a native %s app. Your sessions, plugins and settings, unchanged.%s\n\n' "$bold" "$reset" "$dim" "$NATIVE" "$reset"
+	printf '%s  Arcova Installer%s\n%s  The Pi-Bolt agent as a native %s app. Your sessions, plugins and settings, unchanged.%s\n\n' "$bold" "$reset" "$dim" "$NATIVE" "$reset"
 	cat "$TMP/preflight"
 	[ "$check_status" -eq 0 ] || exit "$check_status"
 
@@ -150,7 +166,9 @@ main() {
 		exit 0
 		;;
 	none)
-		# Nothing to install, but the command may still be wanted, and the app opened.
+		# Nothing to install, but the command may still be wanted, and the app opened. The installed app is the one whose
+		# bundled agent counts (cli_runtime): without DEST it would look like none, and the agent would be offered again.
+		DEST=$EXISTING
 		[ -z "$EXISTING" ] || install_agent
 		if [ "$CLI" = yes ]; then
 			fetch_package
@@ -174,7 +192,7 @@ main() {
 	esac
 	was=""
 	[ -z "$INSTALLED_VERSION" ] || [ "$INSTALLED_VERSION" = "$APP_VERSION" ] || was=", was $INSTALLED_VERSION"
-	printf '\nPi-Bolt Desktop %s was %s successfully %s(%s%s)%s.\n' "$APP_VERSION" "$word" "$dim" "$(tilde "$DEST")" "$was" "$reset"
+	printf '\nArcova %s was %s successfully %s(%s%s)%s.\n' "$APP_VERSION" "$word" "$dim" "$(tilde "$DEST")" "$was" "$reset"
 	printf '%s\n' "$OTHERS" | while IFS= read -r other; do
 		[ -z "$other" ] || printf '%sNote: another copy is at %s.%s\n' "$dim" "$(tilde "$other")" "$reset"
 	done
@@ -325,7 +343,7 @@ draw_progress() {
 			i=$((i + 1))
 		done
 	fi
-	printf '\r%s[K  %s%s%s %s %sInstalling Pi-Bolt Desktop%s %s' "$ESC" "$amber" "$(spinner "$1")" "$reset" "$bar" "$bold" "$reset" "$3"
+	printf '\r%s[K  %s%s%s %s %sInstalling Arcova%s %s' "$ESC" "$amber" "$(spinner "$1")" "$reset" "$bar" "$bold" "$reset" "$3"
 }
 
 # A cell filled N eighths from the left.
@@ -342,23 +360,23 @@ mb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1048576 }'; }
 
 usage() {
 	cat <<EOF
-Pi-Bolt Desktop installer (macOS on Apple silicon, Linux on x86-64)
+Arcova installer (macOS on Apple silicon, Linux on x86-64)
 
 Usage: sh install.sh [options]        (or: curl -fsSL <URL> | sh -s -- [options])
 
-  --cli         also install the pi-bolt-desktop command (no Bun needed)
+  --cli         also install the arcova command (no Bun needed)
   --no-cli      do not install or update the command
   --agent       also install the standalone Pi-Bolt agent if it is missing
   --no-agent    do not install the Pi-Bolt agent
   --user        macOS: use ~/Applications instead of /Applications (Linux: the default user install)
   --force       reinstall the same version, or replace a newer one
-  --open        open Pi-Bolt when done
+  --open        open Arcova when done
   --uninstall   remove the app and the command (--purge: also its settings and data)
   --version V   install version V (default: latest)
   -y, --yes     do not ask questions
 
 Downloads $PKG from the npm registry with curl; the app needs no npm, Node or Bun.
-On Linux the default install is for this user, without root: the AppImage, extracted into ~/.local/share/pi-bolt-desktop.
+On Linux the default install is for this user, without root: the AppImage, extracted into ~/.local/share/arcova.
 The package is private: set NPM_TOKEN to a token with read access, or keep one in ~/.npmrc or ~/.bunfig.toml.
 Run it again to update or uninstall.
 EOF
@@ -395,17 +413,17 @@ preflight() {
 		return
 	fi
 	if [ "$(uname -s)" != Darwin ]; then
-		printf 'error: Pi-Bolt Desktop runs on macOS (Apple silicon) and Linux (x86-64) only (this is %s).\n\n' "$(uname -s)"
+		printf 'error: Arcova runs on macOS (Apple silicon) and Linux (x86-64) only (this is %s).\n\n' "$(uname -s)"
 		return 1
 	fi
 	# Apple silicon, also from a shell that runs under Rosetta.
 	if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
-		printf 'error: Pi-Bolt Desktop needs a Mac with Apple silicon (M1 or later); this Mac has an Intel CPU.\n'
+		printf 'error: Arcova needs a Mac with Apple silicon (M1 or later); this Mac has an Intel CPU.\n'
 		status=1
 	fi
 	macos=$(sw_vers -productVersion 2>/dev/null || echo 0)
 	if [ "${macos%%.*}" -lt 13 ] 2>/dev/null; then
-		printf 'error: Pi-Bolt Desktop needs macOS 13 (Ventura) or later (this Mac has %s).\n' "$macos"
+		printf 'error: Arcova needs macOS 13 (Ventura) or later (this Mac has %s).\n' "$macos"
 		status=1
 	fi
 	if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
@@ -899,7 +917,7 @@ fetch_package() {
 		return
 	fi
 	[ -f "$PKGDIR/package.json" ] && [ -f "$PKGDIR/app/$APP_NAME.tar.gz" ] && [ -f "$PKGDIR/app/SHA256SUMS" ] ||
-		fail "$(basename "$TGZ") is not a complete Pi-Bolt Desktop package."
+		fail "$(basename "$TGZ") is not a complete Arcova package."
 	[ "$(json "$PKGDIR/package.json" field name)" = "$PKG" ] && [ "$(json "$PKGDIR/package.json" field version)" = "$SHOWN_VERSION" ] ||
 		fail "$(basename "$TGZ") is not $PKG $SHOWN_VERSION."
 	draw_progress "$step" 10000 "${dim}verifying checksum$reset"
@@ -908,7 +926,7 @@ fetch_package() {
 	tar -xzf "$PKGDIR/app/$APP_NAME.tar.gz" -C "$TMP/app" 2>/dev/null && [ -d "$TMP/app/$APP_NAME" ] ||
 		fail "could not unpack $APP_NAME.tar.gz."
 	id=$(plist "$TMP/app/$APP_NAME" CFBundleIdentifier)
-	[ "$id" = "$BUNDLE_ID" ] || fail "the packaged app is not Pi-Bolt (bundle id ${id:-missing}). Nothing was installed."
+	[ "$id" = "$BUNDLE_ID" ] || fail "the packaged app is not Arcova (bundle id ${id:-missing}). Nothing was installed."
 	APP_VERSION=$(plist "$TMP/app/$APP_NAME" CFBundleShortVersionString)
 	[ -n "$APP_VERSION" ] || APP_VERSION=$SHOWN_VERSION
 }
@@ -917,6 +935,9 @@ fetch_package() {
 
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 
+# our_id ID: the bundle id is Arcova's, now or as 0.7.6 and older had it.
+our_id() { [ "$1" = "$BUNDLE_ID" ] || [ "$1" = "$LEGACY_BUNDLE_ID" ]; }
+
 # The folders the app may be in, the preferred one first.
 search_dirs() {
 	if [ -n "${PIBOLT_DESKTOP_DIR:-}" ]; then printf '%s\n' "$PIBOLT_DESKTOP_DIR"
@@ -924,7 +945,18 @@ search_dirs() {
 	else printf '%s\n' /Applications "$HOME/Applications"; fi
 }
 
-# EXISTING: the installed Pi-Bolt.app (the first found), INSTALLED_VERSION its version, OTHERS any further copies.
+# app_in DIR: the installed app in DIR: Arcova.app, else one under a legacy name (OpenSec.app, Pi-Bolt.app) that 0.7.0 or
+# older never renamed (a link, as an older rename left at the old names, resolves to its target).
+app_in() {
+	for n in "$APP_NAME" $LEGACY_APP_NAMES; do
+		[ -d "$1/$n" ] || continue
+		(cd -P "$1/$n" 2>/dev/null && pwd) || printf '%s\n' "$1/$n"
+		return 0
+	done
+	return 1
+}
+
+# EXISTING: the installed app (the first found), INSTALLED_VERSION its version, OTHERS any further copies.
 find_installed() {
 	EXISTING="" INSTALLED_VERSION="" OTHERS=""
 	if [ "$OS" = Linux ]; then
@@ -935,14 +967,14 @@ find_installed() {
 	IFS='
 '
 	for dir in $(search_dirs); do
-		[ -d "$dir/$APP_NAME" ] || continue
-		if [ -z "$EXISTING" ]; then EXISTING="$dir/$APP_NAME"; else OTHERS="$OTHERS$dir/$APP_NAME
+		found=$(app_in "$dir") || continue
+		if [ -z "$EXISTING" ]; then EXISTING="$found"; else OTHERS="$OTHERS$found
 "; fi
 	done
 	IFS=$old_ifs
 	[ -n "$EXISTING" ] || return 0
 	id=$(plist "$EXISTING" CFBundleIdentifier)
-	[ "$id" = "$BUNDLE_ID" ] || fail "$(tilde "$EXISTING") is another app (${id:-no bundle id}); not touching it."
+	our_id "$id" || fail "$(tilde "$EXISTING") is another app (${id:-no bundle id}); not touching it."
 	INSTALLED_VERSION=$(plist "$EXISTING" CFBundleShortVersionString)
 }
 
@@ -958,10 +990,13 @@ version_cmp() {
 	}'
 }
 
-# is_running APP: whether Pi-Bolt runs from APP (its executable's path, as a pattern with the special characters escaped).
+# is_running APP: whether Arcova runs from APP (its executable's path, as a pattern with the special characters escaped).
+# An editor's Pi-Bolt panel (`--core`) or agent (`--acp`) running from it doesn't count: replacing the bundle under them
+# is fine (they pick up the new version when the editor restarts them).
 is_running() {
 	pattern=$(printf '%s' "$1/Contents/MacOS/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
-	pgrep -f "^$pattern" >/dev/null 2>&1
+	# shellcheck disable=SC2009 # pgrep can't leave out the --core/--acp command lines; the whole line is needed.
+	ps -axww -o command= 2>/dev/null | grep -E "^$pattern" | grep -Evq -- ' --(core|acp)( |$)'
 }
 
 refuse_if_running() {
@@ -972,7 +1007,7 @@ refuse_if_running() {
 	fi
 	if is_running "$EXISTING"; then
 		finish_progress
-		printf '%serror:%s Pi-Bolt %s is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$INSTALLED_VERSION" "$(tilde "$EXISTING")" >&2
+		printf '%serror:%s Arcova %s is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$INSTALLED_VERSION" "$(tilde "$EXISTING")" >&2
 		exit 3
 	fi
 }
@@ -985,9 +1020,10 @@ destination_dir() {
 	else printf '%s' "$HOME/Applications"; fi
 }
 
-# install_app: puts $TMP/app/Pi-Bolt.app in place. It is copied (ditto) next to the destination, on the same volume, made
-# ready there (quarantine flag off, code signature verified, or signed ad hoc only if it does not verify), then swapped in: the
-# old copy moves aside first and comes back if the new one cannot take its place.
+# install_app: puts $TMP/app/Arcova.app in place. It is copied (ditto) next to the destination, on the same volume,
+# verified there (code signature checked before removing the quarantine flag; never re-signed), then swapped in: the
+# old copy moves aside first and comes back if the new one cannot take its place. A copy under a legacy name in the same
+# folder is replaced by Arcova.app (see legacy_names_to_arcova).
 install_app() {
 	if [ "$OS" = Linux ]; then
 		install_user_linux
@@ -995,31 +1031,38 @@ install_app() {
 	fi
 	dir=$(destination_dir)
 	DEST="$dir/$APP_NAME"
+	# The copy there now under a legacy name (a real folder, not a link to Arcova.app), to remove once this one is in.
+	OLD_COPY=$(app_in "$dir") || OLD_COPY=""
+	[ "$OLD_COPY" != "$DEST" ] && [ "$OLD_COPY" != "$(cd -P "$dir" 2>/dev/null && pwd)/$APP_NAME" ] || OLD_COPY=""
+	if [ -n "$OLD_COPY" ]; then
+		our_id "$(plist "$OLD_COPY" CFBundleIdentifier)" || OLD_COPY=""
+	fi
+	if [ -n "$OLD_COPY" ] && is_running "$OLD_COPY"; then
+		finish_progress
+		printf '%serror:%s Arcova is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$OLD_COPY")" >&2
+		exit 3
+	fi
 	draw_progress "$step" 10000 "${dim}installing into $(tilde "$dir")$reset"
 	mkdir -p "$dir" 2>/dev/null || fail "cannot create $(tilde "$dir")."
-	if ! STAGE=$(mktemp -d "$dir/.Pi-Bolt.app.install-XXXXXX" 2>/dev/null); then
+	if ! STAGE=$(mktemp -d "$dir/.Arcova.app.install-XXXXXX" 2>/dev/null); then
 		STAGE=""
 		if [ -n "$USER_FLAG" ] || [ -n "${PIBOLT_DESKTOP_DIR:-}" ]; then fail "cannot write to $(tilde "$dir")."; fi
 		fail "cannot write to $(tilde "$dir")." "Run it with --user to install to ~/Applications."
 	fi
 	fresh="$STAGE/$APP_NAME"
 	ditto "$TMP/app/$APP_NAME" "$fresh" || fail "could not copy the app into $(tilde "$dir")."
-	xattr -dr com.apple.quarantine "$fresh" 2>/dev/null || true
 	draw_progress "$step" 10000 "${dim}checking the code signature$reset"
-	if codesign --verify --deep --strict "$fresh" >/dev/null 2>&1; then
-		SIGNATURE="signature verified"
-	else
-		if ! codesign --force --deep --sign - "$fresh" >/dev/null 2>&1 || ! codesign --verify --deep --strict "$fresh" >/dev/null 2>&1; then
-			fail "the app's code signature does not verify, and signing it ad hoc failed. Nothing was installed."
-		fi
-		SIGNATURE="signed ad hoc on this Mac"
+	if ! codesign --verify --deep --strict "$fresh" >/dev/null 2>&1; then
+		fail "the app's code signature does not verify. Nothing was installed."
 	fi
+	SIGNATURE="signature verified"
+	xattr -dr com.apple.quarantine "$fresh" 2>/dev/null || true
 	if [ -e "$DEST" ]; then
 		id=$(plist "$DEST" CFBundleIdentifier)
-		[ "$id" = "$BUNDLE_ID" ] || fail "$(tilde "$DEST") is another app (${id:-no bundle id}); not replacing it."
+		our_id "$id" || fail "$(tilde "$DEST") is another app (${id:-no bundle id}); not replacing it."
 		if is_running "$DEST"; then
 			finish_progress
-			printf '%serror:%s Pi-Bolt is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$DEST")" >&2
+			printf '%serror:%s Arcova is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$DEST")" >&2
 			exit 3
 		fi
 		mv "$DEST" "$STAGE/previous.app" || fail "could not move the old $(tilde "$DEST") aside."
@@ -1032,6 +1075,37 @@ install_app() {
 	fi
 	rm -rf "$STAGE"
 	STAGE=""
+	legacy_names_to_arcova "$dir" "$OLD_COPY"
+}
+
+# legacy_names_to_arcova DIR OLD: after installing DIR/Arcova.app, removes OLD (the copy under a legacy name it replaces,
+# if any) and leaves a hidden link to Arcova.app at its name, and points the hidden links an older rename left at the
+# legacy names at Arcova.app too: paths recorded into the old bundle (the agent inside it, which an older arcova
+# launcher runs) keep working.
+legacy_names_to_arcova() {
+	if [ -n "$2" ] && [ -d "$2" ] && [ ! -L "$2" ]; then
+		rm -rf "$2" || printf '%sCould not remove the old copy at %s.%s\n' "$dim" "$(tilde "$2")" "$reset"
+	fi
+	for n in $LEGACY_APP_NAMES; do
+		link="$1/$n"
+		if our_link "$link" || { [ -n "$2" ] && [ "$(basename "$2")" = "$n" ] && [ ! -e "$link" ] && [ ! -L "$link" ]; }; then
+			rm -f "$link" && ln -s "$APP_NAME" "$link" && chflags -h hidden "$link" 2>/dev/null || true
+		fi
+	done
+}
+
+# our_link PATH: PATH is a link an installer or an older rename left: to Arcova.app or another of the app's names.
+our_link() {
+	[ -L "$1" ] || return 1
+	case "$(readlink "$1")" in "$APP_NAME" | OpenSec.app | Pi-Bolt.app) return 0 ;; esac
+	return 1
+}
+
+# remove_legacy_links DIR: removes the hidden links at the legacy names in DIR (on uninstall).
+remove_legacy_links() {
+	for n in $LEGACY_APP_NAMES; do
+		if our_link "$1/$n"; then rm -f "$1/$n"; fi
+	done
 }
 
 open_app() {
@@ -1060,21 +1134,27 @@ agent_found() {
 
 # --- Linux ------------------------------------------------------------------------------------------------------------
 
-# The app's executable is pi-bolt-desktop: also its window class (StartupWMClass) and its icon's name, as in the .deb and .rpm,
-# which install the system package pi-bolt.
-LINUX_BIN="pi-bolt-desktop"
-SYSTEM_BIN="/usr/bin/pi-bolt-desktop"
-SYSTEM_PKG="pi-bolt"
+# The app's executable is arcova: also its window class (StartupWMClass) and its icon's name, as in the .deb and .rpm,
+# which install the system package arcova.
+LINUX_BIN="arcova"
+SYSTEM_BIN="/usr/bin/arcova"
+SYSTEM_PKG="arcova"
 # Written into the files the user install adds (and checked before replacing or removing one); the version of the extracted
 # app is in VERSION_FILE inside it.
-MARKER="Pi-Bolt Desktop, installed by install-desktop.sh (run it with --uninstall to remove)"
-VERSION_FILE=".pi-bolt-desktop-version"
+MARKER="Arcova, installed by install-desktop.sh (run it with --uninstall to remove)"
+VERSION_FILE=".arcova-version"
+# 0.7.6 and older: the executable, system package, marker and version file under the old names (recognised, never written).
+LEGACY_LINUX_BIN="pi-bolt-desktop"
+LEGACY_SYSTEM_BIN="/usr/bin/pi-bolt-desktop"
+LEGACY_SYSTEM_PKG="pi-bolt"
+LEGACY_MARKER="Pi-Bolt Desktop, installed by install-desktop.sh"
+LEGACY_VERSION_FILE=".pi-bolt-desktop-version"
 
 preflight_linux() {
 	case "$(uname -m)" in
 	x86_64 | amd64) ;;
 	*)
-		printf 'error: Pi-Bolt Desktop for Linux needs an x86-64 (amd64) CPU; this one is %s.\n' "$(uname -m)"
+		printf 'error: Arcova for Linux needs an x86-64 (amd64) CPU; this one is %s.\n' "$(uname -m)"
 		status=1
 		;;
 	esac
@@ -1261,50 +1341,70 @@ install_target() {
 	fi
 }
 
-# The user install's files are ours when they hold the marker (the launcher, the menu entry) or the version file (the app).
-ours() { [ -f "$1" ] && grep -qF "$MARKER" "$1" 2>/dev/null; }
-app_ours() { [ -f "$1/$VERSION_FILE" ] || { [ -e "$1/AppRun" ] && [ -f "$1/usr/bin/$LINUX_BIN" ]; }; }
+# The user install's files are ours when they hold the marker, or 0.7.6's (the launcher, the menu entry), or the version
+# file (the app).
+ours() { [ -f "$1" ] && grep -qF -e "$MARKER" -e "$LEGACY_MARKER" "$1" 2>/dev/null; }
+app_ours() {
+	[ -f "$1/$VERSION_FILE" ] || [ -f "$1/$LEGACY_VERSION_FILE" ] ||
+		{ [ -e "$1/AppRun" ] && { [ -f "$1/usr/bin/$LINUX_BIN" ] || [ -f "$1/usr/bin/$LEGACY_LINUX_BIN" ]; }; }
+}
+# installed_version DIR: the version of the user install in DIR.
+installed_version() { head -n 1 "$1/$VERSION_FILE" 2>/dev/null || head -n 1 "$1/$LEGACY_VERSION_FILE" 2>/dev/null || true; }
 
-# system_version: the version of the system package pi-bolt (from dpkg or rpm), empty when it is not installed.
+# system_version: the version of the system package arcova (from dpkg or rpm), or of 0.7.6's pi-bolt, empty when neither
+# is installed. Sets SYSTEM_FOUND_PKG and SYSTEM_FOUND_BIN to the one found.
 system_version() {
-	v=""
-	if command -v dpkg-query >/dev/null 2>&1; then
-		# shellcheck disable=SC2016 # dpkg-query's format, not shell
-		v=$(dpkg-query -W -f='${Status}|${Version}' "$SYSTEM_PKG" 2>/dev/null || true)
-		case "$v" in *" installed|"*) v=${v#*|} ;; *) v="" ;; esac
-	fi
-	if [ -z "$v" ] && command -v rpm >/dev/null 2>&1; then
-		v=$(rpm -q --qf '%{VERSION}' "$SYSTEM_PKG" 2>/dev/null) || v=""
-	fi
-	printf '%s' "$v"
+	SYSTEM_FOUND_PKG=$SYSTEM_PKG SYSTEM_FOUND_BIN=$SYSTEM_BIN
+	for pkg in "$SYSTEM_PKG" "$LEGACY_SYSTEM_PKG"; do
+		v=""
+		if command -v dpkg-query >/dev/null 2>&1; then
+			# shellcheck disable=SC2016 # dpkg-query's format, not shell
+			v=$(dpkg-query -W -f='${Status}|${Version}' "$pkg" 2>/dev/null || true)
+			case "$v" in *" installed|"*) v=${v#*|} ;; *) v="" ;; esac
+		fi
+		if [ -z "$v" ] && command -v rpm >/dev/null 2>&1; then
+			v=$(rpm -q --qf '%{VERSION}' "$pkg" 2>/dev/null) || v=""
+		fi
+		if [ -n "$v" ]; then
+			SYSTEM_FOUND_PKG=$pkg
+			[ "$pkg" = "$SYSTEM_PKG" ] || SYSTEM_FOUND_BIN=$LEGACY_SYSTEM_BIN
+			printf '%s' "$v"
+			return 0
+		fi
+	done
 }
 
-# The command that removes the system package, for messages.
+# The command that removes the system package found (system_version), for messages.
 system_remove_command() {
-	if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W "$SYSTEM_PKG" >/dev/null 2>&1; then printf 'sudo apt remove %s' "$SYSTEM_PKG"
-	elif command -v dnf >/dev/null 2>&1; then printf 'sudo dnf remove %s' "$SYSTEM_PKG"
-	elif command -v yum >/dev/null 2>&1; then printf 'sudo yum remove %s' "$SYSTEM_PKG"
-	elif command -v zypper >/dev/null 2>&1; then printf 'sudo zypper remove %s' "$SYSTEM_PKG"
-	else printf 'sudo apt remove %s' "$SYSTEM_PKG"; fi
+	if command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W "$SYSTEM_FOUND_PKG" >/dev/null 2>&1; then printf 'sudo apt remove %s' "$SYSTEM_FOUND_PKG"
+	elif command -v dnf >/dev/null 2>&1; then printf 'sudo dnf remove %s' "$SYSTEM_FOUND_PKG"
+	elif command -v yum >/dev/null 2>&1; then printf 'sudo yum remove %s' "$SYSTEM_FOUND_PKG"
+	elif command -v zypper >/dev/null 2>&1; then printf 'sudo zypper remove %s' "$SYSTEM_FOUND_PKG"
+	else printf 'sudo apt remove %s' "$SYSTEM_FOUND_PKG"; fi
 }
 
 # EXISTING: the install this run updates (the user install, or with --deb/--rpm the system package's executable), with
 # INSTALLED_VERSION; OTHERS: the other kind, if it is there too.
 find_installed_linux() {
-	SYSTEM_VERSION=$(system_version)
+	# Not in a subshell: system_version sets SYSTEM_FOUND_PKG and SYSTEM_FOUND_BIN.
+	system_version >"$TMP/system-version"
+	SYSTEM_VERSION=$(cat "$TMP/system-version")
 	user_app=""
 	if [ -e "$APP_DIR" ]; then
-		app_ours "$APP_DIR" || fail "$(tilde "$APP_DIR") is not a Pi-Bolt Desktop install; not touching it."
+		app_ours "$APP_DIR" || fail "$(tilde "$APP_DIR") is not an Arcova install; not touching it."
 		user_app=$APP_DIR
+	elif [ -n "$LEGACY_APP_DIR" ] && [ -e "$LEGACY_APP_DIR" ] && app_ours "$LEGACY_APP_DIR"; then
+		# 0.7.6 or older, installed under the old name: updated by installing into APP_DIR and removing it.
+		user_app=$LEGACY_APP_DIR
 	fi
 	if [ "$MODE" = user ]; then
 		if [ -n "$user_app" ]; then
 			EXISTING=$user_app
-			INSTALLED_VERSION=$(head -n 1 "$APP_DIR/$VERSION_FILE" 2>/dev/null || true)
+			INSTALLED_VERSION=$(installed_version "$user_app")
 		fi
-		[ -z "$SYSTEM_VERSION" ] || OTHERS="$SYSTEM_BIN (the system package $SYSTEM_PKG $SYSTEM_VERSION)"
+		[ -z "$SYSTEM_VERSION" ] || OTHERS="$SYSTEM_FOUND_BIN (the system package $SYSTEM_FOUND_PKG $SYSTEM_VERSION)"
 	else
-		if [ -n "$SYSTEM_VERSION" ]; then EXISTING=$SYSTEM_BIN INSTALLED_VERSION=$SYSTEM_VERSION; fi
+		if [ -n "$SYSTEM_VERSION" ]; then EXISTING=$SYSTEM_FOUND_BIN INSTALLED_VERSION=$SYSTEM_VERSION; fi
 		[ -z "$user_app" ] || OTHERS="$user_app (the user install; --uninstall removes it)"
 	fi
 }
@@ -1324,10 +1424,10 @@ is_running_linux() {
 }
 
 refuse_if_running_linux() {
-	if [ "$EXISTING" = "$SYSTEM_BIN" ]; then running=$SYSTEM_BIN; else running="$EXISTING/"; fi
+	if [ "$EXISTING" = "$SYSTEM_BIN" ] || [ "$EXISTING" = "$LEGACY_SYSTEM_BIN" ]; then running=$EXISTING; else running="$EXISTING/"; fi
 	if is_running_linux "$running"; then
 		finish_progress
-		printf '%serror:%s Pi-Bolt %s is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$INSTALLED_VERSION" "$(tilde "$EXISTING")" >&2
+		printf '%serror:%s Arcova %s is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$INSTALLED_VERSION" "$(tilde "$EXISTING")" >&2
 		exit 3
 	fi
 }
@@ -1335,17 +1435,17 @@ refuse_if_running_linux() {
 # check_linux_package: the download is the Linux package of this version, and the file this run installs (and the icon)
 # matches its SHA-256 in SHA256SUMS.
 check_linux_package() {
-	ARTIFACT=Pi-Bolt.AppImage
+	ARTIFACT=Arcova.AppImage
 	[ -f "$PKGDIR/package.json" ] && [ -f "$PKGDIR/app/$ARTIFACT" ] && [ -f "$PKGDIR/app/SHA256SUMS" ] ||
-		fail "$(basename "$TGZ") is not a complete Pi-Bolt Desktop package for Linux."
+		fail "$(basename "$TGZ") is not a complete Arcova package for Linux."
 	[ "$(json "$PKGDIR/package.json" field name)" = "$PKG" ] && [ "$(json "$PKGDIR/package.json" field version)" = "$SHOWN_VERSION" ] ||
 		fail "$(basename "$TGZ") is not $PKG $SHOWN_VERSION."
 	draw_progress "$step" 10000 "${dim}verifying checksum$reset"
 	(cd "$PKGDIR/app" && check_sum "$ARTIFACT") ||
 		fail "$ARTIFACT does not match its SHA-256 in SHA256SUMS: the package is damaged or was altered. Nothing was installed."
 	if [ "$MODE" = user ]; then
-		{ [ -f "$PKGDIR/app/pi-bolt-desktop.png" ] && (cd "$PKGDIR/app" && check_sum pi-bolt-desktop.png); } ||
-			fail "pi-bolt-desktop.png does not match its SHA-256 in SHA256SUMS: the package is damaged or was altered. Nothing was installed."
+		{ [ -f "$PKGDIR/app/arcova.png" ] && (cd "$PKGDIR/app" && check_sum arcova.png); } ||
+			fail "arcova.png does not match its SHA-256 in SHA256SUMS: the package is damaged or was altered. Nothing was installed."
 	fi
 	APP_VERSION=$SHOWN_VERSION
 	SIGNATURE="checksums verified"
@@ -1378,7 +1478,7 @@ refresh_menus() {
 install_user_linux() {
 	DEST=$APP_DIR
 	for f in "$LAUNCHER" "$DESKTOP_FILE"; do
-		[ ! -e "$f" ] || ours "$f" || fail "$(tilde "$f") is not Pi-Bolt Desktop's; not replacing it."
+		[ ! -e "$f" ] || ours "$f" || fail "$(tilde "$f") is not Arcova's; not replacing it."
 	done
 	draw_progress "$step" 10000 "${dim}extracting the AppImage into $(tilde "$APP_HOME")$reset"
 	mkdir -p "$APP_HOME" 2>/dev/null || fail "cannot create $(tilde "$APP_HOME")."
@@ -1386,27 +1486,27 @@ install_user_linux() {
 		STAGE=""
 		fail "cannot write to $(tilde "$APP_HOME")."
 	fi
-	appimage="$PKGDIR/app/Pi-Bolt.AppImage"
+	appimage="$PKGDIR/app/Arcova.AppImage"
 	chmod 755 "$appimage" 2>/dev/null || true
 	if ! (cd "$STAGE" && "$appimage" --appimage-extract >"$TMP/extract.log" 2>&1); then
 		# The temporary folder may be mounted noexec: run it from the destination's folder instead.
 		rm -rf "$STAGE/squashfs-root"
-		if ! cp "$appimage" "$STAGE/Pi-Bolt.AppImage" || ! chmod 755 "$STAGE/Pi-Bolt.AppImage" ||
-			! (cd "$STAGE" && ./Pi-Bolt.AppImage --appimage-extract >"$TMP/extract.log" 2>&1); then
+		if ! cp "$appimage" "$STAGE/Arcova.AppImage" || ! chmod 755 "$STAGE/Arcova.AppImage" ||
+			! (cd "$STAGE" && ./Arcova.AppImage --appimage-extract >"$TMP/extract.log" 2>&1); then
 			fail "could not extract the AppImage. Nothing was installed." "$(tail -n 2 "$TMP/extract.log" 2>/dev/null || true)"
 		fi
-		rm -f "$STAGE/Pi-Bolt.AppImage"
+		rm -f "$STAGE/Arcova.AppImage"
 	fi
 	fresh="$STAGE/squashfs-root"
 	[ -e "$fresh/AppRun" ] && [ -f "$fresh/usr/bin/$LINUX_BIN" ] ||
-		fail "the AppImage does not hold Pi-Bolt (no usr/bin/$LINUX_BIN). Nothing was installed."
+		fail "the AppImage does not hold Arcova (no usr/bin/$LINUX_BIN). Nothing was installed."
 	printf '%s\n' "$SHOWN_VERSION" >"$fresh/$VERSION_FILE"
 	chmod 755 "$fresh"
 	if [ -e "$DEST" ]; then
-		app_ours "$DEST" || fail "$(tilde "$DEST") is not a Pi-Bolt Desktop install; not replacing it."
+		app_ours "$DEST" || fail "$(tilde "$DEST") is not an Arcova install; not replacing it."
 		if is_running_linux "$DEST/"; then
 			finish_progress
-			printf '%serror:%s Pi-Bolt is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$(tilde "$DEST")" >&2
+			printf '%serror:%s Arcova is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$(tilde "$DEST")" >&2
 			exit 3
 		fi
 		mv "$DEST" "$STAGE/previous.app" || fail "could not move the old $(tilde "$DEST") aside."
@@ -1429,16 +1529,34 @@ install_user_linux() {
 	{ chmod 755 "$LAUNCHER.part" && put "$LAUNCHER"; } || fail "could not write $(tilde "$LAUNCHER")."
 	{
 		printf '# %s\n' "$MARKER"
-		printf '[Desktop Entry]\nType=Application\nName=Pi-Bolt\nGenericName=Coding Agent\n'
-		printf 'Comment=Desktop app for the Pi-Bolt coding agent\n'
+		printf '[Desktop Entry]\nType=Application\nName=Arcova\nGenericName=Coding Agent\n'
+		printf 'Comment=Arcova, the desktop app for the Pi-Bolt coding agent\n'
 		printf 'Exec=%s\n' "$(desktop_quote "$LAUNCHER")"
 		printf 'Icon=%s\nTerminal=false\nCategories=Development;IDE;\nKeywords=pi;agent;coding;ai;\n' "$LINUX_BIN"
 		printf 'StartupWMClass=%s\nStartupNotify=true\n' "$LINUX_BIN"
 	} >"$DESKTOP_FILE.part" || fail "could not write $(tilde "$DESKTOP_FILE")."
 	{ chmod 644 "$DESKTOP_FILE.part" && put "$DESKTOP_FILE"; } || fail "could not write $(tilde "$DESKTOP_FILE")."
-	{ cp "$PKGDIR/app/pi-bolt-desktop.png" "$ICON_FILE.part" && chmod 644 "$ICON_FILE.part" && put "$ICON_FILE"; } ||
+	{ cp "$PKGDIR/app/arcova.png" "$ICON_FILE.part" && chmod 644 "$ICON_FILE.part" && put "$ICON_FILE"; } ||
 		fail "could not write $(tilde "$ICON_FILE")."
+	remove_legacy_linux
 	refresh_menus
+}
+
+# remove_legacy_linux: what a user install of 0.7.6 or older left under the old names (its app, launcher, menu entry and
+# icon), once this one is in place. Its settings stay: the app copies them on its first start, and --purge removes them.
+remove_legacy_linux() {
+	if [ -n "$LEGACY_APP_DIR" ] && [ -e "$LEGACY_APP_DIR" ] && app_ours "$LEGACY_APP_DIR"; then
+		if is_running_linux "$LEGACY_APP_DIR/"; then
+			printf '%sThe old copy in %s is running: remove it once it has quit, with --uninstall.%s\n' "$dim" "$(tilde "$LEGACY_APP_DIR")" "$reset"
+		else
+			rm -rf "$LEGACY_APP_DIR" && REMOVED_LEGACY=1 || true
+		fi
+	fi
+	for f in "$LEGACY_LAUNCHER" "$LEGACY_DESKTOP_FILE"; do
+		if ours "$f"; then rm -f "$f" && REMOVED_LEGACY=1; fi
+	done
+	if [ "${REMOVED_LEGACY:-0}" = 1 ] && [ -f "$LEGACY_ICON_FILE" ]; then rm -f "$LEGACY_ICON_FILE"; fi
+	[ -z "$LEGACY_APP_HOME" ] || rmdir "$LEGACY_APP_HOME" 2>/dev/null || true
 }
 
 # missing_libraries: the system libraries the user install needs that this system does not have. An AppImage carries
@@ -1452,47 +1570,59 @@ missing_libraries() {
 warn_missing_libraries() {
 	libs=$(missing_libraries)
 	[ -n "$libs" ] || return 0
-	printf '\n%sNote:%s Pi-Bolt needs libraries this system does not have: %s\n' "$bold" "$reset" "$libs"
+	printf '\n%sNote:%s Arcova needs libraries this system does not have: %s\n' "$bold" "$reset" "$libs"
 	printf '%sEvery desktop system has them; on a server or in a container, install them with your package manager.%s\n' "$dim" "$reset"
 }
 
 open_app_linux() {
-	if [ "$1" = "$SYSTEM_BIN" ]; then cmd=$SYSTEM_BIN; else cmd="$1/AppRun"; fi
+	if [ "$1" = "$SYSTEM_BIN" ] || [ "$1" = "$LEGACY_SYSTEM_BIN" ]; then cmd=$1; else cmd="$1/AppRun"; fi
 	if ! has_display; then
-		printf '\n%sNo display here (neither DISPLAY nor WAYLAND_DISPLAY is set): open Pi-Bolt from your desktop.%s\n' "$dim" "$reset"
+		printf '\n%sNo display here (neither DISPLAY nor WAYLAND_DISPLAY is set): open Arcova from your desktop.%s\n' "$dim" "$reset"
 		return 0
 	fi
 	(cd / && nohup "$cmd" >/dev/null 2>&1 </dev/null &)
-	printf '\nOpened Pi-Bolt.\n'
+	printf '\nOpened Arcova.\n'
 }
 
-# Where Pi-Bolt keeps its settings and web data on Linux: the XDG folders named after the app's identifier.
+# Where Arcova keeps its settings and web data on Linux: the XDG folders named after the app's identifier, now and as
+# 0.7.6 and older named them.
 linux_data_paths() {
-	printf '%s\n' "$DATA_HOME/$BUNDLE_ID" "${XDG_CONFIG_HOME:-$HOME/.config}/$BUNDLE_ID" "${XDG_CACHE_HOME:-$HOME/.cache}/$BUNDLE_ID"
+	for i in "$BUNDLE_ID" "$LEGACY_BUNDLE_ID"; do
+		printf '%s\n' "$DATA_HOME/$i" "${XDG_CONFIG_HOME:-$HOME/.config}/$i" "${XDG_CACHE_HOME:-$HOME/.cache}/$i"
+	done
 }
 
 uninstall_linux() {
-	if [ -e "$APP_DIR" ]; then
-		app_ours "$APP_DIR" || fail "$(tilde "$APP_DIR") is not a Pi-Bolt Desktop install; not removing it."
-		if is_running_linux "$APP_DIR/"; then
-			printf '%serror:%s Pi-Bolt is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$(tilde "$APP_DIR")" >&2
+	# This version's user install, and one of 0.7.6 or older under the old names.
+	for dir in "$APP_DIR" "$LEGACY_APP_DIR"; do
+		[ -n "$dir" ] && [ -e "$dir" ] || continue
+		app_ours "$dir" || fail "$(tilde "$dir") is not an Arcova install; not removing it."
+		if is_running_linux "$dir/"; then
+			printf '%serror:%s Arcova is running from %s. Quit it, then run this again.\n' "$red" "$reset" "$(tilde "$dir")" >&2
 			exit 3
 		fi
-		rm -rf "$APP_DIR" || fail "could not remove $(tilde "$APP_DIR")."
-		printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$APP_DIR")"
+	done
+	for dir in "$APP_DIR" "$LEGACY_APP_DIR"; do
+		[ -n "$dir" ] && [ -e "$dir" ] || continue
+		rm -rf "$dir" || fail "could not remove $(tilde "$dir")."
+		printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$dir")"
 		REMOVED=1
-	fi
-	for f in "$LAUNCHER" "$DESKTOP_FILE"; do
+	done
+	for f in "$LAUNCHER" "$DESKTOP_FILE" "$LEGACY_LAUNCHER" "$LEGACY_DESKTOP_FILE"; do
 		ours "$f" || continue
 		rm -f "$f" && printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$f")"
 		REMOVED=1
 	done
-	if [ "$REMOVED" = 1 ] && [ -f "$ICON_FILE" ]; then
-		rm -f "$ICON_FILE" && printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$ICON_FILE")"
+	if [ "$REMOVED" = 1 ]; then
+		for f in "$ICON_FILE" "$LEGACY_ICON_FILE"; do
+			[ -f "$f" ] || continue
+			rm -f "$f" && printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$f")"
+		done
 	fi
 	[ "$REMOVED" = 0 ] || refresh_menus
 	remove_cli
 	[ -n "${PIBOLT_DESKTOP_DIR:-}" ] || rmdir "$APP_HOME" 2>/dev/null || true
+	[ -z "$LEGACY_APP_HOME" ] || rmdir "$LEGACY_APP_HOME" 2>/dev/null || true
 	kept=""
 	while IFS= read -r p; do
 		[ -e "$p" ] || continue
@@ -1506,14 +1636,15 @@ uninstall_linux() {
 $(linux_data_paths)
 EOF
 	[ -z "$kept" ] || printf '  %sKept your settings and data in%s (run with --uninstall --purge to remove them).%s\n' "$dim" "$kept" "$reset"
-	SYSTEM_VERSION=$(system_version)
-	[ "$REMOVED" = 0 ] || printf '\nPi-Bolt Desktop was uninstalled.\n'
+	system_version >"$TMP/system-version"
+	SYSTEM_VERSION=$(cat "$TMP/system-version")
+	[ "$REMOVED" = 0 ] || printf '\nArcova was uninstalled.\n'
 	if [ -n "$SYSTEM_VERSION" ]; then
 		also=""
 		[ "$REMOVED" = 0 ] || { printf '\n'; also="also "; }
-		printf 'Pi-Bolt Desktop %s is %sinstalled system-wide, as the package %s. Remove it with:\n\n  %s\n' "$SYSTEM_VERSION" "$also" "$SYSTEM_PKG" "$(system_remove_command)"
+		printf 'Arcova %s is %sinstalled system-wide, as the package %s. Remove it with:\n\n  %s\n' "$SYSTEM_VERSION" "$also" "$SYSTEM_FOUND_PKG" "$(system_remove_command)"
 	elif [ "$REMOVED" = 0 ]; then
-		printf 'Pi-Bolt Desktop is not installed (not in %s, and no system package %s). Nothing to remove.\n' "$(tilde "$APP_DIR")" "$SYSTEM_PKG"
+		printf 'Arcova is not installed (not in %s, and no system package %s). Nothing to remove.\n' "$(tilde "$APP_DIR")" "$SYSTEM_PKG"
 	fi
 }
 
@@ -1535,7 +1666,7 @@ install_agent() {
 		return 0
 	elif [ "$AGENT" = yes ] || [ "$YES" = 1 ]; then
 		:
-	elif ! has_tty || ! ask "Pi-Bolt Desktop runs the Pi-Bolt agent, which is not installed. Install it now?" y; then
+	elif ! has_tty || ! ask "Arcova runs the Pi-Bolt agent, which is not installed. Install it now?" y; then
 		agent_hint
 		return 0
 	fi
@@ -1546,24 +1677,29 @@ install_agent() {
 		return 0
 	fi
 	if PIBOLT_YES=1 PIBOLT_NO_START=1 sh "$TMP/agent-install.sh" </dev/null && agent_found; then
-		printf '\n%s%s%s Pi-Bolt Desktop will run this Pi-Bolt.\n' "$green" "$CHECK" "$reset"
+		printf '\n%s%s%s Arcova will run this Pi-Bolt.\n' "$green" "$CHECK" "$reset"
 	else
-		printf '\n%sThe Pi-Bolt installer did not finish. Pi-Bolt Desktop is installed, but it needs the agent.%s\n' "$red" "$reset"
+		printf '\n%sThe Pi-Bolt installer did not finish. Arcova is installed, but it needs the agent.%s\n' "$red" "$reset"
 		agent_hint
 	fi
 }
 
 agent_hint() {
-	printf '\nPi-Bolt Desktop runs the Pi-Bolt agent, which is not installed. Install it with:\n\n  curl -fsSL %s | sh\n' "$AGENT_INSTALLER"
+	printf '\nArcova runs the Pi-Bolt agent, which is not installed. Install it with:\n\n  curl -fsSL %s | sh\n' "$AGENT_INSTALLER"
 }
 
 # --- The command ------------------------------------------------------------------------------------------------------
 
-# The pi-bolt-desktop command is a Bun script. It needs no Bun install: a small launcher in ~/.local/bin runs it on the Bun
+# The arcova command is a Bun script. It needs no Bun install: a small launcher in ~/.local/bin runs it on the Bun
 # runtime inside the app's bundled Pi-Bolt agent (BUN_BE_BUN=1), and falls back to a bun on PATH. Its files live in
 # CLI_DIR (a subfolder, so removing the command never touches an app installed next to it).
-CLI_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/pi-bolt-desktop/cli"
-CLI_BIN="$HOME/.local/bin/pi-bolt-desktop"
+CLI_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/arcova/cli"
+CLI_BIN="$HOME/.local/bin/arcova"
+# 0.7.6 and older installed it as pi-bolt-desktop: replaced by arcova (and removed) when the command is installed.
+LEGACY_CLI_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/pi-bolt-desktop"
+LEGACY_CLI_DIR="$LEGACY_CLI_HOME/cli"
+LEGACY_CLI_BIN="$HOME/.local/bin/pi-bolt-desktop"
+LEGACY_CLI_MARK="pi-bolt-desktop: runs on the Bun runtime"
 BUN_HOME="${BUN_INSTALL:-$HOME/.bun}"
 
 # find_bun: BUN, a bun the user already has (only a fallback JSON parser on Linux; never installed by this script).
@@ -1573,8 +1709,12 @@ find_bun() {
 	[ -n "$BUN" ]
 }
 
-# Whether the command is installed (this launcher, or an older Bun global install).
-cli_installed() { [ -f "$CLI_DIR/bin/pi-bolt-desktop.js" ] || [ -f "$BUN_HOME/install/global/node_modules/$PKG/package.json" ]; }
+# Whether the command is installed (this launcher, an older Bun global install, or 0.7.6's pi-bolt-desktop command, which
+# this one then replaces).
+cli_installed() {
+	[ -f "$CLI_DIR/bin/arcova.js" ] || [ -f "$BUN_HOME/install/global/node_modules/$PKG/package.json" ] ||
+		[ -f "$LEGACY_CLI_DIR/bin/pi-bolt-desktop.js" ] || [ -f "$BUN_HOME/install/global/node_modules/$LEGACY_PKG/package.json" ]
+}
 
 # cli_runtime: the Pi-Bolt agent whose Bun runtime runs the command: on a Mac the one inside the app just installed; on
 # Linux the agent installed by Pi-Bolt's installer (the Linux app does not carry one).
@@ -1595,45 +1735,50 @@ install_cli() {
 	if [ "$CLI" = ask ]; then
 		if [ "$installed_before" = 1 ]; then
 			CLI=yes
-		elif has_tty && ask "Also install the pi-bolt-desktop command (install, update, open, doctor)?" n; then
+		elif has_tty && ask "Also install the arcova command (install, update, open, doctor)?" n; then
 			CLI=yes
 		else
 			return 0
 		fi
 	fi
-	[ -f "$PKGDIR/bin/pi-bolt-desktop.js" ] || fail "the package has no pi-bolt-desktop command."
+	[ -f "$PKGDIR/bin/arcova.js" ] || fail "the package has no arcova command."
 	# The package's layout without the app archive: the command then installs and updates the app from the registry.
 	mkdir -p "$CLI_DIR/bin" "$(dirname "$CLI_BIN")" || fail "cannot create $(tilde "$CLI_DIR")."
-	if ! { cp "$PKGDIR/bin/pi-bolt-desktop.js" "$CLI_DIR/bin/pi-bolt-desktop.js.part" && mv "$CLI_DIR/bin/pi-bolt-desktop.js.part" "$CLI_DIR/bin/pi-bolt-desktop.js" &&
+	if ! { cp "$PKGDIR/bin/arcova.js" "$CLI_DIR/bin/arcova.js.part" && mv "$CLI_DIR/bin/arcova.js.part" "$CLI_DIR/bin/arcova.js" &&
 		cp "$PKGDIR/package.json" "$CLI_DIR/package.json"; }; then
 		fail "could not write the command into $(tilde "$CLI_DIR")."
 	fi
 	runtime=$(cli_runtime)
 	printf '%s\n' "$runtime" >"$CLI_DIR/runtime"
-	cat >"$CLI_BIN.part" <<'PIBOLT_CLI'
+	cat >"$CLI_BIN.part" <<'ARCOVA_CLI'
 #!/bin/sh
-# pi-bolt-desktop: runs on the Bun runtime inside the Pi-Bolt agent (bundled in the Mac app; installed by Pi-Bolt's
+# arcova: runs on the Bun runtime inside the Pi-Bolt agent (bundled in the Mac app; installed by Pi-Bolt's
 # installer on Linux), so no Bun install is needed.
-d="${XDG_DATA_HOME:-$HOME/.local/share}/pi-bolt-desktop/cli"
-js="$d/bin/pi-bolt-desktop.js"
-[ -f "$js" ] || { echo "pi-bolt-desktop: $js is missing; reinstall with: curl -fsSL https://pi-bolt.opensec.in/install-desktop.sh | sh -s -- --cli" >&2; exit 1; }
-for r in "${PIBOLT_DESKTOP_RUNTIME:-}" "$(cat "$d/runtime" 2>/dev/null)" /Applications/Pi-Bolt.app/Contents/Resources/resources/agent/pi "$HOME/Applications/Pi-Bolt.app/Contents/Resources/resources/agent/pi" "$HOME/.pi-bolt/pi-bolt-linux-x64/pi" "$HOME/.pi-bolt/pi-bolt-linux-x64-baseline/pi" "$(command -v pi-bolt 2>/dev/null)"; do
+d="${XDG_DATA_HOME:-$HOME/.local/share}/arcova/cli"
+js="$d/bin/arcova.js"
+[ -f "$js" ] || { echo "arcova: $js is missing; reinstall with: curl -fsSL https://pi-bolt.opensec.in/install-desktop.sh | sh -s -- --cli" >&2; exit 1; }
+for r in "${PIBOLT_DESKTOP_RUNTIME:-}" "$(cat "$d/runtime" 2>/dev/null)" /Applications/Arcova.app/Contents/Resources/resources/agent/pi "$HOME/Applications/Arcova.app/Contents/Resources/resources/agent/pi" "$HOME/.pi-bolt/pi-bolt-linux-x64/pi" "$HOME/.pi-bolt/pi-bolt-linux-x64-baseline/pi" "$(command -v pi-bolt 2>/dev/null)"; do
 	[ -n "$r" ] && [ -x "$r" ] && BUN_BE_BUN=1 exec "$r" "$js" "$@"
 done
 command -v bun >/dev/null 2>&1 && exec bun "$js" "$@"
-echo "pi-bolt-desktop: no Pi-Bolt runtime found (the Mac app carries one; on Linux it is the Pi-Bolt agent). Install with:" >&2
+echo "arcova: no Pi-Bolt runtime found (the Mac app carries one; on Linux it is the Pi-Bolt agent). Install with:" >&2
 echo "  curl -fsSL https://pi-bolt.opensec.in/install-desktop.sh | sh" >&2
 exit 1
-PIBOLT_CLI
+ARCOVA_CLI
 	if ! { chmod 755 "$CLI_BIN.part" && mv "$CLI_BIN.part" "$CLI_BIN"; }; then fail "could not write $(tilde "$CLI_BIN")."; fi
 	# An older install through Bun (bun add -g) would shadow the launcher on PATH: remove it.
-	if [ -f "$BUN_HOME/install/global/node_modules/$PKG/package.json" ] && [ -x "$BUN_HOME/bin/bun" ]; then
-		BUN_INSTALL="$BUN_HOME" "$BUN_HOME/bin/bun" remove -g "$PKG" >/dev/null 2>&1 || true
-	fi
-	rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/pi-bolt-desktop/$PKG_BASE"-*.tgz 2>/dev/null || true
+	for p in "$PKG" "$LEGACY_PKG"; do
+		if [ -f "$BUN_HOME/install/global/node_modules/$p/package.json" ] && [ -x "$BUN_HOME/bin/bun" ]; then
+			BUN_INSTALL="$BUN_HOME" "$BUN_HOME/bin/bun" remove -g "$p" >/dev/null 2>&1 || true
+		fi
+	done
+	# 0.7.6's pi-bolt-desktop command, replaced by this one, and the packages older ones left beside it.
+	remove_legacy_cli || true
+	rm -f "$LEGACY_CLI_HOME"/pi-bolt-desktop*.tgz 2>/dev/null || true
+	rmdir "$LEGACY_CLI_HOME" 2>/dev/null || true
 	if [ "$installed_before" = 1 ]; then word=Updated; else word=Installed; fi
 	if [ -n "$runtime" ] && [ -x "$runtime" ]; then how="runs on the Pi-Bolt agent's runtime"; else how="runs once the Pi-Bolt agent is installed"; fi
-	printf '%s the pi-bolt-desktop command %s(%s, %s)%s.\n' "$word" "$dim" "$(tilde "$CLI_BIN")" "$how" "$reset"
+	printf '%s the arcova command %s(%s, %s)%s.\n' "$word" "$dim" "$(tilde "$CLI_BIN")" "$how" "$reset"
 	case ":$PATH:" in
 	*":$(dirname "$CLI_BIN"):"*) ;;
 	*) printf '%sAdd %s to your PATH to run it by name.%s\n' "$dim" "$(tilde "$(dirname "$CLI_BIN")")" "$reset" ;;
@@ -1641,7 +1786,7 @@ PIBOLT_CLI
 }
 
 remove_cli() {
-	if [ -f "$CLI_BIN" ] && grep -q 'pi-bolt-desktop: runs on the Bun runtime' "$CLI_BIN" 2>/dev/null; then
+	if [ -f "$CLI_BIN" ] && grep -q 'arcova: runs on the Bun runtime' "$CLI_BIN" 2>/dev/null; then
 		rm -f "$CLI_BIN"
 		REMOVED=1
 	fi
@@ -1649,11 +1794,29 @@ remove_cli() {
 		rm -rf "$CLI_DIR"
 		REMOVED=1
 	fi
-	if [ -f "$BUN_HOME/install/global/node_modules/$PKG/package.json" ] && [ -x "$BUN_HOME/bin/bun" ]; then
-		BUN_INSTALL="$BUN_HOME" "$BUN_HOME/bin/bun" remove -g "$PKG" >/dev/null 2>&1 || true
-		REMOVED=1
+	rmdir "${XDG_DATA_HOME:-$HOME/.local/share}/arcova" 2>/dev/null || true
+	for p in "$PKG" "$LEGACY_PKG"; do
+		if [ -f "$BUN_HOME/install/global/node_modules/$p/package.json" ] && [ -x "$BUN_HOME/bin/bun" ]; then
+			BUN_INSTALL="$BUN_HOME" "$BUN_HOME/bin/bun" remove -g "$p" >/dev/null 2>&1 || true
+			REMOVED=1
+		fi
+	done
+	if remove_legacy_cli; then REMOVED=1; fi
+	rmdir "$LEGACY_CLI_HOME" 2>/dev/null || true
+	[ "$REMOVED" != 1 ] || printf '  %s%s%s removed the arcova command\n' "$green" "$CHECK" "$reset"
+}
+
+# remove_legacy_cli: removes 0.7.6's pi-bolt-desktop command (its launcher, recognised by its first lines, and its files);
+# false when there was none.
+remove_legacy_cli() {
+	legacy_cli=1
+	if [ -f "$LEGACY_CLI_BIN" ] && grep -q "$LEGACY_CLI_MARK" "$LEGACY_CLI_BIN" 2>/dev/null; then
+		rm -f "$LEGACY_CLI_BIN" && legacy_cli=0
 	fi
-	[ "$REMOVED" != 1 ] || printf '  %s%s%s removed the pi-bolt-desktop command\n' "$green" "$CHECK" "$reset"
+	if [ -d "$LEGACY_CLI_DIR" ]; then
+		rm -rf "$LEGACY_CLI_DIR" && legacy_cli=0
+	fi
+	return "$legacy_cli"
 }
 
 # --- Uninstall --------------------------------------------------------------------------------------------------------
@@ -1672,9 +1835,9 @@ $OTHERS"
 '
 	for app in $apps; do
 		id=$(plist "$app" CFBundleIdentifier)
-		[ "$id" = "$BUNDLE_ID" ] || fail "$(tilde "$app") is another app (${id:-no bundle id}); not removing it."
+		our_id "$id" || fail "$(tilde "$app") is another app (${id:-no bundle id}); not removing it."
 		if is_running "$app"; then
-			printf '%serror:%s Pi-Bolt is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$app")" >&2
+			printf '%serror:%s Arcova is running from %s. Quit it (Cmd-Q), then run this again.\n' "$red" "$reset" "$(tilde "$app")" >&2
 			exit 3
 		fi
 	done
@@ -1684,24 +1847,29 @@ $OTHERS"
 		REMOVED=1
 	done
 	IFS=$old_ifs
+	# The hidden links at the legacy names (an older rename's, or this installer's).
+	search_dirs | while IFS= read -r d; do remove_legacy_links "$d"; done
 	remove_cli
 	lib="$HOME/Library"
 	if [ -n "$PURGE" ]; then
-		for p in "$lib/Application Support/$BUNDLE_ID" "$lib/Caches/$BUNDLE_ID" "$lib/WebKit/$BUNDLE_ID" \
-			"$lib/HTTPStorages/$BUNDLE_ID" "$lib/HTTPStorages/$BUNDLE_ID.binarycookies" "$lib/Logs/$BUNDLE_ID" \
-			"$lib/Saved Application State/$BUNDLE_ID.savedState" "$lib/Preferences/$BUNDLE_ID.plist"; do
-			[ -e "$p" ] || continue
-			rm -rf "$p" && printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$p")"
-			REMOVED=1
+		# This version's data, and what 0.7.6 and older kept under the old bundle id (which this one copied on its first start).
+		for i in "$BUNDLE_ID" "$LEGACY_BUNDLE_ID"; do
+			for p in "$lib/Application Support/$i" "$lib/Caches/$i" "$lib/WebKit/$i" \
+				"$lib/HTTPStorages/$i" "$lib/HTTPStorages/$i.binarycookies" "$lib/Logs/$i" \
+				"$lib/Saved Application State/$i.savedState" "$lib/Preferences/$i.plist"; do
+				[ -e "$p" ] || continue
+				rm -rf "$p" && printf '  %s%s%s removed %s\n' "$green" "$CHECK" "$reset" "$(tilde "$p")"
+				REMOVED=1
+			done
 		done
-	elif [ -d "$lib/Application Support/$BUNDLE_ID" ]; then
+	elif [ -d "$lib/Application Support/$BUNDLE_ID" ] || [ -d "$lib/Application Support/$LEGACY_BUNDLE_ID" ]; then
 		printf '  %sKept your settings and sessions in ~/Library (run with --uninstall --purge to remove them).%s\n' "$dim" "$reset"
 	fi
 	if [ "$REMOVED" = 1 ]; then
-		printf '\nPi-Bolt Desktop was uninstalled.\n'
+		printf '\nArcova was uninstalled.\n'
 	else
 		where=$(search_dirs | while IFS= read -r d; do tilde "$d"; echo; done | awk 'NR > 1 { printf " or " } { printf "%s", $0 }')
-		printf 'Pi-Bolt Desktop is not installed (not in %s). Nothing to remove.\n' "$where"
+		printf 'Arcova is not installed (not in %s). Nothing to remove.\n' "$where"
 	fi
 }
 
@@ -1741,30 +1909,30 @@ choose_action() {
 
 	if [ -n "$EXISTING" ]; then
 		if [ "$cmp" -eq 0 ]; then
-			printf '%sPi-Bolt Desktop %s is installed and up to date at:%s\n\n  %s\n\n' "$bold" "$INSTALLED_VERSION" "$reset" "$(tilde "$EXISTING")"
+			printf '%sArcova %s is installed and up to date at:%s\n\n  %s\n\n' "$bold" "$INSTALLED_VERSION" "$reset" "$(tilde "$EXISTING")"
 		else
-			printf '%sPi-Bolt Desktop %s is installed at:%s\n\n  %s\n\n' "$bold" "${INSTALLED_VERSION:-(unknown version)}" "$reset" "$(tilde "$EXISTING")"
+			printf '%sArcova %s is installed at:%s\n\n  %s\n\n' "$bold" "${INSTALLED_VERSION:-(unknown version)}" "$reset" "$(tilde "$EXISTING")"
 		fi
 	fi
 	if [ -n "$LOCAL_TGZ" ]; then source="$(tilde "$LOCAL_TGZ")"; elif [ "$AUTH" = 1 ]; then source="$REGISTRY (private, token from $TOKEN_FROM)"; else source="$REGISTRY"; fi
 	printf '%sInstallation:%s\n\n' "$bold" "$reset"
-	printf '  %sPi-Bolt Desktop %s%s, for %s\n' "$amber" "$SHOWN_VERSION" "$reset" "$PLATFORM_LABEL"
+	printf '  %sArcova %s%s, for %s\n' "$amber" "$SHOWN_VERSION" "$reset" "$PLATFORM_LABEL"
 	printf '  %sinstalls to%s  %s\n' "$dim" "$reset" "$(install_target)"
 	printf '  %sfrom%s         %s\n\n' "$dim" "$reset" "$source"
 
 	if has_tty; then
 		printf '%sChoose an action:%s\n\n' "$bold" "$reset"
 		case "$yes_action" in
-		install) label="Install Pi-Bolt Desktop" ;;
-		update) label="Update to Pi-Bolt Desktop $SHOWN_VERSION" ;;
-		reinstall) if [ "$cmp" -lt 0 ]; then label="Replace it with Pi-Bolt Desktop $SHOWN_VERSION (older)"; else label="Reinstall Pi-Bolt Desktop"; fi ;;
+		install) label="Install Arcova" ;;
+		update) label="Update to Arcova $SHOWN_VERSION" ;;
+		reinstall) if [ "$cmp" -lt 0 ]; then label="Replace it with Arcova $SHOWN_VERSION (older)"; else label="Reinstall Arcova"; fi ;;
 		esac
 		if [ -n "$yes_action" ]; then
 			mark=""
 			[ "$default" != "$yes_action" ] || mark=" ${dim}(default)$reset"
 			printf '  %s%-4s%s %s%s%s%s\n' "$cyan" y "$reset" "$green" "$label" "$reset" "$mark"
 		fi
-		[ -z "$EXISTING" ] || printf '  %s%-4s%s %sUninstall Pi-Bolt Desktop%s\n' "$cyan" u "$reset" "$red" "$reset"
+		[ -z "$EXISTING" ] || printf '  %s%-4s%s %sUninstall Arcova%s\n' "$cyan" u "$reset" "$red" "$reset"
 		mark=""
 		[ "$default" != none ] || mark=" ${dim}(default)$reset"
 		printf '  %s%-4s%s %sDo nothing%s%s\n' "$cyan" n "$reset" "$dim" "$reset" "$mark"
@@ -1784,15 +1952,15 @@ choose_action() {
 		ACTION=$default
 	fi
 	case "$ACTION" in
-	install) printf 'Will install Pi-Bolt Desktop.\n\n' ;;
-	update) printf 'Will update Pi-Bolt Desktop.\n\n' ;;
-	reinstall) printf 'Will reinstall Pi-Bolt Desktop.\n\n' ;;
-	uninstall) printf 'Will uninstall Pi-Bolt Desktop.\n\n' ;;
+	install) printf 'Will install Arcova.\n\n' ;;
+	update) printf 'Will update Arcova.\n\n' ;;
+	reinstall) printf 'Will reinstall Arcova.\n\n' ;;
+	uninstall) printf 'Will uninstall Arcova.\n\n' ;;
 	none)
 		if [ "$cmp" -eq 0 ]; then
-			printf 'Pi-Bolt Desktop %s is up to date. %s(--force reinstalls it.)%s\n' "$INSTALLED_VERSION" "$dim" "$reset"
+			printf 'Arcova %s is up to date. %s(--force reinstalls it.)%s\n' "$INSTALLED_VERSION" "$dim" "$reset"
 		elif [ "$cmp" -lt 0 ] && [ -z "$FORCE" ]; then
-			printf 'Pi-Bolt Desktop %s is newer than %s: kept it. %s(--force replaces it.)%s\n' "$INSTALLED_VERSION" "$SHOWN_VERSION" "$dim" "$reset"
+			printf 'Arcova %s is newer than %s: kept it. %s(--force replaces it.)%s\n' "$INSTALLED_VERSION" "$SHOWN_VERSION" "$dim" "$reset"
 		else
 			printf 'Chose to do nothing. Exiting.\n'
 		fi
@@ -1802,7 +1970,7 @@ choose_action() {
 
 offer_open() {
 	if [ "$OPEN" = ask ]; then
-		if [ -t 1 ] && has_tty && has_display && ask "Open Pi-Bolt now?" y; then OPEN=yes; else OPEN=no; fi
+		if [ -t 1 ] && has_tty && has_display && ask "Open Arcova now?" y; then OPEN=yes; else OPEN=no; fi
 	fi
 	[ "$OPEN" != yes ] || open_app "$DEST"
 }
