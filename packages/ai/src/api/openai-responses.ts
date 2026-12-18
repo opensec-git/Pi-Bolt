@@ -31,9 +31,9 @@ import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import {
 	convertResolvedResponsesInput,
 	convertResponsesTools,
-	processResponsesStream,
+	createResponsesStreamProcessor,
 } from "./openai-responses-shared.ts";
-import { iterateOpenAIStream } from "./openai-sse.ts";
+import { consumeOpenAIStream, iterateOpenAIStream } from "./openai-sse.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
@@ -161,11 +161,11 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 	options?: OpenAIResponsesOptions,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream(options);
-	const normalizedContext = resolveTranscript(context, getCompat(model).supportsMidConvoSystemMessages);
+	const compat = getCompat(model);
+	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 
 	// Start async processing
 	(async () => {
-		const compat = getCompat(model);
 		const configurationUpdateEffort = getConfigurationUpdateEffort(model, options, compat);
 		const output: AssistantMessage = {
 			role: "assistant",
@@ -225,9 +225,11 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				configurationUpdateEffort,
 				cache,
 			);
-			const nextParams = await options?.onPayload?.(params, model);
-			if (nextParams !== undefined) {
-				params = nextParams as ResponseCreateParamsStreaming;
+			if (options?.onPayload) {
+				const nextParams = await options.onPayload(params, model);
+				if (nextParams !== undefined) {
+					params = nextParams as ResponseCreateParamsStreaming;
+				}
 			}
 			cacheRequestBody(client, params.input, "input", options?.sessionId, cache);
 			const requestOptions = {
@@ -246,15 +248,26 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				},
 			);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) {
+				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			}
 			stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(iterateOpenAIStream(openaiStream, response, client), output, stream, model, {
+			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				serviceTier: options?.serviceTier,
 				grammarToolInputProperties,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 			});
+			if (stream.hasDirectConsumer()) {
+				await consumeOpenAIStream(openaiStream, response, processor.processEvent, client);
+			} else {
+				for await (const event of iterateOpenAIStream(openaiStream, response, client)) {
+					const pending = processor.processEvent(event);
+					if (pending !== undefined) await pending;
+				}
+			}
+			processor.finish();
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");

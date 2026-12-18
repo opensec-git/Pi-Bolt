@@ -305,7 +305,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		// above the viewport. Those lines are indexed again on this frame and rebuilt on the next (decoratedFrom), so a
 		// stripped image is drawn again once the overlay closes.
 		const imageMargin = this.hasOverlayEntries ? getMaxKittyImageRows() : 0;
-		const unchanged = Math.max(0, Math.min(rebuildFrom, source.length - height - imageMargin, shownLength - height));
+		const unchanged = this.hasOverlayEntries
+			? Math.max(0, Math.min(rebuildFrom, source.length - height - imageMargin, shownLength - height))
+			: Math.max(0, Math.min(rebuildFrom, shownLength));
 		// Preserve just the old suffix for the diff. A full rebuild swaps arrays so the old frame
 		// stays readable without copying it. The mutable array returned by a component is never ours.
 		const shownRawTail = rebuildFrom > 0 ? shownRaw.slice(unchanged) : undefined;

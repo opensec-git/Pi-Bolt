@@ -60,7 +60,7 @@ import { cacheRequestBody } from "../utils/request-body.ts";
 import { beginRequestCache, type Checkpoint, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { reusableClient } from "../utils/sdk-client.ts";
-import { iterateSseMessages } from "../utils/sse.ts";
+import { createSseDecoder, forEachSseEventFields } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -838,43 +838,109 @@ function firstEventWatchdog(model: Model<"anthropic-messages">, timeoutMs: numbe
 	};
 }
 
-async function* iterateAnthropicEvents(
+async function consumeAnthropicEvents(
 	response: Response,
-	signal?: AbortSignal,
-): AsyncGenerator<RawMessageStreamEvent> {
+	signal: AbortSignal | undefined,
+	onEvent: (event: RawMessageStreamEvent) => void | Promise<void>,
+): Promise<void> {
 	if (!response.body) {
 		throw new Error("Attempted to iterate over an Anthropic response with no body");
 	}
 
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const state = createSseDecoder({ captureRaw: false });
 	let sawMessageStart = false;
 	let sawMessageEnd = false;
+	let finished = false;
+	let cancellation: Promise<void> | undefined;
+	const cancel = (): Promise<void> | undefined => {
+		if (finished || cancellation) return cancellation;
+		cancellation = reader.cancel();
+		cancellation.catch(() => undefined);
+		return cancellation;
+	};
+	const onAbort = () => {
+		void cancel();
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
 
-	for await (const sse of iterateSseMessages(response.body, { signal, captureRaw: false })) {
-		if (sse.event === "error") {
-			throw new Error(sse.data);
+	let pendingPromise: Promise<void> | undefined;
+	const deferredEvents: RawMessageStreamEvent[] = [];
+
+	const handleFields = (sseEvent: string | null, sseData: string): boolean | undefined => {
+		if (signal?.aborted) {
+			throw new Error("Request was aborted");
 		}
-
-		if (!ANTHROPIC_MESSAGE_EVENTS.has(sse.event ?? "")) {
-			continue;
+		if (sseEvent === "error") {
+			throw new Error(sseData);
 		}
-
+		if (!sseEvent || !ANTHROPIC_MESSAGE_EVENTS.has(sseEvent)) {
+			return undefined;
+		}
+		let event: RawMessageStreamEvent;
 		try {
-			const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
-			if (event.type === "message_start") {
-				sawMessageStart = true;
-			} else if (event.type === "message_stop") {
-				sawMessageEnd = true;
-			}
-			yield event;
+			event = parseJsonWithRepair<RawMessageStreamEvent>(sseData);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const raw =
-				sse.raw.length > 0
-					? sse.raw.join("\\n")
-					: sse.event
-						? `event: ${sse.event}\\ndata: ${sse.data}`
-						: `data: ${sse.data}`;
-			throw new Error(`Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${raw}`);
+			const raw = sseEvent ? `event: ${sseEvent}\\ndata: ${sseData}` : `data: ${sseData}`;
+			throw new Error(`Could not parse Anthropic SSE event ${sseEvent}: ${message}; data=${sseData}; raw=${raw}`);
+		}
+		if (event.type === "message_start") {
+			sawMessageStart = true;
+		} else if (event.type === "message_stop") {
+			sawMessageEnd = true;
+		}
+		if (pendingPromise !== undefined) {
+			deferredEvents.push(event);
+			return undefined;
+		}
+		const pending = onEvent(event);
+		if (pending !== undefined) {
+			pendingPromise = pending;
+		}
+		return undefined;
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		if (pendingPromise === undefined) return;
+		const p = pendingPromise;
+		pendingPromise = undefined;
+		await p;
+		for (let i = 0; i < deferredEvents.length; i++) {
+			if (signal?.aborted) throw new Error("Request was aborted");
+			const pending = onEvent(deferredEvents[i]!);
+			if (pending !== undefined) await pending;
+		}
+		deferredEvents.length = 0;
+	};
+
+	try {
+		while (true) {
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			const { done, value } = await reader.read();
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			if (done) {
+				finished = true;
+				break;
+			}
+			forEachSseEventFields(state, decoder.decode(value, { stream: true }), false, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+		if (!signal?.aborted) {
+			forEachSseEventFields(state, decoder.decode(), true, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			await cancel();
+		} finally {
+			reader.releaseLock();
 		}
 	}
 
@@ -1061,7 +1127,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				? await sendThreadRequest(prepared, params, send, output, options?.signal)
 				: await send(params);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) {
+				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			}
 			stream.push({ type: "start", partial: output });
 
 			// Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.
@@ -1075,13 +1143,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			>();
 
 			const onProviderStreamEvent = options?.onProviderStreamEvent;
-			firstEvent.start();
-			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
-				firstEvent.stop();
-				if (onProviderStreamEvent) {
-					const pending = onProviderStreamEvent(event, model);
-					if (pending) await pending;
-				}
+			let sawFirstEvent = false;
+			const handleAnthropicEvent = (event: RawMessageStreamEvent): void => {
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
 					const transformations = event.message.input_transformations;
@@ -1112,7 +1175,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						if (output.content.length > 0) {
 							throw new Error("Anthropic performed an unsupported mid-output model fallback");
 						}
-						continue;
+						return;
 					}
 					if (event.content_block.type === "text") {
 						const block: AssistantMessage["content"][number] = {
@@ -1280,7 +1343,22 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						);
 					}
 				}
-			}
+			};
+
+			firstEvent.start();
+			const yieldForIterator = !stream.hasDirectConsumer();
+			await consumeAnthropicEvents(response, options?.signal, (event) => {
+				if (!sawFirstEvent) {
+					sawFirstEvent = true;
+					firstEvent.stop();
+				}
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(event, model);
+					if (pending) return pending.then(() => handleAnthropicEvent(event));
+				}
+				handleAnthropicEvent(event);
+				if (yieldForIterator && !stream.hasDirectConsumer()) return Promise.resolve();
+			});
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");

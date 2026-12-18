@@ -26,6 +26,8 @@ export class FifoQueue<T> {
 export class EventStream<T, R = T> implements AsyncIterable<T> {
 	private queue = new FifoQueue<T>();
 	private waiting = new FifoQueue<(value: IteratorResult<T>) => void>();
+	private wakeConsumer: (() => void) | undefined;
+	private directConsumer: ((event: T) => void) | undefined;
 	private sink: ((event: T) => void) | undefined;
 	protected done = false;
 	private finalResultPromise: Promise<R>;
@@ -54,6 +56,19 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 			return;
 		}
 
+		if (this.directConsumer) {
+			this.directConsumer(event);
+			return;
+		}
+
+		if (this.wakeConsumer) {
+			this.queue.enqueue(event);
+			const wake = this.wakeConsumer;
+			this.wakeConsumer = undefined;
+			wake();
+			return;
+		}
+
 		// Deliver to waiting consumer or queue it
 		const waiter = this.waiting.dequeue();
 		if (waiter) {
@@ -67,6 +82,11 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		this.done = true;
 		if (result !== undefined) {
 			this.resolveFinalResult(result);
+		}
+		if (this.wakeConsumer) {
+			const wake = this.wakeConsumer;
+			this.wakeConsumer = undefined;
+			wake();
 		}
 		// Notify all waiting consumers that we're done
 		while (this.waiting.length > 0) {
@@ -102,6 +122,75 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		while (this.queue.length > 0) sink(this.queue.dequeue()!);
 		this.sink = sink;
 	}
+
+	/** Whether events pushed into this stream are observed synchronously as they are pushed. */
+	hasDirectConsumer(): boolean {
+		return this.sink !== undefined || this.directConsumer !== undefined;
+	}
+
+	/**
+	 * Consumes events synchronously as they are pushed without per-event IteratorResult/Promise allocations
+	 * or microtask hops, suspending only while waiting for the next push or when `onEvent` returns a Promise.
+	 * Returning `false` from `onEvent` stops consumption early.
+	 */
+	async consume(onEvent: (event: T) => boolean | void | Promise<boolean | void>): Promise<void> {
+		let pendingAsync: PromiseLike<boolean | void> | undefined;
+		let syncError: unknown;
+		let hasSyncError = false;
+		let stopped = false;
+
+		const runSync = (event: T): void => {
+			if (stopped || hasSyncError) return;
+			try {
+				const result = onEvent(event);
+				if (result === false) {
+					stopped = true;
+					this.directConsumer = undefined;
+					const wake = this.wakeConsumer;
+					this.wakeConsumer = undefined;
+					wake?.();
+				} else if (result !== undefined && typeof (result as PromiseLike<boolean | void>).then === "function") {
+					pendingAsync = result as PromiseLike<boolean | void>;
+					this.directConsumer = undefined;
+					const wake = this.wakeConsumer;
+					this.wakeConsumer = undefined;
+					wake?.();
+				}
+			} catch (err) {
+				syncError = err;
+				hasSyncError = true;
+				this.directConsumer = undefined;
+				const wake = this.wakeConsumer;
+				this.wakeConsumer = undefined;
+				wake?.();
+			}
+		};
+
+		try {
+			while (!stopped) {
+				while (this.queue.length > 0 && !stopped && !hasSyncError && pendingAsync === undefined) {
+					runSync(this.queue.dequeue()!);
+				}
+				if (hasSyncError) throw syncError;
+				if (pendingAsync !== undefined) {
+					const p = pendingAsync;
+					pendingAsync = undefined;
+					const awaited = await p;
+					if (awaited === false) return;
+					continue;
+				}
+				if (stopped || this.done) return;
+				await new Promise<void>((resolve) => {
+					this.wakeConsumer = resolve;
+					this.directConsumer = runSync;
+				});
+				this.directConsumer = undefined;
+			}
+		} finally {
+			this.directConsumer = undefined;
+			this.wakeConsumer = undefined;
+		}
+	}
 }
 
 /**
@@ -122,6 +211,10 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	#lastTextAt = -Infinity;
 	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }> | null = null;
 	#textTimer?: ReturnType<typeof setTimeout>;
+	readonly #onTextTimer = (): void => {
+		this.#textTimer = undefined;
+		this.#flushText();
+	};
 
 	constructor(options?: Pick<StreamOptions, "skipToolArgumentPreviews" | "skipTextDeltas" | "coalesceTextDeltas">) {
 		super(
@@ -173,7 +266,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 						};
 					}
 					if (wait <= 0) this.#flushText();
-					else this.#textTimer ??= setTimeout(() => this.#flushText(), wait);
+					else this.#textTimer ??= setTimeout(this.#onTextTimer, wait);
 					return;
 				}
 				this.#lastTextAt = now;
@@ -189,8 +282,10 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	#flushText(): void {
 		const pending = this.#pendingText;
 		if (pending === null) return;
-		clearTimeout(this.#textTimer);
-		this.#textTimer = undefined;
+		if (this.#textTimer !== undefined) {
+			clearTimeout(this.#textTimer);
+			this.#textTimer = undefined;
+		}
 		this.#pendingText = null;
 		this.#lastTextAt = performance.now();
 		super.push(pending);

@@ -636,15 +636,15 @@ async function streamAssistantResponse(
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
+	let terminalMessage: AssistantMessage | null = null;
 
-	for await (const event of response) {
+	const handleStreamEvent = (event: AssistantMessageEvent): boolean | void | Promise<boolean | void> => {
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;
 				context.messages.push(partialMessage);
 				addedPartial = true;
-				await emit({ type: "message_start", message: { ...partialMessage } });
-				break;
+				return emit({ type: "message_start", message: { ...partialMessage } }) as Promise<void> | undefined;
 
 			case "text_start":
 			case "text_delta":
@@ -665,30 +665,52 @@ async function streamAssistantResponse(
 						earlyToolCalls.observe(event);
 					}
 					// One event per delta: await only a sink that returned a promise.
-					const pending = emit({
+					return emit({
 						type: "message_update",
 						assistantMessageEvent: event,
 						message: { ...partialMessage },
 					}) as Promise<void> | undefined;
-					if (pending) await pending;
 				}
-				break;
+				return;
 
 			case "done":
-			case "error": {
-				const finalMessage = await result();
-				if (addedPartial) {
-					context.messages[context.messages.length - 1] = finalMessage;
-				} else {
-					context.messages.push(finalMessage);
+			case "error":
+				return result().then(async (finalMessage) => {
+					if (addedPartial) {
+						context.messages[context.messages.length - 1] = finalMessage;
+					} else {
+						context.messages.push(finalMessage);
+					}
+					if (!addedPartial) {
+						await emit({ type: "message_start", message: { ...finalMessage } });
+					}
+					await emit({ type: "message_end", message: finalMessage });
+					terminalMessage = finalMessage;
+					return false;
+				});
+		}
+	};
+
+	const consumable = response as {
+		consume?: (onEvent: (event: AssistantMessageEvent) => boolean | void | Promise<boolean | void>) => Promise<void>;
+	};
+	if (typeof consumable.consume === "function") {
+		await consumable.consume(handleStreamEvent);
+	} else {
+		for await (const event of response) {
+			const res = handleStreamEvent(event);
+			if (res !== undefined) {
+				if (res === false) break;
+				if (typeof (res as PromiseLike<boolean | void>).then === "function") {
+					const awaited = await res;
+					if (awaited === false) break;
 				}
-				if (!addedPartial) {
-					await emit({ type: "message_start", message: { ...finalMessage } });
-				}
-				await emit({ type: "message_end", message: finalMessage });
-				return finalMessage;
 			}
 		}
+	}
+
+	if (terminalMessage !== null) {
+		return terminalMessage;
 	}
 
 	const finalMessage = await result();
@@ -1105,11 +1127,15 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
  * Deliver a progress update. A listener that fails must neither fail the tool call nor leave a rejection unhandled
  * while the tool still runs: Node and Bun end the process on an unhandled rejection (claim A9).
  */
-function deliverUpdate(onUpdate: ToolUpdateSink, partialResult: AgentToolResult<any>): Promise<void> {
+function deliverUpdate(onUpdate: ToolUpdateSink, partialResult: AgentToolResult<any>): Promise<void> | undefined {
 	try {
-		return Promise.resolve(onUpdate(partialResult)).catch(() => {});
+		const res = onUpdate(partialResult);
+		if (res !== undefined && typeof (res as PromiseLike<void>).then === "function") {
+			return Promise.resolve(res).catch(() => {});
+		}
+		return undefined;
 	} catch {
-		return Promise.resolve();
+		return undefined;
 	}
 }
 
@@ -1118,10 +1144,15 @@ async function executePreparedToolCall(
 	signal: AbortSignal | undefined,
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
-	const updateEvents: Promise<void>[] = [];
+	let inFlightUpdates: Set<Promise<void>> | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
 	const elapsed = () => Math.round(performance.now() - startedAt);
+	const drainUpdates = async (): Promise<void> => {
+		if (inFlightUpdates && inFlightUpdates.size > 0) {
+			await Promise.all(inFlightUpdates);
+		}
+	};
 
 	try {
 		const result = await prepared.tool.execute(
@@ -1130,17 +1161,24 @@ async function executePreparedToolCall(
 			signal,
 			(partialResult) => {
 				if (!acceptingUpdates) return;
-				updateEvents.push(deliverUpdate(onUpdate, partialResult));
+				const pending = deliverUpdate(onUpdate, partialResult);
+				if (pending !== undefined) {
+					inFlightUpdates ??= new Set();
+					const tracked = pending.finally(() => {
+						inFlightUpdates?.delete(tracked);
+					});
+					inFlightUpdates.add(tracked);
+				}
 			},
 		);
 		const durationMs = elapsed();
 		acceptingUpdates = false;
-		await Promise.all(updateEvents);
+		await drainUpdates();
 		return { result, isError: result.isError === true, durationMs };
 	} catch (error) {
 		const durationMs = elapsed();
 		acceptingUpdates = false;
-		await Promise.all(updateEvents);
+		await drainUpdates();
 		return {
 			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
 			isError: true,

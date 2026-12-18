@@ -19,6 +19,22 @@ vi.mock("../src/api/openai-sse.ts", async (importOriginal) => {
 			mode.fastPathRuns++;
 			return actual.iterateOpenAIStream(stream, response, client);
 		},
+		consumeOpenAIStream: async <T>(
+			stream: AsyncIterable<T>,
+			response: Response,
+			onChunk: (chunk: T) => void | Promise<void>,
+			client?: never,
+		) => {
+			if (mode.sdk) {
+				for await (const item of stream) {
+					const pending = onChunk(item);
+					if (pending !== undefined) await pending;
+				}
+				return;
+			}
+			mode.fastPathRuns++;
+			return actual.consumeOpenAIStream(stream, response, onChunk, client);
+		},
 	};
 });
 

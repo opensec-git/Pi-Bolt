@@ -427,7 +427,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 		// A reload or a late subscription can change the observer between chunks. The empty path stays synchronous.
 		const runner = extensionRunnerRef.current;
-		if (!runner?.hasHandlers("provider_stream_event")) return;
+		if (!runner?.hasProviderStreamEventHandlers()) return;
 		return runner.emit({
 			data,
 			type: "provider_stream_event",
@@ -449,22 +449,27 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		streamFn: async (model, context, options) => {
 			const requestOptions = buildRequestOptions(options);
 			const cli = cliStreamRunners.get(session);
+			const runner = extensionRunnerRef.current;
 			if (
-				cli?.builtinOnly &&
-				cli.runner === extensionRunnerRef.current &&
 				options?.signal &&
 				options.signal === agent.signal &&
-				!cli.runner.hasHandlers("message_start") &&
-				!cli.runner.hasHandlers("message_update")
+				runner &&
+				!runner.hasHandlers("message_start") &&
+				!runner.hasHandlers("message_update")
 			) {
-				if (cli.mode === "print" || cli.mode === "mcp") {
-					requestOptions.skipToolArgumentPreviews = true;
-					requestOptions.skipTextDeltas = true;
-				} else if (cli.mode === "interactive") {
+				if (cli && cli.runner === runner && (cli.builtinOnly || runner.messagesImmutable())) {
+					if (cli.mode === "print" || cli.mode === "mcp") {
+						requestOptions.skipToolArgumentPreviews = true;
+						requestOptions.skipTextDeltas = true;
+					} else if (cli.mode === "interactive") {
+						requestOptions.coalesceTextDeltas = true;
+					} else {
+						// rpc, json, acp: none of these protocols read partial toolcall arguments during streaming.
+						requestOptions.skipToolArgumentPreviews = true;
+					}
+				} else if (!cli && runner.messagesImmutable()) {
+					// In-process subagent / SDK sessions without message_update extension observers: coalesce 4ms bursts.
 					requestOptions.coalesceTextDeltas = true;
-				} else {
-					// rpc, json, acp: none of these protocols read partial toolcall arguments during streaming.
-					requestOptions.skipToolArgumentPreviews = true;
 				}
 			}
 			if (requestOptions.onPayload === transformProviderPayload) {

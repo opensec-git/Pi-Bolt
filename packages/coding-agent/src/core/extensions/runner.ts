@@ -922,6 +922,18 @@ export class ExtensionRunner {
 
 	private handlerIndexVersion = -1;
 	private handlerIndex = new Map<string, Array<{ ext: Extension; handlers: ExtensionHandler[] }>>();
+	private providerStreamEventCachedVersion = -1;
+	private providerStreamEventHasHandlers = false;
+
+	/** Fast boolean check for the per-SSE-chunk `provider_stream_event` hot path. */
+	hasProviderStreamEventHandlers(): boolean {
+		const version = this.runtime.handlersVersion;
+		if (this.providerStreamEventCachedVersion !== version) {
+			this.providerStreamEventHasHandlers = this.getCachedHandlers("provider_stream_event").length > 0;
+			this.providerStreamEventCachedVersion = version;
+		}
+		return this.providerStreamEventHasHandlers;
+	}
 
 	private getCachedHandlers(event: string): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
 		const version = this.runtime.handlersVersion;

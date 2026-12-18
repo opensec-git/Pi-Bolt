@@ -1339,12 +1339,22 @@ export class AgentSession {
 		if (event.type === "message_update") {
 			const runner = this._extensionRunner;
 			if (runner.hasHandlers("message_update")) {
-				const extensionEvent: MessageUpdateEvent = {
-					type: "message_update",
-					message: event.message,
-					assistantMessageEvent: event.assistantMessageEvent,
-				};
-				const pending = runner.dispatch(extensionEvent);
+				const pending = runner.dispatch(event as unknown as MessageUpdateEvent);
+				if (pending) return pending.then(() => this._emit(event));
+			}
+			if (this._eventListeners.length > 0) this._emit(event);
+			return undefined;
+		}
+		if (event.type === "tool_execution_update") {
+			const runner = this._extensionRunner;
+			if (runner.hasHandlers("tool_execution_update")) {
+				const pending = runner.dispatch({
+					type: "tool_execution_update",
+					toolCallId: event.toolCallId,
+					toolName: event.toolName,
+					args: event.args,
+					partialResult: event.partialResult,
+				});
 				if (pending) return pending.then(() => this._emit(event));
 			}
 			if (this._eventListeners.length > 0) this._emit(event);

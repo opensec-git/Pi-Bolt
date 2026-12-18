@@ -116,34 +116,75 @@ export interface LazyApiCapabilities {
 }
 
 export function lazyApi(load: () => Promise<ProviderStreams>, capabilities?: LazyApiCapabilities): ProviderStreams {
+	let loaded: ProviderStreams | undefined;
+	let loading: Promise<ProviderStreams> | undefined;
+	const loadOnce = (): Promise<ProviderStreams> => {
+		if (loaded !== undefined) return Promise.resolve(loaded);
+		if (loading === undefined) {
+			loading = load().then(
+				(implementation) => {
+					loaded = implementation;
+					loading = undefined;
+					return implementation;
+				},
+				(error) => {
+					loading = undefined;
+					throw error;
+				},
+			);
+		}
+		return loading;
+	};
+
 	const api: ProviderStreams = {
 		stream: (model, context, options) =>
-			lazyStream(model, async () => (await load()).stream(model, context, options), undefined, options?.signal),
+			loaded !== undefined
+				? loaded.stream(model, context, options)
+				: lazyStream(
+						model,
+						async () => (await loadOnce()).stream(model, context, options),
+						undefined,
+						options?.signal,
+					),
 		streamSimple: (model, context, options) =>
-			lazyStream(
-				model,
-				async () => (await load()).streamSimple(model, context, options),
-				undefined,
-				options?.signal,
-			),
+			loaded !== undefined
+				? loaded.streamSimple(model, context, options)
+				: lazyStream(
+						model,
+						async () => (await loadOnce()).streamSimple(model, context, options),
+						undefined,
+						options?.signal,
+					),
 	};
 
 	if (capabilities?.fetchDeferred) {
-		api.fetchDeferred = (model, handle, options) =>
-			lazyStream(
+		api.fetchDeferred = (model, handle, options) => {
+			if (loaded !== undefined) {
+				if (!loaded.fetchDeferred) {
+					return lazyStream(
+						model,
+						() => Promise.reject(new Error("API does not support deferred responses")),
+						undefined,
+						options?.signal,
+					);
+				}
+				return loaded.fetchDeferred(model, handle, options);
+			}
+			return lazyStream(
 				model,
 				async () => {
-					const implementation = await load();
+					const implementation = await loadOnce();
 					if (!implementation.fetchDeferred) throw new Error("API does not support deferred responses");
 					return implementation.fetchDeferred(model, handle, options);
 				},
 				undefined,
 				options?.signal,
 			);
+		};
 	}
 	if (capabilities?.cancelDeferred) {
 		api.cancelDeferred = async (model, handle, options) => {
-			const implementation = await load();
+			const implementation = loaded ?? (await loadOnce());
 			if (!implementation.cancelDeferred) throw new Error("API cannot cancel deferred responses");
 			await implementation.cancelDeferred(model, handle, options);
 		};

@@ -5,6 +5,7 @@ import { stream as streamAzureOpenAIResponses } from "../src/api/azure-openai-re
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, Context, Model } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
+import { forgetReusableClients } from "../src/utils/sdk-client.ts";
 
 interface CapturedAzureClientOptions {
 	apiKey: string;
@@ -64,6 +65,7 @@ const originalAzureOpenAIApiVersion = process.env.AZURE_OPENAI_API_VERSION;
 const originalAzureOpenAIApiKey = process.env.AZURE_OPENAI_API_KEY;
 
 beforeEach(() => {
+	forgetReusableClients();
 	azureMock.constructorCalls.length = 0;
 	azureMock.lastParams = undefined;
 	azureMock.streamEvents = undefined;

@@ -501,7 +501,11 @@ export class AssistantMessageComponent extends Container {
 			!this.contentIsStale &&
 			this.compacted === undefined &&
 			this.built !== undefined &&
-			this.lastMessage === message
+			this.lastMessage !== undefined &&
+			(this.lastMessage === message ||
+				(this.lastMessage.content === message.content &&
+					this.lastMessage.stopReason === message.stopReason &&
+					this.lastMessage.errorMessage === message.errorMessage))
 		) {
 			let runIndex = -1;
 			let inRun = false;
@@ -519,6 +523,7 @@ export class AssistantMessageComponent extends Container {
 			}
 			const hidden = runIndex >= 0 && (this.visibilityOverrides?.get(runIndex) ?? this.hideThinkingBlock);
 			if (hidden && lastThinkingIdx >= 0 && this.blockTexts[lastThinkingIdx]?.trim()) {
+				this.lastMessage = message;
 				this.followTexts(message);
 				return false;
 			}

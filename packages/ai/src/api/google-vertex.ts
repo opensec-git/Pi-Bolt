@@ -265,23 +265,14 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				}
 
 				if (chunk.usageMetadata) {
-					output.usage = {
-						input:
-							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
-						output:
-							(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0),
-						cacheRead: chunk.usageMetadata.cachedContentTokenCount || 0,
-						cacheWrite: 0,
-						reasoning: chunk.usageMetadata.thoughtsTokenCount || 0,
-						totalTokens: chunk.usageMetadata.totalTokenCount || 0,
-						cost: {
-							input: 0,
-							output: 0,
-							cacheRead: 0,
-							cacheWrite: 0,
-							total: 0,
-						},
-					};
+					output.usage.input =
+						(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0);
+					output.usage.output =
+						(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0);
+					output.usage.cacheRead = chunk.usageMetadata.cachedContentTokenCount || 0;
+					output.usage.cacheWrite = 0;
+					output.usage.reasoning = chunk.usageMetadata.thoughtsTokenCount || 0;
+					output.usage.totalTokens = chunk.usageMetadata.totalTokenCount || 0;
 					calculateCost(model, output.usage);
 				}
 			}
@@ -390,14 +381,25 @@ function createClient(
 	fetch?: FetchFunction,
 ): GoogleGenAI {
 	const googleAuthOptions = buildGoogleAuthOptions(env);
-	return new GoogleGenAI({
-		vertexai: true,
-		project,
-		location,
-		apiVersion: API_VERSION,
-		...(googleAuthOptions ? { googleAuthOptions } : {}),
-		httpOptions: buildHttpOptions(model, optionsHeaders, identity, fetch),
-	});
+	const httpOptions = buildHttpOptions(model, optionsHeaders, identity, fetch);
+	return reusableClient(
+		{
+			kind: `google-vertex-adc:${project}:${location}:${googleAuthOptions ? JSON.stringify(googleAuthOptions) : ""}`,
+			apiKey: "",
+			baseUrl: model.baseUrl,
+			headers: httpOptions.headers,
+			fetch,
+		},
+		() =>
+			new GoogleGenAI({
+				vertexai: true,
+				project,
+				location,
+				apiVersion: API_VERSION,
+				...(googleAuthOptions ? { googleAuthOptions } : {}),
+				httpOptions,
+			}),
+	);
 }
 
 function createClientWithApiKey(

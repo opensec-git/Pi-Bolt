@@ -865,7 +865,7 @@ class SubagentStream {
 			// A string longer than the whole budget cannot fit, even before JSON escaping.
 			if (!(typeof update.delta === "string" && update.delta.length > max)) {
 				const json = JSON.stringify(event);
-				const bytes = Buffer.byteLength(json);
+				const bytes = json.length * 3 <= max ? json.length : Buffer.byteLength(json);
 				if (bytes <= max) {
 					this.enqueueJson(json, bytes);
 					return;
@@ -915,8 +915,10 @@ class SubagentStream {
 			events = [];
 			bytes = 0;
 		};
-		while (this.queue.length > 0) {
-			const head = this.queue[0];
+		let consumed = 0;
+		const queue = this.queue;
+		while (consumed < queue.length) {
+			const head = queue[consumed]!;
 			if ("boundary" in head) {
 				if (!timed || Date.now() - head.boundary < BOUNDARY_WAIT_MS) break;
 			} else {
@@ -926,7 +928,11 @@ class SubagentStream {
 				events.push(head.json);
 				bytes += size;
 			}
-			this.queue.shift();
+			consumed++;
+		}
+		if (consumed > 0) {
+			if (consumed === queue.length) queue.length = 0;
+			else queue.splice(0, consumed);
 		}
 		send();
 	}

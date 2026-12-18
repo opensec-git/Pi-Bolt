@@ -61,6 +61,8 @@ interface UnusedShellParts {
 }
 
 const pendingBg = (text: string) => theme.bg("toolPendingBg", text);
+const errorBg = (text: string) => theme.bg("toolErrorBg", text);
+const successBg = (text: string) => theme.bg("toolSuccessBg", text);
 
 export class ToolExecutionComponent extends Container {
 	private shell?: ToolShell;
@@ -466,6 +468,13 @@ export class ToolExecutionComponent extends Container {
 	): void {
 		this.result = result;
 		this.isPartial = isPartial;
+		if (isPartial && this.shell !== undefined) {
+			this.thaw(false);
+			if (this.lastRendered !== undefined) this.lastRendered.current = false;
+			this.argsPending = true;
+			reportRenderChange(this);
+			return;
+		}
 		this.updateDisplay();
 	}
 
@@ -658,11 +667,7 @@ export class ToolExecutionComponent extends Container {
 		const shell = this.shell ?? this.addShell();
 		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		this.argsPending = false;
-		const bgFn = this.isPartial
-			? (text: string) => theme.bg("toolPendingBg", text)
-			: this.result?.isError
-				? (text: string) => theme.bg("toolErrorBg", text)
-				: (text: string) => theme.bg("toolSuccessBg", text);
+		const bgFn = this.isPartial ? pendingBg : this.result?.isError ? errorBg : successBg;
 
 		let hasContent = false;
 		this.hideComponent = false;

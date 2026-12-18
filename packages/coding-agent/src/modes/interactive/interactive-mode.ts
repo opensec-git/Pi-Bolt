@@ -4256,8 +4256,11 @@ export class InteractiveMode {
 
 	/** Shows a session event. Synchronous; returns a promise only for the work agent_settled waits for. */
 	private handleEvent(event: AgentSessionEvent): Promise<void> | undefined {
-		this.footer.invalidate();
-		this.programStatus.handleEvent(event);
+		const isStreamingDelta = event.type === "message_update" || event.type === "tool_execution_update";
+		if (!isStreamingDelta) {
+			this.footer.invalidate();
+			this.programStatus.handleEvent(event);
+		}
 		if (isModelActivity(event)) this.connectionWarmer?.markActivity();
 		// The session file, and with it the resume command, appears when the first prompt is written, which
 		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
@@ -4378,48 +4381,58 @@ export class InteractiveMode {
 			case "message_update":
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
-					const deltaType = event.assistantMessageEvent.type;
-					let hasNewToolCall = false;
-					for (const content of this.streamingMessage.content) {
-						if (content.type === "toolCall" && !this.pendingTools.has(content.id)) {
-							hasNewToolCall = true;
-							break;
+					const ame = event.assistantMessageEvent;
+					const deltaType = ame.type;
+					const isToolEvent =
+						deltaType === "toolcall_start" || deltaType === "toolcall_delta" || deltaType === "toolcall_end";
+					if (!isToolEvent) {
+						if (this.streamingComponent.updateContent(this.streamingMessage, true, deltaType)) {
+							this.renderer.requestRender();
 						}
+						break;
 					}
-					// A tool call's argument delta changes only that call's arguments, and the providers parse them again
-					// only when they have grown by an eighth (parseStreamingJsonWhileStreaming): until then the call has
-					// the same arguments object and nothing on the screen changes. A large argument (a file passed to the
-					// write tool) streams in thousands of deltas, and a frame for each would draw the same screen.
+					const ensureToolComponent = (
+						content: Extract<AssistantMessage["content"][number], { type: "toolCall" }>,
+					) => {
+						const existing = this.pendingTools.get(content.id);
+						if (!existing) {
+							const component = new ToolExecutionComponent(
+								content.name,
+								content.id,
+								content.arguments,
+								{
+									showImages: this.settingsManager.getShowImages(),
+									imageWidthCells: this.settingsManager.getImageWidthCells(),
+									outputPad: this.outputPad,
+									compactable: this.toolRowsCompactable(content.name),
+								},
+								this.getRegisteredToolDefinition(content.name),
+								this.ui,
+								this.sessionManager.getCwd(),
+							);
+							component.setExpanded(this.toolOutputExpanded);
+							this.chatContainer.addChild(component);
+							this.pendingTools.set(content.id, component);
+							return true;
+						}
+						// (It requests a render itself when the arguments changed.)
+						existing.updateArgs(content.arguments);
+						return false;
+					};
 					let changed = false;
-					if (deltaType !== "toolcall_delta" || hasNewToolCall) {
+					if (deltaType === "toolcall_delta") {
+						const target = this.streamingMessage.content[ame.contentIndex];
+						if (target?.type === "toolCall") {
+							if (!this.pendingTools.has(target.id)) {
+								this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
+							}
+							if (ensureToolComponent(target)) changed = true;
+						}
+					} else {
 						changed = this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
-						if (deltaType === "toolcall_delta") changed = false;
-					}
-					for (const content of this.streamingMessage.content) {
-						if (content.type === "toolCall") {
-							if (!this.pendingTools.has(content.id)) {
-								const component = new ToolExecutionComponent(
-									content.name,
-									content.id,
-									content.arguments,
-									{
-										showImages: this.settingsManager.getShowImages(),
-										imageWidthCells: this.settingsManager.getImageWidthCells(),
-										outputPad: this.outputPad,
-										compactable: this.toolRowsCompactable(content.name),
-									},
-									this.getRegisteredToolDefinition(content.name),
-									this.ui,
-									this.sessionManager.getCwd(),
-								);
-								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
-								this.pendingTools.set(content.id, component);
+						for (const content of this.streamingMessage.content) {
+							if (content.type === "toolCall" && ensureToolComponent(content)) {
 								changed = true;
-							} else {
-								const component = this.pendingTools.get(content.id);
-								// (It requests a render itself when the arguments changed.)
-								component?.updateArgs(content.arguments);
 							}
 						}
 					}

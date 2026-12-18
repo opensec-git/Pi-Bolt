@@ -323,17 +323,35 @@ function replaceScrollbarCell(
 		if ((!preserveTargetBackground && w <= column) || (preserveTargetBackground && w < column)) {
 			return `${line}${" ".repeat(column - w)}\x1b[0m\x1b]8;;\x07${replacement}`;
 		}
-		// Fast path for full-width padded lines ending with a plain ASCII space (Markdown.renderBlock pads every line to width).
-		if (w === column + 1 && line.charCodeAt(line.length - 1) === 32) {
-			const lastEsc = line.lastIndexOf("\x1b");
-			if (lastEsc === -1) {
-				return `${line.slice(0, line.length - 1)}\x1b[0m\x1b]8;;\x07${replacement}`;
+		// Fast path for full-width padded lines ending with a plain ASCII space (Markdown.renderBlock pads every line to width),
+		// including shaded rows (code blocks, tool boxes, user messages) whose trailing space is followed by a closing SGR reset.
+		if (w === column + 1) {
+			let trimEnd = line.length;
+			let trailingReset = false;
+			if (line.endsWith("\x1b[49m")) {
+				trimEnd -= 5;
+				trailingReset = true;
+			} else if (line.endsWith("\x1b[0m")) {
+				trimEnd -= 4;
+				trailingReset = true;
 			}
-			const lastAnsi = extractAnsiCode(line, lastEsc);
-			if (lastAnsi !== null && lastEsc + lastAnsi.length < line.length - 1) {
-				const before = line.slice(0, line.length - 1);
-				const bg = preserveTargetBackground ? getActiveBackgroundAnsi(before) : "";
-				return `${before}\x1b[0m\x1b]8;;\x07${bg}${replacement}`;
+			if (trimEnd > 0 && line.charCodeAt(trimEnd - 1) === 32) {
+				const lastEsc = line.lastIndexOf("\x1b", trimEnd - 1);
+				if (lastEsc === -1) {
+					return `${line.slice(0, trimEnd - 1)}\x1b[0m\x1b]8;;\x07${replacement}`;
+				}
+				const lastAnsi = extractAnsiCode(line, lastEsc);
+				if (lastAnsi !== null && lastEsc + lastAnsi.length < trimEnd - 1) {
+					const before = line.slice(0, trimEnd - 1);
+					const bg = preserveTargetBackground ? getActiveBackgroundAnsi(before) : "";
+					return `${before}\x1b[0m\x1b]8;;\x07${bg}${replacement}`;
+				}
+				if (trailingReset && lastAnsi !== null && lastEsc + lastAnsi.length === trimEnd - 1) {
+					// Space was the only character after the ANSI sequence; background before trimEnd - 1 applies to the space.
+					const before = line.slice(0, trimEnd - 1);
+					const bg = preserveTargetBackground ? getActiveBackgroundAnsi(before) : "";
+					return `${before}\x1b[0m\x1b]8;;\x07${bg}${replacement}`;
+				}
 			}
 		}
 	}
@@ -395,6 +413,14 @@ export function getScrollbarGeometry(box: LayoutBox, includeHiddenAuto = false):
 	};
 }
 
+interface ScrollbarRowCache {
+	column: number;
+	totalWidth: number;
+	preserveBg: boolean;
+	rows: Map<number, { src: string; rep: string; out: string }>;
+}
+const scrollbarCacheByView = new WeakMap<object, ScrollbarRowCache>();
+
 function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): void {
 	const geometry = getScrollbarGeometry(box);
 	if (!geometry || !box.scrollView) return;
@@ -408,20 +434,43 @@ function paintScrollbar(box: LayoutBox, screen: string[], totalWidth: number): v
 	const clipBottom = Math.min(box.clip.y + box.clip.height, screen.length);
 	const emptyPrefix = `${" ".repeat(geometry.column)}\x1b[0m\x1b]8;;\x07`;
 
+	let cache = scrollbarCacheByView.get(box.scrollView);
+	if (
+		!cache ||
+		cache.column !== geometry.column ||
+		cache.totalWidth !== totalWidth ||
+		cache.preserveBg !== preserveBg
+	) {
+		cache = { column: geometry.column, totalWidth, preserveBg, rows: new Map() };
+		scrollbarCacheByView.set(box.scrollView, cache);
+	}
+	const cachedRows = cache.rows;
+	const nextRows = new Map<number, { src: string; rep: string; out: string }>();
+
 	for (let offset = 0; offset < geometry.trackHeight; offset++) {
 		const row = geometry.trackTop + offset;
 		if (row < clipTop || row >= clipBottom) continue;
+		const src = screen[row] ?? "";
 		const replacement = row >= geometry.thumbTop && row < thumbEnd ? thumbGlyph : trackGlyph;
-		screen[row] = replaceScrollbarCell(
-			screen[row] ?? "",
-			geometry.column,
-			totalWidth,
-			replacement,
-			preserveBg,
-			atRightEdge,
-			emptyPrefix,
-		);
+		const prev = cachedRows.get(row);
+		let out: string;
+		if (prev !== undefined && prev.src === src && prev.rep === replacement) {
+			out = prev.out;
+		} else {
+			out = replaceScrollbarCell(
+				src,
+				geometry.column,
+				totalWidth,
+				replacement,
+				preserveBg,
+				atRightEdge,
+				emptyPrefix,
+			);
+		}
+		screen[row] = out;
+		nextRows.set(row, { src, rep: replacement, out });
 	}
+	cache.rows = nextRows;
 }
 
 function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
