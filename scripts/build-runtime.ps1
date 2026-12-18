@@ -94,8 +94,16 @@ for path in files:
         h.update(f.read())
 print(h.hexdigest()[:16])
 '@
-$stamp = (& py -3 -c $stampScript $Root 2>$null | Select-Object -First 1)
-if ($LASTEXITCODE -eq 0 -and $stamp -match '^[0-9a-f]{16}$') {
+# (From a file: Windows PowerShell drops the double quotes of an argument passed to a program, which `py -c` would get the script
+# without. What py says on stderr would also end the script under 'Stop'.)
+$stampPy = Join-Path ([IO.Path]::GetTempPath()) "pibolt-runtime-stamp-$PID.py"
+[IO.File]::WriteAllText($stampPy, $stampScript)
+$ErrorActionPreference = 'Continue'
+$stamp = (& py -3 $stampPy $Root 2>$null | Select-Object -First 1)
+$stampExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+Remove-Item $stampPy -Force -ErrorAction SilentlyContinue
+if ($stampExit -eq 0 -and $stamp -match '^[0-9a-f]{16}$') {
 	[IO.File]::WriteAllText($stampFile, "$stamp`n")
 } elseif (Test-Path $stampFile) {
 	Remove-Item $stampFile -Force
