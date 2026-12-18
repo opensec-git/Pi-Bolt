@@ -23,6 +23,15 @@ export const PIBOLT: PiBoltBuild | undefined = parsePiBoltBuild(
 	typeof PIBOLT_BUILD === "string" ? PIBOLT_BUILD : undefined,
 );
 
+/**
+ * What `pi --version` prints in a Pi-Bolt build: "Pi-Bolt 1.5.0, Pi 1.10.0, darwin-arm64, JIT off". `pi-bolt update` and
+ * `pi-bolt compile` of every release check the new executable for "Pi-Bolt <version>," (the comma keeps 0.8.10 from being
+ * taken for 0.8.1), so the line keeps that text.
+ */
+export function piBoltVersionLine(build: PiBoltBuild, piVersion: string, platform: string = process.platform): string {
+	return `Pi-Bolt ${build.version}, Pi ${piVersion}, ${platform}-${build.variant}, JIT ${build.jit ? "on" : "off"}`;
+}
+
 export const PIBOLT_INSTALL_URL =
 	process.platform === "win32" ? "https://pi-bolt.opensec.in/install.ps1" : "https://pi-bolt.opensec.in/install.sh";
 // TLS 1.2 before the first download: Windows PowerShell 5.1 on an older Windows 10 offers only TLS 1.0 by default, which the

@@ -4,14 +4,10 @@
 // module graph layout when deserializing enableCompileCache bytecode on Linux x86-64 (PI_VERSION still avoids reading
 // package.json inside config.ts).
 import { VERSION } from "../config.ts";
-import { PIBOLT } from "../pi-bolt.ts";
+import { PIBOLT, piBoltVersionLine } from "../pi-bolt.ts";
 
 const args = process.argv.slice(2);
 if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
-	console.log(
-		PIBOLT
-			? `${VERSION} (Pi-Bolt ${PIBOLT.version}, ${process.platform}-${PIBOLT.variant}, JIT ${PIBOLT.jit ? "on" : "off"})`
-			: VERSION,
-	);
+	console.log(PIBOLT ? piBoltVersionLine(PIBOLT, VERSION) : VERSION);
 	process.exit(0);
 }
