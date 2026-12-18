@@ -287,12 +287,9 @@ const KITTY_PREFIX = "\x1b_G";
 const ITERM2_PREFIX = "\x1b]1337;File=";
 
 export function isImageLine(line: string): boolean {
-	// Fast path: sequence at line start (single-row images)
-	if (line.startsWith(KITTY_PREFIX) || line.startsWith(ITERM2_PREFIX)) {
-		return true;
-	}
-	// Slow path: sequence elsewhere (multi-row images have cursor-up prefix)
-	return line.includes(KITTY_PREFIX) || line.includes(ITERM2_PREFIX);
+	const esc = line.indexOf("\x1b");
+	if (esc === -1) return false;
+	return line.indexOf(KITTY_PREFIX, esc) !== -1 || line.indexOf(ITERM2_PREFIX, esc) !== -1;
 }
 
 /**

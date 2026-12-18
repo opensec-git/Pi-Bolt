@@ -109,11 +109,20 @@ function grepResult(
 	},
 ): { content: Array<{ type: "text"; text: string }>; details: GrepToolDetails | undefined } {
 	const { effectiveLimit, matchLimitReached, linesTruncated, notSearched } = options;
-	// Apply byte truncation. There is no line limit here because the match limit already capped rows.
-	const truncation = truncateHead(outputLines.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
-	truncation.totalLines = options.outputLineCount;
-	truncation.totalBytes = options.outputBytes;
-	let output = truncation.content;
+	const joined = outputLines.join("\n");
+	// Fast path: when known byte total is within DEFAULT_MAX_BYTES, skip truncateHead's full byte/line scans.
+	let output: string;
+	let truncation: TruncationResult | undefined;
+	if (options.outputBytes <= DEFAULT_MAX_BYTES) {
+		output = joined;
+	} else {
+		// Apply byte truncation. There is no line limit here because the match limit already capped rows.
+		const res = truncateHead(joined, { maxLines: Number.MAX_SAFE_INTEGER });
+		res.totalLines = options.outputLineCount;
+		res.totalBytes = options.outputBytes;
+		output = res.content;
+		if (res.truncated) truncation = res;
+	}
 	const details: GrepToolDetails = {};
 	// Build actionable notices for truncation and match limits.
 	const notices: string[] = [];
@@ -123,7 +132,7 @@ function grepResult(
 		);
 		details.matchLimitReached = effectiveLimit;
 	}
-	if (truncation.truncated) {
+	if (truncation) {
 		notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
 		details.truncation = truncationDetails(truncation);
 	}
@@ -186,6 +195,7 @@ async function readLineRanges(
 	ranges: ReadonlyArray<readonly [number, number]>,
 	keepChars: number,
 	signal: AbortSignal | undefined,
+	scratchBuffer?: Buffer,
 ): Promise<Map<number, string> | undefined> {
 	let handle: Awaited<ReturnType<typeof open>>;
 	try {
@@ -194,77 +204,100 @@ async function readLineRanges(
 		return undefined;
 	}
 	const lines = new Map<number, string>();
-	const lastLine = ranges[ranges.length - 1][1];
-	const buffer = Buffer.allocUnsafe(CONTEXT_READ_BYTES);
+	const lastLine = ranges[ranges.length - 1]![1];
+	const buffer = scratchBuffer ?? Buffer.allocUnsafe(CONTEXT_READ_BYTES);
 	let position = 0;
-	// The kept start of the line being read, as bytes (at most keepChars * 4: enough for keepChars characters).
-	let pending: Buffer[] = [];
+	// The kept start of the line being read when a line spans chunks (at most keepChars * 4 bytes).
+	const pending: Buffer[] = [];
 	let pendingBytes = 0;
 	// Whether the line being read has any bytes yet (a last line without a line break is still a line).
 	let lineHasBytes = false;
 	let lineNumber = 1;
 	let rangeIndex = 0;
-	const wanted = () => {
-		while (rangeIndex < ranges.length && ranges[rangeIndex][1] < lineNumber) rangeIndex++;
-		return rangeIndex < ranges.length && ranges[rangeIndex][0] <= lineNumber;
+	const maxKeepBytes = keepChars * 4;
+	const wanted = (): boolean => {
+		while (rangeIndex < ranges.length && ranges[rangeIndex]![1] < lineNumber) rangeIndex++;
+		return rangeIndex < ranges.length && ranges[rangeIndex]![0] <= lineNumber;
 	};
 	const keep = (bytes: Buffer) => {
-		const room = keepChars * 4 - pendingBytes;
+		const room = maxKeepBytes - pendingBytes;
 		if (room <= 0) return;
 		const part = bytes.length > room ? bytes.subarray(0, room) : bytes;
 		pending.push(Buffer.from(part));
 		pendingBytes += part.length;
 	};
-	const endLine = () => {
-		if (wanted()) {
-			const text = Buffer.concat(pending, pendingBytes).toString("utf-8");
-			lines.set(lineNumber, (text.endsWith("\r") ? text.slice(0, -1) : text).slice(0, keepChars));
-		}
-		pending = [];
-		pendingBytes = 0;
-		lineNumber++;
+	const storeLine = (text: string) => {
+		const clean = text.length > 0 && text.charCodeAt(text.length - 1) === 13 ? text.slice(0, -1) : text;
+		lines.set(lineNumber, clean.length > keepChars ? clean.slice(0, keepChars) : clean);
 	};
 	try {
-		const { bytesRead: head } = await handle.read(buffer, 0, 3, 0);
-		if (head >= 2 && ((buffer[0] === 0xff && buffer[1] === 0xfe) || (buffer[0] === 0xfe && buffer[1] === 0xff))) {
-			const text = withoutByteOrderMark(await handle.readFile())
-				.toString("utf-8")
-				.split("\n");
+		// Read the first full chunk at offset 0 once (saves an extra 3-byte BOM syscall).
+		let firstRead = await handle.read(buffer, 0, buffer.length, 0);
+		let bytesRead = firstRead.bytesRead;
+		if (bytesRead === 0) return lines;
+		if (
+			bytesRead >= 2 &&
+			((buffer[0] === 0xff && buffer[1] === 0xfe) || (buffer[0] === 0xfe && buffer[1] === 0xff))
+		) {
+			const rest = await handle.readFile();
+			const full =
+				rest.length > 0 ? Buffer.concat([buffer.subarray(0, bytesRead), rest]) : buffer.subarray(0, bytesRead);
+			const text = withoutByteOrderMark(full).toString("utf-8").split("\n");
 			if (text[text.length - 1] === "") text.pop(); // (Nothing after the last line break: no line there.)
-			for (const [from, to] of ranges) {
-				for (let number = from; number <= Math.min(to, text.length); number++) {
-					const line = text[number - 1];
+			for (let r = 0; r < ranges.length; r++) {
+				const [from, to] = ranges[r]!;
+				const endNum = Math.min(to, text.length);
+				for (let number = from; number <= endNum; number++) {
+					const line = text[number - 1]!;
 					lines.set(number, (line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, keepChars));
 				}
 			}
 			return lines;
 		}
-		if (head === 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) position = 3;
+		let startOffset = bytesRead >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0;
+		position = bytesRead;
 		let isWanted = wanted();
 		while (lineNumber <= lastLine) {
-			if (signal?.aborted) throw new Error("Operation aborted");
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-			if (bytesRead === 0) {
-				// The last line, when the file does not end with a line break.
-				if (lineHasBytes) endLine();
-				break;
-			}
-			position += bytesRead;
-			const piece = buffer.subarray(0, bytesRead);
+			const piece = startOffset > 0 ? buffer.subarray(startOffset, bytesRead) : buffer.subarray(0, bytesRead);
+			startOffset = 0;
 			if (NAMED_FILE_NULS === "nulIsLineBreak") nulsToLineBreaks(piece);
 			let start = 0;
+			const pieceLen = piece.length;
 			for (let at = piece.indexOf(10); at !== -1; at = piece.indexOf(10, start)) {
-				if (isWanted) keep(piece.subarray(start, at));
-				endLine();
+				if (isWanted) {
+					if (pendingBytes === 0) {
+						const sliceEnd = at - start > maxKeepBytes ? start + maxKeepBytes : at;
+						storeLine(piece.toString("utf-8", start, sliceEnd));
+					} else {
+						keep(piece.subarray(start, at));
+						storeLine(Buffer.concat(pending, pendingBytes).toString("utf-8"));
+					}
+				}
+				if (pending.length > 0) {
+					pending.length = 0;
+					pendingBytes = 0;
+				}
+				lineNumber++;
 				lineHasBytes = false;
 				isWanted = wanted();
 				start = at + 1;
 				if (lineNumber > lastLine) break;
 			}
-			if (lineNumber <= lastLine && start < bytesRead) {
+			if (lineNumber <= lastLine && start < pieceLen) {
 				lineHasBytes = true;
 				if (isWanted) keep(piece.subarray(start));
 			}
+			if (lineNumber > lastLine) break;
+			if (signal?.aborted) throw new Error("Operation aborted");
+			firstRead = await handle.read(buffer, 0, buffer.length, position);
+			bytesRead = firstRead.bytesRead;
+			if (bytesRead === 0) {
+				if (lineHasBytes && isWanted) {
+					storeLine(Buffer.concat(pending, pendingBytes).toString("utf-8"));
+				}
+				break;
+			}
+			position += bytesRead;
 		}
 	} catch (error) {
 		if (signal?.aborted) throw error;
@@ -288,9 +321,10 @@ async function formatNativeMatches(
 		formatPath: (filePath: string) => string;
 		signal: AbortSignal | undefined;
 		notSearched?: string;
+		contextLines?: Map<string, Map<number, string>>;
 	},
 ): Promise<{ content: Array<{ type: "text"; text: string }>; details: GrepToolDetails | undefined }> {
-	const { effectiveLimit, contextValue, formatPath, signal, notSearched } = options;
+	const { effectiveLimit, contextValue, formatPath, signal, notSearched, contextLines } = options;
 	const matchLimitReached = matches.length > effectiveLimit;
 	const shown = matchLimitReached ? matches.slice(0, effectiveLimit) : matches;
 	const outputLines: string[] = [];
@@ -306,6 +340,12 @@ async function formatNativeMatches(
 		outputBytes += Buffer.byteLength(line, "utf-8") + 1;
 		outputLineCount++;
 	};
+	const groups: Array<{
+		filePath: string;
+		relativePath: string;
+		fileMatches: NativeGrepMatch[];
+		ranges: Array<[number, number]>;
+	}> = [];
 	for (let index = 0; index < shown.length; ) {
 		// The matches of one file (nativeGrep returns them file by file, in line order).
 		const filePath = shown[index].filePath;
@@ -326,17 +366,63 @@ async function formatNativeMatches(
 			if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to);
 			else ranges.push([from, to]);
 		}
-		const lines = await readLineRanges(filePath, ranges, MATCH_TEXT_KEEP_CHARS, signal);
-		const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
-		for (const [from, to] of ranges) {
-			for (let lineNumber = from; lineNumber <= to; lineNumber++) {
-				const matchText = matchLines.get(lineNumber);
-				const text = lines?.get(lineNumber) ?? matchText;
-				if (text === undefined) {
-					// Past the end of the file (or it could not be read since): ripgrep has no such line either.
-					continue;
+		groups.push({ filePath, relativePath, fileMatches, ranges });
+	}
+	if (groups.length > 0) {
+		const fallbackIndexes: number[] = [];
+		for (let i = 0; i < groups.length; i++) {
+			if (!contextLines?.has(groups[i]!.filePath)) fallbackIndexes.push(i);
+		}
+		const pending: Array<Promise<Map<number, string> | undefined> | undefined> = new Array(groups.length);
+		if (fallbackIndexes.length > 0) {
+			const CONTEXT_READ_CONCURRENCY = 16;
+			const concurrency = Math.min(CONTEXT_READ_CONCURRENCY, fallbackIndexes.length);
+			const buffers: Buffer[] = [];
+			for (let b = 0; b < concurrency; b++) buffers.push(Buffer.allocUnsafe(CONTEXT_READ_BYTES));
+			let nextFallback = 0;
+			const startNextFallback = (bufIdx: number) => {
+				if (nextFallback >= fallbackIndexes.length) return;
+				const idx = fallbackIndexes[nextFallback++]!;
+				const group = groups[idx]!;
+				pending[idx] = readLineRanges(group.filePath, group.ranges, MATCH_TEXT_KEEP_CHARS, signal, buffers[bufIdx]);
+			};
+			for (let b = 0; b < concurrency; b++) startNextFallback(b);
+			let fallbackDone = 0;
+			for (let g = 0; g < groups.length; g++) {
+				const { filePath, relativePath, fileMatches, ranges } = groups[g]!;
+				let lines = contextLines?.get(filePath);
+				if (lines === undefined) {
+					lines = await pending[g];
+					pending[g] = undefined;
+					startNextFallback(fallbackDone % concurrency);
+					fallbackDone++;
 				}
-				pushLine(relativePath, lineNumber, text, matchText !== undefined);
+				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				for (let r = 0; r < ranges.length; r++) {
+					const [from, to] = ranges[r]!;
+					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
+						const matchText = matchLines.get(lineNumber);
+						const text = lines?.get(lineNumber) ?? matchText;
+						if (text === undefined) continue;
+						pushLine(relativePath, lineNumber, text, matchText !== undefined);
+					}
+				}
+			}
+		} else {
+			// All matched files had their context extracted directly from memory during nativeGrep!
+			for (let g = 0; g < groups.length; g++) {
+				const { filePath, relativePath, fileMatches, ranges } = groups[g]!;
+				const lines = contextLines!.get(filePath);
+				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				for (let r = 0; r < ranges.length; r++) {
+					const [from, to] = ranges[r]!;
+					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
+						const matchText = matchLines.get(lineNumber);
+						const text = lines?.get(lineNumber) ?? matchText;
+						if (text === undefined) continue;
+						pushLine(relativePath, lineNumber, text, matchText !== undefined);
+					}
+				}
 			}
 		}
 	}
@@ -422,14 +508,26 @@ export function createGrepToolDefinition(
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
 						// rg never matches a leading "./" ("./src/*.ts" finds nothing), so drop it; "!" negates.
 						const effectiveGlob = glob?.replace(/^(!?)(?:\.\/)+/, "$1");
+						const searchPathWithSep = searchPath.endsWith(path.sep) ? searchPath : searchPath + path.sep;
+						let lastRawPath: string | undefined;
+						let lastFormattedPath = "";
 						const formatPath = (filePath: string): string => {
+							if (filePath === lastRawPath) return lastFormattedPath;
+							lastRawPath = filePath;
 							if (isDirectory) {
+								if (filePath.startsWith(searchPathWithSep)) {
+									const rel = filePath.slice(searchPathWithSep.length);
+									lastFormattedPath = path.sep === "\\" ? rel.replace(/\\/g, "/") : rel;
+									return lastFormattedPath;
+								}
 								const relative = path.relative(searchPath, path.resolve(searchPath, filePath));
 								if (relative && !relative.startsWith("..")) {
-									return relative.replace(/\\/g, "/");
+									lastFormattedPath = path.sep === "\\" ? relative.replace(/\\/g, "/") : relative;
+									return lastFormattedPath;
 								}
 							}
-							return path.basename(filePath);
+							lastFormattedPath = path.basename(filePath);
+							return lastFormattedPath;
 						};
 
 						// A pattern in a form of ripgrep's own that the in-process search does not have (`\p{L}`, `(?s)`) is searched
@@ -449,6 +547,7 @@ export function createGrepToolDefinition(
 									glob: effectiveGlob,
 									limit: effectiveLimit + 1,
 									keepChars: MATCH_TEXT_KEEP_CHARS,
+									context: contextValue > 0 ? contextValue : undefined,
 									signal,
 									slowLines,
 									workers: () => searchPool(DEFAULT_SEARCH_WORKERS),
@@ -473,6 +572,7 @@ export function createGrepToolDefinition(
 									formatPath,
 									signal,
 									notSearched,
+									contextLines: found.contextLines,
 								});
 								settle(() => resolve(result));
 								return;
@@ -556,7 +656,9 @@ export function createGrepToolDefinition(
 						};
 
 						rl.on("line", (line) => {
-							if (done || !line.trim()) return;
+							if (done || line.length === 0) return;
+							// Skip JSON.parse for non-match/context ripgrep events (begin, end, summary).
+							if (!line.includes('"type":"match"') && !line.includes('"type":"context"')) return;
 							let event: any;
 							try {
 								event = JSON.parse(line);

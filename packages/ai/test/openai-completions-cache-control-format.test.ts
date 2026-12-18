@@ -228,4 +228,48 @@ describe("openai-completions cacheControlFormat", () => {
 		expect(params.tools?.[0]?.cache_control).toBeUndefined();
 		expect(typeof params.messages[params.messages.length - 1]?.content).toBe("string");
 	});
+
+	it("does not leak cache_control across requests sharing the same Tool[] array", async () => {
+		const model: Model<"openai-completions"> = {
+			id: "custom-qwen",
+			name: "Custom Qwen",
+			api: "openai-completions",
+			provider: "openrouter",
+			baseUrl: "https://example.com/v1",
+			reasoning: true,
+			input: ["text"],
+			cost: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+			},
+			contextWindow: 128000,
+			maxTokens: 32000,
+			compat: {
+				cacheControlFormat: "anthropic",
+			},
+		};
+		const sharedTools = [
+			{
+				name: "read",
+				description: "Read a file",
+				parameters: Type.Object({ path: Type.String() }),
+			},
+		];
+		const timestamp = Date.now();
+		const sharedContext = normalizeContext({
+			systemPrompt: "System prompt",
+			messages: [{ role: "user", content: "Hello", timestamp }],
+			tools: sharedTools,
+		});
+
+		await streamOpenAICompletions(model, sharedContext, { apiKey: "test-key", cacheRetention: "short" }).result();
+		const firstParams = mockState.lastParams;
+		expect(firstParams?.tools?.[0]?.cache_control).toEqual({ type: "ephemeral" });
+
+		await streamOpenAICompletions(model, sharedContext, { apiKey: "test-key", cacheRetention: "none" }).result();
+		const secondParams = mockState.lastParams;
+		expect(secondParams?.tools?.[0]?.cache_control).toBeUndefined();
+	});
 });

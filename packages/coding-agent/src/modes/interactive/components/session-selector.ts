@@ -38,9 +38,17 @@ function formatSessionDate(date: Date): string {
 	return `${Math.floor(diffDays / 365)}y`;
 }
 
+/** Bounded cache for canonicalized session path keys so /resume rendering and tree builds do not repeat realpathSync. */
+const sessionPathKeyCache = new Map<string, string>();
+
 /** Comparison key for a session file path; follows symlinks and ignores case on Windows. */
 function getSessionPathKey(path: string): string {
-	return getPathComparisonKey(canonicalizePath(path));
+	let cached = sessionPathKeyCache.get(path);
+	if (cached !== undefined) return cached;
+	cached = getPathComparisonKey(canonicalizePath(path));
+	if (sessionPathKeyCache.size > 4096) sessionPathKeyCache.clear();
+	sessionPathKeyCache.set(path, cached);
+	return cached;
 }
 
 class SessionSelectorHeader implements Component {
@@ -198,17 +206,20 @@ interface FlatSessionNode {
  */
 function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
 	const byPath = new Map<string, SessionTreeNode>();
+	const keys = new Array<string>(sessions.length);
 
-	for (const session of sessions) {
+	for (let i = 0; i < sessions.length; i++) {
+		const session = sessions[i]!;
 		const sessionPath = getSessionPathKey(session.path);
+		keys[i] = sessionPath;
 		byPath.set(sessionPath, { session, children: [], latestActivity: session.modified.getTime() });
 	}
 
 	const roots: SessionTreeNode[] = [];
 
-	for (const session of sessions) {
-		const sessionPath = getSessionPathKey(session.path);
-		const node = byPath.get(sessionPath)!;
+	for (let i = 0; i < sessions.length; i++) {
+		const session = sessions[i]!;
+		const node = byPath.get(keys[i]!)!;
 		const parentPath = session.parentSessionPath ? getSessionPathKey(session.parentSessionPath) : undefined;
 
 		if (parentPath && byPath.has(parentPath)) {

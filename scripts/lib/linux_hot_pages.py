@@ -30,23 +30,64 @@ def resident_offsets(pid, binary):
     return result
 
 
+def merge_ranges(offsets, page):
+    ranges = []
+    for offset in sorted(offsets):
+        if ranges and offset - sum(ranges[-1]) <= 262144:
+            ranges[-1][1] = offset + page - ranges[-1][0]
+        else:
+            ranges.append([offset, page])
+    return ranges
+
+
 def startup_ranges(binary):
     page = os.sysconf("SC_PAGESIZE")
     with tempfile.TemporaryDirectory() as build_home:
         os.environ.clear()
         os.environ.update(HOME=build_home, PATH="/usr/bin:/bin", LC_ALL="C")
         with fake_model() as port:
-            offsets = train(binary, port)
-    ranges = []
-    for offset in sorted(offsets):
-        if ranges and offset - sum(ranges[-1]) <= 65536:
-            ranges[-1][1] = offset + page - ranges[-1][0]
-        else:
-            ranges.append([offset, page])
-    return len(offsets) * page, ranges
+            tui_offsets = train_tui(binary, port)
+            headless_offsets = train_headless(binary, port)
+    return len(tui_offsets) * page, merge_ranges(tui_offsets, page), merge_ranges(headless_offsets, page)
 
 
-def train(binary, port):
+def train_headless(binary, port):
+    import subprocess
+    offsets = set()
+    for _ in range(2):
+        with tempfile.TemporaryDirectory() as user, pi_home(port) as agent, workdir() as cwd:
+            # Start an RPC process so it stays alive just long enough to sample /proc/<pid>/pagemap after one turn.
+            p = subprocess.Popen(
+                [str(binary), "--mode", "rpc", "--no-session", *MODEL_ARGS],
+                cwd=cwd,
+                env=pi_env(agent, {"HOME": user}),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                req = ('{"id":"h1","type":"prompt","message":"' + PROMPT + '"}\n').encode()
+                p.stdin.write(req)
+                p.stdin.flush()
+                deadline = time.perf_counter() + 30
+                while time.perf_counter() < deadline:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    if b'"type":"agent_end"' in line:
+                        offsets.update(resident_offsets(p.pid, binary))
+                        break
+            finally:
+                p.stdin.close()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+    return offsets
+
+
+def train_tui(binary, port):
     offsets = set()
     for _ in range(3):
         with tempfile.TemporaryDirectory() as user, pi_home(port) as agent, workdir() as cwd:
@@ -68,9 +109,13 @@ def train(binary, port):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
-    _, runs = startup_ranges(binary)
+    _, tui_runs, headless_runs = startup_ranges(binary)
     print(f"static const off_t trained_size = {binary.stat().st_size};")
     print("static const off_t ranges[][2] = {")
-    for offset, length in runs:
+    for offset, length in tui_runs:
+        print(f"    {{{offset}, {length}}},")
+    print("};")
+    print("static const off_t headless_ranges[][2] = {")
+    for offset, length in (headless_runs or tui_runs):
         print(f"    {{{offset}, {length}}},")
     print("};")

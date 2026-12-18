@@ -160,12 +160,14 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.e
 	}
 }
 
+declare const Bun: { revision?: string } | undefined;
+
 function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 	const build = PIBOLT;
 	const rows: DoctorSection["rows"] = [];
 	rows.push(["Pi-Bolt", build ? `${build.version} (Pi ${VERSION})` : `not a Pi-Bolt build (Pi ${VERSION})`]);
 	rows.push(["build", `${process.platform}-${build?.variant ?? arch()}, JIT ${build?.jit ? "on" : "off"}`]);
-	const revision = (globalThis as { Bun?: { revision?: string } }).Bun?.revision;
+	const revision = typeof Bun !== "undefined" ? Bun.revision : undefined;
 	// Pi-Bolt's engine is Bun 1.4.3 with 1.4.4's TLS fix (oven-sh/bun#46300: blocked keys, NSS 3.131.1 roots) in its patch
 	// series, so a check of the version number alone reads it as unpatched (#228).
 	const backports = build && process.versions.bun === "1.4.3" ? " with oven-sh/bun#46300 (TLS)" : "";
@@ -173,11 +175,17 @@ function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 		"engine",
 		`Bun ${process.versions.bun ?? "-"}${revision ? ` (${revision.slice(0, 12)})` : ""}${backports}, runtime stamp ${build?.runtimeStamp ?? "not recorded"}`,
 	]);
-	// `BUN_STATIC_HEAP_VERBOSE=1 pi-bolt --version` (docs/TROUBLESHOOTING.md): the executable says whether its compiled code
-	// is used.
-	const check = run(self.command, ["--version"], { ...process.env, BUN_STATIC_HEAP_VERBOSE: "1" });
+	// `BUN_STATIC_HEAP_VERBOSE=1` (1.4.x static heap) / `BUN_AOT_VERBOSE=1` (1.5+ AOT): the executable reports whether
+	// ahead-of-time compiled code is active.
+	const check = run(self.command, ["--version"], {
+		...process.env,
+		BUN_STATIC_HEAP_VERBOSE: "1",
+		BUN_AOT_VERBOSE: "1",
+	});
 	const notUsed = /ahead-of-time compiled code is not used \(([^)]*)\)/.exec(check.output);
-	if (/image registered: true/.test(check.output)) {
+	let compiledCodeUsed = false;
+	if (/image registered: true/.test(check.output) || /\[aot\] image: \d+ bytes/.test(check.output)) {
+		compiledCodeUsed = true;
 		rows.push(["compiled code", "used"]);
 	} else if (notUsed) {
 		rows.push(["compiled code", `not used: ${notUsed[1]}`]);
@@ -187,7 +195,9 @@ function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 	} else {
 		rows.push(["compiled code", `unknown (${firstLine(check.error?.message ?? check.output) || "no answer"})`]);
 	}
-	if (process.env.BUN_AOT === "0") report.problems.push("BUN_AOT=0 is set: the compiled code is not used.");
+	if (process.env.BUN_AOT === "0" && !compiledCodeUsed) {
+		report.problems.push("BUN_AOT=0 is set: the compiled code is not used.");
+	}
 	rows.push(["executable", self.executable]);
 	return { title: "Pi-Bolt", rows };
 }

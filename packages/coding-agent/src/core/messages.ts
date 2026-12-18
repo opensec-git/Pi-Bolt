@@ -146,6 +146,23 @@ export function createCustomMessage(
 	};
 }
 
+type ConvertedMemo =
+	| {
+			role: "bashExecution";
+			command: string;
+			output: string;
+			exitCode: number | undefined;
+			cancelled: boolean;
+			truncated: boolean;
+			fullOutputPath: string | undefined;
+			timestamp: number;
+			message: Message;
+	  }
+	| { role: "custom"; content: string | (TextContent | ImageContent)[]; timestamp: number; message: Message }
+	| { role: "branchSummary" | "compactionSummary"; summary: string; timestamp: number; message: Message };
+
+const convertedMessageCache = new WeakMap<AgentMessage, ConvertedMemo>();
+
 /**
  * Transform AgentMessages (including custom types) to LLM-compatible Messages.
  *
@@ -155,51 +172,134 @@ export function createCustomMessage(
  * - Custom extensions and tools
  */
 export function convertToLlm(messages: AgentMessage[]): Message[] {
-	return messages
-		.map((m): Message | undefined => {
-			switch (m.role) {
-				case "bashExecution":
-					// Skip messages excluded from context (!! prefix)
-					if (m.excludeFromContext) {
-						return undefined;
-					}
-					return {
-						role: "user",
-						content: [{ type: "text", text: bashExecutionToText(m) }],
-						timestamp: m.timestamp,
-					};
-				case "custom": {
-					const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
-					return {
-						role: "user",
-						content,
-						timestamp: m.timestamp,
-					};
+	// Fast path: standard LLM roles need no conversion or array copying.
+	let needsConversion = false;
+	for (let i = 0; i < messages.length; i++) {
+		const role = messages[i]!.role;
+		if (role !== "system" && role !== "user" && role !== "assistant" && role !== "toolResult") {
+			needsConversion = true;
+			break;
+		}
+	}
+	if (!needsConversion) return messages as Message[];
+
+	const result: Message[] = [];
+	for (let i = 0; i < messages.length; i++) {
+		const m = messages[i]!;
+		switch (m.role) {
+			case "bashExecution": {
+				// Skip messages excluded from context (!! prefix)
+				if (m.excludeFromContext) continue;
+				const cached = convertedMessageCache.get(m);
+				if (
+					cached?.role === "bashExecution" &&
+					cached.command === m.command &&
+					cached.output === m.output &&
+					cached.exitCode === m.exitCode &&
+					cached.cancelled === m.cancelled &&
+					cached.truncated === m.truncated &&
+					cached.fullOutputPath === m.fullOutputPath &&
+					cached.timestamp === m.timestamp
+				) {
+					result.push(cached.message);
+					continue;
 				}
-				case "branchSummary":
-					return {
-						role: "user",
-						content: [{ type: "text" as const, text: BRANCH_SUMMARY_PREFIX + m.summary + BRANCH_SUMMARY_SUFFIX }],
-						timestamp: m.timestamp,
-					};
-				case "compactionSummary":
-					return {
-						role: "user",
-						content: [
-							{ type: "text" as const, text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX },
-						],
-						timestamp: m.timestamp,
-					};
-				case "system":
-				case "user":
-				case "assistant":
-				case "toolResult":
-					return m;
-				default:
-					// biome-ignore lint/correctness/noSwitchDeclarations: fine
-					const _exhaustiveCheck: never = m;
-					return undefined;
+				const message: Message = {
+					role: "user",
+					content: [{ type: "text", text: bashExecutionToText(m) }],
+					timestamp: m.timestamp,
+				};
+				convertedMessageCache.set(m, {
+					role: "bashExecution",
+					command: m.command,
+					output: m.output,
+					exitCode: m.exitCode,
+					cancelled: m.cancelled,
+					truncated: m.truncated,
+					fullOutputPath: m.fullOutputPath,
+					timestamp: m.timestamp,
+					message,
+				});
+				result.push(message);
+				break;
 			}
-		})
-		.filter((m) => m !== undefined);
+			case "custom": {
+				const cached = convertedMessageCache.get(m);
+				if (cached?.role === "custom" && cached.content === m.content && cached.timestamp === m.timestamp) {
+					result.push(cached.message);
+					continue;
+				}
+				const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
+				const message: Message = {
+					role: "user",
+					content,
+					timestamp: m.timestamp,
+				};
+				convertedMessageCache.set(m, {
+					role: "custom",
+					content: m.content,
+					timestamp: m.timestamp,
+					message,
+				});
+				result.push(message);
+				break;
+			}
+			case "branchSummary": {
+				const cached = convertedMessageCache.get(m);
+				if (cached?.role === "branchSummary" && cached.summary === m.summary && cached.timestamp === m.timestamp) {
+					result.push(cached.message);
+					continue;
+				}
+				const message: Message = {
+					role: "user",
+					content: [{ type: "text", text: BRANCH_SUMMARY_PREFIX + m.summary + BRANCH_SUMMARY_SUFFIX }],
+					timestamp: m.timestamp,
+				};
+				convertedMessageCache.set(m, {
+					role: "branchSummary",
+					summary: m.summary,
+					timestamp: m.timestamp,
+					message,
+				});
+				result.push(message);
+				break;
+			}
+			case "compactionSummary": {
+				const cached = convertedMessageCache.get(m);
+				if (
+					cached?.role === "compactionSummary" &&
+					cached.summary === m.summary &&
+					cached.timestamp === m.timestamp
+				) {
+					result.push(cached.message);
+					continue;
+				}
+				const message: Message = {
+					role: "user",
+					content: [{ type: "text", text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX }],
+					timestamp: m.timestamp,
+				};
+				convertedMessageCache.set(m, {
+					role: "compactionSummary",
+					summary: m.summary,
+					timestamp: m.timestamp,
+					message,
+				});
+				result.push(message);
+				break;
+			}
+			case "system":
+			case "user":
+			case "assistant":
+			case "toolResult":
+				result.push(m);
+				break;
+			default: {
+				const _exhaustiveCheck: never = m;
+				void _exhaustiveCheck;
+				break;
+			}
+		}
+	}
+	return result;
 }

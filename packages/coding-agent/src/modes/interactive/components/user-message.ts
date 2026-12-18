@@ -65,6 +65,7 @@ export class UserMessageComponent extends Container {
 					bgColor: (content: string) => theme.bg("userMessageBg", content),
 				},
 				{
+					complete: true,
 					preserveOrderedListMarkers: true,
 					preserveBackslashEscapes: true,
 					transform: createMarkdownTransform(

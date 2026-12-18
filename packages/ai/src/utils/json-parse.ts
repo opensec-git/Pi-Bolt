@@ -110,21 +110,34 @@ function isJsonWhitespace(code: number): boolean {
 	return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09;
 }
 
+function firstNonWhitespaceIndex(text: string): number {
+	let i = 0;
+	while (i < text.length && isJsonWhitespace(text.charCodeAt(i))) i++;
+	return i;
+}
+
 function parseStreamingJsonWith<T>(partialJson: string | undefined, scan: PartialJsonScan | undefined): T {
-	if (!partialJson || partialJson.trim() === "") {
+	if (!partialJson) {
 		return {} as T;
 	}
+	const firstIdx = firstNonWhitespaceIndex(partialJson);
+	if (firstIdx === partialJson.length) {
+		return {} as T;
+	}
+	const firstCode = partialJson.charCodeAt(firstIdx);
+	const isContainer = firstCode === 0x7b || firstCode === 0x5b;
 
-	try {
-		return JSON.parse(partialJson) as T;
-	} catch {
-		// Incomplete JSON is the common case while streaming: it stays incomplete when repaired, so it is not repaired.
-		if (mayBeCompleteJson(partialJson)) {
-			const repairedJson = repairJson(partialJson);
-			if (repairedJson !== partialJson) {
-				try {
-					return JSON.parse(repairedJson) as T;
-				} catch {}
+	if (!isContainer || mayBeCompleteJson(partialJson)) {
+		try {
+			return JSON.parse(partialJson) as T;
+		} catch {
+			if (isContainer) {
+				const repairedJson = repairJson(partialJson);
+				if (repairedJson !== partialJson) {
+					try {
+						return JSON.parse(repairedJson) as T;
+					} catch {}
+				}
 			}
 		}
 	}
@@ -251,6 +264,22 @@ function createPartialJsonScan(): PartialJsonScan {
 		literalIndex: 0,
 		numberState: NUMBER_MINUS,
 	};
+}
+
+function resetPartialJsonScan(scan: PartialJsonScan): void {
+	scan.text = "";
+	scan.valid = true;
+	scan.protoKey = false;
+	scan.state = VALUE;
+	scan.closers.length = 0;
+	scan.committed.length = 0;
+	scan.stringStart = 0;
+	scan.escapeStart = -1;
+	scan.hexLeft = 0;
+	scan.keyHasEscape = false;
+	scan.literal = "";
+	scan.literalIndex = 0;
+	scan.numberState = NUMBER_MINUS;
 }
 
 function isHexDigit(code: number): boolean {
@@ -505,7 +534,7 @@ function parsePartialJsonPrefix<T>(scan: PartialJsonScan, text: string): T | und
 		// A text that starts with one that is not the start of a JSON object or array is not one either.
 		if (scan.valid) scanPartialJson(scan, text, scan.text.length);
 	} else {
-		Object.assign(scan, createPartialJsonScan());
+		resetPartialJsonScan(scan);
 		scanPartialJson(scan, text, 0);
 	}
 	scan.text = text;

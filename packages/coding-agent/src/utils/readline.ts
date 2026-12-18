@@ -9,6 +9,11 @@ let readline: typeof Readline | undefined;
  * confirmation at the prompt).
  */
 export function createInterface(options: Readline.ReadLineOptions): Readline.Interface {
-	readline ??= createRequire(import.meta.url)("node:readline") as typeof Readline;
+	if (!readline) {
+		readline =
+			typeof process.getBuiltinModule === "function"
+				? (process.getBuiltinModule("node:readline") as typeof Readline)
+				: (createRequire(import.meta.url)("node:readline") as typeof Readline);
+	}
 	return readline.createInterface(options);
 }

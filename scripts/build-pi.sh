@@ -152,16 +152,25 @@ stage_assets() {
 	cp -R "$root/packages/tui/native/$PIBOLT_OS/prebuilds/$PIBOLT_PLATFORM" "$dir/native/$PIBOLT_OS/prebuilds/"
 	# The counter is optional for builders without development headers. Both the
 	# normal JavaScript fallback and the addon work with the JIT disabled.
-	local cc="${CC:-cc}" node_include
-	local -a addon_flags=(-shared -fPIC -O3 -DNAPI_VERSION=8)
-	[[ "$PIBOLT_OS" != darwin ]] || addon_flags+=(-arch "${PIBOLT_ARCH/x64/x86_64}" -mmacosx-version-min=13.0 -undefined dynamic_lookup)
-	if [[ "$PIBOLT_OS" == linux || "$PIBOLT_OS" == darwin ]] && command -v "$cc" >/dev/null && command -v node >/dev/null; then
-		node_include="$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')" || return 0
-		# A standalone Node executable may use the distribution's separately installed Node-API headers.
-		if [[ ! -f "$node_include/node_api.h" && "$PIBOLT_OS" == linux ]]; then
+	local cc="${CC:-cc}" node_include=""
+	local -a addon_flags=(-shared -fPIC -O3 -pthread -DNAPI_VERSION=8)
+	if [[ "$PIBOLT_OS" == darwin ]]; then
+		addon_flags+=(-arch "${PIBOLT_ARCH/x64/x86_64}" -mmacosx-version-min=13.0 -undefined dynamic_lookup)
+	elif [[ "$PIBOLT_OS" == linux ]]; then
+		# Portable ELF optimization flags: hidden default visibility (NAPI_MODULE_INIT exports napi_register_module_v1),
+		# no PLT overhead on libc calls, dead-section GC, stripped. Runtime CPUID in count-lines.c dispatches AVX2/AVX-512BW.
+		addon_flags+=(-fvisibility=hidden -fno-plt -fno-semantic-interposition -fomit-frame-pointer -ffunction-sections -fdata-sections "-Wl,--gc-sections,--as-needed,-O1" -s)
+		[[ "$PIBOLT_ARCH" != x64 ]] || addon_flags+=(-march=nehalem -mtune=generic)
+	fi
+	if [[ "$PIBOLT_OS" == linux || "$PIBOLT_OS" == darwin ]] && command -v "$cc" >/dev/null; then
+		if command -v node >/dev/null; then
+			node_include="$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')" || node_include=""
+		fi
+		# A standalone Node executable or Bun-only Linux host may use distro Node-API headers.
+		if [[ ( -z "$node_include" || ! -f "$node_include/node_api.h" ) && "$PIBOLT_OS" == linux ]]; then
 			node_include=/usr/include/node
 		fi
-		[[ -f "$node_include/node_api.h" ]] || return 0
+		[[ -n "$node_include" && -f "$node_include/node_api.h" ]] || return 0
 		if ! "$cc" "${addon_flags[@]}" -I"$node_include" "$PIBOLT_ROOT/scripts/lib/count-lines.c" -o "$dir/native/count-lines.node"; then
 			rm -f "$dir/native/count-lines.node"
 			log "native line counter unavailable; using the JavaScript counter"
@@ -176,7 +185,9 @@ if [ -n "$STABLE" ]; then
 	log "Pi $VERSION with stock Bun $("$BUN" --version) (bytecode, no AOT) -> $OUT"
 	# Named Pi-Bolt as the builds it is compared with are (PRODUCT_NAME, in messages and the window title), on stock Bun.
 	(cd "$AGENT" && "$BUN" build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm \
-		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $PIBOLT_ARCH-stable jit-on\"" "${ENTRIES[@]}" --outfile "$OUT/pi" >/dev/null)
+		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $PIBOLT_ARCH-stable jit-on\"" \
+		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"" \
+		"${ENTRIES[@]}" --outfile "$OUT/pi" >/dev/null)
 	stage_assets "$OUT"
 	log "done: $OUT/pi"
 	exit 0
@@ -237,7 +248,9 @@ BUILD_ENV+=("BUN_JSC_useImmutableIntrinsics=${BUN_JSC_useImmutableIntrinsics:-1}
 # before any of it runs: `pi --version` made every function of Pi (87 -> 73 M instructions on the M5 without them), `pi -p` every
 # function of the interactive mode (-4 M; -12 M with the JIT on).
 BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
-	--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}" --compile-exec-argv=--smol)
+	--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}"
+	--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
+	--compile-exec-argv=--smol)
 if ! (
 	cd "$AGENT" || exit 1
 	# What `pi --version` and `pi update` know themselves by (packages/coding-agent/src/pi-bolt.ts).
@@ -275,11 +288,11 @@ if [ "$PIBOLT_OS" = darwin ]; then
 fi
 # Keep pi usable as a standalone executable. The npm launcher uses the optional
 # companion to overlap Linux executable reads with startup on a cold page cache.
-if [[ "$PIBOLT_OS" = linux && "$JIT" = off && -z "$PLUGINS" ]]; then
+if [[ "$PIBOLT_OS" = linux && ( "$JIT" = off || "$PIBOLT_PLATFORM" = linux-x64 ) && -z "$PLUGINS" ]]; then
 	hot_dir="$(mktemp -d "${TEMP_DIR%/}/pibolt-pages.XXXXXX")"
 	CLEANUP_PATHS+=("$hot_dir")
 	if python3 "$PIBOLT_ROOT/scripts/lib/linux_hot_pages.py" "$OUT/pi" >"$hot_dir/linux-hot-pages.h" &&
-		"${CC:-cc}" -static -Os -s -Wall -Wextra -I"$hot_dir" "$PIBOLT_ROOT/scripts/lib/linux-launcher.c" -o "$hot_dir/pi-start"; then
+		"${CC:-cc}" -static -Os -s -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -I"$hot_dir" "$PIBOLT_ROOT/scripts/lib/linux-launcher.c" -o "$hot_dir/pi-start"; then
 		mv "$hot_dir/pi-start" "$OUT/pi-start"
 	else
 		log "Linux startup profile unavailable; using pi directly"

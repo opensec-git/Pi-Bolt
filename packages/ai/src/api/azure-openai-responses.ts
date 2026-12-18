@@ -9,6 +9,7 @@ import { getIdentityHeaders } from "../utils/identity.ts";
 import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-retry.ts";
 import { cacheRequestBody } from "../utils/request-body.ts";
 import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.ts";
+import { reusableClient } from "../utils/sdk-client.ts";
 import { getDeclaredTools, resolveTranscript } from "../utils/transcript.ts";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
@@ -16,9 +17,9 @@ import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import {
 	convertResolvedResponsesInput,
 	convertResponsesTools,
-	processResponsesStream,
+	createResponsesStreamProcessor,
 } from "./openai-responses-shared.ts";
-import { iterateOpenAIStream } from "./openai-sse.ts";
+import { consumeOpenAIStream, iterateOpenAIStream } from "./openai-sse.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
 
 const AZURE_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode", "azure"]);
@@ -112,13 +113,24 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				},
 			);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) {
+				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			}
 			stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(iterateOpenAIStream(openaiStream, response, client), output, stream, model, {
+			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				grammarToolInputProperties,
 			});
+			if (stream.hasDirectConsumer()) {
+				await consumeOpenAIStream(openaiStream, response, processor.processEvent, client);
+			} else {
+				for await (const event of iterateOpenAIStream(openaiStream, response, client)) {
+					const pending = processor.processEvent(event);
+					if (pending !== undefined) await pending;
+				}
+			}
+			processor.finish();
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -179,14 +191,24 @@ function createClient(model: Model<"azure-openai-responses">, apiKey: string, op
 
 	const { baseUrl, apiVersion } = resolveAzureConfig(model, options);
 
-	return new AzureOpenAI({
-		apiKey,
-		apiVersion,
-		dangerouslyAllowBrowser: true,
-		fetch: options?.fetch,
-		defaultHeaders: headers,
-		baseURL: baseUrl,
-	});
+	return reusableClient(
+		{
+			kind: `azure-openai-responses:${apiVersion}`,
+			apiKey,
+			baseUrl,
+			headers,
+			fetch: options?.fetch,
+		},
+		() =>
+			new AzureOpenAI({
+				apiKey,
+				apiVersion,
+				dangerouslyAllowBrowser: true,
+				fetch: options?.fetch,
+				defaultHeaders: headers,
+				baseURL: baseUrl,
+			}),
+	);
 }
 
 function buildParams(

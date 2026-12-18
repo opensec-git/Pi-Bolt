@@ -33,6 +33,7 @@ type EditToolResultLike = {
 type EditCallRenderComponent = Box & {
 	preview?: EditPreview;
 	previewArgsKey?: string;
+	previewArgsRef?: unknown;
 	previewPending?: boolean;
 	settledError?: boolean;
 	/** What the rows were last built from and with (buildEditCallComponent()). */
@@ -53,13 +54,22 @@ type BuiltEditCall = {
 	bodyText?: Text;
 	spacer?: Spacer;
 };
+class EditCallBox extends Box implements EditCallRenderComponent {
+	preview: EditPreview | undefined = undefined;
+	previewArgsKey: string | undefined = undefined;
+	previewArgsRef: unknown = undefined;
+	previewPending = false;
+	settledError = false;
+	built: BuiltEditCall | undefined = undefined;
+
+	constructor() {
+		super(1, 1, (text: string) => text);
+		this.setBackgroundReported(true);
+	}
+}
+
 function createEditCallRenderComponent(): EditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
-		preview: undefined as EditPreview | undefined,
-		previewArgsKey: undefined as string | undefined,
-		previewPending: false,
-		settledError: false,
-	});
+	return new EditCallBox();
 }
 function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
 	if (lastComponent instanceof Box) {
@@ -215,8 +225,19 @@ function setEditPreview(
 export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const component = getEditCallRenderComponent(context.state, context.lastComponent);
-		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
-		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
+		const previewInput =
+			context.argsComplete || component.preview !== undefined
+				? getRenderablePreviewInput(args as RenderableEditArgs | undefined)
+				: null;
+		let argsKey: string | undefined;
+		if (!previewInput) {
+			argsKey = undefined;
+		} else if (component.previewArgsRef === args && component.previewArgsKey !== undefined) {
+			argsKey = component.previewArgsKey;
+		} else {
+			argsKey = JSON.stringify({ path: previewInput.path, edits: previewInput.edits });
+		}
+		component.previewArgsRef = previewInput ? args : undefined;
 
 		if (component.previewArgsKey !== argsKey) {
 			component.preview = undefined;
@@ -247,7 +268,11 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 	renderResult(result, _options, theme, context) {
 		const callComponent = context.state.callComponent;
 		const previewInput = getRenderablePreviewInput(context.args as RenderableEditArgs | undefined);
-		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
+		const argsKey = !previewInput
+			? undefined
+			: callComponent && callComponent.previewArgsRef === context.args && callComponent.previewArgsKey !== undefined
+				? callComponent.previewArgsKey
+				: JSON.stringify({ path: previewInput.path, edits: previewInput.edits });
 		const typedResult = result as EditToolResultLike;
 		const resultDiff = !context.isError ? typedResult.details?.diff : undefined;
 		let changed = false;

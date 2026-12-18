@@ -25,8 +25,19 @@ function formatShellCall(args: { command?: string; timeout?: number } | undefine
 	const commandDisplay = command === null ? invalidArgText(theme) : command ? command : theme.fg("toolOutput", "...");
 	return theme.fg("toolTitle", theme.bold(`${prompt} ${commandDisplay}`)) + timeoutSuffix;
 }
+class BashResultContainer extends Container {
+	lastContent: unknown;
+	lastDetails: BashToolDetails | undefined;
+	lastExpanded = false;
+	lastIsPartial = false;
+	lastShowImages = false;
+	lastThemeStamp = "";
+	lastTimerText: string | undefined;
+	timerComponent: Text | undefined;
+}
+
 function rebuildBashResultRenderComponent(
-	component: Container,
+	component: BashResultContainer,
 	result: {
 		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 		details?: BashToolDetails;
@@ -34,8 +45,46 @@ function rebuildBashResultRenderComponent(
 	options: ToolRenderResultOptions,
 	showImages: boolean,
 	timerText: string | undefined,
-): void {
+): boolean {
+	const themeStamp = `${theme.fg("toolOutput", "")}\0${theme.fg("muted", "")}\0${theme.fg("warning", "")}`;
+	const bodySame =
+		component.lastThemeStamp === themeStamp &&
+		component.lastContent === result.content &&
+		component.lastDetails === result.details &&
+		component.lastExpanded === options.expanded &&
+		component.lastIsPartial === options.isPartial &&
+		component.lastShowImages === showImages;
+
+	if (bodySame) {
+		if (component.lastTimerText === timerText) {
+			return false;
+		}
+		component.lastTimerText = timerText;
+		if (timerText) {
+			const formatted = `\n${theme.fg("muted", timerText)}`;
+			if (component.timerComponent) {
+				component.timerComponent.setText(formatted);
+			} else {
+				const text = new Text(formatted, 0, 0);
+				component.timerComponent = text;
+				component.addChild(text);
+			}
+		} else if (component.timerComponent) {
+			component.removeChild(component.timerComponent);
+			component.timerComponent = undefined;
+		}
+		return false;
+	}
+
 	component.clear();
+	component.timerComponent = undefined;
+	component.lastContent = result.content;
+	component.lastDetails = result.details;
+	component.lastExpanded = options.expanded;
+	component.lastIsPartial = options.isPartial;
+	component.lastShowImages = showImages;
+	component.lastThemeStamp = themeStamp;
+	component.lastTimerText = timerText;
 
 	let output = getTextOutput(result as any, showImages).trim();
 	const truncation = result.details?.truncation;
@@ -92,7 +141,12 @@ function rebuildBashResultRenderComponent(
 		component.addChild(new Text(`\n${theme.fg("warning", `[${warnings.join(". ")}]`)}`, 0, 0));
 	}
 
-	if (timerText) component.addChild(new Text(`\n${theme.fg("muted", timerText)}`, 0, 0));
+	if (timerText) {
+		const text = new Text(`\n${theme.fg("muted", timerText)}`, 0, 0);
+		component.timerComponent = text;
+		component.addChild(text);
+	}
+	return true;
 }
 
 /** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */
@@ -106,9 +160,16 @@ export function createShellRenderers(prompt: string): Pick<ToolDefinition<any, a
 		},
 		renderResult(result, options, _theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
-			const component = (context.lastComponent as Container | undefined) ?? new Container();
-			rebuildBashResultRenderComponent(component, result as any, options, context.showImages, timerText);
-			component.invalidate();
+			const component =
+				context.lastComponent instanceof BashResultContainer ? context.lastComponent : new BashResultContainer();
+			const rebuilt = rebuildBashResultRenderComponent(
+				component,
+				result as any,
+				options,
+				context.showImages,
+				timerText,
+			);
+			if (rebuilt) component.invalidate();
 			return component;
 		},
 	};

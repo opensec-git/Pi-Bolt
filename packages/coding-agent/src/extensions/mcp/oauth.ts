@@ -30,10 +30,10 @@ import {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/pi-mcp/oauth";
-import lockfile from "proper-lockfile";
 import { APP_NAME, getAgentDir } from "../../config.ts";
 import { type AuthStorageBackend, FileAuthStorageBackend } from "../../core/auth-storage.ts";
 import { isClientMetadataDocumentCallback } from "../../core/mcp-servers.ts";
+import { getLockfile } from "../../utils/lockfile.ts";
 
 /** A refresh lock that its holder stopped renewing (the process was killed) is taken over after this. */
 const REFRESH_LOCK_STALE_MS = 20_000;
@@ -102,7 +102,7 @@ export class McpOAuthCredentialStore {
 		if (!this.lockDir) return fn();
 		mkdirSync(this.lockDir, { recursive: true, mode: 0o700 });
 		const hash = createHash("sha256").update(key).digest("hex").slice(0, 16);
-		const release = await lockfile
+		const release = await getLockfile()
 			.lock(join(this.lockDir, `mcp-auth-refresh-${hash}`), {
 				realpath: false,
 				stale: REFRESH_LOCK_STALE_MS,

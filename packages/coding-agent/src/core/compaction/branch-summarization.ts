@@ -239,7 +239,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			// If this is a summary entry, try to fit it anyway as it's important context
 			if (entry.type === "compaction" || entry.type === "branch_summary") {
 				if (totalTokens < tokenBudget * 0.9) {
-					messages.unshift(message);
+					messages.push(message);
 					totalTokens += tokens;
 				}
 			}
@@ -247,9 +247,10 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 			break;
 		}
 
-		messages.unshift(message);
+		messages.push(message);
 		totalTokens += tokens;
 	}
+	messages.reverse();
 
 	// Extract file ops from tool calls oldest first, so the newest touch of a path counts as its most recent.
 	for (let i = visited.length - 1; i >= 0; i--) {

@@ -14,7 +14,7 @@ import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { isHerdrPiIntegration } from "../../extensions/herdr/integration-file.ts";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
+import { canonicalizePath, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -187,9 +187,10 @@ function getAliases(): Record<string, string> {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
-let extensionCacheCwd: string | undefined;
+const MAX_EXTENSION_CACHE_CWDS = 64;
 let extensionCacheGeneration = 0;
-const extensionCache = new Map<string, ExtensionFactory>();
+const extensionCacheByCwd = new Map<string, Map<string, ExtensionFactory>>();
+const inFlightExtensionLoads = new Map<string, Promise<ExtensionFactory | undefined>>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -197,18 +198,33 @@ interface ExtensionCacheToken {
 }
 
 export function clearExtensionCache(): void {
-	extensionCache.clear();
-	extensionCacheCwd = undefined;
+	extensionCacheByCwd.clear();
+	inFlightExtensionLoads.clear();
+	packageMessagesDeclCache.clear();
 	extensionCacheGeneration++;
+	cachedJitiKey = undefined;
+	cachedJitiInstance = undefined;
 }
 
 function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
 	const resolvedCwd = resolvePath(cwd);
-	if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
-		clearExtensionCache();
-	}
-	extensionCacheCwd = resolvedCwd;
 	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
+}
+
+function getExtensionCacheForCwd(cwd: string): Map<string, ExtensionFactory> {
+	let map = extensionCacheByCwd.get(cwd);
+	if (map) {
+		extensionCacheByCwd.delete(cwd);
+		extensionCacheByCwd.set(cwd, map);
+		return map;
+	}
+	map = new Map();
+	if (extensionCacheByCwd.size >= MAX_EXTENSION_CACHE_CWDS) {
+		const oldest = extensionCacheByCwd.keys().next().value;
+		if (oldest !== undefined) extensionCacheByCwd.delete(oldest);
+	}
+	extensionCacheByCwd.set(cwd, map);
+	return map;
 }
 
 /**
@@ -228,6 +244,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 	};
 
 	const runtime: ExtensionRuntime = {
+		handlersVersion: 0,
 		sendMessage: notInitialized,
 		sendUserMessage: notInitialized,
 		appendEntry: notInitialized,
@@ -340,10 +357,11 @@ function createExtensionAPI(
 		// Registration methods - write to extension
 		on(event: string, handler: HandlerFn): () => void {
 			assertActive();
-			const registeredHandler: HandlerFn = (...args) => handler(...args);
+			const registeredHandler: HandlerFn = (ev, ctx) => handler(ev, ctx);
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);
+			runtime.handlersVersion++;
 
 			return () => {
 				const handlers = extension.handlers.get(event);
@@ -352,6 +370,7 @@ function createExtensionAPI(
 				if (handlerIndex === -1) return;
 				handlers.splice(handlerIndex, 1);
 				if (handlers.length === 0) extension.handlers.delete(event);
+				runtime.handlersVersion++;
 			};
 		},
 
@@ -694,11 +713,7 @@ function createExtensionAPI(
 }
 
 function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cacheToken is ExtensionCacheToken {
-	return (
-		cacheToken !== undefined &&
-		extensionCacheCwd === cacheToken.cwd &&
-		extensionCacheGeneration === cacheToken.generation
-	);
+	return cacheToken !== undefined && extensionCacheGeneration === cacheToken.generation;
 }
 
 /**
@@ -728,34 +743,60 @@ function enableExtensionBytecodeCache(): void {
 	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
 }
 
+let cachedJitiKey: string | undefined;
+let cachedJitiInstance: ReturnType<Awaited<ReturnType<typeof getCreateJiti>>> | undefined;
+
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
-		const cachedFactory = extensionCache.get(extensionPath);
+		const cachedFactory = extensionCacheByCwd.get(cacheToken.cwd)?.get(extensionPath);
 		if (cachedFactory) {
 			return cachedFactory;
 		}
+		const inFlightKey = `${cacheToken.generation}\u0000${cacheToken.cwd}\u0000${extensionPath}`;
+		const existing = inFlightExtensionLoads.get(inFlightKey);
+		if (existing) {
+			return existing;
+		}
+		const pending = loadExtensionModuleUncached(extensionPath, cacheToken).finally(() => {
+			if (inFlightExtensionLoads.get(inFlightKey) === pending) {
+				inFlightExtensionLoads.delete(inFlightKey);
+			}
+		});
+		inFlightExtensionLoads.set(inFlightKey, pending);
+		return pending;
 	}
+	return loadExtensionModuleUncached(extensionPath, cacheToken);
+}
 
+async function loadExtensionModuleUncached(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	enableExtensionBytecodeCache();
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 	// Node builds use dist aliases and do not need the bundled virtual modules.
-	const resolutionOptions = usesEmbeddedModules
-		? { virtualModules: await getVirtualModules(), tryNative: false }
-		: isTypeScriptSourceRuntime
-			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
-			: { alias: getAliases() };
+	const transformCache = extensionTransformCache();
+	const jitiKey = transformCache.fsCache ?? "";
 	if (isBunBinary) {
 		// Pi-Bolt (#331): what jiti hands to the runtime as it is (an ES module imported, a CommonJS module required), in
 		// node_modules or not, gets Pi's own packages, not a copy installed beside the extension (compiled-modules.ts).
-		provideModulesToFiles(PI_PACKAGE_NAMES, getVirtualModules, await getVirtualModules());
+		const providedNames = PIBOLT && !PIBOLT.jit ? [...PI_PACKAGE_NAMES, ...JIT_ONLY_PACKAGES] : PI_PACKAGE_NAMES;
+		provideModulesToFiles(providedNames, getVirtualModules, await getVirtualModules());
 	}
-	const jiti = createJitiImpl(import.meta.url, {
-		moduleCache: false,
-		...resolutionOptions,
-		...extensionTransformCache(),
-	});
+	let jiti = cachedJitiKey === jitiKey ? cachedJitiInstance : undefined;
+	if (!jiti) {
+		const resolutionOptions = usesEmbeddedModules
+			? { virtualModules: await getVirtualModules(), tryNative: false }
+			: isTypeScriptSourceRuntime
+				? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
+				: { alias: getAliases() };
+		jiti = createJitiImpl(import.meta.url, {
+			moduleCache: false,
+			...resolutionOptions,
+			...transformCache,
+		});
+		cachedJitiKey = jitiKey;
+		cachedJitiInstance = jiti;
+	}
 
 	const module = await jiti.import(canonicalizePath(extensionPath), { default: true });
 	const factory = module as ExtensionFactory;
@@ -763,7 +804,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		return undefined;
 	}
 	if (isCurrentCacheToken(cacheToken)) {
-		extensionCache.set(extensionPath, factory);
+		getExtensionCacheForCwd(cacheToken.cwd).set(extensionPath, factory);
 	}
 	return factory;
 }
@@ -861,19 +902,35 @@ async function initializeExtension(
  * The `pi.messages` declaration that covers an extension file: that of the nearest package.json at or above the file's
  * directory (the file's package, as Node.js finds it), with that package.json's path.
  */
+const packageMessagesDeclCache = new Map<
+	string,
+	{ packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined
+>();
+
 function packageMessagesDeclaration(
 	resolvedPath: string,
 ): { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined {
+	if (packageMessagesDeclCache.has(resolvedPath)) {
+		return packageMessagesDeclCache.get(resolvedPath);
+	}
 	let dir = path.dirname(resolvedPath);
+	let result: { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined;
 	for (;;) {
 		const packageJsonPath = path.join(dir, "package.json");
 		if (fs.existsSync(packageJsonPath)) {
-			return { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
+			result = { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
+			break;
 		}
 		const parent = path.dirname(dir);
-		if (parent === dir) return undefined;
+		if (parent === dir) break;
 		dir = parent;
 	}
+	if (packageMessagesDeclCache.size >= 256) {
+		const oldest = packageMessagesDeclCache.keys().next().value;
+		if (oldest !== undefined) packageMessagesDeclCache.delete(oldest);
+	}
+	packageMessagesDeclCache.set(resolvedPath, result);
+	return result;
 }
 
 async function loadExtension(

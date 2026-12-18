@@ -60,6 +60,15 @@ export function truncateToVisualLines(
 	return { visualLines: truncatedLines, skippedCount };
 }
 
+function isSimpleAsciiFitting(line: string, maxWidth: number): boolean {
+	if (line.length > maxWidth) return false;
+	for (let i = 0; i < line.length; i++) {
+		const c = line.charCodeAt(i);
+		if (c < 0x20 || c > 0x7e) return false;
+	}
+	return true;
+}
+
 /**
  * truncateToVisualLines(lines.map(styleLine).join("\n"), maxVisualLines, width, 0, "end") for lines without ANSI codes and
  * a style that closes what it opens on each line: only the last lines are styled and wrapped. The lines before them are
@@ -78,8 +87,9 @@ export function truncateStyledLinesToVisualEnd(
 	const contentWidth = Math.max(1, width);
 	// (Text replaces each tab with three spaces before wrapping.)
 	const visualCount = (line: string): number => {
-		const normalized = line.replace(/\t/g, "   ");
-		return normalized === "" || visibleWidth(normalized) <= contentWidth
+		if (line.length === 0 || isSimpleAsciiFitting(line, contentWidth)) return 1;
+		const normalized = line.includes("\t") ? line.replace(/\t/g, "   ") : line;
+		return visibleWidth(normalized) <= contentWidth
 			? 1
 			: wrapTextWithAnsi(styleLine(normalized), contentWidth).length;
 	};

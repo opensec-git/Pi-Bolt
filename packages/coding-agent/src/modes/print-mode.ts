@@ -12,7 +12,7 @@ import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "./diagnostics-stderr.ts";
-import { toJsonEvent } from "./json-event.ts";
+import { createJsonEventLineSerializer } from "./json-event.ts";
 import { exitOnUncaughtErrors } from "./uncaught-errors.ts";
 
 /**
@@ -97,8 +97,9 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		if (mode === "json") {
+			const serializeEventLine = createJsonEventLineSerializer();
 			unsubscribe = session.subscribe((event) => {
-				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
+				writeRawStdout(serializeEventLine(event));
 			});
 			unsubscribeBackpressure = session.agent.subscribe(() => waitForRawStdoutBackpressure());
 		}

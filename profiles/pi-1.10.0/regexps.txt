@@ -56,6 +56,7 @@
 /(?:TODO|FIXME|NOTE|BUG|OPTIMIZE|HACK|XXX):|
 /(?:[^?!.,:;*_'"~()&]+|\\([^)]*\\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+
 /(?:\\b\\d+(?:_\\d+)*(\\.(?:\\d+(?:_\\d+)*))?|\\B\\.\\d+)(?:e[+-]?\\d+)?|
+/(?:^builtin:|[\\\\/]node_modules[\\\\/])(?:opensec-pi-fff|@ff-labs[\\\\/]pi-fff)(?:[\\\\/]|$)
 /(?:^|\\n) {0,3}(?:\\$\\$|\\\\\\[)
 /(?:m|qr)(!|\\/|\\||\\?|'|"|#)(?:\\\\.|[^\\\\\\/])*?\\1[dualxmsipngr]{0,12}|
 /(?:m|qr)\\((?:\\\\.|[^\\\\\\/])*?\\)[dualxmsipngr]{0,12}|
@@ -423,11 +424,11 @@
 /[${=;\\n,]
 /[%-]
 /[%=-]
-/[&<>"']
 /['"]
 /[(.]
 /[(]
 /[(]|$|
+/[*?[\\\\]
 /[+-]
 /[,:]
 /[-+*/=%^~]
@@ -484,8 +485,9 @@
 /[A-Za-z]
 /[A-Za-z_]\\w*(::\\w+)*(\\?|!)?|
 /[Tt \\t]
+/[[\\\\(]
 /[\\*&\\s]
-/[\\\\/+*?()|[\\]{}^$\\x00-\\x1f\\x7f\\uD800-\\uDFFF]
+/[\\0\\n\\uFFFD\\uD800-\\uDFFF]
 /[\\d']
 /[\\d_]
 /[\\n\\r\\u2028\\u2029]
@@ -506,7 +508,6 @@
 /[\\u0100-\\u02FF\\u0370-\\u167F\\u1681-\\u180D\\u180F-\\u1DBF]
 /[\\u0300-\\u036F\\u1DC0-\\u1DFF\\u20D0-\\u20FF\\uFE20-\\uFE2F]
 /[\\u0300-\\u036F]
-/[\\u0e33\\u0eb3]
 /[\\u1DC0-\\u1DFF]
 /[\\u1E00-\\u1FFF]
 /[\\u200B-\\u200D\\u202A-\\u202E\\u203F-\\u2040\\u2054\\u2060-\\u206F]
@@ -557,9 +558,12 @@
 /[^\\n]
 /[^\\s"'=<>`]
 /[^\\s,{}[\\]]
+/[^\\u0000-\\u00ff]
 /[^\\w\\s\\*&:<>.]
+/[^\\x00-\\x7f]
 /[^\\x20-\\x7e]
 /[^a-zA-Z0-9 ,.!?:;-]
+/[^a-zA-Z0-9 ,.!?; -]
 /[_a-zA-Z]
 /[_a-z][\\w']*|
 /[a-f0-9]
@@ -626,6 +630,7 @@
 /\\$[a-zA-Z_]\\w*|
 /\\$\\([a-zA-Z_]\\w*\\)|
 /\\$\\{|
+/\\(\\?<[^=!]
 /\\(|
 /\\)([^()\\\\ ]{0,16})"|
 /\\)|
@@ -662,7 +667,6 @@
 /\\\\[\\s\\S]|
 /\\\\[\\t ]*(?:[\\r\\n]|\\r\\n)|
 /\\\\\\(|
-/\\\\microsoft\\\\windowsapps\\\\bash\\.exe$
 /\\\\u\\{[0-9a-fA-F]{1,8}\\}|
 /\\]+|
 /\\]=*\\]|
@@ -786,7 +790,6 @@
 /\\sclass\\s*=\\s*(?:"([^"]*)"|'([^']*)')
 /\\w$
 /\\w[\\w :\\/.-]*:(?=[ \u0009]|$)|
-/\\x1b\\[([\\d;]*)m
 /\\{|
 /\\|\\d+$
 /\\||
@@ -842,7 +845,7 @@
 /^((?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\\/\\/|www\\.)(?:[a-zA-Z0-9\\-]+\\.?)+[^\\s<]*|^[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![-_])
 /^(?! {0,3}(?:[*+-]|\\d{1,9}[.)]) |(?: {4}| {0,3}\\t)| {0,3}(?:`{3,}|~{3,})| {0,3}>| {0,3}#{1,6}(?:\\s|$)| {0,3}<[^\\n>]+>\\n| {0,3}\\|?(?:[:\\- ]*\\|)+[\\:\\- ]*\\n)((?:.|\\n(?!\\s*?\\n| {0,3}(?:[*+-]|\\d{1,9}[.)]) |(?: {4}| {0,3}\\t)| {0,3}(?:`{3,}|~{3,})| {0,3}>| {0,3}#{1,6}(?:\\s|$)| {0,3}<[^\\n>]+>\\n| {0,3}\\|?(?:[:\\- ]*\\|)+[\\:\\- ]*\\n))+?)\\n {0,3}(=+|-+) *(?:\\n+|$)
 /^(?:[ \\t]*(?:\\n|$))+
-/^(?:\\/\\$bunfs\\/|[A-Za-z]:[\\\\/]~BUN[\\\\/])
+/^(?:\\.\\/)+(?=.)
 /^(?:\\\\.|\\[(?:\\\\.|[^\\]\\\\])*\\]|[^\\\\[\\]()|*+?{}^$]|\\(\\?!\\[\\\\s\\\\S\\]\\)|\\(\\?!\\))$
 /^(?:\\x1b\\[\\?997;(1|2)n)+$
 /^(?:\\x1b\\]133;[ABC](?:\\x07|\\x1b\\\\))+
@@ -879,13 +882,10 @@
 /^[/\\\\]
 /^[=-]*$|
 /^[A-Z_][A-Z0-9_]*(?:[^A-Za-z0-9_\\s])?$
-/^[\\x00-\\x7f]*$
 /^[^\\n]+
 /^[_a-z][\\w']*|
 /^[a-zA-Z_]\\w*\\s*(?=[:+?]?=)|
-/^[a-z]:\\\\windows\\\\(?:system32|sysnative)\\\\bash\\.exe$
 /^\\$\\s
-/^\\.\\/
 /^\\[[ xX]\\] +
 /^\\[[ xX]\\] +\\S
 /^\\\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4}))
@@ -914,9 +914,6 @@
 /^\\{(\\d+)(,(\\d*))?\\}
 /^__DATA__$|
 /^__END__|
-/^file:\\/\\/
-/^mcp__(.+?)__(.+)$
-/^v0\\.6\\.[0-2]|^v0\\.5\\.
 /^v?(\\d+)\\.(\\d+)\\.(\\d+)
 /^|
 /__halt_compiler.+?;|
@@ -953,12 +950,12 @@ g/"
 g/&
 g/'
 g/(?:\\u001B\\][\\s\\S]*?(?:\\u0007|\\u001B\\u005C|\\u009C))|(?:(?:\\u001B\\[|\\u009B)[<=>]|[\\u001B\\u009B][[\\]()#;?]*)(?:\\d{1,4}(?:[;:]\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]
+g/(?<!\\\\)((?:\\\\\\\\)*)\\\\[xu]\\{([0-9A-Fa-f]{1,6})\\}
 g/(^|[^\\[])\\^
 g/<
 g/<!--[\\s\\S]*?(?:-->|$)
 g/>
 g/[ \\t]+
-g/[.*+?^${}()|[\\]\\\\]
 g/[/\\\\:]
 g/[A-Z]
 g/[\\0-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]
@@ -969,9 +966,10 @@ g/[\\u0080-\\uffff]
 g/[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]
 g/[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F\\uFFF9-\\uFFFB]
 g/[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]|\\r(?!\\n)
-g/[^\\x20-\\x7e]
+g/[^\\x00-\\x7f]
 g/[a-z]
 g/\\$|\\\\[([]
+g/\\(\\?P<
 g/\\[(?:[^\\[\\]`]|(?<a>`+)[^`]+\\k<a>(?!`))*?\\]\\((?:\\\\[\\s\\S]|[^\\\\\\(\\)]|\\((?:\\\\[\\s\\S]|[^\\\\\\(\\)])*\\))*\\)|(?<!`)()(?<b>`+)[^`]+\\k<b>(?!`)|<(?! )[^<>]*?>
 g/\\\\
 g/\\\\([\\[\\]])
@@ -1001,7 +999,6 @@ g/punct
 g/punctSpace
 g/table
 g/tag
-gi/ (AM|PM)\\.
 gim/("")|(")
 gim/(")|(')|([^\\s"'=<>`]+)|(\\B|\\b)
 gim/(#([a-fA-F0-9]{6}|[a-fA-F0-9]{3}))|(!important)|(\\b\\d+(\\.\\d+)?(%|em|ex|ch|rem|vw|vh|vmin|vmax|cm|mm|in|pt|pc|px|deg|grad|rad|turn|s|ms|Hz|kHz|dpi|dpcm|dppx)?)|(')|(")|((url|data-uri)\\()|([\\w-]+(?=\\())|([;}])
@@ -1158,7 +1155,6 @@ gm/(@[\u00c0-\u02b8a-zA-Z_$][\u00c0-\u02b8a-zA-Z_$0-9]*)|(')|(")|((\\b([0-9](_*[
 gm/(@\\w+)|(\\B|\\b)
 gm/([A-Za-z$_][0-9A-Za-z$_]*(?=\\s*:))|(\\B|\\b)
 gm/([A-Za-z$_][0-9A-Za-z$_]*)|(\\(\\))|(\\()|(\\{)
-gm/([A-Za-z$_][0-9A-Za-z$_]*)|(\\b(?=constructor))|(\\()|([{;])
 gm/([A-Za-z$_][\\u00C0-\\u02B80-9A-Za-z$_]*)|(\\.(?=(\\bProtocol\\b|\\bType\\b|\\binit\\b|\\bself\\b)))|(\\.(associatedtype|async|await|as\\?|as!|as|break|case|catch|class|continue|convenience|default|defer|deinit|didSet|do|dynamic|else|enum|extension|fallthrough|fileprivate\\(set\\)|fileprivate|final|for|func|get|guard|if|import|indirect|infix|init\\?|init!|inout|internal\\(set\\)|internal|in|is|lazy|let|mutating|nonmutating|open\\(set\\)|open|operator|optional|override|postfix|precedencegroup|prefix|private\\(set\\)|private|protocol|public\\(set\\)|public|repeat|required|rethrows|return|set|some|static|struct|subscript|super|switch|throws|throw|try\\?|try!|try|typealias|unowned\\(safe\\)|unowned\\(unsafe\\)|unowned|var|weak|where|while|willSet))|((\\bas\\?\\B|\\bas!\\B|\\bfileprivate\\(set\\)\\B|\\binit\\?\\B|\\binit!\\B|\\binternal\\(set\\)\\B|\\bopen\\(set\\)\\B|\\bprivate\\(set\\)\\B|\\bpublic\\(set\\)\\B|\\btry\\?\\B|\\btry!\\B|\\bunowned\\(safe\\)\\B|\\bunowned\\(unsafe\\)\\B|\\bAny\\b|\\bSelf\\b|\\binit\\b|\\bself\\b))|(\\{)
 gm/([A-Za-z_]\\w*(::\\w+)*(\\?|!)?)|(<\\s*)|(#)|(^=begin)|(^__END__)|($|;)|(=)
 gm/([^0-9\\n\\t "'(),.`{}\\[\\]:;][^\\n\\t "'(),.`{}\\[\\]:;]+|[^0-9\\n\\t "'(),.`{}\\[\\]:;=])|([:={\\[(\\n;])
@@ -1334,7 +1330,6 @@ i/^ {0,1}<(?:[a-z].*>|!--)
 i/^ {0,2}<(?:[a-z].*>|!--)
 i/^ {0,3}(?:<(script|pre|style|textarea)[\\s>][\\s\\S]*?(?:</\\1>[^\\n]*\\n*|$)|<!--(?:-?>|[\\s\\S]*?(?:-->|$))[^\\n]*(\\n+|$)|<\\?[\\s\\S]*?(?:\\?>[^\\n]*\\n*|$)|<![A-Z][\\s\\S]*?(?:>[^\\n]*\\n*|$)|<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>[^\\n]*\\n*|$)|</?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?: +|\\n|/?>)[\\s\\S]*?(?:(?:\\n[ \u0009]*)+\\n|$)|<(?!script|pre|style|textarea)([a-z][\\w-]*)(?: +[a-zA-Z:_][\\w.:-]*(?: *= *"[^"\\n]*"| *= *'[^'\\n]*'| *= *[^\\s"'=<>`]+)?)*? */?>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ \u0009]*)+\\n|$)|</(?!script|pre|style|textarea)[a-z][\\w-]*\\s*>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ \u0009]*)+\\n|$))
 i/^ {0,3}<(?:[a-z].*>|!--)
-i/^#([\\da-f]{3}|[\\da-f]{6})$
 i/^<(pre|code|kbd|script)(\\s|>)
 i/^<\\/(pre|code|kbd|script)(\\s|>)
 i/^<a 
@@ -1376,6 +1371,7 @@ im/\\s*\\{|$
 im/\\{
 im/\\}
 im/^"@
+im/^\\s*excludesfile\\s*=\\s*(.+?)\\s*$
 imy/(?![\\s\\S])|[\\|>](?:(?:[1-9]?[+-]){0,0}(?:[1-9]{0,0}(?![\\s\\S])|[1-9]?(?![\\s\\S]))|([1-9]?[+-])?(?:[ ]*(?![\\s\\S])|[ ]*(?:(?![\\s\\S])|\\n(?:(?: *(?![\\s\\S]))|( +)(?:(?![\\s\\S])|[^ ](?:[^\\n]*(?![\\s\\S])|[^\\n]*(?:(?![\\s\\S])|\\n(?:(?: [^\\n]*\\n)*[^\\n]*(?![\\s\\S])))))))))
 iu/^(?:tools|hooks|commands|keybindings\\.json)$
 iu/^https?:\\/\\/
@@ -1403,6 +1399,7 @@ m/:
 m/;
 m/=cut
 m/>
+m/[(]|$
 m/[:={\\[(\\n;]
 m/[:={\\[\\n;]
 m/[:\\{(]|$
@@ -1452,9 +1449,7 @@ u/[\\p{L}\\p{N}]
 u/[\\p{Script_Extensions=Han}\\p{Script_Extensions=Hiragana}\\p{Script_Extensions=Katakana}\\p{Script_Extensions=Hangul}\\p{Script_Extensions=Bopomofo}]
 u/[\\u1100-\\u11ff\\u20a9\\u2329-\\u232a\\u2630-\\u2637\\u268a-\\u268f\\u2e80-\\u2e99\\u2e9b-\\u2ef3\\u2f00-\\u2fd5\\u2ff0-\\u303e\\u3041-\\u3096\\u3099-\\u30ff\\u3105-\\u312f\\u3131-\\u318e\\u3190-\\u31e5\\u31ef-\\u321e\\u3220-\\u3247\\u3250-\\ua48c\\ua490-\\ua4c6\\ua960-\\ua97c\\uac00-\\ud7a3\\ud7b0-\\ud7c6\\ud7cb-\\ud7fb\\uf900-\\ufaff\\ufe10-\\ufe19\\ufe30-\\ufe52\\ufe54-\\ufe66\\ufe68-\\ufe6b\\uff01-\\uffbe\\uffc2-\\uffc7\\uffca-\\uffcf\\uffd2-\\uffd7\\uffda-\\uffdc\\uffe0-\\uffe6\\uffe8-\\uffee\\u{16fe0}-\\u{16fe4}\\u{16ff0}-\\u{16ff6}\\u{17000}-\\u{18cda}\\u{18cff}-\\u{18d20}\\u{18d80}-\\u{18df2}\\u{18e00}-\\u{19191}\\u{191a0}-\\u{191d2}\\u{1aff0}-\\u{1aff3}\\u{1aff5}-\\u{1affb}\\u{1affd}-\\u{1affe}\\u{1b000}-\\u{1b128}\\u{1b132}\\u{1b150}-\\u{1b152}\\u{1b155}\\u{1b164}-\\u{1b168}\\u{1b170}-\\u{1b2fb}\\u{1d300}-\\u{1d356}\\u{1d360}-\\u{1d376}\\u{1f1ae}\\u{1f200}\\u{1f202}\\u{1f210}-\\u{1f219}\\u{1f21b}-\\u{1f22e}\\u{1f230}-\\u{1f231}\\u{1f237}\\u{1f23b}\\u{1f240}-\\u{1f248}\\u{1f260}-\\u{1f265}\\u{1f7da}\\u{20000}-\\u{3fffd}]
 u/[^\\p{L}\\p{N}]+
-u/\\/$
 u/\\/+$
-u/\\/v1$
 u/^((?![*_])[\\s\\p{P}\\p{S}\\u1100-\\u11ff\\u20a9\\u2329-\\u232a\\u2630-\\u2637\\u268a-\\u268f\\u2e80-\\u2e99\\u2e9b-\\u2ef3\\u2f00-\\u2fd5\\u2ff0-\\u303e\\u3041-\\u3096\\u3099-\\u30ff\\u3105-\\u312f\\u3131-\\u318e\\u3190-\\u31e5\\u31ef-\\u321e\\u3220-\\u3247\\u3250-\\ua48c\\ua490-\\ua4c6\\ua960-\\ua97c\\uac00-\\ud7a3\\ud7b0-\\ud7c6\\ud7cb-\\ud7fb\\uf900-\\ufaff\\ufe10-\\ufe19\\ufe30-\\ufe52\\ufe54-\\ufe66\\ufe68-\\ufe6b\\uff01-\\uffbe\\uffc2-\\uffc7\\uffca-\\uffcf\\uffd2-\\uffd7\\uffda-\\uffdc\\uffe0-\\uffe6\\uffe8-\\uffee\\u{16fe0}-\\u{16fe4}\\u{16ff0}-\\u{16ff6}\\u{17000}-\\u{18cda}\\u{18cff}-\\u{18d20}\\u{18d80}-\\u{18df2}\\u{18e00}-\\u{19191}\\u{191a0}-\\u{191d2}\\u{1aff0}-\\u{1aff3}\\u{1aff5}-\\u{1affb}\\u{1affd}-\\u{1affe}\\u{1b000}-\\u{1b128}\\u{1b132}\\u{1b150}-\\u{1b152}\\u{1b155}\\u{1b164}-\\u{1b168}\\u{1b170}-\\u{1b2fb}\\u{1d300}-\\u{1d356}\\u{1d360}-\\u{1d376}\\u{1f1ae}\\u{1f200}\\u{1f202}\\u{1f210}-\\u{1f219}\\u{1f21b}-\\u{1f22e}\\u{1f230}-\\u{1f231}\\u{1f237}\\u{1f23b}\\u{1f240}-\\u{1f248}\\u{1f260}-\\u{1f265}\\u{1f7da}\\u{20000}-\\u{3fffd}])
 u/^((?![*_])[\\s\\p{P}\\p{S}])
 u/^(?![\\u{1F1E6}-\\u{1F1FF}])\\p{Emoji_Presentation}$

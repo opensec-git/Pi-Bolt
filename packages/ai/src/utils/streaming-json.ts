@@ -103,9 +103,6 @@ const LITERALS: readonly [string, JsonValue][] = [
 	["null", null],
 ];
 
-const QUOTE = 0x22;
-const BACKSLASH = 0x5c;
-
 /** Incremental, tolerant JSON parser; see the module comment for its rules and costs. */
 export class StreamingJsonParser {
 	#root: JsonValue | undefined = undefined;
@@ -165,30 +162,50 @@ export class StreamingJsonParser {
 
 	/** Read string characters from `start` until the string ends or the text does; returns the next index. */
 	#readString(open: OpenString, text: string, start: number): number {
-		let runStart = start;
-		for (let index = start; index < text.length; index++) {
-			const code = text.charCodeAt(index);
+		let index = start;
+		let dirty = false;
+		const len = text.length;
+		let nextQuote = -2;
+		let nextSlash = -2;
+		while (index < len) {
 			if (open.escape !== "") {
 				if (this.#continueEscape(open, text[index]!)) {
-					runStart = index + 1;
+					dirty = true;
+					index++;
 					continue;
 				}
-				// Not part of the escape: read it as a normal string character below.
-				runStart = index;
+				dirty = true;
+				// Fall through to handle text[index] as a normal character.
 			}
-			if (code === QUOTE) {
-				if (index > runStart) this.#appendString(open, text.slice(runStart, index));
+			if (nextQuote !== -1 && nextQuote < index) nextQuote = text.indexOf('"', index);
+			if (nextSlash !== -1 && nextSlash < index) nextSlash = text.indexOf("\\", index);
+			if (nextQuote === -1 && nextSlash === -1) {
+				if (index < len) {
+					this.#appendStringDeferred(open, text.slice(index));
+					dirty = true;
+				}
+				if (dirty && open.target === "value") this.#place(open.slot, open.text);
+				return len;
+			}
+			if (nextQuote !== -1 && (nextSlash === -1 || nextQuote < nextSlash)) {
+				if (nextQuote > index) {
+					this.#appendStringDeferred(open, text.slice(index, nextQuote));
+					dirty = true;
+				}
+				if (dirty && open.target === "value") this.#place(open.slot, open.text);
 				this.#endString(open);
-				return index + 1;
+				return nextQuote + 1;
 			}
-			if (code === BACKSLASH) {
-				if (index > runStart) this.#appendString(open, text.slice(runStart, index));
-				open.escape = "\\";
-				runStart = index + 1;
+			// nextSlash !== -1 and (nextQuote === -1 || nextSlash < nextQuote)
+			if (nextSlash > index) {
+				this.#appendStringDeferred(open, text.slice(index, nextSlash));
+				dirty = true;
 			}
+			open.escape = "\\";
+			index = nextSlash + 1;
 		}
-		if (text.length > runStart) this.#appendString(open, text.slice(runStart));
-		return text.length;
+		if (dirty && open.target === "value") this.#place(open.slot, open.text);
+		return len;
 	}
 
 	/** Read number or literal characters from `start` up to the next delimiter; returns the delimiter's index. */
@@ -317,12 +334,9 @@ export class StreamingJsonParser {
 		return false;
 	}
 
-	#appendString(open: OpenString, text: string): void {
+	#appendStringDeferred(open: OpenString, text: string): void {
 		open.text += text;
-		if (open.target !== "value") return;
-		this.#place(open.slot, open.text);
-		if (open.path === undefined) return;
-		// Extend this string's newest change while nothing came after it; otherwise report an append.
+		if (open.target !== "value" || open.path === undefined) return;
 		const change = open.change;
 		if (change !== undefined && this.#changes.at(-1) === change) {
 			if (change.kind === "set") change.value = (change.value as string) + text;
@@ -330,6 +344,12 @@ export class StreamingJsonParser {
 			return;
 		}
 		open.change = this.#report({ kind: "append", path: open.path, text });
+	}
+
+	#appendString(open: OpenString, text: string): void {
+		this.#appendStringDeferred(open, text);
+		if (open.target !== "value") return;
+		this.#place(open.slot, open.text);
 	}
 
 	#endString(open: OpenString): void {
@@ -531,6 +551,9 @@ export class ToolCallArgumentsStream {
 	}
 
 	#replaceText(text: string): string | undefined {
+		if ((this.#pending === "" && text === this.#parsedText) || (this.#parsedText === "" && text === this.#pending)) {
+			return "";
+		}
 		const previous = this.text;
 		if (text.startsWith(previous)) {
 			const delta = text.slice(previous.length);

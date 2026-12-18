@@ -10,10 +10,10 @@ import { Text } from "@earendil-works/pi-tui";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import type { FindToolDetails } from "../find.ts";
-import { getTextOutput, invalidArgText, shortenPath, str } from "../render-utils.ts";
+import { getTrimmedTextPreviewParts, invalidArgText, shortenPath, str } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
 import { declarePlainRenderers } from "./highlighting.ts";
-import { formatTextPreview } from "./text-preview.ts";
+import { formatTextPreviewParts } from "./text-preview.ts";
 
 function formatFindCall(args: { pattern: string; path?: string; limit?: number } | undefined, theme: Theme): string {
 	const pattern = str(args?.pattern);
@@ -40,8 +40,12 @@ function formatFindResult(
 	theme: Theme,
 	showImages: boolean,
 ): string {
-	const output = getTextOutput(result, showImages).trim();
-	let text = output ? `\n${formatTextPreview(output, theme, options.expanded ? undefined : 20)}` : "";
+	const { visibleText, hiddenLines } = getTrimmedTextPreviewParts(
+		result,
+		showImages,
+		options.expanded ? undefined : 20,
+	);
+	let text = visibleText ? `\n${formatTextPreviewParts(visibleText, hiddenLines, theme)}` : "";
 
 	const resultLimit = result.details?.resultLimitReached;
 	const truncation = result.details?.truncation;

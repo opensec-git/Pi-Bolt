@@ -292,6 +292,8 @@ export async function emitSessionShutdownEvent(
 
 type ExtensionHandler = Extension["handlers"] extends Map<string, Array<infer Handler>> ? Handler : never;
 
+const EMPTY_HANDLER_SNAPSHOT: Array<{ ext: Extension; handlers: ExtensionHandler[] }> = [];
+
 /**
  * The handlers of `event` per extension, copied so that handlers registered or removed during the dispatch do not change
  * it. Extensions without a handler are left out: they would contribute nothing, and an entry for each of them cost more
@@ -301,12 +303,18 @@ function snapshotEventHandlers(
 	extensions: Extension[],
 	event: ExtensionEvent["type"],
 ): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
-	const snapshot: Array<{ ext: Extension; handlers: ExtensionHandler[] }> = [];
-	for (const ext of extensions) {
-		const handlers = ext.handlers.get(event);
-		if (handlers !== undefined && handlers.length > 0) snapshot.push({ ext, handlers: handlers.slice() });
+	let snapshot: Array<{ ext: Extension; handlers: ExtensionHandler[] }> | null = null;
+	for (let i = 0; i < extensions.length; i++) {
+		const ext = extensions[i]!;
+		const map = ext.handlers;
+		if (map.size === 0) continue;
+		const handlers = map.get(event);
+		if (handlers !== undefined && handlers.length > 0) {
+			snapshot ??= [];
+			snapshot.push({ ext, handlers: handlers.slice() });
+		}
 	}
-	return snapshot;
+	return snapshot ?? EMPTY_HANDLER_SNAPSHOT;
 }
 
 /** Whether `PI_CHECK_MESSAGES=1` checks the extension: it declares messages read-only and is not built in. */
@@ -847,7 +855,7 @@ export class ExtensionRunner {
 
 	/** A context with every value read now: it keeps working after the runner goes stale (a page's cleanup). */
 	private cleanupContext(): ExtensionContext {
-		const live = this.createContext() as unknown as Record<string, unknown>;
+		const live = this.getSharedContext() as unknown as Record<string, unknown>;
 		const values: Record<string, unknown> = {};
 		for (const name of Object.keys(Object.getOwnPropertyDescriptors(live))) {
 			try {
@@ -912,20 +920,58 @@ export class ExtensionRunner {
 		return true;
 	}
 
+	private handlerIndexVersion = -1;
+	private handlerIndex = new Map<string, Array<{ ext: Extension; handlers: ExtensionHandler[] }>>();
+	private providerStreamEventCachedVersion = -1;
+	private providerStreamEventHasHandlers = false;
+
+	/** Fast boolean check for the per-SSE-chunk `provider_stream_event` hot path. */
+	hasProviderStreamEventHandlers(): boolean {
+		const version = this.runtime.handlersVersion;
+		if (this.providerStreamEventCachedVersion !== version) {
+			this.providerStreamEventHasHandlers = this.getCachedHandlers("provider_stream_event").length > 0;
+			this.providerStreamEventCachedVersion = version;
+		}
+		return this.providerStreamEventHasHandlers;
+	}
+
+	private getCachedHandlers(event: string): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
+		const version = this.runtime.handlersVersion;
+		if (this.handlerIndexVersion !== version) {
+			this.handlerIndex.clear();
+			this.handlerIndexVersion = version;
+		}
+		let cached = this.handlerIndex.get(event);
+		if (cached === undefined) {
+			cached = snapshotEventHandlers(this.extensions, event as ExtensionEvent["type"]);
+			this.handlerIndex.set(event, cached);
+		}
+		return cached;
+	}
+
 	/**
 	 * The handlers of `event` per extension (snapshotEventHandlers). With `PI_CHECK_MESSAGES=1`, the handlers of extensions
 	 * that declare messages read-only are checked.
 	 */
 	private handlersOf(event: ExtensionEvent["type"]): Array<{ ext: Extension; handlers: ExtensionHandler[] }> {
-		const snapshot = snapshotEventHandlers(this.extensions, event);
+		const snapshot = this.getCachedHandlers(event);
 		const check = this.runtime.messageCheck;
 		if (check === undefined) return snapshot;
-		for (const entry of snapshot) {
-			if (!isCheckedExtension(entry.ext)) continue;
+		if (snapshot.length === 0) return snapshot;
+		const checked: Array<{ ext: Extension; handlers: ExtensionHandler[] }> = new Array(snapshot.length);
+		for (let i = 0; i < snapshot.length; i++) {
+			const entry = snapshot[i]!;
+			if (!isCheckedExtension(entry.ext)) {
+				checked[i] = entry;
+				continue;
+			}
 			const ext = entry.ext;
-			entry.handlers = entry.handlers.map((handler) => this.checkedHandler(check, ext, event, handler));
+			checked[i] = {
+				ext,
+				handlers: entry.handlers.map((handler) => this.checkedHandler(check, ext, event, handler)),
+			};
 		}
-		return snapshot;
+		return checked;
 	}
 
 	/** `handler` with the tracked messages compared before it runs and after it returns or settles. */
@@ -1092,6 +1138,14 @@ export class ExtensionRunner {
 			this.runtime.invalidate(message);
 			// The session's views go with it; the next runner starts without any.
 			this.views?.dispose();
+			this.sharedContext = undefined;
+			this.sharedContextDescriptors = undefined;
+			this.handlerIndex.clear();
+			this.handlerIndexVersion = -1;
+			this.uiContext = noOpUIContext;
+			if (this.openPages.size === 0 && this.pageQueues.size === 0) {
+				this.errorListeners.clear();
+			}
 		}
 	}
 
@@ -1133,21 +1187,14 @@ export class ExtensionRunner {
 	}
 
 	hasHandlers(eventType: string): boolean {
-		for (const ext of this.extensions) {
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
-				return true;
-			}
-		}
-		return false;
+		return this.getCachedHandlers(eventType).length > 0;
 	}
 
 	/** Whether an extension other than those loaded from `extensionPaths` handles `eventType`. */
 	hasHandlersOutside(eventType: string, extensionPaths: ReadonlySet<string>): boolean {
-		for (const ext of this.extensions) {
-			if (extensionPaths.has(ext.path)) continue;
-			const handlers = ext.handlers.get(eventType);
-			if (handlers && handlers.length > 0) {
+		const cached = this.getCachedHandlers(eventType);
+		for (let i = 0; i < cached.length; i++) {
+			if (!extensionPaths.has(cached[i]!.ext.path)) {
 				return true;
 			}
 		}
@@ -1166,20 +1213,34 @@ export class ExtensionRunner {
 
 	/** Markdown transformers in extension load order; each one leaves Markdown of unregistered surfaces unchanged. */
 	getMarkdownTransformers(): MarkdownTransformer[] {
-		return this.extensions.flatMap((ext): MarkdownTransformer[] => {
-			if (!ext.markdownTransformer) return [];
-			const { transformer, messageTypes } = ext.markdownTransformer;
-			return [
-				(markdown, context) => (messageTypes.has(context.messageType) ? transformer(markdown, context) : markdown),
-			];
-		});
+		let result: MarkdownTransformer[] | undefined;
+		for (let i = 0; i < this.extensions.length; i++) {
+			const mt = this.extensions[i]!.markdownTransformer;
+			if (!mt) continue;
+			const { transformer, messageTypes } = mt;
+			result ??= [];
+			result.push((markdown, context) =>
+				messageTypes.has(context.messageType) ? transformer(markdown, context) : markdown,
+			);
+		}
+		return result ?? [];
 	}
 
 	/** Renderers of calls to `toolName`: extension resolvers in load order, then `base`. */
 	resolveToolRenderers(toolName: string, base: () => ToolRenderers | undefined): ToolRenderers | undefined {
-		const resolvers = this.extensions.flatMap((ext) => ext.toolRenderers ?? []);
+		let resolvers:
+			| Array<(toolName: string, next: () => ToolRenderers | undefined) => ToolRenderers | undefined>
+			| undefined;
+		for (let i = 0; i < this.extensions.length; i++) {
+			const extResolvers = this.extensions[i]!.toolRenderers;
+			if (!extResolvers || extResolvers.length === 0) continue;
+			resolvers ??= [];
+			for (let j = 0; j < extResolvers.length; j++) resolvers.push(extResolvers[j]!);
+		}
+		if (!resolvers) return base();
+		const list = resolvers;
 		const resolve = (index: number): ToolRenderers | undefined =>
-			index < resolvers.length ? resolvers[index](toolName, () => resolve(index + 1)) : base();
+			index < list.length ? list[index]!(toolName, () => resolve(index + 1)) : base();
 		return resolve(0);
 	}
 
@@ -1259,15 +1320,24 @@ export class ExtensionRunner {
 		return this.runtime.getActiveTools();
 	}
 
+	private sharedContext: ExtensionContext | undefined;
+	private sharedContextDescriptors: PropertyDescriptorMap | undefined;
+
+	private getSharedContextDescriptors(): PropertyDescriptorMap {
+		if (this.sharedContextDescriptors === undefined) {
+			this.sharedContextDescriptors = Object.getOwnPropertyDescriptors(this.getSharedContext());
+		}
+		return this.sharedContextDescriptors;
+	}
+
 	/**
-	 * Create an ExtensionContext for use in event handlers and tool execution.
-	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
+	 * Reusable ExtensionContext for internal event dispatch. Every property resolves live via `runner`,
+	 * avoiding 19 closure allocations per emitted event.
 	 */
-	createContext(): ExtensionContext {
+	private getSharedContext(): ExtensionContext {
+		if (this.sharedContext !== undefined) return this.sharedContext;
 		const runner = this;
-		const getModel = this.getModel;
-		const getScopedModels = this.getScopedModels;
-		return {
+		this.sharedContext = {
 			get ui() {
 				runner.assertActive();
 				return runner.uiContext;
@@ -1294,11 +1364,11 @@ export class ExtensionRunner {
 			},
 			get model() {
 				runner.assertActive();
-				return getModel();
+				return runner.getModel();
 			},
 			get scopedModels() {
 				runner.assertActive();
-				return getScopedModels();
+				return runner.getScopedModels();
 			},
 			get thinkingLevel() {
 				runner.assertActive();
@@ -1341,6 +1411,15 @@ export class ExtensionRunner {
 				return runner.getSystemPromptFn();
 			},
 		};
+		return this.sharedContext;
+	}
+
+	/**
+	 * Create an ExtensionContext for use in event handlers and tool execution.
+	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
+	 */
+	createContext(): ExtensionContext {
+		return Object.defineProperties({}, this.getSharedContextDescriptors()) as ExtensionContext;
 	}
 
 	/**
@@ -1349,13 +1428,16 @@ export class ExtensionRunner {
 	 */
 	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
 		const runner = this;
-		// createContext() returns a fresh object, so adding properties does not affect other contexts.
+		// createContext() returns a fresh object with own enumerable properties, so adding properties
+		// does not affect other contexts and detached `{ executeTool } = ctx` keeps working.
 		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
 			tools: {
 				get() {
 					runner.assertActive();
 					return runner.getCallableToolsFn();
 				},
+				enumerable: false,
+				configurable: true,
 			},
 			executeTool: {
 				value: async (name: string, args: unknown, options: ExecuteToolOptions = {}) => {
@@ -1372,18 +1454,17 @@ export class ExtensionRunner {
 					}
 					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: options.signal ?? signal });
 				},
+				enumerable: false,
+				configurable: true,
+				writable: true,
 			},
 		});
 	}
 
 	createCommandContext(): ExtensionCommandContext {
-		// Use property descriptors instead of object spread so the guarded getters from
-		// createContext() stay lazy. A spread would eagerly read them once and freeze the
-		// old values into the returned object, bypassing stale-instance checks.
-		const context = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this.createContext()),
-		) as ExtensionCommandContext;
+		// Use property descriptors instead of object spread so the guarded getters stay lazy
+		// and remain own properties for callers such as createReplacedSessionContext().
+		const context = Object.defineProperties({}, this.getSharedContextDescriptors()) as ExtensionCommandContext;
 		context.getSystemPromptOptions = () => {
 			this.assertActive();
 			return this.getSystemPromptOptionsFn();
@@ -1419,13 +1500,14 @@ export class ExtensionRunner {
 		baseEvent: BoundaryBaseEvent,
 		buildContext: (entries: SessionBoundaryDraft[]) => BoundaryContextPreview | Promise<BoundaryContextPreview>,
 	): Promise<BoundaryDispatchResult> {
+		const snapshot = this.handlersOf(baseEvent.type);
 		const ctx = this.createContext();
 		let entries: SessionBoundaryDraft[] = [];
 		let shouldContinue = false;
 		let context = await buildContext(entries);
 		let valid = true;
 
-		for (const { ext, handlers } of this.handlersOf(baseEvent.type)) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				const event = {
 					...baseEvent,
@@ -1461,9 +1543,12 @@ export class ExtensionRunner {
 			}
 		}
 
-		return valid
-			? { entries, continue: shouldContinue, context, valid: true }
-			: { entries: [], continue: false, context, valid: false };
+		return {
+			entries: valid ? entries : [],
+			continue: valid ? shouldContinue : false,
+			context,
+			valid,
+		};
 	}
 
 	private isSessionBeforeEvent(event: RunnerEmitEvent): event is SessionBeforeEvent {
@@ -1477,11 +1562,12 @@ export class ExtensionRunner {
 
 	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
 		// Streaming emits an event per delta, and most have no handler: skip building the context and the snapshot.
-		if (!this.hasHandlers(event.type)) return undefined as RunnerEmitResult<TEvent>;
+		const snapshot = this.handlersOf(event.type);
+		if (snapshot.length === 0) return undefined as RunnerEmitResult<TEvent>;
 		const ctx = this.createContext();
 		let result: SessionBeforeEventResult | undefined;
 
-		for (const { ext, handlers } of this.handlersOf(event.type)) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const handlerResult = await handler(event, ctx);
@@ -1515,9 +1601,9 @@ export class ExtensionRunner {
 	 * run in the same order, with the same context and error reporting, as with `emit`.
 	 */
 	dispatch(event: Exclude<RunnerEmitEvent, SessionBeforeEvent>): Promise<void> | undefined {
-		if (!this.hasHandlers(event.type)) return undefined;
-		const ctx = this.createContext();
 		const snapshot = this.handlersOf(event.type);
+		if (snapshot.length === 0) return undefined;
+		const ctx = this.createContext();
 		for (let extensionIndex = 0; extensionIndex < snapshot.length; extensionIndex++) {
 			const { ext, handlers } = snapshot[extensionIndex];
 			for (let handlerIndex = 0; handlerIndex < handlers.length; handlerIndex++) {
@@ -1692,16 +1778,21 @@ export class ExtensionRunner {
 		};
 	}
 
-	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
+	emitToolCall(event: ToolCallEvent): ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined> {
+		const groups = this.getCachedHandlers("tool_call");
+		if (groups.length === 0) return undefined;
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
 
-		for (const { handlers } of this.handlersOf("tool_call")) {
-			for (const handler of handlers) {
-				const handlerResult = await handler(event, ctx);
-
-				if (handlerResult) {
-					result = handlerResult as ToolCallEventResult;
+		for (let gi = 0; gi < groups.length; gi++) {
+			const handlers = groups[gi]!.handlers;
+			for (let hi = 0; hi < handlers.length; hi++) {
+				const raw = handlers[hi]!(event, ctx);
+				if (raw !== undefined && typeof (raw as PromiseLike<unknown>)?.then === "function") {
+					return this.finishEmitToolCallAsync(raw as Promise<unknown>, groups, gi, hi + 1, event, ctx, result);
+				}
+				if (raw) {
+					result = raw as ToolCallEventResult;
 					if (result.block) {
 						return result;
 					}
@@ -1709,6 +1800,34 @@ export class ExtensionRunner {
 			}
 		}
 
+		return result;
+	}
+
+	private async finishEmitToolCallAsync(
+		pending: Promise<unknown>,
+		groups: readonly { ext: Extension; handlers: ((...args: any[]) => any)[] }[],
+		groupIndex: number,
+		handlerIndex: number,
+		event: ToolCallEvent,
+		ctx: ExtensionContext,
+		initialResult: ToolCallEventResult | undefined,
+	): Promise<ToolCallEventResult | undefined> {
+		let result = initialResult;
+		const first = await pending;
+		if (first) {
+			result = first as ToolCallEventResult;
+			if (result.block) return result;
+		}
+		for (let gi = groupIndex; gi < groups.length; gi++) {
+			const handlers = groups[gi]!.handlers;
+			for (let hi = gi === groupIndex ? handlerIndex : 0; hi < handlers.length; hi++) {
+				const handlerResult = await handlers[hi]!(event, ctx);
+				if (handlerResult) {
+					result = handlerResult as ToolCallEventResult;
+					if (result.block) return result;
+				}
+			}
+		}
 		return result;
 	}
 
@@ -1760,8 +1879,9 @@ export class ExtensionRunner {
 		}
 		if (!this.hasHandlers("context") && !this.hasHandlers("context_with_system")) return messages;
 		const ctx = this.createContext();
-		let currentMessages = messages.slice();
+		let currentMessages = messages;
 		let copied = false;
+		let modified = false;
 		const copyBefore = (ext: Extension) => {
 			if (copied || ext.messagesReadOnly) return;
 			// Protects the transcript from handlers that edit its messages in place. It copies the whole context, images
@@ -1771,21 +1891,58 @@ export class ExtensionRunner {
 			copied = true;
 		};
 
-		for (const { ext, handlers } of this.handlersOf("context")) {
+		const contextHandlers = this.handlersOf("context");
+		let cachedVisible: AgentMessage[] | undefined;
+		const totalContextHandlers =
+			contextHandlers.length === 1 ? contextHandlers[0]!.handlers.length : contextHandlers.length;
+		for (const { ext, handlers } of contextHandlers) {
+			const beforeCopy = currentMessages;
 			copyBefore(ext);
+			if (currentMessages !== beforeCopy) cachedVisible = undefined;
 			for (const handler of handlers) {
 				try {
-					const visibleMessages = currentMessages.filter((message) => message.role !== "system");
-					const visibleSnapshot = visibleMessages.slice();
+					let visibleMessages: AgentMessage[];
+					if (totalContextHandlers === 1) {
+						visibleMessages = [];
+						for (let i = 0; i < currentMessages.length; i++) {
+							const msg = currentMessages[i]!;
+							if (msg.role !== "system") visibleMessages.push(msg);
+						}
+					} else {
+						if (cachedVisible === undefined) {
+							cachedVisible = currentMessages.filter((message) => message.role !== "system");
+						}
+						visibleMessages = cachedVisible.slice();
+					}
 					const event: ContextEvent = { type: "context", messages: visibleMessages };
 					const handlerResult = (await handler(event, ctx)) as ContextEventResult | undefined;
 
 					// Handlers may return a new list or edit event.messages in place.
-					const returned =
-						handlerResult?.messages ??
-						(sameMessages(visibleMessages, visibleSnapshot) ? undefined : visibleMessages);
+					let returned: AgentMessage[] | undefined;
+					if (handlerResult?.messages !== undefined) {
+						returned = handlerResult.messages;
+					} else if (totalContextHandlers === 1) {
+						let vIdx = 0;
+						let unchanged = true;
+						for (let i = 0; i < currentMessages.length; i++) {
+							const msg = currentMessages[i]!;
+							if (msg.role === "system") continue;
+							if (vIdx >= visibleMessages.length || visibleMessages[vIdx++] !== msg) {
+								unchanged = false;
+								break;
+							}
+						}
+						if (!unchanged || vIdx !== visibleMessages.length) {
+							returned = visibleMessages;
+						}
+					} else if (!sameMessages(visibleMessages, cachedVisible!)) {
+						returned = visibleMessages;
+					}
 					if (!returned) continue;
-					currentMessages = restoreSystemMessages(currentMessages, visibleSnapshot, returned);
+					const beforeVisible = cachedVisible ?? currentMessages.filter((message) => message.role !== "system");
+					currentMessages = restoreSystemMessages(currentMessages, beforeVisible, returned);
+					cachedVisible = undefined;
+					modified = true;
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
 					const stack = err instanceof Error ? err.stack : undefined;
@@ -1803,10 +1960,18 @@ export class ExtensionRunner {
 			copyBefore(ext);
 			for (const handler of handlers) {
 				try {
+					if (currentMessages === messages) {
+						currentMessages = messages.slice();
+					}
 					const hadLeadingSystemMessage = currentMessages[0]?.role === "system";
 					const event: ContextWithSystemEvent = { type: "context_with_system", messages: currentMessages };
 					const handlerResult = (await handler(event, ctx)) as ContextEventResult | undefined;
-					currentMessages = handlerResult?.messages ?? currentMessages;
+					if (handlerResult?.messages !== undefined && handlerResult.messages !== currentMessages) {
+						currentMessages = handlerResult.messages;
+						modified = true;
+					} else if (!sameMessages(currentMessages, messages)) {
+						modified = true;
+					}
 					// Providers read the prompt and initial tools from the leading system message.
 					// Losing it is never intended; report it but honor the handler's output.
 					if (hadLeadingSystemMessage && currentMessages[0]?.role !== "system") {
@@ -1829,7 +1994,7 @@ export class ExtensionRunner {
 			}
 		}
 
-		return currentMessages;
+		return modified || copied ? currentMessages : messages;
 	}
 
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
@@ -1897,10 +2062,7 @@ export class ExtensionRunner {
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
-		const ctx = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this.createContext()),
-		) as ExtensionContext;
+		const ctx = Object.create(this.getSharedContext()) as ExtensionContext;
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
 			return renderCurrentSystemPrompt();

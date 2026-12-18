@@ -24,6 +24,8 @@ const MAX_CLIENTS = 4;
 
 /** What a provider passes to the SDK's constructor, apart from constants. */
 export interface ClientConfiguration {
+	/** Optional SDK discriminator so different SDK classes sharing a baseUrl never collide or evict each other. */
+	kind?: string;
 	apiKey: string;
 	baseUrl: string | undefined;
 	headers: unknown;
@@ -32,7 +34,9 @@ export interface ClientConfiguration {
 }
 
 interface Kept {
+	kind: string | undefined;
 	apiKey: string;
+	authHeader: string;
 	baseUrl: string | undefined;
 	fetch: unknown;
 	client: unknown;
@@ -40,12 +44,28 @@ interface Kept {
 
 const clients = new Map<string, Kept>();
 
+function extractAuthHeader(headers: unknown): string {
+	if (!headers || typeof headers !== "object") return "";
+	let auth = "";
+	for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+		const lower = k.toLowerCase();
+		if (lower === "authorization" || lower === "x-api-key") {
+			auth += `${lower}:${typeof v === "string" ? v : ""}\0`;
+		}
+	}
+	return auth;
+}
+
 /** The client `make` returns for this configuration: made the first time and kept for the next requests (see above). */
 export function reusableClient<T>(configuration: ClientConfiguration, make: () => T): T {
 	if (configuration.fetch !== undefined && configuration.fetch !== globalThis.fetch) return make();
-	const { apiKey, baseUrl, headers } = configuration;
+	const { kind, apiKey, baseUrl, headers } = configuration;
+	const authHeader = apiKey === "" ? extractAuthHeader(headers) : "";
 	const fetch = globalThis.fetch;
-	const key = JSON.stringify([apiKey, baseUrl, headers]);
+	const key =
+		kind === undefined
+			? JSON.stringify([apiKey, baseUrl, headers])
+			: JSON.stringify([kind, apiKey, baseUrl, headers]);
 	const kept = clients.get(key);
 	clients.delete(key);
 	if (kept && kept.fetch === fetch) {
@@ -54,11 +74,17 @@ export function reusableClient<T>(configuration: ClientConfiguration, make: () =
 		return kept.client as T;
 	}
 	for (const [other, client] of clients) {
-		if (client.baseUrl === baseUrl && client.apiKey !== apiKey) clients.delete(other);
+		if (
+			client.kind === kind &&
+			client.baseUrl === baseUrl &&
+			(client.apiKey !== apiKey || client.authHeader !== authHeader)
+		) {
+			clients.delete(other);
+		}
 	}
 	const client = make();
 	if (clients.size >= MAX_CLIENTS) clients.delete(clients.keys().next().value!);
-	clients.set(key, { apiKey, baseUrl, fetch, client });
+	clients.set(key, { kind, apiKey, authHeader, baseUrl, fetch, client });
 	return client;
 }
 

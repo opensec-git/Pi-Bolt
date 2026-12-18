@@ -491,11 +491,11 @@ export class ProcessTerminal implements Terminal {
 		this.onDeviceAttributesReply = () => wake?.();
 
 		process.stdin.on("data", onData);
-		const endTime = Date.now() + maxMs;
+		const endTime = Number(Date.now()) + maxMs;
 
 		try {
 			while (this.deviceAttributesReplies < this.deviceAttributesQueries) {
-				const now = Date.now();
+				const now = Number(Date.now());
 				const timeLeft = endTime - now;
 				if (timeLeft <= 0) break;
 				if (now - lastDataTime >= idleMs) break;

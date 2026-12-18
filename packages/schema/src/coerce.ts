@@ -352,28 +352,38 @@ export class Coercer {
 		schema: SchemaObject,
 		base: string,
 	): Record<string, unknown> {
-		const properties = isSchemaObject(schema.properties) ? schema.properties : {};
+		const properties = isSchemaObject(schema.properties) ? schema.properties : undefined;
 		const patterns = isSchemaObject(schema.patternProperties)
 			? Object.entries(schema.patternProperties).map(([pattern, item]) => [sharedRegex(pattern), item] as const)
-			: [];
+			: undefined;
 		const additional = isSchemaObject(schema.additionalProperties) ? schema.additionalProperties : undefined;
+		if (properties === undefined && patterns === undefined && additional === undefined) return value;
 		let out: Record<string, unknown> | undefined;
 		const set = (key: string, next: unknown) => {
 			if (next === (out ?? value)[key]) return;
 			out ??= { ...value };
 			out[key] = next;
 		};
-		for (const [key, property] of Object.entries(properties)) {
-			if (key in value) set(key, this.coerceTypes(value[key], property, base));
-		}
-		for (const key of Object.keys(value)) {
-			let matched = Object.hasOwn(properties, key);
-			for (const [pattern, item] of patterns) {
-				if (!pattern.test(key)) continue;
-				matched = true;
-				set(key, this.coerceTypes((out ?? value)[key], item, base));
+		if (properties !== undefined) {
+			for (const key in properties) {
+				if (Object.hasOwn(properties, key) && key in value) {
+					set(key, this.coerceTypes(value[key], properties[key], base));
+				}
 			}
-			if (!matched && additional !== undefined) set(key, this.coerceTypes(value[key], additional, base));
+		}
+		if (patterns !== undefined || additional !== undefined) {
+			for (const key of Object.keys(value)) {
+				let matched = properties !== undefined && Object.hasOwn(properties, key);
+				if (patterns !== undefined) {
+					for (let i = 0; i < patterns.length; i++) {
+						const [pattern, item] = patterns[i]!;
+						if (!pattern.test(key)) continue;
+						matched = true;
+						set(key, this.coerceTypes((out ?? value)[key], item, base));
+					}
+				}
+				if (!matched && additional !== undefined) set(key, this.coerceTypes(value[key], additional, base));
+			}
 		}
 		return out ?? value;
 	}

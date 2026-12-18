@@ -42,6 +42,7 @@ import {
 	convertResolvedResponsesInput,
 	convertResponsesMessages,
 	convertResponsesTools,
+	createResponsesStreamProcessor,
 	processResponsesStream,
 } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
@@ -208,15 +209,15 @@ function normalizeTimeoutMs(value: number | undefined): number | undefined {
 // Request Compression
 // ============================================================================
 
-type ProcessWithBuiltinModule = typeof process & {
-	getBuiltinModule?: (id: "node:zlib") => typeof NodeZlib;
-};
-
 function loadNodeZlib(): typeof NodeZlib | null {
-	if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
+	if (
+		typeof process === "undefined" ||
+		!(process.versions?.node || process.versions?.bun) ||
+		typeof process.getBuiltinModule !== "function"
+	) {
 		return null;
 	}
-	return (process as ProcessWithBuiltinModule).getBuiltinModule?.("node:zlib") ?? null;
+	return (process.getBuiltinModule("node:zlib") as typeof NodeZlib | undefined) ?? null;
 }
 
 /** Sessions whose Codex SSE requests are sent uncompressed after the backend rejected a zstd body (#12060). */
@@ -244,21 +245,59 @@ function parseJsonObject(text: string): Record<string, unknown> | undefined {
 }
 
 function canCompressRequestBodyZstd(): boolean {
-	return typeof loadNodeZlib()?.zstdCompressSync === "function";
+	const zlib = loadNodeZlib();
+	return typeof zlib?.zstdCompress === "function" || typeof zlib?.zstdCompressSync === "function";
 }
 
 // Returns the zstd-compressed body bytes, or null when compression is
-// unavailable (browser/Vite builds). Callers fall back to sending the
-// uncompressed JSON when this returns null.
-function compressRequestBodyZstd(bodyUtf8: Uint8Array): Uint8Array<ArrayBuffer> | null {
+// unavailable (browser/Vite builds). Uses async zstdCompress on Node/Bun only
+// for large payloads (>= 64 KiB) so small requests stay synchronous and avoid
+// threadpool wakeup overhead while large payloads do not stall the event loop.
+const ASYNC_ZSTD_MIN_BYTES = 64 * 1024;
+
+async function compressRequestBodyZstd(bodyUtf8: Uint8Array): Promise<Uint8Array<ArrayBuffer> | null> {
 	const zlib = loadNodeZlib();
-	if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+	if (!zlib) return null;
+	if (bodyUtf8.byteLength >= ASYNC_ZSTD_MIN_BYTES && typeof zlib.zstdCompress === "function") {
+		try {
+			const options = {
+				params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
+			};
+			const compressed = await new Promise<Buffer>((resolve, reject) => {
+				zlib.zstdCompress(bodyUtf8, options, (err, result) => {
+					if (err) reject(err);
+					else resolve(result);
+				});
+			});
+			return new Uint8Array(compressed);
+		} catch {
+			return null;
+		}
+	}
+	if (typeof zlib.zstdCompressSync !== "function") {
+		if (typeof zlib.zstdCompress === "function") {
+			try {
+				const options = {
+					params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
+				};
+				const compressed = await new Promise<Buffer>((resolve, reject) => {
+					zlib.zstdCompress(bodyUtf8, options, (err, result) => {
+						if (err) reject(err);
+						else resolve(result);
+					});
+				});
+				return new Uint8Array(compressed);
+			} catch {
+				return null;
+			}
+		}
 		return null;
 	}
 	try {
-		const compressed = zlib.zstdCompressSync(bodyUtf8, {
+		const options = {
 			params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
-		});
+		};
+		const compressed = zlib.zstdCompressSync(bodyUtf8, options);
 		// A copy owns a plain ArrayBuffer, which fetch accepts as a body under every lib.
 		return new Uint8Array(compressed);
 	} catch {
@@ -277,7 +316,9 @@ function encodeRequestBody(
 	cache: RequestCacheRun | undefined,
 ): Blob {
 	const parts = jsonBodyParts(body, "input", conversation ?? "", cachedArrayToJSON, cache?.sentValues());
-	return new Blob(parts ?? [JSON.stringify(body)]);
+	if (parts !== undefined) return new Blob(parts);
+	const serialized = JSON.stringify(body);
+	return new Blob([typeof serialized === "string" ? serialized : ""]);
 }
 
 // ============================================================================
@@ -391,10 +432,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = options?.transport || "auto";
+			const fallbackSessionId = options?.sessionId;
 			let startEmitted = false;
-			const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(cacheSessionId);
+			const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(fallbackSessionId);
 			if (websocketDisabledForSession) {
-				recordWebSocketSseFallback(cacheSessionId);
+				recordWebSocketSseFallback(fallbackSessionId);
 			}
 
 			if (transport !== "sse" && !websocketDisabledForSession) {
@@ -431,7 +473,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							throw new Error("Request was aborted");
 						}
 						assertSuccessfulOutput(output);
-						recordWebSocketSuccess(cacheSessionId);
+						recordWebSocketSuccess(fallbackSessionId);
 						stream.push({
 							type: "done",
 							reason: output.stopReason,
@@ -464,11 +506,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								requestBytes: getBodyBytes().size,
 							}),
 						);
-						recordWebSocketFailure(cacheSessionId, error);
+						recordWebSocketFailure(fallbackSessionId, error);
 						if (websocketStarted) {
 							throw error;
 						}
-						recordWebSocketSseFallback(cacheSessionId);
+						recordWebSocketSseFallback(fallbackSessionId);
 						break;
 					}
 				}
@@ -481,7 +523,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			let compressedBody =
 				canCompressRequestBodyZstd() &&
 				!(compressionSessionId !== undefined && uncompressedSseSessions.has(compressionSessionId))
-					? compressRequestBodyZstd(new Uint8Array(await getBodyBytes().arrayBuffer()))
+					? await compressRequestBodyZstd(new Uint8Array(await getBodyBytes().arrayBuffer()))
 					: null;
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
@@ -548,13 +590,15 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						continue;
 					}
 
-					// Parse error for friendly message on final attempt or non-retryable error
+					// Parse error for friendly message on final attempt or non-retryable error.
+					// Break directly instead of throwing into the retryable network-error catch block.
 					const fakeResponse = new Response(errorText, {
 						status: response.status,
 						statusText: response.statusText,
 					});
 					const info = await parseErrorResponse(fakeResponse);
-					throw new Error(info.friendlyMessage || info.message);
+					lastError = new Error(info.friendlyMessage || info.message);
+					break;
 				} catch (error) {
 					if (error instanceof Error) {
 						if (error.name === "AbortError" || error.message === "Request was aborted") {
@@ -803,18 +847,162 @@ async function processStream(
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
-	await processResponsesStream(
-		mapCodexEvents(parseSSE(response, options?.signal), output, model, options?.onProviderStreamEvent),
-		output,
-		stream,
-		model,
-		{
-			serviceTier: options?.serviceTier,
-			grammarToolInputProperties,
-			resolveServiceTier: resolveCodexServiceTier,
-			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-		},
-	);
+	if (!response.body) {
+		throw new Error("OpenAI Responses stream ended before a terminal response event");
+	}
+	const processor = createResponsesStreamProcessor(output, stream, model, {
+		serviceTier: options?.serviceTier,
+		grammarToolInputProperties,
+		resolveServiceTier: resolveCodexServiceTier,
+		applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+	});
+	const onProviderStreamEvent = options?.onProviderStreamEvent;
+	const signal = options?.signal;
+	const reader = response.body.getReader();
+	const sse = new SseDecoder({ captureRaw: false });
+	const onAbort = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
+
+	let stopped = false;
+	let pendingPromise: Promise<void> | undefined;
+
+	const dispatchCodexEvent = (event: Record<string, unknown>): void | Promise<void> => {
+		if (stopped) return;
+		const forward = (): void | Promise<void> => {
+			const type = typeof event.type === "string" ? event.type : undefined;
+			if (!type) return;
+			if (type === "error") {
+				const { code, message } = extractCodexEventError(event);
+				throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
+					code,
+					payload: event,
+				});
+			}
+			if (type === "response.failed") {
+				const resp = (event as { response?: { error?: { code?: string; message?: string } } }).response;
+				const code = resp?.error?.code;
+				const message = resp?.error?.message;
+				throw new CodexApiError(message || "Codex response failed", { code, payload: event });
+			}
+			if (type === "response.done" || type === "response.completed" || type === "response.incomplete") {
+				const resp = (event as { response?: { status?: unknown; end_turn?: unknown } }).response;
+				if (typeof resp?.end_turn === "boolean") {
+					output.endTurn = resp.end_turn;
+				}
+				const normalizedResponse = resp ? { ...resp, status: normalizeCodexStatus(resp.status) } : resp;
+				stopped = true;
+				return processor.processEvent({
+					...event,
+					type: "response.completed",
+					response: normalizedResponse,
+				} as ResponseStreamEvent);
+			}
+			return processor.processEvent(event as unknown as ResponseStreamEvent);
+		};
+		if (onProviderStreamEvent) {
+			let pending: void | Promise<void>;
+			try {
+				pending = onProviderStreamEvent(event, model);
+			} catch (error) {
+				throw new ProviderStreamEventCallbackError(error);
+			}
+			if (pending !== undefined) {
+				return pending.then(
+					() => forward(),
+					(error) => {
+						throw new ProviderStreamEventCallbackError(error);
+					},
+				);
+			}
+		}
+		return forward();
+	};
+
+	const deferredRawData: string[] = [];
+
+	const processCodexRaw = (rawData: string): boolean | undefined => {
+		if (stopped) return false;
+		const data = rawData.trim();
+		if (!data || data === "[DONE]") return undefined;
+		let parsed: Record<string, unknown>;
+		try {
+			parsed = JSON.parse(data) as Record<string, unknown>;
+		} catch (cause) {
+			throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
+				cause,
+				payload: data,
+			});
+		}
+		const pending = dispatchCodexEvent(parsed);
+		if (pending !== undefined) {
+			pendingPromise = pending;
+		}
+		return stopped ? false : undefined;
+	};
+
+	const handleFields = (_eventName: string | null, rawData: string): boolean | undefined => {
+		if (stopped) return false;
+		if (pendingPromise !== undefined) {
+			deferredRawData.push(rawData);
+			return undefined;
+		}
+		return processCodexRaw(rawData);
+	};
+
+	const drainDeferred = async (): Promise<void> => {
+		try {
+			while (pendingPromise !== undefined) {
+				const p = pendingPromise;
+				pendingPromise = undefined;
+				await p;
+				if (deferredRawData.length === 0) break;
+				const batch = deferredRawData.splice(0, deferredRawData.length);
+				for (let i = 0; i < batch.length; i++) {
+					if (stopped) return;
+					if (signal?.aborted) throw new Error("Request was aborted");
+					const stop = processCodexRaw(batch[i]!);
+					if (pendingPromise !== undefined) {
+						const next = pendingPromise;
+						pendingPromise = undefined;
+						await next;
+					}
+					if (stop === false) return;
+				}
+			}
+		} finally {
+			deferredRawData.length = 0;
+		}
+	};
+
+	try {
+		while (!stopped) {
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			const { done, value } = await reader.read();
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
+			if (done) {
+				sse.endFields(handleFields);
+				if (pendingPromise !== undefined) await drainDeferred();
+				break;
+			}
+			sse.pushFields(value, handleFields);
+			if (pendingPromise !== undefined) await drainDeferred();
+		}
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			await reader.cancel();
+		} catch {}
+		try {
+			reader.releaseLock();
+		} catch {}
+	}
+	processor.finish();
 }
 
 class CodexApiError extends Error {
@@ -886,7 +1074,10 @@ async function* mapCodexEvents(
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
 		try {
-			await onProviderStreamEvent?.(event, model);
+			if (onProviderStreamEvent) {
+				const pending = onProviderStreamEvent(event, model);
+				if (pending) await pending;
+			}
 		} catch (error) {
 			// Keep callback failures out of Codex's WebSocket retry and SSE fallback path.
 			throw new ProviderStreamEventCallbackError(error);
@@ -928,58 +1119,6 @@ async function* mapCodexEvents(
 function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined {
 	if (typeof status !== "string") return undefined;
 	return CODEX_RESPONSE_STATUSES.has(status as CodexResponseStatus) ? (status as CodexResponseStatus) : undefined;
-}
-
-// ============================================================================
-// SSE Parsing
-// ============================================================================
-
-async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
-	if (!response.body) return;
-
-	const reader = response.body.getReader();
-	const sse = new SseDecoder();
-	const onAbort = () => {
-		void reader.cancel().catch(() => {});
-	};
-	signal?.addEventListener("abort", onAbort, { once: true });
-
-	try {
-		while (true) {
-			if (signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-			const { done, value } = await reader.read();
-			if (signal?.aborted) {
-				throw new Error("Request was aborted");
-			}
-			const events = done ? sse.end() : sse.push(value);
-
-			for (const event of events) {
-				const data = event.data.trim();
-				if (data && data !== "[DONE]") {
-					try {
-						yield JSON.parse(data) as Record<string, unknown>;
-					} catch (cause) {
-						throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
-							cause,
-							payload: data,
-						});
-					}
-				}
-			}
-
-			if (done) break;
-		}
-	} finally {
-		signal?.removeEventListener("abort", onAbort);
-		try {
-			await reader.cancel();
-		} catch {}
-		try {
-			reader.releaseLock();
-		} catch {}
-	}
 }
 
 // ============================================================================
@@ -1425,18 +1564,20 @@ function extractWebSocketCloseError(event: unknown): Error {
 	return new Error("WebSocket closed");
 }
 
+const wsTextDecoder = new TextDecoder();
+
 function decodeWebSocketData(data: unknown): string | null | Promise<string> {
 	if (typeof data === "string") return data;
 	if (data instanceof ArrayBuffer) {
-		return new TextDecoder().decode(new Uint8Array(data));
+		return wsTextDecoder.decode(new Uint8Array(data));
 	}
 	if (ArrayBuffer.isView(data)) {
 		const view = data as ArrayBufferView;
-		return new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+		return wsTextDecoder.decode(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 	}
 	if (data && typeof data === "object" && "arrayBuffer" in data) {
 		const blobLike = data as { arrayBuffer: () => Promise<ArrayBuffer> };
-		return blobLike.arrayBuffer().then((bytes) => new TextDecoder().decode(new Uint8Array(bytes)));
+		return blobLike.arrayBuffer().then((bytes) => wsTextDecoder.decode(new Uint8Array(bytes)));
 	}
 	return null;
 }
@@ -1550,6 +1691,34 @@ async function* parseWebSocket(
 	socket.addEventListener("close", onClose);
 	signal?.addEventListener("abort", onAbort);
 
+	let idleTimer: ReturnType<typeof setTimeout> | undefined;
+	let pendingReject: ((error: Error) => void) | null = null;
+	const clearIdleTimer = () => {
+		if (idleTimer !== undefined) {
+			clearTimeout(idleTimer);
+			idleTimer = undefined;
+		}
+	};
+	const armIdleTimer = () => {
+		if (idleTimeoutMs === undefined || idleTimeoutMs <= 0) return;
+		if (idleTimer !== undefined && typeof (idleTimer as { refresh?: () => void }).refresh === "function") {
+			(idleTimer as { refresh: () => void }).refresh();
+			return;
+		}
+		clearIdleTimer();
+		idleTimer = setTimeout(() => {
+			idleTimer = undefined;
+			const error = new Error(`WebSocket idle timeout after ${idleTimeoutMs}ms`);
+			failed = error;
+			done = true;
+			const reject = pendingReject;
+			pending = null;
+			pendingReject = null;
+			closeWebSocketSilently(socket, 1000, "idle_timeout");
+			reject?.(error);
+		}, idleTimeoutMs);
+	};
+
 	try {
 		while (true) {
 			if (signal?.aborted) {
@@ -1560,25 +1729,21 @@ async function* parseWebSocket(
 				continue;
 			}
 			if (done) break;
-			let timeout: ReturnType<typeof setTimeout> | undefined;
-			await new Promise<void>((resolve, reject) => {
-				pending = resolve;
-				if (idleTimeoutMs !== undefined && idleTimeoutMs > 0) {
-					timeout = setTimeout(() => {
-						const error = new Error(`WebSocket idle timeout after ${idleTimeoutMs}ms`);
-						failed = error;
-						done = true;
-						pending = null;
-						closeWebSocketSilently(socket, 1000, "idle_timeout");
-						reject(error);
-					}, idleTimeoutMs);
-				}
-			}).finally(() => {
-				if (timeout) {
-					clearTimeout(timeout);
-				}
-			});
+			armIdleTimer();
+			try {
+				await new Promise<void>((resolve, reject) => {
+					pending = () => {
+						clearIdleTimer();
+						pendingReject = null;
+						resolve();
+					};
+					pendingReject = reject;
+				});
+			} finally {
+				clearIdleTimer();
+			}
 		}
+		clearIdleTimer();
 
 		if (failed) {
 			throw failed;
@@ -1587,6 +1752,7 @@ async function* parseWebSocket(
 			throw new Error("WebSocket stream closed before response.completed");
 		}
 	} finally {
+		clearIdleTimer();
 		done = true;
 		waitingFrames = undefined;
 		socket.removeEventListener("message", onMessage);

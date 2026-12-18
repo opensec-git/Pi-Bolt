@@ -84,7 +84,7 @@ interface SessionScan extends UsageScan {
 }
 
 /** Sessions whose last scan is kept, least recently used first. */
-const MAX_SCANS = 4;
+const MAX_SCANS = 128;
 const scans = new Map<string, SessionScan>();
 
 /**

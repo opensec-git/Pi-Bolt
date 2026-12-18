@@ -118,8 +118,15 @@ function transformAssistant<TApi extends Api>(
 			let normalizedToolCall: ToolCall = toolCall;
 
 			if (!isSameModel && toolCall.thoughtSignature) {
-				normalizedToolCall = { ...toolCall };
-				delete (normalizedToolCall as { thoughtSignature?: string }).thoughtSignature;
+				normalizedToolCall = {
+					type: toolCall.type,
+					id: toolCall.id,
+					name: toolCall.name,
+					arguments: toolCall.arguments,
+					...(toolCall.namespace !== undefined ? { namespace: toolCall.namespace } : undefined),
+					...(toolCall.argumentsError !== undefined ? { argumentsError: toolCall.argumentsError } : undefined),
+					...(toolCall.rawArguments !== undefined ? { rawArguments: toolCall.rawArguments } : undefined),
+				};
 			}
 
 			if (!isSameModel && normalizeToolCallId) {

@@ -220,7 +220,7 @@ if (Test-Path $Out) {
 	Log "the previous build is in $old"
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
-$CommonArgs = @('build', '--compile', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=bun-windows-x64", '--bytecode', '--format=esm')
+$CommonArgs = @('build', '--compile', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=bun-windows-x64", '--bytecode', '--format=esm', '--define', "PI_VERSION=\`"$Version\`"", '--define', 'PI_BUN_BINARY=true', '--define', 'PI_PLATFORM=\"win32\"')
 
 if ($Stable) {
 	$Bun = if ($env:PIBOLT_STABLE_BUN) { $env:PIBOLT_STABLE_BUN } else { 'bun' }

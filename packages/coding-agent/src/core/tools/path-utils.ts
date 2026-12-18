@@ -49,12 +49,28 @@ export function resolveToCwd(filePath: string, cwd: string): string {
 	return resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
 }
 
+const NON_ASCII_PATH = /[^\x00-\x7f]/;
+const EMPTY_VARIANTS: readonly string[] = [];
+
 /** Alternate spellings are relevant only if normalization changes the pathname. */
-function readPathVariants(resolved: string): string[] {
-	const nfd = tryNFDVariant(resolved);
-	return [tryMacOSScreenshotPath(resolved), nfd, tryCurlyQuoteVariant(resolved), tryCurlyQuoteVariant(nfd)].filter(
-		(path, index, variants) => path !== resolved && variants.indexOf(path) === index,
-	);
+export function readPathVariants(resolved: string): readonly string[] {
+	const hasNonAscii = NON_ASCII_PATH.test(resolved);
+	const hasQuote = resolved.includes("'");
+	const hasSpace = resolved.includes(" ");
+	if (!hasNonAscii && !hasQuote && !hasSpace) return EMPTY_VARIANTS;
+
+	const variants: string[] = [];
+	const push = (candidate: string) => {
+		if (candidate !== resolved && !variants.includes(candidate)) variants.push(candidate);
+	};
+	if (hasSpace) push(tryMacOSScreenshotPath(resolved));
+	const nfd = hasNonAscii ? tryNFDVariant(resolved) : resolved;
+	if (hasNonAscii) push(nfd);
+	if (hasQuote) {
+		push(tryCurlyQuoteVariant(resolved));
+		if (nfd !== resolved) push(tryCurlyQuoteVariant(nfd));
+	}
+	return variants;
 }
 
 export function resolveReadPath(filePath: string, cwd: string): string {

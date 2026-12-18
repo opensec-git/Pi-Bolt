@@ -207,11 +207,9 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 		}
 		switch (event.type) {
 			case "done":
-				Object.assign(partial, {
-					stopReason: event.reason,
-					usage: event.usage,
-					responseId: event.responseId,
-				});
+				partial.stopReason = event.reason;
+				partial.usage = event.usage;
+				partial.responseId = event.responseId;
 				if (event.responseModel !== undefined) {
 					partial.responseModel = event.responseModel;
 				}
@@ -221,12 +219,10 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 				appendRewriteDiagnostic(partial, event.rewrite);
 				return { type: "done", reason: event.reason, message: partial };
 			case "error":
-				Object.assign(partial, {
-					stopReason: event.reason,
-					usage: event.usage,
-					errorMessage: event.errorMessage,
-					responseId: event.responseId,
-				});
+				partial.stopReason = event.reason;
+				partial.usage = event.usage;
+				partial.errorMessage = event.errorMessage;
+				partial.responseId = event.responseId;
 				if (event.responseModel !== undefined) {
 					partial.responseModel = event.responseModel;
 				}
@@ -243,25 +239,29 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 			case "text_delta":
 				(partial.content[event.contentIndex] as { text: string }).text += event.delta;
 				break;
-			case "text_end":
-				Object.assign(partial.content[event.contentIndex]!, {
-					text: event.content,
-					textSignature: event.contentSignature,
-				});
+			case "text_end": {
+				const textBlock = partial.content[event.contentIndex];
+				if (textBlock?.type === "text") {
+					textBlock.text = event.content;
+					textBlock.textSignature = event.contentSignature;
+				}
 				break;
+			}
 			case "thinking_start":
 				partial.content[event.contentIndex] = { type: "thinking", thinking: "" };
 				break;
 			case "thinking_delta":
 				(partial.content[event.contentIndex] as { thinking: string }).thinking += event.delta;
 				break;
-			case "thinking_end":
-				Object.assign(partial.content[event.contentIndex]!, {
-					thinking: event.content,
-					thinkingSignature: event.contentSignature,
-					redacted: event.redacted,
-				});
+			case "thinking_end": {
+				const thinkingBlock = partial.content[event.contentIndex];
+				if (thinkingBlock?.type === "thinking") {
+					thinkingBlock.thinking = event.content;
+					thinkingBlock.thinkingSignature = event.contentSignature;
+					thinkingBlock.redacted = event.redacted;
+				}
 				break;
+			}
 			case "toolcall_start":
 				partial.content[event.contentIndex] = {
 					type: "toolCall",
@@ -276,9 +276,19 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 				args?.appendTo(partial.content[event.contentIndex] as ToolCall, event.delta);
 				break;
 			}
-			case "toolcall_end":
+			case "toolcall_end": {
 				toolArguments.get(event.contentIndex)?.endPreview();
-				Object.assign(partial.content[event.contentIndex]!, event.toolCall);
+				const tcBlock = partial.content[event.contentIndex];
+				if (tcBlock?.type === "toolCall") {
+					const tc = event.toolCall;
+					tcBlock.id = tc.id;
+					tcBlock.name = tc.name;
+					tcBlock.arguments = tc.arguments;
+					if (tc.thoughtSignature !== undefined) tcBlock.thoughtSignature = tc.thoughtSignature;
+					if (tc.namespace !== undefined) tcBlock.namespace = tc.namespace;
+					if (tc.argumentsError !== undefined) tcBlock.argumentsError = tc.argumentsError;
+					if (tc.rawArguments !== undefined) tcBlock.rawArguments = tc.rawArguments;
+				}
 				toolArguments.delete(event.contentIndex);
 				return {
 					type: "toolcall_end",
@@ -286,6 +296,7 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 					toolCall: partial.content[event.contentIndex] as ToolCall,
 					partial,
 				};
+			}
 		}
 
 		return { ...event, partial } as AssistantMessageEvent;
@@ -416,8 +427,12 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				throw new Error(`${model.provider} response has no body`);
 			}
 
+			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			for await (const piEvent of readPiMessagesEvents(response.body)) {
-				await options?.onProviderStreamEvent?.(piEvent, model);
+				if (onProviderStreamEvent) {
+					const pending = onProviderStreamEvent(piEvent, model);
+					if (pending) await pending;
+				}
 				const event = convertEvent(piEvent);
 				eventStream.push(event);
 				if (event.type === "done" || event.type === "error") {

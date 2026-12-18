@@ -412,6 +412,21 @@ function mergeHeaders(
 	return merged;
 }
 
+function mergeEnv(
+	base: Record<string, string | undefined> | undefined,
+	override: Record<string, string | undefined> | undefined,
+): Record<string, string | undefined> | undefined {
+	if (!base && !override) return undefined;
+	const merged: Record<string, string | undefined> = {};
+	if (base) {
+		for (const key of Object.keys(base)) merged[key] = base[key];
+	}
+	if (override) {
+		for (const key of Object.keys(override)) merged[key] = override[key];
+	}
+	return merged;
+}
+
 class ModelsImpl implements MutableModels {
 	private providers = new Map<string, Provider>();
 	private credentials: CredentialStore;
@@ -972,7 +987,7 @@ class ModelsImpl implements MutableModels {
 			options?.headers,
 		);
 		if (options?.transformHeaders) headers = await options.transformHeaders(headers ?? {});
-		const env = resolution.env || options?.env ? { ...(resolution.env ?? {}), ...(options?.env ?? {}) } : undefined;
+		const env = mergeEnv(resolution.env, options?.env);
 		const identity = mergeClientIdentity(this.identity, options?.identity);
 		const { transformHeaders: _transformHeaders, ...providerOptions } = options ?? {};
 		const requestOptions = {
@@ -1002,7 +1017,7 @@ class ModelsImpl implements MutableModels {
 				);
 				return provider.stream(requestModel, transcript, requestOptions as ApiStreamOptions<TApi>);
 			},
-			observeModelRequest(model, options, false),
+			options?.telemetry ? observeModelRequest(model, options, false) : undefined,
 			options?.signal,
 		);
 	}
@@ -1024,7 +1039,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, options);
 				return provider.streamSimple(requestModel, transcript, requestOptions as SimpleStreamOptions);
 			},
-			observeModelRequest(model, options, false),
+			options?.telemetry ? observeModelRequest(model, options, false) : undefined,
 			options?.signal,
 		);
 	}
@@ -1052,7 +1067,7 @@ class ModelsImpl implements MutableModels {
 				const { requestModel, requestOptions } = await this.applyAuth(model, options);
 				return provider.fetchDeferred(requestModel, handle, requestOptions as DeferredFetchOptions);
 			},
-			observeModelRequest(model, options, true),
+			options?.telemetry ? observeModelRequest(model, options, true) : undefined,
 			options?.signal,
 		);
 	}

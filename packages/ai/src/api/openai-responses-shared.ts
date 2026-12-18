@@ -635,13 +635,17 @@ type ResponsesOutputSlot =
 
 type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
-export async function processResponsesStream<TApi extends Api>(
-	openaiStream: AsyncIterable<ResponseStreamEvent>,
+export interface ResponsesStreamProcessor {
+	processEvent: (event: ResponseStreamEvent) => void | Promise<void>;
+	finish: () => void;
+}
+
+export function createResponsesStreamProcessor<TApi extends Api>(
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
 	model: Model<TApi>,
 	options?: OpenAIResponsesStreamOptions,
-): Promise<void> {
+): ResponsesStreamProcessor {
 	let sawTerminalResponseEvent = false;
 	const outputSlots = new Map<number, ResponsesOutputSlot>();
 	// Tool calls whose output_item.done has not arrived yet.
@@ -805,15 +809,15 @@ export async function processResponsesStream<TApi extends Api>(
 		}
 	};
 
-	for await (const event of openaiStream) {
-		await options?.onProviderStreamEvent?.(event, model);
+	const onProviderStreamEvent = options?.onProviderStreamEvent;
+	const handleEvent = (event: ResponseStreamEvent): void => {
 		if (event.type === "response.created") {
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {
 			createSlot(event.output_index, event.item);
 		} else if (event.type === "response.reasoning_summary_text.delta") {
 			const slot = getSlot(event.output_index, "thinking");
-			if (!slot) continue;
+			if (!slot) return;
 			slot.block.thinking += event.delta;
 			stream.push({
 				type: "thinking_delta",
@@ -823,7 +827,7 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		} else if (event.type === "response.reasoning_summary_part.done") {
 			const slot = getSlot(event.output_index, "thinking");
-			if (!slot) continue;
+			if (!slot) return;
 			slot.block.thinking += "\n\n";
 			stream.push({
 				type: "thinking_delta",
@@ -833,7 +837,7 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		} else if (event.type === "response.reasoning_text.delta") {
 			const slot = getSlot(event.output_index, "thinking");
-			if (!slot) continue;
+			if (!slot) return;
 			slot.block.thinking += event.delta;
 			stream.push({
 				type: "thinking_delta",
@@ -843,7 +847,7 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		} else if (event.type === "response.output_text.delta") {
 			const slot = getSlot(event.output_index, "text");
-			if (!slot) continue;
+			if (!slot) return;
 			slot.block.text += event.delta;
 			stream.push({
 				type: "text_delta",
@@ -853,7 +857,7 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		} else if (event.type === "response.refusal.delta") {
 			const slot = getSlot(event.output_index, "text");
-			if (!slot) continue;
+			if (!slot) return;
 			slot.block.text += event.delta;
 			stream.push({
 				type: "text_delta",
@@ -863,21 +867,21 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		} else if (event.type === "response.function_call_arguments.delta") {
 			const slot = getSlot(event.output_index, "toolCall");
-			if (slot?.input.kind !== "json") continue;
+			if (slot?.input.kind !== "json") return;
 			slot.input.arguments.appendTo(slot.block, event.delta);
 			pushToolCallDelta(slot, event.delta);
 		} else if (event.type === "response.function_call_arguments.done") {
 			const slot = getSlot(event.output_index, "toolCall");
-			if (slot?.input.kind !== "json") continue;
+			if (slot?.input.kind !== "json") return;
 			const delta = slot.input.arguments.replaceFor(slot.block, event.arguments);
 			if (delta) pushToolCallDelta(slot, delta);
 		} else if (event.type === "response.custom_tool_call_input.delta") {
 			const slot = getSlot(event.output_index, "toolCall");
-			if (slot?.input.kind !== "custom") continue;
+			if (slot?.input.kind !== "custom") return;
 			pushToolCallDelta(slot, appendCustomInput(slot.block, slot.input, event.delta));
 		} else if (event.type === "response.custom_tool_call_input.done") {
 			const slot = getSlot(event.output_index, "toolCall");
-			if (slot?.input.kind !== "custom") continue;
+			if (slot?.input.kind !== "custom") return;
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
 			const item = event.item;
@@ -910,7 +914,8 @@ export async function processResponsesStream<TApi extends Api>(
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replaceFor(slot.block, item.arguments);
 				const finished = slot.input.arguments.finish();
-				Object.assign(slot.block, finished);
+				slot.block.arguments = finished.arguments;
+				if (finished.argumentsError !== undefined) slot.block.argumentsError = finished.argumentsError;
 				// Keep the exact text for replay when it does not serialize back the same (#12444). Malformed or empty
 				// text keeps the old replay of the parsed (empty) arguments.
 				const text = slot.input.arguments.text;
@@ -954,20 +959,48 @@ export async function processResponsesStream<TApi extends Api>(
 					: "Unknown error (no error details in response)";
 			throw new Error(msg);
 		}
-	}
-	if (!sawTerminalResponseEvent) {
-		throw new Error("OpenAI Responses stream ended before a terminal response event");
-	}
-	// The agent runs every tool call in the final message. Refuse to hand over calls whose
-	// output_item.done never arrived: their arguments may be cut off or mixed up, e.g. when a
-	// non-compliant server omits output_index.
-	if (output.stopReason === "toolUse") {
-		for (const toolCall of unfinishedToolCalls) {
-			throw new Error(
-				`OpenAI Responses stream completed with an unfinished tool call: ${toolCall.name} (${toolCall.id})`,
-			);
+	};
+
+	const processEvent = (event: ResponseStreamEvent): void | Promise<void> => {
+		if (onProviderStreamEvent) {
+			const pending = onProviderStreamEvent(event, model);
+			if (pending) return pending.then(() => handleEvent(event));
 		}
+		handleEvent(event);
+	};
+
+	const finish = (): void => {
+		if (!sawTerminalResponseEvent) {
+			throw new Error("OpenAI Responses stream ended before a terminal response event");
+		}
+		// The agent runs every tool call in the final message. Refuse to hand over calls whose
+		// output_item.done never arrived: their arguments may be cut off or mixed up, e.g. when a
+		// non-compliant server omits output_index.
+		if (output.stopReason === "toolUse") {
+			for (const toolCall of unfinishedToolCalls) {
+				throw new Error(
+					`OpenAI Responses stream completed with an unfinished tool call: ${toolCall.name} (${toolCall.id})`,
+				);
+			}
+		}
+	};
+
+	return { processEvent, finish };
+}
+
+export async function processResponsesStream<TApi extends Api>(
+	openaiStream: AsyncIterable<ResponseStreamEvent>,
+	output: AssistantMessage,
+	stream: AssistantMessageEventStream,
+	model: Model<TApi>,
+	options?: OpenAIResponsesStreamOptions,
+): Promise<void> {
+	const processor = createResponsesStreamProcessor(output, stream, model, options);
+	for await (const event of openaiStream) {
+		const pending = processor.processEvent(event);
+		if (pending !== undefined) await pending;
 	}
+	processor.finish();
 }
 
 /**

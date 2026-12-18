@@ -377,36 +377,64 @@ function hasMistralHeaderOverride(overrides: Record<string, string | null> | und
 	return !!overrides && Object.keys(overrides).some((name) => name.toLowerCase() === target);
 }
 
-function toMistralWirePayload(payload: MistralChatPayload, sessionId?: string): Record<string, unknown> {
-	const wirePayload: Record<string, unknown> = { ...payload };
-	for (const [source, target] of [
-		["topP", "top_p"],
-		["maxTokens", "max_tokens"],
-		["randomSeed", "random_seed"],
-		["responseFormat", "response_format"],
-		["toolChoice", "tool_choice"],
-		["presencePenalty", "presence_penalty"],
-		["frequencyPenalty", "frequency_penalty"],
-		["parallelToolCalls", "parallel_tool_calls"],
-		["reasoningEffort", "reasoning_effort"],
-		["promptMode", "prompt_mode"],
-		["promptCacheKey", "prompt_cache_key"],
-		["safePrompt", "safe_prompt"],
-	] as const) {
-		remapMistralProperty(wirePayload, source, target);
+const MISTRAL_PAYLOAD_REMAP: Record<string, string> = {
+	topP: "top_p",
+	maxTokens: "max_tokens",
+	randomSeed: "random_seed",
+	responseFormat: "response_format",
+	toolChoice: "tool_choice",
+	presencePenalty: "presence_penalty",
+	frequencyPenalty: "frequency_penalty",
+	parallelToolCalls: "parallel_tool_calls",
+	reasoningEffort: "reasoning_effort",
+	promptMode: "prompt_mode",
+	promptCacheKey: "prompt_cache_key",
+	safePrompt: "safe_prompt",
+};
+
+const MISTRAL_MESSAGE_REMAP: Record<string, string> = {
+	toolCalls: "tool_calls",
+	toolCallId: "tool_call_id",
+};
+
+const MISTRAL_RESPONSE_FORMAT_REMAP: Record<string, string> = {
+	jsonSchema: "json_schema",
+};
+
+const MISTRAL_JSON_SCHEMA_REMAP: Record<string, string> = {
+	schemaDefinition: "schema",
+};
+
+const MISTRAL_CHUNK_REMAP: Record<string, string> = {
+	imageUrl: "image_url",
+	documentUrl: "document_url",
+	documentName: "document_name",
+	fileId: "file_id",
+	referenceIds: "reference_ids",
+	inputAudio: "input_audio",
+};
+
+function copyWithRemap(source: Record<string, unknown>, remap: Record<string, string>): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const key in source) {
+		if (!Object.hasOwn(source, key)) continue;
+		const mapped = Object.hasOwn(remap, key) ? remap[key]! : key;
+		out[mapped] = source[key];
 	}
+	return out;
+}
+
+function toMistralWirePayload(payload: MistralChatPayload, sessionId?: string): Record<string, unknown> {
+	const wirePayload = copyWithRemap(payload as unknown as Record<string, unknown>, MISTRAL_PAYLOAD_REMAP);
 	wirePayload.messages = payload.messages.map((message) => toMistralWireMessage(message));
 	cacheJsonSerialization(wirePayload.messages, sessionId);
 
 	const responseFormat = wirePayload.response_format;
 	if (isMistralRecord(responseFormat)) {
-		const wireResponseFormat = { ...responseFormat };
-		remapMistralProperty(wireResponseFormat, "jsonSchema", "json_schema");
+		const wireResponseFormat = copyWithRemap(responseFormat, MISTRAL_RESPONSE_FORMAT_REMAP);
 		const jsonSchema = wireResponseFormat.json_schema;
 		if (isMistralRecord(jsonSchema)) {
-			const wireJsonSchema = { ...jsonSchema };
-			remapMistralProperty(wireJsonSchema, "schemaDefinition", "schema");
-			wireResponseFormat.json_schema = wireJsonSchema;
+			wireResponseFormat.json_schema = copyWithRemap(jsonSchema, MISTRAL_JSON_SCHEMA_REMAP);
 		}
 		wirePayload.response_format = wireResponseFormat;
 	}
@@ -415,9 +443,7 @@ function toMistralWirePayload(payload: MistralChatPayload, sessionId?: string): 
 }
 
 function toMistralWireMessage(message: MistralChatMessage): Record<string, unknown> {
-	const wireMessage: Record<string, unknown> = { ...message };
-	remapMistralProperty(wireMessage, "toolCalls", "tool_calls");
-	remapMistralProperty(wireMessage, "toolCallId", "tool_call_id");
+	const wireMessage = copyWithRemap(message as unknown as Record<string, unknown>, MISTRAL_MESSAGE_REMAP);
 	if (Array.isArray(message.content)) {
 		wireMessage.content = message.content.map((chunk) => toMistralWireContentChunk(chunk));
 	}
@@ -425,24 +451,7 @@ function toMistralWireMessage(message: MistralChatMessage): Record<string, unkno
 }
 
 function toMistralWireContentChunk(chunk: MistralContentChunk): Record<string, unknown> {
-	const wireChunk: Record<string, unknown> = { ...chunk };
-	for (const [source, target] of [
-		["imageUrl", "image_url"],
-		["documentUrl", "document_url"],
-		["documentName", "document_name"],
-		["fileId", "file_id"],
-		["referenceIds", "reference_ids"],
-		["inputAudio", "input_audio"],
-	] as const) {
-		remapMistralProperty(wireChunk, source, target);
-	}
-	return wireChunk;
-}
-
-function remapMistralProperty(record: Record<string, unknown>, source: string, target: string): void {
-	if (!(source in record)) return;
-	record[target] = record[source];
-	delete record[source];
+	return copyWithRemap(chunk as unknown as Record<string, unknown>, MISTRAL_CHUNK_REMAP);
 }
 
 function isMistralRecord(value: unknown): value is Record<string, unknown> {
@@ -586,7 +595,10 @@ async function consumeChatStream(
 
 	for await (const event of mistralStream) {
 		const chunk = event.data;
-		await onProviderStreamEvent?.(chunk, model);
+		if (onProviderStreamEvent) {
+			const pending = onProviderStreamEvent(chunk, model);
+			if (pending) await pending;
+		}
 		// Mistral's streamed CompletionChunk carries an id field. Keep the first non-empty one,
 		// mirroring how OpenAI-style streaming exposes a stable response identifier per stream.
 		output.responseId ||= chunk.id;
@@ -721,7 +733,9 @@ async function consumeChatStream(
 	finishCurrentBlock(currentBlock);
 	for (const open of toolCallsByKey.values()) {
 		const block = output.content[open.contentIndex] as ToolCall;
-		Object.assign(block, open.arguments.finish());
+		const finished = open.arguments.finish();
+		block.arguments = finished.arguments;
+		if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 		stream.push({
 			type: "toolcall_end",
 			contentIndex: open.contentIndex,

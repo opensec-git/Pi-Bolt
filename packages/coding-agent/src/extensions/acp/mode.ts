@@ -274,12 +274,19 @@ export class AcpAgent {
 		return session;
 	}
 
+	private cachedSessionDir: string | undefined;
+	private sessionDirLoaded = false;
+
 	/** Session directory for sessions in `cwd`: `--session-dir`, else the user's `sessionDir` setting, else Pi's default. */
 	private sessionDirFor(cwd: string): string | undefined {
-		return (
-			this.options.sessionDir ??
-			SettingsManager.create(cwd, this.options.agentDir, { projectTrusted: false }).getSessionDir()
-		);
+		if (this.options.sessionDir !== undefined) return this.options.sessionDir;
+		if (!this.sessionDirLoaded) {
+			this.cachedSessionDir = SettingsManager.create(cwd, this.options.agentDir, {
+				projectTrusted: false,
+			}).getSessionDir();
+			this.sessionDirLoaded = true;
+		}
+		return this.cachedSessionDir;
 	}
 
 	private async newSession(params: Record<string, unknown>) {
@@ -451,7 +458,13 @@ class AcpSession {
 	/** Output of running commands: the end of it for a text view, or the latest report for a terminal. */
 	private readonly liveOutput = new Map<
 		string,
-		{ timer?: ReturnType<typeof setTimeout>; text?: string; tail?: OutputTail }
+		{
+			timer?: ReturnType<typeof setTimeout>;
+			text?: string;
+			tail?: OutputTail;
+			pendingPartial?: unknown;
+			hasPending?: boolean;
+		}
 	>();
 	/** Commands shown in a terminal view, with what each terminal has been sent. */
 	private readonly terminals = new Map<string, TerminalSent>();
@@ -600,10 +613,6 @@ class AcpSession {
 			throw new JsonRpcError(AcpErrorCode.InternalError, `No models available. ${setupHelp()}`);
 		}
 		const start = session.messages.length;
-		// A cancel while the prompt is checked (input handlers, credentials) finds no run to abort: abort it as it starts.
-		const unsubscribe = session.subscribe((event) => {
-			if (event.type === "agent_start" && signal.aborted) void session.abort();
-		});
 		try {
 			await session.prompt(text, { images: images.length > 0 ? images : undefined, source: "rpc" });
 			await session.waitForIdle();
@@ -619,7 +628,6 @@ class AcpSession {
 			}
 			throw error;
 		} finally {
-			unsubscribe();
 			this.sendUsage();
 		}
 		const messages = session.messages.slice(start);
@@ -717,7 +725,7 @@ class AcpSession {
 	private sendUsage(): void {
 		const usage = this.session.getContextUsage();
 		if (!usage || usage.tokens === null) return;
-		const cost = this.session.getSessionStats().cost;
+		const cost = this.session.sessionManager.getEntryStats().cost;
 		this.send({
 			sessionUpdate: "usage_update",
 			used: usage.tokens,
@@ -876,6 +884,10 @@ class AcpSession {
 
 	private onEvent(event: Parameters<Parameters<AgentSession["subscribe"]>[0]>[0]): void {
 		switch (event.type) {
+			case "agent_start":
+				// A cancel while the prompt is checked (input handlers, credentials) finds no run to abort: abort it as it starts.
+				if (this.promptSignal?.aborted) void this.session.abort();
+				break;
 			case "message_start":
 				if (event.message.role === "assistant") this.messageId = `msg_${randomUUID()}`;
 				break;
@@ -1046,23 +1058,34 @@ class AcpSession {
 		return toolName === "bash" ? bashResultContent(result) : toolResultContent(result);
 	}
 
-	private liveBashOutput(toolCallId: string, partialResult: unknown): void {
-		let live = this.liveOutput.get(toolCallId);
-		if (!live) {
-			live = {};
-			this.liveOutput.set(toolCallId, live);
-		}
+	private materializeLiveBashOutput(toolCallId: string): void {
+		const live = this.liveOutput.get(toolCallId);
+		if (!live || !live.hasPending) return;
+		const partialResult = live.pendingPartial;
+		live.pendingPartial = undefined;
+		live.hasPending = false;
 		if (this.terminals.has(toolCallId)) {
 			live.tail = bashOutputTail(partialResult);
 		} else {
 			const text = resultText(partialResult);
 			live.text = text.length > MAX_LIVE_OUTPUT_CHARS ? `…${text.slice(-MAX_LIVE_OUTPUT_CHARS)}` : text;
 		}
+	}
+
+	private liveBashOutput(toolCallId: string, partialResult: unknown): void {
+		let live = this.liveOutput.get(toolCallId);
+		if (!live) {
+			live = {};
+			this.liveOutput.set(toolCallId, live);
+		}
+		live.pendingPartial = partialResult;
+		live.hasPending = true;
 		if (live.timer) return;
 		live.timer = setTimeout(() => {
 			const current = this.liveOutput.get(toolCallId);
 			if (!current) return;
 			current.timer = undefined;
+			this.materializeLiveBashOutput(toolCallId);
 			if (this.terminals.has(toolCallId)) {
 				this.sendTerminalOutput(toolCallId);
 				return;
@@ -1082,6 +1105,7 @@ class AcpSession {
 	 * terminal.
 	 */
 	private sendTerminalOutput(toolCallId: string, lastLine?: string): void {
+		this.materializeLiveBashOutput(toolCallId);
 		let sent = this.terminals.get(toolCallId);
 		if (!sent) return;
 		let data = "";
@@ -1104,6 +1128,7 @@ class AcpSession {
 
 	/** Ends a command's terminal: the rest of its output, why it stopped when it did not finish, and its exit code. */
 	private endTerminal(toolCallId: string, result: unknown, isError: boolean): void {
+		this.materializeLiveBashOutput(toolCallId);
 		const exitCode = bashExitCode(result, isError);
 		let reason: string | undefined;
 		if (exitCode === null) {
@@ -1343,5 +1368,5 @@ async function deleteSessionFile(path: string): Promise<void> {
 
 /** A session of any directory, for `session/load` of a session listed without a directory filter. */
 async function findSessionFile(id: string, sessionDir: string | undefined): Promise<string | undefined> {
-	return (await SessionManager.listAll(sessionDir)).find((info) => info.id === id)?.path;
+	return (await SessionManager.listAll(sessionDir, undefined, undefined, id)).find((info) => info.id === id)?.path;
 }

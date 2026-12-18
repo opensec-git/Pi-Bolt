@@ -4,9 +4,9 @@
 dyld looks an import from libSystem up in libSystem's re-exported libraries one after another (39 of them) until one exports
 it: pi-bin's imports take about 24 tries each (libsystem_kernel's 175 are 32nd), some 25 million instructions per start. The
 runtime loads @rpath/libSystem.B.dylib, with the rpaths @executable_path/libsystem and /usr/lib (scripts/build-runtime.sh).
-This writes DIR/libsystem/libSystem.B.dylib: no code, re-exporting libsystem_c, _m, _kernel, _platform and _pthread (in
-libSystem's own order), then /usr/lib/libSystem.B.dylib. 420 of the imports are then found in two to six lookups, the others
-through libSystem as before. Nothing in it is new to the system: a symbol that moves to another of libSystem's libraries is
+This writes DIR/libsystem/libSystem.B.dylib: no code, re-exporting 11 disjoint sub-libraries of libSystem sorted by pi-bin
+import frequency (covering ~98% of imports), then /usr/lib/libSystem.B.dylib for the few remaining symbols. Nothing in it is
+new to the system: a symbol that moves to another of libSystem's libraries is
 still found, through libSystem; a library that is gone is replaced by an empty one from libsystem/fallback (the second
 rpath); without libsystem/ dyld loads /usr/lib/libSystem.B.dylib as it would have. libSystem's libraries export no name
 twice, so the first library that has a name is the one libSystem would have taken it from.
@@ -25,7 +25,21 @@ import sys
 import tempfile
 from pathlib import Path
 
-LIBRARIES = ["libsystem_c", "libsystem_m", "libsystem_kernel", "libsystem_platform", "libsystem_pthread"]
+# Ordered by pi-bin import frequency (175, 150, 47, 43, 13, 13, 9, 9, 5, 5, 3 = 472/483 imports).
+# libSystem sub-libraries export disjoint symbol sets, verified below by check().
+LIBRARIES = [
+    "libsystem_kernel",
+    "libsystem_c",
+    "libsystem_pthread",
+    "libsystem_m",
+    "libdyld",
+    "libsystem_info",
+    "libdispatch",
+    "libsystem_malloc",
+    "libsystem_platform",
+    "libsystem_dnssd",
+    "libsystem_blocks",
+]
 RPATH = "@executable_path/libsystem"
 CLANG = ["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=13.0"]
 

@@ -11,6 +11,7 @@
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
 
+import type { AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type {
 	ExtensionUIDialogOptions,
@@ -63,6 +64,48 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let session = runtimeHost.session;
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
+
+	let lastUsageObj: unknown;
+	let lastUsageInput = -1;
+	let lastUsageOutput = -1;
+	let lastUsageCacheRead = -1;
+	let lastUsageCacheWrite = -1;
+	let lastUsageTotalTokens = -1;
+	let lastUsageCostTotal = -1;
+	let lastUsageJson = "";
+	const writeMessageUpdateFast = (event: Extract<AgentSessionEvent, { type: "message_update" }>): boolean => {
+		const ame = event.assistantMessageEvent;
+		const type = ame.type;
+		if (type !== "text_delta" && type !== "thinking_delta" && type !== "toolcall_delta") {
+			return false;
+		}
+		if (event.message.role !== "assistant") {
+			return false;
+		}
+		const usage = event.message.usage;
+		if (
+			usage !== lastUsageObj ||
+			usage.input !== lastUsageInput ||
+			usage.output !== lastUsageOutput ||
+			usage.cacheRead !== lastUsageCacheRead ||
+			usage.cacheWrite !== lastUsageCacheWrite ||
+			usage.totalTokens !== lastUsageTotalTokens ||
+			usage.cost.total !== lastUsageCostTotal
+		) {
+			lastUsageObj = usage;
+			lastUsageInput = usage.input;
+			lastUsageOutput = usage.output;
+			lastUsageCacheRead = usage.cacheRead;
+			lastUsageCacheWrite = usage.cacheWrite;
+			lastUsageTotalTokens = usage.totalTokens;
+			lastUsageCostTotal = usage.cost.total;
+			lastUsageJson = JSON.stringify(usage);
+		}
+		writeRawStdout(
+			`{"type":"message_update","usage":${lastUsageJson},"assistantMessageEvent":{"type":"${type}","contentIndex":${ame.contentIndex},"delta":${JSON.stringify(ame.delta)}}}\n`,
+		);
+		return true;
+	};
 
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
 		writeRawStdout(serializeJsonLine(obj));
@@ -370,7 +413,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			output(toJsonEvent(event));
+			if (event.type !== "message_update" || !writeMessageUpdateFast(event)) {
+				output(toJsonEvent(event));
+			}
 			if (event.type === "agent_settled") {
 				checkShutdownRequested();
 			}
@@ -438,9 +483,67 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
-	await rebindSession();
 	registerSignalHandlers();
 	exitOnUncaughtErrors();
+
+	// Attach stdin before rebindSession() so extension dialogs opened during session_start
+	// can receive extension_ui_response lines instead of deadlocking (#12147). Regular RPC
+	// commands arriving during startup are buffered and drained once rebindSession() completes.
+	let sessionReady = false;
+	const bufferedStartupLines: string[] = [];
+	let inputEndedBeforeReady = false;
+	let dispatchInputLine: ((line: string) => Promise<void>) | undefined;
+
+	const onInputEnd = () => {
+		if (!sessionReady) {
+			inputEndedBeforeReady = true;
+			// Cancel any startup dialog waiting on a closed stdin so rebindSession() can finish.
+			for (const [id, pending] of pendingExtensionRequests) {
+				pendingExtensionRequests.delete(id);
+				pending.resolve({ type: "extension_ui_response", id, cancelled: true });
+			}
+			return;
+		}
+		void shutdown();
+	};
+	process.stdin.on("end", onInputEnd);
+
+	let detachInput = () => {};
+	detachInput = (() => {
+		const detachJsonl = attachJsonlLineReader(process.stdin, (line) => {
+			if (!sessionReady || !dispatchInputLine) {
+				try {
+					const parsed = JSON.parse(line) as unknown;
+					if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && "type" in parsed) {
+						if (parsed.type === "extension_ui_response") {
+							const response = parsed as RpcExtensionUIResponse;
+							const pending = pendingExtensionRequests.get(response.id);
+							if (pending) {
+								pendingExtensionRequests.delete(response.id);
+								pending.resolve(response);
+							}
+							return;
+						}
+						if (parsed.type === "extension_ui_event") {
+							session.extensionRunner.handleViewEvent(parsed as ViewClientEvent);
+							return;
+						}
+					}
+				} catch {
+					// Malformed startup lines are processed through the normal error path once ready.
+				}
+				bufferedStartupLines.push(line);
+				return;
+			}
+			void dispatchInputLine(line);
+		});
+		return () => {
+			detachJsonl();
+			process.stdin.off("end", onInputEnd);
+		};
+	})();
+
+	await rebindSession();
 
 	// Handle a single command
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
@@ -823,8 +926,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
-	let detachInput = () => {};
-
 	/** Dispose the runtime and exit. Runs once; later calls (stdin EOF after a signal) do nothing. */
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {
 		if (shuttingDown) return;
@@ -928,21 +1029,18 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
-	const onInputEnd = () => {
-		void shutdown();
-	};
-	process.stdin.on("end", onInputEnd);
-
-	detachInput = (() => {
-		const detachJsonl = attachJsonlLineReader(process.stdin, (line) => {
-			void handleInputLine(line);
-		});
-		return () => {
-			detachJsonl();
-			process.stdin.off("end", onInputEnd);
-		};
-	})();
+	dispatchInputLine = handleInputLine;
+	sessionReady = true;
 	inputReady = true;
+	const startupPromises: Promise<void>[] = [];
+	if (bufferedStartupLines.length > 0) {
+		for (const line of bufferedStartupLines.splice(0)) {
+			startupPromises.push(handleInputLine(line));
+		}
+	}
+	if (inputEndedBeforeReady) {
+		void Promise.all(startupPromises).then(() => shutdown());
+	}
 	// Handle a shutdown requested during startup (e.g. from session_start).
 	checkShutdownRequested();
 

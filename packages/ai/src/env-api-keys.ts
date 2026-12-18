@@ -3,24 +3,20 @@ let _existsSync: typeof import("node:fs").existsSync | null = null;
 let _homedir: typeof import("node:os").homedir | null = null;
 let _join: typeof import("node:path").join | null = null;
 
-type DynamicImport = (specifier: string) => Promise<unknown>;
-
-const dynamicImport: DynamicImport = (specifier) => import(specifier);
-const NODE_FS_SPECIFIER = "node:" + "fs";
-const NODE_OS_SPECIFIER = "node:" + "os";
-const NODE_PATH_SPECIFIER = "node:" + "path";
-
-// Eagerly load in Node.js/Bun environment only
-if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
-	dynamicImport(NODE_FS_SPECIFIER).then((m) => {
-		_existsSync = (m as typeof import("node:fs")).existsSync;
-	});
-	dynamicImport(NODE_OS_SPECIFIER).then((m) => {
-		_homedir = (m as typeof import("node:os")).homedir;
-	});
-	dynamicImport(NODE_PATH_SPECIFIER).then((m) => {
-		_join = (m as typeof import("node:path")).join;
-	});
+// Synchronously load Node builtins via process.getBuiltinModule (Node >=22.19 & Bun)
+// so browser bundlers do not bundle node:* modules, startup avoids 3 async dynamic imports,
+// and Bun --trim sees direct constant builtin calls.
+if (
+	typeof process !== "undefined" &&
+	(process.versions?.node || process.versions?.bun) &&
+	typeof process.getBuiltinModule === "function"
+) {
+	const fsMod = process.getBuiltinModule("node:fs") as typeof import("node:fs") | undefined;
+	const osMod = process.getBuiltinModule("node:os") as typeof import("node:os") | undefined;
+	const pathMod = process.getBuiltinModule("node:path") as typeof import("node:path") | undefined;
+	if (fsMod) _existsSync = fsMod.existsSync;
+	if (osMod) _homedir = osMod.homedir;
+	if (pathMod) _join = pathMod.join;
 }
 
 import type { KnownProvider, ProviderEnv } from "./types.ts";

@@ -9,6 +9,7 @@
 import type { AgentSession } from "./agent-session.ts";
 
 const REGISTRY_KEY = Symbol.for("@earendil-works/pi-coding-agent:liveSessions");
+const REFS_KEY = Symbol.for("@earendil-works/pi-coding-agent:liveSessionRefs");
 
 function registry(): Set<WeakRef<AgentSession>> {
 	const holder = globalThis as Record<symbol, Set<WeakRef<AgentSession>> | undefined>;
@@ -20,14 +21,33 @@ function registry(): Set<WeakRef<AgentSession>> {
 	return set;
 }
 
+function sessionRefs(): WeakMap<AgentSession, WeakRef<AgentSession>> {
+	const holder = globalThis as Record<symbol, WeakMap<AgentSession, WeakRef<AgentSession>> | undefined>;
+	let map = holder[REFS_KEY];
+	if (!map) {
+		map = new WeakMap();
+		holder[REFS_KEY] = map;
+	}
+	return map;
+}
+
 export function registerLiveSession(session: AgentSession): void {
-	registry().add(new WeakRef(session));
+	const ref = new WeakRef(session);
+	registry().add(ref);
+	sessionRefs().set(session, ref);
 }
 
 export function unregisterLiveSession(session: AgentSession): void {
-	for (const ref of registry()) {
-		const live = ref.deref();
-		if (live === undefined || live === session) registry().delete(ref);
+	const refs = sessionRefs();
+	const ref = refs.get(session);
+	if (ref !== undefined) {
+		registry().delete(ref);
+		refs.delete(session);
+		return;
+	}
+	for (const entry of registry()) {
+		const live = entry.deref();
+		if (live === undefined || live === session) registry().delete(entry);
 	}
 }
 

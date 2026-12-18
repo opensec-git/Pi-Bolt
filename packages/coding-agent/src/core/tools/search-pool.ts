@@ -12,7 +12,7 @@
  * first files starts none: native-search.ts searches in-process first), and the workers end after IDLE_MS without a search.
  */
 import { availableParallelism } from "node:os";
-import type { Worker } from "node:worker_threads";
+import { Worker } from "node:worker_threads";
 import { isBunBinary } from "../../config.ts";
 import { collectSoon } from "../idle-gc.ts";
 import { type ChunkRequest, type ChunkResult, releaseKeptWalks } from "./native-search.ts";
@@ -36,7 +36,7 @@ const IN_FLIGHT_PER_WORKER = 2;
 const IDLE_MS = 15_000;
 
 /** Jobs that can be cancelled at once (searches running side by side): a job's slot is `job % CANCEL_SLOTS`. */
-const CANCEL_SLOTS = 64;
+const CANCEL_SLOTS = 512;
 
 /** What a job's chunks have in common. */
 export type ChunkTemplate = Omit<ChunkRequest, "job" | "chunk" | "files" | "limit">;
@@ -61,7 +61,7 @@ export class SearchPool {
 	readonly size: number;
 	private readonly slots: Slot[] = [];
 	private readonly cancelled = new Int32Array(new SharedArrayBuffer(4 * CANCEL_SLOTS));
-	private readonly pending = new Map<string, PendingChunk>();
+	private readonly pending = new Map<number, PendingChunk>();
 	private nextJob = 1;
 	private running = 0;
 	private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +83,17 @@ export class SearchPool {
 		return this.slots.length;
 	}
 
+	/** Start up to `count` workers in advance so they boot while the main thread runs its initial probe. */
+	warm(count: number): void {
+		if (count <= 0) return;
+		clearTimeout(this.idleTimer);
+		this.start(count);
+		if (this.running === 0 && this.slots.length > 0) {
+			this.idleTimer = setTimeout(() => this.close(), IDLE_MS);
+			this.idleTimer.unref?.();
+		}
+	}
+
 	/**
 	 * Starts workers until `count` (at most `size`) run. When one cannot be started here, the pool fails (its chunks are
 	 * searched in-process) and no pool is made again.
@@ -98,13 +109,12 @@ export class SearchPool {
 	}
 
 	private startWorkers(count: number): void {
-		const { Worker: WorkerClass } = process.getBuiltinModule("node:worker_threads");
 		// A compiled executable finds its worker entries by their path in the build; a source tree or a package by URL.
 		const entry = isBunBinary
 			? "./src/core/tools/search-worker.ts"
 			: new URL(import.meta.url.endsWith(".ts") ? "./search-worker.ts" : "./search-worker.js", import.meta.url);
 		while (this.slots.length < count) {
-			const worker = new WorkerClass(entry, { workerData: { cancelled: this.cancelled.buffer } });
+			const worker = new Worker(entry, { workerData: { cancelled: this.cancelled.buffer } });
 			const slot: Slot = { worker, inFlight: 0 };
 			worker.on("message", (result: ChunkResult) => this.settle(slot, result));
 			worker.on("error", (error: Error) => this.fail(error));
@@ -131,10 +141,13 @@ export class SearchPool {
 		const chunks = Math.ceil(files.length / CHUNK_FILES);
 		this.start(Math.ceil(chunks / CHUNKS_PER_WORKER));
 		// (A worker that is waited on keeps the process alive; between searches the workers do not.)
-		if (this.running++ === 0) for (const slot of this.slots) slot.worker.ref();
+		if (this.running++ === 0) {
+			for (let i = 0; i < this.slots.length; i++) this.slots[i]!.worker.ref();
+		}
 		clearTimeout(this.idleTimer);
 		const results: (Promise<ChunkResult> | undefined)[] = [];
 		let sent = 0;
+		let finished = false;
 		try {
 			for (let next = 0; next < chunks; next++) {
 				for (
@@ -149,17 +162,21 @@ export class SearchPool {
 						files: files.slice(sent * CHUNK_FILES, (sent + 1) * CHUNK_FILES),
 						limit: remaining(),
 					};
-					results[sent] = this.send(request).catch(() => inProcess(request));
+					results[sent] = this.send(request).catch((err) => {
+						if (finished || signal?.aborted) throw err;
+						return inProcess(request);
+					});
 				}
 				const result = await unlessAborted(results[next] as Promise<ChunkResult>, signal);
 				results[next] = undefined;
 				yield result;
 			}
 		} finally {
+			finished = true;
 			Atomics.store(this.cancelled, job % CANCEL_SLOTS, job);
 			this.running--;
 			if (this.running === 0) {
-				for (const slot of this.slots) slot.worker.unref();
+				for (let i = 0; i < this.slots.length; i++) this.slots[i]!.worker.unref();
 				this.idleTimer = setTimeout(() => {
 					this.close();
 					// (What the searches left behind is returned while Pi is idle, where nothing else would start a collection.)
@@ -178,17 +195,21 @@ export class SearchPool {
 
 	private send(request: ChunkRequest): Promise<ChunkResult> {
 		if (this.failure) return Promise.reject(this.failure);
-		let slot = this.slots[0];
-		for (const other of this.slots) if (other.inFlight < slot.inFlight) slot = other;
+		let slot = this.slots[0]!;
+		for (let i = 1; i < this.slots.length; i++) {
+			const other = this.slots[i]!;
+			if (other.inFlight < slot.inFlight) slot = other;
+		}
 		slot.inFlight++;
+		const key = request.job * 1_048_576 + request.chunk;
 		return new Promise((resolve, reject) => {
-			this.pending.set(`${request.job}:${request.chunk}`, { slot, resolve, reject });
+			this.pending.set(key, { slot, resolve, reject });
 			slot.worker.postMessage(request);
 		});
 	}
 
 	private settle(slot: Slot, result: ChunkResult): void {
-		const key = `${result.job}:${result.chunk}`;
+		const key = result.job * 1_048_576 + result.chunk;
 		const chunk = this.pending.get(key);
 		if (!chunk) return;
 		this.pending.delete(key);
@@ -204,7 +225,7 @@ export class SearchPool {
 		if (!this.worked && this.pending.size > 0) workersUnavailable = true;
 		for (const chunk of this.pending.values()) chunk.reject(error);
 		this.pending.clear();
-		for (const slot of this.slots) void slot.worker.terminate();
+		for (let i = 0; i < this.slots.length; i++) void this.slots[i]!.worker.terminate();
 		if (pool === this) pool = undefined;
 	}
 }

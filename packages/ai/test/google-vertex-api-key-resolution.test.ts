@@ -49,6 +49,7 @@ import { stream as streamGoogleVertex } from "../src/api/google-vertex.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Model } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
+import { forgetReusableClients } from "../src/utils/sdk-client.ts";
 
 const PI_USER_AGENT = formatUserAgent();
 const model = getModel("google-vertex", "gemini-3-flash-preview");
@@ -59,6 +60,7 @@ const context = normalizeContext({
 const originalGoogleCloudApiKey = process.env.GOOGLE_CLOUD_API_KEY;
 
 beforeEach(() => {
+	forgetReusableClients();
 	googleGenAiMock.constructorCalls.length = 0;
 	delete process.env.GOOGLE_CLOUD_API_KEY;
 });

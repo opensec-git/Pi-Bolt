@@ -1,4 +1,12 @@
-import { type Component, Loader, type TUI, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	Loader,
+	markReportsChanges,
+	markStableRender,
+	reportRenderChange,
+	type TUI,
+	truncateToWidth,
+} from "@earendil-works/pi-tui";
 import type { WorkingIndicatorOptions } from "../../../core/extensions/index.ts";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
@@ -141,12 +149,23 @@ export class BranchSummaryStatusIndicator extends StatusIndicator {
 }
 
 export class IdleStatus implements Component {
+	private cachedWidth = -1;
+	private cachedLines: string[] = [];
+
 	invalidate(): void {
-		// No cached state to invalidate.
+		this.cachedWidth = -1;
+		this.cachedLines = [];
+		reportRenderChange(this);
 	}
 
 	render(width: number): string[] {
+		if (width === this.cachedWidth) return this.cachedLines;
 		const emptyLine = " ".repeat(width);
-		return [emptyLine, emptyLine];
+		this.cachedWidth = width;
+		this.cachedLines = [emptyLine, emptyLine];
+		return this.cachedLines;
 	}
 }
+
+markStableRender(IdleStatus);
+markReportsChanges(IdleStatus);

@@ -149,7 +149,9 @@ function updateWriteHighlightCacheIncremental(
 		const lastLine = cache.normalizedLines.length - 1;
 		cache.normalizedLines[lastLine] += added[0];
 		for (let i = 1; i < added.length; i++) cache.normalizedLines.push(added[i]);
-		refreshWriteHighlightPrefix(cache, highlighter);
+		if (lastLine < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES) {
+			refreshWriteHighlightPrefix(cache, highlighter);
+		}
 		// (While the first lines are all the lines, every line is highlighted.)
 		cache.all = cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
 		return cache;
@@ -175,13 +177,25 @@ function updateWriteHighlightCacheIncremental(
 	refreshWriteHighlightPrefix(cache, highlighter);
 	return cache;
 }
+const emptyLineHighlightCache = new Map<string, boolean>();
+function isEmptyLineHighlightedEmpty(lang: string, theme: Theme): boolean {
+	const key = `${lang}\0${theme.fg("toolOutput", "")}`;
+	let cached = emptyLineHighlightCache.get(key);
+	if (cached === undefined) {
+		cached = highlightSingleLine("", lang) === "";
+		if (emptyLineHighlightCache.size > 64) emptyLineHighlightCache.clear();
+		emptyLineHighlightCache.set(key, cached);
+	}
+	return cached;
+}
+
 /** The lines of a collapsed cache that are counted: without the empty lines at the end, as formatWriteCall() counts them. */
-function countCollapsedLines(cache: WriteHighlightCache): number {
+function countCollapsedLines(cache: WriteHighlightCache, theme: Theme): number {
 	if (cache.lineCount !== undefined) return cache.lineCount;
 	let totalLines = cache.normalizedLines.length;
 	// Without the empty lines at the end, unless an empty line is not empty once highlighted (in a language without a
 	// highlighter, every line is colored).
-	if (highlightSingleLine("", cache.lang) === "") {
+	if (isEmptyLineHighlightedEmpty(cache.lang, theme)) {
 		while (totalLines > 0 && cache.normalizedLines[totalLines - 1] === "") totalLines--;
 	}
 	return totalLines;
@@ -215,7 +229,7 @@ function formatWriteCall(
 		if (lang && cache && !cache.all && !options.expanded) {
 			// Collapsed, with only the first lines highlighted. The lines are counted as they are when all are
 			// highlighted.
-			totalLines = countCollapsedLines(cache);
+			totalLines = countCollapsedLines(cache, theme);
 			displayLines = cache.highlightedLines.slice(0, Math.min(WRITE_COLLAPSED_LINES, totalLines));
 		} else {
 			const renderedLines = lang
@@ -274,7 +288,8 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				component.cache = undefined;
 			} else {
 				const cache = component.cache;
-				if (cache?.complete && !cache.all && cache.rawPath === rawPath && cache.rawContent === fileContent) {
+				if (cache && !cache.all && cache.rawPath === rawPath && cache.rawContent === fileContent) {
+					cache.complete = true;
 					refreshWriteHighlightPrefix(cache, component.prefixHighlighter);
 				} else {
 					component.cache = rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, component.prefixHighlighter);
@@ -286,7 +301,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		}
 		const cache = component.cache;
 		if (cache && !cache.all && !context.expanded && !context.isPartial && cache.lineCount === undefined) {
-			cache.lineCount = countCollapsedLines(cache);
+			cache.lineCount = countCollapsedLines(cache, theme);
 			cache.normalizedLines = cache.normalizedLines.slice(0, WRITE_PARTIAL_FULL_HIGHLIGHT_LINES);
 		}
 		component.setText(

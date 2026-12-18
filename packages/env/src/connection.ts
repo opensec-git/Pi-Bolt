@@ -425,17 +425,18 @@ export class Connection {
 			() => fail(lost(`pi-env did not answer within ${START_TIMEOUT_MS / 1000} s`)),
 			START_TIMEOUT_MS,
 		);
-		session.timer = setInterval(() => {
-			this.#write(session, frame(PING, 0, {}));
-			if (Date.now() - session.lastSeen > SILENCE_LIMIT_MS) {
-				this.#teardown(session, lost("pi-env connection timed out"));
-			}
-		}, PING_INTERVAL_MS);
-		session.timer.unref();
 		try {
 			const { json } = await Promise.race([this.#send(session, "hello", { protocol: 1 }, {}), failed]);
 			if (json.protocol !== 1) throw lost(`Unsupported protocol ${json.protocol}`);
 			ready = true;
+			session.lastSeen = Date.now();
+			session.timer = setInterval(() => {
+				this.#write(session, frame(PING, 0, {}));
+				if (Date.now() - session.lastSeen > SILENCE_LIMIT_MS) {
+					this.#teardown(session, lost("pi-env connection timed out"));
+				}
+			}, PING_INTERVAL_MS);
+			session.timer.unref();
 			session.stderrTail = "";
 			return { info: json as unknown as RemoteInfo, session };
 		} catch (error) {

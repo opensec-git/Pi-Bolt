@@ -68,8 +68,7 @@ function themedLines(art: MermaidArt, theme: MermaidTheme): string[] {
 		styled: art.styled.map((row) =>
 			row.map((span) => {
 				if (span.href === undefined || (linkLabels && span.role === "text")) return span;
-				const unlinked = { ...span };
-				delete unlinked.href;
+				const { href: _href, ...unlinked } = span;
 				return unlinked;
 			}),
 		),

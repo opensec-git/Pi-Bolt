@@ -1,16 +1,26 @@
 // How code mode names tools: the identifiers scripts use, and how the names scripts write match tool names.
 
+const VALID_CODEMODE_ID = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
 /**
  * The identifier a script uses for a tool: characters that are not valid in a JavaScript
  * identifier become `_`. `mcp__docs__search` stays as is, `my-tool` becomes `my_tool`.
  */
 export function toCodemodeIdentifier(name: string): string {
+	if (name.length === 0) return "_";
+	if (VALID_CODEMODE_ID.test(name)) return name;
 	let identifier = "";
-	for (const char of name) {
-		const valid = identifier === "" ? /^[A-Za-z_$]$/.test(char) : /^[A-Za-z0-9_$]$/.test(char);
-		identifier += valid ? char : "_";
+	for (let i = 0; i < name.length; i++) {
+		const c = name.charCodeAt(i);
+		const valid =
+			(c >= 65 && c <= 90) || // A-Z
+			(c >= 97 && c <= 122) || // a-z
+			c === 95 || // _
+			c === 36 || // $
+			(i > 0 && c >= 48 && c <= 57); // 0-9
+		identifier += valid ? name[i]! : "_";
 	}
-	return identifier === "" ? "_" : identifier;
+	return identifier;
 }
 
 /**

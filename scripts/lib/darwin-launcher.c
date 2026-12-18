@@ -71,13 +71,25 @@ int main(int argc, char** argv)
         return 127;
     }
 
-    // (Not for `pi --version`, which pi-bin answers without starting anything: the fork would be 3% of its time.)
-    int wanted = !(argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v")));
-    if (wanted)
+    const char* aot = getenv("BUN_AOT");
+    if (aot && !strcmp(aot, "0")) {
+        unsetenv("BUN_INTERNAL_STATIC_HEAP_AT_LINKED_ADDRESS");
+        execv(target, argv);
+        fprintf(stderr, "pi: cannot start %s: %s\n", target, strerror(errno));
+        return 127;
+    }
+
+    int isVersion = argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v"));
+    int isHelp = argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"));
+    int isHelpNoExt = argc == 3 &&
+        (((!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) && (!strcmp(argv[2], "--no-extensions") || !strcmp(argv[2], "-ne"))) ||
+         ((!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) && (!strcmp(argv[1], "--no-extensions") || !strcmp(argv[1], "-ne"))));
+    if (!isVersion && !isHelp && !isHelpNoExt)
         readAhead(target, directory);
     char proxy[PATH_MAX];
     int helper = -1;
-    if (wanted && snprintf(proxy, sizeof(proxy), "%s/pi-spawn", directory) < (int)sizeof(proxy) && !access(proxy, X_OK))
+    // Only skip the spawn helper when pi-bin will exit without loading extensions or spawning tools.
+    if (!isVersion && !isHelpNoExt && snprintf(proxy, sizeof(proxy), "%s/pi-spawn", directory) < (int)sizeof(proxy) && !access(proxy, X_OK))
         helper = pibolt_spawn_helper_start();
     if (helper >= 0) {
         char value[sizeof(proxy) + 32];

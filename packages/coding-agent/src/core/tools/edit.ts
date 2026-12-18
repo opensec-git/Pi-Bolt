@@ -1,4 +1,4 @@
-import { constants } from "fs";
+import { accessSync, constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } from "fs/promises";
 import type { Static } from "typebox";
 import { splitBom } from "../../utils/text.ts";
@@ -76,26 +76,42 @@ export interface EditToolOptions {
 	operations?: EditOperations;
 }
 
+function parseEditsJson(raw: string): SingleEditInput[] | undefined {
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (Array.isArray(parsed)) {
+			const result: SingleEditInput[] = [];
+			for (let i = 0; i < parsed.length; i++) {
+				const item = parsed[i];
+				if (!isSingleEditInput(item)) return undefined;
+				result.push({ oldText: String(item.oldText), newText: String(item.newText) });
+			}
+			return result;
+		}
+		if (isSingleEditInput(parsed)) {
+			return [{ oldText: String(parsed.oldText), newText: String(parsed.newText) }];
+		}
+	} catch {}
+	return undefined;
+}
+
 function prepareEditArguments(input: unknown): EditToolInput {
 	if (!input || typeof input !== "object") {
 		return input as EditToolInput;
 	}
 
-	const args = input as Record<string, unknown>;
+	let args = input as Record<string, unknown>;
 
 	// Some models (Opus 4.6, GLM-5.1) send edits as a JSON string instead of an array.
 	// Others send a single edit object instead of a one-element edits array.
+	// Never mutate `input` in place so the transcript keeps the exact arguments the model sent (#13117).
 	if (typeof args.edits === "string") {
-		try {
-			const parsed = JSON.parse(args.edits);
-			if (Array.isArray(parsed)) {
-				args.edits = parsed;
-			} else if (isSingleEditInput(parsed)) {
-				args.edits = [parsed];
-			}
-		} catch {}
+		const parsedEdits = parseEditsJson(args.edits);
+		if (parsedEdits !== undefined) {
+			args = { ...args, edits: parsedEdits };
+		}
 	} else if (isSingleEditInput(args.edits)) {
-		args.edits = [args.edits];
+		args = { ...args, edits: [{ oldText: String(args.edits.oldText), newText: String(args.edits.newText) }] };
 	}
 
 	const legacy = args as LegacyEditToolInput;
@@ -154,19 +170,33 @@ export function createEditToolDefinition(
 
 				throwIfAborted();
 
-				// Check if file exists.
-				try {
-					await ops.access(absolutePath);
-				} catch (error: unknown) {
+				let buffer: Buffer;
+				if (ops === defaultEditOperations) {
+					// 2-hop local fast path: sync access + async readFile + async writeFile avoids 4 extra FileHandle hops.
+					try {
+						accessSync(absolutePath, constants.R_OK | constants.W_OK);
+					} catch (error: unknown) {
+						throwIfAborted();
+						const errorMessage =
+							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
+					}
+					buffer = await ops.readFile(absolutePath);
+				} else {
+					// Check if file exists.
+					try {
+						await ops.access(absolutePath);
+					} catch (error: unknown) {
+						throwIfAborted();
+						const errorMessage =
+							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
+					}
 					throwIfAborted();
-					const errorMessage =
-						error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-					throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
-				}
-				throwIfAborted();
 
-				// Read the file.
-				const buffer = await ops.readFile(absolutePath);
+					// Read the file.
+					buffer = await ops.readFile(absolutePath);
+				}
 				throwIfAborted();
 				if (buffer.byteLength >= LARGE_EDIT_BYTES) {
 					const collect = runtimeFullCollection();

@@ -37,15 +37,39 @@ export class CustomEditor extends Editor {
 		this.workingStatusIndicator = indicator;
 	}
 
+	private cachedTopBorder?: {
+		width: number;
+		hiddenLineCount: number;
+		status: string;
+		borderColor: (str: string) => string;
+		line: string;
+	};
+
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
 		if (!this.embedWorkingStatus || !this.workingStatusIndicator || width <= 0) {
+			this.cachedTopBorder = undefined;
 			return super.renderTopBorder(width, hiddenLineCount);
 		}
 
 		let status = this.workingStatusIndicator.renderInBorder(Math.max(1, width - 5));
 		if (status !== this.borderStatus.text) this.borderStatus = { text: status, width: visibleWidth(status) };
 		let statusWidth = this.borderStatus.width;
-		if (statusWidth === 0) return super.renderTopBorder(width, hiddenLineCount);
+		if (statusWidth === 0) {
+			this.cachedTopBorder = undefined;
+			return super.renderTopBorder(width, hiddenLineCount);
+		}
+
+		const cached = this.cachedTopBorder;
+		if (
+			cached !== undefined &&
+			cached.width === width &&
+			cached.hiddenLineCount === hiddenLineCount &&
+			cached.status === status &&
+			cached.borderColor === this.borderColor
+		) {
+			return cached.line;
+		}
+		const initialStatus = status;
 
 		if (hiddenLineCount > 0) {
 			const overflowLabel = ` ↑ ${hiddenLineCount} more `;
@@ -59,13 +83,20 @@ export class CustomEditor extends Editor {
 				gap = overflowStart - statusWidth - 4;
 			}
 			if (overflowLabelWidth + 2 <= width && gap >= 1) {
-				return (
+				const line =
 					this.borderColor("── ") +
 					status +
 					this.borderColor(
 						` ${"─".repeat(gap)}${overflowLabel}${"─".repeat(width - overflowStart - overflowLabelWidth)}`,
-					)
-				);
+					);
+				this.cachedTopBorder = {
+					width,
+					hiddenLineCount,
+					status: initialStatus,
+					borderColor: this.borderColor,
+					line,
+				};
+				return line;
 			}
 		}
 
@@ -74,17 +105,20 @@ export class CustomEditor extends Editor {
 			if (this.statusBorderSuffix.width !== suffixWidth) {
 				this.statusBorderSuffix = { width: suffixWidth, text: ` ${"─".repeat(suffixWidth)}` };
 			}
-			return this.borderColor("── ") + status + this.borderColor(this.statusBorderSuffix.text);
+			const line = this.borderColor("── ") + status + this.borderColor(this.statusBorderSuffix.text);
+			this.cachedTopBorder = { width, hiddenLineCount, status: initialStatus, borderColor: this.borderColor, line };
+			return line;
 		}
 
 		status = this.workingStatusIndicator.renderSpinnerInBorder(width);
 		statusWidth = visibleWidth(status);
 		const prefixWidth = Math.min(3, Math.max(0, width - statusWidth));
-		return (
+		const line =
 			this.borderColor("─".repeat(prefixWidth)) +
 			status +
-			this.borderColor("─".repeat(Math.max(0, width - prefixWidth - statusWidth)))
-		);
+			this.borderColor("─".repeat(Math.max(0, width - prefixWidth - statusWidth)));
+		this.cachedTopBorder = { width, hiddenLineCount, status: initialStatus, borderColor: this.borderColor, line };
+		return line;
 	}
 
 	/**

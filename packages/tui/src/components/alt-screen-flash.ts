@@ -42,10 +42,17 @@ export class AltScreenFlashContainer implements Component {
 
 	invalidate(): void {}
 
+	get hasEntries(): boolean {
+		return this.entries.length > 0;
+	}
+
 	render(width: number): string[] {
-		return this.entries.map((entry) => {
-			const message = truncateToWidth(` ${entry.message} `, width, "");
-			return `\x1b[7m${message}\x1b[27m`;
-		});
+		if (this.entries.length === 0) return [];
+		const out: string[] = [];
+		for (let i = 0; i < this.entries.length; i++) {
+			const message = truncateToWidth(` ${this.entries[i]!.message} `, width, "");
+			out.push(`\x1b[7m${message}\x1b[27m`);
+		}
+		return out;
 	}
 }

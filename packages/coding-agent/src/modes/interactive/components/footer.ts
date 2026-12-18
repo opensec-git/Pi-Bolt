@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, markSharedRender, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
@@ -424,13 +424,19 @@ export class FooterComponent implements Component {
 	}
 
 	render(width: number): string[] {
+		return this.renderShared(width).slice();
+	}
+
+	renderShared(width: number): readonly string[] {
 		const inputs = this.renderInputs(width);
 		const known = this.rendered;
 		if (known && sameFooterInputs(known.inputs, inputs)) {
-			return known.lines.slice();
+			return known.lines;
 		}
 		const lines = renderFooterLines(inputs);
-		this.rendered = { inputs, lines: lines.slice() };
+		this.rendered = { inputs, lines };
 		return lines;
 	}
 }
+
+markSharedRender(FooterComponent, FooterComponent.prototype.renderShared);
