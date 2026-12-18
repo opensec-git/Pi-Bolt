@@ -234,8 +234,15 @@ jobs:
         run: |
           # LLVM 23 (clang-cl, lld-link), NASM; the image has Visual Studio 2022 or its Build Tools with C++, Go,
           # Ruby, Python and Git for Windows (perl).
-          $tag = (& gh release list -R llvm/llvm-project --limit 60 --json tagName --jq '.[].tagName') | Where-Object { $_ -match '^llvmorg-23\.1\.\d+$' } | Select-Object -First 1
-          if (-not $tag) { Write-Host 'no LLVM 23.1 release'; exit 1 }
+          # The newest 23.1 release that has the Windows build: one can be published before its Windows archive is uploaded.
+          $tag = $null
+          foreach ($t in (& gh release list -R llvm/llvm-project --limit 60 --json tagName --jq '.[].tagName') | Where-Object { $_ -match '^llvmorg-23\.1\.\d+$' }) {
+            $assets = & gh release view $t -R llvm/llvm-project --json assets --jq '[.assets[].name | select(endswith("x86_64-pc-windows-msvc.tar.xz"))] | length'
+            if ([int]$assets -gt 0) { $tag = $t; break }
+            Write-Host "$t has no Windows build yet"
+          }
+          if (-not $tag) { Write-Host 'no LLVM 23.1 release with a Windows build'; exit 1 }
+          Write-Host "LLVM $tag"
           & gh release download $tag -R llvm/llvm-project --pattern 'clang+llvm-*-x86_64-pc-windows-msvc.tar.xz' --dir $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $archive = Get-ChildItem "$env:RUNNER_TEMP\clang+llvm-*-x86_64-pc-windows-msvc.tar.xz" | Select-Object -First 1
