@@ -1126,6 +1126,13 @@ export class ExtensionRunner {
 			this.runtime.invalidate(message);
 			// The session's views go with it; the next runner starts without any.
 			this.views?.dispose();
+			this.sharedContext = undefined;
+			this.handlerIndex.clear();
+			this.handlerIndexVersion = -1;
+			this.uiContext = noOpUIContext;
+			if (this.openPages.size === 0 && this.pageQueues.size === 0) {
+				this.errorListeners.clear();
+			}
 		}
 	}
 

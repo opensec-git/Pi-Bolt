@@ -4,16 +4,41 @@ import type { Tool, ToolCall } from "../types.ts";
 
 // One compiled validator per schema object: tool schemas are long-lived, so the WeakMap drops entries with their tools.
 const validatorCache = new WeakMap<object, CoercingValidator>();
+// Bounded structural fallback so ephemeral subagent/extension sessions allocating identical TypeBox schemas share compiled validators.
+const MAX_STRUCTURAL_VALIDATORS = 256;
+const structuralValidatorCache = new Map<string, CoercingValidator>();
 
 function getValidator(schema: Tool["parameters"]): CoercingValidator {
 	const cached = validatorCache.get(schema);
 	if (cached) {
 		return cached;
 	}
+	let structuralKey: string | undefined;
+	try {
+		structuralKey = JSON.stringify(schema);
+	} catch {
+		structuralKey = undefined;
+	}
+	if (structuralKey !== undefined) {
+		const structuralHit = structuralValidatorCache.get(structuralKey);
+		if (structuralHit) {
+			structuralValidatorCache.delete(structuralKey);
+			structuralValidatorCache.set(structuralKey, structuralHit);
+			validatorCache.set(schema, structuralHit);
+			return structuralHit;
+		}
+	}
 	// A $ref that names nothing (a dangling definition in an MCP server's schema) rejects only values at its place,
 	// instead of making every call of the tool fail.
 	const validator = compile(schema, { formats, coerce: true, unresolvedRefs: "reject" });
 	validatorCache.set(schema, validator);
+	if (structuralKey !== undefined) {
+		if (structuralValidatorCache.size >= MAX_STRUCTURAL_VALIDATORS) {
+			const oldest = structuralValidatorCache.keys().next().value;
+			if (oldest !== undefined) structuralValidatorCache.delete(oldest);
+		}
+		structuralValidatorCache.set(structuralKey, validator);
+	}
 	return validator;
 }
 

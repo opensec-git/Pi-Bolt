@@ -38,7 +38,7 @@ interface SessionStrings {
 }
 
 /** Sessions whose strings are kept, least recently used first. */
-const MAX_SESSIONS = 4;
+const MAX_SESSIONS = 128;
 const sessions = new Map<string | undefined, SessionStrings>();
 const sessionOf = new WeakMap<unknown[], string>();
 

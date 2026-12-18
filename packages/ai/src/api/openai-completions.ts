@@ -278,9 +278,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				options?.headers,
 				options?.identity,
 				options?.fetch,
-				cacheSessionId,
-				compat,
 			);
+			const sessionHeaders = buildSessionAffinityHeaders(cacheSessionId, compat, options?.headers);
 			cache = beginRequestCache("openai-completions", options, [
 				model.id,
 				model.provider,
@@ -307,6 +306,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+				...(sessionHeaders ? { headers: sessionHeaders } : {}),
 				maxRetries: 0,
 			};
 			const { data: openaiStream, response } = await retryProviderRequest(
@@ -732,6 +732,40 @@ export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOpti
 	} satisfies OpenAICompletionsOptions);
 };
 
+function hasHeaderKeyCaseInsensitive(headers: ProviderHeaders | undefined, lowerName: string): boolean {
+	if (!headers) return false;
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === lowerName) return true;
+	}
+	return false;
+}
+
+function buildSessionAffinityHeaders(
+	sessionId: string | undefined,
+	compat: ResolvedOpenAICompletionsCompat,
+	optionsHeaders: ProviderHeaders | undefined,
+): Record<string, string> | undefined {
+	if (!sessionId || !compat.sendSessionAffinityHeaders) return undefined;
+	const out: Record<string, string> = {};
+	let count = 0;
+	const setIfNotOverridden = (name: string) => {
+		if (!hasHeaderKeyCaseInsensitive(optionsHeaders, name)) {
+			out[name] = sessionId;
+			count++;
+		}
+	};
+	if (compat.sessionAffinityFormat === "openrouter") {
+		setIfNotOverridden("x-session-id");
+	} else {
+		if (compat.sessionAffinityFormat === "openai") {
+			setIfNotOverridden("session_id");
+		}
+		setIfNotOverridden("x-client-request-id");
+		setIfNotOverridden("x-session-affinity");
+	}
+	return count > 0 ? out : undefined;
+}
+
 function createClient(
 	model: Model<"openai-completions">,
 	context: TranscriptContext,
@@ -739,8 +773,6 @@ function createClient(
 	optionsHeaders?: ProviderHeaders,
 	identity?: ClientIdentity,
 	fetch?: typeof globalThis.fetch,
-	sessionId?: string,
-	compat: ResolvedOpenAICompletionsCompat = getCompat(model),
 ) {
 	const headers: ProviderHeaders = { ...getIdentityHeaders(model, identity), ...model.headers };
 	if (model.provider === "github-copilot") {
@@ -750,18 +782,6 @@ function createClient(
 			hasImages,
 		});
 		Object.assign(headers, copilotHeaders);
-	}
-
-	if (sessionId && compat.sendSessionAffinityHeaders) {
-		if (compat.sessionAffinityFormat === "openrouter") {
-			headers["x-session-id"] = sessionId;
-		} else {
-			if (compat.sessionAffinityFormat === "openai") {
-				headers.session_id = sessionId;
-			}
-			headers["x-client-request-id"] = sessionId;
-			headers["x-session-affinity"] = sessionId;
-		}
 	}
 
 	// Merge options headers last so they can override defaults

@@ -14,7 +14,7 @@ import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { isHerdrPiIntegration } from "../../extensions/herdr/integration-file.ts";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
+import { canonicalizePath, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -187,9 +187,10 @@ function getAliases(): Record<string, string> {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
-let extensionCacheCwd: string | undefined;
+const MAX_EXTENSION_CACHE_CWDS = 64;
 let extensionCacheGeneration = 0;
-const extensionCache = new Map<string, ExtensionFactory>();
+const extensionCacheByCwd = new Map<string, Map<string, ExtensionFactory>>();
+const inFlightExtensionLoads = new Map<string, Promise<ExtensionFactory | undefined>>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -197,8 +198,8 @@ interface ExtensionCacheToken {
 }
 
 export function clearExtensionCache(): void {
-	extensionCache.clear();
-	extensionCacheCwd = undefined;
+	extensionCacheByCwd.clear();
+	inFlightExtensionLoads.clear();
 	extensionCacheGeneration++;
 	cachedJitiKey = undefined;
 	cachedJitiInstance = undefined;
@@ -206,11 +207,23 @@ export function clearExtensionCache(): void {
 
 function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
 	const resolvedCwd = resolvePath(cwd);
-	if (extensionCacheCwd !== undefined && !pathsEqual(extensionCacheCwd, resolvedCwd)) {
-		clearExtensionCache();
-	}
-	extensionCacheCwd = resolvedCwd;
 	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
+}
+
+function getExtensionCacheForCwd(cwd: string): Map<string, ExtensionFactory> {
+	let map = extensionCacheByCwd.get(cwd);
+	if (map) {
+		extensionCacheByCwd.delete(cwd);
+		extensionCacheByCwd.set(cwd, map);
+		return map;
+	}
+	map = new Map();
+	if (extensionCacheByCwd.size >= MAX_EXTENSION_CACHE_CWDS) {
+		const oldest = extensionCacheByCwd.keys().next().value;
+		if (oldest !== undefined) extensionCacheByCwd.delete(oldest);
+	}
+	extensionCacheByCwd.set(cwd, map);
+	return map;
 }
 
 /**
@@ -699,11 +712,7 @@ function createExtensionAPI(
 }
 
 function isCurrentCacheToken(cacheToken: ExtensionCacheToken | undefined): cacheToken is ExtensionCacheToken {
-	return (
-		cacheToken !== undefined &&
-		extensionCacheCwd === cacheToken.cwd &&
-		extensionCacheGeneration === cacheToken.generation
-	);
+	return cacheToken !== undefined && extensionCacheGeneration === cacheToken.generation;
 }
 
 /**
@@ -738,12 +747,27 @@ let cachedJitiInstance: ReturnType<Awaited<ReturnType<typeof getCreateJiti>>> | 
 
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
-		const cachedFactory = extensionCache.get(extensionPath);
+		const cachedFactory = extensionCacheByCwd.get(cacheToken.cwd)?.get(extensionPath);
 		if (cachedFactory) {
 			return cachedFactory;
 		}
+		const inFlightKey = `${cacheToken.generation}\u0000${cacheToken.cwd}\u0000${extensionPath}`;
+		const existing = inFlightExtensionLoads.get(inFlightKey);
+		if (existing) {
+			return existing;
+		}
+		const pending = loadExtensionModuleUncached(extensionPath, cacheToken).finally(() => {
+			if (inFlightExtensionLoads.get(inFlightKey) === pending) {
+				inFlightExtensionLoads.delete(inFlightKey);
+			}
+		});
+		inFlightExtensionLoads.set(inFlightKey, pending);
+		return pending;
 	}
+	return loadExtensionModuleUncached(extensionPath, cacheToken);
+}
 
+async function loadExtensionModuleUncached(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	enableExtensionBytecodeCache();
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries and the bundled Node distribution use embedded modules.
@@ -779,7 +803,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		return undefined;
 	}
 	if (isCurrentCacheToken(cacheToken)) {
-		extensionCache.set(extensionPath, factory);
+		getExtensionCacheForCwd(cacheToken.cwd).set(extensionPath, factory);
 	}
 	return factory;
 }

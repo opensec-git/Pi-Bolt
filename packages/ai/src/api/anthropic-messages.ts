@@ -927,6 +927,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			// turned them off was accepted with; `prepareThreadRequest()` just sends no `thread`.
 			const threadSessionId = compat.supportsMessageThreads ? cacheSessionId : undefined;
 
+			let sessionAffinityHeaders: Record<string, string> | undefined;
 			if (options?.client) {
 				client = options.client;
 				isOAuth = false;
@@ -956,6 +957,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				);
 				client = created.client;
 				isOAuth = created.isOAuthToken;
+				sessionAffinityHeaders = created.sessionAffinityHeaders;
 			}
 			const requestSignal = combineAbortSignals([options?.signal, firstEvent.signal]);
 			releaseRequestSignal = requestSignal.cleanup;
@@ -963,6 +965,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const requestOptions = {
 				...(requestSignal.signal ? { signal: requestSignal.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+				...(sessionAffinityHeaders ? { headers: sessionAffinityHeaders } : {}),
 				maxRetries: 0,
 			};
 			cache = beginRequestCache("anthropic-messages", options, [
@@ -1018,7 +1021,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								user_profile_id?: string | null;
 								workspace_id?: string | null;
 							};
-							const betaHeaders: Record<string, string> = {};
+							const betaHeaders: Record<string, string> = sessionAffinityHeaders
+								? { ...sessionAffinityHeaders }
+								: {};
 							if (betas?.toString() != null) betaHeaders["anthropic-beta"] = betas.toString();
 							if (user_profile_id != null) betaHeaders["anthropic-user-profile-id"] = user_profile_id;
 							if (workspace_id != null) betaHeaders["anthropic-workspace-id"] = workspace_id;
@@ -1450,7 +1455,7 @@ function createClient(
 	sessionId?: string,
 	federation?: AnthropicFederationConfig,
 	identity?: ClientIdentity,
-): { client: Anthropic; isOAuthToken: boolean } {
+): { client: Anthropic; isOAuthToken: boolean; sessionAffinityHeaders?: Record<string, string> } {
 	// Copilot: Bearer auth.
 	if (model.provider === "github-copilot") {
 		const defaultHeaders = mergeHeaders(
@@ -1520,11 +1525,17 @@ function createClient(
 	}
 
 	// API key, header-owned auth, or workload identity federation.
+	// Keep session affinity headers off defaultHeaders so reusableClient shares one client across concurrent sessions.
 	const compat = getAnthropicCompat(model);
-	const sessionAffinityHeaders: ProviderHeaders = {};
+	let sessionAffinityHeaders: Record<string, string> | undefined;
 	if (sessionId && compat.sendSessionAffinityHeaders) {
 		const header = compat.sessionAffinityFormat === "openrouter" ? "x-session-id" : "x-session-affinity";
-		sessionAffinityHeaders[header] = sessionId;
+		const overridden =
+			(model.headers !== undefined && Object.keys(model.headers).some((k) => k.toLowerCase() === header)) ||
+			(optionsHeaders !== undefined && Object.keys(optionsHeaders).some((k) => k.toLowerCase() === header));
+		if (!overridden) {
+			sessionAffinityHeaders = { [header]: sessionId };
+		}
 	}
 	const defaultHeaders = mergeHeaders(
 		getIdentityHeaders(model, identity),
@@ -1532,7 +1543,6 @@ function createClient(
 			accept: "application/json",
 			"anthropic-dangerous-direct-browser-access": "true",
 		},
-		sessionAffinityHeaders,
 		model.headers,
 		optionsHeaders,
 	);
@@ -1549,7 +1559,11 @@ function createClient(
 			});
 			federationClient = { key, fetch, client };
 		}
-		return { client: federationClient.client.withOptions({ defaultHeaders }), isOAuthToken: false };
+		return {
+			client: federationClient.client.withOptions({ defaultHeaders }),
+			isOAuthToken: false,
+			sessionAffinityHeaders,
+		};
 	}
 
 	const client = reusableClient(
@@ -1571,7 +1585,7 @@ function createClient(
 			}),
 	);
 
-	return { client, isOAuthToken: false };
+	return { client, isOAuthToken: false, sessionAffinityHeaders };
 }
 
 interface BetaFeatureFlags {

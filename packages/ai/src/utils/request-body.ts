@@ -185,9 +185,9 @@ interface Conversation {
 	lastTimeMs: number;
 }
 
-const MAX_CONVERSATIONS = 4;
+const MAX_CONVERSATIONS = 128;
 /** A conversation that none of the latest requests used is dropped. */
-const MAX_IDLE_REQUESTS = 32;
+const MAX_IDLE_REQUESTS = 1024;
 /** Drop cached conversation UTF-8 blobs after 10 minutes idle so quiet sessions don't pin multi-MB Blobs forever. */
 const MAX_IDLE_MS = 10 * 60 * 1000;
 /** Target contiguous chunk size (128 KiB) so stable prefixes coalesce into >= 64 KiB direct-write Blob parts. */
@@ -195,43 +195,34 @@ const COALESCE_TARGET_BYTES = 128 * 1024;
 const COALESCE_MIN_FLUSH_BYTES = 64 * 1024;
 const COALESCE_MAX_ITEM_BYTES = 128 * 1024;
 
-const conversations: Conversation[] = [];
+const conversations = new Map<string, Conversation>();
 let idleSweepTimer: ReturnType<typeof setTimeout> | undefined;
 
-function deleteConversation(key: string): void {
-	for (let i = 0; i < conversations.length; i++) {
-		if (conversations[i]!.key === key) {
-			conversations.splice(i, 1);
-			return;
-		}
-	}
-}
-
 function scheduleIdleSweep(): void {
-	if (idleSweepTimer !== undefined || conversations.length === 0) return;
+	if (idleSweepTimer !== undefined || conversations.size === 0) return;
 	idleSweepTimer = setTimeout(() => {
 		idleSweepTimer = undefined;
 		const now = Date.now();
-		for (let i = conversations.length - 1; i >= 0; i--) {
-			if (now - conversations[i]!.lastTimeMs >= MAX_IDLE_MS) {
-				conversations.splice(i, 1);
+		for (const [k, c] of conversations) {
+			if (now - c.lastTimeMs >= MAX_IDLE_MS) {
+				conversations.delete(k);
 			}
 		}
-		if (conversations.length > 0) scheduleIdleSweep();
+		if (conversations.size > 0) scheduleIdleSweep();
 	}, MAX_IDLE_MS);
 	idleSweepTimer.unref?.();
 }
 
 registerSessionResourceCleanup((sessionId) => {
 	if (sessionId === undefined) {
-		conversations.length = 0;
+		conversations.clear();
 		if (idleSweepTimer !== undefined) {
 			clearTimeout(idleSweepTimer);
 			idleSweepTimer = undefined;
 		}
 	} else {
-		deleteConversation(sessionId);
-		if (conversations.length === 0 && idleSweepTimer !== undefined) {
+		conversations.delete(sessionId);
+		if (conversations.size === 0 && idleSweepTimer !== undefined) {
 			clearTimeout(idleSweepTimer);
 			idleSweepTimer = undefined;
 		}
@@ -257,24 +248,19 @@ function asEncodedBytes(item: EncodedItem): EncodedBytesItem | undefined {
 function conversationFor(key: string): Conversation {
 	requests++;
 	const now = Date.now();
-	for (let i = conversations.length - 1; i >= 0; i--) {
-		const c = conversations[i]!;
+	// Map is maintained oldest-first (hits re-insert at tail).
+	for (const [k, c] of conversations) {
 		if (requests - c.lastUse > MAX_IDLE_REQUESTS || now - c.lastTimeMs >= MAX_IDLE_MS) {
-			conversations.splice(i, 1);
-		}
-	}
-	let state: Conversation | undefined;
-	for (let i = 0; i < conversations.length; i++) {
-		if (conversations[i]!.key === key) {
-			state = conversations[i]!;
-			if (i !== conversations.length - 1) {
-				conversations.splice(i, 1);
-				conversations.push(state);
-			}
+			conversations.delete(k);
+		} else {
 			break;
 		}
 	}
-	if (!state) {
+	let state = conversations.get(key);
+	if (state) {
+		conversations.delete(key);
+		conversations.set(key, state);
+	} else {
 		state = {
 			key,
 			items: [],
@@ -293,10 +279,11 @@ function conversationFor(key: string): Conversation {
 			lastUse: 0,
 			lastTimeMs: now,
 		};
-		if (conversations.length >= MAX_CONVERSATIONS) {
-			conversations.shift();
+		if (conversations.size >= MAX_CONVERSATIONS) {
+			const oldest = conversations.keys().next().value;
+			if (oldest !== undefined) conversations.delete(oldest);
 		}
-		conversations.push(state);
+		conversations.set(key, state);
 	}
 	state.lastUse = requests;
 	state.lastTimeMs = now;
@@ -739,8 +726,8 @@ function jsonBodyPartsInternal(
 		for (let p = cursorPart; p < parts.length; p++) out.push(parts[p]!);
 		return out;
 	} catch (error) {
-		deleteConversation(conversation);
-		if (conversations.length === 0 && idleSweepTimer !== undefined) {
+		conversations.delete(conversation);
+		if (conversations.size === 0 && idleSweepTimer !== undefined) {
 			clearTimeout(idleSweepTimer);
 			idleSweepTimer = undefined;
 		}

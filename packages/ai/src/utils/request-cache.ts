@@ -701,27 +701,27 @@ function callConvert<M>(out: unknown[], convert: (out: unknown[]) => M): M {
 	return convert(out);
 }
 
-const MAX_TABLES = 4;
+const MAX_TABLES = 128;
 /** A table that none of the latest runs used is dropped. */
-const MAX_IDLE_RUNS = 64;
+const MAX_IDLE_RUNS = 1024;
 /** Drop cached conversion tables (and any UTF-8 Blob slices they retain) after 10 minutes idle. */
 const MAX_IDLE_MS = 10 * 60 * 1000;
 
-const tables: Table[] = [];
+const tables = new Map<string, Table>();
 let idleSweepTimer: ReturnType<typeof setTimeout> | undefined;
 let disabled = false;
 
 function scheduleIdleSweep(): void {
-	if (idleSweepTimer !== undefined || tables.length === 0) return;
+	if (idleSweepTimer !== undefined || tables.size === 0) return;
 	idleSweepTimer = setTimeout(() => {
 		idleSweepTimer = undefined;
 		const now = Date.now();
-		for (let i = tables.length - 1; i >= 0; i--) {
-			if (now - tables[i]!.lastTimeMs >= MAX_IDLE_MS) {
-				tables.splice(i, 1);
+		for (const [k, t] of tables) {
+			if (now - t.lastTimeMs >= MAX_IDLE_MS) {
+				tables.delete(k);
 			}
 		}
-		if (tables.length > 0) scheduleIdleSweep();
+		if (tables.size > 0) scheduleIdleSweep();
 	}, MAX_IDLE_MS);
 	idleSweepTimer.unref?.();
 }
@@ -757,24 +757,19 @@ export function beginRequestCache(
 		return undefined;
 	}
 	const now = Date.now();
-	for (let i = tables.length - 1; i >= 0; i--) {
-		const t = tables[i]!;
+	// Evict stale head entries (Map iterates oldest-first since hits re-insert at tail).
+	for (const [k, t] of tables) {
 		if (runs - t.lastUse > MAX_IDLE_RUNS || now - t.lastTimeMs >= MAX_IDLE_MS) {
-			tables.splice(i, 1);
-		}
-	}
-	let table: Table | undefined;
-	for (let i = 0; i < tables.length; i++) {
-		if (tables[i]!.key === key) {
-			table = tables[i]!;
-			if (i !== tables.length - 1) {
-				tables.splice(i, 1);
-				tables.push(table);
-			}
+			tables.delete(k);
+		} else {
 			break;
 		}
 	}
-	if (!table) {
+	let table = tables.get(key);
+	if (table) {
+		tables.delete(key);
+		tables.set(key, table);
+	} else {
 		table = {
 			key,
 			sessionId: conversation,
@@ -783,10 +778,11 @@ export function beginRequestCache(
 			lastUse: 0,
 			lastTimeMs: now,
 		};
-		if (tables.length >= MAX_TABLES) {
-			tables.shift();
+		if (tables.size >= MAX_TABLES) {
+			const oldest = tables.keys().next().value;
+			if (oldest !== undefined) tables.delete(oldest);
 		}
-		tables.push(table);
+		tables.set(key, table);
 	}
 	table.lastTimeMs = now;
 	scheduleIdleSweep();
@@ -798,13 +794,13 @@ export function beginRequestCache(
 /** Release the message references for one finished session, or for every session when called without an ID. */
 export function clearRequestCache(sessionId?: string): void {
 	if (sessionId === undefined) {
-		tables.length = 0;
+		tables.clear();
 	} else {
-		for (let i = tables.length - 1; i >= 0; i--) {
-			if (tables[i]!.sessionId === sessionId) tables.splice(i, 1);
+		for (const [k, t] of tables) {
+			if (t.sessionId === sessionId) tables.delete(k);
 		}
 	}
-	if (tables.length === 0 && idleSweepTimer !== undefined) {
+	if (tables.size === 0 && idleSweepTimer !== undefined) {
 		clearTimeout(idleSweepTimer);
 		idleSweepTimer = undefined;
 	}

@@ -162,8 +162,18 @@ interface SectionsInput {
 
 const DEFAULT_SELECTED_TOOLS = ["read", "bash", "edit", "write"];
 
-let lastSectionsInput: SectionsInput | undefined;
-let lastSections: SystemPromptSections | undefined;
+interface SectionsCacheEntry {
+	input: SectionsInput;
+	sections: SystemPromptSections;
+}
+
+const MAX_SECTIONS_CACHE = 128;
+const sectionsCache = new Map<string, SectionsCacheEntry>();
+
+function sectionsFastKey(input: BuildSystemPromptOptions): string {
+	const tools = input.selectedTools ?? DEFAULT_SELECTED_TOOLS;
+	return `${input.cwd ?? ""}\u0000${input.customPrompt ?? ""}\u0000${input.model?.id ?? ""}\u0000${tools.length}\u0000${input.skills?.length ?? 0}`;
+}
 
 function sameArray<T>(left: readonly T[], right: readonly T[]): boolean {
 	if (left.length !== right.length) return false;
@@ -233,36 +243,50 @@ function sameSectionsInput(last: SectionsInput, input: BuildSystemPromptOptions)
  * transcript is cheap.
  */
 export function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromptSections {
-	if (lastSectionsInput !== undefined && lastSections !== undefined && sameSectionsInput(lastSectionsInput, input)) {
-		return { ...lastSections };
+	const fastKey = sectionsFastKey(input);
+	const cached = sectionsCache.get(fastKey);
+	if (cached !== undefined && sameSectionsInput(cached.input, input)) {
+		sectionsCache.delete(fastKey);
+		sectionsCache.set(fastKey, cached);
+		return { ...cached.sections };
 	}
-	const sections = buildSystemPromptSectionsUncached(input);
 	const options = normalizeBuildSystemPromptOptions(input);
-	lastSectionsInput = {
-		customPrompt: options.customPrompt,
-		selectedTools: options.selectedTools,
-		hiddenTools: options.hiddenTools,
-		toolSnippets: options.toolSnippets,
-		toolGuidelines: options.toolGuidelines,
-		promptGuidelines: options.promptGuidelines,
-		appendSystemPrompt: options.appendSystemPrompt,
-		sections: options.sections,
-		model: options.model,
-		cwd: options.cwd,
-		contextFiles: options.contextFiles,
-		skills: options.skills.map(({ name, description, filePath, disableModelInvocation }) => ({
-			name,
-			description,
-			filePath,
-			disableModelInvocation,
-		})),
+	const sections = buildSystemPromptSectionsUncached(options);
+	const entry: SectionsCacheEntry = {
+		input: {
+			customPrompt: options.customPrompt,
+			selectedTools: options.selectedTools,
+			hiddenTools: options.hiddenTools,
+			toolSnippets: options.toolSnippets,
+			toolGuidelines: options.toolGuidelines,
+			promptGuidelines: options.promptGuidelines,
+			appendSystemPrompt: options.appendSystemPrompt,
+			sections: options.sections,
+			model: options.model,
+			cwd: options.cwd,
+			contextFiles: options.contextFiles,
+			skills: options.skills.map(({ name, description, filePath, disableModelInvocation }) => ({
+				name,
+				description,
+				filePath,
+				disableModelInvocation,
+			})),
+		},
+		sections,
 	};
-	lastSections = sections;
+	if (sectionsCache.has(fastKey)) {
+		sectionsCache.delete(fastKey);
+	} else if (sectionsCache.size >= MAX_SECTIONS_CACHE) {
+		const oldest = sectionsCache.keys().next().value;
+		if (oldest !== undefined) sectionsCache.delete(oldest);
+	}
+	sectionsCache.set(fastKey, entry);
 	return { ...sections };
 }
 
-function buildSystemPromptSectionsUncached(input: BuildSystemPromptOptions): SystemPromptSections {
-	const options = normalizeBuildSystemPromptOptions(input);
+function buildSystemPromptSectionsUncached(
+	options: ReturnType<typeof normalizeBuildSystemPromptOptions>,
+): SystemPromptSections {
 	const {
 		customPrompt,
 		selectedTools,

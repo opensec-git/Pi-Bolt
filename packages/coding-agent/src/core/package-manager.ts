@@ -180,7 +180,11 @@ export interface PackageMutationOptions {
 }
 
 export interface PackageManager {
-	resolve(onMissing?: (source: string) => Promise<MissingSourceAction>): Promise<ResolvedPaths>;
+	resolve(
+		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		pathKeys?: ResourcePathKeys,
+		enabledTypes?: ReadonlySet<ResourceType>,
+	): Promise<ResolvedPaths>;
 	install(source: string, options?: PackageMutationOptions): Promise<void>;
 	installAndPersist(source: string, options?: PackageMutationOptions): Promise<void>;
 	remove(source: string, options?: PackageMutationOptions): Promise<void>;
@@ -1183,6 +1187,7 @@ export class DefaultPackageManager implements PackageManager {
 	async resolve(
 		onMissing?: (source: string) => Promise<MissingSourceAction>,
 		pathKeys = new ResourcePathKeys(),
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): Promise<ResolvedPaths> {
 		const accumulator = this.createAccumulator();
 		const globalSettings = this.settingsManager.getGlobalSettings();
@@ -1205,6 +1210,7 @@ export class DefaultPackageManager implements PackageManager {
 		const projectBaseDir = join(this.cwd, CONFIG_DIR_NAME);
 
 		for (const resourceType of RESOURCE_TYPES) {
+			if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 			const target = this.getTargetMap(accumulator, resourceType);
 			const globalEntries = (globalSettings[resourceType] ?? []) as string[];
 			const projectEntries = (projectSettings[resourceType] ?? []) as string[];
@@ -1239,23 +1245,26 @@ export class DefaultPackageManager implements PackageManager {
 			globalBaseDir,
 			projectBaseDir,
 			pathKeys,
+			enabledTypes,
 		);
 
 		// Built-in extensions are enabled unless the user `extensions` setting excludes them, for example
 		// with `-builtin:mcp`. A matching `+`, `-`, or `!` entry in the project setting overrides that.
-		for (const name of this.builtinExtensions) {
-			const path = `${BUILTIN_PATH_PREFIX}${name}`;
-			const projectEnabled = applyAutoloadDisabledPatterns(
-				[path],
-				getOverridePatterns(projectSettings.extensions ?? []),
-				projectBaseDir,
-			).get(path);
-			this.addResource(
-				accumulator.extensions,
-				path,
-				{ source: "builtin", scope: projectEnabled === undefined ? "user" : "project", origin: "top-level" },
-				projectEnabled ?? isEnabledByOverrides(path, globalSettings.extensions ?? [], globalBaseDir),
-			);
+		if (!enabledTypes || enabledTypes.has("extensions")) {
+			for (const name of this.builtinExtensions) {
+				const path = `${BUILTIN_PATH_PREFIX}${name}`;
+				const projectEnabled = applyAutoloadDisabledPatterns(
+					[path],
+					getOverridePatterns(projectSettings.extensions ?? []),
+					projectBaseDir,
+				).get(path);
+				this.addResource(
+					accumulator.extensions,
+					path,
+					{ source: "builtin", scope: projectEnabled === undefined ? "user" : "project", origin: "top-level" },
+					projectEnabled ?? isEnabledByOverrides(path, globalSettings.extensions ?? [], globalBaseDir),
+				);
+			}
 		}
 
 		return { ...this.toResolvedPaths(accumulator, pathKeys), installFailures };
@@ -1265,6 +1274,9 @@ export class DefaultPackageManager implements PackageManager {
 		sources: string[],
 		options?: { local?: boolean; temporary?: boolean; pathKeys?: ResourcePathKeys },
 	): Promise<ResolvedPaths> {
+		if (sources.length === 0) {
+			return { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] };
+		}
 		const accumulator = this.createAccumulator();
 		const scope: SourceScope = options?.temporary ? "temporary" : options?.local ? "project" : "user";
 		// `-e builtin:<name>` loads a built-in extension; the resource loader reports unknown names.
@@ -3036,7 +3048,14 @@ export class DefaultPackageManager implements PackageManager {
 		globalBaseDir: string,
 		projectBaseDir: string,
 		pathKeys: ResourcePathKeys,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): void {
+		const wantExtensions = !enabledTypes || enabledTypes.has("extensions");
+		const wantSkills = !enabledTypes || enabledTypes.has("skills");
+		const wantPrompts = !enabledTypes || enabledTypes.has("prompts");
+		const wantThemes = !enabledTypes || enabledTypes.has("themes");
+		if (!wantExtensions && !wantSkills && !wantPrompts && !wantThemes) return;
+
 		const userMetadata: PathMetadata = {
 			source: "auto",
 			scope: "user",
@@ -3077,9 +3096,10 @@ export class DefaultPackageManager implements PackageManager {
 		};
 		const userAgentsSkillsDir = join(getHomeDir(), ".agents", "skills");
 		const projectTrusted = this.settingsManager.isProjectTrusted();
-		const projectAgentsSkillDirs = projectTrusted
-			? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
-			: [];
+		const projectAgentsSkillDirs =
+			wantSkills && projectTrusted
+				? collectAncestorAgentsSkillDirs(this.cwd).filter((dir) => !pathsEqual(dir, userAgentsSkillsDir))
+				: [];
 
 		const addResources = (
 			resourceType: ResourceType,
@@ -3096,23 +3116,27 @@ export class DefaultPackageManager implements PackageManager {
 		};
 
 		if (projectTrusted) {
-			// Project extensions from .pi/
-			addResources(
-				"extensions",
-				collectAutoExtensionEntries(projectDirs.extensions),
-				projectMetadata,
-				projectOverrides.extensions,
-				projectBaseDir,
-			);
+			if (wantExtensions) {
+				// Project extensions from .pi/
+				addResources(
+					"extensions",
+					collectAutoExtensionEntries(projectDirs.extensions),
+					projectMetadata,
+					projectOverrides.extensions,
+					projectBaseDir,
+				);
+			}
 
-			// Project skills from .pi/
-			addResources(
-				"skills",
-				collectAutoSkillEntries(projectDirs.skills, "pi", pathKeys),
-				projectMetadata,
-				projectOverrides.skills,
-				projectBaseDir,
-			);
+			if (wantSkills) {
+				// Project skills from .pi/
+				addResources(
+					"skills",
+					collectAutoSkillEntries(projectDirs.skills, "pi", pathKeys),
+					projectMetadata,
+					projectOverrides.skills,
+					projectBaseDir,
+				);
+			}
 		}
 
 		// Project skills from .agents/ (each with its own baseDir)
@@ -3132,68 +3156,80 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		if (projectTrusted) {
+			if (wantPrompts) {
+				addResources(
+					"prompts",
+					collectAutoPromptEntries(projectDirs.prompts, pathKeys),
+					projectMetadata,
+					projectOverrides.prompts,
+					projectBaseDir,
+				);
+			}
+			if (wantThemes) {
+				addResources(
+					"themes",
+					collectAutoThemeEntries(projectDirs.themes, pathKeys),
+					projectMetadata,
+					projectOverrides.themes,
+					projectBaseDir,
+				);
+			}
+		}
+
+		if (wantExtensions) {
+			// User extensions from ~/.pi/agent/
 			addResources(
-				"prompts",
-				collectAutoPromptEntries(projectDirs.prompts, pathKeys),
-				projectMetadata,
-				projectOverrides.prompts,
-				projectBaseDir,
-			);
-			addResources(
-				"themes",
-				collectAutoThemeEntries(projectDirs.themes, pathKeys),
-				projectMetadata,
-				projectOverrides.themes,
-				projectBaseDir,
+				"extensions",
+				collectAutoExtensionEntries(userDirs.extensions),
+				userMetadata,
+				userOverrides.extensions,
+				globalBaseDir,
 			);
 		}
 
-		// User extensions from ~/.pi/agent/
-		addResources(
-			"extensions",
-			collectAutoExtensionEntries(userDirs.extensions),
-			userMetadata,
-			userOverrides.extensions,
-			globalBaseDir,
-		);
+		if (wantSkills) {
+			// User skills from ~/.pi/agent/
+			addResources(
+				"skills",
+				collectAutoSkillEntries(userDirs.skills, "pi", pathKeys),
+				userMetadata,
+				userOverrides.skills,
+				globalBaseDir,
+			);
 
-		// User skills from ~/.pi/agent/
-		addResources(
-			"skills",
-			collectAutoSkillEntries(userDirs.skills, "pi", pathKeys),
-			userMetadata,
-			userOverrides.skills,
-			globalBaseDir,
-		);
+			// User skills from ~/.agents/ (with its own baseDir)
+			const userAgentsBaseDir = dirname(userAgentsSkillsDir);
+			const userAgentsMetadata: PathMetadata = {
+				...userMetadata,
+				baseDir: userAgentsBaseDir,
+			};
+			addResources(
+				"skills",
+				collectAutoSkillEntries(userAgentsSkillsDir, "agents", pathKeys),
+				userAgentsMetadata,
+				userOverrides.skills,
+				userAgentsBaseDir,
+			);
+		}
 
-		// User skills from ~/.agents/ (with its own baseDir)
-		const userAgentsBaseDir = dirname(userAgentsSkillsDir);
-		const userAgentsMetadata: PathMetadata = {
-			...userMetadata,
-			baseDir: userAgentsBaseDir,
-		};
-		addResources(
-			"skills",
-			collectAutoSkillEntries(userAgentsSkillsDir, "agents", pathKeys),
-			userAgentsMetadata,
-			userOverrides.skills,
-			userAgentsBaseDir,
-		);
-
-		addResources(
-			"prompts",
-			collectAutoPromptEntries(userDirs.prompts, pathKeys),
-			userMetadata,
-			userOverrides.prompts,
-			globalBaseDir,
-		);
-		addResources(
-			"themes",
-			collectAutoThemeEntries(userDirs.themes, pathKeys),
-			userMetadata,
-			userOverrides.themes,
-			globalBaseDir,
-		);
+		if (wantPrompts) {
+			addResources(
+				"prompts",
+				collectAutoPromptEntries(userDirs.prompts, pathKeys),
+				userMetadata,
+				userOverrides.prompts,
+				globalBaseDir,
+			);
+		}
+		if (wantThemes) {
+			addResources(
+				"themes",
+				collectAutoThemeEntries(userDirs.themes, pathKeys),
+				userMetadata,
+				userOverrides.themes,
+				globalBaseDir,
+			);
+		}
 	}
 
 	private collectFilesFromPaths(paths: string[], resourceType: ResourceType): string[] {

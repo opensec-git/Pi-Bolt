@@ -11,6 +11,7 @@ import { forgetReusableClients } from "../src/utils/sdk-client.ts";
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as unknown,
 	lastClientOptions: undefined as unknown,
+	lastRequestHeaders: undefined as Record<string, string> | undefined,
 }));
 
 vi.mock("openai", () => {
@@ -21,8 +22,9 @@ vi.mock("openai", () => {
 
 		chat = {
 			completions: {
-				create: (params: unknown) => {
+				create: (params: unknown, requestOptions?: { headers?: Record<string, string> }) => {
 					mockState.lastParams = params;
+					mockState.lastRequestHeaders = requestOptions?.headers;
 					const stream = {
 						async *[Symbol.asyncIterator]() {
 							yield {
@@ -61,6 +63,7 @@ describe("openai-completions empty tools handling", () => {
 		forgetReusableClients();
 		mockState.lastParams = undefined;
 		mockState.lastClientOptions = undefined;
+		mockState.lastRequestHeaders = undefined;
 	});
 
 	it("omits tools field when context.tools is an empty array", async () => {
@@ -249,9 +252,10 @@ describe("openai-completions empty tools handling", () => {
 		).result();
 
 		const clientOptions = mockState.lastClientOptions as { defaultHeaders?: Record<string, string> };
-		expect(clientOptions.defaultHeaders?.session_id).toBe("session-1");
-		expect(clientOptions.defaultHeaders?.["x-client-request-id"]).toBe("session-1");
-		expect(clientOptions.defaultHeaders?.["x-session-affinity"]).toBe("session-1");
+		const headers = { ...clientOptions.defaultHeaders, ...mockState.lastRequestHeaders };
+		expect(headers.session_id).toBe("session-1");
+		expect(headers["x-client-request-id"]).toBe("session-1");
+		expect(headers["x-session-affinity"]).toBe("session-1");
 	});
 
 	describe("tool history without tools", () => {
