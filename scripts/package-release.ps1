@@ -115,7 +115,7 @@ try {
 		Copy-Item -Recurse $build.Dir $dir
 		Move-Item (Join-Path $dir 'pi.exe') (Join-Path $dir 'pi-bolt.exe')
 		Add-Notices $dir
-		Log "$name.zip (Pi $(& (Join-Path $dir 'pi-bolt.exe') --version))"
+		Log "$name.zip ($(& (Join-Path $dir 'pi-bolt.exe') --version))"
 		New-Zip $dir (Join-Path $Dist "$name.zip")
 	}
 

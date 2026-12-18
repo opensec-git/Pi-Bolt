@@ -209,7 +209,14 @@ main() {
 	if [ "$ACTION" = reinstall ] && [ -n "${installed:-}" ] && [ "${installed:-}" != "$SHOWN_VERSION" ]; then word=updated
 	elif [ "$ACTION" = reinstall ]; then word=reinstalled
 	else word=installed; fi
-	printf '\nPi-Bolt %s was %s successfully %s(Pi %s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$("$INSTALL/$NAME/pi" --version)" "$reset"
+	# "Pi-Bolt 1.5.0 (Pi 1.10.0), darwin-arm64, JIT off" -> "Pi 1.10.0, darwin-arm64, JIT off" (a release before 1.5.0 prints the
+	# Pi version first: "1.10.0 (Pi-Bolt 1.4.9, darwin-arm64, JIT off)").
+	about=$("$INSTALL/$NAME/pi" --version 2>/dev/null || true)
+	case "$about" in
+	"Pi-Bolt "*" (Pi "*) about=$(printf '%s' "${about#*(}" | sed 's/)//') ;;
+	*) about="Pi $about" ;;
+	esac
+	printf '\nPi-Bolt %s was %s successfully %s(%s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$about" "$reset"
 	compiled_extensions_note "$COMPILED_BEFORE"
 	offer_extensions
 	offer_paseo

@@ -1480,9 +1480,9 @@ export class InteractiveMode {
 			// "Pi vX" line instead, with the key hints below it.
 			const showLogo = supportsPiLogo();
 			const withLogo = (hints: string) => {
-				if (!showLogo) return `${piWordmark()} ${theme.fg("dim", `v${this.version}`)}\n${hints}`;
+				if (!showLogo) return `${piWordmark()} ${theme.fg("dim", `v${PIBOLT?.version ?? this.version}`)}\n${hints}`;
 				const [top, bottom] = piLogoLines();
-				return `${top} ${theme.fg("dim", `v${this.version}`)}\n${bottom} ${hints}`;
+				return `${top} ${theme.fg("dim", `v${PIBOLT?.version ?? this.version}`)}\n${bottom} ${hints}`;
 			};
 
 			// Build startup instructions using keybinding hint helpers

@@ -353,7 +353,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $version = (& out\pi-bolt\pi.exe --version | Out-String)
           Write-Host $version
-          if ($version -notmatch "Pi-Bolt $([regex]::Escape((Get-Content VERSION).Trim())),") { Write-Host 'not this version'; exit 1 }
+          if ($version -notmatch "^Pi-Bolt $([regex]::Escape((Get-Content VERSION).Trim())) ") { Write-Host 'not this version'; exit 1 }
       - name: Pi-Bolt's tests
         run: |
           $failed = 0

@@ -66,7 +66,7 @@ import {
 } from "./modes/interactive/theme/theme.ts";
 import { validateThemeJson } from "./modes/interactive/theme/theme-schema.ts";
 import { runPrintMode } from "./modes/print-mode.ts";
-import { PIBOLT } from "./pi-bolt.ts";
+import { PIBOLT, piBoltVersionLine } from "./pi-bolt.ts";
 import { loadRemoteControl } from "./remote-control/remote-control.lazy.ts";
 import { chalk } from "./utils/lazy-packages.ts";
 import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
@@ -592,11 +592,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			console.error(chalk.yellow(EXTENSION_LOAD_FAILURE_HINT));
 			process.exit(1);
 		}
-		console.log(
-			PIBOLT
-				? `${VERSION} (Pi-Bolt ${PIBOLT.version}, ${process.platform}-${PIBOLT.variant}, JIT ${PIBOLT.jit ? "on" : "off"})`
-				: VERSION,
-		);
+		console.log(PIBOLT ? piBoltVersionLine(PIBOLT, VERSION) : VERSION);
 		process.exit(0);
 	}
 
