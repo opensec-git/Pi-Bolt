@@ -843,8 +843,14 @@ export class InteractiveMode {
 	// Extension widgets (components rendered above/below the editor)
 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
 	private extensionWidgetsBelow = new Map<string, Component & { dispose?(): void }>();
+	private extensionWidgetLines = new Map<
+		string,
+		{ placement: "aboveEditor" | "belowEditor"; lines: string[]; truncated: boolean; textChildren: Text[] }
+	>();
+	private widgetSpacer = new Spacer(1);
 	private widgetContainerAbove!: Container;
 	private widgetContainerBelow!: Container;
+	private lastTerminalTitle: string | undefined;
 
 	// Custom footer from extension (undefined = use built-in footer)
 	private customFooter: (Component & { dispose?(): void }) | undefined = undefined;
@@ -2964,8 +2970,9 @@ export class InteractiveMode {
 	 * Set extension status text in the footer.
 	 */
 	private setExtensionStatus(key: string, text: string | undefined): void {
-		this.footerDataProvider.setExtensionStatus(key, text);
-		this.ui.requestRender();
+		if (this.footerDataProvider.setExtensionStatus(key, text)) {
+			this.ui.requestRender();
+		}
 	}
 
 	private setEditorWorkingStatusIndicator(indicator: StatusIndicator | undefined): boolean {
@@ -3025,6 +3032,7 @@ export class InteractiveMode {
 	}
 
 	private setWorkingVisible(visible: boolean): void {
+		if (this.workingVisible === visible) return;
 		this.workingVisible = visible;
 		if (!visible) {
 			this.clearStatusIndicator("working");
@@ -3038,6 +3046,20 @@ export class InteractiveMode {
 	}
 
 	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
+		const prev = this.workingIndicatorOptions;
+		if (
+			prev === options ||
+			(prev !== undefined &&
+				options !== undefined &&
+				prev.intervalMs === options.intervalMs &&
+				prev.frames?.length === options.frames?.length &&
+				(prev.frames === options.frames ||
+					(prev.frames !== undefined &&
+						options.frames !== undefined &&
+						prev.frames.every((f, i) => f === options.frames![i]))))
+		) {
+			return;
+		}
 		this.workingIndicatorOptions = options;
 		if (this.activeStatusIndicator?.kind === "working") {
 			this.activeStatusIndicator.setIndicator(options);
@@ -3046,9 +3068,10 @@ export class InteractiveMode {
 	}
 
 	private setHiddenThinkingLabel(label?: string): void {
-		if ((label ?? this.defaultHiddenThinkingLabel) !== this.hiddenThinkingLabel)
-			prepareTranscriptReflow(this.renderer);
-		this.hiddenThinkingLabel = label ?? this.defaultHiddenThinkingLabel;
+		const nextLabel = label ?? this.defaultHiddenThinkingLabel;
+		if (nextLabel === this.hiddenThinkingLabel) return;
+		prepareTranscriptReflow(this.renderer);
+		this.hiddenThinkingLabel = nextLabel;
 		for (const child of this.chatContainer.residentChildren) {
 			if (child instanceof AssistantMessageComponent) {
 				child.setHiddenThinkingLabel(this.hiddenThinkingLabel);
@@ -3069,17 +3092,47 @@ export class InteractiveMode {
 		options?: ExtensionWidgetOptions,
 	): void {
 		const placement = options?.placement ?? "aboveEditor";
-		const removeExisting = (map: Map<string, Component & { dispose?(): void }>) => {
+
+		// Fast path for string-array widgets: skip no-op updates or patch Text children in place.
+		if (Array.isArray(content)) {
+			const truncated = content.length > InteractiveMode.MAX_WIDGET_LINES;
+			const visibleCount = truncated ? InteractiveMode.MAX_WIDGET_LINES : content.length;
+			const prev = this.extensionWidgetLines.get(key);
+			if (
+				prev &&
+				prev.placement === placement &&
+				prev.truncated === truncated &&
+				prev.lines.length === visibleCount
+			) {
+				let changed = false;
+				for (let i = 0; i < visibleCount; i++) {
+					if (prev.lines[i] !== content[i]) {
+						prev.lines[i] = content[i]!;
+						prev.textChildren[i]!.setText(content[i]!);
+						changed = true;
+					}
+				}
+				if (changed) this.ui.requestRender();
+				return;
+			}
+		}
+
+		const removeExisting = (map: Map<string, Component & { dispose?(): void }>): boolean => {
 			const existing = map.get(key);
-			if (existing?.dispose) existing.dispose();
+			if (!existing) return false;
+			if (existing.dispose) existing.dispose();
 			map.delete(key);
+			return true;
 		};
 
-		removeExisting(this.extensionWidgetsAbove);
-		removeExisting(this.extensionWidgetsBelow);
+		const hadAbove = removeExisting(this.extensionWidgetsAbove);
+		const hadBelow = removeExisting(this.extensionWidgetsBelow);
+		this.extensionWidgetLines.delete(key);
 
 		if (content === undefined) {
-			this.renderWidgets();
+			if (hadAbove || hadBelow) {
+				this.renderWidgets(hadAbove, hadBelow);
+			}
 			return;
 		}
 
@@ -3088,12 +3141,18 @@ export class InteractiveMode {
 		if (Array.isArray(content)) {
 			// Wrap string array in a Container with Text components
 			const container = new Container();
-			for (const line of content.slice(0, InteractiveMode.MAX_WIDGET_LINES)) {
-				container.addChild(new Text(line, 1, 0));
+			const truncated = content.length > InteractiveMode.MAX_WIDGET_LINES;
+			const visibleLines = content.slice(0, InteractiveMode.MAX_WIDGET_LINES);
+			const textChildren: Text[] = [];
+			for (const line of visibleLines) {
+				const textComp = new Text(line, 1, 0);
+				textChildren.push(textComp);
+				container.addChild(textComp);
 			}
-			if (content.length > InteractiveMode.MAX_WIDGET_LINES) {
+			if (truncated) {
 				container.addChild(new ThemedText(() => theme.fg("muted", "... (widget truncated)"), 1, 0));
 			}
+			this.extensionWidgetLines.set(key, { placement, lines: visibleLines, truncated, textChildren });
 			component = container;
 		} else {
 			// Factory function - create component
@@ -3102,10 +3161,12 @@ export class InteractiveMode {
 
 		const targetMap = placement === "belowEditor" ? this.extensionWidgetsBelow : this.extensionWidgetsAbove;
 		targetMap.set(key, component);
-		this.renderWidgets();
+		this.renderWidgets(hadAbove || placement === "aboveEditor", hadBelow || placement === "belowEditor");
 	}
 
 	private clearExtensionWidgets(): void {
+		const hadAbove = this.extensionWidgetsAbove.size > 0;
+		const hadBelow = this.extensionWidgetsBelow.size > 0;
 		for (const widget of this.extensionWidgetsAbove.values()) {
 			widget.dispose?.();
 		}
@@ -3114,7 +3175,10 @@ export class InteractiveMode {
 		}
 		this.extensionWidgetsAbove.clear();
 		this.extensionWidgetsBelow.clear();
-		this.renderWidgets();
+		this.extensionWidgetLines.clear();
+		if (hadAbove || hadBelow) {
+			this.renderWidgets(hadAbove, hadBelow);
+		}
 	}
 
 	private resetExtensionUI(): void {
@@ -3156,10 +3220,14 @@ export class InteractiveMode {
 	/**
 	 * Render all extension widgets to the widget container.
 	 */
-	private renderWidgets(): void {
+	private renderWidgets(updateAbove = true, updateBelow = true): void {
 		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
-		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
-		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
+		if (updateAbove) {
+			this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
+		}
+		if (updateBelow) {
+			this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
+		}
 		this.ui.requestRender();
 	}
 
@@ -3173,13 +3241,13 @@ export class InteractiveMode {
 
 		if (widgets.size === 0) {
 			if (spacerWhenEmpty) {
-				container.addChild(new Spacer(1));
+				container.addChild(this.widgetSpacer);
 			}
 			return;
 		}
 
 		if (leadingSpacer) {
-			container.addChild(new Spacer(1));
+			container.addChild(this.widgetSpacer);
 		}
 		for (const component of widgets.values()) {
 			container.addChild(component);
@@ -3194,6 +3262,9 @@ export class InteractiveMode {
 			| ((tui: TUI, thm: Theme, footerData: ReadonlyFooterDataProvider) => Component & { dispose?(): void })
 			| undefined,
 	): void {
+		if (!factory && !this.customFooter && this.footerContainer.children[0] === this.footer) {
+			return;
+		}
 		// Dispose existing custom footer
 		if (this.customFooter?.dispose) {
 			this.customFooter.dispose();
@@ -3382,6 +3453,7 @@ export class InteractiveMode {
 			onTerminalInput: (handler) => this.addExtensionTerminalInputListener(handler),
 			setStatus: (key, text) => this.setExtensionStatus(key, text),
 			setWorkingMessage: (message) => {
+				if (this.workingMessage === message) return;
 				this.workingMessage = message;
 				if (this.activeStatusIndicator?.kind === "working") {
 					this.activeStatusIndicator.setMessage(message ?? this.defaultWorkingMessage);
@@ -3393,7 +3465,11 @@ export class InteractiveMode {
 			setWidget: (key, content, options) => this.setExtensionWidget(key, content, options),
 			setFooter: (factory) => this.setExtensionFooter(factory),
 			setHeader: (factory) => this.setExtensionHeader(factory),
-			setTitle: (title) => this.ui.terminal.setTitle(title),
+			setTitle: (title) => {
+				if (this.lastTerminalTitle === title) return;
+				this.lastTerminalTitle = title;
+				this.ui.terminal.setTitle(title);
+			},
 			custom: (factory, options) => this.showExtensionCustom(factory, options),
 			pasteToEditor: (text) => {
 				this.editor.handleInput(`\x1b[200~${text}\x1b[201~`);
@@ -5534,6 +5610,9 @@ export class InteractiveMode {
 				}
 			}
 		}
+		// Invalidate extension widget containers so reporting widgets reading ctx.ui.getToolsExpanded() refresh.
+		this.widgetContainerAbove?.invalidate();
+		this.widgetContainerBelow?.invalidate();
 		this.showStatus(`Tool output: ${expanded ? "expanded" : "collapsed"}`);
 	}
 

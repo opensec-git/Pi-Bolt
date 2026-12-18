@@ -934,7 +934,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			noTools: sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
 		});
-		if (!options?.extensionFactories?.length && !options?.compiledExtensions?.length) {
+		const hasNonBuiltinInlineExtensions =
+			options?.extensionFactories?.some((ext) => typeof ext === "function" || ext.builtin !== true) ?? false;
+		if (!hasNonBuiltinInlineExtensions && !options?.compiledExtensions?.length) {
 			const streamMode =
 				parsed.mode === "mcp" ? "mcp" : parsed.mode === "acp" ? "acp" : parsed.mode === "rpc" ? "rpc" : appMode;
 			enableCliStreamOptimization(created.session, streamMode);

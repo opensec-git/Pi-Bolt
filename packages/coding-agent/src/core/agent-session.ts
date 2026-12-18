@@ -1076,8 +1076,8 @@ export class AgentSession {
 		if (!this._unsubscribeAgent || this._disposed) return false;
 		this._lastActivityOutcome =
 			message.stopReason === "aborted" ? "aborted" : message.stopReason === "error" ? "error" : "completed";
-		const messageEntryId = this._findPersistedMessageEntryId(message);
 		if (!this._extensionRunner.hasHandlers("turn_end")) return false;
+		const messageEntryId = this._findPersistedMessageEntryId(message);
 		if (!messageEntryId) {
 			this._extensionRunner.emitError({
 				extensionPath: "<boundary>",
@@ -1816,18 +1816,23 @@ export class AgentSession {
 	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
-		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
-			name: definition.name,
-			description: definition.description,
-			parameters: definition.parameters,
-			outputSchema: definition.outputSchema,
-			promptGuidelines: definition.promptGuidelines,
-			exposure: this._getToolExposure(definition.name),
-			...(definition.namespace ? { namespace: definition.namespace } : {}),
-			...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
-			...(definition.reachesTools ? { reachesTools: definition.reachesTools } : {}),
-			sourceInfo,
-		}));
+		const result: ToolInfo[] = [];
+		for (const { definition, sourceInfo } of this._toolDefinitions.values()) {
+			const info: ToolInfo = {
+				name: definition.name,
+				description: definition.description,
+				parameters: definition.parameters,
+				outputSchema: definition.outputSchema,
+				promptGuidelines: definition.promptGuidelines,
+				exposure: definition.exposure ?? "direct",
+				sourceInfo,
+			};
+			if (definition.namespace) info.namespace = definition.namespace;
+			if (definition.annotations) info.annotations = { ...definition.annotations };
+			if (definition.reachesTools) info.reachesTools = definition.reachesTools;
+			result.push(info);
+		}
+		return result;
 	}
 
 	getToolDefinition(name: string): ToolDefinition | undefined {
@@ -1846,6 +1851,44 @@ export class AgentSession {
 	 * Changes take effect on the next agent turn.
 	 */
 	setActiveToolsByName(toolNames: string[]): void {
+		const currentTools = this.agent.state.tools;
+		if (this.systemPrompt.length > 0 && this._hiddenDeclarations.size === 0 && this._pendingToolNames.size === 0) {
+			const requested = new Set(toolNames);
+			let unchanged = currentTools.length > 0 || requested.size === 0;
+			let activeSet: Set<string> | undefined;
+			if (unchanged) {
+				activeSet = new Set<string>();
+				for (let i = 0; i < currentTools.length; i++) {
+					const name = currentTools[i]!.name;
+					if (!requested.has(name)) {
+						unchanged = false;
+						break;
+					}
+					const entry = this._toolDefinitions.get(name);
+					if (entry?.definition.prepareLoadout) {
+						unchanged = false;
+						break;
+					}
+					activeSet.add(name);
+				}
+			}
+			if (unchanged && activeSet) {
+				for (const name of requested) {
+					if (activeSet.has(name)) continue;
+					if (
+						this._toolRegistry.has(name) &&
+						this._getToolExposure(name) !== "hidden" &&
+						this._isActivatable(name)
+					) {
+						unchanged = false;
+						break;
+					}
+				}
+			}
+			if (unchanged) {
+				return;
+			}
+		}
 		const previous = this.getActiveToolNames();
 		this._setActiveTools(toolNames);
 		// A loadout that deactivates a tool of the restored one replaces it, and its pending tools are
@@ -2368,12 +2411,14 @@ export class AgentSession {
 			);
 			this._commitBoundaryDrafts(result.entries);
 			this._flushPendingCustomMessages();
-			const finalContext = this._buildBoundaryContext([], "agent_before_settle");
 			if (this._abortDuringBeforeSettle) return false;
 			const shouldContinue = result.continue || this.agent.hasQueuedMessages();
-			if (shouldContinue && !finalContext.canContinue) {
-				if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
-				return false;
+			if (shouldContinue) {
+				const finalContext = this._buildBoundaryContext([], "agent_before_settle");
+				if (!finalContext.canContinue) {
+					if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
+					return false;
+				}
 			}
 			return shouldContinue;
 		} finally {

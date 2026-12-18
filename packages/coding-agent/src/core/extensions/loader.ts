@@ -200,6 +200,8 @@ export function clearExtensionCache(): void {
 	extensionCache.clear();
 	extensionCacheCwd = undefined;
 	extensionCacheGeneration++;
+	cachedJitiKey = undefined;
+	cachedJitiInstance = undefined;
 }
 
 function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
@@ -228,6 +230,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 	};
 
 	const runtime: ExtensionRuntime = {
+		handlersVersion: 0,
 		sendMessage: notInitialized,
 		sendUserMessage: notInitialized,
 		appendEntry: notInitialized,
@@ -344,6 +347,7 @@ function createExtensionAPI(
 			const list = extension.handlers.get(event) ?? [];
 			list.push(registeredHandler);
 			extension.handlers.set(event, list);
+			runtime.handlersVersion++;
 
 			return () => {
 				const handlers = extension.handlers.get(event);
@@ -352,6 +356,7 @@ function createExtensionAPI(
 				if (handlerIndex === -1) return;
 				handlers.splice(handlerIndex, 1);
 				if (handlers.length === 0) extension.handlers.delete(event);
+				runtime.handlersVersion++;
 			};
 		},
 
@@ -728,6 +733,9 @@ function enableExtensionBytecodeCache(): void {
 	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
 }
 
+let cachedJitiKey: string | undefined;
+let cachedJitiInstance: ReturnType<Awaited<ReturnType<typeof getCreateJiti>>> | undefined;
+
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
 		const cachedFactory = extensionCache.get(extensionPath);
@@ -741,21 +749,29 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	// Compiled binaries and the bundled Node distribution use embedded modules.
 	// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
 	// Node builds use dist aliases and do not need the bundled virtual modules.
-	const resolutionOptions = usesEmbeddedModules
-		? { virtualModules: await getVirtualModules(), tryNative: false }
-		: isTypeScriptSourceRuntime
-			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
-			: { alias: getAliases() };
+	const transformCache = extensionTransformCache();
+	const jitiKey = transformCache.fsCache ?? "";
 	if (isBunBinary) {
 		// Pi-Bolt (#331): what jiti hands to the runtime as it is (an ES module imported, a CommonJS module required), in
 		// node_modules or not, gets Pi's own packages, not a copy installed beside the extension (compiled-modules.ts).
-		provideModulesToFiles(PI_PACKAGE_NAMES, getVirtualModules, await getVirtualModules());
+		const providedNames = PIBOLT && !PIBOLT.jit ? [...PI_PACKAGE_NAMES, ...JIT_ONLY_PACKAGES] : PI_PACKAGE_NAMES;
+		provideModulesToFiles(providedNames, getVirtualModules, await getVirtualModules());
 	}
-	const jiti = createJitiImpl(import.meta.url, {
-		moduleCache: false,
-		...resolutionOptions,
-		...extensionTransformCache(),
-	});
+	let jiti = cachedJitiKey === jitiKey ? cachedJitiInstance : undefined;
+	if (!jiti) {
+		const resolutionOptions = usesEmbeddedModules
+			? { virtualModules: await getVirtualModules(), tryNative: false }
+			: isTypeScriptSourceRuntime
+				? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
+				: { alias: getAliases() };
+		jiti = createJitiImpl(import.meta.url, {
+			moduleCache: false,
+			...resolutionOptions,
+			...transformCache,
+		});
+		cachedJitiKey = jitiKey;
+		cachedJitiInstance = jiti;
+	}
 
 	const module = await jiti.import(canonicalizePath(extensionPath), { default: true });
 	const factory = module as ExtensionFactory;

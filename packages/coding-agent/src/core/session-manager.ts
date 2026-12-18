@@ -2338,7 +2338,13 @@ export class SessionManager {
 
 	/** Fresh projected entries and messages for extension handlers inspecting the active branch before any drafts. */
 	buildContextPreview(): Pick<SessionProjection, "entries" | "messages"> {
-		return projectContextEntries(contextEntriesOfPath(this._leafPath()));
+		const { entries, messages } = this._projection().projection;
+		const copiedEntries: ProjectedSessionEntry[] = new Array(entries.length);
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i]!;
+			copiedEntries[i] = { sourceEntry: e.sourceEntry, messages: e.messages.slice() };
+		}
+		return { entries: copiedEntries, messages: messages.slice() };
 	}
 
 	/**
@@ -2401,6 +2407,9 @@ export class SessionManager {
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
 	getEntries(): SessionEntry[] {
+		if (this.fileEntries.length === this.byId.size + 1 && this.fileEntries[0]?.type === "session") {
+			return this.fileEntries.slice(1) as SessionEntry[];
+		}
 		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
 	}
 
