@@ -1,0 +1,84 @@
+# The release comparison (bench/release-suite.sh) on GitHub's Linux ARM64 runner: the previous release as installed against this
+# branch built on the runtime of the release's runtime.yml run. Runs on a push to bench/release-*.
+name: bench-release
+
+on:
+  push:
+    branches: ["bench/release-*"]
+
+permissions:
+  contents: read
+  actions: read # the runtime run's artifact
+
+jobs:
+  bench:
+    name: Release comparison on Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUNTIME_RUN: "50392735090" # the runtime.yml run that built the release's runtimes
+      OLD_TAG: bolt-v1.4.9
+      NEW_SUBAGENTS: "0.21.0" # the opensec-pi-subagents the new release pins
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq tmux
+      - name: Runtime of the release's runtime run
+        run: |
+          mkdir -p .work/dl .work/runtime
+          gh run download "$RUNTIME_RUN" -R "$GITHUB_REPOSITORY" -n runtime-linux-arm64 -D .work/dl
+          tar -C .work/dl -xzf .work/dl/pi-bolt-runtime-linux-arm64.tar.gz
+          install -m 755 .work/dl/pi-bolt-runtime-linux-arm64/bun .work/runtime/bun
+          scripts/runtime-stamp.sh >.work/runtime/RUNTIME_STAMP
+          .work/runtime/bun --version
+      - name: Pi
+        run: scripts/prepare-pi.sh
+      - name: Build
+        run: |
+          scripts/build-pi.sh --out out/pi-bolt
+          out/pi-bolt/pi --version
+          ls -l out/pi-bolt
+      - name: The previous release
+        run: |
+          mkdir -p .work/old
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$OLD_TAG/pi-bolt-linux-arm64.tar.xz" | tar -xJ -C .work/old
+          .work/old/pi-bolt-linux-arm64/pi --version
+      - name: Extensions
+        run: |
+          # Each release with the opensec-pi-subagents it pins: the old one's from its extensions.txt, the new one's from npm or,
+          # before it is published, built from the extension's repository as npm will have it (the Bun bundle, unscoped).
+          mkdir -p .work/ext
+          old_v=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$OLD_TAG/extensions.txt" | awk '$1 == "opensec-pi-subagents" { print $2 }')
+          (cd .work/ext && npm pack -s "opensec-pi-subagents@$old_v" && mkdir -p "$old_v" && tar -xzf "opensec-pi-subagents-$old_v.tgz" -C "$old_v")
+          if npm view "opensec-pi-subagents@$NEW_SUBAGENTS" version >/dev/null 2>&1; then
+            (cd .work/ext && npm pack -s "opensec-pi-subagents@$NEW_SUBAGENTS" && mkdir -p "$NEW_SUBAGENTS" && tar -xzf "opensec-pi-subagents-$NEW_SUBAGENTS.tgz" -C "$NEW_SUBAGENTS")
+          else
+            git clone -q --depth 1 https://github.com/opensec-git/opensec-pi-subagents.git ".work/ext/$NEW_SUBAGENTS/package"
+            (
+              cd ".work/ext/$NEW_SUBAGENTS/package"
+              test "$(node -p 'require("./package.json").version')" = "$NEW_SUBAGENTS"
+              npm ci --no-audit --no-fund
+              curl -fsSL https://bun.sh/install | bash -s bun-v1.4.2
+              node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("package.json","utf8"));p.name="opensec-pi-subagents";p.pi={...p.pi,extensions:["./dist-bun/index.js"],messages:"read-only"};fs.writeFileSync("package.json",JSON.stringify(p,null,2))'
+              ~/.bun/bin/bun scripts/build.ts
+            )
+          fi
+          ls .work/ext
+      - name: Suite
+        run: |
+          old_ext=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$OLD_TAG/extensions.txt" | awk '$1 == "opensec-pi-subagents" { print $2 }')
+          new_ext=$NEW_SUBAGENTS
+          new=out/pi-bolt/pi; [ -x out/pi-bolt/pi-start ] && new=out/pi-bolt/pi-start
+          bench/release-suite.sh results "$PWD/.work/old/pi-bolt-linux-arm64/pi" "$PWD/$new" --old-name 1.4.9 --new-name 1.5.0 \
+            --old-extension "$PWD/.work/ext/$old_ext/package" --new-extension "$PWD/.work/ext/$new_ext/package"
+          cat results/summary.txt
+      - name: Results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bench-linux-arm64
+          path: results/
