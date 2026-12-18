@@ -546,6 +546,11 @@ if not (MACOS or WINDOWS):
     _process_clock_id.restype = ctypes.c_int
 
 
+def mach_ticks_ms(ticks: int) -> float:
+    """Mach absolute time units (proc_pid_rusage's ri_*_time fields) in ms, once _rusage_macos has run."""
+    return ticks * _ticks_ns / 1e6
+
+
 def cpu_ms(pid: int) -> float:
     """Cumulative CPU time of a live process, including work by threads that already exited."""
     if WINDOWS:
