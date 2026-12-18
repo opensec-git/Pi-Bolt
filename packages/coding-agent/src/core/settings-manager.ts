@@ -593,7 +593,7 @@ export class SettingsManager {
 				if (!stats) return {};
 			} else {
 				const baseDir = getPackageBaseDir(scope, settingsPaths);
-				parsedCacheKey = `${scope}\u0000${filePath}\u0000${baseDir}`;
+				parsedCacheKey = `${scope}\u0000${filePath}\u0000${baseDir}\u0000${PIBOLT !== undefined ? "1" : "0"}`;
 				const cached = parsedSettingsCache.get(parsedCacheKey);
 				if (cached && cached.revision === fileRevision) {
 					return structuredClone(cached.settings);
