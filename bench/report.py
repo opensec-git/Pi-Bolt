@@ -285,11 +285,14 @@ def main():
             # (A line may say more than the version: "bun: Pi 1.0.0 on stock Bun 1.4.2". The runtime's own version is the label.)
             versions = re.findall(r"(?:Bun |^v?)(\d+\.\d+\.\d+)", value.strip())
             if key == "pi-bolt":
-                # "0.7.3, Pi 1.1.0 (Pi-Bolt 0.7.3, linux-x64, JIT off)" or "1.0.0 (Pi-Bolt 0.6.1, linux-x64, JIT off), from ..."
+                # "Pi-Bolt 1.5.0, Pi 1.10.0, linux-x64, JIT off, ...", or before 1.5.0 "0.7.3, Pi 1.1.0 (Pi-Bolt 0.7.3, linux-x64,
+                # JIT off)" or "1.0.0 (Pi-Bolt 0.6.1, linux-x64, JIT off), from ..."
                 bolt = re.search(r"Pi-Bolt (\d+\.\d+\.\d+)", value)
                 if bolt:
                     LABELS["pi-bolt"] = f"Pi-Bolt {bolt.group(1)}"
-                pi = re.search(r"(\d+\.\d+\.\d+) \(Pi-Bolt", value)
+                pi = re.search(r"Pi-Bolt \d+\.\d+\.\d+, Pi (\d+\.\d+\.\d+)", value) or re.search(
+                    r"(\d+\.\d+\.\d+) \(Pi-Bolt", value
+                )
                 if pi:
                     PI_VERSION[0] = pi.group(1)
                 elif versions:

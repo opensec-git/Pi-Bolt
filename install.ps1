@@ -934,10 +934,10 @@ function Install-PiBolt {
 	Push-Location -LiteralPath $state.Dir
 	try { & $exe service restart *> $null } catch { } finally { Pop-Location }
 	$word = if ($action -eq 'reinstall' -and $state.Installed -and $state.Installed -ne $state.Shown) { 'updated' } elseif ($action -eq 'reinstall') { 'reinstalled' } else { 'installed' }
-	# "Pi-Bolt 1.5.0 (Pi 1.10.0), win32-x64, JIT off" -> "Pi 1.10.0, win32-x64, JIT off" (a release before 1.5.0 prints the Pi
+	# "Pi-Bolt 1.5.0, Pi 1.10.0, win32-x64, JIT off" -> "Pi 1.10.0, win32-x64, JIT off" (a release before 1.5.0 prints the Pi
 	# version first: "1.10.0 (Pi-Bolt 1.4.9, win32-x64, JIT off)").
 	$about = "$(& $exe --version)".Trim()
-	$about = if ($about -match '^Pi-Bolt \S+ \((Pi [^)]+)\)(.*)$') { $Matches[1] + $Matches[2] } else { "Pi $about" }
+	$about = if ($about -match '^Pi-Bolt \S+, (Pi .*)$') { $Matches[1] } else { "Pi $about" }
 	Write-Host "`nPi-Bolt $($state.Shown) was $word successfully $dim($about)$reset."
 	Add-PiBoltToPath $state.Dir ([bool]$state.Existed)
 	Install-PiBoltExtensions $state

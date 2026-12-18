@@ -548,7 +548,7 @@ jobs:
             $exe = (Resolve-Path (Join-Path $dir 'pi-bolt.exe')).Path
             $version = (& $exe --version | Out-String)
             Write-Host $version
-            if ($version -notmatch "^Pi-Bolt $([regex]::Escape($env:VERSION)) ") { Write-Host "$exe is not Pi-Bolt $env:VERSION"; $failed = 1 }
+            if ($version -notmatch "Pi-Bolt $([regex]::Escape($env:VERSION)),") { Write-Host "$exe is not Pi-Bolt $env:VERSION"; $failed = 1 }
             & tests\pi\run.ps1 $exe
             if ($LASTEXITCODE -ne 0) { $failed = 1 }
             & scripts\windows-selftest.ps1 -Pi $exe
