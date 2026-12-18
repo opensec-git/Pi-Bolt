@@ -311,7 +311,9 @@ def run(build, n, a):
         (home / "subagents.json").write_text(json.dumps({"maxConcurrent": a.concurrency or n}))
         task_files(cwd, n)
         stderr_path = Path(tempfile.mkstemp(prefix="pibolt-subagents-stderr-")[1])
-        argv = pinned([*build.argv, "--mode", "rpc", "--no-extensions", "-e", a.extension, *MODEL_ARGS], a.cpus)
+        extension = a.build_extension.get(build.name, a.extension)
+        row["extension"] = json.loads((Path(extension) / "package.json").read_text()).get("version")
+        argv = pinned([*build.argv, "--mode", "rpc", "--no-extensions", "-e", extension, *MODEL_ARGS], a.cpus)
         with open(stderr_path, "wb") as stderr:
             proc = subprocess.Popen(argv, cwd=cwd, env=pi_env(home, {"TERM": "dumb"}), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=stderr)
@@ -474,6 +476,8 @@ def main():
     ap.add_argument("--build", action="append", required=True, help="name=command that starts Pi (repeatable)")
     ap.add_argument("--extension", default=os.environ.get("PIBOLT_SUBAGENTS_EXTENSION"),
                     help="the opensec-pi-subagents package folder, loaded with -e (default: $PIBOLT_SUBAGENTS_EXTENSION)")
+    ap.add_argument("--build-extension", action="append", default=[], metavar="NAME=DIR",
+                    help="the extension folder for one build (repeatable; others use --extension): e.g. each release with the version it pins")
     ap.add_argument("--agents", default="10,50,100", help="numbers of subagents (comma-separated)")
     ap.add_argument("--runs", type=int, default=3, help="measured rounds")
     ap.add_argument("--warmup", type=int, default=1, help="rounds at the smallest N first, not kept")
@@ -489,13 +493,24 @@ def main():
     a = ap.parse_args()
     if WINDOWS:
         sys.exit("subagents_scale.py runs on macOS, Linux and Android (Termux)")
-    if not a.extension:
+    per_build = {}
+    for item in a.build_extension:
+        name, sep, folder = item.partition("=")
+        if not sep or not folder:
+            sys.exit(f"--build-extension {item}: NAME=DIR")
+        per_build[name] = os.path.abspath(os.path.expanduser(folder))
+    a.build_extension = per_build
+    if not a.extension and not per_build:
         sys.exit("--extension (or PIBOLT_SUBAGENTS_EXTENSION): the opensec-pi-subagents package folder to load")
-    a.extension = os.path.abspath(os.path.expanduser(a.extension))
-    if not (Path(a.extension) / "package.json").is_file():
-        sys.exit(f"--extension {a.extension}: no package.json there")
+    a.extension = os.path.abspath(os.path.expanduser(a.extension)) if a.extension else None
+    for folder in [a.extension, *per_build.values()]:
+        if folder and not (Path(folder) / "package.json").is_file():
+            sys.exit(f"{folder}: no package.json there")
     agents = [int(n) for n in a.agents.split(",")]
     builds = parse_builds(a.build)
+    missing = [b.name for b in builds if b.name not in a.build_extension and not a.extension]
+    if missing:
+        sys.exit(f"no extension folder for {', '.join(missing)}: --extension or --build-extension NAME=DIR")
     rows = []
     rounds = [("warmup", min(agents))] * a.warmup + [(rnd, n) for rnd in range(a.runs) for n in agents]
     for i, (rnd, n) in enumerate(rounds):
