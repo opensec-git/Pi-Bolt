@@ -49,13 +49,12 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import harness
 from fake_model_subagents import child_steps
 from harness import (
-    MACOS, MODEL_ARGS, WINDOWS, _rusage_macos, cpu_ms, fake_model, median, parse_builds, pi_env, pi_home, pinned, workdir,
+    MACOS, MODEL_ARGS, WINDOWS, _rusage_macos, cpu_ms, fake_model, mach_ticks_ms, median, parse_builds, pi_env, pi_home,
+    pinned, workdir,
 )
 
-DEFAULT_EXTENSION = "/Users/kushalkhemka/Downloads/Pi-Bolt/extensions-work/public-0.21.0/opensec-pi-subagents"
 CRASH = re.compile(rb"panic|has crashed|Segmentation fault|SIGSEGV|SIGILL|SIGBUS|Illegal instruction|core dumped|ASSERTION FAILED")
 TICK_MS = 1000 / os.sysconf("SC_CLK_TCK") if not (MACOS or WINDOWS) else None
 
@@ -110,7 +109,7 @@ def tree_cpu(pid):
     own = cpu_ms(pid)
     if MACOS:
         ri = _rusage_macos(pid)
-        reaped = (ri[10] + ri[11]) * harness._ticks_ns / 1e6 if ri else 0.0
+        reaped = mach_ticks_ms(ri[10] + ri[11]) if ri else 0.0
     else:
         reaped = proc_stat(pid)[1]
     live = 0.0
@@ -118,7 +117,7 @@ def tree_cpu(pid):
         with contextlib.suppress(OSError, TypeError, IndexError):
             if MACOS:
                 ri = _rusage_macos(child)
-                live += (ri[0] + ri[1]) * harness._ticks_ns / 1e6 if ri else 0.0
+                live += mach_ticks_ms(ri[0] + ri[1]) if ri else 0.0
             else:
                 live += proc_stat(child)[0]
     return own, reaped + live
@@ -367,8 +366,8 @@ def run(build, n, a):
                 ri = _rusage_macos(proc.pid)
                 row["parent_peak_own_mb"] = round(ri[28] / (1 << 20), 1) if ri else None
             elif not WINDOWS:
-                with contextlib.suppress(OSError):
-                    for line in open(f"/proc/{proc.pid}/status"):
+                with contextlib.suppress(OSError), open(f"/proc/{proc.pid}/status") as status:
+                    for line in status:
                         if line.startswith("VmHWM:"):
                             row["parent_peak_rss_mb"] = round(int(line.split()[1]) / 1024, 1)
 
@@ -473,7 +472,8 @@ def summarize(rows, builds, agents):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", action="append", required=True, help="name=command that starts Pi (repeatable)")
-    ap.add_argument("--extension", default=DEFAULT_EXTENSION, help="the opensec-pi-subagents package folder (loaded with -e)")
+    ap.add_argument("--extension", default=os.environ.get("PIBOLT_SUBAGENTS_EXTENSION"),
+                    help="the opensec-pi-subagents package folder, loaded with -e (default: $PIBOLT_SUBAGENTS_EXTENSION)")
     ap.add_argument("--agents", default="10,50,100", help="numbers of subagents (comma-separated)")
     ap.add_argument("--runs", type=int, default=3, help="measured rounds")
     ap.add_argument("--warmup", type=int, default=1, help="rounds at the smallest N first, not kept")
@@ -489,6 +489,8 @@ def main():
     a = ap.parse_args()
     if WINDOWS:
         sys.exit("subagents_scale.py runs on macOS, Linux and Android (Termux)")
+    if not a.extension:
+        sys.exit("--extension (or PIBOLT_SUBAGENTS_EXTENSION): the opensec-pi-subagents package folder to load")
     a.extension = os.path.abspath(os.path.expanduser(a.extension))
     if not (Path(a.extension) / "package.json").is_file():
         sys.exit(f"--extension {a.extension}: no package.json there")
