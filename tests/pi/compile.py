@@ -158,7 +158,8 @@ OLD_SDK_PACKAGE = {"name": "@earendil-works/pi-coding-agent", "version": "0.0.1"
                    "exports": {".": {"import": "./index.js", "require": "./index.cjs"}}}
 
 version = subprocess.run([pi, "--version"], capture_output=True, text=True, check=True).stdout
-platform, variant = re.search(r"Pi-Bolt [^,]+, (\w+)-(\S+), JIT", version).groups()
+# "Pi-Bolt 1.5.0, Pi 1.10.0, linux-x64, JIT off" (before 1.5.0: "1.10.0 (Pi-Bolt 1.4.9, linux-x64, JIT off)")
+platform, variant = re.search(r"Pi-Bolt [^,]+, (?:Pi [^,]+, )?(\w+)-(\S+), JIT", version).groups()
 with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
     tmp = Path(tmp)
     install = tmp / "install"

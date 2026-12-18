@@ -264,7 +264,7 @@ if [[ "$PIBOLT_RELEASE_PLATFORM" = linux-x64 && "$CPU" = native && "$JIT" = off 
 	fi
 	rm -rf "$hot_dir"
 fi
-log "done: $OUT/pi ($(du -h "$executable" | cut -f1), Pi $(tail -1 <<<"$check"))"
+log "done: $OUT/pi ($(du -h "$executable" | cut -f1), $(tail -1 <<<"$check"))"
 
 # The compile kit: what this build read and how it was compiled, for `pi-bolt compile` (packages/coding-agent/src/pi-bolt-compile.ts).
 if [ -n "$KIT" ]; then
