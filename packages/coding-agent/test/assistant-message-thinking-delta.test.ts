@@ -63,4 +63,23 @@ describe("AssistantMessageComponent thinking_delta fast path", () => {
 		const changed = comp.updateContent(msg, true, "thinking_delta");
 		expect(changed).toBe(false);
 	});
+
+	it("renders a newly non-empty hidden thinking run when it receives its first text", () => {
+		const msg = makeThinkingMessage([
+			{ type: "thinking", thinking: "Run A text" },
+			{ type: "text", text: "Intro" },
+			{ type: "thinking", thinking: "" },
+		]);
+		const comp = new AssistantMessageComponent(msg, true);
+		comp.updateContent(msg, true);
+		comp.render(80);
+
+		(msg.content[2] as { type: "thinking"; thinking: string }).thinking = "Run B first text";
+		const changed = comp.updateContent(msg, true, "thinking_delta");
+		expect(changed).toBe(true);
+
+		const fresh = new AssistantMessageComponent(msg, true);
+		fresh.updateContent(msg, true);
+		expect(comp.render(80)).toEqual(fresh.render(80));
+	});
 });
