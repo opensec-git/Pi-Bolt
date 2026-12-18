@@ -219,6 +219,8 @@ jobs:
         run: |
           tests/pi/run.sh "$PWD/out/pi-bolt/pi"
           tests/pi/run.sh "$PWD/out/pi-bolt-jit/pi"
+          # Linux: also through pi-start, the launcher the installer starts Pi with on x86-64 and ARM64 (install.sh).
+          if [ -x out/pi-bolt/pi-start ]; then tests/pi/run.sh "$PWD/out/pi-bolt/pi-start"; fi
           # Linux ARM64: also as Termux installs it, in an imitation of Android (the runner is thrown away after: it writes /data).
           if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
             sudo apt-get install -y -qq busybox-static >/dev/null
