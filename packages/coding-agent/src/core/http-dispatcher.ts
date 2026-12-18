@@ -333,7 +333,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 				const code = extractErrorCode(error);
 				const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
 				if (
-					retries >= 2 ||
+					retries >= 1 ||
 					!mayReuse ||
 					!CONNECTION_CLOSED_CODES.has(code) ||
 					signal?.aborted ||

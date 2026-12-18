@@ -237,10 +237,7 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	}
 
 	// Unix: try /bin/bash, then bash on PATH, then fallback to sh
-	if (cachedUnixDefaultBash === undefined) {
-		cachedUnixDefaultBash = shellPathExists("/bin/bash");
-	}
-	if (cachedUnixDefaultBash) {
+	if (shellPathExists("/bin/bash")) {
 		return UNIX_DEFAULT_BASH_CONFIG;
 	}
 
@@ -252,7 +249,6 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 	return { shell: "sh", args: ["-c"] };
 }
 
-let cachedUnixDefaultBash: boolean | undefined;
 const UNIX_DEFAULT_BASH_CONFIG: ShellConfig = { shell: "/bin/bash", args: ["-c"] };
 
 export const POWERSHELL_ARGS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"] as const;
@@ -304,12 +300,10 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
 	const env = { ...process.env };
 	let pathKey = "PATH";
-	if (process.platform === "win32") {
-		for (const key in env) {
-			if (key.length === 4 && (key === "PATH" || key.toLowerCase() === "path")) {
-				pathKey = key;
-				break;
-			}
+	for (const key in env) {
+		if (key.length === 4 && (key === "PATH" || key.toLowerCase() === "path")) {
+			pathKey = key;
+			break;
 		}
 	}
 	const currentPath = env[pathKey] ?? "";
