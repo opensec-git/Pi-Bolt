@@ -197,6 +197,7 @@ export class Agent {
 	private _state: MutableAgentState;
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
 	private singleListener: ((event: AgentEvent, signal: AbortSignal) => Promise<void> | void) | null = null;
+	private secondListener: ((event: AgentEvent, signal: AbortSignal) => Promise<void> | void) | null = null;
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 
@@ -278,19 +279,42 @@ export class Agent {
 	 * `agent_end` is the final emitted event for a run, but the agent does not
 	 * become idle until all awaited listeners for that event have settled.
 	 */
+	private syncFastListeners(): void {
+		const size = this.listeners.size;
+		if (size === 0) {
+			this.singleListener = null;
+			this.secondListener = null;
+			return;
+		}
+		if (size === 1) {
+			for (const listener of this.listeners) {
+				this.singleListener = listener;
+				this.secondListener = null;
+				return;
+			}
+		}
+		if (size === 2) {
+			let first: ((event: AgentEvent, signal: AbortSignal) => Promise<void> | void) | null = null;
+			for (const listener of this.listeners) {
+				if (first === null) {
+					first = listener;
+				} else {
+					this.singleListener = first;
+					this.secondListener = listener;
+					return;
+				}
+			}
+		}
+		this.singleListener = null;
+		this.secondListener = null;
+	}
+
 	subscribe(listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void): () => void {
 		this.listeners.add(listener);
-		this.singleListener = this.listeners.size === 1 ? listener : null;
+		this.syncFastListeners();
 		return () => {
 			this.listeners.delete(listener);
-			if (this.listeners.size === 1) {
-				for (const remaining of this.listeners) {
-					this.singleListener = remaining;
-					break;
-				}
-			} else {
-				this.singleListener = null;
-			}
+			this.syncFastListeners();
 		};
 	}
 
@@ -647,13 +671,32 @@ export class Agent {
 		}
 		const single = this.singleListener;
 		if (single !== null) {
+			const second = this.secondListener;
 			const result = single(event, signal);
 			if (isPromiseLike(result)) {
 				return this.awaitSingleListener(result, single, event, signal);
 			}
-			// Fast path: the single listener did not subscribe another listener during dispatch.
-			if (this.singleListener === single || this.listeners.size === 0) return undefined;
-			// A new listener was subscribed during dispatch: deliver to any remaining listeners in insertion order.
+			if (second === null) {
+				// Fast path: the single listener did not subscribe another listener during dispatch.
+				if (this.singleListener === single && this.secondListener === null) return undefined;
+				if (this.listeners.size === 0) return undefined;
+			} else if (this.singleListener === single && this.secondListener === second) {
+				// Fast path for 2-listener setups (e.g. AgentSession + RPC/JSON/ACP stdout backpressure).
+				const secondResult = second(event, signal);
+				if (isPromiseLike(secondResult)) {
+					return this.awaitTwoListeners(secondResult, single, second, event, signal);
+				}
+				if (this.singleListener === single && this.secondListener === second) return undefined;
+				if (this.listeners.size === 0) return undefined;
+				const listeners = this.listeners.values();
+				for (let next = listeners.next(); !next.done; next = listeners.next()) {
+					if (next.value === single || next.value === second) continue;
+					const nextResult = next.value(event, signal);
+					if (isPromiseLike(nextResult)) return this.awaitListeners(nextResult, listeners, event, signal);
+				}
+				return undefined;
+			}
+			// Listeners changed during dispatch: deliver to any remaining listeners in insertion order.
 			const listeners = this.listeners.values();
 			for (let next = listeners.next(); !next.done; next = listeners.next()) {
 				if (next.value === single) continue;
@@ -670,6 +713,23 @@ export class Agent {
 			if (isPromiseLike(result)) return this.awaitListeners(result, listeners, event, signal);
 		}
 		return undefined;
+	}
+
+	private async awaitTwoListeners(
+		secondResult: PromiseLike<void>,
+		first: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
+		second: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
+		event: AgentEvent,
+		signal: AbortSignal,
+	): Promise<void> {
+		await secondResult;
+		if (this.singleListener === first && this.secondListener === second) return;
+		if (this.listeners.size === 0) return;
+		for (const listener of this.listeners) {
+			if (listener === first || listener === second) continue;
+			const nextResult = listener(event, signal);
+			if (isPromiseLike(nextResult)) await nextResult;
+		}
 	}
 
 	private async awaitSingleListener(

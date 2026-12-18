@@ -934,12 +934,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			noTools: sessionOptions.noTools,
 			customTools: sessionOptions.customTools,
 		});
-		if (
-			(appMode === "print" || appMode === "interactive") &&
-			!options?.extensionFactories?.length &&
-			!options?.compiledExtensions?.length
-		) {
-			enableCliStreamOptimization(created.session, appMode);
+		if (!options?.extensionFactories?.length && !options?.compiledExtensions?.length) {
+			const streamMode =
+				parsed.mode === "mcp" ? "mcp" : parsed.mode === "acp" ? "acp" : parsed.mode === "rpc" ? "rpc" : appMode;
+			enableCliStreamOptimization(created.session, streamMode);
 		}
 		ttiTrace("session.created");
 		const cliThinkingOverride = parsed.thinking !== undefined || cliThinkingFromModel;

@@ -50,6 +50,7 @@ export class SelectList implements Component {
 	public onSelect?: (item: SelectItem) => void;
 	public onCancel?: () => void;
 	public onSelectionChange?: (item: SelectItem) => void;
+	private cachedPrimaryColumnWidth: number | undefined;
 
 	constructor(items: SelectItem[], maxVisible: number, theme: SelectListTheme, layout: SelectListLayoutOptions = {}) {
 		this.items = items;
@@ -60,7 +61,9 @@ export class SelectList implements Component {
 	}
 
 	setFilter(filter: string): void {
-		this.filteredItems = this.items.filter((item) => item.value.toLowerCase().startsWith(filter.toLowerCase()));
+		const lowerFilter = filter.toLowerCase();
+		this.filteredItems = this.items.filter((item) => item.value.toLowerCase().startsWith(lowerFilter));
+		this.cachedPrimaryColumnWidth = undefined;
 		// Reset selection when filter changes
 		this.selectedIndex = 0;
 	}
@@ -228,12 +231,15 @@ export class SelectList implements Component {
 	}
 
 	private getPrimaryColumnWidth(): number {
+		if (this.cachedPrimaryColumnWidth !== undefined) return this.cachedPrimaryColumnWidth;
 		const { min, max } = this.getPrimaryColumnBounds();
-		const widestPrimary = this.filteredItems.reduce((widest, item) => {
-			return Math.max(widest, visibleWidth(this.getDisplayValue(item)) + PRIMARY_COLUMN_GAP);
-		}, 0);
-
-		return clamp(widestPrimary, min, max);
+		let widestPrimary = 0;
+		for (let i = 0; i < this.filteredItems.length; i++) {
+			const w = visibleWidth(this.getDisplayValue(this.filteredItems[i]!)) + PRIMARY_COLUMN_GAP;
+			if (w > widestPrimary) widestPrimary = w;
+		}
+		this.cachedPrimaryColumnWidth = clamp(widestPrimary, min, max);
+		return this.cachedPrimaryColumnWidth;
 	}
 
 	private getPrimaryColumnBounds(): { min: number; max: number } {
@@ -250,15 +256,16 @@ export class SelectList implements Component {
 
 	private truncatePrimary(item: SelectItem, isSelected: boolean, maxWidth: number, columnWidth: number): string {
 		const displayValue = this.getDisplayValue(item);
-		const truncatedValue = this.layout.truncatePrimary
-			? this.layout.truncatePrimary({
-					text: displayValue,
-					maxWidth,
-					columnWidth,
-					item,
-					isSelected,
-				})
-			: truncateToWidth(displayValue, maxWidth, "");
+		if (!this.layout.truncatePrimary) {
+			return truncateToWidth(displayValue, maxWidth, "");
+		}
+		const truncatedValue = this.layout.truncatePrimary({
+			text: displayValue,
+			maxWidth,
+			columnWidth,
+			item,
+			isSelected,
+		});
 
 		return truncateToWidth(truncatedValue, maxWidth, "");
 	}

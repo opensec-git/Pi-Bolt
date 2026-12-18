@@ -98,9 +98,13 @@ export class RpcClient {
 		});
 		this.process = childProcess;
 
-		// Collect stderr for debugging
+		// Collect stderr for debugging (bounded to last 64 KiB to prevent unbounded growth in long-lived RPC hosts)
+		const MAX_RPC_STDERR_CHARS = 64 * 1024;
 		childProcess.stderr?.on("data", (data) => {
 			this.stderr += data.toString();
+			if (this.stderr.length > MAX_RPC_STDERR_CHARS * 2) {
+				this.stderr = this.stderr.slice(-MAX_RPC_STDERR_CHARS);
+			}
 			process.stderr.write(data);
 		});
 
@@ -540,10 +544,13 @@ export class RpcClient {
 				return;
 			}
 
-			// Otherwise it's an event. Iterate a snapshot so listeners that unsubscribe during dispatch
-			// do not cause later listeners to miss this event.
-			for (const listener of [...this.eventListeners]) {
-				listener(data as JsonAgentSessionEvent);
+			// Otherwise it's an event. Fast-path single listener without snapshot array allocation.
+			if (this.eventListeners.length === 1) {
+				this.eventListeners[0]!(data as JsonAgentSessionEvent);
+			} else if (this.eventListeners.length > 1) {
+				for (const listener of [...this.eventListeners]) {
+					listener(data as JsonAgentSessionEvent);
+				}
 			}
 		} catch {
 			// Ignore non-JSON lines

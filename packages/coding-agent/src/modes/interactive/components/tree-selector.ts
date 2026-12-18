@@ -688,8 +688,23 @@ class TreeList implements Component {
 		return `${year}/${month}/${day} ${time}`;
 	}
 
-	private extractContent(content: unknown): string {
-		return this.extractFullContent(content).slice(0, 200);
+	private extractContent(content: unknown, maxChars = 200): string {
+		if (typeof content === "string") return content.length > maxChars ? content.slice(0, maxChars) : content;
+		if (!Array.isArray(content)) return "";
+
+		let result = "";
+		for (let i = 0; i < content.length; i++) {
+			const block = content[i];
+			if (typeof block === "object" && block !== null && "type" in block && block.type === "text") {
+				const text = (block as { text: string }).text;
+				const remaining = maxChars - result.length;
+				if (text.length >= remaining) {
+					return result + text.slice(0, remaining);
+				}
+				result += text;
+			}
+		}
+		return result;
 	}
 
 	private extractFullContent(content: unknown): string {

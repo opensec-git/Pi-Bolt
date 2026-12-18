@@ -46,13 +46,15 @@ import {
 // provider-agnostic and does not import pi-ai/compat itself.
 setDefaultStreamFn(streamSimple);
 
+export type CliStreamMode = "print" | "interactive" | "rpc" | "json" | "acp" | "mcp";
+
 const cliStreamRunners = new WeakMap<
 	AgentSession,
-	{ runner: ExtensionRunner; mode: "print" | "interactive"; builtinOnly: boolean }
+	{ runner: ExtensionRunner; mode: CliStreamMode; builtinOnly: boolean }
 >();
 
 /** @internal Only the standalone CLI controls the observing renderer of these sessions. */
-export function enableCliStreamOptimization(session: AgentSession, mode: "print" | "interactive"): void {
+export function enableCliStreamOptimization(session: AgentSession, mode: CliStreamMode): void {
 	const runner = session.extensionRunner;
 	const builtinOnly = runner.getExtensionPaths().every((path) => path.startsWith(BUILTIN_PATH_PREFIX));
 	cliStreamRunners.set(session, { runner, mode, builtinOnly });
@@ -455,11 +457,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				!cli.runner.hasHandlers("message_start") &&
 				!cli.runner.hasHandlers("message_update")
 			) {
-				if (cli.mode === "print") {
+				if (cli.mode === "print" || cli.mode === "mcp") {
 					requestOptions.skipToolArgumentPreviews = true;
 					requestOptions.skipTextDeltas = true;
-				} else {
+				} else if (cli.mode === "interactive") {
 					requestOptions.coalesceTextDeltas = true;
+				} else {
+					// rpc, json, acp: none of these protocols read partial toolcall arguments during streaming.
+					requestOptions.skipToolArgumentPreviews = true;
 				}
 			}
 			if (requestOptions.onPayload === transformProviderPayload) {

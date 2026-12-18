@@ -183,7 +183,7 @@ export class InteractiveThemeController {
 		const themeName = resolveThemeSetting(themeSettingOrName, getTerminalTheme()) ?? this.activeThemeName;
 		if (!themeName) return;
 		// (A theme that fails to load falls back to the system theme, which has to be drawn as well.)
-		setTheme(themeName, true);
+		setTheme(themeName, false);
 		this.ui.invalidate();
 		this.ui.requestRender();
 	}

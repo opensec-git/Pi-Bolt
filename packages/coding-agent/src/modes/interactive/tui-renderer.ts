@@ -51,14 +51,17 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 
 /** Stable reference for components while InteractiveMode replaces the active renderer. */
 export function createInteractiveTuiReference(getTui: () => TUI): TUI {
+	const methodWrappers = new Map<PropertyKey, (...args: unknown[]) => unknown>();
 	return new Proxy({} as TUI, {
 		get: (_target, property) => {
+			const cached = methodWrappers.get(property);
+			if (cached !== undefined) return cached;
 			const tui = getTui();
 			const value = Reflect.get(tui, property, tui);
 			if (typeof value !== "function") return value;
 			let methodTui = tui;
 			let method = value;
-			return (...args: unknown[]) => {
+			const wrapper = (...args: unknown[]) => {
 				const currentTui = getTui();
 				if (currentTui !== methodTui) {
 					const currentMethod = Reflect.get(currentTui, property, currentTui);
@@ -70,6 +73,8 @@ export function createInteractiveTuiReference(getTui: () => TUI): TUI {
 				}
 				return Reflect.apply(method, methodTui, args);
 			};
+			methodWrappers.set(property, wrapper);
+			return wrapper;
 		},
 		set: (_target, property, value) => {
 			const tui = getTui();

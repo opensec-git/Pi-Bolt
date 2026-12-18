@@ -66,6 +66,28 @@ export function toJsonEvent(event: MessageUpdateEvent): JsonMessageUpdateEvent;
 export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent;
 export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 	if (event.type !== "message_update") {
+		if (
+			(event.type === "tool_execution_end" || event.type === "tool_execution_update") &&
+			"result" in event &&
+			event.result &&
+			typeof event.result === "object" &&
+			"structuredContent" in event.result
+		) {
+			const { structuredContent: _structuredContent, ...result } = event.result as Record<string, unknown>;
+			return { ...event, result } as JsonAgentSessionEvent;
+		}
+		if (
+			event.type === "tool_execution_update" &&
+			event.partialResult &&
+			typeof event.partialResult === "object" &&
+			"structuredContent" in event.partialResult
+		) {
+			const { structuredContent: _structuredContent, ...partialResult } = event.partialResult as Record<
+				string,
+				unknown
+			>;
+			return { ...event, partialResult } as JsonAgentSessionEvent;
+		}
 		return event;
 	}
 	if (event.message.role !== "assistant") {
@@ -76,5 +98,54 @@ export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 		type: "message_update",
 		usage: event.message.usage,
 		assistantMessageEvent: toJsonAssistantMessageEvent(event.assistantMessageEvent),
+	};
+}
+
+/**
+ * Creates a reusable JSONL event serializer that caches stringified assistant `usage` across consecutive
+ * `text_delta`, `thinking_delta`, and `toolcall_delta` events to avoid repeated wrapper allocations and
+ * 11-field `usage` serialization on every streamed token.
+ */
+export function createJsonEventLineSerializer(): (event: AgentSessionEvent) => string {
+	let lastUsageObj: Usage | undefined;
+	let lastUsageInput = -1;
+	let lastUsageOutput = -1;
+	let lastUsageCacheRead = -1;
+	let lastUsageCacheWrite = -1;
+	let lastUsageTotalTokens = -1;
+	let lastUsageCostTotal = -1;
+	let lastUsageJson = "";
+
+	return (event: AgentSessionEvent): string => {
+		if (event.type === "message_update") {
+			const ame = event.assistantMessageEvent;
+			const type = ame.type;
+			if (
+				(type === "text_delta" || type === "thinking_delta" || type === "toolcall_delta") &&
+				event.message.role === "assistant"
+			) {
+				const usage = event.message.usage;
+				if (
+					usage !== lastUsageObj ||
+					usage.input !== lastUsageInput ||
+					usage.output !== lastUsageOutput ||
+					usage.cacheRead !== lastUsageCacheRead ||
+					usage.cacheWrite !== lastUsageCacheWrite ||
+					usage.totalTokens !== lastUsageTotalTokens ||
+					usage.cost.total !== lastUsageCostTotal
+				) {
+					lastUsageObj = usage;
+					lastUsageInput = usage.input;
+					lastUsageOutput = usage.output;
+					lastUsageCacheRead = usage.cacheRead;
+					lastUsageCacheWrite = usage.cacheWrite;
+					lastUsageTotalTokens = usage.totalTokens;
+					lastUsageCostTotal = usage.cost.total;
+					lastUsageJson = JSON.stringify(usage);
+				}
+				return `{"type":"message_update","usage":${lastUsageJson},"assistantMessageEvent":{"type":"${type}","contentIndex":${ame.contentIndex},"delta":${JSON.stringify(ame.delta)}}}\n`;
+			}
+		}
+		return `${JSON.stringify(toJsonEvent(event))}\n`;
 	};
 }

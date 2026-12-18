@@ -470,22 +470,27 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	setExpanded(expanded: boolean): void {
+		if (this.expanded === expanded) return;
 		this.expanded = expanded;
 		this.updateDisplay();
 	}
 
 	setOutputPad(outputPad: number): void {
+		if (this.outputPad === outputPad) return;
 		this.outputPad = outputPad;
 		this.updateDisplay();
 	}
 
 	setShowImages(show: boolean): void {
+		if (this.showImages === show) return;
 		this.showImages = show;
 		this.updateDisplay();
 	}
 
 	setImageWidthCells(width: number): void {
-		this.imageWidthCells = Math.max(1, Math.floor(width));
+		const next = Math.max(1, Math.floor(width));
+		if (this.imageWidthCells === next) return;
+		this.imageWidthCells = next;
 		this.updateDisplay();
 	}
 

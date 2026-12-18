@@ -222,12 +222,19 @@ export class McpServer {
 		}
 	}
 
+	private cachedSessionDir: string | undefined;
+	private sessionDirLoaded = false;
+
 	/** Session directory for sessions in `cwd`: `--session-dir`, else the user's `sessionDir` setting, else Pi's default. */
 	private sessionDirFor(cwd: string): string | undefined {
-		return (
-			this.options.sessionDir ??
-			SettingsManager.create(cwd, this.options.agentDir, { projectTrusted: false }).getSessionDir()
-		);
+		if (this.options.sessionDir !== undefined) return this.options.sessionDir;
+		if (!this.sessionDirLoaded) {
+			this.cachedSessionDir = SettingsManager.create(cwd, this.options.agentDir, {
+				projectTrusted: false,
+			}).getSessionDir();
+			this.sessionDirLoaded = true;
+		}
+		return this.cachedSessionDir;
 	}
 
 	/** The session a prompt names, opened from its file if it is not open, or a new one. */
@@ -267,7 +274,7 @@ export class McpServer {
 			let path = SessionManager.findById(directory, id, sessionDir);
 			// The session directory of the settings holds the sessions of every directory, and the default one too.
 			for (const dir of new Set([sessionDir, this.options.sessionDir])) {
-				path ??= (await SessionManager.listAll(dir)).find((info) => info.id === id)?.path;
+				path ??= (await SessionManager.listAll(dir, undefined, undefined, id)).find((info) => info.id === id)?.path;
 			}
 			if (!path) throw new Error(`Session not found: ${id}`);
 			return this.open(
@@ -388,15 +395,22 @@ export class McpServer {
 class ProgressReport {
 	private readonly notify: (message: string) => void;
 	private activity = "Working";
-	private lastSent = Date.now();
 	private lastOutput = 0;
-	private readonly timer: ReturnType<typeof setInterval>;
+	private timer: ReturnType<typeof setTimeout> | undefined;
+	private stopped = false;
 
 	constructor(notify: (message: string) => void) {
 		this.notify = notify;
-		this.timer = setInterval(() => {
-			if (Date.now() - this.lastSent >= PROGRESS_HEARTBEAT_MS) this.send(this.activity);
-		}, 1000);
+		this.scheduleHeartbeat();
+	}
+
+	private scheduleHeartbeat(): void {
+		if (this.stopped) return;
+		if (this.timer) clearTimeout(this.timer);
+		this.timer = setTimeout(() => {
+			this.timer = undefined;
+			if (!this.stopped) this.send(this.activity);
+		}, PROGRESS_HEARTBEAT_MS);
 		this.timer.unref?.();
 	}
 
@@ -408,8 +422,12 @@ class ProgressReport {
 	send(message: string): void {
 		const text = message.length > PROGRESS_TEXT_CHARS ? `${message.slice(0, PROGRESS_TEXT_CHARS)}…` : message;
 		this.activity = text;
-		this.lastSent = Date.now();
+		this.scheduleHeartbeat();
 		this.notify(text);
+	}
+
+	canEmitOutput(): boolean {
+		return Date.now() - this.lastOutput >= PROGRESS_OUTPUT_INTERVAL_MS;
 	}
 
 	output(line: string): void {
@@ -423,7 +441,11 @@ class ProgressReport {
 	}
 
 	stop(): void {
-		clearInterval(this.timer);
+		this.stopped = true;
+		if (this.timer) {
+			clearTimeout(this.timer);
+			this.timer = undefined;
+		}
 	}
 }
 
@@ -584,10 +606,12 @@ class PiSession {
 					if (!event.parentToolCallId) report?.send(toolCallInfo(event.toolName, event.args, this.cwd).title);
 					break;
 				case "tool_execution_update":
-					// A command's latest output line, while it runs.
-					if (!event.parentToolCallId && event.toolName === "bash") {
-						const line = resultText(event.partialResult).trimEnd().split("\n").at(-1)?.trim();
-						if (line) report?.output(line);
+					// A command's latest output line, while it runs. Check throttle before scanning/trimming the 50KB buffer.
+					if (!event.parentToolCallId && event.toolName === "bash" && report?.canEmitOutput()) {
+						const trimmed = resultText(event.partialResult).trimEnd();
+						const lastNl = trimmed.lastIndexOf("\n");
+						const line = (lastNl === -1 ? trimmed : trimmed.slice(lastNl + 1)).trim();
+						if (line) report.output(line);
 					}
 					break;
 				case "compaction_start":

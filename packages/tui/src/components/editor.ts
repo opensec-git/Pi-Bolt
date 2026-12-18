@@ -1656,11 +1656,10 @@ export class Editor implements Component, Focusable {
 		// Clean the pasted text: normalize line endings, expand tabs
 		const cleanText = this.normalizeText(decodedText);
 
-		// Filter out non-printable characters except newlines
-		let filteredText = cleanText
-			.split("")
-			.filter((char) => char === "\n" || char.charCodeAt(0) >= 32)
-			.join("");
+		// Filter out non-printable characters except newlines (avoid per-character array allocation on large pastes).
+		let filteredText = /[\x00-\x09\x0b-\x1f]/.test(cleanText)
+			? cleanText.replace(/[\x00-\x09\x0b-\x1f]/g, "")
+			: cleanText;
 
 		// If pasting a file path (starts with /, ~, or .) and the character before
 		// the cursor is a word character, prepend a space for better readability
@@ -2289,10 +2288,10 @@ export class Editor implements Component, Focusable {
 
 	private moveCursor(deltaLine: number, deltaCol: number): void {
 		this.lastAction = null;
-		const visualLines = this.buildVisualLineMap(this.lastWidth);
-		const currentVisualLine = this.findCurrentVisualLine(visualLines);
 
 		if (deltaLine !== 0) {
+			const visualLines = this.buildVisualLineMap(this.lastWidth);
+			const currentVisualLine = this.findCurrentVisualLine(visualLines);
 			const targetVisualLine = currentVisualLine + deltaLine;
 
 			if (targetVisualLine >= 0 && targetVisualLine < visualLines.length) {
@@ -2315,6 +2314,8 @@ export class Editor implements Component, Focusable {
 					this.setCursorCol(0);
 				} else {
 					// At end of last line - can't move, but set preferredVisualCol for up/down navigation
+					const visualLines = this.buildVisualLineMap(this.lastWidth);
+					const currentVisualLine = this.findCurrentVisualLine(visualLines);
 					const currentVL = visualLines[currentVisualLine];
 					if (currentVL) {
 						this.preferredVisualCol = this.state.cursorCol - currentVL.startCol;
@@ -2517,6 +2518,7 @@ export class Editor implements Component, Focusable {
 		if (!snapshot) return;
 		Object.assign(this.state, snapshot.state);
 		this.pastes = snapshot.pastes;
+		this.pastesVersion++;
 		this.pasteCounter = snapshot.pasteCounter;
 		this.lastAction = null;
 		this.preferredVisualCol = null;
