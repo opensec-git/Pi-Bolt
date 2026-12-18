@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Correctness tests for the ahead-of-time engine. Each program is compiled ahead of time three times (JIT on, JIT off: the two
-# kinds of Pi build; and JIT off with every operation compiled the compact way, as outside loops and in the generic copies of
-# loops) and must print exactly what a stock Bun prints running its source.
+# Correctness tests for the ahead-of-time engine. Each program is compiled ahead of time across JIT-on, JIT-off, compact
+# (outside-loop/generic copies), and—when supported by the runtime—hot-loops (useAOTInlineFastPathsInHotLoops +
+# useAOTInlineFastPathsInLoops=1 + aotColdLoopSplittingPolicy=3), and must print exactly what stock Bun prints running source.
 #
 # Usage: tests/aot/run.sh [test.mjs...]      (default: every test)
 # Environment: PIBOLT_BUN (the Pi-Bolt runtime), PIBOLT_STABLE_BUN (the reference; default `bun`),
@@ -19,6 +19,13 @@ mkdir -p "$OUT"
 
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(liveness.mjs mapset.mjs realms.mjs workers.mjs workers-many.mjs spread-loops.mjs number-encoding.mjs helper-calls.mjs callbacks.mjs methods.mjs dictionaries.mjs variables.mjs polymorphic.mjs strings.mjs unicode-regexps.mjs builtins.mjs declined.mjs deferred-builtins.mjs wide-constants.mjs intl-locales.mjs edge-cases.mjs sort-comparators.mjs json-stringify.mjs await-order.mjs string-or-array.mjs deferred-namespace.mjs loop-bounds.mjs string-scans.mjs string-index.mjs regexp-first-characters.mjs template-literals.mjs typed-array-length.mjs regexp-last-index.mjs)
+modes=(jit-on jit-off compact)
+if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_useAOTInlineFastPathsInLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
+	modes+=(hot-loops)
+else
+	echo "SKIP hot-loops mode: runtime does not support useAOTInlineFastPathsInHotLoops"
+fi
+
 status=0
 for t in "${tests[@]}"; do
 	name=${t%.mjs}
@@ -54,9 +61,13 @@ for t in "${tests[@]}"; do
 			status=1
 		fi
 	fi
-	for mode in jit-on jit-off compact; do
-		# shellcheck disable=SC2046,SC2086 # AOT_BUILD_ENV and the mode's settings are lists of words
-		env BUN_JSC_useAOTLoopSplitting=1 BUN_JSC_aotLoopSplittingPolicy=5 BUN_JSC_useImmutableIntrinsics=1 $own ${AOT_BUILD_ENV:-} $([ $mode != jit-on ] && echo BUN_AOT_JIT=0) $([ $mode = compact ] && echo BUN_JSC_useAOTInlineFastPathsInLoops=0) BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 \
+	for mode in "${modes[@]}"; do
+		mode_env=()
+		[ "$mode" != jit-on ] && mode_env+=(BUN_AOT_JIT=0)
+		[ "$mode" = compact ] && mode_env+=(BUN_JSC_useAOTInlineFastPathsInLoops=0)
+		[ "$mode" = hot-loops ] && mode_env+=(BUN_JSC_useAOTInlineFastPathsInLoops=1 BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3)
+		# shellcheck disable=SC2086 # AOT_BUILD_ENV and own are lists of words
+		env BUN_JSC_useAOTLoopSplitting=1 BUN_JSC_aotLoopSplittingPolicy=5 BUN_JSC_useImmutableIntrinsics=1 $own ${AOT_BUILD_ENV:-} "${mode_env[@]}" BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 \
 			BUN_JSC_omitBytecodeFromStaticHeap=1 \
 			"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$OUT/$name.order" \
 			"$t" "${extra[@]}" --outfile "$OUT/$name-$mode" >"$OUT/$name-$mode.build" 2>&1

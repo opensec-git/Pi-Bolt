@@ -281,7 +281,25 @@ $vars = @{
 	BUN_JSC_aotLoopSplittingPolicy = $(if ($env:BUN_JSC_aotLoopSplittingPolicy) { $env:BUN_JSC_aotLoopSplittingPolicy } else { '5' })
 	BUN_JSC_useImmutableIntrinsics = $(if ($env:BUN_JSC_useImmutableIntrinsics) { $env:BUN_JSC_useImmutableIntrinsics } else { '1' })
 }
-if ($Jit -eq 'off') { $vars.BUN_AOT_JIT = '0' }
+# Probe the runtime before setting newer AOT JSC options so builds against older prebuilt runtimes still succeed.
+$probePrev1 = [Environment]::GetEnvironmentVariable('BUN_JSC_useAOTInlineFastPathsInHotLoops')
+$probePrev2 = [Environment]::GetEnvironmentVariable('BUN_JSC_aotColdLoopSplittingPolicy')
+[Environment]::SetEnvironmentVariable('BUN_JSC_useAOTInlineFastPathsInHotLoops', '1')
+[Environment]::SetEnvironmentVariable('BUN_JSC_aotColdLoopSplittingPolicy', '3')
+$ErrorActionPreference = 'Continue'
+& $Bun -e "1" 2>&1 | Out-Null
+$hasHotLoopOpts = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = 'Stop'
+[Environment]::SetEnvironmentVariable('BUN_JSC_useAOTInlineFastPathsInHotLoops', $probePrev1)
+[Environment]::SetEnvironmentVariable('BUN_JSC_aotColdLoopSplittingPolicy', $probePrev2)
+if ($hasHotLoopOpts) {
+	$vars.BUN_JSC_useAOTInlineFastPathsInHotLoops = $(if ($env:BUN_JSC_useAOTInlineFastPathsInHotLoops) { $env:BUN_JSC_useAOTInlineFastPathsInHotLoops } else { '1' })
+	$vars.BUN_JSC_aotColdLoopSplittingPolicy = $(if ($env:BUN_JSC_aotColdLoopSplittingPolicy) { $env:BUN_JSC_aotColdLoopSplittingPolicy } else { '3' })
+}
+if ($Jit -eq 'off') {
+	$vars.BUN_AOT_JIT = '0'
+	if ($env:BUN_JSC_aotMax16BitRegExpCodeBytes) { $vars.BUN_JSC_aotMax16BitRegExpCodeBytes = $env:BUN_JSC_aotMax16BitRegExpCodeBytes }
+}
 if ($Cpu -eq 'baseline') { $vars.BUN_AOT_CPU = 'baseline' }
 if (-not $KeepBytecode) { $vars.BUN_JSC_omitBytecodeFromStaticHeap = '1' }
 if ($Regexps) { $vars.BUN_JSC_aotRegExpsPath = $Regexps }

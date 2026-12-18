@@ -41,16 +41,22 @@ def mapped(path):
 
 def drop(path):
     at, size = mapped(path)
-    libc.msync(at, size, MS_INVALIDATE)
-    libc.munmap(at, size)
+    try:
+        if libc.msync(at, size, MS_INVALIDATE) != 0:
+            raise OSError(ctypes.get_errno(), "msync")
+    finally:
+        libc.munmap(at, size)
 
 
 def resident_runs(path):
     at, size = mapped(path)
     pages = (size + PAGE - 1) // PAGE
     vector = ctypes.create_string_buffer(pages)
-    libc.mincore(at, size, vector)
-    libc.munmap(at, size)
+    try:
+        if libc.mincore(at, size, vector) != 0:
+            raise OSError(ctypes.get_errno(), "mincore")
+    finally:
+        libc.munmap(at, size)
     runs = []
     for i, flag in enumerate(vector.raw):
         if not flag & 1:
@@ -64,7 +70,10 @@ def resident_runs(path):
 
 
 directory = Path(sys.argv[1]).resolve()
-exe, binary = directory / "pi", directory / "pi-bin"
+exe, binary, hot_file = directory / "pi", directory / "pi-bin", directory / "pi-bin.hot"
+# Remove any stale pi-bin.hot before measuring so the launcher does not read ahead pages from an earlier run.
+if hot_file.exists():
+    hot_file.unlink()
 drop(binary)
 if resident_runs(binary)[1]:
     print("darwin_hot_pages: pi-bin's pages could not be dropped from memory; no pi-bin.hot", file=sys.stderr)

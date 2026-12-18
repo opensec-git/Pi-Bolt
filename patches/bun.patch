@@ -20289,3 +20289,277 @@ index 152e267d..1938225b 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:04 +0530
+Subject: [PATCH 1/5] GC timer: tune adaptive first-idle threshold, release
+ mimalloc pages on skip, and cancel eden timer on park
+
+---
+ src/jsc/GarbageCollectionController.rs | 9 +++++++--
+ src/jsc/VM.rs                          | 6 ++++++
+ src/jsc/bindings/bindings.cpp          | 8 ++++++++
+ 3 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
+index a22b44ab..50c0a0d8 100644
+--- a/src/jsc/GarbageCollectionController.rs
++++ b/src/jsc/GarbageCollectionController.rs
+@@ -194,9 +194,10 @@ impl GarbageCollectionController {
+         if full && self.adaptive_first_idle.get() && crossed(self.idle_gc_at_ms.get()[0]) {
+             let heap = vm.jsc_vm();
+             let footprint = heap.block_bytes_allocated();
+-            if footprint != 0 && footprint < 12 * 1024 * 1024
+-                && heap.kept_since_last_full_collection() < 1024 * 1024
++            if footprint != 0 && footprint < 16 * 1024 * 1024
++                && heap.kept_since_last_full_collection() < 4 * 1024 * 1024
+             {
++                bun_core::Global::mimalloc_cleanup(true);
+                 full = false;
+             }
+         }
+@@ -354,6 +355,10 @@ impl GarbageCollectionController {
+         // thread at a safepoint, which a thread parked with heap access does not reach, finishes at these ticks.
+         if !full && !allocated && !vm_ref.jsc_vm().collection_unfinished() {
+             this.parked.set(true);
++            #[cfg(not(windows))]
++            if this.tick_min_bytes.get() != 0 {
++                vm_ref.jsc_vm().cancel_eden_activity_timer();
++            }
+             // A tick that saw the heap grow restarted the quiet at 0 and has no idle collection due yet; parked without one,
+             // nothing would wake the timer for it until the program allocates again (an answer whose garbage a collection
+             // during it already took was then never followed by an idle full collection). Due after the first entry of
+diff --git a/src/jsc/VM.rs b/src/jsc/VM.rs
+index 8f81785f..d0b96f63 100644
+--- a/src/jsc/VM.rs
++++ b/src/jsc/VM.rs
+@@ -31,6 +31,7 @@ unsafe extern "C" {
+     safe fn JSC__VM__collectAsync(vm: &VM, full: bool);
+     safe fn JSC__VM__collectAsyncIdle(vm: &VM);
+     safe fn JSC__VM__dropFullActivityTimer(vm: &VM);
++    safe fn JSC__VM__cancelEdenActivityTimer(vm: &VM);
+     safe fn JSC__VM__shrinkFootprintNow(vm: &VM) -> bool;
+     safe fn JSC__VM__setStartupJITDeferralScale(vm: &VM, scale: f64);
+     safe fn JSC__VM__executionForbidden(vm: &VM) -> bool;
+@@ -116,6 +117,11 @@ impl VM {
+         JSC__VM__dropFullActivityTimer(self)
+     }
+ 
++    /// Cancel a pending allocation-paced eden-collection timer while parked; the next allocation schedules it again.
++    pub(crate) fn cancel_eden_activity_timer(&self) {
++        JSC__VM__cancelEdenActivityTimer(self)
++    }
++
+     /// Let go of what JSC gets back cheaply, of functions that have no linked code any more (an idle collection has found
+     /// them not running): unlinked bytecode it can decode again from a bytecode cache, the parser's caches. Nothing that
+     /// would have to be parsed again. The caller's next full collection frees it. `false`: nothing was done, because JS
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index 2f0412a4..8b49dff7 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -3193,6 +3193,14 @@ void JSC__VM__dropFullActivityTimer(JSC::VM* vm)
+     vm->heap.setFullActivityCallback(nullptr);
+ }
+ 
++// GarbageCollectionController: cancel any pending eden timer when parking with little allocated; the next allocation re-arms it.
++void JSC__VM__cancelEdenActivityTimer(JSC::VM* vm)
++{
++    JSC::JSLockHolder lock(*vm);
++    if (auto* callback = vm->heap.edenActivityCallback())
++        callback->cancel();
++}
++
+ // What the program has allocated since the last collection ended (GarbageCollectionController: 0 = a collection now would
+ // find nothing new).
+ size_t JSC__VM__bytesAllocatedSinceLastCollection(JSC::VM* vm)
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:04 +0530
+Subject: [PATCH 2/5] standalone: skip startup bytecode readahead on Linux when
+ static heap is present
+
+---
+ src/standalone_graph/StandaloneModuleGraph.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/standalone_graph/StandaloneModuleGraph.rs b/src/standalone_graph/StandaloneModuleGraph.rs
+index d3dc75f8..e2e22648 100644
+--- a/src/standalone_graph/StandaloneModuleGraph.rs
++++ b/src/standalone_graph/StandaloneModuleGraph.rs
+@@ -3329,7 +3329,7 @@ impl StandaloneModuleGraph {
+         // with the pages it does need (macOS, 0.7.2, pi-bin dropped from memory: `pi -p` 172 ms with this read, 163 without).
+         // Pi-Bolt's macOS launcher reads ahead what a start does touch (pi-bin.hot). (If the heap is then declined, the
+         // program decodes from these bytes as they fault in, as without this read.)
+-        #[cfg(target_os = "macos")]
++        #[cfg(any(target_os = "macos", target_os = "linux"))]
+         if self.static_heap.len() != 0 {
+             return;
+         }
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:04 +0530
+Subject: [PATCH 3/5] process: prevent Darwin self-kill counter leak on
+ coalesced crash signals
+
+---
+ src/jsc/bindings/BunProcess.cpp | 28 +++++++++++++++-------------
+ 1 file changed, 15 insertions(+), 13 deletions(-)
+
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index 6ea1308d..23b9a0e0 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -1582,9 +1582,10 @@ extern "C" bool CrashHandler__isCrashSignal(int signalNumber);
+ // engine, a panic), goes to the handler that was there before the listener, the crash handler, which prints its report and ends the
+ // process with the signal. A listener would otherwise return into the fault again, or let abort() end the process without a word.
+ static struct sigaction actionsBeforeListeners[NSIG];
++static std::atomic<bool> actionsBeforeListenersSaved[NSIG];
+ #if !OS(LINUX)
+ // process.kill() of this process with such a signal, sent and not yet handled: on Darwin it looks like abort() (forwardSignalUnlessCrash()).
+-static std::atomic<unsigned> processKillsInFlight[NSIG];
++static std::atomic<bool> processKillsInFlight[NSIG];
+ #endif
+ 
+ static bool isSentToListeners(int signalNumber, const siginfo_t* info)
+@@ -1605,12 +1606,7 @@ static bool isSentToListeners(int signalNumber, const siginfo_t* info)
+         return false;
+     if (info->si_pid != getpid())
+         return true;
+-    auto& inFlight = processKillsInFlight[signalNumber];
+-    for (unsigned count = inFlight.load(std::memory_order_acquire); count;) {
+-        if (inFlight.compare_exchange_weak(count, count - 1, std::memory_order_acq_rel))
+-            return true;
+-    }
+-    return false;
++    return processKillsInFlight[signalNumber].exchange(false, std::memory_order_acq_rel);
+ #endif
+ }
+ 
+@@ -1620,6 +1616,11 @@ static void forwardSignalUnlessCrash(int signalNumber, siginfo_t* info, void* co
+         forwardSignal(signalNumber);
+         return;
+     }
++    if (!actionsBeforeListenersSaved[signalNumber].load(std::memory_order_acquire)) {
++        signal(signalNumber, SIG_DFL);
++        raise(signalNumber);
++        return;
++    }
+     const struct sigaction& before = actionsBeforeListeners[signalNumber];
+     if (before.sa_flags & SA_SIGINFO) {
+         before.sa_sigaction(signalNumber, info, context);
+@@ -1660,8 +1661,10 @@ static void installForwardSignalHandler(int signalNumber)
+ #endif
+     if (CrashHandler__isCrashSignal(signalNumber)) {
+         struct sigaction current;
+-        if (!sigaction(signalNumber, nullptr, &current) && !isListenersAction(current))
++        if (!sigaction(signalNumber, nullptr, &current) && !isListenersAction(current)) {
+             actionsBeforeListeners[signalNumber] = current;
++            actionsBeforeListenersSaved[signalNumber].store(true, std::memory_order_release);
++        }
+         action.sa_sigaction = forwardSignalUnlessCrash;
+         // (On the crash handler's alternate stack, where it has one: a stack overflow is such a fault.)
+         action.sa_flags |= SA_SIGINFO | SA_ONSTACK;
+@@ -1676,7 +1679,7 @@ static void uninstallForwardSignalHandler(int signalNumber)
+     struct sigaction current;
+     if (sigaction(signalNumber, nullptr, &current) || !isListenersAction(current))
+         return;
+-    if (CrashHandler__isCrashSignal(signalNumber)) {
++    if (CrashHandler__isCrashSignal(signalNumber) && actionsBeforeListenersSaved[signalNumber].load(std::memory_order_acquire)) {
+         sigaction(signalNumber, &actionsBeforeListeners[signalNumber], nullptr);
+         return;
+     }
+@@ -4953,15 +4956,14 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionReallyKill, (JSC::JSGlobalObject * glob
+ #if !OS(WINDOWS)
+     bool isListenersSignal = prepareSelfSentCrashSignal(pid, ownPid, signal);
+ #if !OS(LINUX)
+-    if (isListenersSignal)
+-        processKillsInFlight[signal].fetch_add(1, std::memory_order_acq_rel);
++    bool markedSelfKill = isListenersSignal && !processKillsInFlight[signal].exchange(true, std::memory_order_acq_rel);
+ #endif
+     int result = kill(pid, signal);
+     if (result < 0) {
+         result = errno;
+ #if !OS(LINUX)
+-        if (isListenersSignal)
+-            processKillsInFlight[signal].fetch_sub(1, std::memory_order_acq_rel);
++        if (markedSelfKill)
++            processKillsInFlight[signal].store(false, std::memory_order_release);
+ #endif
+     }
+ #if OS(LINUX)
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-MacBook-Air.local>
+Date: Thu, 17 Dec 2026 19:11:04 +0530
+Subject: [PATCH 4/5] JSC bindings: include ErrorInstanceInlines.h for non-LTO
+ and PGO builds
+
+---
+ src/jsc/bindings/napi.cpp                  | 1 +
+ src/jsc/bindings/webcore/JSEventTarget.cpp | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/src/jsc/bindings/napi.cpp b/src/jsc/bindings/napi.cpp
+index 9cdc61ce..2a96eed9 100644
+--- a/src/jsc/bindings/napi.cpp
++++ b/src/jsc/bindings/napi.cpp
+@@ -41,6 +41,7 @@
+ #include <JavaScriptCore/Completion.h>
+ #include <JavaScriptCore/Error.h>
+ #include <JavaScriptCore/ErrorInstance.h>
++#include <JavaScriptCore/ErrorInstanceInlines.h>
+ #include <JavaScriptCore/Exception.h>
+ #include <JavaScriptCore/ExceptionHelpers.h>
+ #include <JavaScriptCore/ExceptionScope.h>
+diff --git a/src/jsc/bindings/webcore/JSEventTarget.cpp b/src/jsc/bindings/webcore/JSEventTarget.cpp
+index 5c5b112b..acf79f53 100644
+--- a/src/jsc/bindings/webcore/JSEventTarget.cpp
++++ b/src/jsc/bindings/webcore/JSEventTarget.cpp
+@@ -44,6 +44,7 @@
+ #include "JSEventListenerOptions.h"
+ #include "ScriptExecutionContext.h"
+ #include "WebCoreJSClientData.h"
++#include <JavaScriptCore/ErrorInstanceInlines.h>
+ #include <JavaScriptCore/FunctionPrototype.h>
+ #include <JavaScriptCore/HeapAnalyzer.h>
+ #include <JavaScriptCore/JSCInlines.h>
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kushal khemka <kushalkhemka@Kushals-Air.bbrouter>
+Date: Thu, 17 Dec 2026 20:12:45 +0530
+Subject: [PATCH 5/5] GC timer: remove redundant cfg(not(windows)) guard on
+ cancel_eden_activity_timer
+
+---
+ src/jsc/GarbageCollectionController.rs | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
+index 50c0a0d8..ce691f3c 100644
+--- a/src/jsc/GarbageCollectionController.rs
++++ b/src/jsc/GarbageCollectionController.rs
+@@ -355,7 +355,6 @@ impl GarbageCollectionController {
+         // thread at a safepoint, which a thread parked with heap access does not reach, finishes at these ticks.
+         if !full && !allocated && !vm_ref.jsc_vm().collection_unfinished() {
+             this.parked.set(true);
+-            #[cfg(not(windows))]
+             if this.tick_min_bytes.get() != 0 {
+                 vm_ref.jsc_vm().cancel_eden_activity_timer();
+             }
+-- 
+2.54.0 (Apple Git-157)
+
