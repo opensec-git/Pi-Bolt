@@ -262,6 +262,8 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 function findShadowedContextFile(cwd: string): string | undefined {
 	const gitPaths = findGitPaths(cwd);
 	if (!gitPaths) return undefined;
+	// Fast path for an ordinary repo (not a linked worktree): commonGitDir is `<repoDir>/.git`.
+	if (dirname(gitPaths.commonGitDir) === gitPaths.repoDir) return undefined;
 	const commonGitDir = canonicalizePath(gitPaths.commonGitDir);
 	const worktreeRoot = canonicalizePath(gitPaths.repoDir);
 	const mainRepoRoot = dirname(commonGitDir);

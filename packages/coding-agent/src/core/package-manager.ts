@@ -882,7 +882,9 @@ function getOverridePatterns(entries: string[]): string[] {
 }
 
 function isEnabledByOverrides(filePath: string, patterns: string[], baseDir: string): boolean {
+	if (patterns.length === 0) return true;
 	const overrides = getOverridePatterns(patterns);
+	if (overrides.length === 0) return true;
 	const excludes = overrides.filter((pattern) => pattern.startsWith("!")).map((pattern) => pattern.slice(1));
 	const forceIncludes = overrides.filter((pattern) => pattern.startsWith("+")).map((pattern) => pattern.slice(1));
 	const forceExcludes = overrides.filter((pattern) => pattern.startsWith("-")).map((pattern) => pattern.slice(1));

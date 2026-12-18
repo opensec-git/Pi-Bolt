@@ -1701,6 +1701,7 @@ export class AgentSession {
 			this._cacheWarmer.cancel();
 		}
 		cleanupSessionResources(this.sessionId);
+		this.sessionManager.close();
 		unregisterLiveSession(this);
 		// The search workers and the walks kept for the next search serve any session in this process: they go with the last.
 		if (liveSessions().length === 0) releaseSearchMemory();
