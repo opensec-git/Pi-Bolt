@@ -10,7 +10,7 @@
 # and nothing changes a security setting: the installation is the user's own folder and the user's own PATH.
 #
 # Environment:
-#   PIBOLT_VERSION   a release tag such as bolt-v0.8.0 (default: the latest release)
+#   PIBOLT_VERSION   a release tag such as pi-bolt-v1.5.1, or bolt-v1.5.0 up to 1.5.0 (default: the latest release)
 #   PIBOLT_CHANNEL   stable (the latest release; the default) or beta (the newest release, pre-releases included), for this
 #                    installation and its updates (`pi-bolt update --channel` changes it)
 #   PIBOLT_VARIANT   x64 (default), x64-baseline (any x86-64 CPU; picked when the CPU has no AVX2 and the release has one) or
@@ -855,30 +855,32 @@ function Install-PiBolt {
 	# release published meanwhile cannot mix two. The version is then checked against the signed checksums.
 	$shown = ''
 	if ($version -ne 'latest') {
-		if ($version -notmatch '^bolt-v(\d+\.\d+\.\d+)$') { Stop-PiBolt 'PIBOLT_VERSION must be a release tag such as bolt-v0.8.0' }
+		if ($version -notmatch '^(?:pi-)?bolt-v(\d+\.\d+\.\d+)$') { Stop-PiBolt 'PIBOLT_VERSION must be a release tag such as pi-bolt-v1.5.1' }
 		$shown = $Matches[1]
 	} elseif (-not $env:PIBOLT_DOWNLOAD_BASE -and $channel -eq 'beta') {
-		# The newest release, pre-releases included: the highest bolt-vX.Y.Z tag GitHub lists (it lists no drafts to anyone without
+		# The newest release, pre-releases included: the highest pi-bolt-vX.Y.Z or bolt-vX.Y.Z tag GitHub lists (it lists no drafts to anyone without
 		# write access).
 		try {
 			$releases = (New-PiBoltClient).GetStringAsync("$PiBoltApi/releases?per_page=30").GetAwaiter().GetResult() | ConvertFrom-Json
-			$newest = $releases | Where-Object { -not $_.draft -and $_.tag_name -match '^bolt-v\d+\.\d+\.\d+$' } |
-				ForEach-Object { [version]($_.tag_name -replace '^bolt-v', '') } | Sort-Object -Descending | Select-Object -First 1
+			$newest = $releases | Where-Object { -not $_.draft -and $_.tag_name -match '^(?:pi-)?bolt-v\d+\.\d+\.\d+$' } |
+				ForEach-Object { [version]($_.tag_name -replace '^(?:pi-)?bolt-v', '') } | Sort-Object -Descending | Select-Object -First 1
 			if ($newest) { $shown = $newest.ToString() }
 		} catch { }
-		if (-not $shown) { Stop-PiBolt "could not find the newest release ($PiBoltApi/releases): try again, or set PIBOLT_VERSION=bolt-vX.Y.Z" }
+		if (-not $shown) { Stop-PiBolt "could not find the newest release ($PiBoltApi/releases): try again, or set PIBOLT_VERSION=pi-bolt-vX.Y.Z" }
 	} elseif (-not $env:PIBOLT_DOWNLOAD_BASE) {
 		try {
 			$response = (New-PiBoltClient).GetAsync("$PiBoltRepo/releases/latest").GetAwaiter().GetResult()
-			if ($response.RequestMessage.RequestUri.AbsoluteUri -match '/tag/bolt-v(\d+\.\d+\.\d+)$') { $shown = $Matches[1] }
+			if ($response.RequestMessage.RequestUri.AbsoluteUri -match '/tag/(?:pi-)?bolt-v(\d+\.\d+\.\d+)$') { $shown = $Matches[1] }
 		} catch { }
-		if (-not $shown) { Stop-PiBolt "could not find out which release is the latest ($PiBoltRepo/releases/latest): try again, or set PIBOLT_VERSION=bolt-vX.Y.Z" }
+		if (-not $shown) { Stop-PiBolt "could not find out which release is the latest ($PiBoltRepo/releases/latest): try again, or set PIBOLT_VERSION=pi-bolt-vX.Y.Z" }
 	} else {
 		# A mirror says which release it serves: without the version asked for, its checksums would be taken for whichever release
 		# they are (an older one, signed all the same, installed as the latest).
-		Stop-PiBolt 'PIBOLT_DOWNLOAD_BASE needs PIBOLT_VERSION (the release it serves, such as bolt-v0.8.0)'
+		Stop-PiBolt 'PIBOLT_DOWNLOAD_BASE needs PIBOLT_VERSION (the release it serves, such as pi-bolt-v1.5.1)'
 	}
-	$base = "$PiBoltRepo/releases/download/bolt-v$shown"
+	# (Tagged pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.)
+	$tag = $(if ([version]$shown -ge [version]'1.5.1') { "pi-bolt-v$shown" } else { "bolt-v$shown" })
+	$base = "$PiBoltRepo/releases/download/$tag"
 	if ($env:PIBOLT_DOWNLOAD_BASE) { $base = $env:PIBOLT_DOWNLOAD_BASE.TrimEnd('/') }
 	if (-not $variant) {
 		$variant = 'x64'

@@ -35,6 +35,13 @@ const VARIANTS = ["x64", "x64-baseline", "x64-jit"];
 /** A reason not to install, said to the user as it is. */
 class InstallError extends Error {}
 
+/** A version's release tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before. */
+function releaseTag(version) {
+	const [major, minor, patch] = version.split(".").map((part) => Number.parseInt(part, 10) || 0);
+	const renamed = major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch >= 1;
+	return `${renamed ? "pi-bolt-v" : "bolt-v"}${version}`;
+}
+
 function fail(message) {
 	throw new InstallError(message);
 }
@@ -476,7 +483,7 @@ async function installWindows({
 	if (variant && !VARIANTS.includes(variant)) fail("PIBOLT_VARIANT must be x64, x64-baseline, x64-jit or jit");
 	const mirror = withoutTrailingSlashes(env.PIBOLT_DOWNLOAD_BASE || "");
 	if (source === "npm" && mirror) fail("PIBOLT_SOURCE=npm needs the release from GitHub (no PIBOLT_DOWNLOAD_BASE)");
-	const base = mirror || `${REPO}/releases/download/bolt-v${version}`;
+	const base = mirror || `${REPO}/releases/download/${releaseTag(version)}`;
 	const bin = path.join(pkgDir, "bin");
 	const stage = fs.mkdtempSync(path.join(pkgDir, ".install-"));
 	try {

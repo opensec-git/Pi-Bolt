@@ -51,6 +51,7 @@ import {
 	piBoltInstallMethod,
 	piBoltPackageManager,
 	piBoltReleasePlatform,
+	piBoltReleaseTag,
 } from "./pi-bolt.ts";
 import { downloadWithRetry, megabytes } from "./pi-bolt-download.ts";
 import { chalk } from "./utils/lazy-packages.ts";
@@ -1941,7 +1942,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 			// (An empty PIBOLT_DOWNLOAD_BASE is none, as the installers take it.)
 			const base =
 				process.env.PIBOLT_DOWNLOAD_BASE?.replace(/\/+$/, "") ||
-				`${PIBOLT_RELEASES_URL}/download/bolt-v${build.version}`;
+				`${PIBOLT_RELEASES_URL}/download/${piBoltReleaseTag(build.version)}`;
 			// (The installation's cache, with --out too.)
 			const installDir = where?.installDir ?? piBoltInstallDir();
 			const archives = await releaseArchives(base, build.version, platform, join(installDir ?? work, "cache"));
