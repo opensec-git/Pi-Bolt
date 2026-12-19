@@ -180,6 +180,28 @@ describe("transcript entries that compact", () => {
 		same(80);
 	});
 
+	it("an assistant message and a bash row that let go of their lines draw the same again, at any width", () => {
+		for (const make of [() => new AssistantMessageComponent(assistantMessage()), bashRow]) {
+			const { entry, same } = pair<AssistantMessageComponent | ToolExecutionComponent>(make);
+			const before = same(80);
+			expect(entry.releaseLines()).toBe(true);
+			expect(same(80)).toEqual(before);
+			expect(entry.isCompacted()).toBe(false);
+			// Compacted first, then released, as a row that idle compaction left and then scrolled away.
+			expect(entry.compact()).toBe(true);
+			expect(entry.releaseLines()).toBe(true);
+			same(60);
+			same(80);
+		}
+	});
+
+	it("a row that cannot compact keeps its lines", () => {
+		const { entry } = pair(() => new AssistantMessageComponent(assistantMessage()));
+		// (Never rendered: nothing to compact.)
+		expect(entry.releaseLines()).toBe(false);
+		expect(entry.isCompacted()).toBe(false);
+	});
+
 	it("a relocated assistant row reads the current code block shading when redrawn", () => {
 		let shaded = false;
 		const shade = (text: string) => `\x1b[44m${text}\x1b[49m`;

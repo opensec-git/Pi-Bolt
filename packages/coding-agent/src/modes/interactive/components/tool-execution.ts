@@ -661,6 +661,17 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	/**
+	 * For a row that scrolled out of the fullscreen view: compact(), and let go of the kept lines too; a render makes them
+	 * again (thaw()), as for another width. Returns whether it holds no lines now.
+	 */
+	releaseLines(): boolean {
+		if (this.compacted === undefined && !this.compact()) return false;
+		// (No render is at width -1.)
+		this.compacted = { width: -1, lines: [] };
+		return true;
+	}
+
+	/**
 	 * After compact(): a copy to put in this row's place (freshCopy()).
 	 */
 	compactedCopy(): ToolExecutionComponent {

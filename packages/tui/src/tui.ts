@@ -189,6 +189,17 @@ export function setRenderClockForTest(clock: (() => number) | undefined): void {
  */
 const FRAME_SPACING_FACTOR = 3;
 
+/**
+ * With capStreamedFrames(), frames that no input asked for (the model's stream, timers, widgets) are drawn at most every
+ * STREAMED_FRAME_INTERVAL_MS (30 a second) unless the user typed, pasted, clicked or scrolled in the last RECENT_INPUT_MS, and at most every
+ * UNFOCUSED_FRAME_INTERVAL_MS while the terminal reports that it lost focus. A frame for input is drawn as soon as before,
+ * and so is the frame at the end of a turn (requestImmediateRender()). A 60,000-character answer drew 2,500 frames at the
+ * 16 ms minimum: most of them showed a few words more to someone reading, not typing.
+ */
+const STREAMED_FRAME_INTERVAL_MS = 33;
+const RECENT_INPUT_MS = 600;
+const UNFOCUSED_FRAME_INTERVAL_MS = 100;
+
 /** Frames traced after `start()` when PI_TTI_TRACE is set: enough to cover startup. */
 const TTI_TRACED_FRAMES = 8;
 
@@ -1540,6 +1551,12 @@ export abstract class TuiBase extends Container implements TUI {
 	private nextFrameForInput = false;
 	/** Terminal input is being handled: frames asked for meanwhile are for input. */
 	private handlingInput = false;
+	/** When terminal input last arrived (renderClock()): streamed frames are capped only some time after it. */
+	private lastInputAt = Number.NEGATIVE_INFINITY;
+	/** The terminal reported that it lost focus (focus reporting, where it is on). */
+	protected terminalUnfocused = false;
+	/** Whether frames no input asked for are capped (capStreamedFrames()). */
+	private streamedFramesCapped = false;
 	/** Frames still to trace (PI_TTI_TRACE); 0 when tracing is off. */
 	private framesToTrace = 0;
 	private framesTraced = 0;
@@ -2012,6 +2029,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.terminal.start(
 			(data) => {
 				this.handlingInput = true;
+				this.lastInputAt = renderClock();
 				try {
 					this.handleTerminalInput(data);
 				} finally {
@@ -2120,6 +2138,14 @@ export abstract class TuiBase extends Container implements TUI {
 		this.updateSuspendSignalListener();
 	}
 
+	/**
+	 * Draw frames that no input asked for at most 30 times a second while the user is not typing, and 10 while the terminal
+	 * is not focused (STREAMED_FRAME_INTERVAL_MS). Frames for input and requestImmediateRender() are not held.
+	 */
+	capStreamedFrames(): void {
+		this.streamedFramesCapped = true;
+	}
+
 	renderNow(force = false): void {
 		if (force) this.resetRenderState();
 		this.contentChanged = true;
@@ -2203,10 +2229,19 @@ export abstract class TuiBase extends Container implements TUI {
 		if (this.stopped || this.renderTimer || !this.renderRequested) {
 			return;
 		}
-		const elapsed = renderClock() - this.lastRenderAt;
-		const spacing =
-			this.nextFrameUnspaced || this.nextFrameForInput ? 0 : FRAME_SPACING_FACTOR * this.lastFrameDuration;
-		const delay = Math.max(0, Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, spacing) - elapsed);
+		const now = renderClock();
+		const elapsed = now - this.lastRenderAt;
+		const unforced = !this.nextFrameUnspaced && !this.nextFrameForInput;
+		const spacing = unforced ? FRAME_SPACING_FACTOR * this.lastFrameDuration : 0;
+		const interval =
+			!unforced || !this.streamedFramesCapped
+				? TuiBase.MIN_RENDER_INTERVAL_MS
+				: this.terminalUnfocused
+					? UNFOCUSED_FRAME_INTERVAL_MS
+					: now - this.lastInputAt < RECENT_INPUT_MS
+						? TuiBase.MIN_RENDER_INTERVAL_MS
+						: STREAMED_FRAME_INTERVAL_MS;
+		const delay = Math.max(0, Math.max(interval, spacing) - elapsed);
 		if (delay === 0) {
 			this.renderTimedFrame();
 			return;

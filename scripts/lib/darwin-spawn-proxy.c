@@ -7,6 +7,12 @@
 // session are the program's. It hands them to the helper, which starts the program; pi-bin is told the program's pid on the
 // status pipe, and signals that pid. pi-spawn ignores signals, waits, and exits as the program did. When the helper cannot
 // start the program, pi-spawn starts it in its own place, as pi-bin would have.
+//
+//     pi-spawn --ready <helper's socket> <control socket>
+//
+// Started ahead of the program: pi-spawn registers with the helper, which pi-bin then asks for the program directly on the
+// control socket. pi-spawn waits for word that it has started and exited, and exits as it did; it exits at once if the
+// helper is not there, or pi-bin gives up on it.
 // Built by scripts/build-pi.sh: clang -O2 -mmacosx-version-min=13.0 darwin-spawn-proxy.c -o pi-spawn
 #include "darwin-spawn.h"
 
@@ -244,8 +250,60 @@ static int request(int helper, int status, const char* path, char** argv, uint32
     return 0;
 }
 
+static void exitAs(int wait);
+
+// pi-spawn --ready: see the top of this file.
+static void ready(int helper, int control)
+{
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+        _exit(0);
+    mode_t mask = umask(0);
+    umask(mask);
+    struct pibolt_spawn_ready message = { .magic = PIBOLT_SPAWN_MAGIC, .version = PIBOLT_SPAWN_VERSION_READY, .umask = mask };
+    int fds[2] = { pair[1], control };
+    union {
+        struct cmsghdr header;
+        char space[CMSG_SPACE(2 * sizeof(int))];
+    } space;
+    memset(&space, 0, sizeof(space));
+    struct iovec vector = { &message, sizeof(message) };
+    struct msghdr header = { .msg_iov = &vector, .msg_iovlen = 1, .msg_control = &space, .msg_controllen = (socklen_t)CMSG_SPACE(sizeof(fds)) };
+    struct cmsghdr* rights = CMSG_FIRSTHDR(&header);
+    rights->cmsg_level = SOL_SOCKET;
+    rights->cmsg_type = SCM_RIGHTS;
+    rights->cmsg_len = (socklen_t)CMSG_LEN(sizeof(fds));
+    memcpy(CMSG_DATA(rights), fds, sizeof(fds));
+    ssize_t sent;
+    for (int attempt = 0; (sent = sendmsg(helper, &header, 0)) < 0 && (errno == ENOBUFS || errno == EINTR) && attempt < 2000; attempt++)
+        usleep(500);
+    if (sent < 0)
+        _exit(0);
+    // Both sockets stay open here until the helper has them (as in request()).
+    waitForAnswer(helper, pair[0]);
+    close(pair[1]);
+    close(control);
+    close(helper);
+    int stream = pair[0];
+    struct pibolt_spawn_reply reply;
+    if (readFully(stream, &reply, sizeof(reply)) || reply.kind != PIBOLT_SPAWN_REGISTERED)
+        _exit(0);
+    // Until pi-bin's request has been served, or given up (the stream ends: nothing was started).
+    if (readFully(stream, &reply, sizeof(reply)) || reply.kind != PIBOLT_SPAWN_STARTED)
+        _exit(0);
+    if (readFully(stream, &reply, sizeof(reply)) || reply.kind != PIBOLT_SPAWN_EXITED)
+        _exit(127);
+    exitAs(reply.value);
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--ready")) {
+        struct sigaction ignore = { .sa_handler = SIG_IGN };
+        for (size_t i = 0; i < ASYNCHRONOUS_COUNT; i++)
+            sigaction(asynchronous[i], &ignore, NULL);
+        ready(atoi(argv[2]), atoi(argv[3]));
+    }
     if (argc < 5)
         return 127;
     int helper = atoi(argv[1]);
@@ -291,7 +349,12 @@ int main(int argc, char** argv)
         writeFully(status, &usage, sizeof(usage));
     }
     close(status);
-    int wait = exited.value;
+    exitAs(exited.value);
+}
+
+// Exits as the program did: with its status, or by its signal (without a core file).
+static void exitAs(int wait)
+{
     if (WIFEXITED(wait))
         _exit(WEXITSTATUS(wait));
     int signal = WTERMSIG(wait);

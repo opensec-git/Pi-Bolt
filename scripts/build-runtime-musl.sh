@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Pi-Bolt runtime for Linux x86-64 with musl (Alpine): the same engine as scripts/build-runtime.sh, built natively,
 # with ICU linked in. Based on the patch set by @nthrow in #280.
-# Usage: scripts/build-runtime-musl.sh [--icu] [--lto on|off] [-jN]
+# Usage: scripts/build-runtime-musl.sh [--icu] [--lto on|off] [--pgo off] [-jN]
 #   --icu        first build ICU from source and install it into /usr as static libraries only (needs root): the ICU of the glibc
 #                sysroot (scripts/toolchain/make-sysroot.sh), whose libicudata.a holds all of ICU's data. Alpine's own icu-dev
 #                must not be installed: its libicudata.a is a stub, and its libicu*.so would be linked instead, so that the
 #                executable would need the system's ICU of that version, and its data files.
 #   --lto off    no link-time optimization
+#   --pgo off    no recorded profile (profiles/runtime-linux-x64-musl.profdata.xz, or else the glibc runtime's
+#                profiles/runtime-linux-x64.profdata.xz: the same engine on the same processor)
 #   -jN          jobs at once (default: Bun's build, one per core)
 # Needs: Alpine (musl), the sources (scripts/fetch-sources.sh), clang, lld and LLVM 23 (Alpine's edge), cmake, ninja, rust
 # (cargo), bun (a musl build), and ICU as static libraries (--icu). A separate script from build-runtime.sh, so that what only
@@ -16,16 +18,18 @@ source "$(dirname "$0")/lib/common.sh"
 [ "$PIBOLT_LIBC" = musl ] || die "this is the musl runtime's build: on $PIBOLT_RELEASE_PLATFORM, scripts/build-runtime.sh"
 [ "$PIBOLT_ARCH" = x64 ] || die "musl runtimes are built for x86-64 only"
 
-ICU=""; LTO=on; JOBS=()
+ICU=""; LTO=on; JOBS=(); PGO=auto
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--icu) ICU=1 ;;
 	--lto) LTO="$2"; shift ;;
+	--pgo) PGO="$2"; shift ;;
 	-j*) JOBS=("$1") ;;
 	*) die "unknown option $1" ;;
 	esac
 	shift
 done
+[ "$PGO" = auto ] || [ "$PGO" = off ] || die "--pgo takes off"
 need bun; need cmake; need cargo; need clang
 WEBKIT="$PIBOLT_WORK/webkit"; BUN_SRC="$PIBOLT_WORK/bun"
 [ -d "$WEBKIT/.git" ] && [ -d "$BUN_SRC/.git" ] || die "sources missing: run scripts/fetch-sources.sh first"
@@ -57,8 +61,26 @@ done
 [ "$(stat -c %s /usr/lib/libicudata.a)" -gt 10000000 ] || die "/usr/lib/libicudata.a has no data (Alpine's icu-static): run with --icu"
 
 BUILD_DIR="build/pibolt-release-musl"; [ "$LTO" = off ] && BUILD_DIR="build/pibolt-release-musl-nolto"
+# The runtime's recorded profile (scripts/build-runtime.sh): the musl runtime's own, or else the glibc runtime's. Code that
+# differs from what it was recorded on is built as without one.
+EXTRA=()
+PROFILE="$PIBOLT_ROOT/profiles/runtime-linux-x64-musl.profdata.xz"
+[ -f "$PROFILE" ] || PROFILE="$PIBOLT_ROOT/profiles/runtime-linux-x64.profdata.xz"
+if [ "$PGO" = auto ] && [ "$LTO" = on ] && [ -f "$PROFILE" ]; then
+	need xz
+	mkdir -p "$PIBOLT_WORK"
+	# (Named by its contents, as in scripts/build-runtime.sh.)
+	PGO_USE="$PIBOLT_WORK/runtime-$(sha256 "$PROFILE" | cut -c1-16).profdata"
+	if [ ! -f "$PGO_USE" ]; then
+		rm -f "$PIBOLT_WORK"/runtime*.profdata
+		xz -dc "$PROFILE" >"$PGO_USE.tmp" && mv "$PGO_USE.tmp" "$PGO_USE"
+	fi
+	EXTRA+=("--pgo-use=$PGO_USE")
+	BUILD_DIR="$BUILD_DIR-pgo"
+	log "profile-guided: $PROFILE"
+fi
 log "building the runtime in $BUN_SRC/$BUILD_DIR (WebKit from $WEBKIT)"
-(cd "$BUN_SRC" && BUN_WEBKIT_PATH="$WEBKIT" bun scripts/build.ts --profile=release-local --lto="$LTO" --build-dir="$BUILD_DIR" "${JOBS[@]}")
+(cd "$BUN_SRC" && BUN_WEBKIT_PATH="$WEBKIT" bun scripts/build.ts --profile=release-local --lto="$LTO" --build-dir="$BUILD_DIR" "${EXTRA[@]}" "${JOBS[@]}")
 
 mkdir -p "$PIBOLT_WORK/runtime"
 cp "$BUN_SRC/$BUILD_DIR/bun" "$PIBOLT_WORK/runtime/bun"

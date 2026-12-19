@@ -268,6 +268,37 @@ describe("Agent", () => {
 		]);
 	});
 
+	it("declares a tool again when its constrained sampling is set or cleared", async () => {
+		const tool = createTool("echo");
+		const agent = new Agent({
+			initialState: { systemPrompt: "You are helpful.", tools: [tool] },
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("done") });
+				});
+				return stream;
+			},
+		});
+		const declared = () =>
+			agent.state.messages
+				.filter((message) => message.role === "system")
+				.map((message) =>
+					(message.toolsAdded ?? []).map((added) => JSON.stringify(added.constrainedSampling ?? null)).join(","),
+				);
+
+		await agent.prompt("absent");
+		await agent.prompt("absent again");
+		expect(declared()).toEqual(["null"]);
+		tool.constrainedSampling = { type: "json_schema", strict: "prefer" };
+		await agent.prompt("set");
+		await agent.prompt("set again");
+		expect(declared()).toEqual(["null", '{"type":"json_schema","strict":"prefer"}']);
+		tool.constrainedSampling = undefined;
+		await agent.prompt("cleared");
+		expect(declared()).toEqual(["null", '{"type":"json_schema","strict":"prefer"}', "null"]);
+	});
+
 	it("merges tool changes into a pending system message", async () => {
 		const tool: AgentTool = {
 			name: "echo",

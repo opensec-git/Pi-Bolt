@@ -158,6 +158,10 @@ const SPACER_PART = new ContentPart("spacer");
 const TOOL_CALLS_FALSE_PART = new ContentPart("toolCalls", "", 0, false, false);
 const TOOL_CALLS_TRUE_PART = new ContentPart("toolCalls", "", 0, false, true);
 
+/** The width of a row that let go of its lines (releaseLines()): no render is at it, so a render makes them again. */
+const RELEASED_WIDTH = -1;
+const RELEASED_LINES = new LiveLineArray();
+
 /**
  * Component that renders a complete assistant message
  */
@@ -451,6 +455,17 @@ export class AssistantMessageComponent extends Container {
 	/** Whether compact() let go of the components (for tests). */
 	isCompacted(): boolean {
 		return this.compacted !== undefined;
+	}
+
+	/**
+	 * For a row that scrolled out of the fullscreen view: compact(), and let go of the kept lines too. Nothing draws such a
+	 * row until it is scrolled back into view (or kept for the exit transcript), and then a render makes its components and
+	 * lines again from the message (thaw()), as for another width. Returns whether it holds no lines now.
+	 */
+	releaseLines(): boolean {
+		if (this.compacted === undefined && !this.compact()) return false;
+		this.compacted = { width: RELEASED_WIDTH, live: RELEASED_LINES };
+		return true;
 	}
 
 	/**

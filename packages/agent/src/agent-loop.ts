@@ -534,7 +534,10 @@ function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): To
 			if (
 				prev.name !== curr.name ||
 				prev.description !== curr.description ||
-				!plainJsonEqual(prev.constrainedSampling, curr.constrainedSampling) ||
+				// Absent on both sides (most tools): equal, as declarationKey() leaves the field out of both.
+				(prev.constrainedSampling === undefined
+					? curr.constrainedSampling !== undefined
+					: !plainJsonEqual(prev.constrainedSampling, curr.constrainedSampling)) ||
 				!plainJsonEqual(prev.parameters, curr.parameters)
 			) {
 				allMatch = false;
