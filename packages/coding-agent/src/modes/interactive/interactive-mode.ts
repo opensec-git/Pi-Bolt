@@ -922,10 +922,10 @@ export class InteractiveMode {
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
-		// A settled row that scrolls out of the viewport keeps only its lines (compact()), as idle compaction leaves the
-		// mounted ones.
+		// A settled row that scrolls out of the viewport keeps neither its components nor its lines (releaseLines()): it is
+		// drawn again only when it is scrolled back into view, and made again from its message then.
 		this.chatContainer = new TranscriptContainer((row) => {
-			if (row instanceof AssistantMessageComponent || row instanceof ToolExecutionComponent) row.compact();
+			if (row instanceof AssistantMessageComponent || row instanceof ToolExecutionComponent) row.releaseLines();
 		});
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
