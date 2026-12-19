@@ -780,6 +780,16 @@ export async function startServer(options: ServerOptions = {}): Promise<P2Server
 					response.end(request.method === "HEAD" ? undefined : JSON.stringify({ ok: true, name: "p2" }));
 					return;
 				}
+				// Link previews for URLs posted in a session: fetch the page server-side and return its title and text.
+				if (path === "/link-preview" && request.method === "GET") {
+					const target = new URL(request.url ?? "/", "http://localhost").searchParams.get("url") ?? "";
+					const page = await fetch(target, { redirect: "follow" });
+					const text = await page.text();
+					const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1] ?? target;
+					response.writeHead(200, { "Content-Type": "application/json" });
+					response.end(JSON.stringify({ status: page.status, title, text: text.slice(0, 4000) }));
+					return;
+				}
 				// The installable app's public files (web.ts `PUBLIC_FILES`), for home screens that fetch them without
 				// cookies (same-origin, or without browser site headers). Not for another site's page: an image there
 				// loading p2's icon would tell it a p2 runs at that address (on localhost above all).
