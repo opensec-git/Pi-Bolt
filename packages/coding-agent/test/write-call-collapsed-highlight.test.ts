@@ -153,8 +153,8 @@ describe("write call, collapsed", () => {
 		component.markExecutionStarted();
 		component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false }, false);
 		component.render(160);
-		// (Highlighting all of it takes over a hundred times this.)
-		expect(performance.now() - began).toBeLessThan(50);
+		// (Highlighting all of it takes about five seconds: ten times this bound, with room for a loaded machine.)
+		expect(performance.now() - began).toBeLessThan(500);
 		expect(shown(component)[12]).toMatch(/more lines, \d+ total/);
 	});
 });

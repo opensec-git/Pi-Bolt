@@ -137,6 +137,10 @@ function appendCollapsedLines(cache: WriteHighlightCache, added: readonly string
 	}
 	const between = lines.length - WRITE_PARTIAL_FULL_HIGHLIGHT_LINES - 1;
 	lines.splice(WRITE_PARTIAL_FULL_HIGHLIGHT_LINES, between);
+	// (A call expanded while it streamed, then collapsed, has every line highlighted: only the first ones are shown now.)
+	if (cache.highlightedLines.length > WRITE_PARTIAL_FULL_HIGHLIGHT_LINES) {
+		cache.highlightedLines.length = WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
+	}
 	cache.omitted = (cache.omitted ?? 0) + between;
 	return firstLinesChanged;
 }

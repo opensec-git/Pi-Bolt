@@ -16,7 +16,11 @@ import { type BashOperations, createBashToolDefinition } from "../src/core/tools
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { createAllToolRenderers, withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
-import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import {
+	argumentTextLength,
+	streamingArgsRedraw,
+	ToolExecutionComponent,
+} from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -663,6 +667,37 @@ describe("ToolExecutionComponent parity", () => {
 		expect(shown()).toContain("call ONE 200000");
 		vi.advanceTimersByTime(600);
 		expect(shown()).toContain("call TWO 200001");
+	});
+
+	// Measuring arguments to decide how often to draw them looks at a bounded number of values, however wide or deep.
+	test("counts argument text within a bound of values", () => {
+		expect(argumentTextLength({ path: "a.ts", content: "x".repeat(1000), edits: [{ newText: "yz" }] })).toBe(1006);
+		const wide = { data: Array.from({ length: 200_000 }, () => "ab") };
+		expect(argumentTextLength(wide)).toBeLessThanOrEqual(2 * 4096);
+		const loop: Record<string, unknown> = {};
+		for (let i = 0; i < 2000; i++) loop[`k${i}`] = loop;
+		expect(argumentTextLength(loop)).toBe(0);
+	});
+
+	// A redraw interval that is no number of milliseconds (charsPerMs 0) draws every frame instead of deferring for good.
+	test("draws streaming arguments at once when charsPerMs is not positive", () => {
+		const charsPerMs = streamingArgsRedraw.charsPerMs;
+		streamingArgsRedraw.charsPerMs = 0;
+		try {
+			const tui = createFakeTui();
+			const definition: ToolDefinition = {
+				...createBaseToolDefinition("tagged"),
+				renderCall: (args) => new Text(`call ${(args as { tag?: string }).tag}`, 0, 0),
+			};
+			const component = new ToolExecutionComponent("tagged", "tool-13", {}, {}, definition, tui, ".");
+			component.render(120);
+			component.updateArgs({ content: "a".repeat(200_000), tag: "ONE" });
+			expect(stripAnsi(component.render(120).join("\n"))).toContain("call ONE");
+			component.updateArgs({ content: "a".repeat(200_001), tag: "TWO" });
+			expect(stripAnsi(component.render(120).join("\n"))).toContain("call TWO");
+		} finally {
+			streamingArgsRedraw.charsPerMs = charsPerMs;
+		}
 	});
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.
