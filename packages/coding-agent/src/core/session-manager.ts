@@ -1511,8 +1511,13 @@ async function listSessionsFromDir(
 
 /** How long a session file stays open for appends after the last one. */
 const APPEND_FILE_IDLE_MS = 1000;
-/** Max concurrently open session append handles across all sessions (prevents FD exhaustion at 50-100+ subagents). */
-const MAX_OPEN_APPEND_FILES = process.platform === "linux" ? 256 : 16;
+/**
+ * Max concurrently open session append handles across all sessions (prevents FD exhaustion at 50-100+ subagents). The
+ * runtime raises its limit of open files to the hard limit when it starts (macOS: from 256 to unlimited by default), so
+ * 100 subagents keep their files open instead of reopening one for every entry; where the hard limit is low, an open that
+ * fails for it closes the others and is tried again.
+ */
+const MAX_OPEN_APPEND_FILES = 256;
 /** Shared idle-reaper interval; keeps idle close well under 1.3 s with 1 timer instead of N. */
 const APPEND_FILE_REAP_INTERVAL_MS = 250;
 
@@ -1622,6 +1627,16 @@ class SessionAppendFile {
 		}
 	}
 
+	private static open(path: string): number {
+		try {
+			return openSync(path, "a+", SESSION_FILE_MODE);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EMFILE" || SessionAppendFile.openFiles.size === 0) throw error;
+			for (const file of [...SessionAppendFile.openFiles]) file.close();
+			return openSync(path, "a+", SESSION_FILE_MODE);
+		}
+	}
+
 	constructor(path: string) {
 		this.path = path;
 		while (SessionAppendFile.openFiles.size >= MAX_OPEN_APPEND_FILES) {
@@ -1629,7 +1644,7 @@ class SessionAppendFile {
 			if (!oldest) break;
 			oldest.close();
 		}
-		this.fd = openSync(path, "a+", SESSION_FILE_MODE);
+		this.fd = SessionAppendFile.open(path);
 		try {
 			const stats = fstatSync(this.fd);
 			restrictSessionFile(this.fd, stats.mode);
