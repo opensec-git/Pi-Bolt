@@ -71,6 +71,17 @@ const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h
 const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 const FOCUS_IN = "\x1b[I";
+
+/** Input a terminal can send while it is not focused: mouse reports (SGR or X10), and replies to queries (OSC, DCS, CSI ...R/t/c/n). */
+function isUnfocusedReport(data: string): boolean {
+	return (
+		data.startsWith("\x1b[<") ||
+		data.startsWith("\x1b[M") ||
+		data.startsWith("\x1b]") ||
+		data.startsWith("\x1bP") ||
+		/^\x1b\[[?>]?[\d;]*[Rtcn]$/.test(data)
+	);
+}
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
 const END_SYNCHRONIZED_OUTPUT = "\x1b[?2026l";
@@ -913,6 +924,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.terminalUnfocused = true;
 			const hadActiveSelection = this.selectionPressActive;
 			const hadNonEmptyActiveSelection = hadActiveSelection && this.getSelectionBounds() !== undefined;
 			this.selectionPressActive = false;
@@ -934,7 +946,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.lastClick = undefined;
 			return { consume: true };
 		}
-		if (data === FOCUS_IN) return { consume: true };
+		if (data === FOCUS_IN) {
+			this.terminalUnfocused = false;
+			return { consume: true };
+		}
+		// A key reaches only a focused terminal: a focus-in report the terminal dropped (or one sent while Pi was stopped) does
+		// not leave streamed frames at the unfocused rate. (Not mouse reports or replies to queries, which can come unfocused.)
+		if (this.terminalUnfocused && !isUnfocusedReport(data)) this.terminalUnfocused = false;
 		if (
 			!this.beforeViewportScroll &&
 			this.beforeDocumentRead &&

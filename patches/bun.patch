@@ -20577,3 +20577,2750 @@ index 50c0a0d8..ce691f3c 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SUZUKI Sosuke <sosuke@bun.com>
+Date: Wed, 14 Oct 2026 15:10:16 +0900
+Subject: [PATCH] Headers: iterate without a lookup and a string per name
+ (#45157)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+### What does this PR do?
+
+Walking a `Headers` object (`for...of`, `entries()`, `keys()`,
+`values()`, `forEach()`, `Object.fromEntries(headers)`) did more work
+per header than the walk needs:
+
+- To sort the names, the iterator went through `HTTPHeaderMap`'s own
+iterator, which allocates a `StringImpl` for every known name
+(`toStringWithoutCopying`). The sort then used the static lowercase name
+instead, so that allocation was dropped unused.
+- The iterator kept the sorted names only. Each step looked its name up
+again to get the value: a perfect-hash lookup plus a linear search for a
+known name, a case-insensitive linear search for a custom one.
+- Each name and value was ref'd and deref'd on the way, and these
+refcounts are atomic.
+- Each step made a new `JSString` for the name, and built the `[name,
+value]` pair through `MarkedArgumentBuffer` + `constructArray`.
+
+Now:
+
+- `FetchHeaders::Iterator` sorts entries that point at the name and the
+value inside the map. Only a custom name that has an uppercase letter
+still needs a string of its own (its lowercase copy).
+- Two known names compare by a rank computed once (`HTTPHeaderName` is
+almost in name order, but `dnt`/`date` and `icy-metaint`/`icy-metadata`
+are not). A comparison that involves a custom name still compares the
+strings.
+- A known name reaches JS as the per-VM string `HTTPHeaderIdentifiers`
+already keeps for `node:http`. It is atomized, so `result[name] = value`
+in the loop body no longer has to atomize it either.
+- The pair is made with `constructArrayPair`.
+- Each `Set-Cookie` header is an entry of its own after the sorted ones,
+so the iterator's position is one index instead of an index and a cookie
+index that had to be reconciled on every rebuild.
+
+**What keeps the pointers valid.** The entries are good for as long as
+the map does not change, which is what `m_updateCounter` already told
+the iterator. That used to be a line each mutator had to remember, and
+four did not (`fastRemove`, `setInternalHeaders`, both `fill`
+overloads), which was harmless while the value was looked up by name.
+The map and the counter now live in one small class, `CountedHeaderMap`:
+`get()` returns a `const HTTPHeaderMap&`, and `willChange()`, the only
+way to a mutable one, moves the counter. A mutator that forgets no
+longer compiles.
+
+`fetch()` copying a `Headers` into the request:
+`WebCore__FetchHeaders__copyTo` reads the names and values in place
+through the same entries, and `WebCore__FetchHeaders__count`, which only
+adds up lengths, goes over the map directly instead of sorting and
+lowercasing the names first. It leaves out a null value, as `copyTo`'s
+iterator does, from the bytes (as before) and now from the number of
+entries too, which used to be `size()`. `new WebSocket(url, { headers
+})` and `Bun.deepEquals` / `toEqual` keep `next()`, which hands out
+owned strings.
+
+`sizeof(FetchHeaders::Iterator)`, which the JS iterator cell embeds,
+goes from 56 to 64 bytes. One walk makes one allocation for the entries
+(plus one if a custom name has to be lowercased) instead of one for the
+names and one per known name.
+
+`HTTPHeaderMapConstIterator::KeyValue::name()` and
+`asciiLowerCaseName()` lose their last caller and are removed.
+
+#### What stays the same
+
+- The order (sorted by lowercase name, then the `Set-Cookie` entries,
+one each), the values, a fresh array and a fresh result object per step.
+The Fetch spec sorts `set-cookie` in with the other names; this PR does
+not touch that.
+- What an iterator does when script changes the headers under it: it
+rebuilds the sorted list and keeps its index in it, as the spec has it
+and as Node does (after two steps over `a, b, c, d`, `delete("a")`
+leaves only `d` in Node 22, on main and here).
+- `forEach`'s arguments, `thisArg`, its `ERR_INVALID_ARG_TYPE`, and that
+it stops at the first exception. It is written out in
+`JSFetchHeaders.cpp` instead of going through the generic
+`iteratorForEach`, which is tied to `next()` and its owned strings.
+
+#### A name that native code removes
+
+`fastRemove` is how the server takes `Content-Length` and
+`Transfer-Encoding` out of the `Headers` of the `Response` it writes or
+registers as a static route, and `Sec-WebSocket-Protocol` /
+`-Extensions` out of the `Headers` given to `server.upgrade()`. On main
+it did not move the counter, so an iterator that script held across it
+went on with its old list of names and skipped the one that was gone. No
+other name was lost.
+
+Now that it has to move the counter, an iterator that only kept its
+index would pass over the name after its position whenever the removed
+name was behind it. With an `async` handler and a background task that
+walks `res.headers` with an `await` per step, which header goes missing
+(`content-type`, right after `content-length`, is the likely one) would
+depend on timing. So `FetchHeaders` also counts the calls of
+`fastRemove` (16 bits, in what was padding once `Guard` is a byte). When
+an iterator rebuilds and the counter moved by exactly that many, nothing
+but native removals happened, and it steps back by the number of names
+it had passed that are gone. The old entries' pointers are not read for
+this, only their `HTTPHeaderName`. If script changed the headers as
+well, the index is kept, which is what main does in that case too.
+
+`sizeof(FetchHeaders)` is 96 bytes with and without this.
+
+### How did you verify your code works?
+
+`bench/snippets/headers-iterate.mjs`, release builds on Linux x64, mean
+of 5 interleaved rounds:
+
+| | main | this PR | |
+| --- | --- | --- | --- |
+| `for (const [k, v] of headers)`, 3 known names | 594.7 ns | 185.5 ns |
+3.2x |
+| `for (const [k, v] of headers)`, 14 names, 11 known | 2.79 µs | 1.26
+µs | 2.2x |
+| `for (const [k, v] of headers)`, 14 custom names | 3.32 µs | 1.99 µs |
+1.7x |
+| `for (const [k, v] of headers)`, 3 known names, 2 cookies | 853.1 ns |
+372.3 ns | 2.3x |
+| `headers.forEach`, 14 names, 11 known | 2.39 µs | 1.32 µs | 1.8x |
+| `[...headers.keys()]`, 14 names, 11 known | 1.56 µs | 518.4 ns | 3.0x
+|
+| `[...headers.values()]`, 14 names, 11 known | 1.51 µs | 610.0 ns |
+2.5x |
+| `Object.fromEntries(headers)`, 14 names, 11 known | 3.14 µs | 1.22 µs
+| 2.6x |
+
+A second copy of main run in the same rounds came within 2% of the first
+on every row.
+
+The loop of the second row retires 52.4 G instructions for 3 M walks
+where main retires 108.8 G. `bench/snippets/headers.mjs` (constructors,
+`get`, `set`) is unchanged within noise.
+
+A Hono app on `@hono/node-server` with `secureHeaders()` and `cors()`,
+whose adapter walks the 14 response headers to pass them to
+`writeHead()`: 120 batches of 256 requests at concurrency 16, sent by a
+separate process that runs the same build on both sides, median of 12
+interleaved runs:
+
+| | main | this PR | |
+| --- | --- | --- | --- |
+| median batch | 15.14 ms | 14.43 ms | -4.7% |
+| mean of the batches after the first | 16.17 ms | 15.14 ms | -6.4% |
+
+The machine is shared: in another 8 runs with main measured twice, the
+two mains were 1.7% apart on the mean (15.68 and 15.95 ms) and this PR
+was at 15.23 ms. So about 4%. The first batch (68 to 70 ms) and the
+slowest later ones do not move outside that noise.
+
+Tests in `test/js/web/fetch/headers.test.ts`, under `iteration`:
+
+- `walking known names makes no string per name` is the one that fails
+on main: in a spawned process it keeps every name that 500 walks of 8
+known headers hand out (`keys()`, `for...of`, `forEach`) and counts the
+live strings with `heapStats().objectTypeCounts`. main makes 12,000 of
+them.
+- `a name that native code removes` holds an iterator across the write
+of a response and the registration of a static route (from each of the
+six positions), across `server.upgrade()`, and across a native removal
+followed by a `set()`. These pass on main. Without the step back, 7 of
+them fail; on the first commit of this branch, with the counter left
+alone in `fastRemove`, the first was an ASAN container-overflow.
+- The others pin what must not change, and pass on main as well: all 93
+known names plus 19 custom names that sort right next to them, set in
+four different orders and walked in every way; `Set-Cookie` last; names
+stored as UTF-16; `set` / `append` / `delete` of known names, custom
+names and cookies before, at and after the iterator's position;
+`forEach` with a callback that changes the headers or throws; a finished
+iterator stays finished; an iterator keeps its headers alive across a
+GC.
+
+On a debug + ASAN build: `headers.test.ts` (also with
+`BUN_JSC_collectContinuously=1`), `headers.undici.test.ts`,
+`fetch_headers.test.js`, `headers-case.test.ts`,
+`fetch-header-str-bounds.test.ts`, `websocket-custom-headers.test.ts`,
+`bun-serve-headers.test.ts`, `fetch-header-count-limit.test.ts`,
+`cookies.test.ts` and `fetch-connection-header.test.ts` pass with
+`BUN_JSC_validateExceptionChecks=1`. `fetch.test.ts`,
+`body-clone.test.ts`, `request.test.ts`, `response.test.ts` and
+`expect.test.js` pass as well, apart from two tests in `fetch.test.ts`
+that connect to `::1`, which my sandbox refuses; they fail the same way
+on main.
+
+(cherry picked from commit 408c9374b266b45fe6b8260e09be73aa82a957cd)
+---
+ bench/snippets/headers-iterate.mjs          |  59 +++
+ src/jsc/bindings/bindings.cpp               |  34 +-
+ src/jsc/bindings/webcore/FetchHeaders.cpp   | 160 +++++---
+ src/jsc/bindings/webcore/FetchHeaders.h     |  70 +++-
+ src/jsc/bindings/webcore/HTTPHeaderMap.h    |  17 -
+ src/jsc/bindings/webcore/JSFetchHeaders.cpp |  58 ++-
+ test/js/web/fetch/headers.test.ts           | 426 ++++++++++++++++++++
+ 7 files changed, 709 insertions(+), 115 deletions(-)
+ create mode 100644 bench/snippets/headers-iterate.mjs
+
+diff --git a/bench/snippets/headers-iterate.mjs b/bench/snippets/headers-iterate.mjs
+new file mode 100644
+index 000000000..e79981e80
+--- /dev/null
++++ b/bench/snippets/headers-iterate.mjs
+@@ -0,0 +1,59 @@
++// Walks a Headers object the ways an adapter that copies a Response's headers somewhere else does.
++import { bench, run } from "../runner.mjs";
++
++const few = new Headers({
++  "Content-Type": "application/json",
++  "Content-Length": "1234",
++  "Cache-Control": "no-cache",
++});
++
++const many = new Headers({
++  "Access-Control-Allow-Origin": "*",
++  "Content-Type": "application/json",
++  "Content-Length": "1234",
++  "Cross-Origin-Opener-Policy": "same-origin",
++  "Cross-Origin-Resource-Policy": "same-origin",
++  "Origin-Agent-Cluster": "?1",
++  "Referrer-Policy": "no-referrer",
++  "Strict-Transport-Security": "max-age=15552000; includeSubDomains",
++  "X-Content-Type-Options": "nosniff",
++  "X-DNS-Prefetch-Control": "off",
++  "X-Download-Options": "noopen",
++  "X-Frame-Options": "SAMEORIGIN",
++  "X-Permitted-Cross-Domain-Policies": "none",
++  "X-XSS-Protection": "0",
++});
++
++const custom = new Headers();
++for (let i = 0; i < 14; i++) custom.set(`X-Custom-Header-${String.fromCharCode(110 - i)}`, `value ${i}`);
++
++const cookies = new Headers(few);
++cookies.append("Set-Cookie", "a=1; Path=/");
++cookies.append("Set-Cookie", "b=2; Path=/");
++
++for (const [name, headers] of [
++  ["3 known names", few],
++  ["14 names, 11 known", many],
++  ["14 custom names", custom],
++  ["3 known names, 2 cookies", cookies],
++]) {
++  bench(`for (const [k, v] of headers), ${name}`, () => {
++    const result = {};
++    for (const [k, v] of headers) result[k] = v;
++    return result;
++  });
++}
++
++bench("headers.forEach, 14 names, 11 known", () => {
++  const result = {};
++  many.forEach((v, k) => {
++    result[k] = v;
++  });
++  return result;
++});
++
++bench("[...headers.keys()], 14 names, 11 known", () => [...many.keys()]);
++bench("[...headers.values()], 14 names, 11 known", () => [...many.values()]);
++bench("Object.fromEntries(headers), 14 names, 11 known", () => Object.fromEntries(many));
++
++await run();
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index 8b49dff7b..dacf5c8ed 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -2427,9 +2427,9 @@ void WebCore__FetchHeaders__copyTo(WebCore::FetchHeaders* headers, StringPointer
+     auto iter = headers->createIterator(false);
+     unsigned int i = 0;
+ 
+-    for (auto pair = iter.next(); pair; pair = iter.next()) {
+-        const auto name = pair->key;
+-        const auto value = pair->value;
++    while (auto* entry = iter.nextEntry()) {
++        const auto& name = *entry->key;
++        const auto& value = *entry->value;
+ 
+         ASSERT_WITH_MESSAGE(name.length(), "Header name must not be empty");
+         ASSERT_WITH_MESSAGE(name.containsOnlyASCII(), "Header name must be ASCII. This should already be validated before calling this function.");
+@@ -2471,16 +2471,26 @@ void WebCore__FetchHeaders__copyTo(WebCore::FetchHeaders* headers, StringPointer
+ }
+ void WebCore__FetchHeaders__count(WebCore::FetchHeaders* headers, uint32_t* count, uint32_t* buf_len)
+ {
+-    auto iter = headers->createIterator();
+-    size_t i = 0;
+-    for (auto pair = iter.next(); pair; pair = iter.next()) {
++    uint32_t entries = 0;
++    size_t bytes = 0;
++    auto add = [&](const String& name, const String& value) {
++        // copyTo's iterator passes over a null value.
++        if (value.isNull())
++            return;
++        entries++;
+         // copyTo isomorphic-encodes: one byte per code unit.
+-        i += pair->key.length();
+-        i += pair->value.length();
+-    }
+-
+-    *count = headers->size();
+-    *buf_len = i;
++        bytes += name.length() + value.length();
++    };
++    auto& map = headers->internalHeaders();
++    for (auto& header : map.commonHeaders())
++        add(WTF::httpHeaderNameStringImpl(header.key), header.value);
++    for (auto& header : map.uncommonHeaders())
++        add(header.key, header.value);
++    for (auto& cookie : map.getSetCookieHeaders())
++        add(WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), cookie);
++
++    *count = entries;
++    *buf_len = bytes;
+ }
+ 
+ typedef struct ZigSliceString {
+diff --git a/src/jsc/bindings/webcore/FetchHeaders.cpp b/src/jsc/bindings/webcore/FetchHeaders.cpp
+index 70e251bee..bd817e8f0 100644
+--- a/src/jsc/bindings/webcore/FetchHeaders.cpp
++++ b/src/jsc/bindings/webcore/FetchHeaders.cpp
+@@ -32,6 +32,8 @@
+ 
+ #include "HTTPParsers.h"
+ #include "wtf/DebugHeap.h"
++#include <algorithm>
++#include <array>
+ 
+ namespace WebCore {
+ 
+@@ -207,23 +209,22 @@ ExceptionOr<Ref<FetchHeaders>> FetchHeaders::create(std::optional<Init>&& header
+ 
+ ExceptionOr<void> FetchHeaders::fill(const Init& headerInit)
+ {
+-    return fillHeaderMap(m_headers, headerInit, m_guard);
++    return fillHeaderMap(m_headers.willChange(), headerInit, m_guard);
+ }
+ 
+ ExceptionOr<void> FetchHeaders::fill(const FetchHeaders& otherHeaders)
+ {
+     if (this->size() == 0) {
+         HTTPHeaderMap headers;
+-        headers.commonHeaders().appendVector(otherHeaders.m_headers.commonHeaders());
+-        headers.uncommonHeaders().appendVector(otherHeaders.m_headers.uncommonHeaders());
+-        headers.getSetCookieHeaders().appendVector(otherHeaders.m_headers.getSetCookieHeaders());
++        headers.commonHeaders().appendVector(otherHeaders.internalHeaders().commonHeaders());
++        headers.uncommonHeaders().appendVector(otherHeaders.internalHeaders().uncommonHeaders());
++        headers.getSetCookieHeaders().appendVector(otherHeaders.internalHeaders().getSetCookieHeaders());
+         setInternalHeaders(WTF::move(headers));
+-        m_updateCounter++;
+         return {};
+     }
+ 
+-    for (auto& header : otherHeaders.m_headers) {
+-        auto result = appendToHeaderMap(header, m_headers, m_guard);
++    for (auto& header : otherHeaders.internalHeaders()) {
++        auto result = appendToHeaderMap(header, m_headers.willChange(), m_guard);
+         if (result.hasException())
+             return result.releaseException();
+     }
+@@ -233,8 +234,7 @@ ExceptionOr<void> FetchHeaders::fill(const FetchHeaders& otherHeaders)
+ 
+ ExceptionOr<void> FetchHeaders::append(const String& name, const String& value)
+ {
+-    ++m_updateCounter;
+-    return appendToHeaderMap(name, value, m_headers, m_guard);
++    return appendToHeaderMap(name, value, m_headers.willChange(), m_guard);
+ }
+ 
+ // https://fetch.spec.whatwg.org/#dom-headers-delete
+@@ -244,28 +244,26 @@ ExceptionOr<void> FetchHeaders::remove(const StringView name)
+ 
+     HTTPHeaderName headerName;
+     if (findHTTPHeaderName(name, headerName)) {
+-        ++m_updateCounter;
+-        m_headers.remove(headerName);
++        m_headers.willChange().remove(headerName);
+         return {};
+     }
+ 
+     if (!isValidHTTPToken(name))
+         return Exception { TypeError, makeString("Invalid header name: '"_s, name, "'"_s) };
+ 
+-    ++m_updateCounter;
+-    m_headers.removeUncommonHeader(name);
++    m_headers.willChange().removeUncommonHeader(name);
+ 
+     return {};
+ }
+ 
+ size_t FetchHeaders::memoryCost() const
+ {
+-    return m_headers.memoryCost() + sizeof(*this);
++    return internalHeaders().memoryCost() + sizeof(*this);
+ }
+ 
+ ExceptionOr<String> FetchHeaders::get(const StringView name) const
+ {
+-    auto result = m_headers.get(name);
++    auto result = internalHeaders().get(name);
+     if (result.isEmpty()) {
+         if (!isValidHTTPToken(name))
+             return Exception { TypeError, makeString("Invalid header name: '"_s, name, "'"_s) };
+@@ -276,7 +274,7 @@ ExceptionOr<String> FetchHeaders::get(const StringView name) const
+ 
+ ExceptionOr<bool> FetchHeaders::has(const StringView name) const
+ {
+-    bool has = m_headers.contains(name);
++    bool has = internalHeaders().contains(name);
+     if (!has) {
+         if (!isValidHTTPToken(name))
+             return Exception { TypeError, makeString("Invalid header name: '"_s, name, '"') };
+@@ -293,11 +291,10 @@ ExceptionOr<void> FetchHeaders::set(const HTTPHeaderName name, const String& val
+     if (!canWriteResult.releaseReturnValue())
+         return {};
+ 
+-    ++m_updateCounter;
+-    m_headers.set(name, normalizedValue);
++    m_headers.willChange().set(name, normalizedValue);
+ 
+     if (m_guard == FetchHeaders::Guard::RequestNoCors)
+-        removePrivilegedNoCORSRequestHeaders(m_headers);
++        removePrivilegedNoCORSRequestHeaders(m_headers.willChange());
+ 
+     return {};
+ }
+@@ -311,75 +308,104 @@ ExceptionOr<void> FetchHeaders::set(const String& name, const String& value)
+     if (!canWriteResult.releaseReturnValue())
+         return {};
+ 
+-    ++m_updateCounter;
+-    m_headers.set(name, normalizedValue);
++    m_headers.willChange().set(name, normalizedValue);
+ 
+     if (m_guard == FetchHeaders::Guard::RequestNoCors)
+-        removePrivilegedNoCORSRequestHeaders(m_headers);
++        removePrivilegedNoCORSRequestHeaders(m_headers.willChange());
+ 
+     return {};
+ }
+ 
+-std::optional<KeyValuePair<String, String>> FetchHeaders::Iterator::next()
++// Where each known name stands among the known names when they are sorted in lowercase.
++static const std::array<uint8_t, numHTTPHeaderNames>& lowercaseHeaderNameRanks()
+ {
+-    if (m_keys.isEmpty() || m_updateCounter != m_headers->m_updateCounter) {
+-        bool hasSetCookie = !m_headers->getSetCookieHeaders().isEmpty();
+-        m_keys.resize(0);
+-        m_keys.reserveCapacity(m_headers->m_headers.size() + (hasSetCookie ? 1 : 0));
+-        if (m_lowerCaseKeys) {
+-            for (auto& header : m_headers->m_headers)
+-                m_keys.unsafeAppendWithoutCapacityCheck(header.asciiLowerCaseName());
+-        } else {
+-            for (auto& header : m_headers->m_headers)
+-                m_keys.unsafeAppendWithoutCapacityCheck(header.name());
+-        }
+-        std::sort(m_keys.begin(), m_keys.end(), WTF::codePointCompareLessThan);
+-        if (hasSetCookie)
+-            m_keys.unsafeAppendWithoutCapacityCheck(String());
+-
+-        m_currentIndex += m_cookieIndex;
+-        if (hasSetCookie) {
+-            size_t setCookieKeyIndex = m_keys.size() - 1;
+-            if (m_currentIndex < setCookieKeyIndex)
+-                m_cookieIndex = 0;
+-            else {
+-                m_cookieIndex = std::min(m_currentIndex - setCookieKeyIndex, m_headers->getSetCookieHeaders().size());
+-                m_currentIndex -= m_cookieIndex;
+-            }
+-        } else
+-            m_cookieIndex = 0;
++    static const std::array<uint8_t, numHTTPHeaderNames> ranks = [] {
++        std::array<uint8_t, numHTTPHeaderNames> sorted;
++        for (unsigned i = 0; i < numHTTPHeaderNames; ++i)
++            sorted[i] = i;
++        std::sort(sorted.begin(), sorted.end(), [](uint8_t a, uint8_t b) {
++            return WTF::codePointCompareLessThan(WTF::httpHeaderNameStringImpl(static_cast<HTTPHeaderName>(a)), WTF::httpHeaderNameStringImpl(static_cast<HTTPHeaderName>(b)));
++        });
++        std::array<uint8_t, numHTTPHeaderNames> result;
++        for (unsigned i = 0; i < numHTTPHeaderNames; ++i)
++            result[sorted[i]] = i;
++        return result;
++    }();
++    return ranks;
++}
+ 
+-        m_updateCounter = m_headers->m_updateCounter;
++void FetchHeaders::Iterator::collectEntries()
++{
++    auto& map = m_headers->internalHeaders();
++
++    // Script did not ask for what fastRemove() took out, so that leaves the iterator on the name it stood on.
++    uint16_t nativeRemovals = m_headers->m_nativeRemovals - m_nativeRemovals;
++    if (nativeRemovals && nativeRemovals == m_headers->m_headers.updateCounter() - m_updateCounter) {
++        // The old entries point at what may be gone by now. Their names are still good.
++        for (auto& passed : m_entries.span().first(std::min(m_currentIndex, m_entries.size()))) {
++            if (passed.name && !map.contains(*passed.name))
++                --m_currentIndex;
++        }
+     }
++    m_nativeRemovals = m_headers->m_nativeRemovals;
+ 
+-    auto& setCookieHeaders = m_headers->m_headers.getSetCookieHeaders();
+-
+-    while (m_currentIndex < m_keys.size()) {
+-        auto key = m_keys[m_currentIndex];
++    m_entries.shrink(0);
++    m_entries.reserveCapacity(map.size());
++    m_lowercasedKeys.shrink(0);
+ 
+-        if (key.isNull()) {
+-            if (m_cookieIndex < setCookieHeaders.size()) {
+-                String value = setCookieHeaders[m_cookieIndex++];
+-                return KeyValuePair<String, String> { WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), WTF::move(value) };
++    auto& knownName = m_lowerCaseKeys ? WTF::httpHeaderNameStringImpl : WTF::httpHeaderNameDefaultCaseStringImpl;
++    for (auto& header : map.commonHeaders())
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { &knownName(header.key), &header.value, header.key });
++    for (auto& header : map.uncommonHeaders()) {
++        const String* key = &header.key;
++        if (m_lowerCaseKeys) {
++            if (String lowercased = lowercaseHeaderName(header.key); lowercased.impl() != header.key.impl()) {
++                // Room for all of them before the first: the entries point at its elements.
++                m_lowercasedKeys.reserveCapacity(map.uncommonHeaders().size());
++                m_lowercasedKeys.unsafeAppendWithoutCapacityCheck(WTF::move(lowercased));
++                key = &m_lowercasedKeys.last();
+             }
+-            m_currentIndex++;
+-            continue;
+         }
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { key, &header.value, std::nullopt });
++    }
++    const uint8_t* ranks = m_lowerCaseKeys ? lowercaseHeaderNameRanks().data() : nullptr;
++    std::sort(m_entries.begin(), m_entries.end(), [ranks](const Entry& a, const Entry& b) {
++        if (ranks && a.name && b.name)
++            return ranks[static_cast<size_t>(*a.name)] < ranks[static_cast<size_t>(*b.name)];
++        return WTF::codePointCompareLessThan(*a.key, *b.key);
++    });
++    for (auto& cookie : map.getSetCookieHeaders())
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { &WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), &cookie, HTTPHeaderName::SetCookie });
++
++    m_updateCounter = m_headers->m_headers.updateCounter();
++}
++
++const FetchHeaders::Iterator::Entry* FetchHeaders::Iterator::nextEntry()
++{
++    if (m_entries.isEmpty() || m_updateCounter != m_headers->m_headers.updateCounter())
++        collectEntries();
+ 
+-        m_currentIndex++;
+-        auto value = m_headers->m_headers.get(key);
+-        if (!value.isNull())
+-            return KeyValuePair<String, String> { WTF::move(key), WTF::move(value) };
++    while (m_currentIndex < m_entries.size()) {
++        auto& entry = m_entries[m_currentIndex++];
++        if (!entry.value->isNull())
++            return &entry;
+     }
+ 
+-    return std::nullopt;
++    return nullptr;
++}
++
++std::optional<KeyValuePair<String, String>> FetchHeaders::Iterator::next()
++{
++    auto* entry = nextEntry();
++    if (!entry)
++        return std::nullopt;
++    return KeyValuePair<String, String> { *entry->key, *entry->value };
+ }
+ 
+ FetchHeaders::Iterator::Iterator(FetchHeaders& headers, bool lowerCaseKeys = true)
+     : m_headers(headers)
++    , m_lowerCaseKeys(lowerCaseKeys)
+ {
+-    m_cookieIndex = 0;
+-    m_lowerCaseKeys = lowerCaseKeys;
+ }
+ 
+ } // namespace WebCore
+diff --git a/src/jsc/bindings/webcore/FetchHeaders.h b/src/jsc/bindings/webcore/FetchHeaders.h
+index 041202f16..4d8c1267f 100644
+--- a/src/jsc/bindings/webcore/FetchHeaders.h
++++ b/src/jsc/bindings/webcore/FetchHeaders.h
+@@ -44,7 +44,7 @@ class FetchHeaders : public RefCounted<FetchHeaders> {
+     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(FetchHeaders, FetchHeaders);
+ 
+ public:
+-    enum class Guard {
++    enum class Guard : uint8_t {
+         None,
+         Immutable,
+         Request,
+@@ -72,32 +72,49 @@ public:
+ 
+     inline uint32_t size() const
+     {
+-        return m_headers.size();
++        return internalHeaders().size();
+     }
+ 
+     inline uint32_t sizeAfterJoiningSetCookieHeader() const
+     {
+-        return m_headers.commonHeaders().size() + m_headers.uncommonHeaders().size() + (m_headers.getSetCookieHeaders().size() > 0);
++        return internalHeaders().commonHeaders().size() + internalHeaders().uncommonHeaders().size() + (internalHeaders().getSetCookieHeaders().size() > 0);
+     }
+ 
+-    String fastGet(HTTPHeaderName name) const { return m_headers.get(name); }
+-    bool fastHas(HTTPHeaderName name) const { return m_headers.contains(name); }
+-    bool fastRemove(HTTPHeaderName name) { return m_headers.remove(name); }
++    String fastGet(HTTPHeaderName name) const { return internalHeaders().get(name); }
++    bool fastHas(HTTPHeaderName name) const { return internalHeaders().contains(name); }
++    bool fastRemove(HTTPHeaderName name)
++    {
++        ++m_nativeRemovals;
++        return m_headers.willChange().remove(name);
++    }
+ 
+-    const Vector<String, 0>& getSetCookieHeaders() const { return m_headers.getSetCookieHeaders(); }
++    const Vector<String, 0>& getSetCookieHeaders() const { return internalHeaders().getSetCookieHeaders(); }
+ 
+     class Iterator {
+     public:
+         explicit Iterator(FetchHeaders&);
+         Iterator(FetchHeaders&, bool lowerCaseKeys);
++        Iterator(Iterator&&) = default;
+         std::optional<KeyValuePair<String, String>> next();
+ 
++        // Points into the headers: valid until they change or nextEntry() is called again.
++        struct Entry {
++            const String* key { nullptr };
++            const String* value { nullptr };
++            std::optional<HTTPHeaderName> name;
++        };
++        const Entry* nextEntry();
++
+     private:
++        void collectEntries();
++
+         Ref<FetchHeaders> m_headers;
+         size_t m_currentIndex { 0 };
+-        Vector<String> m_keys;
++        // Sorted by key, then the Set-Cookie headers in the order they were added.
++        Vector<Entry> m_entries;
++        Vector<String> m_lowercasedKeys;
+         uint64_t m_updateCounter { 0 };
+-        size_t m_cookieIndex { 0 };
++        uint16_t m_nativeRemovals { 0 };
+         bool m_lowerCaseKeys { true };
+     };
+     Iterator createIterator(bool lowerCaseKeys = true)
+@@ -110,8 +127,8 @@ public:
+         return Iterator(*this, true);
+     }
+ 
+-    void setInternalHeaders(HTTPHeaderMap&& headers) { m_headers = WTF::move(headers); }
+-    const HTTPHeaderMap& internalHeaders() const { return m_headers; }
++    void setInternalHeaders(HTTPHeaderMap&& headers) { m_headers.willChange() = WTF::move(headers); }
++    const HTTPHeaderMap& internalHeaders() const { return m_headers.get(); }
+ 
+     void setGuard(Guard);
+     Guard guard() const { return m_guard; }
+@@ -119,11 +136,32 @@ public:
+     FetchHeaders(Guard, HTTPHeaderMap&&);
+     explicit FetchHeaders(const FetchHeaders&);
+ 
+-    uint64_t m_updateCounter { 0 };
+-
+ private:
++    // An iterator points into the map while the counter stands still, so the one way to a map that can be changed moves it.
++    class CountedHeaderMap {
++    public:
++        explicit CountedHeaderMap(HTTPHeaderMap map)
++            : m_map(WTF::move(map))
++        {
++        }
++
++        const HTTPHeaderMap& get() const { return m_map; }
++        HTTPHeaderMap& willChange()
++        {
++            ++m_updateCounter;
++            return m_map;
++        }
++        uint64_t updateCounter() const { return m_updateCounter; }
++
++    private:
++        HTTPHeaderMap m_map;
++        uint64_t m_updateCounter { 0 };
++    };
++
+     Guard m_guard;
+-    HTTPHeaderMap m_headers;
++    // How often fastRemove() ran. An iterator compares it with the counter to tell that nothing else changed the map.
++    uint16_t m_nativeRemovals { 0 };
++    CountedHeaderMap m_headers;
+ };
+ 
+ inline FetchHeaders::FetchHeaders(Guard guard, HTTPHeaderMap&& headers)
+@@ -135,13 +173,13 @@ inline FetchHeaders::FetchHeaders(Guard guard, HTTPHeaderMap&& headers)
+ inline FetchHeaders::FetchHeaders(const FetchHeaders& other)
+     : RefCounted<FetchHeaders>()
+     , m_guard(other.m_guard)
+-    , m_headers(other.m_headers)
++    , m_headers(other.internalHeaders())
+ {
+ }
+ 
+ inline void FetchHeaders::setGuard(Guard guard)
+ {
+-    ASSERT(!m_headers.size());
++    ASSERT(!internalHeaders().size());
+     m_guard = guard;
+ }
+ 
+diff --git a/src/jsc/bindings/webcore/HTTPHeaderMap.h b/src/jsc/bindings/webcore/HTTPHeaderMap.h
+index 5616ea263..547ae5b15 100644
+--- a/src/jsc/bindings/webcore/HTTPHeaderMap.h
++++ b/src/jsc/bindings/webcore/HTTPHeaderMap.h
+@@ -83,23 +83,6 @@ public:
+             String key;
+             std::optional<HTTPHeaderName> keyAsHTTPHeaderName;
+             String value;
+-
+-            String name() const
+-            {
+-                if (keyAsHTTPHeaderName) {
+-                    return WTF::httpHeaderNameDefaultCaseStringImpl(keyAsHTTPHeaderName.value());
+-                }
+-
+-                return key;
+-            }
+-            String asciiLowerCaseName() const
+-            {
+-                if (keyAsHTTPHeaderName) {
+-                    return WTF::httpHeaderNameStringImpl(keyAsHTTPHeaderName.value());
+-                }
+-
+-                return lowercaseHeaderName(key);
+-            }
+         };
+ 
+         const KeyValue* get() const
+diff --git a/src/jsc/bindings/webcore/JSFetchHeaders.cpp b/src/jsc/bindings/webcore/JSFetchHeaders.cpp
+index d6e37d72a..23f597b6f 100644
+--- a/src/jsc/bindings/webcore/JSFetchHeaders.cpp
++++ b/src/jsc/bindings/webcore/JSFetchHeaders.cpp
+@@ -508,11 +508,44 @@ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_set, (JSGlobalObject *
+ 
+ struct FetchHeadersIteratorTraits {
+     static constexpr JSDOMIteratorType type = JSDOMIteratorType::Map;
+-    using KeyType = IDLDOMString;
+-    using ValueType = IDLDOMString;
+ };
+ 
+ using FetchHeadersIteratorBase = JSDOMIteratorBase<JSFetchHeaders, FetchHeadersIteratorTraits>;
++
++static inline JSC::JSString* headerNameToJS(JSC::VM& vm, JSC::JSGlobalObject* globalObject, const FetchHeaders::Iterator::Entry& entry)
++{
++    if (entry.name)
++        return WebCore::clientData(vm)->httpHeaderIdentifiers().stringFor(globalObject, *entry.name);
++    return JSC::jsStringWithCache(vm, *entry.key);
++}
++
++template<>
++JSC::JSValue FetchHeadersIteratorBase::next(JSC::JSGlobalObject& lexicalGlobalObject)
++{
++    auto& vm = JSC::getVM(&lexicalGlobalObject);
++    auto scope = DECLARE_THROW_SCOPE(vm);
++    if (m_iterator) {
++        if (auto* entry = m_iterator->nextEntry()) {
++            JSC::JSValue result;
++            switch (m_kind) {
++            case IterationKind::Keys:
++                result = headerNameToJS(vm, globalObject(), *entry);
++                break;
++            case IterationKind::Values:
++                result = JSC::jsStringWithCache(vm, *entry->value);
++                break;
++            case IterationKind::Entries:
++                result = JSC::constructArrayPair(globalObject(), headerNameToJS(vm, globalObject(), *entry), JSC::jsStringWithCache(vm, *entry->value));
++                RETURN_IF_EXCEPTION(scope, {});
++                break;
++            }
++            return createIteratorResultObject(&lexicalGlobalObject, result, false);
++        }
++        m_iterator = std::nullopt;
++    }
++    return createIteratorResultObject(&lexicalGlobalObject, JSC::jsUndefined(), true);
++}
++
+ class FetchHeadersIterator final : public FetchHeadersIteratorBase {
+ public:
+     using Base = FetchHeadersIteratorBase;
+@@ -589,7 +622,26 @@ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_values, (JSC::JSGlobalO
+ 
+ static inline JSC::EncodedJSValue jsFetchHeadersPrototypeFunction_forEachCaller(JSGlobalObject* lexicalGlobalObject, CallFrame* callFrame, JSFetchHeaders* thisObject)
+ {
+-    return JSValue::encode(iteratorForEach<FetchHeadersIterator>(*lexicalGlobalObject, *callFrame, *thisObject));
++    auto& vm = JSC::getVM(lexicalGlobalObject);
++    auto scope = DECLARE_THROW_SCOPE(vm);
++    JSC::JSValue callback = callFrame->argument(0);
++    JSC::JSValue thisValue = callFrame->argument(1);
++
++    auto callData = JSC::getCallData(callback);
++    if (callData.type == JSC::CallData::Type::None)
++        return Bun::throwError(lexicalGlobalObject, scope, Bun::ErrorCode::ERR_INVALID_ARG_TYPE, "Cannot call callback on a non-function"_s);
++
++    auto iterator = thisObject->wrapped().createIterator();
++    while (auto* entry = iterator.nextEntry()) {
++        JSC::MarkedArgumentBuffer arguments;
++        arguments.append(JSC::jsStringWithCache(vm, *entry->value));
++        arguments.append(headerNameToJS(vm, thisObject->globalObject(), *entry));
++        arguments.append(thisObject);
++        ASSERT(!arguments.hasOverflowed());
++        JSC::profiledCall(lexicalGlobalObject, ProfilingReason::API, callback, callData, thisValue, arguments);
++        RETURN_IF_EXCEPTION(scope, {});
++    }
++    return JSValue::encode(JSC::jsUndefined());
+ }
+ 
+ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_forEach, (JSC::JSGlobalObject * lexicalGlobalObject, JSC::CallFrame* callFrame))
+diff --git a/test/js/web/fetch/headers.test.ts b/test/js/web/fetch/headers.test.ts
+index b514a2416..766f0202d 100644
+--- a/test/js/web/fetch/headers.test.ts
++++ b/test/js/web/fetch/headers.test.ts
+@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
+ // Namespace import so a missing binding fails only the kernel tests below
+ // (accessing an absent export is `undefined`), not the whole file.
+ import * as internalForTesting from "bun:internal-for-testing";
++import { bunEnv, bunExe } from "harness";
+ 
+ beforeAll(() => {
+   // expect(Headers).toBeDefined();
+@@ -519,6 +520,431 @@ describe("Headers", () => {
+       ]);
+     });
+   });
++  describe("iteration", () => {
++    // prettier-ignore
++    const knownNames = [
++      "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Accept-Ranges", "Access-Control-Allow-Credentials",
++      "Access-Control-Allow-Headers", "Access-Control-Allow-Methods", "Access-Control-Allow-Origin",
++      "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Access-Control-Request-Headers",
++      "Access-Control-Request-Method", "Age", "Authorization", "Cache-Control", "Connection", "Content-Disposition",
++      "Content-Encoding", "Content-Language", "Content-Length", "Content-Location", "Content-Range",
++      "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Content-Type", "Cookie", "Cookie2",
++      "Cross-Origin-Embedder-Policy", "Cross-Origin-Embedder-Policy-Report-Only", "Cross-Origin-Opener-Policy",
++      "Cross-Origin-Opener-Policy-Report-Only", "Cross-Origin-Resource-Policy", "DNT", "Date", "Default-Style", "ETag",
++      "Expect", "Expires", "Host", "Icy-MetaInt", "Icy-Metadata", "If-Match", "If-Modified-Since", "If-None-Match",
++      "If-Range", "If-Unmodified-Since", "Keep-Alive", "Last-Event-ID", "Last-Modified", "Link", "Location", "Origin",
++      "Ping-From", "Ping-To", "Pragma", "Proxy-Authorization", "Proxy-Connection", "Purpose", "Range", "Referer",
++      "Referrer-Policy", "Refresh", "Report-To", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-WebSocket-Accept",
++      "Sec-WebSocket-Extensions", "Sec-WebSocket-Key", "Sec-WebSocket-Protocol", "Sec-WebSocket-Version",
++      "Server-Timing", "Service-Worker", "Service-Worker-Allowed", "Service-Worker-Navigation-Preload", "Set-Cookie2",
++      "SourceMap", "Strict-Transport-Security", "TE", "Timing-Allow-Origin", "Trailer", "Transfer-Encoding", "Upgrade",
++      "Upgrade-Insecure-Requests", "User-Agent", "Vary", "Via", "X-Content-Type-Options", "X-DNS-Prefetch-Control",
++      "X-Frame-Options", "X-SourceMap", "X-Temp-Tablet", "X-XSS-Protection",
++    ];
++    // Names that sort right before, right after and in between the ones above.
++    // prettier-ignore
++    const customNames = [
++      "A", "Accept-", "Accept-Charsets", "Dat", "Date-", "Dns", "Dnt-", "Icy-Meta", "Icy-Metab", "Icy-Metaj", "Set-Cookie3",
++      "X-", "X-Custom", "X-XSS-Protection-", "Z", "_", "~", "0", "!",
++    ];
++    const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
++
++    function expectEveryWalk(headers: Headers, expected: string[][]) {
++      const forEach: string[][] = [];
++      headers.forEach((value, key, parent) => {
++        expect(parent).toBe(headers);
++        forEach.push([key, value]);
++      });
++      const values = [...headers.values()];
++      expect({
++        forEach,
++        forOf: [...headers],
++        entries: [...headers.entries()],
++        keysAndValues: [...headers.keys()].map((key, i) => [key, values[i]]),
++      }).toEqual({ forEach: expected, forOf: expected, entries: expected, keysAndValues: expected });
++    }
++
++    test.each([
++      ["in the order they are listed", (names: string[]) => names],
++      ["in reverse", (names: string[]) => names.toReversed()],
++      [
++        "custom names first",
++        (names: string[]) => [...names.slice(knownNames.length), ...names.slice(0, knownNames.length)],
++      ],
++      ["interleaved", (names: string[]) => names.map((_, i) => names[(i * 37) % names.length])],
++    ])("every known name and the names around them come out sorted, set %s", (_, order) => {
++      const names = order([...knownNames, ...customNames]);
++      expect(new Set(names).size).toBe(knownNames.length + customNames.length);
++      const headers = new Headers();
++      for (const name of names) headers.set(name, `value of ${name}`);
++
++      const expected = names
++        .map(name => [name.toLowerCase(), `value of ${name}`])
++        .sort((a, b) => byCodeUnit(a[0], b[0]));
++      expectEveryWalk(headers, expected);
++    });
++
++    // What Bun does today. The Fetch spec sorts "set-cookie" in with the other names.
++    test("Set-Cookie headers come last, one entry each", () => {
++      const headers = new Headers([
++        ["Set-Cookie", "a=1"],
++        ["X-Last", "1"],
++        ["Set-Cookie", "b=2"],
++        ["Accept", "*/*"],
++      ]);
++      const expected = [
++        ["accept", "*/*"],
++        ["x-last", "1"],
++        ["set-cookie", "a=1"],
++        ["set-cookie", "b=2"],
++      ];
++      expectEveryWalk(headers, expected);
++    });
++
++    test("a name stored as UTF-16 is lowercased and sorted like any other", () => {
++      const wide = (name: string) => ("\u{1F600}" + name).slice(2);
++      const headers = new Headers();
++      headers.set(wide("X-Wide-B"), "1");
++      headers.set("X-Wide-C", "2");
++      headers.set(wide("X-Wide-A"), "3");
++      headers.set(wide("Content-Type"), "4");
++      expect([...headers]).toEqual([
++        ["content-type", "4"],
++        ["x-wide-a", "3"],
++        ["x-wide-b", "1"],
++        ["x-wide-c", "2"],
++      ]);
++    });
++
++    describe("while the headers change", () => {
++      const start = () =>
++        new Headers([
++          ["Accept", "a"],
++          ["Content-Type", "c"],
++          ["Host", "h"],
++          ["X-Custom", "x"],
++          ["X-Other", "y"],
++        ]);
++      // Takes some steps, applies the change, and collects the rest.
++      function walkWith(change: (headers: Headers) => void, steps = 1) {
++        const headers = start();
++        const iterator = headers.entries();
++        const seen: unknown[] = [];
++        for (let i = 0; i < steps; i++) seen.push(iterator.next().value);
++        change(headers);
++        for (const entry of iterator) seen.push(entry);
++        return seen;
++      }
++
++      test("a new value for a known name that is still to come is seen", () => {
++        expect(walkWith(headers => headers.set("host", "changed"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "changed"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a new value for a custom name that is still to come is seen", () => {
++        expect(walkWith(headers => headers.set("x-other", "changed"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "changed"],
++        ]);
++      });
++      test("an appended value is seen", () => {
++        expect(walkWith(headers => headers.append("X-Custom", "more"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x, more"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a name deleted before it is reached is skipped", () => {
++        expect(walkWith(headers => headers.delete("x-custom"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-other", "y"],
++        ]);
++        expect(walkWith(headers => headers.delete("host"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("the iterator keeps its position in the new sorted list", () => {
++        // One name fewer before the position: the next one is passed over.
++        expect(walkWith(headers => headers.delete("accept"), 2)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++        // One name more before the position: the last one comes again.
++        expect(walkWith(headers => headers.set("Aa", "new"), 2)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a name added after the position is reached", () => {
++        expect(walkWith(headers => headers.set("X-Later", "new"), 4)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-later", "new"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("everything deleted ends the iteration", () => {
++        expect(
++          walkWith(headers => {
++            for (const key of [...headers.keys()]) headers.delete(key);
++          }),
++        ).toEqual([["accept", "a"]]);
++      });
++      test("cookies added and removed", () => {
++        expect(walkWith(headers => headers.append("Set-Cookie", "a=1"), 5)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++          ["set-cookie", "a=1"],
++        ]);
++
++        const headers = start();
++        headers.append("Set-Cookie", "a=1");
++        headers.append("Set-Cookie", "b=2");
++        headers.append("Set-Cookie", "c=3");
++        const iterator = headers.values();
++        const seen: unknown[] = [];
++        for (let i = 0; i < 6; i++) seen.push(iterator.next().value);
++        headers.append("Set-Cookie", "d=4");
++        seen.push(iterator.next().value);
++        headers.delete("Set-Cookie");
++        seen.push(iterator.next());
++        expect(seen).toEqual(["a", "c", "h", "x", "y", "a=1", "b=2", { value: undefined, done: true }]);
++      });
++      // Script did not ask for these, so unlike delete() they leave the iterator on the name it stood on.
++      describe("a name that native code removes", () => {
++        const names = ["accept", "content-length", "content-type", "host", "x-custom"];
++        const response = () =>
++          new Response("ok", {
++            headers: { "Accept": "a", "Content-Length": "2", "Content-Type": "t/t", "Host": "h", "X-Custom": "x" },
++          });
++        function take(iterator: Iterator<string>, steps: number) {
++          const seen: string[] = [];
++          for (let i = 0; i < steps; i++) seen.push(iterator.next().value);
++          return seen;
++        }
++        // Content-Length is only seen by an iterator that got to it before it went away. Nothing else is lost.
++        const expected = (steps: number) => (steps >= 2 ? names : names.filter(name => name !== "content-length"));
++
++        test.each([0, 1, 2, 3, 4, 5])("as the server writes the response, after %d steps", async steps => {
++          let iterator: Iterator<string> & Iterable<string>;
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch() {
++              const res = response();
++              iterator = res.headers.keys();
++              seen = take(iterator, steps);
++              return res;
++            },
++          });
++          expect(await (await fetch(server.url)).text()).toBe("ok");
++          expect([...seen, ...iterator!]).toEqual(expected(steps));
++        });
++
++        test.each([0, 1, 2, 3, 4, 5])("as a static route takes the response, after %d steps", steps => {
++          const res = response();
++          const iterator = res.headers.keys();
++          const seen = take(iterator, steps);
++          using server = Bun.serve({ port: 0, routes: { "/": res }, fetch: () => new Response() });
++          expect([...seen, ...iterator]).toEqual(expected(steps));
++        });
++
++        test("as server.upgrade() takes the headers", async () => {
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch(req, server) {
++              const headers = new Headers({
++                "Age": "0",
++                "Sec-WebSocket-Extensions": "",
++                "Sec-WebSocket-Protocol": "a",
++                "Server-Timing": "t",
++                "X-Custom": "x",
++              });
++              const iterator = headers.keys();
++              seen = take(iterator, 3);
++              server.upgrade(req, { headers });
++              seen.push(...iterator);
++            },
++            websocket: {
++              open: ws => ws.close(),
++              message() {},
++            },
++          });
++          const { promise, resolve } = Promise.withResolvers();
++          const ws = new WebSocket(server.url.href.replace("http", "ws"), ["a"]);
++          ws.onclose = ws.onerror = resolve;
++          await promise;
++          expect(seen).toEqual([
++            "age",
++            "sec-websocket-extensions",
++            "sec-websocket-protocol",
++            "server-timing",
++            "x-custom",
++          ]);
++        });
++
++        test("and a change by script after that", async () => {
++          let res: Response;
++          let iterator: Iterator<string> & Iterable<string>;
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch() {
++              res = response();
++              iterator = res.headers.keys();
++              seen = take(iterator, 2);
++              return res;
++            },
++          });
++          expect(await (await fetch(server.url)).text()).toBe("ok");
++          res!.headers.set("X-Later", "l");
++          // The index is kept, as after any change by script: one name fewer before it, so "content-type" is passed over.
++          expect([...seen, ...iterator!]).toEqual(["accept", "content-length", "host", "x-custom", "x-later"]);
++        });
++      });
++      test("forEach sees what its callback changes", () => {
++        const headers = start();
++        const seen: [string, string][] = [];
++        headers.forEach((value, key) => {
++          seen.push([key, value]);
++          if (key === "accept") {
++            headers.set("Host", "changed");
++            headers.delete("X-Custom");
++            headers.set("X-Zzz", "new");
++          }
++        });
++        expect(seen).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "changed"],
++          ["x-other", "y"],
++          ["x-zzz", "new"],
++        ]);
++      });
++      test("forEach stops at what its callback throws", () => {
++        const headers = start();
++        const seen: string[] = [];
++        expect(() =>
++          headers.forEach((_, key) => {
++            seen.push(key);
++            if (key === "host") throw new RangeError("stop");
++          }),
++        ).toThrow(new RangeError("stop"));
++        expect(seen).toEqual(["accept", "content-type", "host"]);
++      });
++    });
++
++    test("forEach passes thisArg and rejects what it cannot call", () => {
++      const headers = new Headers({ a: "1" });
++      const thisArg = {};
++      let receiver: unknown;
++      headers.forEach(function (this: unknown) {
++        receiver = this;
++      }, thisArg);
++      expect(receiver).toBe(thisArg);
++      // @ts-expect-error
++      expect(() => headers.forEach({})).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_TYPE" }));
++      // @ts-expect-error
++      expect(() => new Headers().forEach()).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_TYPE" }));
++    });
++
++    test("an iterator that is done stays done", () => {
++      const headers = new Headers({ a: "1" });
++      const iterator = headers.entries();
++      expect(iterator.next()).toEqual({ value: ["a", "1"], done: false });
++      expect(iterator.next()).toEqual({ value: undefined, done: true });
++      headers.set("b", "2");
++      expect(iterator.next()).toEqual({ value: undefined, done: true });
++    });
++
++    test("an iterator over empty headers finds what is added before its first step", () => {
++      const headers = new Headers();
++      const iterator = headers.keys();
++      headers.set("X-Added", "1");
++      expect([...iterator]).toEqual(["x-added"]);
++    });
++
++    test("an iterator keeps its headers alive", () => {
++      const valueOf = (i: number) => Buffer.alloc(64, "v").toString() + i;
++      const iterator = (() => {
++        const headers = new Headers();
++        for (let i = 0; i < 32; i++) headers.set(`X-Custom-${i}`, valueOf(i));
++        headers.set("Content-Type", "text/plain");
++        const iterator = headers.entries();
++        iterator.next();
++        return iterator;
++      })();
++      Bun.gc(true);
++      expect([...iterator]).toEqual(
++        Array.from({ length: 32 }, (_, i) => [`x-custom-${i}`, valueOf(i)]).sort((a, b) => byCodeUnit(a[0], b[0])),
++      );
++    });
++
++    test("each entry is a new array in a new result object", () => {
++      const headers = new Headers({ "Content-Type": "text/plain" });
++      const [first, second] = [headers.entries().next(), headers.entries().next()];
++      expect(first).not.toBe(second);
++      expect(first.value).not.toBe(second.value);
++      first.value![0] = "changed";
++      expect(second.value).toEqual(["content-type", "text/plain"]);
++      expect([...headers]).toEqual([["content-type", "text/plain"]]);
++      expect(Object.getPrototypeOf(first.value)).toBe(Array.prototype);
++    });
++
++    test("walking known names makes no string per name", async () => {
++      await using proc = Bun.spawn({
++        cmd: [
++          bunExe(),
++          "-e",
++          `import { heapStats } from "bun:jsc";
++           const headers = new Headers({ "Content-Type": "a", "Content-Length": "1", "Cache-Control": "b", "Accept": "c", "Host": "d", "User-Agent": "e", "ETag": "f", "Date": "g" });
++           const kept = [];
++           const walk = () => {
++             kept.push(...headers.keys());
++             for (const [key] of headers) kept.push(key);
++             headers.forEach((_, key) => kept.push(key));
++           };
++           walk();
++           const before = heapStats().objectTypeCounts.string;
++           for (let i = 0; i < 500; i++) walk();
++           console.log(kept.length, heapStats().objectTypeCounts.string - before < 500);`,
++        ],
++        env: bunEnv,
++        stdout: "pipe",
++        stderr: "pipe",
++      });
++      const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
++      expect(stderr).toBe("");
++      expect(stdout).toBe("12024 true\n");
++      expect(exitCode).toBe(0);
++    });
++  });
+   describe("Bun.inspect()", () => {
+     const it = "toJSON" in new Headers() ? test : test.skip;
+     it("can convert to json when empty", () => {
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:12:53 -0600
+Subject: [PATCH] fetch: wake the JS thread after the HTTP thread lets go of
+ the tasklet lock
+
+The HTTP thread posted a streamed chunk to the JS thread while it still held the lock that the JS thread takes first, so a JS thread that woke quickly went back to sleep on it. The lock is now released before the post; the progress update already handles a buffer that the JS thread emptied meanwhile.
+
+Backport of the fetch half of oven-sh/bun#50007 (bun-v1.5.0).
+---
+ src/runtime/webcore/fetch/FetchTasklet.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
+index 8a5a7c060..74ae5d5b7 100644
+--- a/src/runtime/webcore/fetch/FetchTasklet.rs
++++ b/src/runtime/webcore/fetch/FetchTasklet.rs
+@@ -2721,6 +2721,8 @@ impl FetchTasklet {
+                 .concurrent_task
+                 .from(task, AutoDeinit::ManualDeinit),
+         );
++        // Unlock first: the post wakes the JS thread, whose first step is to take this lock.
++        task_ref.mutex.unlock();
+         // `ct` is the inline `concurrent_task` field of the heap tasklet; the
+         // queue takes ownership of its `next` link. This thread's ref keeps the
+         // tasklet (and the ticket in it) alive across the post.
+@@ -2729,8 +2731,6 @@ impl FetchTasklet {
+             .as_ref()
+             .expect(Self::HOLDS_TICKET)
+             .post(ct);
+-
+-        task_ref.mutex.unlock();
+         // we are done with the http client so we can deref our side
+         // this is a atomic operation and will enqueue a task to deinit on the main thread
+         if is_done {
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:12:53 -0600
+Subject: [PATCH] fetch: two system calls less for each request on a kept
+ connection
+
+A socket returned to the keep-alive pool was asked for its error (getsockopt) a second time and flushed with nothing left to send. Both callers that pool a socket after a response already check it for an error; the preconnect path now does the same before pooling.
+
+Backport of oven-sh/bun#50610 (bun-v1.5.0).
+---
+ src/http/HTTPContext.rs |  5 ++---
+ src/http/lib.rs         | 36 ++++++++++++++++++++----------------
+ 2 files changed, 22 insertions(+), 19 deletions(-)
+
+diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
+index 2a74e6e87..c0fd7bde6 100644
+--- a/src/http/HTTPContext.rs
++++ b/src/http/HTTPContext.rs
+@@ -655,7 +655,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+     /// `reject_unauthorized` is set to `false`.
+     ///
+     /// If `tunnel` is non-null, the socket carries an established CONNECT
+-    /// tunnel. The pool takes ownership of one strong ref on the tunnel;
++    /// tunnel. The caller has checked `get_error`. The pool takes ownership of one strong ref on the tunnel;
+     /// the caller must NOT deref it afterwards. If pooling fails (pool
+     /// full, hostname too long, socket bad), the tunnel is dereffed here.
+     #[allow(clippy::too_many_arguments)]
+@@ -689,7 +689,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+         debug_assert!(transport == Transport::Unix || port > 0);
+ 
+         if hostname.len() <= MAX_KEEPALIVE_HOSTNAME
+-            && !(socket.is_closed() || socket.is_shutdown() || socket.get_error() != 0)
++            && !(socket.is_closed() || socket.is_shutdown())
+             && socket.is_established()
+         {
+             let owner: *mut Self = self;
+@@ -804,7 +804,6 @@ impl<const SSL: bool> HTTPContext<SSL> {
+             socket,
+             ActiveSocket::<SSL>::init(slot.addr().as_ptr().cast_const()),
+         );
+-        socket.flush();
+         Self::arm_idle_timeout(socket, options.idle_timeout_seconds);
+         slot.write(pooled);
+         None
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index c68a597df..ef5498c69 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -4677,22 +4677,26 @@ impl<'a> HTTPClient<'a> {
+     pub(crate) fn on_preconnect<const IS_SSL: bool>(&mut self, socket: HttpSocket<IS_SSL>) {
+         bun_core::scoped_log!(fetch, "onPreconnect({})", BStr::new(self.url.href));
+         self.unregister_abort_tracker();
+-        let ctx = self.get_ssl_ctx::<IS_SSL>();
+-        Self::ssl_ctx_mut(ctx).release_socket(
+-            socket,
+-            self.flags.did_have_handshaking_error && !self.flags.reject_unauthorized,
+-            self.pooled_socket_verification(),
+-            self.url.hostname,
+-            self.url.get_port_auto(),
+-            self.tls_props.as_ref(),
+-            None,
+-            b"",
+-            0,
+-            0,
+-            None,
+-            b"",
+-            self.pool,
+-        );
++        if socket.is_closed_or_has_error() {
++            GenHttpContext::<IS_SSL>::close_socket(socket);
++        } else {
++            let ctx = self.get_ssl_ctx::<IS_SSL>();
++            Self::ssl_ctx_mut(ctx).release_socket(
++                socket,
++                self.flags.did_have_handshaking_error && !self.flags.reject_unauthorized,
++                self.pooled_socket_verification(),
++                self.url.hostname,
++                self.url.get_port_auto(),
++                self.tls_props.as_ref(),
++                None,
++                b"",
++                0,
++                0,
++                None,
++                b"",
++                self.pool,
++            );
++        }
+ 
+         self.state.reset();
+         self.state.response_stage = ResponseStage::Done;
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:13:36 -0600
+Subject: [PATCH] spawn: build each env line in one allocation
+
+Each entry of a spawn's env was formatted with write!, which validates bytes that are already UTF-8, grows the buffer several times and scans the line three more times. Each line is now built in one allocation of its final size, with one scan for a NUL. The bytes and the errors are the same.
+
+Backport of the env half of oven-sh/bun#49638 (bun-v1.5.0).
+---
+ src/runtime/api/bun/js_bun_spawn_bindings.rs | 41 +++++++++-----------
+ 1 file changed, 19 insertions(+), 22 deletions(-)
+
+diff --git a/src/runtime/api/bun/js_bun_spawn_bindings.rs b/src/runtime/api/bun/js_bun_spawn_bindings.rs
+index 25c626756..490332de9 100644
+--- a/src/runtime/api/bun/js_bun_spawn_bindings.rs
++++ b/src/runtime/api/bun/js_bun_spawn_bindings.rs
+@@ -2111,39 +2111,36 @@ fn append_envp_from_js(
+ 
+         let value_bunstr = value.to_bun_string(global_this)?;
+ 
+-        // Check for null bytes in env key and value (security: prevent null byte injection)
+-        if key.index_of_ascii_char(0).is_some() {
+-            return Err(global_this
+-                .err(
+-                    jsc::ErrorCode::INVALID_ARG_VALUE,
+-                    format_args!(
+-                        "The property 'options.env['{}']' must be a string without null bytes. Received \"{}\"",
+-                        key,
+-                        key
+-                    ),
+-                )
+-                .throw());
+-        }
+-        if value_bunstr.index_of_ascii_char(0).is_some() {
++        // One allocation of the final size: keys and values are JS strings, whose UTF-8 is valid.
++        let line: ZBox = {
++            let (key, value) = (key.to_utf8(), value_bunstr.to_utf8());
++            let (key, value) = (key.slice(), value.slice());
++            let mut buf = Vec::with_capacity(key.len() + b"=".len() + value.len() + b"\0".len());
++            buf.extend_from_slice(key);
++            buf.push(b'=');
++            buf.extend_from_slice(value);
++            ZBox::from_vec(buf)
++        };
++
++        // A NUL in the key or the value would cut the line short.
++        if strings::index_of_char_usize(line.as_bytes(), 0).is_some() {
++            let received = if key.index_of_ascii_char(0).is_some() {
++                &*key
++            } else {
++                &value_bunstr
++            };
+             return Err(global_this
+                 .err(
+                     jsc::ErrorCode::INVALID_ARG_VALUE,
+                     format_args!(
+                         "The property 'options.env['{}']' must be a string without null bytes. Received \"{}\"",
+                         key,
+-                        value_bunstr
++                        received
+                     ),
+                 )
+                 .throw());
+         }
+ 
+-        // PERF: per-entry allocation — profile if it shows up on a hot path.
+-        let line: ZBox = {
+-            let mut buf: Vec<u8> = Vec::new();
+-            write!(&mut buf, "{}={}", key, value_bunstr).map_err(|_| JsError::OutOfMemory)?;
+-            ZBox::from_vec(buf)
+-        };
+-
+         // Windows environment variable names are case-insensitive: an env
+         // object carrying `Path` (the usual casing there) must still drive
+         // the executable lookup, like libuv's spawn does.
+-- 
+2.53.0
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 15:14:14 +0530
+Subject: [PATCH] spawn (macOS): start pi-spawn ahead of the program
+
+With Pi-Bolt's spawn helper, every program pi-bin starts has a pi-spawn
+standing in for it, which pi-bin waits for. Starting that pi-spawn when the
+program is asked for made each start wait for an exec and dyld on the thread
+that asked for it (about 11 million instructions, 1 to 3 ms).
+
+pi-spawns are now started ahead, on a thread of their own, as
+`pi-spawn --ready`: each registers with the helper and waits. A start of a
+program builds the request (the files after the file actions, directory,
+process group or session, limits, path, arguments, environment) and sends it
+to the helper directly on the ready pi-spawn's control socket, then waits only
+for the helper's posix_spawn. None are kept until a second program is started;
+then one, and one more (up to eight) each time a program in a burst finds none
+ready; the ones beyond one are let go 2 s after the last start (each is a
+process of about 1 MB). A ready pi-spawn has the umask it was started with: one started
+before `process.umask(mask)` is not used. Anything the request cannot carry,
+a helper without the protocol, or a pi-spawn that is not ready in 2 s takes
+the existing path.
+---
+ src/jsc/bindings/BunProcess.cpp |   8 +
+ src/spawn_sys/posix_spawn.rs    |  10 +-
+ src/spawn_sys/ready_spawn.rs    | 572 ++++++++++++++++++++++++++++++++
+ 3 files changed, 589 insertions(+), 1 deletion(-)
+ create mode 100644 src/spawn_sys/ready_spawn.rs
+
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index 23b9a0e0..88c49487 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -817,6 +817,10 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(Process_functionDlopen, __attribute__((
+     return JSValue::encode(resultValue);
+ }
+ 
++#if OS(DARWIN)
++extern "C" void Bun__spawnUmaskChanged();
++#endif
++
+ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject, CallFrame* callFrame))
+ {
+     if (callFrame->argumentCount() == 0 || callFrame->argument(0).isUndefined()) {
+@@ -843,6 +847,10 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject,
+         newUmask = JSC::toUInt32(value.asNumber());
+     }
+ 
++#if OS(DARWIN)
++    // pi-spawns started ahead of a program (spawn_sys/ready_spawn.rs) have the umask they were started with.
++    Bun__spawnUmaskChanged();
++#endif
+     return JSC::JSValue::encode(JSC::jsNumber(umask(newUmask)));
+ }
+ 
+diff --git a/src/spawn_sys/posix_spawn.rs b/src/spawn_sys/posix_spawn.rs
+index af311836..bea3b171 100644
+--- a/src/spawn_sys/posix_spawn.rs
++++ b/src/spawn_sys/posix_spawn.rs
+@@ -41,6 +41,11 @@ mod darwin_spawn_np {
+     }
+ }
+ 
++// pi-spawn started ahead of the program (Pi-Bolt on macOS).
++#[cfg(target_os = "macos")]
++#[path = "ready_spawn.rs"]
++mod ready_spawn;
++
+ // `bun_sys::posix` currently exposes only `mode_t`/`S`/`E`/`errno()` (the
+ // MOVE_DOWN stub from `bun_errno`). Shim the remainder locally so this file
+ // is self-contained; delete in favour of `bun_sys::posix::*` once that module
+@@ -657,6 +662,9 @@ pub mod posix_spawn {
+         if highest >= helper {
+             return None;
+         }
++        if let Some(started) = super::ready_spawn::spawn(helper, proxy, path, actions, attr, argv, envp) {
++            return Some(started);
++        }
+         let mut pipe: [c_int; 2] = [-1; 2];
+         // SAFETY: valid out-array of two ints.
+         if unsafe { system::pipe(pipe.as_mut_ptr()) } != 0 {
+@@ -786,7 +794,7 @@ pub mod posix_spawn {
+     static PROXIED_STATUS: std::sync::Mutex<Vec<(pid_t, c_int)>> = std::sync::Mutex::new(Vec::new());
+ 
+     #[cfg(target_os = "macos")]
+-    fn keep_proxied_status(pid: pid_t, fd: c_int) {
++    pub(crate) fn keep_proxied_status(pid: pid_t, fd: c_int) {
+         let mut kept = PROXIED_STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+         if let Some(at) = kept.iter().position(|&(kept_pid, _)| kept_pid == pid) {
+             // SAFETY: a descriptor this table owns, of an earlier process with the same pid.
+diff --git a/src/spawn_sys/ready_spawn.rs b/src/spawn_sys/ready_spawn.rs
+new file mode 100644
+index 00000000..9378a079
+--- /dev/null
++++ b/src/spawn_sys/ready_spawn.rs
+@@ -0,0 +1,572 @@
++//! pi-spawn ahead of the program (Pi-Bolt on macOS; scripts/lib/darwin-spawn.h, "version 2").
++//!
++//! A program started through Pi-Bolt's helper (see `spawn_through_proxy`) has a pi-spawn standing in for it, pi-bin's child,
++//! which pi-bin waits for. Starting that pi-spawn when the program is asked for made every start of a program wait for an
++//! exec and dyld (about 11 million instructions, 1-3 ms) on the thread that asked: 100 subagents' tool calls at once held the
++//! JavaScript thread for a fifth of a second. Here pi-spawns are started ahead, on a thread of their own, as
++//! `pi-spawn --ready`: each registers with the helper and waits. A start of a program then hands the helper the request
++//! directly, on the ready pi-spawn's control socket, and waits only for the helper's `posix_spawn`.
++//!
++//! How many are kept ready follows how often programs are started: none until a second program is started (a process that
++//! starts one program does not pay for another pi-spawn), then one, and one more (up to eight) each time a program in a
++//! burst finds none ready; back to one 2 s after the last start (each pi-spawn kept is a process of about 1 MB).
++
++use core::ffi::{c_char, c_int};
++use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::collections::VecDeque;
++use std::ffi::CStr;
++use std::sync::{Condvar, Mutex, Once};
++use std::time::{Duration, Instant};
++
++use libc as system;
++
++use super::bun_spawn::{Actions, Attr, FileActionType};
++use super::posix_compat::pid_t;
++
++const MAGIC: u32 = 0x5042_5350;
++const VERSION_READY: u32 = 2;
++const MAX_FDS: usize = 126;
++const RLIMITS: usize = 9;
++const STARTED: i32 = 1;
++const FAILED: i32 = 2;
++const READY: i32 = 7;
++const SHARE_GROUP: u32 = 0;
++const NEW_SESSION: u32 = 2;
++const POSIX_SPAWN_SETSID: u16 = 0x0400;
++
++/// struct pibolt_spawn_params (darwin-spawn.h).
++#[repr(C)]
++struct Params {
++    mode: u32,
++    pgid: i32,
++    ignored_signals: u32,
++    blocked_signals: u32,
++    umask: u32,
++    path_len: u32,
++    argc: u32,
++    argv_len: u32,
++    envc: u32,
++    envp_len: u32,
++    rlimits: [[u64; 2]; RLIMITS],
++}
++
++/// Bumped by `process.umask(mask)`: a pi-spawn started before has the old umask, which is what its program would get.
++static UMASK_GENERATION: AtomicU32 = AtomicU32::new(0);
++
++#[unsafe(no_mangle)]
++pub(super) extern "C" fn Bun__spawnUmaskChanged() {
++    UMASK_GENERATION.fetch_add(1, Ordering::Relaxed);
++}
++
++struct Ready {
++    pid: pid_t,
++    control: c_int,
++    generation: u32,
++}
++
++struct Pool {
++    ready: VecDeque<Ready>,
++    starting: usize,
++    target: usize,
++    last_take: Option<Instant>,
++    /// pi-spawns let go of: reaped once they have exited.
++    unreaped: Vec<pid_t>,
++    helper: c_int,
++    proxy: *const c_char,
++}
++
++// SAFETY: `proxy` is a C string written once before main and never freed.
++unsafe impl Send for Pool {}
++
++static POOL: Mutex<Pool> = Mutex::new(Pool {
++    ready: VecDeque::new(),
++    starting: 0,
++    target: 0,
++    last_take: None,
++    unreaped: Vec::new(),
++    helper: -1,
++    proxy: core::ptr::null(),
++});
++static WAKE: Condvar = Condvar::new();
++static THREAD: Once = Once::new();
++/// A pi-spawn --ready could not be started, or the helper does not know them (an earlier release's): not tried again.
++static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
++
++const MOST: usize = 8;
++const BURST: Duration = Duration::from_millis(250);
++/// After a burst, the pi-spawns beyond one are let go this long after the last start.
++const TRIM: Duration = Duration::from_secs(2);
++
++fn lock() -> std::sync::MutexGuard<'static, Pool> {
++    POOL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// Starts the program through a ready pi-spawn. `None`: there was none, or it could not be used; nothing was started.
++pub(super) fn spawn(
++    helper: c_int,
++    proxy: *const c_char,
++    path: &CStr,
++    actions: Option<&Actions>,
++    attr: Option<&Attr>,
++    argv: *const *const c_char,
++    envp: *const *const c_char,
++) -> Option<bun_sys::Result<(pid_t, pid_t)>> {
++    if UNAVAILABLE.load(Ordering::Relaxed) {
++        return None;
++    }
++    let generation = UMASK_GENERATION.load(Ordering::Relaxed);
++    let mut ready = None;
++    {
++        let mut pool = lock();
++        pool.helper = helper;
++        pool.proxy = proxy;
++        reap(&mut pool);
++        let now = Instant::now();
++        let none_ready = pool.ready.is_empty();
++        pool.target = match pool.last_take {
++            None => 0,
++            Some(last) if now.duration_since(last) < BURST && none_ready => (pool.target + 1).min(MOST),
++            _ => pool.target.max(1),
++        };
++        pool.last_take = Some(now);
++        if pool.target == 0 {
++            return None;
++        }
++        while let Some(candidate) = pool.ready.pop_front() {
++            if candidate.generation == generation {
++                ready = Some(candidate);
++                break;
++            }
++            let_go(&mut pool, candidate);
++        }
++        while pool.ready.len() > pool.target {
++            let extra = pool.ready.pop_back().unwrap();
++            let_go(&mut pool, extra);
++        }
++    }
++    THREAD.call_once(|| {
++        let _ = std::thread::Builder::new()
++            .name("pi-spawn ready".into())
++            .stack_size(128 * 1024)
++            .spawn(keep_ready);
++    });
++    WAKE.notify_one();
++    let ready = ready?;
++    let Some(request) = Request::new(path, actions, attr, argv, envp) else {
++        lock().ready.push_front(ready);
++        return None;
++    };
++    let result = request.send(&ready);
++    match result {
++        Some(Ok(_)) => {}
++        Some(Err(_)) => {
++            // `failed`: the helper has let the pi-spawn go, which exits at once.
++            // SAFETY: owned descriptor; pi-bin's own child.
++            unsafe {
++                system::close(ready.control);
++                let mut status: c_int = 0;
++                while system::waitpid(ready.pid, &raw mut status, 0) < 0
++                    && bun_sys::posix::errno() == libc::EINTR
++                {}
++            }
++        }
++        None => {
++            let mut pool = lock();
++            let_go(&mut pool, ready);
++        }
++    }
++    result
++}
++
++fn let_go(pool: &mut Pool, ready: Ready) {
++    // SAFETY: owned descriptor. Its end makes the helper let the pi-spawn go, which then exits.
++    unsafe { system::close(ready.control) };
++    pool.unreaped.push(ready.pid);
++}
++
++fn reap(pool: &mut Pool) {
++    pool.unreaped.retain(|&pid| {
++        let mut status: c_int = 0;
++        // SAFETY: pi-bin's own child, which nothing else waits for.
++        unsafe { system::waitpid(pid, &raw mut status, system::WNOHANG) == 0 }
++    });
++}
++
++/// The thread that keeps pi-spawns ready, and lets the ones beyond one go after a burst. It waits with a timeout only while
++/// it has some to let go: a process with one ready, or none, is not woken.
++fn keep_ready() {
++    loop {
++        let (helper, proxy) = {
++            let mut pool = lock();
++            loop {
++                if UNAVAILABLE.load(Ordering::Relaxed) {
++                    pool = WAKE.wait(pool).unwrap_or_else(|poisoned| poisoned.into_inner());
++                    continue;
++                }
++                let since = pool.last_take.map_or(TRIM, |last| last.elapsed());
++                if since >= TRIM && (pool.target > 1 || pool.ready.len() > 1) {
++                    pool.target = 1;
++                    let mut let_go_any = false;
++                    while pool.ready.len() > 1 {
++                        let extra = pool.ready.pop_back().unwrap();
++                        let_go(&mut pool, extra);
++                        let_go_any = true;
++                    }
++                    if let_go_any {
++                        // They exit as soon as the helper sees their control socket end.
++                        drop(pool);
++                        std::thread::sleep(Duration::from_millis(50));
++                        pool = lock();
++                        reap(&mut pool);
++                    }
++                    continue;
++                }
++                if pool.ready.len() + pool.starting < pool.target {
++                    break;
++                }
++                pool = if pool.ready.len() > 1 {
++                    WAKE.wait_timeout(pool, TRIM - since).unwrap_or_else(|poisoned| poisoned.into_inner()).0
++                } else {
++                    WAKE.wait(pool).unwrap_or_else(|poisoned| poisoned.into_inner())
++                };
++            }
++            pool.starting += 1;
++            (pool.helper, pool.proxy)
++        };
++        let generation = UMASK_GENERATION.load(Ordering::Relaxed);
++        let started = start_ready(helper, proxy);
++        let mut pool = lock();
++        pool.starting -= 1;
++        match started {
++            Some((pid, control)) => pool.ready.push_back(Ready {
++                pid,
++                control,
++                generation,
++            }),
++            None => UNAVAILABLE.store(true, Ordering::Relaxed),
++        }
++    }
++}
++
++/// `pi-spawn --ready <helper> <control>`, with nothing else of pi-bin's. Returns its pid and pi-bin's end of the control socket.
++fn start_ready(helper: c_int, proxy: *const c_char) -> Option<(pid_t, c_int)> {
++    let mut pair: [c_int; 2] = [-1; 2];
++    // SAFETY: plain socket calls on descriptors this function owns; the spawn objects are initialized before use and
++    // destroyed after.
++    unsafe {
++        if system::socketpair(system::AF_UNIX, system::SOCK_STREAM, 0, pair.as_mut_ptr()) != 0 {
++            return None;
++        }
++        let (control, theirs) = (pair[0], pair[1]);
++        system::fcntl(control, system::F_SETFD, system::FD_CLOEXEC);
++        system::fcntl(theirs, system::F_SETFD, system::FD_CLOEXEC);
++        let one: c_int = 1;
++        let room: c_int = 2 << 20;
++        system::setsockopt(control, system::SOL_SOCKET, system::SO_NOSIGPIPE, (&raw const one).cast(), 4);
++        system::setsockopt(control, system::SOL_SOCKET, system::SO_SNDBUF, (&raw const room).cast(), 4);
++
++        let mut actions: system::posix_spawn_file_actions_t = core::mem::zeroed();
++        let mut attr: system::posix_spawnattr_t = core::mem::zeroed();
++        system::posix_spawn_file_actions_init(&raw mut actions);
++        system::posix_spawnattr_init(&raw mut attr);
++        super::darwin_spawn_np::posix_spawn_file_actions_addinherit_np(&raw mut actions, helper);
++        super::darwin_spawn_np::posix_spawn_file_actions_addinherit_np(&raw mut actions, theirs);
++        let mut signals: system::sigset_t = core::mem::zeroed();
++        system::sigfillset(&raw mut signals);
++        system::posix_spawnattr_setsigdefault(&raw mut attr, &raw const signals);
++        system::sigemptyset(&raw mut signals);
++        system::posix_spawnattr_setsigmask(&raw mut attr, &raw const signals);
++        system::posix_spawnattr_setflags(
++            &raw mut attr,
++            (system::POSIX_SPAWN_CLOEXEC_DEFAULT | system::POSIX_SPAWN_SETSIGDEF | system::POSIX_SPAWN_SETSIGMASK) as _,
++        );
++        let helper_arg = std::ffi::CString::new(helper.to_string()).expect("no NUL");
++        let theirs_arg = std::ffi::CString::new(theirs.to_string()).expect("no NUL");
++        let argv: [*const c_char; 5] = [proxy, c"--ready".as_ptr(), helper_arg.as_ptr(), theirs_arg.as_ptr(), core::ptr::null()];
++        let envp: [*const c_char; 1] = [core::ptr::null()];
++        let mut pid: pid_t = 0;
++        let rc = system::posix_spawn(
++            &raw mut pid,
++            proxy,
++            &raw const actions,
++            &raw const attr,
++            argv.as_ptr().cast(),
++            envp.as_ptr().cast(),
++        );
++        system::posix_spawn_file_actions_destroy(&raw mut actions);
++        system::posix_spawnattr_destroy(&raw mut attr);
++        system::close(theirs);
++        if rc != 0 {
++            system::close(control);
++            return None;
++        }
++        Some((pid, control))
++    }
++}
++
++/// What the helper needs to start the program as `posix_spawn` would have, with `actions` and `attr`.
++struct Request {
++    /// The directory, then the program's files (pi-bin's own descriptors, or files opened for it here).
++    fds: Vec<c_int>,
++    targets: Vec<i32>,
++    /// Descriptors opened here, closed once sent.
++    opened: Vec<c_int>,
++    params: Params,
++    strings: Vec<u8>,
++}
++
++impl Drop for Request {
++    fn drop(&mut self) {
++        for &fd in &self.opened {
++            // SAFETY: descriptors this request opened.
++            unsafe { system::close(fd) };
++        }
++    }
++}
++
++impl Request {
++    fn new(
++        path: &CStr,
++        actions: Option<&Actions>,
++        attr: Option<&Attr>,
++        argv: *const *const c_char,
++        envp: *const *const c_char,
++    ) -> Option<Request> {
++        // What the classic path does with signals is to reset them all (spawn_process_posix always asks for that): any
++        // other request takes the classic path.
++        let attr = attr?;
++        if !attr.reset_signals {
++            return None;
++        }
++        let mut request = Request {
++            fds: Vec::new(),
++            targets: Vec::new(),
++            opened: Vec::new(),
++            // SAFETY: plain integers.
++            params: unsafe { core::mem::zeroed() },
++            strings: Vec::new(),
++        };
++        // The files as the program would have them after the file actions, in order (POSIX_SPAWN_CLOEXEC_DEFAULT: only
++        // those). `close` actions are not passed on, as on the classic path.
++        let mut table: Vec<(i32, c_int)> = Vec::new();
++        let source = |table: &Vec<(i32, c_int)>, fd: c_int| {
++            table.iter().find(|&&(target, _)| target == fd).map_or(fd, |&(_, source)| source)
++        };
++        let mut directory_path = None;
++        if let Some(actions) = actions {
++            for action in &actions.actions {
++                let (target, from) = match action.kind {
++                    FileActionType::Dup2 => {
++                        let from = source(&table, action.fds[0]);
++                        // SAFETY: only asks whether the descriptor is open.
++                        if unsafe { system::fcntl(from, system::F_GETFD) } < 0 {
++                            return None;
++                        }
++                        (action.fds[1], from)
++                    }
++                    FileActionType::Open => {
++                        // SAFETY: `.Open` actions always have a non-null path backed by a CString in `actions.paths`.
++                        let opened = unsafe {
++                            system::open(action.path, action.flags | system::O_CLOEXEC, action.mode as system::c_uint)
++                        };
++                        if opened < 0 {
++                            return None;
++                        }
++                        request.opened.push(opened);
++                        (action.fds[0], opened)
++                    }
++                    FileActionType::Close | FileActionType::None => continue,
++                };
++                if !(0..4096).contains(&target) {
++                    return None;
++                }
++                match table.iter_mut().find(|(t, _)| *t == target) {
++                    Some(entry) => entry.1 = from,
++                    None => table.push((target, from)),
++                }
++            }
++            directory_path = actions.chdir_buf.as_deref();
++        }
++        if table.len() > MAX_FDS {
++            return None;
++        }
++        // SAFETY: NUL-terminated paths.
++        let directory = unsafe {
++            system::open(
++                directory_path.map_or(c".".as_ptr(), CStr::as_ptr),
++                system::O_RDONLY | system::O_DIRECTORY | system::O_CLOEXEC,
++            )
++        };
++        if directory < 0 {
++            return None;
++        }
++        request.opened.push(directory);
++        request.fds.push(directory);
++        for (target, from) in table {
++            request.targets.push(target);
++            request.fds.push(from);
++        }
++
++        let params = &mut request.params;
++        if attr.flags & POSIX_SPAWN_SETSID != 0 {
++            params.mode = NEW_SESSION;
++        } else {
++            params.mode = SHARE_GROUP;
++            // SAFETY: no arguments.
++            params.pgid = unsafe { system::getpgrp() };
++        }
++        for (resource, limit) in params.rlimits.iter_mut().enumerate() {
++            let mut value: system::rlimit = system::rlimit { rlim_cur: 0, rlim_max: 0 };
++            // SAFETY: valid out-pointer.
++            if unsafe { system::getrlimit(resource as c_int, &raw mut value) } != 0 {
++                return None;
++            }
++            *limit = [value.rlim_cur, value.rlim_max];
++        }
++        let strings = &mut request.strings;
++        strings.extend_from_slice(path.to_bytes_with_nul());
++        params.path_len = strings.len() as u32;
++        let mut push_all = |list: *const *const c_char, count: &mut u32| {
++            let start = strings.len();
++            let mut at = list;
++            // SAFETY: NULL-terminated arrays of C strings (spawn_z's contract).
++            unsafe {
++                while !(*at).is_null() {
++                    strings.extend_from_slice(CStr::from_ptr(*at).to_bytes_with_nul());
++                    *count += 1;
++                    at = at.add(1);
++                }
++            }
++            (strings.len() - start) as u32
++        };
++        params.argv_len = push_all(argv, &mut params.argc);
++        params.envp_len = push_all(envp, &mut params.envc);
++        if params.argc == 0 || strings.len() > (64 << 20) {
++            return None;
++        }
++        Some(request)
++    }
++
++    /// Hands the request to the helper through a ready pi-spawn. `None`: it could not be used, and nothing was started.
++    fn send(&self, ready: &Ready) -> Option<bun_sys::Result<(pid_t, pid_t)>> {
++        let control = ready.control;
++        // A pi-spawn just started may still be on its way to the helper.
++        let mut message = [0u8; 8];
++        if !read_reply(control, &mut message, 2000) || i32::from_ne_bytes(message[0..4].try_into().unwrap()) != READY {
++            return None;
++        }
++
++        let mut header = [0u8; 12];
++        header[0..4].copy_from_slice(&MAGIC.to_ne_bytes());
++        header[4..8].copy_from_slice(&VERSION_READY.to_ne_bytes());
++        header[8..12].copy_from_slice(&(self.targets.len() as i32).to_ne_bytes());
++        let rights = self.fds.len() * core::mem::size_of::<c_int>();
++        // SAFETY: CMSG_SPACE is a size computation.
++        let space = unsafe { system::CMSG_SPACE(rights as u32) } as usize;
++        let mut buffer = vec![0u64; space.div_ceil(8)];
++        let mut vector = system::iovec {
++            iov_base: header.as_mut_ptr().cast(),
++            iov_len: header.len(),
++        };
++        // SAFETY: msghdr of local buffers; the control message is laid out with the CMSG macros in a buffer of CMSG_SPACE.
++        let sent = unsafe {
++            let mut msg: system::msghdr = core::mem::zeroed();
++            msg.msg_iov = &raw mut vector;
++            msg.msg_iovlen = 1;
++            msg.msg_control = buffer.as_mut_ptr().cast();
++            msg.msg_controllen = space as _;
++            let cmsg = system::CMSG_FIRSTHDR(&raw const msg);
++            (*cmsg).cmsg_level = system::SOL_SOCKET;
++            (*cmsg).cmsg_type = system::SCM_RIGHTS;
++            (*cmsg).cmsg_len = system::CMSG_LEN(rights as u32) as _;
++            core::ptr::copy_nonoverlapping(self.fds.as_ptr().cast::<u8>(), system::CMSG_DATA(cmsg), rights);
++            loop {
++                let n = system::sendmsg(control, &raw const msg, 0);
++                if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++                    continue;
++                }
++                break n == header.len() as isize;
++            }
++        };
++        if !sent {
++            return None;
++        }
++        let targets: Vec<u8> = self.targets.iter().flat_map(|t| t.to_ne_bytes()).collect();
++        // SAFETY: `Params` is plain integers, read as its bytes.
++        let params = unsafe {
++            core::slice::from_raw_parts((&raw const self.params).cast::<u8>(), core::mem::size_of::<Params>())
++        };
++        if !write_all(control, &targets) || !write_all(control, params) || !write_all(control, &self.strings) {
++            return None;
++        }
++
++        if !read_reply(control, &mut message, -1) {
++            return None;
++        }
++        let kind = i32::from_ne_bytes(message[0..4].try_into().unwrap());
++        let value = i32::from_ne_bytes(message[4..8].try_into().unwrap());
++        match kind {
++            STARTED if value > 0 => {
++                // What the program used comes on the control socket before pi-spawn exits.
++                super::posix_spawn::keep_proxied_status(ready.pid, control);
++                Some(Ok((ready.pid, value)))
++            }
++            FAILED => Some(Err(bun_sys::Error {
++                errno: value as bun_sys::ErrorInt,
++                syscall: bun_sys::Tag::posix_spawn,
++                path: self.strings[..self.params.path_len as usize - 1].into(),
++                ..Default::default()
++            })),
++            _ => None,
++        }
++    }
++}
++
++fn write_all(fd: c_int, mut data: &[u8]) -> bool {
++    while !data.is_empty() {
++        // SAFETY: writes from a live slice.
++        let n = unsafe { system::write(fd, data.as_ptr().cast(), data.len()) };
++        if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++            continue;
++        }
++        if n <= 0 {
++            return false;
++        }
++        data = &data[n as usize..];
++    }
++    true
++}
++
++/// Reads a whole reply; false on an end, an error, or no reply in `timeout_ms` (-1: no limit).
++fn read_reply(fd: c_int, into: &mut [u8; 8], timeout_ms: c_int) -> bool {
++    let deadline = (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
++    let mut got = 0usize;
++    while got < into.len() {
++        if let Some(deadline) = deadline {
++            let left = deadline.saturating_duration_since(Instant::now()).as_millis() as c_int;
++            let mut poll = system::pollfd {
++                fd,
++                events: system::POLLIN,
++                revents: 0,
++            };
++            // SAFETY: one live pollfd.
++            let ready = unsafe { system::poll(&raw mut poll, 1, left) };
++            if ready < 0 && bun_sys::posix::errno() == libc::EINTR {
++                continue;
++            }
++            if ready <= 0 {
++                return false;
++            }
++        }
++        // SAFETY: reads into the rest of a local buffer.
++        let n = unsafe { system::read(fd, into[got..].as_mut_ptr().cast(), into.len() - got) };
++        if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++            continue;
++        }
++        if n <= 0 {
++            return false;
++        }
++        got += n as usize;
++    }
++    true
++}
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:24:05 +0530
+Subject: [PATCH] uSockets: an idle loop sleeps through socket-timeout sweeps
+ that find nothing due
+
+While any socket was open, the loop woke every 4 seconds to sweep for timeouts, even when the soonest timeout was a
+minute away (a pooled HTTP connection's keep-alive). Each sweep now records how many sweeps remain until the first socket
+can time out, and the poll sleeps until then. The sweeps it sleeps through are counted afterwards, before anything can set
+a timeout, so every timeout fires at the same sweep as before. Setting a timeout, or linking a socket that has one, brings
+the next wakeup forward. With a socket parked in the low-priority queue the loop sweeps as before. Time a process spends
+stopped during such a sleep counts toward its sockets' timeouts.
+
+The idea of oven-sh/bun#51082, written for this tree's 8-bit timeout counters. Windows (libuv timer) is unchanged.
+---
+ packages/bun-usockets/src/context.c           |  5 +
+ .../bun-usockets/src/eventing/epoll_kqueue.c  | 30 ++++--
+ packages/bun-usockets/src/internal/internal.h | 14 ++-
+ .../bun-usockets/src/internal/loop_data.h     |  5 +
+ packages/bun-usockets/src/loop.c              | 94 ++++++++++++++++++-
+ packages/bun-usockets/src/socket.c            |  8 +-
+ src/uws_sys/InternalLoopData.rs               |  4 +
+ 7 files changed, 145 insertions(+), 15 deletions(-)
+
+diff --git a/packages/bun-usockets/src/context.c b/packages/bun-usockets/src/context.c
+index fef495f1..2940f74a 100644
+--- a/packages/bun-usockets/src/context.c
++++ b/packages/bun-usockets/src/context.c
+@@ -213,6 +213,11 @@ void us_internal_socket_group_link_socket(struct us_socket_group_t *group, struc
+     group->head_sockets = s;
+     us_internal_group_touched(group);
+     us_internal_enable_sweep_timer(group->loop);
++    /* A socket that was connecting, parked or in another group brings a timeout that the last sweep did not
++     * count; the next sweep does. */
++    if (s->timeout != 255 || s->long_timeout != 255) {
++        us_internal_loop_arm_sweep_in(group->loop, 1);
++    }
+ }
+ 
+ void us_internal_socket_group_unlink_socket(struct us_socket_group_t *group, struct us_socket_t *s) {
+diff --git a/packages/bun-usockets/src/eventing/epoll_kqueue.c b/packages/bun-usockets/src/eventing/epoll_kqueue.c
+index 6806c094..1269a3ad 100644
+--- a/packages/bun-usockets/src/eventing/epoll_kqueue.c
++++ b/packages/bun-usockets/src/eventing/epoll_kqueue.c
+@@ -427,8 +427,8 @@ static void us_internal_drain_ready_polls(struct us_loop_t *loop) {
+ }
+ 
+ /* Bound `timeout` by the socket-timeout sweep deadline (NULL == forever). */
+-static const struct timespec *us_internal_clamp_to_sweep(struct us_loop_t *loop, const struct timespec *timeout, struct timespec *storage) {
+-    long long ns = us_internal_sweep_timeout_ns(loop);
++static const struct timespec *us_internal_clamp_to_sweep(struct us_loop_t *loop, const struct timespec *timeout, struct timespec *storage, uint32_t idle_sweeps) {
++    long long ns = us_internal_sweep_timeout_ns(loop, idle_sweeps);
+     if (ns < 0) {
+         return timeout;
+     }
+@@ -450,8 +450,10 @@ void us_loop_run(struct us_loop_t *loop) {
+         /* Emit pre callback */
+         us_internal_loop_pre(loop);
+ 
++        const uint32_t idle_sweeps = us_internal_idle_sweeps(loop);
+         struct timespec sweep_ts;
+-        const struct timespec *timeout = us_internal_clamp_to_sweep(loop, NULL, &sweep_ts);
++        const struct timespec *timeout = us_internal_clamp_to_sweep(loop, NULL, &sweep_ts, idle_sweeps);
++        const long long wait_end_ns = timeout && idle_sweeps ? (long long) us_internal_monotonic_ns() + timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0;
+ 
+         /* Fetch ready polls */
+ #ifdef LIBUS_USE_EPOLL
+@@ -460,9 +462,12 @@ void us_loop_run(struct us_loop_t *loop) {
+         loop->num_ready_polls = bun_kevent64_wait(loop->fd, loop->ready_polls, LIBUS_MAX_READY_POLLS, 0, timeout);
+ #endif
+ 
++        /* Before anything can set a timeout, which counts from the group's sweep. */
++        us_internal_skip_idle_sweeps(loop, idle_sweeps, wait_end_ns);
++
+         us_internal_dispatch_ready_polls(loop);
+         us_internal_drain_ready_polls(loop);
+-        us_internal_sweep_if_due(loop);
++        us_internal_sweep_if_due(loop, idle_sweeps);
+ 
+         /* Emit post callback */
+         us_internal_loop_post(loop);
+@@ -497,8 +502,10 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+         }
+     }
+ 
++    uint32_t idle_sweeps = us_internal_idle_sweeps(loop);
++    const struct timespec *caller_timeout = timeout;
+     struct timespec sweep_ts;
+-    timeout = us_internal_clamp_to_sweep(loop, timeout, &sweep_ts);
++    timeout = us_internal_clamp_to_sweep(loop, caller_timeout, &sweep_ts, idle_sweeps);
+ 
+     const unsigned int had_wakeups = __atomic_exchange_n(&loop->pending_wakeups, 0, __ATOMIC_ACQUIRE);
+     const int will_idle_inside_event_loop = had_wakeups == 0 && (!timeout || (timeout->tv_nsec != 0 || timeout->tv_sec != 0));
+@@ -506,8 +513,15 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+      * (timer::All::get_timeout), reused here to rate-limit the idle sweep; 0
+      * if it had none to share. Nothing measures a deadline against it. */
+     int released_heap_access = 0;
+-    if (will_idle_inside_event_loop && loop->data.jsc_vm)
++    if (will_idle_inside_event_loop && loop->data.jsc_vm) {
+         (void) Bun__JSC_onBeforeWait(loop->data.jsc_vm, now_ns, &released_heap_access);
++        /* A finalizer can have set a timeout or linked a socket. */
++        if (idle_sweeps) {
++            idle_sweeps = us_internal_idle_sweeps(loop);
++            timeout = us_internal_clamp_to_sweep(loop, caller_timeout, &sweep_ts, idle_sweeps);
++        }
++    }
++    const long long wait_end_ns = timeout && idle_sweeps ? (long long) us_internal_monotonic_ns() + timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0;
+ 
+     /* The scavenger sweeps our heaps while we are in the kernel. Must come after
+      * Bun__JSC_onBeforeWait, which allocates: nothing may touch our heaps until the matching
+@@ -552,10 +566,12 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+     /* Before anything touches the JS heap again (this may run a finished collection's epilogue, i.e. destructors). */
+     if (released_heap_access)
+         Bun__JSC_acquireHeapAccessAfterWait(loop->data.jsc_vm);
++    /* Before anything can set a timeout, which counts from the group's sweep. */
++    us_internal_skip_idle_sweeps(loop, idle_sweeps, wait_end_ns);
+ 
+     us_internal_dispatch_ready_polls(loop);
+     us_internal_drain_ready_polls(loop);
+-    us_internal_sweep_if_due(loop);
++    us_internal_sweep_if_due(loop, idle_sweeps);
+ 
+     /* Emit post callback */
+     us_internal_loop_post(loop);
+diff --git a/packages/bun-usockets/src/internal/internal.h b/packages/bun-usockets/src/internal/internal.h
+index bb62853d..8949e602 100644
+--- a/packages/bun-usockets/src/internal/internal.h
++++ b/packages/bun-usockets/src/internal/internal.h
+@@ -178,9 +178,19 @@ void us_internal_disable_sweep_timer(struct us_loop_t *loop);
+ /* CLOCK_MONOTONIC in ns. The clock every deadline on the loop is measured
+  * against, so anything comparing against one must read it and not another. */
+ uint64_t us_internal_monotonic_ns(void);
+-long long us_internal_sweep_timeout_ns(struct us_loop_t *loop);
+-void us_internal_sweep_if_due(struct us_loop_t *loop);
++/* How many of the next sweeps find no timeout due and can be slept through. */
++uint32_t us_internal_idle_sweeps(struct us_loop_t *loop);
++/* ns until the loop must wake for its own deadlines, or -1. `idle_sweeps` from us_internal_idle_sweeps. */
++long long us_internal_sweep_timeout_ns(struct us_loop_t *loop, uint32_t idle_sweeps);
++/* After a wait that may have slept through idle sweeps: counts them as if they had run on time. */
++void us_internal_skip_idle_sweeps(struct us_loop_t *loop, uint32_t idle_sweeps, long long wait_end_ns);
++void us_internal_sweep_if_due(struct us_loop_t *loop, uint32_t idle_sweeps);
+ #endif
++/* Wake the loop no later than `sweeps` sweeps from the last one. */
++static inline void us_internal_loop_arm_sweep_in(struct us_loop_t *loop, uint32_t sweeps) {
++    const uint32_t due = loop->data.sweep_tick + sweeps;
++    if ((int32_t) (due - loop->data.sweep_due_tick) < 0) loop->data.sweep_due_tick = due;
++}
+ void us_internal_free_closed_sockets(us_loop_r loop);
+ void us_internal_loop_link_group(struct us_loop_t *loop, struct us_socket_group_t *group);
+ void us_internal_loop_unlink_group(struct us_loop_t *loop, struct us_socket_group_t *group);
+diff --git a/packages/bun-usockets/src/internal/loop_data.h b/packages/bun-usockets/src/internal/loop_data.h
+index a39aa4f9..96bd6dfe 100644
+--- a/packages/bun-usockets/src/internal/loop_data.h
++++ b/packages/bun-usockets/src/internal/loop_data.h
+@@ -94,6 +94,11 @@ struct us_internal_loop_data_t {
+      * sockets must be deferred to the outermost tick so the outer dispatch
+      * doesn't read a freed poll. */
+     int tick_depth;
++    /* Counts the sweeps, the ones the poll slept through too. */
++    uint32_t sweep_tick;
++    /* No socket in a linked group can time out before the sweep with this count, so the loop
++     * sleeps through the sweeps before it. A sweep sets it; setting a timeout lowers it. */
++    uint32_t sweep_due_tick;
+ };
+ 
+ #endif // LOOP_DATA_H
+diff --git a/packages/bun-usockets/src/loop.c b/packages/bun-usockets/src/loop.c
+index d5211724..e068daba 100644
+--- a/packages/bun-usockets/src/loop.c
++++ b/packages/bun-usockets/src/loop.c
+@@ -95,18 +95,67 @@ void us_internal_disable_sweep_timer(struct us_loop_t *loop) {
+     }
+ }
+ 
+-long long us_internal_sweep_timeout_ns(struct us_loop_t *loop) {
++/* A day: keeps the poll timeout within what kevent() accepts. */
++#define LIBUS_MAX_IDLE_SWEEPS ((uint32_t) (24 * 60 * 60 / LIBUS_TIMEOUT_GRANULARITY))
++
++uint32_t us_internal_idle_sweeps(struct us_loop_t *loop) {
++    const struct us_internal_loop_data_t *data = &loop->data;
++    /* Only a loop iteration releases a parked socket, so with any parked the sweeps run as before. */
++    if (data->sweep_next_tick_ns < 0 || data->low_prio_head) {
++        return 0;
++    }
++    const int32_t ahead = (int32_t) (data->sweep_due_tick - data->sweep_tick);
++    if (ahead <= 1) {
++        return 0;
++    }
++    const uint32_t count = (uint32_t) ahead - 1;
++    return count < LIBUS_MAX_IDLE_SWEEPS ? count : LIBUS_MAX_IDLE_SWEEPS;
++}
++
++long long us_internal_sweep_timeout_ns(struct us_loop_t *loop, uint32_t idle_sweeps) {
+     if (loop->data.sweep_next_tick_ns < 0) {
+         return -1;
+     }
+     /* Its own reading, deliberately: this bounds the poll so the sweep is not
+      * starved, and a caller's older reading would round the deadline up. */
+-    long long diff = loop->data.sweep_next_tick_ns - (long long) us_internal_monotonic_ns();
++    const long long now = (long long) us_internal_monotonic_ns();
++    /* However long a handler blocked the loop, that counts as one late sweep. */
++    if (idle_sweeps && loop->data.sweep_next_tick_ns < now) {
++        loop->data.sweep_next_tick_ns = now;
++    }
++    long long diff = loop->data.sweep_next_tick_ns + (long long) idle_sweeps * LIBUS_TIMEOUT_GRANULARITY_NS - now;
+     return diff > 0 ? diff : 0;
+ }
+ 
+-void us_internal_sweep_if_due(struct us_loop_t *loop) {
+-    if (loop->data.sweep_next_tick_ns < 0) {
++void us_internal_skip_idle_sweeps(struct us_loop_t *loop, uint32_t idle_sweeps, long long wait_end_ns) {
++    struct us_internal_loop_data_t *data = &loop->data;
++    if (!idle_sweeps || data->sweep_next_tick_ns < 0) {
++        return;
++    }
++    const long long now = (long long) us_internal_monotonic_ns();
++    /* More than a second late: the process was stopped in the poll. Holding a sweep back gives
++     * its sockets a period to be read before a timeout fires. */
++    if (now - wait_end_ns > 1000000000LL) idle_sweeps--;
++    const long long since_first = (now < wait_end_ns ? now : wait_end_ns) - data->sweep_next_tick_ns;
++    if (since_first < 0 || !idle_sweeps) {
++        return;
++    }
++    long long skipped = since_first / LIBUS_TIMEOUT_GRANULARITY_NS + 1;
++    if (skipped > idle_sweeps) skipped = idle_sweeps;
++    data->sweep_tick += (uint32_t) skipped;
++    data->sweep_next_tick_ns += skipped * LIBUS_TIMEOUT_GRANULARITY_NS;
++    /* The groups' clocks move as the sweeps would have moved them, before anything can set a timeout. */
++    for (struct us_socket_group_t *group = data->head; group; group = group->next) {
++        group->global_tick += (uint32_t) skipped;
++        group->timestamp = group->global_tick % 240;
++        group->long_timestamp = (group->global_tick / 15) % 240;
++    }
++}
++
++void us_internal_sweep_if_due(struct us_loop_t *loop, uint32_t idle_sweeps) {
++    /* A turn skips sweeps or runs one, never both, so a process that was stopped in a long
++     * poll reads its sockets before they time out. */
++    if (idle_sweeps || loop->data.sweep_next_tick_ns < 0) {
+         return;
+     }
+     long long now = (long long) us_internal_monotonic_ns();
+@@ -131,6 +180,8 @@ int us_internal_loop_data_init(struct us_loop_t *loop, void (*wakeup_cb)(struct
+     loop->data.sweep_next_tick_ns = -1;
+ #endif
+     loop->data.sweep_timer_count = 0;
++    loop->data.sweep_tick = 0;
++    loop->data.sweep_due_tick = 1;
+     loop->data.recv_buf = us_malloc(LIBUS_RECV_BUFFER_LENGTH + LIBUS_RECV_BUFFER_PADDING * 2);
+     loop->data.send_buf = us_malloc(LIBUS_SEND_BUFFER_LENGTH);
+     /* Every read on this loop writes into recv_buf; a NULL here makes each one
+@@ -238,8 +289,27 @@ int us_loop_close_all_groups(struct us_loop_t *loop) {
+ }
+ 
+ /* This functions should never run recursively */
++/* Sweeps from the group's current one until `s` times out, or LIBUS_NO_DUE_SWEEP. */
++#define LIBUS_NO_DUE_SWEEP 0x7fffffffu
++static inline uint32_t us_internal_sweeps_until_timeout(const struct us_socket_group_t *group, const struct us_socket_t *s) {
++    uint32_t soonest = LIBUS_NO_DUE_SWEEP;
++    if (s->timeout != 255) {
++        const uint32_t d = ((unsigned int) s->timeout + 240 - group->timestamp) % 240;
++        soonest = d ? d : 240;
++    }
++    if (s->long_timeout != 255) {
++        const uint32_t d = ((unsigned int) s->long_timeout + 240 - group->long_timestamp) % 240;
++        const uint32_t sweeps = (d ? d : 240) * 15 - group->global_tick % 15;
++        if (sweeps < soonest) soonest = sweeps;
++    }
++    return soonest;
++}
++
+ void us_internal_timer_sweep(struct us_loop_t *loop) {
+     struct us_internal_loop_data_t *loop_data = &loop->data;
++    const uint32_t tick = ++loop_data->sweep_tick;
++    /* Sweeps from this one until the first timeout that can be due. */
++    uint32_t soonest = LIBUS_NO_DUE_SWEEP;
+     /* For all socket groups in this loop */
+     loop_data->iterator = loop_data->head;
+     while (loop_data->iterator) {
+@@ -260,6 +330,10 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+                 if (short_ticks == s->timeout || long_ticks == s->long_timeout) {
+                     break;
+                 }
++                if (s->timeout != 255 || s->long_timeout != 255) {
++                    const uint32_t due = us_internal_sweeps_until_timeout(group, s);
++                    if (due < soonest) soonest = due;
++                }
+ 
+                 /* Did we reach the end without a find? */
+                 if ((s = s->next) == 0) {
+@@ -269,6 +343,8 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+ 
+             /* Here we have a timeout to emit (slow path) */
+             group->iterator = s;
++            /* The handler can set timeouts and move sockets behind the walk, so the next sweep finds the soonest. */
++            soonest = 1;
+ 
+             if (short_ticks == s->timeout) {
+                 s->timeout = 255;
+@@ -315,6 +391,12 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+         struct us_socket_t *s = loop_data->low_prio_iterator;
+         unsigned char stamp = s->group->timestamp;
+         unsigned char long_stamp = s->group->long_timestamp;
++        if (stamp != s->timeout && long_stamp != s->long_timeout) {
++            const uint32_t due = us_internal_sweeps_until_timeout(s->group, s);
++            if (due < soonest) soonest = due;
++        } else {
++            soonest = 1;
++        }
+         if (stamp == s->timeout) {
+             s->timeout = 255;
+             us_dispatch_timeout(s);
+@@ -327,6 +409,10 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+         }
+         loop_data->low_prio_iterator = s->next;
+     }
++    /* Lowered meanwhile by a timeout a handler set, or by a socket linked with one. */
++    if ((int32_t) (loop_data->sweep_due_tick - tick) <= 0 || soonest < loop_data->sweep_due_tick - tick) {
++        loop_data->sweep_due_tick = tick + soonest;
++    }
+ }
+ 
+ /* We do not want to block the loop with tons and tons of CPU-intensive work for SSL handshakes.
+diff --git a/packages/bun-usockets/src/socket.c b/packages/bun-usockets/src/socket.c
+index d6784fcc..2d2da094 100644
+--- a/packages/bun-usockets/src/socket.c
++++ b/packages/bun-usockets/src/socket.c
+@@ -99,7 +99,9 @@ unsigned char us_connecting_socket_kind(struct us_connecting_socket_t *c) {
+ 
+ __attribute__((always_inline)) void us_socket_timeout(struct us_socket_t *s, unsigned int seconds) {
+     if (seconds) {
+-        s->timeout = ((unsigned int)s->group->timestamp + ((seconds + 3) >> 2)) % 240;
++        const unsigned int sweeps = ((seconds + 3) >> 2) % 240;
++        s->timeout = ((unsigned int)s->group->timestamp + sweeps) % 240;
++        us_internal_loop_arm_sweep_in(s->group->loop, sweeps ? sweeps : 240);
+     } else {
+         s->timeout = 255;
+     }
+@@ -115,7 +117,9 @@ void us_connecting_socket_timeout(struct us_connecting_socket_t *c, unsigned int
+ 
+ __attribute__((always_inline)) void us_socket_long_timeout(struct us_socket_t *s, unsigned int minutes) {
+     if (minutes) {
+-        s->long_timeout = ((unsigned int)s->group->long_timestamp + minutes) % 240;
++        const unsigned int periods = minutes % 240;
++        s->long_timeout = ((unsigned int)s->group->long_timestamp + periods) % 240;
++        us_internal_loop_arm_sweep_in(s->group->loop, (periods ? periods : 240) * 15 - s->group->global_tick % 15);
+     } else {
+         s->long_timeout = 255;
+     }
+diff --git a/src/uws_sys/InternalLoopData.rs b/src/uws_sys/InternalLoopData.rs
+index 80cf50a7..5c25fc71 100644
+--- a/src/uws_sys/InternalLoopData.rs
++++ b/src/uws_sys/InternalLoopData.rs
+@@ -64,6 +64,10 @@ pub struct InternalLoopData {
+     // Higher tier (`bun_runtime`) casts this back when reading.
+     pub jsc_vm: *const c_void,
+     pub tick_depth: c_int,
++    /// Counts the socket-timeout sweeps, including the ones an idle poll slept through. Only C (loop.c) reads it.
++    pub(crate) sweep_tick: u32,
++    /// The first sweep at which a socket can time out; the poll sleeps through the ones before it. Only C reads it.
++    pub(crate) sweep_due_tick: u32,
+ }
+ 
+ impl InternalLoopData {
+-- 
+2.54.0 (Apple Git-157)
+
+From 11260340d1c7b45a7c4f07e3500566e1bfb9d9da Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:36:28 +0530
+Subject: [PATCH] spawn (macOS): process.umask() and the start of a ready
+ pi-spawn take one lock
+
+Reading the umask sets it to 0 for a moment; a pi-spawn started ahead then would pass that umask to its program. process.umask() now reads and sets it under the lock a pi-spawn is started with, and a change and its generation move together.
+---
+ src/jsc/bindings/BunProcess.cpp | 13 +++++++++---
+ src/spawn_sys/ready_spawn.rs    | 35 ++++++++++++++++++++++++++++++---
+ 2 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index 88c49487..50f11b3f 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -818,15 +818,21 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(Process_functionDlopen, __attribute__((
+ }
+ 
+ #if OS(DARWIN)
+-extern "C" void Bun__spawnUmaskChanged();
++// (spawn_sys/ready_spawn.rs: under the lock pi-spawns are started with, so none starts while the umask is 0 for a moment.)
++extern "C" uint32_t Bun__spawnUmaskGet();
++extern "C" uint32_t Bun__spawnUmaskSet(uint32_t);
+ #endif
+ 
+ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject, CallFrame* callFrame))
+ {
+     if (callFrame->argumentCount() == 0 || callFrame->argument(0).isUndefined()) {
++#if OS(DARWIN)
++        return JSValue::encode(jsNumber(Bun__spawnUmaskGet()));
++#else
+         mode_t currentMask = umask(0);
+         umask(currentMask);
+         return JSValue::encode(jsNumber(currentMask));
++#endif
+     }
+ 
+     auto& vm = JSC::getVM(globalObject);
+@@ -849,9 +855,10 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject,
+ 
+ #if OS(DARWIN)
+     // pi-spawns started ahead of a program (spawn_sys/ready_spawn.rs) have the umask they were started with.
+-    Bun__spawnUmaskChanged();
+-#endif
++    return JSC::JSValue::encode(JSC::jsNumber(Bun__spawnUmaskSet(newUmask)));
++#else
+     return JSC::JSValue::encode(JSC::jsNumber(umask(newUmask)));
++#endif
+ }
+ 
+ extern "C" uint64_t Bun__readOriginTimer(void*);
+diff --git a/src/spawn_sys/ready_spawn.rs b/src/spawn_sys/ready_spawn.rs
+index 9378a079..de6503db 100644
+--- a/src/spawn_sys/ready_spawn.rs
++++ b/src/spawn_sys/ready_spawn.rs
+@@ -52,10 +52,35 @@ struct Params {
+ 
+ /// Bumped by `process.umask(mask)`: a pi-spawn started before has the old umask, which is what its program would get.
+ static UMASK_GENERATION: AtomicU32 = AtomicU32::new(0);
++/// Held while the process umask is read or changed (`process.umask()`), and while a pi-spawn is started: reading it sets
++/// it to 0 for a moment, and a pi-spawn started then would give its program umask 0. It also keeps a change and its
++/// generation together, so a pi-spawn never has one umask and the other's generation.
++static UMASK_LOCK: Mutex<()> = Mutex::new(());
+ 
++fn umask_lock() -> std::sync::MutexGuard<'static, ()> {
++    UMASK_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// `process.umask()`: the umask, read without a pi-spawn starting while it is 0.
++#[unsafe(no_mangle)]
++pub(super) extern "C" fn Bun__spawnUmaskGet() -> u32 {
++    let _held = umask_lock();
++    // SAFETY: umask only sets the process's file creation mask; the lock keeps pi-spawn starts out of the moment it is 0.
++    unsafe {
++        let mask = system::umask(0);
++        system::umask(mask);
++        u32::from(mask)
++    }
++}
++
++/// `process.umask(mask)`: sets it and returns the one before; pi-spawns started before have the old one and are not used.
+ #[unsafe(no_mangle)]
+-pub(super) extern "C" fn Bun__spawnUmaskChanged() {
++pub(super) extern "C" fn Bun__spawnUmaskSet(mask: u32) -> u32 {
++    let _held = umask_lock();
++    // SAFETY: as above.
++    let old = unsafe { system::umask(mask as system::mode_t) };
+     UMASK_GENERATION.fetch_add(1, Ordering::Relaxed);
++    u32::from(old)
+ }
+ 
+ struct Ready {
+@@ -233,8 +258,12 @@ fn keep_ready() {
+             pool.starting += 1;
+             (pool.helper, pool.proxy)
+         };
+-        let generation = UMASK_GENERATION.load(Ordering::Relaxed);
+-        let started = start_ready(helper, proxy);
++        // (The pi-spawn takes the umask in effect as it starts: not one `process.umask()` set to 0 for a moment, and with
++        // the generation of that umask.)
++        let (generation, started) = {
++            let _held = umask_lock();
++            (UMASK_GENERATION.load(Ordering::Relaxed), start_ready(helper, proxy))
++        };
+         let mut pool = lock();
+         pool.starting -= 1;
+         match started {
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:50:33 +0530
+Subject: [PATCH] build (Windows): profile-guided optimization of the C++, as
+ on Linux and macOS
+
+clang-cl takes -fprofile-generate/-fprofile-use as they are; an instrumented
+runtime writes its counts at exit, which ExitProcess would otherwise skip.
+---
+ scripts/build/deps/webkit.ts    |  5 +++--
+ scripts/build/flags.ts          | 12 ++++++++++--
+ scripts/build/rust.ts           |  2 +-
+ src/jsc/bindings/c-bindings.cpp |  8 ++++++++
+ 4 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/scripts/build/deps/webkit.ts b/scripts/build/deps/webkit.ts
+index 4171ecfe..6dd228af 100644
+--- a/scripts/build/deps/webkit.ts
++++ b/scripts/build/deps/webkit.ts
+@@ -283,10 +283,11 @@ export const webkit: Dependency = {
+     if (cfg.lto) optFlags.push("-flto=thin");
+     // Control Flow Guard, as bun's own C++ (flags.ts).
+     if (cfg.windows) optFlags.push("/guard:cf");
+-    if (cfg.pgoGenerate) optFlags.push(`-fprofile-generate=${cfg.pgoGenerate}`);
++    // (Forward slashes: WebKit's cmake reads its flags as cmake strings, where a Windows path's backslashes are escapes.)
++    if (cfg.pgoGenerate) optFlags.push(`-fprofile-generate=${cfg.pgoGenerate.replaceAll("\\", "/")}`);
+     if (cfg.pgoUse) {
+       optFlags.push(
+-        `-fprofile-use=${cfg.pgoUse}`,
++        `-fprofile-use=${cfg.pgoUse.replaceAll("\\", "/")}`,
+         "-Wno-profile-instr-out-of-date",
+         "-Wno-profile-instr-unprofiled",
+         "-Wno-backend-plugin",
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+index f1213fd1..cc94795f 100644
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -597,8 +597,10 @@ export const globalFlags: Flag[] = [
+ 
+   // ─── PGO (compile-side) ───
+   {
++    // Windows too: clang-cl takes these as they are, and an instrumented object names the profile runtime
++    // (clang_rt.profile) for lld-link itself.
+     flag: c => `-fprofile-generate=${c.pgoGenerate}`,
+-    when: c => c.unix && !!c.pgoGenerate,
++    when: c => (c.unix || c.windows) && !!c.pgoGenerate,
+     desc: "IR PGO: instrument for profile generation",
+   },
+   {
+@@ -608,7 +610,7 @@ export const globalFlags: Flag[] = [
+       "-Wno-profile-instr-unprofiled",
+       "-Wno-backend-plugin",
+     ],
+-    when: c => c.unix && !!c.pgoUse,
++    when: c => (c.unix || c.windows) && !!c.pgoUse,
+     desc: "IR PGO: optimize with profile data",
+   },
+ 
+@@ -850,6 +852,12 @@ export const defines: Flag[] = [
+     when: c => c.windows,
+     desc: "Standard Windows defines + disable CRT security warnings",
+   },
++  {
++    // Windows ends with ExitProcess(), which skips the handler that writes the counts: the exit writes them (c-bindings.cpp).
++    flag: "BUN_PGO_GENERATE=1",
++    when: c => c.windows && !!c.pgoGenerate,
++    desc: "IR PGO: write the profile at exit (Windows)",
++  },
+   {
+     flag: "U_STATIC_IMPLEMENTATION",
+     when: c => c.windows,
+diff --git a/scripts/build/rust.ts b/scripts/build/rust.ts
+index 7137df78..bb1bb510 100644
+--- a/scripts/build/rust.ts
++++ b/scripts/build/rust.ts
+@@ -455,7 +455,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
+   // those functions, it does not fail. Driven end-to-end by
+   // scripts/build-pgo.ts. RUSTFLAGS only reach target crates (with `--target`), so
+   // host build scripts / proc-macros stay un-instrumented, which is what we
+-  // want. Not on Windows (the C++ PGO flags are `c.unix`-gated; keep parity).
++  // want. Not on Windows, where only the C++ is instrumented (its objects already bring clang_rt.profile).
+   if (!cfg.windows && cfg.pgoGenerate) {
+     rustflags.push(`-Cprofile-generate=${cfg.pgoGenerate}`);
+   }
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+index acdd2f0e..366ce5c7 100644
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -682,6 +682,10 @@ extern "C" void Bun__setCTRLHandler(BOOL add)
+     SetConsoleCtrlHandler(Ctrlhandler, add);
+ }
+ 
++#if defined(BUN_PGO_GENERATE)
++extern "C" int __llvm_profile_write_file(void);
++#endif
++
+ // Held, never released, across ExitProcess: a WTF suspender it kills between
+ // SuspendThread and ResumeThread of this thread would leave it suspended forever.
+ extern "C" void Bun__lockThreadSuspensionForExit()
+@@ -699,6 +703,10 @@ extern "C" void Bun__lockThreadSuspensionForExit()
+     }
+     alignas(WTF::ThreadSuspendLocker) static unsigned char storage[sizeof(WTF::ThreadSuspendLocker)];
+     new (storage) WTF::ThreadSuspendLocker();
++#if defined(BUN_PGO_GENERATE)
++    // An instrumented runtime (IR PGO): ExitProcess skips the atexit handler that writes the counts.
++    __llvm_profile_write_file();
++#endif
+ }
+ #endif
+ 
+-- 
+2.54.0 (Apple Git-157)
+

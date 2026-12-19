@@ -2,8 +2,9 @@
 // The program is deterministic: it prints the same thing on every correct engine. It aims at what the AOT compiler
 // specializes: loops (fast and generic copies, guards and their exits), module and closure variables, methods shared by
 // several classes, arithmetic on ints/doubles/-0/NaN, try/catch/finally, typed arrays, arrays, dictionaries, generators,
-// array callbacks, strings read by index (8-bit, 16-bit, slices, ropes; in bounds and past the end) and template literals; and
-// changes the program makes between calls that must send the compiled code to its generic path.
+// array callbacks, strings read by index (8-bit, 16-bit, slices, ropes; in bounds and past the end), template literals and
+// JSON (objects of one shape or several, replacers, revivers, toJSON, 8-bit and 16-bit text); and changes the program makes
+// between calls that must send the compiled code to its generic path.
 const seed = Number(process.argv[2] ?? 1);
 let s = seed >>> 0 || 1;
 const rnd = () => ((s = (Math.imul(s ^ (s >>> 15), 2246822507) + 0x9e3779b9) >>> 0), (s >>> 0) / 4294967296);
@@ -140,7 +141,7 @@ function expr(ctx, d = 0) {
 
 function stmt(ctx, d = 0) {
 	const e = () => expr(ctx);
-	const r = d > 1 ? int(9) : int(17);
+	const r = d > 1 ? int(9) : int(20);
 	switch (r) {
 		case 0: case 1: return `acc = (acc + ${e()}) | 0;`;
 		case 2: return `acc += ${e()};`;
@@ -157,8 +158,23 @@ function stmt(ctx, d = 0) {
 		case 13: return `acc += ${pick(ARRS)}.${pick(["reduce((s, x) => s + (x | 0), 0)", "map((x) => x * 2).length", "filter((x) => x > 2).length", "indexOf(3)", "some((x) => x === i)"])};`;
 		case 14: return `if (i > ${pick(["100", "500", "2000"])} && ${e()}) break;`;
 		case 15: { const m = int(nMix); return `acc = (acc + mix${m}[i % mix${m}.length].${pick(METHODS)}(i, ${e()})) | 0;`; }
+		case 17: return `acc = (acc + JSON.stringify(${jsonValue(ctx)}${pick(["", "", ", null, 1", ", (k, v) => typeof v === \"number\" ? v | 0 : v", ', ["a", "s", "n"]'])}).length) | 0;`;
+		case 18: return `{ const t = JSON.stringify(${jsonValue(ctx)}); const o = JSON.parse(t${pick(["", "", ", (k, v) => k === \"n\" ? undefined : v", ", function (k, v) { return Array.isArray(v) ? v.length : v; }"])}); acc = (acc + show(o).length + t.length) | 0; }`;
+		case 19: return `{ const rows = []; for (let j = 0; j < ${pick(["3", "8", "b & 7"])}; j++) rows.push(${pick(["{ a: j, s: \"r\" + j, n: null }", "j % 3 ? { a: j, s: str1 } : { s: str2, a: j }", "{ a: j, toJSON() { return [this.a, i]; } }", "j === 2 ? Object.assign(Object.create({ p: 1 }), { a: j }) : { a: j, s: str0 }"])}); const t = JSON.stringify(rows); acc = (acc + t.length + JSON.parse(t).length) | 0; }`;
 		default: return `acc = (acc + (${e()} % ${pick(["3", "7", "-4", "0", "2.5", "a", "b"])})) | 0;`;
 	}
+}
+// A value for JSON: objects of one shape or a few, arrays, 8-bit and 16-bit strings (with lone surrogates), numbers that JSON
+// writes as null.
+function jsonValue(ctx) {
+	const e = () => expr(ctx, 2);
+	return pick([
+		`{ a: ${e()}, s: String(${e()}), n: ${e()} }`,
+		`[${e()}, ${e()}, { a: ${e()} }]`,
+		`{ s: ${pick(STRS)}, u: "\\ud800" + ${pick(STRS)}.slice(0, i % 7) + "\\udc00x", e: "\\u2028\\"\\\\" }`,
+		`{ a: ${e()}, d: dict, l: arr${int(4)} }`,
+		`${pick(["NaN", "-0", "1e21", "Infinity", "undefined", "null", "'s'"])}`,
+	]);
 }
 function stmts(ctx, d) {
 	const n = 1 + int(d ? 2 : 4);

@@ -232,13 +232,20 @@ made for another `pi-bin` (its first line is `pi-bin`'s size) changes nothing, a
 
 **The programs Pi starts.** Before the launcher starts `pi-bin`, it forks a helper that is not `pi-bin`'s descendant
 ([`scripts/lib/darwin-spawn.h`](../scripts/lib/darwin-spawn.h)), so that the programs Pi runs start with the system's own
-process setup rather than `pi-bin`'s. Where Bun would `posix_spawn` a program, it starts `pi-spawn` instead (`spawn_through_proxy`
-in Bun's `posix_spawn.rs`), which hands the helper what it was given: its files (`SCM_RIGHTS`), directory, environment, signal
-mask and ignored signals, limits, umask, and process group or session. A worker forked by the helper starts the program;
-`child.pid` is the program's pid and `kill()` signals it; `pi-spawn` waits for word that the program has exited and exits the same
-way, so `pi-bin` waits for it as it would for the program. If `pi-spawn` is killed, the worker kills the program. Without the
-helper, `pi-spawn` runs the program in its own place. Not covered: programs started on a pseudo-terminal or as another user, which
-Bun starts with `fork`. It costs 0.3 ms at each start and about 1.4 ms per program.
+process setup rather than `pi-bin`'s. The helper starts each program itself with `posix_spawn`, with what `pi-bin` would have
+given it: its files (`SCM_RIGHTS`), directory, environment, signal mask and ignored signals, limits, umask, and process group
+or session, and it watches every program it started from one kqueue. `pi-bin` waits for a `pi-spawn` that stands in for the
+program: `child.pid` is the program's pid and `kill()` signals it; `pi-spawn` learns from the helper that the program has
+exited and exits the same way, so `pi-bin` waits for it as it would for the program. If `pi-spawn` is killed, the helper kills
+the program. Where Bun would `posix_spawn` a program (`spawn_through_proxy` in Bun's `posix_spawn.rs`), it uses a `pi-spawn`
+started ahead (`ready_spawn.rs`): `pi-spawn --ready` registers with the helper and waits, and `pi-bin` sends the request to the
+helper directly, so a start waits for the helper's `posix_spawn` only, not for `pi-spawn`'s own start. After a second program
+has been started, one is kept ready, and one more each time a program in a burst finds none (up to eight); those beyond one are
+let go 2 s after the last start. When none is ready, `pi-bin` starts
+`pi-spawn` with the program's files and the rest, which hands them to the helper itself; without the helper, `pi-spawn` runs the
+program in its own place. Not covered: programs started on a pseudo-terminal or as another user, which Bun starts with `fork`.
+The helper costs 0.3 ms at each start; a program started through a ready `pi-spawn` holds `pi-bin`'s thread about 1 ms,
+against 3 to 6 ms when `pi-spawn` is started for it.
 
 **Fixed regions.** The static region (36 GB of address space at 0x200000000000) and the structures' 4 GB are free in every
 macOS process. macOS has no `RLIMIT_AS`, so the fallbacks for an address-space limit are not needed there.
