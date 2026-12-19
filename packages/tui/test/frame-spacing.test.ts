@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { type Component, setRenderClockForTest } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -314,6 +315,37 @@ describe("frame spacing", () => {
 		component.starts = [];
 		await advance(200, () => tui.requestRender());
 		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 33);
+		tui.stop();
+	});
+
+	// Unfocused (fullscreen) streams draw at the unfocused rate; a key proves the terminal has focus again, so a focus-in
+	// report the terminal dropped does not keep frames there.
+	it("with the cap, leaves the unfocused rate on a key even without a focus-in report", async () => {
+		const terminal = new VirtualTerminal(40, 10);
+		const tui = new TuiAltScreen(terminal);
+		const component = new Timed(2);
+		tui.addChild(component);
+		tui.setFocus(component);
+		tui.capStreamedFrames();
+		tui.start();
+		await advance(50);
+		terminal.sendInput("\x1b[O");
+		await advance(700);
+		component.starts = [];
+		await advance(400, () => tui.requestRender());
+		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 100);
+		// A mouse report does not end it: the terminal can send those unfocused.
+		terminal.sendInput("\x1b[<35;5;5M");
+		await advance(700);
+		component.starts = [];
+		await advance(400, () => tui.requestRender());
+		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 100);
+		terminal.sendInput("k");
+		await ticks();
+		component.starts = [];
+		await advance(300, () => tui.requestRender());
+		assert.ok(component.starts.length >= 5, `${component.starts.length} frames`);
+		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 16);
 		tui.stop();
 	});
 

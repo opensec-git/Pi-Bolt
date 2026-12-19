@@ -2017,6 +2017,8 @@ export abstract class TuiBase extends Container implements TUI {
 	start(): void {
 		this.stopped = false;
 		this.nextFrameUnspaced = true;
+		// (Whether the terminal has focus is not known again until it reports it.)
+		this.terminalUnfocused = false;
 		process.off("exit", this.exitRestoreHandler);
 		process.on("exit", this.exitRestoreHandler);
 		if (isTtiTraceEnabled()) {
