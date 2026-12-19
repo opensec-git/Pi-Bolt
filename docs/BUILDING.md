@@ -218,20 +218,31 @@ scripts/train-runtime-hints.sh [--pi BUILD]   # traces sessions of out/pi-bolt (
 
 ### The runtime's profile
 
-On Linux x86-64 and macOS `build-runtime.sh` optimizes the runtime by a recorded profile of what Pi runs (LLVM's profile-guided
-optimization): [`profiles/runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) and
-[`profiles/runtime-darwin-arm64.profdata.xz`](../profiles/runtime-darwin-arm64.profdata.xz) hold how often each branch and call of the
-runtime's code ran in the release suite's workloads (`bench/release-suite.sh`: tool calls, search, a long session, turns, a long
-answer, startup and subagents, against the local fake model). The compiler inlines and lays out the code by it, and the hot and
-cold code go to separate parts of the executable. `--pgo off` builds without it. The profile is part of the runtime stamp, and
-it is recorded again when the engine has changed: code that changed since it was recorded is built as without a profile.
+`build-runtime.sh` optimizes the runtime by a recorded profile of what Pi runs (LLVM's profile-guided optimization), when the
+platform has one: `profiles/runtime-<platform>.profdata.xz` holds how often each branch and call of the runtime's code ran in the
+release suite's workloads (`bench/release-suite.sh`: tool calls, search, a long session, turns, a long answer, startup and
+subagents, against the local fake model). The compiler inlines and lays out the code by it, and the hot and cold code go to
+separate parts of the executable. `--pgo off` builds without it.
+
+| Runtime | Profile | Recorded |
+|---|---|---|
+| Linux x86-64 | [`runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) | on a Linux x86-64 machine, or the `runtime-profile` workflow |
+| Linux x86-64, musl | Linux x86-64's (the same engine on the same processor), or `runtime-linux-x64-musl.profdata.xz` when there is one (`build-runtime-musl.sh`) | — |
+| Linux ARM64 | `runtime-linux-arm64.profdata.xz`; without it the runtime is built without a profile | the `runtime-profile` workflow (GitHub's ARM64 runner) |
+| macOS | [`runtime-darwin-arm64.profdata.xz`](../profiles/runtime-darwin-arm64.profdata.xz) | on a Mac, or the `runtime-profile` workflow |
+| Windows | none: Bun's build takes no profile on Windows | — |
+
+The profiles are part of the runtime stamp. They are recorded again when the engine has changed (the patches or `sources.json`):
+code that changed since a profile was recorded is built as without one.
 
 ```bash
 scripts/train-runtime-pgo.sh [--extension DIR]   # an instrumented runtime, Pi built with it, the workloads -> profiles/runtime-<platform>.profdata.xz
 ```
 
 `--extension` names an `opensec-pi-subagents` folder for the subagents workload. Recording takes about 15 minutes on a 32-core
-machine, besides the instrumented runtime's build.
+machine, besides the instrumented runtime's build. The `runtime-profile` workflow records them on GitHub's runners: a push to a
+branch `runtime-profile/<platform>` (`linux-x64`, `linux-arm64`, `darwin-arm64`), or `runtime-profile/<name>` for all three,
+uploads each profile, with the suite's summary, as an artifact, to be committed.
 
 ## Packaging a release
 
