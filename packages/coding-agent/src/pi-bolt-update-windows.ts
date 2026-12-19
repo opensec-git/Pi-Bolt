@@ -30,7 +30,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { PIBOLT_RELEASE_KEY } from "./pi-bolt.ts";
+import { PIBOLT_RELEASE_KEY, piBoltReleaseTag } from "./pi-bolt.ts";
 import { downloadWithRetry } from "./pi-bolt-download.ts";
 import { chalk } from "./utils/lazy-packages.ts";
 
@@ -266,7 +266,7 @@ export async function download(
 
 /** Where release `version`'s files are downloaded from. */
 export function releaseDownloadBase(version: string): string {
-	return `${REPO}/releases/download/bolt-v${version}`;
+	return `${REPO}/releases/download/${piBoltReleaseTag(version)}`;
 }
 
 /**

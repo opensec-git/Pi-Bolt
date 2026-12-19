@@ -79,7 +79,7 @@ const subagents: InlineExtension = {
 	replaceable: true,
 	// (Pi's modules loaded lazily when the extension or its core accesses them, not at executable start.)
 	factory: (pi) => {
-		provideHostModules("opensec-pi-subagents@0.20.9", {
+		provideHostModules("opensec-pi-subagents@0.21.0", {
 			"@earendil-works/pi-coding-agent": () => require("@earendil-works/pi-coding-agent"),
 			"@earendil-works/pi-tui": () => require("@earendil-works/pi-tui"),
 			typebox: () => require("typebox"),

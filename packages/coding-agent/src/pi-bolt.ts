@@ -102,7 +102,7 @@ export const PIBOLT_RELEASE_KEY = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAoLboJqtKaoISPqffk03vHZr+1sRBG3uIRIWeKOew+aY=
 -----END PUBLIC KEY-----
 `;
-/** Redirects to the latest release's page (.../releases/tag/bolt-v1.0.2); not counted against GitHub's API limit. */
+/** Redirects to the latest release's page (.../releases/tag/pi-bolt-v1.5.1); not counted against GitHub's API limit. */
 export const PIBOLT_LATEST_RELEASE_URL = `${PIBOLT_RELEASES_URL}/latest`;
 /** The releases, pre-releases among them, as an Atom feed; not counted against GitHub's API limit either. */
 export const PIBOLT_RELEASES_FEED = `${PIBOLT_RELEASES_URL}.atom`;
@@ -150,10 +150,22 @@ export function parsePiBoltBuild(build: string | undefined): PiBoltBuild | undef
 	return { version, variant, jit: jit === "jit-on", ...(runtimeStamp ? { runtimeStamp } : {}) };
 }
 
-/** "0.3.1" from the release tag "bolt-v0.3.1"; undefined for anything else. */
+/** The first release tagged pi-bolt-vX.Y.Z; the releases before it are tagged bolt-vX.Y.Z. */
+export const PIBOLT_TAG_RENAMED_AT = "1.5.1";
+
+/** The release tag of Pi-Bolt `version`: "pi-bolt-v1.5.1" from 1.5.1 on, "bolt-v1.5.0" before. */
+export function piBoltReleaseTag(version: string): string {
+	const parts = (text: string) => text.split(".").map((part) => Number.parseInt(part, 10) || 0);
+	const [a, b] = [parts(version), parts(PIBOLT_TAG_RENAMED_AT)];
+	let order = 0;
+	for (let i = 0; i < 3 && order === 0; i++) order = (a[i] ?? 0) - (b[i] ?? 0);
+	return `${order >= 0 ? "pi-bolt-v" : "bolt-v"}${version}`;
+}
+
+/** "1.5.1" from the release tag "pi-bolt-v1.5.1", "1.5.0" from "bolt-v1.5.0"; undefined for anything else. */
 export function piBoltVersionOfTag(tag: unknown): string | undefined {
 	if (typeof tag !== "string") return undefined;
-	const match = /^bolt-v(\d+\.\d+\.\d+)$/.exec(tag.trim());
+	const match = /^(?:pi-)?bolt-v(\d+\.\d+\.\d+)$/.exec(tag.trim());
 	return match ? match[1] : undefined;
 }
 
@@ -388,7 +400,7 @@ export function piBoltUpdateEnvironment(version: string): NodeJS.ProcessEnv {
 		PIBOLT_NO_START: "1",
 		PIBOLT_NO_PATH: "1",
 		PIBOLT_VARIANT: PIBOLT?.variant ?? "x64",
-		PIBOLT_VERSION: `bolt-v${version}`,
+		PIBOLT_VERSION: piBoltReleaseTag(version),
 		PIBOLT_INSTALL: piBoltInstallDir() ?? process.env.PIBOLT_INSTALL ?? join(homedir(), ".pi-bolt"),
 	};
 }

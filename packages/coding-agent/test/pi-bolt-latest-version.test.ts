@@ -96,8 +96,28 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+describe("release tags", () => {
+	it("are bolt-vX.Y.Z up to 1.5.0 and pi-bolt-vX.Y.Z from 1.5.1", async () => {
+		const { piBoltReleaseTag, piBoltVersionOfTag } = await vi.importActual<typeof PiBolt>("../src/pi-bolt.ts");
+		expect(piBoltReleaseTag("0.9.9")).toBe("bolt-v0.9.9");
+		expect(piBoltReleaseTag("1.4.9")).toBe("bolt-v1.4.9");
+		expect(piBoltReleaseTag("1.5.0")).toBe("bolt-v1.5.0");
+		expect(piBoltReleaseTag("1.5.1")).toBe("pi-bolt-v1.5.1");
+		expect(piBoltReleaseTag("1.5.10")).toBe("pi-bolt-v1.5.10");
+		expect(piBoltReleaseTag("1.10.0")).toBe("pi-bolt-v1.10.0");
+		expect(piBoltReleaseTag("2.0.0")).toBe("pi-bolt-v2.0.0");
+		expect(piBoltVersionOfTag("bolt-v1.5.0")).toBe("1.5.0");
+		expect(piBoltVersionOfTag("pi-bolt-v1.5.1")).toBe("1.5.1");
+		expect(piBoltVersionOfTag("xpi-bolt-v1.5.1")).toBeUndefined();
+		expect(piBoltVersionOfTag("v1.5.1")).toBeUndefined();
+	});
+});
+
 describe("the latest Pi-Bolt release", () => {
 	it("is read from a release page's address", () => {
+		expect(piBoltVersionOfReleaseUrl("https://github.com/opensec-git/Pi-Bolt/releases/tag/pi-bolt-v1.5.1")).toBe(
+			"1.5.1",
+		);
 		expect(piBoltVersionOfReleaseUrl("https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v1.0.3")).toBe(
 			"1.0.3",
 		);
@@ -139,6 +159,7 @@ describe("the latest Pi-Bolt release", () => {
 		vi.stubEnv("PIBOLT_CHANNEL", "beta");
 		// (A link in a release's notes, escaped in the feed, is not a release.)
 		expect(newestPiBoltVersionInFeed(feed(["bolt-v1.0.2", "v1.4.0", "bolt-v1.0.10", "bolt-v1.0.9"]))).toBe("1.0.10");
+		expect(newestPiBoltVersionInFeed(feed(["pi-bolt-v1.5.1", "bolt-v1.5.0", "bolt-v1.4.9"]))).toBe("1.5.1");
 		const fetchMock = serve({
 			[API_RELEASES]: rateLimited,
 			[FEED]: () => new Response(feed(["bolt-v1.0.3", "bolt-v1.0.2"])),
