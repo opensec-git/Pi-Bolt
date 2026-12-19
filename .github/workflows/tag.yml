@@ -1,10 +1,10 @@
 name: tag
 
-# With the repository variable AUTO_RELEASE set to true: when ci passes on a push to pi-bolt whose VERSION has no
-# bolt-vX.Y.Z tag yet (a version bump, as scripts/bump-version.sh makes for a new Pi), tags that commit and runs the release
-# workflow, which hands its draft to publish (docs/RELEASING.md). Only pi-bolt's latest commit is tagged: a later push gets a
-# run of its own. (A push that changes only what ci ignores starts no ci run, so the commit before it is tagged then.) Nothing
-# is checked out here; the commit is read through the API.
+# With the repository variable AUTO_RELEASE set to true: when ci passes on a push to pi-bolt whose VERSION has no release
+# tag yet (pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before; a version bump, as scripts/bump-version.sh makes for a new Pi),
+# tags that commit and runs the release workflow, which hands its draft to publish (docs/RELEASING.md). Only pi-bolt's latest
+# commit is tagged: a later push gets a run of its own. (A push that changes only what ci ignores starts no ci run, so the
+# commit before it is tagged then.) Nothing is checked out here; the commit is read through the API.
 on:
   workflow_run:
     workflows: [ci]
@@ -48,7 +48,8 @@ jobs:
           fi
           version=$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$SHA" --jq .content | base64 -d | tr -d '[:space:]')
           printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected VERSION: $version"; exit 1; }
-          tag="bolt-v$version"
+          tag="pi-bolt-v$version"
+          [ "$(printf '%s\n1.5.1\n' "$version" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ] || tag="bolt-v$version"
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then echo "$tag exists"; exit 0; fi
           gh api "repos/$GITHUB_REPOSITORY/contents/docs/releases/$version.md?ref=$SHA" >/dev/null 2>&1 ||
             { echo "::warning::VERSION is $version but docs/releases/$version.md is missing: not tagged"; exit 0; }

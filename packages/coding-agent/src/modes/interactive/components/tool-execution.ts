@@ -51,19 +51,31 @@ const STREAMING_ARGS_FRAME_MS = 16;
  * The characters of the strings in `args`, at any depth (`.length` reads no characters). Counting stops once it reaches
  * what defers the longest, and after a few thousand values: an argument that large is drawn as rarely as it gets anyway.
  */
-function argumentTextLength(args: unknown): number {
+const ARGUMENT_VALUES_COUNTED = 4096;
+export function argumentTextLength(args: unknown): number {
 	const enough = STREAMING_ARGS_MAX_DELAY_MS * streamingArgsRedraw.charsPerMs;
 	let length = 0;
 	let visits = 0;
+	let truncated = false;
 	const stack: unknown[] = [args];
-	while (stack.length > 0 && length < enough && visits++ < 4096) {
+	while (stack.length > 0 && length < enough && visits++ < ARGUMENT_VALUES_COUNTED) {
 		const value = stack.pop();
 		if (typeof value === "string") length += value.length;
 		else if (typeof value === "object" && value !== null) {
-			for (const inner of Object.values(value)) stack.push(inner);
+			// (Values pushed count too: one wide array, or an object reached again and again, stays within the bound.)
+			for (const inner of Object.values(value)) {
+				if (visits + stack.length >= ARGUMENT_VALUES_COUNTED) {
+					truncated = true;
+					break;
+				}
+				stack.push(inner);
+			}
 		}
 	}
-	return length;
+	// (Arguments with more values than are looked at are taken as long as what defers the longest, not as the part
+	// counted: a wide array of long strings is long.)
+	if (stack.length > 0 && length < enough) truncated = true;
+	return truncated ? Math.max(length, enough) : length;
 }
 
 export interface ToolExecutionOptions {
@@ -517,7 +529,8 @@ export class ToolExecutionComponent extends Container {
 			STREAMING_ARGS_MAX_DELAY_MS,
 			argumentTextLength(this.args) / streamingArgsRedraw.charsPerMs,
 		);
-		if (delay <= STREAMING_ARGS_FRAME_MS) return false;
+		// (Also when charsPerMs is not a positive number: the delay is then no number of milliseconds.)
+		if (!(delay > STREAMING_ARGS_FRAME_MS)) return false;
 		const wait = this.argsDrawnAt + delay - performance.now();
 		if (wait <= 0) return false;
 		if (this.argsTimer === undefined) {

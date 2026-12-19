@@ -49,7 +49,8 @@ jobs:
             --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern RUNTIME_STAMP
           # The release's stamp counts only as its signed checksums give it, as in the release workflow.
           openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in .work/latest/SHA256SUMS -sigfile .work/latest/SHA256SUMS.sig
-          [ "$(head -n 1 .work/latest/SHA256SUMS)" = "# pi-bolt ${latest#bolt-v}" ] || { echo "the checksums are not $latest's"; exit 1; }
+          latest_version=${latest#pi-bolt-v}
+          [ "$(head -n 1 .work/latest/SHA256SUMS)" = "# pi-bolt ${latest_version#bolt-v}" ] || { echo "the checksums are not $latest's"; exit 1; }
           (cd .work/latest && grep ' RUNTIME_STAMP$' SHA256SUMS | sha256sum -c --strict --quiet -)
           released=$(cat .work/latest/RUNTIME_STAMP)
           if [ "$released" = "$stamp" ]; then
@@ -59,7 +60,9 @@ jobs:
           fi
           # The engine changed: the Windows runtime the runtime workflow attached to this version's draft, accepted as the
           # release workflow accepts it (attested by runtime.yml run from pi-bolt).
-          tag="bolt-v$(cat VERSION)"
+          version=$(cat VERSION)
+          tag="pi-bolt-v$version"
+          [ "$(printf '%s\n1.5.1\n' "$version" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ] || tag="bolt-v$version"
           mkdir -p .work/draft
           if [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" != true ] ||
              ! gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir .work/draft --pattern pi-bolt-runtime-win32-x64.zip; then
@@ -135,7 +138,7 @@ jobs:
             & $openssl pkeyutl -verify -pubin -inkey keys\release.pub -rawin -in .work\rt\SHA256SUMS -sigfile .work\rt\SHA256SUMS.sig
             if ($LASTEXITCODE -ne 0) { Write-Host 'the runtime release''s signature does not verify'; exit 1 }
             $lines = Get-Content -LiteralPath .work\rt\SHA256SUMS
-            if ($lines[0] -ne "# pi-bolt $($env:RUNTIME_FROM -replace '^bolt-v', '')") { Write-Host "the checksums are not $env:RUNTIME_FROM's"; exit 1 }
+            if ($lines[0] -ne "# pi-bolt $($env:RUNTIME_FROM -replace '^(pi-)?bolt-v', '')") { Write-Host "the checksums are not $env:RUNTIME_FROM's"; exit 1 }
             $sum = (Get-FileHash .work\rt\pi-bolt-runtime-win32-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($lines -notcontains "$sum  pi-bolt-runtime-win32-x64.zip") { Write-Host 'the runtime is not the one its release lists'; exit 1 }
           }

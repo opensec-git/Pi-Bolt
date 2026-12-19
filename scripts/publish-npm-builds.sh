@@ -92,7 +92,7 @@ EOF
 	cat >"$dir/README.md" <<EOF
 # $pkg
 
-\`$file\` of the [Pi-Bolt $VERSION release](https://github.com/opensec-git/Pi-Bolt/releases/tag/bolt-v$VERSION), the same
+\`$file\` of the [Pi-Bolt $VERSION release](https://github.com/opensec-git/Pi-Bolt/releases/tag/$(release_tag "$VERSION")), the same
 bytes, for Pi-Bolt's installer to download from the npm registry. Nothing to install from here: use
 
 $(if [ "$os" = win32 ]; then printf '```powershell\npowershell -c "irm https://pi-bolt.opensec.in/install.ps1 | iex"\n```'; else printf '```bash\ncurl -fsSL https://pi-bolt.opensec.in/install.sh | sh\n```'; fi)
