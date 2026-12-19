@@ -154,7 +154,8 @@ main() {
 	if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then
 		case "$VARIANT" in *-jit) installed_command="$INSTALL/pi-bolt-jit" ;; *) installed_command="$build_command" ;; esac
 	fi
-	if [ "$VERSION" = latest ]; then BASE="$REPO/releases/latest/download"; else BASE="$REPO/releases/download/$VERSION"; fi
+	# (A release asked for by either name is downloaded from its tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.)
+	if [ "$VERSION" = latest ]; then BASE="$REPO/releases/latest/download"; else BASE="$REPO/releases/download/$(release_tag "$(tag_version "$VERSION")")"; fi
 	BASE="${PIBOLT_DOWNLOAD_BASE:-$BASE}"
 
 	if [ "$LAUNCHER" = 1 ]; then
