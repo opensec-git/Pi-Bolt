@@ -1,7 +1,7 @@
 import type { TUI } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
-import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { streamingArgsRedraw, ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -78,7 +78,13 @@ const SOURCES: Record<string, string> = {
 };
 
 describe("write call, collapsed", () => {
+	// (Every frame is compared with a transcript drawn from nothing: long arguments are drawn every frame here.)
+	const charsPerMs = streamingArgsRedraw.charsPerMs;
+	afterAll(() => {
+		streamingArgsRedraw.charsPerMs = charsPerMs;
+	});
 	beforeAll(() => {
+		streamingArgsRedraw.charsPerMs = Number.POSITIVE_INFINITY;
 		initTheme("dark");
 	});
 
