@@ -56,6 +56,7 @@ export function argumentTextLength(args: unknown): number {
 	const enough = STREAMING_ARGS_MAX_DELAY_MS * streamingArgsRedraw.charsPerMs;
 	let length = 0;
 	let visits = 0;
+	let truncated = false;
 	const stack: unknown[] = [args];
 	while (stack.length > 0 && length < enough && visits++ < ARGUMENT_VALUES_COUNTED) {
 		const value = stack.pop();
@@ -63,12 +64,18 @@ export function argumentTextLength(args: unknown): number {
 		else if (typeof value === "object" && value !== null) {
 			// (Values pushed count too: one wide array, or an object reached again and again, stays within the bound.)
 			for (const inner of Object.values(value)) {
-				if (visits + stack.length >= ARGUMENT_VALUES_COUNTED) break;
+				if (visits + stack.length >= ARGUMENT_VALUES_COUNTED) {
+					truncated = true;
+					break;
+				}
 				stack.push(inner);
 			}
 		}
 	}
-	return length;
+	// (Arguments with more values than are looked at are taken as long as what defers the longest, not as the part
+	// counted: a wide array of long strings is long.)
+	if (stack.length > 0 && length < enough) truncated = true;
+	return truncated ? Math.max(length, enough) : length;
 }
 
 export interface ToolExecutionOptions {

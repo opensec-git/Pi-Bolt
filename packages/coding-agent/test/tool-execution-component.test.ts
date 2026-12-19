@@ -672,11 +672,15 @@ describe("ToolExecutionComponent parity", () => {
 	// Measuring arguments to decide how often to draw them looks at a bounded number of values, however wide or deep.
 	test("counts argument text within a bound of values", () => {
 		expect(argumentTextLength({ path: "a.ts", content: "x".repeat(1000), edits: [{ newText: "yz" }] })).toBe(1006);
-		const wide = { data: Array.from({ length: 200_000 }, () => "ab") };
-		expect(argumentTextLength(wide)).toBeLessThanOrEqual(2 * 4096);
+		// More values than are looked at: as long as what defers the longest, not the part counted.
+		const longest = 500 * streamingArgsRedraw.charsPerMs;
+		expect(argumentTextLength({ data: Array.from({ length: 200_000 }, () => "ab") })).toBe(longest);
+		expect(argumentTextLength({ data: Array.from({ length: 5000 }, () => ({ text: "x".repeat(1000) })) })).toBe(
+			longest,
+		);
 		const loop: Record<string, unknown> = {};
 		for (let i = 0; i < 2000; i++) loop[`k${i}`] = loop;
-		expect(argumentTextLength(loop)).toBe(0);
+		expect(argumentTextLength(loop)).toBe(longest);
 	});
 
 	// A redraw interval that is no number of milliseconds (charsPerMs 0) draws every frame instead of deferring for good.
