@@ -133,6 +133,39 @@ describe("print mode exit code", () => {
 			}
 		});
 
+		// The outcome is the reply the last prompt produced, as it ended: not the session's last message afterwards.
+		it(`exits 1 in ${mode} mode when an extension adds a message after the failed reply`, async () => {
+			const harness = await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.on("agent_end", () => {
+							pi.sendMessage(
+								{ customType: "after-reply", content: "noted", display: false },
+								{ triggerTurn: false },
+							);
+						});
+					},
+				],
+			});
+			harness.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider failure" })]);
+
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "hi" })).toBe(1);
+			if (mode === "text") expect(stderr).toEqual(["provider failure"]);
+		});
+
+		it(`exits 0 in ${mode} mode when the last prompt is a command that runs no turn`, async () => {
+			const harness = await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.registerCommand("noop", { description: "No turn", handler: async () => {} });
+					},
+				],
+			});
+			harness.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "provider failure" })]);
+
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "hi", messages: ["/noop"] })).toBe(0);
+		});
+
 		it(`exits 0 in ${mode} mode when context overflow recovery succeeds`, async () => {
 			const harness = await setup(recoverableOverflowOptions());
 			harness.setResponses([
