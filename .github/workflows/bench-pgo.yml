@@ -1,0 +1,127 @@
+# Throwaway (branch bench/pgo-runtime only): the same Pi built twice on each runner, with the 1.5.0 runtime (signed release
+# asset) and with a runtime from a runtime.yml run (RUNS below), then sizes and bench/release-suite.sh between the two.
+name: bench-pgo
+
+on:
+  push:
+    branches: ["bench/pgo-*"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # The runtime.yml run whose runtime-<platform> artifact is the new runtime, per platform.
+  RUN_linux_x64: "50494526018"
+  RUN_linux_arm64: "50494526018"
+  RUN_darwin_arm64: "50494526018"
+
+jobs:
+  bench:
+    name: ${{ matrix.plat }} (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        plat: [linux-x64, darwin-arm64]
+        group: [agents, session, startup]
+        include:
+          - plat: linux-x64
+            runner: ubuntu-24.04
+          - plat: linux-arm64
+            runner: ubuntu-24.04-arm
+          - plat: darwin-arm64
+            runner: macos-15
+          - group: agents
+            steps: subagents,tools,early-tools
+          - group: session
+            steps: session,turns,write
+          - group: startup
+            steps: startup,answer,idle
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAT: ${{ matrix.plat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tmux xz-utils ripgrep fd-find >/dev/null
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bash tmux xz ripgrep fd >/dev/null
+      - name: Runtimes
+        run: |
+          set -euo pipefail
+          scripts/fetch-runtime.sh --version bolt-v1.5.0
+          mkdir -p .work/rt-150 .work/rt-new
+          mv .work/runtime/bun .work/rt-150/bun; mv .work/runtime/RUNTIME_STAMP .work/rt-150/ 2>/dev/null || true
+          var="RUN_${PLAT//-/_}"
+          gh run download "${!var}" -R "$GITHUB_REPOSITORY" -n "runtime-$PLAT" -D .work/dl-new
+          tar -C .work/dl-new -xzf ".work/dl-new/pi-bolt-runtime-$PLAT.tar.gz"
+          install -m 755 ".work/dl-new/pi-bolt-runtime-$PLAT/bun" .work/rt-new/bun
+          cp ".work/dl-new/pi-bolt-runtime-$PLAT/RUNTIME_STAMP" .work/rt-new/ 2>/dev/null || true
+          echo "new runtime: run ${!var}" | tee results-env.txt
+          .work/rt-150/bun --version; .work/rt-new/bun --version
+      - name: Pi, built with each runtime
+        run: |
+          set -euo pipefail
+          scripts/prepare-pi.sh
+          PIBOLT_BUN="$PWD/.work/rt-150/bun" scripts/build-pi.sh --out out/rt150
+          PIBOLT_BUN="$PWD/.work/rt-new/bun" scripts/build-pi.sh --out out/rtnew
+          out/rt150/pi --version; out/rtnew/pi --version
+      - name: Sizes
+        if: matrix.group == 'startup'
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          bytes() { python3 -c "import os,sys; p=sys.argv[1]; print(os.path.getsize(p) if os.path.isfile(p) else sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r,f))))" "$1"; }
+          {
+            printf '%-8s %-16s %12s\n' build what bytes
+            for b in rt150 rtnew; do
+              rt=.work/rt-150/bun; [ "$b" = rtnew ] && rt=.work/rt-new/bun
+              exe=out/$b/pi-bin; [ -f "$exe" ] || exe=out/$b/pi
+              tar -C out -cf - "$b" | xz -9 -T0 >".work/$b.tar.xz"
+              tar -C out -cf - "$b" | gzip -9 >".work/$b.tar.gz"
+              printf '%-8s %-16s %12s\n' "$b" runtime-bun "$(bytes "$rt")" "$b" executable "$(bytes "$exe")" "$b" installed "$(bytes "out/$b")" \
+                "$b" archive.xz "$(bytes ".work/$b.tar.xz")" "$b" archive.gz "$(bytes ".work/$b.tar.gz")"
+            done
+          } | tee results/sizes.txt
+      - name: Release suite
+        run: |
+          set -uo pipefail
+          mkdir -p results
+          version=$(awk '$1 == "opensec-pi-subagents" { print $2 }' extensions.txt)
+          want=$(awk '$1 == "opensec-pi-subagents" { print $3 }' extensions.txt)
+          mkdir -p .work/ext
+          curl -fsSL --retry 3 -o .work/ext/s.tgz "https://registry.npmjs.org/opensec-pi-subagents/-/opensec-pi-subagents-$version.tgz"
+          have="sha512-$(openssl dgst -sha512 -binary .work/ext/s.tgz | base64 | tr -d '\n')"
+          [ "$have" = "$want" ] || { echo "not the pinned tarball: $have"; exit 1; }
+          tar -xzf .work/ext/s.tgz -C .work/ext
+          old=out/rt150/pi; new=out/rtnew/pi
+          if [ -x out/rt150/pi-start ]; then old=out/rt150/pi-start; new=out/rtnew/pi-start; fi
+          bench/release-suite.sh results/suite "$PWD/$old" "$PWD/$new" --old-name rt150 --new-name rtnew \
+            --old-extension "$PWD/.work/ext/package" --new-extension "$PWD/.work/ext/package" --only "${{ matrix.steps }}"
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat results-env.txt results/sizes.txt results/suite/summary.txt 2>/dev/null
+            for f in results/suite/*.log; do echo "## $f"; grep -vE '^\{|round [0-9]+/' "$f" | tail -n 60; done; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-${{ matrix.plat }}-${{ matrix.group }}
+          path: |
+            results
+            results-env.txt
+          retention-days: 14
