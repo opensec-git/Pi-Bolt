@@ -51,7 +51,9 @@ import { printTimings, resetTimings, time } from "./core/timings.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { loadAcpMode } from "./extensions/acp/mode.lazy.ts";
 import { quietOtherHerdrReporters } from "./extensions/herdr/index.ts";
+import { applyHerdrPiExtensionArgs } from "./extensions/herdr/integration-file.ts";
 import { startHerdrPi } from "./extensions/herdr/pi-name.ts";
+import { herdrFromEnvironment } from "./extensions/herdr/transport.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { loadMcpCommand } from "./extensions/mcp/cli.lazy.ts";
 import { loadMcpMode } from "./extensions/mcp-server/mode.lazy.ts";
@@ -577,6 +579,15 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("parseArgs");
 	ttiTrace("args.parsed");
+
+	// Pi-Bolt replaces Herdr's installed Pi integration file with its built-in Herdr extension. An explicit -e path to
+	// that file still asks for the integration, and must keep working when --no-extensions also turns discovered
+	// built-ins off (#425); --herdr-pi alone needs the built-in reporter for the same reason.
+	if (PIBOLT && herdrFromEnvironment()) {
+		const herdr = applyHerdrPiExtensionArgs(parsed.extensions, cwd, parsed.herdrPi === true);
+		parsed.extensions = herdr.extensions;
+		parsed.herdrPi = herdr.herdrPi;
+	}
 
 	if (parsed.version) {
 		// `-e` is accepted in every mode, and `--version` returns before anything loads, so a path that does not exist
