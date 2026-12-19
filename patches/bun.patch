@@ -22062,3 +22062,674 @@ index 25c626756..490332de9 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 15:14:14 +0530
+Subject: [PATCH] spawn (macOS): start pi-spawn ahead of the program
+
+With Pi-Bolt's spawn helper, every program pi-bin starts has a pi-spawn
+standing in for it, which pi-bin waits for. Starting that pi-spawn when the
+program is asked for made each start wait for an exec and dyld on the thread
+that asked for it (about 11 million instructions, 1 to 3 ms).
+
+pi-spawns are now started ahead, on a thread of their own, as
+`pi-spawn --ready`: each registers with the helper and waits. A start of a
+program builds the request (the files after the file actions, directory,
+process group or session, limits, path, arguments, environment) and sends it
+to the helper directly on the ready pi-spawn's control socket, then waits only
+for the helper's posix_spawn. None are kept until a second program is started;
+then one, and one more (up to eight) each time a program in a burst finds none
+ready; the ones beyond one are let go 2 s after the last start (each is a
+process of about 1 MB). A ready pi-spawn has the umask it was started with: one started
+before `process.umask(mask)` is not used. Anything the request cannot carry,
+a helper without the protocol, or a pi-spawn that is not ready in 2 s takes
+the existing path.
+---
+ src/jsc/bindings/BunProcess.cpp |   8 +
+ src/spawn_sys/posix_spawn.rs    |  10 +-
+ src/spawn_sys/ready_spawn.rs    | 572 ++++++++++++++++++++++++++++++++
+ 3 files changed, 589 insertions(+), 1 deletion(-)
+ create mode 100644 src/spawn_sys/ready_spawn.rs
+
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index 23b9a0e0..88c49487 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -817,6 +817,10 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(Process_functionDlopen, __attribute__((
+     return JSValue::encode(resultValue);
+ }
+ 
++#if OS(DARWIN)
++extern "C" void Bun__spawnUmaskChanged();
++#endif
++
+ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject, CallFrame* callFrame))
+ {
+     if (callFrame->argumentCount() == 0 || callFrame->argument(0).isUndefined()) {
+@@ -843,6 +847,10 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject,
+         newUmask = JSC::toUInt32(value.asNumber());
+     }
+ 
++#if OS(DARWIN)
++    // pi-spawns started ahead of a program (spawn_sys/ready_spawn.rs) have the umask they were started with.
++    Bun__spawnUmaskChanged();
++#endif
+     return JSC::JSValue::encode(JSC::jsNumber(umask(newUmask)));
+ }
+ 
+diff --git a/src/spawn_sys/posix_spawn.rs b/src/spawn_sys/posix_spawn.rs
+index af311836..bea3b171 100644
+--- a/src/spawn_sys/posix_spawn.rs
++++ b/src/spawn_sys/posix_spawn.rs
+@@ -41,6 +41,11 @@ mod darwin_spawn_np {
+     }
+ }
+ 
++// pi-spawn started ahead of the program (Pi-Bolt on macOS).
++#[cfg(target_os = "macos")]
++#[path = "ready_spawn.rs"]
++mod ready_spawn;
++
+ // `bun_sys::posix` currently exposes only `mode_t`/`S`/`E`/`errno()` (the
+ // MOVE_DOWN stub from `bun_errno`). Shim the remainder locally so this file
+ // is self-contained; delete in favour of `bun_sys::posix::*` once that module
+@@ -657,6 +662,9 @@ pub mod posix_spawn {
+         if highest >= helper {
+             return None;
+         }
++        if let Some(started) = super::ready_spawn::spawn(helper, proxy, path, actions, attr, argv, envp) {
++            return Some(started);
++        }
+         let mut pipe: [c_int; 2] = [-1; 2];
+         // SAFETY: valid out-array of two ints.
+         if unsafe { system::pipe(pipe.as_mut_ptr()) } != 0 {
+@@ -786,7 +794,7 @@ pub mod posix_spawn {
+     static PROXIED_STATUS: std::sync::Mutex<Vec<(pid_t, c_int)>> = std::sync::Mutex::new(Vec::new());
+ 
+     #[cfg(target_os = "macos")]
+-    fn keep_proxied_status(pid: pid_t, fd: c_int) {
++    pub(crate) fn keep_proxied_status(pid: pid_t, fd: c_int) {
+         let mut kept = PROXIED_STATUS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+         if let Some(at) = kept.iter().position(|&(kept_pid, _)| kept_pid == pid) {
+             // SAFETY: a descriptor this table owns, of an earlier process with the same pid.
+diff --git a/src/spawn_sys/ready_spawn.rs b/src/spawn_sys/ready_spawn.rs
+new file mode 100644
+index 00000000..9378a079
+--- /dev/null
++++ b/src/spawn_sys/ready_spawn.rs
+@@ -0,0 +1,572 @@
++//! pi-spawn ahead of the program (Pi-Bolt on macOS; scripts/lib/darwin-spawn.h, "version 2").
++//!
++//! A program started through Pi-Bolt's helper (see `spawn_through_proxy`) has a pi-spawn standing in for it, pi-bin's child,
++//! which pi-bin waits for. Starting that pi-spawn when the program is asked for made every start of a program wait for an
++//! exec and dyld (about 11 million instructions, 1-3 ms) on the thread that asked: 100 subagents' tool calls at once held the
++//! JavaScript thread for a fifth of a second. Here pi-spawns are started ahead, on a thread of their own, as
++//! `pi-spawn --ready`: each registers with the helper and waits. A start of a program then hands the helper the request
++//! directly, on the ready pi-spawn's control socket, and waits only for the helper's `posix_spawn`.
++//!
++//! How many are kept ready follows how often programs are started: none until a second program is started (a process that
++//! starts one program does not pay for another pi-spawn), then one, and one more (up to eight) each time a program in a
++//! burst finds none ready; back to one 2 s after the last start (each pi-spawn kept is a process of about 1 MB).
++
++use core::ffi::{c_char, c_int};
++use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::collections::VecDeque;
++use std::ffi::CStr;
++use std::sync::{Condvar, Mutex, Once};
++use std::time::{Duration, Instant};
++
++use libc as system;
++
++use super::bun_spawn::{Actions, Attr, FileActionType};
++use super::posix_compat::pid_t;
++
++const MAGIC: u32 = 0x5042_5350;
++const VERSION_READY: u32 = 2;
++const MAX_FDS: usize = 126;
++const RLIMITS: usize = 9;
++const STARTED: i32 = 1;
++const FAILED: i32 = 2;
++const READY: i32 = 7;
++const SHARE_GROUP: u32 = 0;
++const NEW_SESSION: u32 = 2;
++const POSIX_SPAWN_SETSID: u16 = 0x0400;
++
++/// struct pibolt_spawn_params (darwin-spawn.h).
++#[repr(C)]
++struct Params {
++    mode: u32,
++    pgid: i32,
++    ignored_signals: u32,
++    blocked_signals: u32,
++    umask: u32,
++    path_len: u32,
++    argc: u32,
++    argv_len: u32,
++    envc: u32,
++    envp_len: u32,
++    rlimits: [[u64; 2]; RLIMITS],
++}
++
++/// Bumped by `process.umask(mask)`: a pi-spawn started before has the old umask, which is what its program would get.
++static UMASK_GENERATION: AtomicU32 = AtomicU32::new(0);
++
++#[unsafe(no_mangle)]
++pub(super) extern "C" fn Bun__spawnUmaskChanged() {
++    UMASK_GENERATION.fetch_add(1, Ordering::Relaxed);
++}
++
++struct Ready {
++    pid: pid_t,
++    control: c_int,
++    generation: u32,
++}
++
++struct Pool {
++    ready: VecDeque<Ready>,
++    starting: usize,
++    target: usize,
++    last_take: Option<Instant>,
++    /// pi-spawns let go of: reaped once they have exited.
++    unreaped: Vec<pid_t>,
++    helper: c_int,
++    proxy: *const c_char,
++}
++
++// SAFETY: `proxy` is a C string written once before main and never freed.
++unsafe impl Send for Pool {}
++
++static POOL: Mutex<Pool> = Mutex::new(Pool {
++    ready: VecDeque::new(),
++    starting: 0,
++    target: 0,
++    last_take: None,
++    unreaped: Vec::new(),
++    helper: -1,
++    proxy: core::ptr::null(),
++});
++static WAKE: Condvar = Condvar::new();
++static THREAD: Once = Once::new();
++/// A pi-spawn --ready could not be started, or the helper does not know them (an earlier release's): not tried again.
++static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
++
++const MOST: usize = 8;
++const BURST: Duration = Duration::from_millis(250);
++/// After a burst, the pi-spawns beyond one are let go this long after the last start.
++const TRIM: Duration = Duration::from_secs(2);
++
++fn lock() -> std::sync::MutexGuard<'static, Pool> {
++    POOL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// Starts the program through a ready pi-spawn. `None`: there was none, or it could not be used; nothing was started.
++pub(super) fn spawn(
++    helper: c_int,
++    proxy: *const c_char,
++    path: &CStr,
++    actions: Option<&Actions>,
++    attr: Option<&Attr>,
++    argv: *const *const c_char,
++    envp: *const *const c_char,
++) -> Option<bun_sys::Result<(pid_t, pid_t)>> {
++    if UNAVAILABLE.load(Ordering::Relaxed) {
++        return None;
++    }
++    let generation = UMASK_GENERATION.load(Ordering::Relaxed);
++    let mut ready = None;
++    {
++        let mut pool = lock();
++        pool.helper = helper;
++        pool.proxy = proxy;
++        reap(&mut pool);
++        let now = Instant::now();
++        let none_ready = pool.ready.is_empty();
++        pool.target = match pool.last_take {
++            None => 0,
++            Some(last) if now.duration_since(last) < BURST && none_ready => (pool.target + 1).min(MOST),
++            _ => pool.target.max(1),
++        };
++        pool.last_take = Some(now);
++        if pool.target == 0 {
++            return None;
++        }
++        while let Some(candidate) = pool.ready.pop_front() {
++            if candidate.generation == generation {
++                ready = Some(candidate);
++                break;
++            }
++            let_go(&mut pool, candidate);
++        }
++        while pool.ready.len() > pool.target {
++            let extra = pool.ready.pop_back().unwrap();
++            let_go(&mut pool, extra);
++        }
++    }
++    THREAD.call_once(|| {
++        let _ = std::thread::Builder::new()
++            .name("pi-spawn ready".into())
++            .stack_size(128 * 1024)
++            .spawn(keep_ready);
++    });
++    WAKE.notify_one();
++    let ready = ready?;
++    let Some(request) = Request::new(path, actions, attr, argv, envp) else {
++        lock().ready.push_front(ready);
++        return None;
++    };
++    let result = request.send(&ready);
++    match result {
++        Some(Ok(_)) => {}
++        Some(Err(_)) => {
++            // `failed`: the helper has let the pi-spawn go, which exits at once.
++            // SAFETY: owned descriptor; pi-bin's own child.
++            unsafe {
++                system::close(ready.control);
++                let mut status: c_int = 0;
++                while system::waitpid(ready.pid, &raw mut status, 0) < 0
++                    && bun_sys::posix::errno() == libc::EINTR
++                {}
++            }
++        }
++        None => {
++            let mut pool = lock();
++            let_go(&mut pool, ready);
++        }
++    }
++    result
++}
++
++fn let_go(pool: &mut Pool, ready: Ready) {
++    // SAFETY: owned descriptor. Its end makes the helper let the pi-spawn go, which then exits.
++    unsafe { system::close(ready.control) };
++    pool.unreaped.push(ready.pid);
++}
++
++fn reap(pool: &mut Pool) {
++    pool.unreaped.retain(|&pid| {
++        let mut status: c_int = 0;
++        // SAFETY: pi-bin's own child, which nothing else waits for.
++        unsafe { system::waitpid(pid, &raw mut status, system::WNOHANG) == 0 }
++    });
++}
++
++/// The thread that keeps pi-spawns ready, and lets the ones beyond one go after a burst. It waits with a timeout only while
++/// it has some to let go: a process with one ready, or none, is not woken.
++fn keep_ready() {
++    loop {
++        let (helper, proxy) = {
++            let mut pool = lock();
++            loop {
++                if UNAVAILABLE.load(Ordering::Relaxed) {
++                    pool = WAKE.wait(pool).unwrap_or_else(|poisoned| poisoned.into_inner());
++                    continue;
++                }
++                let since = pool.last_take.map_or(TRIM, |last| last.elapsed());
++                if since >= TRIM && (pool.target > 1 || pool.ready.len() > 1) {
++                    pool.target = 1;
++                    let mut let_go_any = false;
++                    while pool.ready.len() > 1 {
++                        let extra = pool.ready.pop_back().unwrap();
++                        let_go(&mut pool, extra);
++                        let_go_any = true;
++                    }
++                    if let_go_any {
++                        // They exit as soon as the helper sees their control socket end.
++                        drop(pool);
++                        std::thread::sleep(Duration::from_millis(50));
++                        pool = lock();
++                        reap(&mut pool);
++                    }
++                    continue;
++                }
++                if pool.ready.len() + pool.starting < pool.target {
++                    break;
++                }
++                pool = if pool.ready.len() > 1 {
++                    WAKE.wait_timeout(pool, TRIM - since).unwrap_or_else(|poisoned| poisoned.into_inner()).0
++                } else {
++                    WAKE.wait(pool).unwrap_or_else(|poisoned| poisoned.into_inner())
++                };
++            }
++            pool.starting += 1;
++            (pool.helper, pool.proxy)
++        };
++        let generation = UMASK_GENERATION.load(Ordering::Relaxed);
++        let started = start_ready(helper, proxy);
++        let mut pool = lock();
++        pool.starting -= 1;
++        match started {
++            Some((pid, control)) => pool.ready.push_back(Ready {
++                pid,
++                control,
++                generation,
++            }),
++            None => UNAVAILABLE.store(true, Ordering::Relaxed),
++        }
++    }
++}
++
++/// `pi-spawn --ready <helper> <control>`, with nothing else of pi-bin's. Returns its pid and pi-bin's end of the control socket.
++fn start_ready(helper: c_int, proxy: *const c_char) -> Option<(pid_t, c_int)> {
++    let mut pair: [c_int; 2] = [-1; 2];
++    // SAFETY: plain socket calls on descriptors this function owns; the spawn objects are initialized before use and
++    // destroyed after.
++    unsafe {
++        if system::socketpair(system::AF_UNIX, system::SOCK_STREAM, 0, pair.as_mut_ptr()) != 0 {
++            return None;
++        }
++        let (control, theirs) = (pair[0], pair[1]);
++        system::fcntl(control, system::F_SETFD, system::FD_CLOEXEC);
++        system::fcntl(theirs, system::F_SETFD, system::FD_CLOEXEC);
++        let one: c_int = 1;
++        let room: c_int = 2 << 20;
++        system::setsockopt(control, system::SOL_SOCKET, system::SO_NOSIGPIPE, (&raw const one).cast(), 4);
++        system::setsockopt(control, system::SOL_SOCKET, system::SO_SNDBUF, (&raw const room).cast(), 4);
++
++        let mut actions: system::posix_spawn_file_actions_t = core::mem::zeroed();
++        let mut attr: system::posix_spawnattr_t = core::mem::zeroed();
++        system::posix_spawn_file_actions_init(&raw mut actions);
++        system::posix_spawnattr_init(&raw mut attr);
++        super::darwin_spawn_np::posix_spawn_file_actions_addinherit_np(&raw mut actions, helper);
++        super::darwin_spawn_np::posix_spawn_file_actions_addinherit_np(&raw mut actions, theirs);
++        let mut signals: system::sigset_t = core::mem::zeroed();
++        system::sigfillset(&raw mut signals);
++        system::posix_spawnattr_setsigdefault(&raw mut attr, &raw const signals);
++        system::sigemptyset(&raw mut signals);
++        system::posix_spawnattr_setsigmask(&raw mut attr, &raw const signals);
++        system::posix_spawnattr_setflags(
++            &raw mut attr,
++            (system::POSIX_SPAWN_CLOEXEC_DEFAULT | system::POSIX_SPAWN_SETSIGDEF | system::POSIX_SPAWN_SETSIGMASK) as _,
++        );
++        let helper_arg = std::ffi::CString::new(helper.to_string()).expect("no NUL");
++        let theirs_arg = std::ffi::CString::new(theirs.to_string()).expect("no NUL");
++        let argv: [*const c_char; 5] = [proxy, c"--ready".as_ptr(), helper_arg.as_ptr(), theirs_arg.as_ptr(), core::ptr::null()];
++        let envp: [*const c_char; 1] = [core::ptr::null()];
++        let mut pid: pid_t = 0;
++        let rc = system::posix_spawn(
++            &raw mut pid,
++            proxy,
++            &raw const actions,
++            &raw const attr,
++            argv.as_ptr().cast(),
++            envp.as_ptr().cast(),
++        );
++        system::posix_spawn_file_actions_destroy(&raw mut actions);
++        system::posix_spawnattr_destroy(&raw mut attr);
++        system::close(theirs);
++        if rc != 0 {
++            system::close(control);
++            return None;
++        }
++        Some((pid, control))
++    }
++}
++
++/// What the helper needs to start the program as `posix_spawn` would have, with `actions` and `attr`.
++struct Request {
++    /// The directory, then the program's files (pi-bin's own descriptors, or files opened for it here).
++    fds: Vec<c_int>,
++    targets: Vec<i32>,
++    /// Descriptors opened here, closed once sent.
++    opened: Vec<c_int>,
++    params: Params,
++    strings: Vec<u8>,
++}
++
++impl Drop for Request {
++    fn drop(&mut self) {
++        for &fd in &self.opened {
++            // SAFETY: descriptors this request opened.
++            unsafe { system::close(fd) };
++        }
++    }
++}
++
++impl Request {
++    fn new(
++        path: &CStr,
++        actions: Option<&Actions>,
++        attr: Option<&Attr>,
++        argv: *const *const c_char,
++        envp: *const *const c_char,
++    ) -> Option<Request> {
++        // What the classic path does with signals is to reset them all (spawn_process_posix always asks for that): any
++        // other request takes the classic path.
++        let attr = attr?;
++        if !attr.reset_signals {
++            return None;
++        }
++        let mut request = Request {
++            fds: Vec::new(),
++            targets: Vec::new(),
++            opened: Vec::new(),
++            // SAFETY: plain integers.
++            params: unsafe { core::mem::zeroed() },
++            strings: Vec::new(),
++        };
++        // The files as the program would have them after the file actions, in order (POSIX_SPAWN_CLOEXEC_DEFAULT: only
++        // those). `close` actions are not passed on, as on the classic path.
++        let mut table: Vec<(i32, c_int)> = Vec::new();
++        let source = |table: &Vec<(i32, c_int)>, fd: c_int| {
++            table.iter().find(|&&(target, _)| target == fd).map_or(fd, |&(_, source)| source)
++        };
++        let mut directory_path = None;
++        if let Some(actions) = actions {
++            for action in &actions.actions {
++                let (target, from) = match action.kind {
++                    FileActionType::Dup2 => {
++                        let from = source(&table, action.fds[0]);
++                        // SAFETY: only asks whether the descriptor is open.
++                        if unsafe { system::fcntl(from, system::F_GETFD) } < 0 {
++                            return None;
++                        }
++                        (action.fds[1], from)
++                    }
++                    FileActionType::Open => {
++                        // SAFETY: `.Open` actions always have a non-null path backed by a CString in `actions.paths`.
++                        let opened = unsafe {
++                            system::open(action.path, action.flags | system::O_CLOEXEC, action.mode as system::c_uint)
++                        };
++                        if opened < 0 {
++                            return None;
++                        }
++                        request.opened.push(opened);
++                        (action.fds[0], opened)
++                    }
++                    FileActionType::Close | FileActionType::None => continue,
++                };
++                if !(0..4096).contains(&target) {
++                    return None;
++                }
++                match table.iter_mut().find(|(t, _)| *t == target) {
++                    Some(entry) => entry.1 = from,
++                    None => table.push((target, from)),
++                }
++            }
++            directory_path = actions.chdir_buf.as_deref();
++        }
++        if table.len() > MAX_FDS {
++            return None;
++        }
++        // SAFETY: NUL-terminated paths.
++        let directory = unsafe {
++            system::open(
++                directory_path.map_or(c".".as_ptr(), CStr::as_ptr),
++                system::O_RDONLY | system::O_DIRECTORY | system::O_CLOEXEC,
++            )
++        };
++        if directory < 0 {
++            return None;
++        }
++        request.opened.push(directory);
++        request.fds.push(directory);
++        for (target, from) in table {
++            request.targets.push(target);
++            request.fds.push(from);
++        }
++
++        let params = &mut request.params;
++        if attr.flags & POSIX_SPAWN_SETSID != 0 {
++            params.mode = NEW_SESSION;
++        } else {
++            params.mode = SHARE_GROUP;
++            // SAFETY: no arguments.
++            params.pgid = unsafe { system::getpgrp() };
++        }
++        for (resource, limit) in params.rlimits.iter_mut().enumerate() {
++            let mut value: system::rlimit = system::rlimit { rlim_cur: 0, rlim_max: 0 };
++            // SAFETY: valid out-pointer.
++            if unsafe { system::getrlimit(resource as c_int, &raw mut value) } != 0 {
++                return None;
++            }
++            *limit = [value.rlim_cur, value.rlim_max];
++        }
++        let strings = &mut request.strings;
++        strings.extend_from_slice(path.to_bytes_with_nul());
++        params.path_len = strings.len() as u32;
++        let mut push_all = |list: *const *const c_char, count: &mut u32| {
++            let start = strings.len();
++            let mut at = list;
++            // SAFETY: NULL-terminated arrays of C strings (spawn_z's contract).
++            unsafe {
++                while !(*at).is_null() {
++                    strings.extend_from_slice(CStr::from_ptr(*at).to_bytes_with_nul());
++                    *count += 1;
++                    at = at.add(1);
++                }
++            }
++            (strings.len() - start) as u32
++        };
++        params.argv_len = push_all(argv, &mut params.argc);
++        params.envp_len = push_all(envp, &mut params.envc);
++        if params.argc == 0 || strings.len() > (64 << 20) {
++            return None;
++        }
++        Some(request)
++    }
++
++    /// Hands the request to the helper through a ready pi-spawn. `None`: it could not be used, and nothing was started.
++    fn send(&self, ready: &Ready) -> Option<bun_sys::Result<(pid_t, pid_t)>> {
++        let control = ready.control;
++        // A pi-spawn just started may still be on its way to the helper.
++        let mut message = [0u8; 8];
++        if !read_reply(control, &mut message, 2000) || i32::from_ne_bytes(message[0..4].try_into().unwrap()) != READY {
++            return None;
++        }
++
++        let mut header = [0u8; 12];
++        header[0..4].copy_from_slice(&MAGIC.to_ne_bytes());
++        header[4..8].copy_from_slice(&VERSION_READY.to_ne_bytes());
++        header[8..12].copy_from_slice(&(self.targets.len() as i32).to_ne_bytes());
++        let rights = self.fds.len() * core::mem::size_of::<c_int>();
++        // SAFETY: CMSG_SPACE is a size computation.
++        let space = unsafe { system::CMSG_SPACE(rights as u32) } as usize;
++        let mut buffer = vec![0u64; space.div_ceil(8)];
++        let mut vector = system::iovec {
++            iov_base: header.as_mut_ptr().cast(),
++            iov_len: header.len(),
++        };
++        // SAFETY: msghdr of local buffers; the control message is laid out with the CMSG macros in a buffer of CMSG_SPACE.
++        let sent = unsafe {
++            let mut msg: system::msghdr = core::mem::zeroed();
++            msg.msg_iov = &raw mut vector;
++            msg.msg_iovlen = 1;
++            msg.msg_control = buffer.as_mut_ptr().cast();
++            msg.msg_controllen = space as _;
++            let cmsg = system::CMSG_FIRSTHDR(&raw const msg);
++            (*cmsg).cmsg_level = system::SOL_SOCKET;
++            (*cmsg).cmsg_type = system::SCM_RIGHTS;
++            (*cmsg).cmsg_len = system::CMSG_LEN(rights as u32) as _;
++            core::ptr::copy_nonoverlapping(self.fds.as_ptr().cast::<u8>(), system::CMSG_DATA(cmsg), rights);
++            loop {
++                let n = system::sendmsg(control, &raw const msg, 0);
++                if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++                    continue;
++                }
++                break n == header.len() as isize;
++            }
++        };
++        if !sent {
++            return None;
++        }
++        let targets: Vec<u8> = self.targets.iter().flat_map(|t| t.to_ne_bytes()).collect();
++        // SAFETY: `Params` is plain integers, read as its bytes.
++        let params = unsafe {
++            core::slice::from_raw_parts((&raw const self.params).cast::<u8>(), core::mem::size_of::<Params>())
++        };
++        if !write_all(control, &targets) || !write_all(control, params) || !write_all(control, &self.strings) {
++            return None;
++        }
++
++        if !read_reply(control, &mut message, -1) {
++            return None;
++        }
++        let kind = i32::from_ne_bytes(message[0..4].try_into().unwrap());
++        let value = i32::from_ne_bytes(message[4..8].try_into().unwrap());
++        match kind {
++            STARTED if value > 0 => {
++                // What the program used comes on the control socket before pi-spawn exits.
++                super::posix_spawn::keep_proxied_status(ready.pid, control);
++                Some(Ok((ready.pid, value)))
++            }
++            FAILED => Some(Err(bun_sys::Error {
++                errno: value as bun_sys::ErrorInt,
++                syscall: bun_sys::Tag::posix_spawn,
++                path: self.strings[..self.params.path_len as usize - 1].into(),
++                ..Default::default()
++            })),
++            _ => None,
++        }
++    }
++}
++
++fn write_all(fd: c_int, mut data: &[u8]) -> bool {
++    while !data.is_empty() {
++        // SAFETY: writes from a live slice.
++        let n = unsafe { system::write(fd, data.as_ptr().cast(), data.len()) };
++        if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++            continue;
++        }
++        if n <= 0 {
++            return false;
++        }
++        data = &data[n as usize..];
++    }
++    true
++}
++
++/// Reads a whole reply; false on an end, an error, or no reply in `timeout_ms` (-1: no limit).
++fn read_reply(fd: c_int, into: &mut [u8; 8], timeout_ms: c_int) -> bool {
++    let deadline = (timeout_ms >= 0).then(|| Instant::now() + Duration::from_millis(timeout_ms as u64));
++    let mut got = 0usize;
++    while got < into.len() {
++        if let Some(deadline) = deadline {
++            let left = deadline.saturating_duration_since(Instant::now()).as_millis() as c_int;
++            let mut poll = system::pollfd {
++                fd,
++                events: system::POLLIN,
++                revents: 0,
++            };
++            // SAFETY: one live pollfd.
++            let ready = unsafe { system::poll(&raw mut poll, 1, left) };
++            if ready < 0 && bun_sys::posix::errno() == libc::EINTR {
++                continue;
++            }
++            if ready <= 0 {
++                return false;
++            }
++        }
++        // SAFETY: reads into the rest of a local buffer.
++        let n = unsafe { system::read(fd, into[got..].as_mut_ptr().cast(), into.len() - got) };
++        if n < 0 && bun_sys::posix::errno() == libc::EINTR {
++            continue;
++        }
++        if n <= 0 {
++            return false;
++        }
++        got += n as usize;
++    }
++    true
++}
+-- 
+2.54.0 (Apple Git-157)
+
