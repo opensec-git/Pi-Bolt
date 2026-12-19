@@ -228,7 +228,7 @@ separate parts of the executable. `--pgo off` (`-Pgo off`) builds without it.
 |---|---|---|
 | Linux x86-64 | [`runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) | on a Linux x86-64 machine, or the `runtime-profile` workflow |
 | Linux x86-64, musl | Linux x86-64's (the same engine on the same processor), or `runtime-linux-x64-musl.profdata.xz` when there is one (`build-runtime-musl.sh`) | — |
-| Linux ARM64 | `runtime-linux-arm64.profdata.xz`; without it the runtime is built without a profile | the `runtime-profile` workflow (GitHub's ARM64 runner) |
+| Linux ARM64 | [`runtime-linux-arm64.profdata.xz`](../profiles/runtime-linux-arm64.profdata.xz) | the `runtime-profile` workflow (GitHub's ARM64 runner) |
 | macOS | [`runtime-darwin-arm64.profdata.xz`](../profiles/runtime-darwin-arm64.profdata.xz) | on a Mac, or the `runtime-profile` workflow |
 | Windows | `runtime-win32-x64.profdata.xz`, of Pi's sessions (`bench/orderfile_session.py`) and Pi-Bolt's Windows tests; the C++ only (WebKit and Bun), not the Rust | the `runtime-profile` workflow (GitHub's Windows runner) |
 
