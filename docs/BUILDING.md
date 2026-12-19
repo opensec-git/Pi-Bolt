@@ -216,6 +216,22 @@ part of the runtime stamp, so a release after a change to them needs its runtime
 scripts/train-runtime-hints.sh [--pi BUILD]   # traces sessions of out/pi-bolt (bench/orderfile_session.py) -> profiles/runtime-darwin-arm64.hints
 ```
 
+### The runtime's profile (Linux)
+
+On Linux `build-runtime.sh` optimizes the runtime by a recorded profile of what Pi runs (LLVM's profile-guided optimization):
+[`profiles/runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) holds how often each branch and call of the
+runtime's code ran in the release suite's workloads (`bench/release-suite.sh`: tool calls, search, a long session, turns, a long
+answer, startup and subagents, against the local fake model). The compiler inlines and lays out the code by it, and the hot and
+cold code go to separate parts of the executable. `--pgo off` builds without it. The profile is part of the runtime stamp, and
+it is recorded again when the engine has changed: code that changed since it was recorded is built as without a profile.
+
+```bash
+scripts/train-runtime-pgo.sh [--extension DIR]   # an instrumented runtime, Pi built with it, the workloads -> profiles/runtime-<platform>.profdata.xz
+```
+
+`--extension` names an `opensec-pi-subagents` folder for the subagents workload. Recording takes about 15 minutes on a 32-core
+machine, besides the instrumented runtime's build.
+
 ## Packaging a release
 
 ```bash
