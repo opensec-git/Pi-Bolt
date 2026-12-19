@@ -29868,3 +29868,1194 @@ index 67c896092e..e286946b48 100644
 -- 
 2.53.0
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:31:29 +0530
+Subject: [PATCH 1/7] [JSC] RegExp `String#replace` and `JSON.stringify` should
+ not resolve substring ropes https://bugs.webkit.org/show_bug.cgi?id=327129
+
+(cherry picked from oven-sh/WebKit commit 5ca1f041c34a41f09ce222106852ee411a67e77a; its JSONObject.cpp and JSString.h parts are already here with the JSON port)
+---
+ Source/JavaScriptCore/dfg/DFGOperations.cpp   |  4 +-
+ .../runtime/StringPrototype.cpp               | 13 ++--
+ .../runtime/StringPrototypeInlines.h          | 70 ++++++++++++-------
+ 3 files changed, 56 insertions(+), 31 deletions(-)
+
+diff --git a/Source/JavaScriptCore/dfg/DFGOperations.cpp b/Source/JavaScriptCore/dfg/DFGOperations.cpp
+index 1360953868..3a4e9b7aca 100644
+--- a/Source/JavaScriptCore/dfg/DFGOperations.cpp
++++ b/Source/JavaScriptCore/dfg/DFGOperations.cpp
+@@ -4540,7 +4540,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringProtoFuncReplaceRegExpEmptyStr, JSCell*,
+     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+-    auto source = thisValue->value(globalObject);
++    auto source = thisValue->view(globalObject);
+     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+     RegExp* regExp = searchValue->regExp();
+     if (regExp->global()) {
+@@ -4579,7 +4579,7 @@ JSC_DEFINE_JIT_OPERATION(operationStringProtoFuncReplaceAllRegExpEmptyStr, JSCel
+     // ES5.1 15.5.4.10 step 8.a.
+     searchValue->setLastIndex(globalObject, 0);
+     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+-    auto source = thisValue->value(globalObject);
++    auto source = thisValue->view(globalObject);
+     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+     OPERATION_RETURN(scope, removeAllUsingRegExpSearch(vm, globalObject, thisValue, source, regExp));
+ }
+diff --git a/Source/JavaScriptCore/runtime/StringPrototype.cpp b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+index b17c11a0ed..d0187e419f 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+@@ -335,7 +335,7 @@ JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSStrin
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+-    auto source = string->value(globalObject);
++    auto source = string->view(globalObject);
+     RETURN_IF_EXCEPTION(scope, nullptr);
+ 
+     unsigned sourceLen = source->length();
+@@ -365,8 +365,11 @@ JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSStrin
+         if (callData.type == CallData::Type::None && !replacementString.length())
+             RELEASE_AND_RETURN(scope, removeAllUsingRegExpSearch(vm, globalObject, string, source, regExp));
+ 
+-        if (callData.type == CallData::Type::JS && !hasNamedCaptures && sourceLen >= Options::thresholdForStringReplaceCache())
+-            RELEASE_AND_RETURN(scope, replaceAllWithCacheUsingRegExpSearch(vm, globalObject, string, source, regExp, uncheckedDowncast<JSFunction>(replaceValue)));
++        if (callData.type == CallData::Type::JS && !hasNamedCaptures && sourceLen >= Options::thresholdForStringReplaceCache()) {
++            auto resolved = string->value(globalObject);
++            RETURN_IF_EXCEPTION(scope, nullptr);
++            RELEASE_AND_RETURN(scope, replaceAllWithCacheUsingRegExpSearch(vm, globalObject, string, resolved, regExp, uncheckedDowncast<JSFunction>(replaceValue)));
++        }
+     }
+ 
+     if (callData.type == CallData::Type::None) {
+@@ -480,7 +483,7 @@ JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSStrin
+                 startPosition++;
+                 if (startPosition > sourceLen)
+                     break;
+-                if (regExp->eitherUnicode() && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
++                if (regExp->eitherUnicode() && startPosition < sourceLen && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
+                     startPosition++;
+                     if (startPosition > sourceLen)
+                         break;
+@@ -572,7 +575,7 @@ JSString* replaceUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSStrin
+                 startPosition++;
+                 if (startPosition > sourceLen)
+                     break;
+-                if (regExp->eitherUnicode() && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
++                if (regExp->eitherUnicode() && startPosition < sourceLen && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
+                     startPosition++;
+                     if (startPosition > sourceLen)
+                         break;
+diff --git a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+index 088976b3eb..bf7505b98a 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
++++ b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+@@ -156,7 +156,7 @@ ALWAYS_INLINE JSString* stringSubstring(JSGlobalObject* globalObject, JSString*
+     return jsSubstring(globalObject, string, start, end - start);
+ }
+ 
+-ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalObject, JSString* sourceVal, const String& source, const Range<int32_t>* substringRanges, int rangeCount, const String* separators, int separatorCount)
++ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalObject, JSString* sourceVal, StringView source, const Range<int32_t>* substringRanges, int rangeCount, const String* separators, int separatorCount)
+ {
+     VM& vm = getVM(globalObject);
+     auto scope = DECLARE_THROW_SCOPE(vm);
+@@ -167,8 +167,10 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
+         int length = substringRanges[0].distance();
+         if (position <= 0 && length >= sourceSize)
+             return sourceVal;
++        auto resolved = sourceVal->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
+         // We could call String::substringSharingImpl(), but this would result in redundant checks.
+-        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*source.impl(), std::max(0, position), std::min(sourceSize, length))));
++        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*resolved->impl(), std::max(0, position), std::min(sourceSize, length))));
+     }
+ 
+     if (rangeCount == 2 && separatorCount == 1) {
+@@ -180,8 +182,10 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
+         length += separators[0].length();
+         if (!length.hasOverflowed()) [[likely]] {
+             if (shouldMakeRope(length.value(), /* newFiberCount */ 3)) {
+-                String leftPart(StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[0].begin(), substringRanges[0].distance()));
+-                String rightPart(StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[1].begin(), substringRanges[1].distance()));
++                auto resolved = sourceVal->value(globalObject);
++                RETURN_IF_EXCEPTION(scope, nullptr);
++                String leftPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[0].begin(), substringRanges[0].distance()));
++                String rightPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[1].begin(), substringRanges[1].distance()));
+                 RELEASE_AND_RETURN(scope, jsString(globalObject, leftPart, separators[0], rightPart));
+             }
+         }
+@@ -255,7 +259,7 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparators(JSGlobalObject* globalO
+     RELEASE_AND_RETURN(scope, jsString(vm, impl.releaseNonNull()));
+ }
+ 
+-ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparator(JSGlobalObject* globalObject, JSString* sourceVal, const String& source, const Range<int32_t>* substringRanges, int rangeCount, JSString* separatorVal, const String& separator, int separatorCount)
++ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparator(JSGlobalObject* globalObject, JSString* sourceVal, StringView source, const Range<int32_t>* substringRanges, int rangeCount, JSString* separatorVal, const String& separator, int separatorCount)
+ {
+     VM& vm = getVM(globalObject);
+     auto scope = DECLARE_THROW_SCOPE(vm);
+@@ -266,8 +270,10 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparator(JSGlobalObject* globalOb
+         int length = substringRanges[0].distance();
+         if (position <= 0 && length >= sourceSize)
+             return sourceVal;
++        auto resolved = sourceVal->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
+         // We could call String::substringSharingImpl(), but this would result in redundant checks.
+-        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*source.impl(), std::max(0, position), std::min(sourceSize, length))));
++        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*resolved->impl(), std::max(0, position), std::min(sourceSize, length))));
+     }
+ 
+     if (rangeCount == 2 && separatorCount == 1) {
+@@ -280,13 +286,17 @@ ALWAYS_INLINE JSString* jsSpliceSubstringsWithSeparator(JSGlobalObject* globalOb
+         if (!length.hasOverflowed()) [[likely]] {
+             if (separatorVal) {
+                 if (shouldMakeRope(length.value(), /* newFiberCount */ 2)) {
+-                    JSString* leftPart = jsString(vm, StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[0].begin(), substringRanges[0].distance()));
+-                    JSString* rightPart = jsString(vm, StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[1].begin(), substringRanges[1].distance()));
++                    auto resolved = sourceVal->value(globalObject);
++                    RETURN_IF_EXCEPTION(scope, nullptr);
++                    JSString* leftPart = jsString(vm, StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[0].begin(), substringRanges[0].distance()));
++                    JSString* rightPart = jsString(vm, StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[1].begin(), substringRanges[1].distance()));
+                     RELEASE_AND_RETURN(scope, jsString(globalObject, leftPart, separatorVal, rightPart));
+                 }
+             } else if (shouldMakeRope(length.value(), /* newFiberCount */ 3)) {
+-                String leftPart(StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[0].begin(), substringRanges[0].distance()));
+-                String rightPart(StringImpl::createSubstringSharingImpl(*source.impl(), substringRanges[1].begin(), substringRanges[1].distance()));
++                auto resolved = sourceVal->value(globalObject);
++                RETURN_IF_EXCEPTION(scope, nullptr);
++                String leftPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[0].begin(), substringRanges[0].distance()));
++                String rightPart(StringImpl::createSubstringSharingImpl(*resolved->impl(), substringRanges[1].begin(), substringRanges[1].distance()));
+                 RELEASE_AND_RETURN(scope, jsString(globalObject, leftPart, separator, rightPart));
+             }
+         }
+@@ -606,7 +616,7 @@ inline JSString* tryReplaceOneCharUsingString(JSGlobalObject* globalObject, JSSt
+     RELEASE_AND_RETURN(scope, string->tryReplaceOneChar(globalObject, searchString[0], replacement));
+ }
+ 
+-static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject, JSString* sourceVal, const String& source, std::span<const Range<int32_t>> substringRanges)
++static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject, JSString* sourceVal, StringView source, std::span<const Range<int32_t>> substringRanges)
+ {
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+@@ -617,8 +627,10 @@ static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject,
+         int length = substringRanges.front().distance();
+         if (position <= 0 && length >= sourceSize)
+             return sourceVal;
++        auto resolved = sourceVal->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
+         // We could call String::substringSharingImpl(), but this would result in redundant checks.
+-        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*source.impl(), std::max(0, position), std::min(sourceSize, length))));
++        RELEASE_AND_RETURN(scope, jsString(vm, StringImpl::createSubstringSharingImpl(*resolved->impl(), std::max(0, position), std::min(sourceSize, length))));
+     }
+ 
+     // We know that the sum of substringRanges lengths cannot exceed length of
+@@ -677,7 +689,7 @@ static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject,
+         return nullptr; \
+     } while (false)
+ 
+-static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp)
++static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+     SuperSamplerScope superSamplerScope(false);
+@@ -1177,8 +1189,10 @@ static ALWAYS_INLINE JSString* replaceAllWithCacheUsingRegExpSearch(VM& vm, JSGl
+     RELEASE_AND_RETURN(scope, jsSpliceSubstringsWithSeparators(globalObject, string, source, sourceRanges.span().data(), sourceRanges.size(), replacements.span().data(), replacements.size()));
+ }
+ 
+-static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObject, const String& source, JSString* string, RegExp* regExp)
++static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObject, StringView source, JSString* string, RegExp* regExp)
+ {
++    auto scope = DECLARE_THROW_SCOPE(vm);
++
+     unsigned sourceLen = source.length();
+     unsigned left = 0;
+     unsigned right = sourceLen;
+@@ -1199,7 +1213,9 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
+         }
+ 
+         globalObject->regExpGlobalData().resetResultFromCache(globalObject, regExp, string, MatchResult { right, sourceLen }, { });
+-        return jsString(vm, source.substringSharingImpl(0, right));
++        auto resolved = string->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
++        return jsString(vm, resolved->substringSharingImpl(0, right));
+     }
+     case Yarr::SpecificPattern::LeadingSpacesPlus: {
+         while (left < sourceLen && isStrWhiteSpace(source[left]))
+@@ -1215,7 +1231,9 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
+         }
+ 
+         globalObject->regExpGlobalData().resetResultFromCache(globalObject, regExp, string, MatchResult { 0, left }, { });
+-        return jsString(vm, source.substringSharingImpl(left, sourceLen));
++        auto resolved = string->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
++        return jsString(vm, resolved->substringSharingImpl(left, sourceLen));
+     }
+     case Yarr::SpecificPattern::TrailingSpacesStar:
+     case Yarr::SpecificPattern::LeadingSpacesStar:
+@@ -1227,7 +1245,7 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
+     return nullptr;
+ }
+ 
+-ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearchNoBackreferences(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp, JSString* replacementVal, const String& replacementString)
++ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearchNoBackreferences(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp, JSString* replacementVal, const String& replacementString)
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+@@ -1258,7 +1276,7 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearchNoBackreferences(VM
+             startPosition++;
+             if (startPosition > sourceLen)
+                 break;
+-            if (regExp->eitherUnicode() && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
++            if (regExp->eitherUnicode() && startPosition < sourceLen && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
+                 startPosition++;
+                 if (startPosition > sourceLen)
+                     break;
+@@ -1434,7 +1452,7 @@ ALWAYS_INLINE void appendReplacementUsingTemplate(StringBuilder& result, std::sp
+     }
+ }
+ 
+-ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp, JSString* replacementVal, const String& replacementString)
++ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp, JSString* replacementVal, const String& replacementString)
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+@@ -1487,7 +1505,7 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
+             startPosition++;
+             if (startPosition > sourceLen)
+                 break;
+-            if (regExp->eitherUnicode() && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
++            if (regExp->eitherUnicode() && startPosition < sourceLen && U16_IS_LEAD(source[startPosition - 1]) && U16_IS_TRAIL(source[startPosition])) {
+                 startPosition++;
+                 if (startPosition > sourceLen)
+                     break;
+@@ -1503,8 +1521,10 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
+         appendReplacementUsingTemplate(replacement, templateParts.span(), replacementString, source, firstOvector.span().data(), regExp);
+         if (replacement.hasOverflowed()) [[unlikely]]
+             OUT_OF_MEMORY(globalObject, scope);
+-        String left = source.substringSharingImpl(0, firstMatch.start);
+-        String right = source.substringSharingImpl(firstMatch.end);
++        auto resolved = string->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
++        String left = resolved->substringSharingImpl(0, firstMatch.start);
++        String right = resolved->substringSharingImpl(firstMatch.end);
+         RELEASE_AND_RETURN(scope, jsString(globalObject, left, replacement.toString(), right));
+     }
+ 
+@@ -1515,12 +1535,14 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
+     RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(resultBuilder).toString()));
+ }
+ 
+-ALWAYS_INLINE JSString* replaceOneWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp, const String& replacementString)
++ALWAYS_INLINE JSString* replaceOneWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp, const String& replacementString)
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+     if (replacementString.isEmpty()) {
+-        if (auto* result = tryTrimSpaces(vm, globalObject, source, string, regExp))
++        auto* result = tryTrimSpaces(vm, globalObject, source, string, regExp);
++        RETURN_IF_EXCEPTION(scope, nullptr);
++        if (result)
+             return result;
+     }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:32:24 +0530
+Subject: [PATCH 2/7] [JSC] Avoid String ref count churn in `RegExp`
+ constructor, `padStart`, and `replace`
+ https://bugs.webkit.org/show_bug.cgi?id=327933
+
+(cherry picked from oven-sh/WebKit commit 9f224feda2abdc709adb3d57c1f74a76202b6ca0)
+---
+ .../runtime/RegExpConstructor.cpp             |  5 ++++-
+ .../runtime/StringPrototype.cpp               | 22 +++++++++++--------
+ .../runtime/StringPrototypeInlines.h          | 17 ++++++--------
+ 3 files changed, 24 insertions(+), 20 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/RegExpConstructor.cpp b/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
+index 18a757e2c8..4ac51da6d0 100644
+--- a/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
+@@ -298,8 +298,11 @@ inline OptionSet<Yarr::Flags> toFlags(JSGlobalObject* globalObject, JSValue flag
+     if (flags.isUndefined())
+         return { };
+     
+-    auto result = Yarr::parseFlags(flags.toWTFString(globalObject));
++    auto* string = flags.toString(globalObject);
+     RETURN_IF_EXCEPTION(scope, { });
++    auto view = string->view(globalObject);
++    RETURN_IF_EXCEPTION(scope, { });
++    auto result = Yarr::parseFlags(view);
+     if (!result) {
+         throwSyntaxError(globalObject, scope, "Invalid flags supplied to RegExp constructor."_s);
+         return { };
+diff --git a/Source/JavaScriptCore/runtime/StringPrototype.cpp b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+index d0187e419f..a3b6b25cbb 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+@@ -729,7 +729,10 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncReplaceAll, (JSGlobalObject* globalObjec
+     auto thisString = string->value(globalObject);
+     RETURN_IF_EXCEPTION(scope, { });
+ 
+-    auto searchString = searchValue.toWTFString(globalObject);
++    JSString* searchJSString = searchValue.toString(globalObject);
++    RETURN_IF_EXCEPTION(scope, { });
++
++    auto searchString = searchJSString->value(globalObject);
+     RETURN_IF_EXCEPTION(scope, { });
+ 
+     RELEASE_AND_RETURN(scope, JSValue::encode(replaceUsingStringSearch<StringReplaceMode::Global>(vm, globalObject, string, thisString, searchString, callFrame->argument(1))));
+@@ -2511,13 +2514,13 @@ static JSValue padString(JSGlobalObject* globalObject, CallFrame* callFrame)
+         return thisString;
+ 
+     JSValue fillStringValue = callFrame->argument(1);
+-    String fillString;
++    JSString* fillJSString;
+     if (fillStringValue.isUndefined())
+-        fillString = " "_s;
++        fillJSString = vm.smallStrings.singleCharacterString(' ');
+     else {
+-        fillString = fillStringValue.toWTFString(globalObject);
++        fillJSString = fillStringValue.toString(globalObject);
+         RETURN_IF_EXCEPTION(scope, { });
+-        if (fillString.isEmpty())
++        if (!fillJSString->length())
+             return thisString;
+     }
+ 
+@@ -2530,13 +2533,16 @@ static JSValue padString(JSGlobalObject* globalObject, CallFrame* callFrame)
+     if (maxLength <= maxResultLengthForFlatRepeat) {
+         auto thisView = thisString->view(globalObject);
+         RETURN_IF_EXCEPTION(scope, { });
+-        StringView fillStringView(fillString);
++        auto fillStringView = fillJSString->view(globalObject);
++        RETURN_IF_EXCEPTION(scope, { });
+         scope.release();
+-        if (thisView->is8Bit() && fillString.is8Bit())
++        if (thisView->is8Bit() && fillStringView->is8Bit())
+             return createPaddedString<Latin1Character, padKind>(globalObject, thisView, fillStringView, maxLength, fillLength);
+         return createPaddedString<char16_t, padKind>(globalObject, thisView, fillStringView, maxLength, fillLength);
+     }
+ 
++    String fillString = fillJSString->value(globalObject);
++    RETURN_IF_EXCEPTION(scope, { });
+     unsigned fillStringLength = fillString.length();
+     JSString* fillerString;
+ 
+@@ -2567,8 +2573,6 @@ static JSValue padString(JSGlobalObject* globalObject, CallFrame* callFrame)
+             RETURN_IF_EXCEPTION(scope, { });
+         } else {
+             // Long string: use rope construction
+-            JSString* fillJSString = jsString(vm, fillString);
+-
+             JSRopeString::RopeBuilder<RecordOverflow> ropeBuilder(vm);
+             JSString* operand = fillJSString;
+             while (true) {
+diff --git a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+index bf7505b98a..aab3833899 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
++++ b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+@@ -509,22 +509,19 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject,
+ 
+     CallData callData;
+     JSString* replacementCell = nullptr;
+-    String replaceString;
+-    if (replaceValue.isString()) {
++    if (replaceValue.isString())
+         replacementCell = asString(replaceValue);
+-        replaceString = replacementCell->value(globalObject);
+-        RETURN_IF_EXCEPTION(scope, nullptr);
+-    } else {
++    else {
+         callData = JSC::getCallDataInline(replaceValue);
+         if (callData.type == CallData::Type::None) {
+             replacementCell = replaceValue.toString(globalObject);
+             RETURN_IF_EXCEPTION(scope, nullptr);
+-            replaceString = replacementCell->value(globalObject);
+-            RETURN_IF_EXCEPTION(scope, nullptr);
+         }
+     }
+ 
+-    if (!replaceString.isNull()) {
++    if (replacementCell) {
++        auto replaceString = replacementCell->value(globalObject);
++        RETURN_IF_EXCEPTION(scope, nullptr);
+         if constexpr (mode == StringReplaceMode::Single)
+             RELEASE_AND_RETURN(scope, (stringReplaceStringString<StringReplaceSubstitutions::Yes, StringReplaceUseTable::No, BoyerMooreHorspoolTable<uint8_t>>(globalObject, jsString, string, searchString, replacementCell, replaceString, nullptr)));
+         else {
+@@ -566,7 +563,7 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject,
+             replacement = call(globalObject, replaceValue, callData, jsUndefined(), ArgList { args.data(), args.size() });
+             RETURN_IF_EXCEPTION(scope, nullptr);
+         }
+-        replaceString = replacement.toWTFString(globalObject);
++        String replaceString = replacement.toWTFString(globalObject);
+         RETURN_IF_EXCEPTION(scope, nullptr);
+ 
+         if (!sourceRanges.tryConstructAndAppend(endOfLastMatch, matchStart)) [[unlikely]] {
+@@ -575,7 +572,7 @@ inline JSString* replaceUsingStringSearch(VM& vm, JSGlobalObject* globalObject,
+         }
+ 
+         size_t matchEnd = matchStart + searchStringLength;
+-        replacements.append(replaceString);
++        replacements.append(WTF::move(replaceString));
+ 
+         endOfLastMatch = matchEnd;
+         if constexpr (mode == StringReplaceMode::Single)
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:33:36 +0530
+Subject: [PATCH 3/7] [JSC] Make RegExp Matched Array creation faster
+ https://bugs.webkit.org/show_bug.cgi?id=328828 rdar://190940940
+
+(cherry picked from oven-sh/WebKit commit 59e81f3e123184151f7ebb18186d3b17ca454ead; three hunks applied by hand)
+---
+ Source/JavaScriptCore/runtime/JSArray.cpp     |  23 ++--
+ Source/JavaScriptCore/runtime/JSArray.h       |   5 +
+ .../runtime/RegExpMatchesArray.cpp            | 110 +++++++-----------
+ .../runtime/RegExpMatchesArray.h              |  41 ++++---
+ 4 files changed, 89 insertions(+), 90 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/JSArray.cpp b/Source/JavaScriptCore/runtime/JSArray.cpp
+index 1a0fb6ea3a..6eeb8aaaf1 100644
+--- a/Source/JavaScriptCore/runtime/JSArray.cpp
++++ b/Source/JavaScriptCore/runtime/JSArray.cpp
+@@ -101,10 +101,8 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
+ 
+ const ClassInfo JSArray::s_info = { "Array"_s, &JSNonFinalObject::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSArray) };
+ 
+-JSArray* JSArray::tryCreateUninitializedRestricted(ObjectInitializationScope& scope, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength)
++Butterfly* JSArray::tryCreateUninitializedRestrictedButterfly(VM& vm, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength)
+ {
+-    VM& vm = scope.vm();
+-
+     if (initialLength > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
+         return nullptr;
+ 
+@@ -128,13 +126,7 @@ JSArray* JSArray::tryCreateUninitializedRestricted(ObjectInitializationScope& sc
+         butterfly = Butterfly::fromBase(temp, 0, outOfLineStorage);
+         butterfly->setVectorLength(vectorLength);
+         butterfly->setPublicLength(initialLength);
+-        if (hasDouble(indexingType)) {
+-            for (unsigned i = initialLength; i < vectorLength; ++i)
+-                butterfly->contiguousDouble().atUnsafe(i) = PNaN;
+-        } else {
+-            for (unsigned i = initialLength; i < vectorLength; ++i)
+-                butterfly->contiguous().atUnsafe(i).clear();
+-        }
++        Butterfly::clearRange(indexingType, butterfly, initialLength, vectorLength);
+     } else {
+         ASSERT(
+             indexingType == ArrayWithSlowPutArrayStorage
+@@ -157,6 +149,17 @@ JSArray* JSArray::tryCreateUninitializedRestricted(ObjectInitializationScope& sc
+             storage->m_vector[i].clear();
+     }
+ 
++    return butterfly;
++}
++
++JSArray* JSArray::tryCreateUninitializedRestricted(ObjectInitializationScope& scope, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength)
++{
++    VM& vm = scope.vm();
++
++    Butterfly* butterfly = tryCreateUninitializedRestrictedButterfly(vm, deferralContext, structure, initialLength);
++    if (!butterfly) [[unlikely]]
++        return nullptr;
++
+     JSArray* result = createWithButterfly(vm, deferralContext, structure, butterfly);
+ 
+     scope.notifyAllocated(result);
+diff --git a/Source/JavaScriptCore/runtime/JSArray.h b/Source/JavaScriptCore/runtime/JSArray.h
+index 44b0f41342..8c85ffff41 100644
+--- a/Source/JavaScriptCore/runtime/JSArray.h
++++ b/Source/JavaScriptCore/runtime/JSArray.h
+@@ -90,6 +90,11 @@ public:
+         return tryCreateUninitializedRestricted(scope, nullptr, structure, initialLength);
+     }
+ 
++    // The butterfly half of tryCreateUninitializedRestricted, for clients that must fill the
++    // out-of-line property storage before the array cell exists. Pass the result to
++    // createWithButterfly() and then notify the ObjectInitializationScope.
++    static Butterfly* tryCreateUninitializedRestrictedButterfly(VM&, GCDeferralContext*, Structure*, unsigned initialLength);
++
+     static void NODELETE eagerlyInitializeButterfly(ObjectInitializationScope&, JSArray*, unsigned initialLength);
+ 
+     JS_EXPORT_PRIVATE static bool defineOwnProperty(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool throwException);
+diff --git a/Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp b/Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp
+index 3b07ad5e33..2c1b886c31 100644
+--- a/Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpMatchesArray.cpp
+@@ -28,6 +28,22 @@
+ 
+ namespace JSC {
+ 
++JSArray* tryCreateUninitializedRegExpMatchesArrayHavingABadTime(ObjectInitializationScope& scope, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength, std::span<const JSValue> outOfLineProperties)
++{
++    VM& vm = scope.vm();
++
++    Butterfly* butterfly = JSArray::tryCreateUninitializedRestrictedButterfly(vm, deferralContext, structure, initialLength);
++    if (!butterfly) [[unlikely]]
++        return nullptr;
++
++    initializeRegExpMatchesArrayOutOfLineProperties(butterfly, structure, outOfLineProperties);
++
++    JSArray* result = JSArray::createWithButterfly(vm, deferralContext, structure, butterfly);
++
++    scope.notifyAllocated(result);
++    return result;
++}
++
+ JSArray* createEmptyRegExpMatchesArray(JSGlobalObject* globalObject, JSString* input, RegExp* regExp)
+ {
+     VM& vm = globalObject->vm();
+@@ -35,13 +51,16 @@ JSArray* createEmptyRegExpMatchesArray(JSGlobalObject* globalObject, JSString* i
+ 
+     // FIXME: This should handle array allocation errors gracefully.
+     // https://bugs.webkit.org/show_bug.cgi?id=155144
+-    
++
+     GCDeferralContext deferralContext(vm);
+     ObjectInitializationScope scope(vm);
+ 
++    const std::array<JSValue, 4> outOfLineProperties { jsNumber(-1), input, jsUndefined(), jsUndefined() };
++    std::span<const JSValue> properties = std::span { outOfLineProperties }.first(regExp->hasIndices() ? 4 : 3);
++
+     if (globalObject->isHavingABadTime()) [[unlikely]] {
+-        array = JSArray::tryCreateUninitializedRestricted(scope, &deferralContext,
+-            regExp->hasIndices() ? globalObject->regExpMatchesArrayWithIndicesStructure() : globalObject->regExpMatchesArrayStructure(), regExp->numSubpatterns() + 1);
++        array = tryCreateUninitializedRegExpMatchesArrayHavingABadTime(scope, &deferralContext,
++            regExp->hasIndices() ? globalObject->regExpMatchesArrayWithIndicesStructure() : globalObject->regExpMatchesArrayStructure(), regExp->numSubpatterns() + 1, properties);
+         // FIXME: we should probably throw an out of memory error here, but
+         // when making this change we should check that all clients of this
+         // function will correctly handle an exception being thrown from here.
+@@ -56,22 +75,17 @@ JSArray* createEmptyRegExpMatchesArray(JSGlobalObject* globalObject, JSString* i
+         }
+     } else {
+         array = tryCreateUninitializedRegExpMatchesArray(scope, &deferralContext,
+-            regExp->hasIndices() ? globalObject->regExpMatchesArrayWithIndicesStructure() : globalObject->regExpMatchesArrayStructure(), regExp->numSubpatterns() + 1);
++            regExp->hasIndices() ? globalObject->regExpMatchesArrayWithIndicesStructure() : globalObject->regExpMatchesArrayStructure(), regExp->numSubpatterns() + 1, properties);
+         RELEASE_ASSERT(array);
+-        
++
+         array->initializeIndexWithoutBarrier(scope, 0, jsEmptyString(vm), ArrayWithContiguous);
+-        
++
+         if (unsigned numSubpatterns = regExp->numSubpatterns()) {
+             for (unsigned i = 1; i <= numSubpatterns; ++i)
+                 array->initializeIndexWithoutBarrier(scope, i, jsUndefined(), ArrayWithContiguous);
+         }
+     }
+ 
+-    array->putDirectWithoutBarrier(RegExpMatchesArrayIndexPropertyOffset, jsNumber(-1));
+-    array->putDirectWithoutBarrier(RegExpMatchesArrayInputPropertyOffset, input);
+-    array->putDirectWithoutBarrier(RegExpMatchesArrayGroupsPropertyOffset, jsUndefined());
+-    if (regExp->hasIndices())
+-        array->putDirectWithoutBarrier(RegExpMatchesArrayIndicesPropertyOffset, jsUndefined());
+     return array;
+ }
+ 
+@@ -95,28 +109,25 @@ JSArray* createRegExpMatchesArrayWithGroupsOrIndices(VM& vm, JSGlobalObject* glo
+     }
+     Structure* matchStructure = createIndices ? globalObject->regExpMatchesArrayWithIndicesStructure() : globalObject->regExpMatchesArrayStructure();
+ 
+-    auto setProperties = [&] () {
+-        array->putDirectOffset(vm, RegExpMatchesArrayIndexPropertyOffset, jsNumber(result.start));
+-        array->putDirectOffset(vm, RegExpMatchesArrayInputPropertyOffset, input);
+-        array->putDirectOffset(vm, RegExpMatchesArrayGroupsPropertyOffset, hasNamedCaptures ? groups : jsUndefined());
+-
+-        ASSERT(!array->butterfly()->indexingHeader()->preCapacity(matchStructure));
+-        auto capacity = matchStructure->outOfLineCapacity();
+-        auto size = matchStructure->outOfLineSize();
+-        gcSafeZeroMemory(static_cast<JSValue*>(array->butterfly()->base(0, capacity)), (capacity - size) * sizeof(JSValue));
++    auto createArrays = [&](ObjectInitializationScope& matchesArrayScope, ObjectInitializationScope& indicesArrayScope, GCDeferralContext& deferralContext, bool isHavingABadTime) {
++        auto tryCreate = [&](ObjectInitializationScope& scope, Structure* structure, std::span<const JSValue> outOfLineProperties) {
++            if (isHavingABadTime) [[unlikely]]
++                return tryCreateUninitializedRegExpMatchesArrayHavingABadTime(scope, &deferralContext, structure, numSubpatterns + 1, outOfLineProperties);
++            return tryCreateUninitializedRegExpMatchesArray(scope, &deferralContext, structure, numSubpatterns + 1, outOfLineProperties);
++        };
+ 
++        // FIXME: we should probably throw an out of memory error here, but first every client of
++        // this function has to be checked to handle an exception thrown from here.
++        // https://bugs.webkit.org/show_bug.cgi?id=169786
+         if (createIndices) {
+-            array->putDirectOffset(vm, RegExpMatchesArrayIndicesPropertyOffset, indicesArray);
+-
+-            Structure* indicesStructure = globalObject->regExpMatchesIndicesArrayStructure();
+-
+-            indicesArray->putDirectOffset(vm, RegExpMatchesIndicesGroupsPropertyOffset, indicesGroups ? indicesGroups : jsUndefined());
+-
+-            ASSERT(!indicesArray->butterfly()->indexingHeader()->preCapacity(indicesStructure));
+-            auto indicesCapacity = indicesStructure->outOfLineCapacity();
+-            auto indicesSize = indicesStructure->outOfLineSize();
+-            gcSafeZeroMemory(static_cast<JSValue*>(indicesArray->butterfly()->base(0, indicesCapacity)), (indicesCapacity - indicesSize) * sizeof(JSValue));
++            const std::array<JSValue, 1> indicesProperties { indicesGroups ? indicesGroups : jsUndefined() };
++            indicesArray = tryCreate(indicesArrayScope, globalObject->regExpMatchesIndicesArrayStructure(), indicesProperties);
++            RELEASE_ASSERT(indicesArray);
+         }
++
++        const std::array<JSValue, 4> properties { jsNumber(result.start), input, hasNamedCaptures ? groups : jsUndefined(), indicesArray };
++        array = tryCreate(matchesArrayScope, matchStructure, std::span { properties }.first(createIndices ? 4 : 3));
++        RELEASE_ASSERT(array);
+     };
+ 
+     auto createIndexArray = [&] (GCDeferralContext& deferralContext, int start, int end) {
+@@ -133,18 +144,7 @@ JSArray* createRegExpMatchesArrayWithGroupsOrIndices(VM& vm, JSGlobalObject* glo
+         GCDeferralContext deferralContext(vm);
+         ObjectInitializationScope matchesArrayScope(vm);
+         ObjectInitializationScope indicesArrayScope(vm);
+-        array = JSArray::tryCreateUninitializedRestricted(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1);
+-
+-        if (createIndices)
+-            indicesArray = JSArray::tryCreateUninitializedRestricted(indicesArrayScope, &deferralContext, globalObject->regExpMatchesIndicesArrayStructure(), numSubpatterns + 1);
+-
+-        // FIXME: we should probably throw an out of memory error here, but
+-        // when making this change we should check that all clients of this
+-        // function will correctly handle an exception being thrown from here.
+-        // https://bugs.webkit.org/show_bug.cgi?id=169786
+-        RELEASE_ASSERT(array);
+-
+-        setProperties();
++        createArrays(matchesArrayScope, indicesArrayScope, deferralContext, true);
+ 
+         array->initializeIndexWithoutBarrier(matchesArrayScope, 0, jsSubstringOfResolved(vm, &deferralContext, input, result.start, result.end - result.start));
+ 
+@@ -174,18 +174,7 @@ JSArray* createRegExpMatchesArrayWithGroupsOrIndices(VM& vm, JSGlobalObject* glo
+         GCDeferralContext deferralContext(vm);
+         ObjectInitializationScope matchesArrayScope(vm);
+         ObjectInitializationScope indicesArrayScope(vm);
+-        array = tryCreateUninitializedRegExpMatchesArray(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1);
+-
+-        if (createIndices)
+-            indicesArray = tryCreateUninitializedRegExpMatchesArray(indicesArrayScope, &deferralContext, globalObject->regExpMatchesIndicesArrayStructure(), numSubpatterns + 1);
+-
+-        // FIXME: we should probably throw an out of memory error here, but
+-        // when making this change we should check that all clients of this
+-        // function will correctly handle an exception being thrown from here.
+-        // https://bugs.webkit.org/show_bug.cgi?id=169786
+-        RELEASE_ASSERT(array);
+-
+-        setProperties();
++        createArrays(matchesArrayScope, indicesArrayScope, deferralContext, false);
+ 
+         array->initializeIndexWithoutBarrier(matchesArrayScope, 0, jsSubstringOfResolved(vm, &deferralContext, input, result.start, result.end - result.start), ArrayWithContiguous);
+ 
+@@ -262,19 +251,10 @@ JSArray* createRegExpMatchesArrayForPlainRegExpHavingABadTime(VM& vm, JSGlobalOb
+ 
+     // FIXME: This should handle array allocation errors gracefully.
+     // https://bugs.webkit.org/show_bug.cgi?id=155144
+-    JSArray* array = JSArray::tryCreateUninitializedRestricted(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1);
++    const std::array<JSValue, 3> outOfLineProperties { jsNumber(result.start), input, jsUndefined() };
++    JSArray* array = tryCreateUninitializedRegExpMatchesArrayHavingABadTime(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1, outOfLineProperties);
+     RELEASE_ASSERT(array);
+ 
+-    array->putDirectOffset(vm, RegExpMatchesArrayIndexPropertyOffset, jsNumber(result.start));
+-    array->putDirectOffset(vm, RegExpMatchesArrayInputPropertyOffset, input);
+-    array->putDirectOffset(vm, RegExpMatchesArrayGroupsPropertyOffset, jsUndefined());
+-
+-    ASSERT(!array->butterfly()->indexingHeader()->preCapacity(matchStructure));
+-    auto capacity = matchStructure->outOfLineCapacity();
+-    auto size = matchStructure->outOfLineSize();
+-    if (capacity > size) [[unlikely]]
+-        gcSafeZeroMemory(static_cast<JSValue*>(array->butterfly()->base(0, capacity)), (capacity - size) * sizeof(JSValue));
+-
+     array->initializeIndexWithoutBarrier(matchesArrayScope, 0, jsSubstringOfResolved(vm, &deferralContext, input, result.start, result.end - result.start));
+     for (unsigned i = 1; i <= numSubpatterns; ++i) {
+         int start = subpatternResults[2 * i];
+diff --git a/Source/JavaScriptCore/runtime/RegExpMatchesArray.h b/Source/JavaScriptCore/runtime/RegExpMatchesArray.h
+index 66c84c85dc..2b0d0e3bf6 100644
+--- a/Source/JavaScriptCore/runtime/RegExpMatchesArray.h
++++ b/Source/JavaScriptCore/runtime/RegExpMatchesArray.h
+@@ -39,7 +39,24 @@ static constexpr PropertyOffset RegExpMatchesIndicesGroupsPropertyOffset = first
+ JSArray* createRegExpMatchesArrayWithGroupsOrIndices(VM&, JSGlobalObject*, JSString* input, RegExp*, const MatchResult&, std::span<const int> subpatternResults, unsigned numSubpatterns, bool hasNamedCaptures, bool createIndices);
+ JSArray* createRegExpMatchesArrayForPlainRegExpHavingABadTime(VM&, JSGlobalObject*, JSString*, const MatchResult&, std::span<const int> subpatternResults, unsigned numSubpatterns);
+ 
+-ALWAYS_INLINE JSArray* tryCreateUninitializedRegExpMatchesArray(ObjectInitializationScope& scope, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength)
++// properties[i] goes to offset firstOutOfLineOffset + i. The butterfly must not be attached to a
++// cell yet, so no concurrent marker can see these stores and they need no barrier.
++ALWAYS_INLINE void initializeRegExpMatchesArrayOutOfLineProperties(Butterfly* butterfly, Structure* structure, std::span<const JSValue> properties)
++{
++    unsigned outOfLineSize = properties.size();
++    unsigned outOfLineCapacity = Structure::outOfLineCapacity(firstOutOfLineOffset + outOfLineSize - 1);
++    ASSERT_UNUSED(structure, outOfLineSize == structure->outOfLineSize());
++    ASSERT(outOfLineCapacity == structure->outOfLineCapacity());
++    ASSERT(!butterfly->preCapacity(structure));
++
++    // Out-of-line storage grows downward: offset firstOutOfLineOffset + i is at storage[capacity - 1 - i].
++    auto storage = unsafeMakeSpan(static_cast<PropertyStorage>(butterfly->base(0, outOfLineCapacity)), outOfLineCapacity);
++    for (unsigned i = 0; i < outOfLineSize; ++i)
++        storage[outOfLineCapacity - 1 - i].setWithoutWriteBarrier(properties[i]);
++    zeroSpan(storage.first(outOfLineCapacity - outOfLineSize));
++}
++
++ALWAYS_INLINE JSArray* tryCreateUninitializedRegExpMatchesArray(ObjectInitializationScope& scope, GCDeferralContext* deferralContext, Structure* structure, unsigned initialLength, std::span<const JSValue> outOfLineProperties)
+ {
+     VM& vm = scope.vm();
+     unsigned vectorLength = initialLength;
+@@ -47,15 +64,17 @@ ALWAYS_INLINE JSArray* tryCreateUninitializedRegExpMatchesArray(ObjectInitializa
+         return nullptr;
+ 
+     const bool hasIndexingHeader = true;
+-    Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, structure->outOfLineCapacity(), hasIndexingHeader, vectorLength * sizeof(EncodedJSValue), deferralContext);
++    unsigned outOfLineCapacity = Structure::outOfLineCapacity(firstOutOfLineOffset + outOfLineProperties.size() - 1);
++    Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, outOfLineCapacity, hasIndexingHeader, vectorLength * sizeof(EncodedJSValue), deferralContext);
+     if (!butterfly) [[unlikely]]
+         return nullptr;
+ 
+     butterfly->setVectorLength(vectorLength);
+     butterfly->setPublicLength(initialLength);
+ 
+-    for (unsigned i = initialLength; i < vectorLength; ++i)
+-        butterfly->contiguous().atUnsafe(i).clear();
++    Butterfly::clearRange(structure->indexingType(), butterfly, initialLength, vectorLength);
++
++    initializeRegExpMatchesArrayOutOfLineProperties(butterfly, structure, outOfLineProperties);
+ 
+     JSArray* result = JSArray::createWithButterfly(vm, deferralContext, structure, butterfly);
+ 
+@@ -72,19 +91,10 @@ ALWAYS_INLINE JSArray* createRegExpMatchesArrayForPlainRegExp(VM& vm, JSGlobalOb
+ 
+     // FIXME: This should handle array allocation errors gracefully.
+     // https://bugs.webkit.org/show_bug.cgi?id=155144
+-    JSArray* array = tryCreateUninitializedRegExpMatchesArray(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1);
++    const std::array<JSValue, 3> outOfLineProperties { jsNumber(result.start), input, jsUndefined() };
++    JSArray* array = tryCreateUninitializedRegExpMatchesArray(matchesArrayScope, &deferralContext, matchStructure, numSubpatterns + 1, outOfLineProperties);
+     RELEASE_ASSERT(array);
+ 
+-    array->putDirectOffset(vm, RegExpMatchesArrayIndexPropertyOffset, jsNumber(result.start));
+-    array->putDirectOffset(vm, RegExpMatchesArrayInputPropertyOffset, input);
+-    array->putDirectOffset(vm, RegExpMatchesArrayGroupsPropertyOffset, jsUndefined());
+-
+-    ASSERT(!array->butterfly()->indexingHeader()->preCapacity(matchStructure));
+-    auto capacity = matchStructure->outOfLineCapacity();
+-    auto size = matchStructure->outOfLineSize();
+-    if (capacity > size) [[unlikely]]
+-        gcSafeZeroMemory(static_cast<JSValue*>(array->butterfly()->base(0, capacity)), (capacity - size) * sizeof(JSValue));
+-
+     array->initializeIndexWithoutBarrier(matchesArrayScope, 0, jsSubstringOfResolved(vm, &deferralContext, input, result.start, result.end - result.start), ArrayWithContiguous);
+     for (unsigned i = 1; i <= numSubpatterns; ++i) {
+         int start = subpatternResults[2 * i];
+@@ -127,6 +137,7 @@ ALWAYS_INLINE JSArray* createRegExpMatchesArray(VM& vm, JSGlobalObject* globalOb
+     return createRegExpMatchesArrayWithGroupsOrIndices(vm, globalObject, input, regExp, result, subpatternResults, numSubpatterns, hasNamedCaptures, createIndices);
+ }
+ 
++JSArray* tryCreateUninitializedRegExpMatchesArrayHavingABadTime(ObjectInitializationScope&, GCDeferralContext*, Structure*, unsigned initialLength, std::span<const JSValue> outOfLineProperties);
+ JSArray* createEmptyRegExpMatchesArray(JSGlobalObject*, JSString*, RegExp*);
+ Structure* createRegExpMatchesArrayStructure(VM&, JSGlobalObject*);
+ Structure* createRegExpMatchesArrayWithIndicesStructure(VM&, JSGlobalObject*);
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:33:47 +0530
+Subject: [PATCH 4/7] [JSC] `JSCellButterfly::createFromArray` should use
+ `copyArrayElements` https://bugs.webkit.org/show_bug.cgi?id=329860
+
+(cherry picked from oven-sh/WebKit commit d3a7b79dce3ec2775054138a5eec0e6ac8651f30)
+---
+ .../JavaScriptCore/runtime/JSCellButterfly.h  | 20 +++++++------------
+ 1 file changed, 7 insertions(+), 13 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/JSCellButterfly.h b/Source/JavaScriptCore/runtime/JSCellButterfly.h
+index dd8a9dbbe9..ced152e96e 100644
+--- a/Source/JavaScriptCore/runtime/JSCellButterfly.h
++++ b/Source/JavaScriptCore/runtime/JSCellButterfly.h
+@@ -109,7 +109,7 @@ public:
+     {
+         auto throwScope = DECLARE_THROW_SCOPE(vm);
+ 
+-        IndexingType indexingType = array->indexingType() & IndexingShapeMask;
++        IndexingType indexingType = array->indexingType();
+         unsigned length = array->length();
+ 
+         // FIXME: JSCellButterfly::createFromArray should support re-using non contiguous indexing types as well.
+@@ -127,22 +127,16 @@ public:
+         if (!length)
+             return result;
+ 
+-        if (indexingType == ContiguousShape || indexingType == Int32Shape) {
+-            for (unsigned i = 0; i < length; i++) {
+-                JSValue value = array->butterfly()->contiguous().at(array, i).get();
+-                value = !!value ? value : jsUndefined();
+-                result->setIndex(vm, i, value);
+-            }
++        if (indexingType == ArrayWithContiguous || indexingType == ArrayWithInt32 || indexingType == ArrayWithUndecided) {
++            copyArrayElements<ArrayFillMode::Undefined, NeedsGCSafeOps::No>(result->toButterfly()->contiguous().data(), 0, array->butterfly()->contiguous().data(), 0, length, indexingType);
++            if (indexingType == ArrayWithContiguous)
++                vm.writeBarrier(result);
+             return result;
+         }
+ 
+-        if (indexingType == DoubleShape) {
++        if (indexingType == ArrayWithDouble) {
+             ASSERT(Options::allowDoubleShape());
+-            for (unsigned i = 0; i < length; i++) {
+-                double d = array->butterfly()->contiguousDouble().at(array, i);
+-                JSValue value = std::isnan(d) ? jsUndefined() : JSValue(JSValue::EncodeAsDouble, d);
+-                result->setIndex(vm, i, value);
+-            }
++            copyArrayElements<ArrayFillMode::Undefined, NeedsGCSafeOps::No>(result->toButterfly()->contiguous().data(), 0, array->butterfly()->contiguousDouble().data(), 0, length, indexingType);
+             return result;
+         }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:34:55 +0530
+Subject: [PATCH 5/7] [JSC] `RegExp#source` should not rescan a pattern which
+ has nothing to escape https://bugs.webkit.org/show_bug.cgi?id=332711
+
+(cherry picked from oven-sh/WebKit commit 2c2a23fec3ae9b7f8fe8da44a85d483b9eaa3bf5; one hunk of RegExp.h applied by hand)
+---
+ Source/JavaScriptCore/runtime/RegExp.cpp | 9 ++++++---
+ Source/JavaScriptCore/runtime/RegExp.h   | 1 +
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/RegExp.cpp b/Source/JavaScriptCore/runtime/RegExp.cpp
+index f556fe503c..60cf6f07dc 100644
+--- a/Source/JavaScriptCore/runtime/RegExp.cpp
++++ b/Source/JavaScriptCore/runtime/RegExp.cpp
+@@ -933,9 +933,12 @@ static inline String escapePattern(const String& pattern, std::span<const Charac
+ 
+ String RegExp::escapedPattern() const
+ {
+-    if (m_patternString.is8Bit())
+-        return escapePattern(m_patternString, m_patternString.span8());
+-    return escapePattern(m_patternString, m_patternString.span16());
++    if (m_sourceIsKnownToBePattern)
++        return m_patternString;
++    String source = m_patternString.is8Bit() ? escapePattern(m_patternString, m_patternString.span8()) : escapePattern(m_patternString, m_patternString.span16());
++    if (source.impl() == m_patternString.impl())
++        m_sourceIsKnownToBePattern = true;
++    return source;
+ }
+ 
+ String RegExp::toSourceString() const
+diff --git a/Source/JavaScriptCore/runtime/RegExp.h b/Source/JavaScriptCore/runtime/RegExp.h
+index 5c3e48806a..c6de6a02fc 100644
+--- a/Source/JavaScriptCore/runtime/RegExp.h
++++ b/Source/JavaScriptCore/runtime/RegExp.h
+@@ -288,6 +288,7 @@ private:
+     OptionSet<Yarr::Flags> m_flags;
+     Yarr::ErrorCode m_constructionErrorCode { Yarr::ErrorCode::NoError };
+     uint8_t m_lastUseEpoch { 0 }; // The low bits of the heap's marking version (one per full collection) at the last match.
++    mutable bool m_sourceIsKnownToBePattern { false };
+     unsigned m_numSubpatterns { 0 };
+     unsigned m_minimumSize { 0 };
+     // Set by compiling, when every match starts with a code unit in one of at most two ranges above ASCII (see
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:35:30 +0530
+Subject: [PATCH 6/7] [JSC] Find the character of a single-character atom
+ RegExp with SIMD when removing it from a string
+ https://bugs.webkit.org/show_bug.cgi?id=333897 rdar://194041151
+
+(cherry picked from oven-sh/WebKit commit b1e655602584ce9bc5388b9b69776e52a1b4ef3b)
+---
+ .../JavaScriptCore/runtime/StringPrototypeInlines.h | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+index aab3833899..fafbe84053 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
++++ b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+@@ -702,17 +702,16 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
+         if (pattern.size() == 1) {
+             size_t lastFound = notFound;
+             auto patternCharacter = pattern[0];
+-            for (size_t i = 0; i < input.size(); ++i) {
+-                if (input[i] != patternCharacter)
+-                    continue;
+-                if (startIndex < i) {
+-                    if (!sourceRanges.tryConstructAndAppend(startIndex, i)) [[unlikely]] {
++            size_t found;
++            while ((found = WTF::find(input, patternCharacter, startIndex)) != notFound) {
++                if (startIndex < found) {
++                    if (!sourceRanges.tryConstructAndAppend(startIndex, found)) [[unlikely]] {
+                         throwOutOfMemoryError(globalObject, scope);
+                         return notFound;
+                     }
+                 }
+-                lastFound = i;
+-                startIndex = i + 1;
++                lastFound = found;
++                startIndex = found + 1;
+             }
+             if (lastFound == notFound)
+                 return lastFound;
+-- 
+2.54.0 (Apple Git-157)
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:37:37 +0530
+Subject: [PATCH 7/7] [JSC] Remove leading and trailing spaces directly for
+ `^\s*|\s*$` and `^\s+|\s+$` global RegExps
+ https://bugs.webkit.org/show_bug.cgi?id=333900 rdar://194043003
+
+(cherry picked from oven-sh/WebKit commit 974b4f6962aebe8e6f8df06b2a6aca0b2e1d8dc1; the two new SpecificPattern values come after this tree's AnchoredWordList, so the existing values keep their numbers; one hunk of StringPrototypeInlines.h applied by hand)
+---
+ .../runtime/StringPrototypeInlines.h          |  26 +++
+ Source/JavaScriptCore/yarr/Yarr.h             |   2 +
+ Source/JavaScriptCore/yarr/YarrPattern.cpp    | 159 ++++++------------
+ 3 files changed, 81 insertions(+), 106 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+index fafbe84053..a9f22db4d8 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
++++ b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+@@ -686,6 +686,26 @@ static ALWAYS_INLINE JSString* jsSpliceSubstrings(JSGlobalObject* globalObject,
+         return nullptr; \
+     } while (false)
+ 
++// Records the last match the generic global loop would: the empty match at the end for \s*, and the
++// trailing (or else the leading) run for \s+, which leaves the RegExp statics untouched when nothing matches.
++static NEVER_INLINE JSString* removeLeadingOrTrailingSpaces(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
++{
++    unsigned sourceLen = source.length();
++    auto [left, right] = extractTrimOffsets<TrimKind::TrimBoth>(source);
++    bool nothingToRemove = !left && right == sourceLen;
++
++    MatchResult lastMatch { sourceLen, sourceLen };
++    if (regExp->specificPattern() == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus) {
++        if (nothingToRemove)
++            return string;
++        lastMatch = right < sourceLen ? MatchResult { right, sourceLen } : MatchResult { 0, left };
++    }
++    globalObject->regExpGlobalData().resetResultFromCache(globalObject, regExp, string, lastMatch, { });
++    if (nothingToRemove)
++        return string;
++    return jsSubstringOfResolved(vm, string, left, right - left);
++}
++
+ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, StringView source, RegExp* regExp)
+ {
+     auto scope = DECLARE_THROW_SCOPE(vm);
+@@ -752,6 +772,10 @@ static ALWAYS_INLINE JSString* removeAllUsingRegExpSearch(VM& vm, JSGlobalObject
+         return lastFound;
+     };
+ 
++    auto specificPattern = regExp->specificPattern();
++    if (specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesStar || specificPattern == Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus)
++        RELEASE_AND_RETURN(scope, removeLeadingOrTrailingSpaces(vm, globalObject, string, source, regExp));
++
+     if (regExp->hasValidAtom()) {
+         const String& pattern = regExp->atom();
+         ASSERT(!pattern.isEmpty());
+@@ -1233,6 +1257,8 @@ static ALWAYS_INLINE JSString* tryTrimSpaces(VM& vm, JSGlobalObject* globalObjec
+     }
+     case Yarr::SpecificPattern::TrailingSpacesStar:
+     case Yarr::SpecificPattern::LeadingSpacesStar:
++    case Yarr::SpecificPattern::LeadingOrTrailingSpacesStar:
++    case Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus:
+     case Yarr::SpecificPattern::Atom:
+     case Yarr::SpecificPattern::Newlines:
+     case Yarr::SpecificPattern::None:
+diff --git a/Source/JavaScriptCore/yarr/Yarr.h b/Source/JavaScriptCore/yarr/Yarr.h
+index cfcbc109f0..399a9690ff 100644
+--- a/Source/JavaScriptCore/yarr/Yarr.h
++++ b/Source/JavaScriptCore/yarr/Yarr.h
+@@ -95,6 +95,8 @@ enum class SpecificPattern : uint8_t {
+     TrailingSpacesPlus,
+     Newlines,
+     AnchoredWordList, // ^(?:word|word|...)$
++    LeadingOrTrailingSpacesStar, // ^\s*|\s*$
++    LeadingOrTrailingSpacesPlus, // ^\s+|\s+$
+ };
+ 
+ enum class ExecutionMode : uint8_t {
+diff --git a/Source/JavaScriptCore/yarr/YarrPattern.cpp b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+index 87ca1dd4f1..89fc08805b 100644
+--- a/Source/JavaScriptCore/yarr/YarrPattern.cpp
++++ b/Source/JavaScriptCore/yarr/YarrPattern.cpp
+@@ -3452,123 +3452,70 @@ public:
+             return false;
+         };
+ 
+-        auto tryExtractSpaces = [&]() -> bool {
+-            PatternDisjunction* disjunction = m_pattern.m_body;
+-            auto& alternatives = disjunction->m_alternatives;
+-            if (alternatives.size() != 1)
+-                return false;
+-
+-            auto* alternative = alternatives[0].get();
+-            if (alternative->m_terms.isEmpty())
+-                return false;
+-
+-            if (m_pattern.m_containsBOL) {
+-                auto& termFirst = alternative->m_terms.first();
+-                if (termFirst.invert() || termFirst.type != PatternTerm::Type::AssertionBOL)
+-                    return false;
+-
+-                if (alternative->m_terms.size() == 2) {
+-                    // ^\s*
+-                    auto& term1 = alternative->m_terms[1];
+-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
+-                        return false;
+-                    if (term1.inputPosition)
+-                        return false;
+-                    if (term1.quantityType != QuantifierType::Greedy)
+-                        return false;
+-                    if (term1.quantityMinCount)
+-                        return false;
+-                    if (term1.quantityMaxCount != quantifyInfinite)
+-                        return false;
+-
+-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesStar;
+-                    return true;
+-                }
+-
+-                if (alternative->m_terms.size() == 3) {
+-                    // ^\s+
+-                    auto& term1 = alternative->m_terms[1];
+-                    if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
+-                        return false;
+-                    if (term1.inputPosition)
+-                        return false;
+-                    if (term1.quantityType != QuantifierType::FixedCount)
+-                        return false;
+-                    if (term1.quantityMinCount != 1)
+-                        return false;
+-                    if (term1.quantityMaxCount != 1)
+-                        return false;
+-
+-                    auto& term2 = alternative->m_terms[2];
+-                    if (term2.invert() || term2.type != PatternTerm::Type::CharacterClass || term2.characterClass != m_pattern.spacesCharacterClass())
+-                        return false;
+-                    if (term2.inputPosition != 1)
+-                        return false;
+-                    if (term2.quantityType != QuantifierType::Greedy)
+-                        return false;
+-                    if (term2.quantityMinCount)
+-                        return false;
+-                    if (term2.quantityMaxCount != quantifyInfinite)
+-                        return false;
++        auto spacesPatternOf = [&](PatternAlternative* alternative) -> SpecificPattern {
++            auto& terms = alternative->m_terms;
++            if (terms.isEmpty())
++                return SpecificPattern::None;
++
++            auto isSpaces = [&](const PatternTerm& term, unsigned inputPosition, QuantifierType quantityType, unsigned minCount, unsigned maxCount) {
++                return !term.invert()
++                    && term.type == PatternTerm::Type::CharacterClass
++                    && term.characterClass == m_pattern.spacesCharacterClass()
++                    && term.inputPosition == inputPosition
++                    && term.quantityType == quantityType
++                    && term.quantityMinCount == minCount
++                    && term.quantityMaxCount == maxCount;
++            };
+ 
+-                    m_pattern.m_specificPattern = SpecificPattern::LeadingSpacesPlus;
+-                    return true;
+-                }
+-                return false;
++            auto& termFirst = terms.first();
++            if (!termFirst.invert() && termFirst.type == PatternTerm::Type::AssertionBOL) {
++                // ^\s*
++                if (terms.size() == 2 && isSpaces(terms[1], 0, QuantifierType::Greedy, 0, quantifyInfinite))
++                    return SpecificPattern::LeadingSpacesStar;
++                // ^\s+
++                if (terms.size() == 3 && isSpaces(terms[1], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[2], 1, QuantifierType::Greedy, 0, quantifyInfinite))
++                    return SpecificPattern::LeadingSpacesPlus;
++                return SpecificPattern::None;
+             }
+ 
+-            auto& termLast = alternative->m_terms.last();
++            auto& termLast = terms.last();
+             if (termLast.invert() || termLast.type != PatternTerm::Type::AssertionEOL)
+-                return false;
++                return SpecificPattern::None;
++            // \s*$
++            if (terms.size() == 2 && isSpaces(terms[0], 0, QuantifierType::Greedy, 0, quantifyInfinite))
++                return SpecificPattern::TrailingSpacesStar;
++            // \s+$
++            if (terms.size() == 3 && isSpaces(terms[0], 0, QuantifierType::FixedCount, 1, 1) && isSpaces(terms[1], 1, QuantifierType::Greedy, 0, quantifyInfinite))
++                return SpecificPattern::TrailingSpacesPlus;
++            return SpecificPattern::None;
++        };
+ 
+-            if (alternative->m_terms.size() == 2) {
+-                // \s*$
+-                auto& term0 = alternative->m_terms[0];
+-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
+-                    return false;
+-                if (term0.inputPosition)
+-                    return false;
+-                if (term0.quantityType != QuantifierType::Greedy)
+-                    return false;
+-                if (term0.quantityMinCount)
+-                    return false;
+-                if (term0.quantityMaxCount != quantifyInfinite)
++        auto tryExtractSpaces = [&] -> bool {
++            auto& alternatives = m_pattern.m_body->m_alternatives;
++            if (alternatives.size() == 1) {
++                auto specificPattern = spacesPatternOf(alternatives[0].get());
++                if (specificPattern == SpecificPattern::None)
+                     return false;
+-
+-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesStar;
++                m_pattern.m_specificPattern = specificPattern;
+                 return true;
+             }
+ 
+-            if (alternative->m_terms.size() == 3) {
+-                // \s+$
+-                auto& term0 = alternative->m_terms[0];
+-                if (term0.invert() || term0.type != PatternTerm::Type::CharacterClass || term0.characterClass != m_pattern.spacesCharacterClass())
+-                    return false;
+-                if (term0.inputPosition)
+-                    return false;
+-                if (term0.quantityType != QuantifierType::FixedCount)
+-                    return false;
+-                if (term0.quantityMinCount != 1)
+-                    return false;
+-                if (term0.quantityMaxCount != 1)
+-                    return false;
+-
+-                auto& term1 = alternative->m_terms[1];
+-                if (term1.invert() || term1.type != PatternTerm::Type::CharacterClass || term1.characterClass != m_pattern.spacesCharacterClass())
+-                    return false;
+-                if (term1.inputPosition != 1)
+-                    return false;
+-                if (term1.quantityType != QuantifierType::Greedy)
+-                    return false;
+-                if (term1.quantityMinCount)
+-                    return false;
+-                if (term1.quantityMaxCount != quantifyInfinite)
+-                    return false;
+-
+-                m_pattern.m_specificPattern = SpecificPattern::TrailingSpacesPlus;
++            // optimizeBOL() appends a copy of every alternative that does not start with ^, so ^\s*|\s*$
++            // arrives here as the three alternatives ^\s*, \s*$, and \s*$.
++            if (alternatives.size() != 3)
++                return false;
++            auto leading = spacesPatternOf(alternatives[0].get());
++            auto trailing = spacesPatternOf(alternatives[1].get());
++            if (spacesPatternOf(alternatives[2].get()) != trailing)
++                return false;
++            if (leading == SpecificPattern::LeadingSpacesStar && trailing == SpecificPattern::TrailingSpacesStar) {
++                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesStar;
++                return true;
++            }
++            if (leading == SpecificPattern::LeadingSpacesPlus && trailing == SpecificPattern::TrailingSpacesPlus) {
++                m_pattern.m_specificPattern = SpecificPattern::LeadingOrTrailingSpacesPlus;
+                 return true;
+             }
+-
+             return false;
+         };
+ 
+-- 
+2.54.0 (Apple Git-157)
+
