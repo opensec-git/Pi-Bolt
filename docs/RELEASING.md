@@ -5,11 +5,14 @@ Six workflows, all on GitHub's own runners (Ubuntu 24.04 x86-64 and ARM64, Windo
 | Workflow | When | What |
 |---|---|---|
 | `ci` | every push to `pi-bolt`, every pull request | lint and types (the workflows too, with actionlint), Pi's tests, Pi-Bolt built and tested on Linux x86-64, Linux ARM64, macOS (Apple silicon: its tests and its comparison with stock Pi side by side) and Windows x64, the installer's checks, whether the engine patches apply. A pull request that changes only documentation builds and tests nothing |
-| `tag` | `ci` passed on a push to `pi-bolt` | when `VERSION` has no `bolt-vX.Y.Z` tag yet, tags that commit and runs `release` |
-| `release` | a `bolt-vX.Y.Z` tag | checks the runtimes' attestations, builds the 20 archives on Linux (x86-64 and ARM64), macOS and Windows, tests each as unpacked from its archive, attests each, makes a **draft** release with `SHA256SUMS`, `extensions.txt` and `RUNTIME_STAMP`, and runs `publish` |
+| `tag` | `ci` passed on a push to `pi-bolt` | when `VERSION` has no release tag yet, tags that commit and runs `release` |
+| `release` | a release tag | checks the runtimes' attestations, builds the 22 archives and four compile kits on Linux (x86-64 with glibc and with musl, and ARM64), macOS and Windows, tests each as unpacked from its archive, attests each, makes a **draft** release with `SHA256SUMS`, `extensions.txt` and `RUNTIME_STAMP`, and runs `publish` |
 | `publish` | after `release`, or by hand | signs `SHA256SUMS`, checks the signature and the checksums, publishes the release, puts `install.sh`, `install.ps1` and the site on `gh-pages`, publishes npm, and updates the Homebrew formula |
-| `runtime` | by hand, when the engine changed | builds the four runtimes, each on its platform's runner, attests them, and attaches them to the tag's draft ([below](#when-the-engine-changed)) |
+| `runtime` | by hand, when the engine changed | builds the five runtimes, each on its platform's runner, attests them, and attaches them to the tag's draft ([below](#when-the-engine-changed)) |
 | `upstream` | daily | opens an issue when Pi has a new release, with the files where merging it conflicts |
+
+A release's tag is `pi-bolt-vX.Y.Z`; releases up to 1.5.0 are tagged `bolt-vX.Y.Z`. The workflows, the installers, the npm
+package and `pi-bolt update` take both, and build or publish a version only from its own tag.
 
 `tag` and the hand-over from `release` to `publish` run only when the repository variable `AUTO_RELEASE` is `true`. The
 release key is a secret of the `release` environment, used only by `publish` run from `pi-bolt` ([Signing](#signing)).
@@ -32,7 +35,7 @@ release key is a secret of the `release` environment, used only by `publish` run
 1. Write the release notes in `docs/releases/X.Y.Z.md`; they become the GitHub release's text.
 2. `scripts/bump-version.sh` (the last number goes up by one, from 0 to 9, then the middle one: 1.0.8 to 1.0.9, 1.0.9 to 1.1.0; `--version X.Y.Z` sets another), commit, and push
    to `pi-bolt` (or merge a pull request).
-3. When `ci` passes, `tag` tags the commit `bolt-vX.Y.Z` and runs `release`, which builds and tests for about an hour and leaves
+3. When `ci` passes, `tag` tags the commit `pi-bolt-vX.Y.Z` and runs `release`, which builds and tests for about an hour and leaves
    a draft; `publish` then signs it and publishes it. `tag` leaves a version without its release notes untagged.
 4. Try every install, looking for "signature verified": `curl -fsSL https://pi-bolt.opensec.in/install.sh | sh`,
    `npm install -g pi-bolt`, `brew install opensec-git/tap/pi-bolt` (macOS or Linux; `brew upgrade pi-bolt` where it is
@@ -41,14 +44,14 @@ release key is a secret of the `release` environment, used only by `publish` run
    `minimum_release_age` ([Scoop](#scoop), [mise](#mise)).
 
 By hand (with `AUTO_RELEASE` unset, or to redo a step): push the tag yourself
-(`git tag -a bolt-vX.Y.Z -m "Pi-Bolt X.Y.Z" && git push origin bolt-vX.Y.Z`), then, once the draft is there, run `publish` from
-`pi-bolt`: `gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z`. A draft can also be signed on a machine that
+(`git tag -a pi-bolt-vX.Y.Z -m "Pi-Bolt X.Y.Z" && git push origin pi-bolt-vX.Y.Z`), then, once the draft is there, run `publish` from
+`pi-bolt`: `gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z`. A draft can also be signed on a machine that
 has the key, before `publish`:
 
 ```bash
-gh release download bolt-vX.Y.Z -R opensec-git/Pi-Bolt -p SHA256SUMS -D dist/X.Y.Z --clobber
+gh release download pi-bolt-vX.Y.Z -R opensec-git/Pi-Bolt -p SHA256SUMS -D dist/X.Y.Z --clobber
 scripts/sign-release.sh --key pi-bolt-signing-key.pem dist/X.Y.Z
-gh release upload bolt-vX.Y.Z -R opensec-git/Pi-Bolt dist/X.Y.Z/SHA256SUMS.sig dist/X.Y.Z/SHA256SUMS.sshsig
+gh release upload pi-bolt-vX.Y.Z -R opensec-git/Pi-Bolt dist/X.Y.Z/SHA256SUMS.sig dist/X.Y.Z/SHA256SUMS.sshsig
 ```
 
 `publish` refuses a draft whose signature does not verify against `keys/release.pub`. Either workflow can be run again with the
@@ -63,8 +66,8 @@ npm under the dist-tag `beta`, and the `pi-bolt` package, the installers, the si
 again for the same tag without it makes the release the latest and publishes the `pi-bolt` package.
 
 ```bash
-gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z -f prerelease=true
-gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z      # later: the latest release
+gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z -f prerelease=true
+gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z      # later: the latest release
 ```
 
 A pre-release is a version like any other: one that needs a fix is followed by the next version, not replaced.
@@ -75,12 +78,13 @@ the engine or the build. On Windows, the same for older CPUs is Intel SDE (`-snb
 
 ## What a release holds
 
-- The archives: `pi-bolt-linux-x64`, `-baseline` and `-jit`, `pi-bolt-linux-arm64` and `-jit`, and `pi-bolt-darwin-arm64` and
-  `-jit` (`.tar.xz` and `.tar.gz`); `pi-bolt-win32-x64` and `-jit` (`.zip`); the runtimes `pi-bolt-runtime-linux-x64.tar.gz`,
+- The 22 archives: `pi-bolt-linux-x64`, `-baseline` and `-jit`, `pi-bolt-linux-x64-musl`, `-musl-baseline` and `-musl-jit`,
+  `pi-bolt-linux-arm64` and `-jit`, and `pi-bolt-darwin-arm64` and `-jit` (`.tar.xz` and `.tar.gz`); `pi-bolt-win32-x64` and
+  `-jit` (`.zip`). The five runtimes: `pi-bolt-runtime-linux-x64.tar.gz`, `pi-bolt-runtime-linux-x64-musl.tar.gz`,
   `pi-bolt-runtime-linux-arm64.tar.gz`, `pi-bolt-runtime-darwin-arm64.tar.gz` and `pi-bolt-runtime-win32-x64.zip`.
-- The compile kits `pi-bolt-kit-linux-x64.tar.gz`, `pi-bolt-kit-linux-arm64.tar.gz` and `pi-bolt-kit-darwin-arm64.tar.gz`: the
-  files of Pi each platform's default build read, its compile command and the training profile (`scripts/make-kit.mjs`, made
-  by `scripts/build-pi.sh --kit` in `package-release.sh`). `pi-bolt compile` builds with them and the runtimes.
+- The four compile kits `pi-bolt-kit-linux-x64.tar.gz`, `pi-bolt-kit-linux-x64-musl.tar.gz`, `pi-bolt-kit-linux-arm64.tar.gz`
+  and `pi-bolt-kit-darwin-arm64.tar.gz`: the files of Pi each platform's default build read, its compile command and the
+  training profile (`scripts/make-kit.mjs`, made by `scripts/build-pi.sh --kit` in `package-release.sh`). `pi-bolt compile` builds with them and the runtimes.
 - `extensions.txt`: the optional extensions the installers offer (OpenSec's `opensec-pi-subagents`, `opensec-pi-todo` and `opensec-pi-fff`), each
   with its version and npm integrity. The installers install those versions and only if the registry's tarball has that
   integrity; a release without the file pins none, and they offer nothing. Update it in the repository when either has a new
@@ -110,18 +114,18 @@ uploaded to the draft are hashed by `release`'s first job and checked again by e
 The musl runtime (`pi-bolt-runtime-linux-x64-musl.tar.gz`) has a stamp of its own, `scripts/runtime-stamp.sh musl`, kept in
 its archive: the engine's stamp with `scripts/build-runtime-musl.sh`. `release` takes it from the draft when one is attached
 there, else from the previous release while its archive has the same stamp, and stops otherwise. A change to the musl build
-alone then needs only that runtime: `gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z -f
+alone then needs only that runtime: `gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z -f
 platforms=linux-x64-musl`. The first release with musl builds needs it too.
 
 When it changed, the five runtimes are built before tagging, by the `runtime` workflow, from `pi-bolt` once the change is
 merged:
 
 ```bash
-gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z
+gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z
 ```
 
 It builds each runtime on its platform's runner (Linux x86-64 and ARM64, macOS, Windows), runs `tests/aot` and `tests/runtime`
-on it, attests the four archives ([Provenance](#provenance)) and attaches them to the tag's draft release (making the draft if
+on it, attests the five archives ([Provenance](#provenance)) and attaches them to the tag's draft release (making the draft if
 there is none). The runners are smaller than
 the machine [BUILDING.md](BUILDING.md) asks for, so the build runs with swap and four jobs, for two to four hours. A branch
 `runtime/<name>` builds its commit's runtimes the same way, as workflow artifacts, to try an engine change. Then push the tag (or
@@ -132,7 +136,7 @@ By hand, on each platform: `scripts/toolchain/make-sysroot.sh` once (Linux), `sc
 container](BUILDING.md#linux-arm64-in-a-container)), on Windows `scripts\fetch-sources.ps1` and `scripts\build-runtime.ps1`
 ([WINDOWS.md](WINDOWS.md)); then `scripts/package-release.sh --runtime-only` (Windows: `scripts\package-release.ps1
 -RuntimeOnly`), and upload `dist/X.Y.Z/pi-bolt-runtime-<platform>.tar.gz` (Windows: `.zip`) to a draft of the tag:
-`gh release create bolt-vX.Y.Z --draft --title "Pi-Bolt X.Y.Z" --notes ""`, then `gh release upload bolt-vX.Y.Z <archive>`.
+`gh release create pi-bolt-vX.Y.Z --draft --title "Pi-Bolt X.Y.Z" --notes ""`, then `gh release upload pi-bolt-vX.Y.Z <archive>`.
 A runtime built by hand has no attestation: `release` takes it only once its SHA-256 is in the list of the exception
 ([Provenance](#provenance)), added in a reviewed commit.
 `fetch-sources` stops when `.work/webkit` or `.work/bun` is not the pinned commit with the current patch applied (sources of an
@@ -215,13 +219,13 @@ install script must run (with pnpm or Bun, allow it, or run `node "$(npm root -g
 `@kushalkhemka/pi-bolt-win32-*` packages are published before `pi-bolt`, as `publish` does. A build npm does not publish there
 is a warning, not a failure: the installers download it from GitHub, and `pi-bolt` is still published.
 
-`publish` publishes the ten packages with npm's trusted publishing: npm trusts this repository's `publish.yml` through OpenID
+`publish` publishes the thirteen packages with npm's trusted publishing: npm trusts this repository's `publish.yml` through OpenID
 Connect, so no token is stored in GitHub, and each version carries a provenance statement. The job runs in the `npm`
-environment, which accepts only the `pi-bolt` branch and `bolt-v*` tags. To set it up once, logged in to npm with two-factor authentication:
+environment, which accepts only the `pi-bolt` branch and `pi-bolt-v*` and `bolt-v*` tags. To set it up once, logged in to npm with two-factor authentication:
 
 ```bash
-for p in pi-bolt pi-bolt-linux-x64 pi-bolt-linux-x64-baseline pi-bolt-linux-x64-jit pi-bolt-linux-arm64 pi-bolt-linux-arm64-jit \
-  pi-bolt-darwin-arm64 pi-bolt-darwin-arm64-jit @kushalkhemka/pi-bolt-win32-x64 @kushalkhemka/pi-bolt-win32-x64-jit; do
+for p in pi-bolt pi-bolt-linux-x64 pi-bolt-linux-x64-baseline pi-bolt-linux-x64-jit pi-bolt-linux-x64-musl \
+  pi-bolt-linux-x64-musl-baseline pi-bolt-linux-x64-musl-jit pi-bolt-linux-arm64 pi-bolt-linux-arm64-jit pi-bolt-darwin-arm64 pi-bolt-darwin-arm64-jit @kushalkhemka/pi-bolt-win32-x64 @kushalkhemka/pi-bolt-win32-x64-jit; do
   npm trust github "$p" --file publish.yml --repo opensec-git/Pi-Bolt --env npm --allow-publish --yes
 done
 ```
@@ -234,7 +238,7 @@ published once by hand, as below, and then given the trust. Then set the reposit
 Until then the npm job is skipped, and the packages are published from the maintainer's machine after `publish`:
 
 ```bash
-gh release download bolt-vX.Y.Z -R opensec-git/Pi-Bolt -p '*.tar.xz' -p '*.zip' -p SHA256SUMS -D dist/X.Y.Z --clobber
+gh release download pi-bolt-vX.Y.Z -R opensec-git/Pi-Bolt -p '*.tar.xz' -p '*.zip' -p SHA256SUMS -D dist/X.Y.Z --clobber
 scripts/publish-npm-builds.sh dist/X.Y.Z
 (cd npm && npm publish --access public)
 ```
@@ -278,7 +282,7 @@ knows it: `pi-bolt update` says to run `scoop update pi-bolt`, and `pi-bolt upda
 `scoop reset pi-bolt@<version>`.
 
 Nothing in Pi-Bolt's workflows touches the bucket. Its Excavator workflow (from Scoop's bucket template) runs every four hours:
-it reads the latest release's `bolt-vX.Y.Z` tag, takes the archive's checksum from the release's `SHA256SUMS`, and commits the
+it reads the latest release's `pi-bolt-vX.Y.Z` tag, takes the archive's checksum from the release's `SHA256SUMS`, and commits the
 new manifest. Its Install workflow installs the manifest with Scoop on a Windows runner and runs `pi-bolt --version` on every
 push, every pull request and once a day. A pre-release is not taken (the tag comes from the latest release). To update it by
 hand, from a clone of the bucket on Windows with Scoop installed: `.\bin\checkver.ps1 pi-bolt -Update`, then commit and push.
@@ -287,8 +291,8 @@ hand, from a clone of the bucket on Windows with Scoop installed: `.\bin\checkve
 
 mise installs Pi-Bolt from the GitHub release with its `github` backend; nothing is published for it. The options (in
 [docs-site/pages/installation.html](../docs-site/pages/installation.html)) pick the default build's archive per platform,
-strip the `bolt-v` tag prefix, rename `pi` to `pi-bolt` and put only `pi-bolt` on PATH. mise takes a release once it is older
-than its `minimum_release_age` setting. A Pi-Bolt in mise's installs folder (`.../mise/installs/<tool>/...`, or under
+list only the `pi-bolt-v` tags and strip that prefix (`version_prefix`), rename `pi` to `pi-bolt` and put only `pi-bolt` on
+PATH. mise takes a release once it is older than its `minimum_release_age` setting. A Pi-Bolt in mise's installs folder (`.../mise/installs/<tool>/...`, or under
 `$MISE_DATA_DIR/installs`) knows it: `pi-bolt update` says to run `mise upgrade --bump github:opensec-git/Pi-Bolt`
 (`mise upgrade --bump pi-bolt` once mise's registry has the shorthand), and `pi-bolt update --rollback` to run
 `mise use -g github:opensec-git/Pi-Bolt@<version>`. If a release renames its archives, update the options in the docs.
@@ -360,8 +364,8 @@ that lists exactly the files of a release, each checked, and only with the key o
 runs in a step of its own, without the key.
 
 Two repository settings complete this, and are the owner's to set: a tag ruleset (Settings → Rules → Rulesets → New tag
-ruleset) for `refs/tags/bolt-v*` that lets only administrators (or the `tag` workflow) create, move or delete such tags, and
-required reviewers on the `release` environment (Settings → Environments → release), so that a signing run waits for one.
+ruleset) for `refs/tags/pi-bolt-v*` and `refs/tags/bolt-v*` that lets only administrators (or the `tag` workflow) create,
+move or delete such tags, and required reviewers on the `release` environment (Settings → Environments → release), so that a signing run waits for one.
 
 To set the key, as an administrator, on the machine that has it:
 

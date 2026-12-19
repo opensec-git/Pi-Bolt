@@ -1,15 +1,16 @@
 name: release
 
-# A bolt-vX.Y.Z tag (pushed, or created by the tag workflow, which runs this one) builds the release on GitHub's runners: the
+# A release tag (pushed, or created by the tag workflow, which runs this one) builds the release on GitHub's runners: the
 # Linux x86-64 archives (x64, baseline, jit), the Linux x86-64 musl ones (x64-musl, x64-musl-baseline, x64-musl-jit: in an Alpine
 # container), the Linux ARM64 ones (arm64, jit), the macOS ones (arm64, jit) and the Windows ones (x64, jit), each tested, then a
 # draft GitHub release with every archive, extensions.txt, SHA256SUMS and RUNTIME_STAMP. Nothing is signed or published here:
 # with the repository variable AUTO_RELEASE set to true, the draft is handed to the publish workflow, which signs and publishes
-# it; otherwise publish is run by hand (docs/RELEASING.md).
+# it; otherwise publish is run by hand (docs/RELEASING.md). A release's tag is pi-bolt-vX.Y.Z from 1.5.1 on and bolt-vX.Y.Z
+# before; each version is built only from its own tag (not 1.5.1 from bolt-v1.5.1), and the previous release may be either.
 #
 # The runtime: when the engine (patches/, sources.json, the runtime build scripts) is the latest release's, its runtime archives
 # are used again. When it changed, the runtime workflow builds them from pi-bolt and attaches them to the tag's draft release
-# before this runs (gh workflow run runtime.yml -f tag=bolt-vX.Y.Z). Either way the prepare job checks each runtime's build
+# before this runs (gh workflow run runtime.yml -f tag=pi-bolt-vX.Y.Z). Either way the prepare job checks each runtime's build
 # provenance attestation and stops the release when one does not verify (docs/RELEASING.md, "Provenance"). Each build job
 # attests the archives it makes.
 #
@@ -19,11 +20,11 @@ name: release
 # build alone needs only the musl runtime built, and the others are used again as they are.
 on:
   push:
-    tags: ["bolt-v*"]
+    tags: ["pi-bolt-v*", "bolt-v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "The bolt-vX.Y.Z tag to build (it must exist)"
+        description: "The release tag to build (pi-bolt-vX.Y.Z; bolt-vX.Y.Z up to 1.5.0; it must exist)"
         required: true
       dry_run:
         description: "Build and test only: no draft release (works for a tag already released)"
@@ -67,7 +68,7 @@ jobs:
     steps:
       - name: The tag
         run: |
-          printf '%s' "$TAG" | grep -Eq '^bolt-v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
+          printf '%s' "$TAG" | grep -Eq '^(pi-)?bolt-v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.TAG }}
@@ -75,7 +76,10 @@ jobs:
       - id: check
         run: |
           version=$(cat VERSION)
-          test "bolt-v$version" = "$TAG" || { echo "VERSION is $version, the tag is $TAG"; exit 1; }
+          # (Its tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before, as the installers and npm/install.cjs name it.)
+          tag="pi-bolt-v$version"
+          [ "$(printf '%s\n1.5.1\n' "$version" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ] || tag="bolt-v$version"
+          test "$tag" = "$TAG" || { echo "VERSION is $version, whose tag is $tag, not $TAG"; exit 1; }
           test "$(python3 -c 'import json; print(json.load(open("npm/package.json"))["version"])')" = "$version"
           grep -q "^VERSION=$version\$" npm/bin/pi-bolt
           pi=$(python3 -c 'import json; print(json.load(open("sources.json"))["pi"]["tag"][1:])')
@@ -83,6 +87,8 @@ jobs:
           test -f "docs/releases/$version.md" || { echo "no release notes: docs/releases/$version.md"; exit 1; }
           stamp=$(scripts/runtime-stamp.sh)
           previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
+          previous_version=${previous#pi-bolt-v}
+          previous_version=${previous_version#bolt-v}
           released=""
           runtime_from=""
           # The previous release's stamp counts only as its signed checksums give it: signed by the release key, for that
@@ -92,7 +98,7 @@ jobs:
                --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern RUNTIME_STAMP 2>/dev/null &&
              openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in .work/previous/SHA256SUMS \
                -sigfile .work/previous/SHA256SUMS.sig >/dev/null &&
-             [ "$(head -n 1 .work/previous/SHA256SUMS)" = "# pi-bolt ${previous#bolt-v}" ] &&
+             [ "$(head -n 1 .work/previous/SHA256SUMS)" = "# pi-bolt $previous_version" ] &&
              (cd .work/previous && grep ' RUNTIME_STAMP$' SHA256SUMS | sha256sum -c --strict --quiet -); then
             released=$(cat .work/previous/RUNTIME_STAMP)
             [ "$released" != "$stamp" ] || runtime_from=$previous
@@ -400,7 +406,8 @@ jobs:
             gh release download "$MUSL_FROM" --repo "$GITHUB_REPOSITORY" --dir .work/rt \
               --pattern pi-bolt-runtime-linux-x64-musl.tar.gz --pattern SHA256SUMS --pattern SHA256SUMS.sig
             openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in .work/rt/SHA256SUMS -sigfile .work/rt/SHA256SUMS.sig
-            [ "$(head -n 1 .work/rt/SHA256SUMS)" = "# pi-bolt ${MUSL_FROM#bolt-v}" ]
+            musl_version=${MUSL_FROM#pi-bolt-v}
+            [ "$(head -n 1 .work/rt/SHA256SUMS)" = "# pi-bolt ${musl_version#bolt-v}" ]
             (cd .work/rt && grep ' pi-bolt-runtime-linux-x64-musl.tar.gz$' SHA256SUMS | sha256sum -c --strict -)
           fi
           tar -C .work/rt -xzf .work/rt/pi-bolt-runtime-linux-x64-musl.tar.gz
@@ -505,7 +512,7 @@ jobs:
             & $openssl pkeyutl -verify -pubin -inkey keys\release.pub -rawin -in .work\rt\SHA256SUMS -sigfile .work\rt\SHA256SUMS.sig
             if ($LASTEXITCODE -ne 0) { Write-Host 'the runtime release''s signature does not verify'; exit 1 }
             $lines = Get-Content -LiteralPath .work\rt\SHA256SUMS
-            if ($lines[0] -ne "# pi-bolt $($env:RUNTIME_FROM -replace '^bolt-v', '')") { Write-Host "the checksums are not $env:RUNTIME_FROM's"; exit 1 }
+            if ($lines[0] -ne "# pi-bolt $($env:RUNTIME_FROM -replace '^(pi-)?bolt-v', '')") { Write-Host "the checksums are not $env:RUNTIME_FROM's"; exit 1 }
             $sum = (Get-FileHash .work\rt\pi-bolt-runtime-win32-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($lines -notcontains "$sum  pi-bolt-runtime-win32-x64.zip") { Write-Host 'the runtime is not the one its release lists'; exit 1 }
           }

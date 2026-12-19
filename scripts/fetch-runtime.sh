@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the released Pi-Bolt runtime (instead of building it with build-runtime.sh) to $PIBOLT_WORK/runtime/bun.
 #
-# Usage: scripts/fetch-runtime.sh [--version bolt-vX.Y.Z]     (default: the latest release)
+# Usage: scripts/fetch-runtime.sh [--version TAG]     (a release tag, pi-bolt-vX.Y.Z or bolt-vX.Y.Z; default: the latest release)
 # Environment: PIBOLT_DOWNLOAD_BASE (a mirror of the release files)
 # The checksums must carry the release key's signature (keys/release.pub), checked with OpenSSL 3 or else with Bun.
 source "$(dirname "$0")/lib/common.sh"
@@ -9,7 +9,7 @@ source "$(dirname "$0")/lib/common.sh"
 TAG=latest
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--version) TAG="$2"; shift ;;
+	--version) TAG="$2"; [ -n "$(tag_version "$TAG")" ] || die "not a release tag: $TAG"; shift ;;
 	-h | --help) sed -n '2,5p' "$0"; exit 0 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -48,7 +48,7 @@ curl -fsSL -o "$TMP/SHA256SUMS.sig" "$BASE/SHA256SUMS.sig" || die "no signature 
 verify_signature "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig" "$PIBOLT_ROOT/keys/release.pub"
 # The checksums' first line says which release they are, as the installers check: another release's, signed all the same,
 # would otherwise give its runtime (another engine) as the one asked for.
-if [ "$TAG" != latest ] && [ "$(head -n 1 "$TMP/SHA256SUMS")" != "# pi-bolt ${TAG#bolt-v}" ]; then
+if [ "$TAG" != latest ] && [ "$(head -n 1 "$TMP/SHA256SUMS")" != "# pi-bolt $(tag_version "$TAG")" ]; then
 	die "the checksums at $BASE are not those of $TAG (they begin \"$(head -n 1 "$TMP/SHA256SUMS")\")"
 fi
 check_sum "$TMP" "$NAME" || die "checksum mismatch for $NAME"
