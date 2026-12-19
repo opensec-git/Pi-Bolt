@@ -20995,3 +20995,1449 @@ index 2693a6f864..16689ab549 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: robobun <117481402+robobun@users.noreply.github.com>
+Date: Fri, 9 Oct 2026 13:10:17 +0000
+Subject: [PATCH] [JSC] Check for a collection once per 16 KB of reported extra
+ memory
+
+(cherry picked from oven-sh/WebKit commit c3aeb5837c7012ee1fd8f439e2c71b554d15b0e9)
+---
+ Source/JavaScriptCore/heap/Heap.cpp | 20 ++++++++++++++++----
+ Source/JavaScriptCore/heap/Heap.h   |  1 +
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/heap/Heap.cpp b/Source/JavaScriptCore/heap/Heap.cpp
+index 4cd7b2258f..7d9259ef15 100644
+--- a/Source/JavaScriptCore/heap/Heap.cpp
++++ b/Source/JavaScriptCore/heap/Heap.cpp
+@@ -696,12 +696,25 @@ void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell*
+ 
+ void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext, const JSCell* cell, size_t size)
+ {
+-    didAllocate(size);
++    ASSERT(deferralContext || isDeferred() || !AssertNoGC::isInEffectOnCurrentThread());
++    if constexpr (validateDFGDoesGC)
++        vm().verifyCanGC();
++
++    m_extraMemoryBytesSinceLastCollectionCheck += size;
++    bool shouldCheckForCollection = m_extraMemoryBytesSinceLastCollectionCheck >= MarkedBlock::blockSize;
++    if (shouldCheckForCollection) {
++        m_extraMemoryBytesSinceLastCollectionCheck = 0;
++        didAllocate(size);
++    } else {
++        m_nonOversizedBytesAllocatedThisCycle += size;
++        performIncrement(size);
++    }
+     if (cell) {
+         if (isWithinThreshold(cell->cellState(), barrierThreshold())) [[unlikely]]
+             reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(cell, size);
+     }
+-    collectIfNecessaryOrDefer(deferralContext);
++    if (shouldCheckForCollection)
++        collectIfNecessaryOrDefer(deferralContext);
+ }
+ 
+ void Heap::deprecatedReportExtraMemorySlowCase(size_t size)
+@@ -782,10 +795,9 @@ bool Heap::unprotect(JSValue k)
+ void Heap::addReference(JSCell* cell, ArrayBuffer* buffer, size_t bytesAlreadyReported)
+ {
+     if (m_arrayBuffers.addReference(cell, buffer)) {
+-        collectIfNecessaryOrDefer();
+         size_t size = buffer->gcSizeEstimateInBytes();
+         ASSERT(bytesAlreadyReported <= size);
+-        didAllocate(size - std::min(size, bytesAlreadyReported));
++        reportExtraMemoryAllocatedSlowCase(nullptr, nullptr, size - std::min(size, bytesAlreadyReported));
+     }
+ }
+ 
+diff --git a/Source/JavaScriptCore/heap/Heap.h b/Source/JavaScriptCore/heap/Heap.h
+index f623142400..7923b871ef 100644
+--- a/Source/JavaScriptCore/heap/Heap.h
++++ b/Source/JavaScriptCore/heap/Heap.h
+@@ -987,6 +987,7 @@ private:
+     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
+     size_t m_extraMemorySize { 0 };
+     size_t m_deprecatedExtraMemorySize { 0 };
++    size_t m_extraMemoryBytesSinceLastCollectionCheck { 0 };
+ 
+     ProtectCountSet m_protectedValues;
+     UncheckedKeyHashSet<MarkedVectorBase*> m_markListSet;
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sosuke Suzuki <sosuke@anthropic.com>
+Date: Wed, 4 Nov 2026 13:05:10 -0800
+Subject: [PATCH] [WTF] `StringBuilder` should hand over its buffer instead of
+ sharing it https://bugs.webkit.org/show_bug.cgi?id=329427
+
+(cherry picked from oven-sh/WebKit commit 6e0d1cfb5cc704e06c44951986cf99076b441bac)
+---
+ Source/JavaScriptCore/interpreter/Interpreter.cpp |  2 +-
+ Source/JavaScriptCore/runtime/DateConversion.cpp  |  2 +-
+ .../JavaScriptCore/runtime/ExceptionHelpers.cpp   |  2 +-
+ .../runtime/FunctionConstructor.cpp               |  2 +-
+ Source/JavaScriptCore/runtime/JSBoundFunction.cpp |  4 ++--
+ .../runtime/JSGlobalObjectFunctions.cpp           |  8 ++++----
+ Source/JavaScriptCore/runtime/JSONObject.cpp      |  2 +-
+ Source/JavaScriptCore/runtime/RegExp.cpp          |  2 +-
+ .../JavaScriptCore/runtime/RegExpConstructor.cpp  |  2 +-
+ Source/JavaScriptCore/runtime/RegExpPrototype.cpp |  6 +++---
+ .../JavaScriptCore/runtime/StringConstructor.cpp  |  2 +-
+ Source/JavaScriptCore/runtime/StringPrototype.cpp |  2 +-
+ .../runtime/StringPrototypeInlines.h              |  4 ++--
+ Source/WTF/wtf/text/StringBuilder.cpp             | 15 ++++++++++-----
+ Source/WTF/wtf/text/StringBuilder.h               |  5 +++--
+ Source/WTF/wtf/text/StringImpl.h                  |  3 ++-
+ 16 files changed, 35 insertions(+), 28 deletions(-)
+
+diff --git a/Source/JavaScriptCore/interpreter/Interpreter.cpp b/Source/JavaScriptCore/interpreter/Interpreter.cpp
+index 9a06fe9e54..8a2988469a 100644
+--- a/Source/JavaScriptCore/interpreter/Interpreter.cpp
++++ b/Source/JavaScriptCore/interpreter/Interpreter.cpp
+@@ -746,7 +746,7 @@ String Interpreter::stackTraceAsString(VM& vm, const Vector<StackFrame>& stackTr
+         if (i != stackTrace.size() - 1)
+             builder.append('\n');
+     }
+-    return builder.toString();
++    return WTF::move(builder).toString();
+ }
+ 
+ ALWAYS_INLINE static HandlerInfo* findExceptionHandler(StackVisitor& visitor, CodeBlock* codeBlock, RequiredHandler requiredHandler)
+diff --git a/Source/JavaScriptCore/runtime/DateConversion.cpp b/Source/JavaScriptCore/runtime/DateConversion.cpp
+index cf93f3ee87..982403bf9c 100644
+--- a/Source/JavaScriptCore/runtime/DateConversion.cpp
++++ b/Source/JavaScriptCore/runtime/DateConversion.cpp
+@@ -101,7 +101,7 @@ String formatDateTime(PlainGregorianDateTime t, DateTimeFormat format, bool asUT
+         }
+     }
+ 
+-    return builder.toString().impl();
++    return WTF::move(builder).toString();
+ }
+ 
+ } // namespace JSC
+diff --git a/Source/JavaScriptCore/runtime/ExceptionHelpers.cpp b/Source/JavaScriptCore/runtime/ExceptionHelpers.cpp
+index 766b17bac3..eb9ef5be29 100644
+--- a/Source/JavaScriptCore/runtime/ExceptionHelpers.cpp
++++ b/Source/JavaScriptCore/runtime/ExceptionHelpers.cpp
+@@ -202,7 +202,7 @@ String notAFunctionSourceAppender(const String& originalMessage, StringView sour
+     if (builder.hasOverflowed())
+         return "object is not a function."_s;
+ 
+-    return builder.toString();
++    return WTF::move(builder).toString();
+ }
+ 
+ static String invalidParameterInSourceAppender(const String& originalMessage, StringView sourceText, RuntimeType type, ErrorInstance::SourceTextWhereErrorOccurred occurrence)
+diff --git a/Source/JavaScriptCore/runtime/FunctionConstructor.cpp b/Source/JavaScriptCore/runtime/FunctionConstructor.cpp
+index 4e289bae66..65b720b427 100644
+--- a/Source/JavaScriptCore/runtime/FunctionConstructor.cpp
++++ b/Source/JavaScriptCore/runtime/FunctionConstructor.cpp
+@@ -162,7 +162,7 @@ static String stringifyFunction(JSGlobalObject* globalObject, const ArgList& arg
+             throwOutOfMemoryError(globalObject, scope);
+             return { };
+         }
+-        program = builder.toString();
++        program = WTF::move(builder).toString();
+     }
+ 
+     return program;
+diff --git a/Source/JavaScriptCore/runtime/JSBoundFunction.cpp b/Source/JavaScriptCore/runtime/JSBoundFunction.cpp
+index 66547eed96..fae362372c 100644
+--- a/Source/JavaScriptCore/runtime/JSBoundFunction.cpp
++++ b/Source/JavaScriptCore/runtime/JSBoundFunction.cpp
+@@ -292,7 +292,7 @@ JSString* JSBoundFunction::nameSlow(VM& vm)
+             if (builder.hasOverflowed())
+                 terminal = jsEmptyString(vm);
+             else
+-                terminal = jsNontrivialString(vm, builder.toString());
++                terminal = jsNontrivialString(vm, WTF::move(builder).toString());
+         }
+     }
+ 
+@@ -338,7 +338,7 @@ String JSBoundFunction::nameStringWithoutGCSlow(VM& vm)
+     builder.append(WTF::move(terminal));
+     if (builder.hasOverflowed())
+         return emptyString();
+-    return builder.toString();
++    return WTF::move(builder).toString();
+ }
+ 
+ double JSBoundFunction::lengthSlow(VM& vm)
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp b/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
+index bdeb5ebf91..5d23ee90ad 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
++++ b/Source/JavaScriptCore/runtime/JSGlobalObjectFunctions.cpp
+@@ -136,7 +136,7 @@ static JSValue encode(JSGlobalObject* globalObject, const WTF::BitSet<256>& doNo
+ 
+     if (builder.hasOverflowed()) [[unlikely]]
+         return throwOutOfMemoryError(globalObject, scope);
+-    return jsString(vm, builder.toString());
++    return jsString(vm, WTF::move(builder).toString());
+ }
+ 
+ static JSValue encode(JSGlobalObject* globalObject, JSValue argument, const WTF::BitSet<256>& doNotEscape)
+@@ -220,7 +220,7 @@ static JSValue decode(JSGlobalObject* globalObject, std::span<const CharType> ch
+     }
+     if (builder.hasOverflowed()) [[unlikely]]
+         return throwOutOfMemoryError(globalObject, scope);
+-    RELEASE_AND_RETURN(scope, jsString(vm, builder.toString()));
++    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(builder).toString()));
+ }
+ 
+ static JSValue decode(JSGlobalObject* globalObject, JSValue argument, const WTF::BitSet<256>& doNotUnescape, bool strict)
+@@ -650,7 +650,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncEscape, (JSGlobalObject* globalObject, CallFr
+             throwOutOfMemoryError(globalObject, scope);
+             return { };
+         }
+-        return jsString(vm, builder.toString());
++        return jsString(vm, WTF::move(builder).toString());
+     }));
+ }
+ 
+@@ -713,7 +713,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncUnescape, (JSGlobalObject* globalObject, Call
+             throwOutOfMemoryError(globalObject, scope);
+             return { };
+         }
+-        return jsString(vm, builder.toString());
++        return jsString(vm, WTF::move(builder).toString());
+     }));
+ }
+ 
+diff --git a/Source/JavaScriptCore/runtime/JSONObject.cpp b/Source/JavaScriptCore/runtime/JSONObject.cpp
+index 4746873402..1dbf32279c 100644
+--- a/Source/JavaScriptCore/runtime/JSONObject.cpp
++++ b/Source/JavaScriptCore/runtime/JSONObject.cpp
+@@ -305,7 +305,7 @@ String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSVal
+     }
+     if (stringifyResult != StringifySucceeded) [[unlikely]]
+         RELEASE_AND_RETURN(scope, { });
+-    RELEASE_AND_RETURN(scope, result.toString());
++    RELEASE_AND_RETURN(scope, WTF::move(result).toString());
+ }
+ 
+ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameForFunctionCall& propertyName)
+diff --git a/Source/JavaScriptCore/runtime/RegExp.cpp b/Source/JavaScriptCore/runtime/RegExp.cpp
+index 46f3f7c3ab..f556fe503c 100644
+--- a/Source/JavaScriptCore/runtime/RegExp.cpp
++++ b/Source/JavaScriptCore/runtime/RegExp.cpp
+@@ -928,7 +928,7 @@ static inline String escapePattern(const String& pattern, std::span<const Charac
+             previousCharacterWasBackslash = ch == '\\';
+     }
+ 
+-    return result.toString();
++    return WTF::move(result).toString();
+ }
+ 
+ String RegExp::escapedPattern() const
+diff --git a/Source/JavaScriptCore/runtime/RegExpConstructor.cpp b/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
+index 5e023ddb0b..18a757e2c8 100644
+--- a/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpConstructor.cpp
+@@ -177,7 +177,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpConstructorEscape, (JSGlobalObject* globalObject,
+         throwOutOfMemoryError(globalObject, scope);
+         return { };
+     }
+-    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, builder.toString())));
++    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(builder).toString())));
+ }
+ 
+ JSC_DEFINE_CUSTOM_GETTER(regExpConstructorDollar, (JSGlobalObject* globalObject, EncodedJSValue thisValue, PropertyName propertyName))
+diff --git a/Source/JavaScriptCore/runtime/RegExpPrototype.cpp b/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+index 4d198d104f..af7cb041a2 100644
+--- a/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+@@ -1448,7 +1448,7 @@ static inline String getSubstitution(JSGlobalObject* globalObject, const String&
+         return { };
+     }
+ 
+-    return result.toString();
++    return WTF::move(result).toString();
+ }
+ 
+ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject, JSString* string, JSValue replaceValue)
+@@ -1681,7 +1681,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
+             throwOutOfMemoryError(globalObject, scope);
+             return { };
+         }
+-        return jsString(vm, accumulatedResult.toString());
++        return jsString(vm, WTF::move(accumulatedResult).toString());
+     }
+ 
+     // 17. Return the string-concatenation of accumulatedResult and the substring of S from nextSourcePosition.
+@@ -1690,7 +1690,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
+         throwOutOfMemoryError(globalObject, scope);
+         return { };
+     }
+-    return jsString(vm, accumulatedResult.toString());
++    return jsString(vm, WTF::move(accumulatedResult).toString());
+ }
+ 
+ // 22.2.6.11 RegExp.prototype [ %Symbol.replace% ] ( string, replaceValue )
+diff --git a/Source/JavaScriptCore/runtime/StringConstructor.cpp b/Source/JavaScriptCore/runtime/StringConstructor.cpp
+index 3fa84136eb..ee0ce0e655 100644
+--- a/Source/JavaScriptCore/runtime/StringConstructor.cpp
++++ b/Source/JavaScriptCore/runtime/StringConstructor.cpp
+@@ -143,7 +143,7 @@ JSC_DEFINE_HOST_FUNCTION(stringFromCodePoint, (JSGlobalObject* globalObject, Cal
+         }
+     }
+ 
+-    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, builder.toString())));
++    RELEASE_AND_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(builder).toString())));
+ }
+ 
+ JSString* stringFromCodePoint(JSGlobalObject* globalObject, int32_t arg)
+diff --git a/Source/JavaScriptCore/runtime/StringPrototype.cpp b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+index 86c7e65d54..9353ed6dd6 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+@@ -2790,7 +2790,7 @@ static JSString* createHTML(JSGlobalObject* globalObject, JSValue thisValue, ASC
+         throwOutOfMemoryError(globalObject, scope);
+         return nullptr;
+     }
+-    RELEASE_AND_RETURN(scope, jsString(vm, result.toString()));
++    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(result).toString()));
+ }
+ 
+ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncAnchor, (JSGlobalObject* globalObject, CallFrame* callFrame))
+diff --git a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+index 096050af54..088976b3eb 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
++++ b/Source/JavaScriptCore/runtime/StringPrototypeInlines.h
+@@ -488,7 +488,7 @@ ALWAYS_INLINE JSString* stringReplaceAllStringString(JSGlobalObject* globalObjec
+         return nullptr;
+     }
+ 
+-    return jsString(vm, resultBuilder.toString());
++    return jsString(vm, WTF::move(resultBuilder).toString());
+ }
+ 
+ enum class StringReplaceMode : bool { Single, Global };
+@@ -1512,7 +1512,7 @@ ALWAYS_INLINE JSString* replaceAllWithStringUsingRegExpSearch(VM& vm, JSGlobalOb
+         resultBuilder.append(StringView { source }.substring(lastIndex));
+     if (resultBuilder.hasOverflowed()) [[unlikely]]
+         OUT_OF_MEMORY(globalObject, scope);
+-    RELEASE_AND_RETURN(scope, jsString(vm, resultBuilder.toString()));
++    RELEASE_AND_RETURN(scope, jsString(vm, WTF::move(resultBuilder).toString()));
+ }
+ 
+ ALWAYS_INLINE JSString* replaceOneWithStringUsingRegExpSearch(VM& vm, JSGlobalObject* globalObject, JSString* string, const String& source, RegExp* regExp, const String& replacementString)
+diff --git a/Source/WTF/wtf/text/StringBuilder.cpp b/Source/WTF/wtf/text/StringBuilder.cpp
+index e43c6a7b75..4d627f3072 100644
+--- a/Source/WTF/wtf/text/StringBuilder.cpp
++++ b/Source/WTF/wtf/text/StringBuilder.cpp
+@@ -87,8 +87,8 @@ void StringBuilder::shrink(unsigned newLength)
+ 
+     if (m_buffer) {
+         m_string = { }; // Clear the string to remove the reference to m_buffer if any before checking the reference count of m_buffer.
+-        if (m_buffer->hasOneRef()) {
+-            // If the old buffer had only the one ref, we can just reduce the length and keep using the buffer.
++        if (m_buffer->hasOneRef() && !m_buffer->hasHash()) {
++            // If the old buffer had only the one ref and no hash, we can just reduce the length and keep using the buffer.
+             return;
+         }
+         // Allocate a fresh buffer, with a copy of the characters we are keeping.
+@@ -185,10 +185,15 @@ bool NODELETE StringBuilder::shouldShrinkToFit() const
+ 
+ void StringBuilder::shrinkToFit()
+ {
+-    if (shouldShrinkToFit()) {
++    if (hasOverflowed() || !m_buffer)
++        return;
++    if (shouldShrinkToFit())
+         reallocateBuffer(m_length);
+-        m_string = std::exchange(m_buffer, nullptr);
+-    }
++    else if (m_buffer->hasOneRef())
++        m_buffer->m_length = m_length;
++    else if (m_length < m_buffer->length())
++        return;
++    m_string = std::exchange(m_buffer, nullptr);
+ }
+ 
+ bool StringBuilder::containsOnlyASCII() const
+diff --git a/Source/WTF/wtf/text/StringBuilder.h b/Source/WTF/wtf/text/StringBuilder.h
+index 358208b8e0..a1fbed79db 100644
+--- a/Source/WTF/wtf/text/StringBuilder.h
++++ b/Source/WTF/wtf/text/StringBuilder.h
+@@ -73,7 +73,8 @@ public:
+     void appendSubstring(const String&, unsigned offset, unsigned length = String::MaxLength);
+     WTF_EXPORT_PRIVATE void appendQuotedJSONString(const String&);
+ 
+-    const String& toString() LIFETIME_BOUND;
++    const String& toString() & LIFETIME_BOUND;
++    String toString() && { toString(); auto string = WTF::move(m_string); clear(); return string; }
+     const String& toStringPreserveCapacity() const LIFETIME_BOUND;
+     AtomString toAtomString() const;
+ 
+@@ -232,7 +233,7 @@ inline void StringBuilder::appendSubstring(const String& string, unsigned offset
+     append(StringView { string }.substring(offset, length));
+ }
+ 
+-inline const String& StringBuilder::toString() LIFETIME_BOUND
++inline const String& StringBuilder::toString() & LIFETIME_BOUND
+ {
+     if (m_string.isNull()) {
+         shrinkToFit();
+diff --git a/Source/WTF/wtf/text/StringImpl.h b/Source/WTF/wtf/text/StringImpl.h
+index 13dfb2e250..4dc5d67e92 100644
+--- a/Source/WTF/wtf/text/StringImpl.h
++++ b/Source/WTF/wtf/text/StringImpl.h
+@@ -190,6 +190,7 @@ class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
+     friend class JSC::LLIntOffsetsExtractor;
+     friend class PrivateSymbolImpl;
+     friend class RegisteredSymbolImpl;
++    friend class StringBuilder;
+     friend class SymbolImpl;
+     friend class ExternalStringImpl;
+ 
+@@ -409,7 +410,7 @@ public:
+         // In order to make StaticStringImpl thread safe, we also need to ensure that the rest of
+         // the fields are never mutated by threads. We have this guarantee because:
+         //
+-        // 1. m_length is only set on construction and never mutated thereafter.
++        // 1. m_length is only mutated by StringBuilder when hasOneRef(), which is never true for a StaticStringImpl.
+         //
+         // 2. m_data8 and m_data16 are only set on construction and never mutated thereafter.
+         //    We also know that a StringImpl never changes from 8 bit to 16 bit because there
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sosuke Suzuki <sosuke@anthropic.com>
+Date: Thu, 5 Nov 2026 01:59:33 +0000
+Subject: [PATCH] [WTF] `toLowerCase` should not call ICU for ASCII and
+ caseless characters https://bugs.webkit.org/show_bug.cgi?id=330241
+
+(cherry picked from oven-sh/WebKit commit 5a17a61e163748944b09469e18f6a67c5bcdef76)
+---
+ Source/WTF/wtf/text/StringImpl.cpp | 33 +++++++++++++++++++++++++++---
+ 1 file changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/Source/WTF/wtf/text/StringImpl.cpp b/Source/WTF/wtf/text/StringImpl.cpp
+index 2419d7989a..51d1ccc518 100644
+--- a/Source/WTF/wtf/text/StringImpl.cpp
++++ b/Source/WTF/wtf/text/StringImpl.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include <atomic>
+ #include <wtf/NeverDestroyed.h>
++#include <wtf/SIMDHelpers.h>
+ #include <wtf/SIMDUTF.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/ZippedRange.h>
+@@ -393,6 +394,32 @@ Ref<StringImpl> StringImpl::convertToLowercaseWithoutLocale()
+     return convertToLowercaseWithoutLocaleStartingAtFailingIndex16Bit(0);
+ }
+ 
++// A subset of the characters with Changes_When_Lowercased=No in the Unicode Character Database
++// (DerivedCoreProperties.txt). It does not have to be complete: other characters are handled by ICU.
++static constexpr std::array<std::pair<char16_t, char16_t>, 5> caselessRanges { {
++    { 0x2000, 0x206F }, // General Punctuation
++    { 0x3000, 0xA4CF }, // CJK Symbols and Punctuation to Yi Radicals
++    { 0xAC00, 0xD7A3 }, // Hangul Syllables
++    { 0xE000, 0xFAFF }, // Private Use Area and CJK Compatibility Ideographs
++    { 0xFF01, 0xFF20 }, // Fullwidth ASCII punctuation and digits
++} };
++
++static bool containsOnlyASCIIOrCaseless(std::span<const char16_t> span)
++{
++    auto vectorMatch = [](auto input) ALWAYS_INLINE_LAMBDA {
++        auto matched = SIMD::lessThanOrEqual(input, SIMD::splat<uint16_t>(0x7F));
++        for (auto [first, last] : caselessRanges)
++            matched = SIMD::bitOr(matched, SIMD::lessThanOrEqual(SIMD::sub(input, SIMD::splat<uint16_t>(first)), SIMD::splat<uint16_t>(last - first)));
++        return SIMD::findFirstNonZeroIndex(SIMD::bitNot(matched));
++    };
++    auto scalarMatch = [](char16_t character) ALWAYS_INLINE_LAMBDA {
++        return !isASCII(character) && std::ranges::none_of(caselessRanges, [&](auto range) {
++            return isInRange(character, range.first, range.second);
++        });
++    };
++    return SIMD::find(span, vectorMatch, scalarMatch) == std::to_address(span.end());
++}
++
+ Ref<StringImpl> StringImpl::convertToLowercaseWithoutLocaleStartingAtFailingIndex16Bit(unsigned failingIndex)
+ {
+     ASSERT(!is8Bit());
+@@ -415,11 +442,11 @@ Ref<StringImpl> StringImpl::convertToLowercaseWithoutLocaleStartingAtFailingInde
+             noUpper = false;
+         ored |= character;
+     }
+-    // Nothing to do if the string is all ASCII with no uppercase.
+-    if (noUpper && !(ored & ~0x7F))
++    bool needsICU = (ored & ~0x7F) && (ored < caselessRanges.front().first || !containsOnlyASCIIOrCaseless(span.subspan(failingIndex)));
++    if (noUpper && !needsICU)
+         return *this;
+ 
+-    if (!(ored & ~0x7F)) {
++    if (!needsICU) {
+         std::span<char16_t> data16;
+         auto newImpl = createUninitializedInternalNonEmpty(m_length, data16);
+         copyCharacters(data16, span.first(failingIndex));
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Suzuki <ysuzuki@apple.com>
+Date: Sat, 14 Nov 2026 05:10:47 -0800
+Subject: [PATCH] [JSC] Reduce cost of parsing / lexing RegExp
+ https://bugs.webkit.org/show_bug.cgi?id=331573 rdar://192751273
+
+(cherry picked from oven-sh/WebKit commit 9a8b23da4dab73e06e1223a33df2494c4fe7f1b2)
+---
+ Source/JavaScriptCore/parser/Lexer.cpp  | 23 ++++++++++++-----------
+ Source/JavaScriptCore/parser/Parser.cpp |  9 ++++++++-
+ 2 files changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/Source/JavaScriptCore/parser/Lexer.cpp b/Source/JavaScriptCore/parser/Lexer.cpp
+index 24ae960630..209bf9b99a 100644
+--- a/Source/JavaScriptCore/parser/Lexer.cpp
++++ b/Source/JavaScriptCore/parser/Lexer.cpp
+@@ -3182,22 +3182,24 @@ template <typename T>
+ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
+ {
+     JSTokenData* tokenData = &tokenRecord->m_data;
+-    ASSERT(m_buffer16.isEmpty());
+ 
+     bool lastWasEscape = false;
+     bool inBrackets = false;
+     char16_t charactersOredTogether = 0;
+ 
++    // The pattern is taken verbatim from the source, including the prefix the caller already consumed.
++    const T* patternStart = m_code;
+     if (patternPrefix) {
+         ASSERT(!isLineTerminator(patternPrefix));
+         ASSERT(patternPrefix != '/');
+         ASSERT(patternPrefix != '[');
+-        record16(patternPrefix);
++        ASSERT(patternStart > m_codeStart && patternStart[-1] == patternPrefix);
++        --patternStart;
++        orCharacter<T>(charactersOredTogether, patternPrefix);
+     }
+ 
+     while (true) {
+         if (isLineTerminator(m_current) || atEnd()) {
+-            m_buffer16.shrink(0);
+             JSTokenType token = UNTERMINATED_REGEXP_LITERAL_ERRORTOK;
+             fillTokenInfo(tokenRecord, currentPosition());
+             m_error = true;
+@@ -3212,7 +3214,6 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
+         if (prev == '/' && !lastWasEscape && !inBrackets)
+             break;
+ 
+-        record16(prev);
+         orCharacter<T>(charactersOredTogether, prev);
+ 
+         if (lastWasEscape) {
+@@ -3233,20 +3234,21 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
+         }
+     }
+ 
+-    tokenData->pattern = makeRightSizedIdentifier(m_buffer16, charactersOredTogether);
+-    m_buffer16.shrink(0);
++    std::span<const T> pattern { patternStart, m_code - 1 };
++    if constexpr (std::is_same_v<T, Latin1Character>)
++        tokenData->pattern = makeIdentifier(pattern);
++    else
++        tokenData->pattern = makeRightSizedIdentifier(pattern, charactersOredTogether);
+ 
+-    ASSERT(m_buffer8.isEmpty());
++    const T* flagsStart = m_code;
+     while (isLatin1(m_current)) [[likely]] {
+         if (!isIdentPart(static_cast<Latin1Character>(m_current)))
+             break;
+-        record8(static_cast<Latin1Character>(m_current));
+         shift();
+     }
+ 
+     // Normally this would not be a lex error but dealing with surrogate pairs here is annoying and it's going to be an error anyway...
+     if (!isLatin1(m_current) && !isWhiteSpace(m_current) && !isLineTerminator(m_current)) [[unlikely]] {
+-        m_buffer8.shrink(0);
+         JSTokenType token = INVALID_IDENTIFIER_UNICODE_ERRORTOK;
+         fillTokenInfo(tokenRecord, currentPosition());
+         m_error = true;
+@@ -3257,8 +3259,7 @@ JSTokenType Lexer<T>::scanRegExp(JSToken* tokenRecord, char16_t patternPrefix)
+         return token;
+     }
+ 
+-    tokenData->flags = makeIdentifier(m_buffer8.span());
+-    m_buffer8.shrink(0);
++    tokenData->flags = makeLatin1Identifier(std::span<const T> { flagsStart, m_code });
+ 
+     // Since RegExp always ends with / or flags (IdentifierPart), m_atLineStart always becomes false.
+     m_atLineStart = false;
+diff --git a/Source/JavaScriptCore/parser/Parser.cpp b/Source/JavaScriptCore/parser/Parser.cpp
+index 201394d7ba..5f839539e2 100644
+--- a/Source/JavaScriptCore/parser/Parser.cpp
++++ b/Source/JavaScriptCore/parser/Parser.cpp
+@@ -27,6 +27,7 @@
+ #include "BuiltinNames.h"
+ #include "DebuggerParseData.h"
+ #include "JSCJSValueInlines.h"
++#include "RegExpCache.h"
+ #include "VM.h"
+ #include "VariableEnvironmentInlines.h"
+ #include <utility>
+@@ -5360,7 +5361,13 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parsePrimaryExpre
+         JSTextPosition start = tokenStartPosition();
+         JSTokenLocation location(tokenLocation());
+         next();
+-        TreeExpression re = context.createRegExp(location, *pattern, *flags, start, m_lexer->isReparsingFunction());
++        bool skipSyntaxCheck = m_lexer->isReparsingFunction();
++        if (!skipSyntaxCheck) {
++            // RegExpCache only holds patterns that compiled successfully.
++            if (auto parsedFlags = Yarr::parseFlags(flags->string()))
++                skipSyntaxCheck = m_vm.regExpCache()->lookup(m_vm, pattern->string(), *parsedFlags);
++        }
++        TreeExpression re = context.createRegExp(location, *pattern, *flags, start, skipSyntaxCheck);
+         if (!re) [[unlikely]] {
+             Yarr::ErrorCode errorCode = Yarr::checkSyntax(pattern->string(), flags->string());
+             regexFail(String::fromLatin1(Yarr::errorMessage(errorCode)));
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Suzuki <ysuzuki@apple.com>
+Date: Sun, 22 Nov 2026 23:45:43 -0800
+Subject: [PATCH] [JSC] Reuse the subject atom when String#split finds no
+ separator in an atom subject https://bugs.webkit.org/show_bug.cgi?id=332777
+ rdar://193471978
+
+(cherry picked from oven-sh/WebKit commit 560b7cecd2e927eb1f4d78a099a31743686939a3)
+---
+ .../runtime/StringPrototype.cpp               | 24 +++++++++++++------
+ 1 file changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/StringPrototype.cpp b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+index 9353ed6dd6..79911d8d0e 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+@@ -1114,13 +1114,23 @@ JSCell* stringSplitFast(JSGlobalObject* globalObject, JSString* thisString, JSSt
+                 JSString* string = nullptr;
+                 const bool isPotentiallyIdentifier = start < end && isASCIIIdentifierStart(view->codeUnitAt(start));
+                 if (makeAtomStringsArray && isPotentiallyIdentifier) {
+-                    auto subView = view->substring(start, end - start);
+-                    auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
+-
+-                    DeferGC defer(vm);
+-                    string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
+-                        return jsString(vm, identifier.string());
+-                    });
++                    if (!start && end == view->length()) {
++                        // The whole subject, which already holds an atom.
++                        ASSERT(subjectIsAtom);
++                        if (!thisString->isDefinitelyAtom()) [[unlikely]]
++                            thisString->markAsAtom();
++                        string = vm.atomStringToJSStringMap.ensureValue(input->impl(), [&] {
++                            return thisString;
++                        });
++                    } else {
++                        auto subView = view->substring(start, end - start);
++                        auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
++
++                        DeferGC defer(vm);
++                        string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
++                            return jsString(vm, identifier.string());
++                        });
++                    }
+                 } else {
+                     string = jsSubstring(globalObject, thisString, start, end - start);
+                     RETURN_IF_EXCEPTION(scope, { });
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Suzuki <ysuzuki@apple.com>
+Date: Thu, 26 Nov 2026 17:01:59 -0800
+Subject: [PATCH] [JSC] Use the definitely-atom cell bit to shortcut
+ Array#indexOf / includes on strings
+ https://bugs.webkit.org/show_bug.cgi?id=332728 rdar://193440823
+
+(cherry picked from oven-sh/WebKit commit 3ae1cdfc6a4bc9e232d266288c02c04357c7ea9a)
+---
+ Source/JavaScriptCore/dfg/DFGOperations.cpp   | 48 +++++-----
+ .../JavaScriptCore/dfg/DFGSpeculativeJIT.cpp  | 29 +++++++
+ Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp | 87 ++++++++++++++++---
+ .../JavaScriptCore/runtime/ArrayPrototype.cpp | 23 +++++
+ Source/JavaScriptCore/runtime/JSString.h      |  6 +-
+ 5 files changed, 150 insertions(+), 43 deletions(-)
+
+diff --git a/Source/JavaScriptCore/dfg/DFGOperations.cpp b/Source/JavaScriptCore/dfg/DFGOperations.cpp
+index aefa3cec30..1360953868 100644
+--- a/Source/JavaScriptCore/dfg/DFGOperations.cpp
++++ b/Source/JavaScriptCore/dfg/DFGOperations.cpp
+@@ -5281,27 +5281,44 @@ JSC_DEFINE_JIT_OPERATION(operationToLengthUntyped, EncodedJSValue, (JSGlobalObje
+     OPERATION_RETURN(scope, JSValue::encode(jsNumber(value.toLength(globalObject))));
+ }
+ 
+-static ALWAYS_INLINE UCPUStrictInt32 arrayIncludesString(JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index)
++static ALWAYS_INLINE UCPUStrictInt32 arrayIndexOfString(JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index)
+ {
+     VM& vm = globalObject->vm();
+     auto scope = DECLARE_THROW_SCOPE(vm);
+ 
+     int32_t length = butterfly->publicLength();
+     auto data = butterfly->contiguous().data();
++    StringImpl* searchImpl = searchElement->tryGetValueImpl();
++    bool searchIsAtom = searchImpl && searchImpl->isAtom();
+     for (; index < length; ++index) {
+         JSValue value = data[index].get();
+         if (!value || !value.isString())
+             continue;
+         auto* string = asString(value);
+         if (string == searchElement)
+-            return toUCPUStrictInt32(1);
++            return toUCPUStrictInt32(index);
++        if (searchIsAtom && string->isDefinitelyAtom()) {
++            if (string->getValueImpl() == searchImpl)
++                return toUCPUStrictInt32(index);
++            continue;
++        }
+         if (string->equalInline(globalObject, searchElement)) {
+             scope.assertNoExceptionExceptTermination();
+-            return toUCPUStrictInt32(1);
++            return toUCPUStrictInt32(index);
+         }
+         RETURN_IF_EXCEPTION(scope, { });
+     }
+-    return toUCPUStrictInt32(0);
++    return toUCPUStrictInt32(-1);
++}
++
++static ALWAYS_INLINE UCPUStrictInt32 arrayIncludesString(JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index)
++{
++    VM& vm = globalObject->vm();
++    auto scope = DECLARE_THROW_SCOPE(vm);
++
++    UCPUStrictInt32 result = arrayIndexOfString(globalObject, butterfly, searchElement, index);
++    RETURN_IF_EXCEPTION(scope, { });
++    return toUCPUStrictInt32(result != toUCPUStrictInt32(-1));
+ }
+ 
+ JSC_DEFINE_JIT_OPERATION(operationArrayIncludesString, UCPUStrictInt32, (JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index))
+@@ -5456,29 +5473,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArrayIncludesNonStringIdentityValueCo
+     return toUCPUStrictInt32(0);
+ }
+ 
+-static ALWAYS_INLINE UCPUStrictInt32 arrayIndexOfString(JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index)
+-{
+-    VM& vm = globalObject->vm();
+-    auto scope = DECLARE_THROW_SCOPE(vm);
+-
+-    int32_t length = butterfly->publicLength();
+-    auto data = butterfly->contiguous().data();
+-    for (; index < length; ++index) {
+-        JSValue value = data[index].get();
+-        if (!value || !value.isString())
+-            continue;
+-        auto* string = asString(value);
+-        if (string == searchElement)
+-            return toUCPUStrictInt32(index);
+-        if (string->equalInline(globalObject, searchElement)) {
+-            scope.assertNoExceptionExceptTermination();
+-            return toUCPUStrictInt32(index);
+-        }
+-        RETURN_IF_EXCEPTION(scope, { });
+-    }
+-    return toUCPUStrictInt32(-1);
+-}
+-
+ JSC_DEFINE_JIT_OPERATION(operationArrayIndexOfString, UCPUStrictInt32, (JSGlobalObject* globalObject, Butterfly* butterfly, JSString* searchElement, int32_t index))
+ {
+     VM& vm = globalObject->vm();
+diff --git a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
+index 4a0e01ca54..e0da6387c6 100644
+--- a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
++++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
+@@ -9943,6 +9943,34 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
+             notAtomStructure.link(this);
+         }
+ 
++        // A definitely-atom element equals an atom search string exactly when their StringImpl pointers
++        // match, so its characters are never read. The first string without that bit goes to the generic loop.
++        Jump skipGenericFromAtomLoop;
++        {
++            Jump searchIsNotAtom = branchTest32(Zero, Address(rightStringGPR, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsAtom()));
++
++            Jump atomNotFound = branch32(Equal, indexGPR, lengthGPR);
++            JumpList atomFound;
++            JumpList atomNext;
++            Label atomLoop = label();
++            load64(BaseIndex(storageGPR, indexGPR, TimesEight), leftStringGPR);
++            atomNext.append(branchIfEmpty(leftStringGPR));
++            atomNext.append(branchIfNotCell(leftStringGPR));
++            atomNext.append(branchIfNotString(leftStringGPR));
++            Jump notDefinitelyAtomString = branchTest8(Zero, Address(leftStringGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
++            loadPtr(Address(leftStringGPR, JSString::offsetOfValue()), leftCharGPR);
++            atomFound.append(branchPtr(Equal, leftCharGPR, rightStringGPR));
++            atomNext.link(this);
++            add32(TrustedImm32(1), indexGPR);
++            branch32(NotEqual, indexGPR, lengthGPR).linkTo(atomLoop, this);
++
++            emitResult(atomNotFound, atomFound);
++            skipGenericFromAtomLoop = jump();
++
++            notDefinitelyAtomString.link(this);
++            searchIsNotAtom.link(this);
++        }
++
+         slowCase.append(branchTest32(Zero, Address(rightStringGPR, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+ 
+         auto emitLoop = [&](auto emitCompare) {
+@@ -10029,6 +10057,7 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
+ 
+         if (skipGeneric.isSet())
+             skipGeneric.link(this);
++        skipGenericFromAtomLoop.link(this);
+ 
+         if (isArrayIncludes) {
+             addSlowPathGenerator(slowPathCall(
+diff --git a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+index 1e68868486..d8fbc8be22 100644
+--- a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
++++ b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+@@ -8967,12 +8967,23 @@ IGNORE_CLANG_WARNINGS_END
+             LBasicBlock loopNext = m_out.newBlock();
+             LBasicBlock notFound = m_out.newBlock();
+             LBasicBlock continuation = m_out.newBlock();
++            LBasicBlock slowCaseFromLoop = m_out.newBlock();
+             LBasicBlock slowCase = m_out.newBlock();
++            LBasicBlock definitelyAtomCheckSearch = m_out.newBlock();
++            LBasicBlock definitelyAtomLoopHeader = m_out.newBlock();
++            LBasicBlock definitelyAtomCheckEmpty = m_out.newBlock();
++            LBasicBlock definitelyAtomCheckCell = m_out.newBlock();
++            LBasicBlock definitelyAtomCheckString = m_out.newBlock();
++            LBasicBlock definitelyAtomCheckFlag = m_out.newBlock();
++            LBasicBlock definitelyAtomCompareImpl = m_out.newBlock();
++            LBasicBlock definitelyAtomLoopNext = m_out.newBlock();
++            LBasicBlock definitelyAtomBailout = m_out.newBlock();
++            LBasicBlock definitelyAtomNotFound = m_out.newBlock();
+ 
+             startIndex = m_out.zeroExtPtr(startIndex);
+             length = m_out.zeroExtPtr(length);
+ 
+-            ValueFromBlock initialStartIndex = m_out.anchor(startIndex);
++            ValueFromBlock slowCaseInitialIndex = m_out.anchor(startIndex);
+ 
+             auto operation = operationArrayIndexOfString;
+ 
+@@ -9010,22 +9021,65 @@ IGNORE_CLANG_WARNINGS_END
+             }
+             m_out.jump(checkSearchRopeString);
+ 
+-            LBasicBlock lastNext = m_out.appendTo(checkSearchRopeString, checkSearchElement8Bit);
++            LBasicBlock lastNext = m_out.appendTo(checkSearchRopeString, isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch);
+             LValue searchElementImpl = m_out.loadPtr(searchElement, m_heaps.JSString_value);
+-            m_out.branch(isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : checkSearchElement8Bit));
++            m_out.branch(isRopeString(searchElement, searchElementEdge), rarely(slowCase), usually(isOnlyAtomStrings ? checkAtomStructure : definitelyAtomCheckSearch));
+ 
+             if (isOnlyAtomStrings) {
+-                m_out.appendTo(checkAtomStructure, checkSearchElement8Bit);
++                m_out.appendTo(checkAtomStructure, definitelyAtomCheckSearch);
+                 LValue targetStructureID = weakStructureID(m_graph.registerStructure(vm().cellButterflyOnlyAtomStringsStructure.get()));
+                 LValue butterflyStructureID = m_out.load32(m_out.add(storage, m_out.constIntPtr(-JSCellButterfly::offsetOfData())), m_heaps.JSCell_structureID);
+-                m_out.branch(m_out.equal(butterflyStructureID, targetStructureID), unsure(atomCheckSearchIsAtom), unsure(checkSearchElement8Bit));
++                m_out.branch(m_out.equal(butterflyStructureID, targetStructureID), unsure(atomCheckSearchIsAtom), unsure(definitelyAtomCheckSearch));
+             }
+ 
++            // A definitely-atom element equals an atom search string exactly when their StringImpl pointers
++            // match, so its characters are never read. The first string without that bit goes to the generic loop.
++            m_out.appendTo(definitelyAtomCheckSearch, definitelyAtomLoopHeader);
++            ValueFromBlock definitelyAtomInitialIndex = m_out.anchor(startIndex);
++            ValueFromBlock searchNotAtomIndex = m_out.anchor(startIndex);
++            m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIsAtom())), unsure(checkSearchElement8Bit), unsure(definitelyAtomLoopHeader));
++
++            m_out.appendTo(definitelyAtomLoopHeader, definitelyAtomCheckEmpty);
++            LValue definitelyAtomIndex = m_out.phi(pointerType(), definitelyAtomInitialIndex);
++            m_out.branch(m_out.notEqual(definitelyAtomIndex, length), usually(definitelyAtomCheckEmpty), rarely(definitelyAtomNotFound));
++
++            m_out.appendTo(definitelyAtomCheckEmpty, definitelyAtomCheckCell);
++            LValue definitelyAtomElement = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, definitelyAtomIndex));
++            m_out.branch(m_out.isZero64(definitelyAtomElement), rarely(definitelyAtomLoopNext), usually(definitelyAtomCheckCell));
++
++            m_out.appendTo(definitelyAtomCheckCell, definitelyAtomCheckString);
++            m_out.branch(isCell(definitelyAtomElement), usually(definitelyAtomCheckString), rarely(definitelyAtomLoopNext));
++
++            m_out.appendTo(definitelyAtomCheckString, definitelyAtomCheckFlag);
++            m_out.branch(isString(definitelyAtomElement), usually(definitelyAtomCheckFlag), rarely(definitelyAtomLoopNext));
++
++            m_out.appendTo(definitelyAtomCheckFlag, definitelyAtomCompareImpl);
++            m_out.branch(isDefinitelyAtomString(definitelyAtomElement), usually(definitelyAtomCompareImpl), rarely(definitelyAtomBailout));
++
++            m_out.appendTo(definitelyAtomCompareImpl, definitelyAtomLoopNext);
++            ValueFromBlock definitelyAtomFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(definitelyAtomIndex);
++            m_out.branch(m_out.equal(m_out.loadPtr(definitelyAtomElement, m_heaps.JSString_value), searchElementImpl), rarely(continuation), usually(definitelyAtomLoopNext));
++
++            m_out.appendTo(definitelyAtomLoopNext, definitelyAtomBailout);
++            m_out.addIncomingToPhi(definitelyAtomIndex, m_out.anchor(m_out.add(definitelyAtomIndex, m_out.intPtrOne)));
++            m_out.jump(definitelyAtomLoopHeader);
++
++            m_out.appendTo(definitelyAtomBailout, definitelyAtomNotFound);
++            ValueFromBlock definitelyAtomBailoutIndex = m_out.anchor(definitelyAtomIndex);
++            m_out.jump(checkSearchElement8Bit);
++
++            m_out.appendTo(definitelyAtomNotFound, checkSearchElement8Bit);
++            ValueFromBlock definitelyAtomNotFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constIntPtr(-1));
++            m_out.jump(continuation);
++
+             m_out.appendTo(checkSearchElement8Bit, loopHeader);
++            LValue resumeIndex = m_out.phi(pointerType(), searchNotAtomIndex, definitelyAtomBailoutIndex);
++            ValueFromBlock loopInitialIndex = m_out.anchor(resumeIndex);
++            ValueFromBlock slowCaseResumeIndex = m_out.anchor(resumeIndex);
+             m_out.branch(m_out.testIsZero32(m_out.load32(searchElementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), unsure(slowCase), unsure(loopHeader));
+ 
+             m_out.appendTo(loopHeader, fastCheckElementEmpty);
+-            LValue index = m_out.phi(pointerType(), initialStartIndex);
++            LValue index = m_out.phi(pointerType(), loopInitialIndex);
+             m_out.branch(m_out.notEqual(index, length), usually(fastCheckElementEmpty), rarely(notFound));
+ 
+             m_out.appendTo(fastCheckElementEmpty, fastCheckElementCell);
+@@ -9053,7 +9107,7 @@ IGNORE_CLANG_WARNINGS_END
+                 unsure(loopNext), unsure(slowCheckElement8Bit));
+ 
+             m_out.appendTo(slowCheckElement8Bit, checkNonEmpty);
+-            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCase), usually(checkNonEmpty));
++            m_out.branch(m_out.testIsZero32(m_out.load32(elementImpl, m_heaps.StringImpl_hashAndFlags), m_out.constInt32(StringImpl::flagIs8Bit())), rarely(slowCaseFromLoop), usually(checkNonEmpty));
+ 
+             m_out.appendTo(checkNonEmpty, loadBytes);
+             m_out.branch(m_out.isZero32(elementLength), rarely(continuation), usually(loadBytes));
+@@ -9108,25 +9162,32 @@ IGNORE_CLANG_WARNINGS_END
+             m_out.appendTo(ropeElementLengthCheck, loopNext);
+             m_out.branch(
+                 m_out.notEqual(m_out.load32NonNegative(element, m_heaps.JSRopeString_length), m_out.load32(searchElementImpl, m_heaps.StringImpl_length)),
+-                usually(loopNext), rarely(slowCase));
++                usually(loopNext), rarely(slowCaseFromLoop));
+ 
+-            m_out.appendTo(loopNext,  notFound);
++            m_out.appendTo(loopNext, notFound);
+             LValue nextIndex = m_out.add(index, m_out.intPtrOne);
+             m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
+             m_out.jump(loopHeader);
+ 
+-            m_out.appendTo(notFound, continuation);
++            m_out.appendTo(notFound, slowCaseFromLoop);
+             ValueFromBlock notFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(false)) : m_out.anchor(m_out.constIntPtr(-1));
+             m_out.jump(continuation);
+ 
+-            m_out.appendTo(slowCase, continuation);
+-            ValueFromBlock slowCaseResult = isArrayIncludes ? m_out.anchor(vmCall(Int32, operationArrayIncludesString, weakPointer(globalObject), storage, searchElement, startIndex)) : m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), storage, searchElement, startIndex));
++            m_out.appendTo(slowCaseFromLoop, slowCase);
++            ValueFromBlock slowCaseLoopIndex = m_out.anchor(index);
++            m_out.jump(slowCase);
++
++            m_out.appendTo(slowCase, isOnlyAtomStrings ? atomCheckSearchIsAtom : continuation);
++            LValue slowCaseIndex = m_out.castToInt32(m_out.phi(pointerType(), slowCaseInitialIndex, slowCaseResumeIndex, slowCaseLoopIndex));
++            ValueFromBlock slowCaseResult = isArrayIncludes ? m_out.anchor(vmCall(Int32, operationArrayIncludesString, weakPointer(globalObject), storage, searchElement, slowCaseIndex)) : m_out.anchor(vmCall(Int64, operation, weakPointer(globalObject), storage, searchElement, slowCaseIndex));
+             m_out.jump(continuation);
+ 
+-            Vector<ValueFromBlock, 5> results;
++            Vector<ValueFromBlock, 7> results;
+             results.append(notFoundResult);
+             results.append(foundResult);
+             results.append(slowCaseResult);
++            results.append(definitelyAtomNotFoundResult);
++            results.append(definitelyAtomFoundResult);
+ 
+             if (isOnlyAtomStrings) {
+                 m_out.appendTo(atomCheckSearchIsAtom, atomLoopHeader);
+diff --git a/Source/JavaScriptCore/runtime/ArrayPrototype.cpp b/Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+index df83cc3f0d..73a922d5de 100644
+--- a/Source/JavaScriptCore/runtime/ArrayPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/ArrayPrototype.cpp
+@@ -1344,6 +1344,29 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
+                 return jsNumber(-1);
+             }
+ 
++            if (searchElement.isString()) {
++                JSString* searchString = asString(searchElement);
++                if (!searchString->isRope() && searchString->getValueImpl()->isAtom()) {
++                    RefPtr impl = searchString->getValueImpl();
++                    for (; index < length; ++index) {
++                        JSValue value = data[index].get();
++                        if (!value || !value.isString())
++                            continue;
++                        JSString* string = asString(value);
++                        if (string->isDefinitelyAtom()) {
++                            if (string->getValueImpl() == impl)
++                                return jsNumber(index);
++                            continue;
++                        }
++                        bool isEqual = string->equal(globalObject, searchString);
++                        RETURN_IF_EXCEPTION(scope, { });
++                        if (isEqual)
++                            return jsNumber(index);
++                    }
++                    return jsNumber(-1);
++                }
++            }
++
+             for (; index < length; ++index) {
+                 JSValue value = data[index].get();
+                 if (!value)
+diff --git a/Source/JavaScriptCore/runtime/JSString.h b/Source/JavaScriptCore/runtime/JSString.h
+index acf050d0d3..73dacbbc4b 100644
+--- a/Source/JavaScriptCore/runtime/JSString.h
++++ b/Source/JavaScriptCore/runtime/JSString.h
+@@ -296,9 +296,9 @@ public:
+ 
+     // Set only when this string is known to hold an AtomStringImpl. A clear bit proves nothing, since
+     // AtomStringImpl::add can atomize a StringImpl that several JSStrings already share, so never
+-    // conclude from it that a string is not an atom. A reader that sees the bit set must not go on to
+-    // load the StringImpl: it has no ordering against the impl store, which is the whole reason value
+-    // profiling consults the bit.
++    // conclude from it that a string is not an atom. A concurrent reader (a compiler thread) that sees
++    // the bit set must not go on to load the StringImpl: it has no ordering against the impl store,
++    // which is the whole reason value profiling consults the bit. The mutator may load it.
+     ALWAYS_INLINE bool isDefinitelyAtom() const { return perCellBit(); }
+ 
+     void markAsAtom() const
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sosuke Suzuki <sosuke@anthropic.com>
+Date: Wed, 2 Dec 2026 21:06:27 -0800
+Subject: [PATCH] [JSC] Reuse the subject atom when RegExp split finds no match
+ in an atom subject https://bugs.webkit.org/show_bug.cgi?id=334078
+
+(cherry picked from oven-sh/WebKit commit 0864f529d407add996fd5f711d78be25dfd88b8f)
+---
+ .../runtime/RegExpPrototype.cpp               | 23 +++++++++++++------
+ 1 file changed, 16 insertions(+), 7 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/RegExpPrototype.cpp b/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+index af7cb041a2..e3e722e83a 100644
+--- a/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpPrototype.cpp
+@@ -836,13 +836,22 @@ static NEVER_INLINE JSArray* tryAddToRegExpSplitCache(JSGlobalObject* globalObje
+         JSString* string = nullptr;
+         const bool isPotentiallyIdentifier = length && isASCIIIdentifierStart(input.codeUnitAt(start));
+         if (makeAtomStringsArray && isPotentiallyIdentifier) {
+-            auto subView = input.substring(start, length);
+-            auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
+-
+-            DeferGC defer(vm);
+-            string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
+-                return jsString(vm, identifier.string());
+-            });
++            if (length == input.length()) {
++                ASSERT(!start);
++                if (!inputString->isDefinitelyAtom()) [[unlikely]]
++                    inputString->markAsAtom();
++                string = vm.atomStringToJSStringMap.ensureValue(subject->impl(), [&] {
++                    return inputString;
++                });
++            } else {
++                auto subView = input.substring(start, length);
++                auto identifier = subView.is8Bit() ? Identifier::fromString(vm, subView.span8()) : Identifier::fromString(vm, subView.span16());
++
++                DeferGC defer(vm);
++                string = vm.atomStringToJSStringMap.ensureValue(identifier.impl(), [&] {
++                    return jsString(vm, identifier.string());
++                });
++            }
+         } else {
+             string = jsSubstringOfResolved(vm, inputString, start, length);
+             encounteredNonAtoms = true;
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sosuke Suzuki <sosuke@anthropic.com>
+Date: Thu, 3 Dec 2026 16:09:08 -0800
+Subject: [PATCH] [JSC] Use `jsSubstringOfResolved` in `String#split`
+ https://bugs.webkit.org/show_bug.cgi?id=334064
+
+(cherry picked from oven-sh/WebKit commit 50f53f24e36967b10b06fa14b22900305821181c)
+---
+ Source/JavaScriptCore/runtime/StringPrototype.cpp | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/StringPrototype.cpp b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+index 79911d8d0e..b17c11a0ed 100644
+--- a/Source/JavaScriptCore/runtime/StringPrototype.cpp
++++ b/Source/JavaScriptCore/runtime/StringPrototype.cpp
+@@ -1132,8 +1132,7 @@ JSCell* stringSplitFast(JSGlobalObject* globalObject, JSString* thisString, JSSt
+                         });
+                     }
+                 } else {
+-                    string = jsSubstring(globalObject, thisString, start, end - start);
+-                    RETURN_IF_EXCEPTION(scope, { });
++                    string = jsSubstringOfResolved(vm, thisString, start, end - start);
+                     encounteredNonAtoms = true;
+                 }
+                 newButterfly->setIndex(vm, i, string);
+@@ -1154,8 +1153,7 @@ JSCell* stringSplitFast(JSGlobalObject* globalObject, JSString* thisString, JSSt
+         unsigned start = 0;
+         for (unsigned i = 0; i < resultSize; ++i) {
+             unsigned end = result[i];
+-            auto* string = jsSubstring(globalObject, thisString, start, end - start);
+-            RETURN_IF_EXCEPTION(scope, { });
++            auto* string = jsSubstringOfResolved(vm, thisString, start, end - start);
+             array->putDirectIndex(globalObject, i, string);
+             RETURN_IF_EXCEPTION(scope, { });
+             start = end + separatorLength;
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yusuke Suzuki <ysuzuki@apple.com>
+Date: Thu, 3 Dec 2026 15:50:47 -0800
+Subject: [PATCH] [JSC] Share one copy-on-write butterfly between equal-count
+ substring atom matches https://bugs.webkit.org/show_bug.cgi?id=334188
+ rdar://194213593
+
+(cherry picked from oven-sh/WebKit commit 2f4a7f164d5f9e67b57cc9e1c1eb2bfc3654d921)
+---
+ .../JavaScriptCore/runtime/JSCellButterfly.h  |  38 +++++
+ .../JavaScriptCore/runtime/JSGlobalObject.cpp |   1 +
+ .../RegExpSubstringGlobalAtomCache.cpp        | 155 +++++++++---------
+ .../runtime/RegExpSubstringGlobalAtomCache.h  |  10 +-
+ 4 files changed, 129 insertions(+), 75 deletions(-)
+
+diff --git a/Source/JavaScriptCore/runtime/JSCellButterfly.h b/Source/JavaScriptCore/runtime/JSCellButterfly.h
+index 6b2fac3397..dd8a9dbbe9 100644
+--- a/Source/JavaScriptCore/runtime/JSCellButterfly.h
++++ b/Source/JavaScriptCore/runtime/JSCellButterfly.h
+@@ -77,6 +77,27 @@ public:
+         return tryCreate(vm, vm.cellButterflyStructure(indexingType), length);
+     }
+ 
++    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, Structure* structure, unsigned length, JSValue value)
++    {
++        ASSERT(hasContiguous(structure->indexingType()));
++        if (length > IndexingHeader::maximumLength) [[unlikely]]
++            return nullptr;
++
++        // Because of the above maximumLength requirement, allocationSize can never overflow.
++        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(length));
++        if (!buffer) [[unlikely]]
++            return nullptr;
++        JSCellButterfly* result = new (NotNull, buffer) JSCellButterfly(vm, structure, length, value);
++        result->finishCreation(vm);
++        ensureStillAliveHere(value);
++        return result;
++    }
++
++    ALWAYS_INLINE static JSCellButterfly* tryCreateFilled(VM& vm, IndexingType indexingType, unsigned length, JSValue value)
++    {
++        return tryCreateFilled(vm, vm.cellButterflyStructure(indexingType), length, value);
++    }
++
+     static JSCellButterfly* create(VM& vm, IndexingType indexingType, unsigned length)
+     {
+         auto* array = tryCreate(vm, indexingType, length);
+@@ -225,6 +246,23 @@ private:
+         }
+     }
+ 
++    JSCellButterfly(VM& vm, Structure* structure, unsigned length, JSValue value)
++        : Base(vm, structure)
++    {
++        m_header.setVectorLength(length);
++        m_header.setPublicLength(length);
++        ASSERT(hasContiguous(indexingType()));
++        if (length) {
++#if OS(DARWIN)
++            EncodedJSValue encoded = JSValue::encode(value);
++            memset_pattern8(static_cast<void*>(toButterfly()->contiguous().data()), &encoded, sizeof(EncodedJSValue) * length);
++#else
++            for (unsigned index = 0; index < length; ++index)
++                toButterfly()->contiguous().at(this, index).setStartingValue(value);
++#endif
++        }
++    }
++
+     IndexingHeader m_header;
+ };
+ 
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+index 9939674230..c8da3f65c5 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
++++ b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+@@ -2886,6 +2886,7 @@ void JSGlobalObject::fireWatchpointAndMakeAllArrayStructuresSlowPut(VM& vm)
+     // isHavingABadTime() returns true. The concurrent JIT relies on this.
+     m_havingABadTimeWatchpointSet->fireAll(vm, "Having a bad time");
+     ASSERT(isHavingABadTime()); // The watchpoint is what tells us that we're having a bad time.
++    m_regExpGlobalData.substringGlobalAtomCache().clearMatchesButterfly();
+ };
+ 
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+diff --git a/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.cpp b/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.cpp
+index 57738ef510..649714c08d 100644
+--- a/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.cpp
++++ b/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.cpp
+@@ -26,16 +26,28 @@
+ #include "config.h"
+ #include "RegExpSubstringGlobalAtomCache.h"
+ 
++#include "JSCellButterfly.h"
+ #include "JSGlobalObjectInlines.h"
+ #include "RegExpObjectInlines.h"
+ 
+ namespace JSC {
+ 
++static ALWAYS_INLINE size_t countSingleCharacterMatches(StringView view, char16_t character)
++{
++    if (view.is8Bit()) {
++        if (!isLatin1(character))
++            return 0;
++        return WTF::countMatchedCharacters(view.span8(), static_cast<Latin1Character>(character));
++    }
++    return WTF::countMatchedCharacters(view.span16(), character);
++}
++
+ template<typename Visitor>
+ void RegExpSubstringGlobalAtomCache::visitAggregateImpl(Visitor& visitor)
+ {
+     visitor.append(m_lastSubstringBase);
+     visitor.append(m_lastRegExp);
++    visitor.append(m_lastMatchesButterfly);
+ }
+ 
+ DEFINE_VISIT_AGGREGATE(RegExpSubstringGlobalAtomCache);
+@@ -51,39 +63,56 @@ JSValue RegExpSubstringGlobalAtomCache::collectMatches(JSGlobalObject* globalObj
+     JSString* substringBase = substring->substringBase();
+     unsigned substringOffset = substring->substringOffset();
+     unsigned substringLength = substring->length();
++    ASSERT(!substringBase->isRope());
++    auto baseView = substringBase->view(globalObject);
++    RETURN_IF_EXCEPTION(scope, { });
+ 
+-    // Try to get the last cache if possible
+     size_t numberOfMatches = 0;
+     size_t startIndex = 0;
+     MatchResult lastResult { 0, pattern.length() };
+-    ([&]() ALWAYS_INLINE_LAMBDA {
++    ([&] ALWAYS_INLINE_LAMBDA {
+         if (regExp != m_lastRegExp.get())
+             return;
+         if (substringBase != m_lastSubstringBase.get())
+             return;
+         if (substringOffset != m_lastSubstringOffset)
+             return;
+-        if (substringLength < m_lastSubstringLength)
++        if (substringLength < m_lastSubstringLength) {
++            // A one-character atom cannot match across the cut, so drop the matches in the removed tail
++            // when that is cheaper than recounting the prefix.
++            if (pattern.length() != 1)
++                return;
++            unsigned removedLength = m_lastSubstringLength - substringLength;
++            if (removedLength > substringLength)
++                return;
++            StringView removed = baseView->substring(substringOffset + substringLength, removedLength);
++            size_t removedMatches = countSingleCharacterMatches(removed, pattern.codeUnitAt(0));
++            ASSERT(removedMatches <= m_lastNumberOfMatches);
++            numberOfMatches = m_lastNumberOfMatches - removedMatches;
++            startIndex = substringLength;
+             return;
++        }
+         numberOfMatches = m_lastNumberOfMatches;
+         startIndex = m_lastMatchEnd;
+         lastResult = m_lastResult;
+     })();
+ 
+-    // Keep the substring info above since the following may resolve the substring to a non-rope.
+-    auto input = substring->view(globalObject);
+-    RETURN_IF_EXCEPTION(scope, { });
+-
+-    auto regExpMatch = [&]() ALWAYS_INLINE_LAMBDA {
++    bool oneCharacterMatch = pattern.length() == 1;
++    if (oneCharacterMatch) {
++        if (startIndex < substringLength) {
++            numberOfMatches += countSingleCharacterMatches(baseView->substring(substringOffset + startIndex, substringLength - startIndex), pattern.codeUnitAt(0));
++            startIndex = substringLength;
++        }
++    } else {
++        StringView input = baseView->substring(substringOffset, substringLength);
+         MatchResult result = globalObject->regExpGlobalData().performMatch(globalObject, regExp, substring, input, startIndex);
+-        if (scope.exception()) [[unlikely]]
+-            return;
++        RETURN_IF_EXCEPTION(scope, { });
+ 
+         while (result) {
+             lastResult = result;
+             if (numberOfMatches > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]] {
+                 throwOutOfMemoryError(globalObject, scope);
+-                return;
++                return { };
+             }
+ 
+             numberOfMatches++;
+@@ -92,55 +121,7 @@ JSValue RegExpSubstringGlobalAtomCache::collectMatches(JSGlobalObject* globalObj
+                 startIndex++;
+ 
+             result = globalObject->regExpGlobalData().performMatch(globalObject, regExp, substring, input, startIndex);
+-            if (scope.exception()) [[unlikely]]
+-                return;
+-        }
+-    };
+-
+-    bool oneCharacterMatch = false;
+-    if (pattern.is8Bit()) {
+-        if (input->is8Bit()) {
+-            if (pattern.length() == 1) {
+-                if (input->length() >= startIndex) {
+-                    oneCharacterMatch = true;
+-                    numberOfMatches += WTF::countMatchedCharacters(input->span8().subspan(startIndex), pattern.span8()[0]);
+-                    startIndex = input->length(); // Because the pattern atom is one character, it is ensured that we no longer find anything until this input string's end.
+-                }
+-            } else {
+-                regExpMatch();
+-                if (scope.exception()) [[unlikely]]
+-                    return { };
+-            }
+-        } else {
+-            if (pattern.length() == 1) {
+-                if (input->length() >= startIndex) {
+-                    oneCharacterMatch = true;
+-                    numberOfMatches += WTF::countMatchedCharacters(input->span16().subspan(startIndex), pattern.codeUnitAt(0));
+-                    startIndex = input->length(); // Because the pattern atom is one character, it is ensured that we no longer find anything until this input string's end.
+-                }
+-            } else {
+-                regExpMatch();
+-                if (scope.exception()) [[unlikely]]
+-                    return { };
+-            }
+-        }
+-    } else {
+-        if (input->is8Bit()) {
+-            regExpMatch();
+-            if (scope.exception()) [[unlikely]]
+-                return { };
+-        } else {
+-            if (pattern.length() == 1) {
+-                if (input->length() >= startIndex) {
+-                    oneCharacterMatch = true;
+-                    numberOfMatches += WTF::countMatchedCharacters(input->span16().subspan(startIndex), pattern.codeUnitAt(0));
+-                    startIndex = input->length(); // Because the pattern atom is one character, it is ensured that we no longer find anything until this input string's end.
+-                }
+-            } else {
+-                regExpMatch();
+-                if (scope.exception()) [[unlikely]]
+-                    return { };
+-            }
++            RETURN_IF_EXCEPTION(scope, { });
+         }
+     }
+ 
+@@ -149,27 +130,55 @@ JSValue RegExpSubstringGlobalAtomCache::collectMatches(JSGlobalObject* globalObj
+         return { };
+     }
+ 
+-    if (!numberOfMatches)
+-        return jsNull();
+-
+-    // Construct the array
+-    JSArray* array = createPatternFilledArray(globalObject, jsString(vm, pattern), numberOfMatches);
+-    RETURN_IF_EXCEPTION(scope, { });
+-
+-    globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, substring, lastResult, oneCharacterMatch);
+-    RETURN_IF_EXCEPTION(scope, { });
+-
+-    // Cache
+-    {
++    auto updateCache = [&] ALWAYS_INLINE_LAMBDA {
+         m_lastSubstringBase.set(vm, globalObject, substringBase);
+         m_lastSubstringOffset = substringOffset;
+         m_lastSubstringLength = substringLength;
+ 
+-        m_lastRegExp.set(vm, globalObject, regExp);
++        if (m_lastRegExp.get() != regExp) {
++            m_lastMatchesButterfly.clear();
++            m_lastRegExp.set(vm, globalObject, regExp);
++        }
+         m_lastNumberOfMatches = numberOfMatches;
+         m_lastMatchEnd = startIndex;
+         m_lastResult = lastResult;
++    };
++
++    if (!numberOfMatches) {
++        updateCache();
++        return jsNull();
+     }
++
++    JSCellButterfly* cachedButterfly = nullptr;
++    JSArray* array = nullptr;
++    if (numberOfMatches < MIN_SPARSE_ARRAY_INDEX && !globalObject->isHavingABadTime()) {
++        JSCellButterfly* butterfly = m_lastMatchesButterfly.get();
++        if (!butterfly || butterfly->length() != numberOfMatches || m_lastRegExp.get() != regExp) {
++            JSString* patternString = (butterfly && m_lastRegExp.get() == regExp)
++                ? asString(butterfly->get(0))
++                : (oneCharacterMatch ? jsSingleCharacterString(vm, pattern.codeUnitAt(0)) : jsString(vm, pattern));
++            butterfly = JSCellButterfly::tryCreateFilled(vm, CopyOnWriteArrayWithContiguous, static_cast<unsigned>(numberOfMatches), patternString);
++            if (!butterfly) [[unlikely]] {
++                throwOutOfMemoryError(globalObject, scope);
++                return { };
++            }
++        }
++        cachedButterfly = butterfly;
++        array = JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous), butterfly->toButterfly());
++    } else {
++        array = createPatternFilledArray(globalObject, jsString(vm, pattern), numberOfMatches);
++        RETURN_IF_EXCEPTION(scope, { });
++    }
++
++    globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, substring, lastResult, oneCharacterMatch);
++    RETURN_IF_EXCEPTION(scope, { });
++
++    updateCache();
++    if (cachedButterfly) {
++        if (cachedButterfly != m_lastMatchesButterfly.get())
++            m_lastMatchesButterfly.set(vm, globalObject, cachedButterfly);
++    } else
++        m_lastMatchesButterfly.clear();
+     return array;
+ }
+ 
+diff --git a/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.h b/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.h
+index 57f6cdfd9b..9f2880857e 100644
+--- a/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.h
++++ b/Source/JavaScriptCore/runtime/RegExpSubstringGlobalAtomCache.h
+@@ -31,6 +31,7 @@
+ 
+ namespace JSC {
+ 
++class JSCellButterfly;
+ class JSString;
+ class JSRopeString;
+ class RegExp;
+@@ -44,18 +45,23 @@ class RegExp;
+ class RegExpSubstringGlobalAtomCache {
+ public:
+     JSValue collectMatches(JSGlobalObject*, JSRopeString* substring, RegExp*);
++    void clearMatchesButterfly() { m_lastMatchesButterfly.clear(); }
+ 
+     DECLARE_VISIT_AGGREGATE;
+ 
+ private:
+     WriteBarrier<JSString> m_lastSubstringBase;
+-    unsigned m_lastSubstringOffset;
+-    unsigned m_lastSubstringLength;
++    unsigned m_lastSubstringOffset { 0 };
++    unsigned m_lastSubstringLength { 0 };
+ 
+     WriteBarrier<RegExp> m_lastRegExp;
+     size_t m_lastNumberOfMatches { 0 };
+     size_t m_lastMatchEnd { 0 };
+     MatchResult m_lastResult { };
++
++    // Every element of a result is the same atom string, so results with equal counts can share one
++    // copy-on-write butterfly. Valid only for m_lastRegExp.
++    WriteBarrier<JSCellButterfly> m_lastMatchesButterfly;
+ };
+ 
+ } // namespace JSC
+-- 
+2.53.0
+
