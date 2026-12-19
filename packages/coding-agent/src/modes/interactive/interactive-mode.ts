@@ -4963,13 +4963,17 @@ export class InteractiveMode {
 		const builtinRenderers = new Map<string, ToolRenderers | undefined>();
 		// (By tool name, for this transcript: a resumed session has a row per call.)
 		const compactableRows = new Map<string, boolean>();
-		// (For a row drawn with Pi's own renderers.)
-		const rowsCompactable = (toolName: string) => {
-			let compactable = compactableRows.get(toolName);
+		// `resolved`: the row's renderer resolvers ran here and left it on Pi's own renderers, so only the tool is checked.
+		// Otherwise (no resolvers run here, as in regular mode) the check asks the resolvers itself.
+		const rowsCompactable = (toolName: string, resolved: boolean) => {
+			const key = `${resolved ? "own" : "any"}\0${toolName}`;
+			let compactable = compactableRows.get(key);
 			// Extension callbacks may also have registered a new tool definition under the same name.
 			if (compactable === undefined || extensions.length > 0) {
-				compactable = this.toolRowsCompactableWithOwnRenderers(toolName);
-				compactableRows.set(toolName, compactable);
+				compactable = resolved
+					? this.toolRowsCompactableWithOwnRenderers(toolName)
+					: this.toolRowsCompactable(toolName);
+				compactableRows.set(key, compactable);
 			}
 			return compactable;
 		};
@@ -5033,7 +5037,7 @@ export class InteractiveMode {
 							});
 							ownRenderers = reached && resolved === own;
 						}
-						const compactable = ownRenderers && rowsCompactable(content.name);
+						const compactable = ownRenderers && rowsCompactable(content.name, hasResolvers);
 						const cwd = this.sessionManager.getCwd();
 						const create = (definition: ToolRenderers | undefined) => {
 							const component = new ToolExecutionComponent(

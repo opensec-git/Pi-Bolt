@@ -304,6 +304,7 @@ function restore(
 			]),
 		},
 	],
+	overrides: Record<string, unknown> = {},
 ) {
 	const runner: ExtensionRunner = Object.create(ExtensionRunner.prototype);
 	Object.assign(runner, { extensions });
@@ -348,6 +349,7 @@ function restore(
 		outputPad: 1,
 		hideThinkingBlock: false,
 		toolOutputExpanded: true,
+		...overrides,
 	});
 	interactive.renderInitialMessages();
 	if (mode === "fullscreen") layout.transcript.renderEndFirst(() => ROWS + 1);
@@ -638,6 +640,33 @@ test("restored rows use the extension registrations in effect at their position 
 	expect(output).not.toContain("transformed-before");
 	expect(output.match(/extension tool call/g)).toHaveLength(1);
 	expect(lazy.calls).toEqual(["register", "resolve-example"]);
+});
+
+// Regular mode runs no renderer resolvers while it restores: whether a row may be compacted asks them (a resolver can give a
+// tool such as read its own renderers), as rows drawn live do.
+test("regular mode asks the renderer resolvers whether a restored tool row may be compacted", () => {
+	initTheme("dark");
+	const session: SessionEntry[] = [
+		{
+			type: "message",
+			id: "entry-0",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00Z",
+			message: {
+				...assistant(0),
+				stopReason: "toolUse",
+				content: [{ type: "toolCall", id: "call-0", name: "read", arguments: {} }],
+			},
+		},
+	];
+	const resolverAware = vi.fn(() => false);
+	const ownOnly = vi.fn(() => true);
+	restore("regular", session, [{}], {
+		toolRowsCompactable: resolverAware,
+		toolRowsCompactableWithOwnRenderers: ownOnly,
+	});
+	expect(resolverAware).toHaveBeenCalledWith("read");
+	expect(ownOnly).not.toHaveBeenCalled();
 });
 
 test("restored rows that extension resolvers leave on Pi's own renderers stay deferred", () => {
