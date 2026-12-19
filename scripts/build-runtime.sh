@@ -43,13 +43,17 @@ if [ -z "$NATIVE" ]; then
 fi
 
 # The runtime's recorded profile (scripts/train-runtime-pgo.sh), unless one is given or none is wanted. Code that changed since
-# it was recorded is built as without one.
+# it was recorded is built as without one. The unpacked profile is named by its contents: the compiler reads it by path, so a
+# new profile under the same path would leave what was built with the previous one as it was, in a build directory used again.
 PROFILE="$PIBOLT_ROOT/profiles/runtime-$PIBOLT_PLATFORM.profdata.xz"
 if [ -z "$PGO_GEN" ] && [ -z "$PGO_USE" ] && [ "$PGO" = auto ] && [ "$LTO" = on ] && [ -f "$PROFILE" ]; then
 	need xz
 	mkdir -p "$PIBOLT_WORK"
-	xz -dc "$PROFILE" >"$PIBOLT_WORK/runtime.profdata.tmp" && mv "$PIBOLT_WORK/runtime.profdata.tmp" "$PIBOLT_WORK/runtime.profdata"
-	PGO_USE="$PIBOLT_WORK/runtime.profdata"
+	PGO_USE="$PIBOLT_WORK/runtime-$(sha256 "$PROFILE" | cut -c1-16).profdata"
+	if [ ! -f "$PGO_USE" ]; then
+		rm -f "$PIBOLT_WORK"/runtime*.profdata
+		xz -dc "$PROFILE" >"$PGO_USE.tmp" && mv "$PGO_USE.tmp" "$PGO_USE"
+	fi
 	log "profile-guided: $PROFILE"
 fi
 [ "$PGO" = off ] && [ -n "$PGO_USE" ] && die "--pgo off and --pgo-use are mutually exclusive"
