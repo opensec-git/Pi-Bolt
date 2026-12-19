@@ -1,0 +1,116 @@
+name: runtime-profile
+
+# Records the runtime's profile (scripts/train-runtime-pgo.sh) on GitHub's runners: an instrumented runtime, Pi built with it,
+# the release suite's workloads against the local fake model (subagents included, with the opensec-pi-subagents that
+# extensions.txt pins), and the merged profile as a workflow artifact, profiles/runtime-<platform>.profdata.xz, to be committed
+# (docs/BUILDING.md, "The runtime's profile"). For a platform without a machine of its own to record it on, and after a change
+# to the engine. A push to a branch runtime-profile/<name> records the profiles of Linux x86-64 and ARM64 and macOS, or the
+# one the name is (runtime-profile/linux-arm64). Nothing is released or committed.
+on:
+  push:
+    branches: ["runtime-profile/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLATFORMS: ${{ (contains(fromJSON('["runtime-profile/linux-x64","runtime-profile/linux-arm64","runtime-profile/darwin-arm64"]'), github.ref_name) && github.ref_name) || 'linux-x64,linux-arm64,darwin-arm64' }}
+
+jobs:
+  record:
+    name: Profile of ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - name: Wanted
+        id: wanted
+        run: case ",${PLATFORMS#runtime-profile/}," in *",${{ matrix.platform }},"*) echo "yes=true" >>"$GITHUB_OUTPUT" ;; esac
+      # (No token kept in .git: what the build runs, dependencies included, gets none.)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.wanted.outputs.yes
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.wanted.outputs.yes
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.wanted.outputs.yes
+        with:
+          bun-version: "1.4.2"
+      - name: Room and tools (Linux)
+        if: steps.wanted.outputs.yes && runner.os == 'Linux'
+        run: |
+          # As runtime.yml's, and what the workloads run: ripgrep and fd (grep and find), tmux.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile.pibolt && sudo chmod 600 /swapfile.pibolt && sudo mkswap /swapfile.pibolt >/dev/null && sudo swapon /swapfile.pibolt
+          df -h / && free -g
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build golang nasm ruby xz-utils dpkg lsb-release software-properties-common ripgrep fd-find tmux >/dev/null
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh" && sudo bash "$RUNNER_TEMP/llvm.sh" 23 all >/dev/null
+          echo "/usr/lib/llvm-23/bin" >>"$GITHUB_PATH"
+          curl -fsSL "https://github.com/Kitware/CMake/releases/download/v3.30.5/cmake-3.30.5-linux-$(uname -m).tar.gz" | sudo tar -xz -C /opt
+          echo "/opt/cmake-3.30.5-linux-$(uname -m)/bin" >>"$GITHUB_PATH"
+          command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"; }
+      - name: Tools (macOS)
+        if: steps.wanted.outputs.yes && runner.os == 'macOS'
+        run: |
+          brew update --quiet >/dev/null
+          if brew info llvm@23 >/dev/null 2>&1; then llvm=llvm@23; else llvm=llvm; fi
+          brew install "$llvm" cmake ninja bash xz ripgrep fd tmux >/dev/null
+          echo "$(brew --prefix "$llvm")/bin" >>"$GITHUB_PATH"
+          "$(brew --prefix "$llvm")/bin/clang" --version | head -1
+          command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"; }
+          df -h / && sysctl -n hw.memsize hw.ncpu
+      - name: Sources
+        if: steps.wanted.outputs.yes
+        run: |
+          scripts/fetch-sources.sh
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' .work/bun/rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal -c rust-src -c llvm-tools
+          echo "RUSTUP_TOOLCHAIN=$channel" >>"$GITHUB_ENV"
+      - name: Sysroot (Linux)
+        if: steps.wanted.outputs.yes && runner.os == 'Linux'
+        run: scripts/toolchain/make-sysroot.sh
+      - name: Pi, and the subagents extension the release pins
+        if: steps.wanted.outputs.yes
+        run: |
+          scripts/prepare-pi.sh
+          version=$(awk '$1 == "opensec-pi-subagents" { print $2 }' extensions.txt)
+          mkdir -p "$RUNNER_TEMP/subagents"
+          (cd "$RUNNER_TEMP/subagents" && npm pack --silent "opensec-pi-subagents@$version" >/dev/null && tar -xzf opensec-pi-subagents-*.tgz)
+          test -f "$RUNNER_TEMP/subagents/package/package.json"
+      - name: Record
+        if: steps.wanted.outputs.yes
+        run: |
+          jobs=4; [ "$(uname -s)" = Darwin ] && jobs=3
+          scripts/train-runtime-pgo.sh --extension "$RUNNER_TEMP/subagents/package" "-j$jobs"
+          mkdir -p .work/out
+          cp "profiles/runtime-${{ matrix.platform }}.profdata.xz" .work/out/
+          cp .work/pgo-train/suite/summary.txt ".work/out/summary-${{ matrix.platform }}.txt"
+          { cat .work/pgo-train/suite/summary.txt; shasum -a 256 .work/out/*.xz; } | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+          # (A workload that failed leaves its counts out: the profile is kept for a look, and the job fails.)
+          if grep -q FAILED .work/pgo-train/suite/summary.txt; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.wanted.outputs.yes && !cancelled()
+        with:
+          name: runtime-profile-${{ matrix.platform }}
+          path: .work/out/*
+          if-no-files-found: error
+          retention-days: 14

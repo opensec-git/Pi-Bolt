@@ -69,8 +69,13 @@ PROFILE="$PIBOLT_ROOT/profiles/runtime-linux-x64-musl.profdata.xz"
 if [ "$PGO" = auto ] && [ "$LTO" = on ] && [ -f "$PROFILE" ]; then
 	need xz
 	mkdir -p "$PIBOLT_WORK"
-	xz -dc "$PROFILE" >"$PIBOLT_WORK/runtime.profdata.tmp" && mv "$PIBOLT_WORK/runtime.profdata.tmp" "$PIBOLT_WORK/runtime.profdata"
-	EXTRA+=("--pgo-use=$PIBOLT_WORK/runtime.profdata")
+	# (Named by its contents, as in scripts/build-runtime.sh.)
+	PGO_USE="$PIBOLT_WORK/runtime-$(sha256 "$PROFILE" | cut -c1-16).profdata"
+	if [ ! -f "$PGO_USE" ]; then
+		rm -f "$PIBOLT_WORK"/runtime*.profdata
+		xz -dc "$PROFILE" >"$PGO_USE.tmp" && mv "$PGO_USE.tmp" "$PGO_USE"
+	fi
+	EXTRA+=("--pgo-use=$PGO_USE")
 	BUILD_DIR="$BUILD_DIR-pgo"
 	log "profile-guided: $PROFILE"
 fi
