@@ -104,7 +104,8 @@ describe("runPrintMode", () => {
 
 		expect(exitCode).toBe(0);
 		expect(session.prompt).toHaveBeenCalledWith("Say done", { images });
-		expect(session.subscribe).not.toHaveBeenCalled();
+		// Text mode follows the events only to learn the run's outcome; it writes none of them.
+		expect(session.subscribe).toHaveBeenCalledTimes(1);
 		expect(session.agent.subscribe).not.toHaveBeenCalled();
 		expect(session.extensionRunner.emit).toHaveBeenCalledTimes(1);
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });

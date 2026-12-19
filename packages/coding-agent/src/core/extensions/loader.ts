@@ -735,12 +735,28 @@ function extensionTransformCache(): { fsCache?: string } {
  * are), kept in the agent's cache under the stamp of the engine that made it, so that later starts do not parse them again.
  * The runtime makes it when the process ends and takes an entry only for the same file text and the same bytecode version;
  * anything else is compiled from source. NODE_DISABLE_COMPILE_CACHE turns it off.
+ *
+ * Only while the executable runs without its compiled code (BUN_AOT=0). With it, the engine finds a module's compiled code by
+ * the offset of its bytecode, and an entry of this cache has offset 0, that of one of Pi's own modules: a worker thread that
+ * loads a file with an entry gets that module's source in place of the file's, and a CommonJS file then fails with "import.meta
+ * is only valid inside modules" (#396).
  */
+export function extensionBytecodeCacheDirectory(
+	env: NodeJS.ProcessEnv,
+	bunBinary: boolean,
+	build: { runtimeStamp?: string } | undefined,
+	agentDir: string,
+): string | undefined {
+	if (!bunBinary || !build?.runtimeStamp || env.BUN_AOT !== "0") return undefined;
+	return path.join(agentDir, "cache", "bytecode", build.runtimeStamp);
+}
+
 let extensionBytecodeCacheEnabled = false;
 function enableExtensionBytecodeCache(): void {
-	if (extensionBytecodeCacheEnabled || !isBunBinary || !PIBOLT?.runtimeStamp) return;
+	if (extensionBytecodeCacheEnabled) return;
 	extensionBytecodeCacheEnabled = true;
-	enableCompileCache(path.join(getAgentDir(), "cache", "bytecode", PIBOLT.runtimeStamp));
+	const directory = extensionBytecodeCacheDirectory(process.env, isBunBinary, PIBOLT, getAgentDir());
+	if (directory) enableCompileCache(directory);
 }
 
 let cachedJitiKey: string | undefined;

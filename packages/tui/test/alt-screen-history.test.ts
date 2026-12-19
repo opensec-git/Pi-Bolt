@@ -349,3 +349,44 @@ test("scrolling back down hydrates evicted rows even when document height stays 
 		full.screen.stop({ preserveScreen: true });
 	}
 });
+
+test("a completion that reports its prepended rows keeps rows appended below the viewport out of the shift", () => {
+	const run = (append: boolean) => {
+		const screen = new TuiAltScreen(new VirtualTerminal(64, 8));
+		let count = 10;
+		const below: string[] = [];
+		const text = () => [...history.slice(-count), ...below].join("\n");
+		const transcript = new Text(text(), 0, 0);
+		const document = new Container();
+		document.addChild(transcript);
+		screen.setLayoutRoot(new ScrollView(document, { follow: "end", primary: true }));
+		screen.beforeViewportScroll = () => undefined;
+		screen.beforeDocumentRead = () => {
+			const added = history.length - count;
+			if (added === 0) return false;
+			count = history.length;
+			transcript.setText(text());
+			return added;
+		};
+		screen.start();
+		try {
+			screen.renderNow();
+			screen.scrollBy(-3);
+			screen.renderNow();
+			if (append) {
+				below.push("below 1", "below 2", "below 3");
+				transcript.setText(text());
+			}
+			screen.prepareDocumentReflow();
+			screen.renderNow();
+			return { top: screen.viewportTop, lines: screen.getScreenLines() };
+		} finally {
+			screen.stop({ preserveScreen: true });
+		}
+	};
+	const control = run(false);
+	const appended = run(true);
+	assert.equal(control.top, 90, "the completion shifted the viewport by the prepended rows");
+	assert.equal(appended.top, control.top);
+	assert.deepEqual(appended.lines, control.lines);
+});
