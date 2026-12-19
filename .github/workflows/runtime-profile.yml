@@ -4,8 +4,10 @@ name: runtime-profile
 # the release suite's workloads against the local fake model (subagents included, with the opensec-pi-subagents that
 # extensions.txt pins), and the merged profile as a workflow artifact, profiles/runtime-<platform>.profdata.xz, to be committed
 # (docs/BUILDING.md, "The runtime's profile"). For a platform without a machine of its own to record it on, and after a change
-# to the engine. A push to a branch runtime-profile/<name> records the profiles of Linux x86-64 and ARM64 and macOS, or the
-# one the name is (runtime-profile/linux-arm64). Nothing is released or committed.
+# to the engine. Windows records Pi's sessions against the local fake model (bench/orderfile_session.py) and Pi-Bolt's Windows
+# tests instead of the release suite, which needs a Unix shell. A push to a branch runtime-profile/<name> records the profiles
+# of Linux x86-64 and ARM64, macOS and Windows, or the one the name is (runtime-profile/linux-arm64). Nothing is released or
+# committed.
 on:
   push:
     branches: ["runtime-profile/**"]
@@ -18,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PLATFORMS: ${{ (contains(fromJSON('["runtime-profile/linux-x64","runtime-profile/linux-arm64","runtime-profile/darwin-arm64"]'), github.ref_name) && github.ref_name) || 'linux-x64,linux-arm64,darwin-arm64' }}
+  PLATFORMS: ${{ (contains(fromJSON('["runtime-profile/linux-x64","runtime-profile/linux-arm64","runtime-profile/darwin-arm64","runtime-profile/win32-x64"]'), github.ref_name) && github.ref_name) || 'linux-x64,linux-arm64,darwin-arm64,win32-x64' }}
 
 jobs:
   record:
@@ -111,6 +113,128 @@ jobs:
         if: steps.wanted.outputs.yes && !cancelled()
         with:
           name: runtime-profile-${{ matrix.platform }}
+          path: .work/out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    name: Profile of win32-x64
+    runs-on: windows-2025
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Wanted
+        id: wanted
+        run: if (",$($env:PLATFORMS -replace '^runtime-profile/', '')," -like '*,win32-x64,*') { Add-Content -Encoding utf8 $env:GITHUB_OUTPUT 'yes=true' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.wanted.outputs.yes
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.wanted.outputs.yes
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.wanted.outputs.yes
+        with:
+          bun-version: "1.4.2"
+      - name: Tools
+        if: steps.wanted.outputs.yes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # As runtime.yml's: LLVM 23 (clang-cl, lld-link, llvm-profdata), NASM, `py -3`.
+          $tag = $null
+          foreach ($t in (& gh release list -R llvm/llvm-project --limit 60 --json tagName --jq '.[].tagName') | Where-Object { $_ -match '^llvmorg-23\.1\.\d+$' }) {
+            $names = & gh release view $t -R llvm/llvm-project --json assets --jq '.assets[].name'
+            if ($names | Where-Object { $_ -like 'clang+llvm-*-x86_64-pc-windows-msvc.tar.xz' }) { $tag = $t; break }
+          }
+          if (-not $tag) { Write-Host 'no LLVM 23.1 release with a Windows build'; exit 1 }
+          Write-Host "LLVM $tag"
+          & gh release download $tag -R llvm/llvm-project --pattern 'clang+llvm-*-x86_64-pc-windows-msvc.tar.xz' --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $archive = Get-ChildItem "$env:RUNNER_TEMP\clang+llvm-*-x86_64-pc-windows-msvc.tar.xz" | Select-Object -First 1
+          & tar -xf $archive.FullName -C C:\
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item -Recurse -Force 'C:\Program Files\LLVM' -ErrorAction SilentlyContinue
+          Move-Item "C:\$($archive.Name -replace '\.tar\.xz$', '')" 'C:\Program Files\LLVM'
+          if (-not (Test-Path 'C:\Program Files\LLVM\bin\clang-cl.exe')) { Write-Host "no clang-cl in $($archive.Name)"; exit 1 }
+          Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
+          & choco install -y --no-progress nasm
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\NASM'
+          if (-not (Get-Command py -ErrorAction SilentlyContinue)) {
+            $shim = Join-Path $env:RUNNER_TEMP 'py-shim'
+            New-Item -ItemType Directory -Force $shim | Out-Null
+            Set-Content -Encoding ascii (Join-Path $shim 'py.cmd') "@if `"%~1`"==`"-3`" (python %2 %3 %4 %5 %6 %7 %8 %9) else (python %*)"
+            Add-Content -Encoding utf8 $env:GITHUB_PATH $shim
+          }
+      - name: Sources
+        if: steps.wanted.outputs.yes
+        run: |
+          & scripts\fetch-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $channel = (Select-String -Path .work\bun\rust-toolchain.toml -Pattern '^channel = "(.*)"').Matches[0].Groups[1].Value
+          & rustup toolchain install $channel --profile minimal -c rust-src -c llvm-tools
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Add-Content -Encoding utf8 $env:GITHUB_ENV "RUSTUP_TOOLCHAIN=$channel"
+      - name: Instrumented runtime
+        if: steps.wanted.outputs.yes
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { Write-Host 'no Visual Studio 2022 or Build Tools with the C++ tools'; exit 1 }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          & scripts\build-runtime.ps1 -Jobs 4 -PgoGenerate .work\pgo-train\build-raw
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & .work\runtime-pgo-gen\bun.exe --version
+      - name: Pi, built with it
+        if: steps.wanted.outputs.yes
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npm run build:offline
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # (What building Pi runs is not what Pi runs: its counts go elsewhere.)
+          $env:LLVM_PROFILE_FILE = "$env:GITHUB_WORKSPACE\.work\pgo-train\build-raw\build-%p.profraw"
+          $env:PIBOLT_BUN = "$env:GITHUB_WORKSPACE\.work\runtime-pgo-gen\bun.exe"
+          & scripts\build-pi.ps1 -Out .work\pgo-train\pi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Record
+        if: steps.wanted.outputs.yes
+        run: |
+          $train = "$env:GITHUB_WORKSPACE\.work\pgo-train"
+          $exe = "$train\pi\pi.exe"
+          New-Item -ItemType Directory -Force "$train\raw", .work\out | Out-Null
+          $env:LLVM_PROFILE_FILE = "$train\raw\pi-%p-%m.profraw"
+          # Pi started, a headless prompt and a TUI session against the local fake model, three times; then Pi-Bolt's Windows
+          # tests (programs started as Pi starts them, workers, extensions). A failed workload leaves its counts out.
+          $failed = @()
+          foreach ($i in 1..3) {
+            & py -3 bench\orderfile_session.py $exe
+            if ($LASTEXITCODE -ne 0) { $failed += "sessions $i" }
+          }
+          & tests\pi\run.ps1 $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'tests\pi' }
+          & scripts\windows-selftest.ps1 -Pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'windows-selftest' }
+          Remove-Item Env:LLVM_PROFILE_FILE
+          $count = (Get-ChildItem "$train\raw" -Filter *.profraw).Count
+          if ($count -eq 0) { Write-Host 'the training wrote no profile'; exit 1 }
+          & llvm-profdata merge --num-threads=4 -o "$train\runtime.profdata" "$train\raw"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & py -3 -c 'import lzma, shutil, sys; shutil.copyfileobj(open(sys.argv[1], ''rb''), lzma.open(sys.argv[2], ''wb'', preset=9))' "$train\runtime.profdata" .work\out\runtime-win32-x64.profdata.xz
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $summary = @("profile of $count processes", "failed: $($failed -join ', ')")
+          $summary += Get-FileHash .work\out\*.xz -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+          $summary | ForEach-Object { "    $_" } | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $summary | Set-Content .work\out\summary-win32-x64.txt
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.wanted.outputs.yes && !cancelled()
+        with:
+          name: runtime-profile-win32-x64
           path: .work/out/*
           if-no-files-found: error
           retention-days: 14
