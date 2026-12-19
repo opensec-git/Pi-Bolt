@@ -20577,3 +20577,1488 @@ index 50c0a0d8..ce691f3c 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SUZUKI Sosuke <sosuke@bun.com>
+Date: Wed, 14 Oct 2026 15:10:16 +0900
+Subject: [PATCH] Headers: iterate without a lookup and a string per name
+ (#45157)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+### What does this PR do?
+
+Walking a `Headers` object (`for...of`, `entries()`, `keys()`,
+`values()`, `forEach()`, `Object.fromEntries(headers)`) did more work
+per header than the walk needs:
+
+- To sort the names, the iterator went through `HTTPHeaderMap`'s own
+iterator, which allocates a `StringImpl` for every known name
+(`toStringWithoutCopying`). The sort then used the static lowercase name
+instead, so that allocation was dropped unused.
+- The iterator kept the sorted names only. Each step looked its name up
+again to get the value: a perfect-hash lookup plus a linear search for a
+known name, a case-insensitive linear search for a custom one.
+- Each name and value was ref'd and deref'd on the way, and these
+refcounts are atomic.
+- Each step made a new `JSString` for the name, and built the `[name,
+value]` pair through `MarkedArgumentBuffer` + `constructArray`.
+
+Now:
+
+- `FetchHeaders::Iterator` sorts entries that point at the name and the
+value inside the map. Only a custom name that has an uppercase letter
+still needs a string of its own (its lowercase copy).
+- Two known names compare by a rank computed once (`HTTPHeaderName` is
+almost in name order, but `dnt`/`date` and `icy-metaint`/`icy-metadata`
+are not). A comparison that involves a custom name still compares the
+strings.
+- A known name reaches JS as the per-VM string `HTTPHeaderIdentifiers`
+already keeps for `node:http`. It is atomized, so `result[name] = value`
+in the loop body no longer has to atomize it either.
+- The pair is made with `constructArrayPair`.
+- Each `Set-Cookie` header is an entry of its own after the sorted ones,
+so the iterator's position is one index instead of an index and a cookie
+index that had to be reconciled on every rebuild.
+
+**What keeps the pointers valid.** The entries are good for as long as
+the map does not change, which is what `m_updateCounter` already told
+the iterator. That used to be a line each mutator had to remember, and
+four did not (`fastRemove`, `setInternalHeaders`, both `fill`
+overloads), which was harmless while the value was looked up by name.
+The map and the counter now live in one small class, `CountedHeaderMap`:
+`get()` returns a `const HTTPHeaderMap&`, and `willChange()`, the only
+way to a mutable one, moves the counter. A mutator that forgets no
+longer compiles.
+
+`fetch()` copying a `Headers` into the request:
+`WebCore__FetchHeaders__copyTo` reads the names and values in place
+through the same entries, and `WebCore__FetchHeaders__count`, which only
+adds up lengths, goes over the map directly instead of sorting and
+lowercasing the names first. It leaves out a null value, as `copyTo`'s
+iterator does, from the bytes (as before) and now from the number of
+entries too, which used to be `size()`. `new WebSocket(url, { headers
+})` and `Bun.deepEquals` / `toEqual` keep `next()`, which hands out
+owned strings.
+
+`sizeof(FetchHeaders::Iterator)`, which the JS iterator cell embeds,
+goes from 56 to 64 bytes. One walk makes one allocation for the entries
+(plus one if a custom name has to be lowercased) instead of one for the
+names and one per known name.
+
+`HTTPHeaderMapConstIterator::KeyValue::name()` and
+`asciiLowerCaseName()` lose their last caller and are removed.
+
+#### What stays the same
+
+- The order (sorted by lowercase name, then the `Set-Cookie` entries,
+one each), the values, a fresh array and a fresh result object per step.
+The Fetch spec sorts `set-cookie` in with the other names; this PR does
+not touch that.
+- What an iterator does when script changes the headers under it: it
+rebuilds the sorted list and keeps its index in it, as the spec has it
+and as Node does (after two steps over `a, b, c, d`, `delete("a")`
+leaves only `d` in Node 22, on main and here).
+- `forEach`'s arguments, `thisArg`, its `ERR_INVALID_ARG_TYPE`, and that
+it stops at the first exception. It is written out in
+`JSFetchHeaders.cpp` instead of going through the generic
+`iteratorForEach`, which is tied to `next()` and its owned strings.
+
+#### A name that native code removes
+
+`fastRemove` is how the server takes `Content-Length` and
+`Transfer-Encoding` out of the `Headers` of the `Response` it writes or
+registers as a static route, and `Sec-WebSocket-Protocol` /
+`-Extensions` out of the `Headers` given to `server.upgrade()`. On main
+it did not move the counter, so an iterator that script held across it
+went on with its old list of names and skipped the one that was gone. No
+other name was lost.
+
+Now that it has to move the counter, an iterator that only kept its
+index would pass over the name after its position whenever the removed
+name was behind it. With an `async` handler and a background task that
+walks `res.headers` with an `await` per step, which header goes missing
+(`content-type`, right after `content-length`, is the likely one) would
+depend on timing. So `FetchHeaders` also counts the calls of
+`fastRemove` (16 bits, in what was padding once `Guard` is a byte). When
+an iterator rebuilds and the counter moved by exactly that many, nothing
+but native removals happened, and it steps back by the number of names
+it had passed that are gone. The old entries' pointers are not read for
+this, only their `HTTPHeaderName`. If script changed the headers as
+well, the index is kept, which is what main does in that case too.
+
+`sizeof(FetchHeaders)` is 96 bytes with and without this.
+
+### How did you verify your code works?
+
+`bench/snippets/headers-iterate.mjs`, release builds on Linux x64, mean
+of 5 interleaved rounds:
+
+| | main | this PR | |
+| --- | --- | --- | --- |
+| `for (const [k, v] of headers)`, 3 known names | 594.7 ns | 185.5 ns |
+3.2x |
+| `for (const [k, v] of headers)`, 14 names, 11 known | 2.79 µs | 1.26
+µs | 2.2x |
+| `for (const [k, v] of headers)`, 14 custom names | 3.32 µs | 1.99 µs |
+1.7x |
+| `for (const [k, v] of headers)`, 3 known names, 2 cookies | 853.1 ns |
+372.3 ns | 2.3x |
+| `headers.forEach`, 14 names, 11 known | 2.39 µs | 1.32 µs | 1.8x |
+| `[...headers.keys()]`, 14 names, 11 known | 1.56 µs | 518.4 ns | 3.0x
+|
+| `[...headers.values()]`, 14 names, 11 known | 1.51 µs | 610.0 ns |
+2.5x |
+| `Object.fromEntries(headers)`, 14 names, 11 known | 3.14 µs | 1.22 µs
+| 2.6x |
+
+A second copy of main run in the same rounds came within 2% of the first
+on every row.
+
+The loop of the second row retires 52.4 G instructions for 3 M walks
+where main retires 108.8 G. `bench/snippets/headers.mjs` (constructors,
+`get`, `set`) is unchanged within noise.
+
+A Hono app on `@hono/node-server` with `secureHeaders()` and `cors()`,
+whose adapter walks the 14 response headers to pass them to
+`writeHead()`: 120 batches of 256 requests at concurrency 16, sent by a
+separate process that runs the same build on both sides, median of 12
+interleaved runs:
+
+| | main | this PR | |
+| --- | --- | --- | --- |
+| median batch | 15.14 ms | 14.43 ms | -4.7% |
+| mean of the batches after the first | 16.17 ms | 15.14 ms | -6.4% |
+
+The machine is shared: in another 8 runs with main measured twice, the
+two mains were 1.7% apart on the mean (15.68 and 15.95 ms) and this PR
+was at 15.23 ms. So about 4%. The first batch (68 to 70 ms) and the
+slowest later ones do not move outside that noise.
+
+Tests in `test/js/web/fetch/headers.test.ts`, under `iteration`:
+
+- `walking known names makes no string per name` is the one that fails
+on main: in a spawned process it keeps every name that 500 walks of 8
+known headers hand out (`keys()`, `for...of`, `forEach`) and counts the
+live strings with `heapStats().objectTypeCounts`. main makes 12,000 of
+them.
+- `a name that native code removes` holds an iterator across the write
+of a response and the registration of a static route (from each of the
+six positions), across `server.upgrade()`, and across a native removal
+followed by a `set()`. These pass on main. Without the step back, 7 of
+them fail; on the first commit of this branch, with the counter left
+alone in `fastRemove`, the first was an ASAN container-overflow.
+- The others pin what must not change, and pass on main as well: all 93
+known names plus 19 custom names that sort right next to them, set in
+four different orders and walked in every way; `Set-Cookie` last; names
+stored as UTF-16; `set` / `append` / `delete` of known names, custom
+names and cookies before, at and after the iterator's position;
+`forEach` with a callback that changes the headers or throws; a finished
+iterator stays finished; an iterator keeps its headers alive across a
+GC.
+
+On a debug + ASAN build: `headers.test.ts` (also with
+`BUN_JSC_collectContinuously=1`), `headers.undici.test.ts`,
+`fetch_headers.test.js`, `headers-case.test.ts`,
+`fetch-header-str-bounds.test.ts`, `websocket-custom-headers.test.ts`,
+`bun-serve-headers.test.ts`, `fetch-header-count-limit.test.ts`,
+`cookies.test.ts` and `fetch-connection-header.test.ts` pass with
+`BUN_JSC_validateExceptionChecks=1`. `fetch.test.ts`,
+`body-clone.test.ts`, `request.test.ts`, `response.test.ts` and
+`expect.test.js` pass as well, apart from two tests in `fetch.test.ts`
+that connect to `::1`, which my sandbox refuses; they fail the same way
+on main.
+
+(cherry picked from commit 408c9374b266b45fe6b8260e09be73aa82a957cd)
+---
+ bench/snippets/headers-iterate.mjs          |  59 +++
+ src/jsc/bindings/bindings.cpp               |  34 +-
+ src/jsc/bindings/webcore/FetchHeaders.cpp   | 160 +++++---
+ src/jsc/bindings/webcore/FetchHeaders.h     |  70 +++-
+ src/jsc/bindings/webcore/HTTPHeaderMap.h    |  17 -
+ src/jsc/bindings/webcore/JSFetchHeaders.cpp |  58 ++-
+ test/js/web/fetch/headers.test.ts           | 426 ++++++++++++++++++++
+ 7 files changed, 709 insertions(+), 115 deletions(-)
+ create mode 100644 bench/snippets/headers-iterate.mjs
+
+diff --git a/bench/snippets/headers-iterate.mjs b/bench/snippets/headers-iterate.mjs
+new file mode 100644
+index 000000000..e79981e80
+--- /dev/null
++++ b/bench/snippets/headers-iterate.mjs
+@@ -0,0 +1,59 @@
++// Walks a Headers object the ways an adapter that copies a Response's headers somewhere else does.
++import { bench, run } from "../runner.mjs";
++
++const few = new Headers({
++  "Content-Type": "application/json",
++  "Content-Length": "1234",
++  "Cache-Control": "no-cache",
++});
++
++const many = new Headers({
++  "Access-Control-Allow-Origin": "*",
++  "Content-Type": "application/json",
++  "Content-Length": "1234",
++  "Cross-Origin-Opener-Policy": "same-origin",
++  "Cross-Origin-Resource-Policy": "same-origin",
++  "Origin-Agent-Cluster": "?1",
++  "Referrer-Policy": "no-referrer",
++  "Strict-Transport-Security": "max-age=15552000; includeSubDomains",
++  "X-Content-Type-Options": "nosniff",
++  "X-DNS-Prefetch-Control": "off",
++  "X-Download-Options": "noopen",
++  "X-Frame-Options": "SAMEORIGIN",
++  "X-Permitted-Cross-Domain-Policies": "none",
++  "X-XSS-Protection": "0",
++});
++
++const custom = new Headers();
++for (let i = 0; i < 14; i++) custom.set(`X-Custom-Header-${String.fromCharCode(110 - i)}`, `value ${i}`);
++
++const cookies = new Headers(few);
++cookies.append("Set-Cookie", "a=1; Path=/");
++cookies.append("Set-Cookie", "b=2; Path=/");
++
++for (const [name, headers] of [
++  ["3 known names", few],
++  ["14 names, 11 known", many],
++  ["14 custom names", custom],
++  ["3 known names, 2 cookies", cookies],
++]) {
++  bench(`for (const [k, v] of headers), ${name}`, () => {
++    const result = {};
++    for (const [k, v] of headers) result[k] = v;
++    return result;
++  });
++}
++
++bench("headers.forEach, 14 names, 11 known", () => {
++  const result = {};
++  many.forEach((v, k) => {
++    result[k] = v;
++  });
++  return result;
++});
++
++bench("[...headers.keys()], 14 names, 11 known", () => [...many.keys()]);
++bench("[...headers.values()], 14 names, 11 known", () => [...many.values()]);
++bench("Object.fromEntries(headers), 14 names, 11 known", () => Object.fromEntries(many));
++
++await run();
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index 8b49dff7b..dacf5c8ed 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -2427,9 +2427,9 @@ void WebCore__FetchHeaders__copyTo(WebCore::FetchHeaders* headers, StringPointer
+     auto iter = headers->createIterator(false);
+     unsigned int i = 0;
+ 
+-    for (auto pair = iter.next(); pair; pair = iter.next()) {
+-        const auto name = pair->key;
+-        const auto value = pair->value;
++    while (auto* entry = iter.nextEntry()) {
++        const auto& name = *entry->key;
++        const auto& value = *entry->value;
+ 
+         ASSERT_WITH_MESSAGE(name.length(), "Header name must not be empty");
+         ASSERT_WITH_MESSAGE(name.containsOnlyASCII(), "Header name must be ASCII. This should already be validated before calling this function.");
+@@ -2471,16 +2471,26 @@ void WebCore__FetchHeaders__copyTo(WebCore::FetchHeaders* headers, StringPointer
+ }
+ void WebCore__FetchHeaders__count(WebCore::FetchHeaders* headers, uint32_t* count, uint32_t* buf_len)
+ {
+-    auto iter = headers->createIterator();
+-    size_t i = 0;
+-    for (auto pair = iter.next(); pair; pair = iter.next()) {
++    uint32_t entries = 0;
++    size_t bytes = 0;
++    auto add = [&](const String& name, const String& value) {
++        // copyTo's iterator passes over a null value.
++        if (value.isNull())
++            return;
++        entries++;
+         // copyTo isomorphic-encodes: one byte per code unit.
+-        i += pair->key.length();
+-        i += pair->value.length();
+-    }
+-
+-    *count = headers->size();
+-    *buf_len = i;
++        bytes += name.length() + value.length();
++    };
++    auto& map = headers->internalHeaders();
++    for (auto& header : map.commonHeaders())
++        add(WTF::httpHeaderNameStringImpl(header.key), header.value);
++    for (auto& header : map.uncommonHeaders())
++        add(header.key, header.value);
++    for (auto& cookie : map.getSetCookieHeaders())
++        add(WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), cookie);
++
++    *count = entries;
++    *buf_len = bytes;
+ }
+ 
+ typedef struct ZigSliceString {
+diff --git a/src/jsc/bindings/webcore/FetchHeaders.cpp b/src/jsc/bindings/webcore/FetchHeaders.cpp
+index 70e251bee..bd817e8f0 100644
+--- a/src/jsc/bindings/webcore/FetchHeaders.cpp
++++ b/src/jsc/bindings/webcore/FetchHeaders.cpp
+@@ -32,6 +32,8 @@
+ 
+ #include "HTTPParsers.h"
+ #include "wtf/DebugHeap.h"
++#include <algorithm>
++#include <array>
+ 
+ namespace WebCore {
+ 
+@@ -207,23 +209,22 @@ ExceptionOr<Ref<FetchHeaders>> FetchHeaders::create(std::optional<Init>&& header
+ 
+ ExceptionOr<void> FetchHeaders::fill(const Init& headerInit)
+ {
+-    return fillHeaderMap(m_headers, headerInit, m_guard);
++    return fillHeaderMap(m_headers.willChange(), headerInit, m_guard);
+ }
+ 
+ ExceptionOr<void> FetchHeaders::fill(const FetchHeaders& otherHeaders)
+ {
+     if (this->size() == 0) {
+         HTTPHeaderMap headers;
+-        headers.commonHeaders().appendVector(otherHeaders.m_headers.commonHeaders());
+-        headers.uncommonHeaders().appendVector(otherHeaders.m_headers.uncommonHeaders());
+-        headers.getSetCookieHeaders().appendVector(otherHeaders.m_headers.getSetCookieHeaders());
++        headers.commonHeaders().appendVector(otherHeaders.internalHeaders().commonHeaders());
++        headers.uncommonHeaders().appendVector(otherHeaders.internalHeaders().uncommonHeaders());
++        headers.getSetCookieHeaders().appendVector(otherHeaders.internalHeaders().getSetCookieHeaders());
+         setInternalHeaders(WTF::move(headers));
+-        m_updateCounter++;
+         return {};
+     }
+ 
+-    for (auto& header : otherHeaders.m_headers) {
+-        auto result = appendToHeaderMap(header, m_headers, m_guard);
++    for (auto& header : otherHeaders.internalHeaders()) {
++        auto result = appendToHeaderMap(header, m_headers.willChange(), m_guard);
+         if (result.hasException())
+             return result.releaseException();
+     }
+@@ -233,8 +234,7 @@ ExceptionOr<void> FetchHeaders::fill(const FetchHeaders& otherHeaders)
+ 
+ ExceptionOr<void> FetchHeaders::append(const String& name, const String& value)
+ {
+-    ++m_updateCounter;
+-    return appendToHeaderMap(name, value, m_headers, m_guard);
++    return appendToHeaderMap(name, value, m_headers.willChange(), m_guard);
+ }
+ 
+ // https://fetch.spec.whatwg.org/#dom-headers-delete
+@@ -244,28 +244,26 @@ ExceptionOr<void> FetchHeaders::remove(const StringView name)
+ 
+     HTTPHeaderName headerName;
+     if (findHTTPHeaderName(name, headerName)) {
+-        ++m_updateCounter;
+-        m_headers.remove(headerName);
++        m_headers.willChange().remove(headerName);
+         return {};
+     }
+ 
+     if (!isValidHTTPToken(name))
+         return Exception { TypeError, makeString("Invalid header name: '"_s, name, "'"_s) };
+ 
+-    ++m_updateCounter;
+-    m_headers.removeUncommonHeader(name);
++    m_headers.willChange().removeUncommonHeader(name);
+ 
+     return {};
+ }
+ 
+ size_t FetchHeaders::memoryCost() const
+ {
+-    return m_headers.memoryCost() + sizeof(*this);
++    return internalHeaders().memoryCost() + sizeof(*this);
+ }
+ 
+ ExceptionOr<String> FetchHeaders::get(const StringView name) const
+ {
+-    auto result = m_headers.get(name);
++    auto result = internalHeaders().get(name);
+     if (result.isEmpty()) {
+         if (!isValidHTTPToken(name))
+             return Exception { TypeError, makeString("Invalid header name: '"_s, name, "'"_s) };
+@@ -276,7 +274,7 @@ ExceptionOr<String> FetchHeaders::get(const StringView name) const
+ 
+ ExceptionOr<bool> FetchHeaders::has(const StringView name) const
+ {
+-    bool has = m_headers.contains(name);
++    bool has = internalHeaders().contains(name);
+     if (!has) {
+         if (!isValidHTTPToken(name))
+             return Exception { TypeError, makeString("Invalid header name: '"_s, name, '"') };
+@@ -293,11 +291,10 @@ ExceptionOr<void> FetchHeaders::set(const HTTPHeaderName name, const String& val
+     if (!canWriteResult.releaseReturnValue())
+         return {};
+ 
+-    ++m_updateCounter;
+-    m_headers.set(name, normalizedValue);
++    m_headers.willChange().set(name, normalizedValue);
+ 
+     if (m_guard == FetchHeaders::Guard::RequestNoCors)
+-        removePrivilegedNoCORSRequestHeaders(m_headers);
++        removePrivilegedNoCORSRequestHeaders(m_headers.willChange());
+ 
+     return {};
+ }
+@@ -311,75 +308,104 @@ ExceptionOr<void> FetchHeaders::set(const String& name, const String& value)
+     if (!canWriteResult.releaseReturnValue())
+         return {};
+ 
+-    ++m_updateCounter;
+-    m_headers.set(name, normalizedValue);
++    m_headers.willChange().set(name, normalizedValue);
+ 
+     if (m_guard == FetchHeaders::Guard::RequestNoCors)
+-        removePrivilegedNoCORSRequestHeaders(m_headers);
++        removePrivilegedNoCORSRequestHeaders(m_headers.willChange());
+ 
+     return {};
+ }
+ 
+-std::optional<KeyValuePair<String, String>> FetchHeaders::Iterator::next()
++// Where each known name stands among the known names when they are sorted in lowercase.
++static const std::array<uint8_t, numHTTPHeaderNames>& lowercaseHeaderNameRanks()
+ {
+-    if (m_keys.isEmpty() || m_updateCounter != m_headers->m_updateCounter) {
+-        bool hasSetCookie = !m_headers->getSetCookieHeaders().isEmpty();
+-        m_keys.resize(0);
+-        m_keys.reserveCapacity(m_headers->m_headers.size() + (hasSetCookie ? 1 : 0));
+-        if (m_lowerCaseKeys) {
+-            for (auto& header : m_headers->m_headers)
+-                m_keys.unsafeAppendWithoutCapacityCheck(header.asciiLowerCaseName());
+-        } else {
+-            for (auto& header : m_headers->m_headers)
+-                m_keys.unsafeAppendWithoutCapacityCheck(header.name());
+-        }
+-        std::sort(m_keys.begin(), m_keys.end(), WTF::codePointCompareLessThan);
+-        if (hasSetCookie)
+-            m_keys.unsafeAppendWithoutCapacityCheck(String());
+-
+-        m_currentIndex += m_cookieIndex;
+-        if (hasSetCookie) {
+-            size_t setCookieKeyIndex = m_keys.size() - 1;
+-            if (m_currentIndex < setCookieKeyIndex)
+-                m_cookieIndex = 0;
+-            else {
+-                m_cookieIndex = std::min(m_currentIndex - setCookieKeyIndex, m_headers->getSetCookieHeaders().size());
+-                m_currentIndex -= m_cookieIndex;
+-            }
+-        } else
+-            m_cookieIndex = 0;
++    static const std::array<uint8_t, numHTTPHeaderNames> ranks = [] {
++        std::array<uint8_t, numHTTPHeaderNames> sorted;
++        for (unsigned i = 0; i < numHTTPHeaderNames; ++i)
++            sorted[i] = i;
++        std::sort(sorted.begin(), sorted.end(), [](uint8_t a, uint8_t b) {
++            return WTF::codePointCompareLessThan(WTF::httpHeaderNameStringImpl(static_cast<HTTPHeaderName>(a)), WTF::httpHeaderNameStringImpl(static_cast<HTTPHeaderName>(b)));
++        });
++        std::array<uint8_t, numHTTPHeaderNames> result;
++        for (unsigned i = 0; i < numHTTPHeaderNames; ++i)
++            result[sorted[i]] = i;
++        return result;
++    }();
++    return ranks;
++}
+ 
+-        m_updateCounter = m_headers->m_updateCounter;
++void FetchHeaders::Iterator::collectEntries()
++{
++    auto& map = m_headers->internalHeaders();
++
++    // Script did not ask for what fastRemove() took out, so that leaves the iterator on the name it stood on.
++    uint16_t nativeRemovals = m_headers->m_nativeRemovals - m_nativeRemovals;
++    if (nativeRemovals && nativeRemovals == m_headers->m_headers.updateCounter() - m_updateCounter) {
++        // The old entries point at what may be gone by now. Their names are still good.
++        for (auto& passed : m_entries.span().first(std::min(m_currentIndex, m_entries.size()))) {
++            if (passed.name && !map.contains(*passed.name))
++                --m_currentIndex;
++        }
+     }
++    m_nativeRemovals = m_headers->m_nativeRemovals;
+ 
+-    auto& setCookieHeaders = m_headers->m_headers.getSetCookieHeaders();
+-
+-    while (m_currentIndex < m_keys.size()) {
+-        auto key = m_keys[m_currentIndex];
++    m_entries.shrink(0);
++    m_entries.reserveCapacity(map.size());
++    m_lowercasedKeys.shrink(0);
+ 
+-        if (key.isNull()) {
+-            if (m_cookieIndex < setCookieHeaders.size()) {
+-                String value = setCookieHeaders[m_cookieIndex++];
+-                return KeyValuePair<String, String> { WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), WTF::move(value) };
++    auto& knownName = m_lowerCaseKeys ? WTF::httpHeaderNameStringImpl : WTF::httpHeaderNameDefaultCaseStringImpl;
++    for (auto& header : map.commonHeaders())
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { &knownName(header.key), &header.value, header.key });
++    for (auto& header : map.uncommonHeaders()) {
++        const String* key = &header.key;
++        if (m_lowerCaseKeys) {
++            if (String lowercased = lowercaseHeaderName(header.key); lowercased.impl() != header.key.impl()) {
++                // Room for all of them before the first: the entries point at its elements.
++                m_lowercasedKeys.reserveCapacity(map.uncommonHeaders().size());
++                m_lowercasedKeys.unsafeAppendWithoutCapacityCheck(WTF::move(lowercased));
++                key = &m_lowercasedKeys.last();
+             }
+-            m_currentIndex++;
+-            continue;
+         }
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { key, &header.value, std::nullopt });
++    }
++    const uint8_t* ranks = m_lowerCaseKeys ? lowercaseHeaderNameRanks().data() : nullptr;
++    std::sort(m_entries.begin(), m_entries.end(), [ranks](const Entry& a, const Entry& b) {
++        if (ranks && a.name && b.name)
++            return ranks[static_cast<size_t>(*a.name)] < ranks[static_cast<size_t>(*b.name)];
++        return WTF::codePointCompareLessThan(*a.key, *b.key);
++    });
++    for (auto& cookie : map.getSetCookieHeaders())
++        m_entries.unsafeAppendWithoutCapacityCheck(Entry { &WTF::httpHeaderNameStringImpl(HTTPHeaderName::SetCookie), &cookie, HTTPHeaderName::SetCookie });
++
++    m_updateCounter = m_headers->m_headers.updateCounter();
++}
++
++const FetchHeaders::Iterator::Entry* FetchHeaders::Iterator::nextEntry()
++{
++    if (m_entries.isEmpty() || m_updateCounter != m_headers->m_headers.updateCounter())
++        collectEntries();
+ 
+-        m_currentIndex++;
+-        auto value = m_headers->m_headers.get(key);
+-        if (!value.isNull())
+-            return KeyValuePair<String, String> { WTF::move(key), WTF::move(value) };
++    while (m_currentIndex < m_entries.size()) {
++        auto& entry = m_entries[m_currentIndex++];
++        if (!entry.value->isNull())
++            return &entry;
+     }
+ 
+-    return std::nullopt;
++    return nullptr;
++}
++
++std::optional<KeyValuePair<String, String>> FetchHeaders::Iterator::next()
++{
++    auto* entry = nextEntry();
++    if (!entry)
++        return std::nullopt;
++    return KeyValuePair<String, String> { *entry->key, *entry->value };
+ }
+ 
+ FetchHeaders::Iterator::Iterator(FetchHeaders& headers, bool lowerCaseKeys = true)
+     : m_headers(headers)
++    , m_lowerCaseKeys(lowerCaseKeys)
+ {
+-    m_cookieIndex = 0;
+-    m_lowerCaseKeys = lowerCaseKeys;
+ }
+ 
+ } // namespace WebCore
+diff --git a/src/jsc/bindings/webcore/FetchHeaders.h b/src/jsc/bindings/webcore/FetchHeaders.h
+index 041202f16..4d8c1267f 100644
+--- a/src/jsc/bindings/webcore/FetchHeaders.h
++++ b/src/jsc/bindings/webcore/FetchHeaders.h
+@@ -44,7 +44,7 @@ class FetchHeaders : public RefCounted<FetchHeaders> {
+     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(FetchHeaders, FetchHeaders);
+ 
+ public:
+-    enum class Guard {
++    enum class Guard : uint8_t {
+         None,
+         Immutable,
+         Request,
+@@ -72,32 +72,49 @@ public:
+ 
+     inline uint32_t size() const
+     {
+-        return m_headers.size();
++        return internalHeaders().size();
+     }
+ 
+     inline uint32_t sizeAfterJoiningSetCookieHeader() const
+     {
+-        return m_headers.commonHeaders().size() + m_headers.uncommonHeaders().size() + (m_headers.getSetCookieHeaders().size() > 0);
++        return internalHeaders().commonHeaders().size() + internalHeaders().uncommonHeaders().size() + (internalHeaders().getSetCookieHeaders().size() > 0);
+     }
+ 
+-    String fastGet(HTTPHeaderName name) const { return m_headers.get(name); }
+-    bool fastHas(HTTPHeaderName name) const { return m_headers.contains(name); }
+-    bool fastRemove(HTTPHeaderName name) { return m_headers.remove(name); }
++    String fastGet(HTTPHeaderName name) const { return internalHeaders().get(name); }
++    bool fastHas(HTTPHeaderName name) const { return internalHeaders().contains(name); }
++    bool fastRemove(HTTPHeaderName name)
++    {
++        ++m_nativeRemovals;
++        return m_headers.willChange().remove(name);
++    }
+ 
+-    const Vector<String, 0>& getSetCookieHeaders() const { return m_headers.getSetCookieHeaders(); }
++    const Vector<String, 0>& getSetCookieHeaders() const { return internalHeaders().getSetCookieHeaders(); }
+ 
+     class Iterator {
+     public:
+         explicit Iterator(FetchHeaders&);
+         Iterator(FetchHeaders&, bool lowerCaseKeys);
++        Iterator(Iterator&&) = default;
+         std::optional<KeyValuePair<String, String>> next();
+ 
++        // Points into the headers: valid until they change or nextEntry() is called again.
++        struct Entry {
++            const String* key { nullptr };
++            const String* value { nullptr };
++            std::optional<HTTPHeaderName> name;
++        };
++        const Entry* nextEntry();
++
+     private:
++        void collectEntries();
++
+         Ref<FetchHeaders> m_headers;
+         size_t m_currentIndex { 0 };
+-        Vector<String> m_keys;
++        // Sorted by key, then the Set-Cookie headers in the order they were added.
++        Vector<Entry> m_entries;
++        Vector<String> m_lowercasedKeys;
+         uint64_t m_updateCounter { 0 };
+-        size_t m_cookieIndex { 0 };
++        uint16_t m_nativeRemovals { 0 };
+         bool m_lowerCaseKeys { true };
+     };
+     Iterator createIterator(bool lowerCaseKeys = true)
+@@ -110,8 +127,8 @@ public:
+         return Iterator(*this, true);
+     }
+ 
+-    void setInternalHeaders(HTTPHeaderMap&& headers) { m_headers = WTF::move(headers); }
+-    const HTTPHeaderMap& internalHeaders() const { return m_headers; }
++    void setInternalHeaders(HTTPHeaderMap&& headers) { m_headers.willChange() = WTF::move(headers); }
++    const HTTPHeaderMap& internalHeaders() const { return m_headers.get(); }
+ 
+     void setGuard(Guard);
+     Guard guard() const { return m_guard; }
+@@ -119,11 +136,32 @@ public:
+     FetchHeaders(Guard, HTTPHeaderMap&&);
+     explicit FetchHeaders(const FetchHeaders&);
+ 
+-    uint64_t m_updateCounter { 0 };
+-
+ private:
++    // An iterator points into the map while the counter stands still, so the one way to a map that can be changed moves it.
++    class CountedHeaderMap {
++    public:
++        explicit CountedHeaderMap(HTTPHeaderMap map)
++            : m_map(WTF::move(map))
++        {
++        }
++
++        const HTTPHeaderMap& get() const { return m_map; }
++        HTTPHeaderMap& willChange()
++        {
++            ++m_updateCounter;
++            return m_map;
++        }
++        uint64_t updateCounter() const { return m_updateCounter; }
++
++    private:
++        HTTPHeaderMap m_map;
++        uint64_t m_updateCounter { 0 };
++    };
++
+     Guard m_guard;
+-    HTTPHeaderMap m_headers;
++    // How often fastRemove() ran. An iterator compares it with the counter to tell that nothing else changed the map.
++    uint16_t m_nativeRemovals { 0 };
++    CountedHeaderMap m_headers;
+ };
+ 
+ inline FetchHeaders::FetchHeaders(Guard guard, HTTPHeaderMap&& headers)
+@@ -135,13 +173,13 @@ inline FetchHeaders::FetchHeaders(Guard guard, HTTPHeaderMap&& headers)
+ inline FetchHeaders::FetchHeaders(const FetchHeaders& other)
+     : RefCounted<FetchHeaders>()
+     , m_guard(other.m_guard)
+-    , m_headers(other.m_headers)
++    , m_headers(other.internalHeaders())
+ {
+ }
+ 
+ inline void FetchHeaders::setGuard(Guard guard)
+ {
+-    ASSERT(!m_headers.size());
++    ASSERT(!internalHeaders().size());
+     m_guard = guard;
+ }
+ 
+diff --git a/src/jsc/bindings/webcore/HTTPHeaderMap.h b/src/jsc/bindings/webcore/HTTPHeaderMap.h
+index 5616ea263..547ae5b15 100644
+--- a/src/jsc/bindings/webcore/HTTPHeaderMap.h
++++ b/src/jsc/bindings/webcore/HTTPHeaderMap.h
+@@ -83,23 +83,6 @@ public:
+             String key;
+             std::optional<HTTPHeaderName> keyAsHTTPHeaderName;
+             String value;
+-
+-            String name() const
+-            {
+-                if (keyAsHTTPHeaderName) {
+-                    return WTF::httpHeaderNameDefaultCaseStringImpl(keyAsHTTPHeaderName.value());
+-                }
+-
+-                return key;
+-            }
+-            String asciiLowerCaseName() const
+-            {
+-                if (keyAsHTTPHeaderName) {
+-                    return WTF::httpHeaderNameStringImpl(keyAsHTTPHeaderName.value());
+-                }
+-
+-                return lowercaseHeaderName(key);
+-            }
+         };
+ 
+         const KeyValue* get() const
+diff --git a/src/jsc/bindings/webcore/JSFetchHeaders.cpp b/src/jsc/bindings/webcore/JSFetchHeaders.cpp
+index d6e37d72a..23f597b6f 100644
+--- a/src/jsc/bindings/webcore/JSFetchHeaders.cpp
++++ b/src/jsc/bindings/webcore/JSFetchHeaders.cpp
+@@ -508,11 +508,44 @@ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_set, (JSGlobalObject *
+ 
+ struct FetchHeadersIteratorTraits {
+     static constexpr JSDOMIteratorType type = JSDOMIteratorType::Map;
+-    using KeyType = IDLDOMString;
+-    using ValueType = IDLDOMString;
+ };
+ 
+ using FetchHeadersIteratorBase = JSDOMIteratorBase<JSFetchHeaders, FetchHeadersIteratorTraits>;
++
++static inline JSC::JSString* headerNameToJS(JSC::VM& vm, JSC::JSGlobalObject* globalObject, const FetchHeaders::Iterator::Entry& entry)
++{
++    if (entry.name)
++        return WebCore::clientData(vm)->httpHeaderIdentifiers().stringFor(globalObject, *entry.name);
++    return JSC::jsStringWithCache(vm, *entry.key);
++}
++
++template<>
++JSC::JSValue FetchHeadersIteratorBase::next(JSC::JSGlobalObject& lexicalGlobalObject)
++{
++    auto& vm = JSC::getVM(&lexicalGlobalObject);
++    auto scope = DECLARE_THROW_SCOPE(vm);
++    if (m_iterator) {
++        if (auto* entry = m_iterator->nextEntry()) {
++            JSC::JSValue result;
++            switch (m_kind) {
++            case IterationKind::Keys:
++                result = headerNameToJS(vm, globalObject(), *entry);
++                break;
++            case IterationKind::Values:
++                result = JSC::jsStringWithCache(vm, *entry->value);
++                break;
++            case IterationKind::Entries:
++                result = JSC::constructArrayPair(globalObject(), headerNameToJS(vm, globalObject(), *entry), JSC::jsStringWithCache(vm, *entry->value));
++                RETURN_IF_EXCEPTION(scope, {});
++                break;
++            }
++            return createIteratorResultObject(&lexicalGlobalObject, result, false);
++        }
++        m_iterator = std::nullopt;
++    }
++    return createIteratorResultObject(&lexicalGlobalObject, JSC::jsUndefined(), true);
++}
++
+ class FetchHeadersIterator final : public FetchHeadersIteratorBase {
+ public:
+     using Base = FetchHeadersIteratorBase;
+@@ -589,7 +622,26 @@ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_values, (JSC::JSGlobalO
+ 
+ static inline JSC::EncodedJSValue jsFetchHeadersPrototypeFunction_forEachCaller(JSGlobalObject* lexicalGlobalObject, CallFrame* callFrame, JSFetchHeaders* thisObject)
+ {
+-    return JSValue::encode(iteratorForEach<FetchHeadersIterator>(*lexicalGlobalObject, *callFrame, *thisObject));
++    auto& vm = JSC::getVM(lexicalGlobalObject);
++    auto scope = DECLARE_THROW_SCOPE(vm);
++    JSC::JSValue callback = callFrame->argument(0);
++    JSC::JSValue thisValue = callFrame->argument(1);
++
++    auto callData = JSC::getCallData(callback);
++    if (callData.type == JSC::CallData::Type::None)
++        return Bun::throwError(lexicalGlobalObject, scope, Bun::ErrorCode::ERR_INVALID_ARG_TYPE, "Cannot call callback on a non-function"_s);
++
++    auto iterator = thisObject->wrapped().createIterator();
++    while (auto* entry = iterator.nextEntry()) {
++        JSC::MarkedArgumentBuffer arguments;
++        arguments.append(JSC::jsStringWithCache(vm, *entry->value));
++        arguments.append(headerNameToJS(vm, thisObject->globalObject(), *entry));
++        arguments.append(thisObject);
++        ASSERT(!arguments.hasOverflowed());
++        JSC::profiledCall(lexicalGlobalObject, ProfilingReason::API, callback, callData, thisValue, arguments);
++        RETURN_IF_EXCEPTION(scope, {});
++    }
++    return JSValue::encode(JSC::jsUndefined());
+ }
+ 
+ JSC_DEFINE_HOST_FUNCTION(jsFetchHeadersPrototypeFunction_forEach, (JSC::JSGlobalObject * lexicalGlobalObject, JSC::CallFrame* callFrame))
+diff --git a/test/js/web/fetch/headers.test.ts b/test/js/web/fetch/headers.test.ts
+index b514a2416..766f0202d 100644
+--- a/test/js/web/fetch/headers.test.ts
++++ b/test/js/web/fetch/headers.test.ts
+@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
+ // Namespace import so a missing binding fails only the kernel tests below
+ // (accessing an absent export is `undefined`), not the whole file.
+ import * as internalForTesting from "bun:internal-for-testing";
++import { bunEnv, bunExe } from "harness";
+ 
+ beforeAll(() => {
+   // expect(Headers).toBeDefined();
+@@ -519,6 +520,431 @@ describe("Headers", () => {
+       ]);
+     });
+   });
++  describe("iteration", () => {
++    // prettier-ignore
++    const knownNames = [
++      "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Accept-Ranges", "Access-Control-Allow-Credentials",
++      "Access-Control-Allow-Headers", "Access-Control-Allow-Methods", "Access-Control-Allow-Origin",
++      "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Access-Control-Request-Headers",
++      "Access-Control-Request-Method", "Age", "Authorization", "Cache-Control", "Connection", "Content-Disposition",
++      "Content-Encoding", "Content-Language", "Content-Length", "Content-Location", "Content-Range",
++      "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Content-Type", "Cookie", "Cookie2",
++      "Cross-Origin-Embedder-Policy", "Cross-Origin-Embedder-Policy-Report-Only", "Cross-Origin-Opener-Policy",
++      "Cross-Origin-Opener-Policy-Report-Only", "Cross-Origin-Resource-Policy", "DNT", "Date", "Default-Style", "ETag",
++      "Expect", "Expires", "Host", "Icy-MetaInt", "Icy-Metadata", "If-Match", "If-Modified-Since", "If-None-Match",
++      "If-Range", "If-Unmodified-Since", "Keep-Alive", "Last-Event-ID", "Last-Modified", "Link", "Location", "Origin",
++      "Ping-From", "Ping-To", "Pragma", "Proxy-Authorization", "Proxy-Connection", "Purpose", "Range", "Referer",
++      "Referrer-Policy", "Refresh", "Report-To", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-WebSocket-Accept",
++      "Sec-WebSocket-Extensions", "Sec-WebSocket-Key", "Sec-WebSocket-Protocol", "Sec-WebSocket-Version",
++      "Server-Timing", "Service-Worker", "Service-Worker-Allowed", "Service-Worker-Navigation-Preload", "Set-Cookie2",
++      "SourceMap", "Strict-Transport-Security", "TE", "Timing-Allow-Origin", "Trailer", "Transfer-Encoding", "Upgrade",
++      "Upgrade-Insecure-Requests", "User-Agent", "Vary", "Via", "X-Content-Type-Options", "X-DNS-Prefetch-Control",
++      "X-Frame-Options", "X-SourceMap", "X-Temp-Tablet", "X-XSS-Protection",
++    ];
++    // Names that sort right before, right after and in between the ones above.
++    // prettier-ignore
++    const customNames = [
++      "A", "Accept-", "Accept-Charsets", "Dat", "Date-", "Dns", "Dnt-", "Icy-Meta", "Icy-Metab", "Icy-Metaj", "Set-Cookie3",
++      "X-", "X-Custom", "X-XSS-Protection-", "Z", "_", "~", "0", "!",
++    ];
++    const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
++
++    function expectEveryWalk(headers: Headers, expected: string[][]) {
++      const forEach: string[][] = [];
++      headers.forEach((value, key, parent) => {
++        expect(parent).toBe(headers);
++        forEach.push([key, value]);
++      });
++      const values = [...headers.values()];
++      expect({
++        forEach,
++        forOf: [...headers],
++        entries: [...headers.entries()],
++        keysAndValues: [...headers.keys()].map((key, i) => [key, values[i]]),
++      }).toEqual({ forEach: expected, forOf: expected, entries: expected, keysAndValues: expected });
++    }
++
++    test.each([
++      ["in the order they are listed", (names: string[]) => names],
++      ["in reverse", (names: string[]) => names.toReversed()],
++      [
++        "custom names first",
++        (names: string[]) => [...names.slice(knownNames.length), ...names.slice(0, knownNames.length)],
++      ],
++      ["interleaved", (names: string[]) => names.map((_, i) => names[(i * 37) % names.length])],
++    ])("every known name and the names around them come out sorted, set %s", (_, order) => {
++      const names = order([...knownNames, ...customNames]);
++      expect(new Set(names).size).toBe(knownNames.length + customNames.length);
++      const headers = new Headers();
++      for (const name of names) headers.set(name, `value of ${name}`);
++
++      const expected = names
++        .map(name => [name.toLowerCase(), `value of ${name}`])
++        .sort((a, b) => byCodeUnit(a[0], b[0]));
++      expectEveryWalk(headers, expected);
++    });
++
++    // What Bun does today. The Fetch spec sorts "set-cookie" in with the other names.
++    test("Set-Cookie headers come last, one entry each", () => {
++      const headers = new Headers([
++        ["Set-Cookie", "a=1"],
++        ["X-Last", "1"],
++        ["Set-Cookie", "b=2"],
++        ["Accept", "*/*"],
++      ]);
++      const expected = [
++        ["accept", "*/*"],
++        ["x-last", "1"],
++        ["set-cookie", "a=1"],
++        ["set-cookie", "b=2"],
++      ];
++      expectEveryWalk(headers, expected);
++    });
++
++    test("a name stored as UTF-16 is lowercased and sorted like any other", () => {
++      const wide = (name: string) => ("\u{1F600}" + name).slice(2);
++      const headers = new Headers();
++      headers.set(wide("X-Wide-B"), "1");
++      headers.set("X-Wide-C", "2");
++      headers.set(wide("X-Wide-A"), "3");
++      headers.set(wide("Content-Type"), "4");
++      expect([...headers]).toEqual([
++        ["content-type", "4"],
++        ["x-wide-a", "3"],
++        ["x-wide-b", "1"],
++        ["x-wide-c", "2"],
++      ]);
++    });
++
++    describe("while the headers change", () => {
++      const start = () =>
++        new Headers([
++          ["Accept", "a"],
++          ["Content-Type", "c"],
++          ["Host", "h"],
++          ["X-Custom", "x"],
++          ["X-Other", "y"],
++        ]);
++      // Takes some steps, applies the change, and collects the rest.
++      function walkWith(change: (headers: Headers) => void, steps = 1) {
++        const headers = start();
++        const iterator = headers.entries();
++        const seen: unknown[] = [];
++        for (let i = 0; i < steps; i++) seen.push(iterator.next().value);
++        change(headers);
++        for (const entry of iterator) seen.push(entry);
++        return seen;
++      }
++
++      test("a new value for a known name that is still to come is seen", () => {
++        expect(walkWith(headers => headers.set("host", "changed"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "changed"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a new value for a custom name that is still to come is seen", () => {
++        expect(walkWith(headers => headers.set("x-other", "changed"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "changed"],
++        ]);
++      });
++      test("an appended value is seen", () => {
++        expect(walkWith(headers => headers.append("X-Custom", "more"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x, more"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a name deleted before it is reached is skipped", () => {
++        expect(walkWith(headers => headers.delete("x-custom"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-other", "y"],
++        ]);
++        expect(walkWith(headers => headers.delete("host"))).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("the iterator keeps its position in the new sorted list", () => {
++        // One name fewer before the position: the next one is passed over.
++        expect(walkWith(headers => headers.delete("accept"), 2)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++        // One name more before the position: the last one comes again.
++        expect(walkWith(headers => headers.set("Aa", "new"), 2)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("a name added after the position is reached", () => {
++        expect(walkWith(headers => headers.set("X-Later", "new"), 4)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-later", "new"],
++          ["x-other", "y"],
++        ]);
++      });
++      test("everything deleted ends the iteration", () => {
++        expect(
++          walkWith(headers => {
++            for (const key of [...headers.keys()]) headers.delete(key);
++          }),
++        ).toEqual([["accept", "a"]]);
++      });
++      test("cookies added and removed", () => {
++        expect(walkWith(headers => headers.append("Set-Cookie", "a=1"), 5)).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "h"],
++          ["x-custom", "x"],
++          ["x-other", "y"],
++          ["set-cookie", "a=1"],
++        ]);
++
++        const headers = start();
++        headers.append("Set-Cookie", "a=1");
++        headers.append("Set-Cookie", "b=2");
++        headers.append("Set-Cookie", "c=3");
++        const iterator = headers.values();
++        const seen: unknown[] = [];
++        for (let i = 0; i < 6; i++) seen.push(iterator.next().value);
++        headers.append("Set-Cookie", "d=4");
++        seen.push(iterator.next().value);
++        headers.delete("Set-Cookie");
++        seen.push(iterator.next());
++        expect(seen).toEqual(["a", "c", "h", "x", "y", "a=1", "b=2", { value: undefined, done: true }]);
++      });
++      // Script did not ask for these, so unlike delete() they leave the iterator on the name it stood on.
++      describe("a name that native code removes", () => {
++        const names = ["accept", "content-length", "content-type", "host", "x-custom"];
++        const response = () =>
++          new Response("ok", {
++            headers: { "Accept": "a", "Content-Length": "2", "Content-Type": "t/t", "Host": "h", "X-Custom": "x" },
++          });
++        function take(iterator: Iterator<string>, steps: number) {
++          const seen: string[] = [];
++          for (let i = 0; i < steps; i++) seen.push(iterator.next().value);
++          return seen;
++        }
++        // Content-Length is only seen by an iterator that got to it before it went away. Nothing else is lost.
++        const expected = (steps: number) => (steps >= 2 ? names : names.filter(name => name !== "content-length"));
++
++        test.each([0, 1, 2, 3, 4, 5])("as the server writes the response, after %d steps", async steps => {
++          let iterator: Iterator<string> & Iterable<string>;
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch() {
++              const res = response();
++              iterator = res.headers.keys();
++              seen = take(iterator, steps);
++              return res;
++            },
++          });
++          expect(await (await fetch(server.url)).text()).toBe("ok");
++          expect([...seen, ...iterator!]).toEqual(expected(steps));
++        });
++
++        test.each([0, 1, 2, 3, 4, 5])("as a static route takes the response, after %d steps", steps => {
++          const res = response();
++          const iterator = res.headers.keys();
++          const seen = take(iterator, steps);
++          using server = Bun.serve({ port: 0, routes: { "/": res }, fetch: () => new Response() });
++          expect([...seen, ...iterator]).toEqual(expected(steps));
++        });
++
++        test("as server.upgrade() takes the headers", async () => {
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch(req, server) {
++              const headers = new Headers({
++                "Age": "0",
++                "Sec-WebSocket-Extensions": "",
++                "Sec-WebSocket-Protocol": "a",
++                "Server-Timing": "t",
++                "X-Custom": "x",
++              });
++              const iterator = headers.keys();
++              seen = take(iterator, 3);
++              server.upgrade(req, { headers });
++              seen.push(...iterator);
++            },
++            websocket: {
++              open: ws => ws.close(),
++              message() {},
++            },
++          });
++          const { promise, resolve } = Promise.withResolvers();
++          const ws = new WebSocket(server.url.href.replace("http", "ws"), ["a"]);
++          ws.onclose = ws.onerror = resolve;
++          await promise;
++          expect(seen).toEqual([
++            "age",
++            "sec-websocket-extensions",
++            "sec-websocket-protocol",
++            "server-timing",
++            "x-custom",
++          ]);
++        });
++
++        test("and a change by script after that", async () => {
++          let res: Response;
++          let iterator: Iterator<string> & Iterable<string>;
++          let seen: string[] = [];
++          using server = Bun.serve({
++            port: 0,
++            fetch() {
++              res = response();
++              iterator = res.headers.keys();
++              seen = take(iterator, 2);
++              return res;
++            },
++          });
++          expect(await (await fetch(server.url)).text()).toBe("ok");
++          res!.headers.set("X-Later", "l");
++          // The index is kept, as after any change by script: one name fewer before it, so "content-type" is passed over.
++          expect([...seen, ...iterator!]).toEqual(["accept", "content-length", "host", "x-custom", "x-later"]);
++        });
++      });
++      test("forEach sees what its callback changes", () => {
++        const headers = start();
++        const seen: [string, string][] = [];
++        headers.forEach((value, key) => {
++          seen.push([key, value]);
++          if (key === "accept") {
++            headers.set("Host", "changed");
++            headers.delete("X-Custom");
++            headers.set("X-Zzz", "new");
++          }
++        });
++        expect(seen).toEqual([
++          ["accept", "a"],
++          ["content-type", "c"],
++          ["host", "changed"],
++          ["x-other", "y"],
++          ["x-zzz", "new"],
++        ]);
++      });
++      test("forEach stops at what its callback throws", () => {
++        const headers = start();
++        const seen: string[] = [];
++        expect(() =>
++          headers.forEach((_, key) => {
++            seen.push(key);
++            if (key === "host") throw new RangeError("stop");
++          }),
++        ).toThrow(new RangeError("stop"));
++        expect(seen).toEqual(["accept", "content-type", "host"]);
++      });
++    });
++
++    test("forEach passes thisArg and rejects what it cannot call", () => {
++      const headers = new Headers({ a: "1" });
++      const thisArg = {};
++      let receiver: unknown;
++      headers.forEach(function (this: unknown) {
++        receiver = this;
++      }, thisArg);
++      expect(receiver).toBe(thisArg);
++      // @ts-expect-error
++      expect(() => headers.forEach({})).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_TYPE" }));
++      // @ts-expect-error
++      expect(() => new Headers().forEach()).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_TYPE" }));
++    });
++
++    test("an iterator that is done stays done", () => {
++      const headers = new Headers({ a: "1" });
++      const iterator = headers.entries();
++      expect(iterator.next()).toEqual({ value: ["a", "1"], done: false });
++      expect(iterator.next()).toEqual({ value: undefined, done: true });
++      headers.set("b", "2");
++      expect(iterator.next()).toEqual({ value: undefined, done: true });
++    });
++
++    test("an iterator over empty headers finds what is added before its first step", () => {
++      const headers = new Headers();
++      const iterator = headers.keys();
++      headers.set("X-Added", "1");
++      expect([...iterator]).toEqual(["x-added"]);
++    });
++
++    test("an iterator keeps its headers alive", () => {
++      const valueOf = (i: number) => Buffer.alloc(64, "v").toString() + i;
++      const iterator = (() => {
++        const headers = new Headers();
++        for (let i = 0; i < 32; i++) headers.set(`X-Custom-${i}`, valueOf(i));
++        headers.set("Content-Type", "text/plain");
++        const iterator = headers.entries();
++        iterator.next();
++        return iterator;
++      })();
++      Bun.gc(true);
++      expect([...iterator]).toEqual(
++        Array.from({ length: 32 }, (_, i) => [`x-custom-${i}`, valueOf(i)]).sort((a, b) => byCodeUnit(a[0], b[0])),
++      );
++    });
++
++    test("each entry is a new array in a new result object", () => {
++      const headers = new Headers({ "Content-Type": "text/plain" });
++      const [first, second] = [headers.entries().next(), headers.entries().next()];
++      expect(first).not.toBe(second);
++      expect(first.value).not.toBe(second.value);
++      first.value![0] = "changed";
++      expect(second.value).toEqual(["content-type", "text/plain"]);
++      expect([...headers]).toEqual([["content-type", "text/plain"]]);
++      expect(Object.getPrototypeOf(first.value)).toBe(Array.prototype);
++    });
++
++    test("walking known names makes no string per name", async () => {
++      await using proc = Bun.spawn({
++        cmd: [
++          bunExe(),
++          "-e",
++          `import { heapStats } from "bun:jsc";
++           const headers = new Headers({ "Content-Type": "a", "Content-Length": "1", "Cache-Control": "b", "Accept": "c", "Host": "d", "User-Agent": "e", "ETag": "f", "Date": "g" });
++           const kept = [];
++           const walk = () => {
++             kept.push(...headers.keys());
++             for (const [key] of headers) kept.push(key);
++             headers.forEach((_, key) => kept.push(key));
++           };
++           walk();
++           const before = heapStats().objectTypeCounts.string;
++           for (let i = 0; i < 500; i++) walk();
++           console.log(kept.length, heapStats().objectTypeCounts.string - before < 500);`,
++        ],
++        env: bunEnv,
++        stdout: "pipe",
++        stderr: "pipe",
++      });
++      const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
++      expect(stderr).toBe("");
++      expect(stdout).toBe("12024 true\n");
++      expect(exitCode).toBe(0);
++    });
++  });
+   describe("Bun.inspect()", () => {
+     const it = "toJSON" in new Headers() ? test : test.skip;
+     it("can convert to json when empty", () => {
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:12:53 -0600
+Subject: [PATCH] fetch: wake the JS thread after the HTTP thread lets go of
+ the tasklet lock
+
+The HTTP thread posted a streamed chunk to the JS thread while it still held the lock that the JS thread takes first, so a JS thread that woke quickly went back to sleep on it. The lock is now released before the post; the progress update already handles a buffer that the JS thread emptied meanwhile.
+
+Backport of the fetch half of oven-sh/bun#50007 (bun-v1.5.0).
+---
+ src/runtime/webcore/fetch/FetchTasklet.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
+index 8a5a7c060..74ae5d5b7 100644
+--- a/src/runtime/webcore/fetch/FetchTasklet.rs
++++ b/src/runtime/webcore/fetch/FetchTasklet.rs
+@@ -2721,6 +2721,8 @@ impl FetchTasklet {
+                 .concurrent_task
+                 .from(task, AutoDeinit::ManualDeinit),
+         );
++        // Unlock first: the post wakes the JS thread, whose first step is to take this lock.
++        task_ref.mutex.unlock();
+         // `ct` is the inline `concurrent_task` field of the heap tasklet; the
+         // queue takes ownership of its `next` link. This thread's ref keeps the
+         // tasklet (and the ticket in it) alive across the post.
+@@ -2729,8 +2731,6 @@ impl FetchTasklet {
+             .as_ref()
+             .expect(Self::HOLDS_TICKET)
+             .post(ct);
+-
+-        task_ref.mutex.unlock();
+         // we are done with the http client so we can deref our side
+         // this is a atomic operation and will enqueue a task to deinit on the main thread
+         if is_done {
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:12:53 -0600
+Subject: [PATCH] fetch: two system calls less for each request on a kept
+ connection
+
+A socket returned to the keep-alive pool was asked for its error (getsockopt) a second time and flushed with nothing left to send. Both callers that pool a socket after a response already check it for an error; the preconnect path now does the same before pooling.
+
+Backport of oven-sh/bun#50610 (bun-v1.5.0).
+---
+ src/http/HTTPContext.rs |  5 ++---
+ src/http/lib.rs         | 36 ++++++++++++++++++++----------------
+ 2 files changed, 22 insertions(+), 19 deletions(-)
+
+diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
+index 2a74e6e87..c0fd7bde6 100644
+--- a/src/http/HTTPContext.rs
++++ b/src/http/HTTPContext.rs
+@@ -655,7 +655,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+     /// `reject_unauthorized` is set to `false`.
+     ///
+     /// If `tunnel` is non-null, the socket carries an established CONNECT
+-    /// tunnel. The pool takes ownership of one strong ref on the tunnel;
++    /// tunnel. The caller has checked `get_error`. The pool takes ownership of one strong ref on the tunnel;
+     /// the caller must NOT deref it afterwards. If pooling fails (pool
+     /// full, hostname too long, socket bad), the tunnel is dereffed here.
+     #[allow(clippy::too_many_arguments)]
+@@ -689,7 +689,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+         debug_assert!(transport == Transport::Unix || port > 0);
+ 
+         if hostname.len() <= MAX_KEEPALIVE_HOSTNAME
+-            && !(socket.is_closed() || socket.is_shutdown() || socket.get_error() != 0)
++            && !(socket.is_closed() || socket.is_shutdown())
+             && socket.is_established()
+         {
+             let owner: *mut Self = self;
+@@ -804,7 +804,6 @@ impl<const SSL: bool> HTTPContext<SSL> {
+             socket,
+             ActiveSocket::<SSL>::init(slot.addr().as_ptr().cast_const()),
+         );
+-        socket.flush();
+         Self::arm_idle_timeout(socket, options.idle_timeout_seconds);
+         slot.write(pooled);
+         None
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index c68a597df..ef5498c69 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -4677,22 +4677,26 @@ impl<'a> HTTPClient<'a> {
+     pub(crate) fn on_preconnect<const IS_SSL: bool>(&mut self, socket: HttpSocket<IS_SSL>) {
+         bun_core::scoped_log!(fetch, "onPreconnect({})", BStr::new(self.url.href));
+         self.unregister_abort_tracker();
+-        let ctx = self.get_ssl_ctx::<IS_SSL>();
+-        Self::ssl_ctx_mut(ctx).release_socket(
+-            socket,
+-            self.flags.did_have_handshaking_error && !self.flags.reject_unauthorized,
+-            self.pooled_socket_verification(),
+-            self.url.hostname,
+-            self.url.get_port_auto(),
+-            self.tls_props.as_ref(),
+-            None,
+-            b"",
+-            0,
+-            0,
+-            None,
+-            b"",
+-            self.pool,
+-        );
++        if socket.is_closed_or_has_error() {
++            GenHttpContext::<IS_SSL>::close_socket(socket);
++        } else {
++            let ctx = self.get_ssl_ctx::<IS_SSL>();
++            Self::ssl_ctx_mut(ctx).release_socket(
++                socket,
++                self.flags.did_have_handshaking_error && !self.flags.reject_unauthorized,
++                self.pooled_socket_verification(),
++                self.url.hostname,
++                self.url.get_port_auto(),
++                self.tls_props.as_ref(),
++                None,
++                b"",
++                0,
++                0,
++                None,
++                b"",
++                self.pool,
++            );
++        }
+ 
+         self.state.reset();
+         self.state.response_stage = ResponseStage::Done;
+-- 
+2.53.0
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 03:13:36 -0600
+Subject: [PATCH] spawn: build each env line in one allocation
+
+Each entry of a spawn's env was formatted with write!, which validates bytes that are already UTF-8, grows the buffer several times and scans the line three more times. Each line is now built in one allocation of its final size, with one scan for a NUL. The bytes and the errors are the same.
+
+Backport of the env half of oven-sh/bun#49638 (bun-v1.5.0).
+---
+ src/runtime/api/bun/js_bun_spawn_bindings.rs | 41 +++++++++-----------
+ 1 file changed, 19 insertions(+), 22 deletions(-)
+
+diff --git a/src/runtime/api/bun/js_bun_spawn_bindings.rs b/src/runtime/api/bun/js_bun_spawn_bindings.rs
+index 25c626756..490332de9 100644
+--- a/src/runtime/api/bun/js_bun_spawn_bindings.rs
++++ b/src/runtime/api/bun/js_bun_spawn_bindings.rs
+@@ -2111,39 +2111,36 @@ fn append_envp_from_js(
+ 
+         let value_bunstr = value.to_bun_string(global_this)?;
+ 
+-        // Check for null bytes in env key and value (security: prevent null byte injection)
+-        if key.index_of_ascii_char(0).is_some() {
+-            return Err(global_this
+-                .err(
+-                    jsc::ErrorCode::INVALID_ARG_VALUE,
+-                    format_args!(
+-                        "The property 'options.env['{}']' must be a string without null bytes. Received \"{}\"",
+-                        key,
+-                        key
+-                    ),
+-                )
+-                .throw());
+-        }
+-        if value_bunstr.index_of_ascii_char(0).is_some() {
++        // One allocation of the final size: keys and values are JS strings, whose UTF-8 is valid.
++        let line: ZBox = {
++            let (key, value) = (key.to_utf8(), value_bunstr.to_utf8());
++            let (key, value) = (key.slice(), value.slice());
++            let mut buf = Vec::with_capacity(key.len() + b"=".len() + value.len() + b"\0".len());
++            buf.extend_from_slice(key);
++            buf.push(b'=');
++            buf.extend_from_slice(value);
++            ZBox::from_vec(buf)
++        };
++
++        // A NUL in the key or the value would cut the line short.
++        if strings::index_of_char_usize(line.as_bytes(), 0).is_some() {
++            let received = if key.index_of_ascii_char(0).is_some() {
++                &*key
++            } else {
++                &value_bunstr
++            };
+             return Err(global_this
+                 .err(
+                     jsc::ErrorCode::INVALID_ARG_VALUE,
+                     format_args!(
+                         "The property 'options.env['{}']' must be a string without null bytes. Received \"{}\"",
+                         key,
+-                        value_bunstr
++                        received
+                     ),
+                 )
+                 .throw());
+         }
+ 
+-        // PERF: per-entry allocation — profile if it shows up on a hot path.
+-        let line: ZBox = {
+-            let mut buf: Vec<u8> = Vec::new();
+-            write!(&mut buf, "{}={}", key, value_bunstr).map_err(|_| JsError::OutOfMemory)?;
+-            ZBox::from_vec(buf)
+-        };
+-
+         // Windows environment variable names are case-insensitive: an env
+         // object carrying `Path` (the usual casing there) must still drive
+         // the executable lookup, like libuv's spawn does.
+-- 
+2.53.0
+
