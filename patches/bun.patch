@@ -23211,3 +23211,116 @@ index 9378a079..de6503db 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:50:33 +0530
+Subject: [PATCH] build (Windows): profile-guided optimization of the C++, as
+ on Linux and macOS
+
+clang-cl takes -fprofile-generate/-fprofile-use as they are; an instrumented
+runtime writes its counts at exit, which ExitProcess would otherwise skip.
+---
+ scripts/build/deps/webkit.ts    |  5 +++--
+ scripts/build/flags.ts          | 12 ++++++++++--
+ scripts/build/rust.ts           |  2 +-
+ src/jsc/bindings/c-bindings.cpp |  8 ++++++++
+ 4 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/scripts/build/deps/webkit.ts b/scripts/build/deps/webkit.ts
+index 4171ecfe..6dd228af 100644
+--- a/scripts/build/deps/webkit.ts
++++ b/scripts/build/deps/webkit.ts
+@@ -283,10 +283,11 @@ export const webkit: Dependency = {
+     if (cfg.lto) optFlags.push("-flto=thin");
+     // Control Flow Guard, as bun's own C++ (flags.ts).
+     if (cfg.windows) optFlags.push("/guard:cf");
+-    if (cfg.pgoGenerate) optFlags.push(`-fprofile-generate=${cfg.pgoGenerate}`);
++    // (Forward slashes: WebKit's cmake reads its flags as cmake strings, where a Windows path's backslashes are escapes.)
++    if (cfg.pgoGenerate) optFlags.push(`-fprofile-generate=${cfg.pgoGenerate.replaceAll("\\", "/")}`);
+     if (cfg.pgoUse) {
+       optFlags.push(
+-        `-fprofile-use=${cfg.pgoUse}`,
++        `-fprofile-use=${cfg.pgoUse.replaceAll("\\", "/")}`,
+         "-Wno-profile-instr-out-of-date",
+         "-Wno-profile-instr-unprofiled",
+         "-Wno-backend-plugin",
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+index f1213fd1..cc94795f 100644
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -597,8 +597,10 @@ export const globalFlags: Flag[] = [
+ 
+   // ─── PGO (compile-side) ───
+   {
++    // Windows too: clang-cl takes these as they are, and an instrumented object names the profile runtime
++    // (clang_rt.profile) for lld-link itself.
+     flag: c => `-fprofile-generate=${c.pgoGenerate}`,
+-    when: c => c.unix && !!c.pgoGenerate,
++    when: c => (c.unix || c.windows) && !!c.pgoGenerate,
+     desc: "IR PGO: instrument for profile generation",
+   },
+   {
+@@ -608,7 +610,7 @@ export const globalFlags: Flag[] = [
+       "-Wno-profile-instr-unprofiled",
+       "-Wno-backend-plugin",
+     ],
+-    when: c => c.unix && !!c.pgoUse,
++    when: c => (c.unix || c.windows) && !!c.pgoUse,
+     desc: "IR PGO: optimize with profile data",
+   },
+ 
+@@ -850,6 +852,12 @@ export const defines: Flag[] = [
+     when: c => c.windows,
+     desc: "Standard Windows defines + disable CRT security warnings",
+   },
++  {
++    // Windows ends with ExitProcess(), which skips the handler that writes the counts: the exit writes them (c-bindings.cpp).
++    flag: "BUN_PGO_GENERATE=1",
++    when: c => c.windows && !!c.pgoGenerate,
++    desc: "IR PGO: write the profile at exit (Windows)",
++  },
+   {
+     flag: "U_STATIC_IMPLEMENTATION",
+     when: c => c.windows,
+diff --git a/scripts/build/rust.ts b/scripts/build/rust.ts
+index 7137df78..bb1bb510 100644
+--- a/scripts/build/rust.ts
++++ b/scripts/build/rust.ts
+@@ -455,7 +455,7 @@ export function cargoBuildInvocation(cfg: Config): CargoInvocation {
+   // those functions, it does not fail. Driven end-to-end by
+   // scripts/build-pgo.ts. RUSTFLAGS only reach target crates (with `--target`), so
+   // host build scripts / proc-macros stay un-instrumented, which is what we
+-  // want. Not on Windows (the C++ PGO flags are `c.unix`-gated; keep parity).
++  // want. Not on Windows, where only the C++ is instrumented (its objects already bring clang_rt.profile).
+   if (!cfg.windows && cfg.pgoGenerate) {
+     rustflags.push(`-Cprofile-generate=${cfg.pgoGenerate}`);
+   }
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+index acdd2f0e..366ce5c7 100644
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -682,6 +682,10 @@ extern "C" void Bun__setCTRLHandler(BOOL add)
+     SetConsoleCtrlHandler(Ctrlhandler, add);
+ }
+ 
++#if defined(BUN_PGO_GENERATE)
++extern "C" int __llvm_profile_write_file(void);
++#endif
++
+ // Held, never released, across ExitProcess: a WTF suspender it kills between
+ // SuspendThread and ResumeThread of this thread would leave it suspended forever.
+ extern "C" void Bun__lockThreadSuspensionForExit()
+@@ -699,6 +703,10 @@ extern "C" void Bun__lockThreadSuspensionForExit()
+     }
+     alignas(WTF::ThreadSuspendLocker) static unsigned char storage[sizeof(WTF::ThreadSuspendLocker)];
+     new (storage) WTF::ThreadSuspendLocker();
++#if defined(BUN_PGO_GENERATE)
++    // An instrumented runtime (IR PGO): ExitProcess skips the atexit handler that writes the counts.
++    __llvm_profile_write_file();
++#endif
+ }
+ #endif
+ 
+-- 
+2.54.0 (Apple Git-157)
+
