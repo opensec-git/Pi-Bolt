@@ -107,7 +107,7 @@
 		"react": "19.3.0",
 		"react-dom": "19.3.0",
 		"shiki": "4.4.3",
-		"ws": "8.21.0"
+		"ws": "8.23.3"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-telemetry": "1.10.0",
