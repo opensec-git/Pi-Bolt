@@ -72,7 +72,13 @@ jobs:
             ext=$(awk '$1 == "opensec-pi-subagents" { print $2 }' "$d/extensions.txt")
             [ -n "$ext" ] || { echo "$tag: extensions.txt pins no opensec-pi-subagents"; exit 1; }
             if [ ! -d ".work/ext/$ext" ]; then
-              (cd .work/ext && npm pack -s "opensec-pi-subagents@$ext" >/dev/null && mkdir -p "$ext" && tar -xzf "opensec-pi-subagents-$ext.tgz" -C "$ext") || { echo "$tag: npm pack opensec-pi-subagents@$ext failed"; exit 1; }
+              # The registry's tarball, checked against the integrity the release's extensions.txt pins.
+              want=$(awk '$1 == "opensec-pi-subagents" { print $3 }' "$d/extensions.txt")
+              tgz=".work/ext/opensec-pi-subagents-$ext.tgz"
+              curl -fsSL --retry 3 -o "$tgz" "https://registry.npmjs.org/opensec-pi-subagents/-/opensec-pi-subagents-$ext.tgz" || { echo "$tag: download of opensec-pi-subagents $ext failed"; exit 1; }
+              have="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+              [ "$have" = "$want" ] || { echo "$tag: opensec-pi-subagents $ext is not the pinned tarball ($have)"; exit 1; }
+              mkdir -p ".work/ext/$ext" && tar -xzf "$tgz" -C ".work/ext/$ext"
             fi
             about=$("$start" --version </dev/null 2>&1 | head -n 1) || true
             echo "$v=$PWD/.work/ext/$ext/package" >>.work/exts
