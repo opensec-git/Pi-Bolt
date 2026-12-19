@@ -216,10 +216,11 @@ part of the runtime stamp, so a release after a change to them needs its runtime
 scripts/train-runtime-hints.sh [--pi BUILD]   # traces sessions of out/pi-bolt (bench/orderfile_session.py) -> profiles/runtime-darwin-arm64.hints
 ```
 
-### The runtime's profile (Linux)
+### The runtime's profile
 
-On Linux `build-runtime.sh` optimizes the runtime by a recorded profile of what Pi runs (LLVM's profile-guided optimization):
-[`profiles/runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) holds how often each branch and call of the
+On Linux x86-64 and macOS `build-runtime.sh` optimizes the runtime by a recorded profile of what Pi runs (LLVM's profile-guided
+optimization): [`profiles/runtime-linux-x64.profdata.xz`](../profiles/runtime-linux-x64.profdata.xz) and
+[`profiles/runtime-darwin-arm64.profdata.xz`](../profiles/runtime-darwin-arm64.profdata.xz) hold how often each branch and call of the
 runtime's code ran in the release suite's workloads (`bench/release-suite.sh`: tool calls, search, a long session, turns, a long
 answer, startup and subagents, against the local fake model). The compiler inlines and lays out the code by it, and the hot and
 cold code go to separate parts of the executable. `--pgo off` builds without it. The profile is part of the runtime stamp, and
