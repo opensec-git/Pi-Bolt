@@ -22733,3 +22733,370 @@ index 00000000..9378a079
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:24:05 +0530
+Subject: [PATCH] uSockets: an idle loop sleeps through socket-timeout sweeps
+ that find nothing due
+
+While any socket was open, the loop woke every 4 seconds to sweep for timeouts, even when the soonest timeout was a
+minute away (a pooled HTTP connection's keep-alive). Each sweep now records how many sweeps remain until the first socket
+can time out, and the poll sleeps until then. The sweeps it sleeps through are counted afterwards, before anything can set
+a timeout, so every timeout fires at the same sweep as before. Setting a timeout, or linking a socket that has one, brings
+the next wakeup forward. With a socket parked in the low-priority queue the loop sweeps as before. Time a process spends
+stopped during such a sleep counts toward its sockets' timeouts.
+
+The idea of oven-sh/bun#51082, written for this tree's 8-bit timeout counters. Windows (libuv timer) is unchanged.
+---
+ packages/bun-usockets/src/context.c           |  5 +
+ .../bun-usockets/src/eventing/epoll_kqueue.c  | 30 ++++--
+ packages/bun-usockets/src/internal/internal.h | 14 ++-
+ .../bun-usockets/src/internal/loop_data.h     |  5 +
+ packages/bun-usockets/src/loop.c              | 94 ++++++++++++++++++-
+ packages/bun-usockets/src/socket.c            |  8 +-
+ src/uws_sys/InternalLoopData.rs               |  4 +
+ 7 files changed, 145 insertions(+), 15 deletions(-)
+
+diff --git a/packages/bun-usockets/src/context.c b/packages/bun-usockets/src/context.c
+index fef495f1..2940f74a 100644
+--- a/packages/bun-usockets/src/context.c
++++ b/packages/bun-usockets/src/context.c
+@@ -213,6 +213,11 @@ void us_internal_socket_group_link_socket(struct us_socket_group_t *group, struc
+     group->head_sockets = s;
+     us_internal_group_touched(group);
+     us_internal_enable_sweep_timer(group->loop);
++    /* A socket that was connecting, parked or in another group brings a timeout that the last sweep did not
++     * count; the next sweep does. */
++    if (s->timeout != 255 || s->long_timeout != 255) {
++        us_internal_loop_arm_sweep_in(group->loop, 1);
++    }
+ }
+ 
+ void us_internal_socket_group_unlink_socket(struct us_socket_group_t *group, struct us_socket_t *s) {
+diff --git a/packages/bun-usockets/src/eventing/epoll_kqueue.c b/packages/bun-usockets/src/eventing/epoll_kqueue.c
+index 6806c094..1269a3ad 100644
+--- a/packages/bun-usockets/src/eventing/epoll_kqueue.c
++++ b/packages/bun-usockets/src/eventing/epoll_kqueue.c
+@@ -427,8 +427,8 @@ static void us_internal_drain_ready_polls(struct us_loop_t *loop) {
+ }
+ 
+ /* Bound `timeout` by the socket-timeout sweep deadline (NULL == forever). */
+-static const struct timespec *us_internal_clamp_to_sweep(struct us_loop_t *loop, const struct timespec *timeout, struct timespec *storage) {
+-    long long ns = us_internal_sweep_timeout_ns(loop);
++static const struct timespec *us_internal_clamp_to_sweep(struct us_loop_t *loop, const struct timespec *timeout, struct timespec *storage, uint32_t idle_sweeps) {
++    long long ns = us_internal_sweep_timeout_ns(loop, idle_sweeps);
+     if (ns < 0) {
+         return timeout;
+     }
+@@ -450,8 +450,10 @@ void us_loop_run(struct us_loop_t *loop) {
+         /* Emit pre callback */
+         us_internal_loop_pre(loop);
+ 
++        const uint32_t idle_sweeps = us_internal_idle_sweeps(loop);
+         struct timespec sweep_ts;
+-        const struct timespec *timeout = us_internal_clamp_to_sweep(loop, NULL, &sweep_ts);
++        const struct timespec *timeout = us_internal_clamp_to_sweep(loop, NULL, &sweep_ts, idle_sweeps);
++        const long long wait_end_ns = timeout && idle_sweeps ? (long long) us_internal_monotonic_ns() + timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0;
+ 
+         /* Fetch ready polls */
+ #ifdef LIBUS_USE_EPOLL
+@@ -460,9 +462,12 @@ void us_loop_run(struct us_loop_t *loop) {
+         loop->num_ready_polls = bun_kevent64_wait(loop->fd, loop->ready_polls, LIBUS_MAX_READY_POLLS, 0, timeout);
+ #endif
+ 
++        /* Before anything can set a timeout, which counts from the group's sweep. */
++        us_internal_skip_idle_sweeps(loop, idle_sweeps, wait_end_ns);
++
+         us_internal_dispatch_ready_polls(loop);
+         us_internal_drain_ready_polls(loop);
+-        us_internal_sweep_if_due(loop);
++        us_internal_sweep_if_due(loop, idle_sweeps);
+ 
+         /* Emit post callback */
+         us_internal_loop_post(loop);
+@@ -497,8 +502,10 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+         }
+     }
+ 
++    uint32_t idle_sweeps = us_internal_idle_sweeps(loop);
++    const struct timespec *caller_timeout = timeout;
+     struct timespec sweep_ts;
+-    timeout = us_internal_clamp_to_sweep(loop, timeout, &sweep_ts);
++    timeout = us_internal_clamp_to_sweep(loop, caller_timeout, &sweep_ts, idle_sweeps);
+ 
+     const unsigned int had_wakeups = __atomic_exchange_n(&loop->pending_wakeups, 0, __ATOMIC_ACQUIRE);
+     const int will_idle_inside_event_loop = had_wakeups == 0 && (!timeout || (timeout->tv_nsec != 0 || timeout->tv_sec != 0));
+@@ -506,8 +513,15 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+      * (timer::All::get_timeout), reused here to rate-limit the idle sweep; 0
+      * if it had none to share. Nothing measures a deadline against it. */
+     int released_heap_access = 0;
+-    if (will_idle_inside_event_loop && loop->data.jsc_vm)
++    if (will_idle_inside_event_loop && loop->data.jsc_vm) {
+         (void) Bun__JSC_onBeforeWait(loop->data.jsc_vm, now_ns, &released_heap_access);
++        /* A finalizer can have set a timeout or linked a socket. */
++        if (idle_sweeps) {
++            idle_sweeps = us_internal_idle_sweeps(loop);
++            timeout = us_internal_clamp_to_sweep(loop, caller_timeout, &sweep_ts, idle_sweeps);
++        }
++    }
++    const long long wait_end_ns = timeout && idle_sweeps ? (long long) us_internal_monotonic_ns() + timeout->tv_sec * 1000000000LL + timeout->tv_nsec : 0;
+ 
+     /* The scavenger sweeps our heaps while we are in the kernel. Must come after
+      * Bun__JSC_onBeforeWait, which allocates: nothing may touch our heaps until the matching
+@@ -552,10 +566,12 @@ void us_loop_run_bun_tick(struct us_loop_t *loop, const struct timespec* timeout
+     /* Before anything touches the JS heap again (this may run a finished collection's epilogue, i.e. destructors). */
+     if (released_heap_access)
+         Bun__JSC_acquireHeapAccessAfterWait(loop->data.jsc_vm);
++    /* Before anything can set a timeout, which counts from the group's sweep. */
++    us_internal_skip_idle_sweeps(loop, idle_sweeps, wait_end_ns);
+ 
+     us_internal_dispatch_ready_polls(loop);
+     us_internal_drain_ready_polls(loop);
+-    us_internal_sweep_if_due(loop);
++    us_internal_sweep_if_due(loop, idle_sweeps);
+ 
+     /* Emit post callback */
+     us_internal_loop_post(loop);
+diff --git a/packages/bun-usockets/src/internal/internal.h b/packages/bun-usockets/src/internal/internal.h
+index bb62853d..8949e602 100644
+--- a/packages/bun-usockets/src/internal/internal.h
++++ b/packages/bun-usockets/src/internal/internal.h
+@@ -178,9 +178,19 @@ void us_internal_disable_sweep_timer(struct us_loop_t *loop);
+ /* CLOCK_MONOTONIC in ns. The clock every deadline on the loop is measured
+  * against, so anything comparing against one must read it and not another. */
+ uint64_t us_internal_monotonic_ns(void);
+-long long us_internal_sweep_timeout_ns(struct us_loop_t *loop);
+-void us_internal_sweep_if_due(struct us_loop_t *loop);
++/* How many of the next sweeps find no timeout due and can be slept through. */
++uint32_t us_internal_idle_sweeps(struct us_loop_t *loop);
++/* ns until the loop must wake for its own deadlines, or -1. `idle_sweeps` from us_internal_idle_sweeps. */
++long long us_internal_sweep_timeout_ns(struct us_loop_t *loop, uint32_t idle_sweeps);
++/* After a wait that may have slept through idle sweeps: counts them as if they had run on time. */
++void us_internal_skip_idle_sweeps(struct us_loop_t *loop, uint32_t idle_sweeps, long long wait_end_ns);
++void us_internal_sweep_if_due(struct us_loop_t *loop, uint32_t idle_sweeps);
+ #endif
++/* Wake the loop no later than `sweeps` sweeps from the last one. */
++static inline void us_internal_loop_arm_sweep_in(struct us_loop_t *loop, uint32_t sweeps) {
++    const uint32_t due = loop->data.sweep_tick + sweeps;
++    if ((int32_t) (due - loop->data.sweep_due_tick) < 0) loop->data.sweep_due_tick = due;
++}
+ void us_internal_free_closed_sockets(us_loop_r loop);
+ void us_internal_loop_link_group(struct us_loop_t *loop, struct us_socket_group_t *group);
+ void us_internal_loop_unlink_group(struct us_loop_t *loop, struct us_socket_group_t *group);
+diff --git a/packages/bun-usockets/src/internal/loop_data.h b/packages/bun-usockets/src/internal/loop_data.h
+index a39aa4f9..96bd6dfe 100644
+--- a/packages/bun-usockets/src/internal/loop_data.h
++++ b/packages/bun-usockets/src/internal/loop_data.h
+@@ -94,6 +94,11 @@ struct us_internal_loop_data_t {
+      * sockets must be deferred to the outermost tick so the outer dispatch
+      * doesn't read a freed poll. */
+     int tick_depth;
++    /* Counts the sweeps, the ones the poll slept through too. */
++    uint32_t sweep_tick;
++    /* No socket in a linked group can time out before the sweep with this count, so the loop
++     * sleeps through the sweeps before it. A sweep sets it; setting a timeout lowers it. */
++    uint32_t sweep_due_tick;
+ };
+ 
+ #endif // LOOP_DATA_H
+diff --git a/packages/bun-usockets/src/loop.c b/packages/bun-usockets/src/loop.c
+index d5211724..e068daba 100644
+--- a/packages/bun-usockets/src/loop.c
++++ b/packages/bun-usockets/src/loop.c
+@@ -95,18 +95,67 @@ void us_internal_disable_sweep_timer(struct us_loop_t *loop) {
+     }
+ }
+ 
+-long long us_internal_sweep_timeout_ns(struct us_loop_t *loop) {
++/* A day: keeps the poll timeout within what kevent() accepts. */
++#define LIBUS_MAX_IDLE_SWEEPS ((uint32_t) (24 * 60 * 60 / LIBUS_TIMEOUT_GRANULARITY))
++
++uint32_t us_internal_idle_sweeps(struct us_loop_t *loop) {
++    const struct us_internal_loop_data_t *data = &loop->data;
++    /* Only a loop iteration releases a parked socket, so with any parked the sweeps run as before. */
++    if (data->sweep_next_tick_ns < 0 || data->low_prio_head) {
++        return 0;
++    }
++    const int32_t ahead = (int32_t) (data->sweep_due_tick - data->sweep_tick);
++    if (ahead <= 1) {
++        return 0;
++    }
++    const uint32_t count = (uint32_t) ahead - 1;
++    return count < LIBUS_MAX_IDLE_SWEEPS ? count : LIBUS_MAX_IDLE_SWEEPS;
++}
++
++long long us_internal_sweep_timeout_ns(struct us_loop_t *loop, uint32_t idle_sweeps) {
+     if (loop->data.sweep_next_tick_ns < 0) {
+         return -1;
+     }
+     /* Its own reading, deliberately: this bounds the poll so the sweep is not
+      * starved, and a caller's older reading would round the deadline up. */
+-    long long diff = loop->data.sweep_next_tick_ns - (long long) us_internal_monotonic_ns();
++    const long long now = (long long) us_internal_monotonic_ns();
++    /* However long a handler blocked the loop, that counts as one late sweep. */
++    if (idle_sweeps && loop->data.sweep_next_tick_ns < now) {
++        loop->data.sweep_next_tick_ns = now;
++    }
++    long long diff = loop->data.sweep_next_tick_ns + (long long) idle_sweeps * LIBUS_TIMEOUT_GRANULARITY_NS - now;
+     return diff > 0 ? diff : 0;
+ }
+ 
+-void us_internal_sweep_if_due(struct us_loop_t *loop) {
+-    if (loop->data.sweep_next_tick_ns < 0) {
++void us_internal_skip_idle_sweeps(struct us_loop_t *loop, uint32_t idle_sweeps, long long wait_end_ns) {
++    struct us_internal_loop_data_t *data = &loop->data;
++    if (!idle_sweeps || data->sweep_next_tick_ns < 0) {
++        return;
++    }
++    const long long now = (long long) us_internal_monotonic_ns();
++    /* More than a second late: the process was stopped in the poll. Holding a sweep back gives
++     * its sockets a period to be read before a timeout fires. */
++    if (now - wait_end_ns > 1000000000LL) idle_sweeps--;
++    const long long since_first = (now < wait_end_ns ? now : wait_end_ns) - data->sweep_next_tick_ns;
++    if (since_first < 0 || !idle_sweeps) {
++        return;
++    }
++    long long skipped = since_first / LIBUS_TIMEOUT_GRANULARITY_NS + 1;
++    if (skipped > idle_sweeps) skipped = idle_sweeps;
++    data->sweep_tick += (uint32_t) skipped;
++    data->sweep_next_tick_ns += skipped * LIBUS_TIMEOUT_GRANULARITY_NS;
++    /* The groups' clocks move as the sweeps would have moved them, before anything can set a timeout. */
++    for (struct us_socket_group_t *group = data->head; group; group = group->next) {
++        group->global_tick += (uint32_t) skipped;
++        group->timestamp = group->global_tick % 240;
++        group->long_timestamp = (group->global_tick / 15) % 240;
++    }
++}
++
++void us_internal_sweep_if_due(struct us_loop_t *loop, uint32_t idle_sweeps) {
++    /* A turn skips sweeps or runs one, never both, so a process that was stopped in a long
++     * poll reads its sockets before they time out. */
++    if (idle_sweeps || loop->data.sweep_next_tick_ns < 0) {
+         return;
+     }
+     long long now = (long long) us_internal_monotonic_ns();
+@@ -131,6 +180,8 @@ int us_internal_loop_data_init(struct us_loop_t *loop, void (*wakeup_cb)(struct
+     loop->data.sweep_next_tick_ns = -1;
+ #endif
+     loop->data.sweep_timer_count = 0;
++    loop->data.sweep_tick = 0;
++    loop->data.sweep_due_tick = 1;
+     loop->data.recv_buf = us_malloc(LIBUS_RECV_BUFFER_LENGTH + LIBUS_RECV_BUFFER_PADDING * 2);
+     loop->data.send_buf = us_malloc(LIBUS_SEND_BUFFER_LENGTH);
+     /* Every read on this loop writes into recv_buf; a NULL here makes each one
+@@ -238,8 +289,27 @@ int us_loop_close_all_groups(struct us_loop_t *loop) {
+ }
+ 
+ /* This functions should never run recursively */
++/* Sweeps from the group's current one until `s` times out, or LIBUS_NO_DUE_SWEEP. */
++#define LIBUS_NO_DUE_SWEEP 0x7fffffffu
++static inline uint32_t us_internal_sweeps_until_timeout(const struct us_socket_group_t *group, const struct us_socket_t *s) {
++    uint32_t soonest = LIBUS_NO_DUE_SWEEP;
++    if (s->timeout != 255) {
++        const uint32_t d = ((unsigned int) s->timeout + 240 - group->timestamp) % 240;
++        soonest = d ? d : 240;
++    }
++    if (s->long_timeout != 255) {
++        const uint32_t d = ((unsigned int) s->long_timeout + 240 - group->long_timestamp) % 240;
++        const uint32_t sweeps = (d ? d : 240) * 15 - group->global_tick % 15;
++        if (sweeps < soonest) soonest = sweeps;
++    }
++    return soonest;
++}
++
+ void us_internal_timer_sweep(struct us_loop_t *loop) {
+     struct us_internal_loop_data_t *loop_data = &loop->data;
++    const uint32_t tick = ++loop_data->sweep_tick;
++    /* Sweeps from this one until the first timeout that can be due. */
++    uint32_t soonest = LIBUS_NO_DUE_SWEEP;
+     /* For all socket groups in this loop */
+     loop_data->iterator = loop_data->head;
+     while (loop_data->iterator) {
+@@ -260,6 +330,10 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+                 if (short_ticks == s->timeout || long_ticks == s->long_timeout) {
+                     break;
+                 }
++                if (s->timeout != 255 || s->long_timeout != 255) {
++                    const uint32_t due = us_internal_sweeps_until_timeout(group, s);
++                    if (due < soonest) soonest = due;
++                }
+ 
+                 /* Did we reach the end without a find? */
+                 if ((s = s->next) == 0) {
+@@ -269,6 +343,8 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+ 
+             /* Here we have a timeout to emit (slow path) */
+             group->iterator = s;
++            /* The handler can set timeouts and move sockets behind the walk, so the next sweep finds the soonest. */
++            soonest = 1;
+ 
+             if (short_ticks == s->timeout) {
+                 s->timeout = 255;
+@@ -315,6 +391,12 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+         struct us_socket_t *s = loop_data->low_prio_iterator;
+         unsigned char stamp = s->group->timestamp;
+         unsigned char long_stamp = s->group->long_timestamp;
++        if (stamp != s->timeout && long_stamp != s->long_timeout) {
++            const uint32_t due = us_internal_sweeps_until_timeout(s->group, s);
++            if (due < soonest) soonest = due;
++        } else {
++            soonest = 1;
++        }
+         if (stamp == s->timeout) {
+             s->timeout = 255;
+             us_dispatch_timeout(s);
+@@ -327,6 +409,10 @@ void us_internal_timer_sweep(struct us_loop_t *loop) {
+         }
+         loop_data->low_prio_iterator = s->next;
+     }
++    /* Lowered meanwhile by a timeout a handler set, or by a socket linked with one. */
++    if ((int32_t) (loop_data->sweep_due_tick - tick) <= 0 || soonest < loop_data->sweep_due_tick - tick) {
++        loop_data->sweep_due_tick = tick + soonest;
++    }
+ }
+ 
+ /* We do not want to block the loop with tons and tons of CPU-intensive work for SSL handshakes.
+diff --git a/packages/bun-usockets/src/socket.c b/packages/bun-usockets/src/socket.c
+index d6784fcc..2d2da094 100644
+--- a/packages/bun-usockets/src/socket.c
++++ b/packages/bun-usockets/src/socket.c
+@@ -99,7 +99,9 @@ unsigned char us_connecting_socket_kind(struct us_connecting_socket_t *c) {
+ 
+ __attribute__((always_inline)) void us_socket_timeout(struct us_socket_t *s, unsigned int seconds) {
+     if (seconds) {
+-        s->timeout = ((unsigned int)s->group->timestamp + ((seconds + 3) >> 2)) % 240;
++        const unsigned int sweeps = ((seconds + 3) >> 2) % 240;
++        s->timeout = ((unsigned int)s->group->timestamp + sweeps) % 240;
++        us_internal_loop_arm_sweep_in(s->group->loop, sweeps ? sweeps : 240);
+     } else {
+         s->timeout = 255;
+     }
+@@ -115,7 +117,9 @@ void us_connecting_socket_timeout(struct us_connecting_socket_t *c, unsigned int
+ 
+ __attribute__((always_inline)) void us_socket_long_timeout(struct us_socket_t *s, unsigned int minutes) {
+     if (minutes) {
+-        s->long_timeout = ((unsigned int)s->group->long_timestamp + minutes) % 240;
++        const unsigned int periods = minutes % 240;
++        s->long_timeout = ((unsigned int)s->group->long_timestamp + periods) % 240;
++        us_internal_loop_arm_sweep_in(s->group->loop, (periods ? periods : 240) * 15 - s->group->global_tick % 15);
+     } else {
+         s->long_timeout = 255;
+     }
+diff --git a/src/uws_sys/InternalLoopData.rs b/src/uws_sys/InternalLoopData.rs
+index 80cf50a7..5c25fc71 100644
+--- a/src/uws_sys/InternalLoopData.rs
++++ b/src/uws_sys/InternalLoopData.rs
+@@ -64,6 +64,10 @@ pub struct InternalLoopData {
+     // Higher tier (`bun_runtime`) casts this back when reading.
+     pub jsc_vm: *const c_void,
+     pub tick_depth: c_int,
++    /// Counts the socket-timeout sweeps, including the ones an idle poll slept through. Only C (loop.c) reads it.
++    pub(crate) sweep_tick: u32,
++    /// The first sweep at which a socket can time out; the poll sleeps through the ones before it. Only C reads it.
++    pub(crate) sweep_due_tick: u32,
+ }
+ 
+ impl InternalLoopData {
+-- 
+2.54.0 (Apple Git-157)
+
