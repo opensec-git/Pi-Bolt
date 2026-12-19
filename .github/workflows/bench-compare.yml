@@ -16,10 +16,13 @@ env:
 
 jobs:
   linux:
-    name: Compare on ${{ matrix.name }}
+    name: Compare on ${{ matrix.name }} (${{ matrix.group }})
     strategy:
       fail-fast: false
       matrix:
+        # (Each group on a runner of its own, in parallel: the same measurements as one runner doing them in turn.)
+        group: [startup, streaming, transcript, session, agents]
+        name: [Linux x86-64, Linux ARM64]
         include:
           - name: Linux x86-64
             runner: ubuntu-24.04
@@ -90,6 +93,7 @@ jobs:
             echo "python: $(python3 --version), tmux: $(tmux -V), $(rg --version | head -n 1), $(fd --version)"
           } | tee results/environment.txt
       - name: Sizes
+        if: matrix.group == 'startup'
         run: |
           set -euo pipefail
           bytes() { python3 -c "import os,sys; p=sys.argv[1]; print(os.path.getsize(p) if os.path.isfile(p) else sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r,f))))" "$1"; }
@@ -103,20 +107,34 @@ jobs:
             done
           } | tee results/sizes.txt
       - name: The 1.0.0 suites (one CPU)
+        if: matrix.group != 'agents'
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
           B=(); while IFS= read -r b; do B+=(--build "$b"); done <.work/builds
           C=(--cpus 1)
           run() { name=$1; out=$2; shift 2; echo "## $name" | tee -a results/all.txt; "$@" 2>&1 | grep -vE 'round [0-9]+/' | tee -a results/all.txt "results/$out" || echo "$name failed" | tee -a results/all.txt; }
-          run benchmark benchmark.txt python3 bench/benchmark.py --runs 21 --warmup 3 "${C[@]}" "${B[@]}" --baseline 1.0.0 --out results/benchmark.jsonl
-          for i in 1 2 3; do run "long_answer $i" "long_answer-$i.txt" python3 bench/long_answer.py --sizes 20000,60000 "${C[@]}" "${B[@]}"; done
-          run tmux_load tmux_load.txt python3 bench/tmux_load.py --steps md:20000,write:50 "${C[@]}" "${B[@]}"
-          run pauses pauses.txt python3 bench/pauses.py "${C[@]}" "${B[@]}" --out results/pauses.jsonl
-          run idle idle.txt python3 bench/idle.py --seconds 20 --rounds 2 "${B[@]}"
-          run "idle 120 s" idle-120.txt python3 bench/idle.py --seconds 120 --rounds 1 "${B[@]}"
-          run long_transcript long_transcript.txt python3 bench/long_transcript.py --entries 0,2292,4000 --mode fullscreen,regular --rounds 2 "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
-          run "long_transcript keys" long_transcript-keys.txt python3 bench/long_transcript.py --entries 2292 --mode fullscreen,regular --keys "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
-          for i in 1 2; do run "long_session $i" "long_session-$i.txt" python3 bench/long_session.py --prompts 40 --every 20 "${C[@]}" "${B[@]}" --out results/long.jsonl; done
+          case "$GROUP" in
+          startup)
+            run benchmark benchmark.txt python3 bench/benchmark.py --runs 21 --warmup 3 "${C[@]}" "${B[@]}" --baseline 1.0.0 --out results/benchmark.jsonl
+            run idle idle.txt python3 bench/idle.py --seconds 20 --rounds 2 "${B[@]}"
+            run "idle 120 s" idle-120.txt python3 bench/idle.py --seconds 120 --rounds 1 "${B[@]}"
+            ;;
+          streaming)
+            for i in 1 2 3; do run "long_answer $i" "long_answer-$i.txt" python3 bench/long_answer.py --sizes 20000,60000 "${C[@]}" "${B[@]}"; done
+            run tmux_load tmux_load.txt python3 bench/tmux_load.py --steps md:20000,write:50 "${C[@]}" "${B[@]}"
+            run pauses pauses.txt python3 bench/pauses.py "${C[@]}" "${B[@]}" --out results/pauses.jsonl
+            ;;
+          transcript)
+            run long_transcript long_transcript.txt python3 bench/long_transcript.py --entries 0,2292,4000 --mode fullscreen,regular --rounds 2 "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
+            run "long_transcript keys" long_transcript-keys.txt python3 bench/long_transcript.py --entries 2292 --mode fullscreen,regular --keys "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
+            ;;
+          session)
+            for i in 1 2; do run "long_session $i" "long_session-$i.txt" python3 bench/long_session.py --prompts 40 --every 20 "${C[@]}" "${B[@]}" --out results/long.jsonl; done
+            ;;
+          esac
       - name: Agent work (subagents, the first tool calls, search; every CPU)
+        if: matrix.group == 'agents'
         run: |
           B=(); while IFS= read -r b; do B+=(--build "$b"); done <.work/builds
           E=(); while IFS= read -r e; do E+=(--build-extension "$e"); done <.work/exts
@@ -131,12 +149,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: compare-${{ matrix.plat }}
+          name: compare-${{ matrix.plat }}-${{ matrix.group }}
           path: results/
           retention-days: 30
 
   windows:
-    name: Compare on Windows x64
+    name: Compare on Windows x64 (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [startup, streaming, transcript, session]
     runs-on: windows-2025
     timeout-minutes: 300
     env:
@@ -175,6 +197,8 @@ jobs:
           [IO.File]::WriteAllLines("$PWD\results\environment.txt", [string[]]$lines)
           [IO.File]::WriteAllLines("$PWD\.work\builds", [string[]]$builds)
       - name: The 1.0.0 suites
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
           $env:PYTHONUTF8 = '1'
           $ErrorActionPreference = 'Continue'
@@ -187,19 +211,29 @@ jobs:
             [IO.File]::WriteAllLines("$PWD\results\$file", [string[]]@($out))
             $out | Add-Content -Encoding utf8 results\all.txt
           }
-          Run benchmark benchmark.txt (@('bench\benchmark.py', '--runs', '21', '--warmup', '3', '--baseline', '1.0.0', '--out', 'results\benchmark.jsonl') + $B)
-          foreach ($i in 1, 2, 3) { Run "long_answer $i" "long_answer-$i.txt" (@('bench\long_answer.py', '--sizes', '20000,60000') + $B) }
-          Run pauses pauses.txt (@('bench\pauses.py', '--out', 'results\pauses.jsonl') + $B)
-          Run idle idle.txt (@('bench\idle.py', '--seconds', '20', '--rounds', '2') + $B)
-          Run 'idle 120 s' idle-120.txt (@('bench\idle.py', '--seconds', '120', '--rounds', '1') + $B)
-          Run long_transcript long_transcript.txt (@('bench\long_transcript.py', '--entries', '0,2292,4000', '--mode', 'fullscreen,regular', '--rounds', '2', '--json', 'results\long_transcript.jsonl') + $B)
-          Run 'long_transcript keys' long_transcript-keys.txt (@('bench\long_transcript.py', '--entries', '2292', '--mode', 'fullscreen,regular', '--keys', '--json', 'results\long_transcript.jsonl') + $B)
-          foreach ($i in 1, 2) { Run "long_session $i" "long_session-$i.txt" (@('bench\long_session.py', '--prompts', '40', '--every', '20', '--out', 'results\long.jsonl') + $B) }
+          switch ($env:GROUP) {
+            'startup' {
+              Run benchmark benchmark.txt (@('bench\benchmark.py', '--runs', '21', '--warmup', '3', '--baseline', '1.0.0', '--out', 'results\benchmark.jsonl') + $B)
+              Run idle idle.txt (@('bench\idle.py', '--seconds', '20', '--rounds', '2') + $B)
+              Run 'idle 120 s' idle-120.txt (@('bench\idle.py', '--seconds', '120', '--rounds', '1') + $B)
+            }
+            'streaming' {
+              foreach ($i in 1, 2, 3) { Run "long_answer $i" "long_answer-$i.txt" (@('bench\long_answer.py', '--sizes', '20000,60000') + $B) }
+              Run pauses pauses.txt (@('bench\pauses.py', '--out', 'results\pauses.jsonl') + $B)
+            }
+            'transcript' {
+              Run long_transcript long_transcript.txt (@('bench\long_transcript.py', '--entries', '0,2292,4000', '--mode', 'fullscreen,regular', '--rounds', '2', '--json', 'results\long_transcript.jsonl') + $B)
+              Run 'long_transcript keys' long_transcript-keys.txt (@('bench\long_transcript.py', '--entries', '2292', '--mode', 'fullscreen,regular', '--keys', '--json', 'results\long_transcript.jsonl') + $B)
+            }
+            'session' {
+              foreach ($i in 1, 2) { Run "long_session $i" "long_session-$i.txt" (@('bench\long_session.py', '--prompts', '40', '--every', '20', '--out', 'results\long.jsonl') + $B) }
+            }
+          }
           $summary = @('```') + (Get-Content results\environment.txt) + (Get-Content results\all.txt | ForEach-Object -Begin { $m = $false } -Process { if ($_ -match '^## ') { $m = $false }; if ($_ -match '^--- medians') { $m = $true }; if ($m -or $_ -notmatch '^\{') { $_ } }) + @('```')
           $summary | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: compare-win32-x64
+          name: compare-win32-x64-${{ matrix.group }}
           path: results
           retention-days: 30
