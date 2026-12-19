@@ -53,15 +53,16 @@ jobs:
             v=${tag#bolt-v}; d=.work/dl/$v
             gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$d" --pattern "pi-bolt-$PLAT.tar.xz" --pattern "pi-bolt-$PLAT.tar.gz" \
               --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern extensions.txt
-            [ "$(head -n 1 "$d/SHA256SUMS")" = "# pi-bolt $v" ]
+            [ "$(head -n 1 "$d/SHA256SUMS")" = "# pi-bolt $v" ] || { echo "$tag: SHA256SUMS is not $v's: $(head -n 1 "$d/SHA256SUMS")"; exit 1; }
             if [ -f "$d/SHA256SUMS.sig" ]; then
-              openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in "$d/SHA256SUMS" -sigfile "$d/SHA256SUMS.sig" >/dev/null
+              openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in "$d/SHA256SUMS" -sigfile "$d/SHA256SUMS.sig" >/dev/null || { echo "$tag: the signature does not verify"; exit 1; }
               signed="signature verified"
             else
               signed="draft, not signed yet"
             fi
-            (cd "$d" && grep -E " pi-bolt-$PLAT\.tar\.(xz|gz)\$" SHA256SUMS | sha256sum -c - >/dev/null)
-            mkdir -p "out/$v" && tar -C "out/$v" --strip-components=1 -xJf "$d/pi-bolt-$PLAT.tar.xz"
+            (cd "$d" && grep -E " pi-bolt-$PLAT\.tar\.(xz|gz)\$" SHA256SUMS | sha256sum -c -) || { echo "$tag: the archive's sum does not match"; exit 1; }
+            mkdir -p "out/$v" && tar -C "out/$v" --strip-components=1 -xJf "$d/pi-bolt-$PLAT.tar.xz" || { echo "$tag: unpacking failed"; exit 1; }
+            ls -l "out/$v" | head -n 20
             # As its installer starts it: pi-start where that release's install.sh uses it.
             start=out/$v/pi
             if [ -x "out/$v/pi-start" ]; then
@@ -69,9 +70,13 @@ jobs:
             fi
             echo "$v=$PWD/$start" >>.work/builds
             ext=$(awk '$1 == "opensec-pi-subagents" { print $2 }' "$d/extensions.txt")
-            (cd .work/ext && npm pack -s "opensec-pi-subagents@$ext" >/dev/null && mkdir -p "$ext" && tar -xzf "opensec-pi-subagents-$ext.tgz" -C "$ext")
+            [ -n "$ext" ] || { echo "$tag: extensions.txt pins no opensec-pi-subagents"; exit 1; }
+            if [ ! -d ".work/ext/$ext" ]; then
+              (cd .work/ext && npm pack -s "opensec-pi-subagents@$ext" >/dev/null && mkdir -p "$ext" && tar -xzf "opensec-pi-subagents-$ext.tgz" -C "$ext") || { echo "$tag: npm pack opensec-pi-subagents@$ext failed"; exit 1; }
+            fi
+            about=$("$start" --version </dev/null 2>&1 | head -n 1) || true
             echo "$v=$PWD/.work/ext/$ext/package" >>.work/exts
-            echo "$v: $tag pi-bolt-$PLAT.tar.xz ($signed, sum checked), started as $start, opensec-pi-subagents $ext; $("$start" --version </dev/null | head -n 1)" | tee -a results/builds.txt
+            echo "$v: $tag pi-bolt-$PLAT.tar.xz ($signed, sum checked), started as $start, opensec-pi-subagents $ext; $about" | tee -a results/builds.txt
           done
           {
             echo "runner: ${{ matrix.runner }} ($(uname -srm)), $(nproc) CPUs"
@@ -167,7 +172,7 @@ jobs:
         run: |
           $env:PYTHONUTF8 = '1'
           $ErrorActionPreference = 'Continue'
-          $B = @(); foreach ($b in Get-Content .work\builds) { $B += @('--build', $b) }
+          $B = @(); foreach ($line in Get-Content .work\builds) { $B += @('--build', $line) }
           function Run($name, $file, [string[]]$cmd) {
             "## $name" | Add-Content -Encoding utf8 results\all.txt
             $out = & python @cmd 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'round [0-9]+/' }
