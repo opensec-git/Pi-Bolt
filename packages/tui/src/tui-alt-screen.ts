@@ -306,9 +306,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private layingOutWholeDocument = false;
 	/**
 	 * Complete a partially loaded document for export, search or absolute navigation. Return whether the
-	 * layout needs refreshing. Without a paging hook, viewport input also requests the whole document.
+	 * layout needs refreshing. Without a paging hook, viewport input also requests the whole document. A number also
+	 * means it does, and is the rows the completion added above the rows of the last frame: without one, the change in
+	 * the document's height is taken to be that, including rows added below since the last frame.
 	 */
-	beforeDocumentRead: (() => boolean) | undefined;
+	beforeDocumentRead: (() => boolean | number) | undefined;
 	/**
 	 * Materialize the requested range in the primary document. Its first row is measured from the end.
 	 * The range includes the viewport and any active selection. Return undefined when unchanged, or the
@@ -421,21 +423,26 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const oldHeight = this.currentLayout && getScrollViewBox(this.currentLayout, view)?.children[0]?.rect.height;
 		const oldTop = view.scrollTop;
 		const following = view.isFollowingEnd;
-		if (!this.beforeDocumentRead()) return false;
+		const completed = this.beforeDocumentRead();
+		if (completed === false) return false;
 		if (
 			this.beforeViewportScroll &&
 			oldHeight !== undefined &&
 			!this.stopped &&
 			(!following || this.selectionAnchor || this.lastClick)
 		) {
-			// Measure the prefix at the width of the current frame, even if a resize triggered this read.
-			const layout = renderLayoutFrame(
-				this.layoutRoot ?? this.implicitScrollView,
-				this.previousScreenWidth,
-				this.previousScreenHeight,
-				() => this.requestRender(),
-			);
-			const added = (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
+			let added = typeof completed === "number" ? completed : undefined;
+			if (added !== undefined) view.updateLayout(oldHeight + added, view.viewportHeight, () => this.requestRender());
+			else {
+				// Measure the prefix at the width of the current frame, even if a resize triggered this read.
+				const layout = renderLayoutFrame(
+					this.layoutRoot ?? this.implicitScrollView,
+					this.previousScreenWidth,
+					this.previousScreenHeight,
+					() => this.requestRender(),
+				);
+				added = (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
+			}
 			this.shiftSelection(view, added);
 			if (!following) view.scrollTo(oldTop + added, { disableFollow: true });
 		}

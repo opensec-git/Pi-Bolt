@@ -52,6 +52,10 @@ export class TranscriptContainer extends Container {
 	private sampledRows = 0;
 	private sampledHeight = 0;
 	private expandedSinceLayout = false;
+	/** Lines completeNow() built above the rows of the last layout (the prefix), since that layout. */
+	private builtAboveSinceLayout = 0;
+	/** The height this rendered to last, which mouse events are hit-tested against (Container.handleMouse()). */
+	private renderedHeight?: number;
 	private pinned = false;
 	private measuredCount = 0;
 	private measuredRuns = 0;
@@ -251,10 +255,17 @@ export class TranscriptContainer extends Container {
 		if (this.pinned || this.width === undefined || !this.linesNeeded) return undefined;
 		this.following = false;
 		const width = this.width;
+		const previous = this.window;
+		// Check the window against the rows as last rendered first. Rendering the live rows here would move the geometry
+		// mouse events are hit-tested against ahead of the frame on the screen, until the next paint.
+		if (previous && this.renderedHeight === previous.total) {
+			const top = previous.total - rows;
+			if (top >= previous.start && top + viewportHeight <= previous.end) return undefined;
+		}
 		const before = super.renderLiveChildren(width).lines.length;
+		this.renderedHeight = before;
 		const top = before - rows;
 		const bottom = top + viewportHeight;
-		const previous = this.window;
 		if (previous?.total === before && top >= previous.start && bottom <= previous.end) return undefined;
 
 		const margin = Math.max(1, Math.min(this.linesNeeded(), viewportHeight));
@@ -380,6 +391,8 @@ export class TranscriptContainer extends Container {
 		this.pinned = true;
 		if (this.isHoldingBack) {
 			const rows = this.prefix.map((row) => this.materialize(row));
+			const width = this.width;
+			if (width !== undefined) for (const row of rows) this.builtAboveSinceLayout += renderEntry(row, width);
 			for (const child of this.childView) {
 				if (child instanceof MeasuredRows) {
 					for (const row of child.rows) rows.push(this.materialize(row.create));
@@ -395,6 +408,14 @@ export class TranscriptContainer extends Container {
 		return this.expandedSinceLayout;
 	}
 
+	/**
+	 * completeNow() for the fullscreen renderer (beforeDocumentRead): false when the last layout is still current, else the
+	 * lines built above that layout's rows. Rows added below them since (a new message) are not counted.
+	 */
+	completeForRead(): number | false {
+		return this.completeNow() ? this.builtAboveSinceLayout : false;
+	}
+
 	protected override onChildMouseHandled(child: Component): void {
 		// E.g. a click expanded one historical tool independently of the global expansion setting.
 		this.factories.delete(child);
@@ -408,6 +429,7 @@ export class TranscriptContainer extends Container {
 		}
 		this.width = width;
 		this.expandedSinceLayout = false;
+		this.builtAboveSinceLayout = 0;
 		if (!this.linesNeeded) {
 			if (this.isHoldingBack) this.completeNow();
 			this.expandedSinceLayout = false;
@@ -433,12 +455,13 @@ export class TranscriptContainer extends Container {
 			}
 			if (height < needed) this.prepend(width, needed - height);
 		}
-		const live = super.renderLiveChildren(width);
+		let live = super.renderLiveChildren(width);
 		// A setting, terminal height, or shrinking live message may expose older entries without a scroll event.
 		if (this.following && this.prefix.length && live.lines.length < needed) {
 			this.prepend(width, needed - live.lines.length);
-			return super.renderLiveChildren(width);
+			live = super.renderLiveChildren(width);
 		}
+		this.renderedHeight = live.lines.length;
 		return live;
 	}
 

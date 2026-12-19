@@ -1232,7 +1232,7 @@ export class InteractiveMode {
 			this.chatContainer.renderEndFirst(() => this.transcriptLinesShown());
 			tui.beforeViewportScroll = (rows, height) => this.chatContainer.ensureRowsFromEnd(rows, height);
 			tui.onViewportFollowEnd = () => this.chatContainer.followEnd();
-			tui.beforeDocumentRead = () => this.chatContainer.completeNow();
+			tui.beforeDocumentRead = () => this.chatContainer.completeForRead();
 		} else {
 			this.chatContainer.renderWholeDocument();
 		}
