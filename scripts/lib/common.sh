@@ -65,6 +65,22 @@ runtime_is_older() {
 	[ -f "$stamp" ] && [ "$(cat "$stamp")" != "$("$PIBOLT_ROOT/scripts/runtime-stamp.sh" ${PIBOLT_LIBC:+"$PIBOLT_LIBC"})" ]
 }
 
+# release_tag VERSION: the release tag of an X.Y.Z version, pi-bolt-vX.Y.Z from 1.5.1 on and bolt-vX.Y.Z before (as the
+# installers, npm/install.cjs and packages/coding-agent/src/pi-bolt.ts name them).
+release_tag() {
+	if [ "$(printf '%s\n1.5.1\n' "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ]; then
+		printf 'pi-bolt-v%s\n' "$1"
+	else
+		printf 'bolt-v%s\n' "$1"
+	fi
+}
+
+# tag_version TAG: the version of a release tag of either name (pi-bolt-v1.5.1: 1.5.1, bolt-v1.5.0: 1.5.0); nothing for any
+# other text.
+tag_version() {
+	printf '%s\n' "$1" | sed -n -E '1s/^(pi-)?bolt-v([0-9]+\.[0-9]+\.[0-9]+)$/\2/p'
+}
+
 # sha256 [ARGS]: sha256sum, or shasum -a 256 where there is none (older macOS). Same output.
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 

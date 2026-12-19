@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { updateFormula } from "./update-homebrew-formula.mjs";
+import { releaseTag, updateFormula } from "./update-homebrew-formula.mjs";
 
 const script = fileURLToPath(new URL("./update-homebrew-formula.mjs", import.meta.url));
 const base = "https://github.com/opensec-git/Pi-Bolt/releases/download";
@@ -63,6 +63,21 @@ test("points every url at the release and takes each archive's checksum", () => 
 	);
 	// The same release again changes nothing.
 	assert.equal(updateFormula(updated, sums, "1.0.1"), updated);
+});
+
+test("names a release by its tag: bolt-vX.Y.Z up to 1.5.0, pi-bolt-vX.Y.Z from 1.5.1", () => {
+	assert.equal(releaseTag("1.4.10"), "bolt-v1.4.10");
+	assert.equal(releaseTag("1.5.0"), "bolt-v1.5.0");
+	assert.equal(releaseTag("1.5.1"), "pi-bolt-v1.5.1");
+	assert.equal(releaseTag("1.10.0"), "pi-bolt-v1.10.0");
+	assert.equal(releaseTag("2.0.0"), "pi-bolt-v2.0.0");
+	const sums151 = sums.replace("# pi-bolt 1.0.1", "# pi-bolt 1.5.1");
+	const updated = updateFormula(formula, sums151, "1.5.1");
+	assert.equal(updated.match(/\/pi-bolt-v1\.5\.1\//g)?.length, 3);
+	assert.doesNotMatch(updated, /\/bolt-v/);
+	// A formula already on a pi-bolt-vX.Y.Z release moves on as well.
+	const sums152 = sums.replace("# pi-bolt 1.0.1", "# pi-bolt 1.5.2");
+	assert.equal(updateFormula(updated, sums152, "1.5.2"), updated.replaceAll("pi-bolt-v1.5.1/", "pi-bolt-v1.5.2/").replace('version "1.5.1"', 'version "1.5.2"'));
 });
 
 test("reads checksum lines in binary mode too", () => {

@@ -18,7 +18,7 @@ name: publish
 # npm job is skipped and the packages are published from the maintainer's machine.
 #
 # Run it from pi-bolt with the tag (the workflow and its checks are pi-bolt's, the files published are the tag's):
-#   gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z
+#   gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z
 # A release is staged first with -f prerelease=true: a GitHub pre-release, which only the beta channel takes
 # (`pi-bolt update --channel beta`), with its builds on npm but not the pi-bolt package, and the site left as it is. Run it again
 # for the same tag without it to make the release the latest.
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The signed draft to publish (bolt-vX.Y.Z)"
+        description: "The signed draft to publish (pi-bolt-vX.Y.Z; bolt-vX.Y.Z up to 1.5.0)"
         required: true
       prerelease:
         description: "Stage it as a pre-release (the beta channel) instead of making it the latest"
@@ -59,7 +59,7 @@ jobs:
       - name: The run
         run: |
           [ "$GITHUB_REF" = refs/heads/pi-bolt ] || { echo "run this workflow from pi-bolt"; exit 1; }
-          printf '%s' "$TAG" | grep -Eq '^bolt-v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
+          printf '%s' "$TAG" | grep -Eq '^(pi-)?bolt-v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a release tag: $TAG"; exit 1; }
       # pi-bolt as this run was started from it (github.sha), with its history and tags: the checks and the key are its own.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,13 +71,20 @@ jobs:
           git merge-base --is-ancestor "refs/tags/$TAG^{commit}" "$GITHUB_SHA" ||
             { echo "::error::$TAG is not a commit on pi-bolt ($GITHUB_SHA): only what reached pi-bolt is signed and published"; exit 1; }
       - id: version
-        run: echo "version=${TAG#bolt-v}" >> "$GITHUB_OUTPUT"
+        run: |
+          version=${TAG#pi-bolt-v}
+          version=${version#bolt-v}
+          # (A version's own tag only: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.)
+          tag="pi-bolt-v$version"
+          [ "$(printf '%s\n1.5.1\n' "$version" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ] || tag="bolt-v$version"
+          [ "$tag" = "$TAG" ] || { echo "$version's release tag is $tag, not $TAG"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Download the draft
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release
         env:
           GH_TOKEN: ${{ github.token }}
       - name: The files (before anything is signed; no key here)
-        run: scripts/check-release-files.sh release "${TAG#bolt-v}"
+        run: scripts/check-release-files.sh release "${{ steps.version.outputs.version }}"
       - name: Sign
         working-directory: release
         run: |
@@ -101,7 +108,7 @@ jobs:
           openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in release/SHA256SUMS -sigfile release/SHA256SUMS.sig
           printf 'pi-bolt namespaces="pi-bolt-release" %s\n' "$(node scripts/lib/sshsig.mjs pubkey keys/release.pub)" > "$RUNNER_TEMP/allowed_signers"
           ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_signers" -I pi-bolt -n pi-bolt-release -s release/SHA256SUMS.sshsig < release/SHA256SUMS
-          scripts/check-release-files.sh release "${TAG#bolt-v}"
+          scripts/check-release-files.sh release "${{ steps.version.outputs.version }}"
 
   release:
     name: GitHub release and site

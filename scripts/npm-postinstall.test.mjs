@@ -151,7 +151,10 @@ function makeRelease({ signer, sumsVersion = VERSION, zips = { x64: buildZip() }
 	return files;
 }
 
-const GITHUB = `https://github.com/opensec-git/Pi-Bolt/releases/download/bolt-v${VERSION}`;
+// The release's tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.
+const [major, minor, patch] = VERSION.split(".").map(Number);
+const TAG = `${(major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch >= 1) ? "pi-bolt-v" : "bolt-v"}${VERSION}`;
+const GITHUB = `https://github.com/opensec-git/Pi-Bolt/releases/download/${TAG}`;
 const REGISTRY = "https://registry.npmjs.org";
 const npmUrl = (variant = "x64") => `${REGISTRY}/@kushalkhemka/pi-bolt-win32-${variant}/-/pi-bolt-win32-${variant}-${VERSION}.tgz`;
 

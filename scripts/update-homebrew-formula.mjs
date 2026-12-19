@@ -3,16 +3,23 @@
 //
 //   node scripts/update-homebrew-formula.mjs <Formula/pi-bolt.rb> <SHA256SUMS> <version>
 //
-// Each `url` names a release archive (.../releases/download/bolt-vX.Y.Z/<archive>); the `sha256` after it takes that
-// archive's checksum. An archive the SHA256SUMS does not list, or a SHA256SUMS of another release, is an error and the formula
-// is left as it was.
+// Each `url` names a release archive (.../releases/download/<tag>/<archive>, the tag pi-bolt-vX.Y.Z from 1.5.1 on and
+// bolt-vX.Y.Z before); the `sha256` after it takes that archive's checksum. An archive the SHA256SUMS does not list, or a
+// SHA256SUMS of another release, is an error and the formula is left as it was.
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const RELEASE_URL = /^(\s*url\s+")(https:\/\/github\.com\/opensec-git\/Pi-Bolt\/releases\/download\/)bolt-v[^/"]+\/([^/"]+)(".*)$/;
+const RELEASE_URL = /^(\s*url\s+")(https:\/\/github\.com\/opensec-git\/Pi-Bolt\/releases\/download\/)(?:pi-)?bolt-v[^/"]+\/([^/"]+)(".*)$/;
 const SHA256 = /^(\s*sha256\s+")[0-9a-f]*(".*)$/;
 const VERSION = /^(\s*version\s+")[^"]*(".*)$/;
+
+/** The release tag of `version` (X.Y.Z), as the installers and npm/install.cjs name it: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before. */
+export function releaseTag(version) {
+	const [major, minor, patch] = version.split(".").map((part) => Number.parseInt(part, 10));
+	const renamed = major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch >= 1;
+	return `${renamed ? "pi-bolt-v" : "bolt-v"}${version}`;
+}
 
 /** The checksums of SHA256SUMS by archive name, and the release it says it is (its first line, `# pi-bolt X.Y.Z`). */
 export function parseSums(text) {
@@ -43,7 +50,7 @@ export function updateFormula(text, sumsText, version) {
 			if (pending) throw new Error(`no sha256 after the url of ${pending}`);
 			const [, before, base, archive, after] = url;
 			if (!sums.has(archive)) throw new Error(`the release's SHA256SUMS does not list ${archive}`);
-			lines[index] = `${before}${base}bolt-v${version}/${archive}${after}`;
+			lines[index] = `${before}${base}${releaseTag(version)}/${archive}${after}`;
 			pending = archive;
 			urls++;
 			continue;

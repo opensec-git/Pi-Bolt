@@ -119,7 +119,7 @@ scoop install opensec-git/pi-bolt</pre>
   <div data-tab="mise" data-title="mise">
 <pre data-label="~/.config/mise/config.toml">[tools."github:opensec-git/Pi-Bolt"]
 version = "latest"
-version_prefix = "bolt-v"
+version_prefix = "pi-bolt-v"
 asset_pattern = 'pi-bolt-{{ os(macos="darwin", windows="win32") }}-{{ arch() }}.tar.gz'
 platforms.windows-x64 = { asset_pattern = "pi-bolt-win32-x64.zip" }
 platforms.macos-arm64 = { rename_exe = { pi = "pi-bolt" }, filter_bins = "pi-bolt" }
@@ -287,7 +287,7 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
   <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
   <tbody>
     <tr><td><code>PIBOLT_VARIANT</code></td><td>The build to install (see <a href="#builds">Builds</a>).</td></tr>
-    <tr><td><code>PIBOLT_VERSION</code></td><td>A release tag such as <code>bolt-v1.0.0</code>. Default: the latest release.</td></tr>
+    <tr><td><code>PIBOLT_VERSION</code></td><td>A release tag such as <code>pi-bolt-v1.5.1</code> (<code>bolt-vX.Y.Z</code> up to 1.5.0). Default: the latest release.</td></tr>
     <tr><td><code>PIBOLT_CHANNEL</code></td><td><code>stable</code> (the latest release; the default) or <code>beta</code> (the newest release, pre-releases included), for this installation and its updates.</td></tr>
     <tr><td><code>PIBOLT_INSTALL</code></td><td>Where to install. Default: <code>~/.pi-bolt</code> (Windows: <code>%USERPROFILE%\.pi-bolt</code>).</td></tr>
     <tr><td><code>PIBOLT_BIN_DIR</code></td><td>macOS and Linux: where to link <code>pi-bolt</code>. Default: <code>~/.local/bin</code>.</td></tr>
