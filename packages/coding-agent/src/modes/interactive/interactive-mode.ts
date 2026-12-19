@@ -5023,9 +5023,15 @@ export class InteractiveMode {
 						let resolved: ToolRenderers | undefined;
 						let ownRenderers = true;
 						if (hasResolvers) {
-							const own = this.ownToolRenderers(content.name);
-							resolved = this.getRegisteredToolDefinition(content.name, () => own);
-							ownRenderers = resolved === own;
+							// (Pi's own renderers as the resolvers reach them: a resolver may register the tool first.)
+							let own: ToolRenderers | undefined;
+							let reached = false;
+							resolved = this.getRegisteredToolDefinition(content.name, () => {
+								reached = true;
+								own = this.ownToolRenderers(content.name);
+								return own;
+							});
+							ownRenderers = reached && resolved === own;
 						}
 						const compactable = ownRenderers && rowsCompactable(content.name);
 						const cwd = this.sessionManager.getCwd();
