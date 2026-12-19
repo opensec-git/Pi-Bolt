@@ -23100,3 +23100,114 @@ index 80cf50a7..5c25fc71 100644
 -- 
 2.54.0 (Apple Git-157)
 
+From 11260340d1c7b45a7c4f07e3500566e1bfb9d9da Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:36:28 +0530
+Subject: [PATCH] spawn (macOS): process.umask() and the start of a ready
+ pi-spawn take one lock
+
+Reading the umask sets it to 0 for a moment; a pi-spawn started ahead then would pass that umask to its program. process.umask() now reads and sets it under the lock a pi-spawn is started with, and a change and its generation move together.
+---
+ src/jsc/bindings/BunProcess.cpp | 13 +++++++++---
+ src/spawn_sys/ready_spawn.rs    | 35 ++++++++++++++++++++++++++++++---
+ 2 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/src/jsc/bindings/BunProcess.cpp b/src/jsc/bindings/BunProcess.cpp
+index 88c49487..50f11b3f 100644
+--- a/src/jsc/bindings/BunProcess.cpp
++++ b/src/jsc/bindings/BunProcess.cpp
+@@ -818,15 +818,21 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(Process_functionDlopen, __attribute__((
+ }
+ 
+ #if OS(DARWIN)
+-extern "C" void Bun__spawnUmaskChanged();
++// (spawn_sys/ready_spawn.rs: under the lock pi-spawns are started with, so none starts while the umask is 0 for a moment.)
++extern "C" uint32_t Bun__spawnUmaskGet();
++extern "C" uint32_t Bun__spawnUmaskSet(uint32_t);
+ #endif
+ 
+ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject, CallFrame* callFrame))
+ {
+     if (callFrame->argumentCount() == 0 || callFrame->argument(0).isUndefined()) {
++#if OS(DARWIN)
++        return JSValue::encode(jsNumber(Bun__spawnUmaskGet()));
++#else
+         mode_t currentMask = umask(0);
+         umask(currentMask);
+         return JSValue::encode(jsNumber(currentMask));
++#endif
+     }
+ 
+     auto& vm = JSC::getVM(globalObject);
+@@ -849,9 +855,10 @@ JSC_DEFINE_HOST_FUNCTION(Process_functionUmask, (JSGlobalObject * globalObject,
+ 
+ #if OS(DARWIN)
+     // pi-spawns started ahead of a program (spawn_sys/ready_spawn.rs) have the umask they were started with.
+-    Bun__spawnUmaskChanged();
+-#endif
++    return JSC::JSValue::encode(JSC::jsNumber(Bun__spawnUmaskSet(newUmask)));
++#else
+     return JSC::JSValue::encode(JSC::jsNumber(umask(newUmask)));
++#endif
+ }
+ 
+ extern "C" uint64_t Bun__readOriginTimer(void*);
+diff --git a/src/spawn_sys/ready_spawn.rs b/src/spawn_sys/ready_spawn.rs
+index 9378a079..de6503db 100644
+--- a/src/spawn_sys/ready_spawn.rs
++++ b/src/spawn_sys/ready_spawn.rs
+@@ -52,10 +52,35 @@ struct Params {
+ 
+ /// Bumped by `process.umask(mask)`: a pi-spawn started before has the old umask, which is what its program would get.
+ static UMASK_GENERATION: AtomicU32 = AtomicU32::new(0);
++/// Held while the process umask is read or changed (`process.umask()`), and while a pi-spawn is started: reading it sets
++/// it to 0 for a moment, and a pi-spawn started then would give its program umask 0. It also keeps a change and its
++/// generation together, so a pi-spawn never has one umask and the other's generation.
++static UMASK_LOCK: Mutex<()> = Mutex::new(());
+ 
++fn umask_lock() -> std::sync::MutexGuard<'static, ()> {
++    UMASK_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
++
++/// `process.umask()`: the umask, read without a pi-spawn starting while it is 0.
++#[unsafe(no_mangle)]
++pub(super) extern "C" fn Bun__spawnUmaskGet() -> u32 {
++    let _held = umask_lock();
++    // SAFETY: umask only sets the process's file creation mask; the lock keeps pi-spawn starts out of the moment it is 0.
++    unsafe {
++        let mask = system::umask(0);
++        system::umask(mask);
++        u32::from(mask)
++    }
++}
++
++/// `process.umask(mask)`: sets it and returns the one before; pi-spawns started before have the old one and are not used.
+ #[unsafe(no_mangle)]
+-pub(super) extern "C" fn Bun__spawnUmaskChanged() {
++pub(super) extern "C" fn Bun__spawnUmaskSet(mask: u32) -> u32 {
++    let _held = umask_lock();
++    // SAFETY: as above.
++    let old = unsafe { system::umask(mask as system::mode_t) };
+     UMASK_GENERATION.fetch_add(1, Ordering::Relaxed);
++    u32::from(old)
+ }
+ 
+ struct Ready {
+@@ -233,8 +258,12 @@ fn keep_ready() {
+             pool.starting += 1;
+             (pool.helper, pool.proxy)
+         };
+-        let generation = UMASK_GENERATION.load(Ordering::Relaxed);
+-        let started = start_ready(helper, proxy);
++        // (The pi-spawn takes the umask in effect as it starts: not one `process.umask()` set to 0 for a moment, and with
++        // the generation of that umask.)
++        let (generation, started) = {
++            let _held = umask_lock();
++            (UMASK_GENERATION.load(Ordering::Relaxed), start_ready(helper, proxy))
++        };
+         let mut pool = lock();
+         pool.starting -= 1;
+         match started {
+-- 
+2.54.0 (Apple Git-157)
+
