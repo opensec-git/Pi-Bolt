@@ -88,6 +88,7 @@ files = [
     os.path.join(root, "scripts", "build-runtime.ps1"),
     *sorted(glob.glob(os.path.join(root, "scripts", "toolchain", "*.sh"))),
     *sorted(glob.glob(os.path.join(root, "profiles", "runtime-*.hints"))),
+    *sorted(glob.glob(os.path.join(root, "profiles", "runtime-*.profdata.xz"))),
 ]
 for path in files:
     with open(path, "rb") as f:
