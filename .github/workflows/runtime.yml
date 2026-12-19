@@ -11,9 +11,9 @@ name: runtime
 #
 #   gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z [-f ref=<the commit the release is tagged on>]
 #
-# The Linux and macOS runtimes are optimized by the platform's recorded profile (profiles/runtime-<platform>.profdata.xz;
-# linux-x64-musl: Linux x86-64's), which scripts/build-runtime.sh and scripts/build-runtime-musl.sh use when there is one;
-# Bun's build takes no profile on Windows. The profiles are recorded by scripts/train-runtime-pgo.sh, on a machine or with the
+# Each runtime is optimized by the platform's recorded profile (profiles/runtime-<platform>.profdata.xz; linux-x64-musl:
+# Linux x86-64's), which scripts/build-runtime.sh, scripts/build-runtime-musl.sh and scripts\build-runtime.ps1 use when there
+# is one. The profiles are recorded by scripts/train-runtime-pgo.sh, on a machine or with the
 # runtime-profile workflow, and committed (docs/BUILDING.md, "The runtime's profile").
 #
 # The runners are smaller than BUILDING.md asks for (4 cores and 16 GB; 3 cores and 7 GB on macOS): the build runs with swap
