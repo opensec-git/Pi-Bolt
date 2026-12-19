@@ -8,5 +8,9 @@ export const Counter = remote("counter.board", {
 	hostAddress: serverHost,
 	state: { count: int(), present: arr(str()) },
 	events: { waved: obj({ from: str() }) },
-	methods: { add: method(obj({ by: int({ minimum: -100, maximum: 100 }) })), wave: method() },
+	methods: {
+		add: method(obj({ by: int({ minimum: -100, maximum: 100 }) })),
+		wave: method(),
+		preview: method(obj({ url: str() })),
+	},
 });
