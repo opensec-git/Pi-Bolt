@@ -9,7 +9,7 @@
 # falls back to GitHub; the checksums always come from the GitHub release, so a download from npm is checked against them.
 #
 # Environment:
-#   PIBOLT_VERSION   a release tag such as bolt-v0.2.0 (default: the latest release)
+#   PIBOLT_VERSION   a release tag such as pi-bolt-v1.5.1, or bolt-v1.5.0 up to 1.5.0 (default: the latest release)
 #   PIBOLT_CHANNEL   stable (the latest release; the default) or beta (the newest release, pre-releases included), for this
 #                    installation and its updates (`pi-bolt update --channel` changes it)
 #   PIBOLT_VARIANT   on Linux x86-64, x64, x64-baseline or x64-jit (default: x64 on CPUs with AVX2, x64-baseline otherwise);
@@ -76,8 +76,10 @@ main() {
 	[ "$LAUNCHER" != 1 ] || unset PIBOLT_UNVERIFIED
 	case "$VERSION" in
 	latest) ;;
-	bolt-v[0-9]*.[0-9]*.[0-9]*) case "${VERSION#bolt-v}" in *[!0-9.]*) fail "PIBOLT_VERSION must be a release tag such as bolt-v1.0.3" ;; esac ;;
-	*) fail "PIBOLT_VERSION must be a release tag such as bolt-v1.0.3" ;;
+	pi-bolt-v[0-9]*.[0-9]*.[0-9]* | bolt-v[0-9]*.[0-9]*.[0-9]*)
+		case "$(tag_version "$VERSION")" in *[!0-9.]*) fail "PIBOLT_VERSION must be a release tag such as pi-bolt-v1.5.1" ;; esac
+		;;
+	*) fail "PIBOLT_VERSION must be a release tag such as pi-bolt-v1.5.1" ;;
 	esac
 	case "${PIBOLT_CHANNEL:-}" in
 	"" | stable) ;;
@@ -85,7 +87,7 @@ main() {
 		# (The newest release is looked up once, and everything is downloaded from that tag.)
 		if [ "$VERSION" = latest ] && [ -z "${PIBOLT_DOWNLOAD_BASE:-}" ]; then
 			tag=$(newest_release) && [ -n "$tag" ] || fail "could not find the newest release ($API/releases): try again, or set PIBOLT_VERSION"
-			VERSION="bolt-v$tag"
+			VERSION=$(release_tag "$tag")
 		fi
 		;;
 	*) fail "PIBOLT_CHANNEL must be stable or beta" ;;
@@ -117,7 +119,7 @@ main() {
 	if [ -n "${PIBOLT_DOWNLOAD_BASE:-}" ]; then
 		case "$SHOWN_VERSION" in
 		[0-9]*.[0-9]*.[0-9]*) ;;
-		*) fail "which release is the latest could not be found out ($REPO/releases/latest), and a mirror (PIBOLT_DOWNLOAD_BASE) is taken for the release asked for only: set PIBOLT_VERSION to the release it serves, such as bolt-v1.0.3" ;;
+		*) fail "which release is the latest could not be found out ($REPO/releases/latest), and a mirror (PIBOLT_DOWNLOAD_BASE) is taken for the release asked for only: set PIBOLT_VERSION to the release it serves, such as pi-bolt-v1.5.1" ;;
 		esac
 	fi
 
@@ -152,7 +154,8 @@ main() {
 	if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then
 		case "$VARIANT" in *-jit) installed_command="$INSTALL/pi-bolt-jit" ;; *) installed_command="$build_command" ;; esac
 	fi
-	if [ "$VERSION" = latest ]; then BASE="$REPO/releases/latest/download"; else BASE="$REPO/releases/download/$VERSION"; fi
+	# (A release asked for by either name is downloaded from its tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.)
+	if [ "$VERSION" = latest ]; then BASE="$REPO/releases/latest/download"; else BASE="$REPO/releases/download/$(release_tag "$(tag_version "$VERSION")")"; fi
 	BASE="${PIBOLT_DOWNLOAD_BASE:-$BASE}"
 
 	if [ "$LAUNCHER" = 1 ]; then
@@ -176,7 +179,8 @@ main() {
 
 	install_release
 	# PATH must keep working if compile or rollback swaps in a package without pi-start.
-	if [ "$PLATFORM-$VARIANT" = linux-x64 ] && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
+	# (Not in Termux: pi-start is a static glibc program, and Android refuses a system call glibc makes as it starts.)
+	if { [ "$PLATFORM-$VARIANT" = linux-x64 ] || [ "$PLATFORM-$VARIANT" = linux-arm64 ]; } && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
 		write_linux_start_command
 		build_command="$INSTALL/$NAME.start"
 		if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then installed_command="$build_command"; fi
@@ -209,7 +213,14 @@ main() {
 	if [ "$ACTION" = reinstall ] && [ -n "${installed:-}" ] && [ "${installed:-}" != "$SHOWN_VERSION" ]; then word=updated
 	elif [ "$ACTION" = reinstall ]; then word=reinstalled
 	else word=installed; fi
-	printf '\nPi-Bolt %s was %s successfully %s(Pi %s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$("$INSTALL/$NAME/pi" --version)" "$reset"
+	# "Pi-Bolt 1.5.0, Pi 1.10.0, darwin-arm64, JIT off" -> "Pi 1.10.0, darwin-arm64, JIT off" (a release before 1.5.0 prints the
+	# Pi version first: "1.10.0 (Pi-Bolt 1.4.9, darwin-arm64, JIT off)").
+	about=$("$INSTALL/$NAME/pi" --version 2>/dev/null || true)
+	case "$about" in
+	"Pi-Bolt "*", Pi "*) about=${about#*, } ;;
+	*) about="Pi $about" ;;
+	esac
+	printf '\nPi-Bolt %s was %s successfully %s(%s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$about" "$reset"
 	compiled_extensions_note "$COMPILED_BEFORE"
 	offer_extensions
 	offer_paseo
@@ -384,18 +395,35 @@ finish_progress() { printf '\r%s[K' "$ESC"; [ -t 1 ] && printf '%s[?25h' "$ESC";
 # shellcheck disable=SC2088 # a literal ~ for display
 tilde() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
 
-# The release tag the latest download points to, as a version: bolt-v0.2.0 -> 0.2.0.
-resolve_version() {
-	if [ "$VERSION" != latest ]; then printf '%s' "${VERSION#bolt-v}"; return; fi
-	command -v curl >/dev/null 2>&1 || return 0
-	net_curl -fsSIL -o /dev/null -w '%{url_effective}' "$REPO/releases/latest" | sed -n 's#.*/tag/bolt-v##p'
+# A release tag's version: pi-bolt-v1.5.1 -> 1.5.1, bolt-v1.5.0 -> 1.5.0.
+tag_version() {
+	set -- "${1#pi-}"
+	printf '%s' "${1#bolt-v}"
 }
 
-# The newest release, pre-releases included (the beta channel), as a version: the highest bolt-vX.Y.Z tag GitHub lists (it
-# lists no drafts to anyone without write access).
+# A version's release tag: pi-bolt-vX.Y.Z from 1.5.1 on, bolt-vX.Y.Z before.
+release_tag() {
+	if [ "$(printf '%s\n1.5.1\n' "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.1 ]; then
+		printf 'pi-bolt-v%s' "$1"
+	else
+		printf 'bolt-v%s' "$1"
+	fi
+}
+
+# The release tag the latest download points to, as a version: pi-bolt-v1.5.1 -> 1.5.1.
+resolve_version() {
+	if [ "$VERSION" != latest ]; then tag_version "$VERSION"; return; fi
+	command -v curl >/dev/null 2>&1 || return 0
+	net_curl -fsSIL -o /dev/null -w '%{url_effective}' "$REPO/releases/latest" |
+		sed -n -e 's#.*/tag/pi-bolt-v##p' -e 's#.*/tag/bolt-v##p'
+}
+
+# The newest release, pre-releases included (the beta channel), as a version: the highest pi-bolt-vX.Y.Z or bolt-vX.Y.Z tag
+# GitHub lists (it lists no drafts to anyone without write access).
 newest_release() {
 	net_curl -fsSL -H 'Accept: application/vnd.github+json' "$API/releases?per_page=30" |
-		sed -n 's/^ *"tag_name": *"bolt-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' |
+		sed -n -e 's/^ *"tag_name": *"pi-bolt-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
+			-e 's/^ *"tag_name": *"bolt-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' |
 		sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
 }
 
@@ -760,7 +788,7 @@ fail_unverified() {
 	if [ "$LAUNCHER" = 1 ]; then
 		fail "$1 Nothing was installed. Install Pi-Bolt with its installer instead (curl -fsSL https://pi-bolt.opensec.in/install.sh | sh), which says how to go on."
 	fi
-	case "$SHOWN_VERSION" in [0-9]*.[0-9]*.[0-9]*) page="$REPO/releases/tag/bolt-v$SHOWN_VERSION" ;; *) page="$REPO/releases/latest" ;; esac
+	case "$SHOWN_VERSION" in [0-9]*.[0-9]*.[0-9]*) page="$REPO/releases/tag/$(release_tag "$SHOWN_VERSION")" ;; *) page="$REPO/releases/latest" ;; esac
 	stale=""
 	if [ -n "${PIBOLT_UNVERIFIED:-}" ]; then stale=" (PIBOLT_UNVERIFIED is set, but not to this download's SHA-256: it applies to one download only)"; fi
 	fail "$1 Nothing was installed$stale. To install this download without the check, compare the SHA-256 of its SHA256SUMS, $SUMS_SHA256, with the one GitHub shows for SHA256SUMS on $page from a device you trust, and run the installer again with PIBOLT_UNVERIFIED=$SUMS_SHA256."
@@ -1506,6 +1534,8 @@ write_termux_launcher() {
 # Pi-Bolt in Termux, written by its installer (install.sh).
 if [ -n "\${LD_PRELOAD+x}" ]; then export PIBOLT_TERMUX_LD_PRELOAD="\$LD_PRELOAD"; unset LD_PRELOAD; fi
 if [ -z "\${TZ:-}" ]; then TZ=\$(getprop persist.sys.timezone 2>/dev/null) || TZ=""; if [ -n "\$TZ" ]; then export TZ; else unset TZ; fi; fi
+# HTTP keep-alive for multi-turn and multi-subagent sessions, as pi-start sets it elsewhere on Linux (what the user set is kept).
+export BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT="\${BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT:-60}" BUN_CONFIG_MAX_HTTP_REQUESTS="\${BUN_CONFIG_MAX_HTTP_REQUESTS:-512}"
 exec '$dir/pi' "\$@"
 EOF
 	chmod 755 "$1"
