@@ -106,8 +106,10 @@ each as it is, and that `extensions.txt` pins at least one extension and has no 
 ## When the engine changed
 
 `release` uses the previous release's runtimes when the engine is the same: `RUNTIME_STAMP` is the hash of the engine entries of
-`sources.json`, the patches, the runtime build scripts and the linker-order hints they link with (`profiles/runtime-*.hints`)
-(`scripts/runtime-stamp.sh`). `ci` says when it differs. The previous release's stamp counts only as its signed `SHA256SUMS`
+`sources.json`, the patches, the runtime build scripts, the linker-order hints they link with (`profiles/runtime-*.hints`) and
+the runtime's recorded profile (`profiles/runtime-linux-x64.profdata.xz`) (`scripts/runtime-stamp.sh`). After a change to the
+patches or `sources.json`, the profile is recorded again (`scripts/train-runtime-pgo.sh`, [BUILDING.md](BUILDING.md#the-runtimes-profile-linux))
+and committed before the runtimes are built: code that changed since it was recorded is built without one. `ci` says when it differs. The previous release's stamp counts only as its signed `SHA256SUMS`
 gives it, for that release's version (releases before 0.8.0 did not sign it, so their runtimes are not reused). Runtimes
 uploaded to the draft are hashed by `release`'s first job and checked again by each build job before it uses one.
 

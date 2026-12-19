@@ -22,6 +22,7 @@ packages/agent/docs/**/*.diff -whitespace
 *.pdf binary
 *.zip binary
 *.gz binary
+*.xz binary
 *.woff binary
 *.woff2 binary
 
