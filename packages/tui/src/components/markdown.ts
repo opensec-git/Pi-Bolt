@@ -1043,20 +1043,33 @@ function lexAddedToBlock(
  */
 function extendOpenFence(block: Tokens.Code, added: string): Tokens.Code | undefined {
 	const raw = block.raw;
-	const marker = raw[0];
+	// (What a fence extended before is known from its first line and its last piece: the text, which grows with every
+	// delta, is not read again. Reading a character of it, or slicing it, copies all of it once per frame.)
+	const known = openFences.get(block);
+	const marker = known?.marker ?? raw[0];
 	if ((marker !== "`" && marker !== "~") || added.includes("\r")) return undefined;
 	if (added.includes(marker) && (marker === "`" ? /(?:^|\n) {0,3}`/ : /(?:^|\n) {0,3}~/).test(added)) return undefined;
-	const newline = raw.indexOf("\n");
+	const newline = known?.newline ?? raw.indexOf("\n");
 	if (newline === -1) return undefined;
 	const bodyLength = raw.length - newline - 1;
-	const trailingNewline = bodyLength > 0 && raw.endsWith("\n");
+	const trailingNewline = bodyLength > 0 && (known?.trailingNewline ?? raw.endsWith("\n"));
 	if (block.text.length !== bodyLength - Number(trailingNewline)) return undefined;
 
 	// A delta may be a slice of the whole response. Keep only its bytes in the growing token.
 	const suffix = ownString(added);
-	const text = block.text + (trailingNewline ? "\n" : "") + suffix;
-	return { ...block, raw: raw + suffix, text: suffix.endsWith("\n") ? text.slice(0, -1) : text };
+	// (The newline the text leaves out is the suffix's last character when it ends with one.)
+	const ends = suffix.endsWith("\n");
+	const extended: Tokens.Code = {
+		...block,
+		raw: raw + suffix,
+		text: block.text + (trailingNewline ? "\n" : "") + (ends ? suffix.slice(0, -1) : suffix),
+	};
+	openFences.set(extended, { marker, newline, trailingNewline: suffix === "" ? trailingNewline : ends });
+	return extended;
 }
+
+/** An open fence extendOpenFence() made: its marker, where its first line ends, and whether its raw text ends with a newline. */
+const openFences = new WeakMap<Tokens.Code, { marker: string; newline: number; trailingNewline: boolean }>();
 
 /**
  * The tokens of `source`, which is `previous.source` with text added at its end. Where a top-level block ends depends on the

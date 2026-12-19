@@ -34,6 +34,37 @@ import { freshCopy } from "./fresh-copy.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
+/**
+ * While a call's arguments stream in, how much of their text a second its row draws again at most: each new snapshot of a
+ * long argument (a file's content) is a new string, and drawing it goes through all of it (sanitising, splitting into
+ * lines). Up to `charsPerMs` characters a millisecond it is drawn every frame; a longer argument is drawn every
+ * length / `charsPerMs` milliseconds, so drawing a file costs time and memory linear in its length, not quadratic. (Tests
+ * that compare every frame with a transcript drawn from nothing set it to Infinity.)
+ */
+export const streamingArgsRedraw = { charsPerMs: 2048 };
+/** The longest a streaming call's row waits before it shows its newest arguments. */
+const STREAMING_ARGS_MAX_DELAY_MS = 500;
+/** One frame: a call whose arguments are shorter is drawn every frame. */
+const STREAMING_ARGS_FRAME_MS = 16;
+
+/**
+ * The characters of the strings in `args`, at any depth (`.length` reads no characters). Counting stops once it reaches
+ * what defers the longest, and after a few thousand values: an argument that large is drawn as rarely as it gets anyway.
+ */
+function argumentTextLength(args: unknown): number {
+	const enough = STREAMING_ARGS_MAX_DELAY_MS * streamingArgsRedraw.charsPerMs;
+	let length = 0;
+	let visits = 0;
+	const stack: unknown[] = [args];
+	while (stack.length > 0 && length < enough && visits++ < 4096) {
+		const value = stack.pop();
+		if (typeof value === "string") length += value.length;
+		else if (typeof value === "object" && value !== null) {
+			for (const inner of Object.values(value)) stack.push(inner);
+		}
+	}
+	return length;
+}
 
 export interface ToolExecutionOptions {
 	showImages?: boolean;
@@ -106,6 +137,10 @@ export class ToolExecutionComponent extends Container {
 	private argsComplete = false;
 	/** `updateArgs()` ran since the last display update; the next render applies it. */
 	private argsPending = false;
+	/** When the arguments of a call still streaming were last drawn (performance.now()). */
+	private argsDrawnAt = 0;
+	/** The render asked for once a streaming call's deferred arguments are due. */
+	private argsTimer?: ReturnType<typeof setTimeout>;
 	private result?: {
 		content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
 		isError: boolean;
@@ -462,6 +497,39 @@ export class ToolExecutionComponent extends Container {
 	 */
 	dispose(): void {
 		stopToolTimer(this.rendererState);
+		this.clearArgsTimer();
+	}
+
+	private clearArgsTimer(): void {
+		if (this.argsTimer === undefined) return;
+		clearTimeout(this.argsTimer);
+		this.argsTimer = undefined;
+	}
+
+	/**
+	 * Whether this frame leaves the newest arguments of a call still streaming for later: only new arguments are pending
+	 * (no result, not complete), they are long, and the row drew arguments less than their length allows ago. A render is
+	 * asked for when they are due.
+	 */
+	private deferStreamingArgs(): boolean {
+		if (this.argsComplete || this.result !== undefined || this.lastRendered === undefined) return false;
+		const delay = Math.min(
+			STREAMING_ARGS_MAX_DELAY_MS,
+			argumentTextLength(this.args) / streamingArgsRedraw.charsPerMs,
+		);
+		if (delay <= STREAMING_ARGS_FRAME_MS) return false;
+		const wait = this.argsDrawnAt + delay - performance.now();
+		if (wait <= 0) return false;
+		if (this.argsTimer === undefined) {
+			this.argsTimer = setTimeout(() => {
+				this.argsTimer = undefined;
+				// (A parent draws again only the rows that report a change: the frame that deferred took the last report.)
+				reportRenderChange(this);
+				this.ui.requestRender();
+			}, wait);
+			this.argsTimer.unref?.();
+		}
+		return true;
 	}
 
 	markExecutionStarted(): void {
@@ -606,7 +674,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override renderShared(width: number): string[] {
-		if (this.argsPending) this.updateDisplay();
+		if (this.argsPending && !this.deferStreamingArgs()) this.updateDisplay();
 		const compacted = this.compacted;
 		if (compacted !== undefined) {
 			if (compacted.width === width) {
@@ -699,6 +767,8 @@ export class ToolExecutionComponent extends Container {
 		const shell = this.shell ?? this.addShell();
 		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		this.argsPending = false;
+		this.argsDrawnAt = performance.now();
+		this.clearArgsTimer();
 		const bgFn = this.isPartial ? pendingBg : this.result?.isError ? errorBg : successBg;
 
 		let hasContent = false;

@@ -38,6 +38,14 @@ type WriteHighlightCache = {
 	 * the chat: keeping each file split into lines again holds more memory than the files themselves.
 	 */
 	lineCount?: number;
+	/**
+	 * Collapsed while the file streams in: the lines after the first ones that are not kept, only counted. normalizedLines
+	 * then holds the first lines and the last one (which the next piece may extend): each line is cut from the text that
+	 * arrived with it, and kept, the lines of a large file would keep a copy of the file per frame that drew it.
+	 */
+	omitted?: number;
+	/** With `omitted`: the empty lines at the end of the file, the last one included. */
+	trailingEmpty?: number;
 };
 class WriteCallRenderComponent extends Text {
 	// Line by line highlighting of a call whose content is still streaming, or the first lines of a complete call shown
@@ -105,6 +113,34 @@ function rebuildWriteHighlightCacheCollapsed(
 	cache.all = cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
 	return cache;
 }
+/**
+ * Adds the lines of a piece to a collapsed cache (the first extends the last line): keeps the first lines and the last one,
+ * and counts the ones between (`omitted`). Returns whether the first lines changed.
+ */
+function appendCollapsedLines(cache: WriteHighlightCache, added: readonly string[]): boolean {
+	const lines = cache.normalizedLines;
+	if (lines.length === 0) lines.push("");
+	const extended = lines.length - 1;
+	const firstLinesChanged = cache.omitted === undefined && extended < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
+	lines[extended] += added[0];
+	if (cache.omitted !== undefined && lines[extended] !== "") cache.trailingEmpty = 0;
+	for (let i = 1; i < added.length; i++) {
+		lines.push(added[i]);
+		if (cache.omitted !== undefined) cache.trailingEmpty = added[i] === "" ? (cache.trailingEmpty ?? 0) + 1 : 0;
+	}
+	if (lines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES + 1) return firstLinesChanged;
+	if (cache.omitted === undefined) {
+		let trailing = 0;
+		for (let i = lines.length - 1; i >= 0 && lines[i] === ""; i--) trailing++;
+		cache.trailingEmpty = trailing;
+		cache.omitted = 0;
+	}
+	const between = lines.length - WRITE_PARTIAL_FULL_HIGHLIGHT_LINES - 1;
+	lines.splice(WRITE_PARTIAL_FULL_HIGHLIGHT_LINES, between);
+	cache.omitted = (cache.omitted ?? 0) + between;
+	return firstLinesChanged;
+}
+
 /** Highlights, each on its own, the lines after the first ones that a collapsed call left unhighlighted. */
 function highlightRemainingLines(cache: WriteHighlightCache): void {
 	if (cache.all) return;
@@ -137,6 +173,13 @@ function updateWriteHighlightCacheIncremental(
 	if (cache.lineCount !== undefined && (expanded || fileContent.length !== cache.rawContent.length)) {
 		return rebuild();
 	}
+	// Expanded shows every line: made again from the file when only the first ones were kept, highlighted as they are
+	// while the file streams in expanded (the first lines together, the others each on its own).
+	if (cache.omitted !== undefined && expanded) {
+		const lines = rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, highlighter);
+		if (lines) highlightRemainingLines(lines);
+		return lines;
+	}
 	if (expanded) highlightRemainingLines(cache);
 	if (fileContent.length === cache.rawContent.length) return cache;
 	if (!expanded) {
@@ -145,15 +188,9 @@ function updateWriteHighlightCacheIncremental(
 		cache.rawContent = fileContent;
 		cache.all = false;
 		cache.complete = false;
-		if (cache.normalizedLines.length === 0) cache.normalizedLines.push("");
-		const lastLine = cache.normalizedLines.length - 1;
-		cache.normalizedLines[lastLine] += added[0];
-		for (let i = 1; i < added.length; i++) cache.normalizedLines.push(added[i]);
-		if (lastLine < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES) {
-			refreshWriteHighlightPrefix(cache, highlighter);
-		}
+		if (appendCollapsedLines(cache, added)) refreshWriteHighlightPrefix(cache, highlighter);
 		// (While the first lines are all the lines, every line is highlighted.)
-		cache.all = cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
+		cache.all = cache.omitted === undefined && cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
 		return cache;
 	}
 
@@ -192,6 +229,10 @@ function isEmptyLineHighlightedEmpty(lang: string, theme: Theme): boolean {
 /** The lines of a collapsed cache that are counted: without the empty lines at the end, as formatWriteCall() counts them. */
 function countCollapsedLines(cache: WriteHighlightCache, theme: Theme): number {
 	if (cache.lineCount !== undefined) return cache.lineCount;
+	if (cache.omitted !== undefined) {
+		const total = cache.normalizedLines.length + cache.omitted;
+		return isEmptyLineHighlightedEmpty(cache.lang, theme) ? total - (cache.trailingEmpty ?? 0) : total;
+	}
 	let totalLines = cache.normalizedLines.length;
 	// Without the empty lines at the end, unless an empty line is not empty once highlighted (in a language without a
 	// highlighter, every line is colored).
@@ -207,16 +248,16 @@ function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 	}
 	return lines.slice(0, end);
 }
+/** `rawPath` and `fileContent` as str() returns them (renderCall() has them already: each str() goes through the text). */
 function formatWriteCall(
-	args: { path?: string; file_path?: string; content?: string } | undefined,
+	rawPath: string | null,
+	fileContent: string | null,
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	cache: WriteHighlightCache | undefined,
 	highlighter: CodeHighlighter,
 	cwd: string,
 ): string {
-	const rawPath = str(args?.file_path ?? args?.path);
-	const fileContent = str(args?.content);
 	const pathDisplay = renderToolPath(rawPath, theme, cwd);
 	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
 
@@ -306,7 +347,8 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		}
 		component.setText(
 			formatWriteCall(
-				renderArgs,
+				rawPath,
+				fileContent,
 				{ expanded: context.expanded, isPartial: context.isPartial },
 				theme,
 				component.cache,

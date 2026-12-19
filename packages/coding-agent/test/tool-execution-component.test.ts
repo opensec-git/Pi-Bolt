@@ -1,5 +1,12 @@
 import { join, resolve } from "node:path";
-import { resetCapabilitiesCache, setCapabilities, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import {
+	Container,
+	resetCapabilitiesCache,
+	setCapabilities,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
@@ -585,6 +592,77 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("one");
 		expect(rendered).toContain("two");
 		expect(rendered).not.toContain("two\n\n");
+	});
+
+	// Each new snapshot of a long argument is a new string that drawing goes through whole (sanitising, splitting into
+	// lines): drawn at every frame, a large file written by the model cost memory and time quadratic in its length.
+	test("draws a long streaming argument at most every length / charsPerMs milliseconds", () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		const write = createWriteToolDefinition(process.cwd());
+		let renderCalls = 0;
+		const counted: typeof write = {
+			...write,
+			renderCall: (...args) => {
+				renderCalls++;
+				return write.renderCall!(...args);
+			},
+		};
+		let renderRequests = 0;
+		const tui = { requestRender: () => renderRequests++ } as unknown as TUI;
+		const component = new ToolExecutionComponent("write", "tool-11", {}, {}, counted, tui, ".");
+		component.render(120);
+		const line = `${"x".repeat(99)}\n`;
+		// 200,000 characters: drawn again at most every 200,000 / charsPerMs (about 98) milliseconds.
+		let content = line.repeat(2000);
+		component.updateArgs({ path: "big.txt", content });
+		vi.advanceTimersByTime(200);
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("2000 total");
+		const drawn = renderCalls;
+
+		// Within the interval: the row keeps what it drew, and asks for a frame when the new arguments are due.
+		content += line;
+		component.updateArgs({ path: "big.txt", content });
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("2000 total");
+		expect(renderCalls).toBe(drawn);
+		const requests = renderRequests;
+		vi.advanceTimersByTime(100);
+		expect(renderRequests).toBeGreaterThan(requests);
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("2001 total");
+		expect(renderCalls).toBe(drawn + 1);
+
+		// Complete arguments are drawn at once.
+		content += line;
+		component.updateArgs({ path: "big.txt", content });
+		component.setArgsComplete();
+		expect(stripAnsi(component.render(120).join("\n"))).toContain("2002 total");
+	});
+
+	// A row whose renderer returns plain components reports its own changes: its parent draws it again only when it does.
+	// The frame that deferred took the report updateArgs() made, so the render asked for when the arguments are due
+	// reports again, or a stream that stalls leaves the row showing older arguments.
+	test("draws deferred streaming arguments when due, through a parent", () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		const tui = createFakeTui();
+		const definition: ToolDefinition = {
+			...createBaseToolDefinition("tagged"),
+			renderCall: (args) => {
+				const { tag, content } = args as { tag?: string; content?: string };
+				return new Text(`call ${tag} ${content?.length ?? 0}`, 0, 0);
+			},
+		};
+		const component = new ToolExecutionComponent("tagged", "tool-12", {}, {}, definition, tui, ".");
+		const parent = new Container();
+		parent.addChild(component);
+		const shown = () => stripAnsi(parent.render(120).join("\n"));
+		shown();
+		const content = "a".repeat(200_000);
+		component.updateArgs({ content, tag: "ONE" });
+		vi.advanceTimersByTime(600);
+		expect(shown()).toContain("call ONE 200000");
+		component.updateArgs({ content: `${content}b`, tag: "TWO" });
+		expect(shown()).toContain("call ONE 200000");
+		vi.advanceTimersByTime(600);
+		expect(shown()).toContain("call TWO 200001");
 	});
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.

@@ -6,11 +6,11 @@ import {
 	type ToolCall,
 } from "@earendil-works/pi-ai";
 import { Container, type TUI } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
-import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { streamingArgsRedraw, ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -236,7 +236,13 @@ async function streamWriteCall(json: string, chunks: string[], expanded: boolean
 }
 
 describe("streaming a write call's arguments", () => {
+	// (Every frame is compared with a transcript drawn from nothing: long arguments are drawn every frame here.)
+	const charsPerMs = streamingArgsRedraw.charsPerMs;
+	afterAll(() => {
+		streamingArgsRedraw.charsPerMs = charsPerMs;
+	});
 	beforeAll(() => {
+		streamingArgsRedraw.charsPerMs = Number.POSITIVE_INFINITY;
 		initTheme("dark");
 	});
 
