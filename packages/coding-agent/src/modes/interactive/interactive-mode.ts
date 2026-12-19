@@ -2826,18 +2826,26 @@ export class InteractiveMode {
 	 * draw a settled result from it alone (not edit and write, which keep what they drew while the call streamed in).
 	 */
 	private toolRowsCompactable(toolName: string): boolean {
+		if (!this.toolRowsCompactableWithOwnRenderers(toolName)) return false;
+		const own = this.ownToolRenderers(toolName);
+		return this.getRegisteredToolDefinition(toolName, () => own) === own;
+	}
+
+	/** toolRowsCompactable() for a row that draws with Pi's own renderers (ownToolRenderers()). Runs no extension code. */
+	private toolRowsCompactableWithOwnRenderers(toolName: string): boolean {
 		if (toolName === "edit" || toolName === "write") return false;
 		const definition = this.session.getToolDefinition(toolName);
-		if (
-			this.session.getToolSourceInfo(toolName)?.source !== "builtin" &&
-			(definition?.renderCall !== undefined ||
-				definition?.renderResult !== undefined ||
-				definition?.renderShell !== undefined)
-		) {
-			return false;
-		}
-		const own = withBuiltInRenderers(toolName, definition);
-		return this.session.extensionRunner.resolveToolRenderers(toolName, () => own) === own;
+		return (
+			this.session.getToolSourceInfo(toolName)?.source === "builtin" ||
+			(definition?.renderCall === undefined &&
+				definition?.renderResult === undefined &&
+				definition?.renderShell === undefined)
+		);
+	}
+
+	/** The renderers rows of `toolName` draw with when no extension's renderer resolver gives others. */
+	private ownToolRenderers(toolName: string): ToolRenderers | undefined {
+		return withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName));
 	}
 
 	/**
@@ -2892,10 +2900,11 @@ export class InteractiveMode {
 	 * Extension-registered definition, falling back to the built-in one. The renderer components take
 	 * whatever this returns, so they never reach into the tool registry themselves.
 	 */
-	private getRegisteredToolDefinition(toolName: string) {
-		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
-		);
+	private getRegisteredToolDefinition(
+		toolName: string,
+		own: () => ToolRenderers | undefined = () => this.ownToolRenderers(toolName),
+	) {
+		return this.session.extensionRunner.resolveToolRenderers(toolName, own);
 	}
 
 	private getMarkdownTransformers(): MarkdownTransformer[] {
@@ -4954,14 +4963,15 @@ export class InteractiveMode {
 		const builtinRenderers = new Map<string, ToolRenderers | undefined>();
 		// (By tool name, for this transcript: a resumed session has a row per call.)
 		const compactableRows = new Map<string, boolean>();
-		const rowsCompactable = (toolName: string, hasResolvers: boolean) => {
+		// (For a row drawn with Pi's own renderers.)
+		const rowsCompactable = (toolName: string) => {
 			let compactable = compactableRows.get(toolName);
 			// Extension callbacks may also have registered a new tool definition under the same name.
-			if (compactable === undefined || (extensions.length > 0 && !hasResolvers)) {
-				compactable = this.toolRowsCompactable(toolName);
+			if (compactable === undefined || extensions.length > 0) {
+				compactable = this.toolRowsCompactableWithOwnRenderers(toolName);
 				compactableRows.set(toolName, compactable);
 			}
-			return compactable && !hasResolvers;
+			return compactable;
 		};
 		// Cache misses are not persisted, unlike successful cache-warming usage.
 		// Re-derive them and inject them after the assistant messages that paid for them.
@@ -5008,7 +5018,16 @@ export class InteractiveMode {
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
 						const hasResolvers = extensions.some((extension) => extension.toolRenderers?.length);
-						const compactable = rowsCompactable(content.name, hasResolvers);
+						// Renderer resolvers run once for each row, here, in session order. A row they leave on
+						// Pi's own renderers is deferred like one restored without them.
+						let resolved: ToolRenderers | undefined;
+						let ownRenderers = true;
+						if (hasResolvers) {
+							const own = this.ownToolRenderers(content.name);
+							resolved = this.getRegisteredToolDefinition(content.name, () => own);
+							ownRenderers = resolved === own;
+						}
+						const compactable = ownRenderers && rowsCompactable(content.name);
 						const cwd = this.sessionManager.getCwd();
 						const create = (definition: ToolRenderers | undefined) => {
 							const component = new ToolExecutionComponent(
@@ -5035,16 +5054,16 @@ export class InteractiveMode {
 						if (
 							results &&
 							result &&
-							!hasResolvers &&
+							ownRenderers &&
 							(compactable ||
 								((content.name === "edit" || content.name === "write") &&
 									this.session.getToolSourceInfo(content.name)?.source === "builtin"))
 						) {
 							// Keep the renderers selected during restore even if tools are registered later.
-							if (extensions.length > 0 || !builtinRenderers.has(content.name)) {
+							if (!hasResolvers && (extensions.length > 0 || !builtinRenderers.has(content.name))) {
 								builtinRenderers.set(content.name, this.getRegisteredToolDefinition(content.name));
 							}
-							const definition = builtinRenderers.get(content.name);
+							const definition = hasResolvers ? resolved : builtinRenderers.get(content.name);
 							this.chatContainer.addDeferredChild(() => {
 								const component = create(definition);
 								component.updateResult(result);
@@ -5053,7 +5072,7 @@ export class InteractiveMode {
 							if (!error) renderedPendingTools.delete(content.id);
 							continue;
 						}
-						const component = create(this.getRegisteredToolDefinition(content.name));
+						const component = create(hasResolvers ? resolved : this.getRegisteredToolDefinition(content.name));
 						this.chatContainer.addChild(component);
 						if (error) component.updateResult(error);
 						else renderedPendingTools.set(content.id, component);

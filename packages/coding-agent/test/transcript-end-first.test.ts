@@ -6,11 +6,11 @@ import { renderLayoutFrame } from "../../tui/src/layout.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
-import type { EntryRenderer, Extension } from "../src/core/extensions/types.ts";
+import type { EntryRenderer, Extension, ToolRenderers } from "../src/core/extensions/types.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
-import type { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { TranscriptContainer } from "../src/modes/interactive/components/transcript-container.ts";
 import { UserMessageComponent } from "../src/modes/interactive/components/user-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -340,7 +340,10 @@ function restore(
 		updateEditorBorderColor: () => {},
 		getMarkdownTransformers: () => runner.getMarkdownTransformers(),
 		toolRowsCompactable: () => true,
-		getRegisteredToolDefinition: (name: string) => runner.resolveToolRenderers(name, () => undefined),
+		toolRowsCompactableWithOwnRenderers: () => true,
+		ownToolRenderers: () => undefined,
+		getRegisteredToolDefinition: (name: string, base: () => ToolRenderers | undefined = () => undefined) =>
+			runner.resolveToolRenderers(name, base),
 		pendingTools,
 		outputPad: 1,
 		hideThinkingBlock: false,
@@ -635,4 +638,74 @@ test("restored rows use the extension registrations in effect at their position 
 	expect(output).not.toContain("transformed-before");
 	expect(output.match(/extension tool call/g)).toHaveLength(1);
 	expect(lazy.calls).toEqual(["register", "resolve-example"]);
+});
+
+test("restored rows that extension resolvers leave on Pi's own renderers stay deferred", () => {
+	initTheme("dark");
+	const CALLS = 300;
+	const session: SessionEntry[] = [];
+	const metadata = () => ({
+		id: `entry-${session.length}`,
+		parentId: session.at(-1)?.id ?? null,
+		timestamp: "2026-01-01T00:00:00Z",
+	});
+	for (let i = 0; i < CALLS; i++) {
+		session.push({
+			type: "message",
+			...metadata(),
+			message: {
+				...assistant(i),
+				stopReason: "toolUse",
+				content: [{ type: "toolCall", id: `call-${i}`, name: "example", arguments: {} }],
+			},
+		});
+		session.push({
+			type: "message",
+			...metadata(),
+			message: {
+				role: "toolResult",
+				toolName: "example",
+				toolCallId: `call-${i}`,
+				content: [{ type: "text", text: `result ${i}` }],
+				isError: false,
+				timestamp: 0,
+			},
+		});
+	}
+	const toolRows = (layout: Screen) =>
+		Array.from(layout.transcript.residentChildren).filter((child) => child instanceof ToolExecutionComponent).length;
+
+	const plain = restore("fullscreen", session, [{}]);
+	frame(plain.layout);
+	const deferred = toolRows(plain.layout);
+	expect(deferred).toBeLessThan(CALLS / 2);
+
+	const resolved: string[] = [];
+	const passThrough = restore("fullscreen", session, [
+		{
+			toolRenderers: [
+				(name, next) => {
+					resolved.push(name);
+					return next();
+				},
+			],
+		},
+	]);
+	const bottom = frame(passThrough.layout);
+	expect(toolRows(passThrough.layout)).toBe(deferred);
+	// Once per row, in session order, as when every row is built at once.
+	expect(resolved).toHaveLength(CALLS);
+	expect(bottom).toEqual(frame(plain.layout));
+	expect(passThrough.layout.transcript.isHoldingBack).toBe(true);
+	passThrough.layout.transcript.completeNow();
+	plain.layout.transcript.completeNow();
+	expect(passThrough.layout.transcript.render(WIDTH)).toEqual(plain.layout.transcript.render(WIDTH));
+	expect(resolved).toHaveLength(CALLS);
+
+	// A resolver that gives its own renderers keeps every row it draws.
+	const custom = restore("fullscreen", session, [
+		{ toolRenderers: [() => ({ renderCall: () => new Text("extension tool call", 0, 0) })] },
+	]);
+	frame(custom.layout);
+	expect(toolRows(custom.layout)).toBe(CALLS);
 });
