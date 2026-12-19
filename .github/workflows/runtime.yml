@@ -11,6 +11,11 @@ name: runtime
 #
 #   gh workflow run runtime.yml -R opensec-git/Pi-Bolt -f tag=bolt-vX.Y.Z [-f ref=<the commit the release is tagged on>]
 #
+# The Linux and macOS runtimes are optimized by the platform's recorded profile (profiles/runtime-<platform>.profdata.xz;
+# linux-x64-musl: Linux x86-64's), which scripts/build-runtime.sh and scripts/build-runtime-musl.sh use when there is one;
+# Bun's build takes no profile on Windows. The profiles are recorded by scripts/train-runtime-pgo.sh, on a machine or with the
+# runtime-profile workflow, and committed (docs/BUILDING.md, "The runtime's profile").
+#
 # The runners are smaller than BUILDING.md asks for (4 cores and 16 GB; 3 cores and 7 GB on macOS): the build runs with swap
 # and fewer jobs, in about two to four hours. Each build job also runs tests/aot and tests/runtime on the runtime it made.
 on:
@@ -121,9 +126,12 @@ jobs:
       - name: Runtime
         if: steps.wanted.outputs.yes
         run: |
+          set -o pipefail
           jobs=4; [ "$(uname -s)" = Darwin ] && jobs=3
-          scripts/build-runtime.sh "-j$jobs"
+          scripts/build-runtime.sh "-j$jobs" 2>&1 | tee "$RUNNER_TEMP/build-runtime.log"
           .work/runtime/bun --version
+          # (Which profile it was optimized with, if any.)
+          { grep -h 'profile-guided:' "$RUNNER_TEMP/build-runtime.log" || echo "no recorded profile"; } | sed 's/^/    /' >>"$GITHUB_STEP_SUMMARY"
       - name: Archive
         if: steps.wanted.outputs.yes
         run: |
@@ -175,6 +183,7 @@ jobs:
           LTO: ${{ github.event.inputs.lto || 'on' }}
         run: |
           docker run --rm -e LTO -e CI -v "$PWD:$PWD" -w "$PWD" "$ALPINE" sh -ec "$(cat <<'EOF'
+          set -o pipefail
           scripts/alpine-tools.sh --build
           export PATH="/usr/lib/llvm23/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
           scripts/fetch-sources.sh
@@ -182,7 +191,7 @@ jobs:
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' .work/bun/rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal -c rust-src -c llvm-tools
           export RUSTUP_TOOLCHAIN="$channel"
-          scripts/build-runtime-musl.sh --icu --lto "$LTO" -j4
+          scripts/build-runtime-musl.sh --icu --lto "$LTO" -j4 2>&1 | tee .work/build-runtime.log
           .work/runtime/bun --version
           scripts/package-release.sh --runtime-only
           mkdir -p .work/out && mv dist/*/pi-bolt-runtime-*.tar.gz .work/out/
@@ -195,6 +204,7 @@ jobs:
           EOF
           )" || status=$?
           sha256sum .work/out/* | tee -a "$GITHUB_STEP_SUMMARY" || true
+          { grep -h 'profile-guided:' .work/build-runtime.log || echo "no recorded profile"; } | sed 's/^/    /' >>"$GITHUB_STEP_SUMMARY" || true
           echo "status=${status:-0}" >>"$GITHUB_ENV"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.wanted.outputs.yes
