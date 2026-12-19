@@ -1,0 +1,194 @@
+# Pi-Bolt 1.5.0 against 1.4.9 and 1.0.0, each as released, on GitHub's Linux x86-64 and ARM64 runners and Windows: the suites of
+# the 1.0.0 comparison (bench/results/2026-10-23-pig-1.0.0: Linux pinned to one CPU, Windows two cores), then on Linux the agent
+# measurements of bench/release-suite.sh (subagents, the first tool calls, search), each release with the opensec-pi-subagents
+# its extensions.txt pins. Each build starts as its installer starts it. Runs on a push to bench/compare-*.
+name: bench-compare
+
+on:
+  push:
+    branches: ["bench/compare-*"]
+
+permissions:
+  contents: write # the draft release's archives (read only)
+
+env:
+  TAGS: "bolt-v1.0.0 bolt-v1.4.9 bolt-v1.5.0"
+
+jobs:
+  linux:
+    name: Compare on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            runner: ubuntu-24.04
+            plat: linux-x64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            plat: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAT: ${{ matrix.plat }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tmux xz-utils ripgrep fd-find >/dev/null
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          rg --version | head -n 1; fd --version
+      - name: Builds
+        run: |
+          set -euo pipefail
+          mkdir -p results .work/ext
+          : >results/builds.txt
+          for tag in $TAGS; do
+            v=${tag#bolt-v}; d=.work/dl/$v
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D "$d" --pattern "pi-bolt-$PLAT.tar.xz" --pattern "pi-bolt-$PLAT.tar.gz" \
+              --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern extensions.txt
+            [ "$(head -n 1 "$d/SHA256SUMS")" = "# pi-bolt $v" ]
+            if [ -f "$d/SHA256SUMS.sig" ]; then
+              openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in "$d/SHA256SUMS" -sigfile "$d/SHA256SUMS.sig" >/dev/null
+              signed="signature verified"
+            else
+              signed="draft, not signed yet"
+            fi
+            (cd "$d" && grep -E " pi-bolt-$PLAT\.tar\.(xz|gz)\$" SHA256SUMS | sha256sum -c - >/dev/null)
+            mkdir -p "out/$v" && tar -C "out/$v" --strip-components=1 -xJf "$d/pi-bolt-$PLAT.tar.xz"
+            # As its installer starts it: pi-start where that release's install.sh uses it.
+            start=out/$v/pi
+            if [ -x "out/$v/pi-start" ]; then
+              case "$v-$PLAT" in 1.4.*-linux-x64 | 1.5.*-linux-x64 | 1.5.*-linux-arm64) start=out/$v/pi-start ;; esac
+            fi
+            echo "$v=$PWD/$start" >>.work/builds
+            ext=$(awk '$1 == "opensec-pi-subagents" { print $2 }' "$d/extensions.txt")
+            (cd .work/ext && npm pack -s "opensec-pi-subagents@$ext" >/dev/null && mkdir -p "$ext" && tar -xzf "opensec-pi-subagents-$ext.tgz" -C "$ext")
+            echo "$v=$PWD/.work/ext/$ext/package" >>.work/exts
+            echo "$v: $tag pi-bolt-$PLAT.tar.xz ($signed, sum checked), started as $start, opensec-pi-subagents $ext; $("$start" --version </dev/null | head -n 1)" | tee -a results/builds.txt
+          done
+          {
+            echo "runner: ${{ matrix.runner }} ($(uname -srm)), $(nproc) CPUs"
+            grep -m1 'model name' /proc/cpuinfo || lscpu | grep -m1 'Model name'
+            echo "python: $(python3 --version), tmux: $(tmux -V), $(rg --version | head -n 1), $(fd --version)"
+          } | tee results/environment.txt
+      - name: Sizes
+        run: |
+          set -euo pipefail
+          bytes() { python3 -c "import os,sys; p=sys.argv[1]; print(os.path.getsize(p) if os.path.isfile(p) else sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r,f))))" "$1"; }
+          {
+            printf '%-8s %-12s %14s\n' build what bytes
+            for tag in $TAGS; do
+              v=${tag#bolt-v}
+              printf '%-8s %-12s %14s\n' "$v" archive.xz "$(bytes ".work/dl/$v/pi-bolt-$PLAT.tar.xz")"
+              printf '%-8s %-12s %14s\n' "$v" archive.gz "$(bytes ".work/dl/$v/pi-bolt-$PLAT.tar.gz")"
+              printf '%-8s %-12s %14s\n' "$v" installed "$(bytes "out/$v")"
+            done
+          } | tee results/sizes.txt
+      - name: The 1.0.0 suites (one CPU)
+        run: |
+          B=(); while IFS= read -r b; do B+=(--build "$b"); done <.work/builds
+          C=(--cpus 1)
+          run() { name=$1; out=$2; shift 2; echo "## $name" | tee -a results/all.txt; "$@" 2>&1 | grep -vE 'round [0-9]+/' | tee -a results/all.txt "results/$out" || echo "$name failed" | tee -a results/all.txt; }
+          run benchmark benchmark.txt python3 bench/benchmark.py --runs 21 --warmup 3 "${C[@]}" "${B[@]}" --baseline 1.0.0 --out results/benchmark.jsonl
+          for i in 1 2 3; do run "long_answer $i" "long_answer-$i.txt" python3 bench/long_answer.py --sizes 20000,60000 "${C[@]}" "${B[@]}"; done
+          run tmux_load tmux_load.txt python3 bench/tmux_load.py --steps md:20000,write:50 "${C[@]}" "${B[@]}"
+          run pauses pauses.txt python3 bench/pauses.py "${C[@]}" "${B[@]}" --out results/pauses.jsonl
+          run idle idle.txt python3 bench/idle.py --seconds 20 --rounds 2 "${B[@]}"
+          run "idle 120 s" idle-120.txt python3 bench/idle.py --seconds 120 --rounds 1 "${B[@]}"
+          run long_transcript long_transcript.txt python3 bench/long_transcript.py --entries 0,2292,4000 --mode fullscreen,regular --rounds 2 "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
+          run "long_transcript keys" long_transcript-keys.txt python3 bench/long_transcript.py --entries 2292 --mode fullscreen,regular --keys "${C[@]}" "${B[@]}" --json results/long_transcript.jsonl
+          for i in 1 2; do run "long_session $i" "long_session-$i.txt" python3 bench/long_session.py --prompts 40 --every 20 "${C[@]}" "${B[@]}" --out results/long.jsonl; done
+      - name: Agent work (subagents, the first tool calls, search; every CPU)
+        run: |
+          B=(); while IFS= read -r b; do B+=(--build "$b"); done <.work/builds
+          E=(); while IFS= read -r e; do E+=(--build-extension "$e"); done <.work/exts
+          run() { name=$1; out=$2; shift 2; echo "## $name" | tee -a results/all.txt; "$@" 2>&1 | grep -vE 'round [0-9]+/' | tee -a results/all.txt "results/$out" || echo "$name failed" | tee -a results/all.txt; }
+          run subagents subagents.txt python3 bench/subagents_scale.py "${B[@]}" "${E[@]}" --agents 10,50,100 --runs 5 --warmup 1 --pace-ms 2 --out results/subagents.jsonl
+          run early-tools early-tools.txt python3 bench/early_tools.py "${B[@]}" --runs 11 --jsonl results/early-tools.jsonl
+          run search search.txt python3 bench/search_bench.py "${B[@]}" --tree "$PWD" --corpus bench/search-corpus/pibolt.json --repeat 3 --rounds 2 --direct --out results/search.jsonl
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat results/environment.txt results/builds.txt results/sizes.txt results/all.txt 2>/dev/null | awk '/^## /{m=0} /^--- medians/{m=1} m || !/^\{/'; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compare-${{ matrix.plat }}
+          path: results/
+          retention-days: 30
+
+  windows:
+    name: Compare on Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Builds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, .work | Out-Null
+          $lines = @()
+          $builds = @()
+          foreach ($tag in $env:TAGS -split ' ') {
+            $v = $tag -replace '^bolt-v', ''
+            $d = ".work\dl\$v"
+            gh release download $tag -R $env:GITHUB_REPOSITORY -D $d --pattern pi-bolt-win32-x64.zip --pattern SHA256SUMS
+            if ($LASTEXITCODE -ne 0) { throw "download $tag" }
+            if ((Get-Content "$d\SHA256SUMS")[0] -ne "# pi-bolt $v") { throw "the checksums are not $v's" }
+            $want = ((Get-Content "$d\SHA256SUMS") | Where-Object { $_ -match ' pi-bolt-win32-x64\.zip$' }) -split ' ' | Select-Object -First 1
+            $have = (Get-FileHash "$d\pi-bolt-win32-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($want -ne $have) { throw "pi-bolt-win32-x64.zip of $tag does not match SHA256SUMS" }
+            Expand-Archive "$d\pi-bolt-win32-x64.zip" -DestinationPath ".work\$v" -Force
+            $exe = (Get-ChildItem -Recurse ".work\$v" -Filter pi-bolt.exe | Select-Object -First 1).FullName
+            $builds += "$v=$exe"
+            $lines += "${v}: $tag pi-bolt-win32-x64.zip (sum checked), $(& $exe --version | Select-Object -First 1)"
+          }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $lines += "runner: windows-2025, $($cpu.Name.Trim()), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads"
+          $lines += "python: $(python --version)"
+          $lines
+          [IO.File]::WriteAllLines("$PWD\results\environment.txt", [string[]]$lines)
+          [IO.File]::WriteAllLines("$PWD\.work\builds", [string[]]$builds)
+      - name: The 1.0.0 suites
+        run: |
+          $env:PYTHONUTF8 = '1'
+          $ErrorActionPreference = 'Continue'
+          $B = @(); foreach ($b in Get-Content .work\builds) { $B += @('--build', $b) }
+          function Run($name, $file, [string[]]$cmd) {
+            "## $name" | Add-Content -Encoding utf8 results\all.txt
+            $out = & python @cmd 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'round [0-9]+/' }
+            if ($LASTEXITCODE -ne 0) { $out += "$name failed (exit $LASTEXITCODE)" }
+            $out
+            [IO.File]::WriteAllLines("$PWD\results\$file", [string[]]@($out))
+            $out | Add-Content -Encoding utf8 results\all.txt
+          }
+          Run benchmark benchmark.txt (@('bench\benchmark.py', '--runs', '21', '--warmup', '3', '--baseline', '1.0.0', '--out', 'results\benchmark.jsonl') + $B)
+          foreach ($i in 1, 2, 3) { Run "long_answer $i" "long_answer-$i.txt" (@('bench\long_answer.py', '--sizes', '20000,60000') + $B) }
+          Run pauses pauses.txt (@('bench\pauses.py', '--out', 'results\pauses.jsonl') + $B)
+          Run idle idle.txt (@('bench\idle.py', '--seconds', '20', '--rounds', '2') + $B)
+          Run 'idle 120 s' idle-120.txt (@('bench\idle.py', '--seconds', '120', '--rounds', '1') + $B)
+          Run long_transcript long_transcript.txt (@('bench\long_transcript.py', '--entries', '0,2292,4000', '--mode', 'fullscreen,regular', '--rounds', '2', '--json', 'results\long_transcript.jsonl') + $B)
+          Run 'long_transcript keys' long_transcript-keys.txt (@('bench\long_transcript.py', '--entries', '2292', '--mode', 'fullscreen,regular', '--keys', '--json', 'results\long_transcript.jsonl') + $B)
+          foreach ($i in 1, 2) { Run "long_session $i" "long_session-$i.txt" (@('bench\long_session.py', '--prompts', '40', '--every', '20', '--out', 'results\long.jsonl') + $B) }
+          $summary = @('```') + (Get-Content results\environment.txt) + (Get-Content results\all.txt | ForEach-Object -Begin { $m = $false } -Process { if ($_ -match '^## ') { $m = $false }; if ($_ -match '^--- medians') { $m = $true }; if ($m -or $_ -notmatch '^\{') { $_ } }) + @('```')
+          $summary | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compare-win32-x64
+          path: results
+          retention-days: 30
