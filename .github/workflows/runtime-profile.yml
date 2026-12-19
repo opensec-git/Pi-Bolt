@@ -61,7 +61,7 @@ jobs:
           sudo fallocate -l 16G /swapfile.pibolt && sudo chmod 600 /swapfile.pibolt && sudo mkswap /swapfile.pibolt >/dev/null && sudo swapon /swapfile.pibolt
           df -h / && free -g
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build golang nasm ruby xz-utils dpkg lsb-release software-properties-common ripgrep fd-find tmux >/dev/null
+          sudo apt-get install -y -qq ninja-build golang nasm ruby xz-utils dpkg lsb-release software-properties-common ripgrep fd-find tmux gdb >/dev/null
           sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
           curl -fsSL https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh" && sudo bash "$RUNNER_TEMP/llvm.sh" 23 all >/dev/null
           echo "/usr/lib/llvm-23/bin" >>"$GITHUB_PATH"
@@ -100,6 +100,23 @@ jobs:
         if: steps.wanted.outputs.yes
         run: |
           jobs=4; [ "$(uname -s)" = Darwin ] && jobs=3
+          # What the job is doing every 10 minutes (the busiest processes, the end of the compiler's output, room), and on
+          # Linux the threads of the busiest one after an hour and after two, for a recording that runs long.
+          export PIBOLT_BUILD_LOG="$RUNNER_TEMP/pi-build.log"
+          (
+            for i in $(seq 1 36); do
+              sleep 600
+              echo "::group::after $((i * 10)) min"
+              ps -eo pid,etime,pcpu,rss,args 2>/dev/null | sort -k3 -nr | head -6 | cut -c1-200
+              [ -f "$PIBOLT_BUILD_LOG" ] && { wc -l <"$PIBOLT_BUILD_LOG"; tail -n 3 "$PIBOLT_BUILD_LOG" | cut -c1-200; }
+              df -h . | tail -1
+              if [ "$(uname -s)" = Linux ] && { [ "$i" = 6 ] || [ "$i" = 12 ]; }; then
+                pid=$(ps -eo pid,pcpu,comm --sort=-pcpu | awk '$3 ~ /^(bun|pi)/ { print $1; exit }')
+                [ -n "$pid" ] && sudo gdb -batch -p "$pid" -ex "thread apply all bt 12" 2>/dev/null | grep -E '^(Thread|#)' | head -150
+              fi
+              echo "::endgroup::"
+            done
+          ) &
           scripts/train-runtime-pgo.sh --extension "$RUNNER_TEMP/subagents/package" "-j$jobs"
           mkdir -p .work/out
           cp "profiles/runtime-${{ matrix.platform }}.profdata.xz" .work/out/
