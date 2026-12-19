@@ -260,7 +260,7 @@ def run(build, entries, mode, a):
             clear_settled = tty.settle(0.1, time.perf_counter() + 3)
         tty.buf = b""
         quit_started = time.perf_counter()
-        status, _ = tty.quit(timeout=30, keep_tail=4096) if balanced else tty.quit()
+        status, _ = tty.quit(timeout=30, keep_tail=4096) if balanced else tty.quit(timeout=a.quit_timeout)
         if status != 0:
             outcome = "timed out waiting for /quit" if status is None else f"/quit exited with status {status}"
             raise RuntimeError(
@@ -338,6 +338,7 @@ def main():
     ap.add_argument("--cols", type=int, default=200)
     ap.add_argument("--rows", type=int, default=50)
     ap.add_argument("--cpus", help="pin Pi to these CPUs (taskset list)")
+    ap.add_argument("--quit-timeout", type=float, default=10, help="seconds /quit may take after the measured answer (not measured; on one slow CPU a long fullscreen transcript is written out again for longer than 10 s)")
     ap.add_argument("--json", help="also append each row to this JSONL file")
     ap.add_argument("--balanced-seed", type=int, help="macOS only: balance exactly three builds across all six run orders, with phase counters")
     ap.add_argument("--pre-prompt-wait", type=float, default=0, help="extra seconds to drain output after the initial quiet period, before measuring")

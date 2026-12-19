@@ -16,7 +16,7 @@ Measured per build and N, from the prompt on (startup is not counted):
                      A run that ends in under a second has only a few of them; --pace-ms makes the run last longer
   cpu_ms             CPU (user + system) of the process tree: Pi, its live descendants, and the children it has reaped
                      (macOS ri_child_*_time, Linux cutime/cstime), from the prompt to settled_s; settle_cpu_ms over the
-                     --settle seconds after it
+                     --settle seconds after it; instr_m (macOS) the instructions Pi's own process retired over the same span
   peak_rss_mb        largest sum of the tree's resident memory, sampled every --sample-ms (peak_own_mb: macOS physical
                      footprint, Linux RssAnon; a spike shorter than a sample can be missed); parent_peak_own_mb is
                      macOS's exact lifetime peak footprint of Pi itself
@@ -121,6 +121,12 @@ def tree_cpu(pid):
             else:
                 live += proc_stat(child)[0]
     return own, reaped + live
+
+
+def own_instructions_m(pid):
+    """macOS: the instructions Pi itself retired so far (not its children), in millions; None elsewhere."""
+    ri = _rusage_macos(pid) if MACOS else None
+    return ri[29] / 1e6 if ri else None
 
 
 def memory(pid):
@@ -336,6 +342,7 @@ def run(build, n, a):
             rpc.pings.clear()
 
             cpu0 = tree_cpu(proc.pid)
+            instr0 = own_instructions_m(proc.pid)
             t0 = time.monotonic()
             pinger = Pinger(rpc, a.ping_ms / 1000)
             pinger.start()
@@ -352,6 +359,7 @@ def run(build, n, a):
             pinger.stop.set()
             pinger.join()
             cpu1 = tree_cpu(proc.pid)
+            instr1 = own_instructions_m(proc.pid)
             t_settled = max(rpc.settles[-1:] + [rpc.last_notification or 0]) if not problems else time.monotonic()
             # (A ping still unanswered when the run ends counts as a round trip until now.)
             time.sleep(0.2)
@@ -387,6 +395,7 @@ def run(build, n, a):
                 "child_run_ms": {"p50": round(median([(c["final"] - c["first"]) * 1000 for c in kids.values() if c["final"]]) or 0, 1),
                                  "max": round(max([(c["final"] - c["first"]) * 1000 for c in kids.values() if c["final"]] or [0]), 1)},
                 "cpu_ms": round(sum(cpu1) - sum(cpu0), 1),
+                **({"instr_m": round(instr1 - instr0, 1)} if instr0 is not None and instr1 is not None else {}),
                 "cpu_parent_ms": round(cpu1[0] - cpu0[0], 1),
                 "cpu_children_ms": round(cpu1[1] - cpu0[1], 1),
                 "settle_cpu_ms": round(sum(cpu2) - sum(cpu1), 1),

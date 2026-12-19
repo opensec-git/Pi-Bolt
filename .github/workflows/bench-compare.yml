@@ -1,0 +1,208 @@
+# Pi-Bolt 1.6.0 against 1.5.0 and 1.0.0, each as released, on GitHub's Linux x86-64 and ARM64 runners and Windows: the suites of
+# the 1.0.0 comparison (bench/results/2026-10-23-pig-1.0.0: Linux pinned to one CPU), the rows of the 1.5.0 notes those suites
+# lack (turns deep into a session, resuming a long one, a large write, startup in a home as after daily use), and on Linux the
+# agent work of bench/release-suite.sh (subagents, the first tool calls, search), each release with the opensec-pi-subagents its
+# extensions.txt pins. Each build starts as its installer starts it. The commands are bench/compare/suite.sh's, which
+# run-mac.sh and run-linux.sh run too. Runs on a push to bench/compare-*.
+#
+# No macOS job: GitHub's macOS runners are shared VMs whose CPU time varies too much between runs for an A/B comparison; the
+# M5 rows come from run-mac.sh.
+name: bench-compare
+
+on:
+  push:
+    branches: ["bench/compare-*"]
+
+permissions:
+  contents: write # the draft release's archives (read only)
+
+env:
+  # bolt-vX.Y.Z up to 1.5.0, pi-bolt-vX.Y.Z from 1.5.1; the first is the baseline.
+  TAGS: "bolt-v1.0.0 bolt-v1.5.0 pi-bolt-v1.6.0"
+
+jobs:
+  linux:
+    name: Compare on ${{ matrix.name }} (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # (Each group on a runner of its own, in parallel: the same measurements as one runner doing them in turn.)
+        group: [startup, streaming, transcript, session, turns, agents]
+        name: [Linux x86-64, Linux ARM64]
+        include:
+          - name: Linux x86-64
+            runner: ubuntu-24.04
+            plat: linux-x64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            plat: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAT: ${{ matrix.plat }}
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tmux xz-utils ripgrep fd-find >/dev/null
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          rg --version | head -n 1; fd --version
+      - name: Builds
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # (the tags, one word each)
+          bash bench/compare/fetch-builds.sh --plat "$PLAT" --work .work --results results $TAGS
+          {
+            echo "runner: ${{ matrix.runner }} ($(uname -srm)), $(nproc) CPUs, group $GROUP"
+            grep -m1 'model name' /proc/cpuinfo || lscpu | grep -m1 'Model name'
+            echo "python: $(python3 --version), tmux: $(tmux -V), $(rg --version | head -n 1), $(fd --version)"
+            echo "bench: $(git rev-parse HEAD)"
+          } | tee results/environment.txt
+      - name: Sizes
+        if: matrix.group == 'startup'
+        run: |
+          set -euo pipefail
+          bytes() { python3 -c "import os,sys; p=sys.argv[1]; print(os.path.getsize(p) if os.path.isfile(p) else sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r,f))))" "$1"; }
+          {
+            printf '%-8s %-12s %14s\n' build what bytes
+            while IFS='=' read -r v _; do
+              printf '%-8s %-12s %14s\n' "$v" archive.xz "$(bytes ".work/dl/$v/pi-bolt-$PLAT.tar.xz")"
+              printf '%-8s %-12s %14s\n' "$v" archive.gz "$(bytes ".work/dl/$v/pi-bolt-$PLAT.tar.gz")"
+              printf '%-8s %-12s %14s\n' "$v" installed "$(bytes ".work/out/$v")"
+            done <.work/builds
+          } | tee results/sizes.txt
+      - name: Measurements (${{ matrix.group }})
+        run: |
+          # One CPU for Pi as in the 1.0.0 comparison; the agent work on every CPU.
+          pin=(--cpu 1); [ "$GROUP" = agents ] && pin=()
+          bash bench/compare/suite.sh --group "$GROUP" --work .work --results results "${pin[@]}"
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat results/environment.txt results/builds.txt results/sizes.txt results/steps.txt results/all.txt 2>/dev/null | awk '/^## /{m=0} /^--- medians/{m=1} m || !/^\{/'; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compare-${{ matrix.plat }}-${{ matrix.group }}
+          path: results/
+          retention-days: 30
+
+  windows:
+    name: Compare on Windows x64 (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # (No agent work: subagents_scale.py measures process trees through /proc or macOS; turns and resume in RPC mode read
+        # Pi's output with select(), which Windows pipes lack: the turns group has the TUI turns, the write and startup.)
+        group: [startup, streaming, transcript, session, turns]
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Builds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, .work | Out-Null
+          $lines = @()
+          $builds = @()
+          foreach ($tag in $env:TAGS -split ' ') {
+            $ver = $tag -replace '^(pi-)?bolt-v', ''
+            $d = ".work\dl\$ver"
+            gh release download $tag -R $env:GITHUB_REPOSITORY -D $d --clobber --pattern pi-bolt-win32-x64.zip --pattern SHA256SUMS
+            if ($LASTEXITCODE -ne 0) { throw "download $tag" }
+            if ((Get-Content "$d\SHA256SUMS")[0] -ne "# pi-bolt $ver") { throw "the checksums of $tag are not $ver's" }
+            $want = ((Get-Content "$d\SHA256SUMS") | Where-Object { $_ -match ' pi-bolt-win32-x64\.zip$' }) -split ' ' | Select-Object -First 1
+            $have = (Get-FileHash "$d\pi-bolt-win32-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($want -ne $have) { throw "pi-bolt-win32-x64.zip of $tag does not match SHA256SUMS" }
+            Expand-Archive "$d\pi-bolt-win32-x64.zip" -DestinationPath ".work\$ver" -Force
+            $exe = (Get-ChildItem -Recurse ".work\$ver" -Filter pi-bolt.exe | Select-Object -First 1).FullName
+            $about = (& $exe --version | Select-Object -First 1)
+            if ("$about" -notlike "*Pi-Bolt $ver*") { throw "$exe --version says '$about', not Pi-Bolt $ver" }
+            $builds += "$ver=$exe"
+            $lines += "${ver}: $tag pi-bolt-win32-x64.zip (sha256 $have, checked against SHA256SUMS), $about"
+          }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $lines += "runner: windows-2025, $($cpu.Name.Trim()), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads, group $env:GROUP"
+          $lines += "python: $(python --version)"
+          $lines += "bench: $(git rev-parse HEAD)"
+          $lines
+          [IO.File]::WriteAllLines("$PWD\results\environment.txt", [string[]]$lines)
+          [IO.File]::WriteAllLines("$PWD\.work\builds", [string[]]$builds)
+        env:
+          GROUP: ${{ matrix.group }}
+      - name: Measurements (${{ matrix.group }})
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          $env:PYTHONUTF8 = '1'
+          $ErrorActionPreference = 'Continue'
+          # (PowerShell names are case-insensitive: $buildArgs, never $b next to $B.)
+          $buildArgs = @(); foreach ($line in Get-Content .work\builds) { $buildArgs += @('--build', $line) }
+          $base = ((Get-Content .work\builds)[0] -split '=')[0]
+          function Run($name, $file, [string[]]$cmd) {
+            $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+            "## $name (CPU load $load%, $((Get-Date).ToUniversalTime().ToString('HH:mm:ssZ')))" | Add-Content -Encoding utf8 results\all.txt
+            $started = Get-Date
+            $out = @(& python @cmd 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'round [0-9]+/' })
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { $out += "$name failed (exit $code)" }
+            if ($out.Count -eq 0) { $out += "$name printed nothing" }
+            $out
+            [IO.File]::WriteAllLines("$PWD\results\$file", [string[]]$out)
+            $out | Add-Content -Encoding utf8 results\all.txt
+            ('{0,-28} {1,6:N0} s  exit {2}' -f $name, ((Get-Date) - $started).TotalSeconds, $code) | Add-Content -Encoding utf8 results\steps.txt
+          }
+          switch ($env:GROUP) {
+            'startup' {
+              Run benchmark benchmark.txt (@('bench\benchmark.py', '--runs', '21', '--warmup', '3', '--baseline', $base, '--out', 'results\benchmark.jsonl') + $buildArgs)
+              Run idle idle.txt (@('bench\idle.py', '--seconds', '20', '--rounds', '2') + $buildArgs)
+              Run 'idle 120 s' idle-120.txt (@('bench\idle.py', '--seconds', '120', '--rounds', '1') + $buildArgs)
+            }
+            'streaming' {
+              foreach ($i in 1, 2, 3) { Run "long_answer $i" "long_answer-$i.txt" (@('bench\long_answer.py', '--sizes', '20000,60000') + $buildArgs) }
+              Run pauses pauses.txt (@('bench\pauses.py', '--out', 'results\pauses.jsonl') + $buildArgs)
+            }
+            'transcript' {
+              foreach ($n in '0', '2292', '4000') {
+                Run "long_transcript $n" "long_transcript-$n.txt" (@('bench\long_transcript.py', '--entries', $n, '--mode', 'fullscreen,regular', '--rounds', '2', '--quit-timeout', '60', '--json', 'results\long_transcript.jsonl') + $buildArgs)
+              }
+              Run 'long_transcript keys' long_transcript-keys.txt (@('bench\long_transcript.py', '--entries', '2292', '--mode', 'fullscreen,regular', '--keys', '--rounds', '2', '--quit-timeout', '60', '--json', 'results\long_transcript-keys.jsonl') + $buildArgs)
+            }
+            'session' {
+              foreach ($i in 1, 2) { Run "long_session $i" "long_session-$i.txt" (@('bench\long_session.py', '--prompts', '40', '--every', '20', '--out', 'results\long.jsonl') + $buildArgs) }
+            }
+            'turns' {
+              Run 'turns (TUI)' turns.txt (@('bench\turn_cost.py', '--turns', '100,300,1000', '--mode', 'tui', '--rounds', '2', '--out', 'results\turns.jsonl') + $buildArgs)
+              Run 'large write' large_write.txt (@('bench\large_write.py', '--sizes', '50,200') + $buildArgs)
+              Run 'startup, realistic home' startup-realistic.txt (@('bench\benchmark.py', '--runs', '12', '--warmup', '2', '--scenarios', 'startup,headless,interactive', '--home', 'realistic', '--baseline', $base, '--out', 'results\startup-realistic.jsonl') + $buildArgs)
+            }
+          }
+      - name: Summary
+        if: always()
+        run: |
+          $files = @('results\environment.txt', 'results\steps.txt', 'results\all.txt') | Where-Object { Test-Path $_ }
+          $body = Get-Content $files | ForEach-Object -Begin { $m = $false } -Process { if ($_ -match '^## ') { $m = $false }; if ($_ -match '^--- medians') { $m = $true }; if ($m -or $_ -notmatch '^\{') { $_ } }
+          (@('```') + $body + @('```')) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: compare-win32-x64-${{ matrix.group }}
+          path: results
+          retention-days: 30
