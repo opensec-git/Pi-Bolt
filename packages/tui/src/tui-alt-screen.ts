@@ -424,7 +424,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const oldTop = view.scrollTop;
 		const following = view.isFollowingEnd;
 		const completed = this.beforeDocumentRead();
-		if (completed === false) return false;
+		// (Nothing returned, as from a hook written before it could return a count, is nothing completed.)
+		if (completed === false || completed === undefined) return false;
 		if (
 			this.beforeViewportScroll &&
 			oldHeight !== undefined &&
