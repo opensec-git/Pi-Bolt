@@ -424,7 +424,7 @@ function encodeToolText(content: string, state: Conversation): { blobs: Bytes[];
 	// Bound the comparison buffers even for text that expands several times over when JSON-escaped.
 	if (bytes.size <= 128 * 1024) {
 		if (versions.length === MAX_TOOL_VERSIONS) versions.shift();
-		versions.push({ content, data, bytes });
+		versions.push({ content, bytes });
 	}
 	return { blobs: [bytes], reused: false, jsonText: contentJson };
 }
@@ -937,6 +937,14 @@ export function cacheRequestBody(
 	conversation: string | undefined,
 	cache?: RequestCacheRun,
 ): void {
-	cacheJsonSerialization(items, conversation);
-	sendJsonBodyAsBytes(client, items, key, conversation, cachedArrayToJSON, cache);
+	const canSendAsBytes =
+		typeof client === "object" &&
+		client !== null &&
+		typeof (client as { buildBody?: unknown }).buildBody === "function" &&
+		typeof Blob === "function" &&
+		isRuntimeFetch((client as { fetch?: unknown }).fetch);
+	if (!canSendAsBytes) {
+		cacheJsonSerialization(items, conversation);
+	}
+	sendJsonBodyAsBytes(client, items, key, conversation, canSendAsBytes ? undefined : cachedArrayToJSON, cache);
 }

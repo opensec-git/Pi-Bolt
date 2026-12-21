@@ -272,7 +272,9 @@ const LATEX_MARKDOWN_EXTENSIONS: readonly TokenizerExtension[] = [
 			// paragraph ends at a blank line, so a start after it changes nothing; searching only up to it keeps a lex
 			// linear instead of rescanning the rest of the text per paragraph.
 			const blankLine = /\n[ \t]*\n/.exec(source);
-			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(blankLine ? source.slice(0, blankLine.index) : source);
+			const paragraph = blankLine ? source.slice(0, blankLine.index) : source;
+			if (!paragraph.includes("$$") && !paragraph.includes("\\[")) return undefined;
+			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(paragraph);
 			return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
 		},
 		tokenizer: tokenizeBlockLatex,
@@ -467,6 +469,8 @@ function inlineFlags(state: Lexer["state"]): number {
  * The tokens are shared by the token lists they are in: nothing changes inline tokens after lexing (trimPartialClosingFences()
  * changes code blocks only).
  */
+const EMPTY_DELIMITERS: number[] = [];
+
 function defineInlineMemoLexer(Base: typeof Lexer) {
 	return class InlineMemoLexer extends Base {
 		private inlineDepth = 0;
@@ -497,12 +501,16 @@ function defineInlineMemoLexer(Base: typeof Lexer) {
 			const source = this.inlineSources[this.inlineSources.length - 1];
 			if (source === undefined || rest.length >= source.src.length) return null;
 			if (source.delimiters === undefined) {
-				const delimiters: number[] = [];
-				const delimiter = /\$|\\[([]/g;
-				for (let match = delimiter.exec(source.src); match !== null; match = delimiter.exec(source.src)) {
-					delimiters.push(match.index);
+				if (!source.src.includes("$") && !source.src.includes("\\(") && !source.src.includes("\\[")) {
+					source.delimiters = EMPTY_DELIMITERS;
+				} else {
+					const delimiters: number[] = [];
+					const delimiter = /\$|\\[([]/g;
+					for (let match = delimiter.exec(source.src); match !== null; match = delimiter.exec(source.src)) {
+						delimiters.push(match.index);
+					}
+					source.delimiters = delimiters;
 				}
-				source.delimiters = delimiters;
 			}
 			const offset = source.src.length - rest.length;
 			const delimiters = source.delimiters;
@@ -1306,9 +1314,10 @@ function replaceTabs(
 			} else {
 				// (The added text as a string of its own: a part of `text` keeps all of `text` in memory, and the result keeps
 				// the part, as the next result keeps this one: every chunk of a reply would keep the whole reply as it was.)
-				const added = ownString(
+				const ownedAdded = ownString(
 					grownFrom >= 0 && grown !== undefined ? grown.added : text.slice(entry.text.length),
-				).replace(/\t/g, "   ");
+				);
+				const added = ownedAdded.includes("\t") ? ownedAdded.replace(/\t/g, "   ") : ownedAdded;
 				replaced = entry.replaced + added;
 				// (What the last result was lexed to was kept with it: its source is that result.)
 				if (entry.lexed !== undefined) extended = { from: entry.lexed, added };
@@ -1316,7 +1325,7 @@ function replaceTabs(
 			textsWithoutTabs.splice(i, 1);
 		}
 	}
-	replaced ??= text.replace(/\t/g, "   ");
+	replaced ??= text.includes("\t") ? text.replace(/\t/g, "   ") : text;
 	const kept: { text: string; replaced: string; lexed?: LexedMarkdown } = { text, replaced };
 	textsWithoutTabs.push(kept);
 	if (textsWithoutTabs.length > TEXTS_WITHOUT_TABS_KEPT) {
@@ -1831,9 +1840,10 @@ export class Markdown implements Component {
 		this.grown = undefined;
 		this.sanitized = undefined;
 		this.lastHighlight = undefined;
-		lexedInlines = new Map();
 		lastInlineCheckpoint = undefined;
 		if (this.piecedTokens) {
+			// Preserve lexedInlines across the final full lex so unchanged paragraphs reuse inline tokens;
+			// lexMarkdown() rotates lexedInlines immediately after the final lex completes.
 			this.cachedText = undefined;
 			this.cachedLines = undefined;
 			this.cachedTokens = undefined;
@@ -1841,6 +1851,8 @@ export class Markdown implements Component {
 			this.live.settings = undefined;
 			this.piecedTokens = false;
 			reportRenderChange(this);
+		} else {
+			lexedInlines = new Map();
 		}
 	}
 

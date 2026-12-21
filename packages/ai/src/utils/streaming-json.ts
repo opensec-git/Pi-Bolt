@@ -166,13 +166,13 @@ export class StreamingJsonParser {
 		const cost = this.#pathCost + (pending === undefined ? 0 : 1);
 		if (cost > this.#credit) return this.#snapshot;
 		this.#credit -= cost;
-		this.#dirty = false;
 		const open = this.#string;
 		if (open !== undefined && open.pending !== "") {
 			open.text += open.pending;
 			open.pending = "";
 			if (open.target === "value") this.#place(open.slot, open.text);
 		}
+		this.#dirty = false;
 		this.#snapshot = this.#copyOpenPath(pending);
 		return this.#snapshot;
 	}
@@ -559,16 +559,18 @@ export class ToolCallArgumentsStream {
 			}
 			this.#pending += delta;
 			this.#pieceCount++;
-			const now = performance.now();
-			const interval = Math.min(250, Math.max(80, totalLen / 256));
-			if (now - this.#lastPreviewAt >= interval) {
-				this.#lastPreviewAt = now;
-				this.#parsedText += this.#pending;
-				const batch = this.#pending;
-				this.#pending = "";
-				this.#pieceCount = 0;
-				this.#parsePiece(batch);
-				block.arguments = this.#arguments;
+			if (this.#pieceCount === 1 || (this.#pieceCount & 15) === 0 || this.#pending.length >= 2048) {
+				const now = performance.now();
+				const interval = Math.min(250, Math.max(80, totalLen / 256));
+				if (now - this.#lastPreviewAt >= interval) {
+					this.#lastPreviewAt = now;
+					this.#parsedText += this.#pending;
+					const batch = this.#pending;
+					this.#pending = "";
+					this.#pieceCount = 0;
+					this.#parsePiece(batch);
+					block.arguments = this.#arguments;
+				}
 			}
 		} else {
 			block.arguments = this.append(delta);

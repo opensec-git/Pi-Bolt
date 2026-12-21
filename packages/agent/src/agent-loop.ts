@@ -404,40 +404,72 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 
 const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
-/** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
-function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
-	const tools = new Map<string, Tool>();
-	for (let i = 0; i < transcript.length; i++) {
-		const message = transcript[i]!;
-		if (message.role !== "system") continue;
-		const sys = message as SystemMessage;
-		const removed = sys.toolsRemoved;
-		if (removed !== undefined) {
-			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
-		}
-		const added = sys.toolsAdded;
-		if (added !== undefined) {
-			for (let j = 0; j < added.length; j++) {
-				const tool = added[j]!;
-				tools.set(tool.name, tool);
-			}
+interface DeclaredToolsCache {
+	len: number;
+	first: AgentMessage | undefined;
+	last: AgentMessage | undefined;
+	tools: Map<string, Tool>;
+}
+
+const declaredToolsCache = new WeakMap<readonly AgentMessage[], DeclaredToolsCache>();
+
+function applySystemToolDelta(tools: Map<string, Tool>, message: AgentMessage): void {
+	if (message.role !== "system") return;
+	const sys = message as SystemMessage;
+	const removed = sys.toolsRemoved;
+	if (removed !== undefined) {
+		for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+	}
+	const added = sys.toolsAdded;
+	if (added !== undefined) {
+		for (let j = 0; j < added.length; j++) {
+			const tool = added[j]!;
+			tools.set(tool.name, tool);
 		}
 	}
+}
+
+/** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
+function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
+	const tLen = transcript.length;
+	let cached = declaredToolsCache.get(transcript);
+	if (
+		cached === undefined ||
+		tLen < cached.len ||
+		(cached.len > 0 && (transcript[0] !== cached.first || transcript[cached.len - 1] !== cached.last))
+	) {
+		const tools = new Map<string, Tool>();
+		for (let i = 0; i < tLen; i++) {
+			applySystemToolDelta(tools, transcript[i]!);
+		}
+		cached = {
+			len: tLen,
+			first: tLen > 0 ? transcript[0] : undefined,
+			last: tLen > 0 ? transcript[tLen - 1] : undefined,
+			tools,
+		};
+		declaredToolsCache.set(transcript, cached);
+	} else if (tLen > cached.len) {
+		for (let i = cached.len; i < tLen; i++) {
+			applySystemToolDelta(cached.tools, transcript[i]!);
+		}
+		cached.len = tLen;
+		cached.first = transcript[0];
+		cached.last = transcript[tLen - 1];
+	}
+	let hasPendingSystem = false;
 	for (let i = 0; i < pending.length; i++) {
-		const message = pending[i]!;
-		if (message.role !== "system") continue;
-		const sys = message as SystemMessage;
-		const removed = sys.toolsRemoved;
-		if (removed !== undefined) {
-			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+		if (pending[i]!.role === "system") {
+			hasPendingSystem = true;
+			break;
 		}
-		const added = sys.toolsAdded;
-		if (added !== undefined) {
-			for (let j = 0; j < added.length; j++) {
-				const tool = added[j]!;
-				tools.set(tool.name, tool);
-			}
-		}
+	}
+	if (!hasPendingSystem) {
+		return [...cached.tools.values()];
+	}
+	const tools = new Map(cached.tools);
+	for (let i = 0; i < pending.length; i++) {
+		applySystemToolDelta(tools, pending[i]!);
 	}
 	return [...tools.values()];
 }

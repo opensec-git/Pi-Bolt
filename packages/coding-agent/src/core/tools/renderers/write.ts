@@ -152,7 +152,7 @@ class WriteCallRenderComponent extends Text {
 }
 markSharedRender(WriteCallRenderComponent, WriteCallRenderComponent.prototype.renderShared);
 markReportsChanges(WriteCallRenderComponent);
-const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
+const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 20;
 /** The lines of a collapsed call that are shown. */
 const WRITE_COLLAPSED_LINES = 10;
 function highlightSingleLine(line: string, lang: string): string {

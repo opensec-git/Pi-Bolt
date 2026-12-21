@@ -177,6 +177,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let activeCommands = 0;
 	// SIGTERM/SIGHUP received so far. Only a repeated signal forces exit during shutdown.
 	let signalCount = 0;
+	let idleCollector: IdleCollector | undefined;
 
 	/** Helper for dialog methods with signal/timeout support */
 	function createDialogPromise<T>(
@@ -931,7 +932,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	};
 
 	const idleCollect = runtimeFullCollection();
-	const idleCollector = idleCollect
+	idleCollector = idleCollect
 		? new IdleCollector({
 				collect: idleCollect,
 				heapBytes: processHeapBytes,

@@ -55,3 +55,9 @@ export function detachSharedString(text: string, isStandalone = false): string {
 export function sharedStringChars(): number {
 	return sharedChars;
 }
+
+/** Release deduplicated output strings when idle so long sessions drop retained tool outputs. */
+export function clearSharedStrings(): void {
+	sharedStrings.clear();
+	sharedChars = 0;
+}

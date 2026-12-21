@@ -289,20 +289,10 @@ export class FileSettingsStorage implements SettingsStorage {
 			return shared.content;
 		}
 		let content: string | undefined;
-		if (process.platform !== "win32") {
-			// POSIX writes use atomic temp-file + renameSync, so pure readers see a complete file without taking proper-lockfile.
-			try {
-				content = readFileSync(path, "utf-8");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
-				content = undefined;
-			}
-		} else {
-			this.withLock(scope, (current) => {
-				content = current;
-				return undefined;
-			});
-		}
+		this.withLock(scope, (current) => {
+			content = current;
+			return undefined;
+		});
 		// Kept only if the file is what it was before it was read.
 		if (content !== undefined && getFileRevision(path) === revision) {
 			this.reads[scope] = lastSettingsFileRead[scope] = { path, revision, content };

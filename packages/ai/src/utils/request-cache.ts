@@ -669,9 +669,13 @@ export class RequestCacheRun {
 	pushResumed(out: unknown[]): void {
 		const resumed = this.resumed;
 		if (!resumed) return;
-		this.continuedValues = resumed.output;
-		this.continuedAt = out.length;
-		for (let i = 0; i < resumed.output.length; i++) out.push(resumed.output[i]);
+		const src = resumed.output;
+		const n = src.length;
+		const base = out.length;
+		this.continuedValues = src;
+		this.continuedAt = base;
+		out.length = base + n;
+		for (let i = 0; i < n; i++) out[base + i] = src[i];
 	}
 
 	/** Call once the request's messages are converted (also when it failed): its lists are the next run's. */
@@ -734,6 +738,10 @@ function scheduleIdleSweep(): void {
  * (`onPayload`, which could change values in place), when the context cannot be serialized, or when the cache is
  * disabled.
  */
+function serializeContextValue(_key: string, value: unknown): unknown {
+	return value instanceof Map ? [...value] : value instanceof Set ? [...value] : value;
+}
+
 export function beginRequestCache(
 	converter: string,
 	options: Pick<StreamOptions, "sessionId" | "onPayload" | "immutableMessages"> | undefined,
@@ -750,9 +758,7 @@ export function beginRequestCache(
 	}
 	let key: string;
 	try {
-		key = `${converter}\u0000${conversation}\u0000${JSON.stringify(context, (_key, value: unknown) =>
-			value instanceof Map ? [...value] : value instanceof Set ? [...value] : value,
-		)}`;
+		key = `${converter}\u0000${conversation}\u0000${JSON.stringify(context, serializeContextValue)}`;
 	} catch {
 		return undefined;
 	}

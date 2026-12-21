@@ -204,11 +204,13 @@ export class Box implements Component {
 		}
 
 		// Content
+		let firstChanged = -1;
 		for (let i = 0; i < childLines.length; i++) {
 			const line = childLines[i]!;
 			if (cache !== undefined && i < cache.childLines.length && cache.childLines[i] === line) {
 				result.push(cache.lines[this.paddingY + i]!);
 			} else {
+				if (firstChanged === -1) firstChanged = i;
 				reused = false;
 				result.push(this.applyBg(leftPad + line, width));
 			}
@@ -226,7 +228,7 @@ export class Box implements Component {
 		}
 
 		// Update cache
-		flattenLines(result);
+		flattenLines(result, cache !== undefined && firstChanged >= 0 ? this.paddingY + firstChanged : 0);
 		this.cache = { childLines, width, bgSample, lines: result };
 
 		return result;

@@ -520,15 +520,22 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// decodes Content-Encoding: zstd; the WebSocket transport above sends the
 			// uncompressed JSON frame, matching the official Codex client.
 			const compressionSessionId = options?.sessionId;
+			let uncompressedBodyBytes: Uint8Array<ArrayBuffer> | undefined;
+			const getUncompressedBodyBytes = async (): Promise<Uint8Array<ArrayBuffer>> => {
+				if (!uncompressedBodyBytes) {
+					uncompressedBodyBytes = new Uint8Array(await getBodyBytes().arrayBuffer());
+				}
+				return uncompressedBodyBytes;
+			};
 			let compressedBody =
 				canCompressRequestBodyZstd() &&
 				!(compressionSessionId !== undefined && uncompressedSseSessions.has(compressionSessionId))
-					? await compressRequestBodyZstd(new Uint8Array(await getBodyBytes().arrayBuffer()))
+					? await compressRequestBodyZstd(await getUncompressedBodyBytes())
 					: null;
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
 			}
-			let sseBody: Uint8Array<ArrayBuffer> | Blob | string = compressedBody ?? getBodyBytes();
+			let sseBody: Uint8Array<ArrayBuffer> = compressedBody ?? (await getUncompressedBodyBytes());
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -574,7 +581,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						// without using a retry, and keep the session's later SSE requests uncompressed.
 						compressedBody = null;
 						sseHeaders.delete("content-encoding");
-						sseBody = getBodyBytes();
+						sseBody = await getUncompressedBodyBytes();
 						if (compressionSessionId !== undefined) uncompressedSseSessions.add(compressionSessionId);
 						attempt--;
 						continue;

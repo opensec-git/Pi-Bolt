@@ -692,6 +692,8 @@ export interface WalkOptions {
 	requireGit: boolean;
 	/** Entries this takes are walked even when an ignore file leaves them out (ripgrep's --glob overrides them). */
 	override?: (rel: string) => boolean;
+	/** True when `override` matches every path (e.g. `*`, `**`), so ignore files cannot exclude anything. */
+	overrideAll?: boolean;
 	/** Folders this takes are not walked (ripgrep's --glob with `!`, which leaves out folders too). */
 	skipDir?: (rel: string) => boolean;
 	/**
@@ -1282,17 +1284,20 @@ export async function* walkInParts(
 		globalRules ??= read(globalExcludesFile(), "");
 		return globalRules;
 	};
-	const gitRules = repository ? read(excludeFileOf(repository), "") : [];
+	const skipIgnore = options.overrideAll === true;
+	const gitRules = !skipIgnore && repository ? read(excludeFileOf(repository), "") : [];
 	const ignoreRules: IgnoreRule[] = [];
 	// The ignore files of the folders from the top folder down to the search folder's parent.
-	let dir = top;
-	for (const segment of rootRel ? rootRel.split("/") : []) {
-		const base = toPosix(path.relative(top, dir));
-		if (git) gitRules.push(...read(path.join(dir, ".gitignore"), base));
-		ignoreRules.push(...read(path.join(dir, ".ignore"), base));
-		dir = path.join(dir, segment);
+	if (!skipIgnore) {
+		let dir = top;
+		for (const segment of rootRel ? rootRel.split("/") : []) {
+			const base = toPosix(path.relative(top, dir));
+			if (git) gitRules.push(...read(path.join(dir, ".gitignore"), base));
+			ignoreRules.push(...read(path.join(dir, ".ignore"), base));
+			dir = path.join(dir, segment);
+		}
 	}
-	const rules = ruleSets(git ? globalExcludes() : [], gitRules, ignoreRules);
+	const rules = skipIgnore ? ruleSets([], [], []) : ruleSets(git ? globalExcludes() : [], gitRules, ignoreRules);
 	// fd outside a repository (Pi runs it with --no-require-git there) keeps the .gitignore files above a nested repository
 	// in force inside it; ripgrep, and fd in a repository, start afresh in a nested one.
 	const nestedStartsAfresh = options.requireGit || repository !== undefined;
@@ -1311,33 +1316,39 @@ export async function* walkInParts(
 			return []; // (Unreadable: passed over, as ripgrep and fd do.)
 		}
 		let { rules: taskRules, git: taskGit } = task;
-		let hasGit = false;
-		let hasGitignore = false;
-		let hasIgnore = false;
-		for (let i = 0; i < dirents.length; i++) {
-			const name = dirents[i]!.name;
-			if (name.charCodeAt(0) === 46) {
-				if (name === ".git") hasGit = true;
-				else if (name === ".gitignore") hasGitignore = true;
-				else if (name === ".ignore") hasIgnore = true;
+		if (!skipIgnore) {
+			let hasGit = false;
+			let hasGitignore = false;
+			let hasIgnore = false;
+			for (let i = 0; i < dirents.length; i++) {
+				const name = dirents[i]!.name;
+				if (name.charCodeAt(0) === 46) {
+					if (name === ".git") hasGit = true;
+					else if (name === ".gitignore") hasGitignore = true;
+					else if (name === ".ignore") hasIgnore = true;
+				}
+			}
+			const base = rootRel ? (task.rel ? `${rootRel}/${task.rel}` : rootRel) : task.rel;
+			if (task.rel !== "" && hasGit) {
+				// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
+				const outer = nestedStartsAfresh ? [] : taskRules.git;
+				const exclude = read(excludeFileOf(task.abs), base);
+				taskRules = ruleSets(
+					taskGit ? taskRules.global : globalExcludes(),
+					[...outer, ...exclude],
+					taskRules.ignore,
+				);
+				taskGit = true;
+			}
+			const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+			const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
+			if (gitignore.length > 0 || ignore.length > 0) {
+				taskRules = ruleSets(taskRules.global, [...taskRules.git, ...gitignore], [...taskRules.ignore, ...ignore]);
 			}
 		}
-		const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
-		const base = topRel(task.rel);
-		if (task.rel !== "" && hasGit) {
-			// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
-			const outer = nestedStartsAfresh ? [] : taskRules.git;
-			const exclude = read(excludeFileOf(task.abs), base);
-			taskRules = ruleSets(taskGit ? taskRules.global : globalExcludes(), [...outer, ...exclude], taskRules.ignore);
-			taskGit = true;
-		}
-		const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
-		const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
-		if (gitignore.length > 0 || ignore.length > 0) {
-			taskRules = ruleSets(taskRules.global, [...taskRules.git, ...gitignore], [...taskRules.ignore, ...ignore]);
-		}
 
-		const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+		const ruleIndex = !skipIgnore && taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+		const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
 		const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
 		const relPrefix = task.rel ? `${task.rel}/` : "";
 		const needAbs = options.needAbs !== false;
@@ -1460,46 +1471,48 @@ export async function* walkInParts(
 					const end = offsets[b + 1]!;
 					if (start === end) continue;
 					let { rules: taskRules, git: taskGit } = task;
-					let hasGit = false;
-					let hasGitignore = false;
-					let hasIgnore = false;
-					if (dirFlags !== undefined) {
-						const df = dirFlags[b]!;
-						hasGit = (df & 1) !== 0;
-						hasGitignore = (df & 2) !== 0;
-						hasIgnore = (df & 4) !== 0;
-					} else {
-						for (let i = start; i < end; i++) {
-							const name = names[i]!;
-							if (name.charCodeAt(0) === 46) {
-								if (name === ".git") hasGit = true;
-								else if (name === ".gitignore") hasGitignore = true;
-								else if (name === ".ignore") hasIgnore = true;
+					if (!skipIgnore) {
+						let hasGit = false;
+						let hasGitignore = false;
+						let hasIgnore = false;
+						if (dirFlags !== undefined) {
+							const df = dirFlags[b]!;
+							hasGit = (df & 1) !== 0;
+							hasGitignore = (df & 2) !== 0;
+							hasIgnore = (df & 4) !== 0;
+						} else {
+							for (let i = start; i < end; i++) {
+								const name = names[i]!;
+								if (name.charCodeAt(0) === 46) {
+									if (name === ".git") hasGit = true;
+									else if (name === ".gitignore") hasGitignore = true;
+									else if (name === ".ignore") hasIgnore = true;
+								}
 							}
+						}
+						const base = rootRel ? (task.rel ? `${rootRel}/${task.rel}` : rootRel) : task.rel;
+						if (task.rel !== "" && hasGit) {
+							const outer = nestedStartsAfresh ? [] : taskRules.git;
+							const exclude = read(excludeFileOf(task.abs), base);
+							taskRules = ruleSets(
+								taskGit ? taskRules.global : globalExcludes(),
+								[...outer, ...exclude],
+								taskRules.ignore,
+							);
+							taskGit = true;
+						}
+						const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
+						const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
+						if (gitignore.length > 0 || ignore.length > 0) {
+							taskRules = ruleSets(
+								taskRules.global,
+								[...taskRules.git, ...gitignore],
+								[...taskRules.ignore, ...ignore],
+							);
 						}
 					}
 					const topRel = (rel: string) => (rootRel ? (rel ? `${rootRel}/${rel}` : rootRel) : rel);
-					const base = topRel(task.rel);
-					if (task.rel !== "" && hasGit) {
-						const outer = nestedStartsAfresh ? [] : taskRules.git;
-						const exclude = read(excludeFileOf(task.abs), base);
-						taskRules = ruleSets(
-							taskGit ? taskRules.global : globalExcludes(),
-							[...outer, ...exclude],
-							taskRules.ignore,
-						);
-						taskGit = true;
-					}
-					const gitignore = taskGit && hasGitignore ? read(path.join(task.abs, ".gitignore"), base) : [];
-					const ignore = hasIgnore ? read(path.join(task.abs, ".ignore"), base) : [];
-					if (gitignore.length > 0 || ignore.length > 0) {
-						taskRules = ruleSets(
-							taskRules.global,
-							[...taskRules.git, ...gitignore],
-							[...taskRules.ignore, ...ignore],
-						);
-					}
-					const ruleIndex = taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
+					const ruleIndex = !skipIgnore && taskRules.all.length > 0 ? getRuleIndex(taskRules) : undefined;
 					const dirPrefix = task.abs.endsWith(path.sep) ? task.abs : task.abs + path.sep;
 					const relPrefix = task.rel ? `${task.rel}/` : "";
 					for (let i = start; i < end; i++) {
@@ -1633,7 +1646,7 @@ const KEPT_ENTRY_BYTES = 120;
 /** The most memory a kept walk, and all of them together, hold (`bytes`: one walk of the Linux kernel takes 38 MiB). */
 const MAX_KEPT_BYTES = 48 * 1024 * 1024;
 /** How many walks are kept. */
-const MAX_KEPT_WALKS = 8;
+const MAX_KEPT_WALKS = 4;
 /** Kept walks are let go after this long without a search (the search workers end sooner: search-pool.ts). */
 const KEPT_WALK_IDLE_MS = 30_000;
 /**
@@ -1645,7 +1658,7 @@ const FOLDER_TIME_SLACK_MS = 3_000;
 let keptWalksTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** The most entries of a folder's first walk that is kept (see KeptWalk). */
-const FIRST_WALK_KEPT_ENTRIES = 16_000;
+const FIRST_WALK_KEPT_ENTRIES = 100_000;
 
 /** The keys of the last folders walked (walkedBefore), the least recently walked first. */
 const walkedFolders = new Set<string>();
@@ -2758,6 +2771,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 function globFilter(glob: string | undefined): {
 	take: (rel: string) => boolean;
 	include?: (rel: string) => boolean;
+	overrideAll?: boolean;
 	skipDir?: (rel: string) => boolean;
 	cacheKey?: string;
 } {
@@ -2766,6 +2780,15 @@ function globFilter(glob: string | undefined): {
 	const pattern = exclude ? glob.slice(1) : glob;
 	const fullPath = pattern.includes("/");
 	const normalized = pattern.startsWith("/") ? pattern.slice(1) : pattern;
+	if (!exclude && (normalized === "*" || normalized === "**" || normalized === "**/*")) {
+		const always = () => true;
+		return {
+			take: always,
+			include: always,
+			overrideAll: true,
+			cacheKey: `g:${glob}`,
+		};
+	}
 	const expanded = expandBraces(normalized);
 	const patterns = expanded.map(compileGlob);
 	const matches = (rel: string) => {
@@ -3411,12 +3434,13 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			return { matches, limitReached, slowLines, slowLineCount, contextLines };
 		}
 		// A part of the walk at a time, each in path order: the search ends at the limit without walking the rest.
-		const { take, include, skipDir, cacheKey } = globFilter(options.glob);
+		const { take, include, overrideAll, skipDir, cacheKey } = globFilter(options.glob);
 		const keep = (rel: string, kind: WalkEntry["kind"]) => kind === "file" && take(rel);
 		const walkOptions: WalkOptions = {
 			root: options.root,
 			requireGit: true,
 			override: include,
+			overrideAll,
 			skipDir,
 			cacheKey,
 			keep,
@@ -3505,7 +3529,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					// do not overshoot and scan thousands of unneeded files.
 					if (matches.length === 0) {
 						if (chunkSize === 256) chunkSize = 2048;
-						else if (chunkSize < 8192) chunkSize = 8192;
+						else if (chunkSize < 16384) chunkSize = 16384;
 					} else if (chunkSize < 2048) {
 						chunkSize *= 2;
 					}
@@ -3587,7 +3611,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					// do not overshoot and scan thousands of unneeded files.
 					if (matches.length === 0) {
 						if (chunkSize === 256) chunkSize = 2048;
-						else if (chunkSize < 8192) chunkSize = 8192;
+						else if (chunkSize < 16384) chunkSize = 16384;
 					} else if (chunkSize < 2048) {
 						chunkSize *= 2;
 					}

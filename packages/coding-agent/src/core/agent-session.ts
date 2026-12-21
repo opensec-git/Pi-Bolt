@@ -92,8 +92,7 @@ import {
 	truncateContentForContext,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import type { ToolHtmlRenderer } from "./export-html/index.ts";
 import {
 	type AgentActivityOutcome,
 	type BoundaryContextPreview,
@@ -1078,14 +1077,14 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const messages = this.sessionManager.buildSessionMessages();
+		const messages = this.sessionManager.buildSessionProjection().messages;
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
 		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
 			return { ...context, messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
-		return { ...context, messages: this.sessionManager.buildSessionMessages() };
+		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1095,7 +1094,7 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			const buildCanonical = () => ({
 				...request.context,
-				messages: this.sessionManager.buildSessionMessages(),
+				messages: this.sessionManager.buildSessionProjection().messages,
 				// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 				tools: this.agent.state.tools.slice(),
 			});
@@ -2204,6 +2203,19 @@ export class AgentSession {
 			});
 		}
 		this._hiddenDeclarations = hidden;
+		const prevTools = this.agent.state.tools;
+		if (declared.length === prevTools.length) {
+			let same = true;
+			for (let i = 0; i < declared.length; i++) {
+				if (declared[i] !== prevTools[i]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) {
+				return prevTools;
+			}
+		}
 		this.agent.state.tools = declared;
 		return declared;
 	}
@@ -5057,6 +5069,10 @@ export class AgentSession {
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
+		const [{ exportSessionToHtml }, { createToolHtmlRenderer }] = await Promise.all([
+			import("./export-html/index.ts"),
+			import("./export-html/tool-renderer.ts"),
+		]);
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({

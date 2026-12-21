@@ -46,6 +46,7 @@ export async function consumeOpenAIStream<T>(
 	response: Response,
 	onChunk: (chunk: T) => void | Promise<void>,
 	client?: Pick<OpenAI, "logger" | "logLevel">,
+	tryFastRawData?: (rawData: string) => boolean,
 ): Promise<void> {
 	if (!(stream instanceof Stream) || !response.body) {
 		for await (const item of stream) {
@@ -84,6 +85,9 @@ export async function consumeOpenAIStream<T>(
 		if (rawData === "[DONE]") {
 			receivedCompletionSentinel = true;
 			return false;
+		}
+		if (event === null && tryFastRawData !== undefined && tryFastRawData(rawData)) {
+			return undefined;
 		}
 		const parsed = parseEventData(rawData, client) as { error?: unknown } | null;
 		let item: T;

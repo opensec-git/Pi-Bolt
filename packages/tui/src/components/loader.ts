@@ -35,6 +35,16 @@ export class Loader extends Text {
 	private cachedSuperLines?: readonly string[];
 	private cachedLoaderLines?: string[];
 	private cachedFrameTexts?: string[];
+	private cachedRenderedFrames?: (string[] | undefined)[];
+	private cachedRenderedWidth = -1;
+	private cachedRenderedKey?: {
+		message: string;
+		spinnerColorFn: (str: string) => string;
+		messageColorFn: (str: string) => string;
+		renderIndicatorVerbatim: boolean;
+		frames: string[];
+	};
+	private settingFromUpdateDisplay = false;
 	private cachedFrameKey?: {
 		message: string;
 		spinnerColorFn: (str: string) => string;
@@ -59,12 +69,27 @@ export class Loader extends Text {
 	}
 
 	render(width: number): string[] {
+		const key = this.cachedFrameKey;
+		if (key !== undefined && this.cachedRenderedKey === key && this.cachedRenderedWidth === width) {
+			const cached = this.cachedRenderedFrames?.[this.currentFrame];
+			if (cached !== undefined) {
+				return cached;
+			}
+		}
 		const superLines = super.render(width);
 		if (superLines === this.cachedSuperLines && this.cachedLoaderLines !== undefined) {
 			return this.cachedLoaderLines;
 		}
 		this.cachedSuperLines = superLines;
 		this.cachedLoaderLines = ["", ...superLines];
+		if (key !== undefined) {
+			if (this.cachedRenderedKey !== key || this.cachedRenderedWidth !== width || !this.cachedRenderedFrames) {
+				this.cachedRenderedKey = key;
+				this.cachedRenderedWidth = width;
+				this.cachedRenderedFrames = new Array(this.frames.length);
+			}
+			this.cachedRenderedFrames[this.currentFrame] = this.cachedLoaderLines;
+		}
 		return this.cachedLoaderLines;
 	}
 
@@ -82,6 +107,10 @@ export class Loader extends Text {
 
 	override setText(text: string): void {
 		this.displayText = text;
+		if (!this.settingFromUpdateDisplay) {
+			this.cachedRenderedKey = undefined;
+			this.cachedRenderedFrames = undefined;
+		}
 		super.setText(text);
 	}
 
@@ -98,6 +127,8 @@ export class Loader extends Text {
 	override invalidate(): void {
 		this.cachedFrameTexts = undefined;
 		this.cachedFrameKey = undefined;
+		this.cachedRenderedFrames = undefined;
+		this.cachedRenderedKey = undefined;
 		super.invalidate();
 		this.updateDisplay();
 	}
@@ -154,7 +185,12 @@ export class Loader extends Text {
 			text = `${indicator}${this.messageColorFn(this.message)}`;
 			this.cachedFrameTexts[this.currentFrame] = text;
 		}
-		this.setText(text);
+		this.settingFromUpdateDisplay = true;
+		try {
+			this.setText(text);
+		} finally {
+			this.settingFromUpdateDisplay = false;
+		}
 		if (!this.ui) return;
 		if (frameDelayMs !== undefined && this.ui.requestRenderWithin) this.ui.requestRenderWithin(frameDelayMs);
 		else this.ui.requestRender();

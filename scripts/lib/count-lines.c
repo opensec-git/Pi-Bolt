@@ -133,13 +133,24 @@ static __attribute__((noinline, target("avx2,bmi,bmi2,popcnt"))) size_t count_lf
     size_t lines = 0;
     size_t i = 0;
     __m256i v_nl = _mm256_set1_epi8('\n');
+    __m256i v_zero = _mm256_setzero_si256();
     while (i + 64 <= length) {
-        __m256i v0 = _mm256_loadu_si256((const __m256i *)(bytes + i));
-        __m256i v1 = _mm256_loadu_si256((const __m256i *)(bytes + i + 32));
-        uint32_t m0 = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, v_nl));
-        uint32_t m1 = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, v_nl));
-        lines += (size_t)__builtin_popcount(m0) + (size_t)__builtin_popcount(m1);
-        i += 64;
+        size_t chunk_end = i + (252u * 64u);
+        if (chunk_end > length) chunk_end = length - ((length - i) & 63u);
+        __m256i acc0 = _mm256_setzero_si256();
+        __m256i acc1 = _mm256_setzero_si256();
+        while (i < chunk_end) {
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)(bytes + i));
+            __m256i v1 = _mm256_loadu_si256((const __m256i *)(bytes + i + 32));
+            acc0 = _mm256_sub_epi8(acc0, _mm256_cmpeq_epi8(v0, v_nl));
+            acc1 = _mm256_sub_epi8(acc1, _mm256_cmpeq_epi8(v1, v_nl));
+            i += 64;
+        }
+        __m256i sad = _mm256_add_epi64(_mm256_sad_epu8(acc0, v_zero), _mm256_sad_epu8(acc1, v_zero));
+        __m128i lo = _mm256_castsi256_si128(sad);
+        __m128i hi = _mm256_extracti128_si256(sad, 1);
+        __m128i sum = _mm_add_epi64(lo, hi);
+        lines += (size_t)_mm_cvtsi128_si64(sum) + (size_t)_mm_cvtsi128_si64(_mm_srli_si128(sum, 8));
     }
     while (i + 32 <= length) {
         __m256i v = _mm256_loadu_si256((const __m256i *)(bytes + i));
@@ -207,6 +218,33 @@ static bool is_hex_digit(uint8_t c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+static inline uint64_t neon_movemask_nibble(uint8x16_t mask) {
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(mask), 4)), 0);
+}
+
+static size_t string_body_scan_neon(const uint8_t *bytes, size_t length) {
+    size_t i = 0;
+    uint8x16_t v_20 = vdupq_n_u8(0x20);
+    uint8x16_t v_q = vdupq_n_u8('"');
+    uint8x16_t v_b = vdupq_n_u8('\\');
+    while (i + 16 <= length) {
+        uint8x16_t v = vld1q_u8(bytes + i);
+        uint8x16_t hit = vorrq_u8(vcltq_u8(v, v_20), vorrq_u8(vceqq_u8(v, v_q), vceqq_u8(v, v_b)));
+        if (vmaxvq_u8(hit) != 0) {
+            uint64_t m = neon_movemask_nibble(hit);
+            return i + (size_t)(__builtin_ctzll(m) >> 2);
+        }
+        i += 16;
+    }
+    while (i < length) {
+        uint8_t c = bytes[i];
+        if (c < 0x20 || c == '"' || c == '\\') return i;
+        i++;
+    }
+    return length;
+}
+#else
 // Fast-forward to the first control byte (< 0x20), quote ('"'), or backslash ('\\').
 static size_t string_body_scan_scalar(const uint8_t *bytes, size_t length) {
     size_t i = 0;
@@ -226,6 +264,7 @@ static size_t string_body_scan_scalar(const uint8_t *bytes, size_t length) {
     }
     return length;
 }
+#endif
 
 #ifdef PIBOLT_X86_DISPATCH
 static __attribute__((noinline, target("sse2"))) size_t string_body_scan_sse2(const uint8_t *bytes, size_t length) {
@@ -299,6 +338,8 @@ static size_t string_body_end(const uint8_t *bytes, size_t length) {
     while (i < length) {
 #ifdef PIBOLT_X86_DISPATCH
         i += g_string_body_scan_fn(bytes + i, length - i);
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+        i += string_body_scan_neon(bytes + i, length - i);
 #else
         i += string_body_scan_scalar(bytes + i, length - i);
 #endif
@@ -628,33 +669,54 @@ static bool extract_paths(napi_env env, napi_value arg, bool want_lens, PathInpu
         }
         if (byte_len == 0) return true;
         const char *buf = (const char *)data;
-        // Count NUL-terminated paths.
-        size_t count = 0;
         const char *p = buf;
         const char *end = buf + byte_len;
+        size_t cap = byte_len / 32 + 16;
+        size_t count = 0;
+        size_t *offsets = (size_t *)malloc(cap * sizeof(size_t));
+        size_t *lens = want_lens ? (size_t *)malloc(cap * sizeof(size_t)) : NULL;
+        if (!offsets || (want_lens && !lens)) {
+            free(offsets);
+            free(lens);
+            return false;
+        }
         while (p < end) {
             const char *nul = (const char *)memchr(p, 0, (size_t)(end - p));
             if (!nul) {
                 // Require NUL termination for safe C string access.
+                free(offsets);
+                free(lens);
                 return false;
             }
+            if (count == cap) {
+                size_t next_cap = cap * 2;
+                size_t *no = (size_t *)realloc(offsets, next_cap * sizeof(size_t));
+                if (!no) {
+                    free(offsets);
+                    free(lens);
+                    return false;
+                }
+                offsets = no;
+                if (want_lens) {
+                    size_t *nl = (size_t *)realloc(lens, next_cap * sizeof(size_t));
+                    if (!nl) {
+                        free(offsets);
+                        free(lens);
+                        return false;
+                    }
+                    lens = nl;
+                }
+                cap = next_cap;
+            }
+            offsets[count] = (size_t)(p - buf);
+            if (want_lens) lens[count] = (size_t)(nul - p);
             count++;
             p = nul + 1;
         }
         out->arena = buf;
         out->count = count;
-        out->offsets = (size_t *)malloc(count * sizeof(size_t));
-        if (want_lens) out->lens = (size_t *)malloc(count * sizeof(size_t));
-        if (!out->offsets || (want_lens && !out->lens)) return false;
-        size_t idx = 0;
-        p = buf;
-        while (p < end) {
-            const char *nul = (const char *)memchr(p, 0, (size_t)(end - p));
-            out->offsets[idx] = (size_t)(p - buf);
-            if (want_lens) out->lens[idx] = (size_t)(nul - p);
-            idx++;
-            p = nul + 1;
-        }
+        out->offsets = offsets;
+        out->lens = lens;
         return true;
     }
 
@@ -852,17 +914,44 @@ static size_t find_exact_scalar(const uint8_t *data, size_t len, const FilterNee
         size_t i = 0;
         uint8x16_t vp1 = vdupq_n_u8(pb);
         uint8x16_t vp2 = vdupq_n_u8(pb2);
+        while (i + 64 <= limit) {
+            uint8x16_t eq0 = vandq_u8(vceqq_u8(vld1q_u8(data + i + piv), vp1), vceqq_u8(vld1q_u8(data + i + piv2), vp2));
+            uint8x16_t eq1 = vandq_u8(vceqq_u8(vld1q_u8(data + i + 16 + piv), vp1), vceqq_u8(vld1q_u8(data + i + 16 + piv2), vp2));
+            uint8x16_t eq2 = vandq_u8(vceqq_u8(vld1q_u8(data + i + 32 + piv), vp1), vceqq_u8(vld1q_u8(data + i + 32 + piv2), vp2));
+            uint8x16_t eq3 = vandq_u8(vceqq_u8(vld1q_u8(data + i + 48 + piv), vp1), vceqq_u8(vld1q_u8(data + i + 48 + piv2), vp2));
+            uint8x16_t any = vorrq_u8(vorrq_u8(eq0, eq1), vorrq_u8(eq2, eq3));
+            if (vmaxvq_u8(any) != 0) {
+                uint8x16_t eqs[4] = { eq0, eq1, eq2, eq3 };
+                for (size_t b = 0; b < 4; b++) {
+                    uint64_t mask = neon_movemask_nibble(eqs[b]);
+                    while (mask) {
+                        uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> 2);
+                        size_t pos = i + (b << 4) + lane;
+                        const uint8_t *cand = data + pos;
+                        if (cand[0] == first && cand[nlen - 1] == last &&
+                            (nlen <= 2 || memcmp(cand + 1, needle + 1, nlen - 2) == 0)) {
+                            return pos;
+                        }
+                        mask &= ~(0xFULL << (lane << 2));
+                    }
+                }
+            }
+            i += 64;
+        }
         while (i + 16 <= limit) {
             uint8x16_t c1 = vld1q_u8(data + i + piv);
             uint8x16_t c2 = vld1q_u8(data + i + piv2);
             uint8x16_t eq = vandq_u8(vceqq_u8(c1, vp1), vceqq_u8(c2, vp2));
             if (vmaxvq_u8(eq) != 0) {
-                for (size_t j = 0; j < 16; j++) {
-                    const uint8_t *cand = data + i + j;
-                    if (cand[piv] == pb && cand[piv2] == pb2 && cand[0] == first && cand[nlen - 1] == last &&
+                uint64_t mask = neon_movemask_nibble(eq);
+                while (mask) {
+                    uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> 2);
+                    const uint8_t *cand = data + i + lane;
+                    if (cand[0] == first && cand[nlen - 1] == last &&
                         (nlen <= 2 || memcmp(cand + 1, needle + 1, nlen - 2) == 0)) {
-                        return i + j;
+                        return i + lane;
                     }
+                    mask &= ~(0xFULL << (lane << 2));
                 }
             }
             i += 16;
@@ -896,9 +985,71 @@ static size_t find_icase_scalar(const uint8_t *data, size_t len, const FilterNee
     if (nlen == 0) return 0;
     if (nlen > len) return SIZE_MAX;
     const uint8_t *needle = n->bytes;
+    size_t piv = (size_t)n->pivot;
+    uint8_t pb = needle[piv];
+    size_t limit = len - nlen + 1;
+    size_t i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    if (n->pivot2 >= 0 && limit >= 16) {
+        size_t piv2 = (size_t)n->pivot2;
+        uint8_t m1 = n->mask1;
+        uint8_t m2 = n->mask2;
+        uint8_t pb2 = needle[piv2];
+        uint8x16_t vm1 = vdupq_n_u8(m1);
+        uint8x16_t vm2 = vdupq_n_u8(m2);
+        uint8x16_t vp1 = vdupq_n_u8(pb);
+        uint8x16_t vp2 = vdupq_n_u8(pb2);
+        while (i + 64 <= limit) {
+            uint8x16_t eq0 = vandq_u8(
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + piv), vm1), vp1),
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + piv2), vm2), vp2));
+            uint8x16_t eq1 = vandq_u8(
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 16 + piv), vm1), vp1),
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 16 + piv2), vm2), vp2));
+            uint8x16_t eq2 = vandq_u8(
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 32 + piv), vm1), vp1),
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 32 + piv2), vm2), vp2));
+            uint8x16_t eq3 = vandq_u8(
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 48 + piv), vm1), vp1),
+                vceqq_u8(vorrq_u8(vld1q_u8(data + i + 48 + piv2), vm2), vp2));
+            uint8x16_t any = vorrq_u8(vorrq_u8(eq0, eq1), vorrq_u8(eq2, eq3));
+            if (vmaxvq_u8(any) != 0) {
+                uint8x16_t eqs[4] = { eq0, eq1, eq2, eq3 };
+                for (size_t b = 0; b < 4; b++) {
+                    uint64_t mask = neon_movemask_nibble(eqs[b]);
+                    while (mask) {
+                        uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> 2);
+                        size_t pos = i + (b << 4) + lane;
+                        if (ascii_ieq(data + pos, needle, nlen)) return pos;
+                        mask &= ~(0xFULL << (lane << 2));
+                    }
+                }
+            }
+            i += 64;
+        }
+        while (i + 16 <= limit) {
+            uint8x16_t c1 = vld1q_u8(data + i + piv);
+            uint8x16_t c2 = vld1q_u8(data + i + piv2);
+            uint8x16_t eq = vandq_u8(vceqq_u8(vorrq_u8(c1, vm1), vp1), vceqq_u8(vorrq_u8(c2, vm2), vp2));
+            if (vmaxvq_u8(eq) != 0) {
+                uint64_t mask = neon_movemask_nibble(eq);
+                while (mask) {
+                    uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> 2);
+                    if (ascii_ieq(data + i + lane, needle, nlen)) return i + lane;
+                    mask &= ~(0xFULL << (lane << 2));
+                }
+            }
+            i += 16;
+        }
+        for (; i < limit; i++) {
+            if ((data[i + piv] | m1) == pb && (data[i + piv2] | m2) == pb2 && ascii_ieq(data + i, needle, nlen)) {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    }
+#endif
     if (n->mask1 == 0) {
-        size_t piv = (size_t)n->pivot;
-        uint8_t pb = needle[piv];
         const uint8_t *p = data + piv;
         const uint8_t *end = data + (len - nlen) + piv + 1;
         while (p < end) {
@@ -910,43 +1061,19 @@ static size_t find_icase_scalar(const uint8_t *data, size_t len, const FilterNee
         }
         return SIZE_MAX;
     }
-    size_t piv = (size_t)n->pivot;
-    uint8_t pb = needle[piv];
-    size_t limit = len - nlen + 1;
-    size_t i = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
-    if (n->pivot2 >= 0) {
-        size_t piv2 = (size_t)n->pivot2;
-        uint8x16_t vm1 = vdupq_n_u8(n->mask1);
-        uint8x16_t vm2 = vdupq_n_u8(n->mask2);
-        uint8x16_t vp1 = vdupq_n_u8(pb);
-        uint8x16_t vp2 = vdupq_n_u8(needle[piv2]);
-        while (i + 16 <= limit) {
-            uint8x16_t c1 = vld1q_u8(data + i + piv);
-            uint8x16_t c2 = vld1q_u8(data + i + piv2);
-            uint8x16_t eq = vandq_u8(vceqq_u8(vorrq_u8(c1, vm1), vp1), vceqq_u8(vorrq_u8(c2, vm2), vp2));
-            if (vmaxvq_u8(eq) != 0) {
-                for (size_t j = 0; j < 16; j++) {
-                    if ((data[i + j + piv] | n->mask1) == pb &&
-                        (data[i + j + piv2] | n->mask2) == needle[piv2] &&
-                        ascii_ieq(data + i + j, needle, nlen)) {
-                        return i + j;
-                    }
-                }
-            }
-            i += 16;
-        }
-    } else {
+    {
         uint8x16_t v_mask = vdupq_n_u8(0x20);
         uint8x16_t v_first = vdupq_n_u8(pb);
         while (i + 16 <= limit) {
             uint8x16_t chunk = vld1q_u8(data + i + piv);
             uint8x16_t eq = vceqq_u8(vorrq_u8(chunk, v_mask), v_first);
             if (vmaxvq_u8(eq) != 0) {
-                for (size_t j = 0; j < 16; j++) {
-                    if ((data[i + j + piv] | 0x20) == pb && (nlen == 1 || ascii_ieq(data + i + j, needle, nlen))) {
-                        return i + j;
-                    }
+                uint64_t mask = neon_movemask_nibble(eq);
+                while (mask) {
+                    uint32_t lane = (uint32_t)(__builtin_ctzll(mask) >> 2);
+                    if (nlen == 1 || ascii_ieq(data + i + lane, needle, nlen)) return i + lane;
+                    mask &= ~(0xFULL << (lane << 2));
                 }
             }
             i += 16;
@@ -1007,6 +1134,29 @@ static __attribute__((noinline, target("avx2,bmi,bmi2,popcnt"))) size_t find_exa
     __m256i vp1 = _mm256_set1_epi8((char)needle[piv1]);
     __m256i vp2 = _mm256_set1_epi8((char)needle[piv2]);
     size_t i = 0;
+    while (i + 64 <= limit) {
+        __m256i eq0 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(data + i + piv1)), vp1),
+            _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(data + i + piv2)), vp2));
+        __m256i eq1 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(data + i + 32 + piv1)), vp1),
+            _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(data + i + 32 + piv2)), vp2));
+        if (_mm256_movemask_epi8(_mm256_or_si256(eq0, eq1)) != 0) {
+            uint32_t m0 = (uint32_t)_mm256_movemask_epi8(eq0);
+            while (m0) {
+                uint32_t bit = (uint32_t)__builtin_ctz(m0);
+                if (nlen <= 2 || memcmp(data + i + bit, needle, nlen) == 0) return i + bit;
+                m0 &= m0 - 1;
+            }
+            uint32_t m1 = (uint32_t)_mm256_movemask_epi8(eq1);
+            while (m1) {
+                uint32_t bit = (uint32_t)__builtin_ctz(m1);
+                if (nlen <= 2 || memcmp(data + i + 32 + bit, needle, nlen) == 0) return i + 32 + bit;
+                m1 &= m1 - 1;
+            }
+        }
+        i += 64;
+    }
     while (i + 32 <= limit) {
         __m256i c1 = _mm256_loadu_si256((const __m256i *)(data + i + piv1));
         __m256i c2 = _mm256_loadu_si256((const __m256i *)(data + i + piv2));
@@ -1039,6 +1189,27 @@ static __attribute__((noinline, target("avx512f,avx512bw,bmi,bmi2,popcnt"))) siz
     __m512i vp1 = _mm512_set1_epi8((char)needle[piv1]);
     __m512i vp2 = _mm512_set1_epi8((char)needle[piv2]);
     size_t i = 0;
+    while (i + 128 <= limit) {
+        uint64_t m0 = (uint64_t)(
+            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void *)(data + i + piv1)), vp1) &
+            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void *)(data + i + piv2)), vp2));
+        uint64_t m1 = (uint64_t)(
+            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void *)(data + i + 64 + piv1)), vp1) &
+            _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void *)(data + i + 64 + piv2)), vp2));
+        if ((m0 | m1) != 0) {
+            while (m0) {
+                uint32_t bit = (uint32_t)__builtin_ctzll(m0);
+                if (nlen <= 2 || memcmp(data + i + bit, needle, nlen) == 0) return i + bit;
+                m0 &= m0 - 1;
+            }
+            while (m1) {
+                uint32_t bit = (uint32_t)__builtin_ctzll(m1);
+                if (nlen <= 2 || memcmp(data + i + 64 + bit, needle, nlen) == 0) return i + 64 + bit;
+                m1 &= m1 - 1;
+            }
+        }
+        i += 128;
+    }
     while (i + 64 <= limit) {
         __m512i c1 = _mm512_loadu_si512((const void *)(data + i + piv1));
         __m512i c2 = _mm512_loadu_si512((const void *)(data + i + piv2));
@@ -1233,9 +1404,9 @@ typedef enum {
 // and once a shard hits its byte budget it stops admitting rather than LRU-thrashing on large repo/node_modules scans.
 #define FCACHE_SHARDS 16
 #define FCACHE_BUCKETS 512
-#define FCACHE_SEEN_SLOTS 2048
-#define FCACHE_MAX_FILE_BYTES (64 * 1024)
-#define FCACHE_SHARD_MAX_BYTES (6 * 1024 * 1024)
+#define FCACHE_SEEN_SLOTS 4096
+#define FCACHE_MAX_FILE_BYTES (256 * 1024)
+#define FCACHE_SHARD_MAX_BYTES (10 * 1024 * 1024)
 #define FCACHE_FLAG_HAS_NUL 1u
 #define FCACHE_FLAG_UTF16 2u
 
@@ -1313,18 +1484,13 @@ static void fcache_unlink_entry(FCacheShard *s, FCacheEntry *e) {
     uint32_t cur_count = __atomic_load_n(&s->count, __ATOMIC_RELAXED);
     if (cur_count > 0) __atomic_store_n(&s->count, cur_count - 1u, __ATOMIC_RELAXED);
     e->evicted = true;
-    if (e->refs == 0) fcache_entry_free(e);
+    // Drop the table's own reference (initialized to 1 on insert).
+    if (__atomic_sub_fetch(&e->refs, 1u, __ATOMIC_ACQ_REL) == 0) fcache_entry_free(e);
 }
 
 static void fcache_release(FCacheEntry *e) {
     if (!e) return;
-    FCacheShard *s = &g_fcache[e->hash & (FCACHE_SHARDS - 1)];
-    pthread_mutex_lock(&s->mu);
-    bool should_free = false;
-    if (e->refs > 0) e->refs--;
-    if (e->evicted && e->refs == 0) should_free = true;
-    pthread_mutex_unlock(&s->mu);
-    if (should_free) fcache_entry_free(e);
+    if (__atomic_sub_fetch(&e->refs, 1u, __ATOMIC_ACQ_REL) == 0) fcache_entry_free(e);
 }
 
 static void fcache_invalidate_and_release(FCacheEntry *e) {
@@ -1332,11 +1498,8 @@ static void fcache_invalidate_and_release(FCacheEntry *e) {
     FCacheShard *s = &g_fcache[e->hash & (FCACHE_SHARDS - 1)];
     pthread_mutex_lock(&s->mu);
     if (!e->evicted) fcache_unlink_entry(s, e);
-    bool should_free = false;
-    if (e->refs > 0) e->refs--;
-    if (e->evicted && e->refs == 0) should_free = true;
     pthread_mutex_unlock(&s->mu);
-    if (should_free) fcache_entry_free(e);
+    fcache_release(e);
 }
 
 static bool fcache_try_admit(
@@ -1345,7 +1508,8 @@ static bool fcache_try_admit(
     const struct stat *st,
     const uint8_t *data,
     size_t len,
-    uint8_t flags
+    uint8_t flags,
+    bool immediate
 ) {
     FCacheShard *s = &g_fcache[h & (FCACHE_SHARDS - 1)];
     size_t path_len = strlen(path);
@@ -1356,7 +1520,7 @@ static bool fcache_try_admit(
 
     size_t slot = (size_t)((h >> 16) & (FCACHE_SEEN_SLOTS - 1));
     pthread_mutex_lock(&s->mu);
-    if (s->seen[slot] != h) {
+    if (!immediate && s->seen[slot] != h) {
         s->seen[slot] = h;
         pthread_mutex_unlock(&s->mu);
         return false;
@@ -1401,6 +1565,7 @@ static bool fcache_try_admit(
     e->ctime_sec = st->st_ctimespec.tv_sec;
     e->ctime_nsec = st->st_ctimespec.tv_nsec;
     e->flags = flags;
+    e->refs = 1u; // Table reference.
 
     pthread_mutex_lock(&s->mu);
     size_t cur_bytes = __atomic_load_n(&s->bytes, __ATOMIC_RELAXED);
@@ -1463,7 +1628,7 @@ static ReadScanStatus read_file_for_scan(
         pthread_mutex_lock(&s->mu);
         for (FCacheEntry *e = s->buckets[b]; e; e = e->bucket_next) {
             if (e->hash == h && strcmp(e->path, path) == 0) {
-                e->refs++;
+                __atomic_fetch_add(&e->refs, 1u, __ATOMIC_RELAXED);
                 hit = e;
                 break;
             }
@@ -1483,11 +1648,15 @@ static ReadScanStatus read_file_for_scan(
                 hit->mtime_nsec == st.st_mtimespec.tv_nsec &&
                 hit->ctime_sec == st.st_ctimespec.tv_sec &&
                 hit->ctime_nsec == st.st_ctimespec.tv_nsec) {
+                if (hit->flags & FCACHE_FLAG_HAS_NUL) {
+                    fcache_release(hit);
+                    return READ_SCAN_EMPTY;
+                }
                 if ((size_t)st.st_size > whole_file_bytes || (hit->flags & FCACHE_FLAG_UTF16)) {
                     fcache_release(hit);
                     return READ_SCAN_FALLBACK;
                 }
-                if ((hit->flags & FCACHE_FLAG_HAS_NUL) || hit->len == 0) {
+                if (hit->len == 0) {
                     fcache_release(hit);
                     return READ_SCAN_EMPTY;
                 }
@@ -1509,13 +1678,29 @@ static ReadScanStatus read_file_for_scan(
         return READ_SCAN_EMPTY;
     }
     bool is_reg = S_ISREG(st.st_mode);
+    bool can_cache_meta = is_reg && (st.st_mtimespec.tv_sec < now_sec - 2);
     if (is_reg) {
         if (st.st_size <= 0) {
             close(fd);
             return READ_SCAN_EMPTY;
         }
         if ((size_t)st.st_size > whole_file_bytes) {
+            // Peek first 8 KB before falling back to JS streaming so multi-MB binaries (archives, sqlite, images)
+            // are rejected in C and cached as HAS_NUL with ~160 bytes of metadata.
+            uint8_t peek[8192];
+            ssize_t pn;
+            do {
+                pn = read(fd, peek, sizeof(peek));
+            } while (pn < 0 && errno == EINTR);
             close(fd);
+            if (pn >= 2 && ((peek[0] == 0xFF && peek[1] == 0xFE) || (peek[0] == 0xFE && peek[1] == 0xFF))) {
+                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
+                return READ_SCAN_FALLBACK;
+            }
+            if (pn > 0 && memchr(peek, 0, (size_t)pn) != NULL) {
+                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
+                return READ_SCAN_EMPTY;
+            }
             return READ_SCAN_FALLBACK;
         }
     }
@@ -1538,6 +1723,29 @@ static ReadScanStatus read_file_for_scan(
     size_t total = 0;
     if (is_reg) {
         size_t size = (size_t)st.st_size;
+        if (size > FILTER_INITIAL_READ) {
+            // Read the first 64 KB first so large binary files reject and cache HAS_NUL without reading the tail.
+            while (total < FILTER_INITIAL_READ) {
+                ssize_t n = read(fd, buf + total, FILTER_INITIAL_READ - total);
+                if (n < 0) {
+                    if (errno == EINTR) continue;
+                    close(fd);
+                    return READ_SCAN_EMPTY;
+                }
+                if (n == 0) break;
+                total += (size_t)n;
+            }
+            if (total >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
+                close(fd);
+                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
+                return READ_SCAN_FALLBACK;
+            }
+            if (total > 0 && memchr(buf, 0, total) != NULL) {
+                close(fd);
+                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
+                return READ_SCAN_EMPTY;
+            }
+        }
         while (total < size) {
             ssize_t n = read(fd, buf + total, size - total);
             if (n < 0) {
@@ -1563,10 +1771,9 @@ static ReadScanStatus read_file_for_scan(
     close(fd);
     if (total == 0) return READ_SCAN_EMPTY;
 
-    bool cacheable = is_reg &&
+    bool can_cache_body = can_cache_meta &&
         total == (size_t)st.st_size &&
-        (size_t)st.st_size <= FCACHE_MAX_FILE_BYTES &&
-        (st.st_mtimespec.tv_sec < now_sec - 2);
+        (size_t)st.st_size <= FCACHE_MAX_FILE_BYTES;
 
     const uint8_t *data = buf;
     size_t len = total;
@@ -1574,17 +1781,23 @@ static ReadScanStatus read_file_for_scan(
         data = buf + 3;
         len = total - 3;
     } else if (len >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
-        if (cacheable) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16);
+        if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, (size_t)st.st_size > 65536);
         return READ_SCAN_FALLBACK;
     }
     if (len == 0) return READ_SCAN_EMPTY;
 
-    if (cacheable && __atomic_load_n(&s->bytes, __ATOMIC_RELAXED) + sizeof(FCacheEntry) + len <= FCACHE_SHARD_MAX_BYTES) {
+    if (can_cache_body && __atomic_load_n(&s->bytes, __ATOMIC_RELAXED) + sizeof(FCacheEntry) + len <= FCACHE_SHARD_MAX_BYTES) {
         if (memchr(data, 0, len) != NULL) {
-            fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL);
+            fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, (size_t)st.st_size > 65536);
             return READ_SCAN_EMPTY;
         }
-        fcache_try_admit(h, path, &st, data, len, 0);
+        fcache_try_admit(h, path, &st, data, len, 0, false);
+        *out_known_no_nul = true;
+    } else if (can_cache_meta && (size_t)st.st_size > FCACHE_MAX_FILE_BYTES) {
+        if (memchr(data, 0, len) != NULL) {
+            fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
+            return READ_SCAN_EMPTY;
+        }
         *out_known_no_nul = true;
     }
     *out_data = data;
@@ -1645,6 +1858,15 @@ static ReadScanStatus read_file_for_scan(
             return READ_SCAN_EMPTY;
         }
         size_t size = (size_t)st.st_size;
+        bool is_utf16_bom = total >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF));
+        if (is_utf16_bom) {
+            close(fd);
+            return READ_SCAN_FALLBACK;
+        }
+        if (memchr(buf, 0, total) != NULL) {
+            close(fd);
+            return READ_SCAN_EMPTY;
+        }
         if (size > whole_file_bytes) {
             close(fd);
             return READ_SCAN_FALLBACK;
@@ -3435,11 +3657,12 @@ static void grep_one_file(
             }
         }
     } else {
-        typedef struct { uint32_t from; uint32_t to; } LineRange;
+        typedef struct { uint32_t from; uint32_t to; size_t first_match; } LineRange;
         LineRange stack_ranges[64];
         LineRange *ranges = mc <= 64 ? stack_ranges : (LineRange *)malloc(mc * sizeof(LineRange));
         if (!ranges) {
             if (matches != stack_matches) free(matches);
+            fcache_release(cache_entry);
             out->fallback = 1;
             return;
         }
@@ -3454,21 +3677,27 @@ static void grep_one_file(
             } else {
                 ranges[r_count].from = from;
                 ranges[r_count].to = to;
+                ranges[r_count].first_match = m;
                 r_count++;
             }
         }
-        uint32_t last_line = ranges[r_count - 1].to;
-        uint32_t cur_line = 1;
-        size_t r_idx = 0;
         size_t m_idx = 0;
-        size_t pos = 0;
         bool push_ok = true;
-        while (pos < len && cur_line <= last_line) {
-            while (r_idx < r_count && ranges[r_idx].to < cur_line) r_idx++;
-            if (r_idx >= r_count) break;
-            const uint8_t *nl = (const uint8_t *)memchr(data + pos, '\n', len - pos);
-            size_t end = nl ? (size_t)(nl - data) : len;
-            if (ranges[r_idx].from <= cur_line) {
+        for (size_t r_idx = 0; r_idx < r_count && push_ok; r_idx++) {
+            uint32_t from = ranges[r_idx].from;
+            uint32_t to = ranges[r_idx].to;
+            const GrepLineMatch *fm = &matches[ranges[r_idx].first_match];
+            size_t pos = fm->start;
+            uint32_t cur_line = fm->line_num;
+            // Walk backward at most `context` lines from the first match in this range instead of scanning from byte 0.
+            while (cur_line > from && pos > 0) {
+                pos--; // step over preceding '\n'
+                while (pos > 0 && data[pos - 1] != '\n') pos--;
+                cur_line--;
+            }
+            while (pos < len && cur_line <= to) {
+                const uint8_t *nl = (const uint8_t *)memchr(data + pos, '\n', len - pos);
+                size_t end = nl ? (size_t)(nl - data) : len;
                 bool is_match = false;
                 while (m_idx < mc && matches[m_idx].line_num < cur_line) m_idx++;
                 if (m_idx < mc && matches[m_idx].line_num == cur_line) {
@@ -3483,10 +3712,10 @@ static void grep_one_file(
                     push_ok = false;
                     break;
                 }
+                cur_line++;
+                if (!nl) break;
+                pos = end + 1;
             }
-            cur_line++;
-            if (!nl) break;
-            pos = end + 1;
         }
         if (ranges != stack_ranges) free(ranges);
         if (!push_ok) {

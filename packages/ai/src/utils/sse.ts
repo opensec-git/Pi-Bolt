@@ -118,6 +118,29 @@ class SseDecoderStateImpl implements SseDecoderState {
 			lineStart = 0;
 			this.#assignedRest = "";
 			fragments.length = 0;
+		} else if (
+			lineStart === 0 &&
+			fragments.length === 0 &&
+			this.event === null &&
+			this.data.length === 0 &&
+			text.length >= 7
+		) {
+			const len = text.length;
+			if (
+				text.charCodeAt(len - 1) === 0x0a &&
+				text.charCodeAt(len - 2) === 0x0a &&
+				text.charCodeAt(0) === 100 &&
+				text.charCodeAt(1) === 97 &&
+				text.charCodeAt(2) === 116 &&
+				text.charCodeAt(3) === 97 &&
+				text.charCodeAt(4) === 58
+			) {
+				const firstNl = text.indexOf("\n");
+				if (firstNl === len - 2 && text.indexOf("\r") === -1) {
+					const valStart = text.charCodeAt(5) === 32 ? 6 : 5;
+					return onEvent(null, text.slice(valStart, firstNl)) !== false;
+				}
+			}
 		}
 		let carriageReturn = text.indexOf("\r", lineStart);
 		let newline = text.indexOf("\n", lineStart);

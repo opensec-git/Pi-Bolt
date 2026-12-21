@@ -265,7 +265,31 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 	let ul = false;
 	let inv = false;
 	let strike = false;
-	let i = line.indexOf("\x1b");
+	let start = 0;
+	if (!line.includes("\x1b]")) {
+		if (
+			end >= 4 &&
+			line.charCodeAt(end - 1) === 109 &&
+			line.charCodeAt(end - 2) === 48 &&
+			line.charCodeAt(end - 3) === 91 &&
+			line.charCodeAt(end - 4) === 27
+		) {
+			return false;
+		}
+		if (
+			end >= 3 &&
+			line.charCodeAt(end - 1) === 109 &&
+			line.charCodeAt(end - 2) === 91 &&
+			line.charCodeAt(end - 3) === 27
+		) {
+			return false;
+		}
+		if (end >= 4) {
+			const lastReset = line.lastIndexOf("\x1b[0m", end - 4);
+			if (lastReset !== -1) start = lastReset + 4;
+		}
+	}
+	let i = line.indexOf("\x1b", start);
 	while (i !== -1 && i < end) {
 		if (i + 1 >= end) return true;
 		if (line.charCodeAt(i + 1) !== 91 /* [ */) return true;
@@ -363,31 +387,38 @@ function isSimpleSingleCellCode(code: number): boolean {
  * a full EL2 row write is safer or shorter.
  */
 function tryIntraLineDiff(row: number, prev: string, next: string): string | undefined {
-	if (prev.length < 24 || next.length < 24) return undefined;
+	const len = prev.length;
+	if (len !== next.length || len < 24) return undefined;
 	// Never split OSC 8 hyperlinks or non-SGR escape sequences.
 	if (prev.includes("\x1b]") || next.includes("\x1b]")) return undefined;
 
-	// Walk common prefix token-by-token (SGR sequences or simple single-cell characters), tracking column & active SGR.
-	const minLen = Math.min(prev.length, next.length);
+	// Walk common prefix token-by-token (SGR sequences or simple single-cell characters), tracking column & SGR span.
 	let p = 0;
 	let col = 0;
-	let activeSgr = "";
-	while (p < minLen) {
+	let sgrCount = 0;
+	let sgrLen = 0;
+	let sgrResetEnd = 0;
+	for (; p < len; ) {
 		const pc = prev.charCodeAt(p);
 		if (pc !== next.charCodeAt(p)) break;
 		if (pc === 27 /* ESC */) {
-			if (p + 1 >= minLen || prev.charCodeAt(p + 1) !== 91 || next.charCodeAt(p + 1) !== 91) return undefined;
+			if (p + 1 >= len || prev.charCodeAt(p + 1) !== 91 || next.charCodeAt(p + 1) !== 91) return undefined;
 			let j = p + 2;
-			while (j < minLen) {
+			for (; j < len; j++) {
 				const ch = prev.charCodeAt(j);
 				if (ch !== next.charCodeAt(j)) break;
 				if (ch >= 0x40 && ch <= 0x7e) break;
-				j++;
 			}
-			if (j >= minLen || prev.charCodeAt(j) !== 109 || next.charCodeAt(j) !== 109) break;
-			const seq = prev.slice(p, j + 1);
-			if (seq === "\x1b[0m" || seq === "\x1b[m") activeSgr = "";
-			else activeSgr += seq;
+			if (j >= len || prev.charCodeAt(j) !== 109 || next.charCodeAt(j) !== 109) break;
+			const seqLen = j - p + 1;
+			if (seqLen === 3 || (seqLen === 4 && prev.charCodeAt(p + 2) === 48)) {
+				sgrCount = 0;
+				sgrLen = 0;
+				sgrResetEnd = j + 1;
+			} else {
+				sgrCount++;
+				sgrLen += seqLen;
+			}
 			p = j + 1;
 		} else if (isSimpleSingleCellCode(pc)) {
 			col++;
@@ -398,38 +429,42 @@ function tryIntraLineDiff(row: number, prev: string, next: string): string | und
 	}
 
 	// Find common suffix after `p` without splitting any escape sequence or non-simple character.
-	let prevEnd = prev.length;
-	let nextEnd = next.length;
-	while (prevEnd > p && nextEnd > p && prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)) {
-		prevEnd--;
-		nextEnd--;
+	let end = len;
+	while (end > p && prev.charCodeAt(end - 1) === next.charCodeAt(end - 1)) {
+		end--;
 	}
 	// Back suffix boundary forward (shrinking suffix) if it landed inside an escape sequence or non-simple char.
-	while (prevEnd < prev.length && nextEnd < next.length) {
-		const pc = prev.charCodeAt(prevEnd);
+	while (end < len) {
+		const pc = prev.charCodeAt(end);
 		if (pc === 27 || isSimpleSingleCellCode(pc)) {
-			// Also ensure no unclosed ESC precedes prevEnd within oldMid/newMid? Handled by the ESC check below.
 			break;
 		}
-		prevEnd++;
-		nextEnd++;
+		end++;
 	}
 	// Check that neither middle slice contains escape sequences and both consist of simple single-cell characters
 	// of identical visible width (guarantees identical column alignment and identical SGR entering the suffix).
-	const oldMidLen = prevEnd - p;
-	const newMidLen = nextEnd - p;
-	if (oldMidLen !== newMidLen || newMidLen === 0) return undefined;
+	const midLen = end - p;
+	if (midLen === 0) return undefined;
 	// Must save meaningful bytes over full row rewrite.
-	const savedBytes = next.length - newMidLen - activeSgr.length - 16;
+	const savedBytes = len - midLen - sgrLen - 16;
 	if (savedBytes < 32) return undefined;
-	for (let i = p; i < prevEnd; i++) {
+	for (let i = p; i < end; i++) {
 		if (!isSimpleSingleCellCode(prev.charCodeAt(i)) || !isSimpleSingleCellCode(next.charCodeAt(i))) {
 			return undefined;
 		}
 	}
-	// Verify suffix starts cleanly (not inside a CSI sequence that started before prevEnd: since oldMid/newMid have no ESC
-	// and prefix ended on a complete SGR boundary, prevEnd cannot be mid-sequence!).
-	const newMid = next.slice(p, nextEnd);
+	// Reconstruct active SGR only on the rare path that actually emits an intra-line update.
+	let activeSgr = "";
+	if (sgrCount > 0) {
+		let k = prev.indexOf("\x1b", sgrResetEnd);
+		while (k !== -1 && k < p) {
+			let m = k + 2;
+			while (m < p && prev.charCodeAt(m) !== 109) m++;
+			activeSgr += prev.slice(k, m + 1);
+			k = prev.indexOf("\x1b", m + 1);
+		}
+	}
+	const newMid = next.slice(p, end);
 	return `\x1b[${row + 1};${col + 1}H${activeSgr}${newMid}${activeSgr ? "\x1b[0m" : ""}`;
 }
 

@@ -420,7 +420,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			headers: response.headers,
 		});
 	};
-	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = (data, model) => {
+	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> & {
+		isActive?: () => boolean;
+	} = (data, model) => {
 		if (firstEventPending) {
 			firstEventPending = false;
 			ttiTrace("response.first-event", String(tracedRequests));
@@ -436,6 +438,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			model: model.id,
 		});
 	};
+	handleProviderStreamEvent.isActive = () =>
+		firstEventPending || Boolean(extensionRunnerRef.current?.hasProviderStreamEventHandlers());
 
 	const agent = new Agent({
 		initialState: {

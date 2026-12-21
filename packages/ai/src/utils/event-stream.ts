@@ -242,19 +242,29 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 			if (event.type !== "toolcall_delta" && (this.#skipTextDeltas || this.done)) return;
 			if (this.done) return;
 			if (this.coalesceTextDeltas) {
-				const now = performance.now();
-				if (
-					this.#pendingText &&
-					(event.type !== this.#pendingText.type || event.contentIndex !== this.#pendingText.contentIndex)
-				)
-					this.#flushText();
-				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
-				const wait = (event.type === "toolcall_delta" ? 8 : 4) - (now - this.#lastTextAt);
-				if (wait > 0 || this.#pendingText !== null) {
-					const pending = this.#pendingText;
-					if (pending !== null) {
+				const pending = this.#pendingText;
+				if (pending !== null) {
+					if (
+						event.type === pending.type &&
+						event.contentIndex === pending.contentIndex &&
+						this.#textTimer !== undefined
+					) {
 						pending.delta += event.delta;
 						pending.partial = event.partial;
+						return;
+					}
+					if (event.type !== pending.type || event.contentIndex !== pending.contentIndex) {
+						this.#flushText();
+					}
+				}
+				const now = performance.now();
+				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
+				const wait = (event.type === "toolcall_delta" ? 48 : 4) - (now - this.#lastTextAt);
+				if (wait > 0 || this.#pendingText !== null) {
+					const current = this.#pendingText;
+					if (current !== null) {
+						current.delta += event.delta;
+						current.partial = event.partial;
 					} else if (event.type === "text_delta") {
 						this.#pendingText = {
 							type: "text_delta",

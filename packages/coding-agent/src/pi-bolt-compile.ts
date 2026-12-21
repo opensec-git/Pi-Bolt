@@ -484,7 +484,8 @@ export async function releaseArchives(
 		: await releaseFile(base, names.runtime, sha!, cacheDir);
 	const kit = cached ? cachedArchive(cacheDir, names.kit, sha!) : await releaseFile(base, names.kit, sha!, cacheDir);
 	// (A compile needs the files of one release: the others go.)
-	const keep = [runtime, kit, join(cacheDir, CACHED_SUMS), join(cacheDir, CACHED_SIGNATURE)];
+	const unpackedRuntime = `${runtime}.unpacked`;
+	const keep = [runtime, unpackedRuntime, kit, join(cacheDir, CACHED_SUMS), join(cacheDir, CACHED_SIGNATURE)];
 	for (const name of readdirSync(cacheDir)) {
 		if (!keep.includes(join(cacheDir, name))) rmSync(join(cacheDir, name), { recursive: true, force: true });
 	}
@@ -981,13 +982,19 @@ function explainTooBig(
 
 /** Prints, as JSON, which of the entry points `process.argv[3..]` bundle the module whose path ends with `process.argv[2]`. */
 const USES_MODULE = `const [path, ...entries] = process.argv.slice(2);
-const found = [];
-for (const entry of entries) {
-	const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", throw: false });
-	const text = result.success ? (await Promise.all(result.outputs.map((output) => output.text()))).join("\\n") : "";
-	if (text.split("\\n").some((line) => line.startsWith("// ") && line.endsWith(path))) found.push(entry);
-}
-process.stdout.write(JSON.stringify(found));
+const hits = new Array(entries.length).fill(false);
+let next = 0;
+const workers = Math.min(4, Math.max(1, entries.length));
+await Promise.all(Array.from({ length: workers }, async () => {
+	while (next < entries.length) {
+		const idx = next++;
+		const entry = entries[idx];
+		const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", throw: false });
+		const text = result.success ? (await Promise.all(result.outputs.map((output) => output.text()))).join("\\n") : "";
+		if (text.split("\\n").some((line) => line.startsWith("// ") && line.endsWith(path))) hits[idx] = true;
+	}
+}));
+process.stdout.write(JSON.stringify(entries.filter((_, i) => hits[i])));
 `;
 
 /**
@@ -1329,15 +1336,26 @@ export function leaveUnresolvedImportsToRunTime(
  * #160's, above). Each entry point is built on its own when there are several: an error in a dependency the extensions
  * share is then found under each that imports it.
  */
-const BUNDLE_ERRORS = `const found = [];
-for (const entry of process.argv.slice(2)) {
-	const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", splitting: true, throw: false });
-	for (const log of result.logs) {
-		if (log.level !== "error" || log.importKind === "dynamic-import") continue;
-		const at = log.position;
-		found.push({ entry, message: String(log.message).split("\\n")[0], specifier: typeof log.specifier === "string" ? log.specifier : undefined, file: at?.file, line: at?.line });
+const BUNDLE_ERRORS = `const entries = process.argv.slice(2);
+const perEntry = new Array(entries.length);
+let next = 0;
+const workers = Math.min(4, Math.max(1, entries.length));
+await Promise.all(Array.from({ length: workers }, async () => {
+	while (next < entries.length) {
+		const idx = next++;
+		const entry = entries[idx];
+		const list = [];
+		const result = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm", splitting: true, throw: false });
+		for (const log of result.logs) {
+			if (log.level !== "error" || log.importKind === "dynamic-import") continue;
+			const at = log.position;
+			list.push({ entry, message: String(log.message).split("\\n")[0], specifier: typeof log.specifier === "string" ? log.specifier : undefined, file: at?.file, line: at?.line });
+		}
+		perEntry[idx] = list;
 	}
-}
+}));
+const found = [];
+for (const list of perEntry) if (list) found.push(...list);
 process.stdout.write(JSON.stringify(found));
 `;
 
@@ -1957,10 +1975,34 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 			// (The installation's cache, with --out too.)
 			const installDir = where?.installDir ?? piBoltInstallDir();
 			const archives = await releaseArchives(base, build.version, platform, join(installDir ?? work, "cache"));
-			process.stderr.write(chalk.dim("unpacking the runtime and kit\n"));
-			untar(archives.runtime, join(work, "runtime"));
+			const cachedRuntimeDir = `${archives.runtime}.unpacked`;
+			const cachedRuntimeMarker = join(cachedRuntimeDir, ".ready");
+			const cachedRuntimeRoot = join(cachedRuntimeDir, `pi-bolt-runtime-${platform}`);
+			if (installDir && existsSync(cachedRuntimeMarker) && existsSync(join(cachedRuntimeRoot, "bun"))) {
+				process.stderr.write(chalk.dim("unpacking the kit (reusing unpacked runtime)\n"));
+				bun = runtimeBun(cachedRuntimeRoot);
+			} else {
+				process.stderr.write(chalk.dim("unpacking the runtime and kit\n"));
+				if (installDir) {
+					const tmpRuntime = `${cachedRuntimeDir}.tmp-${process.pid}`;
+					rmSync(tmpRuntime, { recursive: true, force: true });
+					untar(archives.runtime, tmpRuntime);
+					writeFileSync(join(tmpRuntime, ".ready"), "1\n");
+					rmSync(cachedRuntimeDir, { recursive: true, force: true });
+					try {
+						renameSync(tmpRuntime, cachedRuntimeDir);
+						bun = runtimeBun(cachedRuntimeRoot);
+					} catch {
+						rmSync(tmpRuntime, { recursive: true, force: true });
+						untar(archives.runtime, join(work, "runtime"));
+						bun = runtimeBun(join(work, "runtime", `pi-bolt-runtime-${platform}`));
+					}
+				} else {
+					untar(archives.runtime, join(work, "runtime"));
+					bun = runtimeBun(join(work, "runtime", `pi-bolt-runtime-${platform}`));
+				}
+			}
 			untar(archives.kit, join(work, "kit"));
-			bun = runtimeBun(join(work, "runtime", `pi-bolt-runtime-${platform}`));
 			kitDir = join(work, "kit", `pi-bolt-kit-${platform}`);
 		}
 		kitDir = realpathSync(kitDir);

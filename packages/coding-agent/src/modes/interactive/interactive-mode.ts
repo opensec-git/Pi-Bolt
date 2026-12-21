@@ -4407,47 +4407,60 @@ export class InteractiveMode {
 						}
 						break;
 					}
-					const ensureToolComponent = (
-						content: Extract<AssistantMessage["content"][number], { type: "toolCall" }>,
-					) => {
-						const existing = this.pendingTools.get(content.id);
-						if (!existing) {
-							const component = new ToolExecutionComponent(
-								content.name,
-								content.id,
-								content.arguments,
-								{
-									showImages: this.settingsManager.getShowImages(),
-									imageWidthCells: this.settingsManager.getImageWidthCells(),
-									outputPad: this.outputPad,
-									compactable: this.toolRowsCompactable(content.name),
-								},
-								this.getRegisteredToolDefinition(content.name),
-								this.ui,
-								this.sessionManager.getCwd(),
-							);
-							component.setExpanded(this.toolOutputExpanded);
-							this.chatContainer.addChild(component);
-							this.pendingTools.set(content.id, component);
-							return true;
-						}
-						// (It requests a render itself when the arguments changed.)
-						existing.updateArgs(content.arguments);
-						return false;
-					};
 					let changed = false;
 					if (deltaType === "toolcall_delta") {
 						const target = this.streamingMessage.content[ame.contentIndex];
 						if (target?.type === "toolCall") {
-							if (!this.pendingTools.has(target.id)) {
+							const existing = this.pendingTools.get(target.id);
+							if (existing) {
+								existing.updateArgs(target.arguments);
+							} else {
 								this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
+								const component = new ToolExecutionComponent(
+									target.name,
+									target.id,
+									target.arguments,
+									{
+										showImages: this.settingsManager.getShowImages(),
+										imageWidthCells: this.settingsManager.getImageWidthCells(),
+										outputPad: this.outputPad,
+										compactable: this.toolRowsCompactable(target.name),
+									},
+									this.getRegisteredToolDefinition(target.name),
+									this.ui,
+									this.sessionManager.getCwd(),
+								);
+								component.setExpanded(this.toolOutputExpanded);
+								this.chatContainer.addChild(component);
+								this.pendingTools.set(target.id, component);
+								changed = true;
 							}
-							if (ensureToolComponent(target)) changed = true;
 						}
 					} else {
 						changed = this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
 						for (const content of this.streamingMessage.content) {
-							if (content.type === "toolCall" && ensureToolComponent(content)) {
+							if (content.type !== "toolCall") continue;
+							const existing = this.pendingTools.get(content.id);
+							if (existing) {
+								existing.updateArgs(content.arguments);
+							} else {
+								const component = new ToolExecutionComponent(
+									content.name,
+									content.id,
+									content.arguments,
+									{
+										showImages: this.settingsManager.getShowImages(),
+										imageWidthCells: this.settingsManager.getImageWidthCells(),
+										outputPad: this.outputPad,
+										compactable: this.toolRowsCompactable(content.name),
+									},
+									this.getRegisteredToolDefinition(content.name),
+									this.ui,
+									this.sessionManager.getCwd(),
+								);
+								component.setExpanded(this.toolOutputExpanded);
+								this.chatContainer.addChild(component);
+								this.pendingTools.set(content.id, component);
 								changed = true;
 							}
 						}

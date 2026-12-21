@@ -816,16 +816,8 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
-	private cachedBottomBorder?: {
-		width: number;
-		hiddenLineCount: number;
-		borderColor: (str: string) => string;
-		line: string;
-	};
-
 	invalidate(): void {
 		this.renderedText = undefined;
-		this.cachedBottomBorder = undefined;
 	}
 
 	protected renderTopBorder(width: number, hiddenLineCount: number): string {
@@ -834,19 +826,8 @@ export class Editor implements Component, Focusable {
 	}
 
 	protected renderBottomBorder(width: number, hiddenLineCount: number): string {
-		const cached = this.cachedBottomBorder;
-		if (
-			cached &&
-			cached.width === width &&
-			cached.hiddenLineCount === hiddenLineCount &&
-			cached.borderColor === this.borderColor
-		) {
-			return cached.line;
-		}
 		const border = hiddenLineCount > 0 ? createScrollBorder("↓", hiddenLineCount, width) : this.plainBorderFor(width);
-		const line = this.borderColor(border);
-		this.cachedBottomBorder = { width, hiddenLineCount, borderColor: this.borderColor, line };
-		return line;
+		return this.borderColor(border);
 	}
 
 	private plainBorderFor(width: number): string {
