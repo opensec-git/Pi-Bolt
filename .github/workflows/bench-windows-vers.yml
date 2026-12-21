@@ -62,6 +62,8 @@ jobs:
           # Pi as released on npm, and the Node and Bun that run it.
           New-Item -ItemType Directory -Force .work\npm-pi | Out-Null
           Push-Location .work\npm-pi
+          # (A package.json of its own, or npm installs into the repository's.)
+          Set-Content -Encoding ascii package.json '{"private": true}'
           npm install --no-audit --no-fund --ignore-scripts "@earendil-works/pi-coding-agent@$env:PI_VERSION" | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'npm install' }
           Pop-Location
@@ -123,6 +125,7 @@ jobs:
         if: always()
         run: |
           $files = @('results\environment.txt', 'results\steps.txt', 'results\all.txt') | Where-Object { Test-Path $_ }
+          if (-not $files) { exit 0 }
           (@('```') + (Get-Content $files | Where-Object { $_ -notmatch '^\{' }) + @('```')) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
