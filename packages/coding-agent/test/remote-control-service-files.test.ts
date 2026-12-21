@@ -81,9 +81,14 @@ describe("service files", () => {
 			});
 			expect(unit).toContain('ExecStart="/home/me/my \\"pi\\"/pi-bolt" "service" "run" "50%%$$HOME"');
 			expect(unit).toContain('Environment="PATH=/usr/bin:/home/me/100%%"');
-			expect(unit).toContain('WorkingDirectory="/home/me"');
+			expect(unit).toContain("WorkingDirectory=/home/me\n");
 			expect(unit).toContain("Restart=on-failure");
 			expect(unit).toContain("[Install]\nWantedBy=default.target");
+		});
+
+		it("writes WorkingDirectory as a bare path, since systemd does not unquote path settings", () => {
+			const unit = systemdUserUnit({ ...spec, home: "/home/my user/100%" });
+			expect(unit).toContain("WorkingDirectory=/home/my user/100%%\n");
 		});
 	});
 

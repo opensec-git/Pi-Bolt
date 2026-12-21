@@ -114,6 +114,11 @@ function systemdQuote(value: string, expandsVariables: boolean): string {
 	return `"${quoted}"`;
 }
 
+/** A systemd path setting such as WorkingDirectory=: taken verbatim (quotes would be part of the path), `%` doubled. */
+function systemdPath(value: string): string {
+	return value.replace(/%/g, "%%");
+}
+
 /** A systemd user unit: started with the user's session (default.target), again after a failure. */
 export function systemdUserUnit(spec: ServiceSpec): string {
 	const env = Object.entries(spec.env)
@@ -126,7 +131,7 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=${spec.program.map((arg) => systemdQuote(arg, true)).join(" ")}
-WorkingDirectory=${systemdQuote(spec.home, false)}
+WorkingDirectory=${systemdPath(spec.home)}
 ${env}
 Restart=on-failure
 RestartSec=5
