@@ -615,6 +615,8 @@ function lexTokens(source: string): Token[] {
 
 interface LexedMarkdown {
 	source: string;
+	/** Whether `source` ends with "\r" (tracked to avoid flattening streaming rope strings). */
+	endsWithCR: boolean;
 	/** For tokens lexed from those of a shorter source: the text lexed for them, and where in `source` it starts. */
 	end?: { start: number; text: string };
 	tokens: Token[];
@@ -1097,7 +1099,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 		const block = previous.tokens[lastBlock];
 		if (block?.type === "code") {
 			const suffix = added ?? source.slice(previous.source.length);
-			if (suffix.startsWith("\n") && previous.source.endsWith("\r")) return undefined;
+			if (suffix.startsWith("\n") && previous.endsWithCR) return undefined;
 			const extended = extendOpenFence(block as Tokens.Code, suffix);
 			if (extended) {
 				const tokens = previous.tokens.slice(0, lastBlock);
@@ -1206,14 +1208,9 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		}
 	}
 
-	let tokens =
-		previous >= 0
-			? lexAddedMarkdown(
-					lexedMarkdown[previous],
-					source,
-					lexedMarkdown[previous] === known ? extended?.added : undefined,
-				)
-			: undefined;
+	const prevEntry = previous >= 0 ? lexedMarkdown[previous] : undefined;
+	const addedForPrev = prevEntry !== undefined && prevEntry === known ? extended?.added : undefined;
+	let tokens = prevEntry !== undefined ? lexAddedMarkdown(prevEntry, source, addedForPrev) : undefined;
 	const pieced = tokens !== undefined;
 	let resumable = pieced;
 	if (!tokens) {
@@ -1236,7 +1233,20 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		// The shorter source is not coming back.
 		lexedMarkdown.splice(previous, 1);
 	}
-	lastLexed = { source, tokens, resumable, pieced, ...(pieced && lastEnd !== undefined ? { end: lastEnd } : {}) };
+	const endsWithCR =
+		addedForPrev !== undefined
+			? addedForPrev.length > 0
+				? addedForPrev.charCodeAt(addedForPrev.length - 1) === 13
+				: prevEntry!.endsWithCR
+			: source.length > 0 && source.charCodeAt(source.length - 1) === 13;
+	lastLexed = {
+		source,
+		endsWithCR,
+		tokens,
+		resumable,
+		pieced,
+		...(pieced && lastEnd !== undefined ? { end: lastEnd } : {}),
+	};
 	lexedMarkdown.push(lastLexed);
 	if (lexedMarkdown.length > LEXED_MARKDOWN_KEPT) {
 		lexedMarkdown.shift();

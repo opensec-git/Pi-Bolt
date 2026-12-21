@@ -207,11 +207,13 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	#finalizers?: Set<() => void>;
 	/** @internal Whether streamed JSON arguments may wait until completion. */
 	readonly skipToolArgumentPreviews: boolean;
+	/** @internal Whether interactive bursts (text/thinking/toolcall deltas) may coalesce and throttle argument previews. */
+	readonly coalesceTextDeltas: boolean;
 
 	readonly #skipTextDeltas: boolean;
-	readonly #coalesceTextDeltas: boolean;
 	#lastTextAt = -Infinity;
-	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }> | null = null;
+	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" | "toolcall_delta" }> | null =
+		null;
 	#textTimer?: ReturnType<typeof setTimeout>;
 	readonly #onTextTimer = (): void => {
 		this.#textTimer = undefined;
@@ -232,13 +234,14 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		);
 		this.skipToolArgumentPreviews = options?.skipToolArgumentPreviews === true;
 		this.#skipTextDeltas = options?.skipTextDeltas === true;
-		this.#coalesceTextDeltas = options?.coalesceTextDeltas === true;
+		this.coalesceTextDeltas = options?.coalesceTextDeltas === true;
 	}
 
 	override push(event: AssistantMessageEvent): void {
-		if (event.type === "text_delta" || event.type === "thinking_delta") {
-			if (this.#skipTextDeltas || this.done) return;
-			if (this.#coalesceTextDeltas) {
+		if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") {
+			if (event.type !== "toolcall_delta" && (this.#skipTextDeltas || this.done)) return;
+			if (this.done) return;
+			if (this.coalesceTextDeltas) {
 				const now = performance.now();
 				if (
 					this.#pendingText &&
@@ -246,7 +249,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 				)
 					this.#flushText();
 				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
-				const wait = 4 - (now - this.#lastTextAt);
+				const wait = (event.type === "toolcall_delta" ? 8 : 4) - (now - this.#lastTextAt);
 				if (wait > 0 || this.#pendingText !== null) {
 					const pending = this.#pendingText;
 					if (pending !== null) {
@@ -259,9 +262,16 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 							delta: event.delta,
 							partial: event.partial,
 						};
-					} else {
+					} else if (event.type === "thinking_delta") {
 						this.#pendingText = {
 							type: "thinking_delta",
+							contentIndex: event.contentIndex,
+							delta: event.delta,
+							partial: event.partial,
+						};
+					} else {
+						this.#pendingText = {
+							type: "toolcall_delta",
 							contentIndex: event.contentIndex,
 							delta: event.delta,
 							partial: event.partial,

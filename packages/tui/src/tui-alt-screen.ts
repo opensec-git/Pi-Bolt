@@ -251,6 +251,188 @@ function terminalPastesOnRightClick(): boolean {
 	return termProgram !== undefined && RIGHT_CLICK_PASTING_TERMINALS.has(termProgram);
 }
 
+function isPlainPrintableAscii(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 0x20 || c > 0x7e) return false;
+	}
+	return true;
+}
+
+/** Whether any cell-visible style (background, underline, inverse, strikethrough) is active at `end` of `line`. */
+function hasTrailingCellStyle(line: string, end: number): boolean {
+	let bg = false;
+	let ul = false;
+	let inv = false;
+	let strike = false;
+	let i = line.indexOf("\x1b");
+	while (i !== -1 && i < end) {
+		if (i + 1 >= end) return true;
+		if (line.charCodeAt(i + 1) !== 91 /* [ */) return true;
+		let j = i + 2;
+		while (j < end) {
+			const ch = line.charCodeAt(j);
+			if (ch >= 0x40 && ch <= 0x7e) break;
+			j++;
+		}
+		if (j >= end || line.charCodeAt(j) !== 109 /* m */) return true;
+		if (j === i + 2) {
+			bg = false;
+			ul = false;
+			inv = false;
+			strike = false;
+		} else {
+			let k = i + 2;
+			while (k < j) {
+				let code = 0;
+				let hasDigit = false;
+				while (k < j) {
+					const d = line.charCodeAt(k);
+					if (d === 59 /* ; */ || d === 58 /* : */) {
+						k++;
+						break;
+					}
+					if (d >= 48 && d <= 57) {
+						code = code * 10 + (d - 48);
+						hasDigit = true;
+					}
+					k++;
+				}
+				if (!hasDigit || code === 0) {
+					bg = false;
+					ul = false;
+					inv = false;
+					strike = false;
+				} else if (code === 4) {
+					ul = true;
+				} else if (code === 24) {
+					ul = false;
+				} else if (code === 7) {
+					inv = true;
+				} else if (code === 27) {
+					inv = false;
+				} else if (code === 9) {
+					strike = true;
+				} else if (code === 29) {
+					strike = false;
+				} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+					bg = true;
+				} else if (code === 49) {
+					bg = false;
+				} else if (code === 48) {
+					bg = true;
+					// Skip extended color arguments (5;N or 2;R;G;B) so parameter values are not parsed as SGR codes.
+					break;
+				} else if (code === 38) {
+					break;
+				}
+			}
+		}
+		i = line.indexOf("\x1b", j + 1);
+	}
+	return bg || ul || inv || strike;
+}
+
+/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough is active. */
+function trimUnstyledTrailingSpaces(line: string): string {
+	const len = line.length;
+	if (len === 0) return line;
+	let suffixStart = len;
+	if (line.endsWith(ROW_RESET)) suffixStart = len - ROW_RESET.length;
+	else if (line.endsWith("\x1b[0m")) suffixStart = len - 4;
+	let trimEnd = suffixStart;
+	while (trimEnd > 0 && line.charCodeAt(trimEnd - 1) === 32) trimEnd--;
+	if (trimEnd === suffixStart) return line;
+	if (trimEnd === 0) return suffixStart === len ? "" : line.slice(suffixStart);
+	if (line.indexOf("\x1b") === -1) return line.slice(0, trimEnd);
+	if (hasTrailingCellStyle(line, trimEnd)) return line;
+	return suffixStart === len ? line.slice(0, trimEnd) : line.slice(0, trimEnd) + line.slice(suffixStart);
+}
+
+/** True when a BMP char is safe to treat as an isolated single-cell non-combining code unit for fast intra-line diff. */
+function isSimpleSingleCellCode(code: number): boolean {
+	if (code >= 0x20 && code <= 0x7e) return true;
+	// Box-drawing (U+2500..U+257F) and Braille spinner patterns (U+2800..U+28FF): always width 1, non-combining.
+	if ((code >= 0x2500 && code <= 0x257f) || (code >= 0x2800 && code <= 0x28ff)) return true;
+	return false;
+}
+
+/**
+ * Emit an intra-line cursor update when `prev` and `next` share a clean prefix and suffix (e.g. spinner ticks,
+ * line-counter increments) and only a same-width, style-neutral middle segment changed. Returns `undefined` when
+ * a full EL2 row write is safer or shorter.
+ */
+function tryIntraLineDiff(row: number, prev: string, next: string): string | undefined {
+	if (prev.length < 24 || next.length < 24) return undefined;
+	// Never split OSC 8 hyperlinks or non-SGR escape sequences.
+	if (prev.includes("\x1b]") || next.includes("\x1b]")) return undefined;
+
+	// Walk common prefix token-by-token (SGR sequences or simple single-cell characters), tracking column & active SGR.
+	const minLen = Math.min(prev.length, next.length);
+	let p = 0;
+	let col = 0;
+	let activeSgr = "";
+	while (p < minLen) {
+		const pc = prev.charCodeAt(p);
+		if (pc !== next.charCodeAt(p)) break;
+		if (pc === 27 /* ESC */) {
+			if (p + 1 >= minLen || prev.charCodeAt(p + 1) !== 91 || next.charCodeAt(p + 1) !== 91) return undefined;
+			let j = p + 2;
+			while (j < minLen) {
+				const ch = prev.charCodeAt(j);
+				if (ch !== next.charCodeAt(j)) break;
+				if (ch >= 0x40 && ch <= 0x7e) break;
+				j++;
+			}
+			if (j >= minLen || prev.charCodeAt(j) !== 109 || next.charCodeAt(j) !== 109) break;
+			const seq = prev.slice(p, j + 1);
+			if (seq === "\x1b[0m" || seq === "\x1b[m") activeSgr = "";
+			else activeSgr += seq;
+			p = j + 1;
+		} else if (isSimpleSingleCellCode(pc)) {
+			col++;
+			p++;
+		} else {
+			break;
+		}
+	}
+
+	// Find common suffix after `p` without splitting any escape sequence or non-simple character.
+	let prevEnd = prev.length;
+	let nextEnd = next.length;
+	while (prevEnd > p && nextEnd > p && prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)) {
+		prevEnd--;
+		nextEnd--;
+	}
+	// Back suffix boundary forward (shrinking suffix) if it landed inside an escape sequence or non-simple char.
+	while (prevEnd < prev.length && nextEnd < next.length) {
+		const pc = prev.charCodeAt(prevEnd);
+		if (pc === 27 || isSimpleSingleCellCode(pc)) {
+			// Also ensure no unclosed ESC precedes prevEnd within oldMid/newMid? Handled by the ESC check below.
+			break;
+		}
+		prevEnd++;
+		nextEnd++;
+	}
+	// Check that neither middle slice contains escape sequences and both consist of simple single-cell characters
+	// of identical visible width (guarantees identical column alignment and identical SGR entering the suffix).
+	const oldMidLen = prevEnd - p;
+	const newMidLen = nextEnd - p;
+	if (oldMidLen !== newMidLen || newMidLen === 0) return undefined;
+	// Must save meaningful bytes over full row rewrite.
+	const savedBytes = next.length - newMidLen - activeSgr.length - 16;
+	if (savedBytes < 32) return undefined;
+	for (let i = p; i < prevEnd; i++) {
+		if (!isSimpleSingleCellCode(prev.charCodeAt(i)) || !isSimpleSingleCellCode(next.charCodeAt(i))) {
+			return undefined;
+		}
+	}
+	// Verify suffix starts cleanly (not inside a CSI sequence that started before prevEnd: since oldMid/newMid have no ESC
+	// and prefix ended on a complete SGR boundary, prevEnd cannot be mid-sequence!).
+	const newMid = next.slice(p, nextEnd);
+	return `\x1b[${row + 1};${col + 1}H${activeSgr}${newMid}${activeSgr ? "\x1b[0m" : ""}`;
+}
+
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
 export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
@@ -267,6 +449,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private frameScrollTop = 0;
 	private imageRows: ReadonlySet<string> = EMPTY_IMAGE_ROWS;
 	private readonly scrollRowsDisabled: boolean;
+	private readonly syncOutputDisabled: boolean;
 	private readonly requestViewRenderBound: () => void;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
@@ -359,6 +542,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.copyOnSelect = options.copyOnSelect ?? true;
 		this.copySelection = options.copySelection;
 		this.scrollRowsDisabled = process.env.PI_TUI_SCROLL_ROWS === "0";
+		const term = process.env.TERM?.toLowerCase() ?? "";
+		const inTmuxOrScreen =
+			process.env.TMUX !== undefined ||
+			process.env.STY !== undefined ||
+			term.startsWith("tmux") ||
+			term.startsWith("screen");
+		// Inside tmux/screen, CSI 2026 synchronized output buffers DECSTBM scroll regions and flushes the full
+		// 40+ row screen diff to the client instead of forwarding a 15-byte scroll. TuiAltScreen already writes
+		// the entire frame in a single terminal.write() syscall.
+		this.syncOutputDisabled =
+			process.env.PI_TUI_SYNC_OUTPUT === "0" || (process.env.PI_TUI_SYNC_OUTPUT !== "1" && inTmuxOrScreen);
 		this.requestViewRenderBound = () => this.requestViewRender();
 		this.addInputListener((data) => this.handleViewportInput(data));
 	}
@@ -2169,12 +2363,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					continue;
 				}
 				const prepared = this.prepareTextLine(line);
-				// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
-				finishedScreen.push(
-					visibleWidth(prepared) > width
-						? sliceByColumn(prepared, 0, width, true) + ROW_RESET
-						: prepared + ROW_RESET,
-				);
+				if (prepared.length <= width && isPlainPrintableAscii(prepared)) {
+					finishedScreen.push(prepared);
+				} else {
+					// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
+					const clamped = visibleWidth(prepared) > width ? sliceByColumn(prepared, 0, width, true) : prepared;
+					if (!clamped.includes("\x1b")) {
+						finishedScreen.push(clamped);
+					} else if (clamped.includes("\x1b]8;")) {
+						finishedScreen.push(clamped + ROW_RESET);
+					} else {
+						finishedScreen.push(clamped.endsWith("\x1b[0m") ? clamped : `${clamped}\x1b[0m`);
+					}
+				}
 			} else {
 				single![0] = line;
 				const finished = this.applyLineResets(single!)[0]!;
@@ -2228,7 +2429,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			evictedImageDeletion = preparedKittyScreen.evictedImageDeletion;
 		}
 
-		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		let buffer = this.syncOutputDisabled ? "" : BEGIN_SYNCHRONIZED_OUTPUT;
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
 			if (this.imageProtocol === "kitty" && hadUploadedKittyImages) {
@@ -2294,8 +2495,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 			const prevScreen = this.previousScreen;
 			for (let row = 0; row < height; row++) {
+				let shown: string | undefined;
 				if (!fullRedraw && !imagesNeedRedraw) {
-					let shown: string | undefined = prevScreen[row];
+					shown = prevScreen[row];
 					if (hasMoved && row >= movedTop && row <= movedBottom) {
 						const from = row + movedUp;
 						shown = from >= movedTop && from <= movedBottom ? prevScreen[from] : undefined;
@@ -2303,7 +2505,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					if (screen[row] === shown) continue;
 				}
 				anyRowWritten = true;
-				buffer += `\x1b[${row + 1};1H\x1b[2K${drawLines[row] ?? ""}`;
+				const nextLine = drawLines[row] ?? "";
+				const inlineDiff =
+					!fullRedraw &&
+					!imagesNeedRedraw &&
+					shown !== undefined &&
+					(!anyImages || (!imageRows.has(nextLine) && !previousImageRows.has(shown)))
+						? tryIntraLineDiff(row, shown, nextLine)
+						: undefined;
+				if (inlineDiff !== undefined) {
+					buffer += inlineDiff;
+				} else {
+					const emitLine = anyImages && imageRows.has(nextLine) ? nextLine : trimUnstyledTrailingSpaces(nextLine);
+					buffer += `\x1b[${row + 1};1H\x1b[2K${emitLine}`;
+				}
 			}
 		}
 
@@ -2319,7 +2534,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			cursorState !== this.previousCursorState
 		) {
 			buffer += cursorState;
-			buffer += END_SYNCHRONIZED_OUTPUT;
+			if (!this.syncOutputDisabled) buffer += END_SYNCHRONIZED_OUTPUT;
 			this.terminal.write(buffer);
 			this.previousCursorState = cursorState;
 		}

@@ -280,7 +280,21 @@ export class FooterComponent implements Component {
 	private sessionStats?: SessionStats;
 	private formattedCwd?: { cwd: string; home: string | undefined; text: string };
 	/** What render() drew last, and what it drew it from. */
-	private rendered?: { inputs: FooterInputs; lines: readonly string[] };
+	private rendered?: {
+		inputs: FooterInputs;
+		lines: readonly string[];
+		session: AgentSession;
+		sessionStats: SessionStats;
+		model: AgentSession["state"]["model"];
+		thinkingLevel: string;
+		routed: AgentSession["routedModel"];
+		branch: string | null;
+		sessionName: string | undefined;
+		cwd: string;
+		home: string | undefined;
+		providerCount: number;
+		statusesEmpty: boolean;
+	};
 
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
@@ -428,13 +442,62 @@ export class FooterComponent implements Component {
 	}
 
 	renderShared(width: number): readonly string[] {
-		const inputs = this.renderInputs(width);
 		const known = this.rendered;
+		if (known !== undefined && known.inputs.width === width && known.inputs.theme === theme) {
+			const state = this.session.state;
+			const sessionStats = this.getSessionStats();
+			const branch = this.footerData.getGitBranch();
+			const sessionName = this.session.sessionManager.getSessionName();
+			const cwd = this.session.sessionManager.getCwd();
+			const home = process.env.HOME || process.env.USERPROFILE;
+			const statuses = this.footerData.getExtensionStatuses();
+			if (
+				known.session === this.session &&
+				known.sessionStats === sessionStats &&
+				known.model === state.model &&
+				known.thinkingLevel === (state.thinkingLevel || "off") &&
+				known.routed === this.session.routedModel &&
+				known.branch === branch &&
+				known.sessionName === sessionName &&
+				known.cwd === cwd &&
+				known.home === home &&
+				known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
+				known.inputs.experimental === areExperimentalFeaturesEnabled() &&
+				known.providerCount === this.footerData.getAvailableProviderCount() &&
+				known.statusesEmpty &&
+				statuses.size === 0
+			) {
+				return known.lines;
+			}
+		}
+		const state = this.session.state;
+		const sessionStats = this.getSessionStats();
+		const branch = this.footerData.getGitBranch();
+		const sessionName = this.session.sessionManager.getSessionName();
+		const cwd = this.session.sessionManager.getCwd();
+		const home = process.env.HOME || process.env.USERPROFILE;
+		const statuses = this.footerData.getExtensionStatuses();
+		const providerCount = this.footerData.getAvailableProviderCount();
+		const inputs = this.renderInputs(width);
 		if (known && sameFooterInputs(known.inputs, inputs)) {
 			return known.lines;
 		}
 		const lines = renderFooterLines(inputs);
-		this.rendered = { inputs, lines };
+		this.rendered = {
+			inputs,
+			lines,
+			session: this.session,
+			sessionStats,
+			model: state.model,
+			thinkingLevel: state.thinkingLevel || "off",
+			routed: this.session.routedModel,
+			branch,
+			sessionName,
+			cwd,
+			home,
+			providerCount,
+			statusesEmpty: statuses.size === 0,
+		};
 		return lines;
 	}
 }

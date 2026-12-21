@@ -19,6 +19,7 @@ import type {
 	ExtensionWidgetOptions,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
+import { IdleCollector, processHeapBytes, runtimeFullCollection } from "../../core/idle-gc.ts";
 import type { ViewChannel, ViewClientEvent, ViewSheetAnswer } from "../../core/mobile-ui/host.ts";
 import { VIEWS_FEATURE } from "../../core/mobile-ui/types.ts";
 import {
@@ -416,7 +417,10 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			if (event.type !== "message_update" || !writeMessageUpdateFast(event)) {
 				output(toJsonEvent(event));
 			}
-			if (event.type === "agent_settled") {
+			if (event.type === "agent_start") {
+				idleCollector?.cancel();
+			} else if (event.type === "agent_settled") {
+				idleCollector?.schedule();
 				checkShutdownRequested();
 			}
 		});
@@ -926,10 +930,20 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
+	const idleCollect = runtimeFullCollection();
+	const idleCollector = idleCollect
+		? new IdleCollector({
+				collect: idleCollect,
+				heapBytes: processHeapBytes,
+				isBusy: () => session.isStreaming || session.isCompacting || activeCommands > 0,
+			})
+		: undefined;
+
 	/** Dispose the runtime and exit. Runs once; later calls (stdin EOF after a signal) do nothing. */
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {
 		if (shuttingDown) return;
 		shuttingDown = true;
+		idleCollector?.dispose();
 		subagentStreams?.clear();
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
@@ -1000,6 +1014,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 
 		const command = parsed as RpcCommand;
+		idleCollector?.cancel();
 		activeCommands++;
 		try {
 			let response: RpcResponse | undefined;
@@ -1007,6 +1022,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				response = await handleCommand(command);
 			} finally {
 				activeCommands--;
+				if (activeCommands === 0 && !session.isStreaming && !session.isCompacting) {
+					idleCollector?.schedule();
+				}
 			}
 			if (response) {
 				if (response.success && response.command === "get_tree") {

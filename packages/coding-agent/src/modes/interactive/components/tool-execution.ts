@@ -494,12 +494,35 @@ export class ToolExecutionComponent extends Container {
 		// streamed arguments again only when that is cheap enough (StreamingJsonParser.snapshot()), keeping the same
 		// object in between: the same object is the same arguments, and nothing on the screen changes.
 		if (args === this.args) return false;
+		if (this.argsTimer !== undefined) {
+			this.args = args;
+			this.argsPending = true;
+			return true;
+		}
 		this.thaw(false);
-		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		this.args = args;
 		this.argsPending = true;
+		const argLen =
+			!this.argsComplete && this.result === undefined && this.lastRendered !== undefined
+				? argumentTextLength(this.args)
+				: 0;
+		if (this.deferStreamingArgs(argLen)) return true;
+		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		reportRenderChange(this);
-		this.ui.requestRender();
+		// Once streaming arguments grow past the initial preview, piggyback on the 80 ms spinner cadence instead of
+		// preempting Loader's deferredRenderTimer (which otherwise creates 80+40=120 ms terminal gaps).
+		if (
+			!this.argsComplete &&
+			this.result === undefined &&
+			this.lastRendered !== undefined &&
+			this.ui.requestRenderWithin &&
+			Number.isFinite(streamingArgsRedraw.charsPerMs) &&
+			argLen >= 1024
+		) {
+			this.ui.requestRenderWithin(80);
+		} else {
+			this.ui.requestRender();
+		}
 		return true;
 	}
 
@@ -523,11 +546,11 @@ export class ToolExecutionComponent extends Container {
 	 * (no result, not complete), they are long, and the row drew arguments less than their length allows ago. A render is
 	 * asked for when they are due.
 	 */
-	private deferStreamingArgs(): boolean {
+	private deferStreamingArgs(argLen?: number): boolean {
 		if (this.argsComplete || this.result !== undefined || this.lastRendered === undefined) return false;
 		const delay = Math.min(
 			STREAMING_ARGS_MAX_DELAY_MS,
-			argumentTextLength(this.args) / streamingArgsRedraw.charsPerMs,
+			(argLen ?? argumentTextLength(this.args)) / streamingArgsRedraw.charsPerMs,
 		);
 		// (Also when charsPerMs is not a positive number: the delay is then no number of milliseconds.)
 		if (!(delay > STREAMING_ARGS_FRAME_MS)) return false;
@@ -536,9 +559,13 @@ export class ToolExecutionComponent extends Container {
 		if (this.argsTimer === undefined) {
 			this.argsTimer = setTimeout(() => {
 				this.argsTimer = undefined;
+				if (this.lastRendered !== undefined) this.lastRendered.current = false;
 				// (A parent draws again only the rows that report a change: the frame that deferred took the last report.)
 				reportRenderChange(this);
-				this.ui.requestRender();
+				// Piggyback on the 80 ms spinner cadence when available so deferred argument updates never trap the
+				// spinner behind a 3x33 ms = 99 ms gap.
+				if (this.ui.requestRenderWithin) this.ui.requestRenderWithin(80);
+				else this.ui.requestRender();
 			}, wait);
 			this.argsTimer.unref?.();
 		}
@@ -555,6 +582,7 @@ export class ToolExecutionComponent extends Container {
 	setArgsComplete(): void {
 		if (this.argsComplete) return;
 		this.argsComplete = true;
+		this.clearArgsTimer();
 		if (this.shell !== undefined && this.shell.kind !== "self") {
 			this.thaw(false);
 			if (this.lastRendered !== undefined) this.lastRendered.current = false;
@@ -579,6 +607,7 @@ export class ToolExecutionComponent extends Container {
 	): void {
 		this.result = result;
 		this.isPartial = isPartial;
+		this.clearArgsTimer();
 		if (isPartial && this.shell !== undefined) {
 			this.thaw(false);
 			if (this.lastRendered !== undefined) this.lastRendered.current = false;
@@ -698,7 +727,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override renderShared(width: number): string[] {
-		if (this.argsPending && !this.deferStreamingArgs()) this.updateDisplay();
+		if (this.argsPending && this.argsTimer === undefined && !this.deferStreamingArgs()) this.updateDisplay();
 		const compacted = this.compacted;
 		if (compacted !== undefined) {
 			if (compacted.width === width) {
@@ -856,7 +885,8 @@ export class ToolExecutionComponent extends Container {
 			}
 
 			// Avoid tearing down Box/Container children (and invalidating Box line caches) when child refs are unchanged.
-			const existing = renderContainer.children;
+			// Use childComponents() so reading Box children does not mark childrenExposed and disable change reporting.
+			const existing = renderContainer.childComponents();
 			let childrenChanged = existing.length !== nextChildren.length;
 			if (!childrenChanged) {
 				for (let i = 0; i < nextChildren.length; i++) {

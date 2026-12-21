@@ -140,21 +140,32 @@ function formatEditResult(
 
 	return undefined;
 }
+interface EditBgFns {
+	error: (text: string) => string;
+	success: (text: string) => string;
+	pending: (text: string) => string;
+}
+
+const editBgByTheme = new WeakMap<Theme, EditBgFns>();
+
 function getEditHeaderBg(
 	preview: EditPreview | undefined,
 	settledError: boolean | undefined,
 	theme: Theme,
 ): (text: string) => string {
+	let fns = editBgByTheme.get(theme);
+	if (!fns) {
+		fns = {
+			error: (text: string) => theme.bg("toolErrorBg", text),
+			success: (text: string) => theme.bg("toolSuccessBg", text),
+			pending: (text: string) => theme.bg("toolPendingBg", text),
+		};
+		editBgByTheme.set(theme, fns);
+	}
 	if (preview) {
-		if ("error" in preview) {
-			return (text: string) => theme.bg("toolErrorBg", text);
-		}
-		return (text: string) => theme.bg("toolSuccessBg", text);
+		return "error" in preview ? fns.error : fns.success;
 	}
-	if (settledError) {
-		return (text: string) => theme.bg("toolErrorBg", text);
-	}
-	return (text: string) => theme.bg("toolPendingBg", text);
+	return settledError ? fns.error : fns.pending;
 }
 function buildEditCallComponent(
 	component: EditCallRenderComponent,

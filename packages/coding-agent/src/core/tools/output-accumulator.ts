@@ -337,7 +337,12 @@ export class OutputAccumulator {
 			const before =
 				start - 1 < tailLength ? this.tailText.charCodeAt(start - 1) : text.charCodeAt(start - 1 - tailLength);
 			this.tailStartsAtLineBoundary = before === 0x0a;
-			this.tailText = start >= tailLength ? text.slice(start - tailLength) : this.tailText.slice(start) + text;
+			const nextTail = start >= tailLength ? text.slice(start - tailLength) : this.tailText.slice(start) + text;
+			// Detach slices taken from a large incoming chunk so the chunk buffer is not pinned in JSC.
+			this.tailText =
+				start >= tailLength && text.length > this.maxRollingBytes * 2
+					? Buffer.from(nextTail, "latin1").toString("latin1")
+					: nextTail;
 			this.tailBytes = tailLength + bytes - start;
 			this.tailTrimmed = true;
 		} else {

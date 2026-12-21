@@ -34,6 +34,14 @@ export class Loader extends Text {
 	private displayText = "";
 	private cachedSuperLines?: readonly string[];
 	private cachedLoaderLines?: string[];
+	private cachedFrameTexts?: string[];
+	private cachedFrameKey?: {
+		message: string;
+		spinnerColorFn: (str: string) => string;
+		messageColorFn: (str: string) => string;
+		renderIndicatorVerbatim: boolean;
+		frames: string[];
+	};
 
 	constructor(
 		ui: TUI,
@@ -88,6 +96,8 @@ export class Loader extends Text {
 	}
 
 	override invalidate(): void {
+		this.cachedFrameTexts = undefined;
+		this.cachedFrameKey = undefined;
 		super.invalidate();
 		this.updateDisplay();
 	}
@@ -118,9 +128,33 @@ export class Loader extends Text {
 
 	/** Sets the text and asks for a frame: at once, or within `frameDelayMs` (an animation step). */
 	private updateDisplay(frameDelayMs?: number): void {
-		const renderedFrame = this.getRenderedIndicator();
-		const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
-		this.setText(`${indicator}${this.messageColorFn(this.message)}`);
+		const key = this.cachedFrameKey;
+		if (
+			!this.cachedFrameTexts ||
+			!key ||
+			key.message !== this.message ||
+			key.spinnerColorFn !== this.spinnerColorFn ||
+			key.messageColorFn !== this.messageColorFn ||
+			key.renderIndicatorVerbatim !== this.renderIndicatorVerbatim ||
+			key.frames !== this.frames
+		) {
+			this.cachedFrameTexts = new Array(this.frames.length);
+			this.cachedFrameKey = {
+				message: this.message,
+				spinnerColorFn: this.spinnerColorFn,
+				messageColorFn: this.messageColorFn,
+				renderIndicatorVerbatim: this.renderIndicatorVerbatim,
+				frames: this.frames,
+			};
+		}
+		let text = this.cachedFrameTexts[this.currentFrame];
+		if (text === undefined) {
+			const renderedFrame = this.getRenderedIndicator();
+			const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
+			text = `${indicator}${this.messageColorFn(this.message)}`;
+			this.cachedFrameTexts[this.currentFrame] = text;
+		}
+		this.setText(text);
 		if (!this.ui) return;
 		if (frameDelayMs !== undefined && this.ui.requestRenderWithin) this.ui.requestRenderWithin(frameDelayMs);
 		else this.ui.requestRender();

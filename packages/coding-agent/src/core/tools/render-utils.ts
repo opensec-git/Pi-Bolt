@@ -8,11 +8,13 @@ import {
 	type SanitizedTerminalText,
 	sanitizeTerminalText,
 	sanitizeTerminalTextFrom,
+	startsWithText,
 } from "@earendil-works/pi-tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
+import { detachString } from "../../utils/text.ts";
 import type { ToolRenderContext } from "../extensions/types.ts";
 
 export function shortenPath(path: unknown): string {
@@ -51,7 +53,7 @@ function sanitizeArgument(text: string): string {
 	let previous: SanitizedTerminalText | undefined;
 	for (let i = sanitizedArguments.length - 1; i >= 0; i--) {
 		const entry = sanitizedArguments[i];
-		if (text.length >= entry.raw.length && text.startsWith(entry.raw)) {
+		if (text.length >= entry.raw.length && startsWithText(text, entry.raw)) {
 			previous = entry;
 			sanitizedArguments.splice(i, 1);
 			break;
@@ -124,7 +126,7 @@ export function getTrimmedTextPreviewParts(
 			if (nl === -1) {
 				return { visibleText: normalizeDisplayText(sanitizeBinaryOutput(trimmed)), hiddenLines: 0 };
 			}
-			const visibleRaw = trimmed.slice(0, nl);
+			const visibleRaw = nl * 2 < trimmed.length ? detachString(trimmed.slice(0, nl)) : trimmed.slice(0, nl);
 			let hidden = 1;
 			for (let i = trimmed.indexOf("\n", pos); i !== -1; i = trimmed.indexOf("\n", i + 1)) hidden++;
 			return { visibleText: normalizeDisplayText(sanitizeBinaryOutput(visibleRaw)), hiddenLines: hidden };
@@ -145,7 +147,10 @@ export function getTrimmedTextPreviewParts(
 	if (nl === -1) return { visibleText: output, hiddenLines: 0 };
 	let hidden = 1;
 	for (let i = output.indexOf("\n", pos); i !== -1; i = output.indexOf("\n", i + 1)) hidden++;
-	return { visibleText: output.slice(0, nl), hiddenLines: hidden };
+	return {
+		visibleText: nl * 2 < output.length ? detachString(output.slice(0, nl)) : output.slice(0, nl),
+		hiddenLines: hidden,
+	};
 }
 
 export function getTextOutput(
@@ -207,7 +212,8 @@ export function formatToolCallWithArgs(title: string, args: unknown, theme: Them
 		return `${header}\n${theme.fg("muted", lines.join("\n"))}`;
 	}
 	const pairs = entries.map(([key, value]) => `${key}=${JSON.stringify(value) ?? String(value)}`).join(" ");
-	const preview = pairs.length > COLLAPSED_ARGS_CHARS ? `${pairs.slice(0, COLLAPSED_ARGS_CHARS - 3)}...` : pairs;
+	const preview =
+		pairs.length > COLLAPSED_ARGS_CHARS ? `${detachString(pairs.slice(0, COLLAPSED_ARGS_CHARS - 3))}...` : pairs;
 	return `${header} ${theme.fg("muted", sanitizeTerminalText(preview))}`;
 }
 

@@ -1,3 +1,13 @@
+import { ownedSlice } from "./text.ts";
+
+function sliceDetachedIfSmall(text: string, start: number, end = text.length): string {
+	const len = end - start;
+	if (text.length >= 4096 && len > 0 && len * 4 < text.length) {
+		return ownedSlice(text, start, end);
+	}
+	return text.slice(start, end);
+}
+
 /** One server-sent event: its `event:` field, its `data:` lines joined with "\n", and the lines it was made of. */
 export interface ServerSentEvent {
 	event: string | null;
@@ -86,7 +96,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 			if (trailingEvent && onEvent(trailingEvent) === false) return false;
 		} else if (lineStart < text.length) {
 			this.#assignedRest = "";
-			fragments.push(text.slice(lineStart));
+			fragments.push(sliceDetachedIfSmall(text, lineStart));
 		}
 		return true;
 	}
@@ -121,17 +131,18 @@ class SseDecoderStateImpl implements SseDecoderState {
 				else if (next === text.length) this.skipLeadingNewline = !final;
 			}
 			// Fast path: common single-line `data: {...}\n\n` (or `\r\n\r\n`) SSE event skips array push/pop & double dispatch.
+			const fastStart =
+				stripBom && lineStart < lineEnd && text.charCodeAt(lineStart) === 0xfeff ? lineStart + 1 : lineStart;
 			if (
-				!stripBom &&
 				fragments.length === 0 &&
 				this.event === null &&
 				this.data.length === 0 &&
-				lineEnd - lineStart >= 5 &&
-				text.charCodeAt(lineStart) === 100 && // 'd'
-				text.charCodeAt(lineStart + 1) === 97 && // 'a'
-				text.charCodeAt(lineStart + 2) === 116 && // 't'
-				text.charCodeAt(lineStart + 3) === 97 && // 'a'
-				text.charCodeAt(lineStart + 4) === 58 && // ':'
+				lineEnd - fastStart >= 5 &&
+				text.charCodeAt(fastStart) === 100 && // 'd'
+				text.charCodeAt(fastStart + 1) === 97 && // 'a'
+				text.charCodeAt(fastStart + 2) === 116 && // 't'
+				text.charCodeAt(fastStart + 3) === 97 && // 'a'
+				text.charCodeAt(fastStart + 4) === 58 && // ':'
 				next < text.length
 			) {
 				const nextChar = text.charCodeAt(next);
@@ -140,7 +151,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 					(nextChar === 0x0d && next + 1 < text.length && text.charCodeAt(next + 1) === 0x0a)
 				) {
 					const valStart =
-						lineStart + 5 < lineEnd && text.charCodeAt(lineStart + 5) === 32 ? lineStart + 6 : lineStart + 5;
+						fastStart + 5 < lineEnd && text.charCodeAt(fastStart + 5) === 32 ? fastStart + 6 : fastStart + 5;
 					const afterBlank = nextChar === 0x0a ? next + 1 : next + 2;
 					if (onEvent(null, text.slice(valStart, lineEnd)) === false) return false;
 					lineStart = afterBlank;
@@ -181,7 +192,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 			}
 		} else if (lineStart < text.length) {
 			this.#assignedRest = "";
-			fragments.push(text.slice(lineStart));
+			fragments.push(sliceDetachedIfSmall(text, lineStart));
 		}
 		return true;
 	}
@@ -284,7 +295,7 @@ function decodeSseLineDataRange(
 		} else {
 			let valueStart = delimiterIndex + 1;
 			if (valueStart < lineEnd && text.charCodeAt(valueStart) === 32) valueStart++;
-			state.data.push(text.slice(valueStart, lineEnd));
+			state.data.push(sliceDetachedIfSmall(text, valueStart, lineEnd));
 		}
 	} else if (
 		fieldLen === 5 &&
@@ -299,7 +310,7 @@ function decodeSseLineDataRange(
 		} else {
 			let valueStart = delimiterIndex + 1;
 			if (valueStart < lineEnd && text.charCodeAt(valueStart) === 32) valueStart++;
-			state.event = text.slice(valueStart, lineEnd);
+			state.event = sliceDetachedIfSmall(text, valueStart, lineEnd);
 		}
 	}
 	return null;

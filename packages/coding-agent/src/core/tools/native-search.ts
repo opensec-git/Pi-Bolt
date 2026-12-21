@@ -32,6 +32,7 @@ import { type FileHandle, open, readdir, readFile, stat } from "node:fs/promises
 import { homedir } from "node:os";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
+import { detachString } from "../../utils/text.ts";
 import { collectSoon } from "../idle-gc.ts";
 import { type NativeGrepBatchResult, nativeByteScans } from "../native-byte-scans.ts";
 import { exactLiterals, requiredLiterals } from "./regex-literals.ts";
@@ -1249,9 +1250,25 @@ export async function* walkInParts(
 		yield* consumeSharedWalk(shared, options, partEntries, false);
 		return;
 	}
-	// Fallback direct walk for non-cacheable override globs (e.g. mixed positive + negative overrides).
-	const firstWalk = false;
-	let recording: KeptWalk | undefined;
+	// Fallback direct walk for override globs (e.g. positive `--glob '*.ts'`): still record into keptWalks when cacheable.
+	const firstWalk = key === undefined ? false : !walkedBefore(key);
+	let recording: KeptWalk | undefined =
+		key === undefined
+			? undefined
+			: {
+					root,
+					paths: [],
+					kinds: [],
+					entries: undefined,
+					batches: [],
+					stamps: new Map(),
+					folders: [],
+					foldersBuf: undefined,
+					folderStamps: undefined,
+					startedAt: Date.now(),
+					bytes: 0,
+					usedAt: 0,
+				};
 	const read = (file: string, base: string) => {
 		const stamp = stampOf(file);
 		recording?.stamps.set(file, stamp);
@@ -1616,7 +1633,7 @@ const KEPT_ENTRY_BYTES = 120;
 /** The most memory a kept walk, and all of them together, hold (`bytes`: one walk of the Linux kernel takes 38 MiB). */
 const MAX_KEPT_BYTES = 48 * 1024 * 1024;
 /** How many walks are kept. */
-const MAX_KEPT_WALKS = 4;
+const MAX_KEPT_WALKS = 8;
 /** Kept walks are let go after this long without a search (the search workers end sooner: search-pool.ts). */
 const KEPT_WALK_IDLE_MS = 30_000;
 /**
@@ -1830,7 +1847,10 @@ function scheduleKeptWalksRelease(delayMs: number): ReturnType<typeof setTimeout
 		}
 		if (keptWalks.size > 0) keptWalksTimer = scheduleKeptWalksRelease(next);
 		// (The last let go: a collection returns their memory while Pi is idle, where nothing else would start one.)
-		else collectSoon();
+		else {
+			nativeByteScans()?.clearFileCache?.();
+			collectSoon();
+		}
 	}, delayMs);
 	timer.unref?.();
 	return timer;
@@ -1851,6 +1871,7 @@ export function releaseKeptWalks(): void {
 	inFlightWalks.clear();
 	walkedFolders.clear();
 	parsedRulesCache.clear();
+	nativeByteScans()?.clearFileCache?.();
 }
 
 function isUnderSkippedDir(rel: string, skipped: Set<string>): boolean {
@@ -2666,10 +2687,12 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 							const verdict = lineVerdict(text.slice(0, lineEnd), test, work);
 							if (verdict !== "none") {
 								if (verdict === "match") {
+									const rawLine = stripCr(text.slice(0, Math.min(lineEnd, keepChars)));
 									out.push({
 										filePath,
 										lineNumber: lineAtFrom(),
-										lineText: stripCr(text.slice(0, Math.min(lineEnd, keepChars))),
+										lineText:
+											text.length >= 2048 && rawLine.length < text.length ? detachString(rawLine) : rawLine,
 									});
 									found++;
 								} else {
@@ -2705,10 +2728,11 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 							}
 							line += countLinesIn(text, counted, start);
 							counted = start;
+							const rawLine = stripCr(text.slice(start, Math.min(end, start + keepChars)));
 							out.push({
 								filePath,
 								lineNumber: line,
-								lineText: stripCr(text.slice(start, Math.min(end, start + keepChars))),
+								lineText: text.length >= 2048 && rawLine.length < text.length ? detachString(rawLine) : rawLine,
 							});
 							found++;
 							lastIndex = end + 1;
@@ -3476,7 +3500,15 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 						return { matches, limitReached: true, slowLines, slowLineCount, contextLines };
 					}
 					pos = end;
-					if (chunkSize < 2048) chunkSize *= 2;
+					// Only ramp aggressively to large chunks when no matches have been found yet (rare/full-repo
+					// search). When matches are already accumulating, double conservatively so limit-bounded greps
+					// do not overshoot and scan thousands of unneeded files.
+					if (matches.length === 0) {
+						if (chunkSize === 256) chunkSize = 2048;
+						else if (chunkSize < 8192) chunkSize = 8192;
+					} else if (chunkSize < 2048) {
+						chunkSize *= 2;
+					}
 				}
 				if (!fallbackToJs) continue;
 			}
@@ -3550,7 +3582,15 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 						}
 					}
 					pos = end;
-					if (chunkSize < 2048) chunkSize *= 2;
+					// Only ramp aggressively to large chunks when no matches have been found yet (rare/full-repo
+					// search). When matches are already accumulating, double conservatively so limit-bounded greps
+					// do not overshoot and scan thousands of unneeded files.
+					if (matches.length === 0) {
+						if (chunkSize === 256) chunkSize = 2048;
+						else if (chunkSize < 8192) chunkSize = 8192;
+					} else if (chunkSize < 2048) {
+						chunkSize *= 2;
+					}
 				}
 				if (!fallbackToJs) continue;
 			}

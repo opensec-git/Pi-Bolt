@@ -151,6 +151,46 @@ export function extensionFingerprint(
 	}
 }
 
+/** Verified stat snapshot per compiled extension so repeat subagent spawns skip node:crypto SHA-256 hashing. */
+const verifiedFileStats = new WeakMap<CompiledExtension, { sizes: number[]; mtimes: number[] }>();
+
+function matchesVerifiedFileStats(extension: CompiledExtension): boolean {
+	const files = extension.files;
+	if (!files) return false;
+	const expected = verifiedFileStats.get(extension);
+	if (!expected || expected.sizes.length !== files.length) return false;
+	try {
+		for (let i = 0; i < files.length; i++) {
+			const stats = statSync(files[i]!);
+			if (stats.size !== expected.sizes[i] || Math.trunc(stats.mtimeMs) !== expected.mtimes[i]) {
+				verifiedFileStats.delete(extension);
+				return false;
+			}
+		}
+		return true;
+	} catch {
+		verifiedFileStats.delete(extension);
+		return false;
+	}
+}
+
+function recordVerifiedFileStats(extension: CompiledExtension): void {
+	const files = extension.files;
+	if (!files) return;
+	try {
+		const sizes = new Array<number>(files.length);
+		const mtimes = new Array<number>(files.length);
+		for (let i = 0; i < files.length; i++) {
+			const stats = statSync(files[i]!);
+			sizes[i] = stats.size;
+			mtimes[i] = Math.trunc(stats.mtimeMs);
+		}
+		verifiedFileStats.set(extension, { sizes, mtimes });
+	} catch {
+		// Leave uncached on transient stat errors.
+	}
+}
+
 /**
  * For the extension at `path` (resolved): the compiled extension, with its factory, while its files are as they were compiled
  * in; the compiled extension it has changed from; or the one that failed compiled in before (it is loaded from its files).
@@ -173,7 +213,10 @@ export function compiledExtensionFor(
 		}
 		if (!extension) return undefined;
 	}
-	if (extensionFingerprint(extension) !== extension.fingerprint) return { changed: extension };
+	if (!matchesVerifiedFileStats(extension)) {
+		if (extensionFingerprint(extension) !== extension.fingerprint) return { changed: extension };
+		if (extension.files) recordVerifiedFileStats(extension);
+	}
 	if (extension.failed !== undefined) return { failed: extension };
 	return extension.factory ? { factory: extension.factory, extension } : undefined;
 }

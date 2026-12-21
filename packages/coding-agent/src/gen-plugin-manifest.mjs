@@ -1222,6 +1222,8 @@ const REWRITTEN = ["meta", "__dirname", "__filename", "require", "import"];
 /** The scripts Bun bundles, less type declarations (which hold no values). */
 const isScript = (name) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) && !/\.d\.[cm]?ts$/.test(name);
 
+const utf8StrictDecoder = new TextDecoder("utf-8", { fatal: true });
+
 /**
  * Rewrites every script of `staged`, a copy of `original`, as the build is to have it (rewriteCopy): `import.meta` pinned
  * to the file it was copied from, and Pi's other names for its modules replaced. Each file is pinned to its real path,
@@ -1240,9 +1242,13 @@ function rewriteCopies(staged, original) {
 		if (!REWRITTEN.some((word) => bytes.includes(word)) && !ALIASED_PREFIXES.some((prefix) => bytes.includes(prefix))) {
 			continue;
 		}
-		const source = bytes.toString("utf8");
-		// (A file that is not UTF-8 is left as it is rather than rewritten with replacement characters.)
-		if (!Buffer.from(source, "utf8").equals(bytes)) continue;
+		let source;
+		try {
+			// (A file that is not UTF-8 is left as it is rather than rewritten with replacement characters.)
+			source = utf8StrictDecoder.decode(bytes);
+		} catch {
+			continue;
+		}
 		const file = join(original, entry.name);
 		const rewritten = rewriteCopy(source, existsSync(file) ? realpathSync(file) : file);
 		if (rewritten === source) continue;
@@ -1416,13 +1422,20 @@ function importClosure(files, root) {
 	return [...found].map((file) => relative(realRoot, file));
 }
 
+function isSkippedStageFile(name) {
+	return name.endsWith(".map") || name.endsWith(".d.ts") || name.endsWith(".d.mts") || name.endsWith(".d.cts");
+}
+
 function copyRoot(from, to) {
 	const start = resolve(from);
 	cpSync(start, to, {
 		recursive: true,
 		// An extension may be a symbolic link to somewhere else on this machine, which the executable has no file for.
 		dereference: true,
-		filter: (source) => !NOT_COPIED.has(basename(source)) && !isPiCopy(source) && !notToFollow(source, start),
+		filter: (source) => {
+			const name = basename(source);
+			return !NOT_COPIED.has(name) && !isSkippedStageFile(name) && !isPiCopy(source) && !notToFollow(source, start);
+		},
 	});
 }
 

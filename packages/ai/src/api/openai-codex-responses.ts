@@ -528,7 +528,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
 			}
-			let sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? JSON.stringify(body);
+			let sseBody: Uint8Array<ArrayBuffer> | Blob | string = compressedBody ?? getBodyBytes();
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -574,7 +574,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						// without using a retry, and keep the session's later SSE requests uncompressed.
 						compressedBody = null;
 						sseHeaders.delete("content-encoding");
-						sseBody = JSON.stringify(body);
+						sseBody = getBodyBytes();
 						if (compressionSessionId !== undefined) uncompressedSseSessions.add(compressionSessionId);
 						attempt--;
 						continue;

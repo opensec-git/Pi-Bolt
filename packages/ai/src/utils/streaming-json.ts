@@ -36,6 +36,15 @@
 import type { JsonValue, ToolCall } from "../types.ts";
 import type { AssistantMessageEventStream } from "./event-stream.ts";
 import { parseToolCallArguments } from "./json-parse.ts";
+import { ownedSlice } from "./text.ts";
+
+function sliceDetachedIfSmall(text: string, start: number, end = text.length): string {
+	const len = end - start;
+	if (text.length >= 4096 && len > 0 && len * 4 < text.length) {
+		return ownedSlice(text, start, end);
+	}
+	return text.slice(start, end);
+}
 
 type JsonContainer = { [key: string]: JsonValue } | JsonValue[];
 
@@ -78,6 +87,8 @@ type OpenString = {
 	readonly target: "key" | "value";
 	readonly slot: Slot | undefined;
 	text: string;
+	/** Pending characters appended since the last snapshot/close, flushed once on snapshot to keep a 1-level rope. */
+	pending: string;
 	/** Escape read so far: "" for none, otherwise a backslash and up to five more characters. */
 	escape: string;
 	/** Where a value string sits, when its changes are reported. */
@@ -156,6 +167,12 @@ export class StreamingJsonParser {
 		if (cost > this.#credit) return this.#snapshot;
 		this.#credit -= cost;
 		this.#dirty = false;
+		const open = this.#string;
+		if (open !== undefined && open.pending !== "") {
+			open.text += open.pending;
+			open.pending = "";
+			if (open.target === "value") this.#place(open.slot, open.text);
+		}
 		this.#snapshot = this.#copyOpenPath(pending);
 		return this.#snapshot;
 	}
@@ -181,30 +198,30 @@ export class StreamingJsonParser {
 			if (nextSlash !== -1 && nextSlash < index) nextSlash = text.indexOf("\\", index);
 			if (nextQuote === -1 && nextSlash === -1) {
 				if (index < len) {
-					this.#appendStringDeferred(open, text.slice(index));
+					this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index));
 					dirty = true;
 				}
-				if (dirty && open.target === "value") this.#place(open.slot, open.text);
+				if (dirty && open.target === "value") this.#dirty = true;
 				return len;
 			}
 			if (nextQuote !== -1 && (nextSlash === -1 || nextQuote < nextSlash)) {
 				if (nextQuote > index) {
-					this.#appendStringDeferred(open, text.slice(index, nextQuote));
+					this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index, nextQuote));
 					dirty = true;
 				}
-				if (dirty && open.target === "value") this.#place(open.slot, open.text);
+				if (dirty && open.target === "value") this.#dirty = true;
 				this.#endString(open);
 				return nextQuote + 1;
 			}
 			// nextSlash !== -1 and (nextQuote === -1 || nextSlash < nextQuote)
 			if (nextSlash > index) {
-				this.#appendStringDeferred(open, text.slice(index, nextSlash));
+				this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index, nextSlash));
 				dirty = true;
 			}
 			open.escape = "\\";
 			index = nextSlash + 1;
 		}
-		if (dirty && open.target === "value") this.#place(open.slot, open.text);
+		if (dirty && open.target === "value") this.#dirty = true;
 		return len;
 	}
 
@@ -277,12 +294,20 @@ export class StreamingJsonParser {
 			!Array.isArray(frame.container) &&
 			(frame.phase === "key" || frame.phase === "comma")
 		) {
-			this.#string = { target: "key", slot: undefined, text: "", escape: "", path: undefined, change: undefined };
+			this.#string = {
+				target: "key",
+				slot: undefined,
+				text: "",
+				pending: "",
+				escape: "",
+				path: undefined,
+				change: undefined,
+			};
 			return;
 		}
 		const slot = this.#valueSlot();
 		const path = this.#reportedPath(slot);
-		this.#string = { target: "value", slot, text: "", escape: "", path, change: undefined };
+		this.#string = { target: "value", slot, text: "", pending: "", escape: "", path, change: undefined };
 		this.#place(slot, "");
 		if (path !== undefined) this.#string.change = this.#report({ kind: "set", path, value: "" });
 	}
@@ -335,7 +360,7 @@ export class StreamingJsonParser {
 	}
 
 	#appendStringDeferred(open: OpenString, text: string): void {
-		open.text += text;
+		open.pending += text;
 		if (open.target !== "value" || open.path === undefined) return;
 		const change = open.change;
 		if (change !== undefined && this.#changes.at(-1) === change) {
@@ -348,11 +373,14 @@ export class StreamingJsonParser {
 
 	#appendString(open: OpenString, text: string): void {
 		this.#appendStringDeferred(open, text);
-		if (open.target !== "value") return;
-		this.#place(open.slot, open.text);
+		if (open.target === "value") this.#dirty = true;
 	}
 
 	#endString(open: OpenString): void {
+		if (open.pending !== "") {
+			open.text += open.pending;
+			open.pending = "";
+		}
 		this.#string = undefined;
 		const frame = this.#stack.at(-1);
 		if (open.target === "key") {
@@ -361,6 +389,7 @@ export class StreamingJsonParser {
 			frame.phase = "colon";
 			return;
 		}
+		this.#place(open.slot, open.text);
 		this.#valueEnded(frame);
 	}
 
@@ -493,10 +522,13 @@ export class ToolCallArgumentsStream {
 	#snapshot: JsonValue | undefined = undefined;
 	#arguments: ToolCall["arguments"] = {};
 	readonly #rawDeltaStream?: AssistantMessageEventStream;
+	readonly #throttledStream?: AssistantMessageEventStream;
+	#lastPreviewAt = Number.NEGATIVE_INFINITY;
 	#unregister?: () => void;
 
 	constructor(stream?: AssistantMessageEventStream) {
 		if (stream?.skipToolArgumentPreviews) this.#rawDeltaStream = stream;
+		else if (stream?.coalesceTextDeltas) this.#throttledStream = stream;
 	}
 
 	/** The raw argument text received so far. */
@@ -517,6 +549,27 @@ export class ToolCallArgumentsStream {
 		if (this.#rawDeltaStream) {
 			this.#track(block, this.#rawDeltaStream);
 			this.#queue(delta);
+		} else if (this.#throttledStream) {
+			this.#track(block, this.#throttledStream);
+			const totalLen = this.#parsedText.length + this.#pending.length + delta.length;
+			if (totalLen < 1024) {
+				block.arguments = this.append(delta);
+				this.#lastPreviewAt = performance.now();
+				return;
+			}
+			this.#pending += delta;
+			this.#pieceCount++;
+			const now = performance.now();
+			const interval = Math.min(250, Math.max(80, totalLen / 256));
+			if (now - this.#lastPreviewAt >= interval) {
+				this.#lastPreviewAt = now;
+				this.#parsedText += this.#pending;
+				const batch = this.#pending;
+				this.#pending = "";
+				this.#pieceCount = 0;
+				this.#parsePiece(batch);
+				block.arguments = this.#arguments;
+			}
 		} else {
 			block.arguments = this.append(delta);
 		}
@@ -597,6 +650,14 @@ export class ToolCallArgumentsStream {
 
 	#partial(): ToolCall["arguments"] {
 		if (!this.#pieceCount) return this.#arguments;
+		if (this.#throttledStream && !this.#earlierRuns) {
+			this.#parsedText += this.#pending;
+			const batch = this.#pending;
+			this.#pending = "";
+			this.#pieceCount = 0;
+			this.#parsePiece(batch);
+			return this.#arguments;
+		}
 		let offset = 0;
 		if (this.#earlierRuns) {
 			for (let i = 0; i < this.#earlierRuns.length; i += 2) {
@@ -613,7 +674,7 @@ export class ToolCallArgumentsStream {
 
 	#readRun(offset: number, size: number, count: number): number {
 		for (let i = 0; i < count; i++) {
-			this.#parsePiece(this.#pending.slice(offset, offset + size));
+			this.#parsePiece(sliceDetachedIfSmall(this.#pending, offset, offset + size));
 			offset += size;
 		}
 		return offset;

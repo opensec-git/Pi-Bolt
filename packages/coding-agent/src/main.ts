@@ -861,7 +861,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				disabledBuiltinExtensions: parsed.noMcp ? ["mcp"] : undefined,
 				noSkills: parsed.noSkills,
 				noPromptTemplates: parsed.noPromptTemplates,
-				noThemes: parsed.noThemes,
+				// Headless print/json/rpc modes do not render themes (rpc-mode returns [] from getAllThemes()).
+				noThemes:
+					parsed.noThemes ||
+					(!resolvedThemePaths?.length && (appMode === "rpc" || appMode === "print" || appMode === "json")),
 				noContextFiles: parsed.noContextFiles,
 				systemPrompt: parsed.systemPrompt,
 				appendSystemPrompt: parsed.appendSystemPrompt,
@@ -932,7 +935,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		});
 		const hasNonBuiltinInlineExtensions =
 			options?.extensionFactories?.some((ext) => typeof ext === "function" || ext.builtin !== true) ?? false;
-		if (!hasNonBuiltinInlineExtensions && !options?.compiledExtensions?.length) {
+		const hasLoadedCompiledExtensions = options?.compiledExtensions?.some((ext) => ext.loaded === true) ?? false;
+		if (!hasNonBuiltinInlineExtensions && !hasLoadedCompiledExtensions) {
 			const streamMode =
 				parsed.mode === "mcp" ? "mcp" : parsed.mode === "acp" ? "acp" : parsed.mode === "rpc" ? "rpc" : appMode;
 			enableCliStreamOptimization(created.session, streamMode);

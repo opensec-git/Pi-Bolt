@@ -272,11 +272,38 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		assertActive,
 		invalidate: (message) => {
 			if (state.staleMessage) return;
-			state.staleMessage =
+			const staleMessage =
 				message ??
 				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
+			state.staleMessage = staleMessage;
 			for (const unsubscribe of eventBusUnsubscribers) unsubscribe();
 			eventBusUnsubscribers.clear();
+			// Release closures bound to the disposed AgentSession so retained `pi` handles cannot pin session graphs.
+			const throwStale = () => {
+				throw new Error(staleMessage);
+			};
+			runtime.sendMessage = throwStale;
+			runtime.sendUserMessage = throwStale;
+			runtime.appendEntry = throwStale;
+			runtime.appendUsage = throwStale;
+			runtime.setSessionName = throwStale;
+			runtime.getSessionName = throwStale;
+			runtime.setLabel = throwStale;
+			runtime.getActiveTools = throwStale;
+			runtime.getAllTools = throwStale;
+			runtime.getSettings = throwStale;
+			runtime.setActiveTools = throwStale;
+			runtime.refreshTools = () => {};
+			runtime.getCommands = throwStale;
+			runtime.setModel = () => Promise.reject(new Error(staleMessage));
+			runtime.getThinkingLevel = throwStale;
+			runtime.setThinkingLevel = throwStale;
+			runtime.createContext = throwStale;
+			runtime.reportError = () => {};
+			runtime.registerProvider = throwStale;
+			runtime.unregisterProvider = throwStale;
+			runtime.registerVirtualModel = throwStale;
+			runtime.unregisterVirtualModel = throwStale;
 		},
 		trackEventBusSubscription: (unsubscribe) => {
 			let active = true;

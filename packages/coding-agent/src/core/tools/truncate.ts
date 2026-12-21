@@ -329,7 +329,7 @@ export function truncateTail(content: string, options: TruncateTailInternalOptio
 				? copyString(sliced, ascii)
 				: partialLineFollowedBy === 0
 					? partialLine
-					: `${partialLine}\n${sliced}`,
+					: `${partialLine}\n${copyString(sliced, ascii)}`,
 		truncated: true,
 		truncatedBy,
 		totalLines,
@@ -382,19 +382,24 @@ export function truncateLine(
 /** Returns at most the first `maxUnits` UTF-16 code units of `text`, without splitting a surrogate pair. */
 export function sliceHead(text: string, maxUnits: number): string {
 	const end = Math.max(0, maxUnits);
+	if (end >= text.length) return text;
 	// A lone high surrogate before the cut would be invalid UTF-16; keep the whole character out instead.
-	return isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))
-		? text.slice(0, end - 1)
-		: text.slice(0, end);
+	const cut = isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end)) ? end - 1 : end;
+	if (cut <= 0) return "";
+	const sliced = text.slice(0, cut);
+	return cut * 2 < text.length ? copyString(sliced) : sliced;
 }
 
 /** Returns at most the last `maxUnits` UTF-16 code units of `text`, without splitting a surrogate pair. */
 export function sliceTail(text: string, maxUnits: number): string {
 	if (maxUnits <= 0) return "";
 	const start = Math.max(0, text.length - maxUnits);
-	return isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))
-		? text.slice(start + 1)
-		: text.slice(start);
+	if (start === 0) return text;
+	const cut =
+		isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1)) ? start + 1 : start;
+	if (cut >= text.length) return "";
+	const sliced = text.slice(cut);
+	return sliced.length * 2 < text.length ? copyString(sliced) : sliced;
 }
 
 function isHighSurrogate(code: number): boolean {

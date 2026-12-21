@@ -83,6 +83,8 @@ const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
 	"typebox",
 ]);
 
+const extensionPackageWarningCache = new Map<string, { mtimeMs: number; size: number; warning: string | null }>();
+
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
 	metadataByPath: Map<string, PathMetadata>,
@@ -95,23 +97,34 @@ function collectExtensionPackageWarnings(
 	);
 	for (const packageRoot of packageRoots) {
 		const packageJsonPath = join(packageRoot, "package.json");
-		if (!existsSync(packageJsonPath)) continue;
-		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
-		if (
-			typeof manifest.dependencies !== "object" ||
-			manifest.dependencies === null ||
-			Array.isArray(manifest.dependencies)
-		) {
+		let stats: ReturnType<typeof statSync>;
+		try {
+			stats = statSync(packageJsonPath);
+		} catch {
 			continue;
 		}
-		const hostDependencies = Object.keys(manifest.dependencies)
-			.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
-			.sort();
-		if (hostDependencies.length === 0) continue;
-		warnings.push({
-			path: packageJsonPath,
-			warning: `Host-provided extension packages must be declared in peerDependencies with a "*" range, not dependencies: ${hostDependencies.join(", ")}. Installed copies can bypass the extension loader and create duplicate runtime modules.`,
-		});
+		const cached = extensionPackageWarningCache.get(packageJsonPath);
+		if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
+			continue;
+		}
+		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		let warning: string | null = null;
+		if (
+			typeof manifest.dependencies === "object" &&
+			manifest.dependencies !== null &&
+			!Array.isArray(manifest.dependencies)
+		) {
+			const hostDependencies = Object.keys(manifest.dependencies)
+				.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
+				.sort();
+			if (hostDependencies.length > 0) {
+				warning = `Host-provided extension packages must be declared in peerDependencies with a "*" range, not dependencies: ${hostDependencies.join(", ")}. Installed copies can bypass the extension loader and create duplicate runtime modules.`;
+			}
+		}
+		if (extensionPackageWarningCache.size > 256) extensionPackageWarningCache.clear();
+		extensionPackageWarningCache.set(packageJsonPath, { mtimeMs: stats.mtimeMs, size: stats.size, warning });
+		if (warning !== null) warnings.push({ path: packageJsonPath, warning });
 	}
 	return warnings;
 }

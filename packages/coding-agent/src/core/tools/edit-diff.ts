@@ -3,7 +3,7 @@
  */
 
 import { readFile } from "fs/promises";
-import { splitBom } from "../../utils/text.ts";
+import { detachString, splitBom } from "../../utils/text.ts";
 import { resolveToCwd } from "./path-utils.ts";
 
 export function normalizeToLF(text: string): string {
@@ -1254,7 +1254,8 @@ export function generateEditDiff(
 	// The remembered line diff is of a window, a slice that keeps the whole old and new contents alive (both of a 20 MB
 	// file: 40 MiB); nothing diffs that window again.
 	lastLineDiff = undefined;
-	return { diff: output.join("\n"), patch: includePatch ? formatPatch(path, hunks) : "", firstChangedLine };
+	const diff = output.length === 1 ? detachString(output[0]!) : output.join("\n");
+	return { diff, patch: includePatch ? formatPatch(path, hunks) : "", firstChangedLine };
 }
 
 /** Matching ranges of the old and new contents around one or more replacements: offsets and 0-based first lines. */

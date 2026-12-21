@@ -1,7 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { PIBOLT } from "../pi-bolt.ts";
@@ -199,6 +199,8 @@ export interface SettingsStorage {
 	withLock(scope: SettingsScope, fn: (current: string | undefined) => string | undefined): void;
 	/** What withLock() would hand its callback, for a caller that only reads. Optional: withLock() is used without it. */
 	read?(scope: SettingsScope): string | undefined;
+	/** Optional revision token allowing reload() to skip re-reading and deep-merging unchanged storage. */
+	getRevision?(scope: SettingsScope): string | undefined;
 }
 
 export interface SettingsError {
@@ -287,10 +289,20 @@ export class FileSettingsStorage implements SettingsStorage {
 			return shared.content;
 		}
 		let content: string | undefined;
-		this.withLock(scope, (current) => {
-			content = current;
-			return undefined;
-		});
+		if (process.platform !== "win32") {
+			// POSIX writes use atomic temp-file + renameSync, so pure readers see a complete file without taking proper-lockfile.
+			try {
+				content = readFileSync(path, "utf-8");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+				content = undefined;
+			}
+		} else {
+			this.withLock(scope, (current) => {
+				content = current;
+				return undefined;
+			});
+		}
 		// Kept only if the file is what it was before it was read.
 		if (content !== undefined && getFileRevision(path) === revision) {
 			this.reads[scope] = lastSettingsFileRead[scope] = { path, revision, content };
@@ -323,7 +335,13 @@ export class FileSettingsStorage implements SettingsStorage {
 				if (existsSync(path)) next = fn(readFileSync(path, "utf-8"));
 			}
 			if (next !== undefined) {
-				writeFileSync(path, next, "utf-8");
+				if (process.platform !== "win32") {
+					const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+					writeFileSync(tmpPath, next, "utf-8");
+					renameSync(tmpPath, path);
+				} else {
+					writeFileSync(path, next, "utf-8");
+				}
 			}
 		} finally {
 			if (release) {
@@ -508,7 +526,7 @@ export class SettingsManager {
 		this.errors = [...initialErrors];
 		this.settingsPaths = settingsPaths;
 		this.settings = this.mergeSettings();
-		if (storage instanceof FileSettingsStorage && !globalLoadError && !projectLoadError) {
+		if (typeof storage.getRevision === "function" && !globalLoadError && !projectLoadError) {
 			this.lastLoadedGlobalRev = storage.getRevision("global");
 			this.lastLoadedProjectRev = projectTrusted ? storage.getRevision("project") : undefined;
 			this.lastLoadedRevisionsValid = true;
@@ -787,7 +805,7 @@ export class SettingsManager {
 		if (projectLoad.error) {
 			this.recordError("project", projectLoad.error);
 			this.lastLoadedRevisionsValid = false;
-		} else if (this.storage instanceof FileSettingsStorage) {
+		} else if (typeof this.storage.getRevision === "function") {
 			this.lastLoadedProjectRev = this.storage.getRevision("project");
 		}
 		this.settings = this.mergeSettings();
@@ -796,7 +814,7 @@ export class SettingsManager {
 	async reload(): Promise<void> {
 		await this.writeQueue;
 		if (
-			this.storage instanceof FileSettingsStorage &&
+			typeof this.storage.getRevision === "function" &&
 			this.lastLoadedRevisionsValid &&
 			!this.globalSettingsLoadError &&
 			!this.projectSettingsLoadError &&
@@ -839,7 +857,7 @@ export class SettingsManager {
 			this.recordError("project", projectLoad.error);
 		}
 
-		if (this.storage instanceof FileSettingsStorage && !globalLoad.error && !projectLoad.error) {
+		if (typeof this.storage.getRevision === "function" && !globalLoad.error && !projectLoad.error) {
 			this.lastLoadedGlobalRev = this.storage.getRevision("global");
 			this.lastLoadedProjectRev = this.projectTrusted ? this.storage.getRevision("project") : undefined;
 			this.lastLoadedRevisionsValid = true;

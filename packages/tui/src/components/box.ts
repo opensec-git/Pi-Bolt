@@ -57,6 +57,11 @@ export class Box implements Component {
 		reportRenderChange(this);
 	}
 
+	/** Read-only view of the children without disabling change reporting. */
+	childComponents(): readonly Component[] {
+		return this.ownChildren();
+	}
+
 	/**
 	 * The children, without reporting a use: a subclass that defines `children` as a property of its own (a class field in
 	 * JavaScript) has its array read, and is then rendered as one that does not report its changes.
@@ -87,6 +92,7 @@ export class Box implements Component {
 	}
 
 	setBgFn(bgFn?: (text: string) => string): void {
+		if (this.bgFn === bgFn) return;
 		this.bgFn = bgFn;
 		// Not invalidated: a change of the background's output is found by sampling it. Rendered again to sample it.
 		reportRenderChange(this);

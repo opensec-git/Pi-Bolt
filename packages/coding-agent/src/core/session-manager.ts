@@ -245,25 +245,6 @@ interface CachedSessionProjection {
 	usageBoundaries: ProjectionUsageBoundaries;
 }
 
-function projectionUsageBoundaries(projection: SessionProjection): ProjectionUsageBoundaries {
-	const first = projection.entries[0]?.sourceEntry;
-	const checkpoint = first?.type === "compaction" ? first : undefined;
-	let afterCompaction = checkpoint ? projection.messages.length : null;
-	let afterEdit: number | undefined;
-	let offset = 0;
-	for (const { sourceEntry, messages } of projection.entries) {
-		// The checkpoint and its retained history precede the first raw child of the checkpoint.
-		if (checkpoint && sourceEntry.parentId === checkpoint.id) afterCompaction = offset;
-		offset += messages.length;
-		if (sourceEntry.type === "context_edit") afterEdit = offset;
-	}
-	return {
-		afterCompaction,
-		afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit ?? 0),
-		hasContextEdits: afterEdit !== undefined,
-	};
-}
-
 export interface SessionContext {
 	messages: AgentMessage[];
 	thinkingLevel: string;
@@ -649,32 +630,70 @@ export function buildSessionProjection(
 	return projectSessionPath(buildSessionPath(entries, leafId, byId));
 }
 
-/** The projection of a root-to-leaf path. Does not keep or return `path`. */
-function projectSessionPath(path: SessionEntry[]): SessionProjection {
-	return { ...projectContextEntries(contextEntriesOfPath(path)), ...getSessionContextSettings(path) };
+/** The projection of a root-to-leaf path, with usage boundaries computed in the same pass. Does not keep or return `path`. */
+function projectSessionPathWithBoundaries(
+	path: SessionEntry[],
+	hasAnyCompaction = true,
+	hasAnyContextEdit = true,
+): { projection: SessionProjection; usageBoundaries: ProjectionUsageBoundaries } {
+	const contextEntries = hasAnyCompaction ? contextEntriesOfPath(path) : path;
+	const sameAsPath = contextEntries === path;
+	let edits: Map<string, ContextEditEntry> | undefined;
+	if (hasAnyContextEdit) {
+		for (let i = 0; i < contextEntries.length; i++) {
+			const entry = contextEntries[i]!;
+			if (entry.type === "context_edit") {
+				edits ??= new Map<string, ContextEditEntry>();
+				edits.set(entry.targetId, entry);
+			}
+		}
+	}
+	const first = contextEntries[0];
+	const checkpoint = first?.type === "compaction" ? first : undefined;
+	const settings: Pick<SessionContext, "thinkingLevel" | "model"> = sameAsPath
+		? { thinkingLevel: "off", model: null }
+		: getSessionContextSettings(path);
+	const len = contextEntries.length;
+	const projectedEntries: ProjectedSessionEntry[] = new Array(len);
+	const messages: AgentMessage[] = [];
+	let afterCompaction: number | null = null;
+	let foundAfterCompaction = false;
+	let afterEdit: number | undefined;
+	for (let i = 0; i < len; i++) {
+		const sourceEntry = contextEntries[i]!;
+		if (sameAsPath) applySessionContextSetting(settings, sourceEntry);
+		// The checkpoint and its retained history precede the first raw child of the checkpoint.
+		if (checkpoint && sourceEntry.parentId === checkpoint.id) {
+			afterCompaction = messages.length;
+			foundAfterCompaction = true;
+		}
+		// buildContextEntries() may retain an older compaction entry because its
+		// raw ID lies inside the newest retained range. Only the newest compaction
+		// at index zero contributes a checkpoint and summary.
+		const entryMessages =
+			sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edits?.get(sourceEntry.id));
+		projectedEntries[i] = { sourceEntry, messages: entryMessages };
+		if (entryMessages.length === 1) {
+			messages.push(entryMessages[0]!);
+		} else if (entryMessages.length > 1) {
+			for (let j = 0; j < entryMessages.length; j++) messages.push(entryMessages[j]!);
+		}
+		if (sourceEntry.type === "context_edit") afterEdit = messages.length;
+	}
+	if (checkpoint && !foundAfterCompaction) afterCompaction = messages.length;
+	return {
+		projection: { entries: projectedEntries, messages, thinkingLevel: settings.thinkingLevel, model: settings.model },
+		usageBoundaries: {
+			afterCompaction,
+			afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit ?? 0),
+			hasContextEdits: afterEdit !== undefined,
+		},
+	};
 }
 
-function projectContextEntries(contextEntries: SessionEntry[]): Pick<SessionProjection, "entries" | "messages"> {
-	const edits = new Map<string, ContextEditEntry>();
-	for (const entry of contextEntries) {
-		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
-	}
-	const projectedEntries = contextEntries.map(
-		(sourceEntry, index): ProjectedSessionEntry => ({
-			sourceEntry,
-			// buildContextEntries() may retain an older compaction entry because its
-			// raw ID lies inside the newest retained range. Only the newest compaction
-			// at index zero contributes a checkpoint and summary.
-			messages:
-				sourceEntry.type === "compaction" && index > 0
-					? []
-					: projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
-		}),
-	);
-	return {
-		entries: projectedEntries,
-		messages: projectedEntries.flatMap((entry) => entry.messages),
-	};
+/** The projection of a root-to-leaf path. Does not keep or return `path`. */
+function projectSessionPath(path: SessionEntry[]): SessionProjection {
+	return projectSessionPathWithBoundaries(path).projection;
 }
 
 /** Build the finalized model context from the canonical session projection. */
@@ -797,7 +816,7 @@ class SessionHeaderScanLimitError extends Error {
 }
 
 function parseSessionEntryLine(line: string): FileEntry | null {
-	if (!line.trim()) return null;
+	if (line.length === 0 || (line.charCodeAt(0) !== 123 && !line.trim())) return null;
 	try {
 		return JSON.parse(line) as FileEntry;
 	} catch {
@@ -1734,6 +1753,10 @@ export class SessionManager {
 	private projectionRevision = 0;
 	/** The latest session_info entry in file order (what getSessionName() reports). */
 	private latestSessionInfo: SessionInfoEntry | undefined;
+	/** Monotonic flags tracking rare entry kinds so projection and tool restoration can skip full-history scans. */
+	private hasAnySystemMessage = false;
+	private hasAnyCompaction = false;
+	private hasAnyContextEdit = false;
 	/** The session file, kept open between appends that come in quick succession. Not used on Windows. */
 	private appendFile: SessionAppendFile | undefined;
 
@@ -1828,6 +1851,9 @@ export class SessionManager {
 		this.leafPath = undefined;
 		this.projection = undefined;
 		this.latestSessionInfo = undefined;
+		this.hasAnySystemMessage = false;
+		this.hasAnyCompaction = false;
+		this.hasAnyContextEdit = false;
 		this.entryStats = undefined;
 		this.cacheRequestCursor = undefined;
 		this.byId.clear();
@@ -1868,6 +1894,9 @@ export class SessionManager {
 		this.leafPath = undefined;
 		this.projection = undefined;
 		this.latestSessionInfo = undefined;
+		this.hasAnySystemMessage = false;
+		this.hasAnyCompaction = false;
+		this.hasAnyContextEdit = false;
 		this.entryStats = undefined;
 		this.cacheRequestCursor = undefined;
 		this.byId.clear();
@@ -1891,8 +1920,15 @@ export class SessionManager {
 			}
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
-			if (entry.type === "session_info") this.latestSessionInfo = entry;
-			if (entry.type === "label") {
+			if (entry.type === "message") {
+				if (entry.message.role === "system") this.hasAnySystemMessage = true;
+			} else if (entry.type === "compaction") {
+				this.hasAnyCompaction = true;
+			} else if (entry.type === "context_edit") {
+				this.hasAnyContextEdit = true;
+			} else if (entry.type === "session_info") {
+				this.latestSessionInfo = entry;
+			} else if (entry.type === "label") {
 				if (entry.label) {
 					this.labelsById.set(entry.targetId, entry.label);
 					this.labelTimestampsById.set(entry.targetId, entry.timestamp);
@@ -2031,10 +2067,21 @@ export class SessionManager {
 	private _appendEntry(entry: SessionEntry): void {
 		const previousLeafId = this.leafId;
 		const previousSessionInfo = this.latestSessionInfo;
+		const previousHasSystemMessage = this.hasAnySystemMessage;
+		const previousHasCompaction = this.hasAnyCompaction;
+		const previousHasContextEdit = this.hasAnyContextEdit;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
-		if (entry.type === "session_info") this.latestSessionInfo = entry;
+		if (entry.type === "message") {
+			if (entry.message.role === "system") this.hasAnySystemMessage = true;
+		} else if (entry.type === "compaction") {
+			this.hasAnyCompaction = true;
+		} else if (entry.type === "context_edit") {
+			this.hasAnyContextEdit = true;
+		} else if (entry.type === "session_info") {
+			this.latestSessionInfo = entry;
+		}
 		try {
 			this._persist(entry);
 		} catch (error) {
@@ -2046,6 +2093,9 @@ export class SessionManager {
 			this.byId.delete(entry.id);
 			this.leafId = previousLeafId;
 			this.latestSessionInfo = previousSessionInfo;
+			this.hasAnySystemMessage = previousHasSystemMessage;
+			this.hasAnyCompaction = previousHasCompaction;
+			this.hasAnyContextEdit = previousHasContextEdit;
 			throw error;
 		}
 		if (this.leafPath !== undefined && this.leafPath.leafId === previousLeafId && entry.parentId === previousLeafId) {
@@ -2327,6 +2377,18 @@ export class SessionManager {
 		return this._walkBranch(fromId);
 	}
 
+	/** All system messages on the current branch, including those before a compaction. @internal */
+	getBranchSystemMessages(): SystemMessage[] {
+		if (!this.hasAnySystemMessage) return [];
+		const path = this._leafPath();
+		const result: SystemMessage[] = [];
+		for (let i = 0; i < path.length; i++) {
+			const entry = path[i]!;
+			if (entry.type === "message" && entry.message.role === "system") result.push(entry.message);
+		}
+		return result;
+	}
+
 	/** Model and thinking level recorded on this branch, including entries before compaction. @internal */
 	getRecordedSelection(getModel: (provider: string, modelId: string) => Model<Api> | undefined) {
 		const path = this._leafPath();
@@ -2393,8 +2455,13 @@ export class SessionManager {
 				for (const message of messages) projection.messages.push(message);
 			}
 		} else {
-			projection = projectSessionPath(this._leafPath());
-			usageBoundaries = projectionUsageBoundaries(projection);
+			const built = projectSessionPathWithBoundaries(
+				this._leafPath(),
+				this.hasAnyCompaction,
+				this.hasAnyContextEdit,
+			);
+			projection = built.projection;
+			usageBoundaries = built.usageBoundaries;
 		}
 		this.projection = { leafId, projection, revision: ++this.projectionRevision, usageBoundaries };
 		return this.projection;
@@ -2428,6 +2495,11 @@ export class SessionManager {
 	buildSessionProjection(): SessionProjection {
 		const { entries, messages, thinkingLevel, model } = this._projection().projection;
 		return { entries: entries.slice(), messages: messages.slice(), thinkingLevel, model: model && { ...model } };
+	}
+
+	/** Projected model-visible messages without cloning the provenance `entries` array. */
+	buildSessionMessages(): AgentMessage[] {
+		return this._projection().projection.messages.slice();
 	}
 
 	/**
@@ -2790,16 +2862,9 @@ export class SessionManager {
 		let header: SessionHeader | null = null;
 		let preloadedFileEntries: FileEntry[] | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
-			try {
-				header = readSessionHeader(resolvedPath);
-			} catch (error) {
-				if (!(error instanceof SessionHeaderScanLimitError)) throw error;
-				// The bounded scan is only a discovery optimization. A full load remains
-				// authoritative for legacy files with very large headers or prefixes.
-				preloadedFileEntries = loadEntriesFromFile(resolvedPath);
-				const firstEntry = preloadedFileEntries[0];
-				header = firstEntry?.type === "session" ? firstEntry : null;
-			}
+			preloadedFileEntries = loadEntriesFromFile(resolvedPath);
+			const firstEntry = preloadedFileEntries[0];
+			header = firstEntry?.type === "session" ? firstEntry : null;
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
 		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);

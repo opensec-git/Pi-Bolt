@@ -114,7 +114,7 @@ function grepResult(
 	let output: string;
 	let truncation: TruncationResult | undefined;
 	if (options.outputBytes <= DEFAULT_MAX_BYTES) {
-		output = joined;
+		output = outputLines.length === 1 ? detachString(joined) : joined;
 	} else {
 		// Apply byte truncation. There is no line limit here because the match limit already capped rows.
 		const res = truncateHead(joined, { maxLines: Number.MAX_SAFE_INTEGER });
@@ -249,7 +249,8 @@ async function readLineRanges(
 				const endNum = Math.min(to, text.length);
 				for (let number = from; number <= endNum; number++) {
 					const line = text[number - 1]!;
-					lines.set(number, (line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, keepChars));
+					const cut = (line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, keepChars);
+					lines.set(number, full.length >= 4096 ? detachString(cut) : cut);
 				}
 			}
 			return lines;

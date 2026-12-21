@@ -1204,7 +1204,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		// Dedupe: project scope wins over global for same package identity
 		const packageSources = this.dedupePackages(allPackages);
-		const installFailures = await this.resolvePackageSources(packageSources, accumulator, onMissing);
+		const installFailures = await this.resolvePackageSources(packageSources, accumulator, onMissing, enabledTypes);
 
 		const globalBaseDir = this.agentDir;
 		const projectBaseDir = join(this.cwd, CONFIG_DIR_NAME);
@@ -1661,6 +1661,7 @@ export class DefaultPackageManager implements PackageManager {
 		sources: Array<{ pkg: PackageSource; scope: SourceScope }>,
 		accumulator: ResourceAccumulator,
 		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): Promise<PackageInstallFailure[]> {
 		const installFailures: PackageInstallFailure[] = [];
 		for (const { pkg, scope } of sources) {
@@ -1674,7 +1675,7 @@ export class DefaultPackageManager implements PackageManager {
 
 			if (parsed.type === "local") {
 				const baseDir = this.getBaseDirForScope(resolvedScope);
-				this.resolveLocalExtensionSource(parsed, accumulator, filter, metadata, baseDir);
+				this.resolveLocalExtensionSource(parsed, accumulator, filter, metadata, baseDir, enabledTypes);
 				continue;
 			}
 
@@ -1729,7 +1730,7 @@ export class DefaultPackageManager implements PackageManager {
 				}
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
-				this.collectPackageResources(installedPath, accumulator, filter, metadata);
+				this.collectPackageResources(installedPath, accumulator, filter, metadata, enabledTypes);
 				continue;
 			}
 
@@ -1743,7 +1744,7 @@ export class DefaultPackageManager implements PackageManager {
 				}
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
-				this.collectPackageResources(installedPath, accumulator, filter, metadata);
+				this.collectPackageResources(installedPath, accumulator, filter, metadata, enabledTypes);
 			}
 		}
 		return installFailures;
@@ -1770,6 +1771,7 @@ export class DefaultPackageManager implements PackageManager {
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
 		baseDir: string,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): void {
 		const resolved = this.resolvePathFromBase(source.path, baseDir);
 		if (!existsSync(resolved)) {
@@ -1786,7 +1788,7 @@ export class DefaultPackageManager implements PackageManager {
 			if (stats.isDirectory()) {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
-				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata);
+				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata, enabledTypes);
 				if (!resources) {
 					this.addResource(accumulator.extensions, resolved, metadata, true);
 				}
@@ -2840,6 +2842,7 @@ export class DefaultPackageManager implements PackageManager {
 		accumulator: ResourceAccumulator,
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): boolean {
 		const manifest = readPiManifest(join(packageRoot, "package.json"));
 		const changelogPath = resolvePackageChangelogPath(packageRoot, manifest);
@@ -2851,6 +2854,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		if (filter) {
 			for (const resourceType of RESOURCE_TYPES) {
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				const patterns = filter[resourceType];
 				const target = this.getTargetMap(accumulator, resourceType);
 				if (filter.autoload === false) {
@@ -2866,6 +2870,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		if (manifest && hasManifestResourceFields(manifest)) {
 			for (const resourceType of RESOURCE_TYPES) {
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				const entries = manifest[resourceType];
 				this.addManifestEntries(
 					entries,
@@ -2882,12 +2887,13 @@ export class DefaultPackageManager implements PackageManager {
 		for (const resourceType of RESOURCE_TYPES) {
 			const dir = join(packageRoot, resourceType);
 			if (existsSync(dir)) {
+				hasAnyDir = true;
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				// Collect all files from the directory (all enabled by default)
 				const files = collectResourceFiles(dir, resourceType);
 				for (const f of files) {
 					this.addResource(this.getTargetMap(accumulator, resourceType), f, metadata, true);
 				}
-				hasAnyDir = true;
 			}
 		}
 		return hasAnyDir;

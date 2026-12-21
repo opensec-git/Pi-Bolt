@@ -129,14 +129,26 @@ export function overlap(a: string, b: string, scan: number, probe = 64, maxCandi
 	return 0;
 }
 
+const HAS_BUFFER = typeof globalThis.Buffer === "function";
+
+function isLatin1(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		if (text.charCodeAt(i) > 0xff) return false;
+	}
+	return true;
+}
+
 /**
- * `text.slice(start, end)` as a string of its own. V8 represents a slice of 13 or more characters as a view that keeps
- * all of `text` alive, so an append op cut from a long, growing string would retain that whole string for as long as
- * the op lives: in a delta chain, a watch backlog, or a value built by applying the op. Appending a character and
- * slicing it off again makes V8 copy just the slice.
+ * `text.slice(start, end)` as a string of its own that shares no memory with `text` in either JavaScriptCore or V8.
  */
 export function ownedSlice(text: string, start: number, end = text.length): string {
-	return `${text.slice(start, end)} `.slice(0, -1);
+	const slice = text.slice(start, end);
+	if (slice.length === 0) return "";
+	if (HAS_BUFFER) {
+		const enc = isLatin1(slice) ? "latin1" : "utf16le";
+		return globalThis.Buffer.from(slice, enc).toString(enc);
+	}
+	return `${slice} `.slice(0, -1);
 }
 
 // ─── Immutable revision tracking ─────────────────────────────────────────────

@@ -1078,14 +1078,14 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const messages = this.sessionManager.buildSessionProjection().messages;
+		const messages = this.sessionManager.buildSessionMessages();
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
 		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
 			return { ...context, messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
-		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
+		return { ...context, messages: this.sessionManager.buildSessionMessages() };
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1095,7 +1095,7 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			const buildCanonical = () => ({
 				...request.context,
-				messages: this.sessionManager.buildSessionProjection().messages,
+				messages: this.sessionManager.buildSessionMessages(),
 				// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 				tools: this.agent.state.tools.slice(),
 			});
@@ -2401,9 +2401,7 @@ export class AgentSession {
 		this._restoredToolNames.clear();
 		// All system messages on the branch, including those before a compaction. Compaction snapshots
 		// are derived from these, so replaying them gives the current loadout.
-		const systemMessages = this.sessionManager
-			.getBranch()
-			.flatMap((entry) => (entry.type === "message" && entry.message.role === "system" ? [entry.message] : []));
+		const systemMessages = this.sessionManager.getBranchSystemMessages();
 		// No recorded loadout: keep the current tools.
 		if (systemMessages.length === 0) return;
 		// Tools the branch ever added or removed. Removed tools stay inactive.
