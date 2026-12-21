@@ -138,7 +138,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 				const firstNl = text.indexOf("\n");
 				if (firstNl === len - 2 && text.indexOf("\r") === -1) {
 					const valStart = text.charCodeAt(5) === 32 ? 6 : 5;
-					return onEvent(null, text.slice(valStart, firstNl)) !== false;
+					return onEvent(null, sliceDetachedIfSmall(text, valStart, firstNl)) !== false;
 				}
 			}
 		}
@@ -176,7 +176,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 					const valStart =
 						fastStart + 5 < lineEnd && text.charCodeAt(fastStart + 5) === 32 ? fastStart + 6 : fastStart + 5;
 					const afterBlank = nextChar === 0x0a ? next + 1 : next + 2;
-					if (onEvent(null, text.slice(valStart, lineEnd)) === false) return false;
+					if (onEvent(null, sliceDetachedIfSmall(text, valStart, lineEnd)) === false) return false;
 					lineStart = afterBlank;
 					if (carriageReturn !== -1 && carriageReturn < afterBlank)
 						carriageReturn = text.indexOf("\r", afterBlank);

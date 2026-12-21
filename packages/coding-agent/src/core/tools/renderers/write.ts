@@ -621,11 +621,14 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				};
 				reportRenderChange(component);
 			} else {
+				const hadCollapsedView = component.collapsedView !== undefined;
 				component.collapsedView = undefined;
 				component.setText(headerAndPreview);
+				if (hadCollapsedView) reportRenderChange(component);
 			}
 			return component;
 		}
+		const hadCollapsedView = component.collapsedView !== undefined;
 		component.collapsedView = undefined;
 		component.setText(
 			formatWriteCall(
@@ -638,6 +641,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				context.cwd,
 			),
 		);
+		if (hadCollapsedView) reportRenderChange(component);
 		return component;
 	},
 	renderResult(result, _options, theme, context) {

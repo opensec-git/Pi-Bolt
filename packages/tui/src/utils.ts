@@ -1800,7 +1800,7 @@ function wrapPlainAscii(
 	// A short slice can keep a multi-megabyte input alive after wrapping drops
 	// its whitespace. Detach the small result in this case; plain rows contain no LF.
 	if (!previous && line.length >= 65536 && rows.length * width < line.length / 4) {
-		return new TextDecoder().decode(new TextEncoder().encode(rows.join("\n"))).split("\n");
+		return String(new TextDecoder().decode(new TextEncoder().encode(rows.join("\n")))).split("\n");
 	}
 	if (checkpoint) {
 		if (previous) checkpoint.shared = previous.rows;

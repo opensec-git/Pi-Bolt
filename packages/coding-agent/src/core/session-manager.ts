@@ -804,8 +804,8 @@ export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultA
 	return sessionDir;
 }
 
-const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
-const SESSION_BULK_READ_MAX_BYTES = 64 * 1024 * 1024;
+const SESSION_READ_BUFFER_SIZE = 4 * 1024 * 1024;
+const SESSION_BULK_READ_MAX_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER_READ_BUFFER_SIZE = 4096;
 /** Bound synchronous header discovery while allowing large cwd and custom metadata fields. */
 const MAX_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
@@ -1939,7 +1939,7 @@ export class SessionManager {
 			this.byId.set(entry.id, entry);
 			this.leafId = entry.id;
 			if (entry.type === "message") {
-				if (entry.message.role === "system") this.hasAnySystemMessage = true;
+				if (entry.message?.role === "system") this.hasAnySystemMessage = true;
 			} else if (entry.type === "compaction") {
 				this.hasAnyCompaction = true;
 			} else if (entry.type === "context_edit") {
@@ -2092,7 +2092,7 @@ export class SessionManager {
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
 		if (entry.type === "message") {
-			if (entry.message.role === "system") this.hasAnySystemMessage = true;
+			if (entry.message?.role === "system") this.hasAnySystemMessage = true;
 		} else if (entry.type === "compaction") {
 			this.hasAnyCompaction = true;
 		} else if (entry.type === "context_edit") {
@@ -2402,7 +2402,7 @@ export class SessionManager {
 		const result: SystemMessage[] = [];
 		for (let i = 0; i < path.length; i++) {
 			const entry = path[i]!;
-			if (entry.type === "message" && entry.message.role === "system") result.push(entry.message);
+			if (entry.type === "message" && entry.message?.role === "system") result.push(entry.message);
 		}
 		return result;
 	}

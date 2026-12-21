@@ -310,9 +310,11 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 			while (k < j) {
 				let code = 0;
 				let hasDigit = false;
+				let sep = 0;
 				while (k < j) {
 					const d = line.charCodeAt(k);
 					if (d === 59 /* ; */ || d === 58 /* : */) {
+						sep = d;
 						k++;
 						break;
 					}
@@ -343,12 +345,37 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					bg = true;
 				} else if (code === 49) {
 					bg = false;
-				} else if (code === 48) {
-					bg = true;
-					// Skip extended color arguments (5;N or 2;R;G;B) so parameter values are not parsed as SGR codes.
-					break;
-				} else if (code === 38) {
-					break;
+				} else if (code === 48 || code === 38) {
+					if (code === 48) bg = true;
+					// Skip extended color arguments (5;N or 2;R;G;B, or colon sub-parameters like 38:2:R:G:B)
+					// while continuing to parse subsequent SGR codes in the same sequence.
+					if (sep === 58 /* : */) {
+						const nextSep = line.indexOf(";", k);
+						k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+					} else if (sep === 59 /* ; */ && k < j) {
+						let mode = 0;
+						let modeSep = 0;
+						while (k < j) {
+							const d = line.charCodeAt(k);
+							if (d === 59 /* ; */ || d === 58 /* : */) {
+								modeSep = d;
+								k++;
+								break;
+							}
+							if (d >= 48 && d <= 57) mode = mode * 10 + (d - 48);
+							k++;
+						}
+						if (modeSep === 58 /* : */) {
+							const nextSep = line.indexOf(";", k);
+							k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+						} else if (modeSep === 59 /* ; */) {
+							const skipParams = mode === 5 ? 1 : mode === 2 ? 3 : 0;
+							for (let s = 0; s < skipParams && k < j; s++) {
+								const nextSep = line.indexOf(";", k);
+								k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+							}
+						}
+					}
 				}
 			}
 		}
@@ -371,101 +398,6 @@ function trimUnstyledTrailingSpaces(line: string): string {
 	if (line.indexOf("\x1b") === -1) return line.slice(0, trimEnd);
 	if (hasTrailingCellStyle(line, trimEnd)) return line;
 	return suffixStart === len ? line.slice(0, trimEnd) : line.slice(0, trimEnd) + line.slice(suffixStart);
-}
-
-/** True when a BMP char is safe to treat as an isolated single-cell non-combining code unit for fast intra-line diff. */
-function isSimpleSingleCellCode(code: number): boolean {
-	if (code >= 0x20 && code <= 0x7e) return true;
-	// Box-drawing (U+2500..U+257F) and Braille spinner patterns (U+2800..U+28FF): always width 1, non-combining.
-	if ((code >= 0x2500 && code <= 0x257f) || (code >= 0x2800 && code <= 0x28ff)) return true;
-	return false;
-}
-
-/**
- * Emit an intra-line cursor update when `prev` and `next` share a clean prefix and suffix (e.g. spinner ticks,
- * line-counter increments) and only a same-width, style-neutral middle segment changed. Returns `undefined` when
- * a full EL2 row write is safer or shorter.
- */
-function tryIntraLineDiff(row: number, prev: string, next: string): string | undefined {
-	const len = prev.length;
-	if (len !== next.length || len < 24) return undefined;
-	// Never split OSC 8 hyperlinks or non-SGR escape sequences.
-	if (prev.includes("\x1b]") || next.includes("\x1b]")) return undefined;
-
-	// Walk common prefix token-by-token (SGR sequences or simple single-cell characters), tracking column & SGR span.
-	let p = 0;
-	let col = 0;
-	let sgrCount = 0;
-	let sgrLen = 0;
-	let sgrResetEnd = 0;
-	for (; p < len; ) {
-		const pc = prev.charCodeAt(p);
-		if (pc !== next.charCodeAt(p)) break;
-		if (pc === 27 /* ESC */) {
-			if (p + 1 >= len || prev.charCodeAt(p + 1) !== 91 || next.charCodeAt(p + 1) !== 91) return undefined;
-			let j = p + 2;
-			for (; j < len; j++) {
-				const ch = prev.charCodeAt(j);
-				if (ch !== next.charCodeAt(j)) break;
-				if (ch >= 0x40 && ch <= 0x7e) break;
-			}
-			if (j >= len || prev.charCodeAt(j) !== 109 || next.charCodeAt(j) !== 109) break;
-			const seqLen = j - p + 1;
-			if (seqLen === 3 || (seqLen === 4 && prev.charCodeAt(p + 2) === 48)) {
-				sgrCount = 0;
-				sgrLen = 0;
-				sgrResetEnd = j + 1;
-			} else {
-				sgrCount++;
-				sgrLen += seqLen;
-			}
-			p = j + 1;
-		} else if (isSimpleSingleCellCode(pc)) {
-			col++;
-			p++;
-		} else {
-			break;
-		}
-	}
-
-	// Find common suffix after `p` without splitting any escape sequence or non-simple character.
-	let end = len;
-	while (end > p && prev.charCodeAt(end - 1) === next.charCodeAt(end - 1)) {
-		end--;
-	}
-	// Back suffix boundary forward (shrinking suffix) if it landed inside an escape sequence or non-simple char.
-	while (end < len) {
-		const pc = prev.charCodeAt(end);
-		if (pc === 27 || isSimpleSingleCellCode(pc)) {
-			break;
-		}
-		end++;
-	}
-	// Check that neither middle slice contains escape sequences and both consist of simple single-cell characters
-	// of identical visible width (guarantees identical column alignment and identical SGR entering the suffix).
-	const midLen = end - p;
-	if (midLen === 0) return undefined;
-	// Must save meaningful bytes over full row rewrite.
-	const savedBytes = len - midLen - sgrLen - 16;
-	if (savedBytes < 32) return undefined;
-	for (let i = p; i < end; i++) {
-		if (!isSimpleSingleCellCode(prev.charCodeAt(i)) || !isSimpleSingleCellCode(next.charCodeAt(i))) {
-			return undefined;
-		}
-	}
-	// Reconstruct active SGR only on the rare path that actually emits an intra-line update.
-	let activeSgr = "";
-	if (sgrCount > 0) {
-		let k = prev.indexOf("\x1b", sgrResetEnd);
-		while (k !== -1 && k < p) {
-			let m = k + 2;
-			while (m < p && prev.charCodeAt(m) !== 109) m++;
-			activeSgr += prev.slice(k, m + 1);
-			k = prev.indexOf("\x1b", m + 1);
-		}
-	}
-	const newMid = next.slice(p, end);
-	return `\x1b[${row + 1};${col + 1}H${activeSgr}${newMid}${activeSgr ? "\x1b[0m" : ""}`;
 }
 
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
@@ -2530,9 +2462,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 			const prevScreen = this.previousScreen;
 			for (let row = 0; row < height; row++) {
-				let shown: string | undefined;
 				if (!fullRedraw && !imagesNeedRedraw) {
-					shown = prevScreen[row];
+					let shown: string | undefined = prevScreen[row];
 					if (hasMoved && row >= movedTop && row <= movedBottom) {
 						const from = row + movedUp;
 						shown = from >= movedTop && from <= movedBottom ? prevScreen[from] : undefined;
@@ -2541,19 +2472,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				}
 				anyRowWritten = true;
 				const nextLine = drawLines[row] ?? "";
-				const inlineDiff =
-					!fullRedraw &&
-					!imagesNeedRedraw &&
-					shown !== undefined &&
-					(!anyImages || (!imageRows.has(nextLine) && !previousImageRows.has(shown)))
-						? tryIntraLineDiff(row, shown, nextLine)
-						: undefined;
-				if (inlineDiff !== undefined) {
-					buffer += inlineDiff;
-				} else {
-					const emitLine = anyImages && imageRows.has(nextLine) ? nextLine : trimUnstyledTrailingSpaces(nextLine);
-					buffer += `\x1b[${row + 1};1H\x1b[2K${emitLine}`;
-				}
+				const emitLine = anyImages && imageRows.has(nextLine) ? nextLine : trimUnstyledTrailingSpaces(nextLine);
+				buffer += `\x1b[${row + 1};1H\x1b[2K${emitLine}`;
 			}
 		}
 

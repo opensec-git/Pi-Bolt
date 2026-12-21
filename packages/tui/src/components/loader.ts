@@ -108,6 +108,7 @@ export class Loader extends Text {
 	override setText(text: string): void {
 		this.displayText = text;
 		if (!this.settingFromUpdateDisplay) {
+			this.cachedFrameKey = undefined;
 			this.cachedRenderedKey = undefined;
 			this.cachedRenderedFrames = undefined;
 		}

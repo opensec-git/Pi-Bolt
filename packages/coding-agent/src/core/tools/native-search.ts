@@ -1876,10 +1876,28 @@ export function keptWalkStats(): { walks: number; bytes: number; replays: number
 	return { walks: keptWalks.size, bytes, replays: keptWalkReplays };
 }
 
+let fileCacheTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Ensure the macOS native file cache is cleared after search inactivity even when no walk was kept. */
+function touchFileCacheIdleTimer(): void {
+	if (process.platform !== "darwin") return;
+	if (fileCacheTimer !== undefined) clearTimeout(fileCacheTimer);
+	fileCacheTimer = setTimeout(() => {
+		fileCacheTimer = undefined;
+		if (keptWalks.size === 0) {
+			nativeByteScans()?.clearFileCache?.();
+			collectSoon();
+		}
+	}, KEPT_WALK_IDLE_MS);
+	fileCacheTimer.unref?.();
+}
+
 /** Lets go of the kept walks (the last session ended). */
 export function releaseKeptWalks(): void {
 	clearTimeout(keptWalksTimer);
 	keptWalksTimer = undefined;
+	clearTimeout(fileCacheTimer);
+	fileCacheTimer = undefined;
 	keptWalks.clear();
 	inFlightWalks.clear();
 	walkedFolders.clear();
@@ -2274,6 +2292,11 @@ function stripCr(line: string): string {
 	return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
+/** Monotonic millisecond clock typed explicitly as `number` so AOT loop deadline checks stay unboxed. */
+function nowMs(): number {
+	return Number(performance.now());
+}
+
 /**
  * The rest of a search that ran past its turn's end (`deadline`, a `performance.now()` time): call it, in a later turn, to go
  * on where it stopped.
@@ -2503,7 +2526,7 @@ function searchLines(
 			at = next(end + 1);
 			if (test !== undefined && (++checked >= 16 || text.length > 256)) {
 				checked = 0;
-				if (performance.now() > currentDeadline) return run;
+				if (nowMs() > currentDeadline) return run;
 			}
 		}
 		return undefined;
@@ -2692,7 +2715,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 								// (More than a line: again, with half of it.)
 								windowBytes = Math.max(1, Math.floor(Math.min(windowBytes, to - from) / 2));
 								to = from;
-								if (performance.now() > currentDeadline) return run;
+								if (nowMs() > currentDeadline) return run;
 								continue;
 							}
 							// (The line alone: `text` up to its line break, if it has one.)
@@ -2712,7 +2735,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 									slow(filePath, lineAtFrom());
 								}
 							}
-							if (performance.now() > currentDeadline) return run;
+							if (nowMs() > currentDeadline) return run;
 							continue;
 						}
 						windowBytes = Math.min(WINDOW_BYTES, windowBytes * 2);
@@ -2753,7 +2776,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 					}
 					if (++stepCount >= 16) {
 						stepCount = 0;
-						if (performance.now() > currentDeadline) return run;
+						if (nowMs() > currentDeadline) return run;
 					}
 				}
 				return undefined;
@@ -2780,7 +2803,7 @@ function globFilter(glob: string | undefined): {
 	const pattern = exclude ? glob.slice(1) : glob;
 	const fullPath = pattern.includes("/");
 	const normalized = pattern.startsWith("/") ? pattern.slice(1) : pattern;
-	if (!exclude && (normalized === "*" || normalized === "**" || normalized === "**/*")) {
+	if (!exclude && ((!fullPath && normalized === "*") || normalized === "**" || normalized === "**/*")) {
 		const always = () => true;
 		return {
 			take: always,
@@ -2842,19 +2865,19 @@ class Turns {
 
 	constructor(signal: AbortSignal | undefined) {
 		this.signal = signal;
-		this.deadline = performance.now() + TURN_MS;
+		this.deadline = nowMs() + TURN_MS;
 	}
 
 	/** Whether `check` has something to do: this turn is over, or the search was aborted. */
 	due(): boolean {
-		return performance.now() > this.deadline || this.signal?.aborted === true;
+		return nowMs() > this.deadline || this.signal?.aborted === true;
 	}
 
 	/** Throws if the search was aborted; when this turn is over, lets the event loop run first. */
 	async check(): Promise<void> {
-		if (performance.now() > this.deadline) {
+		if (nowMs() > this.deadline) {
 			await new Promise<void>((resolve) => setTimeout(resolve, 0));
-			this.deadline = performance.now() + TURN_MS;
+			this.deadline = nowMs() + TURN_MS;
 		}
 		if (this.signal?.aborted) throw new Error("Operation aborted");
 	}
@@ -3262,7 +3285,9 @@ function drainFilterQueue(): void {
 		return;
 	}
 	filterBatchInFlight = true;
-	const maxCoalesced = nativeScans?.maxMultiQueries ?? DEFAULT_MAX_COALESCED_FILTER_QUERIES;
+	const maxCoalesced = nativeFilterMultiAsync
+		? (nativeScans?.maxMultiQueries ?? DEFAULT_MAX_COALESCED_FILTER_QUERIES)
+		: 1;
 	const maskWords = maxCoalesced >>> 5;
 	const targetWholeFileBytes = pendingFilterQueries[0]!.wholeFileBytes;
 	const wave: PendingFilterQuery[] = [];
@@ -3403,8 +3428,9 @@ function runNativeFilterCoalesced(
  * expression was not run on.
  */
 export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrepResult> {
-	activeNativeGreps++;
 	const matcher = createMatcher(options);
+	activeNativeGreps++;
+	touchFileCacheIdleTimer();
 	const matches: NativeGrepMatch[] = [];
 	const slowLines: NativeGrepLine[] = [];
 	const contextLines = options.context && options.context > 0 ? new Map<string, Map<number, string>>() : undefined;
@@ -3623,7 +3649,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			if (pool && pool.started === 0) {
 				// No worker runs yet: the search goes on in-process for a moment first, as most end in their first files (a
 				// limit of 100 matches of a common word), and starting the workers costs more than such a search.
-				const until = performance.now() + (options.inProcessMs ?? IN_PROCESS_MS);
+				const until = nowMs() + (options.inProcessMs ?? IN_PROCESS_MS);
 				const searched = await searchFiles(
 					files.slice(0, options.inProcessFiles ?? IN_PROCESS_FILES),
 					matcher,
@@ -3865,13 +3891,13 @@ async function searchFiles(
 				for (let w = 0; w < pending.length; w++) pending[w]!();
 			}
 			if (turns.due()) await turns.check();
-			if (cancelled?.() || (index > 0 && performance.now() > until)) return { limitReached: false, next: index };
+			if (cancelled?.() || (index > 0 && nowMs() > until)) return { limitReached: false, next: index };
 			let contents: Contents;
 			let trackedBytes = 0;
 			if (adaptive?.synchronous) {
-				const start = performance.now();
+				const start = nowMs();
 				contents = readWholeSync(files[index]!, wholeFileBytes, scratch);
-				const took = performance.now() - start;
+				const took = nowMs() - start;
 				adaptive.time += took;
 				adaptive.reads++;
 				if (

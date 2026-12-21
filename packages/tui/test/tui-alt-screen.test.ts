@@ -2431,4 +2431,40 @@ describe("TuiAltScreen", () => {
 		assert.ok(tui.viewportTop < topWithoutMenu);
 		tui.stop();
 	});
+
+	it("preserves styled trailing spaces after compound 38;2;...;48;2;... SGR sequences", async () => {
+		const terminal = new RecordingTerminal(30, 3);
+		const tui = new TuiAltScreen(terminal);
+		const styled = "\x1b[38;2;200;200;200;48;2;30;30;30mhi   \x1b[0m";
+		tui.addChild(new Text(styled, 0, 0));
+		tui.start();
+		await terminal.waitForRender();
+		const wrote = terminal.events
+			.filter((e) => e.type === "write")
+			.map((e) => e.data)
+			.join("");
+		assert.ok(wrote.includes("hi   "));
+		tui.stop();
+	});
+
+	it("emits full updated rows when only a single character changes in place", async () => {
+		const terminal = new RecordingTerminal(80, 3);
+		const tui = new TuiAltScreen(terminal);
+		const text = new Text("Done: read all four files (prompt 1).", 0, 0);
+		tui.addChild(text);
+		tui.start();
+		await terminal.waitForRender();
+		const before = terminal.events.length;
+
+		text.setText("Done: read all four files (prompt 2).");
+		tui.requestRender();
+		await terminal.waitForRender();
+		const wrote = terminal.events
+			.slice(before)
+			.filter((e) => e.type === "write")
+			.map((e) => e.data)
+			.join("");
+		assert.ok(wrote.includes("Done: read all four files (prompt 2)."));
+		tui.stop();
+	});
 });

@@ -171,48 +171,16 @@ const convertedMessageCache = new WeakMap<AgentMessage, ConvertedMemo>();
  * - Compaction's generateSummary (for summarization)
  * - Custom extensions and tools
  */
-const allLlmRolesCache = new WeakMap<
-	readonly AgentMessage[],
-	{ len: number; first: AgentMessage | undefined; last: AgentMessage | undefined; allLlm: boolean }
->();
-
 export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// Fast path: standard LLM roles need no conversion or array copying.
 	const len = messages.length;
-	const cached = allLlmRolesCache.get(messages);
-	let start = 0;
 	let needsConversion = false;
-	if (
-		cached !== undefined &&
-		len >= cached.len &&
-		(cached.len === 0 || (messages[0] === cached.first && messages[cached.len - 1] === cached.last))
-	) {
-		if (!cached.allLlm) {
-			needsConversion = true;
-			start = len;
-		} else {
-			start = cached.len;
-		}
-	}
-	for (let i = start; i < len; i++) {
+	for (let i = 0; i < len; i++) {
 		const role = messages[i]!.role;
 		if (role !== "system" && role !== "user" && role !== "assistant" && role !== "toolResult") {
 			needsConversion = true;
 			break;
 		}
-	}
-	if (cached !== undefined && start > 0) {
-		cached.len = len;
-		cached.first = len > 0 ? messages[0] : undefined;
-		cached.last = len > 0 ? messages[len - 1] : undefined;
-		cached.allLlm = !needsConversion;
-	} else {
-		allLlmRolesCache.set(messages, {
-			len,
-			first: len > 0 ? messages[0] : undefined,
-			last: len > 0 ? messages[len - 1] : undefined,
-			allLlm: !needsConversion,
-		});
 	}
 	if (!needsConversion) return messages as Message[];
 

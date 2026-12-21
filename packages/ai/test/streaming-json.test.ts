@@ -926,4 +926,20 @@ describe("ToolCallArgumentsStream", () => {
 		await collectGarbage();
 		expect(references.filter((reference) => reference.deref() !== undefined)).toEqual([]);
 	});
+
+	it("preserves buffered arguments when coalesceTextDeltas stream finishes via replaceFor", () => {
+		const stream = new AssistantMessageEventStream({ coalesceTextDeltas: true });
+		const args = new ToolCallArgumentsStream(stream);
+		const block: ToolCall = { type: "toolCall", id: "id", name: "write", arguments: {} };
+		const body = "x".repeat(1500);
+		const prefix = `{"path":"a.ts","content":"${body}`;
+		args.appendTo(block, prefix.slice(0, 1020));
+		args.appendTo(block, prefix.slice(1020, 1200));
+		args.appendTo(block, prefix.slice(1200));
+		const full = `${prefix}tail"}`;
+		const delta = args.replaceFor(block, full);
+		expect(delta).toBe('tail"}');
+		expect(block.arguments).toEqual({ path: "a.ts", content: `${body}tail` });
+		expect(args.finish()).toEqual({ arguments: { path: "a.ts", content: `${body}tail` } });
+	});
 });

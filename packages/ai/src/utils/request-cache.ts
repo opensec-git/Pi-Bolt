@@ -391,21 +391,21 @@ export class SentValues {
 	}
 
 	/** The bytes of the item `bytes` returned null for; returns a replacer so callers can swap in a coalesced slice. */
-	keep(bytes: EncodedItem): ((nextBytes: EncodedItem) => void) | undefined {
+	keep(bytes: EncodedItem | undefined): ((nextBytes: EncodedItem | undefined) => void) | undefined {
 		const entry = this.last;
 		if (entry === undefined) return undefined;
 		const index = this.lastIndex;
 		if (this.explicitItems === undefined && entry.singleItem !== undefined) {
 			entry.singleBytes = bytes;
 			this.last = undefined;
-			return (nextBytes: EncodedItem) => {
+			return (nextBytes: EncodedItem | undefined) => {
 				entry.singleBytes = nextBytes;
 			};
 		}
 		entry.bytes ??= new Array<EncodedItem | undefined>(entry.items.length);
 		entry.bytes[index] = bytes;
 		this.last = undefined;
-		return (nextBytes: EncodedItem) => {
+		return (nextBytes: EncodedItem | undefined) => {
 			if (entry.bytes) entry.bytes[index] = nextBytes;
 		};
 	}

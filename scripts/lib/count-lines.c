@@ -2,6 +2,7 @@
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include <math.h>
 #include <node_api.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -398,9 +399,9 @@ static inline void futex_wait(uint32_t *addr, uint32_t expected) {
 static inline void futex_wake_one(uint32_t *addr) {
     syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
 }
-static inline void futex_wake_all(uint32_t *addr) {
-    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
-}
+typedef struct {
+    _Alignas(64) uint32_t gen;
+} AlignedFutexWord;
 #endif
 
 typedef struct {
@@ -413,9 +414,8 @@ typedef struct {
     size_t remaining;
     bool cvs_inited;
 #else
-    _Alignas(64) uint32_t state; // (gen << 6) | (target_workers & 0x3F)
+    AlignedFutexWord worker_gen[FILTER_MAX_THREADS];
     _Alignas(64) uint32_t remaining;
-    uint32_t worker_init_gen[FILTER_MAX_THREADS];
 #endif
     size_t num_workers;
     PoolTaskFn fn;
@@ -433,7 +433,6 @@ static NativePool g_pool = {
     .remaining = 0,
     .cvs_inited = false,
 #else
-    .state = 0,
     .remaining = 0,
 #endif
     .num_workers = 0,
@@ -490,24 +489,19 @@ static size_t dynamic_batch_size(size_t total_items, size_t nthreads) {
 #ifdef __linux__
 static void *pool_worker_main(void *arg) {
     size_t id = (size_t)(uintptr_t)arg;
-    uint32_t seen_gen = g_pool.worker_init_gen[id];
+    uint32_t seen_gen = 0;
     for (;;) {
-        uint32_t s = __atomic_load_n(&g_pool.state, __ATOMIC_ACQUIRE);
-        uint32_t cur_gen = s >> 6;
+        uint32_t cur_gen = __atomic_load_n(&g_pool.worker_gen[id].gen, __ATOMIC_ACQUIRE);
         while (cur_gen == seen_gen) {
-            futex_wait(&g_pool.state, s);
-            s = __atomic_load_n(&g_pool.state, __ATOMIC_ACQUIRE);
-            cur_gen = s >> 6;
+            futex_wait(&g_pool.worker_gen[id].gen, cur_gen);
+            cur_gen = __atomic_load_n(&g_pool.worker_gen[id].gen, __ATOMIC_ACQUIRE);
         }
         seen_gen = cur_gen;
-        uint32_t target = s & 0x3Fu;
-        if (id <= (size_t)target) {
-            PoolTaskFn fn = g_pool.fn;
-            void *ctx = g_pool.ctx;
-            fn(ctx, id);
-            if (__atomic_sub_fetch(&g_pool.remaining, 1, __ATOMIC_ACQ_REL) == 0) {
-                futex_wake_one(&g_pool.remaining);
-            }
+        PoolTaskFn fn = g_pool.fn;
+        void *ctx = g_pool.ctx;
+        fn(ctx, id);
+        if (__atomic_sub_fetch(&g_pool.remaining, 1, __ATOMIC_ACQ_REL) == 0) {
+            futex_wake_one(&g_pool.remaining);
         }
     }
     return NULL;
@@ -521,10 +515,9 @@ static void pool_run(PoolTaskFn fn, void *ctx, size_t nthreads) {
     if (nthreads > FILTER_MAX_THREADS) nthreads = FILTER_MAX_THREADS;
     pthread_mutex_lock(&g_pool.run_mu);
     size_t want_bg = nthreads - 1;
-    uint32_t cur_gen = __atomic_load_n(&g_pool.state, __ATOMIC_RELAXED) >> 6;
     while (g_pool.num_workers < want_bg) {
         size_t next_id = g_pool.num_workers + 1;
-        g_pool.worker_init_gen[next_id] = cur_gen;
+        __atomic_store_n(&g_pool.worker_gen[next_id].gen, 0u, __ATOMIC_RELAXED);
         pthread_t th;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
@@ -544,10 +537,10 @@ static void pool_run(PoolTaskFn fn, void *ctx, size_t nthreads) {
     g_pool.fn = fn;
     g_pool.ctx = ctx;
     __atomic_store_n(&g_pool.remaining, (uint32_t)bg, __ATOMIC_RELEASE);
-    uint32_t next_gen = (cur_gen + 1u) & 0x03FFFFFFu;
-    uint32_t next_state = (next_gen << 6) | ((uint32_t)bg & 0x3Fu);
-    __atomic_store_n(&g_pool.state, next_state, __ATOMIC_RELEASE);
-    futex_wake_all(&g_pool.state);
+    for (size_t i = 1; i <= bg; i++) {
+        __atomic_add_fetch(&g_pool.worker_gen[i].gen, 1u, __ATOMIC_RELEASE);
+        futex_wake_one(&g_pool.worker_gen[i].gen);
+    }
 
     fn(ctx, 0);
 
@@ -1286,6 +1279,35 @@ static __attribute__((noinline, target("avx2,bmi,bmi2,popcnt"))) size_t find_ica
         size_t piv2 = (size_t)n->pivot2;
         __m256i vm2 = _mm256_set1_epi8((char)n->mask2);
         __m256i vp2 = _mm256_set1_epi8((char)needle[piv2]);
+        while (i + 64 <= limit) {
+            __m256i a1 = _mm256_loadu_si256((const __m256i *)(data + i + piv1));
+            __m256i a2 = _mm256_loadu_si256((const __m256i *)(data + i + piv2));
+            __m256i b1 = _mm256_loadu_si256((const __m256i *)(data + i + 32 + piv1));
+            __m256i b2 = _mm256_loadu_si256((const __m256i *)(data + i + 32 + piv2));
+            __m256i hit_a = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_or_si256(a1, vm1), vp1),
+                _mm256_cmpeq_epi8(_mm256_or_si256(a2, vm2), vp2)
+            );
+            __m256i hit_b = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_or_si256(b1, vm1), vp1),
+                _mm256_cmpeq_epi8(_mm256_or_si256(b2, vm2), vp2)
+            );
+            if (__builtin_expect(_mm256_movemask_epi8(_mm256_or_si256(hit_a, hit_b)) != 0, 0)) {
+                uint32_t ma = (uint32_t)_mm256_movemask_epi8(hit_a);
+                while (ma) {
+                    uint32_t bit = (uint32_t)__builtin_ctz(ma);
+                    if (nlen <= 2 || ascii_ieq(data + i + bit, needle, nlen)) return i + bit;
+                    ma &= ma - 1;
+                }
+                uint32_t mb = (uint32_t)_mm256_movemask_epi8(hit_b);
+                while (mb) {
+                    uint32_t bit = (uint32_t)__builtin_ctz(mb);
+                    if (nlen <= 2 || ascii_ieq(data + i + 32 + bit, needle, nlen)) return i + 32 + bit;
+                    mb &= mb - 1;
+                }
+            }
+            i += 64;
+        }
         while (i + 32 <= limit) {
             __m256i c1 = _mm256_loadu_si256((const __m256i *)(data + i + piv1));
             __m256i c2 = _mm256_loadu_si256((const __m256i *)(data + i + piv2));
@@ -1334,6 +1356,33 @@ static __attribute__((noinline, target("avx512f,avx512bw,bmi,bmi2,popcnt"))) siz
         size_t piv2 = (size_t)n->pivot2;
         __m512i vm2 = _mm512_set1_epi8((char)n->mask2);
         __m512i vp2 = _mm512_set1_epi8((char)needle[piv2]);
+        while (i + 128 <= limit) {
+            __m512i a1 = _mm512_loadu_si512((const void *)(data + i + piv1));
+            __m512i a2 = _mm512_loadu_si512((const void *)(data + i + piv2));
+            __m512i b1 = _mm512_loadu_si512((const void *)(data + i + 64 + piv1));
+            __m512i b2 = _mm512_loadu_si512((const void *)(data + i + 64 + piv2));
+            uint64_t ma = (uint64_t)(
+                _mm512_cmpeq_epi8_mask(_mm512_or_si512(a1, vm1), vp1) &
+                _mm512_cmpeq_epi8_mask(_mm512_or_si512(a2, vm2), vp2)
+            );
+            uint64_t mb = (uint64_t)(
+                _mm512_cmpeq_epi8_mask(_mm512_or_si512(b1, vm1), vp1) &
+                _mm512_cmpeq_epi8_mask(_mm512_or_si512(b2, vm2), vp2)
+            );
+            if (__builtin_expect((ma | mb) != 0, 0)) {
+                while (ma) {
+                    uint32_t bit = (uint32_t)__builtin_ctzll(ma);
+                    if (nlen <= 2 || ascii_ieq(data + i + bit, needle, nlen)) return i + bit;
+                    ma &= ma - 1;
+                }
+                while (mb) {
+                    uint32_t bit = (uint32_t)__builtin_ctzll(mb);
+                    if (nlen <= 2 || ascii_ieq(data + i + 64 + bit, needle, nlen)) return i + 64 + bit;
+                    mb &= mb - 1;
+                }
+            }
+            i += 128;
+        }
         while (i + 64 <= limit) {
             __m512i c1 = _mm512_loadu_si512((const void *)(data + i + piv1));
             __m512i c2 = _mm512_loadu_si512((const void *)(data + i + piv2));
@@ -1403,8 +1452,8 @@ typedef enum {
 #define FCACHE_BUCKETS 2048
 #define FCACHE_SEEN_SLOTS 4096
 #define FCACHE_MAX_FILE_BYTES (256 * 1024)
-#define FCACHE_SHARD_MAX_BYTES (14 * 1024 * 1024)
-#define FCACHE_SHARD_META_MAX_BYTES (2 * 1024 * 1024)
+#define FCACHE_SHARD_MAX_BYTES (6 * 1024 * 1024)
+#define FCACHE_SHARD_META_MAX_BYTES (1 * 1024 * 1024)
 #define FCACHE_FLAG_HAS_NUL 1u
 #define FCACHE_FLAG_UTF16 2u
 
@@ -1613,17 +1662,20 @@ static inline size_t max_scan_threads(void) {
 }
 
 static void fcache_clear_all(void) {
+    bool freed_any = false;
     for (size_t i = 0; i < FCACHE_SHARDS; i++) {
         FCacheShard *s = &g_fcache[i];
         pthread_mutex_lock(&s->mu);
         for (size_t b = 0; b < FCACHE_BUCKETS; b++) {
             while (s->buckets[b]) {
+                freed_any = true;
                 fcache_unlink_entry(s, s->buckets[b]);
             }
         }
         memset(s->seen, 0, sizeof(s->seen));
         pthread_mutex_unlock(&s->mu);
     }
+    if (freed_any) malloc_zone_pressure_relief(NULL, 0);
 }
 
 static ReadScanStatus read_file_for_scan(
@@ -1700,34 +1752,33 @@ static ReadScanStatus read_file_for_scan(
         close(fd);
         return READ_SCAN_EMPTY;
     }
-    bool is_reg = S_ISREG(st.st_mode);
-    bool can_cache_meta = is_reg && (st.st_mtimespec.tv_sec < now_sec - 2);
-    if (is_reg) {
-        if (st.st_size <= 0) {
-            close(fd);
-            return READ_SCAN_EMPTY;
-        }
-        if ((size_t)st.st_size > whole_file_bytes) {
-            // Peek first 8 KB before falling back to JS streaming so multi-MB binaries (archives, sqlite, images)
-            // are rejected in C and cached as HAS_NUL with ~160 bytes of metadata.
-            uint8_t peek[8192];
-            ssize_t pn;
-            do {
-                pn = read(fd, peek, sizeof(peek));
-            } while (pn < 0 && errno == EINTR);
-            close(fd);
-            if (pn >= 2 && ((peek[0] == 0xFF && peek[1] == 0xFE) || (peek[0] == 0xFE && peek[1] == 0xFF))) {
-                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
-                return READ_SCAN_FALLBACK;
-            }
-            if (pn > 0 && memchr(peek, 0, (size_t)pn) != NULL) {
-                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
-                return READ_SCAN_EMPTY;
-            }
+    if (!S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(fd);
+        return READ_SCAN_EMPTY;
+    }
+    bool can_cache_meta =
+        (st.st_mtimespec.tv_sec < now_sec - 2) &&
+        (st.st_ctimespec.tv_sec < now_sec - 2);
+    if ((size_t)st.st_size > whole_file_bytes) {
+        // Peek first 8 KB before falling back to JS streaming so multi-MB binaries (archives, sqlite, images)
+        // are rejected in C and cached as HAS_NUL with ~160 bytes of metadata.
+        uint8_t peek[8192];
+        ssize_t pn;
+        do {
+            pn = read(fd, peek, sizeof(peek));
+        } while (pn < 0 && errno == EINTR);
+        close(fd);
+        if (pn >= 2 && ((peek[0] == 0xFF && peek[1] == 0xFE) || (peek[0] == 0xFE && peek[1] == 0xFF))) {
+            if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
             return READ_SCAN_FALLBACK;
         }
+        if (pn > 0 && memchr(peek, 0, (size_t)pn) != NULL) {
+            if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
+            return READ_SCAN_EMPTY;
+        }
+        return READ_SCAN_FALLBACK;
     }
-    size_t want_cap = is_reg ? (size_t)st.st_size : FILTER_INITIAL_READ;
+    size_t want_cap = (size_t)st.st_size;
     if (want_cap < FILTER_INITIAL_READ) want_cap = FILTER_INITIAL_READ;
     if (want_cap > whole_file_bytes) want_cap = whole_file_bytes;
     if (*cap_ptr < want_cap) {
@@ -1744,33 +1795,12 @@ static ReadScanStatus read_file_for_scan(
     }
     uint8_t *buf = *buf_ptr;
     size_t total = 0;
-    if (is_reg) {
-        size_t size = (size_t)st.st_size;
-        if (size > FILTER_INITIAL_READ) {
-            // Read the first 64 KB first so large binary files reject and cache HAS_NUL without reading the tail.
-            while (total < FILTER_INITIAL_READ) {
-                ssize_t n = read(fd, buf + total, FILTER_INITIAL_READ - total);
-                if (n < 0) {
-                    if (errno == EINTR) continue;
-                    close(fd);
-                    return READ_SCAN_EMPTY;
-                }
-                if (n == 0) break;
-                total += (size_t)n;
-            }
-            if (total >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
-                close(fd);
-                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
-                return READ_SCAN_FALLBACK;
-            }
-            if (total > 0 && memchr(buf, 0, total) != NULL) {
-                close(fd);
-                if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
-                return READ_SCAN_EMPTY;
-            }
-        }
-        while (total < size) {
-            ssize_t n = read(fd, buf + total, size - total);
+    size_t size = (size_t)st.st_size;
+    size_t nul_checked_prefix = 0;
+    if (size > FILTER_INITIAL_READ) {
+        // Read the first 64 KB first so large binary files reject and cache HAS_NUL without reading the tail.
+        while (total < FILTER_INITIAL_READ) {
+            ssize_t n = read(fd, buf + total, FILTER_INITIAL_READ - total);
             if (n < 0) {
                 if (errno == EINTR) continue;
                 close(fd);
@@ -1779,17 +1809,27 @@ static ReadScanStatus read_file_for_scan(
             if (n == 0) break;
             total += (size_t)n;
         }
-    } else {
-        size_t init_cap = whole_file_bytes < FILTER_INITIAL_READ ? whole_file_bytes : FILTER_INITIAL_READ;
-        ssize_t first_n;
-        do {
-            first_n = read(fd, buf, init_cap);
-        } while (first_n < 0 && errno == EINTR);
-        if (first_n <= 0) {
+        if (total >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
+            close(fd);
+            if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_UTF16, true);
+            return READ_SCAN_FALLBACK;
+        }
+        if (total > 0 && memchr(buf, 0, total) != NULL) {
+            close(fd);
+            if (can_cache_meta) fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
+            return READ_SCAN_EMPTY;
+        }
+        nul_checked_prefix = total;
+    }
+    while (total < size) {
+        ssize_t n = read(fd, buf + total, size - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
             close(fd);
             return READ_SCAN_EMPTY;
         }
-        total = (size_t)first_n;
+        if (n == 0) break;
+        total += (size_t)n;
     }
     close(fd);
     if (total == 0) return READ_SCAN_EMPTY;
@@ -1800,7 +1840,9 @@ static ReadScanStatus read_file_for_scan(
 
     const uint8_t *data = buf;
     size_t len = total;
+    size_t bom_len = 0;
     if (len >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) {
+        bom_len = 3;
         data = buf + 3;
         len = total - 3;
     } else if (len >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
@@ -1808,16 +1850,25 @@ static ReadScanStatus read_file_for_scan(
         return READ_SCAN_FALLBACK;
     }
     if (len == 0) return READ_SCAN_EMPTY;
+    size_t nul_scan_off = nul_checked_prefix > bom_len ? (nul_checked_prefix - bom_len) : 0;
+    if (nul_scan_off > len) nul_scan_off = len;
 
     if (can_cache_body && __atomic_load_n(&s->bytes, __ATOMIC_RELAXED) + sizeof(FCacheEntry) + len <= FCACHE_SHARD_MAX_BYTES) {
-        if (memchr(data, 0, len) != NULL) {
-            fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, (size_t)st.st_size > 65536);
-            return READ_SCAN_EMPTY;
+        size_t slot = (size_t)((h >> 16) & (FCACHE_SEEN_SLOTS - 1));
+        if (__atomic_load_n(&s->seen[slot], __ATOMIC_RELAXED) != h) {
+            // Strike 1: record in lock-free seen table and skip eager full-file memchr(0) + shard lock
+            // so cold single-pass searches avoid scanning non-matching files twice.
+            __atomic_store_n(&s->seen[slot], h, __ATOMIC_RELAXED);
+        } else {
+            if (nul_scan_off < len && memchr(data + nul_scan_off, 0, len - nul_scan_off) != NULL) {
+                fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, (size_t)st.st_size > 65536);
+                return READ_SCAN_EMPTY;
+            }
+            fcache_try_admit(h, path, &st, data, len, 0, false);
+            *out_known_no_nul = true;
         }
-        fcache_try_admit(h, path, &st, data, len, 0, false);
-        *out_known_no_nul = true;
     } else if (can_cache_meta && (size_t)st.st_size > FCACHE_MAX_FILE_BYTES) {
-        if (memchr(data, 0, len) != NULL) {
+        if (nul_scan_off < len && memchr(data + nul_scan_off, 0, len - nul_scan_off) != NULL) {
             fcache_try_admit(h, path, &st, NULL, 0, FCACHE_FLAG_HAS_NUL, true);
             return READ_SCAN_EMPTY;
         }
@@ -1866,15 +1917,23 @@ static ReadScanStatus read_file_for_scan(
     uint8_t *buf = *buf_ptr;
     size_t total = 0;
     size_t init_cap = whole_file_bytes < FILTER_INITIAL_READ ? whole_file_bytes : FILTER_INITIAL_READ;
-    ssize_t first_n;
-    do {
-        first_n = read(fd, buf, init_cap);
-    } while (first_n < 0 && errno == EINTR);
-    if (first_n <= 0) {
+    while (total < init_cap) {
+        ssize_t n = read(fd, buf + total, init_cap - total);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (total == 0) {
+                close(fd);
+                return READ_SCAN_EMPTY;
+            }
+            break;
+        }
+        if (n == 0) break;
+        total += (size_t)n;
+    }
+    if (total == 0) {
         close(fd);
         return READ_SCAN_EMPTY;
     }
-    total = (size_t)first_n;
     if (total == init_cap) {
         struct stat st;
         if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
@@ -2159,25 +2218,29 @@ static void stamp_worker_task(void *arg, size_t worker_id) {
             bool stat_ok = false;
 #if defined(__linux__) && defined(SYS_statx) && defined(STATX_TYPE) && defined(AT_STATX_DONT_SYNC)
             if (!__atomic_load_n(&g_statx_unsupported, __ATOMIC_RELAXED)) {
+                const unsigned int req_mask = STATX_TYPE | STATX_INO | STATX_SIZE | STATX_MTIME | STATX_CTIME;
                 struct statx stx;
+                memset(&stx, 0, sizeof(stx));
                 long rc = syscall(
                     SYS_statx,
                     AT_FDCWD,
                     path,
                     AT_STATX_DONT_SYNC,
-                    STATX_TYPE | STATX_INO | STATX_SIZE | STATX_MTIME | STATX_CTIME,
+                    req_mask,
                     &stx
                 );
                 if (rc == 0) {
-                    if (!S_ISDIR(stx.stx_mode)) {
-                        __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED);
-                        return;
+                    if ((stx.stx_mask & req_mask) == req_mask) {
+                        if (!S_ISDIR(stx.stx_mode)) {
+                            __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELAXED);
+                            return;
+                        }
+                        mtime_ms = timespec_to_ms_i64(stx.stx_mtime.tv_sec, stx.stx_mtime.tv_nsec);
+                        ctime_ms = timespec_to_ms_i64(stx.stx_ctime.tv_sec, stx.stx_ctime.tv_nsec);
+                        size = (double)stx.stx_size;
+                        ino = (double)stx.stx_ino;
+                        stat_ok = true;
                     }
-                    mtime_ms = timespec_to_ms_i64(stx.stx_mtime.tv_sec, stx.stx_mtime.tv_nsec);
-                    ctime_ms = timespec_to_ms_i64(stx.stx_ctime.tv_sec, stx.stx_ctime.tv_nsec);
-                    size = (double)stx.stx_size;
-                    ino = (double)stx.stx_ino;
-                    stat_ok = true;
                 } else if (errno == ENOSYS || errno == EPERM) {
                     __atomic_store_n(&g_statx_unsupported, 1, __ATOMIC_RELAXED);
                 } else {
@@ -2353,7 +2416,11 @@ static void read_one_dir(const char *dir_path, size_t dir_len, DirList *out, uin
     if (fd < 0) return;
     for (;;) {
         long nread = syscall(SYS_getdents64, fd, scratch, scratch_cap);
-        if (nread <= 0) break;
+        if (nread < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nread == 0) break;
         long pos = 0;
         while (pos < nread) {
             const LinuxDirent64 *de = (const LinuxDirent64 *)(scratch + pos);
@@ -3528,6 +3595,7 @@ static bool grep_result_push(
         out->recs = nr;
         out->cap = next_cap;
     }
+    if (len > UINT32_MAX || out->text_len > (size_t)UINT32_MAX - len) return false;
     size_t need = out->text_len + len;
     if (need > out->text_cap) {
         size_t next_cap = out->text_cap ? out->text_cap * 2 : 512;
@@ -3624,6 +3692,7 @@ static void grep_one_file(
             }
             if (!grown) {
                 if (matches != stack_matches) free(matches);
+                fcache_release(cache_entry);
                 out->fallback = 1;
                 return;
             }
@@ -3658,15 +3727,6 @@ static void grep_one_file(
     }
 
     out->match_count = (uint32_t)mc;
-    if (mc >= (size_t)limit) {
-        size_t target = file_idx + 1;
-        size_t cur = __atomic_load_n(&ctx->stop_file, __ATOMIC_RELAXED);
-        while (target < cur) {
-            if (__atomic_compare_exchange_n(&ctx->stop_file, &cur, target, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-                break;
-            }
-        }
-    }
 
     if (ctx->context == 0) {
         for (size_t m = 0; m < mc; m++) {
@@ -3746,6 +3806,16 @@ static void grep_one_file(
             grep_file_result_free(out);
             memset(out, 0, sizeof(*out));
             out->fallback = 1;
+        }
+    }
+
+    if (!out->fallback && mc >= (size_t)limit) {
+        size_t target = file_idx + 1;
+        size_t cur = __atomic_load_n(&ctx->stop_file, __ATOMIC_RELAXED);
+        while (target < cur) {
+            if (__atomic_compare_exchange_n(&ctx->stop_file, &cur, target, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                break;
+            }
         }
     }
 
@@ -3873,6 +3943,7 @@ static napi_value build_grep_napi_result(
         }
     }
 
+    if (total_text_bytes > (size_t)UINT32_MAX) return NULL;
     napi_value obj = NULL;
     napi_value fi_ab = NULL, fi_ta = NULL, ln_ab = NULL, ln_ta = NULL;
     napi_value rf_ab = NULL, rf_ta = NULL, to_ab = NULL, to_ta = NULL;
@@ -3987,15 +4058,16 @@ static napi_value grep_files(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, NULL, "invalid grepFiles arguments");
         return NULL;
     }
-    if (whole_file_d <= 0) {
+    if (!(whole_file_d > 0.0) || !isfinite(whole_file_d)) {
         napi_value null_val;
         napi_get_null(env, &null_val);
         return null_val;
     }
-    size_t whole_file_bytes = (size_t)whole_file_d;
-    uint32_t limit = limit_d > 0 ? (limit_d > 1000000.0 ? 1000000u : (uint32_t)limit_d) : 0u;
-    uint32_t keep_chars = keep_d > 0 ? (keep_d > 1000000.0 ? 1000000u : (uint32_t)keep_d) : 0u;
-    uint32_t context = ctx_d > 0 ? (ctx_d > 10000.0 ? 10000u : (uint32_t)ctx_d) : 0u;
+    const double max_whole_file = 256.0 * 1024.0 * 1024.0;
+    size_t whole_file_bytes = (size_t)(whole_file_d > max_whole_file ? max_whole_file : whole_file_d);
+    uint32_t limit = (limit_d > 0.0 && isfinite(limit_d)) ? (limit_d > 1000000.0 ? 1000000u : (uint32_t)limit_d) : 0u;
+    uint32_t keep_chars = (keep_d > 0.0 && isfinite(keep_d)) ? (keep_d > 1000000.0 ? 1000000u : (uint32_t)keep_d) : 0u;
+    uint32_t context = (ctx_d > 0.0 && isfinite(ctx_d)) ? (ctx_d > 10000.0 ? 10000u : (uint32_t)ctx_d) : 0u;
 
     FilterNeedle needles[MAX_FILTER_NEEDLES];
     memset(needles, 0, sizeof(needles));
@@ -4152,7 +4224,7 @@ static napi_value grep_files_async(napi_env env, napi_callback_info info) {
         napi_get_value_double(env, argv[4], &limit_d) != napi_ok ||
         napi_get_value_double(env, argv[5], &keep_d) != napi_ok ||
         napi_get_value_double(env, argv[6], &ctx_d) != napi_ok ||
-        whole_file_d <= 0) {
+        !(whole_file_d > 0.0) || !isfinite(whole_file_d)) {
         napi_value null_val;
         napi_get_null(env, &null_val);
         napi_resolve_deferred(env, deferred, null_val);
@@ -4166,12 +4238,13 @@ static napi_value grep_files_async(napi_env env, napi_callback_info info) {
         napi_resolve_deferred(env, deferred, null_val);
         return promise;
     }
+    const double max_whole_file = 256.0 * 1024.0 * 1024.0;
     w->deferred = deferred;
     w->ignore_case = ignore_case;
-    w->whole_file_bytes = (size_t)whole_file_d;
-    w->limit = limit_d > 0 ? (limit_d > 1000000.0 ? 1000000u : (uint32_t)limit_d) : 0u;
-    w->keep_chars = keep_d > 0 ? (keep_d > 1000000.0 ? 1000000u : (uint32_t)keep_d) : 0u;
-    w->context = ctx_d > 0 ? (ctx_d > 10000.0 ? 10000u : (uint32_t)ctx_d) : 0u;
+    w->whole_file_bytes = (size_t)(whole_file_d > max_whole_file ? max_whole_file : whole_file_d);
+    w->limit = (limit_d > 0.0 && isfinite(limit_d)) ? (limit_d > 1000000.0 ? 1000000u : (uint32_t)limit_d) : 0u;
+    w->keep_chars = (keep_d > 0.0 && isfinite(keep_d)) ? (keep_d > 1000000.0 ? 1000000u : (uint32_t)keep_d) : 0u;
+    w->context = (ctx_d > 0.0 && isfinite(ctx_d)) ? (ctx_d > 10000.0 ? 10000u : (uint32_t)ctx_d) : 0u;
 
     if (!prepare_grep_needles(env, argv[1], ignore_case, w->needles, &w->num_needles) ||
         !extract_paths(env, argv[0], false, &w->paths)) {
@@ -4240,8 +4313,8 @@ static napi_value read_dir_ls(napi_env env, napi_callback_info info) {
     size_t max_eager_stats = 1024;
     if (argc >= 2) {
         double d = 0;
-        if (napi_get_value_double(env, argv[1], &d) == napi_ok && d >= 0) {
-            max_eager_stats = (size_t)d;
+        if (napi_get_value_double(env, argv[1], &d) == napi_ok && d >= 0.0 && isfinite(d)) {
+            max_eager_stats = d > 1000000.0 ? 1000000u : (size_t)d;
         }
     }
     char stack_path[1024];
@@ -4284,7 +4357,11 @@ static napi_value read_dir_ls(napi_env env, napi_callback_info info) {
     }
     for (;;) {
         long nread = syscall(SYS_getdents64, fd, scratch, DIR_GETDENTS_BUF_BYTES);
-        if (nread <= 0) break;
+        if (nread < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (nread == 0) break;
         long pos = 0;
         while (pos < nread) {
             const LinuxDirent64 *de = (const LinuxDirent64 *)(scratch + pos);
@@ -4609,7 +4686,8 @@ static napi_value read_file_small_async(napi_env env, napi_callback_info info) {
     size_t path_len = 0;
     double max_bytes_d = 0, head_limit_d = 0;
     if (napi_get_value_string_utf8(env, argv[0], NULL, 0, &path_len) != napi_ok ||
-        napi_get_value_double(env, argv[1], &max_bytes_d) != napi_ok || max_bytes_d <= 0) {
+        napi_get_value_double(env, argv[1], &max_bytes_d) != napi_ok ||
+        !(max_bytes_d > 0.0) || !isfinite(max_bytes_d)) {
         napi_value null_val;
         napi_get_null(env, &null_val);
         napi_resolve_deferred(env, deferred, null_val);
@@ -4626,9 +4704,12 @@ static napi_value read_file_small_async(napi_env env, napi_callback_info info) {
         napi_resolve_deferred(env, deferred, null_val);
         return promise;
     }
+    const double max_small_bytes = 256.0 * 1024.0 * 1024.0;
     w->deferred = deferred;
-    w->max_bytes = (size_t)max_bytes_d;
-    w->head_limit_bytes = head_limit_d > 0 ? (size_t)head_limit_d : 0;
+    w->max_bytes = (size_t)(max_bytes_d > max_small_bytes ? max_small_bytes : max_bytes_d);
+    w->head_limit_bytes = (head_limit_d > 0.0 && isfinite(head_limit_d))
+        ? (size_t)(head_limit_d > max_small_bytes ? max_small_bytes : head_limit_d)
+        : 0;
     w->path = (char *)malloc(path_len + 1);
     size_t copied = 0;
     napi_value resource_name = NULL;

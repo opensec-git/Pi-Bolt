@@ -1843,13 +1843,21 @@ export class Markdown implements Component {
 		lastInlineCheckpoint = undefined;
 		if (this.piecedTokens) {
 			// Preserve lexedInlines across the final full lex so unchanged paragraphs reuse inline tokens;
-			// lexMarkdown() rotates lexedInlines immediately after the final lex completes.
+			// lexMarkdown() rotates lexedInlines immediately after the final lex completes. If this
+			// component is scrolled off-screen or disposed before rendering again, clear on a short timer.
 			this.cachedText = undefined;
 			this.cachedLines = undefined;
 			this.cachedTokens = undefined;
 			this.live.tokens = undefined;
 			this.live.settings = undefined;
 			this.piecedTokens = false;
+			const kept = lexedInlines;
+			if (kept.size > 0) {
+				const timer = setTimeout(() => {
+					if (lexedInlines === kept) lexedInlines = new Map();
+				}, 2000);
+				timer.unref?.();
+			}
 			reportRenderChange(this);
 		} else {
 			lexedInlines = new Map();

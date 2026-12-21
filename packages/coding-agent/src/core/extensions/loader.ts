@@ -35,7 +35,7 @@ import {
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
-import { compiledExtensionFor, firstLineOf } from "./compiled.ts";
+import { clearCompiledExtensionStatCache, compiledExtensionFor, firstLineOf } from "./compiled.ts";
 import { PI_MODULE_NAMES, PI_PACKAGE_NAMES, provideModulesToFiles } from "./compiled-modules.ts";
 import { extensionDisplayName, withJitHint } from "./jit-hint.ts";
 import { loadJitiBunLoader } from "./jiti-bun-loader.lazy.ts";
@@ -103,10 +103,11 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 export const JIT_ONLY_PACKAGES = ["@ff-labs/fff-bun"];
 
 function withoutJitOnlyPackages(modules: Record<string, unknown>): Record<string, unknown> {
-	const result = { ...modules };
+	const result = Object.assign(Object.create(null) as Record<string, unknown>, modules);
 	for (const name of JIT_ONLY_PACKAGES) {
-		Object.defineProperty(result, name, {
+		Reflect.defineProperty(result, name, {
 			enumerable: false,
+			configurable: true,
 			get() {
 				throw new Error(
 					`${name} needs the JIT (bun:ffi), which this build of Pi-Bolt does not have: install the -jit build`,
@@ -201,6 +202,7 @@ export function clearExtensionCache(): void {
 	extensionCacheByCwd.clear();
 	inFlightExtensionLoads.clear();
 	packageMessagesDeclCache.clear();
+	clearCompiledExtensionStatCache();
 	extensionCacheGeneration++;
 	cachedJitiKey = undefined;
 	cachedJitiInstance = undefined;
@@ -301,9 +303,11 @@ export function createExtensionRuntime(): ExtensionRuntime {
 			runtime.createContext = throwStale;
 			runtime.reportError = () => {};
 			runtime.registerProvider = throwStale;
+			runtime.registerNativeProvider = throwStale;
 			runtime.unregisterProvider = throwStale;
 			runtime.registerVirtualModel = throwStale;
 			runtime.unregisterVirtualModel = throwStale;
+			runtime.mcpServers.setChangeListener(undefined);
 		},
 		trackEventBusSubscription: (unsubscribe) => {
 			let active = true;

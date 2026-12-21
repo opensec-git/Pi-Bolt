@@ -303,6 +303,8 @@ export class FooterComponent implements Component {
 
 	setSession(session: AgentSession): void {
 		this.session = session;
+		this.sessionStats = undefined;
+		this.rendered = undefined;
 	}
 
 	setAutoCompactEnabled(enabled: boolean): void {
@@ -323,6 +325,8 @@ export class FooterComponent implements Component {
 	 */
 	dispose(): void {
 		// Git watcher cleanup handled by provider
+		this.sessionStats = undefined;
+		this.rendered = undefined;
 	}
 
 	/**
@@ -451,6 +455,10 @@ export class FooterComponent implements Component {
 			const cwd = this.session.sessionManager.getCwd();
 			const home = process.env.HOME || process.env.USERPROFILE;
 			const statuses = this.footerData.getExtensionStatuses();
+			const usingSubscription = state.model
+				? state.model.provider === "kimi-coding" ||
+					this.session.modelRuntime.isUsingSubscription(state.model.provider)
+				: false;
 			if (
 				known.session === this.session &&
 				known.sessionStats === sessionStats &&
@@ -461,6 +469,9 @@ export class FooterComponent implements Component {
 				known.sessionName === sessionName &&
 				known.cwd === cwd &&
 				known.home === home &&
+				isAbsolute(cwd) &&
+				(home === undefined || isAbsolute(home)) &&
+				known.inputs.usingSubscription === usingSubscription &&
 				known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
 				known.inputs.experimental === areExperimentalFeaturesEnabled() &&
 				known.providerCount === this.footerData.getAvailableProviderCount() &&

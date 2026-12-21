@@ -34,7 +34,7 @@ export interface IdleCollectorOptions {
 
 declare const Bun: { gc?(force?: boolean): void } | undefined;
 
-/** The runtime's full collection: Bun.gc(true) + glibc malloc_trim(0) on Linux. Undefined on Node. */
+/** The runtime's full collection: Bun.gc(true) + glibc malloc_trim(0) / macOS malloc_zone_pressure_relief. Undefined on Node. */
 export function runtimeFullCollection(): (() => void) | undefined {
 	if (typeof Bun === "undefined" || typeof Bun.gc !== "function") return undefined;
 	return () => {

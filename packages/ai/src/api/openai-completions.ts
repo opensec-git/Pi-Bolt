@@ -60,7 +60,7 @@ import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { reusableClient } from "../utils/sdk-client.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
-import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
+import { getSystemMessageText, ownedSlice, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	getDeclaredTools,
 	getInitialSystemMessage,
@@ -243,8 +243,32 @@ function decodeFastJsonStringSlice(raw: string, start: number, end: number): str
 			segStart = i + 1;
 		}
 	}
-	if (segStart === start) return raw.slice(start, end);
+	if (segStart === start) {
+		const len = end - start;
+		if (raw.length >= 4096 && len > 0 && len * 4 < raw.length) return ownedSlice(raw, start, end);
+		return raw.slice(start, end);
+	}
 	return segStart < end ? out + raw.slice(segStart, end) : out;
+}
+
+/** Whether `idx` in `raw` is the value position immediately following `"<key>":` (with optional JSON whitespace). */
+function isJsonFieldValueAt(raw: string, idx: number, key: string): boolean {
+	let p = idx - 1;
+	while (p >= 0) {
+		const c = raw.charCodeAt(p);
+		if (c === 32 || c === 9 || c === 10 || c === 13) p--;
+		else break;
+	}
+	if (p < 0 || raw.charCodeAt(p) !== 58 /* : */) return false;
+	p--;
+	while (p >= 0) {
+		const c = raw.charCodeAt(p);
+		if (c === 32 || c === 9 || c === 10 || c === 13) p--;
+		else break;
+	}
+	const keyToken = `"${key}"`;
+	const start = p - keyToken.length + 1;
+	return start >= 0 && raw.startsWith(keyToken, start);
 }
 
 const STREAM_DELTA_KEYS = new Set(["content", "role"]);
@@ -596,16 +620,22 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						return;
 					}
 					const tc = tcArr[0]!;
-					if (!tc.function || !hasOnlyKeys(tc, TOOL_ITEM_KEYS) || !hasOnlyKeys(tc.function, TOOL_FN_KEYS)) {
+					if (
+						typeof tc.index !== "number" ||
+						!tc.function ||
+						!hasOnlyKeys(tc, TOOL_ITEM_KEYS) ||
+						!hasOnlyKeys(tc.function, TOOL_FN_KEYS)
+					) {
 						return;
 					}
 				}
 				const encoded = JSON.stringify(deltaText);
 				const idx = raw.indexOf(encoded);
-				if (idx === -1 || raw.indexOf(encoded, idx + 1) !== -1) return;
+				if (idx <= 0 || raw.indexOf(encoded, idx + 1) !== -1) return;
+				if (!isJsonFieldValueAt(raw, idx, kind === "text" ? "content" : "arguments")) return;
 				fastTemplateKind = kind;
-				fastPrefix = raw.slice(0, idx + 1);
-				fastSuffix = raw.slice(idx + encoded.length - 1);
+				fastPrefix = ownedSlice(raw, 0, idx + 1);
+				fastSuffix = ownedSlice(raw, idx + encoded.length - 1, raw.length);
 				fastToolState = toolState;
 			};
 
@@ -823,6 +853,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					client,
 					tryFastRawData,
 				);
+				lastRawData = undefined;
+				fastToolState = undefined;
+				fastPrefix = "";
+				fastSuffix = "";
+				fastTemplateKind = null;
 			} else {
 				for await (const chunk of iterateOpenAIStream(openaiStream, response, client)) {
 					if (onProviderStreamEvent) {
@@ -1304,10 +1339,11 @@ function addCacheControlToLastConversationMessage(
 		const message = messages[i];
 		if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
 			// On a copy: the message may be reused by the next request (request-cache.ts), where it is not the last.
-			const copy = {
-				...message,
-				...(Array.isArray(message.content) ? { content: message.content.map((part) => ({ ...part })) } : {}),
-			} as ChatCompletionMessageParam;
+			const copy = (
+				Array.isArray(message.content)
+					? { ...message, content: message.content.map((part) => ({ ...part })) }
+					: { ...message }
+			) as ChatCompletionMessageParam;
 			if (addCacheControlToMessage(copy, cacheControl)) {
 				messages[i] = copy;
 				return;

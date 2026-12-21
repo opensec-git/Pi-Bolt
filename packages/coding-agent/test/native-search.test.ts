@@ -387,6 +387,7 @@ describe.skipIf(!has("rg") || !has("fd"))("the same results as ripgrep and fd", 
 		// earendil-works/pi#10998
 		{ pattern: "needle", glob: "src/**/*.ts" },
 		{ pattern: "needle", path: "src", glob: "sub/*.ts" },
+		{ pattern: "needle", glob: "/*" },
 	])("grep %o", async (input) => {
 		const withRg = await createGrepTool(root, { native: false }).execute("t", input);
 		const inProcess = await createGrepTool(root, { native: true }).execute("t", input);

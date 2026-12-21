@@ -1,7 +1,18 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "fs";
 import { dirname, join } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { PIBOLT } from "../pi-bolt.ts";
@@ -326,9 +337,38 @@ export class FileSettingsStorage implements SettingsStorage {
 			}
 			if (next !== undefined) {
 				if (process.platform !== "win32") {
-					const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-					writeFileSync(tmpPath, next, "utf-8");
-					renameSync(tmpPath, path);
+					let targetPath = path;
+					let existingMode: number | undefined;
+					try {
+						const lst = lstatSync(path);
+						if (lst.isSymbolicLink()) {
+							targetPath = realpathSync(path);
+							existingMode = statSync(targetPath).mode & 0o777;
+						} else {
+							existingMode = lst.mode & 0o777;
+						}
+					} catch {
+						// File does not exist yet or dangling symlink; write to `path`.
+					}
+					const tmpPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+					try {
+						writeFileSync(tmpPath, next, "utf-8");
+						if (existingMode !== undefined) {
+							try {
+								chmodSync(tmpPath, existingMode);
+							} catch {
+								// Ignore chmod errors on filesystems that don't support POSIX modes.
+							}
+						}
+						renameSync(tmpPath, targetPath);
+					} catch (error) {
+						try {
+							unlinkSync(tmpPath);
+						} catch {
+							// Best-effort cleanup of temp file.
+						}
+						throw error;
+					}
 				} else {
 					writeFileSync(path, next, "utf-8");
 				}

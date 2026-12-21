@@ -1870,6 +1870,7 @@ function buildParams(
 	// by value in a `tool_addition` block, which also expresses same-name redefinitions.
 	// Anthropic rejects a tool list where every tool is deferred, so there must be an initial
 	// active tool to anchor the placeholder. Otherwise the current tool list is sent.
+	const allowToolCache = options?.immutableMessages === true && options?.onPayload === undefined;
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] =>
 		convertTools(
 			tools,
@@ -1877,6 +1878,7 @@ function buildParams(
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
+			allowToolCache,
 		);
 	const activeEffort = options?.effort ?? "high";
 	const messages = convertMessages(
@@ -2402,6 +2404,7 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 const convertedAnthropicToolsCache = new WeakMap<
 	Tool[],
 	{
+		length: number;
 		claudeCodeToolNames: boolean;
 		supportsEagerToolInputStreaming: boolean;
 		supportsStrictTools: boolean;
@@ -2417,20 +2420,24 @@ function convertTools(
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
+	allowCache = false,
 ): BetaTool[] {
 	if (!tools) return [];
 	const cacheControlType = cacheControl?.type;
 	const cacheControlTtl = cacheControl?.ttl;
-	const cached = convertedAnthropicToolsCache.get(tools);
-	if (
-		cached &&
-		cached.claudeCodeToolNames === claudeCodeToolNames &&
-		cached.supportsEagerToolInputStreaming === supportsEagerToolInputStreaming &&
-		cached.supportsStrictTools === supportsStrictTools &&
-		cached.cacheControlType === cacheControlType &&
-		cached.cacheControlTtl === cacheControlTtl
-	) {
-		return cached.result;
+	if (allowCache) {
+		const cached = convertedAnthropicToolsCache.get(tools);
+		if (
+			cached &&
+			cached.length === tools.length &&
+			cached.claudeCodeToolNames === claudeCodeToolNames &&
+			cached.supportsEagerToolInputStreaming === supportsEagerToolInputStreaming &&
+			cached.supportsStrictTools === supportsStrictTools &&
+			cached.cacheControlType === cacheControlType &&
+			cached.cacheControlTtl === cacheControlTtl
+		) {
+			return cached.result;
+		}
 	}
 
 	const result = tools.map((tool, index) => {
@@ -2483,14 +2490,17 @@ function convertTools(
 			...(cacheControl && index === tools.length - 1 ? { cache_control: cacheControl } : {}),
 		};
 	});
-	convertedAnthropicToolsCache.set(tools, {
-		claudeCodeToolNames,
-		supportsEagerToolInputStreaming,
-		supportsStrictTools,
-		cacheControlType,
-		cacheControlTtl,
-		result,
-	});
+	if (allowCache) {
+		convertedAnthropicToolsCache.set(tools, {
+			length: tools.length,
+			claudeCodeToolNames,
+			supportsEagerToolInputStreaming,
+			supportsStrictTools,
+			cacheControlType,
+			cacheControlTtl,
+			result,
+		});
+	}
 	return result;
 }
 

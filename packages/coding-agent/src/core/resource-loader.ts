@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import { COMMAND_NAME, CONFIG_DIR_NAME } from "../config.ts";
@@ -83,7 +83,16 @@ const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
 	"typebox",
 ]);
 
-const extensionPackageWarningCache = new Map<string, { mtimeMs: number; size: number; warning: string | null }>();
+const extensionPackageWarningCache = new Map<
+	string,
+	{ mtimeMs: number; ctimeMs: number; size: number; ino: number; warning: string | null }
+>();
+
+export function clearResourceCaches(): void {
+	extensionPackageWarningCache.clear();
+	contextDirCache.clear();
+	contextDirCacheChars = 0;
+}
 
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
@@ -104,7 +113,13 @@ function collectExtensionPackageWarnings(
 			continue;
 		}
 		const cached = extensionPackageWarningCache.get(packageJsonPath);
-		if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+		if (
+			cached &&
+			cached.mtimeMs === Number(stats.mtimeMs) &&
+			cached.ctimeMs === Number(stats.ctimeMs) &&
+			cached.size === Number(stats.size) &&
+			cached.ino === Number(stats.ino)
+		) {
 			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
 			continue;
 		}
@@ -123,7 +138,13 @@ function collectExtensionPackageWarnings(
 			}
 		}
 		if (extensionPackageWarningCache.size > 256) extensionPackageWarningCache.clear();
-		extensionPackageWarningCache.set(packageJsonPath, { mtimeMs: stats.mtimeMs, size: stats.size, warning });
+		extensionPackageWarningCache.set(packageJsonPath, {
+			mtimeMs: Number(stats.mtimeMs),
+			ctimeMs: Number(stats.ctimeMs),
+			size: Number(stats.size),
+			ino: Number(stats.ino),
+			warning,
+		});
 		if (warning !== null) warnings.push({ path: packageJsonPath, warning });
 	}
 	return warnings;
@@ -259,7 +280,17 @@ interface CachedContextDir {
 }
 
 const MAX_CONTEXT_DIR_CACHE = 64;
+const MAX_CONTEXT_DIR_CACHE_CHARS = 2 * 1024 * 1024;
+const CONTEXT_DIR_CACHE_SETTLE_MS = 1000;
 const contextDirCache = new Map<string, CachedContextDir>();
+let contextDirCacheChars = 0;
+
+function evictContextDirEntry(dir: string): void {
+	const existing = contextDirCache.get(dir);
+	if (!existing) return;
+	if (existing.file) contextDirCacheChars -= existing.file.content.length;
+	contextDirCache.delete(dir);
+}
 
 function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
 	let dirStats: ReturnType<typeof statSync> | undefined;
@@ -280,7 +311,11 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 		cached.dirCtimeMs === dirCtimeMs &&
 		cached.dirIno === dirIno
 	) {
-		if (cached.file === null) return null;
+		if (cached.file === null) {
+			contextDirCache.delete(dir);
+			contextDirCache.set(dir, cached);
+			return null;
+		}
 		try {
 			const fstats = statSync(cached.file.path, { throwIfNoEntry: false });
 			if (
@@ -290,6 +325,8 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 				Number(fstats.size) === cached.file.size &&
 				Number(fstats.ino) === cached.file.ino
 			) {
+				contextDirCache.delete(dir);
+				contextDirCache.set(dir, cached);
 				return { path: cached.file.path, content: cached.file.content };
 			}
 		} catch {
@@ -298,10 +335,15 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 	}
 
 	let found: CachedContextDir["file"] = null;
+	let hadReadError = false;
+	let hadSymlink = false;
 	for (const filename of CONTEXT_FILE_CANDIDATES) {
 		const filePath = join(dir, filename);
 		try {
-			const stats = statSync(filePath, { throwIfNoEntry: false });
+			const lstats = lstatSync(filePath, { throwIfNoEntry: false });
+			if (!lstats) continue;
+			if (lstats.isSymbolicLink()) hadSymlink = true;
+			const stats = lstats.isSymbolicLink() ? statSync(filePath, { throwIfNoEntry: false }) : lstats;
 			if (!stats?.isFile()) {
 				continue;
 			}
@@ -316,16 +358,33 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 			};
 			break;
 		} catch (error) {
+			hadReadError = true;
 			console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
 		}
 	}
-	if (contextDirCache.has(dir)) {
-		contextDirCache.delete(dir);
-	} else if (contextDirCache.size >= MAX_CONTEXT_DIR_CACHE) {
-		const oldest = contextDirCache.keys().next().value;
-		if (oldest !== undefined) contextDirCache.delete(oldest);
+	const now = Date.now();
+	const canCache =
+		!hadReadError &&
+		!hadSymlink &&
+		now - dirMtimeMs >= CONTEXT_DIR_CACHE_SETTLE_MS &&
+		(found === null ||
+			(now - found.mtimeMs >= CONTEXT_DIR_CACHE_SETTLE_MS && found.content.length <= MAX_CONTEXT_DIR_CACHE_CHARS));
+	if (canCache) {
+		evictContextDirEntry(dir);
+		const addChars = found ? found.content.length : 0;
+		while (
+			contextDirCache.size >= MAX_CONTEXT_DIR_CACHE ||
+			(contextDirCache.size > 0 && contextDirCacheChars + addChars > MAX_CONTEXT_DIR_CACHE_CHARS)
+		) {
+			const oldest = contextDirCache.keys().next().value;
+			if (oldest === undefined) break;
+			evictContextDirEntry(oldest);
+		}
+		contextDirCache.set(dir, { dirMtimeMs, dirCtimeMs, dirIno, file: found });
+		contextDirCacheChars += addChars;
+	} else {
+		evictContextDirEntry(dir);
 	}
-	contextDirCache.set(dir, { dirMtimeMs, dirCtimeMs, dirIno, file: found });
 	return found ? { path: found.path, content: found.content } : null;
 }
 
@@ -689,6 +748,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		if (this.loaded) {
 			clearExtensionCache();
+			clearResourceCaches();
 		}
 
 		let preTrustExtensions: LoadExtensionsResult | undefined;

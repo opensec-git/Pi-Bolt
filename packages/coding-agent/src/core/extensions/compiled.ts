@@ -152,7 +152,15 @@ export function extensionFingerprint(
 }
 
 /** Verified stat snapshot per compiled extension so repeat subagent spawns skip node:crypto SHA-256 hashing. */
-const verifiedFileStats = new WeakMap<CompiledExtension, { sizes: number[]; mtimes: number[] }>();
+let verifiedFileStats = new WeakMap<
+	CompiledExtension,
+	{ sizes: number[]; mtimes: number[]; ctimes: number[]; inos: number[] }
+>();
+
+/** Clear the stat verification fast-path cache (called on `/reload` / `clearExtensionCache()`). */
+export function clearCompiledExtensionStatCache(): void {
+	verifiedFileStats = new WeakMap();
+}
 
 function matchesVerifiedFileStats(extension: CompiledExtension): boolean {
 	const files = extension.files;
@@ -162,7 +170,12 @@ function matchesVerifiedFileStats(extension: CompiledExtension): boolean {
 	try {
 		for (let i = 0; i < files.length; i++) {
 			const stats = statSync(files[i]!);
-			if (stats.size !== expected.sizes[i] || Math.trunc(stats.mtimeMs) !== expected.mtimes[i]) {
+			if (
+				stats.size !== expected.sizes[i] ||
+				Number(stats.mtimeMs) !== expected.mtimes[i] ||
+				Number(stats.ctimeMs) !== expected.ctimes[i] ||
+				Number(stats.ino) !== expected.inos[i]
+			) {
 				verifiedFileStats.delete(extension);
 				return false;
 			}
@@ -180,12 +193,16 @@ function recordVerifiedFileStats(extension: CompiledExtension): void {
 	try {
 		const sizes = new Array<number>(files.length);
 		const mtimes = new Array<number>(files.length);
+		const ctimes = new Array<number>(files.length);
+		const inos = new Array<number>(files.length);
 		for (let i = 0; i < files.length; i++) {
 			const stats = statSync(files[i]!);
 			sizes[i] = stats.size;
-			mtimes[i] = Math.trunc(stats.mtimeMs);
+			mtimes[i] = Number(stats.mtimeMs);
+			ctimes[i] = Number(stats.ctimeMs);
+			inos[i] = Number(stats.ino);
 		}
-		verifiedFileStats.set(extension, { sizes, mtimes });
+		verifiedFileStats.set(extension, { sizes, mtimes, ctimes, inos });
 	} catch {
 		// Leave uncached on transient stat errors.
 	}

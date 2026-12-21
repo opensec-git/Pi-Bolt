@@ -612,7 +612,14 @@ export class ToolCallArgumentsStream {
 		const previous = this.text;
 		if (text.startsWith(previous)) {
 			const delta = text.slice(previous.length);
-			if (delta) this.#queue(delta);
+			if (delta) {
+				if (this.#throttledStream) {
+					this.#pending += delta;
+					this.#pieceCount++;
+				} else {
+					this.#queue(delta);
+				}
+			}
 			return delta;
 		}
 		// If a consumer retained a preview, preserve identity even across two malformed, non-object roots.
@@ -624,7 +631,14 @@ export class ToolCallArgumentsStream {
 		this.#pending = "";
 		this.#earlierRuns = undefined;
 		this.#pieceCount = 0;
-		this.#queue(text);
+		if (this.#throttledStream) {
+			if (text) {
+				this.#pending = text;
+				this.#pieceCount = 1;
+			}
+		} else {
+			this.#queue(text);
+		}
 		return undefined;
 	}
 
@@ -652,7 +666,8 @@ export class ToolCallArgumentsStream {
 
 	#partial(): ToolCall["arguments"] {
 		if (!this.#pieceCount) return this.#arguments;
-		if (this.#throttledStream && !this.#earlierRuns) {
+		if (this.#throttledStream) {
+			this.#earlierRuns = undefined;
 			this.#parsedText += this.#pending;
 			const batch = this.#pending;
 			this.#pending = "";
