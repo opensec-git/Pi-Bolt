@@ -236,6 +236,16 @@ export function parseSkillBlock(text: string): ParsedSkillBlock | null {
 	return null;
 }
 
+const builtinToolSourceInfoCache = new Map<string, SourceInfo>();
+function getBuiltinToolSourceInfo(name: string): SourceInfo {
+	let info = builtinToolSourceInfoCache.get(name);
+	if (info === undefined) {
+		info = createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" });
+		builtinToolSourceInfoCache.set(name, info);
+	}
+	return info;
+}
+
 /**
  * Built-in tools whose calls may start before the model's message ends: they only read. grep and find only when they
  * search in-process; otherwise they may first download ripgrep or fd, which would stay if the early run is dropped.
@@ -4316,68 +4326,61 @@ export class AgentSession {
 	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
 		// Tools that were already activated on registration. A tool whose exposure changes to
 		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
-		const previousActivatedOnRegistration = new Set(
-			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
-		);
+		const previousActivatedOnRegistration = new Set<string>();
+		const previousDeclarable = new Set<string>();
+		if (this._toolRegistry.size > 0) {
+			for (const name of this._toolRegistry.keys()) {
+				if (this._isActivatedOnRegistration(name)) previousActivatedOnRegistration.add(name);
+				if (this._isDeclarable(name)) previousDeclarable.add(name);
+			}
+		}
 		const previousActiveToolNames = this.getActiveToolNames();
-		const previousDeclarable = new Set([...this._toolRegistry.keys()].filter((name) => this._isDeclarable(name)));
 		const allowedTools = this._allowedTools;
 
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();
-		const allCustomTools = [
-			...registeredTools,
-			...this._customTools.map((definition) => ({
-				definition,
-				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
-			})),
-		].filter((tool) => this._isAllowedTool(tool.definition.name));
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
-			Array.from(this._baseToolDefinitions.entries())
-				.filter(([name]) => this._isAllowedTool(name))
-				.map(([name, definition]) => [
-					name,
-					{
-						definition,
-						sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
-					},
-				]),
-		);
-		for (const tool of allCustomTools) {
+		const allCustomTools: Array<{ definition: ToolDefinition; sourceInfo: SourceInfo }> = [];
+		for (let i = 0; i < registeredTools.length; i++) {
+			const tool = registeredTools[i]!;
+			if (this._isAllowedTool(tool.definition.name)) allCustomTools.push(tool);
+		}
+		for (let i = 0; i < this._customTools.length; i++) {
+			const definition = this._customTools[i]!;
+			if (this._isAllowedTool(definition.name)) {
+				allCustomTools.push({
+					definition,
+					sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
+				});
+			}
+		}
+		const definitionRegistry = new Map<string, ToolDefinitionEntry>();
+		const allowedBuiltIns: Array<{ definition: ToolDefinition; sourceInfo: SourceInfo }> = [];
+		for (const [name, definition] of this._baseToolDefinitions) {
+			if (!this._isAllowedTool(name)) continue;
+			const sourceInfo = getBuiltinToolSourceInfo(name);
+			definitionRegistry.set(name, { definition, sourceInfo });
+			allowedBuiltIns.push({ definition, sourceInfo });
+		}
+		for (let i = 0; i < allCustomTools.length; i++) {
+			const tool = allCustomTools[i]!;
 			definitionRegistry.set(tool.definition.name, {
 				definition: tool.definition,
 				sourceInfo: tool.sourceInfo,
 			});
 		}
 		this._toolDefinitions = definitionRegistry;
-		this._toolPromptSnippets = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
-					return snippet ? ([definition.name, snippet] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string] => entry !== undefined),
-		);
-		this._toolPromptGuidelines = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
-					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
-		);
+		const snippets = new Map<string, string>();
+		const guidelinesMap = new Map<string, string[]>();
+		for (const { definition } of definitionRegistry.values()) {
+			const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+			if (snippet) snippets.set(definition.name, snippet);
+			const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+			if (guidelines.length > 0) guidelinesMap.set(definition.name, guidelines);
+		}
+		this._toolPromptSnippets = snippets;
+		this._toolPromptGuidelines = guidelinesMap;
 		const runner = this._extensionRunner;
-		const wrappedExtensionTools = wrapRegisteredTools(allCustomTools, runner);
-		const wrappedBuiltInTools = wrapRegisteredTools(
-			Array.from(this._baseToolDefinitions.values())
-				.filter((definition) => this._isAllowedTool(definition.name))
-				.map((definition) => ({
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${definition.name}`, {
-						source: "builtin",
-					}),
-				})),
-			runner,
-		);
+		const wrappedExtensionTools = allCustomTools.length > 0 ? wrapRegisteredTools(allCustomTools, runner) : [];
+		const wrappedBuiltInTools = wrapRegisteredTools(allowedBuiltIns, runner);
 
 		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
 		for (const tool of wrappedExtensionTools as AgentTool[]) {

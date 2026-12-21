@@ -454,14 +454,11 @@ static size_t max_pool_threads(void) {
     return val;
 }
 
+#ifndef __APPLE__
 static inline size_t max_file_io_threads(void) {
-    size_t t = max_pool_threads();
-#ifdef __APPLE__
-    // XNU open/close/VFS locks contend heavily past 3 threads (especially across E-cores).
-    if (t > 3) t = 3;
-#endif
-    return t;
+    return max_pool_threads();
 }
+#endif
 
 static inline size_t max_dir_threads(void) {
     size_t t = max_pool_threads();
@@ -474,7 +471,7 @@ static inline size_t max_dir_threads(void) {
 static inline size_t max_stamp_threads(size_t num_folders) {
     size_t t = max_pool_threads();
 #ifdef __APPLE__
-    size_t cap = num_folders < 512 ? 1 : 2;
+    size_t cap = num_folders < 256 ? 1 : (num_folders < 1024 ? 2 : 4);
     if (t > cap) t = cap;
 #else
     (void)num_folders;
@@ -1403,10 +1400,11 @@ typedef enum {
 // slower than stat(). Hash lookup runs before any syscall so cold misses and uncached files pay zero extra stat(),
 // and once a shard hits its byte budget it stops admitting rather than LRU-thrashing on large repo/node_modules scans.
 #define FCACHE_SHARDS 16
-#define FCACHE_BUCKETS 512
+#define FCACHE_BUCKETS 2048
 #define FCACHE_SEEN_SLOTS 4096
 #define FCACHE_MAX_FILE_BYTES (256 * 1024)
-#define FCACHE_SHARD_MAX_BYTES (10 * 1024 * 1024)
+#define FCACHE_SHARD_MAX_BYTES (14 * 1024 * 1024)
+#define FCACHE_SHARD_META_MAX_BYTES (2 * 1024 * 1024)
 #define FCACHE_FLAG_HAS_NUL 1u
 #define FCACHE_FLAG_UTF16 2u
 
@@ -1432,6 +1430,7 @@ typedef struct {
     pthread_mutex_t mu;
     FCacheEntry *buckets[FCACHE_BUCKETS];
     size_t bytes;
+    size_t meta_bytes;
     uint32_t count;
     uint64_t seen[FCACHE_SEEN_SLOTS];
 } FCacheShard;
@@ -1479,8 +1478,13 @@ static void fcache_unlink_entry(FCacheShard *s, FCacheEntry *e) {
         pp = &(*pp)->bucket_next;
     }
     size_t eb = fcache_entry_bytes(e);
-    size_t cur_bytes = __atomic_load_n(&s->bytes, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->bytes, cur_bytes >= eb ? cur_bytes - eb : 0, __ATOMIC_RELAXED);
+    if (e->flags != 0) {
+        size_t cur_meta = __atomic_load_n(&s->meta_bytes, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->meta_bytes, cur_meta >= eb ? cur_meta - eb : 0, __ATOMIC_RELAXED);
+    } else {
+        size_t cur_bytes = __atomic_load_n(&s->bytes, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->bytes, cur_bytes >= eb ? cur_bytes - eb : 0, __ATOMIC_RELAXED);
+    }
     uint32_t cur_count = __atomic_load_n(&s->count, __ATOMIC_RELAXED);
     if (cur_count > 0) __atomic_store_n(&s->count, cur_count - 1u, __ATOMIC_RELAXED);
     e->evicted = true;
@@ -1513,8 +1517,11 @@ static bool fcache_try_admit(
 ) {
     FCacheShard *s = &g_fcache[h & (FCACHE_SHARDS - 1)];
     size_t path_len = strlen(path);
-    size_t est_bytes = sizeof(FCacheEntry) + (flags == 0 ? len : 0) + path_len + 1;
-    if (__atomic_load_n(&s->bytes, __ATOMIC_RELAXED) + est_bytes > FCACHE_SHARD_MAX_BYTES) {
+    bool is_meta = (flags != 0);
+    size_t est_bytes = sizeof(FCacheEntry) + (is_meta ? 0 : len) + path_len + 1;
+    size_t max_budget = is_meta ? FCACHE_SHARD_META_MAX_BYTES : FCACHE_SHARD_MAX_BYTES;
+    size_t *budget_ptr = is_meta ? &s->meta_bytes : &s->bytes;
+    if (__atomic_load_n(budget_ptr, __ATOMIC_RELAXED) + est_bytes > max_budget) {
         return false;
     }
 
@@ -1525,7 +1532,7 @@ static bool fcache_try_admit(
         pthread_mutex_unlock(&s->mu);
         return false;
     }
-    if (__atomic_load_n(&s->bytes, __ATOMIC_RELAXED) + est_bytes > FCACHE_SHARD_MAX_BYTES) {
+    if (__atomic_load_n(budget_ptr, __ATOMIC_RELAXED) + est_bytes > max_budget) {
         pthread_mutex_unlock(&s->mu);
         return false;
     }
@@ -1546,7 +1553,7 @@ static bool fcache_try_admit(
         return false;
     }
     memcpy(e->path, path, path_len + 1);
-    if (len > 0 && flags == 0) {
+    if (len > 0 && !is_meta) {
         e->data = (uint8_t *)malloc(len);
         if (!e->data) {
             free(e->path);
@@ -1568,8 +1575,8 @@ static bool fcache_try_admit(
     e->refs = 1u; // Table reference.
 
     pthread_mutex_lock(&s->mu);
-    size_t cur_bytes = __atomic_load_n(&s->bytes, __ATOMIC_RELAXED);
-    if (cur_bytes + est_bytes > FCACHE_SHARD_MAX_BYTES) {
+    size_t cur_bytes = __atomic_load_n(budget_ptr, __ATOMIC_RELAXED);
+    if (cur_bytes + est_bytes > max_budget) {
         pthread_mutex_unlock(&s->mu);
         fcache_entry_free(e);
         return false;
@@ -1583,10 +1590,26 @@ static bool fcache_try_admit(
     }
     e->bucket_next = s->buckets[b];
     s->buckets[b] = e;
-    __atomic_store_n(&s->bytes, cur_bytes + est_bytes, __ATOMIC_RELAXED);
+    __atomic_store_n(budget_ptr, cur_bytes + est_bytes, __ATOMIC_RELAXED);
     __atomic_store_n(&s->count, __atomic_load_n(&s->count, __ATOMIC_RELAXED) + 1u, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&s->mu);
     return true;
+}
+
+static size_t fcache_total_entries(void) {
+    size_t total = 0;
+    for (size_t i = 0; i < FCACHE_SHARDS; i++) {
+        total += (size_t)__atomic_load_n(&g_fcache[i].count, __ATOMIC_RELAXED);
+    }
+    return total;
+}
+
+static inline size_t max_scan_threads(void) {
+    size_t t = max_pool_threads();
+    // Cold XNU open()/close() contends past 3 threads; warm fcache hits do stat() + NEON SIMD and scale cleanly to 4 P-cores.
+    size_t cap = fcache_total_entries() >= 256 ? 4 : 3;
+    if (t > cap) t = cap;
+    return t;
 }
 
 static void fcache_clear_all(void) {
@@ -1808,6 +1831,7 @@ static ReadScanStatus read_file_for_scan(
 typedef struct FCacheEntry FCacheEntry;
 static inline void fcache_release(FCacheEntry *e) { (void)e; }
 static inline void fcache_clear_all(void) {}
+static inline size_t max_scan_threads(void) { return max_file_io_threads(); }
 
 static ReadScanStatus read_file_for_scan(
     const char *path,
@@ -2062,7 +2086,7 @@ static napi_value filter_files(napi_env env, napi_callback_info info) {
     }
 
     if (ok) {
-        size_t max_t = max_file_io_threads();
+        size_t max_t = max_scan_threads();
         size_t nthreads = num_files < 64 ? 1 : (num_files / 64);
         if (nthreads < 1) nthreads = 1;
         if (nthreads > max_t) nthreads = max_t;
@@ -2627,7 +2651,7 @@ static void async_filter_free(napi_env env, AsyncFilterWork *w) {
 static void async_filter_execute(napi_env env, void *data) {
     (void)env;
     AsyncFilterWork *w = (AsyncFilterWork *)data;
-    size_t max_t = max_file_io_threads();
+    size_t max_t = max_scan_threads();
     size_t nthreads = w->paths.count < 64 ? 1 : (w->paths.count / 64);
     if (nthreads < 1) nthreads = 1;
     if (nthreads > max_t) nthreads = max_t;
@@ -2949,7 +2973,7 @@ static void async_multi_filter_free(napi_env env, AsyncMultiFilterWork *w) {
 static void async_multi_filter_execute(napi_env env, void *data) {
     (void)env;
     AsyncMultiFilterWork *w = (AsyncMultiFilterWork *)data;
-    size_t max_t = max_file_io_threads();
+    size_t max_t = max_scan_threads();
     size_t nthreads = w->paths.count < 64 ? 1 : (w->paths.count / 64);
     if (nthreads < 1) nthreads = 1;
     if (nthreads > max_t) nthreads = max_t;
@@ -4006,7 +4030,7 @@ static napi_value grep_files(napi_env env, napi_callback_info info) {
         return null_val;
     }
 
-    size_t max_t = max_file_io_threads();
+    size_t max_t = max_scan_threads();
     size_t nthreads = num_files < 64 ? 1 : (num_files / 64);
     if (nthreads < 1) nthreads = 1;
     if (nthreads > max_t) nthreads = max_t;
@@ -4075,7 +4099,7 @@ static void async_grep_execute(napi_env env, void *data) {
     (void)env;
     AsyncGrepWork *w = (AsyncGrepWork *)data;
     if (w->paths.count == 0 || w->limit == 0) return;
-    size_t max_t = max_file_io_threads();
+    size_t max_t = max_scan_threads();
     size_t nthreads = w->paths.count < 64 ? 1 : (w->paths.count / 64);
     if (nthreads < 1) nthreads = 1;
     if (nthreads > max_t) nthreads = max_t;

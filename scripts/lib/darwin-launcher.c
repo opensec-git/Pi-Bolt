@@ -18,35 +18,92 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 extern char** environ;
 
+static int isHeadlessInvocation(int argc, char** argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--"))
+            break;
+        if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--print"))
+            return 1;
+        if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
+            const char* m = argv[i + 1];
+            if (!strcmp(m, "rpc") || !strcmp(m, "json") || !strcmp(m, "text") || !strcmp(m, "acp") || !strcmp(m, "mcp"))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 // A start with pi-bin not in memory (after a restart, an update, or when memory was short) reads some 50 MB of it, page by
-// page as each is first touched: 180 ms rather than 30. pi-bin.hot, beside it (scripts/lib/darwin_hot_pages.py, at build
-// time), lists the parts of pi-bin that a start reads; asking for them all at once, before pi-bin starts, has the disk read
-// them while dyld and the engine start: 65 ms. Pages already in memory cost nothing. Only advice: a list that is missing,
-// malformed or for another pi-bin (its first line is pi-bin's size) changes nothing.
+// page as each is first touched: 180 ms rather than 30. pi-bin.hot / pi-bin.headless.hot, beside it (scripts/lib/darwin_hot_pages.py,
+// at build time), list the parts of pi-bin that a start reads; asking for them all at once, before pi-bin starts, has the disk
+// read them while dyld and the engine start: 65 ms. When the sampled pages of a run are already resident (mincore), skip
+// F_RDADVISE to avoid kernel advisory overhead on warm starts. Only advice: a list that is missing, malformed or for another
+// pi-bin (its first line is pi-bin's size) changes nothing.
 //     pi-bin.hot:  <size of pi-bin>\n  then  <offset> <length>\n  for each run of pages, at most 4096 of them
-static void readAhead(const char* target, const char* directory)
+static void readAhead(const char* target, const char* directory, int headless)
 {
     char path[PATH_MAX];
-    if (snprintf(path, sizeof(path), "%s/pi-bin.hot", directory) >= (int)sizeof(path))
-        return;
-    FILE* list = fopen(path, "re");
+    FILE* list = NULL;
+    if (headless && snprintf(path, sizeof(path), "%s/pi-bin.headless.hot", directory) < (int)sizeof(path))
+        list = fopen(path, "re");
+    if (!list) {
+        if (snprintf(path, sizeof(path), "%s/pi-bin.hot", directory) >= (int)sizeof(path))
+            return;
+        list = fopen(path, "re");
+    }
     if (!list)
         return;
     int binary = open(target, O_RDONLY | O_CLOEXEC);
     struct stat info;
     long long size, offset, length;
-    if (binary >= 0 && !fstat(binary, &info) && fscanf(list, "%lld", &size) == 1 && size == (long long)info.st_size) {
-        for (int runs = 0; runs < 4096 && fscanf(list, "%lld %lld", &offset, &length) == 2; runs++) {
+    if (binary >= 0 && !fstat(binary, &info) && fscanf(list, "%lld", &size) == 1 && size == (long long)info.st_size && size > 0) {
+        long long offsets[4096];
+        long long counts[4096];
+        int nruns = 0;
+        while (nruns < 4096 && fscanf(list, "%lld %lld", &offset, &length) == 2) {
             if (offset < 0 || length <= 0 || offset >= size)
                 break;
-            long long count = length < size - offset ? length : size - offset;
-            struct radvisory advice = { (off_t)offset, (int)(count < (1 << 30) ? count : 1 << 30) };
-            fcntl(binary, F_RDADVISE, &advice);
+            offsets[nruns] = offset;
+            counts[nruns] = length < size - offset ? length : size - offset;
+            nruns++;
+        }
+        if (nruns > 0) {
+            long long pageSize = getpagesize();
+            if (pageSize <= 0)
+                pageSize = 16384;
+            int warm = 0;
+            // Fast 3-page residency probe (first, middle, last run) via a single 1-page mmap per probe avoids
+            // mapping the entire 175 MB binary and skips all F_RDADVISE syscalls on warm starts.
+            int probes[3] = { 0, nruns >> 1, nruns - 1 };
+            warm = 1;
+            for (int p = 0; p < 3; p++) {
+                long long off = offsets[probes[p]] & ~(pageSize - 1);
+                void* page = mmap(NULL, (size_t)pageSize, PROT_READ, MAP_SHARED, binary, (off_t)off);
+                if (page == MAP_FAILED) {
+                    warm = 0;
+                    break;
+                }
+                char vec = 0;
+                int res = mincore(page, (size_t)pageSize, &vec) == 0 && (vec & 1);
+                munmap(page, (size_t)pageSize);
+                if (!res) {
+                    warm = 0;
+                    break;
+                }
+            }
+            if (!warm) {
+                for (int r = 0; r < nruns; r++) {
+                    struct radvisory advice = { (off_t)offsets[r], (int)(counts[r] < (1 << 30) ? counts[r] : 1 << 30) };
+                    fcntl(binary, F_RDADVISE, &advice);
+                }
+            }
         }
     }
     if (binary >= 0)
@@ -85,7 +142,7 @@ int main(int argc, char** argv)
         (((!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) && (!strcmp(argv[2], "--no-extensions") || !strcmp(argv[2], "-ne"))) ||
          ((!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) && (!strcmp(argv[1], "--no-extensions") || !strcmp(argv[1], "-ne"))));
     if (!isVersion && !isHelp && !isHelpNoExt)
-        readAhead(target, directory);
+        readAhead(target, directory, isHeadlessInvocation(argc, argv));
     char proxy[PATH_MAX];
     int helper = -1;
     // Only skip the spawn helper when pi-bin will exit without loading extensions or spawning tools.

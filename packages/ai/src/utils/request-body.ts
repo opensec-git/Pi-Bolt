@@ -153,6 +153,7 @@ interface CoalescedChunk {
 interface PendingChunkItem {
 	text: string;
 	byteLength: number;
+	deferred?: boolean;
 	replaceSent?: (nextBytes: EncodedItem) => void;
 	toolContentKey?: string;
 	toolContentBlobs?: Bytes[];
@@ -296,6 +297,23 @@ function conversationFor(key: string): Conversation {
 	return state;
 }
 
+function materializePendingBlobs(state: Conversation, from = 0): void {
+	const pending = state.pending;
+	for (let j = from; j < pending.length; j++) {
+		const entry = pending[j]!;
+		if (!entry.deferred) continue;
+		const blob = utf8(entry.text);
+		const itemIndex = state.pendingStartItem + j;
+		state.bytes[itemIndex] = blob;
+		const partIndex = state.ends[itemIndex - 1];
+		if (partIndex !== undefined && state.ends[itemIndex] === partIndex + 1) {
+			state.parts[partIndex] = blob;
+		}
+		entry.replaceSent?.(blob);
+		entry.deferred = false;
+	}
+}
+
 function flushPendingChunk(state: Conversation): void {
 	const pending = state.pending;
 	if (pending.length === 0) return;
@@ -432,13 +450,15 @@ function encodeToolText(content: string, state: Conversation): { blobs: Bytes[];
 interface EncodeItemResult {
 	encoded: EncodedBytesItem;
 	rawText?: string;
+	byteLength?: number;
+	deferred?: boolean;
 	toolContentKey?: string;
 	toolContentBlobs?: Bytes[];
 	toolContentByteLength?: number;
 }
 
 // Most OpenAI-compatible read results have this exact wire shape. Other shapes use the general serializer.
-function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
+function encodeItem(item: unknown, state: Conversation, deferBlob: boolean): EncodeItemResult {
 	if (item && typeof item === "object" && Object.hasOwn(item, "tool_call_id") && isPlainRecord(item)) {
 		const keys = Object.keys(item);
 		if (keys.length === 3 && keys[0] === "role" && keys[1] === "content" && keys[2] === "tool_call_id") {
@@ -457,6 +477,16 @@ function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
 				const cachedBytes = texts.get(content);
 				if (cachedBytes !== undefined) {
 					return { encoded: [TOOL_PREFIX, ...cachedBytes, utf8(`,"tool_call_id":${JSON.stringify(id)}}`)] };
+				}
+				if (deferBlob && content.length <= 16 * 1024 && typeof Buffer !== "undefined") {
+					const jsonText = JSON.stringify(content);
+					const suffixText = `,"tool_call_id":${JSON.stringify(id)}}`;
+					const rawText = `,{"role":"tool","content":${jsonText}${suffixText}`;
+					const byteLength = Buffer.byteLength(rawText, "utf8");
+					if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
+						return { encoded: EMPTY, rawText, byteLength, deferred: true };
+					}
+					return { encoded: utf8(rawText), rawText, byteLength };
 				}
 				const toolResult = encodeToolText(content, state);
 				const bytes = toolResult.blobs;
@@ -479,6 +509,13 @@ function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
 		}
 	}
 	const rawText = `,${JSON.stringify(item) ?? "null"}`;
+	if (deferBlob && rawText.length < COALESCE_MAX_ITEM_BYTES && typeof Buffer !== "undefined") {
+		const byteLength = Buffer.byteLength(rawText, "utf8");
+		if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
+			return { encoded: EMPTY, rawText, byteLength, deferred: true };
+		}
+		return { encoded: utf8(rawText), rawText, byteLength };
+	}
 	return { encoded: utf8(rawText), rawText };
 }
 
@@ -622,6 +659,8 @@ function jsonBodyPartsInternal(
 			const cachedBytes = cached ? asEncodedBytes(cached) : undefined;
 			let encoded: EncodedBytesItem;
 			let rawText: string | undefined;
+			let rawByteLength: number | undefined;
+			let deferredBlob = false;
 			let toolContentKey: string | undefined;
 			let toolContentBlobs: Bytes[] | undefined;
 			let toolContentByteLength: number | undefined;
@@ -638,11 +677,14 @@ function jsonBodyPartsInternal(
 				kept = previous;
 			} else {
 				// An item that serializes to nothing (undefined, a function) is null in an array.
-				// Keep the comma with the item. A long request then sends one native Blob part per
-				// message, including when a previously encoded item moves to a different position.
-				const result = encodeItem(item, state);
+				// Keep the comma with the item. When the item will enter the pending coalescing buffer and
+				// more items follow, defer individual Blob creation so flushPendingChunk UTF-8 encodes once.
+				const deferBlob = i >= 1 && i === state.pendingStartItem + state.pending.length && items.length - i >= 2;
+				const result = encodeItem(item, state, deferBlob);
 				encoded = result.encoded;
 				rawText = result.rawText;
+				rawByteLength = result.byteLength;
+				deferredBlob = result.deferred === true;
 				toolContentKey = result.toolContentKey;
 				toolContentBlobs = result.toolContentBlobs;
 				toolContentByteLength = result.toolContentByteLength;
@@ -650,7 +692,7 @@ function jsonBodyPartsInternal(
 				// A separate structural snapshot would be discarded immediately.
 				kept = cached === null ? TRUSTED : snapshot(item);
 			}
-			const sameBytes = i < previousLength && encoded === bytes[i];
+			const sameBytes = i < previousLength && !deferredBlob && encoded === bytes[i];
 			if (i >= 1 && i < previousLength && !sameBytes) {
 				if (i < firstChangedFrom1) firstChangedFrom1 = i;
 				// Pop any previously coalesced chunk that covers this changed item before new chunks are flushed.
@@ -690,11 +732,12 @@ function jsonBodyPartsInternal(
 				}
 				if (i === state.pendingStartItem + state.pending.length) {
 					if (rawText !== undefined) {
-						const byteLength = encodedByteLength(encoded);
+						const byteLength = rawByteLength ?? encodedByteLength(encoded);
 						if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
 							state.pending.push({
 								text: rawText,
 								byteLength,
+								deferred: deferredBlob,
 								replaceSent,
 								toolContentKey,
 								toolContentBlobs,
@@ -707,6 +750,7 @@ function jsonBodyPartsInternal(
 						} else {
 							if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 							else {
+								materializePendingBlobs(state);
 								state.pending = [];
 								state.pendingByteLength = 0;
 							}
@@ -715,6 +759,7 @@ function jsonBodyPartsInternal(
 					} else {
 						if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 						else {
+							materializePendingBlobs(state);
 							state.pending = [];
 							state.pendingByteLength = 0;
 						}
@@ -723,16 +768,18 @@ function jsonBodyPartsInternal(
 				} else if (i > state.pendingStartItem + state.pending.length) {
 					if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 					else {
+						materializePendingBlobs(state);
 						state.pending = [];
 						state.pendingByteLength = 0;
 					}
 					if (rawText !== undefined) {
-						const byteLength = encodedByteLength(encoded);
+						const byteLength = rawByteLength ?? encodedByteLength(encoded);
 						if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
 							state.pendingStartItem = i;
 							state.pending.push({
 								text: rawText,
 								byteLength,
+								deferred: deferredBlob,
 								replaceSent,
 								toolContentKey,
 								toolContentBlobs,
@@ -747,6 +794,9 @@ function jsonBodyPartsInternal(
 					}
 				}
 			}
+		}
+		if (state.pending.length > 0) {
+			materializePendingBlobs(state);
 		}
 		while (chunks.length > 0 && chunks[chunks.length - 1]!.endItem > items.length) {
 			chunks.pop();

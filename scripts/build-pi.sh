@@ -284,7 +284,7 @@ executable="$OUT/pi"; [ -f "$OUT/pi-bin" ] && executable="$OUT/pi-bin"
 # macOS: the parts of pi-bin a start reads, for the launcher to ask for at once when pi-bin is not in memory (a start after a
 # restart or an update: 65 ms rather than 180). Only advice: without it Pi starts as before.
 if [ "$PIBOLT_OS" = darwin ]; then
-	python3 "$PIBOLT_ROOT/scripts/lib/darwin_hot_pages.py" "$OUT" || { rm -f "$OUT/pi-bin.hot"; log "no pi-bin.hot (see above)"; }
+	python3 "$PIBOLT_ROOT/scripts/lib/darwin_hot_pages.py" "$OUT" || { rm -f "$OUT/pi-bin.hot" "$OUT/pi-bin.headless.hot"; log "no pi-bin.hot (see above)"; }
 fi
 # Keep pi usable as a standalone executable. The npm launcher uses the optional
 # companion to overlap Linux executable reads with startup on a cold page cache.

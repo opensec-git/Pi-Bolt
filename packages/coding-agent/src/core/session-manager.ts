@@ -26,6 +26,7 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	readFileSync,
 	readSync,
 	type Stats,
 	statSync,
@@ -804,6 +805,7 @@ export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultA
 }
 
 const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
+const SESSION_BULK_READ_MAX_BYTES = 64 * 1024 * 1024;
 const SESSION_HEADER_READ_BUFFER_SIZE = 4096;
 /** Bound synchronous header discovery while allowing large cwd and custom metadata fields. */
 const MAX_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
@@ -863,35 +865,51 @@ function visitSessionEntries(filePath: string, visit: (entry: FileEntry, line: s
 	let finalLine = "";
 	const fd = openSync(resolvedFilePath, "r");
 	try {
-		const decoder = new StringDecoder("utf8");
 		const fileSize = fstatSync(fd).size;
-		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
-		const buffer = Buffer.allocUnsafe(bufferSize);
-		// A stored image can span dozens of reads. Scan each chunk once and assemble the line only at its end.
-		const fragments: string[] = [];
-		while (true) {
-			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
-			if (bytesRead === 0) break;
-			const chunk = decoder.write(buffer.subarray(0, bytesRead));
+		if (fileSize <= SESSION_BULK_READ_MAX_BYTES) {
+			// Single-read fast path avoids StringDecoder chunking, Buffer.subarray, and line-fragment assembly.
+			const content = readFileSync(fd, "utf8");
 			let start = 0;
-			let newline = chunk.indexOf("\n");
+			let newline = content.indexOf("\n");
 			while (newline !== -1) {
-				let line = chunk.slice(start, newline);
-				if (fragments.length > 0) {
-					fragments.push(line);
-					line = fragments.join("");
-					fragments.length = 0;
-				}
-				consume(line);
+				consume(content.slice(start, newline));
 				start = newline + 1;
-				newline = chunk.indexOf("\n", start);
+				newline = content.indexOf("\n", start);
 			}
-			if (start < chunk.length) fragments.push(chunk.slice(start));
-		}
+			if (start < content.length) {
+				finalLine = content.slice(start);
+				consume(finalLine);
+			}
+		} else {
+			const decoder = new StringDecoder("utf8");
+			const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
+			const buffer = Buffer.allocUnsafe(bufferSize);
+			// A stored image can span dozens of reads. Scan each chunk once and assemble the line only at its end.
+			const fragments: string[] = [];
+			while (true) {
+				const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+				if (bytesRead === 0) break;
+				const chunk = decoder.write(buffer.subarray(0, bytesRead));
+				let start = 0;
+				let newline = chunk.indexOf("\n");
+				while (newline !== -1) {
+					let line = chunk.slice(start, newline);
+					if (fragments.length > 0) {
+						fragments.push(line);
+						line = fragments.join("");
+						fragments.length = 0;
+					}
+					consume(line);
+					start = newline + 1;
+					newline = chunk.indexOf("\n", start);
+				}
+				if (start < chunk.length) fragments.push(chunk.slice(start));
+			}
 
-		fragments.push(decoder.end());
-		finalLine = fragments.join("");
-		consume(finalLine);
+			fragments.push(decoder.end());
+			finalLine = fragments.join("");
+			consume(finalLine);
+		}
 	} finally {
 		closeSync(fd);
 	}

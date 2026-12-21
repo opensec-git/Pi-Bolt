@@ -244,7 +244,60 @@ function resolvePromptInput(input: string | undefined, description: string): str
 
 const CONTEXT_FILE_CANDIDATES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 
+interface CachedContextDir {
+	dirMtimeMs: number;
+	dirCtimeMs: number;
+	dirIno: number;
+	file: {
+		path: string;
+		content: string;
+		mtimeMs: number;
+		ctimeMs: number;
+		size: number;
+		ino: number;
+	} | null;
+}
+
+const MAX_CONTEXT_DIR_CACHE = 64;
+const contextDirCache = new Map<string, CachedContextDir>();
+
 function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
+	let dirStats: ReturnType<typeof statSync> | undefined;
+	try {
+		dirStats = statSync(dir, { throwIfNoEntry: false });
+	} catch {
+		return null;
+	}
+	if (!dirStats?.isDirectory()) return null;
+
+	const dirMtimeMs = Number(dirStats.mtimeMs);
+	const dirCtimeMs = Number(dirStats.ctimeMs);
+	const dirIno = Number(dirStats.ino);
+	const cached = contextDirCache.get(dir);
+	if (
+		cached !== undefined &&
+		cached.dirMtimeMs === dirMtimeMs &&
+		cached.dirCtimeMs === dirCtimeMs &&
+		cached.dirIno === dirIno
+	) {
+		if (cached.file === null) return null;
+		try {
+			const fstats = statSync(cached.file.path, { throwIfNoEntry: false });
+			if (
+				fstats?.isFile() &&
+				Number(fstats.mtimeMs) === cached.file.mtimeMs &&
+				Number(fstats.ctimeMs) === cached.file.ctimeMs &&
+				Number(fstats.size) === cached.file.size &&
+				Number(fstats.ino) === cached.file.ino
+			) {
+				return { path: cached.file.path, content: cached.file.content };
+			}
+		} catch {
+			// Fall through to full scan
+		}
+	}
+
+	let found: CachedContextDir["file"] = null;
 	for (const filename of CONTEXT_FILE_CANDIDATES) {
 		const filePath = join(dir, filename);
 		try {
@@ -252,15 +305,28 @@ function loadContextFileFromDir(dir: string): { path: string; content: string } 
 			if (!stats?.isFile()) {
 				continue;
 			}
-			return {
+			const content = stripBom(readFileSync(filePath, "utf-8"));
+			found = {
 				path: filePath,
-				content: stripBom(readFileSync(filePath, "utf-8")),
+				content,
+				mtimeMs: Number(stats.mtimeMs),
+				ctimeMs: Number(stats.ctimeMs),
+				size: Number(stats.size),
+				ino: Number(stats.ino),
 			};
+			break;
 		} catch (error) {
 			console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
 		}
 	}
-	return null;
+	if (contextDirCache.has(dir)) {
+		contextDirCache.delete(dir);
+	} else if (contextDirCache.size >= MAX_CONTEXT_DIR_CACHE) {
+		const oldest = contextDirCache.keys().next().value;
+		if (oldest !== undefined) contextDirCache.delete(oldest);
+	}
+	contextDirCache.set(dir, { dirMtimeMs, dirCtimeMs, dirIno, file: found });
+	return found ? { path: found.path, content: found.content } : null;
 }
 
 /**
@@ -645,10 +711,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 			enabledResourceTypes.size === 0
 				? { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] }
 				: await this.packageManager.resolve(undefined, pathKeys, enabledResourceTypes);
-		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
-			temporary: true,
-			pathKeys,
-		});
+		const cliExtensionPaths =
+			this.additionalExtensionPaths.length === 0
+				? { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] }
+				: await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
+						temporary: true,
+						pathKeys,
+					});
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
@@ -874,6 +943,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 		extensionPaths: string[],
 		preTrustExtensions: LoadExtensionsResult | undefined,
 	): Promise<LoadExtensionsResult> {
+		if (extensionPaths.length === 0 && this.extensionFactories.length === 0 && !preTrustExtensions) {
+			return { extensions: [], errors: [], runtime: createExtensionRuntime() };
+		}
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
 		const preloaded = preTrustExtensions?.extensions ?? [];
 		const preloadedByPath = new Map(

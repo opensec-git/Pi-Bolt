@@ -227,8 +227,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		time("resourceLoader.reload");
 	}
 
-	// Check if session has existing data to restore
-	const existingSession = sessionManager.buildSessionContext();
+	// Check if session has existing data to restore (skip full context & selection scans on brand-new sessions).
+	const isEmptySession = sessionManager.getLeafId() === null;
+	const existingSession = isEmptySession
+		? { messages: [] as AgentMessage[], thinkingLevel: "off", model: null }
+		: sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
 
 	let model = options.model;
@@ -236,9 +239,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	// Assistant messages name the physical model that answered, so a virtual selection is only in
 	// model_change entries.
-	const recorded = sessionManager.getRecordedSelection((provider, modelId) =>
-		modelRuntime.getModel(provider, modelId),
-	);
+	const recorded = isEmptySession
+		? { model: undefined, thinkingLevel: undefined }
+		: sessionManager.getRecordedSelection((provider, modelId) => modelRuntime.getModel(provider, modelId));
 
 	const sessionModel = recorded.model;
 	const hasThinkingEntry = recorded.thinkingLevel !== undefined;
