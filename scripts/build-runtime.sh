@@ -68,6 +68,10 @@ EXTRA=()
 [ -n "$PGO_USE" ] && PGO_USE="$(abspath "$PGO_USE")"
 [ -n "$PGO_GEN" ] && EXTRA+=("--pgo-generate=$PGO_GEN")
 [ -n "$PGO_USE" ] && EXTRA+=("--pgo-use=$PGO_USE")
+# Bun 1.5.0+ supports --trimmable for compile-time feature trimming (`compile.trim`) on release LTO builds.
+if [ "$LTO" = on ] && [ -z "$PGO_GEN" ] && grep -q 'trimmable' "$BUN_SRC/scripts/build/config.ts" 2>/dev/null; then
+	EXTRA+=(--trimmable=on)
+fi
 build() { (cd "$BUN_SRC" && BUN_WEBKIT_PATH="$WEBKIT" bun scripts/build.ts --profile=release-local --lto="$LTO" --build-dir="$BUILD_DIR" "${EXTRA[@]}" "${JOBS[@]}"); }
 log "building the runtime in $BUN_SRC/$BUILD_DIR (WebKit from $WEBKIT)"
 build

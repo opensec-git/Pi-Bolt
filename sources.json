@@ -1,13 +1,13 @@
 {
   "webkit": {
     "repository": "https://github.com/oven-sh/WebKit.git",
-    "branch": "claude/sound-types-aot",
-    "commit": "d28f16e5cc234c19054d7edec2a2de5519500a1f",
+    "branch": "main",
+    "commit": "065946caad909d9c2d3403daf9092fb7418dd423",
     "patches": "patches/webkit.patch"
   },
   "bun": {
     "repository": "https://github.com/oven-sh/bun.git",
-    "commit": "37da174d500f2201793c8352f791afdd9102eab9",
+    "commit": "17e422faab768e31eebbcbdb6902a9cf4fbd71c2",
     "patches": "patches/bun.patch"
   },
   "pi": {

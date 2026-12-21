@@ -20,10 +20,12 @@ function Fetch($name, [string[]]$sparse) {
 		# it would be built as it is.
 		$index = Join-Path $dir '.git\pibolt-check.index'
 		$env:GIT_INDEX_FILE = $index
+		$patchPath = Join-Path $Root $s.patches
+		$hasPatch = (Test-Path -LiteralPath $patchPath) -and ((Get-Item -LiteralPath $patchPath).Length -gt 0)
 		try {
 			$tree = ''
 			git -C $dir read-tree $s.commit
-			if ($LASTEXITCODE -eq 0) { git -C $dir apply --cached (Join-Path $Root $s.patches) }
+			if ($LASTEXITCODE -eq 0 -and $hasPatch) { git -C $dir apply --cached $patchPath }
 			if ($LASTEXITCODE -eq 0) { $tree = git -C $dir write-tree }
 		} finally {
 			Remove-Item Env:GIT_INDEX_FILE
@@ -58,9 +60,12 @@ function Fetch($name, [string[]]$sparse) {
 	}
 	git -C $dir checkout -q --detach $s.commit
 	if ($LASTEXITCODE -ne 0) { throw "${name}: checkout failed" }
-	Log "${name}: applying $(Split-Path -Leaf $s.patches)"
-	git -C $dir -c user.name=pi-bolt -c user.email=pi-bolt@localhost am -q (Join-Path $Root $s.patches)
-	if ($LASTEXITCODE -ne 0) { throw "${name}: the patch did not apply" }
+	$patchPath = Join-Path $Root $s.patches
+	if ((Test-Path -LiteralPath $patchPath) -and ((Get-Item -LiteralPath $patchPath).Length -gt 0)) {
+		Log "${name}: applying $(Split-Path -Leaf $s.patches)"
+		git -C $dir -c user.name=pi-bolt -c user.email=pi-bolt@localhost am -q $patchPath
+		if ($LASTEXITCODE -ne 0) { throw "${name}: the patch did not apply" }
+	}
 }
 
 Fetch webkit @('Source', 'Tools', 'WebKitLibraries', 'JSTests', 'icu', 'scripts', 'resources')
