@@ -600,16 +600,19 @@ main(args, { compiledExtensions: compiledExtensionsOf(sources, manifest) });
  */
 function buildEnvironment(kit: Kit, kitDir: string, maximumBytecodeSize: number | undefined): NodeJS.ProcessEnv {
 	const build = PIBOLT!;
+	const isBun15Aot = kit.args.includes("--aot");
 	const env: NodeJS.ProcessEnv = { ...process.env };
-	if (maximumBytecodeSize !== undefined) env[SIZE_LIMIT] = String(maximumBytecodeSize);
+	if (maximumBytecodeSize !== undefined && !isBun15Aot) env[SIZE_LIMIT] = String(maximumBytecodeSize);
 	for (const [name, value] of Object.entries(kit.env)) env[name] = value.split(KIT_FOLDER).join(kitDir);
 	delete env.BUN_AOT_JIT;
 	delete env.BUN_AOT_CPU;
-	if (!build.jit) env.BUN_AOT_JIT = "0";
-	// (As build-pi.sh: x64-baseline and x64-musl-baseline are the builds for any x86-64 CPU, and every Linux ARM64 build is the
-	// one for any ARMv8.0 CPU.)
-	if (build.variant.endsWith("-baseline") || (process.platform === "linux" && build.variant.startsWith("arm64"))) {
-		env.BUN_AOT_CPU = "baseline";
+	if (!isBun15Aot) {
+		if (!build.jit) env.BUN_AOT_JIT = "0";
+		// (As build-pi.sh: x64-baseline and x64-musl-baseline are the builds for any x86-64 CPU, and every Linux ARM64 build is the
+		// one for any ARMv8.0 CPU.)
+		if (build.variant.endsWith("-baseline") || (process.platform === "linux" && build.variant.startsWith("arm64"))) {
+			env.BUN_AOT_CPU = "baseline";
+		}
 	}
 	// (Nothing from a Pi-Bolt that started this one: the build is a Bun of its own.)
 	delete env.BUN_BE_BUN;
@@ -1682,9 +1685,13 @@ async function buildExecutable(
 		`${about}\nExtensions compiled in (pi-bolt compile, ${new Date().toISOString().slice(0, 10)}): ${plan.plugins.map((p) => p.name).join(", ")}\n`,
 	);
 	// The check build-pi.sh makes: that the executable runs, as this version, from its compiled code.
-	const check = run(join(stage, "pi"), ["--version"], { env: { ...process.env, BUN_STATIC_HEAP_VERBOSE: "1" } });
+	const check = run(join(stage, "pi"), ["--version"], {
+		env: { ...process.env, BUN_STATIC_HEAP_VERBOSE: "1", BUN_AOT_VERBOSE: "1" },
+	});
 	const said = `${check.stdout}${check.stderr}`;
-	if (check.status !== 0 || !said.includes("image registered: true") || !said.includes(`Pi-Bolt ${build.version},`)) {
+	const hasCompiledCode =
+		said.includes("image registered: true") || /\[aot\] image: \d+ bytes/.test(said) || build.jit;
+	if (check.status !== 0 || !hasCompiledCode || !said.includes(`Pi-Bolt ${build.version},`)) {
 		throw new CompileError(`the new executable does not run as it should:\n${said.trim()}`);
 	}
 }

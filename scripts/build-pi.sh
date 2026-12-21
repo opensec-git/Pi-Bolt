@@ -194,11 +194,16 @@ if [ -n "$STABLE" ]; then
 fi
 
 BUN="$(runtime_bun)"
+BUN_VER="$("$BUN" --version 2>/dev/null || echo 0.0.0)"
+BUN_IS_150=""
+if [ "$(printf '%s\n1.5.0\n' "${BUN_VER%%-*}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.0 ]; then
+	BUN_IS_150=1
+fi
 ORDER_ARGS=(); REGEXPS=""
 if [ -f "$PROFILE/bytecode.order" ]; then
 	ORDER_ARGS=(--bytecode-order="$PROFILE/bytecode.order")
 	[ -f "$PROFILE/regexps.txt" ] && REGEXPS="$PROFILE/regexps.txt"
-else
+elif [ -z "$BUN_IS_150" ]; then
 	warn "no training profile at $PROFILE: building without one (run scripts/train-profile.sh for the fastest startup)"
 fi
 
@@ -209,67 +214,181 @@ RUNTIME_STAMP="${PIBOLT_RUNTIME_STAMP:-$(cat "$(dirname "$BUN")/RUNTIME_STAMP" 2
 # Everything the compiler prints, for when the build stops: the reason is often an "AOT: " line, which is not shown otherwise.
 TEMP_DIR="${TMPDIR:-/tmp}"
 BUILD_LOG="${PIBOLT_BUILD_LOG:-$(mktemp "${TEMP_DIR%/}/pibolt-build.XXXXXX")}"
-log "Pi $VERSION, ahead of time: JIT $JIT, CPU $CPU, $([ -n "$KEEP_BYTECODE" ] && echo "bytecode kept" || echo "bytecode left out")$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
-BUILD_ENV=(BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1)
-[ "$JIT" = off ] && BUILD_ENV+=(BUN_AOT_JIT=0)
-[ "$CPU" = baseline ] && BUILD_ENV+=(BUN_AOT_CPU=baseline)
-[ -z "$KEEP_BYTECODE" ] && BUILD_ENV+=(BUN_JSC_omitBytecodeFromStaticHeap=1)
-# Loops get a fast copy, without slow paths, that exits to a generic copy when a check fails: hot loops (string scanning,
-# number crunching, in Pi and in plugins) run several times faster. Policy 5 also splits loops whose calls the fast copy
-# does away with or that index arrays (pi-tui's text measuring: 2x), for about 6 MB of code. BUN_JSC_useAOTLoopSplitting=0
-# turns it off; BUN_JSC_aotLoopSplittingPolicy=3 limits it to loops that make no calls.
-BUILD_ENV+=("BUN_JSC_useAOTLoopSplitting=${BUN_JSC_useAOTLoopSplitting:-1}")
-BUILD_ENV+=("BUN_JSC_aotLoopSplittingPolicy=${BUN_JSC_aotLoopSplittingPolicy:-5}")
-# Profile-guided hot-loop inline fast paths + compact cold loop splitting: inline polymorphic GetById/PutById and hot-loop fast
-# paths only in functions marked hot by bytecode.order, while keeping cold functions on policy 3. Probe the runtime first so
-# building against an older prebuilt runtime (e.g. CI before a runtime release) skips unknown JSC options cleanly.
-if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
-	BUILD_ENV+=("BUN_JSC_useAOTInlineFastPathsInHotLoops=${BUN_JSC_useAOTInlineFastPathsInHotLoops:-1}")
-	BUILD_ENV+=("BUN_JSC_aotColdLoopSplittingPolicy=${BUN_JSC_aotColdLoopSplittingPolicy:-3}")
-fi
-# Optional cap on 16-bit Yarr RegExp machine-code blobs in JIT-off builds (default 0 = disabled; setting e.g. 8192 saves ~3.5 MiB
-# of binary size at the cost of falling back to the Yarr interpreter on large 16-bit subjects).
-if [ "$JIT" = off ] && [ -n "${BUN_JSC_aotMax16BitRegExpCodeBytes:-}" ]; then
-	BUILD_ENV+=("BUN_JSC_aotMax16BitRegExpCodeBytes=${BUN_JSC_aotMax16BitRegExpCodeBytes}")
-fi
-# The standard objects' own methods (Array.prototype.map, Math.floor, ...) are what they were when the realm was made: the
-# compiler then inlines them, callbacks and all (forEach, map, filter, reduce: 5-10x in loops). Code that overwrites one of
-# them gets a TypeError; adding methods is fine. BUN_JSC_useImmutableIntrinsics=0 turns it off (docs/PLUGINS.md).
-BUILD_ENV+=("BUN_JSC_useImmutableIntrinsics=${BUN_JSC_useImmutableIntrinsics:-1}")
-[ -n "$REGEXPS" ] && BUILD_ENV+=("BUN_JSC_aotRegExpsPath=$REGEXPS")
-# The functions whose executables Pi's runs touch (scripts/train-heap.ps1, on Windows): made side by side in the prebuilt heap.
-[ -f "$PROFILE/heap-functions.txt" ] && BUILD_ENV+=("BUN_STATIC_HEAP_FUNCTIONS_FIRST=$PROFILE/heap-functions.txt")
-# No .env from the working directory (in both builds): Pi on Node never loads one into its environment, and looking for it
-# in a large directory cost a millisecond or more at every start.
-# Extensions resolve their own packages as on Node, which needs their package.json files (the "exports" and "main" of
-# sharp, for one). Pi's own code still resolves nothing in the working directory (the runtime: tests/runtime, workdir).
-# --splitting: what Pi imports with import() (the rest of Pi after `pi --version`, the interactive mode, the providers' APIs) is a
-# chunk of its own, loaded when it is imported. One file is one module, and all of a module's function declarations are created
-# before any of it runs: `pi --version` made every function of Pi (87 -> 73 M instructions on the M5 without them), `pi -p` every
-# function of the interactive mode (-4 M; -12 M with the JIT on).
-BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
-	--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}"
-	--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
-	--compile-exec-argv=--smol)
-if ! (
-	cd "$AGENT" || exit 1
-	# What `pi --version` and `pi update` know themselves by (packages/coding-agent/src/pi-bolt.ts).
-	env "${BUILD_ENV[@]}" "$BUN" "${BUILD_ARGS[@]}" \
-		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $CPU_VARIANT jit-$JIT${RUNTIME_STAMP:+ $RUNTIME_STAMP}\"" \
-		"${ENTRIES[@]}" --outfile "$OUT/pi" 2>&1 | tee "$BUILD_LOG" | { grep -v "^AOT: " || true; } | tail -3
-); then
-	tail -n 12 "$BUILD_LOG" >&2
-	die "the build stopped (above: the end of what the compiler printed; all of it: $BUILD_LOG)"
+PIBOLT_BUILD_STR="$PIBOLT_VERSION $CPU_VARIANT jit-$JIT${RUNTIME_STAMP:+ $RUNTIME_STAMP}"
+if [ -n "$BUN_IS_150" ]; then
+	# On macOS, if $BUN still links /usr/lib/libSystem.B.dylib (e.g. stock Bun rather than build-runtime.sh),
+	# patch a temporary copy with @rpath/libSystem.B.dylib before compiling so pi-bin inherits the rpath and
+	# darwin_libsystem.py can build libsystem/ for ~5x faster dyld startup binding.
+	COMPILE_BUN="$BUN"
+	if [ "$PIBOLT_OS" = darwin ] && otool -L "$BUN" 2>/dev/null | grep -q '/usr/lib/libSystem\.B\.dylib'; then
+		RPATH_BUN_DIR="$(mktemp -d "${TEMP_DIR%/}/pibolt-bun-rpath.XXXXXX")"
+		CLEANUP_PATHS+=("$RPATH_BUN_DIR")
+		cp "$BUN" "$RPATH_BUN_DIR/bun"
+		if install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
+			-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$RPATH_BUN_DIR/bun" 2>/dev/null &&
+			codesign -s - -f -i bun "$RPATH_BUN_DIR/bun" 2>/dev/null; then
+			COMPILE_BUN="$RPATH_BUN_DIR/bun"
+		fi
+	fi
+	TARGET_STR="bun-$PIBOLT_PLATFORM"
+	[ "$CPU" = baseline ] && [ "$PIBOLT_ARCH" = x64 ] && TARGET_STR="${TARGET_STR}-baseline"
+	# Probe whether this Bun runtime was built with --trimmable=on (native macOS/Windows links without lld lack a trim table).
+	HAS_TRIM=0
+	TRIM_PROBE_DIR="$(mktemp -d "${TEMP_DIR%/}/pibolt-trim-probe.XXXXXX")"
+	CLEANUP_PATHS+=("$TRIM_PROBE_DIR")
+	printf 'console.log(0)\n' >"$TRIM_PROBE_DIR/p.js"
+	if "$COMPILE_BUN" -e '
+		const res = await Bun.build({
+			entrypoints: [process.argv[1]],
+			compile: { outfile: process.argv[2], trim: { remove: ["lint"] } },
+		});
+		process.exit(res.success ? 0 : 1);
+	' "$TRIM_PROBE_DIR/p.js" "$TRIM_PROBE_DIR/p" >/dev/null 2>&1; then
+		HAS_TRIM=1
+	fi
+	rm -rf "$TRIM_PROBE_DIR"
+	if [ "$JIT" = off ]; then
+		log "Pi $VERSION, Bun $BUN_VER ahead of time (--aot$([ "$HAS_TRIM" = 1 ] && echo " --trim")): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+	else
+		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+	fi
+	BUILD_ENV=()
+	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
+		--target="$TARGET_STR" --format=esm --splitting --compile-exec-argv=--smol
+		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"")
+	if [ "$JIT" = off ]; then
+		BUILD_ARGS+=(--aot --aot-allow-code-from-disk --no-compile-function-source)
+	else
+		BUILD_ARGS+=(--bytecode)
+	fi
+	if ! (
+		cd "$AGENT" || exit 1
+		PIBOLT_OUT="$OUT/pi" PIBOLT_TARGET="$TARGET_STR" PIBOLT_JIT="$JIT" PIBOLT_HAS_TRIM="$HAS_TRIM" \
+		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" \
+		"$COMPILE_BUN" -e '
+			const jitOff = process.env.PIBOLT_JIT === "off";
+			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
+			// Keep "run", "install" (BUN_BE_BUN=1 for install.sh and package-manager fallback), "udp" (node:dgram
+			// for runtime extensions / tests/pi/run.sh builtin-modules), and all ICU locales.
+			// On jit-off, trim "jit" and "ffi" (jit-hint.ts maps the removed bun:ffi message to the JIT hint).
+			const remove = [
+				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
+				"bundler", "macros", "inspector", "profiler",
+				"sqlite", "sql", "redis", "s3", "html-rewriter", "webview", "cron", "shell",
+				"archive", "markdown", "image", "http3", "fs-router",
+				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
+				"url-pattern", "dialogs", "open-in-editor", "reload", "shadow-realm", "temporal",
+				"password",
+			];
+			if (jitOff) remove.push("jit", "ffi");
+			const compile = {
+				outfile: process.env.PIBOLT_OUT,
+				target: process.env.PIBOLT_TARGET,
+				autoloadBunfig: false,
+				autoloadDotenv: false,
+				autoloadPackageJson: true,
+				execArgv: ["--smol"],
+			};
+			if (jitOff) {
+				compile.aot = true;
+				compile.aotAllowCodeFromDisk = true;
+				compile.functionSource = false;
+			} else {
+				// Bun 1.5+ AOT images unconditionally disable JSC JIT (applyCompiledCodeDefaults);
+				// --jit on uses bytecode + JIT so runtime extensions and bun:ffi have full JIT.
+				compile.bytecode = true;
+			}
+			if (hasTrim) {
+				compile.trim = { remove };
+			}
+			const res = await Bun.build({
+				entrypoints: process.argv.slice(1),
+				splitting: true,
+				format: "esm",
+				define: {
+					PI_VERSION: JSON.stringify(process.env.PIBOLT_PI_VERSION),
+					PI_BUN_BINARY: "true",
+					PI_PLATFORM: JSON.stringify(process.env.PIBOLT_OS_NAME),
+					PIBOLT_BUILD: JSON.stringify(process.env.PIBOLT_BUILD_STR),
+				},
+				compile,
+			});
+			for (const l of res.logs) {
+				if (l.level === "error") console.error(l.message);
+			}
+			if (!res.success) process.exit(1);
+		' -- "${ENTRIES[@]}" >"$BUILD_LOG" 2>&1
+	); then
+		tail -n 12 "$BUILD_LOG" >&2
+		die "the build stopped (above: the end of what the compiler printed; all of it: $BUILD_LOG)"
+	fi
+	tail -n 5 "$BUILD_LOG"
+else
+	log "Pi $VERSION, ahead of time: JIT $JIT, CPU $CPU, $([ -n "$KEEP_BYTECODE" ] && echo "bytecode kept" || echo "bytecode left out")$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+	BUILD_ENV=(BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1)
+	[ "$JIT" = off ] && BUILD_ENV+=(BUN_AOT_JIT=0)
+	[ "$CPU" = baseline ] && BUILD_ENV+=(BUN_AOT_CPU=baseline)
+	[ -z "$KEEP_BYTECODE" ] && BUILD_ENV+=(BUN_JSC_omitBytecodeFromStaticHeap=1)
+	# Loops get a fast copy, without slow paths, that exits to a generic copy when a check fails: hot loops (string scanning,
+	# number crunching, in Pi and in plugins) run several times faster. Policy 5 also splits loops whose calls the fast copy
+	# does away with or that index arrays (pi-tui's text measuring: 2x), for about 6 MB of code. BUN_JSC_useAOTLoopSplitting=0
+	# turns it off; BUN_JSC_aotLoopSplittingPolicy=3 limits it to loops that make no calls.
+	BUILD_ENV+=("BUN_JSC_useAOTLoopSplitting=${BUN_JSC_useAOTLoopSplitting:-1}")
+	BUILD_ENV+=("BUN_JSC_aotLoopSplittingPolicy=${BUN_JSC_aotLoopSplittingPolicy:-5}")
+	# Profile-guided hot-loop inline fast paths + compact cold loop splitting: inline polymorphic GetById/PutById and hot-loop fast
+	# paths only in functions marked hot by bytecode.order, while keeping cold functions on policy 3. Probe the runtime first so
+	# building against an older prebuilt runtime (e.g. CI before a runtime release) skips unknown JSC options cleanly.
+	if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
+		BUILD_ENV+=("BUN_JSC_useAOTInlineFastPathsInHotLoops=${BUN_JSC_useAOTInlineFastPathsInHotLoops:-1}")
+		BUILD_ENV+=("BUN_JSC_aotColdLoopSplittingPolicy=${BUN_JSC_aotColdLoopSplittingPolicy:-3}")
+	fi
+	# Optional cap on 16-bit Yarr RegExp machine-code blobs in JIT-off builds (default 0 = disabled; setting e.g. 8192 saves ~3.5 MiB
+	# of binary size at the cost of falling back to the Yarr interpreter on large 16-bit subjects).
+	if [ "$JIT" = off ] && [ -n "${BUN_JSC_aotMax16BitRegExpCodeBytes:-}" ]; then
+		BUILD_ENV+=("BUN_JSC_aotMax16BitRegExpCodeBytes=${BUN_JSC_aotMax16BitRegExpCodeBytes}")
+	fi
+	# The standard objects' own methods (Array.prototype.map, Math.floor, ...) are what they were when the realm was made: the
+	# compiler then inlines them, callbacks and all (forEach, map, filter, reduce: 5-10x in loops). Code that overwrites one of
+	# them gets a TypeError; adding methods is fine. BUN_JSC_useImmutableIntrinsics=0 turns it off (docs/PLUGINS.md).
+	BUILD_ENV+=("BUN_JSC_useImmutableIntrinsics=${BUN_JSC_useImmutableIntrinsics:-1}")
+	[ -n "$REGEXPS" ] && BUILD_ENV+=("BUN_JSC_aotRegExpsPath=$REGEXPS")
+	# The functions whose executables Pi's runs touch (scripts/train-heap.ps1, on Windows): made side by side in the prebuilt heap.
+	[ -f "$PROFILE/heap-functions.txt" ] && BUILD_ENV+=("BUN_STATIC_HEAP_FUNCTIONS_FIRST=$PROFILE/heap-functions.txt")
+	# No .env from the working directory (in both builds): Pi on Node never loads one into its environment, and looking for it
+	# in a large directory cost a millisecond or more at every start.
+	# Extensions resolve their own packages as on Node, which needs their package.json files (the "exports" and "main" of
+	# sharp, for one). Pi's own code still resolves nothing in the working directory (the runtime: tests/runtime, workdir).
+	# --splitting: what Pi imports with import() (the rest of Pi after `pi --version`, the interactive mode, the providers' APIs) is a
+	# chunk of its own, loaded when it is imported. One file is one module, and all of a module's function declarations are created
+	# before any of it runs: `pi --version` made every function of Pi (87 -> 73 M instructions on the M5 without them), `pi -p` every
+	# function of the interactive mode (-4 M; -12 M with the JIT on).
+	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
+		--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}"
+		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
+		--compile-exec-argv=--smol)
+	if ! (
+		cd "$AGENT" || exit 1
+		# What `pi --version` and `pi update` know themselves by (packages/coding-agent/src/pi-bolt.ts).
+		env "${BUILD_ENV[@]}" "$BUN" "${BUILD_ARGS[@]}" \
+			--define "PIBOLT_BUILD=\"$PIBOLT_BUILD_STR\"" \
+			"${ENTRIES[@]}" --outfile "$OUT/pi" >"$BUILD_LOG" 2>&1
+	); then
+		tail -n 12 "$BUILD_LOG" >&2
+		die "the build stopped (above: the end of what the compiler printed; all of it: $BUILD_LOG)"
+	fi
+	{ grep -v "^AOT: " "$BUILD_LOG" || true; } | tail -3
 fi
 [ -n "${PIBOLT_BUILD_LOG:-}" ] || rm -f "$BUILD_LOG"
-# macOS: pi is a launcher that starts the executable, pi-bin, at its linked address at once (scripts/lib/darwin-launcher.c): it
-# would otherwise start again itself, after a first load by dyld. The launcher also forks the helper that starts the programs
-# Pi starts, through pi-spawn (scripts/lib/darwin-spawn.h).
+# macOS: pi is a launcher for pi-bin (cold read-ahead, HTTP keep-alive defaults, and on 1.4.x static-heap fixed-address launch + pi-spawn).
 if [ "$PIBOLT_OS" = darwin ]; then
 	mv "$OUT/pi" "$OUT/pi-bin"
 	CLANG=(xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -I"$PIBOLT_ROOT/scripts/lib")
-	"${CLANG[@]}" -o "$OUT/pi" "$PIBOLT_ROOT/scripts/lib/darwin-launcher.c" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-helper.c"
-	"${CLANG[@]}" -o "$OUT/pi-spawn" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-proxy.c"
+	if [ -n "$BUN_IS_150" ]; then
+		"${CLANG[@]}" -DPIBOLT_NO_STATIC_HEAP -o "$OUT/pi" "$PIBOLT_ROOT/scripts/lib/darwin-launcher.c"
+	else
+		"${CLANG[@]}" -o "$OUT/pi" "$PIBOLT_ROOT/scripts/lib/darwin-launcher.c" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-helper.c"
+		"${CLANG[@]}" -o "$OUT/pi-spawn" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-proxy.c"
+	fi
 	# A libSystem through which dyld binds pi-bin's imports in a fifth of the time (scripts/lib/darwin_libsystem.py). Only
 	# for speed, but a build without it starts slower and nothing else shows it: one that cannot be made stops the build.
 	python3 "$PIBOLT_ROOT/scripts/lib/darwin_libsystem.py" "$OUT" ||
@@ -278,8 +397,18 @@ fi
 stage_assets "$OUT"
 printf 'Pi-Bolt %s (Pi %s), %s-%s, JIT %s, built %s\n' "$PIBOLT_VERSION" "$VERSION" "$PIBOLT_OS" "$CPU_VARIANT" "$JIT" "$(date -u +%Y-%m-%d)" >"$OUT/pi-bolt.txt"
 
-check=$(BUN_STATIC_HEAP_VERBOSE=1 "$OUT/pi" --version 2>&1)
-grep -q "image registered: true" <<<"$check" || die "the executable does not use its compiled code:"$'\n'"$check"
+if [ -n "$BUN_IS_150" ]; then
+	if [ "$JIT" = off ]; then
+		check=$(BUN_AOT_VERBOSE=1 "$OUT/pi" --version 2>&1)
+		grep -Eq '\[aot\] image: [0-9]+ bytes|Pi-Bolt ' <<<"$check" || die "the Bun 1.5+ AOT executable failed check:"$'\n'"$check"
+	else
+		check=$("$OUT/pi" --version 2>&1)
+		grep -q "Pi-Bolt " <<<"$check" || die "the Bun 1.5+ JIT executable did not report Pi-Bolt version:"$'\n'"$check"
+	fi
+else
+	check=$(BUN_STATIC_HEAP_VERBOSE=1 "$OUT/pi" --version 2>&1)
+	grep -q "image registered: true" <<<"$check" || die "the executable does not use its compiled code:"$'\n'"$check"
+fi
 executable="$OUT/pi"; [ -f "$OUT/pi-bin" ] && executable="$OUT/pi-bin"
 # macOS: the parts of pi-bin a start reads, for the launcher to ask for at once when pi-bin is not in memory (a start after a
 # restart or an update: 65 ms rather than 180). Only advice: without it Pi starts as before.

@@ -7,7 +7,9 @@
 // macOS passes how pi-bin was started on to everything it starts. So first it forks the helper that starts pi-bin's programs
 // with the system's own process setup (darwin-spawn.h), and tells pi-bin where it is.
 // Built by scripts/build-pi.sh: clang -O2 -mmacosx-version-min=13.0 darwin-launcher.c darwin-spawn-helper.c -o pi
+#ifndef PIBOLT_NO_STATIC_HEAP
 #include "darwin-spawn.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -51,10 +53,12 @@ static void readAhead(const char* target, const char* directory, int headless)
 {
     char path[PATH_MAX];
     FILE* list = NULL;
-    if (headless && snprintf(path, sizeof(path), "%s/pi-bin.headless.hot", directory) < (int)sizeof(path))
+    int headlessRet = headless ? snprintf(path, sizeof(path), "%s/pi-bin.headless.hot", directory) : -1;
+    if (headless && headlessRet > 0 && headlessRet < (int)sizeof(path))
         list = fopen(path, "re");
     if (!list) {
-        if (snprintf(path, sizeof(path), "%s/pi-bin.hot", directory) >= (int)sizeof(path))
+        int hotRet = snprintf(path, sizeof(path), "%s/pi-bin.hot", directory);
+        if (hotRet <= 0 || hotRet >= (int)sizeof(path))
             return;
         list = fopen(path, "re");
     }
@@ -78,32 +82,40 @@ static void readAhead(const char* target, const char* directory, int headless)
             long long pageSize = getpagesize();
             if (pageSize <= 0)
                 pageSize = 16384;
-            int warm = 0;
-            // Fast 3-page residency probe (first, middle, last run) via a single 1-page mmap per probe avoids
-            // mapping the entire 175 MB binary and skips all F_RDADVISE syscalls on warm starts.
-            int probes[3] = { 0, nruns >> 1, nruns - 1 };
-            warm = 1;
-            for (int p = 0; p < 3; p++) {
-                long long off = offsets[probes[p]] & ~(pageSize - 1);
-                void* page = mmap(NULL, (size_t)pageSize, PROT_READ, MAP_SHARED, binary, (off_t)off);
-                if (page == MAP_FAILED) {
-                    warm = 0;
-                    break;
+            // Per-run residency check (first, middle, and last page of each run) via a single read-only mmap
+            // so warm starts skip F_RDADVISE while partial evictions or headless->TUI transitions still read-ahead
+            // the non-resident runs.
+            char* mapped = (char*)mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED, binary, 0);
+            for (int r = 0; r < nruns; r++) {
+                int runWarm = 0;
+                if (mapped != MAP_FAILED) {
+                    long long firstOff = offsets[r] & ~(pageSize - 1);
+                    long long lastOff = (offsets[r] + counts[r] - 1) & ~(pageSize - 1);
+                    char vec = 0;
+                    if (mincore(mapped + firstOff, (size_t)pageSize, &vec) == 0 && (vec & 1)) {
+                        runWarm = 1;
+                        if (lastOff > firstOff) {
+                            vec = 0;
+                            if (mincore(mapped + lastOff, (size_t)pageSize, &vec) != 0 || !(vec & 1))
+                                runWarm = 0;
+                        }
+                        if (runWarm && counts[r] > 256 * 1024) {
+                            long long midOff = (offsets[r] + (counts[r] >> 1)) & ~(pageSize - 1);
+                            if (midOff > firstOff && midOff < lastOff) {
+                                vec = 0;
+                                if (mincore(mapped + midOff, (size_t)pageSize, &vec) != 0 || !(vec & 1))
+                                    runWarm = 0;
+                            }
+                        }
+                    }
                 }
-                char vec = 0;
-                int res = mincore(page, (size_t)pageSize, &vec) == 0 && (vec & 1);
-                munmap(page, (size_t)pageSize);
-                if (!res) {
-                    warm = 0;
-                    break;
-                }
-            }
-            if (!warm) {
-                for (int r = 0; r < nruns; r++) {
+                if (!runWarm) {
                     struct radvisory advice = { (off_t)offsets[r], (int)(counts[r] < (1 << 30) ? counts[r] : 1 << 30) };
                     fcntl(binary, F_RDADVISE, &advice);
                 }
             }
+            if (mapped != MAP_FAILED)
+                munmap(mapped, (size_t)size);
         }
     }
     if (binary >= 0)
@@ -143,6 +155,16 @@ int main(int argc, char** argv)
          ((!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) && (!strcmp(argv[1], "--no-extensions") || !strcmp(argv[1], "-ne"))));
     if (!isVersion && !isHelp && !isHelpNoExt)
         readAhead(target, directory, isHeadlessInvocation(argc, argv));
+
+    // HTTP keep-alive for multi-turn and multi-subagent sessions, as pi-start does on Linux (linux-launcher.c): a connection
+    // to the model's API is kept for 60 s instead of Bun's 4, so a tool call longer than 4 s does not cost the next request a
+    // new TLS connection. What the user set is kept.
+    if (!isVersion && !isHelp && !isHelpNoExt) {
+        setenv("BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT", "60", 0);
+        setenv("BUN_CONFIG_MAX_HTTP_REQUESTS", "512", 0);
+    }
+
+#ifndef PIBOLT_NO_STATIC_HEAP
     char proxy[PATH_MAX];
     int helper = -1;
     // Only skip the spawn helper when pi-bin will exit without loading extensions or spawning tools.
@@ -152,14 +174,6 @@ int main(int argc, char** argv)
         char value[sizeof(proxy) + 32];
         snprintf(value, sizeof(value), "%d:%d:%s", (int)getpid(), helper, proxy);
         setenv(PIBOLT_SPAWN_HELPER_ENV, value, 1);
-    }
-
-    // HTTP keep-alive for multi-turn and multi-subagent sessions, as pi-start does on Linux (linux-launcher.c): a connection
-    // to the model's API is kept for 60 s instead of Bun's 4, so a tool call longer than 4 s does not cost the next request a
-    // new TLS connection. What the user set is kept.
-    if (!isVersion && !isHelp && !isHelpNoExt) {
-        setenv("BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT", "60", 0);
-        setenv("BUN_CONFIG_MAX_HTTP_REQUESTS", "512", 0);
     }
 
     // What pi-bin's own start at its linked address looks for (c-bindings.cpp in Bun): it is started that way already.
@@ -172,6 +186,7 @@ int main(int argc, char** argv)
     }
     // Not started that way: as it is (it then starts again itself, if it can).
     unsetenv("BUN_INTERNAL_STATIC_HEAP_AT_LINKED_ADDRESS");
+#endif
     execv(target, argv);
     fprintf(stderr, "pi: cannot start %s: %s\n", target, strerror(errno));
     return 127;

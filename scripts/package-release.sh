@@ -79,7 +79,13 @@ for target in "${TARGETS[@]}"; do
 	IFS=: read -r name out _ <<<"$target"
 	build="$PIBOLT_ROOT/out/$out"
 	[ -x "$build/pi" ] || die "$build/pi not found: build it, or run without --no-build"
-	BUN_STATIC_HEAP_VERBOSE=1 "$build/pi" --version 2>&1 | grep -q "image registered: true" || die "$build/pi does not use its compiled code"
+	if [[ "$name" != *-jit ]]; then
+		(BUN_AOT_VERBOSE=1 "$build/pi" --version 2>&1 | grep -Eq '\[aot\] image: [0-9]+ bytes') ||
+			(BUN_STATIC_HEAP_VERBOSE=1 "$build/pi" --version 2>&1 | grep -q "image registered: true") ||
+			die "$build/pi does not use its compiled code"
+	else
+		"$build/pi" --version 2>&1 | grep -q "Pi-Bolt " || die "$build/pi failed version check"
+	fi
 	dir="$STAGE/pi-bolt-$name"
 	cp -R "$build" "$dir"
 	notices "$dir"

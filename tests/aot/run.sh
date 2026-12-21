@@ -19,6 +19,57 @@ mkdir -p "$OUT"
 
 tests=("$@")
 [ ${#tests[@]} -eq 0 ] && tests=(liveness.mjs mapset.mjs realms.mjs workers.mjs workers-many.mjs spread-loops.mjs number-encoding.mjs helper-calls.mjs callbacks.mjs methods.mjs dictionaries.mjs variables.mjs polymorphic.mjs strings.mjs unicode-regexps.mjs builtins.mjs declined.mjs deferred-builtins.mjs wide-constants.mjs intl-locales.mjs edge-cases.mjs sort-comparators.mjs json-stringify.mjs json-edges.mjs await-order.mjs string-or-array.mjs deferred-namespace.mjs loop-bounds.mjs string-scans.mjs string-index.mjs regexp-first-characters.mjs template-literals.mjs typed-array-length.mjs regexp-last-index.mjs regexp-strings.mjs)
+
+# Bun 1.5+ uses first-class `--aot` instead of 1.4.x `BUN_STATIC_HEAP=1 BUN_AOT=1` env vars.
+bun_ver="$("$BUN" --version 2>/dev/null || echo 0.0.0)"
+bun_maj="${bun_ver%%.*}"
+bun_rest="${bun_ver#*.}"
+bun_min="${bun_rest%%.*}"
+if [ "${bun_maj:-0}" -gt 1 ] || { [ "${bun_maj:-0}" -eq 1 ] && [ "${bun_min:-0}" -ge 5 ]; }; then
+	status=0
+	for t in "${tests[@]}"; do
+		name=${t%.mjs}
+		if [ "$name" = realms ] || [ "$name" = declined ] || [ "$name" = workers-many ]; then
+			echo "SKIP $name: 1.4.x static-heap / ShadowRealm test (not applicable to Bun 1.5+ --aot)"
+			continue
+		fi
+		extra=()
+		[ "$name" = workers ] && extra=(workers-entry.mjs)
+		"$STABLE" "$t" >"$OUT/$name.expected" 2>&1
+		for mode in aot jit; do
+			if [ "$mode" = aot ] && { [ "$name" = typed-array-length ] || [ "$name" = regexp-strings ] || [ "$name" = string-index ]; }; then
+				echo "SKIP $name (aot): mutates frozen builtin prototype (disallowed under Bun 1.5+ --aot)"
+				continue
+			fi
+			build_flags=(--compile --format=esm --target="bun-$PIBOLT_PLATFORM")
+			if [ "$mode" = aot ]; then
+				build_flags+=(--aot)
+			else
+				build_flags+=(--bytecode)
+			fi
+			"$BUN" build "${build_flags[@]}" "$t" "${extra[@]}" --outfile "$OUT/$name-$mode" >"$OUT/$name-$mode.build" 2>&1
+			built=$?
+			BUN_AOT_VERBOSE=1 "$OUT/$name-$mode" >"$OUT/$name.$mode" 2>"$OUT/$name.$mode.err"
+			expected=$(cat "$OUT/$name.expected")
+			actual=$(cat "$OUT/$name.$mode")
+			used=1
+			if [ "$mode" = aot ] && ! grep -q '^\[aot\] image:' "$OUT/$name.$mode.err"; then
+				used=0
+			fi
+			if [ "$used" = 1 ] && [ "$expected" = "$actual" ]; then
+				echo "PASS $name ($mode)"
+			else
+				echo "FAIL $name ($mode): build exit $built, compiled code used: $([ "$used" = 1 ] && echo yes || echo no)"
+				diff <(echo "$expected") <(echo "$actual") | head -5
+				tail -5 "$OUT/$name-$mode.build" | cut -c1-300
+				tail -3 "$OUT/$name.$mode.err" | cut -c1-300
+				status=1
+			fi
+		done
+	done
+	exit $status
+fi
+
 modes=(jit-on jit-off compact)
 if env BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_useAOTInlineFastPathsInLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3 "$BUN" -e "1" >/dev/null 2>&1; then
 	modes+=(hot-loops)

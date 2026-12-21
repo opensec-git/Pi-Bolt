@@ -189,6 +189,7 @@ foreach ($worker in $PluginWorker) {
 }
 if ($Plugins) { $Entry = Stage-Plugins $Plugins }
 $Entries = @($Entry, './src/utils/image-resize-worker.ts')
+if (Test-Path (Join-Path $Agent 'src\core\tools\search-worker.ts')) { $Entries += './src/core/tools/search-worker.ts' }
 if (Test-Path (Join-Path $Agent 'src\extensions\codemode\worker.ts')) { $Entries += './src/extensions/codemode/worker.ts' }
 # Workers a plugin starts (new Worker(new URL("./worker.ts", import.meta.url))) are entry points of their own, by the path a
 # compiled-in plugin starts them with (docs\PLUGINS.md).
@@ -266,12 +267,117 @@ function Get-RuntimeStamp($exe) {
 }
 $RuntimeStamp = Get-RuntimeStamp $Bun
 Log "$RuntimeStamp ($Bun)"
+$ErrorActionPreference = 'Continue'
+$BunVerRaw = (& $Bun --version 2>$null | Select-Object -First 1)
+$ErrorActionPreference = 'Stop'
+$BunVerBase = if ($BunVerRaw) { ($BunVerRaw -split '-')[0] } else { '0.0.0' }
+$BunIs150 = try { [version]$BunVerBase -ge [version]'1.5.0' } catch { $false }
 $OrderArgs = @(); $Regexps = ''
 if (Test-Path (Join-Path $Profile 'bytecode.order')) {
 	$OrderArgs = @("--bytecode-order=$(Join-Path $Profile 'bytecode.order')")
 	if (Test-Path (Join-Path $Profile 'regexps.txt')) { $Regexps = Join-Path $Profile 'regexps.txt' }
-} else {
+} elseif (-not $BunIs150) {
 	Write-Host "warning: no training profile at ${Profile}: building without one" -ForegroundColor Yellow
+}
+if ($BunIs150) {
+	$targetStr = if ($Cpu -eq 'baseline') { 'bun-windows-x64-baseline' } else { 'bun-windows-x64' }
+	$stamp = if ($env:PIBOLT_RUNTIME_STAMP) { $env:PIBOLT_RUNTIME_STAMP } else { Get-Content -LiteralPath (Join-Path (Split-Path $Bun) 'RUNTIME_STAMP') -ErrorAction SilentlyContinue | Select-Object -First 1 }
+	$buildStr = "$PiboltVersion $CpuVariant jit-$Jit$(if ($stamp -match '^[0-9a-f]{16}$') { " $stamp" })"
+	$trimProbeDir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-probe-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+	New-Item -ItemType Directory -Force $trimProbeDir | Out-Null
+	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'p.js'), "console.log(0)`n")
+	$ErrorActionPreference = 'Continue'
+	& $Bun -e 'const r = await Bun.build({ entrypoints: [process.argv[1]], compile: { outfile: process.argv[2], trim: { remove: ["lint"] } } }); process.exit(r.success ? 0 : 1);' (Join-Path $trimProbeDir 'p.js') (Join-Path $trimProbeDir 'p.exe') 2>&1 | Out-Null
+	$hasTrim = ($LASTEXITCODE -eq 0)
+	$ErrorActionPreference = 'Stop'
+	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
+	Log "Pi $Version, Bun $BunVerRaw $(if ($Jit -eq 'off') { 'ahead of time (--aot' } else { 'bytecode (' })$(if ($hasTrim) { ' --trim' })): JIT $Jit, CPU $Cpu$(if ($Plugins) { ", plugins from $Plugins" }) -> $Out"
+	Push-Location $Agent
+	try {
+		$log = if ($env:PIBOLT_BUILD_LOG) { $env:PIBOLT_BUILD_LOG } else { Join-Path $Work 'build-pi.log' }
+		$buildScript = @'
+			const jitOff = process.env.PIBOLT_JIT === "off";
+			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
+			const remove = [
+				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
+				"bundler", "macros", "inspector", "profiler",
+				"sqlite", "sql", "redis", "s3", "html-rewriter", "webview", "cron", "shell",
+				"archive", "markdown", "image", "http3", "fs-router",
+				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
+				"url-pattern", "dialogs", "open-in-editor", "reload", "shadow-realm", "temporal",
+				"password",
+			];
+			if (jitOff) remove.push("jit", "ffi");
+			const compile = {
+				outfile: process.env.PIBOLT_OUT,
+				target: process.env.PIBOLT_TARGET,
+				autoloadBunfig: false,
+				autoloadDotenv: false,
+				autoloadPackageJson: true,
+				execArgv: ["--smol"],
+			};
+			if (jitOff) {
+				compile.aot = true;
+				compile.aotAllowCodeFromDisk = true;
+				compile.functionSource = false;
+			} else {
+				compile.bytecode = true;
+			}
+			if (hasTrim) compile.trim = { remove };
+			const res = await Bun.build({
+				entrypoints: process.argv.slice(1),
+				splitting: true,
+				format: "esm",
+				define: {
+					PI_VERSION: JSON.stringify(process.env.PIBOLT_PI_VERSION),
+					PI_BUN_BINARY: "true",
+					PI_PLATFORM: JSON.stringify("win32"),
+					PIBOLT_BUILD: JSON.stringify(process.env.PIBOLT_BUILD_STR),
+				},
+				compile,
+			});
+			for (const l of res.logs) { if (l.level === "error") console.error(l.message); }
+			if (!res.success) process.exit(1);
+'@
+		$env:PIBOLT_OUT = (Join-Path $Out 'pi.exe')
+		$env:PIBOLT_TARGET = $targetStr
+		$env:PIBOLT_JIT = $Jit
+		$env:PIBOLT_HAS_TRIM = if ($hasTrim) { '1' } else { '0' }
+		$env:PIBOLT_PI_VERSION = $Version
+		$env:PIBOLT_BUILD_STR = $buildStr
+		$ErrorActionPreference = 'Continue'
+		& $Bun -e $buildScript -- @Entries *> $log
+		$status = $LASTEXITCODE
+		$ErrorActionPreference = 'Stop'
+		Get-Content $log | Select-Object -Last 5
+		if ($status -ne 0) { Die "bun build failed (see $log)" }
+	} finally {
+		Pop-Location
+		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR') {
+			[Environment]::SetEnvironmentVariable($k, $null)
+		}
+		Remove-PluginStage
+	}
+	Stage-Assets $Out
+	$about = @("Pi-Bolt $PiboltVersion (Pi $Version), win32-$CpuVariant, JIT $Jit, built $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))", $RuntimeStamp)
+	if ($Plugins) {
+		$packageJson = Join-Path (Split-Path $Plugins) 'package.json'
+		$compiledIn = if (Test-Path -LiteralPath $packageJson) {
+			$dependencies = (Get-Content -Raw -LiteralPath $packageJson | ConvertFrom-Json).dependencies
+			@($dependencies.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', '
+		} else { Split-Path $Plugins -Leaf }
+		$about += "plugins: $compiledIn"
+	}
+	$about | Set-Content -Encoding ascii (Join-Path $Out 'pi-bolt.txt')
+	$env:BUN_AOT_VERBOSE = '1'
+	$ErrorActionPreference = 'Continue'
+	$check = (& (Join-Path $Out 'pi.exe') --version 2>&1 | Out-String)
+	$ErrorActionPreference = 'Stop'
+	[Environment]::SetEnvironmentVariable('BUN_AOT_VERBOSE', $null)
+	if ($Jit -eq 'off' -and $check -notmatch '\[aot\] image: \d+ bytes' -and $check -notmatch 'Pi-Bolt ') { Die "the Bun 1.5+ AOT executable failed check:`n$check" }
+	if ($Jit -eq 'on' -and $check -notmatch 'Pi-Bolt ') { Die "the Bun 1.5+ JIT executable failed check:`n$check" }
+	Log "done: $Out\pi.exe ($([math]::Round((Get-Item (Join-Path $Out 'pi.exe')).Length / 1MB)) MB, $(($check.Trim() -split "`n")[-1]))"
+	exit 0
 }
 Log "Pi $Version, ahead of time: JIT $Jit, CPU $Cpu, $(if ($KeepBytecode) { 'bytecode kept' } else { 'bytecode left out' })$(if ($Plugins) { ", plugins from $Plugins" }) -> $Out"
 $saved = @{}

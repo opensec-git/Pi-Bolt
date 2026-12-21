@@ -21,6 +21,54 @@ if (-not $Tests) {
 }
 $Target = '--target=bun-windows-x64'
 
+# Bun 1.5+ uses first-class `--aot` instead of 1.4.x `BUN_STATIC_HEAP=1 BUN_AOT=1` env vars.
+$bunVer = (& $Bun --version 2>$null | Out-String).Trim()
+$verParts = $bunVer -split '[.\-]'
+$isBun15Plus = ($verParts.Count -ge 2) -and ([int]$verParts[0] -gt 1 -or ([int]$verParts[0] -eq 1 -and [int]$verParts[1] -ge 5))
+if ($isBun15Plus) {
+	function Clear-CachedImage15([string]$path) { try { [IO.File]::Open($path, 'Open', 'ReadWrite', 'ReadWrite').Close() } catch { } }
+	function Read-Text15([string]$path) { if (Test-Path -LiteralPath $path) { ([IO.File]::ReadAllText($path) -replace "`r`n", "`n").TrimEnd("`n") } else { '' } }
+	$status = 0
+	foreach ($t in $Tests) {
+		$name = [IO.Path]::GetFileNameWithoutExtension($t)
+		if ($name -eq 'realms' -or $name -eq 'declined' -or $name -eq 'workers-many') {
+			Write-Host "SKIP ${name}: 1.4.x static-heap / ShadowRealm test (not applicable to Bun 1.5+ --aot)"
+			continue
+		}
+		$extra = @()
+		if ($name -eq 'workers') { $extra = @('workers-entry.mjs') }
+		& $Stable $t *> "$Out\$name.expected"
+		foreach ($mode in 'aot', 'jit') {
+			if ($mode -eq 'aot' -and ($name -eq 'typed-array-length' -or $name -eq 'regexp-strings' -or $name -eq 'string-index')) {
+				Write-Host "SKIP $name (aot): mutates frozen builtin prototype (disallowed under Bun 1.5+ --aot)"
+				continue
+			}
+			$flag = if ($mode -eq 'aot') { '--aot' } else { '--bytecode' }
+			Remove-Item "$Out\$name-$mode.exe", "$Out\$name.$mode", "$Out\$name.$mode.err" -ErrorAction SilentlyContinue
+			& $Bun build --compile $flag --format=esm $Target $t @extra --outfile "$Out\$name-$mode.exe" > "$Out\$name-$mode.build.out" 2> "$Out\$name-$mode.build.err"
+			if (-not (Test-Path "$Out\$name-$mode.exe")) {
+				Write-Host "FAIL $name ($mode): the build made no executable"
+				$status = 1
+				continue
+			}
+			$env:BUN_AOT_VERBOSE = '1'
+			& "$Out\$name-$mode.exe" > "$Out\$name.$mode" 2> "$Out\$name.$mode.err"
+			$env:BUN_AOT_VERBOSE = $null
+			$expected = Read-Text15 "$Out\$name.expected"
+			$actual = Read-Text15 "$Out\$name.$mode"
+			$used = if ($mode -eq 'aot') { (Read-Text15 "$Out\$name.$mode.err") -match '(?m)^\[aot\] image:' } else { $true }
+			if ($used -and $expected -ceq $actual) {
+				Write-Host "PASS $name ($mode)"
+			} else {
+				Write-Host "FAIL $name ($mode): compiled code used: $used"
+				$status = 1
+			}
+			Clear-CachedImage15 "$Out\$name-$mode.exe"
+		}
+	}
+	exit $status
+}
+
 # Runs a command with these variables set (and the BUN_*/AOT ones of the caller's environment cleared), returning its exit code;
 # its output goes to the files given.
 function Invoke-With([hashtable]$vars, [string]$exe, [string[]]$arguments, [string]$stdout, [string]$stderr) {

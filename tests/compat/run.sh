@@ -112,7 +112,7 @@ if [ "$ONLY" != userlands ]; then
 		echo "SKIP CPUs: no qemu-$(uname -m)-static"
 	else
 		for cpu in $cpus; do
-			used=$(BUN_STATIC_HEAP_VERBOSE=1 "$qemu" -cpu "$cpu" "$MAIN/pi" --version 2>&1 | grep -c "image registered: true")
+			used=$(BUN_STATIC_HEAP_VERBOSE=1 BUN_AOT_VERBOSE=1 "$qemu" -cpu "$cpu" "$MAIN/pi" --version 2>&1 | grep -Ec "image registered: true|\[aot\] image: [0-9]+ bytes")
 			case "$cpu" in
 			Haswell | Skylake-Client | cortex-* | neoverse-*) want=1; what="runs its compiled code" ;;
 			*) want=0; what="falls back to bytecode" ;;

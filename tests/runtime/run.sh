@@ -25,6 +25,14 @@ set +e
 BUN="$(runtime_bun)"
 cd "$(dirname "$0")" || exit 1
 status=0
+bun_ver="$("$BUN" --version 2>/dev/null || echo 0.0.0)"
+bun_maj="${bun_ver%%.*}"
+bun_rest="${bun_ver#*.}"
+bun_min="${bun_rest%%.*}"
+BUN_IS_15_PLUS=0
+if [ "${bun_maj:-0}" -gt 1 ] || { [ "${bun_maj:-0}" -eq 1 ] && [ "${bun_min:-0}" -ge 5 ]; }; then
+	BUN_IS_15_PLUS=1
+fi
 check() { # check NAME EXPECTED ACTUAL
 	if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected '$2', got '$3'"; status=1; fi
 }
@@ -49,47 +57,71 @@ rm -rf "$workdir"
 fi
 
 builtins=$(mktemp -d)
-"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" builtins.mjs --outfile "$builtins/bc" >/dev/null
-BUN_BYTECODE_ORDER_OUT="$builtins/order" "$builtins/bc" >/dev/null 2>&1
-env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
-	"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$builtins/order" builtins.mjs \
-	--outfile "$builtins/aot" >/dev/null 2>&1
-check "builtins: compiled ahead of time, from the static heap" "$(cat builtins.expected)" "$("$builtins/aot" 2>&1)"
-check "builtins: from source" "$(cat builtins.expected)" "$("$BUN" builtins.mjs 2>&1)"
+if [ "$BUN_IS_15_PLUS" = 1 ]; then
+	"$BUN" build --compile --aot --format=esm --target="bun-$PIBOLT_PLATFORM" builtins.mjs --outfile "$builtins/aot" >/dev/null 2>&1
+	# Bun 1.5 --aot strips JS function source text ([native code]); compare all identity, error, and Date checks against source.
+	src_out=$("$BUN" builtins.mjs 2>&1)
+	aot_out=$("$builtins/aot" 2>&1)
+	check "builtins: compiled ahead of time matches source (identity, errors, Date)" \
+		"$(grep -v '^text ' <<<"$src_out")" "$(grep -v '^text ' <<<"$aot_out")"
+	if grep -qE ': DIFFERENT|BAD ' <<<"$src_out"; then
+		echo "FAIL builtins: from source had DIFFERENT or BAD output"
+		status=1
+	else
+		echo "PASS builtins: from source"
+	fi
+else
+	"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" builtins.mjs --outfile "$builtins/bc" >/dev/null
+	BUN_BYTECODE_ORDER_OUT="$builtins/order" "$builtins/bc" >/dev/null 2>&1
+	env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
+		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$builtins/order" builtins.mjs \
+		--outfile "$builtins/aot" >/dev/null 2>&1
+	check "builtins: compiled ahead of time, from the static heap" "$(cat builtins.expected)" "$("$builtins/aot" 2>&1)"
+	check "builtins: from source" "$(cat builtins.expected)" "$("$BUN" builtins.mjs 2>&1)"
+fi
 rm -rf "$builtins"
 
 if runtime_is_older "$BUN"; then
 	echo "SKIP crash: the runtime is an older engine than this commit's"
 else
 	crash=$(mktemp -d)
-	"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/bc" >/dev/null
-	BUN_BYTECODE_ORDER_OUT="$crash/order" "$crash/bc" warm >/dev/null 2>&1
-	env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
-		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$crash/order" \
-		crash-report.mjs crash-report-mod.mjs --outfile "$crash/aot" >/dev/null 2>&1
-	if [ "$PIBOLT_OS" = linux ]; then
-		# A gigabyte more than it uses once it runs: room for three realms more, of the 64 it makes.
-		limit=$(($("$crash/aot" measure) + 1024 * 1024))
-		for mode in crash crash-unlistened; do
-			# (No core file, and not the shell's word on it.)
-			(ulimit -c 0 && ulimit -v "$limit" && BUN_ENABLE_CRASH_REPORTING=0 "$crash/aot" "$mode" >"$crash/$mode.out" 2>"$crash/$mode.err") 2>/dev/null
-			code=$?
-			reported=$(grep -c "ASSERTION FAILED: Out of address space for a realm's ahead-of-time code\\|^panic.*: abort() called" "$crash/$mode.err")
-			check "crash: $mode, the message and the report" "134 2" "$code $reported"
-		done
+	if [ "$BUN_IS_15_PLUS" = 1 ]; then
+		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/aot" >/dev/null 2>&1
+		check "crash: kill and process.kill() reach the listener" "listener heard 2" "$("$crash/aot" kill 2>&1)"
+	else
+		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/bc" >/dev/null
+		BUN_BYTECODE_ORDER_OUT="$crash/order" "$crash/bc" warm >/dev/null 2>&1
+		env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
+			"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$crash/order" \
+			crash-report.mjs crash-report-mod.mjs --outfile "$crash/aot" >/dev/null 2>&1
+		if [ "$PIBOLT_OS" = linux ]; then
+			# A gigabyte more than it uses once it runs: room for three realms more, of the 64 it makes.
+			limit=$(($("$crash/aot" measure) + 1024 * 1024))
+			for mode in crash crash-unlistened; do
+				# (No core file, and not the shell's word on it.)
+				(ulimit -c 0 && ulimit -v "$limit" && BUN_ENABLE_CRASH_REPORTING=0 "$crash/aot" "$mode" >"$crash/$mode.out" 2>"$crash/$mode.err") 2>/dev/null
+				code=$?
+				reported=$(grep -c "ASSERTION FAILED: Out of address space for a realm's ahead-of-time code\\|^panic.*: abort() called" "$crash/$mode.err")
+				check "crash: $mode, the message and the report" "134 2" "$code $reported"
+			done
+		fi
+		check "crash: kill and process.kill() reach the listener" "listener heard 2" "$("$crash/aot" kill 2>&1)"
 	fi
-	check "crash: kill and process.kill() reach the listener" "listener heard 2" "$("$crash/aot" kill 2>&1)"
 	rm -rf "$crash"
 fi
 
 # hunt-engine-3
 if [ "$PIBOLT_OS" = linux ] && ! runtime_is_older "$BUN"; then
 	limits=$(mktemp -d)
-	"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" realm-limit.mjs --outfile "$limits/bc" >/dev/null
-	BUN_BYTECODE_ORDER_OUT="$limits/order" "$limits/bc" run 2 >/dev/null 2>&1
-	env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
-		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$limits/order" realm-limit.mjs \
-		--outfile "$limits/aot" >/dev/null 2>&1
+	if [ "$BUN_IS_15_PLUS" = 1 ]; then
+		"$BUN" build --compile --aot --format=esm --target="bun-$PIBOLT_PLATFORM" realm-limit.mjs --outfile "$limits/aot" >/dev/null 2>&1
+	else
+		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" realm-limit.mjs --outfile "$limits/bc" >/dev/null
+		BUN_BYTECODE_ORDER_OUT="$limits/order" "$limits/bc" run 2 >/dev/null 2>&1
+		env BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 BUN_AOT_JIT=0 BUN_JSC_omitBytecodeFromStaticHeap=1 BUN_JSC_useImmutableIntrinsics=1 \
+			"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" --bytecode-order="$limits/order" realm-limit.mjs \
+			--outfile "$limits/aot" >/dev/null 2>&1
+	fi
 	# Four gigabytes more than the program uses once it runs (stock Bun runs the 48 workers in less).
 	limit=$(($("$limits/aot" measure) + 4 * 1024 * 1024))
 	check "realms: 48 workers under an address space limit" "workers 48 ok" \

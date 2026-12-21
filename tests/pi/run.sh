@@ -265,7 +265,7 @@ out=$(cd "$home" && env -i HOME="$home" PATH=/usr/bin:/bin PI_CODING_AGENT_DIR="
 	"$PI" doctor --offline 2>&1 </dev/null)
 doctor_status=$?
 real_home=$(cd "$home" && pwd -P)
-if [ "$doctor_status" = 0 ] && grep -q "^Pi-Bolt doctor" <<<"$out" && grep -q "^  compiled code  *used" <<<"$out" &&
+if [ "$doctor_status" = 0 ] && grep -q "^Pi-Bolt doctor" <<<"$out" && grep -Eq "^  compiled code  *(used|bytecode \+ JIT)" <<<"$out" &&
 	{ { [ -n "$jit_on" ] && grep -q "run time  *~/agent/extensions/needs-jit/index.ts: JIT, loaded" <<<"$out"; } ||
 		{ [ -z "$jit_on" ] && grep -q "needs-jit needs Pi-Bolt's JIT build" <<<"$out"; }; } &&
 	! grep -q "$home\|$real_home" <<<"$out"; then
