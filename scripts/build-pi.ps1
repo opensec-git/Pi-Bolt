@@ -282,7 +282,8 @@ if (Test-Path (Join-Path $Profile 'bytecode.order')) {
 if ($BunIs150) {
 	$targetStr = if ($Cpu -eq 'baseline') { 'bun-windows-x64-baseline' } else { 'bun-windows-x64' }
 	$stamp = if ($env:PIBOLT_RUNTIME_STAMP) { $env:PIBOLT_RUNTIME_STAMP } else { Get-Content -LiteralPath (Join-Path (Split-Path $Bun) 'RUNTIME_STAMP') -ErrorAction SilentlyContinue | Select-Object -First 1 }
-	$buildStr = "$PiboltVersion $CpuVariant jit-$Jit$(if ($stamp -match '^[0-9a-f]{16}$') { " $stamp" })"
+	$stampSuffix = if ($stamp -match '^[0-9a-f]{16}$') { " $stamp" } else { '' }
+	$buildStr = "$PiboltVersion $CpuVariant jit-$Jit$stampSuffix"
 	$trimProbeDir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-probe-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 	New-Item -ItemType Directory -Force $trimProbeDir | Out-Null
 	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'p.js'), "console.log(0)`n")
@@ -291,7 +292,10 @@ if ($BunIs150) {
 	$hasTrim = ($LASTEXITCODE -eq 0)
 	$ErrorActionPreference = 'Stop'
 	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
-	Log "Pi $Version, Bun $BunVerRaw $(if ($Jit -eq 'off') { 'ahead of time (--aot' } else { 'bytecode (' })$(if ($hasTrim) { ' --trim' })): JIT $Jit, CPU $Cpu$(if ($Plugins) { ", plugins from $Plugins" }) -> $Out"
+	$modeDesc = if ($Jit -eq 'off') { 'ahead of time (--aot' } else { 'bytecode (--bytecode' }
+	$trimDesc = if ($hasTrim) { ' --trim' } else { '' }
+	$pluginsDesc = if ($Plugins) { ", plugins from $Plugins" } else { '' }
+	Log "Pi $Version, Bun $BunVerRaw $modeDesc$trimDesc): JIT $Jit, CPU $Cpu$pluginsDesc -> $Out"
 	Push-Location $Agent
 	try {
 		$log = if ($env:PIBOLT_BUILD_LOG) { $env:PIBOLT_BUILD_LOG } else { Join-Path $Work 'build-pi.log' }
