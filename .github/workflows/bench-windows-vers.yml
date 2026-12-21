@@ -1,0 +1,132 @@
+# Pi-Bolt 1.6.0, 1.4.9 and 1.0.0 (release archives) against Pi 1.10.0 as released on npm, run by Node 26.15.1 and by stock
+# Bun 1.5.0, on GitHub's Windows x64 runners: the Windows column of the 1.6.0 release assets (Linux and macOS came from
+# bench/agents/run.py, which needs a Unix pty). Each group is a runner of its own; within a group the five builds run
+# interleaved on the same machine. Runs on a push to bench/windows-vers-*.
+name: bench-windows-vers
+
+on:
+  push:
+    branches: ["bench/windows-vers-*"]
+
+permissions:
+  contents: read
+
+env:
+  TAGS: "pi-bolt-v1.6.0 bolt-v1.4.9 bolt-v1.0.0"
+  NODE_VERSION: "26.15.1"
+  BUN_VERSION: "1.5.0"
+  PI_VERSION: "1.10.0"
+
+jobs:
+  windows:
+    name: Windows x64 (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [startup, session, streaming]
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GROUP: ${{ matrix.group }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Builds
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force results, .work | Out-Null
+          $lines = @(); $builds = @()
+          foreach ($tag in $env:TAGS -split ' ') {
+            $ver = $tag -replace '^(pi-)?bolt-v', ''
+            $d = ".work\dl\$ver"
+            gh release download $tag -R $env:GITHUB_REPOSITORY -D $d --clobber --pattern pi-bolt-win32-x64.zip --pattern SHA256SUMS
+            if ($LASTEXITCODE -ne 0) { throw "download $tag" }
+            $want = ((Get-Content "$d\SHA256SUMS") | Where-Object { $_ -match ' pi-bolt-win32-x64\.zip$' }) -split ' ' | Select-Object -First 1
+            $have = (Get-FileHash "$d\pi-bolt-win32-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($want -ne $have) { throw "pi-bolt-win32-x64.zip of $tag does not match SHA256SUMS" }
+            Expand-Archive "$d\pi-bolt-win32-x64.zip" -DestinationPath ".work\$ver" -Force
+            $exe = (Get-ChildItem -Recurse ".work\$ver" -Filter pi-bolt.exe | Select-Object -First 1).FullName
+            $about = (& $exe --version | Select-Object -First 1)
+            if ("$about" -notlike "*Pi-Bolt $ver*") { throw "$exe --version says '$about', not Pi-Bolt $ver" }
+            $builds += "pibolt-$ver=$exe"
+            $lines += "pibolt-${ver}: $tag pi-bolt-win32-x64.zip (sha256 $have, checked against SHA256SUMS), $about"
+          }
+          # Pi as released on npm, and the Node and Bun that run it.
+          New-Item -ItemType Directory -Force .work\npm-pi | Out-Null
+          Push-Location .work\npm-pi
+          npm install --no-audit --no-fund --ignore-scripts "@earendil-works/pi-coding-agent@$env:PI_VERSION" | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'npm install' }
+          Pop-Location
+          $cli = (Resolve-Path ".work\npm-pi\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js").Path
+          $node = (Get-Command node).Source
+          $nodeVer = (& node --version)
+          if ($nodeVer -ne "v$env:NODE_VERSION") { throw "node is $nodeVer, not v$env:NODE_VERSION" }
+          $bd = ".work\dl\bun"
+          gh release download "bun-v$env:BUN_VERSION" -R oven-sh/bun -D $bd --clobber --pattern bun-windows-x64.zip --pattern SHASUMS256.txt
+          if ($LASTEXITCODE -ne 0) { throw 'download bun' }
+          $want = ((Get-Content "$bd\SHASUMS256.txt") | Where-Object { $_ -match ' bun-windows-x64\.zip$' }) -split ' ' | Select-Object -First 1
+          $have = (Get-FileHash "$bd\bun-windows-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($want -ne $have) { throw 'bun-windows-x64.zip does not match SHASUMS256.txt' }
+          Expand-Archive "$bd\bun-windows-x64.zip" -DestinationPath .work\bun -Force
+          $bun = (Get-ChildItem -Recurse .work\bun -Filter bun.exe | Select-Object -First 1).FullName
+          $bunVer = (& $bun --version)
+          if ($bunVer -ne $env:BUN_VERSION) { throw "bun is $bunVer, not $env:BUN_VERSION" }
+          $builds += "node26=$node $cli"
+          $builds += "bun15=$bun $cli"
+          $lines += "node26: Pi $env:PI_VERSION (npm) on Node $nodeVer"
+          $lines += "bun15: Pi $env:PI_VERSION (npm) on stock Bun $bunVer (sha256 $have, checked against SHASUMS256.txt)"
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $lines += "runner: windows-2025, $($cpu.Name.Trim()), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads, group $env:GROUP"
+          $lines += "python: $(python --version)"
+          $lines += "bench: $(git rev-parse HEAD)"
+          $lines
+          [IO.File]::WriteAllLines("$PWD\results\environment.txt", [string[]]$lines)
+          [IO.File]::WriteAllLines("$PWD\.work\builds", [string[]]$builds)
+      - name: Measurements (${{ matrix.group }})
+        run: |
+          $env:PYTHONUTF8 = '1'
+          $ErrorActionPreference = 'Continue'
+          $buildArgs = @(); foreach ($line in Get-Content .work\builds) { $buildArgs += @('--build', $line) }
+          function Run($name, $file, [string[]]$cmd) {
+            $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+            "## $name (CPU load $load%, $((Get-Date).ToUniversalTime().ToString('HH:mm:ssZ')))" | Add-Content -Encoding utf8 results\all.txt
+            $started = Get-Date
+            $out = @(& python @cmd 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch 'round [0-9]+/' })
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { $out += "$name failed (exit $code)" }
+            $out
+            [IO.File]::WriteAllLines("$PWD\results\$file", [string[]]$out)
+            $out | Add-Content -Encoding utf8 results\all.txt
+            ('{0,-28} {1,6:N0} s  exit {2}' -f $name, ((Get-Date) - $started).TotalSeconds, $code) | Add-Content -Encoding utf8 results\steps.txt
+          }
+          switch ($env:GROUP) {
+            'startup' {
+              Run benchmark benchmark.txt (@('bench\benchmark.py', '--runs', '21', '--warmup', '3', '--scenarios', 'startup,headless,interactive', '--baseline', 'node26', '--out', 'results\benchmark.jsonl') + $buildArgs)
+              Run idle idle.txt (@('bench\idle.py', '--seconds', '20', '--rounds', '3') + $buildArgs)
+            }
+            'session' {
+              foreach ($i in 1, 2) { Run "long_session $i" "long_session-$i.txt" (@('bench\long_session.py', '--prompts', '20', '--every', '10', '--out', 'results\long.jsonl') + $buildArgs) }
+            }
+            'streaming' {
+              foreach ($i in 1, 2, 3) { Run "long_answer $i" "long_answer-$i.txt" (@('bench\long_answer.py', '--sizes', '60000') + $buildArgs) }
+            }
+          }
+      - name: Summary
+        if: always()
+        run: |
+          $files = @('results\environment.txt', 'results\steps.txt', 'results\all.txt') | Where-Object { Test-Path $_ }
+          (@('```') + (Get-Content $files | Where-Object { $_ -notmatch '^\{' }) + @('```')) | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-vers-${{ matrix.group }}
+          path: results
+          retention-days: 30
