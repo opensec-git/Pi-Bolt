@@ -14,7 +14,11 @@ while [ $# -gt 0 ]; do
 	shift
 done
 need bun; need python3
-BUN_SRC="$PIBOLT_WORK/bun"; BUILD_DIR="build/pibolt-release"
+BUN_SRC="$PIBOLT_WORK/bun"
+BUILD_DIR="build/pibolt-release"
+if [ -x "$BUN_SRC/build/pibolt-pgo-use/bun-profile" ] && cmp -s "$BUN_SRC/build/pibolt-pgo-use/bun" "$(runtime_bun)"; then
+	BUILD_DIR="build/pibolt-pgo-use"
+fi
 [ -x "$BUN_SRC/$BUILD_DIR/bun-profile" ] || die "no $BUN_SRC/$BUILD_DIR/bun-profile: run scripts/build-runtime.sh"
 EXE="$BUILD/pi"; [ "$PIBOLT_OS" = darwin ] && EXE="$BUILD/pi-bin" # (a macOS build's pi is a launcher)
 [ -x "$EXE" ] || die "no Pi-Bolt build at $BUILD: run scripts/build-pi.sh"
