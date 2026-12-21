@@ -9,7 +9,7 @@ on:
     branches: ["bench/windows-vers-*"]
 
 permissions:
-  contents: read
+  contents: write # the draft release's archives (read only); nothing is written
 
 env:
   TAGS: "pi-bolt-v1.6.0 bolt-v1.4.9 bolt-v1.0.0"
