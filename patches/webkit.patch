@@ -31059,3 +31059,50 @@ index 87ca1dd4f1..89fc08805b 100644
 -- 
 2.54.0 (Apple Git-157)
 
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:00:00 +0000
+Subject: [PATCH] StaticRegion: advise MADV_NOHUGEPAGE on mapped image and static-heap arenas
+
+StaticRegion::mapBss() and StaticRegion::makeWritableInMoreBlocks() already
+advise MADV_NOHUGEPAGE on Linux, but StaticRegion::map() left both
+Arena::Image and the private writable static-heap arenas eligible for
+transparent huge pages. On Linux 6.8+, when PGO or layout shifts the .bun
+AOT image offset onto a 2 MiB boundary, file-backed PMD promotion faults in
+2 MiB chunks and inflates RSS by 21-28 MB on Linux ARM64; writable private
+arenas also risk 2 MiB anonymous CoW promotion under THP=always.
+---
+ Source/bmalloc/bmalloc/StaticRegion.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/Source/bmalloc/bmalloc/StaticRegion.cpp b/Source/bmalloc/bmalloc/StaticRegion.cpp
+index d6350b82de..0000000000 100644
+--- a/Source/bmalloc/bmalloc/StaticRegion.cpp
++++ b/Source/bmalloc/bmalloc/StaticRegion.cpp
+@@ -612,6 +612,11 @@ bool StaticRegion::map(Arena arena, int fileDescriptor, off_t offsetInFile, size
+             munmap(result, size);
+             return false;
+         }
++#ifdef MADV_NOHUGEPAGE
++        // Small pages only: when offsetInFile lands on a 2 MiB boundary, Linux 6.8+ file-backed THP
++        // promotes faults in the .bun AOT image to 2 MiB PMDs, inflating RSS by tens of megabytes.
++        madvise(result, size, MADV_NOHUGEPAGE);
++#endif
+         return true;
+     }
+     // For finding out who writes to it, which is allowed, and costs a page each time.
+@@ -626,6 +631,11 @@ bool StaticRegion::map(Arena arena, int fileDescriptor, off_t offsetInFile, size
+         munmap(result, size);
+         return false;
+     }
++#ifdef MADV_NOHUGEPAGE
++    // Small pages only: private writable arenas are sparsely written via CoW, and under Linux THP=always
++    // a single 4 KB write would otherwise promote a 2 MB anonymous huge page.
++    madvise(result, size, MADV_NOHUGEPAGE);
++#endif
+     return true;
+ #endif
+ }
+-- 
+2.54.0 (Apple Git-157)
