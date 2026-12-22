@@ -3119,7 +3119,8 @@ loaded from disk.
 
 ---
  src/runtime/cli/compile_command/build.rs | 4 ++--
- 1 file changed, 2 insertions(+), 2 deletions(-)
+ src/runtime/jsc_hooks.rs                 | 7 +++----
+ 2 files changed, 5 insertions(+), 6 deletions(-)
 
 diff --git a/src/runtime/cli/compile_command/build.rs b/src/runtime/cli/compile_command/build.rs
 --- a/src/runtime/cli/compile_command/build.rs
@@ -3136,6 +3137,23 @@ diff --git a/src/runtime/cli/compile_command/build.rs b/src/runtime/cli/compile_
          request.executable.flags.remove(disabled);
      }
      let _reports_where_it_stops =
+diff --git a/src/runtime/jsc_hooks.rs b/src/runtime/jsc_hooks.rs
+--- a/src/runtime/jsc_hooks.rs
++++ b/src/runtime/jsc_hooks.rs
+@@ -262,11 +262,9 @@ fn init_runtime_state(
+     opts: &InitOptions,
+ ) -> (OpaqueRuntimeState, Option<&'static Debugger>) {
+     // With a module graph, `apply_standalone_runtime_flags` has yet to apply `compile.autoloadTsconfig: false`.
++    use bun_standalone_graph::StandaloneModuleGraph::Flags;
+     let reads_tsconfig = opts.graph.is_none_or(|graph| {
+-        graph
+-            .compiled_program
+-            .as_ref()
+-            .is_some_and(|program| program.allows_code_from_disk)
++        !graph.flags.contains(Flags::DISABLE_AUTOLOAD_TSCONFIG)
+     });
+     if reads_tsconfig {
+         transpiler.configure(|t| t.configure_from_tsconfig());
 -- 
 2.54.0
 
