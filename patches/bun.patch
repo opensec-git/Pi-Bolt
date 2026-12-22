@@ -3388,3 +3388,82 @@ index 6e582d2f8..dd469e970 100644
 -- 
 2.54.0 (Apple Git-157)
 
+
+
+From 0000000000000000000000000000000000000004 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 23:55:00 +0530
+Subject: [PATCH 16/16] build (Windows): enable IR PGO for C++ and flush
+ profiles before ExitProcess
+
+clang-cl accepts -fprofile-generate and -fprofile-use directly; flush LLVM
+profile counters inside Bun__lockThreadSuspensionForExit() since ExitProcess()
+skips atexit handlers.
+
+---
+ scripts/build/flags.ts          | 10 ++++++++--
+ src/jsc/bindings/c-bindings.cpp |  8 ++++++++
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -677,7 +677,7 @@ export const globalFlags: Flag[] = [
+   // ─── PGO (compile-side) ───
+   {
+     flag: c => `-fprofile-generate=${c.pgoGenerate}`,
+-    when: c => c.unix && !!c.pgoGenerate,
++    when: c => (c.unix || c.windows) && !!c.pgoGenerate,
+     desc: "IR PGO: instrument for profile generation",
+   },
+   {
+@@ -687,7 +687,7 @@ export const globalFlags: Flag[] = [
+       "-Wno-profile-instr-unprofiled",
+       "-Wno-backend-plugin",
+     ],
+-    when: c => c.unix && !!c.pgoUse,
++    when: c => (c.unix || c.windows) && !!c.pgoUse,
+     desc: "IR PGO: optimize with profile data",
+   },
+ 
+@@ -959,6 +959,12 @@ export const defines: Flag[] = [
+     flag: ["WIN32", "_WINDOWS", "WIN32_LEAN_AND_MEAN=1", "_CRT_SECURE_NO_WARNINGS", "BORINGSSL_NO_CXX=1"],
+     when: c => c.windows,
+     desc: "Standard Windows defines + disable CRT security warnings",
++  },
++  {
++    // Windows ends with ExitProcess(), which skips the handler that writes the counts: the exit writes them (c-bindings.cpp).
++    flag: "BUN_PGO_GENERATE=1",
++    when: c => c.windows && !!c.pgoGenerate,
++    desc: "IR PGO: write the profile at exit (Windows)",
+   },
+   {
+     flag: "U_STATIC_IMPLEMENTATION",
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -823,6 +823,10 @@ extern "C" void onExitSignal(int sig)
+ #if OS(WINDOWS)
+ extern "C" void Bun__installConsoleControlHandler();
+ 
++#if defined(BUN_PGO_GENERATE)
++extern "C" int __llvm_profile_write_file(void);
++#endif
++
+ // Held, never released, across ExitProcess: a WTF suspender it kills between
+ // SuspendThread and ResumeThread of this thread would leave it suspended forever.
+ extern "C" void Bun__lockThreadSuspensionForExit()
+@@ -840,6 +844,10 @@ extern "C" void Bun__lockThreadSuspensionForExit()
+     }
+     alignas(WTF::ThreadSuspendLocker) static unsigned char storage[sizeof(WTF::ThreadSuspendLocker)];
+     new (storage) WTF::ThreadSuspendLocker();
++#if defined(BUN_PGO_GENERATE)
++    // An instrumented runtime (IR PGO): ExitProcess skips the atexit handler that writes the counts.
++    __llvm_profile_write_file();
++#endif
+ }
+ #endif
+ 
+ // For tests. Never released.
+-- 
+2.54.0

@@ -89,7 +89,7 @@ if ($Lto -eq 'on') {
 # scripts\train-runtime-hints.ps1), then what Bun's own workloads run. The order is made with the build just done, and the runtime
 # linked again with it when it changed. (As build-runtime.sh does on macOS.)
 $Hints = Join-Path $Root 'profiles\runtime-win32-x64.hints'
-if (Test-Path $Hints) {
+if (-not $PgoGenerate -and (Test-Path $Hints)) {
 	$Order = Join-Path $BunSrc "$BuildDir\linker.order"
 	$before = if (Test-Path $Order) { (Get-FileHash $Order).Hash } else { '' }
 	Log "a linker order file from $Hints"
