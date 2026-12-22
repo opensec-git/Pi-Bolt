@@ -694,9 +694,12 @@ export class Editor implements Component, Focusable {
 		if (this.hasNoPasteMarkers(text)) {
 			const c = text.charCodeAt(index);
 			if (c >= 0x20 && c <= 0x7e) {
-				if (index + 1 >= text.length) return { segment: text[index]!, index, input: text };
-				const next = text.charCodeAt(index + 1);
-				if (next >= 0x20 && next <= 0x7e) return { segment: text[index]!, index, input: text };
+				const prevOk = index === 0 || (text.charCodeAt(index - 1) >= 0x20 && text.charCodeAt(index - 1) <= 0x7e);
+				if (prevOk) {
+					if (index + 1 >= text.length) return { segment: text[index]!, index, input: text };
+					const next = text.charCodeAt(index + 1);
+					if (next >= 0x20 && next <= 0x7e) return { segment: text[index]!, index, input: text };
+				}
 			}
 			return graphemeAt(text, index);
 		}

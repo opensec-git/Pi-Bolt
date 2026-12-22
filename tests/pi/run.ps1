@@ -174,6 +174,28 @@ if ((Test-Path -LiteralPath $about) -and (Select-String -LiteralPath $about -Pat
 	if ($LASTEXITCODE -ne 0) { $script:status = 1 }
 }
 
+# If native\count-lines.node is staged beside pi.exe, verify it loads and produces exact newline + JSON-string scan results.
+$addonPath = Join-Path (Split-Path $Pi) 'native\count-lines.node'
+if (Test-Path -LiteralPath $addonPath) {
+	$probeAddon = Join-Path $home_ 'probe-addon.mjs'
+	[IO.File]::WriteAllText($probeAddon, @'
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+const m = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
+const ok = typeof m === "function" && typeof m.simdLevel === "string" &&
+	m(Buffer.from("a\nb\nc\n")) === 3 &&
+	m.jsonStringBodyEnd(Buffer.from("hi\\\"there\"tail")) === 9;
+console.log(ok ? "ok:" + m.simdLevel : "bad");
+'@)
+	$r = Invoke-Pi @($probeAddon) @{ BUN_BE_BUN = '1' }
+	if ($r.Code -eq 0 -and $r.Text -match '(?m)^ok:(\S+)') {
+		Write-Host "PASS native count-lines.node ($($Matches[1]))"
+	} else {
+		Write-Host "FAIL native count-lines.node: $($r.Text.Trim())"
+		$script:status = 1
+	}
+}
+
 # Pi-Bolt's grep and find tools, in-process: on by default, and not with FFF loaded.
 & py -3 (Join-Path $here 'search-tools.py') $Pi
 if ($LASTEXITCODE -ne 0) { $script:status = 1 }

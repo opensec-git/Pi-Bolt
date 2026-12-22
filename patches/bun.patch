@@ -89,19 +89,17 @@ diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
 index 123456789..abcdef123 100644
 --- a/src/http/HTTPContext.rs
 +++ b/src/http/HTTPContext.rs
-@@ -662,12 +662,9 @@ impl<const SSL: bool> HTTPContext<SSL> {
+@@ -662,12 +662,12 @@ impl<const SSL: bool> HTTPContext<SSL> {
                  h2_session,
                  pool_id: pool.id,
                  idle_timeout_seconds: pool.idle_timeout_ms_or_default().div_ceil(1000),
 -                reuse_deadline_ns: match pool.idle_timeout_ms {
--                    0 => u64::MAX,
--                    ms => Timespec::now_coarse()
--                        .ns()
--                        .saturating_add(u64::from(ms) * 1_000_000),
--                },
-+                reuse_deadline_ns: Timespec::now_coarse()
-+                    .ns()
-+                    .saturating_add(u64::from(pool.idle_timeout_ms_or_default()) * 1_000_000),
++                reuse_deadline_ns: match pool.idle_timeout_ms_or_default() {
+                     0 => u64::MAX,
+                     ms => Timespec::now_coarse()
+                         .ns()
+                         .saturating_add(u64::from(ms) * 1_000_000),
+                 },
                  endpoints,
              };
              let parked = match transport {
@@ -158,7 +156,7 @@ index cdb8692e6..802c26661 100644
              return self.pool;
          };
 +        let idle_timeout_ms = match self.pool.idle_timeout_ms {
-+            0 => reuse_ms,
++            0 => reuse_ms.min(5 * 60 * 1000),
 +            ms => ms.min(reuse_ms),
 +        };
          PoolOptions {
@@ -3227,7 +3225,7 @@ diff --git a/scripts/build/config.ts b/scripts/build/config.ts
 -export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget">): boolean {
 -  return !c.darwin || c.crossTarget !== undefined;
 +export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget"> & { ld?: string }): boolean {
-+  return !c.darwin || c.crossTarget !== undefined || (c.ld !== undefined && c.ld.endsWith("ld64.lld"));
++  return !c.darwin || c.crossTarget !== undefined || (c.ld !== undefined && /(?:^|[\\/])ld64\.lld(?:-\d+)?$/.test(c.ld));
  }
  
  /**
@@ -3615,15 +3613,17 @@ Subject: [PATCH 18/18] runtime (Windows & AOT): stack commit, PipeWriter
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -1101,6 +1101,12 @@ export const linkerFlags: Flag[] = [
+@@ -1101,6 +1101,14 @@ export const linkerFlags: Flag[] = [
      when: c => c.windows && linkRunsLto(c),
      desc: "LTO: inline at a cold call site only what is cheaper than the call (lld-link)",
    },
 +  {
-+    // Reuse unchanged ThinLTO module codegen across relinks (e.g. orderfile second link).
-+    flag: c => [`/lldltocache:${c.buildDir}/lto-cache`, "/lldltocachepolicy:cache_size_bytes=8g"],
-+    when: c => c.windows && linkRunsLto(c),
-+    desc: "ThinLTO cache for the link's code generation (lld-link)",
++    // Reuse unchanged ThinLTO module codegen across relinks on non-trimmable links.
++    // Excluded when trimmable: lld-link /lldsavetemps:prelink writes 0-byte .lto.obj files
++    // on ThinLTO cache hits, which scripts/build/trim/linker-coff.ts rejects.
++    flag: c => [quote(`/lldltocache:${slash(join(c.buildDir, "lto-cache"))}`, true), "/lldltocachepolicy:cache_size_bytes=8g"],
++    when: c => c.windows && linkRunsLto(c) && !c.trimmable,
++    desc: "ThinLTO cache for the link's code generation (lld-link, non-trimmable)",
 +  },
  
    // ─── PGO (link-side) ───

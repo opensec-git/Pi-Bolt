@@ -22,7 +22,7 @@ if [ -x "$BUN_SRC/build/pibolt-pgo-use/bun-profile" ]; then
 	fi
 fi
 [ -x "$BUN_SRC/$BUILD_DIR/bun-profile" ] || die "no $BUN_SRC/$BUILD_DIR/bun-profile: run scripts/build-runtime.sh"
-EXE="$BUILD/pi"; [ "$PIBOLT_OS" = darwin ] && EXE="$BUILD/pi-bin" # (a macOS build's pi is a launcher)
+EXE="$BUILD/pi"; [ "$PIBOLT_OS" = darwin ] && [ -x "$BUILD/pi-bin" ] && EXE="$BUILD/pi-bin" # (legacy macOS launcher)
 [ -x "$EXE" ] || die "no Pi-Bolt build at $BUILD: run scripts/build-pi.sh"
 # On macOS, build-runtime.sh patches .work/runtime/bun with install_name_tool + codesign, so byte-comparing it against
 # $BUN_SRC/$BUILD_DIR/bun would always fail.

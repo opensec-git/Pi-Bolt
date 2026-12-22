@@ -1617,8 +1617,27 @@ async function buildExecutable(
 	rmSync(stage, { recursive: true, force: true });
 	mkdirSync(stage, { recursive: true });
 	const darwin = process.platform === "darwin";
-	const executable = join(stage, darwin ? "pi-bin" : "pi");
-	const kitArgs = kit.args.map((arg) => arg.split(KIT_FOLDER).join(kitDir));
+	const hasLauncher = darwin && existsSync(join(buildDir, "pi-bin"));
+	const executable = join(stage, hasLauncher ? "pi-bin" : "pi");
+	const isBun15Aot = kit.args.includes("--aot");
+	let kitArgs = kit.args.map((arg) => arg.split(KIT_FOLDER).join(kitDir));
+	if (isBun15Aot) {
+		if (build.jit) {
+			kitArgs = kitArgs.filter(
+				(arg) =>
+					arg !== "--aot" &&
+					arg !== "--aot-allow-code-from-disk" &&
+					arg !== "--no-compile-function-source" &&
+					!arg.startsWith("--aot-order="),
+			);
+			if (!kitArgs.includes("--bytecode")) kitArgs.push("--bytecode");
+		}
+		if (build.variant.endsWith("-baseline")) {
+			kitArgs = kitArgs.map((arg) =>
+				arg.startsWith("--target=") && !arg.endsWith("-baseline") ? `${arg}-baseline` : arg,
+			);
+		}
+	}
 	const extraDefines: string[] = [];
 	if (!kitArgs.some((arg) => arg.startsWith("PI_VERSION="))) extraDefines.push("--define", `PI_VERSION="${kit.pi}"`);
 	if (!kitArgs.some((arg) => arg.startsWith("PI_BUN_BINARY="))) extraDefines.push("--define", "PI_BUN_BINARY=true");
@@ -1637,8 +1656,12 @@ async function buildExecutable(
 		executable,
 	];
 	process.stderr.write(chalk.dim(`bundling Pi ${kit.pi} with ${plan.plugins.length} extension(s)\n`));
-	// (The compiler's first "AOT: " line: the bundle is made, and its code is being compiled.)
+	// (The compiler's first "AOT: " line: the bundle is made, and its code is being compiled. Bun 1.5+ does not emit "AOT: " lines.)
 	let compiling = false;
+	if (isBun15Aot && !build.jit) {
+		compiling = true;
+		process.stderr.write(chalk.dim("compiling ahead of time to machine code (about 20 s)\n"));
+	}
 	const result = await runBuild(
 		bun,
 		args,
@@ -1674,7 +1697,7 @@ async function buildExecutable(
 			`the build stopped:\n${how}${buildFailureReason(output, explained.lines)}${advice.join("")}${logged ? `\n(all of what the compiler printed: ${log})` : ""}`,
 		);
 	}
-	for (const name of buildFilesToCopy(readdirSync(buildDir), darwin)) {
+	for (const name of buildFilesToCopy(readdirSync(buildDir), hasLauncher)) {
 		cpSync(join(buildDir, name), join(stage, name), { recursive: true, verbatimSymlinks: true });
 	}
 	const about = existsSync(join(buildDir, "pi-bolt.txt"))

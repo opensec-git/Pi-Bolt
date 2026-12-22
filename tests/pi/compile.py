@@ -31,6 +31,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 import harness  # noqa: E402
 
 pi, kit, runtime = (str(Path(arg).resolve()) for arg in sys.argv[1:4])
+runtime_ver_raw = subprocess.run([runtime, "--version"], capture_output=True, text=True).stdout.strip().split("-")[0]
+runtime_is_15 = tuple(int(p) for p in runtime_ver_raw.split(".")[:2]) >= (1, 5) if runtime_ver_raw else False
 failures = 0
 
 
@@ -433,12 +435,17 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         (big / "package.json").write_text('{"name": "big-ext", "dependencies": {"big-cjs": "1.0.0"}}')
         (big / "index.ts").write_text('import big from "big-cjs";\nexport const first = big.k1;\n' + PROBE.replace("NAME", "big-ext"))
         r = compile_("--only", "big-ext,env-throw", "--out", str(tmp / "big"))
-        check("a function too big to compile leaves its extension out, named, and the rest is built",
-              r.returncode == 0 and "big-ext (global): not compiled in: a function of it is too big for the compiler" in r.stderr
-              and "env-throw" in r.stdout, r.stdout[-300:] + r.stderr[-1500:])
+        if runtime_is_15:
+            check("a large CJS function compiles cleanly on Bun 1.5+",
+                  r.returncode == 0 and "big-ext" in r.stdout and "env-throw" in r.stdout,
+                  r.stdout[-300:] + r.stderr[-1500:])
+        else:
+            check("a function too big to compile leaves its extension out, named, and the rest is built",
+                  r.returncode == 0 and "big-ext (global): not compiled in: a function of it is too big for the compiler" in r.stderr
+                  and "env-throw" in r.stdout, r.stdout[-300:] + r.stderr[-1500:])
 
         # One over the compiler's limit but under 1 MB (15,000 statements, about 400 KB): with 8 GB of memory the compile raises
-        # the limit and compiles it in; with less, it is left out as above.
+        # the limit and compiles it in; with less, it is left out as above. (Bun 1.5+ has no 256 KB bytecode limit.)
         mid = agent / "extensions" / "mid-ext"
         (mid / "node_modules" / "mid-cjs").mkdir(parents=True)
         (mid / "node_modules" / "mid-cjs" / "package.json").write_text('{"name": "mid-cjs", "version": "1.0.0", "main": "index.js"}')
@@ -448,7 +455,11 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         (mid / "index.ts").write_text('import mid from "mid-cjs";\nexport const first = mid.k1;\n' + PROBE.replace("NAME", "mid-ext"))
         r = compile_("--only", "mid-ext,env-throw", "--out", str(tmp / "mid"))
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        if memory >= 8 * 2**30:
+        if runtime_is_15:
+            check("a medium CJS function compiles cleanly on Bun 1.5+",
+                  r.returncode == 0 and "mid-ext" in r.stdout and "not compiled in" not in r.stderr,
+                  r.stdout[-300:] + r.stderr[-1500:])
+        elif memory >= 8 * 2**30:
             check("a function under 1 MB over the limit: the compile raises the limit and compiles it in",
                   r.returncode == 0 and "building again with BUN_JSC_maximumAOTCandidateBytecodeSize=" in r.stderr
                   and "mid-ext" in r.stdout and "not compiled in" not in r.stderr, r.stdout[-300:] + r.stderr[-1500:])

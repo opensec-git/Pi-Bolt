@@ -269,11 +269,15 @@ if [ -n "$BUN_IS_150" ]; then
 		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " (blob-parts)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	fi
 	BUILD_ENV=()
+	BLOB_PARTS_STR=false
+	[ "$HAS_BLOB_PARTS" = 1 ] && BLOB_PARTS_STR=true
 	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
 		--target="$TARGET_STR" --format=esm --splitting --compile-exec-argv=--smol
-		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"")
+		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
+		--define "PIBOLT_BLOB_PARTS=$BLOB_PARTS_STR")
 	if [ "$JIT" = off ]; then
 		BUILD_ARGS+=(--aot --aot-allow-code-from-disk --no-compile-function-source)
+		for f in "${AOT_ORDERS[@]}"; do BUILD_ARGS+=(--aot-order="$f"); done
 	else
 		BUILD_ARGS+=(--bytecode)
 	fi
@@ -295,13 +299,13 @@ if [ -n "$BUN_IS_150" ]; then
 			const remove = [
 				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
 				"bundler", "macros", "inspector", "profiler",
-				"sqlite", "sql", "redis", "s3", "html-rewriter", "webview", "cron", "shell",
+				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
 				"archive", "markdown", "image", "http3", "fs-router",
 				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"url-pattern", "dialogs", "open-in-editor", "reload", "shadow-realm", "temporal",
+				"dialogs", "open-in-editor", "reload", "shadow-realm",
 				"password",
 			];
-			if (jitOff) remove.push("jit", "ffi");
+			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -426,7 +430,7 @@ printf 'Pi-Bolt %s (Pi %s), %s-%s, JIT %s, built %s\n' "$PIBOLT_VERSION" "$VERSI
 if [ -n "$BUN_IS_150" ]; then
 	if [ "$JIT" = off ]; then
 		check=$(BUN_AOT_VERBOSE=1 "$OUT/pi" --version 2>&1)
-		grep -Eq '\[aot\] image: [0-9]+ bytes|Pi-Bolt ' <<<"$check" || die "the Bun 1.5+ AOT executable failed check:"$'\n'"$check"
+		grep -Eq '\[aot\] image: [0-9]+ bytes' <<<"$check" && grep -q "Pi-Bolt " <<<"$check" || die "the Bun 1.5+ AOT executable failed check:"$'\n'"$check"
 	else
 		check=$("$OUT/pi" --version 2>&1)
 		grep -q "Pi-Bolt " <<<"$check" || die "the Bun 1.5+ JIT executable did not report Pi-Bolt version:"$'\n'"$check"

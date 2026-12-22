@@ -154,7 +154,7 @@ const GIT_FOR_WINDOWS_SHELL_SUFFIX = win32.join("usr", "bin", "sh.exe");
  * It returns `<root>\bin\bash.exe`, not the shell Git reports: that launcher sets up MSYSTEM and
  * PATH, without which `usr\bin\bash.exe` cannot find tools like `ls`.
  */
-const gitBashOfGitPath = new Map<string, string | null>();
+const gitBashOfGitPath = new Map<string, string>();
 
 function findGitBashOfGitOnPath(): string | null {
 	const git = findExecutableOnPath("git.exe");
@@ -168,23 +168,17 @@ function findGitBashOfGitOnPath(): string | null {
 	} catch {
 		// Ignore stat failure; fall through to uncached lookup
 	}
-	if (cacheKey !== undefined && gitBashOfGitPath.has(cacheKey)) {
-		const cached = gitBashOfGitPath.get(cacheKey) ?? null;
-		if (cached === null || shellPathExists(cached)) return cached;
+	if (cacheKey !== undefined) {
+		const cached = gitBashOfGitPath.get(cacheKey);
+		if (cached !== undefined && shellPathExists(cached)) return cached;
 	}
 	const result = spawnSync(git, ["var", "GIT_SHELL_PATH"], { encoding: "utf-8", timeout: 5000, windowsHide: true });
-	if (result.status !== 0) {
-		if (cacheKey !== undefined) gitBashOfGitPath.set(cacheKey, null);
-		return null;
-	}
+	if (result.status !== 0) return null;
 	const gitShell = win32.normalize(result.stdout.trim());
-	if (!gitShell.toLowerCase().endsWith(`\\${GIT_FOR_WINDOWS_SHELL_SUFFIX}`)) {
-		if (cacheKey !== undefined) gitBashOfGitPath.set(cacheKey, null);
-		return null;
-	}
+	if (!gitShell.toLowerCase().endsWith(`\\${GIT_FOR_WINDOWS_SHELL_SUFFIX}`)) return null;
 	const bash = win32.join(gitShell.slice(0, -GIT_FOR_WINDOWS_SHELL_SUFFIX.length), "bin", "bash.exe");
 	const found = shellPathExists(bash) ? bash : null;
-	if (cacheKey !== undefined) gitBashOfGitPath.set(cacheKey, found);
+	if (found !== null && cacheKey !== undefined) gitBashOfGitPath.set(cacheKey, found);
 	return found;
 }
 
@@ -425,16 +419,14 @@ function getWindowsJobs(): WindowsJobs | null {
  * Windows: the bash of a Cygwin-family shell (Git Bash, MSYS2, Cygwin) that sees that shell's processes in /proc: Git Bash's
  * bin\bash.exe is a launcher of usr\bin\bash.exe. Undefined for any other shell (PowerShell, cmd, WSL).
  */
-const msysBashCache = new Map<string, string | undefined>();
+const msysBashCache = new Map<string, string>();
 
 export function getMsysBash(shell: string): string | undefined {
 	if (process.platform !== "win32" || isLegacyWslBashPath(shell) || basename(shell).toLowerCase() !== "bash.exe") {
 		return undefined;
 	}
-	if (msysBashCache.has(shell)) {
-		const cached = msysBashCache.get(shell);
-		if (cached === undefined || existsSync(cached)) return cached;
-	}
+	const cached = msysBashCache.get(shell);
+	if (cached !== undefined && existsSync(cached)) return cached;
 	for (const bash of [join(dirname(dirname(shell)), "usr", "bin", "bash.exe"), shell]) {
 		const dir = dirname(bash);
 		if (existsSync(bash) && (existsSync(join(dir, "msys-2.0.dll")) || existsSync(join(dir, "cygwin1.dll")))) {
@@ -442,7 +434,6 @@ export function getMsysBash(shell: string): string | undefined {
 			return bash;
 		}
 	}
-	msysBashCache.set(shell, undefined);
 	return undefined;
 }
 

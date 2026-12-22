@@ -189,4 +189,24 @@ check "keepalive: the server's Keep-Alive timeout" "1 1 2" "$("$BUN" keepalive.m
 silent=$(port); serve "$silent" --silent-after 5
 # The connection is dead after 5 idle seconds and nothing says so: the request after 7 must not wait on it.
 check "keepalive: a connection that went dead while idle" "1 2" "$("$BUN" keepalive.mjs "http://127.0.0.1:$silent/" 7000)"
+
+# Bun 1.5+: verify --trim works (if the runtime is trimmable) and AOT+aotAllowCodeFromDisk skips tsconfig.json autoloading.
+if [ "$BUN_IS_15_PLUS" = 1 ]; then
+	tdir=$(mktemp -d)
+	printf 'console.log("ok-" + new Intl.NumberFormat("en-US").format(1234));\n' >"$tdir/app.mjs"
+	printf '{ broken tsconfig\n' >"$tdir/tsconfig.json"
+	if "$BUN" -e '
+		const r = await Bun.build({
+			entrypoints: [process.argv[1]],
+			compile: { outfile: process.argv[2], aot: true, aotAllowCodeFromDisk: true, trim: { remove: ["lint"] } },
+		});
+		process.exit(r.success ? 0 : 1);
+	' "$tdir/app.mjs" "$tdir/app" >/dev/null 2>&1; then
+		check "bun15: --trim + aotAllowCodeFromDisk ignores cwd tsconfig.json" "ok-1,234" "$(cd "$tdir" && "$tdir/app" 2>&1)"
+	else
+		echo "FAIL bun15: --trim + aotAllowCodeFromDisk build failed"
+		status=1
+	fi
+	rm -rf "$tdir"
+fi
 exit $status

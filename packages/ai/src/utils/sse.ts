@@ -198,17 +198,13 @@ class SseDecoderStateImpl implements SseDecoderState {
 				text.charCodeAt(fastStart + 5) === 58 && // ':'
 				next < text.length
 			) {
+				const dataCr = carriageReturn !== -1 && carriageReturn < next ? text.indexOf("\r", next) : carriageReturn;
+				const dataNl = newline !== -1 && newline < next ? text.indexOf("\n", next) : newline;
 				const dataLineEnd =
-					newline !== -1 && newline >= next
-						? carriageReturn !== -1 && carriageReturn >= next && carriageReturn < newline
-							? carriageReturn
-							: newline
-						: carriageReturn !== -1 && carriageReturn >= next
-							? carriageReturn
-							: -1;
+					dataNl !== -1 && (dataCr === -1 || dataNl < dataCr) ? dataNl : dataCr !== -1 ? dataCr : -1;
 				if (dataLineEnd !== -1 && dataLineEnd - next >= 5) {
 					const dataNext =
-						dataLineEnd === carriageReturn && newline === dataLineEnd + 1 ? dataLineEnd + 2 : dataLineEnd + 1;
+						dataLineEnd === dataCr && dataNl === dataLineEnd + 1 ? dataLineEnd + 2 : dataLineEnd + 1;
 					if (
 						dataNext < text.length &&
 						text.charCodeAt(next) === 100 && // 'd'
@@ -231,9 +227,8 @@ class SseDecoderStateImpl implements SseDecoderState {
 							if (onEvent(text.slice(evStart, lineEnd), text.slice(valStart, dataLineEnd)) === false)
 								return false;
 							lineStart = afterBlank;
-							if (carriageReturn !== -1 && carriageReturn < afterBlank)
-								carriageReturn = text.indexOf("\r", afterBlank);
-							if (newline !== -1 && newline < afterBlank) newline = text.indexOf("\n", afterBlank);
+							carriageReturn = dataCr !== -1 && dataCr < afterBlank ? text.indexOf("\r", afterBlank) : dataCr;
+							newline = dataNl !== -1 && dataNl < afterBlank ? text.indexOf("\n", afterBlank) : dataNl;
 							continue;
 						}
 					}

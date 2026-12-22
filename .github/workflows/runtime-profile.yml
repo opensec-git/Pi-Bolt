@@ -75,8 +75,10 @@ jobs:
         run: |
           brew update --quiet >/dev/null
           if brew info llvm@23 >/dev/null 2>&1; then llvm=llvm@23; else llvm=llvm; fi
-          brew install "$llvm" cmake ninja bash xz ripgrep fd tmux >/dev/null
+          if brew info lld@23 >/dev/null 2>&1; then lld=lld@23; else lld=lld; fi
+          brew install "$llvm" "$lld" cmake ninja bash xz ripgrep fd tmux >/dev/null
           echo "$(brew --prefix "$llvm")/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix "$lld")/bin" >>"$GITHUB_PATH"
           "$(brew --prefix "$llvm")/bin/clang" --version | head -1
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"; }
           df -h / && sysctl -n hw.memsize hw.ncpu
@@ -224,23 +226,21 @@ jobs:
             & py -3 bench\orderfile_session.py $exe
             if ($LASTEXITCODE -ne 0) { $failed += "sessions $i" }
           }
-          & py -3 bench\benchmark.py --home realistic --runs 3 --prompts 3 --only pi $exe
+          & py -3 bench\benchmark.py --home realistic --runs 3 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'benchmark' }
-          & py -3 bench\e2e_tools.py --only pi $exe
-          if ($LASTEXITCODE -ne 0) { $failed += 'e2e_tools' }
-          & py -3 bench\large_write.py --runs 1 --only pi $exe
+          & py -3 bench\large_write.py --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'large_write' }
-          & py -3 bench\long_session.py --prompts 20 --every 10 --only pi $exe
+          & py -3 bench\long_session.py --prompts 20 --every 10 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'long_session' }
-          & py -3 bench\long_answer.py --sizes 5000,20000 --pace-ms 5 --only pi $exe
+          & py -3 bench\long_answer.py --sizes 5000,20000 --pace-ms 5 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'long_answer' }
-          & py -3 bench\pauses.py --steps md:20000,write:50,write:200 --only pi $exe
+          & py -3 bench\pauses.py --steps md:20000,write:50,write:200 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'pauses' }
-          & py -3 bench\long_transcript.py --entries 1000 --mode fullscreen,regular --size 4000 --pace-ms 5 --only pi $exe
+          & py -3 bench\long_transcript.py --entries 1000 --mode fullscreen,regular --size 4000 --pace-ms 5 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'long_transcript' }
-          & py -3 bench\editor_keys.py --lines 0,200 --keys 10 --only pi $exe
+          & py -3 bench\editor_keys.py --lines 0,200 --keys 10 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'editor_keys' }
-          & py -3 bench\conpty_check.py --prompts 2 --rounds 1 $exe
+          & py -3 bench\conpty_check.py --prompts 2 --rounds 1 --build "pi=$exe"
           if ($LASTEXITCODE -ne 0) { $failed += 'conpty_check' }
           & tests\pi\run.ps1 $exe
           if ($LASTEXITCODE -ne 0) { $failed += 'tests\pi' }

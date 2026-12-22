@@ -127,8 +127,8 @@ export class OutputAccumulator {
 
 		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
 
+		this.flushTailRing();
 		if (!truncated && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
-			this.flushTailRing();
 			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 			if (this.tempFile) this.tempFile.flush();
 			const result: OutputSnapshot = {
@@ -207,8 +207,8 @@ export class OutputAccumulator {
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
 		const capped = this.tempFile?.capped ?? false;
+		this.flushTailRing();
 		if (!this.tailTrimmed && this.tailStartsAtLineBoundary && this.totalRawBytes <= maxBytes && !capped) {
-			this.flushTailRing();
 			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 			return { content, truncated: false };
 		}
