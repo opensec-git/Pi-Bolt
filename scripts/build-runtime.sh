@@ -83,7 +83,7 @@ build
 # file, 12.25 with hints traced on Linux (3 processes), 11.87 with the macOS ones (0.7.3, interleaved runs).
 HINTS="$PIBOLT_ROOT/profiles/runtime-$PIBOLT_PLATFORM.hints"
 [ -f "$HINTS" ] || HINTS="$PIBOLT_ROOT/profiles/runtime-darwin-arm64.hints"
-if [ -f "$HINTS" ]; then
+if [ -z "$PGO_GEN" ] && [ -f "$HINTS" ]; then
 	ORDER="$BUN_SRC/$BUILD_DIR/linker.order"
 	log "a linker order file from $HINTS"
 	cp -p "$ORDER" "$ORDER.before"

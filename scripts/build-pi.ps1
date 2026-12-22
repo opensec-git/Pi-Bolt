@@ -292,7 +292,10 @@ if ($BunIs150) {
 	$hasTrim = ($LASTEXITCODE -eq 0)
 	$ErrorActionPreference = 'Stop'
 	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
-	$hasBlobParts = ([IO.File]::ReadAllText($Bun, [Text.Encoding]::Latin1).IndexOf('request_body_released', [StringComparison]::Ordinal) -ge 0)
+	$ErrorActionPreference = 'Continue'
+	& $Bun -e 'const a = new Blob([new Uint8Array(2 * 1024 * 1024)]); const r0 = process.memoryUsage().rss; const b = new Blob(Array(16).fill(a)); const delta = process.memoryUsage().rss - r0; process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);' 2>&1 | Out-Null
+	$hasBlobParts = ($LASTEXITCODE -eq 0)
+	$ErrorActionPreference = 'Stop'
 	$aotOrderFiles = @('aot-version.order', 'aot-headless.order', 'aot-tui.order', 'aot.order') |
 		ForEach-Object { Join-Path $Profile $_ } |
 		Where-Object { Test-Path $_ }

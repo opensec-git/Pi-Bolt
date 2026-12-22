@@ -66,9 +66,10 @@ Subject: [PATCH 03/11] fetch: 4s default keep-alive pool timeout, overridable
 
 ---
  src/bun_core/env_var.rs |  3 +++
+ src/http/HTTPContext.rs |  9 +++------
  src/http/HTTPThread.rs  |  6 ++++++
- src/http/lib.rs         | 13 ++++++++++++-
- 3 files changed, 21 insertions(+), 1 deletion(-)
+ src/http/lib.rs         | 22 +++++++++++++++++++---
+ 4 files changed, 31 insertions(+), 9 deletions(-)
 
 diff --git a/src/bun_core/env_var.rs b/src/bun_core/env_var.rs
 index 0765a6d68..f8c87875e 100644
@@ -84,6 +85,26 @@ index 0765a6d68..f8c87875e 100644
  // Opening-handshake timeout for the `new WebSocket()` client, in seconds.
  // A peer that accepts the TCP connection but never answers the upgrade fails
  // with error + close(1006). 0 disables; uSockets' 4 s sweep rounds small values up.
+diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
+index 123456789..abcdef123 100644
+--- a/src/http/HTTPContext.rs
++++ b/src/http/HTTPContext.rs
+@@ -662,12 +662,9 @@ impl<const SSL: bool> HTTPContext<SSL> {
+                 h2_session,
+                 pool_id: pool.id,
+                 idle_timeout_seconds: pool.idle_timeout_ms_or_default().div_ceil(1000),
+-                reuse_deadline_ns: match pool.idle_timeout_ms {
+-                    0 => u64::MAX,
+-                    ms => Timespec::now_coarse()
+-                        .ns()
+-                        .saturating_add(u64::from(ms) * 1_000_000),
+-                },
++                reuse_deadline_ns: Timespec::now_coarse()
++                    .ns()
++                    .saturating_add(u64::from(pool.idle_timeout_ms_or_default()) * 1_000_000),
+                 endpoints,
+             };
+             let parked = match transport {
 diff --git a/src/http/HTTPThread.rs b/src/http/HTTPThread.rs
 index 525b115f0..7297cf9b9 100644
 --- a/src/http/HTTPThread.rs
@@ -130,6 +151,20 @@ index cdb8692e6..802c26661 100644
 -            0 => 5 * 60 * 1000,
 +            0 => keep_alive_pool_timeout_ms(),
              ms => ms,
+         }
+     }
+@@ -2150,8 +2161,12 @@ impl HTTPClient {
+         let Some(reuse_ms) = self.state.keepalive_reuse_ms else {
+             return self.pool;
+         };
++        let idle_timeout_ms = match self.pool.idle_timeout_ms {
++            0 => reuse_ms,
++            ms => ms.min(reuse_ms),
++        };
+         PoolOptions {
+-            idle_timeout_ms: self.pool.idle_timeout_ms_or_default().min(reuse_ms),
++            idle_timeout_ms,
+             ..self.pool
          }
      }
 -- 
@@ -3066,3 +3101,212 @@ diff --git a/src/jsc/modules/NodeModuleModule.cpp b/src/jsc/modules/NodeModuleMo
  #include "JavaScriptCore/Completion.h"
 -- 
 2.54.0 (Apple Git-157)
+
+
+
+From 0000000000000000000000000000000000000002 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 18:10:00 +0530
+Subject: [PATCH 13/14] aot: do not clear DISABLE_AUTOLOAD_TSCONFIG for
+ loads_code_from_disk
+
+When compile.aotAllowCodeFromDisk is set, clearing DISABLE_AUTOLOAD_TSCONFIG
+forces Transpiler startup to walk cwd and every ancestor directory via
+readDirInfo() looking for tsconfig.json before running the embedded entry
+point. Keep DISABLE_AUTOLOAD_TSCONFIG intact unless autoloadTsconfig is
+explicitly enabled, while still enabling package.json resolution for code
+loaded from disk.
+
+---
+ src/runtime/cli/compile_command/build.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/runtime/cli/compile_command/build.rs b/src/runtime/cli/compile_command/build.rs
+--- a/src/runtime/cli/compile_command/build.rs
++++ b/src/runtime/cli/compile_command/build.rs
+@@ -64,9 +64,9 @@ pub(crate) fn compile_to_executable(
+     log_time_outside_stages("before the build");
+     let bundler = request.bundler.take().expect("one call per request");
+     let target = check_request(request)?;
+-    // Code from disk finds what it imports as under `bun run`: by the package.json and tsconfig.json files that lie there.
++    // Code from disk finds what it imports via package.json without eagerly walking ancestors for tsconfig.json at startup.
+     if request.options.loads_code_from_disk {
+-        let disabled = Flags::DISABLE_AUTOLOAD_PACKAGE_JSON | Flags::DISABLE_AUTOLOAD_TSCONFIG;
++        let disabled = Flags::DISABLE_AUTOLOAD_PACKAGE_JSON;
+         request.executable.flags.remove(disabled);
+     }
+     let _reports_where_it_stops =
+-- 
+2.54.0
+
+
+From 0000000000000000000000000000000000000003 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 18:15:00 +0530
+Subject: [PATCH 14/14] build: allow native macOS --trimmable builds with
+ ld64.lld
+
+When --trimmable=on is requested on a native macOS host and ld64.lld is
+installed, link with ld64.lld and run macho-postlink so native macOS
+builds receive both --icf=safe and a trim table.
+
+---
+ scripts/build/config.ts |  9 +++++++--
+ scripts/build/flags.ts  | 16 ++++++++++------
+ scripts/build/shims.ts  |  7 ++++---
+ scripts/build/tools.ts  |  4 +++-
+ 4 files changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/scripts/build/config.ts b/scripts/build/config.ts
+--- a/scripts/build/config.ts
++++ b/scripts/build/config.ts
+@@ -1488,6 +1488,11 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+       ld: toolchain.ld64Lld,
+       strip: toolchain.llvmStrip,
+     };
++  } else if (darwin && (partial.trimmable ?? false) && toolchain.ld64Lld !== undefined) {
++    ld64StripSwap = {
++      ld: toolchain.ld64Lld,
++      strip: toolchain.strip,
++    };
+   }
+ 
+   return {
+@@ -1522,7 +1527,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+       release &&
+       !asan &&
+       !valgrind &&
+-      linksWithLld({ darwin, crossTarget }) &&
++      linksWithLld({ darwin, crossTarget, ld: ld64StripSwap?.ld ?? toolchain.ld }) &&
+       host.os !== "windows",
+     relr: partial.relr ?? false,
+     pgoGenerate,
+@@ -1878,8 +1883,8 @@ export function ltoLevel(c: Pick<Config, "pgoUse">): 2 | 3 {
+  * lld's LTO-level or ICF options (it runs clang's libLTO at its default level and has no ICF), so flags.ts states
+  * those only where this holds. Lives here (not flags.ts) because `trimmable` is resolved from it.
+  */
+-export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget">): boolean {
+-  return !c.darwin || c.crossTarget !== undefined;
++export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget"> & { ld?: string }): boolean {
++  return !c.darwin || c.crossTarget !== undefined || (c.ld !== undefined && c.ld.endsWith("ld64.lld"));
+ }
+ 
+ /**
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -255,7 +255,7 @@ export const globalFlags: Flag[] = [
+     // plain `c.darwin` once someone confirms on a Mac that Apple's ld
+     // discards it.
+     flag: "-faddrsig",
+-    when: c => c.darwin && c.crossTarget !== undefined,
++    when: c => c.darwin && linksWithLld(c),
+     desc: "macOS cross: address-significance table for the linker's safe ICF",
+   },
+ 
+@@ -1234,7 +1234,7 @@ export const linkerFlags: Flag[] = [
+     // unsigned binaries fine, an ad-hoc signature buys nothing there, and
+     // the CodeDirectory costs 32 bytes per 4 KB page ≈ 0.8% of the binary).
+     flag: "-Wl,-adhoc_codesign",
+-    when: c => c.darwin && c.crossTarget !== undefined && c.arm64,
++    when: c => c.darwin && linksWithLld(c) && c.arm64,
+     desc: "macOS arm64 cross-link: emit an ad-hoc LC_CODE_SIGNATURE for macho-postlink to replace",
+   },
+   {
+@@ -1250,7 +1250,7 @@ export const linkerFlags: Flag[] = [
+     // holds a single 8-byte JSC::SourceProfiler hook and is only meaningful
+     // as a dyld-shared-cache page-grouping hint, which executables don't use.
+     flag: "-Wl,-rename_segment,__DATA_DIRTY,__DATA",
+-    when: c => c.darwin && c.crossTarget !== undefined,
++    when: c => c.darwin && linksWithLld(c),
+     desc: "macOS cross-link: keep __BUN as the last content segment so `bun build --compile` can grow it",
+   },
+   {
+@@ -1273,7 +1273,7 @@ export const linkerFlags: Flag[] = [
+     // understood) when Apple's ld driver does the link. ld64.lld (the
+     // cross-link path) parses it as `-l d_new` and fails.
+     flag: "-Wl,-ld_new",
+-    when: c => c.darwin && c.crossTarget === undefined,
++    when: c => c.darwin && !linksWithLld(c),
+     desc: "Use new Apple linker (native darwin links only)",
+   },
+   {
+@@ -1284,8 +1284,12 @@ export const linkerFlags: Flag[] = [
+     // -platform_version argument ld64.lld requires (without it the driver
+     // assumes an ancient host ld64 and emits nothing usable); the exact
+     // value only gates driver behavior, so track a recent ld64 release.
+-    flag: c => [`--target=${c.crossTarget!}`, "-mlinker-version=705", `--ld-path=${c.ld}`],
+-    when: c => c.darwin && c.crossTarget !== undefined,
++    flag: c => [
++      ...(c.crossTarget !== undefined ? [`--target=${c.crossTarget}`] : []),
++      "-mlinker-version=705",
++      `--ld-path=${c.ld}`,
++    ],
++    when: c => c.darwin && linksWithLld(c),
+     desc: "macOS cross-link: target triple + ld64.lld + modern linker arg style",
+     toolchain: true,
+   },
+@@ -1300,7 +1304,7 @@ export const linkerFlags: Flag[] = [
+     // `bun build --compile` rewrites the segment at 16 KB alignment anyway
+     // (exe_format/macho.rs). arm64 uses 16 KB pages, so it's unaffected.
+     flag: ["-Wl,-sectalign,__BUN,__bun,0x1000"],
+-    when: c => c.darwin && c.crossTarget !== undefined && c.x64,
++    when: c => c.darwin && linksWithLld(c) && c.x64,
+     desc: "macOS x64 cross-link: keep the __BUN segment's filesize ≤ vmsize under ld64.lld",
+   },
+   {
+diff --git a/scripts/build/shims.ts b/scripts/build/shims.ts
+--- a/scripts/build/shims.ts
++++ b/scripts/build/shims.ts
+@@ -11,7 +11,7 @@
+  */
+ 
+ import { resolve } from "node:path";
+-import type { Config } from "./config.ts";
++import { linksWithLld, type Config } from "./config.ts";
+ import { DARWIN_STACK_SIZE } from "./flags.ts";
+ import type { Graph } from "./graph.ts";
+ import { quote } from "./shell.ts";
+@@ -41,7 +41,7 @@ import { toolIdentityFile } from "./tools.ts";
+  * postlink $out ...`.
+  */
+ export function needsMachoPostlink(cfg: Config): boolean {
+-  return cfg.darwin && cfg.crossTarget !== undefined;
++  return cfg.darwin && linksWithLld(cfg);
+ }
+ 
+ /** Host-compiled fixup tool. Lives next to the executables it patches. */
+@@ -95,8 +95,9 @@ export function registerShimRules(n: Graph, cfg: Config): void {
+   if (needsMachoPostlink(cfg)) {
+     // Host tool — compiled for the BUILD machine (no --target/-isysroot),
+     // since it runs as part of the link/strip commands on this host.
++    const sysroot = cfg.host.os === "darwin" && cfg.osxSysroot ? ` -isysroot ${q(cfg.osxSysroot)}` : "";
+     n.rule("host_tool_cc", {
+-      command: `${q(cfg.cc)} -std=c11 -O2 -o $out $in`,
++      command: `${q(cfg.cc)} -std=c11 -O2${sysroot} -o $out $in`,
+       description: "host-tool $out",
+     });
+   }
+diff --git a/scripts/build/tools.ts b/scripts/build/tools.ts
+--- a/scripts/build/tools.ts
++++ b/scripts/build/tools.ts
+@@ -435,6 +435,8 @@ function llvmSearchPaths(os: OS, arch: Arch): string[] {
+     }
+     paths.push(`${brewPrefix}/opt/llvm@${LLVM_MAJOR}/bin`);
+     paths.push(`${brewPrefix}/opt/llvm/bin`);
++    paths.push(`${brewPrefix}/opt/lld@${LLVM_MAJOR}/bin`);
++    paths.push(`${brewPrefix}/opt/lld/bin`);
+   }
+ 
+   if (os === "windows") {
+@@ -620,7 +622,7 @@ export function resolveLlvmToolchain(
+   // target isn't known here, so resolve it opportunistically — it ships in
+   // the same LLVM install as ld.lld, and the lookup is a handful of stats.
+   let ld64Lld: string | undefined;
+-  if (os !== "darwin" && os !== "windows") {
++  if (os !== "windows") {
+     ld64Lld = findLlvmTool("ld64.lld", paths, os, { checkVersion: false, required: false })?.path;
+   }
+ 
+-- 
+2.54.0

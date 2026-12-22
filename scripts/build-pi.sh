@@ -249,7 +249,13 @@ if [ -n "$BUN_IS_150" ]; then
 	rm -rf "$TRIM_PROBE_DIR"
 	# Detect whether this Bun 1.5+ runtime includes Pi-Bolt's zero-copy Blob::Parts + early fetch body release (#47790).
 	HAS_BLOB_PARTS=0
-	if grep -aq "request_body_released" "$BUN" 2>/dev/null; then
+	if "$COMPILE_BUN" -e '
+		const a = new Blob([new Uint8Array(2 * 1024 * 1024)]);
+		const r0 = process.memoryUsage().rss;
+		const b = new Blob(Array(16).fill(a));
+		const delta = process.memoryUsage().rss - r0;
+		process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
+	' >/dev/null 2>&1; then
 		HAS_BLOB_PARTS=1
 	fi
 	AOT_ORDERS=()

@@ -107,8 +107,10 @@ jobs:
           # LLVM 23: Homebrew's llvm while it is 23, llvm@23 after. The runner image's Homebrew can be older than that.
           brew update --quiet >/dev/null
           if brew info llvm@23 >/dev/null 2>&1; then llvm=llvm@23; else llvm=llvm; fi
-          brew install "$llvm" cmake ninja bash xz >/dev/null
+          if brew info lld@23 >/dev/null 2>&1; then lld=lld@23; else lld=lld; fi
+          brew install "$llvm" "$lld" cmake ninja bash xz >/dev/null
           echo "$(brew --prefix "$llvm")/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix "$lld")/bin" >>"$GITHUB_PATH"
           "$(brew --prefix "$llvm")/bin/clang" --version | head -1
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"; }
           df -h / && sysctl -n hw.memsize hw.ncpu
