@@ -3041,3 +3041,28 @@ index 611f3cfda..26442f935 100644
 -- 
 2.54.0 (Apple Git-157)
 
+
+
+From 0000000000000000000000000000000000000001 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 16:15:00 +0530
+Subject: [PATCH 12/12] JSC bindings: include SymbolTableInlines.h in
+ NodeModuleModule.cpp for PGO+LTO builds
+
+---
+ src/jsc/modules/NodeModuleModule.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/jsc/modules/NodeModuleModule.cpp b/src/jsc/modules/NodeModuleModule.cpp
+--- a/src/jsc/modules/NodeModuleModule.cpp
++++ b/src/jsc/modules/NodeModuleModule.cpp
+@@ -20,6 +20,7 @@
+ #include <JavaScriptCore/JSModuleLoader.h>
+ #include <JavaScriptCore/JSModuleNamespaceObject.h>
+ #include <JavaScriptCore/ModuleRegistryEntry.h>
++#include <JavaScriptCore/SymbolTableInlines.h>
+ #include <JavaScriptCore/SyntheticModuleRecord.h>
+ #include <JavaScriptCore/IteratorOperations.h>
+ #include "JavaScriptCore/Completion.h"
+-- 
+2.54.0 (Apple Git-157)
