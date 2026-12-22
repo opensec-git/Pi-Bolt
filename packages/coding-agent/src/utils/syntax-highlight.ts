@@ -608,6 +608,8 @@ export function highlight(code: string, options: HighlightOptions = {}): string 
 	} finally {
 		skipHtmlSerialization = prevSkip;
 	}
+	// (Compiled by its first use.)
+	if (options.language) useRuleUnions(hljs.getLanguage(options.language));
 	return renderResult(result, options.theme);
 }
 
@@ -652,15 +654,60 @@ interface CompiledMode {
 	__beforeBegin?: ModeCallback | null;
 }
 
+/** A MultiRegex: the expressions of a mode's rules as the alternatives of one, each a group of its own. */
+interface RuleUnion {
+	matcherRe: RegExp;
+	/** What to add to a match, by the group of the rule that matched. */
+	matchIndexes: Record<number, { rule?: unknown; type: string; position: number }>;
+	lastIndex: number;
+	/** The groups of the rules (the keys of matchIndexes), in order. */
+	ruleGroups?: number[];
+	exec(text: string): MatcherMatch | null;
+}
+
+/** MultiRegex.exec(): the same match, found without a callback for each group and with its three fields set directly. */
+function execRuleUnion(this: RuleUnion, text: string): MatcherMatch | null {
+	const expression = this.matcherRe;
+	expression.lastIndex = this.lastIndex;
+	const match = expression.exec(text) as MatcherMatch | null;
+	if (match === null) return null;
+	// (The first group that took part is that of the rule: the groups in a rule come after its own.)
+	this.ruleGroups ??= Object.keys(this.matchIndexes).map(Number);
+	const groups = this.ruleGroups;
+	let rule = 0;
+	while (match[groups[rule]!] === undefined) rule++;
+	const group = groups[rule]!;
+	const found = this.matchIndexes[group]!;
+	match.splice(0, group);
+	if (found.rule !== undefined) match.rule = found.rule;
+	match.type = found.type;
+	match.position = found.position;
+	return match;
+}
+
+/** The compiled grammars whose matches are found with execRuleUnion(). */
+const grammarsWithRuleUnions = new WeakSet<object>();
+
+/** Has a grammar that highlight.js has compiled (each has matcher classes of its own) find its matches with execRuleUnion(). */
+function useRuleUnions(grammar: object | undefined): void {
+	if (grammar === undefined || grammarsWithRuleUnions.has(grammar)) return;
+	const matcher = (grammar as CompiledMode).matcher;
+	if (matcher === undefined) return;
+	grammarsWithRuleUnions.add(grammar);
+	const prototype = Object.getPrototypeOf(matcher.getMatcher(0)) as RuleUnion;
+	prototype.exec = execRuleUnion;
+}
+
 /** A mode's ResumableMultiRegex: the union of the expressions the mode looks for, from `lastIndex`. */
 interface ModeMatcher {
+	getMatcher(firstRule: number): RuleUnion;
 	rules: Array<[RegExp | string, { type: string }]>;
 	lastIndex: number;
 	regexIndex: number;
 	exec(text: string): MatcherMatch | null;
 }
 
-type MatcherMatch = RegExpExecArray & { rule?: unknown; type?: string };
+type MatcherMatch = RegExpExecArray & { rule?: unknown; type?: string; position?: number };
 
 interface CallbackResponse {
 	data: unknown;
