@@ -377,6 +377,78 @@ describe("Markdown lexing of a growing source", () => {
 		streamAndCompare("items", `${item}- \n\n${item}- [r] and [s]\n${item}- [r]\n`, () => 1, false);
 	});
 
+	it("random documents that begin with a list or a table", () => {
+		for (let seed = 1; seed <= 120; seed++) {
+			const next = random(seed * 4051);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			const table = next() < 0.4;
+			const marker = pick(["-", "*", "1.", "2)"]);
+			let text = pick(["", "", "\n", "  \n\n"]) + (table ? "| a | b |\n|---|:-:|\n" : "");
+			for (let i = 0; i < 10; i++) {
+				text += table
+					? pick([
+							`| ${i} | x |\n`,
+							`| \`${i}\` | **b** | more |\n`,
+							`| <a href="x"> | ${i} |\n`,
+							`${i} | y\n`,
+							`|\n`,
+							"| [r] |\n",
+						])
+					: `${marker} ${pick([`item ${i}`, `[ ] task ${i}`, "[x] done\n\n  [ ] second", "a\n  - nested\n  - [ ] two", "<a href=x> open", "```\n  code\n  ```", "# [ ] heading", "", "[r]\n\n  [r]: https://example.com"])}${pick(["\n", "\n", "\n\n", "\n\n\n"])}`;
+				if (next() < 0.08)
+					text += pick([
+						"---\n",
+						"===\n",
+						"text\n",
+						"\n+ other\n",
+						"\n$$\nx\n$$\n",
+						"\n[r]: https://example.com/2\n\n",
+					]);
+			}
+			for (const prefix of [false, true]) {
+				streamAndCompare(
+					`opening#${seed}`,
+					text,
+					seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 12),
+					prefix,
+				);
+			}
+		}
+	});
+
+	it("random documents with blocks right after a paragraph", () => {
+		for (let seed = 1; seed <= 150; seed++) {
+			const next = random(seed * 5227);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			let text = "";
+			for (let i = 0; i < 6; i++) {
+				text += pick([`Changes ${i}:`, "a | b", "two lines\nof text", "a <a href=x> open", "text  "]);
+				text += pick(["\n", "\n", "\n", "\n\n"]);
+				const indent = pick(["", "", "", " ", "   "]);
+				const lines = pick([
+					[`- item ${i}`, "- more", "  lazy", "- last"],
+					["1. one", "2. two", "3. three"],
+					["-", "- after an empty one"],
+					["```ts", `const v${i} = 1;`, "---", "```"],
+					["~~~", "text", "~~~"],
+					["| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |"],
+					["a", "-|-", "1 | 2"],
+					["- | -", "1 | 2"],
+					["> quoted", "lazy"],
+				]);
+				text += `${lines.map((line) => indent + line).join("\n")}${pick(["\n", "\n", "\n\n", "\n---\n", "\n===\n"])}`;
+			}
+			for (const prefix of [false, true]) {
+				streamAndCompare(
+					`after a paragraph#${seed}`,
+					text,
+					seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 12),
+					prefix,
+				);
+			}
+		}
+	});
+
 	it("every kind of block after every kind of block, one character at a time", () => {
 		const before = [
 			"- a\n- b",
@@ -505,6 +577,44 @@ describe("Markdown lexing of a growing source", () => {
 			previous = tokens;
 		}
 		assert.ok(reused > 500, `only ${reused} tokens were reused`);
+	});
+
+	it("the settled items of a list, and rows of a table, that the text begins with are not lexed again", () => {
+		const label = Math.random();
+		for (const [head, part] of [
+			["", (i: number) => `- item ${i} of ${label}\n`],
+			["\n", (i: number) => `${i + 1}. step ${i} of ${label}\n`],
+			[`| a ${label} | b |\n|---|---|\n`, (i: number) => `| ${i} | row |\n`],
+		] as const) {
+			let source = head;
+			let previous: readonly unknown[] = [];
+			let reused = 0;
+			for (let i = 0; i < 30; i++) {
+				source += part(i);
+				const block = lexMarkdownForTest(source).find((token) => token.type === "list" || token.type === "table");
+				const parts: readonly unknown[] = block?.type === "list" ? block.items : (block?.rows ?? []);
+				for (let j = 0; j < previous.length - 2; j++) {
+					assert.strictEqual(parts[j], previous[j]);
+					reused++;
+				}
+				previous = parts;
+			}
+			assert.ok(reused > 300, `only ${reused} parts were reused`);
+		}
+	});
+
+	it("a paragraph right before a list, a fence or a table is not lexed again once that has begun", () => {
+		for (const lines of [
+			["- one", "- two"],
+			["1. one", "2. two"],
+			["```ts", "const a = 1;"],
+			["| a | b |", "|---|---|", "| 1 | 2 |"],
+		]) {
+			const intro = `Changes ${Math.random()}:\n`;
+			const paragraph = lexMarkdownForTest(`${intro}${lines.join("\n")}\nx`)[0];
+			assert.strictEqual(paragraph?.type, "paragraph");
+			assert.strictEqual(lexMarkdownForTest(`${intro}${lines.join("\n")}\nxy`)[0], paragraph);
+		}
 	});
 
 	it("a block that the last one settles, or that lexes to the same token again, is the token from before", () => {

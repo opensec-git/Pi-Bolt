@@ -764,27 +764,52 @@ const SELF_STARTING_BLOCKS = new Set(["code", "heading", "hr", "list", "blockquo
 /** A line that can open a display-math block (`$$` or `\[`), as the LaTeX block tokenizer looks for it. */
 const DISPLAY_MATH_LINE = /(?:^|\n) {0,3}(?:\$\$|\\\[)/;
 
+/** The starts of a list that can come right after a paragraph and of a fence, and a table's delimiter row, as marked has them. */
+const LIST_AFTER_PARAGRAPH = /^ {0,3}(?:[*+-]|1[.)]) +[^ \t\n]/;
+const FENCE_START = /^ {0,3}(?:`{3}|~{3})/;
+const TABLE_DELIMITER_START = /^ {0,3}\|?(?:[:\- ]*\|)+[:\- ]*$/;
+
+/**
+ * Whether `block`, which comes right after a paragraph, without a blank line, ends that paragraph whatever text is added:
+ * a setext heading made of the paragraph and lines after it cannot take in the line that starts a list item or a fence, nor
+ * a table's delimiter row. That line has to be complete.
+ */
+function endsParagraphBefore(block: Token): boolean {
+	// (A fence extendOpenFence() made has its first line. Its text is not read: see there.)
+	if (block.type === "code" && openFences.has(block as Tokens.Code)) return true;
+	if (block.type !== "list" && block.type !== "code" && block.type !== "table") return false;
+	const raw = block.raw;
+	const lineEnd = raw.indexOf("\n");
+	if (lineEnd < 0) return false;
+	// (A list whose text ends with a space has a newline there instead: only one with text after it ends a line.)
+	if (block.type === "list") return lineEnd < raw.length - 1 && LIST_AFTER_PARAGRAPH.test(raw);
+	if (block.type === "code") return FENCE_START.test(raw);
+	const delimiterEnd = raw.indexOf("\n", lineEnd + 1);
+	return delimiterEnd >= 0 && TABLE_DELIMITER_START.test(raw.slice(lineEnd + 1, delimiterEnd));
+}
+
+const settledParagraphs = new WeakMap<Token, boolean>();
+
 /**
  * Whether the block at `before` ends where it does whatever text is added after the block at `last` (the last of
  * `tokens`, with only blank lines between the two): when `last` is past its first line that is not blank, that line is
  * known, and a block that starts as SELF_STARTING_BLOCKS do ends at the first line it cannot take. Not a paragraph: a
  * setext underline lines later can make a heading of it and of the lines after it that an extension's block (`$$`) took.
  * But a paragraph followed by a blank line ends there whatever comes after it: neither it nor a setext heading goes on
- * past a blank line, and that line is known once a block follows it. Except a paragraph with a line that opens display
+ * past a blank line, and that line is known once a block follows it. So does one right before a list, a fence or a table
+ * (endsParagraphBefore()). Except a paragraph with a line that opens display
  * math (`$$`, `\[`): the math block can take it and the lines after it across blank lines once its closer arrives. And
  * except one that leaves an inline `<a>` or raw block open (inlineStateKept()), whose state the next blocks are lexed in.
  */
-const settledParagraphs = new WeakMap<Token, boolean>();
-
 function lastBlockSettlesOneBefore(tokens: readonly Token[], before: number, last: number): boolean {
 	if (!fastPaths || before < 0) return false;
 	const between = tokens[before + 1];
 	const block = tokens[before]!;
 	if (
 		block.type === "paragraph" &&
-		between?.type === "space" &&
-		before + 1 < last &&
-		between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n")
+		(before + 1 === last
+			? endsParagraphBefore(tokens[last]!)
+			: between?.type === "space" && between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n"))
 	) {
 		let settled = settledParagraphs.get(block);
 		if (settled === undefined) {
@@ -1188,9 +1213,11 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 			}
 		}
 	}
-	if (last <= 0) {
-		return undefined;
-	}
+	// (With no block before the last two, only a list or a table can be lexed from anywhere but the start of the text: from its
+	// last items or rows. It has some that are settled then, so what it is does not change any more.)
+	const wholeText = last <= 0;
+	if (last < 0) last = lastBlock;
+	if (last < 0) return undefined;
 	// (The tokens of a resumable source add up to it: where the kept ones end is counted from the end, over the last few.)
 	let offset = previous.source.length;
 	for (let i = last; i < previous.tokens.length; i++) {
@@ -1219,6 +1246,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 	}
 	const resumed = lexedEnd !== undefined;
 	if (lexedEnd === undefined) {
+		if (wholeText) return undefined;
 		const end = sourceEnd(previous, source, added, offset);
 		lastEnd = { start: offset, text: end };
 		lexedEnd = lexTokens(end, links);
