@@ -162,11 +162,11 @@ it("grows literal fence bodies and re-lexes closures and split line endings", ()
 		for (const indent of ["", "  "]) {
 			let text = "";
 			const chunks = [
-				indent + marker + "ts",
+				`${indent + marker}ts`,
 				"\n",
 				"let x",
 				" = '😀';",
-				" // internal " + marker + " stays in code",
+				` // internal ${marker} stays in code`,
 				"\nconst value = `inline`;",
 				"\n\n",
 				"  x",
@@ -204,10 +204,14 @@ function random(seed: number): () => number {
 	};
 }
 
-function streamAndCompare(name: string, text: string, sizes: () => number): void {
+function streamAndCompare(name: string, text: string, sizes: () => number, prefix = true): void {
 	// A prefix of its own, so that nothing kept from another test is taken up.
-	const document = `<!-- ${name} ${Math.random()} -->\n\n${text}`;
-	for (let length = Math.min(30, document.length); ; length = Math.min(document.length, length + sizes())) {
+	const document = prefix ? `<!-- ${name} ${Math.random()} -->\n\n${text}` : text;
+	for (
+		let length = Math.min(prefix ? 30 : 1, document.length);
+		;
+		length = Math.min(document.length, length + sizes())
+	) {
 		const source = document.slice(0, length);
 		const incremental = JSON.stringify(lexMarkdownForTest(source));
 		// As a message is rendered while it streams in: a new component each time, at the width of the terminal.
@@ -367,6 +371,12 @@ describe("Markdown lexing of a growing source", () => {
 		}
 	});
 
+	it("a label defined in several items of one list", () => {
+		const item = "- [r]\n\n  [r]: https://example.com\n";
+		streamAndCompare("items", `${item}- \n\n${item}- [r] and [s]\n${item}- [r]\n`, () => 1);
+		streamAndCompare("items", `${item}- \n\n${item}- [r] and [s]\n${item}- [r]\n`, () => 1, false);
+	});
+
 	it("every kind of block after every kind of block, one character at a time", () => {
 		const before = [
 			"- a\n- b",
@@ -454,12 +464,12 @@ describe("Markdown lexing of a growing source", () => {
 	it("reuses closed spans in a growing paragraph and lets marked resolve its unfinished suffix", () => {
 		const prefix = "A sentence with `code.value` and **two words**. ".repeat(15);
 		const texts = [
-			prefix + "The result is *pending",
-			prefix + "The result is *pending* and [docs][id]",
-			prefix + "The result is *pending* and [docs][id]\n\n[id]: /doc",
-			prefix.replace("A sentence", "An edit") + "An unmatched ` and *tail*",
-			prefix + "A tail with café, 世界, 😄, a lone \ud800, and \u0000.",
-			prefix + "A tail with café, 世界, 😄, a lone \ud800, and \u0000. " + "x".repeat(5000),
+			`${prefix}The result is *pending`,
+			`${prefix}The result is *pending* and [docs][id]`,
+			`${prefix}The result is *pending* and [docs][id]\n\n[id]: /doc`,
+			`${prefix.replace("A sentence", "An edit")}An unmatched \` and *tail*`,
+			`${prefix}A tail with café, 世界, 😄, a lone \ud800, and \u0000.`,
+			`${prefix}A tail with café, 世界, 😄, a lone \ud800, and \u0000. ${"x".repeat(5000)}`,
 		];
 		const streamed = texts.map((text) => lexMarkdownForTest(text));
 		const first = streamed[0]![0]!;

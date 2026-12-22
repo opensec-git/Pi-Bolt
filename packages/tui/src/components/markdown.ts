@@ -1203,8 +1203,20 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 	// all of it gives; otherwise from its start.
 	const block = previous.tokens[last]!;
 	const resume = fastPaths ? blockResume(block) : undefined;
-	let lexedEnd =
-		resume === undefined ? undefined : lexAddedToBlock(previous, source, added, offset, block, resume, links);
+	let lexedEnd: Token[] | undefined;
+	if (resume !== undefined) {
+		// (The items kept are not lexed again: the ones after them are lexed with their definitions too.)
+		let linksToEnd = links;
+		if (links !== undefined && block.type === "list") {
+			linksToEnd = { ...links };
+			const items = (block as Tokens.List).items;
+			for (let i = 0; i < resume.shared; i++) {
+				const nested = items[i]!.tokens;
+				for (let j = 0; j < nested.length; j++) addLinkDefinitions(nested[j]!, linksToEnd);
+			}
+		}
+		lexedEnd = lexAddedToBlock(previous, source, added, offset, block, resume, linksToEnd);
+	}
 	const resumed = lexedEnd !== undefined;
 	if (lexedEnd === undefined) {
 		const end = sourceEnd(previous, source, added, offset);
