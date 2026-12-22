@@ -381,7 +381,7 @@ static napi_value json_string_body_end(napi_env env, napi_callback_info info) {
 #ifdef __linux__
 #define FILTER_MAX_THREADS 8
 #elif defined(__APPLE__)
-#define FILTER_MAX_THREADS 4
+#define FILTER_MAX_THREADS 12
 #else
 #define FILTER_MAX_THREADS 8
 #endif
@@ -408,11 +408,11 @@ typedef struct {
     pthread_mutex_t run_mu;
 #ifndef __linux__
     pthread_mutex_t mu;
-    pthread_cond_t worker_cv[FILTER_MAX_THREADS];
+    pthread_cond_t work_cv;
     pthread_cond_t done_cv;
-    uint64_t worker_gen[FILTER_MAX_THREADS];
+    uint64_t gen;
+    size_t target_workers;
     size_t remaining;
-    bool cvs_inited;
 #else
     AlignedFutexWord worker_gen[FILTER_MAX_THREADS];
     _Alignas(64) uint32_t remaining;
@@ -429,9 +429,11 @@ static NativePool g_pool = {
     .run_mu = PTHREAD_MUTEX_INITIALIZER,
 #ifndef __linux__
     .mu = PTHREAD_MUTEX_INITIALIZER,
+    .work_cv = PTHREAD_COND_INITIALIZER,
     .done_cv = PTHREAD_COND_INITIALIZER,
+    .gen = 0,
+    .target_workers = 0,
     .remaining = 0,
-    .cvs_inited = false,
 #else
     .remaining = 0,
 #endif
@@ -460,22 +462,12 @@ static inline size_t max_file_io_threads(void) {
 #endif
 
 static inline size_t max_dir_threads(void) {
-    size_t t = max_pool_threads();
-#ifdef __APPLE__
-    if (t > 4) t = 4;
-#endif
-    return t;
+    return max_pool_threads();
 }
 
 static inline size_t max_stamp_threads(size_t num_folders) {
-    size_t t = max_pool_threads();
-#ifdef __APPLE__
-    size_t cap = num_folders < 32 ? 1 : (num_folders < 128 ? 4 : 8);
-    if (t > cap) t = cap;
-#else
     (void)num_folders;
-#endif
-    return t;
+    return max_pool_threads();
 }
 
 static size_t dynamic_batch_size(size_t total_items, size_t nthreads) {
@@ -557,10 +549,10 @@ static void *pool_worker_main(void *arg) {
     uint64_t seen_gen = 0;
     for (;;) {
         pthread_mutex_lock(&g_pool.mu);
-        while (g_pool.worker_gen[id] == seen_gen) {
-            pthread_cond_wait(&g_pool.worker_cv[id], &g_pool.mu);
+        while (g_pool.gen == seen_gen || id > g_pool.target_workers) {
+            pthread_cond_wait(&g_pool.work_cv, &g_pool.mu);
         }
-        seen_gen = g_pool.worker_gen[id];
+        seen_gen = g_pool.gen;
         PoolTaskFn fn = g_pool.fn;
         void *ctx = g_pool.ctx;
         pthread_mutex_unlock(&g_pool.mu);
@@ -584,13 +576,6 @@ static void pool_run(PoolTaskFn fn, void *ctx, size_t nthreads) {
     if (nthreads > FILTER_MAX_THREADS) nthreads = FILTER_MAX_THREADS;
     pthread_mutex_lock(&g_pool.run_mu);
     pthread_mutex_lock(&g_pool.mu);
-    if (!g_pool.cvs_inited) {
-        for (size_t i = 0; i < FILTER_MAX_THREADS; i++) {
-            pthread_cond_init(&g_pool.worker_cv[i], NULL);
-            g_pool.worker_gen[i] = 0;
-        }
-        g_pool.cvs_inited = true;
-    }
     size_t want_bg = nthreads - 1;
     while (g_pool.num_workers < want_bg) {
         pthread_t th;
@@ -613,11 +598,10 @@ static void pool_run(PoolTaskFn fn, void *ctx, size_t nthreads) {
     }
     g_pool.fn = fn;
     g_pool.ctx = ctx;
+    g_pool.target_workers = bg;
     g_pool.remaining = bg;
-    for (size_t i = 1; i <= bg; i++) {
-        g_pool.worker_gen[i]++;
-        pthread_cond_signal(&g_pool.worker_cv[i]);
-    }
+    g_pool.gen++;
+    pthread_cond_broadcast(&g_pool.work_cv);
     pthread_mutex_unlock(&g_pool.mu);
 
     fn(ctx, 0);

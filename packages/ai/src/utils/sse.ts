@@ -138,7 +138,7 @@ class SseDecoderStateImpl implements SseDecoderState {
 				const firstNl = text.indexOf("\n");
 				if (firstNl === len - 2 && text.indexOf("\r") === -1) {
 					const valStart = text.charCodeAt(5) === 32 ? 6 : 5;
-					return onEvent(null, sliceDetachedIfSmall(text, valStart, firstNl)) !== false;
+					return onEvent(null, text.slice(valStart, firstNl)) !== false;
 				}
 			}
 		}
@@ -176,12 +176,67 @@ class SseDecoderStateImpl implements SseDecoderState {
 					const valStart =
 						fastStart + 5 < lineEnd && text.charCodeAt(fastStart + 5) === 32 ? fastStart + 6 : fastStart + 5;
 					const afterBlank = nextChar === 0x0a ? next + 1 : next + 2;
-					if (onEvent(null, sliceDetachedIfSmall(text, valStart, lineEnd)) === false) return false;
+					if (onEvent(null, text.slice(valStart, lineEnd)) === false) return false;
 					lineStart = afterBlank;
 					if (carriageReturn !== -1 && carriageReturn < afterBlank)
 						carriageReturn = text.indexOf("\r", afterBlank);
 					if (newline !== -1 && newline < afterBlank) newline = text.indexOf("\n", afterBlank);
 					continue;
+				}
+			}
+			// Fast path: 2-line `event: <name>\ndata: {...}\n\n` (Anthropic SSE) skips state.data push/join.
+			if (
+				fragments.length === 0 &&
+				this.event === null &&
+				this.data.length === 0 &&
+				lineEnd - fastStart >= 6 &&
+				text.charCodeAt(fastStart) === 101 && // 'e'
+				text.charCodeAt(fastStart + 1) === 118 && // 'v'
+				text.charCodeAt(fastStart + 2) === 101 && // 'e'
+				text.charCodeAt(fastStart + 3) === 110 && // 'n'
+				text.charCodeAt(fastStart + 4) === 116 && // 't'
+				text.charCodeAt(fastStart + 5) === 58 && // ':'
+				next < text.length
+			) {
+				const dataLineEnd =
+					newline !== -1 && newline >= next
+						? carriageReturn !== -1 && carriageReturn >= next && carriageReturn < newline
+							? carriageReturn
+							: newline
+						: carriageReturn !== -1 && carriageReturn >= next
+							? carriageReturn
+							: -1;
+				if (dataLineEnd !== -1 && dataLineEnd - next >= 5) {
+					const dataNext =
+						dataLineEnd === carriageReturn && newline === dataLineEnd + 1 ? dataLineEnd + 2 : dataLineEnd + 1;
+					if (
+						dataNext < text.length &&
+						text.charCodeAt(next) === 100 && // 'd'
+						text.charCodeAt(next + 1) === 97 && // 'a'
+						text.charCodeAt(next + 2) === 116 && // 't'
+						text.charCodeAt(next + 3) === 97 && // 'a'
+						text.charCodeAt(next + 4) === 58 // ':'
+					) {
+						const blankChar = text.charCodeAt(dataNext);
+						if (
+							blankChar === 0x0a ||
+							(blankChar === 0x0d && dataNext + 1 < text.length && text.charCodeAt(dataNext + 1) === 0x0a)
+						) {
+							const evStart =
+								fastStart + 6 < lineEnd && text.charCodeAt(fastStart + 6) === 32
+									? fastStart + 7
+									: fastStart + 6;
+							const valStart = next + 5 < dataLineEnd && text.charCodeAt(next + 5) === 32 ? next + 6 : next + 5;
+							const afterBlank = blankChar === 0x0a ? dataNext + 1 : dataNext + 2;
+							if (onEvent(text.slice(evStart, lineEnd), text.slice(valStart, dataLineEnd)) === false)
+								return false;
+							lineStart = afterBlank;
+							if (carriageReturn !== -1 && carriageReturn < afterBlank)
+								carriageReturn = text.indexOf("\r", afterBlank);
+							if (newline !== -1 && newline < afterBlank) newline = text.indexOf("\n", afterBlank);
+							continue;
+						}
+					}
 				}
 			}
 			const flushed = decodeSseLineDataRange(text, lineStart, lineEnd, this, fragments);

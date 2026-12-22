@@ -54,9 +54,39 @@ export function withoutInitialSystemMessage(messages: Message[]): Message[] {
 	return getInitialSystemMessage(messages) ? messages.slice(1) : messages;
 }
 
+export interface TranscriptMeta {
+	readonly length: number;
+	readonly allStandardLlmRoles: boolean;
+	readonly systemIndices: readonly number[];
+	readonly hasDiagnostics: boolean;
+}
+
+const transcriptMetaMap = new WeakMap<readonly unknown[], TranscriptMeta>();
+
+/** Attach exact precomputed transcript metadata to an immutable/projected message array for O(1) scans. */
+export function setTranscriptMeta(messages: readonly unknown[], meta: TranscriptMeta): void {
+	transcriptMetaMap.set(messages, meta);
+}
+
+/** Return exact metadata when `messages` still has the recorded length; undefined otherwise. */
+export function getTranscriptMeta(messages: readonly unknown[]): TranscriptMeta | undefined {
+	const meta = transcriptMetaMap.get(messages);
+	return meta !== undefined && meta.length === messages.length ? meta : undefined;
+}
+
 /** Resolve the tools available after applying every transcript delta in order. */
 export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 	const tools = new Map<string, Tool>();
+	const meta = getTranscriptMeta(messages);
+	if (meta !== undefined) {
+		const idxs = meta.systemIndices;
+		for (let k = 0; k < idxs.length; k++) {
+			const message = messages[idxs[k]!] as SystemMessage;
+			for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+			for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		}
+		return [...tools.values()];
+	}
 	for (const message of messages) {
 		if (!isSystemMessage(message)) continue;
 		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
@@ -68,6 +98,26 @@ export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 /** Replay system message section patches without scanning tools or content. */
 export function getCurrentSystemSections(messages: TranscriptMessages): Record<string, string> {
 	let sections: Record<string, string> | undefined;
+	const meta = getTranscriptMeta(messages);
+	if (meta !== undefined) {
+		const idxs = meta.systemIndices;
+		for (let k = 0; k < idxs.length; k++) {
+			const message = messages[idxs[k]!] as SystemMessage;
+			if (!message.sections) continue;
+			const patch = message.sections;
+			for (const name in patch) {
+				if (!Object.hasOwn(patch, name)) continue;
+				const value = patch[name];
+				if (value === null) {
+					if (sections) delete sections[name];
+				} else if (value !== undefined) {
+					if (!sections) sections = {};
+					sections[name] = value;
+				}
+			}
+		}
+		return sections ?? {};
+	}
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
 		if (!isSystemMessage(message) || !message.sections) continue;
@@ -154,12 +204,18 @@ function hasUniqueTools(tools: readonly Tool[] | undefined): boolean {
  */
 export function collapseSystemMessages(context: TranscriptContext): TranscriptContext {
 	const input = context.messages;
+	const meta = getTranscriptMeta(input);
 	let systemCount = 0;
 	let firstSystemIndex = -1;
-	for (let i = 0; i < input.length; i++) {
-		if (input[i]!.role === "system") {
-			if (firstSystemIndex === -1) firstSystemIndex = i;
-			systemCount++;
+	if (meta !== undefined) {
+		systemCount = meta.systemIndices.length;
+		if (systemCount > 0) firstSystemIndex = meta.systemIndices[0]!;
+	} else {
+		for (let i = 0; i < input.length; i++) {
+			if (input[i]!.role === "system") {
+				if (firstSystemIndex === -1) firstSystemIndex = i;
+				systemCount++;
+			}
 		}
 	}
 	if (systemCount === 0) return context;

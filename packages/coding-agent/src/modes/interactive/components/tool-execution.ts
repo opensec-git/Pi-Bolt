@@ -509,20 +509,7 @@ export class ToolExecutionComponent extends Container {
 		if (this.deferStreamingArgs(argLen)) return true;
 		if (this.lastRendered !== undefined) this.lastRendered.current = false;
 		reportRenderChange(this);
-		// Once streaming arguments grow past the initial preview, piggyback on the 80 ms spinner cadence instead of
-		// preempting Loader's deferredRenderTimer (which otherwise creates 80+40=120 ms terminal gaps).
-		if (
-			!this.argsComplete &&
-			this.result === undefined &&
-			this.lastRendered !== undefined &&
-			this.ui.requestRenderWithin &&
-			Number.isFinite(streamingArgsRedraw.charsPerMs) &&
-			argLen >= 1024
-		) {
-			this.ui.requestRenderWithin(32);
-		} else {
-			this.ui.requestRender();
-		}
+		this.ui.requestRender();
 		return true;
 	}
 
@@ -562,10 +549,7 @@ export class ToolExecutionComponent extends Container {
 				if (this.lastRendered !== undefined) this.lastRendered.current = false;
 				// (A parent draws again only the rows that report a change: the frame that deferred took the last report.)
 				reportRenderChange(this);
-				// Piggyback on the 80 ms spinner cadence when available so deferred argument updates never trap the
-				// spinner behind a 3x33 ms = 99 ms gap.
-				if (this.ui.requestRenderWithin) this.ui.requestRenderWithin(32);
-				else this.ui.requestRender();
+				this.ui.requestRender();
 			}, wait);
 			this.argsTimer.unref?.();
 		}

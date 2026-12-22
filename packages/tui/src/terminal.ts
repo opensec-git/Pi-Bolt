@@ -28,6 +28,7 @@ export type KeyboardProtocolNegotiationSequence =
 export function parseKeyboardProtocolNegotiationSequence(
 	sequence: string,
 ): KeyboardProtocolNegotiationSequence | undefined {
+	if (sequence.charCodeAt(0) !== 0x1b) return undefined;
 	const kittyFlags = sequence.match(/^\x1b\[\?(\d+)u$/);
 	if (kittyFlags) {
 		return { type: "kitty-flags", flags: Number.parseInt(kittyFlags[1]!, 10) };
@@ -39,6 +40,7 @@ export function parseKeyboardProtocolNegotiationSequence(
 }
 
 function isKeyboardProtocolNegotiationSequencePrefix(sequence: string): boolean {
+	if (sequence.charCodeAt(0) !== 0x1b) return false;
 	return sequence === "\x1b[" || /^\x1b\[\?[\d;]*$/.test(sequence);
 }
 

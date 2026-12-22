@@ -7,8 +7,10 @@ import {
 	type Message,
 	type Model,
 	type SystemMessage,
+	setTranscriptMeta,
 	type TextContent,
 	type ToolResultMessage,
+	type TranscriptMeta,
 	type Usage,
 	type UserMessage,
 	uuidv7,
@@ -239,11 +241,54 @@ export interface ProjectionUsageBoundaries {
 	readonly hasContextEdits: boolean;
 }
 
+interface MutableTranscriptMeta {
+	length: number;
+	allStandardLlmRoles: boolean;
+	systemIndices: number[];
+	hasDiagnostics: boolean;
+}
+
+function updateTranscriptMeta(meta: MutableTranscriptMeta, message: AgentMessage, index: number): void {
+	const role = message.role;
+	if (role === "system") {
+		meta.systemIndices.push(index);
+	} else if (role === "assistant") {
+		if ((message as AssistantMessage).diagnostics !== undefined) meta.hasDiagnostics = true;
+	} else if (role !== "user" && role !== "toolResult") {
+		meta.allStandardLlmRoles = false;
+	}
+	meta.length = index + 1;
+}
+
+function buildTranscriptMeta(messages: readonly AgentMessage[]): MutableTranscriptMeta {
+	const meta: MutableTranscriptMeta = {
+		length: messages.length,
+		allStandardLlmRoles: true,
+		systemIndices: [],
+		hasDiagnostics: false,
+	};
+	for (let i = 0; i < messages.length; i++) {
+		updateTranscriptMeta(meta, messages[i]!, i);
+	}
+	return meta;
+}
+
+function snapshotTranscriptMeta(meta: MutableTranscriptMeta): TranscriptMeta {
+	return {
+		length: meta.length,
+		allStandardLlmRoles: meta.allStandardLlmRoles,
+		systemIndices: meta.systemIndices.slice(),
+		hasDiagnostics: meta.hasDiagnostics,
+	};
+}
+
 interface CachedSessionProjection {
 	leafId: string | null;
 	projection: SessionProjection;
 	revision: number;
 	usageBoundaries: ProjectionUsageBoundaries;
+	meta: MutableTranscriptMeta;
+	metaSnapshot: TranscriptMeta;
 }
 
 export interface SessionContext {
@@ -839,10 +884,101 @@ function isSessionRecord(parsed: FileEntry, needsId: boolean): boolean {
 	return !needsId || parsed.type === "session" || typeof parsed.id === "string";
 }
 
+interface BunJsonlParser {
+	parseChunk(chunk: Uint8Array): { values: unknown[]; read: number; done: boolean; error: Error | null };
+}
+
+function getBunJsonl(): BunJsonlParser | undefined {
+	const j = (globalThis as { Bun?: { JSONL?: BunJsonlParser } }).Bun?.JSONL;
+	return typeof j?.parseChunk === "function" ? j : undefined;
+}
+
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
+	const bunJsonl = getBunJsonl();
+	if (bunJsonl !== undefined) {
+		const fast = tryLoadEntriesWithBunJsonl(filePath, bunJsonl);
+		if (fast !== undefined) return fast;
+	}
 	const entries: FileEntry[] = [];
 	visitSessionEntries(filePath, (entry) => entries.push(entry));
+	return entries;
+}
+
+/**
+ * Byte-level JSONL loader via Bun.JSONL.parseChunk: avoids decoding multi-MB UTF-8 JS strings and slicing thousands
+ * of lines on large sessions. Falls back to `visitSessionEntries` on BOM or any malformed line so edge-case semantics
+ * remain identical.
+ */
+function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser): FileEntry[] | undefined {
+	const resolvedFilePath = normalizePath(filePath);
+	if (!existsSync(resolvedFilePath)) return [];
+	const entries: FileEntry[] = [];
+	let validHeader: boolean | undefined;
+	let entriesHaveIds = false;
+	let endedWithNewline = true;
+	let hadAnyNonEmptyLine = false;
+	const fd = openSync(resolvedFilePath, "r");
+	try {
+		const fileSize = fstatSync(fd).size;
+		if (fileSize === 0) return entries;
+		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
+		const buffer = Buffer.allocUnsafe(bufferSize);
+		let carry: Buffer | undefined;
+		let firstChunk = true;
+		while (true) {
+			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			if (bytesRead === 0) break;
+			if (firstChunk) {
+				firstChunk = false;
+				// UTF-8 BOM: fall back to line-by-line parser (JSON.parse rejects BOM on line 1 while Bun.JSONL strips it).
+				if (bytesRead >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+					return undefined;
+				}
+			}
+			const raw = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+			endedWithNewline = raw[raw.length - 1] === 0x0a;
+			const combined = carry !== undefined && carry.length > 0 ? Buffer.concat([carry, raw]) : raw;
+			const lastNl = combined.lastIndexOf(0x0a);
+			if (lastNl === -1) {
+				carry = Buffer.from(combined);
+				continue;
+			}
+			const completeSlice = combined.subarray(0, lastNl + 1);
+			carry = lastNl + 1 < combined.length ? Buffer.from(combined.subarray(lastNl + 1)) : undefined;
+			const res = bunJsonl.parseChunk(completeSlice);
+			if (res.error !== null) return undefined;
+			const values = res.values;
+			for (let i = 0; i < values.length; i++) {
+				const entry = values[i] as FileEntry;
+				if (!entry || typeof entry !== "object") continue;
+				hadAnyNonEmptyLine = true;
+				if (validHeader === undefined) {
+					validHeader = entry.type === "session" && typeof entry.id === "string";
+					entriesHaveIds = entry.type === "session" && (entry.version ?? 1) >= 2;
+				}
+				if (validHeader && isSessionRecord(entry, entriesHaveIds)) entries.push(entry);
+			}
+		}
+		if (carry !== undefined && carry.length > 0) {
+			const res = bunJsonl.parseChunk(carry);
+			if (res.error !== null) return undefined;
+			const values = res.values;
+			for (let i = 0; i < values.length; i++) {
+				const entry = values[i] as FileEntry;
+				if (!entry || typeof entry !== "object") continue;
+				hadAnyNonEmptyLine = true;
+				if (validHeader === undefined) {
+					validHeader = entry.type === "session" && typeof entry.id === "string";
+					entriesHaveIds = entry.type === "session" && (entry.version ?? 1) >= 2;
+				}
+				if (validHeader && isSessionRecord(entry, entriesHaveIds)) entries.push(entry);
+			}
+		}
+	} finally {
+		closeSync(fd);
+	}
+	if (validHeader && !endedWithNewline && hadAnyNonEmptyLine) appendFileSync(resolvedFilePath, "\n");
 	return entries;
 }
 
@@ -2461,16 +2597,22 @@ export class SessionManager {
 			leafId !== null && cached?.leafId != null ? this._appendedSince(cached.leafId, leafId) : undefined;
 		let projection: SessionProjection;
 		let usageBoundaries: ProjectionUsageBoundaries;
+		let meta: MutableTranscriptMeta;
 		if (cached && appended?.every((entry) => entry.type !== "compaction" && entry.type !== "context_edit")) {
 			// Entries after the path's latest compaction are all in context, and no earlier projected entry changes:
 			// a context edit or a compaction would change what came before, so those rebuild.
 			projection = cached.projection;
 			usageBoundaries = cached.usageBoundaries;
+			meta = cached.meta;
 			for (const entry of appended) {
 				applySessionContextSetting(projection, entry);
 				const messages = sessionEntryToContextMessages(entry);
 				projection.entries.push({ sourceEntry: entry, messages });
-				for (const message of messages) projection.messages.push(message);
+				for (const message of messages) {
+					const idx = projection.messages.length;
+					projection.messages.push(message);
+					updateTranscriptMeta(meta, message, idx);
+				}
 			}
 		} else {
 			const built = projectSessionPathWithBoundaries(
@@ -2480,8 +2622,18 @@ export class SessionManager {
 			);
 			projection = built.projection;
 			usageBoundaries = built.usageBoundaries;
+			meta = buildTranscriptMeta(projection.messages);
 		}
-		this.projection = { leafId, projection, revision: ++this.projectionRevision, usageBoundaries };
+		const metaSnapshot = snapshotTranscriptMeta(meta);
+		setTranscriptMeta(projection.messages, metaSnapshot);
+		this.projection = {
+			leafId,
+			projection,
+			revision: ++this.projectionRevision,
+			usageBoundaries,
+			meta,
+			metaSnapshot,
+		};
 		return this.projection;
 	}
 
@@ -2511,13 +2663,19 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionProjection(): SessionProjection {
-		const { entries, messages, thinkingLevel, model } = this._projection().projection;
-		return { entries: entries.slice(), messages: messages.slice(), thinkingLevel, model: model && { ...model } };
+		const cached = this._projection();
+		const { entries, messages, thinkingLevel, model } = cached.projection;
+		const copiedMessages = messages.slice();
+		setTranscriptMeta(copiedMessages, cached.metaSnapshot);
+		return { entries: entries.slice(), messages: copiedMessages, thinkingLevel, model: model && { ...model } };
 	}
 
 	/** Projected model-visible messages without cloning the provenance `entries` array. */
 	buildSessionMessages(): AgentMessage[] {
-		return this._projection().projection.messages.slice();
+		const cached = this._projection();
+		const copiedMessages = cached.projection.messages.slice();
+		setTranscriptMeta(copiedMessages, cached.metaSnapshot);
+		return copiedMessages;
 	}
 
 	/**
@@ -2548,8 +2706,11 @@ export class SessionManager {
 	}
 
 	buildSessionContext(): SessionContext {
-		const { messages, thinkingLevel, model } = this._projection().projection;
-		return { messages: messages.slice(), thinkingLevel, model: model && { ...model } };
+		const cached = this._projection();
+		const { messages, thinkingLevel, model } = cached.projection;
+		const copiedMessages = messages.slice();
+		setTranscriptMeta(copiedMessages, cached.metaSnapshot);
+		return { messages: copiedMessages, thinkingLevel, model: model && { ...model } };
 	}
 
 	/**

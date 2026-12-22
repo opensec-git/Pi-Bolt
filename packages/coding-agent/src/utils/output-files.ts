@@ -109,7 +109,7 @@ export type OutputFileResult = { kind: "saved"; path: string } | { kind: "failed
  * gets. Writing each chunk before the next one is read keeps memory bounded: while the disk is slow the
  * pipe fills up and the command waits.
  */
-const OUTPUT_FILE_STAGE_BYTES = 64 * 1024;
+const OUTPUT_FILE_STAGE_BYTES = 256 * 1024;
 
 export class OutputFile {
 	readonly path: string;
@@ -198,7 +198,7 @@ export class OutputFile {
 				const length = Buffer.byteLength(data);
 				if (length === 0) return;
 				if (length < room) {
-					if (this.wroteFirst && length < OUTPUT_FILE_STAGE_BYTES) {
+					if (this.wroteFirst && length <= OUTPUT_FILE_STAGE_BYTES) {
 						if (!this.stage) this.stage = Buffer.allocUnsafe(OUTPUT_FILE_STAGE_BYTES);
 						if (this.stageLen + length > OUTPUT_FILE_STAGE_BYTES) {
 							this.writeAllToFd(this.stage, 0, this.stageLen);
@@ -228,7 +228,7 @@ export class OutputFile {
 				const length = data.length;
 				if (length === 0) return;
 				if (length < room) {
-					if (this.wroteFirst && length < OUTPUT_FILE_STAGE_BYTES) {
+					if (this.wroteFirst && length <= OUTPUT_FILE_STAGE_BYTES) {
 						if (!this.stage) this.stage = Buffer.allocUnsafe(OUTPUT_FILE_STAGE_BYTES);
 						if (this.stageLen + length > OUTPUT_FILE_STAGE_BYTES) {
 							this.writeAllToFd(this.stage, 0, this.stageLen);

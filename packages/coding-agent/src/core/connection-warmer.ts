@@ -103,11 +103,24 @@ export class ConnectionWarmer {
 		// Not a prompt: nothing, a command, a shell command.
 		const start = text.trimStart();
 		if (start === "" || start.startsWith("/") || start.startsWith("!")) return;
+		this.triggerPreconnect(now, model, baseUrl);
+	}
+
+	/** Like `onTyping`, but takes only the first non-whitespace character so callers avoid joining multi-line buffers. */
+	onTypingFirstChar(firstChar: string, model: Model<Api> | undefined, baseUrl: string | undefined): void {
+		if (!this.preconnect) return;
+		const now = this.now();
+		if (now - this.lastActivity < this.idleMs) return;
+		if (firstChar === "" || firstChar === "/" || firstChar === "!") return;
+		this.triggerPreconnect(now, model, baseUrl);
+	}
+
+	private triggerPreconnect(now: number, model: Model<Api> | undefined, baseUrl: string | undefined): void {
 		const origin = preconnectOrigin(model, baseUrl);
 		if (!origin) return;
 		this.lastActivity = now;
 		try {
-			this.preconnect(origin);
+			this.preconnect?.(origin);
 		} catch {
 			// The request connects as it would have.
 		}

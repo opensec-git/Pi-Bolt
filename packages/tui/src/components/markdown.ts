@@ -354,6 +354,8 @@ interface LexedInline {
  * but the one that grew (a list's items, a table's cells, a block lexed again unchanged) are texts lexed the time before.
  */
 let lexedInlines = new Map<number, Map<string, LexedInline>>();
+let lexedInlinesClearTimer: ReturnType<typeof setTimeout> | undefined;
+const EMPTY_PADDING_LINES: string[] = [];
 let nextLexedInlines = new Map<number, Map<string, LexedInline>>();
 
 interface InlineCheckpoint {
@@ -1225,6 +1227,10 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		tokens = lexTokens(source);
 		if (complete) {
 			// The text will not be lexed again: what its texts lexed to is not kept (up to ten times its size).
+			if (lexedInlinesClearTimer !== undefined) {
+				clearTimeout(lexedInlinesClearTimer);
+				lexedInlinesClearTimer = undefined;
+			}
 			lexedInlines = new Map();
 			lastInlineCheckpoint = undefined;
 		}
@@ -1853,10 +1859,12 @@ export class Markdown implements Component {
 			this.piecedTokens = false;
 			const kept = lexedInlines;
 			if (kept.size > 0) {
-				const timer = setTimeout(() => {
+				if (lexedInlinesClearTimer !== undefined) clearTimeout(lexedInlinesClearTimer);
+				lexedInlinesClearTimer = setTimeout(() => {
+					lexedInlinesClearTimer = undefined;
 					if (lexedInlines === kept) lexedInlines = new Map();
 				}, 2000);
-				timer.unref?.();
+				lexedInlinesClearTimer.unref?.();
 			}
 			reportRenderChange(this);
 		} else {
@@ -2006,7 +2014,13 @@ export class Markdown implements Component {
 		if (parts === undefined && token.type === "code" && markdownCaching && memos) {
 			// (The lines before and of the code are flat: renderCodeBlock().)
 			const code = this.codeBlockParts(token as Tokens.Code, contentWidth, nextTokenType);
-			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered);
+			const addShadedLine =
+				code.shade && !bgFn
+					? (line: string) => {
+							lines.push(leftMargin + line + rightMargin);
+						}
+					: addRendered;
+			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered, addShadedLine);
 		} else if (nextTokenType === undefined && this.canResumeParagraph(token)) {
 			const paragraphText = this.renderInlineTokens(token.tokens || []);
 			const previous = this.paragraphWrap;
@@ -2259,6 +2273,7 @@ export class Markdown implements Component {
 
 	/** The empty lines above and below the content. */
 	private paddingLines(width: number): string[] {
+		if (this.paddingY <= 0) return EMPTY_PADDING_LINES;
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const emptyLine = " ".repeat(width);
 		const emptyLines: string[] = [];
@@ -2536,6 +2551,7 @@ export class Markdown implements Component {
 		settings: RenderSettings,
 		lines: string[],
 		addRendered: (line: string) => void,
+		addCodeLine: (line: string) => void = addRendered,
 	): number {
 		for (let b = 0; b < code.before.length; b++) addRendered(code.before[b]!);
 		flattenLines(lines);
@@ -2566,7 +2582,7 @@ export class Markdown implements Component {
 			} else {
 				const from = lines.length;
 				const drawn = code.draw(codeLine);
-				for (let d = 0; d < drawn.length; d++) addRendered(drawn[d]!);
+				for (let d = 0; d < drawn.length; d++) addCodeLine(drawn[d]!);
 				flattenLines(lines, from);
 			}
 			const end = lines.length - start;

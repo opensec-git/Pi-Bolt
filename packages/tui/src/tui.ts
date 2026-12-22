@@ -2344,6 +2344,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	private consumeTerminalColorResponse(data: string): boolean {
+		if (data.charCodeAt(0) !== 0x1b) return false;
 		const query = this.pendingTerminalColorQueries[0];
 		if (!query) {
 			return false;
@@ -2403,6 +2404,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	private consumeCellSizeResponse(data: string): boolean {
+		if (data.charCodeAt(0) !== 0x1b) return false;
 		// Response format: ESC [ 6 ; height ; width t
 		const match = data.match(/^\x1b\[6;(\d+);(\d+)t$/);
 		if (!match) {

@@ -440,9 +440,21 @@ function materializePendingBlobs(state: Conversation, from = 0): void {
 function flushPendingChunk(state: Conversation): void {
 	const pending = state.pending;
 	if (pending.length === 0) return;
-	let joined = "";
-	for (let j = 0; j < pending.length; j++) joined += pending[j]!.text;
-	const chunkBytes = utf8(joined);
+	let chunkBytes: Bytes;
+	if (typeof Buffer !== "undefined") {
+		const buf = Buffer.allocUnsafe(state.pendingByteLength);
+		let writeOffset = 0;
+		for (let j = 0; j < pending.length; j++) {
+			const entry = pending[j]!;
+			writeOffset += buf.write(entry.text, writeOffset, entry.byteLength, "utf8");
+		}
+		const finalBuf = writeOffset === buf.length ? buf : buf.subarray(0, writeOffset);
+		chunkBytes = USE_UINT8_BODY ? finalBuf : new Blob([finalBuf as Uint8Array<ArrayBuffer>]);
+	} else {
+		let joined = "";
+		for (let j = 0; j < pending.length; j++) joined += pending[j]!.text;
+		chunkBytes = utf8(joined);
+	}
 	let offset = 0;
 	for (let j = 0; j < pending.length; j++) {
 		const entry = pending[j]!;
@@ -815,9 +827,9 @@ function jsonBodyPartsInternal(
 				toolContentKey = result.toolContentKey;
 				toolContentBlobs = result.toolContentBlobs;
 				toolContentByteLength = result.toolContentByteLength;
-				// On a first send, the request cache owns these bytes and validates the item on later requests.
-				// A separate structural snapshot would be discarded immediately.
-				kept = cached === null ? TRUSTED : snapshot(item);
+				// On a first send, the request cache owns these bytes and validates the item on later requests
+				// (or captured it into an immutable checkpoint). A separate structural snapshot would be discarded immediately.
+				kept = cached === null || sent?.continued(item, i) ? TRUSTED : snapshot(item);
 			}
 			const sameBytes = i < previousLength && !deferredBlob && encoded === bytes[i];
 			if (i >= 1 && i < previousLength && !sameBytes) {

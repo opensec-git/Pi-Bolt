@@ -375,13 +375,23 @@ const matchersWithRules = new WeakSet<IgnoreMatcher>();
 
 /** Adds the rules of `dir`'s ignore files to `ig`, looking up only names that `entries` (dir's listing) has. */
 function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string, entries: Dirent[]): void {
+	let foundMask = 0;
+	for (let i = 0; i < entries.length; i++) {
+		const name = entries[i]!.name;
+		if (name.charCodeAt(0) !== 46 /* . */) continue;
+		const lower = name.toLowerCase();
+		if (lower === ".gitignore") foundMask |= 1;
+		else if (lower === ".ignore") foundMask |= 2;
+		else if (lower === ".fdignore") foundMask |= 4;
+	}
+	if (foundMask === 0) return;
+
 	const relativeDir = relative(rootDir, dir);
 	const prefix = relativeDir ? `${toPosixPath(relativeDir)}/` : "";
-	// In any case: existsSync finds a name in another case where the file system ignores case.
-	const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
 
-	for (const filename of IGNORE_FILE_NAMES) {
-		if (!names.has(filename)) continue;
+	for (let idx = 0; idx < IGNORE_FILE_NAMES.length; idx++) {
+		if ((foundMask & (1 << idx)) === 0) continue;
+		const filename = IGNORE_FILE_NAMES[idx]!;
 		const ignorePath = join(dir, filename);
 		if (!existsSync(ignorePath)) continue;
 		try {

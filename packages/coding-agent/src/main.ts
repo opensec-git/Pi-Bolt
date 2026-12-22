@@ -512,11 +512,18 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.exit(1);
 	}
 	const agentDir = getAgentDir();
-	const bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
-	applyHttpProxySettings(bootstrapSettingsManager.getGlobalHttpProxy());
-	configureHttpDispatcher();
+	let bootstrapSettingsManager: SettingsManager | undefined;
+	const getBootstrapSettings = (): SettingsManager => {
+		if (bootstrapSettingsManager === undefined) {
+			bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+			applyHttpProxySettings(bootstrapSettingsManager.getGlobalHttpProxy());
+			configureHttpDispatcher();
+		}
+		return bootstrapSettingsManager;
+	};
 
 	if (isPackageManagementCommand(args[0]) || (PIBOLT && args[0] === "compile")) {
+		getBootstrapSettings();
 		await (await loadPackageCommands()).handlePackageCommand(args, { extensionFactories });
 		const exitCode = process.exitCode ?? 0;
 		if (process.platform === "win32" && exitCode === 0 && args[0] === "update") {
@@ -531,28 +538,33 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 
 	if (args[0] === "config") {
+		getBootstrapSettings();
 		await (await loadPackageCommands()).handleConfigCommand(args, { extensionFactories });
 		return;
 	}
 
 	// `pi-bolt doctor` (Pi-Bolt only): a report for an issue. It exits: the extensions it loaded may keep timers running.
 	if (PIBOLT && args[0] === "doctor") {
+		getBootstrapSettings();
 		const { runDoctor } = await loadDoctor();
 		process.exit(await runDoctor(args.slice(1), { cwd, agentDir, extensionFactories }));
 	}
 
 	if (args[0] === "mobile-ui") {
+		getBootstrapSettings();
 		const { runMobileUiCommand } = await loadMobileUiCommand();
 		process.exit(await runMobileUiCommand(args.slice(1)));
 	}
 
 	if (args[0] === "mcp") {
+		getBootstrapSettings();
 		const { runMcpCommand } = await loadMcpCommand();
 		process.exitCode = await runMcpCommand(args.slice(1), { cwd, agentDir });
 		return;
 	}
 
 	if (args[0] === "remote-control") {
+		getBootstrapSettings();
 		const { runRemoteControlSettingCommand } = await loadRemoteControlSettingCommand();
 		process.exit(await runRemoteControlSettingCommand(args.slice(1), { agentDir, cwd }));
 	}
@@ -560,6 +572,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// `service run` is the background service itself (it needs the runtime factory below); the rest manage it.
 	const serviceHost = args[0] === "service" && args[1] === "run";
 	if (args[0] === "service" && !serviceHost) {
+		getBootstrapSettings();
 		const { runServiceCommand } = await loadRemoteControl();
 		process.exit(await runServiceCommand(args.slice(1), { agentDir }));
 	}
@@ -594,6 +607,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		console.log(PIBOLT ? piBoltVersionLine(PIBOLT, VERSION) : VERSION);
 		process.exit(0);
 	}
+
+	const bootstrapSettings = getBootstrapSettings();
 
 	if (parsed.export) {
 		let result: string;
@@ -661,17 +676,17 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	} else if (!startupCwdHasTrustRequiringResources || startupTrustDecision === true) {
 		startupProjectTrusted = true;
 	} else if (startupTrustDecision === null) {
-		untrustedSettingsManager = bootstrapSettingsManager;
+		untrustedSettingsManager = bootstrapSettings;
 		startupProjectTrusted = untrustedSettingsManager.getDefaultProjectTrust() === "always";
 	} else {
 		startupProjectTrusted = false;
 	}
 	let startupSettingsManager: SettingsManager;
 	if (!startupProjectTrusted) {
-		startupSettingsManager = untrustedSettingsManager ?? bootstrapSettingsManager;
+		startupSettingsManager = untrustedSettingsManager ?? bootstrapSettings;
 	} else {
-		bootstrapSettingsManager.setProjectTrusted(true);
-		startupSettingsManager = bootstrapSettingsManager;
+		bootstrapSettings.setProjectTrusted(true);
+		startupSettingsManager = bootstrapSettings;
 	}
 	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
 	ttiTrace("settings.loaded");

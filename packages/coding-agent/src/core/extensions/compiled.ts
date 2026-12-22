@@ -100,16 +100,54 @@ function statPart(path: string): string {
 	return `${stats.size}:${Math.trunc(stats.mtimeMs)}`;
 }
 
+function createSha256Hasher(): { update(data: string): void; digestHex(): string } {
+	const bunHasher = (
+		globalThis as {
+			Bun?: { CryptoHasher?: new (alg: string) => { update(d: string): void; digest(enc: "hex"): string } };
+		}
+	).Bun?.CryptoHasher;
+	if (typeof bunHasher === "function") {
+		const h = new bunHasher("sha256");
+		return {
+			update(data: string) {
+				h.update(data);
+			},
+			digestHex() {
+				return h.digest("hex");
+			},
+		};
+	}
+	// (node:crypto looked up, not imported: evaluating it at every start costs about 2 M instructions.)
+	const h = process.getBuiltinModule("node:crypto").createHash("sha256");
+	return {
+		update(data: string) {
+			h.update(data);
+		},
+		digestHex() {
+			return h.digest("hex");
+		},
+	};
+}
+
 /** The fingerprint of an extension's files as they are now; undefined when its entry, or one of its `files`, is gone. */
 export function extensionFingerprint(
 	source: Pick<CompiledExtensionSource, "entry" | "scope" | "root" | "files">,
+	snapshotOut?: { sizes: number[]; mtimes: number[]; ctimes: number[]; inos: number[] },
 ): string | undefined {
 	try {
 		if (source.files) {
-			// (node:crypto looked up, not imported: evaluating it at every start costs about 2 M instructions.)
-			const hash = process.getBuiltinModule("node:crypto").createHash("sha256");
-			for (const file of source.files) hash.update(`${statPart(file)}\n`);
-			return `files:${source.files.length}:${hash.digest("hex").slice(0, 32)}`;
+			const hash = createSha256Hasher();
+			for (let i = 0; i < source.files.length; i++) {
+				const stats = statSync(source.files[i]!);
+				hash.update(`${stats.size}:${Math.trunc(stats.mtimeMs)}\n`);
+				if (snapshotOut) {
+					snapshotOut.sizes[i] = stats.size;
+					snapshotOut.mtimes[i] = Number(stats.mtimeMs);
+					snapshotOut.ctimes[i] = Number(stats.ctimeMs);
+					snapshotOut.inos[i] = Number(stats.ino);
+				}
+			}
+			return `files:${source.files.length}:${hash.digestHex().slice(0, 32)}`;
 		}
 		switch (source.scope) {
 			case "file":
@@ -187,27 +225,6 @@ function matchesVerifiedFileStats(extension: CompiledExtension): boolean {
 	}
 }
 
-function recordVerifiedFileStats(extension: CompiledExtension): void {
-	const files = extension.files;
-	if (!files) return;
-	try {
-		const sizes = new Array<number>(files.length);
-		const mtimes = new Array<number>(files.length);
-		const ctimes = new Array<number>(files.length);
-		const inos = new Array<number>(files.length);
-		for (let i = 0; i < files.length; i++) {
-			const stats = statSync(files[i]!);
-			sizes[i] = stats.size;
-			mtimes[i] = Number(stats.mtimeMs);
-			ctimes[i] = Number(stats.ctimeMs);
-			inos[i] = Number(stats.ino);
-		}
-		verifiedFileStats.set(extension, { sizes, mtimes, ctimes, inos });
-	} catch {
-		// Leave uncached on transient stat errors.
-	}
-}
-
 /**
  * For the extension at `path` (resolved): the compiled extension, with its factory, while its files are as they were compiled
  * in; the compiled extension it has changed from; or the one that failed compiled in before (it is loaded from its files).
@@ -231,8 +248,17 @@ export function compiledExtensionFor(
 		if (!extension) return undefined;
 	}
 	if (!matchesVerifiedFileStats(extension)) {
-		if (extensionFingerprint(extension) !== extension.fingerprint) return { changed: extension };
-		if (extension.files) recordVerifiedFileStats(extension);
+		const files = extension.files;
+		const snapshot = files
+			? {
+					sizes: new Array<number>(files.length),
+					mtimes: new Array<number>(files.length),
+					ctimes: new Array<number>(files.length),
+					inos: new Array<number>(files.length),
+				}
+			: undefined;
+		if (extensionFingerprint(extension, snapshot) !== extension.fingerprint) return { changed: extension };
+		if (snapshot) verifiedFileStats.set(extension, snapshot);
 	}
 	if (extension.failed !== undefined) return { failed: extension };
 	return extension.factory ? { factory: extension.factory, extension } : undefined;

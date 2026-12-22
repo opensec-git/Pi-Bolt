@@ -1383,6 +1383,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private parseWheelEvent(data: string): WheelEvent | undefined {
+		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const sgr = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data);
 		if (sgr) {
 			const button = Number.parseInt(sgr[1], 10);
@@ -1428,6 +1429,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
+		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
 		if (!match) return undefined;
 		return {

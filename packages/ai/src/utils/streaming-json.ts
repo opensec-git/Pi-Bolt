@@ -198,7 +198,7 @@ export class StreamingJsonParser {
 			if (nextSlash !== -1 && nextSlash < index) nextSlash = text.indexOf("\\", index);
 			if (nextQuote === -1 && nextSlash === -1) {
 				if (index < len) {
-					this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index));
+					this.#appendStringDeferred(open, text.slice(index));
 					dirty = true;
 				}
 				if (dirty && open.target === "value") this.#dirty = true;
@@ -206,7 +206,7 @@ export class StreamingJsonParser {
 			}
 			if (nextQuote !== -1 && (nextSlash === -1 || nextQuote < nextSlash)) {
 				if (nextQuote > index) {
-					this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index, nextQuote));
+					this.#appendStringDeferred(open, text.slice(index, nextQuote));
 					dirty = true;
 				}
 				if (dirty && open.target === "value") this.#dirty = true;
@@ -215,7 +215,7 @@ export class StreamingJsonParser {
 			}
 			// nextSlash !== -1 and (nextQuote === -1 || nextSlash < nextQuote)
 			if (nextSlash > index) {
-				this.#appendStringDeferred(open, sliceDetachedIfSmall(text, index, nextSlash));
+				this.#appendStringDeferred(open, text.slice(index, nextSlash));
 				dirty = true;
 			}
 			open.escape = "\\";
@@ -560,7 +560,7 @@ export class ToolCallArgumentsStream {
 			this.#pending += delta;
 			this.#pieceCount++;
 			const now = performance.now();
-			if (now - this.#lastPreviewAt >= 28) {
+			if (now - this.#lastPreviewAt >= 4) {
 				this.#lastPreviewAt = now;
 				this.#parsedText += this.#pending;
 				const batch = this.#pending;

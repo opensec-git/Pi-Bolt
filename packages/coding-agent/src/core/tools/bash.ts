@@ -595,13 +595,13 @@ export function createShellToolDefinition(
 			const scheduleOutputUpdate = () => {
 				if (!onUpdate) return;
 				updateDirty = true;
+				if (updateTimer !== undefined) return;
 				const delay = BASH_UPDATE_THROTTLE_MS - (Date.now() - lastUpdateAt);
 				if (delay <= 0) {
-					clearUpdateTimer();
 					emitOutputUpdate();
 					return;
 				}
-				updateTimer ??= setTimeout(() => {
+				updateTimer = setTimeout(() => {
 					updateTimer = undefined;
 					emitOutputUpdate();
 				}, delay);

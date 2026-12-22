@@ -18,9 +18,9 @@ export function findGitPaths(cwd: string): GitPaths | null {
 	let dir = cwd;
 	while (true) {
 		const gitPath = join(dir, ".git");
-		if (existsSync(gitPath)) {
+		const stat = statSync(gitPath, { throwIfNoEntry: false });
+		if (stat !== undefined) {
 			try {
-				const stat = statSync(gitPath);
 				if (stat.isFile()) {
 					const content = readFileSync(gitPath, "utf8").trim();
 					if (content.startsWith("gitdir: ")) {
@@ -184,8 +184,13 @@ export class FooterDataProvider {
 	/** Current git branch, null if not in repo, "detached" if detached HEAD */
 	getGitBranch(): string | null {
 		if (this.cachedBranch === undefined) {
-			if (!this.gitWatcherEnabled) this.refsStateAtRead = this.refsState();
-			this.cachedBranch = this.resolveGitBranchSync();
+			let headContent: string | undefined;
+			if (!this.gitWatcherEnabled) {
+				const state = this.refsStateWithHead();
+				this.refsStateAtRead = state?.state;
+				headContent = state?.head;
+			}
+			this.cachedBranch = this.resolveGitBranchSync(headContent);
 		}
 		return this.cachedBranch;
 	}
@@ -304,11 +309,11 @@ export class FooterDataProvider {
 	 * The files the branch is read from: HEAD, and in a reftable repository (HEAD names `refs/heads/.invalid`) also the
 	 * reftable's tables.list, which a branch switch rewrites. Undefined when they cannot be read.
 	 */
-	private refsState(): string | undefined {
+	private refsStateWithHead(): { state: string; head: string } | undefined {
 		if (!this.gitPaths) return undefined;
 		try {
 			const head = readFileSync(this.gitPaths.headPath, "utf8");
-			if (head.trim() !== "ref: refs/heads/.invalid") return head;
+			if (head.trim() !== "ref: refs/heads/.invalid") return { state: head, head };
 			const tables = reftableDirs(this.gitPaths).map((directory) => {
 				try {
 					return readFileSync(join(directory, "tables.list"), "utf8");
@@ -316,16 +321,20 @@ export class FooterDataProvider {
 					return "";
 				}
 			});
-			return [head, ...tables].join("\0");
+			return { state: [head, ...tables].join("\0"), head };
 		} catch {
 			return undefined;
 		}
 	}
 
-	private resolveGitBranchSync(): string | null {
+	private refsState(): string | undefined {
+		return this.refsStateWithHead()?.state;
+	}
+
+	private resolveGitBranchSync(preReadHead?: string): string | null {
 		try {
 			if (!this.gitPaths) return null;
-			const content = readFileSync(this.gitPaths.headPath, "utf8").trim();
+			const content = (preReadHead ?? readFileSync(this.gitPaths.headPath, "utf8")).trim();
 			if (content.startsWith("ref: refs/heads/")) {
 				const branch = content.slice(16);
 				return branch === ".invalid" ? (resolveBranchWithGitSync(this.gitPaths.repoDir) ?? "detached") : branch;

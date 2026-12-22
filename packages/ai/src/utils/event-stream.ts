@@ -211,6 +211,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	readonly coalesceTextDeltas: boolean;
 
 	readonly #skipTextDeltas: boolean;
+	#suppressToolcallDeltas = false;
 	#lastTextAt = -Infinity;
 	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" | "toolcall_delta" }> | null =
 		null;
@@ -237,10 +238,29 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		this.coalesceTextDeltas = options?.coalesceTextDeltas === true;
 	}
 
+	/** @internal True when text and thinking delta events are dropped before dispatch. */
+	get skipsTextDeltas(): boolean {
+		return this.#skipTextDeltas || this.done;
+	}
+
+	/** @internal True when toolcall_delta events are dropped before dispatch. */
+	get skipsToolcallDeltas(): boolean {
+		return this.#suppressToolcallDeltas || this.done;
+	}
+
+	/** @internal Drop subsequent toolcall_delta events when text deltas are skipped and early tool calls are closed. */
+	suppressToolcallDeltas(): void {
+		if (this.#skipTextDeltas) this.#suppressToolcallDeltas = true;
+	}
+
 	override push(event: AssistantMessageEvent): void {
 		if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") {
-			if (event.type !== "toolcall_delta" && (this.#skipTextDeltas || this.done)) return;
-			if (this.done) return;
+			if (
+				event.type === "toolcall_delta"
+					? this.#suppressToolcallDeltas || this.done
+					: this.#skipTextDeltas || this.done
+			)
+				return;
 			if (this.coalesceTextDeltas) {
 				const pending = this.#pendingText;
 				if (pending !== null) {
@@ -259,7 +279,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 				}
 				const now = performance.now();
 				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
-				const wait = (event.type === "toolcall_delta" ? 48 : 4) - (now - this.#lastTextAt);
+				const wait = (event.type === "toolcall_delta" ? 12 : 4) - (now - this.#lastTextAt);
 				if (wait > 0 || this.#pendingText !== null) {
 					const current = this.#pendingText;
 					if (current !== null) {

@@ -2,6 +2,7 @@
 // replayed again (#346).
 
 import type { Api, AssistantMessage, Message, Model, ThinkingContent } from "../types.ts";
+import { getTranscriptMeta } from "../utils/transcript.ts";
 
 /**
  * How one provider reports removed reasoning in its assistant diagnostics.
@@ -41,6 +42,8 @@ export function collectReasoningDrops(
 	format: ReasoningDropFormat,
 	model: Model<Api>,
 ): ReadonlySet<string> | undefined {
+	const meta = getTranscriptMeta(messages);
+	if (meta !== undefined && !meta.hasDiagnostics) return undefined;
 	let drops: Set<string> | undefined;
 	for (const message of messages) {
 		if (message.role !== "assistant" || message.diagnostics === undefined) continue;

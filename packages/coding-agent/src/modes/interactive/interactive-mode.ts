@@ -2855,6 +2855,33 @@ export class InteractiveMode {
 	 * is left of it was not allocated among what rendering the transcript left behind. What has not been rendered since it last
 	 * changed stays as it is. Each call starts the wait again.
 	 */
+	private compactedUpTo = 0;
+
+	/**
+	 * Incrementally compact already-rendered settled rows at agent_end so sustained multi-turn sessions
+	 * without 500 ms idle pauses (e.g. turn_cost --tui) still release Markdown/Box subtrees promptly.
+	 */
+	private compactSettledRowsIncremental(): void {
+		const children = this.chatContainer.mountedRows;
+		if (children.length === 0) {
+			this.compactedUpTo = 0;
+			return;
+		}
+		if (this.compactedUpTo > children.length) this.compactedUpTo = 0;
+		let advance = true;
+		for (let i = this.compactedUpTo; i < children.length; i++) {
+			const child = children[i]!;
+			if (child === this.streamingComponent) {
+				advance = false;
+				continue;
+			}
+			if (child instanceof AssistantMessageComponent || child instanceof ToolExecutionComponent) {
+				child.compact();
+			}
+			if (advance) this.compactedUpTo = i + 1;
+		}
+	}
+
 	private scheduleTranscriptCompaction(): void {
 		if (this.transcriptCompactionTimer) clearTimeout(this.transcriptCompactionTimer);
 		if (this.chatContainer.mountedRows.length === 0) {
@@ -3961,16 +3988,17 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
-		this.defaultEditor.onChange = (text: string) => {
+		this.defaultEditor.onTextChange = () => {
+			const firstChar = this.defaultEditor.getFirstNonWhitespaceChar();
 			const wasBashMode = this.isBashMode;
-			this.isBashMode = text.trimStart().startsWith("!");
+			this.isBashMode = firstChar === "!";
 			if (wasBashMode !== this.isBashMode) {
 				this.updateEditorBorderColor();
 			}
 			if (this.connectionWarmer && !this.session.isStreaming && !this.session.isCompacting) {
 				const model = this.session.model;
 				const baseUrl = model && this.session.modelRuntime.lastRequestBaseUrl(model);
-				this.connectionWarmer.onTyping(text, model, baseUrl);
+				this.connectionWarmer.onTypingFirstChar(firstChar, model, baseUrl);
 			}
 		};
 
@@ -4589,6 +4617,7 @@ export class InteractiveMode {
 				this.clearPendingTools();
 
 				requestTurnEndRender(this.ui);
+				this.compactSettledRowsIncremental?.();
 				this.idleCollector?.schedule();
 				this.scheduleTranscriptCompaction();
 				break;

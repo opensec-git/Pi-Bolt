@@ -8,6 +8,7 @@ import {
 	type AssistantMessageEvent,
 	type ClientIdentity,
 	EventStream,
+	getTranscriptMeta,
 	type JsonObject,
 	mergeClientIdentity,
 	normalizeContext,
@@ -432,6 +433,7 @@ function applySystemToolDelta(tools: Map<string, Tool>, message: AgentMessage): 
 /** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
 function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
 	const tLen = transcript.length;
+	const meta = getTranscriptMeta(transcript);
 	let cached = declaredToolsCache.get(transcript);
 	if (
 		cached === undefined ||
@@ -439,8 +441,15 @@ function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly
 		(cached.len > 0 && (transcript[0] !== cached.first || transcript[cached.len - 1] !== cached.last))
 	) {
 		const tools = new Map<string, Tool>();
-		for (let i = 0; i < tLen; i++) {
-			applySystemToolDelta(tools, transcript[i]!);
+		if (meta !== undefined) {
+			const idxs = meta.systemIndices;
+			for (let k = 0; k < idxs.length; k++) {
+				applySystemToolDelta(tools, transcript[idxs[k]!]!);
+			}
+		} else {
+			for (let i = 0; i < tLen; i++) {
+				applySystemToolDelta(tools, transcript[i]!);
+			}
 		}
 		cached = {
 			len: tLen,
@@ -662,6 +671,18 @@ async function streamAssistantResponse(
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
+	if (
+		config.skipTextDeltas &&
+		typeof (response as { suppressToolcallDeltas?: () => void }).suppressToolcallDeltas === "function"
+	) {
+		if (!earlyToolCalls) {
+			(response as { suppressToolcallDeltas: () => void }).suppressToolcallDeltas();
+		} else {
+			earlyToolCalls.setOnClose(() => {
+				(response as { suppressToolcallDeltas: () => void }).suppressToolcallDeltas();
+			});
+		}
+	}
 	// Record the requested level, whichever stream function answered.
 	const result = async () => {
 		const msg = await response.result();
@@ -1422,6 +1443,7 @@ class EarlyToolCalls {
 	private readonly unsettled = new Set<AbortController>();
 	private closed = false;
 	private listening = false;
+	private onCloseCallback: (() => void) | undefined;
 	private readonly onAbort = () => {
 		for (const controller of this.unsettled) controller.abort();
 		this.discard();
@@ -1432,6 +1454,11 @@ class EarlyToolCalls {
 		this.toolMap = buildToolMap(tools);
 		this.decide = decide;
 		this.signal = signal;
+	}
+
+	setOnClose(cb: () => void): void {
+		if (this.closed) cb();
+		else this.onCloseCallback = cb;
 	}
 
 	/** Follow a tool call event of the streaming message. */
@@ -1573,9 +1600,11 @@ class EarlyToolCalls {
 	}
 
 	private close(): void {
+		if (this.closed) return;
 		this.closed = true;
 		this.streamedArguments.clear();
 		this.complete.clear();
+		this.onCloseCallback?.();
 	}
 
 	/** Start the calls with complete arguments whose earlier calls have all started, in message order. */

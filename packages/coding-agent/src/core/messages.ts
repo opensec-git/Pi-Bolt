@@ -6,7 +6,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
+import { getTranscriptMeta, type ImageContent, type Message, type TextContent } from "@earendil-works/pi-ai";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
 
@@ -173,6 +173,8 @@ const convertedMessageCache = new WeakMap<AgentMessage, ConvertedMemo>();
  */
 export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// Fast path: standard LLM roles need no conversion or array copying.
+	const meta = getTranscriptMeta(messages);
+	if (meta?.allStandardLlmRoles) return messages as Message[];
 	const len = messages.length;
 	let needsConversion = false;
 	for (let i = 0; i < len; i++) {

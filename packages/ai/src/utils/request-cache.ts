@@ -295,6 +295,8 @@ export class SentValues {
 	/** The values a converter continued with from a checkpoint, and the index of the first in the request. */
 	private readonly continuedValues: readonly unknown[] | undefined;
 	private readonly continuedAt: number = 0;
+	/** Newly captured checkpoint output (immutableMessages + no onPayload), already trusted for serialization. */
+	private readonly capturedValues: readonly unknown[] | undefined;
 	private readonly explicitItems: readonly unknown[] | undefined;
 	private readonly explicitIndexes: readonly number[] | undefined;
 	private explicitNext = 0;
@@ -303,23 +305,30 @@ export class SentValues {
 	 * Construct a cursor over the nonempty units handed out by one request, and the values its converter continued
 	 * with from a checkpoint, placed from index `continuedAt` of the request's items.
 	 */
-	constructor(entries: readonly Entry[], continuedValues: readonly unknown[] | undefined, continuedAt: number);
+	constructor(
+		entries: readonly Entry[],
+		continuedValues: readonly unknown[] | undefined,
+		continuedAt: number,
+		capturedValues?: readonly unknown[],
+	);
 	/** Read an explicit mapping of items to entry slots, as accepted by the public utility. */
 	constructor(items: readonly unknown[], entries: readonly Entry[], indexes: readonly number[]);
 	constructor(
 		...args:
-			| [readonly Entry[], readonly unknown[] | undefined, number]
+			| [readonly Entry[], readonly unknown[] | undefined, number, (readonly unknown[])?]
 			| [readonly unknown[], readonly Entry[], readonly number[]]
 	) {
 		if (typeof args[2] === "number") {
 			this.entries = args[0] as readonly Entry[];
 			this.continuedValues = args[1] as readonly unknown[] | undefined;
 			this.continuedAt = args[2];
+			this.capturedValues = args[3] as readonly unknown[] | undefined;
 			this.explicitItems = undefined;
 			this.explicitIndexes = undefined;
 			return;
 		}
 		this.continuedValues = undefined;
+		this.capturedValues = undefined;
 		this.explicitItems = args[0] as readonly unknown[];
 		this.entries = args[1] as readonly Entry[];
 		this.explicitIndexes = args[2] as readonly number[];
@@ -385,9 +394,12 @@ export class SentValues {
 	 */
 	continued(item: unknown, index: number): boolean {
 		const values = this.continuedValues;
-		if (values === undefined) return false;
-		const at = index - this.continuedAt;
-		return at >= 0 && at < values.length && values[at] === item;
+		if (values !== undefined) {
+			const at = index - this.continuedAt;
+			if (at >= 0 && at < values.length && values[at] === item) return true;
+		}
+		const captured = this.capturedValues;
+		return captured !== undefined && index >= 0 && index < captured.length && captured[index] === item;
 	}
 
 	/** The bytes of the item `bytes` returned null for; returns a replacer so callers can swap in a coalesced slice. */
@@ -659,7 +671,7 @@ export class RequestCacheRun {
 
 	/** The values this run handed out, for request-body.ts; a new reader on every call. */
 	sentValues(): SentValues {
-		return new SentValues(this.handedEntries, this.continuedValues, this.continuedAt);
+		return new SentValues(this.handedEntries, this.continuedValues, this.continuedAt, this.captured?.output);
 	}
 
 	/**

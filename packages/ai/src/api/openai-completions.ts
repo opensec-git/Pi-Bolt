@@ -654,23 +654,27 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					const block = textBlock;
 					if (block === null) return false;
 					block.text += decoded;
-					stream.push({
-						type: "text_delta",
-						contentIndex: textBlockIndex,
-						delta: decoded,
-						partial: output,
-					});
+					if (!stream.skipsTextDeltas) {
+						stream.push({
+							type: "text_delta",
+							contentIndex: textBlockIndex,
+							delta: decoded,
+							partial: output,
+						});
+					}
 					return true;
 				}
 				const state = fastToolState;
 				if (state === undefined || state.input.kind !== "json") return false;
 				state.input.arguments.appendTo(state.block, decoded);
-				stream.push({
-					type: "toolcall_delta",
-					contentIndex: state.contentIndex,
-					delta: decoded,
-					partial: output,
-				});
+				if (!stream.skipsToolcallDeltas) {
+					stream.push({
+						type: "toolcall_delta",
+						contentIndex: state.contentIndex,
+						delta: decoded,
+						partial: output,
+					});
+				}
 				return true;
 			};
 

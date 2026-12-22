@@ -1087,14 +1087,17 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const messages = this.sessionManager.buildSessionProjection().messages;
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
-		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
+		const virtual = Boolean(model && isVirtualModel(model));
+		const messages = virtual
+			? this.sessionManager.buildSessionProjection().messages
+			: this.sessionManager.buildSessionMessages();
+		if (!model || virtual || !this._exceedsCompactionThreshold(model)) {
 			return { ...context, messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
-		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
+		return { ...context, messages: this.sessionManager.buildSessionMessages() };
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1102,9 +1105,12 @@ export class AgentSession {
 		this.agent.prepareRequest = async (request, signal) => {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
+			const useProjection = Boolean(this.agent.state.model && isVirtualModel(this.agent.state.model));
 			const buildCanonical = () => ({
 				...request.context,
-				messages: this.sessionManager.buildSessionProjection().messages,
+				messages: useProjection
+					? this.sessionManager.buildSessionProjection().messages
+					: this.sessionManager.buildSessionMessages(),
 				// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 				tools: this.agent.state.tools.slice(),
 			});

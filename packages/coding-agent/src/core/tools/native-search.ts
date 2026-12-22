@@ -701,6 +701,8 @@ export interface WalkOptions {
 	 * held while the walk goes on (a walk through a whole disk finds millions of entries).
 	 */
 	keep?: (rel: string, kind: WalkEntry["kind"]) => boolean;
+	/** Stop replaying a pre-sorted single-part kept walk once this many entries are kept (preserves path order). */
+	maxKept?: number;
 	/** Optional cache qualifier so globbed or prefix-pruned walks can reuse keptWalks safely. */
 	cacheKey?: string;
 	/** When false, callers (e.g. nativeFind) do not read `entry.abs`, skipping per-entry absolute path concatenation. */
@@ -1937,6 +1939,7 @@ async function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: nu
 				walk.sortedEntries = sorted;
 			}
 			const part: WalkEntry[] = [];
+			const maxKept = options.maxKept;
 			for (let k = 0; k < sorted.length; k++) {
 				if (activeReplayWalks > 1 && k > 0 && (k & 2047) === 0) {
 					await yieldMacrotask();
@@ -1953,7 +1956,10 @@ async function* replayWalk(walk: KeptWalk, options: WalkOptions, partEntries: nu
 						continue;
 					}
 				}
-				if (!options.keep || options.keep(entry.rel, entry.kind)) part.push(entry);
+				if (!options.keep || options.keep(entry.rel, entry.kind)) {
+					part.push(entry);
+					if (maxKept !== undefined && part.length >= maxKept) break;
+				}
 			}
 			sortedWalkParts.add(part);
 			yield part;
@@ -2055,6 +2061,7 @@ export async function nativeFind(options: NativeFindOptions): Promise<string[]> 
 		skipDir: prefixPruning?.skipDir,
 		cacheKey: prefixPruning?.key,
 		keep,
+		maxKept: options.limit,
 		needAbs: false,
 		signal: options.signal,
 	};
@@ -3501,7 +3508,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			if (canNativeGrep && activeNativeGreps === 1 && files.length >= 8) {
 				// Single-agent fast path: one C/SIMD pass opens, reads, searches, counts lines, and extracts matches + context.
 				let pos = 0;
-				let chunkSize = 256;
+				let chunkSize = options.limit <= 200 ? 64 : 256;
 				let fallbackToJs = false;
 				while (pos < files.length) {
 					if (options.signal?.aborted) throw new Error("Operation aborted");
@@ -3554,7 +3561,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					// search). When matches are already accumulating, double conservatively so limit-bounded greps
 					// do not overshoot and scan thousands of unneeded files.
 					if (matches.length === 0) {
-						if (chunkSize === 256) chunkSize = 2048;
+						if (chunkSize < 2048) chunkSize = 2048;
 						else if (chunkSize < 16384) chunkSize = 16384;
 					} else if (chunkSize < 2048) {
 						chunkSize *= 2;
@@ -3564,7 +3571,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			}
 			if (canNativeFilter && files.length >= 16) {
 				let pos = 0;
-				let chunkSize = 256;
+				let chunkSize = options.limit <= 200 ? 64 : 256;
 				let fallbackToJs = false;
 				while (pos < files.length) {
 					if (options.signal?.aborted) throw new Error("Operation aborted");
@@ -3636,7 +3643,7 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 					// search). When matches are already accumulating, double conservatively so limit-bounded greps
 					// do not overshoot and scan thousands of unneeded files.
 					if (matches.length === 0) {
-						if (chunkSize === 256) chunkSize = 2048;
+						if (chunkSize < 2048) chunkSize = 2048;
 						else if (chunkSize < 16384) chunkSize = 16384;
 					} else if (chunkSize < 2048) {
 						chunkSize *= 2;
