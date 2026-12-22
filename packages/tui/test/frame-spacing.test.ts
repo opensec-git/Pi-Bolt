@@ -301,7 +301,8 @@ describe("frame spacing", () => {
 		component.starts = [];
 		await advance(200, () => tui.requestRender());
 		assert.ok(component.starts.length >= 5, `${component.starts.length} frames`);
-		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 33);
+		// (After a pause, the second frame may come after 16 ms.)
+		for (const gap of gaps(component.starts).slice(2)) assert.strictEqual(gap, 33);
 		// A key: its frame at once, and the stream's frames 16 ms apart while the user types.
 		const at = now;
 		terminal.sendInput("k");
@@ -315,6 +316,31 @@ describe("frame spacing", () => {
 		component.starts = [];
 		await advance(200, () => tui.requestRender());
 		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 33);
+		tui.stop();
+	});
+
+	it("with the cap, draws text that comes about every 34 ms as it comes, also after a frame for something else", async () => {
+		const { tui, component } = setup(2);
+		tui.capStreamedFrames();
+		tui.start();
+		await advance(20);
+		const waits: number[] = [];
+		const deliver = async (gap: number) => {
+			component.starts = [];
+			const at = now;
+			tui.requestRender();
+			await advance(gap);
+			waits.push(component.starts[0]! - at);
+		};
+		for (const gap of [34, 35, 34, 34]) await deliver(gap);
+		assert.ok(Math.max(...waits.slice(1)) <= 4 && waits.at(-1) === 0, waits.join());
+		// An animation step 20 ms after a delivery takes a frame; the deliveries after the next one are drawn at once again.
+		await deliver(20);
+		tui.requestRender();
+		await advance(14);
+		waits.length = 0;
+		for (const gap of [34, 35, 34, 34, 35]) await deliver(gap);
+		assert.ok(Math.max(...waits) <= 16 && waits.at(-1) === 0, waits.join());
 		tui.stop();
 	});
 

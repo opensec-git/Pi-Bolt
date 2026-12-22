@@ -190,8 +190,9 @@ export function setRenderClockForTest(clock: (() => number) | undefined): void {
 const FRAME_SPACING_FACTOR = 3;
 
 /**
- * With capStreamedFrames(), frames that no input asked for (the model's stream, timers, widgets) are drawn at most every
- * STREAMED_FRAME_INTERVAL_MS (30 a second) unless the user typed, pasted, clicked or scrolled in the last RECENT_INPUT_MS, and at most every
+ * With capStreamedFrames(), frames that no input asked for (the model's stream, timers, widgets) are drawn every
+ * STREAMED_FRAME_INTERVAL_MS at most, on average (30 a second; one may come early when the one before it was late, so that
+ * text delivered at about that rate is drawn as it comes and not by a timer of its own) unless the user typed, pasted, clicked or scrolled in the last RECENT_INPUT_MS, and at most every
  * UNFOCUSED_FRAME_INTERVAL_MS while the terminal reports that it lost focus. A frame for input is drawn as soon as before,
  * and so is the frame at the end of a turn (requestImmediateRender()). A 60,000-character answer drew 2,500 frames at the
  * 16 ms minimum: most of them showed a few words more to someone reading, not typing.
@@ -1555,6 +1556,8 @@ export abstract class TuiBase extends Container implements TUI {
 	private lastInputAt = Number.NEGATIVE_INFINITY;
 	/** The terminal reported that it lost focus (focus reporting, where it is on). */
 	protected terminalUnfocused = false;
+	/** When the next capped frame may be drawn (STREAMED_FRAME_INTERVAL_MS). */
+	private streamedFrameDueAt = 0;
 	/** Whether frames no input asked for are capped (capStreamedFrames()). */
 	private streamedFramesCapped = false;
 	/** Frames still to trace (PI_TTI_TRACE); 0 when tracing is off. */
@@ -2242,7 +2245,7 @@ export abstract class TuiBase extends Container implements TUI {
 					? UNFOCUSED_FRAME_INTERVAL_MS
 					: now - this.lastInputAt < RECENT_INPUT_MS
 						? TuiBase.MIN_RENDER_INTERVAL_MS
-						: STREAMED_FRAME_INTERVAL_MS;
+						: Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, this.streamedFrameDueAt - this.lastRenderAt);
 		const delay = Math.max(0, Math.max(interval, spacing) - elapsed);
 		if (delay === 0) {
 			this.renderTimedFrame();
@@ -2259,6 +2262,10 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 		this.renderRequested = false;
 		this.lastRenderAt = renderClock();
+		this.streamedFrameDueAt = Math.max(
+			this.streamedFrameDueAt + STREAMED_FRAME_INTERVAL_MS,
+			this.lastRenderAt + TuiBase.MIN_RENDER_INTERVAL_MS,
+		);
 		this.renderFrame();
 		if (this.renderRequested) {
 			this.scheduleRender();
