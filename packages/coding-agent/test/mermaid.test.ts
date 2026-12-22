@@ -1,5 +1,5 @@
-import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
-import { afterEach, describe, expect, it } from "vitest";
+import { Marked, resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MarkdownTransformContext } from "../src/core/extensions/types.ts";
 import type { MermaidRenderingMode } from "../src/core/settings-manager.ts";
 import { createMermaidMarkdownTransformer } from "../src/modes/interactive/components/mermaid.ts";
@@ -64,6 +64,52 @@ describe("Mermaid rendering", () => {
 			expect(streaming(other, { availableWidth: 100, isStreaming: true, messageType: "assistant" })).toBe(
 				transformMermaid(other, { isStreaming: true }),
 			);
+		}
+	});
+
+	it("draws a streaming text as lexing all of it does, whatever its blocks are", () => {
+		const fence = "```mermaid\nflowchart LR\n  A --> B\n```";
+		const documents = [
+			`- item\n${fence}\ntext\n    code\n  \n- a\n- b\n\n${fence}\n\n1. one\n2. two\n\nEnd.`,
+			`- item\n  ${fence.replaceAll("\n", "\n  ")}\n- a\n\n~~~ mermaid title\nflowchart LR\n  C --> D\n~~~\n> quote\n${fence}`,
+			`\`\`\`ts\n${fence}\n\n<!-- hidden\n\n${fence}\n-->\n\n${fence}\nText\n2. Install\n\n${fence.replace("mermaid", "mermaids")}\nmore`,
+			`<div>\n${fence}\n</div>\n\n${fence}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nHeading\n===\n\n${fence}\n\n${fence.replace("B", "C")}`,
+		];
+		for (const document of documents) {
+			for (const step of [1, 3, 8, 29]) {
+				const streaming = createMermaidMarkdownTransformer({ getMode: () => "streaming" });
+				for (let length = 1; length <= document.length + step; length += step) {
+					// (As the transcript gives it: trimmed.)
+					const markdown = document.slice(0, length).trimEnd();
+					const isStreaming = length < document.length;
+					const context = { availableWidth: 100, isStreaming, messageType: "assistant" as const };
+					expect(streaming(markdown, context), `${step}: ${length}`).toBe(
+						transformMermaid(markdown, { isStreaming }),
+					);
+				}
+			}
+		}
+	});
+
+	it("lexes a streaming text only from its last blocks, and one without a Mermaid fence not at all", () => {
+		const { prototype } = new Marked().Lexer;
+		const blockTokens = vi.spyOn(prototype, "blockTokens");
+		const lexed = (start: string): number => {
+			const transform = createMermaidMarkdownTransformer({ getMode: () => "streaming" });
+			blockTokens.mockClear();
+			let markdown = start;
+			for (let i = 0; i < 200; i++) {
+				markdown += `Paragraph ${i} of the answer, with some words in it.\n\n`;
+				transform(markdown, { availableWidth: 100, isStreaming: true, messageType: "assistant" });
+			}
+			return blockTokens.mock.calls.reduce((sum, [text]) => sum + text.length, 0);
+		};
+		try {
+			expect(lexed("A word on mermaid.\n\n")).toBe(0);
+			// (All of the text for every chunk is a hundred times its length.)
+			expect(lexed("```mermaid\nflowchart LR\n  A --> B\n```\n\n")).toBeLessThan(5 * 200 * 60);
+		} finally {
+			blockTokens.mockRestore();
 		}
 	});
 
