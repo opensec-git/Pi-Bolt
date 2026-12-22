@@ -26,6 +26,14 @@ function modelChoices(models: Model<Api>[]) {
 	return { models, model: (model: Model<Api>) => model };
 }
 
+/** The minimal runtime adapter extensions pass to resolveCliModel for upstream compatibility. */
+function minimalRuntime(models: Model<Api>[], configured: string[] = []) {
+	return {
+		getModels: () => models,
+		hasConfiguredAuth: (provider: string) => configured.includes(provider),
+	};
+}
+
 // Mock models for testing
 const mockModels: Model<"anthropic-messages">[] = [
 	{
@@ -480,6 +488,41 @@ describe("resolveModelScopeWithDiagnostics", () => {
 });
 
 describe("resolveCliModel", () => {
+	// #456: extensions import resolveCliModel and pass the minimal runtime adapter upstream accepts.
+	test("accepts an upstream-shaped runtime with only getModels and hasConfiguredAuth", () => {
+		const runtime = minimalRuntime(allModels, ["openai"]);
+		const result = resolveCliModel({ cliModel: "openai/gpt-4o", modelRuntime: runtime });
+		const gpt4o = allModels.find((model) => model.provider === "openai" && model.id === "gpt-4o");
+		expect(result.error).toBeUndefined();
+		expect(result.model).toBe(gpt4o);
+	});
+
+	test("resolves ambiguous and custom models with an upstream-shaped runtime", () => {
+		const gwA = referenceModel("gw-a", "shared");
+		const gwB = referenceModel("gw-b", "shared");
+		const ambiguous = resolveCliModel({
+			cliModel: "shared",
+			modelRuntime: minimalRuntime([gwA, gwB], ["gw-b"]),
+		});
+		expect(ambiguous.error).toBeUndefined();
+		expect(ambiguous.model).toBe(gwB);
+
+		const custom = resolveCliModel({
+			cliModel: "custom/custom-id:high",
+			modelRuntime: minimalRuntime([referenceModel("custom", "base")]),
+		});
+		expect(custom.error).toBeUndefined();
+		expect(custom.model).toMatchObject({ provider: "custom", id: "custom-id", name: "custom-id", reasoning: true });
+		expect(custom.thinkingLevel).toBe("high");
+		expect(custom.warning).toContain('Model "custom-id" not found for provider "custom"');
+	});
+
+	test("reports no models with an upstream-shaped runtime", () => {
+		const result = resolveCliModel({ cliModel: "openai/gpt-4o", modelRuntime: minimalRuntime([]) });
+		expect(result.model).toBeUndefined();
+		expect(result.error).toContain("No models available");
+	});
+
 	test("materializes only the provider default for a custom model id", () => {
 		const first = mockModels[0];
 		const preferred = { ...first, id: defaultModelPerProvider.anthropic ?? first.id, contextWindow: 9000 };

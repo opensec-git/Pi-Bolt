@@ -469,7 +469,8 @@ export function resolveCliModel(options: {
 	cliThinking?: ThinkingLevel;
 	/** `--api-key` was supplied for the selected provider. */
 	inlineApiKey?: boolean;
-	modelRuntime: ModelRuntime;
+	/** Accepts the minimal runtime adapter extensions pass for upstream compatibility. */
+	modelRuntime: Pick<ModelRuntime, "getModels" | "hasConfiguredAuth"> & Partial<Pick<ModelRuntime, "getModelChoices">>;
 }): ResolveCliModelResult {
 	const { cliProvider, cliModel, cliThinking, inlineApiKey, modelRuntime } = options;
 
@@ -480,7 +481,11 @@ export function resolveCliModel(options: {
 	// Important: use *all* models here, not just models with pre-configured auth.
 	// This allows "--api-key" to be used for first-time setup.
 	// (Catalogs not built yet take part by provider, id and name; only the chosen model's provider is built.)
-	const choices = modelRuntime.getModelChoices();
+	// Extension callers may pass an upstream-shaped runtime without getModelChoices: fall back to getModels().
+	const choices = modelRuntime.getModelChoices?.() ?? {
+		models: modelRuntime.getModels(),
+		model: (model: Model<Api>) => model,
+	};
 	const models = choices.models;
 	if (models.length === 0) {
 		return {

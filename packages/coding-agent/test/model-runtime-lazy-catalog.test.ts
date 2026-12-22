@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { MODEL_CATALOGS } from "../../ai/src/models.generated.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { findInitialModel, resolveCliModel } from "../src/core/model-resolver.ts";
@@ -52,7 +52,9 @@ describe("ModelRuntime with lazy catalogs", () => {
 		);
 		expect(built()).toEqual(configured);
 
+		const getModelChoices = vi.spyOn(runtime, "getModelChoices");
 		const selected = resolveCliModel({ cliModel: "fake/fake-model", modelRuntime: runtime });
+		expect(getModelChoices).toHaveBeenCalledTimes(1);
 		expect(selected.error).toBeUndefined();
 		// (A models.json provider makes its model objects anew at each call.)
 		expect(selected.model).toEqual(runtime.getModel("fake", "fake-model"));
