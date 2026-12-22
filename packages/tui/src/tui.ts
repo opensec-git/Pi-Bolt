@@ -2193,7 +2193,13 @@ export abstract class TuiBase extends Container implements TUI {
 		// one asked for within the time already.)
 		this.contentChanged = true;
 		if (this.renderRequested) return;
-		const deadline = renderClock() + delayMs;
+		const now = renderClock();
+		if (now - this.lastRenderAt > STREAMED_FRAME_INTERVAL_MS + 2) {
+			// Nothing else is drawing (a command runs, or the model has yet to answer): no frame to wait for, nor a timer.
+			this.requestRender();
+			return;
+		}
+		const deadline = now + delayMs;
 		if (this.deferredRenderTimer) {
 			// Claim T4: a pending longer timer must not hold back a change asked for within a shorter time.
 			if (deadline >= this.deferredRenderDeadline) return;

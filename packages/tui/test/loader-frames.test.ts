@@ -6,8 +6,8 @@ import { type Component, setRenderClockForTest, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 
 // A spinner's step asks for a frame within a few dozen milliseconds (TUI.requestRenderWithin()) instead of one of its own:
-// while a reply streams in, the next frame drawn for the reply draws the step. Each step is still drawn, in order, and
-// a step with no other frame to ride on is drawn when the time is up. A fake clock and fake timers.
+// while a reply streams in, the next frame drawn for the reply draws the step. Each step is still drawn, in order; when
+// nothing else draws, at once. A fake clock and fake timers.
 // (A terminal that keeps nothing: xterm's headless terminal sets timers of its own, which the fake timers do not run.)
 
 class NullTerminal implements Terminal {
@@ -103,7 +103,7 @@ describe("loader frames", () => {
 		setRenderClockForTest(undefined);
 	});
 
-	it("draws each step when nothing else draws, within the delay of its tick", async () => {
+	it("draws each step at its tick when nothing else draws", async () => {
 		const { tui, recorder } = setup();
 		tui.start();
 		await advance(20);
@@ -114,15 +114,15 @@ describe("loader frames", () => {
 		// (The loader started 20 ms ago: its ticks come 60 ms from now, then every 80 ms.)
 		const firstTick = now + 60;
 		await advance(800);
-		// Nine ticks drawn so far, each once: 40 ms after the tick, plus the frame's own scheduling (the tenth is due).
+		// Ten ticks, each drawn once.
 		assert.deepStrictEqual(
 			steps(recorder.shown),
-			["b", "c", "d", "a", "b", "c", "d", "a", "b"].map((step) => `${step} working`),
+			["b", "c", "d", "a", "b", "c", "d", "a", "b", "c"].map((step) => `${step} working`),
 		);
-		assert.strictEqual(recorder.starts.length, 9);
+		assert.strictEqual(recorder.starts.length, 10);
 		for (const [i, start] of recorder.starts.entries()) {
 			const tick = firstTick + 80 * i;
-			assert.ok(start - tick >= 40 && start - tick <= 40 + 16, `step ${i}: drawn ${start - tick} ms after its tick`);
+			assert.ok(start - tick >= 0 && start - tick <= 1, `step ${i}: drawn ${start - tick} ms after its tick`);
 		}
 		loader.stop();
 		tui.stop();
