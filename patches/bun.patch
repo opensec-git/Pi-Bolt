@@ -3508,13 +3508,28 @@ Subject: [PATCH 17/18] trim (Windows): support native Windows hosts in COFF
   forward slashes to stay under Windows' 32,767-char CreateProcessW limit.
 - Split `llvm-cxxfilt` stdout on `/\r?\n/` so CRLF does not corrupt demangled
   symbol names on Windows hosts.
+- Accept `IMAGE_FILE_MACHINE_UNKNOWN` (`0x0000`) architecture-neutral COFF
+  data objects (such as ICU's `genccode` `icudt79l_dat.obj`) in `CoffObject.open`.
 
 ---
- scripts/build/trim/link.ts        | 11 +++++++++--
- scripts/build/trim/linker-coff.ts |  5 +++--
- scripts/build/trim/report.ts      |  2 +-
- 3 files changed, 13 insertions(+), 5 deletions(-)
+ scripts/build/trim/coff-objects.ts |  2 ++
+ scripts/build/trim/link.ts         | 11 +++++++++--
+ scripts/build/trim/linker-coff.ts  |  5 +++--
+ scripts/build/trim/report.ts       |  2 +-
+ 4 files changed, 15 insertions(+), 5 deletions(-)
 
+diff --git a/scripts/build/trim/coff-objects.ts b/scripts/build/trim/coff-objects.ts
+--- a/scripts/build/trim/coff-objects.ts
++++ b/scripts/build/trim/coff-objects.ts
+@@ -154,6 +154,8 @@ export class CoffObject {
+     const machine = header.readUInt16LE(0);
+     if (machine === 0 && header.readUInt16LE(2) === 0xffff) {
+       if (header.readUInt16LE(4) < 2) return undefined;
++    } else if (machine === 0) {
++      if (header.readUInt16LE(2) === 0 || header.readUInt16LE(16) !== 0) return undefined;
+     } else if (machine !== 0x8664 && machine !== 0xaa64) return undefined;
+     return new CoffObject(fd, base, header);
+   }
 diff --git a/scripts/build/trim/link.ts b/scripts/build/trim/link.ts
 --- a/scripts/build/trim/link.ts
 +++ b/scripts/build/trim/link.ts
