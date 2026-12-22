@@ -1941,7 +1941,7 @@ diff --git a/src/jsc/webcore_types.rs b/src/jsc/webcore_types.rs
 index bbe206077..14eeae9ce 100644
 --- a/src/jsc/webcore_types.rs
 +++ b/src/jsc/webcore_types.rs
-@@ -183,6 +183,144 @@ impl BodyFacts {
+@@ -183,6 +183,150 @@ impl BodyFacts {
      }
  }
  
@@ -2034,6 +2034,12 @@ index bbe206077..14eeae9ce 100644
 +        self.store.get()
 +    }
 +
++    #[inline]
++    pub fn as_mut(&mut self) -> &mut Option<RefPtr<Store>> {
++        self.ensure_store();
++        self.store.as_mut()
++    }
++
 +    /// # Safety
 +    /// As [`JsCell::get_mut`].
 +    #[inline]
@@ -2086,7 +2092,7 @@ index bbe206077..14eeae9ce 100644
  // ──────────────────────────────────────────────────────────────────────────
  // Blob
  // ──────────────────────────────────────────────────────────────────────────
-@@ -208,7 +346,7 @@ pub struct Blob {
+@@ -208,7 +352,7 @@ pub struct Blob {
      pub offset: Cell<SizeType>,
      /// What the file had of a slice when it became a body whose stream was asked for, or `MAX_SIZE`. The stream ends there.
      pub asked_size: Cell<SizeType>,
@@ -2095,7 +2101,7 @@ index bbe206077..14eeae9ce 100644
      pub content_type: JsCell<BlobContentType>,
      pub content_type_was_set: Cell<bool>,
      /// Cached encoding probe of `shared_view()`.
-@@ -236,7 +374,7 @@ impl Default for Blob {
+@@ -236,7 +380,7 @@ impl Default for Blob {
              is_file_slice: Cell::new(false),
              ends_like_stream: Cell::new(false),
              asked_size: Cell::new(MAX_SIZE),
@@ -2104,7 +2110,7 @@ index bbe206077..14eeae9ce 100644
              content_type: JsCell::new(BlobContentType::default()),
              content_type_was_set: Cell::new(false),
              charset: Cell::new(AsciiStatus::Unknown),
-@@ -379,7 +517,7 @@ impl Blob {
+@@ -379,7 +523,7 @@ impl Blob {
              is_file_slice: Cell::new(self.is_file_slice.get()),
              ends_like_stream: Cell::new(self.ends_like_stream.get()),
              asked_size: Cell::new(self.asked_size.get()),
@@ -2113,7 +2119,7 @@ index bbe206077..14eeae9ce 100644
              content_type: JsCell::new(self.content_type.get().clone()),
              content_type_was_set: Cell::new(self.content_type_was_set.get()),
              charset: Cell::new(self.charset.get()),
-@@ -403,10 +541,11 @@ impl Blob {
+@@ -403,10 +547,11 @@ impl Blob {
      pub fn has_content_type_from_user(&self) -> bool {
          !self.content_type_slice().is_empty()
              && (self.content_type_was_set.get()
@@ -2129,7 +2135,7 @@ index bbe206077..14eeae9ce 100644
      }
  
      /// `Blob.contentTypeOrMimeType()` — explicit `content_type` if set, else
-@@ -416,6 +555,10 @@ impl Blob {
+@@ -416,6 +561,10 @@ impl Blob {
          if !ct.is_empty() {
              return Some(ct);
          }
@@ -2140,7 +2146,7 @@ index bbe206077..14eeae9ce 100644
          match &self.store()?.data {
              store::Data::File(file) => Some(&file.mime_type.value),
              store::Data::S3(s3) => Some(&s3.mime_type.value),
-@@ -426,7 +569,8 @@ impl Blob {
+@@ -426,7 +575,8 @@ impl Blob {
      /// `Blob.isS3()` — backed by an S3 `Store::S3`.
      #[inline]
      pub fn is_s3(&self) -> bool {
@@ -2150,7 +2156,7 @@ index bbe206077..14eeae9ce 100644
      }
  
      /// `Blob.needsToReadFile()` — backed by a filesystem `Store::File` (a
-@@ -434,7 +578,8 @@ impl Blob {
+@@ -434,7 +584,8 @@ impl Blob {
      /// in-memory consumer can see them.
      #[inline]
      pub fn needs_to_read_file(&self) -> bool {
@@ -2160,7 +2166,7 @@ index bbe206077..14eeae9ce 100644
      }
  
      /// A usable filename: a non-empty `name`, else [`store_path`]. (`file.name`
-@@ -452,6 +597,9 @@ impl Blob {
+@@ -452,6 +603,9 @@ impl Blob {
      /// `Bytes.stored_name`, the file path, or the S3 key, ignoring `name`.
      /// `None` for fd-backed or unnamed stores.
      pub fn store_path(&self) -> Option<&[u8]> {
