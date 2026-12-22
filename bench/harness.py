@@ -533,10 +533,12 @@ class Tty:
             pid, status, ru = os.wait4(self.pid, os.WNOHANG)
             if pid:
                 os.close(self.fd)
+                self.eof = True
                 return os.waitstatus_to_exitcode(status), ru
         os.kill(self.pid, 9)
         _, status, ru = os.wait4(self.pid, 0)
         os.close(self.fd)
+        self.eof = True
         return None, ru
 
 
