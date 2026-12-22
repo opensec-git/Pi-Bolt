@@ -303,6 +303,8 @@ if [ -n "$BUN_IS_150" ]; then
 				"password",
 			];
 			if (jitOff) remove.push("jit", "ffi");
+			// (Profiling builds, bench/turn_prof_build.sh.)
+			if (process.env.PIBOLT_KEEP_PROFILER === "1") remove.splice(remove.indexOf("profiler"), 1);
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
