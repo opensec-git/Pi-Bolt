@@ -228,3 +228,186 @@ index 0000000..1111111 100644
  
 -- 
 2.54.0
+From 7935d8143992b6b87292c904737f18d61bdfe78e Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 16:56:12 -0600
+Subject: [PATCH] aot: compile the regular expressions of a recorded list
+
+A program that makes regular expressions out of strings runs those of them that no text in it gives away in
+Yarr's interpreter. BUN_JSC_aotRegExpsPath=FILE has the compiler make code for each one in the file as well,
+and the program finds it by the pattern and the flags, as it finds that of a text the compiler worked out.
+BUN_JSC_aotRecordRegExpsPath=FILE has a compiled program append each one that it makes and the image has no
+record of: one per line, flags, a slash, the pattern with what is not printable ASCII escaped.
+---
+ .../aot/image/AOTRegExpRequests.cpp           | 53 +++++++++++++++++++
+ .../aot/runtime/AOTRegExpOperations.cpp       | 38 +++++++++++++
+ Source/JavaScriptCore/runtime/OptionsList.h   |  2 +
+ 3 files changed, 93 insertions(+)
+
+diff --git a/Source/JavaScriptCore/aot/image/AOTRegExpRequests.cpp b/Source/JavaScriptCore/aot/image/AOTRegExpRequests.cpp
+index 67646f1b6..c6de0d894 100644
+--- a/Source/JavaScriptCore/aot/image/AOTRegExpRequests.cpp
++++ b/Source/JavaScriptCore/aot/image/AOTRegExpRequests.cpp
+@@ -16,14 +16,18 @@
+ #include "AOTRegExpSummary.h"
+ #include "AOTStringTable.h"
+ #include "AOTThreads.h"
++#include "Options.h"
+ #include <algorithm>
+ #include <functional>
+ #include <optional>
+ #include <tuple>
+ #include <utility>
+ #include <wtf/CheckedArithmetic.h>
++#include <wtf/FileSystem.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/StringBuilder.h>
++#include <wtf/text/StringToIntegerConversion.h>
+ #include <wtf/text/StringView.h>
+ 
+ #if COMPILER(CLANG)
+@@ -92,6 +96,50 @@ static Vector<RegExpRequest> requestsForMentionedRegExps(const NumberedKeys& men
+     });
+ }
+ 
++// The pattern of a line of Options::aotRegExpsPath(), as recordRegExpWithoutRecord() escaped it.
++static String unescapePatternOfList(StringView escaped)
++{
++    StringBuilder pattern;
++    for (unsigned index = 0; index < escaped.length(); ++index) {
++        char16_t unit = escaped[index];
++        if (unit != '\\' || index + 1 == escaped.length()) {
++            pattern.append(unit);
++            continue;
++        }
++        char16_t next = escaped[++index];
++        if (next == 'u' && index + 4 < escaped.length()) {
++            if (std::optional<uint32_t> value = parseInteger<uint32_t>(escaped.substring(index + 1, 4), 16)) {
++                pattern.append(static_cast<char16_t>(*value));
++                index += 4;
++                continue;
++            }
++        }
++        pattern.append(next == 'n' ? u'\n' : next == 'r' ? u'\r' : next);
++    }
++    return pattern.toString();
++}
++
++// The regular expressions that the program was seen to make, for those of them that no text in the program gives away.
++template<typename Functor>
++static void forEachListedRegExp(const char8_t* path, const Functor& functor)
++{
++    std::optional<WTF::Vector<uint8_t>> bytes = FileSystem::readEntireFile(String::fromUTF8(byteCast<char>(path)));
++    if (!bytes) {
++        dataLogLn("Options::aotRegExpsPath() cannot be read: ", String::fromUTF8(byteCast<char>(path)));
++        return;
++    }
++    String list = String::fromUTF8(bytes->span());
++    for (StringView line : StringView(list).split('\n')) {
++        if (line.endsWith('\r'))
++            line = line.left(line.length() - 1);
++        size_t slash = line.find('/');
++        if (slash == notFound)
++            continue;
++        if (std::optional<OptionSet<Yarr::Flags>> flags = Yarr::parseFlags(line.left(slash)))
++            functor(unescapePatternOfList(line.substring(slash + 1)), *flags);
++    }
++}
++
+ static Vector<RegExpRequest> requestsForPredictedRegExpTexts(const Typed::Facts& facts, Typed::StringTable& strings, std::span<const RegExpRequest> sortedLiterals, const ParallelLoops& loops)
+ {
+     using PredictedKey = std::tuple<uint32_t, uint16_t, RegExpRequestOrigin>;
+@@ -106,6 +154,11 @@ static Vector<RegExpRequest> requestsForPredictedRegExpTexts(const Typed::Facts&
+         keys.append(PredictedKey { text.pattern.index(), text.flags, originOf(text.isOneOfAllAtSomeCall) });
+     for (const Typed::RegExpTextWorkedOut& text : facts.regExpTextsWorkedOut())
+         keys.append(PredictedKey { strings.intern(StringView(text.pattern)).index(), text.flags, originOf(text.isOneOfAllAtSomeCall) });
++    if (const char8_t* path = Options::aotRegExpsPath()) {
++        forEachListedRegExp(path, [&](const String& pattern, OptionSet<Yarr::Flags> flags) {
++            keys.append(PredictedKey { strings.intern(StringView(pattern)).index(), ImageRegExp::significantFlags(flags).toRaw(), RegExpRequestOrigin::Evaluated });
++        });
++    }
+     sortAndRemoveDuplicates(loops, keys);
+ 
+     Vector<RegExpRequest> requests;
+diff --git a/Source/JavaScriptCore/aot/runtime/AOTRegExpOperations.cpp b/Source/JavaScriptCore/aot/runtime/AOTRegExpOperations.cpp
+index ef85098ec..6221802b6 100644
+--- a/Source/JavaScriptCore/aot/runtime/AOTRegExpOperations.cpp
++++ b/Source/JavaScriptCore/aot/runtime/AOTRegExpOperations.cpp
+@@ -49,8 +49,12 @@
+ #include <bit>
+ #include <span>
+ #include <wtf/HashFunctions.h>
++#include <wtf/HashSet.h>
++#include <wtf/HexNumber.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/StringBuilder.h>
+ 
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+ 
+@@ -1480,6 +1484,38 @@ RegExpRecords::RegExpRecords(const Image& image)
+ {
+ }
+ 
++// See Options::aotRecordRegExpsPath(). Each one is written once per process.
++static NEVER_INLINE void recordRegExpWithoutRecord(const String& pattern, OptionSet<Yarr::Flags> flags)
++{
++    StringBuilder line;
++    line.append(StringView { Yarr::flagsString(flags).span() }, '/');
++    for (char16_t unit : StringView(pattern).codeUnits()) {
++        if (unit == '\\')
++            line.append("\\\\"_s);
++        else if (unit == '\n')
++            line.append("\\n"_s);
++        else if (unit == '\r')
++            line.append("\\r"_s);
++        else if (unit < 0x20 || unit >= 0x7f) {
++            // As code units, so that a lone surrogate comes back as itself.
++            line.append("\\u"_s, hex(unit, 4, Lowercase));
++        } else
++            line.append(unit);
++    }
++    line.append('\n');
++    String text = line.toString();
++    static Lock lock;
++    static NeverDestroyed<HashSet<String>> recorded;
++    Locker locker { lock };
++    if (!recorded->add(text.isolatedCopy()).isNewEntry)
++        return;
++    if (FILE* file = fopen(byteCast<char>(Options::aotRecordRegExpsPath()), "a")) {
++        std::span<const Latin1Character> characters = text.span8();
++        fwrite(characters.data(), 1, characters.size(), file);
++        fclose(file);
++    }
++}
++
+ const ImageRegExp* findRegExpRecord(VM& vm, const String& pattern, OptionSet<Yarr::Flags> flags)
+ {
+     if (!vm.hasCompiledCode())
+@@ -1488,6 +1524,8 @@ const ImageRegExp* findRegExpRecord(VM& vm, const String& pattern, OptionSet<Yar
+     if (std::optional<RegExpRecordID> record = findRegExpRecordID(vm, pattern, pattern.hash(), flags))
+         return &RegExpRecords(*vm.aotState().image).at(*record);
+     countEvent(vm, RuntimeCounterID::RegExpsCreatedWithoutRecord);
++    if (Options::aotRecordRegExpsPath()) [[unlikely]]
++        recordRegExpWithoutRecord(pattern, flags);
+     return nullptr;
+ }
+ 
+diff --git a/Source/JavaScriptCore/runtime/OptionsList.h b/Source/JavaScriptCore/runtime/OptionsList.h
+index 4d3bd4ccf..e9e4569f8 100644
+--- a/Source/JavaScriptCore/runtime/OptionsList.h
++++ b/Source/JavaScriptCore/runtime/OptionsList.h
+@@ -156,6 +156,8 @@ bool hasCapacityToUseLargeGigacage();
+     v(Unsigned, logHoldersOfListsThisLongWhenCageIsFull, 0, Normal, "For testing. Where the collection at a poll frees too little and the out-of-memory error stands: what holds each list of at least this many elements. 0: nothing is logged."_s) \
+     v(Bool, useAOTPerfMap, false, Normal, "Linux. When running: the code of the image is copied to anonymous memory and /tmp/perf-<pid>.map names each function in it, so that perf, which reads such a map for anonymous memory alone, shows compiled functions by name."_s) \
+     v(OptionString, aotCountsPath, nullptr, Normal, "The counts of the AoT run time are written to this path at exit. %p stands for the process ID."_s) \
++    v(OptionString, aotRecordRegExpsPath, nullptr, Normal, "When running compiled code: append to this file each regular expression that the program makes and the image has no record of, one per line: flags, a slash, the pattern, in which a backslash and what is not printable ASCII are escaped. For aotRegExpsPath."_s) \
++    v(OptionString, aotRegExpsPath, nullptr, Normal, "When compiling an image: also compile the regular expressions listed in this file, as aotRecordRegExpsPath writes them. A program that makes one of them out of strings finds its code by the pattern and the flags."_s) \
+     v(Unsigned, moduleLoadingRandomSeed, 0, Normal, "Testing: if not zero, the seed that decides when a compiled module that is loading gets its record and promises."_s) \
+     v(Bool, logAOTPhaseTimes, false, Normal, "Log the wall time of each AOT compiler phase and the CPU time of the process during it."_s) \
+     v(Bool, verifyAOTProgram, true, Normal, "When compiling: verify the program as read, its placement, its representations and the program handed to the back end. No byte of the output depends on it. Bun turns it off outside its own tests."_s) \
+-- 
+2.53.0
+
