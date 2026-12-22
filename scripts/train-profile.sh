@@ -38,17 +38,32 @@ if [ -n "$BUN_IS_150" ]; then
 	PIBOLT_AOT_RECORD_ORDER=1 PIBOLT_BUN="$BUN" "$PIBOLT_ROOT/scripts/build-pi.sh" --pi "$PI_DIR" --out "$TMP/aot-rec" "${EXTRA_BUILD[@]}"
 	EXE="$TMP/aot-rec/pi"
 	log "recording AOT startup order (--version, headless, TUI)"
-	BUN_AOT_ORDER_OUT="$TMP/aot-version.order" "$EXE" --version >/dev/null
+	BUN_AOT_ORDER_OUT="$TMP/aot-version.order" "$EXE" --version </dev/null >/dev/null
 	python3 -c '
-import os, subprocess, sys
+import os, subprocess, sys, time
 sys.path.insert(0, os.path.abspath("bench"))
-from harness import MODEL_ARGS, PROMPT, fake_model, pi_env, pi_home, workdir
-exe, out = sys.argv[1], sys.argv[2]
+from harness import DONE, MODEL_ARGS, PROMPT, Tty, fake_model, pi_env, pi_home, workdir
+exe, headless_out, tui_out = sys.argv[1], sys.argv[2], sys.argv[3]
 with fake_model() as port, pi_home(port) as home, workdir() as cwd:
-    env = pi_env(home, {"BUN_AOT_ORDER_OUT": out})
-    subprocess.run([exe, "-p", PROMPT, "--no-session", *MODEL_ARGS], env=env, cwd=cwd, check=True, stdout=subprocess.DEVNULL)
-' "$EXE" "$TMP/aot-headless.order"
-	BUN_AOT_ORDER_OUT="$TMP/aot-tui.order" python3 "$PIBOLT_ROOT/scripts/lib/train_session.py" "$EXE" "$TMP/unused.order" "$TMP/unused.regexps"
+    env = pi_env(home, {"BUN_AOT_ORDER_OUT": headless_out})
+    subprocess.run([exe, "-p", PROMPT, "--no-session", *MODEL_ARGS], env=env, cwd=cwd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+with fake_model() as port, pi_home(port) as home, workdir() as cwd:
+    env = pi_env(home, {"BUN_AOT_ORDER_OUT": tui_out})
+    tty = Tty([exe, "--no-session", *MODEL_ARGS], env, cwd)
+    deadline = time.perf_counter() + 180
+    assert tty.wait_for("fake-model", 0, deadline), f"the TUI did not start: {tty.buf[-400:]!r}"
+    tty.settle(0.2, deadline)
+    for _ in range(3):
+        start = len(tty.buf)
+        tty.send(PROMPT.encode() + b"\r")
+        assert tty.wait_for(DONE, start, deadline), "no answer"
+        tty.settle(0.2, deadline)
+    for command in (b"/hotkeys\r", b"\x1b", b"/session\r", b"\x1b", b"/model\r", b"\x1b"):
+        tty.send(command)
+        tty.settle(0.3, deadline)
+    status, _ = tty.quit()
+    assert status == 0, f"the TUI exited with {status}"
+' "$EXE" "$TMP/aot-headless.order" "$TMP/aot-tui.order"
 	cp "$TMP/aot-version.order" "$OUT/aot-version.order"
 	cp "$TMP/aot-headless.order" "$OUT/aot-headless.order"
 	cp "$TMP/aot-tui.order" "$OUT/aot-tui.order"

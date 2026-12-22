@@ -1,0 +1,3312 @@
+aot-order v1
+E ../ai/src/api/bedrock-converse-stream.ts
+M 0 node:fs
+F 0 0 b0 175301259 1:1 
+M 1 internal:validators
+F 1 0 b0 263669858 1:1 
+M 2 internal:shared
+F 2 0 b0 740531020 1:1 
+F 2 2 e0 - 30:1 hideFromStack
+F 2 2 b0 - 30:1 hideFromStack
+M 3 internal:fs/binding
+F 3 0 b0 - 1:1 
+F - 65 b0 - 0:0 
+M 4 internal:process/next_tick_queue
+F 4 0 b0 758633612 1:1 
+F 4 12 b0 - 170:1 install
+M 5 node:os
+F 5 0 b0 176711788 1:1 
+F 5 2 b0 - 133:1 bound
+M 6 node:path
+F 6 0 b0 998321114 1:1 
+M 7 node:url
+F 7 0 b0 265107448 1:1 
+M 8 internal:url
+F 8 0 b0 494114810 1:1 
+M 9 node:child_process
+F 9 0 b0 280689534 1:1 
+M 10 node:events
+F 10 0 b0 108342080 1:1 
+M 11 internal:abort_listener
+F 11 0 b0 549966195 1:1 
+F 2 17 b0 - 466:1 builtinChannel
+F 9 95 b0 - 1736:3 
+F 5 16 b0 - 171:5 tmpdir
+M 12 dist/bun/sandbox-env-setup.js
+F 12 0 b0 - 1:1 
+M 13 dist/bun/restore-sandbox-env.js
+F 13 0 b0 - 17:1 restoreSandboxEnv
+M 14 dist/pi-bolt.js
+F 14 0 b0 268944096 1:1 
+F 14 25 b0 - 120:1 parsePiBoltBuild
+M 15 dist/utils/lazy-packages.js
+F 15 0 b0 442826591 1:1 
+M 16 dist/utils/child-process.js
+F 16 0 b0 592150738 1:1 
+M 17 dist/utils/paths.js
+F 17 0 b0 535293769 1:1 
+M 18 dist/utils/text.js
+F 18 0 b0 117264204 1:1 
+M 19 dist/config.js
+F 19 0 b0 759006386 1:1 
+F 7 19 b0 - 1274:1 fileURLToPath
+M 20 dist/bun/version-fast-path.js
+F 20 0 b0 - 1:1 
+M 21 dist/bun/main.lazy.js
+F 21 0 b0 - 1:1 
+M 22 dist/bun/cli.js
+F 22 0 b0 - 1:1 
+F 22 0 o0 - 1:1 
+M 23 node:fs/promises
+F 23 0 b0 538801322 1:1 
+F 23 12 b0 - 471:1 asyncWrap
+M 24 internal:fs/file_handles
+F 24 0 b0 - 1:1 
+M 25 node:stream
+F 25 0 b0 - 1:1 
+M 26 internal:stream
+F 26 0 b0 158785894 1:1 
+M 27 internal:streams/operators
+F 27 0 b0 64621391 1:1 
+M 28 internal:streams/end-of-stream
+F 28 0 b0 534408612 1:1 
+M 29 internal:streams/utils
+F 29 0 b0 252558787 1:1 
+M 30 internal:streams/state
+F 30 0 b0 286538703 1:1 
+M 31 internal:streams/compose
+F 31 0 b0 530878332 1:1 
+M 32 internal:streams/pipeline
+F 32 0 b0 928934204 1:1 
+M 33 internal:streams/destroy
+F 33 0 b0 658367321 1:1 
+M 34 internal:errors
+F 34 0 b0 287827693 1:1 
+M 35 internal:primordials
+F 35 0 b0 518373209 1:1 
+F 35 3 b0 - 41:28 createSafeIterator
+F 35 2 b0 - 34:19 sealClass
+F 35 4 b0 - 58:31 wrapMakersOfIterators
+M 36 internal:streams/duplex
+F 36 0 b0 590533044 1:1 
+M 37 internal:streams/legacy
+F 37 0 b0 895467748 1:1 
+M 38 internal:streams/readable
+F 38 0 b0 562544397 1:1 
+M 39 internal:streams/add-abort-signal
+F 39 0 b0 499414256 1:1 
+M 40 internal:streams/from
+F 40 0 b0 939351022 1:1 
+M 41 internal:streams/load_all
+F 41 0 b0 - 1:1 
+M 42 internal:streams/writable
+F 42 0 b0 867345767 1:1 
+F 36 3 b0 - 179:1 areWritableMethods
+M 43 internal:streams/transform
+F 43 0 b0 112146357 1:1 
+M 44 internal:streams/passthrough
+F 44 0 b0 798055297 1:1 
+M 45 internal:streams/duplexpair
+F 45 0 b0 936835246 1:1 
+M 46 node:stream/promises
+F 46 0 b0 - 1:1 
+F 26 3 b0 - 87:3 get
+M 47 internal:stream/promises
+F 47 0 b0 722415163 1:1 
+M 48 node:worker_threads
+F 48 0 b0 516061227 1:1 
+F 48 8 b0 - 135:1 injectFakeEmitter
+M 49 internal:worker/stdio
+F 49 0 b0 706403576 1:1 
+F 48 5 b0 - 425:1 unpackJSTransferables
+M 50 internal:worker/messaging
+F 50 0 b0 957455620 1:1 
+F 35 6 e0 - 121:14 SafeMap
+F 35 6 b0 - 121:14 SafeMap
+F 50 6 b0 - 73:1 initThreadInfo
+M 51 node:util
+F 51 0 b0 489200771 1:1 
+M 52 internal:promisify
+F 52 0 b0 341970470 1:1 
+M 53 internal:util/mime
+F 53 0 b0 - 1:1 
+M 54 internal:util/deprecate
+F 54 0 b0 667016991 1:1 
+M 55 internal:util/comparisons
+F 55 0 b0 - 1:1 
+M 56 ../../node_modules/partial-json/dist/index.js
+F 56 1 e0 - 1:1 
+F 56 1 b0 - 1:1 
+F 56 0 b0 310955358 1:1 
+M 57 ../../node_modules/partial-json/dist/options.js
+F 57 0 b0 - 1:1 
+F 56 5 b0 - 19:66 get
+F 56 9 b0 - 6:39 get
+M 58 ../../node_modules/highlight.js/lib/core.js
+F 58 1 e0 - 1:1 
+F 58 1 b0 - 1:1 
+F 58 0 b0 439273503 1:1 
+F 58 55 b0 - 504:17 COMMENT
+F 58 4 b0 - 70:1 inherit
+F - 1 b0 - 0:0 forEach
+F 58 65 b0 - 77:19 
+F 58 61 b0 - 1507:14 HLJS
+F 58 24 b0 - 1239:1 BuildVuePlugin
+F 58 2 b0 - 1:1 deepFreeze
+F 58 64 e0 - 15:45 
+F 58 64 b0 - 15:45 
+F 58 125 b0 - 2424:3 addPlugin
+F 58 124 b0 - 2403:3 upgradePluginAPI
+M 59 ../../node_modules/highlight.js/lib/languages/bash.js
+F 59 1 e0 - 1:1 
+F 59 1 b0 - 1:1 
+F 59 0 b0 93546135 1:1 
+M 60 ../../node_modules/highlight.js/lib/languages/c.js
+F 60 1 e0 - 1:1 
+F 60 1 b0 - 1:1 
+F 60 0 b0 843828298 1:1 
+M 61 ../../node_modules/highlight.js/lib/languages/cpp.js
+F 61 1 e0 - 1:1 
+F 61 1 b0 - 1:1 
+F 61 0 b0 230380852 1:1 
+M 62 ../../node_modules/highlight.js/lib/languages/csharp.js
+F 62 1 e0 - 1:1 
+F 62 1 b0 - 1:1 
+F 62 0 b0 174858192 1:1 
+M 63 ../../node_modules/highlight.js/lib/languages/dart.js
+F 63 1 e0 - 1:1 
+F 63 1 b0 - 1:1 
+F 63 0 b0 965533020 1:1 
+M 64 ../../node_modules/highlight.js/lib/languages/go.js
+F 64 1 e0 - 1:1 
+F 64 1 b0 - 1:1 
+F 64 0 b0 559580347 1:1 
+M 65 ../../node_modules/highlight.js/lib/languages/groovy.js
+F 65 1 e0 - 1:1 
+F 65 1 b0 - 1:1 
+F 65 0 b0 354401617 1:1 
+M 66 ../../node_modules/highlight.js/lib/languages/java.js
+F 66 1 e0 - 1:1 
+F 66 1 b0 - 1:1 
+F 66 0 b0 98865989 1:1 
+M 67 ../../node_modules/highlight.js/lib/languages/javascript.js
+F 67 1 e0 - 1:1 
+F 67 1 b0 - 1:1 
+F 67 0 b0 16029209 1:1 
+M 68 ../../node_modules/highlight.js/lib/languages/json.js
+F 68 1 e0 - 1:1 
+F 68 1 b0 - 1:1 
+F 68 0 b0 668850235 1:1 
+M 69 ../../node_modules/highlight.js/lib/languages/kotlin.js
+F 69 1 e0 - 1:1 
+F 69 1 b0 - 1:1 
+F 69 0 b0 114796762 1:1 
+M 70 ../../node_modules/highlight.js/lib/languages/lua.js
+F 70 1 e0 - 1:1 
+F 70 1 b0 - 1:1 
+F 70 0 b0 564029801 1:1 
+M 71 ../../node_modules/highlight.js/lib/languages/nix.js
+F 71 1 e0 - 1:1 
+F 71 1 b0 - 1:1 
+F 71 0 b0 531576646 1:1 
+M 72 ../../node_modules/highlight.js/lib/languages/perl.js
+F 72 1 e0 - 1:1 
+F 72 1 b0 - 1:1 
+F 72 0 b0 279406752 1:1 
+M 73 ../../node_modules/highlight.js/lib/languages/php.js
+F 73 1 e0 - 1:1 
+F 73 1 b0 - 1:1 
+F 73 0 b0 882158359 1:1 
+M 74 ../../node_modules/highlight.js/lib/languages/python.js
+F 74 1 e0 - 1:1 
+F 74 1 b0 - 1:1 
+F 74 0 b0 262960949 1:1 
+M 75 ../../node_modules/highlight.js/lib/languages/ruby.js
+F 75 1 e0 - 1:1 
+F 75 1 b0 - 1:1 
+F 75 0 b0 588834651 1:1 
+M 76 ../../node_modules/highlight.js/lib/languages/rust.js
+F 76 1 e0 - 1:1 
+F 76 1 b0 - 1:1 
+F 76 0 b0 537749775 1:1 
+M 77 ../../node_modules/highlight.js/lib/languages/scala.js
+F 77 1 e0 - 1:1 
+F 77 1 b0 - 1:1 
+F 77 0 b0 84536301 1:1 
+M 78 ../../node_modules/highlight.js/lib/languages/swift.js
+F 78 1 e0 - 1:1 
+F 78 1 b0 - 1:1 
+F 78 0 b0 815272363 1:1 
+F - 0 b0 - 0:0 map
+F 78 7 e0 - 46:24 keywordWrapper
+F 78 7 b0 - 46:24 keywordWrapper
+F 78 8 e0 - 30:27 
+F 78 8 b0 - 30:27 
+F 78 9 b0 - 42:33 
+F 78 5 b0 - 41:1 either
+M 79 ../../node_modules/highlight.js/lib/languages/typescript.js
+F 79 1 e0 - 1:1 
+F 79 1 b0 - 1:1 
+F 79 0 b0 63008250 1:1 
+M 80 ../../node_modules/ignore/index.js
+F 80 1 e0 - 1:1 
+F 80 1 b0 - 1:1 
+F 80 0 b0 771828182 1:1 
+F 51 47 b0 - 793:3 inspect
+M 81 internal:util/inspect
+F 81 0 b0 206039131 1:1 
+F 35 11 e0 - 265:14 SafeSet
+F 35 11 b0 - 265:14 SafeSet
+F 81 73 b0 - 692:1 defineColorAlias
+M 82 dist/bun/main.js
+F 82 0 b0 - 1:1 
+M 83 ../ai/src/utils/event-stream.ts
+F 83 0 b0 425439053 1:1 
+M 84 ../ai/src/bedrock-provider.ts
+F 84 0 b0 811449565 1:1 
+M 85 ../ai/src/api/lazy.ts
+F 85 0 b0 731160492 118:1 lazyApi
+M 86 ../ai/src/auth/oauth/load.ts
+F 86 0 b0 275497587 1:1 
+M 87 ../ai/src/api/anthropic-messages.lazy.ts
+F 87 0 b0 348147561 1:1 
+M 88 ../ai/src/api/azure-openai-responses.lazy.ts
+F 88 0 b0 539668910 1:1 
+M 89 ../ai/src/api/bedrock-converse-stream.lazy.ts
+F 89 0 b0 248759491 1:1 
+M 90 ../ai/src/api/google-generative-ai.lazy.ts
+F 90 0 b0 690277266 1:1 
+M 91 ../ai/src/api/google-interactions.lazy.ts
+F 91 0 b0 455079437 1:1 
+M 92 ../ai/src/api/google-vertex.lazy.ts
+F 92 0 b0 922710312 1:1 
+M 93 ../ai/src/api/mistral-conversations.lazy.ts
+F 93 0 b0 851639323 1:1 
+M 94 ../ai/src/api/openai-codex-responses.lazy.ts
+F 94 0 b0 695141518 1:1 
+M 95 ../ai/src/api/openai-completions.lazy.ts
+F 95 0 b0 620516994 1:1 
+M 96 ../ai/src/api/openai-responses.lazy.ts
+F 96 0 b0 16369827 1:1 
+M 97 ../ai/src/api/pi-messages.lazy.ts
+F 97 0 b0 69372894 1:1 
+M 98 ../ai/src/utils/provider-env.ts
+F 98 0 b0 15472702 1:1 
+M 99 ../ai/src/env-api-keys.ts
+F 99 0 b0 479801129 1:1 
+M 100 ../ai/src/providers/amazon-bedrock.catalog.generated.ts
+F 100 0 b0 914207573 1:1 
+M 101 ../ai/src/model-catalog.ts
+F 101 0 b0 306775353 78:1 lazyModelCatalog
+M 102 ../ai/src/providers/ant-ling.catalog.generated.ts
+F 102 0 b0 914207573 1:1 
+M 103 ../ai/src/providers/anthropic.catalog.generated.ts
+F 103 0 b0 914207573 1:1 
+M 104 ../ai/src/providers/azure.catalog.generated.ts
+F 104 0 b0 914207573 1:1 
+M 105 ../ai/src/providers/baseten.catalog.generated.ts
+F 105 0 b0 914207573 1:1 
+M 106 ../ai/src/providers/cerebras.catalog.generated.ts
+F 106 0 b0 914207573 1:1 
+M 107 ../ai/src/providers/cloudflare-ai-gateway.catalog.generated.ts
+F 107 0 b0 914207573 1:1 
+M 108 ../ai/src/providers/cloudflare-workers-ai.catalog.generated.ts
+F 108 0 b0 914207573 1:1 
+M 109 ../ai/src/providers/deepseek.catalog.generated.ts
+F 109 0 b0 914207573 1:1 
+M 110 ../ai/src/providers/fireworks.catalog.generated.ts
+F 110 0 b0 914207573 1:1 
+M 111 ../ai/src/providers/github-copilot.catalog.generated.ts
+F 111 0 b0 914207573 1:1 
+M 112 ../ai/src/providers/google.catalog.generated.ts
+F 112 0 b0 914207573 1:1 
+M 113 ../ai/src/providers/google-ai-ultra.catalog.generated.ts
+F 113 0 b0 914207573 1:1 
+M 114 ../ai/src/providers/google-vertex.catalog.generated.ts
+F 114 0 b0 914207573 1:1 
+M 115 ../ai/src/providers/groq.catalog.generated.ts
+F 115 0 b0 914207573 1:1 
+M 116 ../ai/src/providers/huggingface.catalog.generated.ts
+F 116 0 b0 914207573 1:1 
+M 117 ../ai/src/providers/kimi-coding.catalog.generated.ts
+F 117 0 b0 914207573 1:1 
+M 118 ../ai/src/providers/meta.catalog.generated.ts
+F 118 0 b0 914207573 1:1 
+M 119 ../ai/src/providers/minimax.catalog.generated.ts
+F 119 0 b0 914207573 1:1 
+M 120 ../ai/src/providers/minimax-cn.catalog.generated.ts
+F 120 0 b0 914207573 1:1 
+M 121 ../ai/src/providers/mistral.catalog.generated.ts
+F 121 0 b0 914207573 1:1 
+M 122 ../ai/src/providers/moonshotai.catalog.generated.ts
+F 122 0 b0 914207573 1:1 
+M 123 ../ai/src/providers/moonshotai-cn.catalog.generated.ts
+F 123 0 b0 914207573 1:1 
+M 124 ../ai/src/providers/nvidia.catalog.generated.ts
+F 124 0 b0 914207573 1:1 
+M 125 ../ai/src/providers/openai.catalog.generated.ts
+F 125 0 b0 914207573 1:1 
+M 126 ../ai/src/providers/openai-codex.catalog.generated.ts
+F 126 0 b0 914207573 1:1 
+M 127 ../ai/src/providers/opencode.catalog.generated.ts
+F 127 0 b0 914207573 1:1 
+M 128 ../ai/src/providers/opencode-go.catalog.generated.ts
+F 128 0 b0 914207573 1:1 
+M 129 ../ai/src/providers/openrouter.catalog.generated.ts
+F 129 0 b0 914207573 1:1 
+M 130 ../ai/src/providers/qwen-token-plan.catalog.generated.ts
+F 130 0 b0 914207573 1:1 
+M 131 ../ai/src/providers/qwen-token-plan-cn.catalog.generated.ts
+F 131 0 b0 914207573 1:1 
+M 132 ../ai/src/providers/qwen-token-plan-individual.catalog.generated.ts
+F 132 0 b0 914207573 1:1 
+M 133 ../ai/src/providers/qwen-token-plan-individual-cn.catalog.generated.ts
+F 133 0 b0 914207573 1:1 
+M 134 ../ai/src/providers/radius.catalog.generated.ts
+F 134 0 b0 914207573 1:1 
+M 135 ../ai/src/providers/together.catalog.generated.ts
+F 135 0 b0 914207573 1:1 
+M 136 ../ai/src/providers/typesafe.catalog.generated.ts
+F 136 0 b0 914207573 1:1 
+M 137 ../ai/src/providers/vercel-ai-gateway.catalog.generated.ts
+F 137 0 b0 914207573 1:1 
+M 138 ../ai/src/providers/xai.catalog.generated.ts
+F 138 0 b0 914207573 1:1 
+M 139 ../ai/src/providers/xiaomi.catalog.generated.ts
+F 139 0 b0 914207573 1:1 
+M 140 ../ai/src/providers/xiaomi-token-plan-ams.catalog.generated.ts
+F 140 0 b0 914207573 1:1 
+M 141 ../ai/src/providers/xiaomi-token-plan-cn.catalog.generated.ts
+F 141 0 b0 914207573 1:1 
+M 142 ../ai/src/providers/xiaomi-token-plan-sgp.catalog.generated.ts
+F 142 0 b0 914207573 1:1 
+M 143 ../ai/src/providers/zai.catalog.generated.ts
+F 143 0 b0 914207573 1:1 
+M 144 ../ai/src/providers/zai-coding-cn.catalog.generated.ts
+F 144 0 b0 914207573 1:1 
+M 145 ../ai/src/models.generated.ts
+F 145 0 b0 491372509 1:1 
+M 146 ../ai/src/image-models.ts
+F 146 0 b0 735052706 1:1 
+M 147 ../ai/src/images-api-registry.ts
+F 147 0 b0 925117452 1:1 
+M 148 ../ai/src/auth/context.ts
+F 148 0 b0 220534325 1:1 
+M 149 ../ai/src/auth/credential-store.ts
+F 149 0 b0 332746602 1:1 
+M 150 ../ai/src/utils/models-error.ts
+F 150 0 b0 369294987 1:1 
+M 151 ../ai/src/auth/resolve.ts
+F 151 0 b0 464250432 1:1 
+M 152 ../ai/src/models-store.ts
+F 152 0 b0 879828693 1:1 
+M 153 ../telemetry/src/noop.ts
+F 153 0 b0 176475492 1:1 
+M 154 ../telemetry/src/memory.ts
+F 154 0 b0 - 1:1 
+M 155 ../ai/src/utils/text.ts
+F 155 0 b0 210234705 1:1 
+M 156 ../ai/src/telemetry.ts
+F 156 0 b0 162389176 1:1 
+M 157 ../ai/src/utils/version.ts
+F 157 0 b0 - 1:1 
+M 158 ../ai/src/utils/identity.ts
+F 158 0 b0 98922994 1:1 
+M 159 ../ai/src/utils/transcript.ts
+F 159 0 b0 338589170 1:1 
+M 160 ../ai/src/models.ts
+F 160 0 b0 311670043 1:1 
+M 161 ../ai/src/cache-warming.ts
+F 161 0 b0 407576152 1:1 
+M 162 ../ai/src/utils/json-parse.ts
+F 162 0 b0 124994402 1:1 
+M 163 ../ai/src/utils/streaming-json.ts
+F 163 0 b0 170665752 1:1 
+M 164 ../ai/src/providers/faux.ts
+F 164 0 b0 155476170 1:1 
+M 165 ../ai/src/session-resources.ts
+F 165 0 b0 508718860 1:1 
+M 166 ../ai/src/utils/overflow.ts
+F 166 0 b0 777341407 1:1 
+M 167 ../ai/src/utils/retry.ts
+F 167 0 b0 235315132 1:1 
+M 168 ../ai/src/utils/uuid.ts
+F 168 0 b0 586284289 1:1 
+M 169 ../schema/src/resolver.ts
+F 169 0 b0 563365215 1:1 
+M 170 ../schema/src/shared.ts
+F 170 0 b0 85037971 1:1 
+M 171 ../schema/src/coerce.ts
+F 171 0 b0 528109116 1:1 
+M 172 ../schema/src/checks.ts
+F 172 0 b0 485934650 1:1 
+M 173 ../schema/src/annotations.ts
+F 173 0 b0 997730872 1:1 
+M 174 ../schema/src/compiler.ts
+F 174 0 b0 880433490 1:1 
+F 174 30 e0 - 594:77 
+F 174 30 b0 - 594:77 
+M 175 ../schema/src/explain.ts
+F 175 0 b0 612053415 1:1 
+M 176 ../schema/src/validator.ts
+F 176 0 b0 791490221 1:1 
+M 177 ../schema/src/formats/typebox/date.ts
+F 177 0 b0 448048440 1:1 
+M 178 ../schema/src/formats/typebox/time.ts
+F 178 0 b0 890652218 1:1 
+M 179 ../schema/src/formats/typebox/duration.ts
+F 179 0 b0 578803221 1:1 
+M 180 ../schema/src/formats/typebox/email.ts
+F 180 0 b0 519359303 1:1 
+M 181 ../schema/src/formats/typebox/idna/pattern/pattern.ts
+F 181 0 b0 914207573 1:1 
+F 181 1 e0 - 98:50 
+F 181 1 b0 - 98:50 
+F 181 2 e0 - 113:8 
+F 181 2 b0 - 113:8 
+M 182 ../schema/src/formats/typebox/idna/format/puny.ts
+F 182 0 b0 825729821 1:1 
+M 183 ../schema/src/formats/typebox/idna/format/bidi.ts
+F 183 0 b0 358039043 1:1 
+M 184 ../schema/src/formats/typebox/idn_email.ts
+F 184 0 b0 428201156 1:1 
+M 185 ../schema/src/formats/typebox/ipv4.ts
+F 185 0 b0 929687212 1:1 
+M 186 ../schema/src/formats/typebox/ipv6.ts
+F 186 0 b0 743491366 1:1 
+M 187 ../schema/src/formats/typebox/iri.ts
+F 187 0 b0 32974418 1:1 
+M 188 ../schema/src/formats/typebox/iri_reference.ts
+F 188 0 b0 881878300 1:1 
+M 189 ../schema/src/formats/typebox/json_pointer.ts
+F 189 0 b0 363866998 1:1 
+M 190 ../schema/src/formats/typebox/json_pointer_uri_fragment.ts
+F 190 0 b0 145439000 1:1 
+M 191 ../schema/src/formats/typebox/relative_json_pointer.ts
+F 191 0 b0 827502750 1:1 
+M 192 ../schema/src/formats/typebox/uri.ts
+F 192 0 b0 324838501 1:1 
+M 193 ../schema/src/formats/typebox/uri_reference.ts
+F 193 0 b0 225396920 1:1 
+M 194 ../schema/src/formats/typebox/uri_template.ts
+F 194 0 b0 331424379 1:1 
+M 195 ../schema/src/formats/typebox/uuid.ts
+F 195 0 b0 29995896 1:1 
+M 196 ../schema/src/formats/index.ts
+F 196 0 b0 - 1:1 
+M 197 ../ai/src/utils/validation.ts
+F 197 0 b0 539672185 1:1 
+M 198 ../ai/src/legacy-api-aliases.ts
+F 198 0 b0 - 1:1 
+F 87 1 b0 - 6:37 anthropicMessagesApi
+M 199 ../ai/src/providers/images/register-builtins.ts
+F 199 0 b0 602107787 1:1 
+F 199 1 b0 - 76:1 registerBuiltInImagesApiProviders
+F 147 2 b0 - 38:1 registerImagesApiProvider
+M 200 ../ai/src/providers/model-listing.ts
+F 200 0 b0 738217628 1:1 
+M 201 ../ai/src/providers/amazon-bedrock.ts
+F 201 0 b0 631673775 1:1 
+M 202 ../ai/src/api/azure-openai-config.ts
+F 202 0 b0 392255450 1:1 
+M 203 ../ai/src/api/typesafe-system-one.lazy.ts
+F 203 0 b0 530945503 1:1 
+M 204 ../ai/src/providers/cloudflare-auth.ts
+F 204 0 b0 671338585 1:1 
+M 205 ../ai/src/providers/cloudflare-stream.ts
+F 205 0 b0 690788897 1:1 
+M 206 ../ai/src/api/cloudflare-workers-ai-system-one.lazy.ts
+F 206 0 b0 530945503 1:1 
+M 207 ../ai/src/providers/data/.manifest.json
+F 207 0 b0 - 1:1 
+M 208 ../ai/src/api/openai-decisions.lazy.ts
+F 208 0 b0 530945503 1:1 
+M 209 ../ai/src/providers/google-vertex.ts
+F 209 0 b0 777921878 1:1 
+M 210 ../ai/src/providers/opencode-headers.ts
+F 210 0 b0 827654939 1:1 
+M 211 ../ai/src/api/openrouter-chat-images.lazy.ts
+F 211 0 b0 120905490 1:1 
+M 212 ../ai/src/api/openrouter-images.lazy.ts
+F 212 0 b0 120905490 1:1 
+M 213 ../ai/src/providers/openrouter.ts
+F 213 0 b0 126661363 1:1 
+M 214 ../ai/src/api/pi-decision.lazy.ts
+F 214 0 b0 530945503 1:1 
+M 215 ../ai/src/api/pi-image.lazy.ts
+F 215 0 b0 120905490 1:1 
+M 216 ../ai/src/providers/radius-config.ts
+F 216 0 b0 832117920 1:1 
+M 217 ../ai/src/compat.ts
+F 217 0 b0 934393541 1:1 
+F 217 6 b0 - 203:1 registerBuiltInApiProviders
+M 218 ../../node_modules/quickjs-wasi/quickjs.wasm
+F 218 0 b0 - 1:1 
+M 219 dist/bun/runtime-setup.js
+F 219 0 b0 811449565 1:1 
+M 220 ../ai/src/bun-oauth.ts
+F 220 0 b0 707331221 8:1 registerBunOAuthFlows
+M 221 ../ai/src/utils/json-body.ts
+F 221 0 b0 542332751 1:1 
+F 165 3 b0 - 7:1 registerSessionResourceCleanup
+M 222 ../ai/src/utils/request-body.ts
+F 222 0 b0 349432574 1:1 
+M 223 dist/core/http-dispatcher.js
+F 223 0 b0 275245958 1:1 
+M 224 ../../node_modules/get-east-asian-width/lookup-data.js
+F 224 0 b0 - 1:1 
+M 225 ../../node_modules/get-east-asian-width/utilities.js
+F 225 0 b0 840580195 1:1 
+M 226 ../../node_modules/get-east-asian-width/lookup.js
+F 226 0 b0 819862573 1:1 
+F 226 1 b0 - 30:1 findWideFastPathRange
+M 227 ../tui/src/utils.ts
+F 227 0 b0 87967632 1:1 
+M 228 ../tui/src/autocomplete.ts
+F 228 0 b0 88996776 1:1 
+M 229 ../tui/src/oklab.ts
+F 229 0 b0 47611055 1:1 
+M 230 ../tui/src/colors.ts
+F 230 0 b0 262052901 1:1 
+M 231 ../tui/src/keys.ts
+F 231 0 b0 781453515 1:1 
+M 232 ../tui/src/rendered-markdown.ts
+F 232 0 b0 102205790 1:1 
+M 233 ../tui/src/terminal-colors.ts
+F 233 0 b0 542843955 1:1 
+M 234 ../tui/src/terminal-image.ts
+F 234 0 b0 990112812 1:1 
+M 235 ../tui/src/tti-trace.ts
+F 235 0 b0 704995105 1:1 
+M 236 ../tui/src/tui.ts
+F 236 0 b0 651958840 1:1 
+F - 4 b0 - 0:0 from
+F 236 39 e0 - 216:2 
+F 236 39 b0 - 216:2 
+F 236 7 b0 - 664:1 markReportsChanges
+M 237 ../tui/src/components/box.ts
+F 237 0 b0 396712470 1:1 
+M 238 ../tui/src/keybindings.ts
+F 238 0 b0 302201329 1:1 
+M 239 ../tui/src/components/text.ts
+F 239 0 b0 59028259 1:1 
+M 240 ../tui/src/components/loader.ts
+F 240 0 b0 783720303 1:1 
+M 241 ../tui/src/components/cancellable-loader.ts
+F 241 0 b0 750840967 1:1 
+M 242 ../tui/src/kill-ring.ts
+F 242 0 b0 47056127 1:1 
+M 243 ../tui/src/undo-stack.ts
+F 243 0 b0 609517222 1:1 
+M 244 ../tui/src/components/select-list.ts
+F 244 0 b0 955188986 1:1 
+M 245 ../tui/src/components/editor.ts
+F 245 0 b0 35495360 1:1 
+M 246 ../tui/src/layout-node.ts
+F 246 0 b0 - 1:1 
+M 247 ../tui/src/components/stack.ts
+F 247 0 b0 763695956 1:1 
+M 248 ../tui/src/components/h-stack.ts
+F 248 0 b0 518371073 1:1 
+M 249 ../tui/src/components/image.ts
+F 249 0 b0 612227535 1:1 
+M 250 ../tui/src/components/input.ts
+F 250 0 b0 288642326 1:1 
+M 251 ../tui/src/latex.ts
+F 251 0 b0 691564114 1:1 
+M 252 ../tui/src/marked-module.ts
+F 252 0 b0 446663601 1:1 
+M 253 ../tui/src/components/markdown.ts
+F 253 0 b0 306211072 1:1 
+M 254 ../tui/src/components/mouse-region.ts
+F 254 0 b0 115443738 1:1 
+M 255 ../tui/src/components/scroll-view.ts
+F 255 0 b0 925997243 1:1 
+M 256 ../tui/src/components/settings-list.ts
+F 256 0 b0 191788406 1:1 
+M 257 ../tui/src/components/spacer.ts
+F 257 0 b0 86917469 1:1 
+M 258 ../tui/src/components/truncated-text.ts
+F 258 0 b0 883904286 1:1 
+M 259 ../tui/src/components/v-stack.ts
+F 259 0 b0 504263452 1:1 
+M 260 ../tui/src/native-module-path.ts
+F 260 0 b0 614564812 1:1 
+M 261 ../tui/src/native-platform.ts
+F 261 0 b0 774892830 1:1 
+M 262 ../tui/src/program-resume.ts
+F 262 0 b0 633606007 1:1 
+M 263 ../tui/src/program-status.ts
+F 263 0 b0 690928695 1:1 
+M 264 ../tui/src/stdin-buffer.ts
+F 264 0 b0 587778417 1:1 
+M 265 ../tui/src/terminal.ts
+F 265 0 b0 231586144 1:1 
+M 266 ../tui/src/alt-screen-search.ts
+F 266 0 b0 172951764 1:1 
+M 267 ../tui/src/components/alt-screen-flash.ts
+F 267 0 b0 770543681 1:1 
+M 268 ../tui/src/layout.ts
+F 268 0 b0 552190250 1:1 
+M 269 ../tui/src/terminal-writer.ts
+F 269 0 b0 283882961 1:1 
+M 270 ../tui/src/wheel-scroll.ts
+F 270 0 b0 486722093 1:1 
+M 271 ../tui/src/tui-alt-screen.ts
+F 271 0 b0 30409330 1:1 
+M 272 ../tui/src/tui-main-screen.ts
+F 272 0 b0 338705820 1:1 
+M 273 dist/utils/lock-retry.js
+F 273 0 b0 306962144 1:1 
+M 274 dist/utils/lockfile.js
+F 274 0 b0 31701748 1:1 
+M 275 dist/core/settings-defaults.js
+F 275 0 b0 - 1:1 
+M 276 dist/core/settings-manager.js
+F 276 0 b0 784923546 1:1 
+M 277 dist/cli/args.js
+F 277 0 b0 354823820 1:1 
+M 278 dist/cli/command-modes.lazy.js
+F 278 0 b0 - 1:1 
+M 279 dist/cli/doctor.lazy.js
+F 279 0 b0 - 1:1 
+M 280 dist/core/tools/path-utils.js
+F 280 0 b0 756355348 1:1 
+M 281 dist/utils/photon.js
+F 281 0 b0 329728724 1:1 
+M 282 dist/utils/image-convert.js
+F 282 0 b0 259963009 1:1 
+M 283 dist/utils/image-header.js
+F 283 0 b0 330201169 1:1 
+M 284 dist/utils/image-resize-core.js
+F 284 0 b0 794050454 1:1 
+M 285 dist/utils/mime.js
+F 285 0 b0 88017885 1:1 
+M 286 dist/utils/image-process.js
+F 286 0 b0 62492606 1:1 
+M 287 dist/cli/first-time-setup.js
+F 287 0 b0 126894454 1:1 
+M 288 dist/core/auth-guidance.js
+F 288 0 b0 17286499 1:1 
+M 289 dist/cli/mobile-ui.lazy.js
+F 289 0 b0 - 1:1 
+M 290 dist/cli/package-commands.js
+F 290 0 b0 211236347 1:1 
+M 291 dist/cli/remote-control-setting.lazy.js
+F 291 0 b0 - 1:1 
+M 292 dist/utils/fs-watch.js
+F 292 0 b0 356695356 1:1 
+M 293 dist/utils/regex-reach.js
+F 293 0 b0 869455221 1:1 
+M 294 dist/utils/syntax-highlight.js
+F 294 0 b0 455342532 1:1 
+M 295 dist/modes/interactive/theme/system-theme.js
+F 295 0 b0 606540371 1:1 
+F 295 33 e0 - 231:48 
+F 295 33 b0 - 231:48 
+F 295 16 e0 - 269:21 
+F 295 16 b0 - 269:21 
+F 295 17 b0 - 280:22 
+F 295 34 b0 - 290:19 visit
+M 296 dist/modes/interactive/theme/theme-tokens.js
+F 296 0 b0 244545241 1:1 
+F 296 1 b0 - 1:1 defineThemeTokens
+M 297 dist/modes/interactive/theme/theme.js
+F 297 0 b0 31505272 1:1 
+F 230 11 b0 - 138:1 parseColor
+F 230 18 b0 - 152:1 parseColorString
+F 230 17 o1 - 145:1 hexDigit
+F 230 17 b0 - 145:1 hexDigit
+F 230 12 b0 - 69:1 rgbColor
+M 298 dist/core/mobile-ui/text.js
+F 298 0 b0 248955381 1:1 
+M 299 dist/core/mobile-ui/types.js
+F 299 0 b0 - 1:1 
+M 300 dist/core/mobile-ui/validate.js
+F 300 0 b0 628921529 1:1 
+F 300 31 b0 - 154:20 stringList
+M 301 dist/core/mobile-ui/dialogs.js
+F 301 0 b0 760136412 1:1 
+M 302 dist/core/mobile-ui/host.js
+F 302 0 b0 872099678 1:1 
+M 303 dist/core/source-info.js
+F 303 0 b0 275736861 1:1 
+M 304 dist/utils/frontmatter.js
+F 304 0 b0 332066883 1:1 
+M 305 dist/core/resource-path-keys.js
+F 305 0 b0 214984217 1:1 
+M 306 dist/core/skills.js
+F 306 0 b0 644114875 1:1 
+M 307 dist/core/system-prompt.js
+F 307 0 b0 931611490 1:1 
+M 308 dist/core/extensions/jit-hint.js
+F 308 0 b0 215692996 1:1 
+M 309 dist/core/extensions/runner.js
+F 309 0 b0 783989775 1:1 
+M 310 dist/core/session-cwd.js
+F 310 0 b0 368460009 1:1 
+M 311 dist/core/cache-stats.js
+F 311 0 b0 197045538 1:1 
+M 312 dist/core/messages.js
+F 312 0 b0 597460550 1:1 
+M 313 dist/core/virtual-models.js
+F 313 0 b0 506354517 1:1 
+M 314 dist/core/session-manager.js
+F 314 0 b0 315842366 1:1 
+M 315 dist/utils/shell.js
+F 315 0 b0 566449170 1:1 
+M 316 dist/core/resolve-config-value.js
+F 316 0 b0 977964714 1:1 
+M 317 dist/core/auth-storage.js
+F 317 0 b0 763858615 1:1 
+M 318 ../../node_modules/typebox/build/guard/emit.mjs
+F 318 0 b0 799305695 1:1 
+M 319 ../../node_modules/typebox/build/guard/index.mjs
+F 319 0 b0 - 1:1 
+M 320 dist/core/config-checks.generated.js
+F 320 0 b0 388466232 1:1 
+F 320 1 b0 - 8:35 
+F 320 2 b0 - 1720:38 
+F 320 3 b0 - 1731:36 
+M 321 dist/core/model-config-schema.generated.js
+F 321 0 b0 882675280 1:1 
+M 322 dist/core/typebox-lazy.js
+F 322 0 b0 894136252 1:1 
+M 323 dist/core/model-config.js
+F 323 0 b0 735742971 1:1 
+M 324 dist/core/models-store.js
+F 324 0 b0 895302635 1:1 
+M 325 dist/utils/management-http.js
+F 325 0 b0 90064651 1:1 
+M 326 dist/core/remote-catalog-provider.js
+F 326 0 b0 502251751 1:1 
+M 327 dist/core/runtime-credentials.js
+F 327 0 b0 563586404 1:1 
+M 328 dist/core/model-runtime.js
+F 328 0 b0 978189214 1:1 
+M 329 ../mcp/src/protocol/jsonrpc.ts
+F 329 0 b0 512945452 1:1 
+M 330 ../mcp/src/protocol/http-headers.ts
+F 330 0 b0 610866206 1:1 
+M 331 ../mcp/src/protocol/stateless.ts
+F 331 0 b0 70010267 1:1 
+M 332 ../mcp/src/protocol/types.ts
+F 332 0 b0 - 1:1 
+M 333 ../mcp/src/transports/transport.ts
+F 333 0 b0 436601963 1:1 
+M 334 ../mcp/src/transports/streamable-http.ts
+F 334 0 b0 966153701 1:1 
+M 335 ../mcp/src/client.ts
+F 335 0 b0 519643564 1:1 
+M 336 ../mcp/src/config.ts
+F 336 0 b0 420103037 1:1 
+M 337 ../mcp/src/input-schema.ts
+F 337 0 b0 228185643 1:1 
+M 338 ../mcp/src/naming.ts
+F 338 0 b0 387340627 1:1 
+M 339 ../mcp/src/output-limit.ts
+F 339 0 b0 784229312 1:1 
+M 340 ../mcp/src/result-schema.ts
+F 340 0 b0 636628853 1:1 
+M 341 ../mcp/src/transports/lines.ts
+F 341 0 b0 503251501 1:1 
+M 342 ../mcp/src/transports/stdio.ts
+F 342 0 b0 860465221 1:1 
+M 343 dist/core/exec.js
+F 343 0 b0 77182692 1:1 
+M 344 dist/core/mcp-servers.js
+F 344 0 b0 646178420 1:1 
+M 345 dist/core/pi-manifest.js
+F 345 0 b0 404369304 1:1 
+M 346 dist/core/timings.js
+F 346 0 b0 588706944 1:1 
+M 347 dist/core/extensions/compiled.js
+F 347 0 b0 783786315 1:1 
+M 348 dist/core/extensions/compiled-modules.js
+F 348 0 b0 559663172 1:1 
+F - 0 b0 - 0:0 filter
+F 348 2 b0 - 59:56 
+M 349 dist/core/extensions/jiti-bun-loader.lazy.js
+F 349 0 b0 - 1:1 
+M 350 dist/core/extensions/message-check.js
+F 350 0 b0 154675989 1:1 
+M 351 dist/core/extensions/loader.js
+F 351 0 b0 627702213 1:1 
+M 352 dist/core/footer-data-provider.js
+F 352 0 b0 6488669 1:1 
+M 353 ../../node_modules/balanced-match/dist/esm/index.js
+F 353 0 b0 413270648 1:1 
+M 354 ../../node_modules/brace-expansion/dist/esm/index.js
+F 354 0 b0 534560011 1:1 
+M 355 ../../node_modules/@isaacs/nonrecursive-glob-match/dist/esm/numeric-range.js
+F 355 0 b0 263545423 1:1 
+M 356 ../../node_modules/@isaacs/nonrecursive-glob-match/dist/esm/parse-class.js
+F 356 0 b0 537528954 1:1 
+M 357 ../../node_modules/@isaacs/nonrecursive-glob-match/dist/esm/index.js
+F 357 0 b0 422798375 1:1 
+M 358 ../../node_modules/minimatch/dist/esm/assert-valid-pattern.js
+F 358 0 b0 679414327 1:1 
+M 359 ../../node_modules/minimatch/dist/esm/escape.js
+F 359 0 b0 - 1:1 
+M 360 ../../node_modules/minimatch/dist/esm/unescape.js
+F 360 0 b0 - 1:1 
+M 361 ../../node_modules/minimatch/dist/esm/index.js
+F 361 0 b0 698956760 1:1 
+F 361 34 e0 - 72:8 
+F 361 34 b0 - 72:8 
+M 362 dist/core/output-guard.js
+F 362 0 b0 666377826 1:1 
+M 363 dist/core/package-manager.js
+F 363 0 b0 7222023 1:1 
+M 364 dist/core/prompt-templates.js
+F 364 0 b0 30334586 1:1 
+M 365 dist/core/resource-loader.js
+F 365 0 b0 281456999 1:1 
+M 366 ../agent/src/stream-fn.ts
+F 366 0 b0 210228071 1:1 
+M 367 ../agent/src/agent-loop.ts
+F 367 0 b0 593873604 1:1 
+M 368 ../agent/src/agent.ts
+F 368 0 b0 506216300 1:1 
+M 369 dist/utils/ansi.js
+F 369 0 b0 815419116 1:1 
+M 370 dist/utils/output-files.js
+F 370 0 b0 54378285 1:1 
+M 371 dist/core/tools/truncate.js
+F 371 0 b0 188259401 1:1 
+M 372 dist/utils/zip.js
+F 372 0 b0 89972939 1:1 
+M 373 dist/core/compaction/utils.js
+F 373 0 b0 569665092 1:1 
+M 374 dist/core/compaction/compaction.js
+F 374 0 b0 478408750 1:1 
+M 375 dist/core/bug-report.js
+F 375 0 b0 59270936 1:1 
+M 376 dist/core/compaction/branch-summarization.js
+F 376 0 b0 886663443 1:1 
+M 377 dist/core/defaults.js
+F 377 0 b0 - 1:1 
+M 378 dist/core/native-byte-scans.js
+F 378 0 b0 464643708 1:1 
+M 379 dist/core/idle-gc.js
+F 379 0 b0 970027200 1:1 
+M 380 dist/core/live-sessions.js
+F 380 0 b0 58064014 1:1 
+M 381 dist/core/model-registry.js
+F 381 0 b0 399282879 1:1 
+M 382 dist/core/nested-tool-calls.js
+F 382 0 b0 283854740 1:1 
+M 383 dist/core/tools/output-accumulator.js
+F 383 0 b0 618581102 1:1 
+M 384 dist/modes/interactive/components/visual-truncate.js
+F 384 0 b0 238507367 1:1 
+M 385 dist/core/tools/render-utils.js
+F 385 0 b0 719216026 1:1 
+M 386 dist/core/tools/renderers/highlighting.js
+F 386 0 b0 307771712 1:1 
+M 387 dist/core/tools/renderers/bash.js
+F 387 0 b0 409984357 1:1 
+M 388 dist/core/tools/tool-schemas.generated.js
+F 388 0 b0 - 1:1 
+M 389 dist/core/typebox-shaped.js
+F 389 0 b0 - 8:1 typeBoxShaped
+M 390 dist/core/tools/bash.js
+F 390 0 b0 695415404 1:1 
+M 391 dist/core/tools/edit-diff.js
+F 391 0 b0 986645973 1:1 
+M 392 dist/core/tools/file-mutation-queue.js
+F 392 0 b0 279044987 1:1 
+M 393 ../../node_modules/diff/libesm/diff/base.js
+F 393 0 b0 912233536 1:1 
+M 394 ../../node_modules/diff/libesm/diff/character.js
+F 394 0 b0 - 1:1 
+M 395 ../../node_modules/diff/libesm/diff/word.js
+F 395 0 b0 204655354 1:1 
+M 396 ../../node_modules/diff/libesm/diff/line.js
+F 396 0 b0 743556864 1:1 
+F 396 4 b0 - 4:16 LineDiff
+F - 0 b0 - 0:0 Diff
+M 397 ../../node_modules/diff/libesm/diff/sentence.js
+F 397 0 b0 208179336 1:1 
+M 398 ../../node_modules/diff/libesm/diff/css.js
+F 398 0 b0 757506194 1:1 
+M 399 ../../node_modules/diff/libesm/diff/json.js
+F 399 0 b0 926658686 1:1 
+F 399 3 b0 - 4:16 JsonDiff
+M 400 ../../node_modules/diff/libesm/diff/array.js
+F 400 0 b0 881946485 1:1 
+M 401 dist/modes/interactive/components/diff.js
+F 401 0 b0 880358894 1:1 
+M 402 dist/core/tools/renderers/edit.js
+F 402 0 b0 155812359 1:1 
+F 386 2 b0 - 13:1 declarePlainRenderers
+F 386 4 b0 - 9:1 renderFunctions
+F 386 5 b0 - 10:66 
+M 403 dist/core/tools/edit.js
+F 403 0 b0 549773723 1:1 
+M 404 dist/utils/readline.js
+F 404 0 b0 372800982 1:1 
+M 405 dist/utils/tools-manager.js
+F 405 0 b0 266102871 1:1 
+M 406 dist/core/tools/regex-work.js
+F 406 0 b0 316380787 1:1 
+F 406 9 b0 - 341:1 makeAsciiBits
+M 407 dist/core/tools/regex-literals.js
+F 407 0 b0 905502387 1:1 
+M 408 dist/core/tools/native-search.js
+F 408 0 b0 615135776 1:1 
+M 409 dist/core/tools/renderers/find.js
+F 409 0 b0 962844661 1:1 
+M 410 dist/core/tools/find.js
+F 410 0 b0 262366401 1:1 
+M 411 dist/core/tools/renderers/grep.js
+F 411 0 b0 683169515 1:1 
+M 412 dist/core/tools/search-pool.js
+F 412 0 b0 512978315 1:1 
+F 5 6 b0 - 135:27 availableParallelism
+M 413 dist/core/tools/grep.js
+F 413 0 b0 235060091 1:1 
+M 414 dist/core/tools/renderers/ls.js
+F 414 0 b0 84041597 1:1 
+M 415 dist/core/tools/ls.js
+F 415 0 b0 376980822 1:1 
+M 416 dist/core/tools/powershell.js
+F 416 0 b0 444150363 1:1 
+M 417 dist/core/tools/renderers/read.js
+F 417 0 b0 466411140 1:1 
+F 386 1 b0 - 18:1 declarePathHighlightingRenderers
+M 418 dist/core/tools/read.js
+F 418 0 b0 323567037 1:1 
+M 419 dist/core/tools/renderers/write.js
+F 419 0 b0 307187500 1:1 
+M 420 dist/core/tools/write.js
+F 420 0 b0 175023525 1:1 
+M 421 dist/core/agent-session.js
+F 421 0 b0 54163867 1:1 
+M 422 dist/core/cache-warmer.js
+F 422 0 b0 141758429 1:1 
+M 423 dist/core/model-resolver.js
+F 423 0 b0 43888357 1:1 
+M 424 dist/core/sdk.js
+F 424 0 b0 461646076 1:1 
+M 425 dist/core/agent-session-runtime.js
+F 425 0 b0 989949227 1:1 
+M 426 dist/core/trust-manager.js
+F 426 0 b0 468498834 1:1 
+M 427 dist/core/resume-command.js
+F 427 0 b0 177816372 1:1 
+M 428 dist/extensions/acp/mode.lazy.js
+F 428 0 b0 - 1:1 
+M 429 dist/extensions/herdr/transport.js
+F 429 0 b0 228048118 1:1 
+M 430 dist/extensions/herdr/pi-name.js
+F 430 0 b0 612712845 1:1 
+M 431 dist/extensions/herdr/index.js
+F 431 0 b0 984636017 1:1 
+F 431 5 b0 - 100:1 createHerdrExtension
+M 432 ../codemode/src/names.ts
+F 432 0 b0 465699925 1:1 
+M 433 ../codemode/src/declarations.ts
+F 433 0 b0 735174996 1:1 
+M 434 ../codemode/src/ranking.ts
+F 434 0 b0 481870852 1:1 
+M 435 ../codemode/src/discovery.ts
+F 435 0 b0 769093057 1:1 
+M 436 ../codemode/src/source.ts
+F 436 0 b0 755429656 1:1 
+M 437 dist/extensions/codemode/execute.lazy.js
+F 437 0 b0 - 1:1 
+M 438 dist/extensions/codemode/renderer.js
+F 438 0 b0 395510326 1:1 
+M 439 dist/extensions/codemode/tool.js
+F 439 0 b0 712587235 1:1 
+F 19 14 b0 - 389:1 getDocsPath
+F 19 19 b0 - 339:1 getPackageDir
+M 440 dist/extensions/codemode/index.js
+F 440 0 b0 263513969 1:1 
+M 441 dist/extensions/llama/command.lazy.js
+F 441 0 b0 - 1:1 
+M 442 ../ai/src/api/llama-cpp-classify.lazy.ts
+F 442 0 b0 530945503 1:1 
+M 443 ../ai/src/utils/sse.ts
+F 443 0 b0 494649398 1:1 
+M 444 dist/extensions/llama/client.js
+F 444 0 b0 990048037 1:1 
+M 445 dist/extensions/llama/provider.js
+F 445 0 b0 337431716 1:1 
+M 446 dist/extensions/tool-search/tool.js
+F 446 0 b0 982466998 1:1 
+M 447 dist/extensions/mcp/config.js
+F 447 0 b0 520421633 1:1 
+M 448 dist/extensions/mcp/tools.js
+F 448 0 b0 201123069 1:1 
+M 449 dist/extensions/mcp/resources.js
+F 449 0 b0 794616973 1:1 
+M 450 dist/extensions/mcp/runtime.lazy.js
+F 450 0 b0 - 1:1 
+M 451 dist/utils/clipboard.js
+F 451 0 b0 358447728 1:1 
+M 452 dist/modes/interactive/components/auth-url.js
+F 452 0 b0 849375195 1:1 
+M 453 dist/modes/interactive/components/dynamic-border.js
+F 453 0 b0 174146647 1:1 
+M 454 dist/extensions/mcp/ui.js
+F 454 0 b0 401322207 1:1 
+M 455 dist/extensions/mcp/index.js
+F 455 0 b0 301612892 1:1 
+M 456 dist/extensions/tool-search/index.js
+F 456 0 b0 532796164 1:1 
+M 457 dist/extensions/usage/command.lazy.js
+F 457 0 b0 - 1:1 
+M 458 dist/extensions/usage/index.js
+F 458 0 b0 511103475 1:1 
+M 459 dist/extensions/index.js
+F 459 0 b0 - 1:1 
+F 429 1 b0 - 8:1 herdrFromEnvironment
+M 460 dist/extensions/mcp/cli.lazy.js
+F 460 0 b0 - 1:1 
+M 461 dist/extensions/mcp-server/mode.lazy.js
+F 461 0 b0 - 1:1 
+M 462 dist/core/keybindings.js
+F 462 0 b0 774617547 1:1 
+F 462 6 b0 - 8:1 useWindowsKeybindings
+M 463 dist/utils/wsl.js
+F 463 0 b0 - 8:1 isWSL
+M 464 dist/migrations.js
+F 464 0 b0 261928294 1:1 
+M 465 dist/modes/interactive/interactive-mode.lazy.js
+F 465 0 b0 - 1:1 
+M 466 dist/modes/interactive/theme/theme-schema-definition.js
+F 466 0 b0 777669084 1:1 
+M 467 dist/modes/print-mode.js
+F 467 0 b0 383015658 1:1 
+M 468 dist/remote-control/remote-control.lazy.js
+F 468 0 b0 - 1:1 
+M 469 dist/utils/piped-stdin.js
+F 469 0 b0 840949323 1:1 
+M 470 dist/main.js
+F 470 0 b0 934645010 1:1 
+M 471 dist/cli.js
+F 471 0 b0 - 1:1 
+M 472 dist/cli/setup.js
+F 472 0 b0 811449565 3:1 setupCli
+F 223 2 b0 - 335:1 configureHttpDispatcher
+F 223 4 b0 - 29:1 parseHttpIdleTimeoutMs
+F 223 17 b0 - 325:1 configureBunFetch
+F 223 16 b0 - 284:1 createBunResendingFetch
+F 470 1 b0 - 354:1 main
+F 470 1 o0 - 354:1 main
+M 473 dist/cli/agent-dir-arg.js
+F 473 0 b0 930587992 12:1 applyAgentDirArg
+F 473 1 b0 - 19:1 takeAgentDirArg
+F 290 1 b0 - 14:1 getPiBoltPackageFlagError
+F - 0 b0 - 0:0 some
+F 290 4 b0 - 15:20 
+F 235 2 b0 - 51:1 ttiTrace
+F 235 3 b0 - 20:1 openSink
+F 346 2 b0 - 7:1 resetTimings
+F 431 1 b0 - 37:1 quietOtherHerdrReporters
+F 262 3 b0 - 34:1 takeProgramResumeToken
+F 470 2 b0 - 58:1 isTruthyEnvFlag
+F 19 5 b0 - 532:1 getAgentDir
+F 17 10 b0 - 128:1 normalizePath
+F 290 2 b0 - 4:1 isPackageManagementCommand
+F 277 4 b0 - 60:1 parseArgs
+F 346 3 b0 - 12:1 time
+F 470 17 b0 - 410:34 getBootstrapSettings
+F 276 30 b0 - 437:5 create
+F 17 12 b0 - 156:1 resolvePath
+F 276 21 b0 - 146:16 FileSettingsStorage
+F 276 32 b0 - 451:5 fromStorageWithPaths
+F 276 35 b0 - 541:5 tryLoadFromStorage
+F 276 34 b0 - 471:5 loadFromStorage
+F 17 4 b0 - 62:1 getFileRevision
+F 276 20 b0 - 395:1 getPackageBaseDir
+F 276 25 b0 - 180:5 read
+F 276 26 b0 - 214:5 withLock
+F 0 63 e0 - 494:16 existsSync
+F 0 63 b0 - 494:16 existsSync
+F 276 24 b0 - 159:5 acquireLockSyncWithRetry
+M 474 ../../node_modules/proper-lockfile/index.js
+F 474 0 b0 937253826 1:1 
+M 475 ../../node_modules/proper-lockfile/lib/lockfile.js
+F 475 0 b0 878952046 1:1 
+M 476 ../../node_modules/graceful-fs/graceful-fs.js
+F 476 0 b0 770056995 1:1 
+M 477 ../../node_modules/graceful-fs/polyfills.js
+F 477 0 b0 993508441 1:1 
+F 477 2 b0 - 8:15 
+M 478 ../../node_modules/graceful-fs/legacy-streams.js
+F 478 0 b0 478336929 1:1 
+M 479 ../../node_modules/graceful-fs/clone.js
+F 479 0 b0 440005622 1:1 
+F 51 20 b0 - 123:1 debuglog
+F 476 11 b0 - 26:10 get
+F 479 1 b0 - 9:1 clone
+F 479 2 e0 - 18:43 
+F 479 2 b0 - 18:43 
+F 476 3 b0 - 102:1 patch
+F 477 1 b0 - 29:1 patch
+F 477 11 b0 - 313:3 statFixSync
+F 477 18 b0 - 128:6 
+F 477 19 b0 - 150:6 
+F 0 91 b0 - 1448:3 ReadStream
+M 480 internal:fs/streams
+F 480 0 b0 763868642 1:1 
+F 480 22 b0 - 126:1 takeFileHandleInternals
+F 0 93 b0 - 1454:3 WriteStream
+M 481 ../../node_modules/proper-lockfile/node_modules/retry/index.js
+F 481 0 b0 - 1:1 
+M 482 ../../node_modules/proper-lockfile/node_modules/retry/lib/retry.js
+F 482 0 b0 750589354 1:1 
+M 483 ../../node_modules/proper-lockfile/node_modules/retry/lib/retry_operation.js
+F 483 0 b0 758596104 1:1 
+M 484 ../../node_modules/signal-exit/index.js
+F 484 0 b0 189596134 1:1 
+F 484 1 b0 - 7:19 processOk
+M 485 node:assert
+F 485 0 b0 824523420 1:1 
+M 486 internal:assert/utils
+F 486 0 b0 63872633 1:1 
+M 487 ../../node_modules/signal-exit/signals.js
+F 487 0 b0 - 1:1 
+F 10 20 e1 - 194:1 EventEmitter
+F 10 20 b0 - 194:1 EventEmitter
+F 10 27 b0 - 280:41 setMaxListeners
+F 484 6 b0 - 110:19 
+M 488 ../../node_modules/proper-lockfile/lib/mtime-precision.js
+F 488 0 b0 120248379 1:1 
+F 484 3 b0 - 54:20 
+F 485 22 e0 - 269:26 equal
+F 485 22 b0 - 269:26 equal
+F 484 8 b0 - 144:14 load
+F 484 16 b0 - 156:30 
+F 10 33 b0 - 615:21 addListener
+F 10 8 b0 - 562:1 _addListener
+M 489 ../../node_modules/proper-lockfile/lib/adapter.js
+F 489 0 b0 331575681 1:1 
+F 489 3 b0 - 43:1 toSync
+F 489 4 b0 - 63:1 toSyncOptions
+F 476 24 b0 - 253:10 get
+F 476 26 b0 - 263:10 get
+F 476 28 b0 - 276:10 get
+F 0 97 b0 - 1466:3 Utf8Stream
+M 490 internal:streams/fast-utf8-stream
+F 490 0 b0 464356420 1:1 
+F 476 30 b0 - 287:10 get
+F 0 101 b0 - 1478:3 promises
+F 489 5 e0 - 9:21 
+F 489 5 b0 - 9:21 
+F 489 7 e0 - 44:12 
+F 489 7 b0 - 44:12 
+F 475 8 b0 - 205:1 lock
+F 475 2 b0 - 15:1 resolveCanonicalPath
+F 475 17 b0 - 224:41 
+F 482 1 b0 - 3:21 
+F 482 2 b0 - 12:20 
+F - 0 b0 - 0:0 sort
+M 491 /$bun/js/prelude/array-sort.ts
+F 491 18 b0 - 450:1 takeValuesOrSort
+F 483 1 e1 - 1:1 RetryOperation
+F 483 1 b0 - 1:1 RetryOperation
+F 483 5 b0 - 91:36 
+F 475 23 b0 - 232:27 
+F 489 8 e0 - 10:25 
+F 489 8 b0 - 10:25 
+F 475 13 b0 - 29:36 
+F 488 1 b0 - 5:1 probe
+F 488 4 b0 - 22:35 
+F 477 31 b0 - 317:12 
+F 488 5 b0 - 28:23 
+F 475 20 b0 - 33:67 
+F 475 28 b0 - 233:40 
+F 483 4 b0 - 39:34 
+F 475 6 b0 - 99:1 updateLock
+F 489 10 b0 - 48:19 
+F 276 213 b0 - 199:30 
+F 475 29 b0 - 254:32 
+F 475 9 b0 - 268:1 unlock
+F 475 18 b0 - 276:41 
+F 475 5 b0 - 88:1 removeLock
+F 0 68 b0 - 629:15 rmdirSync
+F 475 14 b0 - 90:50 
+F 18 4 b0 - 2:1 splitBom
+F 276 16 b0 - 330:1 withPiBoltOnlyPackagesMoved
+F 276 18 b0 - 363:1 withLegacyPiBoltPackagesConverted
+F 276 36 b0 - 553:5 migrateSettings
+F 276 29 b0 - 420:16 SettingsManager
+F 276 133 b0 - 1251:5 mergeSettings
+F 276 9 b0 - 114:1 deepMergeSettings
+F 276 6 b0 - 26:1 deepMergeObjects
+F 276 7 b0 - 97:1 mergeDefaultTools
+F 223 1 b0 - 52:1 applyHttpProxySettings
+F - 64 b0 - 0:0 
+F 480 6 e1 - 272:1 ReadStream
+F 480 6 b0 - 272:1 ReadStream
+F 480 4 b0 - 211:1 getStreamOptions
+F 480 3 b0 - 204:1 copyObject
+F 38 5 b0 - 258:1 Readable
+F 30 5 b0 - 386:1 ReadableState
+F 30 23 b0 - 89:34 getHighWaterMark
+F 33 15 b0 - 348:1 construct
+F 10 35 b0 - 691:20 once
+F 38 75 b0 - 1400:25 
+F 10 42 b0 - 871:29 listenerCount
+F - 0 e0 - 0:0 nextTick
+F - 0 b0 - 0:0 nextTick
+F 4 2 b0 - 34:1 setUp
+M 492 internal:process/tick_ring
+F 492 0 b0 532788671 1:1 
+M 493 internal:async_hooks_tick
+F 493 0 b0 567195396 1:1 
+F - 0 b0 - 0:0 startRing
+F 492 9 b0 - 212:1 start
+F 492 11 o1 - 35:14 Tick
+F 492 11 b0 - 35:14 Tick
+F 4 3 b0 - 43:1 takeTick
+F 492 4 b0 - 61:1 growRing
+F - 75 b0 - 0:0 
+F 30 32 b0 - 519:5 set
+F - 62 b0 - 0:0 
+F 480 9 b0 - 531:1 WriteStream
+F 42 23 b0 - 214:10 value
+F 42 3 b0 - 172:1 Writable
+F 42 22 b0 - 205:20 value
+F 42 1 b0 - 152:1 preallocatedEvents
+F 30 8 b0 - 1167:1 WritableState
+F 30 24 b0 - 105:34 getHighWaterMark
+F 30 95 b0 - 1027:5 set
+F 470 3 b0 - 63:1 resolveAppMode
+F 470 5 b0 - 79:1 isPlainRuntimeMetadataCommand
+F 362 4 b0 - 72:1 takeOverStdout
+F 362 9 b0 - 96:1 routeBunConsoleThroughStdoutWrite
+F 470 10 b0 - 139:1 validateForkFlags
+F 470 11 b0 - 153:1 validateSessionIdFlags
+F 464 1 b0 - 297:1 runMigrations
+F 464 3 b0 - 17:1 migrateAuthToAuthJson
+F 464 4 b0 - 67:1 readAgentEntries
+F 464 6 b0 - 114:1 migrateRootSessions
+F 464 13 b0 - 304:50 
+F 464 11 b0 - 255:1 migrateExtensionSystem
+F 426 2 b0 - 155:1 hasTrustRequiringProjectResources
+F 17 6 b0 - 31:1 getPathComparisonKey
+F 276 42 o1 - 632:5 setProjectTrusted
+F 276 42 b0 - 632:5 setProjectTrusted
+M 494 dist/core/settings-diagnostics.js
+F 494 0 b0 842560713 1:1 collectSettingsDiagnostics
+F 276 57 o1 - 830:5 drainErrors
+F 276 57 b0 - 830:5 drainErrors
+F 276 64 b0 - 862:5 getSessionDir
+F 470 14 o0 - 184:1 createSessionManager
+F 314 140 b0 - 2602:5 inMemory
+F 314 73 b0 - 1524:16 SessionManager
+F 314 33 b0 - 503:1 getDefaultSessionDirPath
+F 314 76 b0 - 1580:5 newSession
+F 168 1 b0 - 8:1 uuidv7
+F - 0 b0 - 0:0 from
+F 168 2 b0 - 43:32 
+F 314 91 b0 - 1805:5 _closeAppendFile
+F 310 3 b0 - 2:1 getMissingSessionCwdIssue
+F 314 86 o1 - 1730:5 getSessionFile
+F 314 86 b0 - 1730:5 getSessionFile
+F 426 11 b0 - 178:16 ProjectTrustStore
+F 314 81 o1 - 1712:5 getCwd
+F 314 81 b0 - 1712:5 getCwd
+F 470 19 b0 - 645:49 hasTrustRequiringResourcesAtStartup
+F 470 16 b0 - 351:1 resolveCliPaths
+F 425 1 o0 - 357:1 createAgentSessionRuntime
+F 310 1 b0 - 40:1 assertSessionCwdExists
+F 470 21 e0 - 682:27 createRuntime
+F 470 21 b0 - 682:27 createRuntime
+F 470 21 o0 - 682:27 createRuntime
+F 426 12 b0 - 181:5 get
+F 426 13 b0 - 184:5 getEntry
+F 426 9 b0 - 113:1 acquireTrustLockSync
+F 426 7 b0 - 78:1 readTrustFile
+F 426 5 b0 - 26:1 findNearestTrustEntry
+M 495 dist/core/agent-session-services.js
+F 495 1 o0 - 54:1 createAgentSessionServices
+F 328 6 b0 - 136:5 create
+F 328 6 o0 - 136:5 create
+F 317 21 b0 - 304:5 create
+F 317 4 b0 - 51:16 FileAuthStorageBackend
+F 317 20 b0 - 289:16 AuthStorage
+F 317 26 b0 - 329:5 reload
+F 317 8 b0 - 80:5 withLock
+F 317 5 b0 - 54:5 ensureParentDir
+F 317 6 b0 - 60:5 ensureFileExists
+F 317 7 b0 - 65:5 acquireLockSyncWithRetry
+F 317 42 b0 - 333:35 
+F 317 24 b0 - 316:5 parseStorageData
+F 327 1 o1 - 7:16 RuntimeCredentials
+F 327 1 b0 - 7:16 RuntimeCredentials
+F 323 4 b0 - 41:5 load
+F 323 4 o0 - 41:5 load
+F 23 18 e0 - 394:13 readFile
+F 23 18 b0 - 394:13 readFile
+F 23 18 o0 - 394:13 readFile
+F - 0 b0 - 0:0 processTicksAndRejections
+F 33 9 b0 - 373:1 constructNT
+F 480 24 b0 - 383:1 streamConstruct
+F 33 20 b0 - 404:24 
+F 33 19 b0 - 376:3 onConstruct
+F 10 29 e0 - 372:14 emit
+F 10 29 b0 - 372:14 emit
+F 10 55 e0 - 672:19 onceWrapper
+F 10 55 b0 - 672:19 onceWrapper
+F 38 76 b0 - 1440:37 
+F 10 38 b0 - 742:24 removeListener
+F 38 107 b0 - 243:33 
+F 38 62 b0 - 175:43 onConstructed
+F 320 4 b0 - 38:21 check_0
+F - 0 b0 - 0:0 every
+F 320 10 e0 - 46:47 
+F 320 10 b0 - 46:47 
+M 496 ../../node_modules/typebox/build/guard/guard.mjs
+F 496 21 b0 - 135:1 IsMinLength
+M 497 ../../node_modules/typebox/build/guard/string.mjs
+F 497 2 o1 - 139:1 IsMinLength
+F 497 2 b0 - 139:1 IsMinLength
+F 320 26 b0 - 457:44 
+F 323 2 b0 - 21:1 deepFreeze
+F 323 5 b0 - 87:5 loaded
+F 324 6 b0 - 36:16 FileModelsStore
+M 498 ../ai/src/providers/all.ts
+F 498 8 b0 - 101:1 getBuiltinModelDataGeneratedAt
+F 498 1 b0 - 141:1 builtinProviders
+F 201 1 b0 - 83:1 amazonBedrockProvider
+F 160 4 b0 - 1183:1 createProvider
+F 160 66 b0 - 1305:19 
+F 160 68 b0 - 1323:19 
+M 499 ../ai/src/providers/ant-ling.ts
+F 499 0 b0 29035955 7:1 antLingProvider
+M 500 ../ai/src/providers/anthropic.ts
+F 500 0 b0 566001276 77:1 anthropicProvider
+M 501 ../ai/src/auth/helpers.ts
+F 501 1 b0 - 40:1 lazyOAuth
+M 502 ../ai/src/providers/azure.ts
+F 502 0 b0 34096766 45:1 azureProvider
+F 160 54 b0 - 1191:72 
+M 503 ../ai/src/providers/baseten.ts
+F 503 0 b0 29035955 8:1 basetenProvider
+F 160 56 b0 - 1193:76 
+M 504 ../ai/src/providers/cerebras.ts
+F 504 0 b0 29035955 7:1 cerebrasProvider
+M 505 ../ai/src/providers/cloudflare-ai-gateway.ts
+F 505 0 b0 29035955 12:1 cloudflareAIGatewayProvider
+M 506 ../ai/src/providers/cloudflare-workers-ai.ts
+F 506 0 b0 29035955 9:1 cloudflareWorkersAIProvider
+M 507 ../ai/src/providers/deepseek.ts
+F 507 0 b0 29035955 7:1 deepseekProvider
+M 508 ../ai/src/providers/fireworks.ts
+F 508 0 b0 29035955 8:1 fireworksProvider
+M 509 ../ai/src/providers/github-copilot.ts
+F 509 0 b0 498829726 43:1 githubCopilotProvider
+M 510 ../ai/src/providers/google.ts
+F 510 0 b0 29035955 7:1 googleProvider
+F 209 1 b0 - 93:1 googleVertexProvider
+M 511 ../ai/src/providers/groq.ts
+F 511 0 b0 29035955 7:1 groqProvider
+M 512 ../ai/src/providers/huggingface.ts
+F 512 0 b0 29035955 7:1 huggingfaceProvider
+M 513 ../ai/src/providers/kimi-coding.ts
+F 513 0 b0 29035955 8:1 kimiCodingProvider
+M 514 ../ai/src/providers/meta.ts
+F 514 0 b0 29035955 8:1 metaProvider
+M 515 ../ai/src/providers/minimax.ts
+F 515 0 b0 29035955 7:1 minimaxProvider
+M 516 ../ai/src/providers/minimax-cn.ts
+F 516 0 b0 29035955 7:1 minimaxCnProvider
+M 517 ../ai/src/providers/mistral.ts
+F 517 0 b0 29035955 7:1 mistralProvider
+M 518 ../ai/src/providers/moonshotai.ts
+F 518 0 b0 29035955 7:1 moonshotaiProvider
+M 519 ../ai/src/providers/moonshotai-cn.ts
+F 519 0 b0 29035955 7:1 moonshotaiCnProvider
+M 520 ../ai/src/providers/nvidia.ts
+F 520 0 b0 29035955 7:1 nvidiaProvider
+M 521 ../ai/src/providers/openai.ts
+F 521 0 b0 270509858 10:1 openaiProvider
+M 522 ../ai/src/providers/openai-codex.ts
+F 522 0 b0 29035955 8:1 openaiCodexProvider
+M 523 ../ai/src/providers/opencode.ts
+F 523 0 b0 29035955 14:1 opencodeProvider
+M 524 ../ai/src/providers/opencode-go.ts
+F 524 0 b0 29035955 14:1 opencodeGoProvider
+F 213 1 b0 - 64:1 openrouterProvider
+F 160 55 b0 - 1192:66 
+M 525 ../ai/src/providers/qwen-token-plan.ts
+F 525 0 b0 29035955 7:1 qwenTokenPlanProvider
+M 526 ../ai/src/providers/qwen-token-plan-cn.ts
+F 526 0 b0 29035955 7:1 qwenTokenPlanCnProvider
+M 527 ../ai/src/providers/qwen-token-plan-individual.ts
+F 527 0 b0 29035955 7:1 qwenTokenPlanIndividualProvider
+M 528 ../ai/src/providers/qwen-token-plan-individual-cn.ts
+F 528 0 b0 29035955 7:1 qwenTokenPlanIndividualCnProvider
+M 529 ../ai/src/providers/radius.ts
+F 529 0 b0 259443894 28:1 radiusProvider
+F 216 4 b0 - 106:1 normalizeRadiusGatewayUrl
+M 530 ../ai/src/providers/together.ts
+F 530 0 b0 29035955 7:1 togetherProvider
+M 531 ../ai/src/providers/typesafe.ts
+F 531 0 b0 29035955 7:1 typesafeProvider
+M 532 ../ai/src/providers/vercel-ai-gateway.ts
+F 532 0 b0 29035955 8:1 vercelAIGatewayProvider
+M 533 ../ai/src/providers/xai.ts
+F 533 0 b0 29035955 8:1 xaiProvider
+M 534 ../ai/src/providers/xiaomi.ts
+F 534 0 b0 29035955 7:1 xiaomiProvider
+M 535 ../ai/src/providers/xiaomi-token-plan-ams.ts
+F 535 0 b0 29035955 7:1 xiaomiTokenPlanAmsProvider
+M 536 ../ai/src/providers/xiaomi-token-plan-cn.ts
+F 536 0 b0 29035955 7:1 xiaomiTokenPlanCnProvider
+M 537 ../ai/src/providers/xiaomi-token-plan-sgp.ts
+F 537 0 b0 29035955 7:1 xiaomiTokenPlanSgpProvider
+M 538 ../ai/src/providers/zai.ts
+F 538 0 b0 29035955 7:1 zaiProvider
+M 539 ../ai/src/providers/zai-coding-cn.ts
+F 539 0 b0 29035955 7:1 zaiCodingCnProvider
+M 540 ../ai/src/providers/google-ai-ultra.ts
+F 540 0 b0 603728567 17:1 googleAiUltraProvider
+F 328 75 b0 - 148:15 
+F 326 2 b0 - 102:1 withRemoteCatalog
+F 326 1 b0 - 213:1 withPersonalizedCatalog
+F 328 5 b0 - 125:16 ModelRuntime
+F 328 73 b0 - 130:54 
+F 160 13 b0 - 440:13 ModelsImpl
+F 328 7 o1 - 182:5 configureRadiusProviders
+F 328 7 b0 - 182:5 configureRadiusProviders
+F 323 7 b0 - 95:5 getProviderIds
+F 323 6 b0 - 92:5 getProvider
+F 328 11 o1 - 237:5 rebuildProviders
+F 328 11 b0 - 237:5 rebuildProviders
+F 160 16 o1 - 457:2 clearProviders
+F 160 16 b0 - 457:2 clearProviders
+F 328 8 b0 - 197:5 providerIds
+F 328 9 b0 - 207:5 recomposeProvider
+F 328 10 b0 - 219:5 composeProvider
+F 160 14 b0 - 447:2 setProvider
+F 160 24 b0 - 528:2 supersedeProviderRefresh
+M 541 dist/core/provider-composer.js
+F 541 0 b0 628182474 362:1 composeModelProvider
+F 541 25 b0 - 369:26 getAllModels
+F 541 5 b0 - 6:1 getAllProviderModels
+F 541 14 b0 - 151:1 applyModelsJson
+F 541 10 b0 - 84:1 modelFromJson
+F 541 6 b0 - 9:1 mergeCompat
+F 541 15 b0 - 201:1 applyExtension
+F 541 60 b0 - 378:27 
+F 541 21 b0 - 257:1 composeApiKeyAuth
+F 541 19 b0 - 241:1 configuredHeaders
+F 541 22 b0 - 325:1 composeOAuthAuth
+F 365 14 b0 - 394:16 DefaultResourceLoader
+M 542 dist/core/event-bus.js
+F 542 0 b0 670925055 2:1 createEventBus
+F 365 67 b0 - 400:52 
+F 365 2 b0 - 111:1 isBuiltinExtension
+F 365 68 b0 - 401:83 
+F 363 40 b0 - 724:16 DefaultPackageManager
+F 363 41 b0 - 731:5 setProgressCallback
+F 351 2 b0 - 162:1 createExtensionRuntime
+F 365 27 b0 - 533:5 reload
+F 365 27 o0 - 533:5 reload
+F 276 43 b0 - 658:5 reload
+F 276 43 o0 - 658:5 reload
+F 276 23 b0 - 155:5 getRevision
+F - 0 o1 - 0:0 ResourcePathKeys
+F - 0 b0 - 0:0 ResourcePathKeys
+F 363 49 b0 - 871:5 resolve
+F 363 49 o0 - 871:5 resolve
+F 363 141 b0 - 2621:5 createAccumulator
+F 276 38 b0 - 618:5 getGlobalSettings
+F 276 40 b0 - 626:5 getProjectSettings
+F 276 135 o1 - 1270:5 getResolvedPackages
+F 276 135 b0 - 1270:5 getResolvedPackages
+F 276 137 b0 - 1304:5 resolvePackages
+M 543 dist/core/package-source.js
+F 543 1 b0 - 16:1 resolvePackageOverlay
+F 363 87 b0 - 1700:5 dedupePackages
+F 363 64 b0 - 1257:5 resolvePackageSources
+F 363 64 o0 - 1257:5 resolvePackageSources
+F 363 136 b0 - 2462:5 resolveLocalEntries
+F 363 137 b0 - 2476:5 addAutoDiscoveredResources
+F 363 9 b0 - 101:1 getHomeDir
+F 276 41 o1 - 629:5 isProjectTrusted
+F 276 41 b0 - 629:5 isProjectTrusted
+F 363 24 b0 - 360:1 collectAncestorAgentsSkillDirs
+F 363 23 b0 - 347:1 findGitRepoRoot
+F 363 220 b0 - 2522:63 
+F 363 1 b0 - 479:1 collectAutoExtensionEntries
+F 363 221 b0 - 2524:30 addResources
+F 363 21 b0 - 275:1 collectSkillEntries
+F 80 62 b0 - 1402:17 factory
+F 80 12 b0 - 1283:15 Ignore
+F 80 8 b0 - 1070:15 RuleManager
+F 80 13 b0 - 1295:3 _initCache
+F 363 13 b0 - 178:1 listWithIgnoreRules
+F 363 25 b0 - 379:1 collectAutoPromptEntries
+F 363 39 b0 - 700:1 applyAutoloadDisabledPatterns
+F 363 36 b0 - 620:1 isEnabledByOverrides
+F 363 140 b0 - 2614:5 addResource
+F 363 142 b0 - 2629:5 toResolvedPaths
+F 363 222 b0 - 2630:31 mapToResolved
+F 363 233 b0 - 2631:64 
+F - 0 b0 - 0:0 openIterator
+F - 0 b0 - 0:0 stepIterator
+F - 0 b0 - 0:0 closeIterator
+F 491 21 b0 - 498:1 insertValues
+F 363 234 e0 - 2636:27 
+F 363 234 b0 - 2636:27 
+F 363 7 b0 - 81:1 resourcePrecedenceRank
+F 491 22 b0 - 514:1 mergeRunsAndPutBack
+F 305 4 b0 - 38:5 prepare
+F 363 235 e0 - 2639:36 
+F 363 235 b0 - 2639:36 
+F 305 2 b0 - 19:5 keyOf
+F 303 3 b0 - 25:1 getResourcePathKey
+F 303 6 b0 - 21:1 isSyntheticPath
+F - 0 b0 - 0:0 flatMap
+M 544 /$bun/js/engine/ArrayPrototype.ts
+F 544 33 b0 - 1371:1 flatMapOfPristineArray
+F 365 61 b0 - 103:29 
+F 365 76 b0 - 575:37 getEnabledResources
+F 365 115 b0 - 581:37 
+F 365 116 b0 - 583:83 
+F 365 46 o3 - 1007:5 mergePaths
+F 365 46 b0 - 1007:5 mergePaths
+F 365 107 b0 - 1014:41 
+F 365 47 b0 - 1025:5 resolveResourcePath
+F 365 79 b0 - 606:151 
+F 365 5 b0 - 41:1 collectExtensionPackageWarnings
+F 365 58 b0 - 44:14 
+F 365 32 b0 - 739:5 loadFinalExtensionSet
+F 365 32 o0 - 739:5 loadFinalExtensionSet
+F 365 97 b0 - 749:54 
+F 365 30 b0 - 714:5 getExtensionPathKey
+F 365 29 b0 - 711:5 resolveExtensionLoadPath
+F 365 31 b0 - 718:5 loadExtensionPaths
+F 365 31 o0 - 718:5 loadExtensionPaths
+F 365 93 b0 - 720:64 
+F 351 7 b0 - 915:1 loadExtensionsCached
+F 351 7 o0 - 915:1 loadExtensionsCached
+F 351 24 b0 - 881:1 loadExtensionsInternal
+F 351 24 o0 - 881:1 loadExtensionsInternal
+F 351 11 b0 - 138:1 useExtensionCacheCwd
+F 365 92 b0 - 719:31 isBuiltinPath
+F 351 21 b0 - 766:1 initializeExtension
+F 351 21 o0 - 766:1 initializeExtension
+F 351 20 b0 - 749:1 createExtension
+F 303 5 b0 - 14:1 getSyntheticPathSource
+F 303 2 b0 - 38:1 createSyntheticSourceInfo
+F 351 13 b0 - 280:1 createExtensionAPI
+M 545 dist/extensions/llama/index.js
+F 545 0 b0 830970011 3:1 llamaExtension
+F 445 1 b0 - 190:1 createLlamaProvider
+F 351 79 b0 - 507:9 registerProvider
+F 351 45 b0 - 286:26 assertActive
+F 351 30 b0 - 168:26 assertActive
+F 351 50 b0 - 336:9 registerCommand
+F 351 88 b0 - 594:17 commit
+F 351 105 b0 - 515:32 
+F 351 37 b0 - 257:33 registerNativeProvider
+F 440 4 b0 - 23:12 
+F 439 2 b0 - 133:1 createCodemodeToolDefinition
+F 439 5 b0 - 48:1 describeScripts
+F 351 49 b0 - 325:9 registerTool
+F 351 31 b0 - 187:23 refreshTools
+F 351 48 b0 - 305:9 on
+F 456 2 b0 - 10:12 
+F 446 1 b0 - 52:1 createToolSearchToolDefinition
+F 455 20 b0 - 219:12 
+F 351 58 b0 - 394:9 registerToolRenderer
+F 458 2 b0 - 3:12 
+F 365 51 b0 - 1101:5 loadExtensionFactories
+F 365 51 o0 - 1101:5 loadExtensionFactories
+F 365 99 b0 - 762:18 
+F 365 100 b0 - 763:21 
+F 365 9 b0 - 119:1 omitReplacedExtensions
+F 365 65 b0 - 127:18 
+F 365 63 b0 - 120:19 names
+F 365 110 b0 - 122:47 
+F 365 66 b0 - 128:30 
+F 365 109 b0 - 121:44 
+F 365 113 e0 - 132:18 
+F 365 113 b0 - 132:18 
+F 365 8 b0 - 105:1 mergeExtensionWarnings
+F 365 33 b0 - 776:5 addExtensionConflictDiagnostics
+F 365 57 b0 - 1200:5 detectExtensionConflicts
+F 365 43 o1 - 925:5 applyExtensionSourceInfo
+F 365 43 b0 - 925:5 applyExtensionSourceInfo
+F 365 44 b0 - 938:5 findSourceInfoForPath
+F 365 45 b0 - 966:5 getDefaultSourceInfoForPath
+F 365 36 b0 - 817:5 updateSkillsFromPaths
+F 306 2 b0 - 387:1 loadSkills
+F 365 37 o3 - 841:5 deferPrompts
+F 365 37 o1 - 841:5 deferPrompts
+F 365 37 b0 - 841:5 deferPrompts
+F 365 42 b0 - 898:5 updateThemesFromPaths
+F 365 3 b0 - 303:1 loadProjectContextFiles
+F 365 12 b0 - 177:1 loadContextFileFromDir
+F 365 11 b0 - 169:1 evictContextDirEntry
+F 365 13 b0 - 280:1 findShadowedContextFile
+F 352 1 b0 - 10:1 findGitPaths
+F 365 54 o1 - 1170:5 discoverSystemPromptFile
+F 365 54 b0 - 1170:5 discoverSystemPromptFile
+F 365 10 b0 - 148:1 resolvePromptInput
+F 365 55 o1 - 1181:5 discoverAppendSystemPromptFile
+F 365 55 b0 - 1181:5 discoverAppendSystemPromptFile
+F 365 15 o1 - 450:5 getExtensions
+F 365 15 b0 - 450:5 getExtensions
+F 328 61 b0 - 810:5 registerWithoutRefresh
+F 495 3 b0 - 80:41 
+F 328 63 b0 - 824:5 registerNativeProvider
+F 328 60 b0 - 754:5 refresh
+F 328 60 o0 - 754:5 refresh
+F 328 2 b0 - 85:1 sameModelConfig
+F 328 12 o3 - 250:5 providersInCompositionOrder
+F 328 12 o1 - 250:5 providersInCompositionOrder
+F 328 12 b0 - 250:5 providersInCompositionOrder
+F 160 17 b0 - 464:2 getProviders
+F 160 18 b0 - 468:2 getProvider
+F 328 7 o3 - 182:5 configureRadiusProviders
+F 328 11 o3 - 237:5 rebuildProviders
+F 328 13 b0 - 261:5 updateModelSnapshot
+F 328 72 b0 - 25:36 
+F 326 22 b0 - 189:37 
+F 326 18 b0 - 106:31 dynamicChatModels
+F 200 7 b0 - 70:35 
+F 326 17 b0 - 258:37 
+F 529 11 b0 - 128:35 
+F 445 22 b0 - 248:20 getModels
+F 541 28 b0 - 412:20 getModels
+F 541 63 b0 - 412:48 
+F 328 4 b0 - 39:5 ofProviders
+F 160 28 b0 - 600:2 refresh
+F 160 28 o0 - 600:2 refresh
+M 546 ../ai/src/utils/abort.ts
+F 546 0 b0 979121791 9:1 operationSignal
+F 160 80 b0 - 607:4 
+F 160 81 b0 - 612:20 
+F 160 81 o0 - 612:20 
+F 160 111 b0 - 621:24 
+F 160 111 o0 - 621:24 
+F 160 32 b0 - 747:2 readCredential
+F 160 32 o0 - 747:2 readCredential
+F 327 5 b0 - 19:5 read
+F 327 5 o0 - 19:5 read
+F 317 29 b0 - 391:5 read
+F 317 29 o0 - 391:5 read
+F 317 28 b0 - 352:5 readLatestData
+F 317 28 o0 - 352:5 readLatestData
+F 17 5 b0 - 85:1 getFileRevisionThisTurn
+F 17 16 b0 - 92:24 
+F 160 27 b0 - 577:2 runProviderRefreshPhase
+F 160 27 o0 - 577:2 runProviderRefreshPhase
+F 324 11 b0 - 113:5 read
+F 324 11 o0 - 113:5 read
+F 324 10 b0 - 59:5 readLatest
+F 324 10 o0 - 59:5 readLatest
+F 324 16 b0 - 67:63 
+F 326 21 b0 - 120:24 refreshModels
+F 326 21 o0 - 120:24 refreshModels
+F 326 10 b0 - 79:1 remoteModels
+F 326 16 b0 - 221:24 refreshModels
+F 326 16 o0 - 221:24 refreshModels
+F 326 12 b0 - 198:1 migrateOpenRouterChatImageApi
+F 529 5 b0 - 73:18 refreshModels
+F 529 5 o0 - 73:18 refreshModels
+F 445 24 b0 - 250:24 refreshModels
+F 445 24 o0 - 250:24 refreshModels
+F 328 15 o1 - 304:5 queueAvailabilityRefresh
+F 328 15 b0 - 304:5 queueAvailabilityRefresh
+F 328 14 b0 - 270:5 runAvailabilityRefresh
+F 328 14 o0 - 270:5 runAvailabilityRefresh
+F 328 78 b0 - 275:39 
+F 328 78 o0 - 275:39 
+F 160 34 b0 - 792:2 checkAuth
+F 160 85 b0 - 794:18 
+F 160 85 o0 - 794:18 
+F 327 6 b0 - 24:5 list
+F 327 6 o0 - 24:5 list
+F 317 32 b0 - 435:5 list
+F 317 32 o0 - 435:5 list
+F 160 33 b0 - 755:2 checkProviderAuth
+F 160 33 o0 - 755:2 checkProviderAuth
+F 201 3 b0 - 55:11 resolve
+F 201 3 o0 - 55:11 resolve
+F 201 5 o0 - 89:4 env
+F 148 4 b0 - 25:3 env
+F 148 4 o0 - 25:3 env
+F 148 2 b0 - 14:1 getProcessEnv
+F 501 3 b0 - 18:12 resolve
+F 501 3 o0 - 18:12 resolve
+F 500 4 b0 - 30:12 resolve
+F 500 4 o0 - 30:12 resolve
+F 204 6 b0 - 87:12 resolve
+F 204 6 o0 - 87:12 resolve
+F 204 4 o0 - 1:1 resolveCloudflareEnv
+F 204 3 o0 - 1:1 resolveValue
+F 204 8 b0 - 62:12 resolve
+F 204 8 o0 - 62:12 resolve
+F 209 3 b0 - 65:11 resolve
+F 209 3 o0 - 65:11 resolve
+F 209 5 o0 - 99:4 env
+F 445 20 b0 - 229:24 check
+F 445 20 o0 - 229:24 check
+F 445 4 o0 - 15:1 resolveServerUrl
+F 541 53 b0 - 273:16 check
+F 541 53 o0 - 273:16 check
+F 316 3 b0 - 110:1 isCommandConfigValue
+F 316 10 b0 - 65:1 parseConfigValueReference
+F 316 9 o1 - 21:1 parseConfigValueTemplate
+F 316 9 b0 - 21:1 parseConfigValueTemplate
+F 316 8 b0 - 11:1 appendLiteral
+F 316 2 b0 - 103:1 getConfigValueEnvVarNames
+F 316 12 b0 - 74:1 getTemplateEnvVarNames
+F 445 3 b0 - 15:1 configuredServerUrl
+F 445 2 b0 - 10:1 credentialServerUrl
+F 148 5 b0 - 30:3 fileExists
+F 148 5 o0 - 30:3 fileExists
+F 5 10 b0 - 152:14 homedir
+F 23 64 e0 - 472:19 wrapped
+F 23 64 b0 - 472:19 wrapped
+F 23 64 o0 - 472:19 wrapped
+F 328 79 b0 - 283:60 
+F 328 80 b0 - 292:21 
+F 328 81 b0 - 293:18 
+F 328 3 o1 - 24:16 ChatModelsSnapshot
+F 328 3 b0 - 24:16 ChatModelsSnapshot
+F 328 30 b0 - 463:5 getError
+F 323 8 o1 - 98:5 getError
+F 323 8 b0 - 98:5 getError
+F 495 2 b0 - 9:1 applyExtensionFlagValues
+F - 0 b0 - 0:0 wayToStepIterator
+F - 0 b0 - 0:0 stepIteratorInWay
+F 276 180 o1 - 1559:5 getEnabledModels
+F 276 180 b0 - 1559:5 getEnabledModels
+F 314 121 o1 - 2250:5 peekSessionProjection
+F 314 121 b0 - 2250:5 peekSessionProjection
+F 314 115 b0 - 2157:5 _projection
+F 314 113 b0 - 2123:5 _leafPath
+F 314 27 b0 - 354:1 projectSessionPathWithBoundaries
+F 314 12 b0 - 27:1 buildTranscriptMeta
+F 470 15 b0 - 263:1 buildSessionOptions
+F 423 3 b0 - 342:1 resolveCliModel
+F 328 21 b0 - 393:5 getModelChoices
+F 200 5 b0 - 52:3 entries
+F 101 5 b0 - 109:14 chatNames
+F 100 1 b0 - 10:2 
+F 102 1 b0 - 10:2 
+F 103 1 b0 - 10:2 
+F 104 1 b0 - 10:2 
+F 105 1 b0 - 10:2 
+F 106 1 b0 - 10:2 
+F 107 1 b0 - 10:2 
+F 108 1 b0 - 10:2 
+F 109 1 b0 - 10:2 
+F 110 1 b0 - 10:2 
+F 111 1 b0 - 10:2 
+F 112 1 b0 - 10:2 
+F 114 1 b0 - 10:2 
+F 115 1 b0 - 10:2 
+F 116 1 b0 - 10:2 
+F 117 1 b0 - 10:2 
+F 118 1 b0 - 10:2 
+F 119 1 b0 - 10:2 
+F 120 1 b0 - 10:2 
+F 121 1 b0 - 10:2 
+F 122 1 b0 - 10:2 
+F 123 1 b0 - 10:2 
+F 124 1 b0 - 10:2 
+F 125 1 b0 - 10:2 
+F 126 1 b0 - 10:2 
+F 127 1 b0 - 10:2 
+F 128 1 b0 - 10:2 
+F 129 1 b0 - 10:2 
+F 130 1 b0 - 10:2 
+F 131 1 b0 - 10:2 
+F 132 1 b0 - 10:2 
+F 133 1 b0 - 10:2 
+F 134 1 b0 - 10:2 
+F 135 1 b0 - 10:2 
+F 136 1 b0 - 10:2 
+F 137 1 b0 - 10:2 
+F 138 1 b0 - 10:2 
+F 139 1 b0 - 10:2 
+F 140 1 b0 - 10:2 
+F 141 1 b0 - 10:2 
+F 142 1 b0 - 10:2 
+F 143 1 b0 - 10:2 
+F 144 1 b0 - 10:2 
+F 113 1 b0 - 10:2 
+F 423 4 b0 - 87:1 resolveModelReference
+F 423 9 b0 - 120:1 resolveText
+F 423 10 b0 - 162:1 selectReference
+F 423 32 b0 - 164:29 
+F 423 8 b0 - 60:1 splitProviderPrefix
+F - 0 b0 - 0:0 find
+F 423 33 b0 - 173:23 
+F 423 37 b0 - 183:32 
+F 328 88 b0 - 414:20 model
+F 495 0 b0 456978765 146:1 createAgentSessionFromServices
+F 495 0 o0 456978765 146:1 createAgentSessionFromServices
+F 424 1 b0 - 82:1 createAgentSession
+F 424 1 o0 - 82:1 createAgentSession
+F 314 103 o1 - 2032:5 getLeafId
+F 314 103 b0 - 2032:5 getLeafId
+F 276 79 b0 - 928:5 getModelThinkingLevel
+F 276 77 o1 - 920:5 getDefaultThinkingLevel
+F 276 77 b0 - 920:5 getDefaultThinkingLevel
+F 160 2 b0 - 1422:1 clampThinkingLevel
+F 160 5 b0 - 1411:1 getSupportedThinkingLevels
+F 424 6 b0 - 167:99 
+F 276 2 b0 - 50:1 defaultToolNamesFor
+F 276 202 b0 - 51:54 
+F 276 181 b0 - 1564:5 getDefaultTools
+F 424 7 b0 - 182:83 
+F 422 7 b0 - 28:16 CacheWarmer
+F 314 85 o1 - 1727:5 getSessionId
+F 314 85 b0 - 1727:5 getSessionId
+F 276 70 b0 - 889:5 getSteeringMode
+F 276 72 b0 - 897:5 getFollowUpMode
+F 276 83 b0 - 952:5 getTransport
+F 276 154 o1 - 1410:5 getThinkingBudgets
+F 276 154 b0 - 1410:5 getThinkingBudgets
+F 276 109 b0 - 1130:5 getProviderRetrySettings
+F 368 10 b0 - 244:13 Agent
+F 368 2 b0 - 84:1 createMutableAgentState
+F 159 2 b0 - 10:1 createInitialSystemMessage
+F 421 1 b0 - 77:1 markRuntimeStreamFunction
+F 314 95 b0 - 1886:5 appendModelChange
+F 314 15 o1 - 56:1 generateId
+F 314 15 o0 - 56:1 generateId
+F 314 92 b0 - 1809:5 _appendEntry
+F 314 88 b0 - 1742:5 _persist
+F 314 94 b0 - 1874:5 appendThinkingLevelChange
+F 421 11 b0 - 335:16 AgentSession
+F 368 12 b0 - 312:2 subscribe
+F 368 11 b0 - 282:2 syncFastListeners
+F 421 20 b0 - 508:5 _installAgentToolHooks
+F 421 33 b0 - 838:5 _installAgentNextTurnRefresh
+F 421 169 b0 - 3697:5 _buildRuntime
+F 276 176 b0 - 1537:5 getImageAutoResize
+F 276 122 o1 - 1194:5 getShellCommandPrefix
+F 276 122 b0 - 1194:5 getShellCommandPrefix
+F 276 116 b0 - 1167:5 getShellPath
+F 421 10 b0 - 199:1 getCachedBuiltinToolDefinitions
+M 547 dist/core/tools/index.js
+F 547 0 b0 859322057 89:1 createAllToolDefinitions
+F 418 2 b0 - 484:1 createReadToolDefinition
+F - 0 b0 - 0:0 LargeFileReader
+F 390 5 b0 - 391:1 createShellToolDefinition
+F 387 1 b0 - 131:1 createShellRenderers
+F 416 3 b0 - 37:1 createPowerShellToolDefinition
+F 403 2 b0 - 85:1 createEditToolDefinition
+F 420 2 b0 - 16:1 createWriteToolDefinition
+F 413 2 b0 - 373:1 createGrepToolDefinition
+F 410 2 b0 - 78:1 createFindToolDefinition
+F 415 2 b0 - 80:1 createLsToolDefinition
+F 421 315 e0 - 3707:85 
+F 421 315 b0 - 3707:85 
+F 309 9 o1 - 254:16 ExtensionRunner
+F 309 9 b0 - 254:16 ExtensionRunner
+F 421 165 b0 - 3443:5 _bindExtensionCore
+F 309 10 o1 - 267:5 bindCore
+F 309 10 b0 - 267:5 bindCore
+F 344 18 o1 - 161:5 setChangeListener
+F 344 18 b0 - 161:5 setChangeListener
+F 421 163 b0 - 3424:5 _applyExtensionBindings
+F 309 12 b0 - 415:5 setUIContext
+F 309 11 o1 - 398:5 bindCommandContext
+F 309 11 b0 - 398:5 bindCommandContext
+F 421 166 b0 - 3575:5 _refreshToolRegistry
+F 368 13 o1 - 326:2 state
+F 368 13 b0 - 326:2 state
+F 309 36 b0 - 778:5 getAllRegisteredTools
+F 421 79 b0 - 1657:5 _isAllowedTool
+F 421 95 b0 - 1818:5 _normalizePromptGuidelines
+M 548 dist/core/extensions/wrapper.js
+F 548 3 b0 - 20:32 
+M 549 dist/core/tools/tool-definition-wrapper.js
+F 549 1 b0 - 2:1 wrapToolDefinition
+F 421 312 b0 - 3638:62 
+F 421 313 b0 - 3657:133 
+F 421 81 b0 - 1675:5 _getToolExposure
+F 421 78 o1 - 1647:5 _setActiveTools
+F 421 78 b0 - 1647:5 _setActiveTools
+F 421 83 b0 - 1700:5 _applyToolLoadout
+F 159 7 b0 - 78:1 getCurrentTools
+F 159 11 b0 - 72:1 getTranscriptMeta
+F 421 239 b0 - 1706:68 
+F 421 240 b0 - 1707:39 
+F 421 80 b0 - 1670:5 _isActivatable
+F 421 241 b0 - 1711:37 
+F 368 47 b0 - 99:3 tools
+F 421 96 o1 - 1831:5 _rebuildSystemPrompt
+F 421 96 b0 - 1831:5 _rebuildSystemPrompt
+F 421 247 b0 - 1832:49 
+F 365 21 o1 - 487:5 getSystemPrompt
+F 365 21 b0 - 487:5 getSystemPrompt
+F 365 23 o1 - 493:5 getAppendSystemPrompt
+F 365 23 b0 - 493:5 getAppendSystemPrompt
+F 365 16 o1 - 453:5 getSkills
+F 365 16 b0 - 453:5 getSkills
+F 365 20 o1 - 484:5 getAgentsFiles
+F 365 20 b0 - 484:5 getAgentsFiles
+F - 0 b0 - 0:0 fromEntries
+F 307 4 b0 - 10:1 normalizeBuildSystemPromptOptions
+F 307 17 e0 - 17:91 
+F 307 17 b0 - 17:91 
+F 421 100 b0 - 1936:5 _restoreToolsFromTranscript
+F 314 110 b0 - 2098:5 getBranchSystemMessages
+F 380 2 b0 - 28:1 registerLiveSession
+F 380 4 b0 - 10:1 registry
+F 380 5 b0 - 19:1 sessionRefs
+F 424 2 b0 - 28:1 enableCliStreamOptimization
+F 421 196 o1 - 4310:5 extensionRunner
+F 421 196 b0 - 4310:5 extensionRunner
+F 309 29 b0 - 661:5 getExtensionPaths
+F 309 175 b0 - 662:36 
+F 424 19 b0 - 30:58 
+F 421 63 o1 - 1501:5 model
+F 421 63 b0 - 1501:5 model
+F 425 3 b0 - 45:16 AgentSessionRuntime
+F 425 4 o1 - 52:5 services
+F 425 4 b0 - 52:5 services
+F 425 5 o1 - 55:5 session
+F 425 5 b0 - 55:5 session
+F 425 8 o1 - 64:5 modelFallbackMessage
+F 425 8 b0 - 64:5 modelFallbackMessage
+F 276 155 b0 - 1413:5 getTerminalCapabilityOverrides
+F 234 30 b0 - 267:1 setCapabilityOverrides
+F 276 39 o1 - 622:5 getGlobalHttpProxy
+F 276 39 b0 - 622:5 getGlobalHttpProxy
+F 276 105 b0 - 1109:5 getHttpIdleTimeoutMs
+F 276 10 b0 - 119:1 parseTimeoutSetting
+F 425 9 b0 - 75:5 takeUnreportedDiagnostics
+F 494 1 b0 - 11:1 deduplicateDiagnostics
+F 425 7 o1 - 61:5 diagnostics
+F 425 7 b0 - 61:5 diagnostics
+F 469 2 b0 - 10:1 getStdinFirstDataTimeoutMs
+F 469 3 b0 - 27:1 readPipedStdin
+F - 0 e0 - 0:0 Promise
+F - 0 b0 - 0:0 Promise
+F 469 4 b0 - 30:24 
+F 38 69 b0 - 689:34 
+F 30 13 b0 - 1262:1 isReadableState
+F - 80 b0 - 0:0 
+F - 0 b0 - 0:0 own
+F 38 78 b0 - 1520:53 
+F 38 32 b0 - 1549:1 resume
+F 4 10 b0 - 145:1 queueTick2
+F 4 4 b0 - 86:1 enqueueTick
+F 38 33 b0 - 1556:1 resume_
+F - 81 b0 - 0:0 
+F 38 70 b0 - 777:50 
+F 38 23 b0 - 826:1 read
+F - 0 b0 - 0:0 triggerRead
+F - 0 b0 - 0:0 internalRead
+F - 0 o0 - 0:0 internalRead
+F 38 71 b0 - 794:5 read
+F 38 34 b0 - 1568:1 finishResume
+F 38 16 b0 - 604:1 emitsToListeners
+F - 82 b0 - 0:0 
+F 38 68 b0 - 682:31 
+F 33 14 b0 - 262:1 undestroy
+F 30 34 b0 - 530:5 set
+F 30 48 b0 - 608:5 set
+F 30 50 b0 - 619:5 set
+F 30 46 b0 - 597:5 set
+F 30 56 b0 - 657:5 set
+F 30 40 b0 - 566:5 set
+F 30 28 b0 - 499:5 set
+F 30 30 b0 - 509:5 set
+F 38 35 b0 - 1611:1 flow
+F - 0 b0 - 0:0 disown
+F 38 66 b0 - 368:50 
+F 38 9 b0 - 450:1 readableAddChunkPushByteMode
+F 38 24 b0 - 1041:1 onEofChunk
+F 38 26 b0 - 1083:1 emitReadable_
+F 38 48 b0 - 2159:1 endReadable
+F 38 49 b0 - 2169:1 endReadableNT
+F - 84 b0 - 0:0 
+F 469 6 b0 - 37:23 onEnd
+F - 119 b0 - 0:0 
+F 38 101 b0 - 2181:19 endReadableNT
+F - 89 b0 - 0:0 
+F 33 17 b0 - 88:17 destroy
+F 33 2 b0 - 128:1 _destroy
+F - 76 b0 - 0:0 
+F 33 18 b0 - 131:3 onDestroy
+F 33 1 o1 - 71:1 checkError
+F 33 1 b0 - 71:1 checkError
+F 33 6 b0 - 212:1 emitCloseNT
+F 33 5 b0 - 192:1 emitsToListeners
+F - 85 b0 - 0:0 
+F 470 6 o0 - 79:1 prepareInitialMessage
+M 550 dist/cli/initial-message.js
+F 550 0 b0 - 5:1 buildInitialMessage
+F 276 75 b0 - 911:5 getTheme
+F 297 15 b0 - 572:1 initThemeOnFirstUse
+M 551 dist/modes/diagnostics-stderr.js
+F 551 0 b0 - 4:1 writeDiagnosticsToStderr
+F 346 1 b0 - 34:1 printTimings
+F 467 1 o0 - 24:1 runPrintMode
+F 467 3 b0 - 50:36 registerSignalHandlers
+M 552 dist/modes/uncaught-errors.js
+F 552 0 b0 254614519 28:1 exitOnUncaughtErrors
+F 425 11 o1 - 92:5 setRebindSession
+F 425 11 b0 - 92:5 setRebindSession
+F 467 5 o0 - 73:34 rebindSession
+F 421 55 b0 - 1389:5 subscribe
+F 421 159 b0 - 3357:5 bindExtensions
+F 421 159 o0 - 3357:5 bindExtensions
+F 421 163 o1 - 3424:5 _applyExtensionBindings
+F 309 45 b0 - 881:5 onError
+F 309 68 b0 - 1264:5 emit
+F 309 68 o0 - 1264:5 emit
+F 309 33 b0 - 705:5 handlersOf
+F 309 32 b0 - 688:5 getCachedHandlers
+F 309 4 b0 - 100:1 snapshotEventHandlers
+F 309 63 b0 - 1121:5 createContext
+F 309 61 o1 - 1027:5 getSharedContextDescriptors
+F 309 61 b0 - 1027:5 getSharedContextDescriptors
+F 309 62 b0 - 1037:5 getSharedContext
+F 351 100 b0 - 307:39 registeredHandler
+F 455 74 b0 - 1066:32 
+F 455 19 b0 - 1335:1 defaultLoadConfig
+F 309 190 b0 - 1054:13 cwd
+F 309 197 b0 - 1082:31 isProjectTrusted
+F 421 296 b0 - 3522:31 isProjectTrusted
+F 447 2 b0 - 104:1 loadMcpConfig
+F 447 6 b0 - 43:1 readConfigFile
+F 309 192 b0 - 1062:13 modelRegistry
+F 455 35 b0 - 277:35 registeredServers
+F 351 83 b0 - 544:9 getMcpServers
+F 344 17 b0 - 157:5 list
+F 455 31 b0 - 264:28 emitChange
+F 455 44 b0 - 431:39 ensureDiscoveryActive
+F 455 53 b0 - 614:32 reportProblems
+F 309 47 o1 - 897:5 reportUnhandledMcpServers
+F 309 47 b0 - 897:5 reportUnhandledMcpServers
+F 421 160 b0 - 3385:5 extendResourcesFromExtensions
+F 421 160 o0 - 3385:5 extendResourcesFromExtensions
+F 309 48 b0 - 911:5 hasHandlers
+F 421 60 o1 - 1488:5 state
+F 421 60 b0 - 1488:5 state
+F - 0 b0 - 0:0 at
+F 421 107 b0 - 2187:5 prompt
+F 421 107 o0 - 2187:5 prompt
+F 421 108 b0 - 2252:5 _preparePrompt
+F 421 108 o0 - 2252:5 _preparePrompt
+F 421 66 o1 - 1517:5 isStreaming
+F 421 66 b0 - 1517:5 isStreaming
+F 421 105 b0 - 2145:5 _runInputHandlers
+F 421 105 o0 - 2145:5 _runInputHandlers
+F 421 112 b0 - 2334:5 _expandSkillCommand
+F 421 109 b0 - 2273:5 _validateModelAndAuth
+F 421 109 o0 - 2273:5 _validateModelAndAuth
+F 328 38 b0 - 510:5 hasConfiguredAuth
+F 421 101 b0 - 1970:5 _startRun
+F 421 101 o0 - 1970:5 _startRun
+F 421 102 b0 - 2030:5 _prepareRun
+F 421 102 o0 - 2030:5 _prepareRun
+F 421 52 b0 - 1259:5 _findLastAssistantMessage
+F 421 70 o1 - 1541:5 _currentBaseSystemPromptOptions
+F 421 70 b0 - 1541:5 _currentBaseSystemPromptOptions
+F 421 69 b0 - 1532:5 _promptModel
+F 309 81 b0 - 1751:5 emitBeforeAgentStart
+F 309 81 o0 - 1751:5 emitBeforeAgentStart
+F 440 12 b0 - 47:37 
+F 351 69 b0 - 460:9 getActiveTools
+F 421 285 b0 - 3504:29 getActiveTools
+F 421 231 b0 - 1554:43 
+F 455 76 b0 - 1134:37 
+F 421 257 b0 - 2046:59 
+F 421 72 b0 - 1553:5 getActiveToolNames
+F 421 106 b0 - 2158:5 _normalizePromptImages
+F 421 106 o0 - 2158:5 _normalizePromptImages
+F 421 97 b0 - 1868:5 _preparePromptAndToolLoadout
+F 421 236 b0 - 1702:55 
+F 159 6 b0 - 99:1 getCurrentSystemSections
+F 307 2 b0 - 148:1 buildSystemPromptSections
+F 307 8 b0 - 76:1 sectionsFastKey
+F 307 13 b0 - 191:1 buildSystemPromptSectionsUncached
+F 307 23 b0 - 198:48 
+F 307 24 b0 - 207:51 
+F 307 25 b0 - 208:66 
+F 307 6 b0 - 33:1 buildRules
+F 307 21 b0 - 36:21 addRule
+F 307 22 b0 - 67:22 
+F 19 23 b0 - 385:1 getReadmePath
+F 19 15 b0 - 393:1 getExamplesPath
+F 307 26 e0 - 227:44 
+F 307 26 b0 - 227:44 
+F 307 7 b0 - 69:1 renderModel
+F 307 3 b0 - 276:1 diffSystemPromptSections
+F 421 184 o1 - 3965:5 _flushPendingBashMessages
+F 421 184 b0 - 3965:5 _flushPendingBashMessages
+F 421 122 o1 - 2519:5 _flushPendingCustomMessages
+F 421 122 b0 - 2519:5 _flushPendingCustomMessages
+F 421 260 b0 - 2246:103 
+F 421 16 o1 - 454:5 _recordSelection
+F 421 16 b0 - 454:5 _recordSelection
+F 314 111 b0 - 2111:5 getRecordedSelection
+F 313 8 o1 - 35:5 read
+F 313 8 b0 - 35:5 read
+F 421 17 b0 - 466:5 _recordModelSelection
+F 421 18 b0 - 484:5 _recordThinkingLevel
+F 421 139 b0 - 2773:5 getAvailableThinkingLevels
+F 368 29 b0 - 423:2 prompt
+F 368 29 o0 - 423:2 prompt
+F 368 31 b0 - 463:2 normalizePromptInput
+F 368 32 b0 - 482:2 runPromptMessages
+F 368 32 o0 - 482:2 runPromptMessages
+F 368 36 b0 - 559:2 runWithLifecycle
+F 368 36 o0 - 559:2 runWithLifecycle
+F 368 58 b0 - 566:37 
+F 368 52 b0 - 486:31 
+F 368 52 o0 - 486:31 
+F 368 34 b0 - 510:2 createContextSnapshot
+F 368 48 b0 - 102:3 messages
+F 368 46 b0 - 96:3 tools
+F 368 35 b0 - 517:2 createLoopConfig
+F 367 3 o0 - 116:1 runAgentLoop
+F 367 8 b0 - 377:1 declareToolChanges
+F 367 51 b0 - 387:25 
+F 367 14 b0 - 632:1 withToolChanges
+F 367 10 o1 - 434:1 getDeclaredTools
+F 367 10 b0 - 434:1 getDeclaredTools
+F 367 9 o1 - 417:1 applySystemToolDelta
+F 367 9 b0 - 417:1 applySystemToolDelta
+F 367 13 b0 - 555:1 getToolChanges
+F 159 18 b0 - 270:1 toToolDeclaration
+F 367 52 b0 - 397:23 
+F 368 59 b0 - 491:5 
+F 368 39 b0 - 620:2 processEvents
+F 368 40 b0 - 628:2 processEventsSync
+F 421 198 b0 - 1050:25 _handleAgentEvent
+F 421 47 b0 - 1128:5 _dispatchAgentEvent
+F 421 54 b0 - 1287:5 _emitExtensionEvent
+F 309 69 b0 - 1302:5 dispatch
+F 421 48 b0 - 1136:5 _finishAgentEvent
+F 421 41 b0 - 987:5 _emit
+F 467 11 b0 - 83:41 
+F 368 3 b0 - 763:1 isPromiseLike
+F 455 78 b0 - 1201:29 
+F 314 93 b0 - 1862:5 appendMessage
+F 155 1 b0 - 6:1 contentText
+F 155 6 b0 - 9:11 
+F 155 7 b0 - 10:8 
+F 367 7 o0 - 167:1 runLoop
+F 368 55 b0 - 548:25 getSteeringMessages
+F 368 55 o0 - 548:25 getSteeringMessages
+F 368 8 o1 - 173:2 drain
+F 368 8 b0 - 173:2 drain
+F 368 7 b0 - 167:2 peek
+F 367 11 b0 - 491:1 plainJsonEqual
+F 367 57 b0 - 608:45 
+F 367 58 b0 - 609:45 
+F 367 59 b0 - 612:12 
+F 367 12 b0 - 533:1 declarationKey
+F 367 60 b0 - 620:12 
+F 421 212 b0 - 701:37 
+F 421 212 o0 - 701:37 
+F 421 333 b0 - 705:36 buildCanonical
+F 314 119 b0 - 2232:5 buildSessionMessages
+F 314 10 b0 - 258:1 sessionEntryToContextMessages
+F 367 18 o1 - 876:1 buildToolMap
+F 367 18 b0 - 876:1 buildToolMap
+F 367 15 o0 - 632:1 streamAssistantResponse
+F 421 250 b0 - 1915:39 
+F 421 250 o0 - 1915:39 
+F 421 249 b0 - 1894:39 
+F 421 249 o0 - 1894:39 
+F 424 18 b0 - 366:27 transformContext
+F 424 8 b0 - 184:41 convertToLlmWithBlockImages
+F 312 2 b0 - 85:1 convertToLlm
+F 276 178 b0 - 1548:5 getBlockImages
+F 159 14 b0 - 30:1 normalizeContext
+F 158 6 b0 - 49:1 mergeClientIdentity
+F 424 17 b0 - 297:19 streamFn
+F 424 11 b0 - 215:33 buildRequestOptions
+F 276 110 b0 - 1137:5 getWebSocketConnectTimeoutMs
+F 422 9 b0 - 56:5 start
+F 424 9 b0 - 214:71 
+F 276 107 b0 - 1121:5 getCacheWarmingMode
+F 161 5 b0 - 69:1 isCacheWarmingReplayable
+F 161 4 b0 - 55:1 getPromptCacheTtlMs
+F 98 1 b0 - 50:1 getProviderEnvValue
+F 98 2 b0 - 15:1 getBunSandboxEnvValue
+F 422 14 b0 - 129:5 stop
+F 235 1 b0 - 45:1 isTtiTraceEnabled
+F 328 51 b0 - 661:5 streamSimple
+F 85 1 b0 - 78:1 lazyStream
+F 83 14 b0 - 224:13 AssistantMessageEventStream
+F 83 6 b0 - 38:13 EventStream
+F 83 25 b0 - 41:41 
+F 328 98 b0 - 682:34 
+F 328 98 o0 - 682:34 
+M 553 ../ai/src/utils/model-operations.ts
+F 553 0 b0 855283216 27:1 assertChatModel
+F 328 48 b0 - 615:5 prepareRequest
+F 328 48 o0 - 615:5 prepareRequest
+F 328 39 b0 - 513:5 getAuth
+F 328 39 o0 - 513:5 getAuth
+F 160 39 b0 - 859:2 getAuth
+F 160 39 o0 - 859:2 getAuth
+F 151 2 b0 - 33:1 resolveProviderAuth
+F 151 3 b0 - 46:1 resolveProviderAuthWithSignal
+F 151 3 o0 - 46:1 resolveProviderAuthWithSignal
+F 151 7 o0 - 193:1 readCredential
+F 546 1 b0 - 17:1 raceWithAbortSignal
+F 546 4 b0 - 23:24 
+F 83 13 b0 - 136:2 consume
+F 83 13 o0 - 136:2 consume
+F 83 28 b0 - 185:29 
+F 151 6 b0 - 193:1 resolveApiKey
+F 151 6 o0 - 193:1 resolveApiKey
+F 541 54 b0 - 297:18 resolve
+F 541 54 o0 - 297:18 resolve
+F 541 20 o0 - 241:1 configContextEnv
+F 316 6 b0 - 212:1 resolveConfigValueOrThrow
+F 316 18 b0 - 205:1 resolveConfigValueUncached
+F 316 13 b0 - 83:1 resolveTemplate
+F 316 7 b0 - 247:1 resolveHeadersOrThrow
+F 541 17 b0 - 229:1 withConfiguredAuth
+F 546 7 b0 - 35:4 
+F 546 5 b0 - 25:19 cleanup
+F 541 3 b0 - 483:1 resolveConfiguredModelHeaders
+F 541 23 b0 - 341:1 rawModelHeaders
+F 541 56 b0 - 345:32 
+F 328 1 b0 - 67:1 mergeHeaders
+F 424 21 b0 - 228:13 transformHeaders
+F 424 23 b0 - 330:26 get
+F 424 24 b0 - 342:26 get
+F 309 30 b0 - 668:5 messagesImmutable
+F 158 5 b0 - 130:1 getOpenCodeSessionHeaders
+F 158 12 b0 - 100:1 isOpenCode
+F 158 9 b0 - 84:1 matchesHost
+F 541 33 b0 - 447:23 streamSimple
+F 541 27 b0 - 390:24 streamWith
+F 541 62 b0 - 390:79 
+F 541 62 o0 - 390:79 
+F 217 3 b0 - 144:1 getApiProvider
+F 217 24 b0 - 122:9 
+F 85 7 b0 - 149:17 streamSimple
+F 85 17 b0 - 154:7 
+F 85 17 o0 - 154:7 
+F 85 5 b0 - 121:19 loadOnce
+F 95 2 b0 - 4:68 
+F 85 11 b0 - 94:9 
+F 85 4 b0 - 42:1 forwardStream
+F 85 4 o0 - 42:1 forwardStream
+F 83 11 o1 - 121:2 forwardTo
+F 83 11 b0 - 121:2 forwardTo
+F 83 10 o1 - 112:2 result
+F 83 10 b0 - 112:2 result
+M 554 ../../node_modules/openai/internal/auth/x509-transport-state.js
+F 554 1 e0 - 1:1 
+F 554 1 b0 - 1:1 
+F 554 0 b0 811449565 1:1 
+M 555 ../ai/src/api/openai-completions.ts
+F 555 2 b0 - 1:1 
+M 556 ../../node_modules/openai/internal/utils/uuid.mjs
+F 556 0 b0 884771626 1:1 
+M 557 ../../node_modules/openai/internal/errors.mjs
+F 557 0 b0 623463107 1:1 
+M 558 ../../node_modules/openai/core/error.mjs
+F 558 0 b0 976579819 1:1 
+M 559 ../../node_modules/openai/internal/utils/values.mjs
+F 559 0 b0 921090321 1:1 
+M 560 ../../node_modules/openai/internal/utils/sleep.mjs
+F 560 0 b0 495439139 1:1 
+M 561 ../../node_modules/openai/internal/utils/abort.mjs
+F 561 0 b0 158590971 1:1 
+M 562 ../../node_modules/openai/internal/utils/bytes.mjs
+F 562 0 b0 32824723 1:1 
+M 563 ../../node_modules/openai/internal/decoders/line.mjs
+F 563 0 b0 526483942 1:1 
+M 564 ../../node_modules/openai/internal/utils/log.mjs
+F 564 0 b0 947473477 1:1 
+M 565 ../../node_modules/openai/core/streaming.mjs
+F 565 0 b0 754117888 1:1 
+M 566 ../../node_modules/openai/version.mjs
+F 566 0 b0 - 1:1 
+M 567 ../../node_modules/openai/internal/detect-platform.mjs
+F 567 0 b0 967606245 1:1 
+M 568 ../../node_modules/openai/internal/request-options.mjs
+F 568 0 b0 932625840 1:1 
+M 569 ../../node_modules/openai/internal/qs/formats.mjs
+F 569 0 b0 769157813 1:1 
+M 570 ../../node_modules/openai/internal/qs/utils.mjs
+F 570 0 b0 105550090 1:1 
+F 570 22 b0 - 283:36 
+M 571 ../../node_modules/openai/internal/qs/stringify.mjs
+F 571 0 b0 92188118 1:1 
+M 572 ../../node_modules/openai/internal/data-residency.mjs
+F 572 0 b0 677679760 1:1 
+M 573 ../../node_modules/openai/core/api-promise.mjs
+F 573 0 b0 783328485 1:1 
+M 574 ../../node_modules/openai/core/pagination.mjs
+F 574 0 b0 464997622 1:1 
+M 575 ../../node_modules/openai/auth/workload-identity-auth.mjs
+F 575 0 b0 863756240 1:1 
+M 576 ../../node_modules/openai/internal/auth/x509-api-origin.mjs
+F 576 0 b0 791539279 1:1 
+M 577 ../../node_modules/openai/internal/headers.mjs
+F 577 0 b0 498339095 1:1 
+M 578 ../../node_modules/openai/internal/auth/x509-transport-state-browser.mjs
+F 578 0 b0 - 1:1 
+M 579 ../../node_modules/openai/internal/auth/x509-transport-state.mjs
+F 579 0 b0 - 1:1 
+M 580 ../../node_modules/openai/internal/auth/x509-transport-registry.mjs
+F 580 0 b0 170535818 1:1 
+M 581 ../../node_modules/openai/internal/auth/x509-workload-identity-auth.mjs
+F 581 0 b0 547825160 1:1 
+M 582 ../../node_modules/openai/internal/uploads.mjs
+F 582 0 b0 647442776 1:1 
+M 583 ../../node_modules/openai/internal/to-file.mjs
+F 583 0 b0 400113461 1:1 
+M 584 ../../node_modules/openai/core/resource.mjs
+F 584 0 b0 375526235 1:1 
+M 585 ../../node_modules/openai/internal/utils/path.mjs
+F 585 0 b0 586844741 1:1 
+M 586 ../../node_modules/openai/resources/chat/completions/messages.mjs
+F 586 0 b0 714556854 1:1 
+M 587 ../../node_modules/openai/lib/chatCompletionUtils.mjs
+F 587 0 b0 354472541 1:1 
+M 588 ../../node_modules/openai/lib/EventStream.mjs
+F 588 0 b0 104326177 1:1 
+F - 0 e0 - 0:0 call
+F - 0 b0 - 0:0 call
+F 588 27 b0 - 61:1 captureNativeProxyDetector
+F 588 28 b0 - 94:1 rememberTrustedIntrinsic
+F 588 48 b0 - 172:38 
+M 589 ../../node_modules/openai/lib/AbstractChatCompletionRunner.mjs
+F 589 0 b0 480978149 1:1 
+M 590 ../../node_modules/openai/lib/ChatCompletionRunner.mjs
+F 590 0 b0 921108800 1:1 
+M 591 ../../node_modules/openai/_vendor/partial-json-parser/parser.mjs
+F 591 0 b0 307342000 1:1 
+M 592 ../../node_modules/openai/lib/ChatCompletionStream.mjs
+F 592 0 b0 664601933 1:1 
+M 593 ../../node_modules/openai/lib/ChatCompletionStreamingRunner.mjs
+F 593 0 b0 734381621 1:1 
+M 594 ../../node_modules/openai/resources/chat/completions/completions.mjs
+F 594 0 b0 826235798 1:1 
+M 595 ../../node_modules/openai/resources/chat/chat.mjs
+F 595 0 b0 407798483 1:1 
+M 596 ../../node_modules/openai/resources/admin/organization/admin-api-keys.mjs
+F 596 0 b0 351825691 1:1 
+M 597 ../../node_modules/openai/resources/admin/organization/audit-logs.mjs
+F 597 0 b0 714556854 1:1 
+M 598 ../../node_modules/openai/resources/admin/organization/certificates.mjs
+F 598 0 b0 844634241 1:1 
+M 599 ../../node_modules/openai/resources/admin/organization/data-retention.mjs
+F 599 0 b0 551740442 1:1 
+M 600 ../../node_modules/openai/resources/admin/organization/external-keys.mjs
+F 600 0 b0 102808133 1:1 
+M 601 ../../node_modules/openai/resources/admin/organization/external-storage.mjs
+F 601 0 b0 102808133 1:1 
+M 602 ../../node_modules/openai/resources/admin/organization/invites.mjs
+F 602 0 b0 351825691 1:1 
+M 603 ../../node_modules/openai/resources/admin/organization/roles.mjs
+F 603 0 b0 838910524 1:1 
+M 604 ../../node_modules/openai/resources/admin/organization/spend-alerts.mjs
+F 604 0 b0 838910524 1:1 
+M 605 ../../node_modules/openai/resources/admin/organization/spend-limit.mjs
+F 605 0 b0 86490225 1:1 
+M 606 ../../node_modules/openai/resources/admin/organization/usage.mjs
+F 606 0 b0 835919340 1:1 
+M 607 ../../node_modules/openai/resources/admin/organization/groups/roles.mjs
+F 607 0 b0 351825691 1:1 
+M 608 ../../node_modules/openai/resources/admin/organization/groups/users.mjs
+F 608 0 b0 351825691 1:1 
+M 609 ../../node_modules/openai/resources/admin/organization/groups/groups.mjs
+F 609 0 b0 271482218 1:1 
+M 610 ../../node_modules/openai/resources/admin/organization/projects/api-keys.mjs
+F 610 0 b0 81119076 1:1 
+M 611 ../../node_modules/openai/resources/admin/organization/projects/certificates.mjs
+F 611 0 b0 761344763 1:1 
+M 612 ../../node_modules/openai/resources/admin/organization/projects/data-retention.mjs
+F 612 0 b0 551740442 1:1 
+M 613 ../../node_modules/openai/resources/admin/organization/projects/hosted-tool-permissions.mjs
+F 613 0 b0 551740442 1:1 
+M 614 ../../node_modules/openai/resources/admin/organization/projects/model-permissions.mjs
+F 614 0 b0 86490225 1:1 
+M 615 ../../node_modules/openai/resources/admin/organization/projects/rate-limits.mjs
+F 615 0 b0 862308318 1:1 
+M 616 ../../node_modules/openai/resources/admin/organization/projects/roles.mjs
+F 616 0 b0 838910524 1:1 
+M 617 ../../node_modules/openai/resources/admin/organization/projects/service-tier-settings.mjs
+F 617 0 b0 551740442 1:1 
+M 618 ../../node_modules/openai/resources/admin/organization/projects/spend-alerts.mjs
+F 618 0 b0 838910524 1:1 
+M 619 ../../node_modules/openai/resources/admin/organization/projects/spend-limit.mjs
+F 619 0 b0 86490225 1:1 
+M 620 ../../node_modules/openai/resources/admin/organization/projects/groups/roles.mjs
+F 620 0 b0 705717296 1:1 
+M 621 ../../node_modules/openai/resources/admin/organization/projects/groups/groups.mjs
+F 621 0 b0 795814137 1:1 
+M 622 ../../node_modules/openai/resources/admin/organization/projects/service-accounts/api-keys.mjs
+F 622 0 b0 819441293 1:1 
+M 623 ../../node_modules/openai/resources/admin/organization/projects/service-accounts/service-accounts.mjs
+F 623 0 b0 99084775 1:1 
+M 624 ../../node_modules/openai/resources/admin/organization/projects/users/roles.mjs
+F 624 0 b0 705717296 1:1 
+M 625 ../../node_modules/openai/resources/admin/organization/projects/users/users.mjs
+F 625 0 b0 829053658 1:1 
+M 626 ../../node_modules/openai/resources/admin/organization/projects/projects.mjs
+F 626 0 b0 199942523 1:1 
+M 627 ../../node_modules/openai/resources/admin/organization/users/roles.mjs
+F 627 0 b0 351825691 1:1 
+M 628 ../../node_modules/openai/resources/admin/organization/users/users.mjs
+F 628 0 b0 485057402 1:1 
+M 629 ../../node_modules/openai/resources/admin/organization/workload-identity-providers/federation-rules.mjs
+F 629 0 b0 838910524 1:1 
+M 630 ../../node_modules/openai/resources/admin/organization/workload-identity-providers/workload-identity-providers.mjs
+F 630 0 b0 490856215 1:1 
+M 631 ../../node_modules/openai/resources/admin/organization/organization.mjs
+F 631 0 b0 201447392 1:1 
+M 632 ../../node_modules/openai/resources/admin/admin.mjs
+F 632 0 b0 368270298 1:1 
+M 633 ../../node_modules/openai/resources/audio/speech.mjs
+F 633 0 b0 819441293 1:1 
+M 634 ../../node_modules/openai/resources/audio/transcriptions.mjs
+F 634 0 b0 819441293 1:1 
+M 635 ../../node_modules/openai/resources/audio/translations.mjs
+F 635 0 b0 819441293 1:1 
+M 636 ../../node_modules/openai/resources/audio/voice-consents.mjs
+F 636 0 b0 838910524 1:1 
+M 637 ../../node_modules/openai/resources/audio/voices.mjs
+F 637 0 b0 324383404 1:1 
+M 638 ../../node_modules/openai/resources/audio/audio.mjs
+F 638 0 b0 687895337 1:1 
+M 639 ../../node_modules/openai/resources/batches.mjs
+F 639 0 b0 943733652 1:1 
+M 640 ../../node_modules/openai/resources/beta/assistants.mjs
+F 640 0 b0 838910524 1:1 
+M 641 ../../node_modules/openai/resources/beta/agents/automations/invocations.mjs
+F 641 0 b0 956316358 1:1 
+M 642 ../../node_modules/openai/resources/beta/agents/automations/automations.mjs
+F 642 0 b0 681399787 1:1 
+M 643 ../../node_modules/openai/lib/beta/agents/files.mjs
+F 643 0 b0 296543415 1:1 
+M 644 ../../node_modules/openai/resources/beta/agents/environments/files.mjs
+F 644 0 b0 297509179 1:1 
+M 645 ../../node_modules/openai/resources/beta/agents/environments/templates.mjs
+F 645 0 b0 838910524 1:1 
+M 646 ../../node_modules/openai/resources/beta/agents/environments/environments.mjs
+F 646 0 b0 417680565 1:1 
+M 647 ../../node_modules/openai/lib/beta/agents/result-artifacts.mjs
+F 647 0 b0 460074339 1:1 
+M 648 ../../node_modules/openai/resources/beta/agents/sessions/artifacts.mjs
+F 648 0 b0 870611516 1:1 
+M 649 ../../node_modules/openai/resources/beta/agents/sessions/events.mjs
+F 649 0 b0 245202141 1:1 
+M 650 ../../node_modules/openai/resources/beta/agents/sessions/items.mjs
+F 650 0 b0 714556854 1:1 
+M 651 ../../node_modules/openai/resources/beta/agents/sessions/traces.mjs
+F 651 0 b0 714556854 1:1 
+M 652 ../../node_modules/openai/resources/beta/agents/sessions/subagents/items.mjs
+F 652 0 b0 722334465 1:1 
+M 653 ../../node_modules/openai/resources/beta/agents/sessions/subagents/turns/items.mjs
+F 653 0 b0 722334465 1:1 
+M 654 ../../node_modules/openai/resources/beta/agents/sessions/subagents/turns/turns.mjs
+F 654 0 b0 522020411 1:1 
+M 655 ../../node_modules/openai/resources/beta/agents/sessions/subagents/subagents.mjs
+F 655 0 b0 592634568 1:1 
+M 656 ../../node_modules/openai/resources/beta/agents/sessions/turns/items.mjs
+F 656 0 b0 722334465 1:1 
+M 657 ../../node_modules/openai/resources/beta/agents/sessions/turns/turns.mjs
+F 657 0 b0 232464984 1:1 
+M 658 ../../node_modules/openai/lib/agents/turn-state.mjs
+F 658 0 b0 700635223 1:1 
+M 659 ../../node_modules/openai/lib/beta/agents/tool-stages.mjs
+F 659 0 b0 - 1:1 
+M 660 ../../node_modules/openai/lib/beta/agents/tool-dispatcher.mjs
+F 660 0 b0 336078792 1:1 
+M 661 ../../node_modules/openai/lib/beta/agents/agent-turn-result.mjs
+F 661 0 b0 380783884 1:1 
+M 662 ../../node_modules/openai/lib/beta/agents/parsed-agent-turn-result.mjs
+F 662 0 b0 413359663 1:1 
+M 663 ../../node_modules/openai/lib/beta/agents/output-parse-error.mjs
+F 663 0 b0 449198062 1:1 
+M 664 ../../node_modules/openai/lib/beta/agents/agent-turn-result-error.mjs
+F 664 0 b0 104298789 1:1 
+M 665 ../../node_modules/openai/lib/beta/agents/agent-turn-result-collector.mjs
+F 665 0 b0 759061334 1:1 
+M 666 ../../node_modules/openai/lib/beta/agents/result-collection.mjs
+F 666 0 b0 810174796 1:1 
+M 667 ../../node_modules/openai/lib/agents/agent-session-stream.mjs
+F 667 0 b0 941126679 1:1 
+M 668 ../../node_modules/openai/resources/beta/agents/sessions/sessions.mjs
+F 668 0 b0 370100196 1:1 
+M 669 ../../node_modules/openai/resources/beta/agents/vaults/credentials.mjs
+F 669 0 b0 838910524 1:1 
+M 670 ../../node_modules/openai/resources/beta/agents/vaults/vaults.mjs
+F 670 0 b0 315804181 1:1 
+M 671 ../../node_modules/openai/resources/beta/agents/agents.mjs
+F 671 0 b0 204189276 1:1 
+M 672 ../../node_modules/openai/resources/beta/chatkit/sessions.mjs
+F 672 0 b0 501611491 1:1 
+M 673 ../../node_modules/openai/resources/beta/chatkit/threads.mjs
+F 673 0 b0 226724031 1:1 
+M 674 ../../node_modules/openai/resources/beta/chatkit/chatkit.mjs
+F 674 0 b0 141278693 1:1 
+M 675 ../../node_modules/openai/resources/beta/responses/input-items.mjs
+F 675 0 b0 714556854 1:1 
+M 676 ../../node_modules/openai/resources/beta/responses/input-tokens.mjs
+F 676 0 b0 363033392 1:1 
+M 677 ../../node_modules/openai/resources/beta/responses/responses.mjs
+F 677 0 b0 259325774 1:1 
+M 678 ../../node_modules/openai/resources/beta/threads/messages.mjs
+F 678 0 b0 838910524 1:1 
+M 679 ../../node_modules/openai/resources/beta/threads/runs/steps.mjs
+F 679 0 b0 150114957 1:1 
+M 680 ../../node_modules/openai/internal/utils/base64.mjs
+F 680 0 b0 890395297 1:1 
+M 681 ../../node_modules/openai/internal/utils/env.mjs
+F 681 0 b0 329475386 1:1 
+M 682 ../../node_modules/openai/internal/assistant-stream-delta.mjs
+F 682 0 b0 949015110 1:1 
+M 683 ../../node_modules/openai/lib/AssistantStream.mjs
+F 683 0 b0 592592313 1:1 
+M 684 ../../node_modules/openai/resources/beta/threads/runs/runs.mjs
+F 684 0 b0 886654887 1:1 
+M 685 ../../node_modules/openai/resources/beta/threads/threads.mjs
+F 685 0 b0 595222529 1:1 
+M 686 ../../node_modules/openai/resources/beta/realtime/sessions.mjs
+F 686 0 b0 664143029 1:1 
+M 687 ../../node_modules/openai/resources/beta/realtime/transcription-sessions.mjs
+F 687 0 b0 664143029 1:1 
+M 688 ../../node_modules/openai/resources/beta/realtime/realtime.mjs
+F 688 0 b0 964119522 1:1 
+M 689 ../../node_modules/openai/resources/beta/beta.mjs
+F 689 0 b0 495512983 1:1 
+M 690 ../../node_modules/openai/resources/completions.mjs
+F 690 0 b0 819441293 1:1 
+M 691 ../../node_modules/openai/resources/containers/files/content.mjs
+F 691 0 b0 920378249 1:1 
+M 692 ../../node_modules/openai/resources/containers/files/files.mjs
+F 692 0 b0 9057860 1:1 
+M 693 ../../node_modules/openai/resources/containers/containers.mjs
+F 693 0 b0 513985029 1:1 
+M 694 ../../node_modules/openai/resources/content-provenance-checks.mjs
+F 694 0 b0 819441293 1:1 
+M 695 ../../node_modules/openai/resources/conversations/items.mjs
+F 695 0 b0 351825691 1:1 
+M 696 ../../node_modules/openai/resources/conversations/conversations.mjs
+F 696 0 b0 34244087 1:1 
+M 697 ../../node_modules/openai/resources/decisions.mjs
+F 697 0 b0 819441293 1:1 
+M 698 ../../node_modules/openai/resources/embeddings.mjs
+F 698 0 b0 664143029 1:1 
+M 699 ../../node_modules/openai/resources/evals/runs/output-items.mjs
+F 699 0 b0 150114957 1:1 
+M 700 ../../node_modules/openai/resources/evals/runs/runs.mjs
+F 700 0 b0 449635969 1:1 
+M 701 ../../node_modules/openai/resources/evals/evals.mjs
+F 701 0 b0 366990955 1:1 
+M 702 ../../node_modules/openai/resources/files.mjs
+F 702 0 b0 321136601 1:1 
+M 703 ../../node_modules/openai/resources/fine-tuning/methods.mjs
+F 703 0 b0 - 1:1 
+M 704 ../../node_modules/openai/resources/fine-tuning/alpha/graders.mjs
+F 704 0 b0 70956304 1:1 
+M 705 ../../node_modules/openai/resources/fine-tuning/alpha/alpha.mjs
+F 705 0 b0 593306163 1:1 
+M 706 ../../node_modules/openai/resources/fine-tuning/checkpoints/permissions.mjs
+F 706 0 b0 351825691 1:1 
+M 707 ../../node_modules/openai/resources/fine-tuning/checkpoints/checkpoints.mjs
+F 707 0 b0 476346346 1:1 
+M 708 ../../node_modules/openai/resources/fine-tuning/jobs/checkpoints.mjs
+F 708 0 b0 714556854 1:1 
+M 709 ../../node_modules/openai/resources/fine-tuning/jobs/jobs.mjs
+F 709 0 b0 464333860 1:1 
+M 710 ../../node_modules/openai/resources/fine-tuning/fine-tuning.mjs
+F 710 0 b0 401551122 1:1 
+M 711 ../../node_modules/openai/resources/graders/grader-models.mjs
+F 711 0 b0 - 1:1 
+M 712 ../../node_modules/openai/resources/graders/graders.mjs
+F 712 0 b0 487913947 1:1 
+M 713 ../../node_modules/openai/resources/images.mjs
+F 713 0 b0 35123414 1:1 
+M 714 ../../node_modules/openai/resources/live/sessions.mjs
+F 714 0 b0 289749356 1:1 
+M 715 ../../node_modules/openai/resources/live/forks/forks.mjs
+F 715 0 b0 - 1:1 
+M 716 ../../node_modules/openai/resources/live/sideband/sideband.mjs
+F 716 0 b0 - 1:1 
+M 717 ../../node_modules/openai/resources/live/live.mjs
+F 717 0 b0 861876039 1:1 
+M 718 ../../node_modules/openai/resources/models.mjs
+F 718 0 b0 490468778 1:1 
+M 719 ../../node_modules/openai/resources/moderations.mjs
+F 719 0 b0 819441293 1:1 
+M 720 ../../node_modules/openai/resources/realtime/calls.mjs
+F 720 0 b0 167439465 1:1 
+M 721 ../../node_modules/openai/resources/realtime/client-secrets.mjs
+F 721 0 b0 819441293 1:1 
+M 722 ../../node_modules/openai/resources/realtime/translations/client-secrets.mjs
+F 722 0 b0 819441293 1:1 
+M 723 ../../node_modules/openai/resources/realtime/translations/translations.mjs
+F 723 0 b0 121736485 1:1 
+M 724 ../../node_modules/openai/resources/realtime/realtime.mjs
+F 724 0 b0 964119522 1:1 
+M 725 ../../node_modules/openai/resources/responses/input-items.mjs
+F 725 0 b0 714556854 1:1 
+M 726 ../../node_modules/openai/resources/responses/input-tokens.mjs
+F 726 0 b0 363033392 1:1 
+M 727 ../../node_modules/openai/internal/responses/output-text-index.mjs
+F 727 0 b0 671098650 1:1 
+M 728 ../../node_modules/openai/internal/responses/response-accumulator.mjs
+F 728 0 b0 810689661 1:1 
+M 729 ../../node_modules/openai/lib/responses/ResponseStream.mjs
+F 729 0 b0 396500508 1:1 
+M 730 ../../node_modules/openai/resources/responses/responses.mjs
+F 730 0 b0 605126363 1:1 
+M 731 ../../node_modules/openai/resources/safety/alerts.mjs
+F 731 0 b0 920378249 1:1 
+M 732 ../../node_modules/openai/resources/safety/cases.mjs
+F 732 0 b0 920378249 1:1 
+M 733 ../../node_modules/openai/resources/safety/safety.mjs
+F 733 0 b0 346052535 1:1 
+M 734 ../../node_modules/openai/resources/skills/content.mjs
+F 734 0 b0 920378249 1:1 
+M 735 ../../node_modules/openai/resources/skills/versions/content.mjs
+F 735 0 b0 920378249 1:1 
+M 736 ../../node_modules/openai/resources/skills/versions/versions.mjs
+F 736 0 b0 898960448 1:1 
+M 737 ../../node_modules/openai/resources/skills/skills.mjs
+F 737 0 b0 352179314 1:1 
+M 738 ../../node_modules/openai/resources/uploads/parts.mjs
+F 738 0 b0 819441293 1:1 
+M 739 ../../node_modules/openai/resources/uploads/uploads.mjs
+F 739 0 b0 523302488 1:1 
+M 740 ../../node_modules/openai/lib/Util.mjs
+F 740 0 b0 914207573 1:1 
+M 741 ../../node_modules/openai/resources/vector-stores/file-batches.mjs
+F 741 0 b0 711961572 1:1 
+M 742 ../../node_modules/openai/resources/vector-stores/files.mjs
+F 742 0 b0 427088812 1:1 
+M 743 ../../node_modules/openai/resources/vector-stores/vector-stores.mjs
+F 743 0 b0 316682525 1:1 
+M 744 ../../node_modules/openai/resources/videos.mjs
+F 744 0 b0 605690225 1:1 
+M 745 ../../node_modules/openai/resources/webhooks/event-types.mjs
+F 745 0 b0 722334465 1:1 
+M 746 ../../node_modules/openai/lib/webhook-signature.mjs
+F 746 0 b0 595149338 1:1 
+M 747 ../../node_modules/openai/resources/webhooks/webhooks.mjs
+F 747 0 b0 579012917 1:1 
+M 748 ../../node_modules/openai/internal/bedrock.mjs
+F 748 0 b0 223181235 1:1 
+M 749 ../../node_modules/openai/internal/ws.mjs
+F 749 0 b0 849299034 1:1 
+M 750 ../../node_modules/openai/internal/realtime-credentials.mjs
+F 750 0 b0 195915736 1:1 
+M 751 ../../node_modules/openai/internal/provider.mjs
+F 751 0 b0 184282780 1:1 
+M 752 ../../node_modules/openai/client.mjs
+F 752 0 b0 624494096 1:1 
+M 753 ../../node_modules/openai/azure.mjs
+F 753 0 b0 812619638 1:1 
+M 754 ../../node_modules/openai/bedrock.mjs
+F 754 0 b0 649641582 1:1 
+M 755 ../ai/src/utils/error-body.ts
+F 755 0 b0 577956736 1:1 
+M 756 ../ai/src/utils/hash.ts
+F 756 0 b0 64291403 1:1 
+M 757 ../ai/src/utils/provider-retry.ts
+F 757 0 b0 405103466 1:1 
+M 758 ../ai/src/utils/request-cache.ts
+F 758 0 b0 585413475 1:1 
+M 759 ../ai/src/utils/sdk-client.ts
+F 759 0 b0 452749871 1:1 
+M 760 ../ai/src/api/constrained-sampling.ts
+F 760 0 b0 52658263 1:1 
+M 761 ../ai/src/api/openai-completions-reasoning.ts
+F 761 0 b0 296367152 1:1 
+M 762 ../ai/src/api/openai-prompt-cache.ts
+F 762 0 b0 254779177 1:1 
+M 763 ../ai/src/api/openai-sse.ts
+F 763 0 b0 865418827 1:1 
+M 764 ../ai/src/utils/estimate.ts
+F 764 0 b0 810695877 1:1 
+M 765 ../ai/src/api/simple-options.ts
+F 765 0 b0 872719922 1:1 
+M 766 ../ai/src/api/transform-messages.ts
+F 766 0 b0 241302503 1:1 
+F 555 0 b0 954199488 1:1 
+F 85 14 b0 - 125:5 
+F 555 40 b0 - 927:88 streamSimple
+F 555 4 b0 - 116:1 getClientApiKey
+F 765 2 b0 - 73:1 buildBaseOptions
+F 765 6 b0 - 61:1 resolveSamplingParams
+F 765 3 b0 - 37:1 clampMaxTokensToContext
+F 764 1 b0 - 145:1 estimateContextTokens
+F 764 9 o1 - 101:1 scanMessages
+F 764 9 b0 - 101:1 scanMessages
+F 764 8 b0 - 46:1 estimateMessageTokens
+F 155 2 b0 - 15:1 getSystemMessageText
+F 155 8 o1 - 20:22 
+F 155 8 b0 - 20:22 
+F 764 6 b0 - 38:1 estimateTextTokens
+F 764 10 b0 - 194:1 estimateToolsTokens
+F 764 7 b0 - 42:1 estimateTextAndImageContentTokens
+F 764 5 b0 - 30:1 estimateTextAndImageContentChars
+F 555 39 b0 - 286:87 stream
+F 555 38 b0 - 2177:1 getCompat
+F 555 37 b0 - 2068:1 detectCompat
+M 767 ../ai/src/utils/host.ts
+F 767 1 b0 - 2:1 hostOf
+F 767 0 b0 462694952 11:1 hostMatches
+F 159 1 b0 - 205:1 collapseSystemMessages
+F 159 21 b0 - 177:1 hasCleanSections
+F 159 22 o1 - 189:1 hasUniqueTools
+F 159 22 b0 - 189:1 hasUniqueTools
+F 555 52 b0 - 295:3 
+F 555 52 o0 - 295:3 
+F 760 3 b0 - 312:1 createGrammarToolInputProperties
+F 555 7 b0 - 207:1 resolveCacheRetention
+F 555 13 b0 - 982:1 createClient
+F 158 4 b0 - 141:1 getIdentityHeaders
+F 158 1 b0 - 75:1 formatUserAgent
+F 158 8 b0 - 66:1 runtimeDescription
+F 158 2 b0 - 107:1 getAttributionHeaders
+F 158 10 b0 - 92:1 isOpenRouter
+F 158 11 b0 - 96:1 isNvidiaNim
+F 759 1 b0 - 60:1 reusableClient
+F 555 43 b0 - 1007:3 
+F 752 5 b0 - 103:16 OpenAI
+F 595 1 b0 - 6:16 Chat
+F 584 1 b0 - 2:16 APIResource
+F 594 4 b0 - 75:16 Completions
+F 638 1 b0 - 14:16 Audio
+F 710 1 b0 - 12:16 FineTuning
+F 709 3 b0 - 67:16 Jobs
+F 707 1 b0 - 6:16 Checkpoints
+F 705 1 b0 - 6:16 Alpha
+F 712 1 b0 - 6:16 Graders
+F 743 3 b0 - 67:16 VectorStores
+F 733 1 b0 - 8:16 Safety
+F 747 3 b0 - 68:16 Webhooks
+F 689 1 b0 - 16:16 Beta
+F 688 1 b0 - 10:16 Realtime
+F 671 3 b0 - 71:16 Agents
+F 642 3 b0 - 65:16 Automations
+F 646 3 b0 - 67:16 Environments
+F 670 3 b0 - 65:16 Vaults
+F 668 4 b0 - 81:16 Sessions
+F 655 3 b0 - 67:16 Subagents
+F 654 2 b0 - 12:16 Turns
+F 657 3 b0 - 65:16 Turns
+F 677 4 b0 - 72:16 Responses
+F 674 1 b0 - 8:16 ChatKit
+F 685 3 b0 - 22:16 Threads
+F 684 4 b0 - 75:16 Runs
+F 739 2 b0 - 13:16 Uploads
+F 632 1 b0 - 6:16 Admin
+F 631 1 b0 - 34:16 Organization
+F 628 3 b0 - 64:16 Users
+F 609 3 b0 - 66:16 Groups
+F 630 3 b0 - 64:16 WorkloadIdentityProviders
+F 626 3 b0 - 88:16 Projects
+F 625 3 b0 - 64:16 Users
+F 623 3 b0 - 64:16 ServiceAccounts
+F 621 3 b0 - 64:16 Groups
+F 730 4 b0 - 74:16 Responses
+F 717 2 b0 - 13:16 Live
+F 724 1 b0 - 10:16 Realtime
+F 723 1 b0 - 6:16 Translations
+F 696 2 b0 - 13:16 Conversations
+F 701 3 b0 - 67:16 Evals
+F 700 3 b0 - 67:16 Runs
+F 693 3 b0 - 65:16 Containers
+F 692 4 b0 - 69:16 Files
+F 737 4 b0 - 70:16 Skills
+F 736 4 b0 - 68:16 Versions
+M 768 ../../node_modules/openai/internal/auth/x509-credential-options.mjs
+F 768 0 b0 381405608 6:1 normalizeX509CredentialOptions
+F 572 2 b0 - 14:1 resolveDataResidency
+F 681 1 b0 - 8:24 readEnv
+F 581 2 b0 - 76:1 isX509WorkloadIdentity
+F 752 49 b0 - 1796:29 _OpenAI_sanitizeLogger
+M 769 ../../node_modules/openai/internal/tslib.mjs
+F 769 0 b0 167540398 10:1 __classPrivateFieldGet
+F 564 7 b0 - 9:30 parseLogLevel
+F 752 46 b0 - 1503:31 _OpenAI_normalizeRetries
+M 770 ../../node_modules/openai/internal/shims.mjs
+F 770 3 b0 - 7:1 getDefaultFetch
+F 555 12 b0 - 956:1 buildSessionAffinityHeaders
+F 758 1 b0 - 757:1 beginRequestCache
+F 758 10 b0 - 753:1 serializeContextValue
+F 758 9 b0 - 730:1 scheduleIdleSweep
+F 758 27 b0 - 442:13 RequestCacheRun
+F 758 14 b0 - 86:13 UnitOrder
+F 758 18 b0 - 138:13 DerivedOrder
+F 555 15 b0 - 1027:1 buildParams
+F 555 14 b0 - 1019:1 getCompletionsTranscriptTools
+F 555 28 b0 - 1439:1 convertResolvedMessages
+F 758 28 o1 - 457:2 resume
+F 758 28 b0 - 457:2 resume
+F 766 3 b0 - 181:1 transformMessages
+F 766 9 o1 - 349:1 findBoundary
+F 766 9 b0 - 349:1 findBoundary
+F 758 2 b0 - 272:1 isBoundaryMessage
+F 758 19 b0 - 142:2 take
+F 758 20 b0 - 155:2 set
+F 766 4 b0 - 44:1 replaceImagesWithPlaceholder
+F 766 13 b0 - 266:22 copyThrough
+F 758 30 o1 - 484:2 markBoundary
+F 758 30 b0 - 484:2 markBoundary
+F 758 15 b0 - 90:2 take
+F 758 16 b0 - 103:2 set
+F 555 49 b0 - 1614:11 
+F 555 50 b0 - 1615:8 
+F 555 34 o1 - 1926:1 convertTools
+F 555 34 b0 - 1926:1 convertTools
+F 555 51 b0 - 1948:30 
+F 760 7 b0 - 277:1 resolveGrammarConstrainedSampling
+F 760 8 b0 - 251:1 resolveJsonSchemaStrictSampling
+F 555 17 b0 - 1240:1 resolveClampedThinkingBudget
+F 222 1 b0 - 1147:1 cacheRequestBody
+F 222 24 b0 - 1042:1 isRuntimeFetch
+F 222 26 b0 - 1077:1 sendJsonBodyAsBytes
+F 757 2 o0 - 129:1 retryProviderRequest
+F 555 54 b0 - 382:5 
+F 594 5 b0 - 79:5 create
+F 752 23 b0 - 572:5 post
+F 752 27 b0 - 584:5 methodRequest
+F 752 28 b0 - 589:5 request
+F 752 32 b0 - 747:5 makeRequest
+F 752 32 o0 - 747:5 makeRequest
+F 752 29 b0 - 596:5 responsePromise
+F 573 1 b0 - 9:16 APIPromise
+F 573 9 b0 - 10:15 
+F 752 59 b0 - 608:31 
+F 752 58 b0 - 603:32 
+F 752 58 o0 - 603:32 
+F 594 19 b0 - 81:79 
+F 573 6 b0 - 60:5 then
+F 573 5 b0 - 54:5 parse
+F 752 54 b0 - 585:56 
+F 752 20 b0 - 561:5 prepareOptions
+F 752 20 o0 - 561:5 prepareOptions
+F 752 40 b0 - 1211:5 buildRequest
+F 752 40 o0 - 1211:5 buildRequest
+F 752 19 b0 - 502:5 buildURL
+F 752 45 b0 - 1499:318 _OpenAI_baseURLOverridden
+F 559 2 b0 - 17:1 isEmptyObj
+F 559 7 b0 - 37:40 validatePositiveInteger
+F 752 10 b0 - 383:5 authHeaders
+F 752 10 o0 - 383:5 authHeaders
+F 752 11 b0 - 398:5 bearerAuth
+F 752 11 o0 - 398:5 bearerAuth
+F 750 2 o0 - 36:1 resolveRealtimeAPIKey
+F 752 18 b0 - 456:5 _callApiKey
+F 752 18 o0 - 456:5 _callApiKey
+F 750 8 b0 - 64:21 capture
+F 577 2 b0 - 45:29 buildHeaders
+F 577 1 b0 - 4:1 iterateHeaders
+F 577 1 o0 - 4:1 iterateHeaders
+F 582 30 b0 - 290:52 finalizeStreamingFormRequestOptions
+F 568 1 b0 - 3:1 observeJSONRequestBody
+F 222 36 b0 - 1094:4 value
+F 222 25 b0 - 1059:1 registrationFor
+F 752 44 b0 - 1437:5 buildBody
+F 568 2 b0 - 21:32 FallbackEncoder
+F 758 40 b0 - 673:2 sentValues
+F 758 22 b0 - 316:13 SentValues
+F 222 22 b0 - 727:1 jsonBodyPartsInternal
+F 222 16 b0 - 504:1 isPlainItems
+F 222 7 b0 - 204:1 isPlainRecord
+F 222 6 b0 - 200:1 hasToJSON
+F 222 13 b0 - 384:1 conversationFor
+F 222 10 b0 - 332:1 scheduleIdleSweep
+F 222 34 b0 - 365:14 utf8
+F 758 24 b0 - 385:2 first
+F 758 23 b0 - 341:2 bytes
+F 222 19 b0 - 604:1 encodeItem
+F 222 8 b0 - 209:1 snapshot
+F 222 23 b0 - 1004:1 pushParts
+F 222 17 b0 - 515:1 encodedByteLength
+F 222 14 o1 - 430:1 materializePendingBlobs
+F 222 14 b0 - 430:1 materializePendingBlobs
+F 222 21 o1 - 710:1 captureBodyHeader
+F 222 21 b0 - 710:1 captureBodyHeader
+F 568 3 b0 - 10:12 
+F 752 41 b0 - 1393:5 buildHeaders
+F 752 41 o0 - 1393:5 buildHeaders
+F 752 1 b0 - 63:1 isRunningInBrowserOrBrowserWorker
+F 567 3 b0 - 2:35 isRunningInBrowser
+F 752 14 b0 - 438:5 getUserAgent
+F 567 4 b0 - 26:31 getPlatformProperties
+F 567 1 b0 - 14:1 getDetectedPlatform
+F 567 6 b0 - 123:27 normalizePlatform
+F 567 5 b0 - 106:23 normalizeArch
+F 752 9 b0 - 368:5 validateHeaders
+F 752 21 b0 - 568:5 prepareRequest
+F 752 21 o0 - 568:5 prepareRequest
+F 752 2 b0 - 1870:1 createRequestController
+F 752 35 e0 - 1067:5 fetchWithAuth
+F 752 35 b0 - 1067:5 fetchWithAuth
+F 752 35 o0 - 1067:5 fetchWithAuth
+F 752 36 b0 - 1083:5 fetchWithTimeout
+F 752 36 o0 - 1083:5 fetchWithTimeout
+F 752 42 b0 - 1427:5 _makeAbort
+F 223 26 b0 - 287:28 resendingFetch
+F 223 26 o0 - 287:28 resendingFetch
+F 223 14 b0 - 257:1 originOf
+F - 0 o1 - 0:0 appendIterable
+F - 0 b0 - 0:0 appendIterable
+F 564 4 b0 - 99:1 redactURL
+F 564 3 b0 - 36:1 loggerFor
+F 564 6 b0 - 20:1 makeLogFn
+F 752 91 b0 - 1800:14 get
+F 564 5 b0 - 19:1 noop
+F 564 8 b0 - 111:37 formatRequestDetails
+F 564 10 b0 - 134:144 
+F 564 1 b0 - 95:1 isSensitiveHeader
+F 564 2 b0 - 77:1 isSensitiveQueryParameter
+F 573 12 b0 - 56:60 
+F 752 57 b0 - 597:55 
+F 752 95 b0 - 608:76 
+F 752 95 o0 - 608:76 
+F 752 56 b0 - 596:38 parse
+F 752 30 b0 - 611:5 parseResponseWithTimeout
+F 752 30 o0 - 611:5 parseResponseWithTimeout
+M 771 ../../node_modules/openai/internal/parse.mjs
+F 771 1 b0 - 4:1 defaultParseResponse
+F 771 1 o0 - 4:1 defaultParseResponse
+F 771 3 b0 - 7:25 
+F 771 3 o0 - 7:25 
+F 565 11 b0 - 79:5 fromSSEResponse
+F 565 10 b0 - 61:16 Stream
+F 769 1 b0 - 1:1 __classPrivateFieldSet
+F 594 20 b0 - 82:26 
+F 771 0 b0 201862174 71:1 addRequestID
+F 758 42 b0 - 694:2 end
+F 758 17 b0 - 109:2 finish
+F 758 21 b0 - 161:2 finish
+M 772 ../ai/src/utils/headers.ts
+F 772 0 b0 823329912 3:1 headersToRecord
+F 424 14 b0 - 258:36 handleProviderResponse
+F 424 14 o0 - 258:36 handleProviderResponse
+F 83 21 b0 - 256:2 push
+F 83 7 o1 - 46:2 push
+F 83 7 b0 - 46:2 push
+F 83 29 b0 - 226:4 
+F 85 13 b0 - 53:20 
+F 83 27 b0 - 144:19 runSync
+F 367 64 b0 - 697:28 handleStreamEvent
+M 773 ../ai/src/utils/openrouter-cost.ts
+F 773 1 b0 - 25:1 isOpenRouterModel
+F 83 12 b0 - 127:2 hasDirectConsumer
+F 763 1 o0 - 1:1 consumeOpenAIStream
+F 443 1 b0 - 308:1 createSseDecoder
+F 443 11 b0 - 43:13 SseDecoderStateImpl
+F 443 15 b0 - 104:2 forEachFields
+F 763 8 b0 - 83:24 processFields
+F 555 63 b0 - 642:27 tryFastRawData
+F 763 5 b0 - 29:1 parseEventData
+F 555 65 e0 - 850:6 
+F 555 65 b0 - 850:6 
+F 424 15 b0 - 270:39 handleProviderStreamEvent
+F 309 31 o1 - 680:5 hasProviderStreamEventHandlers
+F 309 31 b0 - 680:5 hasProviderStreamEventHandlers
+F 555 64 b0 - 681:25 processChunk
+F 555 58 b0 - 483:28 ensureTextBlock
+F 309 32 o1 - 688:5 getCachedHandlers
+F 555 62 b0 - 582:33 tryLearnFastTemplate
+F 424 16 b0 - 287:42 
+F 555 10 b0 - 279:1 hasOnlyKeys
+F 555 9 o1 - 255:1 isJsonFieldValueAt
+F 555 9 b0 - 255:1 isJsonFieldValueAt
+F 155 3 b0 - 54:1 ownedSlice
+F 155 5 o1 - 44:1 isLatin1
+F 155 5 b0 - 44:1 isLatin1
+F - 56 b0 - 0:0 
+F 555 8 o1 - 223:1 decodeFastJsonStringSlice
+F 555 8 b0 - 223:1 decodeFastJsonStringSlice
+F 555 60 b0 - 505:32 ensureToolCallState
+F 367 37 b0 - 1465:2 observe
+F 367 19 o1 - 886:1 findTool
+F 367 19 b0 - 886:1 findTool
+F 421 205 b0 - 511:41 
+F 421 21 b0 - 519:5 _earlyToolExecution
+F 421 206 b0 - 522:25 allowed
+F 309 49 o1 - 915:5 hasHandlersOutside
+F 309 49 b0 - 915:5 hasHandlersOutside
+F 163 38 o1 - 548:2 appendTo
+F 163 38 b0 - 548:2 appendTo
+F 83 23 b0 - 344:2 onFinalize
+F 163 31 b0 - 642:2 #queue
+F 367 42 o1 - 1611:2 startReady
+F 367 42 b0 - 1611:2 startReady
+F 367 43 b0 - 1627:2 start
+F 367 24 b0 - 1106:1 prepareToolCallArguments
+F 197 1 b0 - 113:1 validateToolArguments
+F 197 3 b0 - 11:1 getValidator
+F 176 1 b0 - 19:1 compile
+F 176 2 b0 - 102:1 compiler
+F 174 7 b0 - 86:13 Compiler
+F 169 4 b0 - 37:13 Resolver
+F 174 9 b0 - 101:2 check
+F 169 2 b0 - 192:1 isSchemaObject
+F 174 11 b0 - 131:2 bareType
+F 169 5 b0 - 48:2 baseFor
+F 174 10 b0 - 118:2 build
+F 174 12 b0 - 142:2 plain
+F 174 20 b0 - 276:2 stringGroup
+F 174 21 b0 - 288:2 numberGroup
+F 174 39 b0 - 294:48 
+F 174 22 b0 - 299:2 objectGroup
+F 174 23 b0 - 328:2 objectCore
+F 174 41 b0 - 330:72 
+F 174 42 b0 - 351:41 
+F 174 44 e0 - 355:38 
+F 174 44 b0 - 355:38 
+F 174 24 b0 - 361:2 arrayGroup
+F 174 13 b0 - 173:2 inPlace
+F 172 1 b0 - 134:1 and
+F 174 8 b0 - 96:2 root
+F - 0 b0 - 0:0 CoercingValidator
+F 176 3 b0 - 41:13 Validator
+F 172 63 b0 - 357:9 
+F 172 16 b0 - 21:1 isObject
+F 172 35 b0 - 84:1 leafOk
+F 197 5 b0 - 84:1 cloneToolArguments
+F 367 34 b0 - 1672:1 clonePlainJson
+F 367 28 b0 - 1253:1 executePreparedToolCall
+F 367 28 o0 - 1253:1 executePreparedToolCall
+F 549 4 e0 - 12:18 execute
+F 549 4 b0 - 12:18 execute
+F 309 64 b0 - 1128:5 createToolContext
+F 418 23 e0 - 498:9 execute
+F 418 23 b0 - 498:9 execute
+F 418 23 o0 - 498:9 execute
+F 418 33 e0 - 499:32 
+F 418 33 b0 - 499:32 
+F 418 36 b0 - 510:18 
+F 418 36 o0 - 510:18 
+F 280 5 b0 - 42:1 resolveToCwd
+F 378 1 b0 - 5:1 nativeByteScans
+F - 27 e0 - 0:0 
+F - 27 b0 - 0:0 
+F - 0 e0 - 0:0 require
+F - 0 b0 - 0:0 require
+F - 29 b0 - 0:0 
+F 555 36 b0 - 2037:1 mapStopReason
+F 555 35 b0 - 1988:1 parseChunkUsage
+F 160 1 b0 - 1382:1 calculateCost
+F 763 6 b0 - 69:17 cancel
+F 555 57 b0 - 434:24 finishBlock
+F 163 42 b0 - 600:2 endPreview
+F 83 32 b0 - 348:10 
+F 162 4 b0 - 170:1 parseToolCallArguments
+F 162 1 b0 - 85:1 parseJsonWithRepair
+F 83 16 b0 - 351:2 #finalize
+F 83 17 b0 - 357:2 #time
+F 83 30 b0 - 227:4 
+F 367 63 b0 - 687:17 result
+F 367 63 o0 - 687:17 result
+F 83 22 b0 - 336:2 end
+F 83 8 o1 - 81:2 end
+F 83 8 b0 - 81:2 end
+F 85 10 b0 - 87:24 observeResult
+F 367 79 b0 - 734:35 
+F 367 79 o0 - 734:35 
+F 367 17 o0 - 632:1 executeToolCalls
+F 367 20 b0 - 898:1 splitAtSequentialToolCalls
+F 367 22 o0 - 985:1 executeToolCallsParallel
+F 367 25 o0 - 1106:1 prepareToolCall
+F 421 203 b0 - 509:37 
+F 421 22 b0 - 529:5 _beforeToolCall
+F 309 75 b0 - 1477:5 emitToolCall
+F 455 77 b0 - 1167:28 
+F 367 66 e0 - 1058:22 
+F 367 66 b0 - 1058:22 
+F 367 65 e0 - 1029:23 
+F 367 65 b0 - 1029:23 
+F 367 65 o0 - 1029:23 
+F 367 38 b0 - 1554:2 take
+F 421 207 b0 - 526:16 
+F 285 1 b0 - 4:1 detectSupportedImageMimeType
+F 418 9 b0 - 379:1 isStreamableRange
+F 371 5 b0 - 90:1 truncateHeadView
+F 371 9 o1 - 25:1 countLines
+F 371 9 b0 - 25:1 countLines
+F 371 1 b0 - 65:1 formatSize
+F 18 2 b0 - 30:1 detachSharedString
+F 18 3 b0 - 15:1 detachString
+F 418 34 b0 - 803:21 
+F 418 3 b0 - 44:1 toReadOutput
+F 418 24 b0 - 45:31 
+F 418 25 b0 - 46:32 
+F 367 70 b0 - 1261:18 elapsed
+F 367 71 o0 - 1261:18 drainUpdates
+F 367 78 b0 - 1655:21 
+F 367 29 o0 - 1303:1 finalizeExecutedToolCall
+F 421 204 b0 - 510:36 
+F 421 23 b0 - 559:5 _afterToolCall
+F 367 31 o1 - 1363:1 emitToolExecutionEnd
+F 367 31 b0 - 1363:1 emitToolExecutionEnd
+F 367 23 b0 - 1102:1 shouldTerminateToolBatch
+F 367 67 b0 - 1103:59 
+F 367 40 b0 - 1592:2 discard
+F 421 215 b0 - 802:33 
+F 421 215 o0 - 802:33 
+F 421 30 b0 - 766:5 _dispatchTurnEndBoundary
+F 421 30 o0 - 766:5 _dispatchTurnEndBoundary
+F 368 54 b0 - 538:8 
+F 368 54 o0 - 538:8 
+F 368 25 b0 - 386:2 signal
+F 421 217 b0 - 843:49 
+F 421 217 o0 - 843:49 
+F 421 28 b0 - 686:5 _compactBeforeNextAssistantResponse
+F 421 28 o0 - 686:5 _compactBeforeNextAssistantResponse
+F 314 114 b0 - 2145:5 _appendedSince
+F 314 179 b0 - 2166:39 
+F 421 26 b0 - 664:5 _exceedsCompactionThreshold
+F 421 27 b0 - 675:5 _contextTokenEstimate
+F 314 120 o1 - 2242:5 getProjectionRevision
+F 314 120 b0 - 2242:5 getProjectionRevision
+F 314 122 o1 - 2254:5 getProjectionUsageBoundaries
+F 314 122 b0 - 2254:5 getProjectionUsageBoundaries
+F 374 6 b0 - 175:1 estimateSessionContextUsage
+F 374 21 b0 - 104:1 getLastAssistantUsageInfo
+F 374 22 b0 - 132:1 estimateFromAssistantUsage
+F 374 1 b0 - 71:1 calculateContextTokens
+F 374 7 b0 - 235:1 estimateTokens
+F 374 24 b0 - 216:1 estimateTextAndImageContentChars
+F 276 99 b0 - 1065:5 getCompactionSettings
+F 276 96 b0 - 1028:5 getExplicitCompactionSetting
+F 276 94 b0 - 1016:5 getCompactionEnabled
+F 276 98 b0 - 1054:5 getCompactionKeepRecentTokens
+F 374 12 b0 - 198:1 getCompactionThreshold
+F 421 32 b0 - 814:5 _canSkipNextTurnPromptRebuild
+F 421 237 b0 - 1703:88 
+F 307 12 b0 - 105:1 sameSectionsInput
+F 307 9 b0 - 80:1 sameArray
+F 307 11 b0 - 100:1 sameModel
+F 758 5 b0 - 261:1 sameExtra
+F 766 14 b0 - 104:31 
+F 555 48 b0 - 1495:31 convertSystemMessage
+F 758 41 o1 - 681:2 pushResumed
+F 758 41 b0 - 681:2 pushResumed
+F 758 37 b0 - 607:2 keepConversion
+F 555 30 b0 - 1639:1 convertAssistantMessage
+F 555 33 b0 - 1881:1 resolveReasoningReplay
+F 761 2 b0 - 194:1 decodeLegacyToolCallReasoningDetail
+F 555 31 b0 - 1781:1 convertToolResults
+F 222 20 b0 - 682:1 matchesBodyHeader
+F 222 9 b0 - 246:1 matches
+F 222 18 b0 - 523:1 encodeToolText
+F 222 3 b0 - 80:1 byteSize
+F 758 45 b0 - 413:11 
+F 443 4 b0 - 3:1 sliceDetachedIfSmall
+F 443 6 o1 - 332:1 decodeSseLineDataRange
+F 443 6 b0 - 332:1 decodeSseLineDataRange
+F 443 7 b0 - 397:1 decodeSseLineData
+F 371 10 b0 - 37:1 findNonAscii
+F 758 36 o1 - 593:2 reuse
+F 758 36 b0 - 593:2 reuse
+F 222 12 b0 - 373:1 asEncodedBytes
+F 222 15 o1 - 447:1 flushPendingChunk
+F 222 15 b0 - 447:1 flushPendingChunk
+F 368 56 b0 - 555:25 getFollowUpMessages
+F 368 56 o0 - 555:25 getFollowUpMessages
+F 421 49 b0 - 1183:5 _willRetryAfterAgentEnd
+F 276 104 b0 - 1101:5 getRetrySettings
+F 276 102 b0 - 1090:5 getRetryEnabled
+F 421 171 b0 - 3777:5 _isRetryableError
+F 421 15 b0 - 447:5 _modelForMessage
+F 166 2 b0 - 156:1 isContextOverflow
+F 368 38 b0 - 602:2 finishRun
+F 421 103 o0 - 2084:5 _handlePostAgentRun
+F 421 152 b0 - 3041:5 _checkCompaction
+F 421 152 o0 - 3041:5 _checkCompaction
+F 421 151 b0 - 2991:5 _compactionRecoveryReason
+F 166 3 b0 - 198:1 isRecoverableLength
+F 314 123 b0 - 2258:5 hasProjectedContextEdits
+F 374 16 b0 - 207:1 shouldCompact
+F 368 23 b0 - 375:2 hasQueuedMessages
+F 421 104 o0 - 2119:5 _runBeforeSettleBoundary
+F 421 46 b0 - 1021:5 _emitAgentSettled
+F 421 46 o0 - 1021:5 _emitAgentSettled
+F 422 10 b0 - 94:5 onAgentSettled
+F 421 45 o3 - 1012:5 _resolveIdleWaitIfIdle
+F 421 45 o1 - 1012:5 _resolveIdleWaitIfIdle
+F 421 45 b0 - 1012:5 _resolveIdleWaitIfIdle
+F 421 84 b0 - 1768:5 isCompacting
+F 362 6 b0 - 159:1 writeRawStdout
+F 467 2 b0 - 42:28 disposeRuntime
+F 467 8 b0 - 43:24 
+F 467 8 o0 - 43:24 
+F 421 229 b0 - 1394:16 
+F 425 22 b0 - 340:5 dispose
+F 425 22 o0 - 340:5 dispose
+F 421 129 b0 - 2597:5 abort
+F 421 129 o0 - 2597:5 abort
+F 421 175 o1 - 3867:5 abortRetry
+F 421 175 b0 - 3867:5 abortRetry
+F 421 149 o1 - 2980:5 abortCompaction
+F 421 149 b0 - 2980:5 abortCompaction
+F 421 150 o1 - 2987:5 abortBranchSummary
+F 421 150 b0 - 2987:5 abortBranchSummary
+F 368 26 b0 - 391:2 abort
+F 421 130 b0 - 2610:5 waitForIdle
+F 421 130 o0 - 2610:5 waitForIdle
+F 421 67 b0 - 1521:5 isIdle
+F 467 7 b0 - 198:25 
+F 309 2 o0 - 1:1 emitSessionShutdownEvent
+F 455 80 b0 - 1242:35 
+F 455 80 o0 - 1242:35 
+F 455 33 b0 - 274:29 connections
+F 421 58 o1 - 1416:5 dispose
+F 421 58 b0 - 1416:5 dispose
+F 421 181 b0 - 3948:5 abortBash
+F 309 43 b0 - 849:5 invalidate
+F 309 21 b0 - 541:5 getRegisteredPages
+F 351 33 b0 - 200:21 invalidate
+F 309 181 b0 - 883:16 
+F 421 56 o1 - 1402:5 _disconnectFromAgent
+F 421 56 b0 - 1402:5 _disconnectFromAgent
+F 368 50 b0 - 315:10 
+F 422 12 b0 - 117:5 cancel
+F 165 4 b0 - 16:1 runCleanups
+F 221 7 b0 - 45:32 
+F 222 33 b0 - 347:32 
+F 758 11 b0 - 813:1 clearRequestCache
+F 764 2 b0 - 95:1 forgetContextEstimates
+F 314 90 o1 - 1802:5 close
+F 314 90 b0 - 1802:5 close
+F 380 3 b0 - 33:1 unregisterLiveSession
+F 380 1 b0 - 48:1 liveSessions
+F 412 1 b0 - 219:1 releaseSearchMemory
+F 408 3 b0 - 1788:1 releaseKeptWalks
+F 379 1 b0 - 35:1 collectSoon
+F 379 3 b0 - 20:1 runtimeFullCollection
+F 328 44 o1 - 586:5 settleCredentialWrites
+F 328 44 b0 - 586:5 settleCredentialWrites
+F 327 8 b0 - 44:5 settled
+F 327 8 o0 - 44:5 settled
+F 467 6 b0 - 197:35 
+F 362 1 o0 - 1:1 flushRawStdout
+F 362 10 b0 - 198:1 writeScheduledRawStdout
+F 362 13 b0 - 235:1 startRawStdoutWrite
+F 362 11 b0 - 203:1 takeStdoutBatch
+F 362 14 b0 - 239:1 writeQueuedRawStdout
+F 362 7 b0 - 38:1 writeToRealStdout
+F 480 19 b0 - 887:1 writeFast
+F 362 24 b0 - 242:23 onWritten
+F 362 15 b0 - 271:1 advanceRawStdoutQueue
+F 362 8 o0 - 38:1 writeRawStdoutChunk
+F 362 18 b0 - 47:31 
+F 362 26 b0 - 49:45 
+F 297 28 b0 - 723:1 stopThemeWatcher
+F 362 3 b0 - 138:1 restoreStdout
+F 362 12 b0 - 219:1 writeQueuedRawStdoutAtExit
