@@ -2,12 +2,93 @@
 #if !defined(_WIN32) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Zero-CRT Node-API bindings resolved dynamically from the host executable (Bun or Node),
+// avoiding node_api.h and node.lib build-time dependencies on Windows.
+#define NAPI_AUTO_LENGTH ((size_t)-1)
+typedef void *napi_env;
+typedef void *napi_value;
+typedef void *napi_callback_info;
+typedef int napi_status;
+#define napi_ok 0
+typedef enum {
+    napi_int8_array,
+    napi_uint8_array,
+    napi_uint8_clamped_array,
+    napi_int16_array,
+    napi_uint16_array,
+    napi_int32_array,
+    napi_uint32_array,
+    napi_float32_array,
+    napi_float64_array,
+    napi_bigint64_array,
+    napi_biguint64_array,
+} napi_typedarray_type;
+typedef napi_value (__cdecl *napi_callback)(napi_env, napi_callback_info);
+typedef napi_status (__cdecl *fn_napi_get_cb_info)(napi_env, napi_callback_info, size_t *, napi_value *, napi_value *, void **);
+typedef napi_status (__cdecl *fn_napi_get_typedarray_info)(napi_env, napi_value, napi_typedarray_type *, size_t *, void **, napi_value *, size_t *);
+typedef napi_status (__cdecl *fn_napi_throw_type_error)(napi_env, const char *, const char *);
+typedef napi_status (__cdecl *fn_napi_create_double)(napi_env, double, napi_value *);
+typedef napi_status (__cdecl *fn_napi_create_function)(napi_env, const char *, size_t, napi_callback, void *, napi_value *);
+typedef napi_status (__cdecl *fn_napi_set_named_property)(napi_env, napi_value, const char *, napi_value);
+typedef napi_status (__cdecl *fn_napi_create_string_utf8)(napi_env, const char *, size_t, napi_value *);
+typedef napi_status (__cdecl *fn_napi_get_boolean)(napi_env, bool, napi_value *);
+
+static fn_napi_get_cb_info p_napi_get_cb_info;
+static fn_napi_get_typedarray_info p_napi_get_typedarray_info;
+static fn_napi_throw_type_error p_napi_throw_type_error;
+static fn_napi_create_double p_napi_create_double;
+static fn_napi_create_function p_napi_create_function;
+static fn_napi_set_named_property p_napi_set_named_property;
+static fn_napi_create_string_utf8 p_napi_create_string_utf8;
+static fn_napi_get_boolean p_napi_get_boolean;
+
+#define napi_get_cb_info p_napi_get_cb_info
+#define napi_get_typedarray_info p_napi_get_typedarray_info
+#define napi_throw_type_error p_napi_throw_type_error
+#define napi_create_double p_napi_create_double
+#define napi_create_function p_napi_create_function
+#define napi_set_named_property p_napi_set_named_property
+#define napi_create_string_utf8 p_napi_create_string_utf8
+#define napi_get_boolean p_napi_get_boolean
+
+// Satisfy the x64 MSVC/clang-cl floating-point marker when linking with /NODEFAULTLIB.
+int _fltused = 0;
+
+static void *win_node_symbol(const char *name) {
+    HMODULE mod = GetModuleHandleA(NULL);
+    void *proc = mod ? (void *)GetProcAddress(mod, name) : NULL;
+    if (proc) return proc;
+    mod = GetModuleHandleA("node.dll");
+    return mod ? (void *)GetProcAddress(mod, name) : NULL;
+}
+
+static bool init_win_napi(void) {
+    p_napi_get_cb_info = (fn_napi_get_cb_info)win_node_symbol("napi_get_cb_info");
+    p_napi_get_typedarray_info = (fn_napi_get_typedarray_info)win_node_symbol("napi_get_typedarray_info");
+    p_napi_throw_type_error = (fn_napi_throw_type_error)win_node_symbol("napi_throw_type_error");
+    p_napi_create_double = (fn_napi_create_double)win_node_symbol("napi_create_double");
+    p_napi_create_function = (fn_napi_create_function)win_node_symbol("napi_create_function");
+    p_napi_set_named_property = (fn_napi_set_named_property)win_node_symbol("napi_set_named_property");
+    p_napi_create_string_utf8 = (fn_napi_create_string_utf8)win_node_symbol("napi_create_string_utf8");
+    p_napi_get_boolean = (fn_napi_get_boolean)win_node_symbol("napi_get_boolean");
+    return p_napi_get_cb_info && p_napi_get_typedarray_info && p_napi_throw_type_error &&
+           p_napi_create_double && p_napi_create_function && p_napi_set_named_property &&
+           p_napi_create_string_utf8 && p_napi_get_boolean;
+}
+#else
 #include <math.h>
 #include <node_api.h>
-#include <stdbool.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -31,14 +112,20 @@
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
-#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#elif (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #define PIBOLT_X86_DISPATCH 1
 #if (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7) || (defined(__clang__) && __clang_major__ >= 7)
 #define PIBOLT_HAVE_AVX512BW 1
 #endif
-#elif defined(__SSE2__)
+#elif defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
+#endif
 #endif
 
 #ifdef PIBOLT_X86_DISPATCH
@@ -4737,38 +4824,78 @@ static napi_value trim_memory(napi_env env, napi_callback_info info) {
 
 static void init_simd_dispatch(void) {
 #ifdef PIBOLT_X86_DISPATCH
+#ifdef _WIN32
+    int leaf0[4] = {0};
+    int leaf1[4] = {0};
+    __cpuid(leaf0, 0);
+    if (leaf0[0] >= 1) {
+        __cpuid(leaf1, 1);
+        bool has_popcnt = (leaf1[2] & (1 << 23)) != 0;
+        bool has_osxsave = (leaf1[2] & (1 << 27)) != 0;
+        bool has_avx = (leaf1[2] & (1 << 28)) != 0;
+        bool os_avx = false;
+        bool os_avx512 = false;
+        if (has_osxsave) {
+            unsigned __int64 xcr0 = _xgetbv(0);
+            os_avx = (xcr0 & 0x6u) == 0x6u;
+            os_avx512 = (xcr0 & 0xE6u) == 0xE6u;
+        }
+        if (leaf0[0] >= 7) {
+            int leaf7[4] = {0};
+            __cpuidex(leaf7, 7, 0);
+            bool has_bmi1 = (leaf7[1] & (1 << 3)) != 0;
+            bool has_avx2 = (leaf7[1] & (1 << 5)) != 0;
+            bool has_bmi2 = (leaf7[1] & (1 << 8)) != 0;
+            g_has_avx2 = has_popcnt && os_avx && has_avx && has_avx2 && has_bmi1 && has_bmi2;
+#ifdef PIBOLT_HAVE_AVX512BW
+            bool has_avx512f = (leaf7[1] & (1 << 16)) != 0;
+            bool has_avx512bw = (leaf7[1] & (1 << 30)) != 0;
+            g_has_avx512bw = g_has_avx2 && os_avx512 && has_avx512f && has_avx512bw;
+#else
+            (void)os_avx512;
+#endif
+        }
+    }
+#else
     __builtin_cpu_init();
     bool has_bitops = __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2");
     g_has_avx2 = __builtin_cpu_supports("avx2") && has_bitops;
 #ifdef PIBOLT_HAVE_AVX512BW
     g_has_avx512bw = g_has_avx2 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
 #endif
+#endif
 #ifdef PIBOLT_HAVE_AVX512BW
     if (g_has_avx512bw) {
         g_count_lf_fn = count_lf_avx512bw;
         g_string_body_scan_fn = string_body_scan_avx512bw;
+#ifndef _WIN32
         g_find_exact_fn = find_exact_avx512bw;
         g_find_icase_fn = find_icase_avx512bw;
+#endif
         g_simd_level = "avx512bw";
     } else
 #endif
     if (g_has_avx2) {
         g_count_lf_fn = count_lf_avx2;
         g_string_body_scan_fn = string_body_scan_avx2;
+#ifndef _WIN32
         g_find_exact_fn = find_exact_avx2;
         g_find_icase_fn = find_icase_avx2;
+#endif
         g_simd_level = "avx2";
     } else {
         g_count_lf_fn = count_lf_sse2;
         g_string_body_scan_fn = string_body_scan_sse2;
+#ifndef _WIN32
         g_find_exact_fn = find_exact_sse2;
         g_find_icase_fn = find_icase_sse2;
+#endif
         g_simd_level = "sse2";
     }
 #endif
 }
 
-NAPI_MODULE_INIT() {
+static napi_value init_module(napi_env env, napi_value exports) {
     (void)exports;
     init_simd_dispatch();
 #if defined(__linux__) && defined(__GLIBC__)
@@ -4820,3 +4947,21 @@ NAPI_MODULE_INIT() {
 #endif
     return fn;
 }
+
+#ifdef _WIN32
+BOOL WINAPI _DllMainCRTStartup(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+    (void)instance;
+    (void)reason;
+    (void)reserved;
+    return TRUE;
+}
+
+__declspec(dllexport) napi_value __cdecl napi_register_module_v1(napi_env env, napi_value exports) {
+    if (!init_win_napi()) return NULL;
+    return init_module(env, exports);
+}
+#else
+NAPI_MODULE_INIT() {
+    return init_module(env, exports);
+}
+#endif

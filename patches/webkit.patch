@@ -1,14 +1,20 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000001 Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 18:00:00 +0530
-Subject: [PATCH] build-icu.ps1: brace ICU_VERSION before colon in PowerShell string
+Subject: [PATCH 1/3] build-icu.ps1: Windows build fixes, /Gw data section GC,
+ and static pkgdata export hygiene
 
-PowerShell parses `$ICU_VERSION:` as a scope-qualified variable name, failing
-parse on Windows before the script runs.
+- Brace `${ICU_VERSION}:` before colon in PowerShell string.
+- Re-patch vcxproj files from their `.bak` copies for idempotency.
+- Pass `/Gw` so unused ICU data sections can be discarded by lld-link.
+- Patch `pkgdata.cpp` to pass `!IN_STATIC_MODE(mode)` so static `sicudt.lib`
+  does not mark `icudt*_dat` with `__declspec(dllexport)`, and rebuild
+  `pkgdata` before `makedata`.
+- Allow vswhere to locate Build Tools (`-products *`).
 
 ---
- build-icu.ps1 | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ build-icu.ps1 | 38 +++++++++++++++++++++++++++++++++++---
+ 1 file changed, 35 insertions(+), 3 deletions(-)
 
 diff --git a/build-icu.ps1 b/build-icu.ps1
 index 0000000..1111111 100644
@@ -23,5 +29,202 @@ index 0000000..1111111 100644
          Remove-Item -Recurse -Force $ICU_SOURCE_DIR
      }
  }
+@@ -137,7 +137,8 @@ function Patch-IcuVcxProj {
+         Write-Host "  Backed up: $(Split-Path -Leaf $FilePath)"
+     }
+ 
+-    $content = Get-Content $FilePath -Raw
++    # From the original each time, so that a change here is applied to it and not on top of what an earlier run did.
++    $content = Get-Content $BackupPath -Raw
+ 
+     # DynamicLibrary -> StaticLibrary
+     $content = $content -replace '<ConfigurationType>DynamicLibrary</ConfigurationType>', '<ConfigurationType>StaticLibrary</ConfigurationType>'
+@@ -153,8 +154,9 @@ function Patch-IcuVcxProj {
+         $content = $content -replace '(<PreprocessorDefinitions>)', '$1U_STATIC_IMPLEMENTATION;'
+     }
+ 
++    # /Gw: put data globals in their own COMDAT sections so the linker can discard unused data.
+     if ($ArchFlag) {
+-        $content = $content -replace '(<ClCompile>)', "`$1`n      <AdditionalOptions>$ArchFlag %(AdditionalOptions)</AdditionalOptions>"
++        $content = $content -replace '(<ClCompile>)', "`$1`n      <AdditionalOptions>$ArchFlag /Gw %(AdditionalOptions)</AdditionalOptions>"
+     }
+ 
+     # Disable /GL - lld-link cannot read LTCG object files
+@@ -190,13 +192,29 @@ if (Test-Path $makedataMak) {
+     }
+ }
+ 
++# --- Patch pkgdata not to export the data's entry point from a static library ---
++# pkgdata always marks icudt<N>_dat __declspec(dllexport) (writeObjectCode(..., true)), which a DLL of the data needs and a static
++# library must not have: every executable it is linked into would export it. genccode has --skip-dll-export for this; pkgdata
++# passes the flag itself, so it is told to pass it only outside static mode.
++$pkgdataCpp = Join-Path $ICU_SOURCE_DIR "tools\pkgdata\pkgdata.cpp"
++if (Test-Path $pkgdataCpp) {
++    $pkgdataContent = Get-Content $pkgdataCpp -Raw
++    if ($pkgdataContent -match 'sizeof\(gencFilePath\),\s*true\);') {
++        Write-Host ":: Patching pkgdata.cpp not to export the data of a static library..."
++        $pkgdataContent = $pkgdataContent -replace '(sizeof\(gencFilePath\),\s*)true\);', '$1!IN_STATIC_MODE(mode));'
++        Set-Content $pkgdataCpp $pkgdataContent -NoNewline
++        Write-Host "  Patched: pkgdata.cpp"
++    }
++}
++
+ # --- Find MSBuild ---
+ $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+ if (-not (Test-Path $vswhere)) {
+     throw "vswhere not found. Please install Visual Studio."
+ }
+ 
+-$vsPath = & $vswhere -latest -property installationPath
++# (-products *: Build Tools as well as the editions of Visual Studio.)
++$vsPath = & $vswhere -products * -latest -requires Microsoft.Component.MSBuild -property installationPath
+ $msbuildPath = Join-Path $vsPath "MSBuild\Current\Bin\MSBuild.exe"
+ 
+ if (-not (Test-Path $msbuildPath)) {
+@@ -221,6 +239,20 @@ Write-Host ":: STAGE 1: Building ICU makedata (generates ICU data)..."
+ $env:ICU_PACKAGE_MODE = "-m static"
+ Write-Host ":: ICU_PACKAGE_MODE set to: $env:ICU_PACKAGE_MODE"
+ 
++# pkgdata first: makedata runs the one in bin64, and neither builds it again when its source changes (as the patch above changes
++# it) nor copies a new one there.
++& $msbuildPath @($slnPath, "/t:pkgdata", "/p:Configuration=$BuildType", "/p:Platform=$Platform", "/p:SkipUWP=true", "/p:WindowsTargetPlatformVersion=10.0", "/m", "/v:minimal")
++if ($LASTEXITCODE -ne 0) {
++    throw "MSBuild failed for pkgdata with exit code $LASTEXITCODE"
++}
++$builtPkgdata = Join-Path $ICU_SOURCE_DIR "tools\pkgdata\$Platform\$BuildType\pkgdata.exe"
++$pkgdataBinDir = if ($Platform -eq "x64") { "bin64" } else { "bin$Platform" }
++$pkgdataInBin = Join-Path $ICU_SOURCE_DIR "..\$pkgdataBinDir\pkgdata.exe"
++if ((Test-Path $builtPkgdata) -and (-not (Test-Path $pkgdataInBin) -or (Get-Item $builtPkgdata).LastWriteTime -gt (Get-Item $pkgdataInBin).LastWriteTime)) {
++    Copy-Item $builtPkgdata $pkgdataInBin -Force
++    Write-Host "  Copied the new pkgdata.exe to $pkgdataBinDir"
++}
++
+ $buildArgs = @(
+     $slnPath,
+     "/t:makedata",
+-- 
+2.54.0
+
+
+From 0000000000000000000000000000000000000002 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 00:20:00 +0530
+Subject: [PATCH 2/3] JSC (Windows): commit stack pages with VirtualAlloc
+ instead of faulting every page
+
+Touching every 4 KB page down to the 5 MB soft stack limit incurs ~1,260
+guard-page faults (~15-20 ms startup CPU) and a 5 MB peak working set spike
+per JS thread before DiscardVirtualMemory discards them. Commit the range
+directly with VirtualAlloc, move PAGE_GUARD below it, and update TEB StackLimit,
+falling back to page-touching when too close to the stack boundary.
+
+---
+ Source/JavaScriptCore/runtime/VM.cpp | 56 +++++++++++++++++++++++++++-
+ 1 file changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/runtime/VM.cpp b/Source/JavaScriptCore/runtime/VM.cpp
+index 0000000..1111111 100644
+--- a/Source/JavaScriptCore/runtime/VM.cpp
++++ b/Source/JavaScriptCore/runtime/VM.cpp
+@@ -1690,8 +1690,15 @@ size_t VM::updateSoftReservedZoneSize(size_t softReservedZoneSize)
+ // when needed, see http://support.microsoft.com/kb/100775.
+ // By touching every page up to the stack limit with a dummy operation,
+ // we force the system to move the guard page, and commit memory.
++//
++// Pi-Bolt: commit those pages instead of touching them, and do what the system does when it moves the guard page: put it
++// below them, and lower the thread's stack limit in its TEB (which exception dispatch and _chkstk read) to them. Committed
++// pages are there when touched, as the touched ones were, and charge the same commit; but they take no physical memory and
++// no page fault until something uses them (touched, the 5MB of maxPerThreadStackUsage took about 1,260 faults and a 5 MB
++// transient peak working set spike). Touching remains the way when committing cannot be done (too close to the end of the
++// stack, where the system's overflow handling is better left to the system, or out of commit).
+ 
+-static void preCommitStackMemory(Thread& thread, void* stackLimit)
++static void touchStackMemory(Thread& thread, void* stackLimit)
+ {
+     // Stack pages stay committed, so only touch the pages below the lowest one touched so far.
+     char* lowestPreCommittedAddress = static_cast<char*>(thread.lowestPreCommittedStackAddress());
+@@ -1718,6 +1729,48 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
+     if (lowestPage < endOfDiscarded)
+         DiscardVirtualMemory(std::bit_cast<void*>(lowestPage), endOfDiscarded - lowestPage);
+ }
++
++static void preCommitStackMemory(Thread& thread, void* stackLimit)
++{
++    constexpr uintptr_t pageSize = 4096;
++    auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
++    uintptr_t committed = reinterpret_cast<uintptr_t>(tib->StackLimit);
++    uintptr_t limit = reinterpret_cast<uintptr_t>(stackLimit) & ~(pageSize - 1);
++    if (limit >= committed) {
++        thread.setLowestPreCommittedStackAddress(reinterpret_cast<void*>(committed));
++        return;
++    }
++    ULONG_PTR lowest = 0;
++    ULONG_PTR highest = 0;
++    GetCurrentThreadStackLimits(&lowest, &highest);
++    // Room for the guard page below, and the page the system keeps uncommitted beneath that.
++    if (limit < lowest + 4 * pageSize) {
++        touchStackMemory(thread, stackLimit);
++        return;
++    }
++    // The new guard page is committed with the rest, so that nothing can fail once the old one is gone.
++    auto* guard = reinterpret_cast<void*>(limit - pageSize);
++    DWORD oldProtection;
++    if (!VirtualAlloc(guard, committed - limit + pageSize, MEM_COMMIT, PAGE_READWRITE)) {
++        touchStackMemory(thread, stackLimit);
++        return;
++    }
++    RELEASE_ASSERT(VirtualProtect(guard, pageSize, PAGE_READWRITE | PAGE_GUARD, &oldProtection));
++    RELEASE_ASSERT(VirtualProtect(reinterpret_cast<void*>(limit), committed - limit, PAGE_READWRITE, &oldProtection));
++    tib->StackLimit = reinterpret_cast<void*>(limit);
++    // As the system leaves a stack it has grown: the guard page below, committed read-write memory above it up to what was
++    // committed before, the TEB's limit at its start. If a Windows sees it otherwise, touching is still the way.
++    MEMORY_BASIC_INFORMATION below;
++    MEMORY_BASIC_INFORMATION range;
++    bool asTheSystemLeavesIt = VirtualQuery(guard, &below, sizeof(below)) && below.State == MEM_COMMIT && below.Protect == (PAGE_READWRITE | PAGE_GUARD)
++        && VirtualQuery(reinterpret_cast<void*>(limit), &range, sizeof(range)) && range.State == MEM_COMMIT && range.Protect == PAGE_READWRITE
++        && reinterpret_cast<uintptr_t>(range.BaseAddress) + range.RegionSize >= committed && tib->StackLimit == reinterpret_cast<void*>(limit);
++    if (!asTheSystemLeavesIt) {
++        touchStackMemory(thread, stackLimit);
++        return;
++    }
++    thread.setLowestPreCommittedStackAddress(reinterpret_cast<void*>(limit));
++}
+ #endif
+ 
+ void VM::updateStackLimits()
+-- 
+2.54.0
+
+
+From 0000000000000000000000000000000000000003 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 00:20:00 +0530
+Subject: [PATCH 3/3] RemoteInspector (Windows): defer Socket::init() out of
+ singleton construction
+
+Every global object constructs RemoteInspector::singleton(); calling
+Socket::init() there runs WSAStartup and loads wsock32, ws2_32, rpcrt4, and
+msvcrt at every launch. Socket endpoints initialize Winsock themselves when
+actually opened.
+
+---
+ Source/JavaScriptCore/inspector/remote/socket/RemoteInspectorSocket.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Source/JavaScriptCore/inspector/remote/socket/RemoteInspectorSocket.cpp b/Source/JavaScriptCore/inspector/remote/socket/RemoteInspectorSocket.cpp
+index 0000000..1111111 100644
+--- a/Source/JavaScriptCore/inspector/remote/socket/RemoteInspectorSocket.cpp
++++ b/Source/JavaScriptCore/inspector/remote/socket/RemoteInspectorSocket.cpp
+@@ -51,7 +51,9 @@ RemoteInspector& RemoteInspector::singleton()
+ 
+ RemoteInspector::RemoteInspector()
+ {
+-    Socket::init();
++    // (Pi-Bolt: no Socket::init() here. Every global object makes this singleton, and on Windows Socket::init() is
++    // WSAStartup: wsock32, ws2_32, rpcrt4 and msvcrt loaded at every start of every program. What uses a socket initializes
++    // them itself first: RemoteInspectorSocketEndpoint and RemoteInspectorServer, in their constructors.)
+     start();
+ }
+ 
 -- 
 2.54.0

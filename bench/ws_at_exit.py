@@ -150,7 +150,7 @@ def report(process, exe_base, modules, exit_code):
         if exe_base <= address < exe_base + exe_size:
             rva = address - exe_base
             where = next((f"exe {name}" for name, start, size in reversed(exe_sections) if start <= rva < start + size), "exe ?")
-            if where == "exe .pbheap":
+            if where in ("exe .pbheap", "exe .bundata"):
                 heap_pages.append(rva)
         else:
             mbi = MBI()
@@ -241,10 +241,10 @@ def report(process, exe_base, modules, exit_code):
         for at, rva in found:
             print(f"  +{at - stack:#09x} rva {rva:#x}")
     if heap_pages:
-        # Where in the prebuilt heap's section the resident pages are, by megabyte from its start.
-        start = next(rva for name, rva, _ in exe_sections if name == ".pbheap")
+        # Where in the prebuilt heap/data section the resident pages are, by megabyte from its start.
+        sec_name, start = next((name, rva) for name, rva, _ in exe_sections if name in (".pbheap", ".bundata"))
         per_mb = collections.Counter((rva - start) >> 20 for rva in heap_pages)
-        print(".pbheap resident pages per MB from its start: " + " ".join(f"{mb}:{per_mb[mb]}" for mb in sorted(per_mb)))
+        print(f"{sec_name} resident pages per MB from its start: " + " ".join(f"{mb}:{per_mb[mb]}" for mb in sorted(per_mb)))
 
 
 if __name__ == "__main__":

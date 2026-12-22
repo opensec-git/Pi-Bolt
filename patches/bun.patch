@@ -3211,13 +3211,13 @@ diff --git a/scripts/build/config.ts b/scripts/build/config.ts
    }
  
    return {
-@@ -1522,7 +1527,7 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
+@@ -1522,7 +1527,6 @@ export function resolveConfig(partial: PartialConfig, toolchain: Toolchain): Con
        release &&
        !asan &&
        !valgrind &&
 -      linksWithLld({ darwin, crossTarget }) &&
-+      linksWithLld({ darwin, crossTarget, ld: ld64StripSwap?.ld ?? toolchain.ld }) &&
-       host.os !== "windows",
+-      host.os !== "windows",
++      linksWithLld({ darwin, crossTarget, ld: ld64StripSwap?.ld ?? toolchain.ld }),
      relr: partial.relr ?? false,
      pgoGenerate,
 @@ -1878,8 +1883,8 @@ export function ltoLevel(c: Pick<Config, "pgoUse">): 2 | 3 {
@@ -3393,31 +3393,36 @@ index 6e582d2f8..dd469e970 100644
 From 0000000000000000000000000000000000000004 Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 23:55:00 +0530
-Subject: [PATCH 16/16] build (Windows): enable IR PGO for C++ and flush
+Subject: [PATCH 16/18] build (Windows): enable IR PGO for C++ & Rust and flush
  profiles before ExitProcess
 
-clang-cl accepts -fprofile-generate and -fprofile-use directly; flush LLVM
-profile counters inside Bun__lockThreadSuspensionForExit() since ExitProcess()
-skips atexit handlers.
+clang-cl accepts -fprofile-generate and -fprofile-use directly, and rustc uses
+the matching LLVM 23 IR-PGO format; flush LLVM profile counters inside
+Bun__lockThreadSuspensionForExit() since ExitProcess() skips atexit handlers.
 
 ---
- scripts/build/flags.ts          | 10 ++++++++--
+ scripts/build/flags.ts          | 14 ++++++++++----
+ scripts/build/rust.ts           |  6 +++---
  src/jsc/bindings/c-bindings.cpp |  8 ++++++++
- 2 files changed, 16 insertions(+), 2 deletions(-)
+ 3 files changed, 21 insertions(+), 7 deletions(-)
 
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -677,7 +677,7 @@ export const globalFlags: Flag[] = [
+@@ -677,17 +677,17 @@ export const globalFlags: Flag[] = [
    // ─── PGO (compile-side) ───
    {
-     flag: c => `-fprofile-generate=${c.pgoGenerate}`,
+-    flag: c => `-fprofile-generate=${c.pgoGenerate}`,
 -    when: c => c.unix && !!c.pgoGenerate,
++    flag: c => `-fprofile-generate=${slash(c.pgoGenerate!)}`,
 +    when: c => (c.unix || c.windows) && !!c.pgoGenerate,
      desc: "IR PGO: instrument for profile generation",
    },
    {
-@@ -687,7 +687,7 @@ export const globalFlags: Flag[] = [
+     flag: c => [
+-      `-fprofile-use=${c.pgoUse}`,
++      `-fprofile-use=${slash(c.pgoUse!)}`,
+       "-Wno-profile-instr-out-of-date",
        "-Wno-profile-instr-unprofiled",
        "-Wno-backend-plugin",
      ],
@@ -3439,6 +3444,28 @@ diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
    },
    {
      flag: "U_STATIC_IMPLEMENTATION",
+diff --git a/scripts/build/rust.ts b/scripts/build/rust.ts
+--- a/scripts/build/rust.ts
++++ b/scripts/build/rust.ts
+@@ -519,13 +519,13 @@ export function rustFlags(cfg: Config): string[] {
+   // scripts/build-pgo.ts. RUSTFLAGS only reach target crates (with `--target`), so
+   // host build scripts / proc-macros stay un-instrumented, which is what we
+-  // want. Not on Windows (the C++ PGO flags are `c.unix`-gated; keep parity).
+-  if (!cfg.windows && cfg.pgoGenerate) {
+-    rustflags.push(`-Cprofile-generate=${cfg.pgoGenerate}`);
++  // want.
++  if (cfg.pgoGenerate) {
++    rustflags.push(`-Cprofile-generate=${cfg.pgoGenerate.replace(/\\/g, "/")}`);
+   }
+-  if (!cfg.windows && cfg.pgoUse) {
++  if (cfg.pgoUse) {
+     // Functions absent from the profile (or whose CFG hash drifted) just don't
+     // get PGO applied — rustc emits a stderr warning, not an error, so a
+     // stale/partial profile degrades gracefully rather than failing the build.
+-    rustflags.push(`-Cprofile-use=${cfg.pgoUse}`);
++    rustflags.push(`-Cprofile-use=${cfg.pgoUse.replace(/\\/g, "/")}`);
+   }
+   // Force lld for any target link rustc itself performs. None exists today
 diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
 --- a/src/jsc/bindings/c-bindings.cpp
 +++ b/src/jsc/bindings/c-bindings.cpp
@@ -3453,7 +3480,7 @@ diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
  // Held, never released, across ExitProcess: a WTF suspender it kills between
  // SuspendThread and ResumeThread of this thread would leave it suspended forever.
  extern "C" void Bun__lockThreadSuspensionForExit()
-@@ -840,6 +844,10 @@ extern "C" void Bun__lockThreadSuspensionForExit()
+@@ -840,7 +844,11 @@ extern "C" void Bun__lockThreadSuspensionForExit()
      }
      alignas(WTF::ThreadSuspendLocker) static unsigned char storage[sizeof(WTF::ThreadSuspendLocker)];
      new (storage) WTF::ThreadSuspendLocker();
@@ -3465,5 +3492,265 @@ diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
  #endif
  
  // For tests. Never released.
+-- 
+2.54.0
+
+
+From 0000000000000000000000000000000000000005 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 00:25:00 +0530
+Subject: [PATCH 17/18] trim (Windows): support native Windows hosts in COFF
+ trimming
+
+- Include `$env:LIB` directories in `libraryFolders` so native VS DevShell
+  builds locate MSVC CRT and Windows SDK libraries without `/winsysroot:`.
+- Include `dirname(output)` in `inputDirectories` and use short indexed
+  object paths to stay within Windows MAX_PATH and clean up LTO objects.
+- Pass `request.first` through a response file (`@<name>.first.rsp`) with
+  forward slashes to stay under Windows' 32,767-char CreateProcessW limit.
+- Split `llvm-cxxfilt` stdout on `/\r?\n/` so CRLF does not corrupt demangled
+  symbol names on Windows hosts.
+
+---
+ scripts/build/trim/link.ts        | 11 +++++++++--
+ scripts/build/trim/linker-coff.ts |  5 +++--
+ scripts/build/trim/report.ts      |  2 +-
+ 3 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/scripts/build/trim/link.ts b/scripts/build/trim/link.ts
+--- a/scripts/build/trim/link.ts
++++ b/scripts/build/trim/link.ts
+@@ -168,7 +168,8 @@ function rewriteResponseFile(file: ResponseFile, request: LinkRequest): string {
+   const lines = file.lines.flatMap(({ text, input }) => {
+     if (input === undefined) return [text];
+     const path = request.rewrite(input);
+-    return path === undefined ? [] : [`"${path}"`];
++    const normalized = path === undefined ? undefined : process.platform === "win32" ? path.replaceAll("\\", "/") : path;
++    return normalized === undefined ? [] : [`"${normalized}"`];
+   });
+   return lines.join("\n") + "\n";
+ }
+@@ -235,7 +236,14 @@ export function createLinker(arguments_: Arguments): { linker: Linker; format: O
+         writeFileSync(copy, rewriteResponseFile(file, request));
+         return [`${file.prefix}@${copy}`];
+       });
+-      const linked = spawnSync(compiler, [...request.first, ...rewritten, ...request.last], {
++      let firstArgs: string[] = [];
++      if (request.first.length > 0) {
++        const firstRsp = join(work, `${request.name}.first.rsp`);
++        const quoteFirst = (path: string) => `"${process.platform === "win32" ? path.replaceAll("\\", "/") : path}"`;
++        writeFileSync(firstRsp, request.first.map(quoteFirst).join("\n") + "\n");
++        firstArgs = [`@${firstRsp}`];
++      }
++      const linked = spawnSync(compiler, [...firstArgs, ...rewritten, ...request.last], {
+         encoding: "latin1",
+         maxBuffer: 1 << 30,
+       });
+diff --git a/scripts/build/trim/linker-coff.ts b/scripts/build/trim/linker-coff.ts
+--- a/scripts/build/trim/linker-coff.ts
++++ b/scripts/build/trim/linker-coff.ts
+@@ -167,9 +167,10 @@ export function coff(linker: Linker): LinkerFormat {
+         join(version, "ucrt", architecture),
+         join(version, "um", architecture),
+       ]),
+     ]),
++    ...(process.platform === "win32" ? (process.env.LIB ?? "").split(";").filter(Boolean) : []),
+   ];
+-  const inputDirectories = new Set([work, ...linker.inputs.map(path => dirname(path))]);
++  const inputDirectories = new Set([work, dirname(output), ...linker.inputs.map(path => dirname(path))]);
+   const executableNames = { first: linker.firstLinkName + ".exe", second: basename(output) };
+   const compiledObjects = (link: "first" | "second") => findCompiledObjects(inputDirectories, executableNames[link]);
+   const tidyUp = () => {
+@@ -209,7 +210,7 @@ export function coff(linker: Linker): LinkerFormat {
+       if (!existsSync(path)) return path;
+       let copy = namedCopies.get(path);
+       if (copy === undefined) {
+-        copy = join(namedFolder, "objects", resolve(path).replace(/^([a-z]:)?[\\/]+/i, ""));
++        copy = join(namedFolder, "objects", String(namedCopies.size), basename(path));
+         if (!nameSections(path, nextPrefix(), copy)) copy = path;
+         namedCopies.set(path, copy);
+       }
+diff --git a/scripts/build/trim/report.ts b/scripts/build/trim/report.ts
+--- a/scripts/build/trim/report.ts
++++ b/scripts/build/trim/report.ts
+@@ -173,7 +173,7 @@ class Demangler {
+       maxBuffer: 1 << 30,
+     });
+     if (demangled.status !== 0) throw new BuildError(`failed to run ${this.path}`, { cause: demangled.error });
+-    const lines = demangled.stdout.split("\n");
++    const lines = demangled.stdout.split(/\r?\n/);
+     names.forEach((name, index) =>
+       this.demangledNames.set(name, (lines[index] ?? name).replace(/ \(\.llvm\.\d+\)$/, "")),
+     );
+-- 
+2.54.0
+
+
+From 0000000000000000000000000000000000000006 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 00:25:00 +0530
+Subject: [PATCH 18/18] runtime (Windows & AOT): stack commit, PipeWriter
+ floor, GC marker cap, ThinLTO cache, and System32 DLL search
+
+- Lower Windows default thread stack commit from 2 MB to 256 KB
+  (`/STACK:0x1200000,0x40000`); JS threads pre-commit 5 MB via VM.cpp.
+- Enable Windows ThinLTO cache (`/lldltocache`) for faster relinks.
+- Restrict Windows static, delay-loaded, and WIC system DLL imports to
+  System32 (`/DEPENDENTLOADFLAG:0x800`, `__pfnDliNotifyHook2`,
+  `DynLib::open_system32`).
+- Keep a 256 KB `StreamBuffer` floor in `PipeWriter::maybe_shrink()` on
+  Windows so ConPTY frame writes avoid realloc/decommit churn.
+- Cap `JSC::Options::numberOfGCMarkers()` at 2 for AOT executables (matching
+  1.6.0; `BUN_JSC_numberOfGCMarkers` still overrides).
+
+---
+ scripts/build/flags.ts             | 23 +++++++++++++++++++++--
+ src/io/PipeWriter.rs               |  6 ++++++
+ src/jsc/bindings/ZigGlobalObject.cpp |  6 ++++++
+ src/jsc/bindings/c-bindings.cpp    | 22 ++++++++++++++++++++++
+ src/runtime/image/backend_wic.rs   |  2 +-
+ src/sys/lib.rs                     | 21 +++++++++++++++++++++
+ 6 files changed, 77 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -1101,6 +1101,12 @@ export const linkerFlags: Flag[] = [
+     when: c => c.windows && linkRunsLto(c),
+     desc: "LTO: inline at a cold call site only what is cheaper than the call (lld-link)",
+   },
++  {
++    // Reuse unchanged ThinLTO module codegen across relinks (e.g. orderfile second link).
++    flag: c => [`/lldltocache:${c.buildDir}/lto-cache`, "/lldltocachepolicy:cache_size_bytes=8g"],
++    when: c => c.windows && linkRunsLto(c),
++    desc: "ThinLTO cache for the link's code generation (lld-link)",
++  },
+ 
+   // ─── PGO (link-side) ───
+   {
+@@ -1150,9 +1156,17 @@ export const linkerFlags: Flag[] = [
+     toolchain: true,
+   },
+   {
+-    flag: ["/STACK:0x1200000,0x200000", "/errorlimit:0"],
++    // 256 KB committed of each thread's 18 MB, not 2 MB: Windows charges default commit for every pool thread
++    // whether used or not; JS threads commit JSC's 5 MB in VM.cpp (preCommitStackMemory).
++    flag: ["/STACK:0x1200000,0x40000", "/errorlimit:0"],
+     when: c => c.windows,
+-    desc: "18MB stack reserve (JSC uses deep recursion), no error limit",
++    desc: "18MB stack reserve (JSC uses deep recursion), 256KB committed, no error limit",
++  },
++  {
++    // Resolve statically imported Windows system DLLs from System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32).
++    flag: "/DEPENDENTLOADFLAG:0x800",
++    when: c => c.windows,
++    desc: "Load static DLL imports from System32 only",
+   },
+   {
+     flag: "/DEBUG:FULL",
+diff --git a/src/io/PipeWriter.rs b/src/io/PipeWriter.rs
+--- a/src/io/PipeWriter.rs
++++ b/src/io/PipeWriter.rs
+@@ -1012,7 +1012,13 @@ impl StreamBuffer {
+ 
+     fn maybe_shrink(&mut self) {
+         // Runtime page size of the host.
++        #[cfg(not(windows))]
+         let page = bun_core::page_size();
++        // On Windows a terminal frame comes through here on every write (the console's synchronous path resets
++        // after each one): shrinking to a 4 KB page made every frame grow it again (reallocations and copy churn).
++        // Keep up to 256 KB warm.
++        #[cfg(windows)]
++        let page = 256 * 1024;
+         if self.list.capacity() > page {
+             // Truncate the buffer's content to `page` bytes AND release the
+             // excess capacity.
+diff --git a/src/jsc/bindings/ZigGlobalObject.cpp b/src/jsc/bindings/ZigGlobalObject.cpp
+--- a/src/jsc/bindings/ZigGlobalObject.cpp
++++ b/src/jsc/bindings/ZigGlobalObject.cpp
+@@ -439,6 +439,12 @@ extern "C" void JSCInitialize(const char* envp[], size_t envc, void (*onCrash)(F
+                 JSC::Options::thresholdForFTLOptimizeAfterWarmUp() = 1000000;
+             }
+ 
++            // Interactive AOT programs do many small collections; waking 7 marker threads per GC costs more in
++            // thread wakeups than they save in marking. Keep the collector plus one helper; BUN_JSC_numberOfGCMarkers overrides.
++            if (runsCompiledCode && JSC::Options::numberOfGCMarkers() > 2) {
++                JSC::Options::numberOfGCMarkers() = 2;
++            }
++
+             // The front end and the engine are Bun's own, so a build does not verify the program between them. Bun's tests do.
+             JSC::Options::verifyAOTProgram() = false;
+             Bun::saveBackEndOptionDefaults();
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -40,6 +40,22 @@
+ #include <atomic>
+ #include <new>
+ #include <wtf/Threading.h>
++#include <delayimp.h>
++// Load delay-loaded Windows system DLLs (/delayload: in scripts/build/flags.ts) from System32 only,
++// avoiding executable-directory lookup while keeping user-initiated DLL loads unchanged.
++static FARPROC WINAPI loadDelayLoadedDLLFromSystem32(unsigned notification, PDelayLoadInfo info)
++{
++    if (notification != dliNotePreLoadLibrary)
++        return nullptr;
++    if (HMODULE module = LoadLibraryExA(info->szDll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
++        return reinterpret_cast<FARPROC>(module);
++    DWORD error = GetLastError();
++    ULONG_PTR argument = reinterpret_cast<ULONG_PTR>(info);
++    info->dwLastError = error;
++    RaiseException(VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND), 0, 1, &argument);
++    return nullptr;
++}
++extern "C" const PfnDliHook __pfnDliNotifyHook2 = loadDelayLoadedDLLFromSystem32;
+ #endif // !OS(WINDOWS)
+ #if BUSE(HARDENED_MALLOC)
+ #include <bmalloc/MimallocDomains.h>
+diff --git a/src/runtime/image/backend_wic.rs b/src/runtime/image/backend_wic.rs
+--- a/src/runtime/image/backend_wic.rs
++++ b/src/runtime/image/backend_wic.rs
+@@ -755,7 +755,7 @@ fn load_factory(factory: &AtomicPtr<IWICImagingFactory>) {
+     // SAFETY: a library of the system, which stays loaded, and the type of its export, for every
+     // value of its arguments.
+     let convert = unsafe {
+-        bun_sys::DynLib::open(b"windowscodecs.dll")
++        bun_sys::DynLib::open_system32(b"windowscodecs.dll")
+             .ok()
+             .and_then(|dll| {
+                 dll.leak()
+diff --git a/src/sys/lib.rs b/src/sys/lib.rs
+--- a/src/sys/lib.rs
++++ b/src/sys/lib.rs
+@@ -5129,6 +5129,29 @@ impl DynLib {
+         // SAFETY: the caller's contract.
+         unsafe { Self::open_with_flags(&path, RTLD::LAZY) }.ok_or(bun_errno::SystemErrno::ENOENT)
+     }
++    /// Load a Windows system DLL from System32 only (`LOAD_LIBRARY_SEARCH_SYSTEM32`).
++    #[cfg(windows)]
++    pub unsafe fn open_system32(path: &[u8]) -> core::result::Result<Self, bun_errno::SystemErrno> {
++        if path.len() >= bun_paths::MAX_PATH_BYTES {
++            return Err(bun_errno::SystemErrno::ENAMETOOLONG);
++        }
++        let path = bun_paths::Path::from(path);
++        let wpath = win32_path(&path, Tag::open).map_err(|_| bun_errno::SystemErrno::ENOENT)?;
++        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
++        // SAFETY: `wpath` is NUL-terminated; `hFile` is reserved (NULL).
++        let handle = unsafe {
++            bun_windows_sys::kernel32::LoadLibraryExW(
++                wpath.as_ptr(),
++                core::ptr::null_mut(),
++                LOAD_LIBRARY_SEARCH_SYSTEM32,
++            )
++        }
++        .cast::<c_void>();
++        if handle.is_null() {
++            return Err(bun_errno::SystemErrno::ENOENT);
++        }
++        Ok(Self { handle })
++    }
+     /// `dlopen(filename, flags)`. Windows → `LoadLibraryExW` (UTF-8 → UTF-16).
+     ///
+     /// SAFETY: the code that the library runs when it is loaded, searched and unloaded is sound in this process.
 -- 
 2.54.0

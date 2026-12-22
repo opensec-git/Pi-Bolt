@@ -596,6 +596,7 @@ export function createGrepToolDefinition(
 						const child = spawn(rgPath, args, {
 							cwd: isDirectory ? searchPath : undefined,
 							stdio: ["ignore", "pipe", "pipe"],
+							windowsHide: true,
 						});
 						const rl = createInterface({ input: child.stdout });
 						let stderr = "";

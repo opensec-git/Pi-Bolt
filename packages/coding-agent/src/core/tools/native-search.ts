@@ -1080,8 +1080,13 @@ export async function* walkInParts(
 					return subdirs;
 				};
 
+				const hasNativeReadDirs =
+					nativeReadDirsPackedAsync !== undefined ||
+					nativeReadDirsPacked !== undefined ||
+					nativeReadDirs !== undefined;
+				const walkBatchSize = hasNativeReadDirs ? 256 : 64;
 				while (pendingHead < pending.length && !shared.cancelled) {
-					const batchEnd = Math.min(pending.length, pendingHead + 256);
+					const batchEnd = Math.min(pending.length, pendingHead + walkBatchSize);
 					const batch = pending.slice(pendingHead, batchEnd);
 					pendingHead = batchEnd;
 					if (pendingHead >= 1024 && pendingHead * 2 >= pending.length) {
@@ -1398,11 +1403,14 @@ export async function* walkInParts(
 	const nativeReadDirsPacked = nativeScans?.readDirsBatchPacked;
 	const nativeReadDirs = nativeScans?.readDirsBatch;
 	const needAbs = options.needAbs !== false;
+	const hasNativeReadDirs =
+		nativeReadDirsPackedAsync !== undefined || nativeReadDirsPacked !== undefined || nativeReadDirs !== undefined;
+	const walkBatchSize = hasNativeReadDirs ? 256 : 64;
 	const pending: DirTask[] = [{ abs: root, rel: "", rules, git }];
 	let pendingHead = 0;
 	while (pendingHead < pending.length) {
 		if (options.signal?.aborted) throw new Error("Operation aborted");
-		const batchEnd = Math.min(pending.length, pendingHead + 256);
+		const batchEnd = Math.min(pending.length, pendingHead + walkBatchSize);
 		const batch = pending.slice(pendingHead, batchEnd);
 		pendingHead = batchEnd;
 		if (pendingHead >= 1024 && pendingHead * 2 >= pending.length) {
@@ -1748,10 +1756,68 @@ function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
 		}
 	}
 	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
-	if (nativeCheckStampsAsync === undefined) {
-		return Promise.resolve(foldersUnchanged(walk));
-	}
 	const { folders } = walk;
+	if (nativeCheckStampsAsync === undefined) {
+		if (folders.length < 32) {
+			return Promise.resolve(foldersUnchanged(walk));
+		}
+		const first = walk.folderStamps === undefined;
+		const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
+		const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
+		const check = (async (): Promise<boolean> => {
+			const concurrency = 32;
+			let next = 0;
+			let unchanged = true;
+			const worker = async (): Promise<void> => {
+				while (unchanged) {
+					const k = next++;
+					if (k >= folders.length) return;
+					let stats: Stats;
+					try {
+						stats = await stat(folders[k]!);
+					} catch {
+						unchanged = false;
+						return;
+					}
+					if (!stats.isDirectory()) {
+						unchanged = false;
+						return;
+					}
+					const mtimeMs = Number(stats.mtimeMs);
+					const ctimeMs = Number(stats.ctimeMs);
+					const size = Number(stats.size);
+					const ino = Number(stats.ino);
+					const at = 4 * k;
+					if (first) {
+						if (!(mtimeMs < changedBefore && ctimeMs < changedBefore)) {
+							unchanged = false;
+							return;
+						}
+						stamps[at] = mtimeMs;
+						stamps[at + 1] = ctimeMs;
+						stamps[at + 2] = size;
+						stamps[at + 3] = ino;
+					} else if (
+						stamps[at] !== mtimeMs ||
+						stamps[at + 1] !== ctimeMs ||
+						stamps[at + 2] !== size ||
+						stamps[at + 3] !== ino
+					) {
+						unchanged = false;
+						return;
+					}
+				}
+			};
+			const runners = Array.from({ length: Math.min(concurrency, folders.length) }, () => worker());
+			await Promise.all(runners);
+			if (unchanged) walk.folderStamps = stamps;
+			return unchanged;
+		})().finally(() => {
+			if (walk.checkingStamps === check) walk.checkingStamps = undefined;
+		});
+		walk.checkingStamps = check;
+		return check;
+	}
 	const first = walk.folderStamps === undefined;
 	const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
 	const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
@@ -3803,10 +3869,11 @@ interface AdaptiveReads {
 	time: number;
 }
 
+const IS_WIN32 = process.platform === "win32";
 /** A read on a search worker's own thread that takes longer than this waited on a disk. */
-const SLOW_SYNC_READ_MS = 0.5;
+const SLOW_SYNC_READ_MS = IS_WIN32 ? 2.0 : 0.5;
 /** The average time of a read on a search worker's own thread past which it reads on the thread pool, from the first files. */
-const SYNC_READ_AVERAGE_MS = 0.03;
+const SYNC_READ_AVERAGE_MS = IS_WIN32 ? 0.4 : 0.03;
 const SYNC_READS_MEASURED = 8;
 
 /** What `searchFiles` needs of a grep's options. */

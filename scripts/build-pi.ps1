@@ -212,6 +212,53 @@ function Stage-Assets($dir) {
 	Copy-Item "$Agent\src\core\export-html\vendor\*.js" "$dir\export-html\vendor" -ErrorAction SilentlyContinue
 	Copy-Item "$Pi\node_modules\@silvia-odwyer\photon-node\photon_rs_bg.wasm" $dir
 	Copy-Item -Recurse "$Pi\packages\tui\native\win32\prebuilds\$Platform" "$dir\native\win32\prebuilds"
+	Build-CountLinesAddon $dir
+}
+
+# Build zero-dependency native/count-lines.node (SIMD newline & JSON string body scanning) when a C compiler is present.
+function Build-CountLinesAddon($dir) {
+	$src = Join-Path $Root 'scripts\lib\count-lines.c'
+	if (-not (Test-Path -LiteralPath $src)) { return }
+	$outNode = Join-Path $dir 'native\count-lines.node'
+	$buildTmp = Join-Path ([IO.Path]::GetTempPath()) "pibolt-count-lines-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+	New-Item -ItemType Directory -Force $buildTmp | Out-Null
+	try {
+		$clangCl = Get-Command clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+		if (-not $clangCl -and (Test-Path 'C:\Program Files\LLVM\bin\clang-cl.exe')) { $clangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe' }
+		$vsDevCmd = ''
+		$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+		if (Test-Path -LiteralPath $vswhere) {
+			$vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+			if ($vsPath) {
+				$cand = Join-Path $vsPath 'Common7\Tools\VsDevCmd.bat'
+				if (Test-Path -LiteralPath $cand) { $vsDevCmd = $cand }
+			}
+		}
+		$cc = if ($clangCl) { "`"$clangCl`"" } else { 'cl.exe' }
+		$cmdLines = @('@echo off', "cd /d `"$buildTmp`"")
+		if (-not $env:LIB -and $vsDevCmd) {
+			$cmdLines += "call `"$vsDevCmd`" -no_logo -arch=x64 -host_arch=x64 >nul"
+			$cmdLines += 'if errorlevel 1 exit /b %errorlevel%'
+		} elseif (-not $env:LIB -and -not $vsDevCmd) {
+			return
+		}
+		$cmdLines += "$cc /nologo /TC /std:c11 /O2 /GS- /LD /Fo:`"$buildTmp\count-lines.obj`" /Fe:`"$outNode`" `"$src`" /link /NOENTRY /NODEFAULTLIB /IMPLIB:`"$buildTmp\count-lines.lib`" kernel32.lib /OPT:REF /OPT:ICF"
+		$cmdLines += 'if errorlevel 1 exit /b %errorlevel%'
+		$bat = Join-Path $buildTmp 'build.cmd'
+		[IO.File]::WriteAllText($bat, ($cmdLines -join "`r`n") + "`r`n", (New-Object Text.ASCIIEncoding))
+		$ErrorActionPreference = 'Continue'
+		& cmd.exe /d /s /c "`"$bat`"" *> (Join-Path $buildTmp 'build.log')
+		$rc = $LASTEXITCODE
+		$ErrorActionPreference = 'Stop'
+		if ($rc -eq 0 -and (Test-Path -LiteralPath $outNode)) {
+			Log "native addon: $outNode"
+		} else {
+			$errTail = (Get-Content (Join-Path $buildTmp 'build.log') -ErrorAction SilentlyContinue | Select-Object -Last 6) -join "`n"
+			Write-Host "warning: could not build count-lines.node (falling back to JS):`n$errTail" -ForegroundColor Yellow
+		}
+	} finally {
+		Remove-Item -LiteralPath $buildTmp -Recurse -Force -ErrorAction SilentlyContinue
+	}
 }
 
 # (The previous build is moved aside, not deleted: the folder may hold a running executable.)
@@ -221,7 +268,8 @@ if (Test-Path $Out) {
 	Log "the previous build is in $old"
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
-$CommonArgs = @('build', '--compile', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=bun-windows-x64", '--bytecode', '--format=esm', '--define', "PI_VERSION=\`"$Version\`"", '--define', 'PI_BUN_BINARY=true', '--define', 'PI_PLATFORM=\"win32\"')
+$TargetTriple = if ($Cpu -eq 'baseline') { 'bun-windows-x64-baseline' } else { 'bun-windows-x64' }
+$CommonArgs = @('build', '--compile', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=$TargetTriple", '--bytecode', '--format=esm', '--define', "PI_VERSION=\`"$Version\`"", '--define', 'PI_BUN_BINARY=true', '--define', 'PI_PLATFORM=\"win32\"')
 
 if ($Stable) {
 	$Bun = if ($env:PIBOLT_STABLE_BUN) { $env:PIBOLT_STABLE_BUN } else { 'bun' }
@@ -344,7 +392,11 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
 				compile.functionSource = false;
-				if (aotOrders.length > 0) compile.aotOrder = aotOrders;
+				if (process.env.PIBOLT_AOT_RECORD_ORDER === "1") {
+					compile.aotRecordOrder = true;
+				} else if (aotOrders.length > 0) {
+					compile.aotOrder = aotOrders;
+				}
 			} else {
 				compile.bytecode = true;
 			}
@@ -379,10 +431,13 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		& $Bun $buildScriptPath @Entries *> $log
 		$status = $LASTEXITCODE
 		$ErrorActionPreference = 'Stop'
-		Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue
+		if ($status -ne 0) {
+			Get-Content $log | Select-Object -Last 12
+			Die "bun build failed (see $log)"
+		}
 		Get-Content $log | Select-Object -Last 5
-		if ($status -ne 0) { Die "bun build failed (see $log)" }
 	} finally {
+		if ($buildScriptPath) { Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue }
 		Pop-Location
 		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR') {
 			[Environment]::SetEnvironmentVariable($k, $null)

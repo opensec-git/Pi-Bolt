@@ -216,13 +216,32 @@ jobs:
           $exe = "$train\pi\pi.exe"
           New-Item -ItemType Directory -Force "$train\raw", .work\out | Out-Null
           $env:LLVM_PROFILE_FILE = "$train\raw\pi-%p-%m.profraw"
-          # Pi started, a headless prompt and a TUI session against the local fake model, three times; then Pi-Bolt's Windows
-          # tests (programs started as Pi starts them, workers, extensions). A failed workload leaves its counts out.
+          $env:PYTHONUTF8 = '1'
+          # Pi started, headless + TUI + streaming + tools + long session + ConPTY + Windows selftest.
+          # A failed workload leaves its counts out.
           $failed = @()
           foreach ($i in 1..3) {
             & py -3 bench\orderfile_session.py $exe
             if ($LASTEXITCODE -ne 0) { $failed += "sessions $i" }
           }
+          & py -3 bench\benchmark.py --home realistic --runs 3 --prompts 3 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'benchmark' }
+          & py -3 bench\e2e_tools.py --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'e2e_tools' }
+          & py -3 bench\large_write.py --runs 1 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'large_write' }
+          & py -3 bench\long_session.py --prompts 20 --every 10 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_session' }
+          & py -3 bench\long_answer.py --sizes 5000,20000 --pace-ms 5 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_answer' }
+          & py -3 bench\pauses.py --steps md:20000,write:50,write:200 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'pauses' }
+          & py -3 bench\long_transcript.py --entries 1000 --mode fullscreen,regular --size 4000 --pace-ms 5 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_transcript' }
+          & py -3 bench\editor_keys.py --lines 0,200 --keys 10 --only pi $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'editor_keys' }
+          & py -3 bench\conpty_check.py --prompts 2 --rounds 1 $exe
+          if ($LASTEXITCODE -ne 0) { $failed += 'conpty_check' }
           & tests\pi\run.ps1 $exe
           if ($LASTEXITCODE -ne 0) { $failed += 'tests\pi' }
           & scripts\windows-selftest.ps1 -Pi $exe

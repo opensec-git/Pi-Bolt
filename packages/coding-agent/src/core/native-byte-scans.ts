@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { isBunBinary } from "../config.ts";
 
 export interface NativeGrepBatchResult {
@@ -127,7 +128,7 @@ export function nativeByteScans(): ByteScans | undefined {
 	if (!isBunBinary) return undefined;
 	if (cached === undefined) {
 		try {
-			const helper = createRequire(process.execPath)("./native/count-lines.node");
+			const helper = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
 			cached = typeof helper === "function" ? helper : null;
 		} catch {
 			cached = null;

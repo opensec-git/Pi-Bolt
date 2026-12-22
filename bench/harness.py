@@ -411,7 +411,7 @@ class WinTty:
     settle = lambda self, *a: Tty.settle(self, *a)  # noqa: E731
     screen_text = lambda self, *a: Tty.screen_text(self, *a)  # noqa: E731
 
-    def quit(self, timeout=10):
+    def quit(self, timeout=10, keep_tail=None):
         if not self.eof:
             self.send(b"/quit\r")
         end = time.perf_counter() + timeout
