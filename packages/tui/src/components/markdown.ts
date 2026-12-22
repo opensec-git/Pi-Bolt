@@ -1,4 +1,4 @@
-import type { Lexer, Marked, Token, Tokenizer, TokenizerExtension, Tokens } from "marked";
+import type { Lexer, Marked, Token, Tokenizer, TokenizerExtension, Tokens, TokensList } from "marked";
 import { renderLatex } from "../latex.ts";
 import { marked, markedCjkFriendly } from "../marked-module.ts";
 import { invalidateRenderedMarkdown, renderedMarkdownGeneration } from "../rendered-markdown.ts";
@@ -616,11 +616,16 @@ function inlineMemoLexer(): ReturnType<typeof defineInlineMemoLexer> {
 
 let memos = true;
 
-/** marked's lexer() for Pi's Markdown: InlineMemoLexer, or marked's own lexer with the memos off. */
-function lexTokens(source: string): Token[] {
-	return memos && markdownCaching
-		? new (inlineMemoLexer())(getMarkdownParser().defaults).lex(source)
-		: getMarkdownParser().lexer(source);
+/**
+ * marked's lexer() for Pi's Markdown: InlineMemoLexer, or marked's own lexer with the memos off. `links`: the link
+ * definitions of the text before `source`, which links in it can refer to.
+ */
+function lexTokens(source: string, links?: LinkDefinitions): Token[] {
+	const parser = getMarkdownParser();
+	if (links === undefined && !(memos && markdownCaching)) return parser.lexer(source);
+	const lexer = new (memos && markdownCaching ? inlineMemoLexer() : marked().Lexer)(parser.defaults);
+	if (links !== undefined) Object.assign(lexer.tokens.links, links);
+	return lexer.lex(source);
 }
 
 interface LexedMarkdown {
@@ -634,6 +639,18 @@ interface LexedMarkdown {
 	resumable: boolean;
 	/** Whether the tokens were lexed from those of a shorter source (lexAddedMarkdown()), not from all of this one. */
 	pieced: boolean;
+	/** The link definitions the tokens were lexed with; undefined when the source has none. */
+	links?: LexedLinks;
+}
+
+/** Link definitions by label, as marked keeps them (Lexer.tokens.links): the first of a label counts. */
+type LinkDefinitions = TokensList["links"];
+
+/** The link definitions of a source: all of them, and those in its first `count` top-level tokens (linksBefore()). */
+interface LexedLinks {
+	all: LinkDefinitions;
+	count: number;
+	before: LinkDefinitions;
 }
 
 /** A source that is one lexed before (`from`) with `added` after it (replaceTabs()). */
@@ -646,6 +663,8 @@ interface ExtendedSource {
 let lastLexed: LexedMarkdown | undefined;
 /** The end of the source the last lexAddedMarkdown() lexed (LexedMarkdown.end). */
 let lastEnd: { start: number; text: string } | undefined;
+/** The link definitions of the last lexMarkdown() (LexedMarkdown.links). */
+let lastLinks: LexedLinks | undefined;
 
 /** The sources lexed last, most recent last: a message that is streaming in is lexed again each time it grows. */
 const lexedMarkdown: LexedMarkdown[] = [];
@@ -657,9 +676,55 @@ const LEXED_MARKDOWN_KEPT = 8;
  */
 const lexedFrom = new WeakMap<Token[], { tokens: WeakRef<Token[]>; shared: number }>();
 
-function hasLinkDefinitions(tokens: Token[]): boolean {
-	const links = (tokens as Partial<{ links: Record<string, unknown> }>).links;
-	return links !== undefined && Object.keys(links).length > 0;
+/** The link definitions tokens were lexed with (as lexTokens() returns them); undefined when there are none. */
+function linkDefinitions(tokens: Token[]): LinkDefinitions | undefined {
+	const links = (tokens as Partial<TokensList>).links;
+	return links !== undefined && Object.keys(links).length > 0 ? links : undefined;
+}
+
+function sameLinkDefinitions(a: LinkDefinitions | undefined, b: LinkDefinitions | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	const labels = Object.keys(a);
+	if (labels.length !== Object.keys(b).length) return false;
+	for (let i = 0; i < labels.length; i++) {
+		const label = labels[i]!;
+		const other = b[label];
+		if (other === undefined || other.href !== a[label]!.href || other.title !== a[label]!.title) return false;
+	}
+	return true;
+}
+
+/** Adds the link definitions in `token`, or in the blocks in it, to `links`. */
+function addLinkDefinitions(token: Token, links: LinkDefinitions): void {
+	if (token.type === "def") {
+		if (!Object.hasOwn(links, token.tag)) links[token.tag] = { href: token.href, title: token.title };
+	} else if (token.type === "blockquote") {
+		for (const nested of token.tokens ?? []) addLinkDefinitions(nested, links);
+	} else if (token.type === "list") {
+		for (const item of (token as Tokens.List).items) {
+			for (const nested of item.tokens) addLinkDefinitions(nested, links);
+		}
+	}
+}
+
+/**
+ * The link definitions in the first `count` tokens of `lexed`, which has some; undefined when one of them may still take
+ * in text after it: a title can be on the line after the definition, and goes on to its closing quote.
+ */
+function linksBefore(lexed: LexedMarkdown, known: LexedLinks, count: number): LinkDefinitions | undefined {
+	const from = known.count <= count ? known.count : 0;
+	let links = from === 0 ? {} : known.before;
+	for (let i = from; i < count; i++) {
+		const token = lexed.tokens[i]!;
+		if (token.type === "def") {
+			const next = lexed.tokens[i + 1];
+			if (token.raw.endsWith("\n") && next !== undefined && /^[ \t]*["'(]/.test(next.raw)) return undefined;
+		} else if (token.type !== "blockquote" && token.type !== "list") continue;
+		const added = { ...links };
+		addLinkDefinitions(token, added);
+		links = added;
+	}
+	return links;
 }
 
 /**
@@ -989,10 +1054,11 @@ function lexAddedToBlock(
 	offset: number,
 	block: Token,
 	resume: BlockResume,
+	links: LinkDefinitions | undefined,
 ): Token[] | undefined {
 	const start = offset + resume.skip;
 	const end = sourceEnd(previous, source, added, start);
-	const lexed = lexTokens(resume.head + end);
+	const lexed = lexTokens(resume.head + end, links);
 	const rest = lexed[0];
 	let joined: Token | undefined;
 	if (block.type === "list" && rest?.type === "list") {
@@ -1089,7 +1155,8 @@ const openFences = new WeakMap<Tokens.Code, { marker: string; newline: number; t
  * makes it an item of the list before it), so the block before it is not settled either: the blocks before those two are
  * what they were, and the text from the last two on is lexed. Once the last block is past that line, the block before it
  * is settled too when lastBlockSettlesOneBefore() says so, and only the last block is lexed.
- * Undefined when that would not give what lexing all of it gives: link definitions change how links before them read.
+ * Undefined when that would not give what lexing all of it gives: a link definition that is new, or not what it was,
+ * changes how links before it read.
  */
 function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: string): Token[] | undefined {
 	let last = previous.tokens.length;
@@ -1116,6 +1183,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 				tokens.push(extended);
 				lastEnd = { start: source.length - extended.raw.length, text: extended.raw };
 				lexedFrom.set(tokens, { tokens: new WeakRef(previous.tokens), shared: lastBlock });
+				lastLinks = previous.links;
 				return tokens;
 			}
 		}
@@ -1128,18 +1196,22 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 	for (let i = last; i < previous.tokens.length; i++) {
 		offset -= previous.tokens[i].raw.length;
 	}
+	const known = previous.links;
+	const links = known === undefined ? undefined : linksBefore(previous, known, last);
+	if (known !== undefined && links === undefined) return undefined;
 	// A list or table that grows is lexed again from its last items or rows (lexAddedToBlock()), when that gives what lexing
 	// all of it gives; otherwise from its start.
 	const block = previous.tokens[last]!;
 	const resume = fastPaths ? blockResume(block) : undefined;
-	let lexedEnd = resume === undefined ? undefined : lexAddedToBlock(previous, source, added, offset, block, resume);
+	let lexedEnd =
+		resume === undefined ? undefined : lexAddedToBlock(previous, source, added, offset, block, resume, links);
 	const resumed = lexedEnd !== undefined;
 	if (lexedEnd === undefined) {
 		const end = sourceEnd(previous, source, added, offset);
 		lastEnd = { start: offset, text: end };
-		lexedEnd = lexTokens(end);
+		lexedEnd = lexTokens(end, links);
 	}
-	if (hasLinkDefinitions(lexedEnd)) {
+	if (!sameLinkDefinitions(linkDefinitions(lexedEnd), known?.all)) {
 		return undefined;
 	}
 	const tokens = previous.tokens.slice(0, last);
@@ -1174,6 +1246,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 		return undefined;
 	}
 	lexedFrom.set(tokens, { tokens: new WeakRef(previous.tokens), shared });
+	if (known !== undefined && links !== undefined) lastLinks = { all: known.all, count: last, before: links };
 	return tokens;
 }
 
@@ -1187,6 +1260,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 function lexMarkdown(source: string, complete = false, extended?: ExtendedSource): Token[] {
 	lastLexed = undefined;
 	lastEnd = undefined;
+	lastLinks = undefined;
 	if (!markdownCaching) {
 		const tokens = getMarkdownParser().lexer(source);
 		trimPartialClosingFences(tokens);
@@ -1239,7 +1313,9 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 			length += token.raw.length;
 		}
 		// (The lexer rewrites line endings: only when the tokens add up to the source is it known where each begins.)
-		resumable = !hasLinkDefinitions(tokens) && length === source.length;
+		resumable = length === source.length;
+		const all = linkDefinitions(tokens);
+		lastLinks = all === undefined ? undefined : { all, count: 0, before: {} };
 	}
 	trimPartialClosingFences(tokens);
 
@@ -1260,6 +1336,7 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		resumable,
 		pieced,
 		...(pieced && lastEnd !== undefined ? { end: lastEnd } : {}),
+		...(lastLinks !== undefined ? { links: lastLinks } : {}),
 	};
 	lexedMarkdown.push(lastLexed);
 	if (lexedMarkdown.length > LEXED_MARKDOWN_KEPT) {

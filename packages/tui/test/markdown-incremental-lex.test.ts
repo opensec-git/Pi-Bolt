@@ -101,6 +101,50 @@ Some text in between.
 
 After the definitions: [ref][one] again.
 `,
+	definitionsFirst: `[one]: https://example.com/one
+[constructor]: <https://example.com/two> 'Two'
+
+A [ref][one], a list and a table after them:
+
+- [one] in an item
+- [constructor], and [three] before its definition
+
+  [three]: https://example.com/three
+
+- [three] again
+
+| [one] | b |
+|---|---|
+| [three] | 2 |
+| 3 | [ref][one] |
+
+\`\`\`ts
+const [one] = [1];
+\`\`\`
+
+[one]: https://example.com/again
+A second definition of [one] is not one.
+
+> [four]: https://example.com/four
+> quoted, with [four]
+
+Last: [one], [three], [four] and [none].
+`,
+	definitionTitles: `See [a], [b] and [c].
+
+[a]: https://example.com/a
+"A title on the next line"
+
+[b]: https://example.com/b
+"A title that goes on
+
+past a blank line" and [b] after it.
+
+[c]: https://example.com/c
+(not a title
+
+[c] and [a] at the end.
+`,
 	fences: "start\n\n```\nunclosed code\nwith `` two ticks\n``",
 	fenceInList: "- item\n  ```sh\n  ls\n  ``",
 	blanks: "a\n\n\n\nb\n\n   \n\nc\n \n",
@@ -294,6 +338,32 @@ describe("Markdown lexing of a growing source", () => {
 				text += blocks[Math.floor(next() * blocks.length)] + (next() < 0.8 ? "\n\n" : "\n");
 			}
 			streamAndCompare(`random#${seed}`, text, seed % 4 === 0 ? () => 1 : () => 1 + Math.floor(next() * 60));
+		}
+	});
+
+	it("random documents with link definitions among the blocks", () => {
+		const labels = ["a", "b", "c d", "constructor"];
+		for (let seed = 1; seed <= 60; seed++) {
+			const next = random(seed * 6133);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			let text = "";
+			for (let i = 0; i < 14; i++) {
+				const label = pick(labels);
+				const definition = `[${label}]: https://example.com/${i}${pick(["", "", ' "t"', "\n'on a line of its own'"])}`;
+				text += pick([
+					definition,
+					definition,
+					`Text with [${label}] and [text][${label}].`,
+					`- item [${label}]\n- more\n  ${pick(["text", definition])}`,
+					`> ${pick([definition, `[${label}] quoted`])}`,
+					`| [${label}] | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |`,
+					'"quoted" at the start',
+					"(in brackets)",
+					"```\ncode\n```",
+				]);
+				text += pick(["\n", "\n\n", "\n\n", "\n\n\n"]);
+			}
+			streamAndCompare(`definitions#${seed}`, text, seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 30));
 		}
 	});
 
