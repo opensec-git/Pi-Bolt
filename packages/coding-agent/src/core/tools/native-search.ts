@@ -34,7 +34,7 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { detachString } from "../../utils/text.ts";
 import { collectSoon } from "../idle-gc.ts";
-import { type NativeGrepBatchResult, nativeByteScans } from "../native-byte-scans.ts";
+import { loadedNativeByteScans, type NativeGrepBatchResult, nativeByteScans } from "../native-byte-scans.ts";
 import { exactLiterals, requiredLiterals } from "./regex-literals.ts";
 import { parse, type RegexWork, regexWork, type Term } from "./regex-work.ts";
 import type { SearchPool } from "./search-pool.ts";
@@ -1970,7 +1970,8 @@ export function releaseKeptWalks(): void {
 	inFlightWalks.clear();
 	walkedFolders.clear();
 	parsedRulesCache.clear();
-	nativeByteScans()?.clearFileCache?.();
+	// (Every session end gets here, most after no search: loading the addon to clear it cost more than the rest of the exit.)
+	loadedNativeByteScans()?.clearFileCache?.();
 }
 
 function isUnderSkippedDir(rel: string, skipped: Set<string>): boolean {

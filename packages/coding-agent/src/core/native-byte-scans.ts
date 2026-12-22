@@ -123,6 +123,11 @@ type ByteScans = ((data: Uint8Array) => number) & {
 
 let cached: ByteScans | null | undefined;
 
+/** The addon if nativeByteScans() has loaded it: for releasing what it holds, which is nothing before that. */
+export function loadedNativeByteScans(): ByteScans | undefined {
+	return cached ?? undefined;
+}
+
 /** Older packages export only the line counter. Source installs and packages without the addon use JS. */
 export function nativeByteScans(): ByteScans | undefined {
 	if (!isBunBinary) return undefined;
