@@ -32,29 +32,29 @@ F 11 0 b0 549966195 1:1
 F 2 17 b0 - 466:1 builtinChannel
 F 9 95 b0 - 1736:3 
 F 5 16 b0 - 171:5 tmpdir
-M 12 dist/bun/sandbox-env-setup.js
+M 12 src/bun/sandbox-env-setup.ts
 F 12 0 b0 - 1:1 
-M 13 dist/bun/restore-sandbox-env.js
-F 13 0 b0 - 17:1 restoreSandboxEnv
-M 14 dist/pi-bolt.js
+M 13 src/bun/restore-sandbox-env.ts
+F 13 0 b0 - 19:1 restoreSandboxEnv
+M 14 src/pi-bolt.ts
 F 14 0 b0 268944096 1:1 
-F 14 25 b0 - 120:1 parsePiBoltBuild
-M 15 dist/utils/lazy-packages.js
+F 14 25 b0 - 147:1 parsePiBoltBuild
+M 15 src/utils/lazy-packages.ts
 F 15 0 b0 442826591 1:1 
-M 16 dist/utils/child-process.js
+M 16 src/utils/child-process.ts
 F 16 0 b0 592150738 1:1 
-M 17 dist/utils/paths.js
-F 17 0 b0 535293769 1:1 
-M 18 dist/utils/text.js
+M 17 src/utils/paths.ts
+F 17 0 b0 998356225 1:1 
+M 18 src/utils/text.ts
 F 18 0 b0 117264204 1:1 
-M 19 dist/config.js
+M 19 src/config.ts
 F 19 0 b0 759006386 1:1 
 F 7 19 b0 - 1274:1 fileURLToPath
-M 20 dist/bun/version-fast-path.js
+M 20 src/bun/version-fast-path.ts
 F 20 0 b0 - 1:1 
-M 21 dist/bun/main.lazy.js
+M 21 src/bun/main.lazy.ts
 F 21 0 b0 - 1:1 
-M 22 dist/bun/cli.js
+M 22 src/bun/cli.ts
 F 22 0 b0 - 1:1 
 F 22 0 o0 - 1:1 
 M 23 node:fs/promises
@@ -258,7 +258,7 @@ F 81 0 b0 206039131 1:1
 F 35 11 e0 - 265:14 SafeSet
 F 35 11 b0 - 265:14 SafeSet
 F 81 73 b0 - 692:1 defineColorAlias
-M 82 dist/bun/main.js
+M 82 src/bun/main.ts
 F 82 0 b0 - 1:1 
 M 83 ../ai/src/utils/event-stream.ts
 F 83 0 b0 425439053 1:1 
@@ -415,7 +415,7 @@ F 158 0 b0 98922994 1:1
 M 159 ../ai/src/utils/transcript.ts
 F 159 0 b0 338589170 1:1 
 M 160 ../ai/src/models.ts
-F 160 0 b0 311670043 1:1 
+F 160 0 b0 984686752 1:1 
 M 161 ../ai/src/cache-warming.ts
 F 161 0 b0 407576152 1:1 
 M 162 ../ai/src/utils/json-parse.ts
@@ -542,7 +542,7 @@ F 217 0 b0 934393541 1:1
 F 217 6 b0 - 203:1 registerBuiltInApiProviders
 M 218 ../../node_modules/quickjs-wasi/quickjs.wasm
 F 218 0 b0 - 1:1 
-M 219 dist/bun/runtime-setup.js
+M 219 src/bun/runtime-setup.ts
 F 219 0 b0 811449565 1:1 
 M 220 ../ai/src/bun-oauth.ts
 F 220 0 b0 707331221 8:1 registerBunOAuthFlows
@@ -551,8 +551,8 @@ F 221 0 b0 542332751 1:1
 F 165 3 b0 - 7:1 registerSessionResourceCleanup
 M 222 ../ai/src/utils/request-body.ts
 F 222 0 b0 349432574 1:1 
-M 223 dist/core/http-dispatcher.js
-F 223 0 b0 275245958 1:1 
+M 223 src/core/http-dispatcher.ts
+F 223 0 b0 660861573 1:1 
 M 224 ../../node_modules/get-east-asian-width/lookup-data.js
 F 224 0 b0 - 1:1 
 M 225 ../../node_modules/get-east-asian-width/utilities.js
@@ -581,9 +581,9 @@ F 235 0 b0 704995105 1:1
 M 236 ../tui/src/tui.ts
 F 236 0 b0 651958840 1:1 
 F - 4 b0 - 0:0 from
-F 236 39 e0 - 216:2 
-F 236 39 b0 - 216:2 
-F 236 7 b0 - 664:1 markReportsChanges
+F 236 39 e0 - 217:2 
+F 236 39 b0 - 217:2 
+F 236 7 b0 - 665:1 markReportsChanges
 M 237 ../tui/src/components/box.ts
 F 237 0 b0 396712470 1:1 
 M 238 ../tui/src/keybindings.ts
@@ -617,7 +617,7 @@ F 251 0 b0 691564114 1:1
 M 252 ../tui/src/marked-module.ts
 F 252 0 b0 446663601 1:1 
 M 253 ../tui/src/components/markdown.ts
-F 253 0 b0 306211072 1:1 
+F 253 0 b0 63357537 1:1 
 M 254 ../tui/src/components/mouse-region.ts
 F 254 0 b0 115443738 1:1 
 M 255 ../tui/src/components/scroll-view.ts
@@ -656,133 +656,133 @@ M 271 ../tui/src/tui-alt-screen.ts
 F 271 0 b0 30409330 1:1 
 M 272 ../tui/src/tui-main-screen.ts
 F 272 0 b0 338705820 1:1 
-M 273 dist/utils/lock-retry.js
+M 273 src/utils/lock-retry.ts
 F 273 0 b0 306962144 1:1 
-M 274 dist/utils/lockfile.js
+M 274 src/utils/lockfile.ts
 F 274 0 b0 31701748 1:1 
-M 275 dist/core/settings-defaults.js
+M 275 src/core/settings-defaults.ts
 F 275 0 b0 - 1:1 
-M 276 dist/core/settings-manager.js
-F 276 0 b0 784923546 1:1 
-M 277 dist/cli/args.js
-F 277 0 b0 354823820 1:1 
-M 278 dist/cli/command-modes.lazy.js
+M 276 src/core/settings-manager.ts
+F 276 0 b0 669306728 1:1 
+M 277 src/cli/args.ts
+F 277 0 b0 453563176 1:1 
+M 278 src/cli/command-modes.lazy.ts
 F 278 0 b0 - 1:1 
-M 279 dist/cli/doctor.lazy.js
+M 279 src/cli/doctor.lazy.ts
 F 279 0 b0 - 1:1 
-M 280 dist/core/tools/path-utils.js
+M 280 src/core/tools/path-utils.ts
 F 280 0 b0 756355348 1:1 
-M 281 dist/utils/photon.js
+M 281 src/utils/photon.ts
 F 281 0 b0 329728724 1:1 
-M 282 dist/utils/image-convert.js
+M 282 src/utils/image-convert.ts
 F 282 0 b0 259963009 1:1 
-M 283 dist/utils/image-header.js
+M 283 src/utils/image-header.ts
 F 283 0 b0 330201169 1:1 
-M 284 dist/utils/image-resize-core.js
+M 284 src/utils/image-resize-core.ts
 F 284 0 b0 794050454 1:1 
-M 285 dist/utils/mime.js
+M 285 src/utils/mime.ts
 F 285 0 b0 88017885 1:1 
-M 286 dist/utils/image-process.js
+M 286 src/utils/image-process.ts
 F 286 0 b0 62492606 1:1 
-M 287 dist/cli/first-time-setup.js
+M 287 src/cli/first-time-setup.ts
 F 287 0 b0 126894454 1:1 
-M 288 dist/core/auth-guidance.js
+M 288 src/core/auth-guidance.ts
 F 288 0 b0 17286499 1:1 
-M 289 dist/cli/mobile-ui.lazy.js
+M 289 src/cli/mobile-ui.lazy.ts
 F 289 0 b0 - 1:1 
-M 290 dist/cli/package-commands.js
+M 290 src/cli/package-commands.ts
 F 290 0 b0 211236347 1:1 
-M 291 dist/cli/remote-control-setting.lazy.js
+M 291 src/cli/remote-control-setting.lazy.ts
 F 291 0 b0 - 1:1 
-M 292 dist/utils/fs-watch.js
+M 292 src/utils/fs-watch.ts
 F 292 0 b0 356695356 1:1 
-M 293 dist/utils/regex-reach.js
+M 293 src/utils/regex-reach.ts
 F 293 0 b0 869455221 1:1 
-M 294 dist/utils/syntax-highlight.js
-F 294 0 b0 455342532 1:1 
-M 295 dist/modes/interactive/theme/system-theme.js
+M 294 src/utils/syntax-highlight.ts
+F 294 0 b0 763659101 1:1 
+M 295 src/modes/interactive/theme/system-theme.ts
 F 295 0 b0 606540371 1:1 
-F 295 33 e0 - 231:48 
-F 295 33 b0 - 231:48 
-F 295 16 e0 - 269:21 
-F 295 16 b0 - 269:21 
-F 295 17 b0 - 280:22 
-F 295 34 b0 - 290:19 visit
-M 296 dist/modes/interactive/theme/theme-tokens.js
+F 295 33 e0 - 292:13 
+F 295 33 b0 - 292:13 
+F 295 16 e0 - 339:18 
+F 295 16 b0 - 339:18 
+F 295 17 b0 - 355:22 
+F 295 34 b0 - 363:16 visit
+M 296 src/modes/interactive/theme/theme-tokens.ts
 F 296 0 b0 244545241 1:1 
-F 296 1 b0 - 1:1 defineThemeTokens
-M 297 dist/modes/interactive/theme/theme.js
-F 297 0 b0 31505272 1:1 
+F 296 1 b0 - 9:1 defineThemeTokens
+M 297 src/modes/interactive/theme/theme.ts
+F 297 0 b0 202886202 1:1 
 F 230 11 b0 - 138:1 parseColor
 F 230 18 b0 - 152:1 parseColorString
 F 230 17 o1 - 145:1 hexDigit
 F 230 17 b0 - 145:1 hexDigit
 F 230 12 b0 - 69:1 rgbColor
-M 298 dist/core/mobile-ui/text.js
+M 298 src/core/mobile-ui/text.ts
 F 298 0 b0 248955381 1:1 
-M 299 dist/core/mobile-ui/types.js
+M 299 src/core/mobile-ui/types.ts
 F 299 0 b0 - 1:1 
-M 300 dist/core/mobile-ui/validate.js
-F 300 0 b0 628921529 1:1 
-F 300 31 b0 - 154:20 stringList
-M 301 dist/core/mobile-ui/dialogs.js
+M 300 src/core/mobile-ui/validate.ts
+F 300 0 b0 858749419 1:1 
+F 300 31 b0 - 186:2 stringList
+M 301 src/core/mobile-ui/dialogs.ts
 F 301 0 b0 760136412 1:1 
-M 302 dist/core/mobile-ui/host.js
+M 302 src/core/mobile-ui/host.ts
 F 302 0 b0 872099678 1:1 
-M 303 dist/core/source-info.js
+M 303 src/core/source-info.ts
 F 303 0 b0 275736861 1:1 
-M 304 dist/utils/frontmatter.js
+M 304 src/utils/frontmatter.ts
 F 304 0 b0 332066883 1:1 
-M 305 dist/core/resource-path-keys.js
+M 305 src/core/resource-path-keys.ts
 F 305 0 b0 214984217 1:1 
-M 306 dist/core/skills.js
+M 306 src/core/skills.ts
 F 306 0 b0 644114875 1:1 
-M 307 dist/core/system-prompt.js
+M 307 src/core/system-prompt.ts
 F 307 0 b0 931611490 1:1 
-M 308 dist/core/extensions/jit-hint.js
+M 308 src/core/extensions/jit-hint.ts
 F 308 0 b0 215692996 1:1 
-M 309 dist/core/extensions/runner.js
+M 309 src/core/extensions/runner.ts
 F 309 0 b0 783989775 1:1 
-M 310 dist/core/session-cwd.js
+M 310 src/core/session-cwd.ts
 F 310 0 b0 368460009 1:1 
-M 311 dist/core/cache-stats.js
-F 311 0 b0 197045538 1:1 
-M 312 dist/core/messages.js
-F 312 0 b0 597460550 1:1 
-M 313 dist/core/virtual-models.js
+M 311 src/core/cache-stats.ts
+F 311 0 b0 999500024 1:1 
+M 312 src/core/messages.ts
+F 312 0 b0 194639757 1:1 
+M 313 src/core/virtual-models.ts
 F 313 0 b0 506354517 1:1 
-M 314 dist/core/session-manager.js
-F 314 0 b0 315842366 1:1 
-M 315 dist/utils/shell.js
+M 314 src/core/session-manager.ts
+F 314 0 b0 812364100 1:1 
+M 315 src/utils/shell.ts
 F 315 0 b0 566449170 1:1 
-M 316 dist/core/resolve-config-value.js
-F 316 0 b0 977964714 1:1 
-M 317 dist/core/auth-storage.js
+M 316 src/core/resolve-config-value.ts
+F 316 0 b0 712384725 1:1 
+M 317 src/core/auth-storage.ts
 F 317 0 b0 763858615 1:1 
 M 318 ../../node_modules/typebox/build/guard/emit.mjs
 F 318 0 b0 799305695 1:1 
 M 319 ../../node_modules/typebox/build/guard/index.mjs
 F 319 0 b0 - 1:1 
-M 320 dist/core/config-checks.generated.js
+M 320 src/core/config-checks.generated.ts
 F 320 0 b0 388466232 1:1 
-F 320 1 b0 - 8:35 
-F 320 2 b0 - 1720:38 
-F 320 3 b0 - 1731:36 
-M 321 dist/core/model-config-schema.generated.js
+F 320 1 b0 - 10:64 
+F 320 2 b0 - 1931:67 
+F 320 3 b0 - 1949:65 
+M 321 src/core/model-config-schema.generated.ts
 F 321 0 b0 882675280 1:1 
-M 322 dist/core/typebox-lazy.js
+M 322 src/core/typebox-lazy.ts
 F 322 0 b0 894136252 1:1 
-M 323 dist/core/model-config.js
+M 323 src/core/model-config.ts
 F 323 0 b0 735742971 1:1 
-M 324 dist/core/models-store.js
+M 324 src/core/models-store.ts
 F 324 0 b0 895302635 1:1 
-M 325 dist/utils/management-http.js
+M 325 src/utils/management-http.ts
 F 325 0 b0 90064651 1:1 
-M 326 dist/core/remote-catalog-provider.js
+M 326 src/core/remote-catalog-provider.ts
 F 326 0 b0 502251751 1:1 
-M 327 dist/core/runtime-credentials.js
+M 327 src/core/runtime-credentials.ts
 F 327 0 b0 563586404 1:1 
-M 328 dist/core/model-runtime.js
+M 328 src/core/model-runtime.ts
 F 328 0 b0 978189214 1:1 
 M 329 ../mcp/src/protocol/jsonrpc.ts
 F 329 0 b0 512945452 1:1 
@@ -812,27 +812,27 @@ M 341 ../mcp/src/transports/lines.ts
 F 341 0 b0 503251501 1:1 
 M 342 ../mcp/src/transports/stdio.ts
 F 342 0 b0 860465221 1:1 
-M 343 dist/core/exec.js
+M 343 src/core/exec.ts
 F 343 0 b0 77182692 1:1 
-M 344 dist/core/mcp-servers.js
+M 344 src/core/mcp-servers.ts
 F 344 0 b0 646178420 1:1 
-M 345 dist/core/pi-manifest.js
+M 345 src/core/pi-manifest.ts
 F 345 0 b0 404369304 1:1 
-M 346 dist/core/timings.js
+M 346 src/core/timings.ts
 F 346 0 b0 588706944 1:1 
-M 347 dist/core/extensions/compiled.js
+M 347 src/core/extensions/compiled.ts
 F 347 0 b0 783786315 1:1 
-M 348 dist/core/extensions/compiled-modules.js
-F 348 0 b0 559663172 1:1 
+M 348 src/core/extensions/compiled-modules.ts
+F 348 0 b0 253590819 1:1 
 F - 0 b0 - 0:0 filter
-F 348 2 b0 - 59:56 
-M 349 dist/core/extensions/jiti-bun-loader.lazy.js
+F 348 2 b0 - 61:56 
+M 349 src/core/extensions/jiti-bun-loader.lazy.ts
 F 349 0 b0 - 1:1 
-M 350 dist/core/extensions/message-check.js
+M 350 src/core/extensions/message-check.ts
 F 350 0 b0 154675989 1:1 
-M 351 dist/core/extensions/loader.js
+M 351 src/core/extensions/loader.ts
 F 351 0 b0 627702213 1:1 
-M 352 dist/core/footer-data-provider.js
+M 352 src/core/footer-data-provider.ts
 F 352 0 b0 6488669 1:1 
 M 353 ../../node_modules/balanced-match/dist/esm/index.js
 F 353 0 b0 413270648 1:1 
@@ -854,13 +854,13 @@ M 361 ../../node_modules/minimatch/dist/esm/index.js
 F 361 0 b0 698956760 1:1 
 F 361 34 e0 - 72:8 
 F 361 34 b0 - 72:8 
-M 362 dist/core/output-guard.js
+M 362 src/core/output-guard.ts
 F 362 0 b0 666377826 1:1 
-M 363 dist/core/package-manager.js
-F 363 0 b0 7222023 1:1 
-M 364 dist/core/prompt-templates.js
+M 363 src/core/package-manager.ts
+F 363 0 b0 303883685 1:1 
+M 364 src/core/prompt-templates.ts
 F 364 0 b0 30334586 1:1 
-M 365 dist/core/resource-loader.js
+M 365 src/core/resource-loader.ts
 F 365 0 b0 281456999 1:1 
 M 366 ../agent/src/stream-fn.ts
 F 366 0 b0 210228071 1:1 
@@ -868,53 +868,53 @@ M 367 ../agent/src/agent-loop.ts
 F 367 0 b0 593873604 1:1 
 M 368 ../agent/src/agent.ts
 F 368 0 b0 506216300 1:1 
-M 369 dist/utils/ansi.js
+M 369 src/utils/ansi.ts
 F 369 0 b0 815419116 1:1 
-M 370 dist/utils/output-files.js
+M 370 src/utils/output-files.ts
 F 370 0 b0 54378285 1:1 
-M 371 dist/core/tools/truncate.js
+M 371 src/core/tools/truncate.ts
 F 371 0 b0 188259401 1:1 
-M 372 dist/utils/zip.js
+M 372 src/utils/zip.ts
 F 372 0 b0 89972939 1:1 
-M 373 dist/core/compaction/utils.js
+M 373 src/core/compaction/utils.ts
 F 373 0 b0 569665092 1:1 
-M 374 dist/core/compaction/compaction.js
-F 374 0 b0 478408750 1:1 
-M 375 dist/core/bug-report.js
+M 374 src/core/compaction/compaction.ts
+F 374 0 b0 588397006 1:1 
+M 375 src/core/bug-report.ts
 F 375 0 b0 59270936 1:1 
-M 376 dist/core/compaction/branch-summarization.js
+M 376 src/core/compaction/branch-summarization.ts
 F 376 0 b0 886663443 1:1 
-M 377 dist/core/defaults.js
+M 377 src/core/defaults.ts
 F 377 0 b0 - 1:1 
-M 378 dist/core/native-byte-scans.js
+M 378 src/core/native-byte-scans.ts
 F 378 0 b0 464643708 1:1 
-M 379 dist/core/idle-gc.js
+M 379 src/core/idle-gc.ts
 F 379 0 b0 970027200 1:1 
-M 380 dist/core/live-sessions.js
+M 380 src/core/live-sessions.ts
 F 380 0 b0 58064014 1:1 
-M 381 dist/core/model-registry.js
+M 381 src/core/model-registry.ts
 F 381 0 b0 399282879 1:1 
-M 382 dist/core/nested-tool-calls.js
+M 382 src/core/nested-tool-calls.ts
 F 382 0 b0 283854740 1:1 
-M 383 dist/core/tools/output-accumulator.js
+M 383 src/core/tools/output-accumulator.ts
 F 383 0 b0 618581102 1:1 
-M 384 dist/modes/interactive/components/visual-truncate.js
+M 384 src/modes/interactive/components/visual-truncate.ts
 F 384 0 b0 238507367 1:1 
-M 385 dist/core/tools/render-utils.js
+M 385 src/core/tools/render-utils.ts
 F 385 0 b0 719216026 1:1 
-M 386 dist/core/tools/renderers/highlighting.js
+M 386 src/core/tools/renderers/highlighting.ts
 F 386 0 b0 307771712 1:1 
-M 387 dist/core/tools/renderers/bash.js
+M 387 src/core/tools/renderers/bash.ts
 F 387 0 b0 409984357 1:1 
-M 388 dist/core/tools/tool-schemas.generated.js
+M 388 src/core/tools/tool-schemas.generated.ts
 F 388 0 b0 - 1:1 
-M 389 dist/core/typebox-shaped.js
+M 389 src/core/typebox-shaped.ts
 F 389 0 b0 - 8:1 typeBoxShaped
-M 390 dist/core/tools/bash.js
+M 390 src/core/tools/bash.ts
 F 390 0 b0 695415404 1:1 
-M 391 dist/core/tools/edit-diff.js
-F 391 0 b0 986645973 1:1 
-M 392 dist/core/tools/file-mutation-queue.js
+M 391 src/core/tools/edit-diff.ts
+F 391 0 b0 366606780 1:1 
+M 392 src/core/tools/file-mutation-queue.ts
 F 392 0 b0 279044987 1:1 
 M 393 ../../node_modules/diff/libesm/diff/base.js
 F 393 0 b0 912233536 1:1 
@@ -935,75 +935,75 @@ F 399 0 b0 926658686 1:1
 F 399 3 b0 - 4:16 JsonDiff
 M 400 ../../node_modules/diff/libesm/diff/array.js
 F 400 0 b0 881946485 1:1 
-M 401 dist/modes/interactive/components/diff.js
+M 401 src/modes/interactive/components/diff.ts
 F 401 0 b0 880358894 1:1 
-M 402 dist/core/tools/renderers/edit.js
+M 402 src/core/tools/renderers/edit.ts
 F 402 0 b0 155812359 1:1 
-F 386 2 b0 - 13:1 declarePlainRenderers
-F 386 4 b0 - 9:1 renderFunctions
-F 386 5 b0 - 10:66 
-M 403 dist/core/tools/edit.js
+F 386 2 b0 - 18:1 declarePlainRenderers
+F 386 4 b0 - 13:1 renderFunctions
+F 386 5 b0 - 14:63 
+M 403 src/core/tools/edit.ts
 F 403 0 b0 549773723 1:1 
-M 404 dist/utils/readline.js
+M 404 src/utils/readline.ts
 F 404 0 b0 372800982 1:1 
-M 405 dist/utils/tools-manager.js
+M 405 src/utils/tools-manager.ts
 F 405 0 b0 266102871 1:1 
-M 406 dist/core/tools/regex-work.js
+M 406 src/core/tools/regex-work.ts
 F 406 0 b0 316380787 1:1 
-F 406 9 b0 - 341:1 makeAsciiBits
-M 407 dist/core/tools/regex-literals.js
+F 406 9 b0 - 410:1 makeAsciiBits
+M 407 src/core/tools/regex-literals.ts
 F 407 0 b0 905502387 1:1 
-M 408 dist/core/tools/native-search.js
-F 408 0 b0 615135776 1:1 
-M 409 dist/core/tools/renderers/find.js
+M 408 src/core/tools/native-search.ts
+F 408 0 b0 466711980 1:1 
+M 409 src/core/tools/renderers/find.ts
 F 409 0 b0 962844661 1:1 
-M 410 dist/core/tools/find.js
+M 410 src/core/tools/find.ts
 F 410 0 b0 262366401 1:1 
-M 411 dist/core/tools/renderers/grep.js
+M 411 src/core/tools/renderers/grep.ts
 F 411 0 b0 683169515 1:1 
-M 412 dist/core/tools/search-pool.js
+M 412 src/core/tools/search-pool.ts
 F 412 0 b0 512978315 1:1 
 F 5 6 b0 - 135:27 availableParallelism
-M 413 dist/core/tools/grep.js
+M 413 src/core/tools/grep.ts
 F 413 0 b0 235060091 1:1 
-M 414 dist/core/tools/renderers/ls.js
+M 414 src/core/tools/renderers/ls.ts
 F 414 0 b0 84041597 1:1 
-M 415 dist/core/tools/ls.js
+M 415 src/core/tools/ls.ts
 F 415 0 b0 376980822 1:1 
-M 416 dist/core/tools/powershell.js
+M 416 src/core/tools/powershell.ts
 F 416 0 b0 444150363 1:1 
-M 417 dist/core/tools/renderers/read.js
+M 417 src/core/tools/renderers/read.ts
 F 417 0 b0 466411140 1:1 
-F 386 1 b0 - 18:1 declarePathHighlightingRenderers
-M 418 dist/core/tools/read.js
+F 386 1 b0 - 23:1 declarePathHighlightingRenderers
+M 418 src/core/tools/read.ts
 F 418 0 b0 323567037 1:1 
-M 419 dist/core/tools/renderers/write.js
+M 419 src/core/tools/renderers/write.ts
 F 419 0 b0 307187500 1:1 
-M 420 dist/core/tools/write.js
+M 420 src/core/tools/write.ts
 F 420 0 b0 175023525 1:1 
-M 421 dist/core/agent-session.js
+M 421 src/core/agent-session.ts
 F 421 0 b0 54163867 1:1 
-M 422 dist/core/cache-warmer.js
+M 422 src/core/cache-warmer.ts
 F 422 0 b0 141758429 1:1 
-M 423 dist/core/model-resolver.js
-F 423 0 b0 43888357 1:1 
-M 424 dist/core/sdk.js
+M 423 src/core/model-resolver.ts
+F 423 0 b0 270125662 1:1 
+M 424 src/core/sdk.ts
 F 424 0 b0 461646076 1:1 
-M 425 dist/core/agent-session-runtime.js
+M 425 src/core/agent-session-runtime.ts
 F 425 0 b0 989949227 1:1 
-M 426 dist/core/trust-manager.js
+M 426 src/core/trust-manager.ts
 F 426 0 b0 468498834 1:1 
-M 427 dist/core/resume-command.js
+M 427 src/core/resume-command.ts
 F 427 0 b0 177816372 1:1 
-M 428 dist/extensions/acp/mode.lazy.js
+M 428 src/extensions/acp/mode.lazy.ts
 F 428 0 b0 - 1:1 
-M 429 dist/extensions/herdr/transport.js
+M 429 src/extensions/herdr/transport.ts
 F 429 0 b0 228048118 1:1 
-M 430 dist/extensions/herdr/pi-name.js
+M 430 src/extensions/herdr/pi-name.ts
 F 430 0 b0 612712845 1:1 
-M 431 dist/extensions/herdr/index.js
+M 431 src/extensions/herdr/index.ts
 F 431 0 b0 984636017 1:1 
-F 431 5 b0 - 100:1 createHerdrExtension
+F 431 5 b0 - 112:1 createHerdrExtension
 M 432 ../codemode/src/names.ts
 F 432 0 b0 465699925 1:1 
 M 433 ../codemode/src/declarations.ts
@@ -1014,119 +1014,121 @@ M 435 ../codemode/src/discovery.ts
 F 435 0 b0 769093057 1:1 
 M 436 ../codemode/src/source.ts
 F 436 0 b0 755429656 1:1 
-M 437 dist/extensions/codemode/execute.lazy.js
+M 437 src/extensions/codemode/execute.lazy.ts
 F 437 0 b0 - 1:1 
-M 438 dist/extensions/codemode/renderer.js
+M 438 src/extensions/codemode/renderer.ts
 F 438 0 b0 395510326 1:1 
-M 439 dist/extensions/codemode/tool.js
+M 439 src/extensions/codemode/tool.ts
 F 439 0 b0 712587235 1:1 
-F 19 14 b0 - 389:1 getDocsPath
-F 19 19 b0 - 339:1 getPackageDir
-M 440 dist/extensions/codemode/index.js
+F 19 14 b0 - 482:1 getDocsPath
+F 19 19 b0 - 426:1 getPackageDir
+M 440 src/extensions/codemode/index.ts
 F 440 0 b0 263513969 1:1 
-M 441 dist/extensions/llama/command.lazy.js
+M 441 src/extensions/llama/command.lazy.ts
 F 441 0 b0 - 1:1 
 M 442 ../ai/src/api/llama-cpp-classify.lazy.ts
 F 442 0 b0 530945503 1:1 
 M 443 ../ai/src/utils/sse.ts
 F 443 0 b0 494649398 1:1 
-M 444 dist/extensions/llama/client.js
+M 444 src/extensions/llama/client.ts
 F 444 0 b0 990048037 1:1 
-M 445 dist/extensions/llama/provider.js
+M 445 src/extensions/llama/provider.ts
 F 445 0 b0 337431716 1:1 
-M 446 dist/extensions/tool-search/tool.js
-F 446 0 b0 982466998 1:1 
-M 447 dist/extensions/mcp/config.js
+M 446 src/extensions/tool-search/tool.ts
+F 446 0 b0 531045444 1:1 
+M 447 src/extensions/mcp/config.ts
 F 447 0 b0 520421633 1:1 
-M 448 dist/extensions/mcp/tools.js
+M 448 src/extensions/mcp/tools.ts
 F 448 0 b0 201123069 1:1 
-M 449 dist/extensions/mcp/resources.js
-F 449 0 b0 794616973 1:1 
-M 450 dist/extensions/mcp/runtime.lazy.js
+M 449 src/extensions/mcp/resources.ts
+F 449 0 b0 608146814 1:1 
+M 450 src/extensions/mcp/runtime.lazy.ts
 F 450 0 b0 - 1:1 
-M 451 dist/utils/clipboard.js
+M 451 src/utils/clipboard.ts
 F 451 0 b0 358447728 1:1 
-M 452 dist/modes/interactive/components/auth-url.js
+M 452 src/modes/interactive/components/auth-url.ts
 F 452 0 b0 849375195 1:1 
-M 453 dist/modes/interactive/components/dynamic-border.js
+M 453 src/modes/interactive/components/dynamic-border.ts
 F 453 0 b0 174146647 1:1 
-M 454 dist/extensions/mcp/ui.js
+M 454 src/extensions/mcp/ui.ts
 F 454 0 b0 401322207 1:1 
-M 455 dist/extensions/mcp/index.js
-F 455 0 b0 301612892 1:1 
-M 456 dist/extensions/tool-search/index.js
+M 455 src/extensions/mcp/index.ts
+F 455 0 b0 606309584 1:1 
+M 456 src/extensions/tool-search/index.ts
 F 456 0 b0 532796164 1:1 
-M 457 dist/extensions/usage/command.lazy.js
+M 457 src/extensions/usage/command.lazy.ts
 F 457 0 b0 - 1:1 
-M 458 dist/extensions/usage/index.js
+M 458 src/extensions/usage/index.ts
 F 458 0 b0 511103475 1:1 
-M 459 dist/extensions/index.js
+M 459 src/extensions/index.ts
 F 459 0 b0 - 1:1 
-F 429 1 b0 - 8:1 herdrFromEnvironment
-M 460 dist/extensions/mcp/cli.lazy.js
+F 429 1 b0 - 66:1 herdrFromEnvironment
+M 460 src/extensions/mcp/cli.lazy.ts
 F 460 0 b0 - 1:1 
-M 461 dist/extensions/mcp-server/mode.lazy.js
+M 461 src/extensions/mcp-server/mode.lazy.ts
 F 461 0 b0 - 1:1 
-M 462 dist/core/keybindings.js
+M 462 src/core/keybindings.ts
 F 462 0 b0 774617547 1:1 
-F 462 6 b0 - 8:1 useWindowsKeybindings
-M 463 dist/utils/wsl.js
-F 463 0 b0 - 8:1 isWSL
-M 464 dist/migrations.js
+F 462 6 b0 - 18:1 useWindowsKeybindings
+M 463 src/utils/wsl.ts
+F 463 0 b0 - 9:1 isWSL
+M 464 src/migrations.ts
 F 464 0 b0 261928294 1:1 
-M 465 dist/modes/interactive/interactive-mode.lazy.js
+M 465 src/modes/interactive/interactive-mode.lazy.ts
 F 465 0 b0 - 1:1 
-M 466 dist/modes/interactive/theme/theme-schema-definition.js
+M 466 src/modes/interactive/theme/theme-schema-definition.ts
 F 466 0 b0 777669084 1:1 
-M 467 dist/modes/print-mode.js
+M 467 src/modes/print-mode.ts
 F 467 0 b0 383015658 1:1 
-M 468 dist/remote-control/remote-control.lazy.js
+M 468 src/remote-control/remote-control.lazy.ts
 F 468 0 b0 - 1:1 
-M 469 dist/utils/piped-stdin.js
+M 469 src/utils/piped-stdin.ts
 F 469 0 b0 840949323 1:1 
-M 470 dist/main.js
+M 470 src/main.ts
 F 470 0 b0 934645010 1:1 
-M 471 dist/cli.js
+M 471 src/cli.ts
 F 471 0 b0 - 1:1 
-M 472 dist/cli/setup.js
-F 472 0 b0 811449565 3:1 setupCli
-F 223 2 b0 - 335:1 configureHttpDispatcher
-F 223 4 b0 - 29:1 parseHttpIdleTimeoutMs
-F 223 17 b0 - 325:1 configureBunFetch
-F 223 16 b0 - 284:1 createBunResendingFetch
-F 470 1 b0 - 354:1 main
-F 470 1 o0 - 354:1 main
-M 473 dist/cli/agent-dir-arg.js
-F 473 0 b0 930587992 12:1 applyAgentDirArg
-F 473 1 b0 - 19:1 takeAgentDirArg
-F 290 1 b0 - 14:1 getPiBoltPackageFlagError
+M 472 src/cli/setup.ts
+F 472 0 b0 811449565 4:1 setupCli
+F 223 2 b0 - 390:1 configureHttpDispatcher
+F 223 4 b0 - 35:1 parseHttpIdleTimeoutMs
+F 223 19 b0 - 379:1 configureBunFetch
+F 223 18 b0 - 334:1 createBunResendingFetch
+F 470 1 b0 - 458:1 main
+F 470 1 o0 - 458:1 main
+M 473 src/cli/agent-dir-arg.ts
+F 473 0 b0 930587992 19:1 applyAgentDirArg
+F 473 1 o1 - 27:1 takeAgentDirArg
+F 473 1 b0 - 27:1 takeAgentDirArg
+F 290 1 b0 - 21:1 getPiBoltPackageFlagError
 F - 0 b0 - 0:0 some
-F 290 4 b0 - 15:20 
+F 290 4 b0 - 22:17 
 F 235 2 b0 - 51:1 ttiTrace
 F 235 3 b0 - 20:1 openSink
-F 346 2 b0 - 7:1 resetTimings
-F 431 1 b0 - 37:1 quietOtherHerdrReporters
+F 346 2 b0 - 16:1 resetTimings
+F 431 1 b0 - 46:1 quietOtherHerdrReporters
 F 262 3 b0 - 34:1 takeProgramResumeToken
-F 470 2 b0 - 58:1 isTruthyEnvFlag
-F 19 5 b0 - 532:1 getAgentDir
-F 17 10 b0 - 128:1 normalizePath
-F 290 2 b0 - 4:1 isPackageManagementCommand
-F 277 4 b0 - 60:1 parseArgs
-F 346 3 b0 - 12:1 time
-F 470 17 b0 - 410:34 getBootstrapSettings
-F 276 30 b0 - 437:5 create
-F 17 12 b0 - 156:1 resolvePath
-F 276 21 b0 - 146:16 FileSettingsStorage
-F 276 32 b0 - 451:5 fromStorageWithPaths
-F 276 35 b0 - 541:5 tryLoadFromStorage
-F 276 34 b0 - 471:5 loadFromStorage
-F 17 4 b0 - 62:1 getFileRevision
-F 276 20 b0 - 395:1 getPackageBaseDir
-F 276 25 b0 - 180:5 read
-F 276 26 b0 - 214:5 withLock
+F 470 2 b0 - 78:1 isTruthyEnvFlag
+F 19 5 b0 - 655:1 getAgentDir
+F 17 10 b0 - 147:1 normalizePath
+F 290 2 b0 - 5:1 isPackageManagementCommand
+F 277 4 o1 - 133:1 parseArgs
+F 277 4 b0 - 133:1 parseArgs
+F 346 3 b0 - 21:1 time
+F 470 17 b0 - 516:31 getBootstrapSettings
+F 276 30 b0 - 567:2 create
+F 17 12 b0 - 177:1 resolvePath
+F 276 21 b0 - 246:13 FileSettingsStorage
+F 276 32 b0 - 587:2 fromStorageWithPaths
+F 276 35 b0 - 699:2 tryLoadFromStorage
+F 276 34 b0 - 623:2 loadFromStorage
+F 17 4 b0 - 80:1 getFileRevision
+F 276 20 b0 - 514:1 getPackageBaseDir
+F 276 25 b0 - 286:2 read
+F 276 26 b0 - 317:2 withLock
 F 0 63 e0 - 494:16 existsSync
 F 0 63 b0 - 494:16 existsSync
-F 276 24 b0 - 159:5 acquireLockSyncWithRetry
+F 276 24 b0 - 262:2 acquireLockSyncWithRetry
 M 474 ../../node_modules/proper-lockfile/index.js
 F 474 0 b0 937253826 1:1 
 M 475 ../../node_modules/proper-lockfile/lib/lockfile.js
@@ -1223,7 +1225,7 @@ F 475 28 b0 - 233:40
 F 483 4 b0 - 39:34 
 F 475 6 b0 - 99:1 updateLock
 F 489 10 b0 - 48:19 
-F 276 213 b0 - 199:30 
+F 276 213 b0 - 303:24 
 F 475 29 b0 - 254:32 
 F 475 9 b0 - 268:1 unlock
 F 475 18 b0 - 276:41 
@@ -1231,15 +1233,17 @@ F 475 5 b0 - 88:1 removeLock
 F 0 68 b0 - 629:15 rmdirSync
 F 475 14 b0 - 90:50 
 F 18 4 b0 - 2:1 splitBom
-F 276 16 b0 - 330:1 withPiBoltOnlyPackagesMoved
-F 276 18 b0 - 363:1 withLegacyPiBoltPackagesConverted
-F 276 36 b0 - 553:5 migrateSettings
-F 276 29 b0 - 420:16 SettingsManager
-F 276 133 b0 - 1251:5 mergeSettings
-F 276 9 b0 - 114:1 deepMergeSettings
-F 276 6 b0 - 26:1 deepMergeObjects
-F 276 7 b0 - 97:1 mergeDefaultTools
-F 223 1 b0 - 52:1 applyHttpProxySettings
+F 276 16 b0 - 435:1 withPiBoltOnlyPackagesMoved
+F 276 18 b0 - 474:1 withLegacyPiBoltPackagesConverted
+F 276 14 b0 - 420:1 piBoltSettingsOf
+F 276 36 b0 - 716:2 migrateSettings
+F 276 29 b0 - 540:21 SettingsManager
+F 276 133 b0 - 1564:2 mergeSettings
+F 276 9 b0 - 185:1 deepMergeSettings
+F 276 6 b0 - 93:1 deepMergeObjects
+F 276 7 b0 - 168:1 mergeDefaultTools
+F 276 39 b0 - 802:2 getGlobalHttpProxy
+F 223 1 b0 - 61:1 applyHttpProxySettings
 F - 64 b0 - 0:0 
 F 480 6 e1 - 272:1 ReadStream
 F 480 6 b0 - 272:1 ReadStream
@@ -1276,72 +1280,71 @@ F 42 1 b0 - 152:1 preallocatedEvents
 F 30 8 b0 - 1167:1 WritableState
 F 30 24 b0 - 105:34 getHighWaterMark
 F 30 95 b0 - 1027:5 set
-F 470 3 b0 - 63:1 resolveAppMode
-F 470 5 b0 - 79:1 isPlainRuntimeMetadataCommand
-F 362 4 b0 - 72:1 takeOverStdout
-F 362 9 b0 - 96:1 routeBunConsoleThroughStdoutWrite
-F 470 10 b0 - 139:1 validateForkFlags
-F 470 11 b0 - 153:1 validateSessionIdFlags
-F 464 1 b0 - 297:1 runMigrations
-F 464 3 b0 - 17:1 migrateAuthToAuthJson
-F 464 4 b0 - 67:1 readAgentEntries
-F 464 6 b0 - 114:1 migrateRootSessions
-F 464 13 b0 - 304:50 
-F 464 11 b0 - 255:1 migrateExtensionSystem
-F 426 2 b0 - 155:1 hasTrustRequiringProjectResources
-F 17 6 b0 - 31:1 getPathComparisonKey
-F 276 42 o1 - 632:5 setProjectTrusted
-F 276 42 b0 - 632:5 setProjectTrusted
-M 494 dist/core/settings-diagnostics.js
-F 494 0 b0 842560713 1:1 collectSettingsDiagnostics
-F 276 57 o1 - 830:5 drainErrors
-F 276 57 b0 - 830:5 drainErrors
-F 276 64 b0 - 862:5 getSessionDir
-F 470 14 o0 - 184:1 createSessionManager
-F 314 140 b0 - 2602:5 inMemory
-F 314 73 b0 - 1524:16 SessionManager
-F 314 33 b0 - 503:1 getDefaultSessionDirPath
-F 314 76 b0 - 1580:5 newSession
+F 470 3 b0 - 83:1 resolveAppMode
+F 470 5 b0 - 101:1 isPlainRuntimeMetadataCommand
+F 362 4 b0 - 94:1 takeOverStdout
+F 362 9 b0 - 126:1 routeBunConsoleThroughStdoutWrite
+F 470 10 b0 - 190:1 validateForkFlags
+F 470 11 b0 - 206:1 validateSessionIdFlags
+F 464 1 b0 - 333:1 runMigrations
+F 464 3 b0 - 32:1 migrateAuthToAuthJson
+F 464 4 b0 - 86:1 readAgentEntries
+F 464 6 b0 - 133:1 migrateRootSessions
+F 464 13 b0 - 342:47 
+F 464 11 b0 - 289:1 migrateExtensionSystem
+F 426 2 b0 - 191:1 hasTrustRequiringProjectResources
+F 17 6 b0 - 46:1 getPathComparisonKey
+F 276 42 o1 - 815:2 setProjectTrusted
+F 276 42 b0 - 815:2 setProjectTrusted
+M 494 src/core/settings-diagnostics.ts
+F 494 0 b0 842560713 4:1 collectSettingsDiagnostics
+F 276 64 b0 - 1088:2 getSessionDir
+F 470 14 o0 - 239:1 createSessionManager
+F 314 140 b0 - 3068:2 inMemory
+F 314 73 o1 - 1921:21 SessionManager
+F 314 73 b0 - 1921:21 SessionManager
+F 314 33 b0 - 837:1 getDefaultSessionDirPath
+F 314 76 b0 - 1989:2 newSession
 F 168 1 b0 - 8:1 uuidv7
 F - 0 b0 - 0:0 from
 F 168 2 b0 - 43:32 
-F 314 91 b0 - 1805:5 _closeAppendFile
-F 310 3 b0 - 2:1 getMissingSessionCwdIssue
-F 314 86 o1 - 1730:5 getSessionFile
-F 314 86 b0 - 1730:5 getSessionFile
-F 426 11 b0 - 178:16 ProjectTrustStore
-F 314 81 o1 - 1712:5 getCwd
-F 314 81 b0 - 1712:5 getCwd
-F 470 19 b0 - 645:49 hasTrustRequiringResourcesAtStartup
-F 470 16 b0 - 351:1 resolveCliPaths
-F 425 1 o0 - 357:1 createAgentSessionRuntime
-F 310 1 b0 - 40:1 assertSessionCwdExists
-F 470 21 e0 - 682:27 createRuntime
-F 470 21 b0 - 682:27 createRuntime
-F 470 21 o0 - 682:27 createRuntime
-F 426 12 b0 - 181:5 get
-F 426 13 b0 - 184:5 getEntry
-F 426 9 b0 - 113:1 acquireTrustLockSync
-F 426 7 b0 - 78:1 readTrustFile
-F 426 5 b0 - 26:1 findNearestTrustEntry
-M 495 dist/core/agent-session-services.js
-F 495 1 o0 - 54:1 createAgentSessionServices
-F 328 6 b0 - 136:5 create
-F 328 6 o0 - 136:5 create
-F 317 21 b0 - 304:5 create
-F 317 4 b0 - 51:16 FileAuthStorageBackend
-F 317 20 b0 - 289:16 AuthStorage
-F 317 26 b0 - 329:5 reload
-F 317 8 b0 - 80:5 withLock
-F 317 5 b0 - 54:5 ensureParentDir
-F 317 6 b0 - 60:5 ensureFileExists
-F 317 7 b0 - 65:5 acquireLockSyncWithRetry
-F 317 42 b0 - 333:35 
-F 317 24 b0 - 316:5 parseStorageData
-F 327 1 o1 - 7:16 RuntimeCredentials
-F 327 1 b0 - 7:16 RuntimeCredentials
-F 323 4 b0 - 41:5 load
-F 323 4 o0 - 41:5 load
+F 314 91 b0 - 2216:2 _closeAppendFile
+F 310 3 b0 - 14:1 getMissingSessionCwdIssue
+F 314 86 o1 - 2141:2 getSessionFile
+F 314 86 b0 - 2141:2 getSessionFile
+F 426 11 b0 - 221:13 ProjectTrustStore
+F 314 81 o1 - 2118:2 getCwd
+F 314 81 b0 - 2118:2 getCwd
+F 470 19 b0 - 778:46 hasTrustRequiringResourcesAtStartup
+F 470 16 b0 - 448:1 resolveCliPaths
+F 425 1 o0 - 473:1 createAgentSessionRuntime
+F 310 1 b0 - 68:1 assertSessionCwdExists
+F 470 21 e0 - 816:58 createRuntime
+F 470 21 b0 - 816:58 createRuntime
+F 470 21 o0 - 816:58 createRuntime
+F 426 12 b0 - 225:2 get
+F 426 13 b0 - 229:2 getEntry
+F 426 9 b0 - 146:1 acquireTrustLockSync
+F 426 7 b0 - 107:1 readTrustFile
+F 426 5 b0 - 51:1 findNearestTrustEntry
+M 495 src/core/agent-session-services.ts
+F 495 1 o0 - 136:1 createAgentSessionServices
+F 328 6 b0 - 278:2 create
+F 328 6 o0 - 278:2 create
+F 317 21 b0 - 366:2 create
+F 317 4 b0 - 85:13 FileAuthStorageBackend
+F 317 20 b0 - 351:21 AuthStorage
+F 317 26 b0 - 396:2 reload
+F 317 8 b0 - 116:2 withLock
+F 317 5 b0 - 89:2 ensureParentDir
+F 317 6 b0 - 96:2 ensureFileExists
+F 317 7 b0 - 102:2 acquireLockSyncWithRetry
+F 317 42 b0 - 400:26 
+F 317 24 b0 - 381:2 parseStorageData
+F 327 1 o1 - 10:13 RuntimeCredentials
+F 327 1 b0 - 10:13 RuntimeCredentials
+F 323 4 b0 - 56:2 load
+F 323 4 o0 - 56:2 load
 F 23 18 e0 - 394:13 readFile
 F 23 18 b0 - 394:13 readFile
 F 23 18 o0 - 394:13 readFile
@@ -1358,19 +1361,19 @@ F 38 76 b0 - 1440:37
 F 10 38 b0 - 742:24 removeListener
 F 38 107 b0 - 243:33 
 F 38 62 b0 - 175:43 onConstructed
-F 320 4 b0 - 38:21 check_0
+F 320 4 b0 - 40:18 check_0
 F - 0 b0 - 0:0 every
-F 320 10 e0 - 46:47 
-F 320 10 b0 - 46:47 
+F 320 10 e0 - 50:4 
+F 320 10 b0 - 50:4 
 M 496 ../../node_modules/typebox/build/guard/guard.mjs
 F 496 21 b0 - 135:1 IsMinLength
 M 497 ../../node_modules/typebox/build/guard/string.mjs
 F 497 2 o1 - 139:1 IsMinLength
 F 497 2 b0 - 139:1 IsMinLength
-F 320 26 b0 - 457:44 
-F 323 2 b0 - 21:1 deepFreeze
-F 323 5 b0 - 87:5 loaded
-F 324 6 b0 - 36:16 FileModelsStore
+F 320 26 b0 - 489:9 
+F 323 2 b0 - 34:1 deepFreeze
+F 323 5 b0 - 115:2 loaded
+F 324 6 b0 - 60:13 FileModelsStore
 M 498 ../ai/src/providers/all.ts
 F 498 8 b0 - 101:1 getBuiltinModelDataGeneratedAt
 F 498 1 b0 - 141:1 builtinProviders
@@ -1468,219 +1471,223 @@ M 539 ../ai/src/providers/zai-coding-cn.ts
 F 539 0 b0 29035955 7:1 zaiCodingCnProvider
 M 540 ../ai/src/providers/google-ai-ultra.ts
 F 540 0 b0 603728567 17:1 googleAiUltraProvider
-F 328 75 b0 - 148:15 
-F 326 2 b0 - 102:1 withRemoteCatalog
-F 326 1 b0 - 213:1 withPersonalizedCatalog
-F 328 5 b0 - 125:16 ModelRuntime
-F 328 73 b0 - 130:54 
+F 328 75 b0 - 292:9 
+F 326 2 b0 - 141:1 withRemoteCatalog
+F 326 1 b0 - 260:1 withPersonalizedCatalog
+F 328 5 b0 - 260:21 ModelRuntime
+F 328 73 o1 - 272:48 
+F 328 73 b0 - 272:48 
 F 160 13 b0 - 440:13 ModelsImpl
-F 328 7 o1 - 182:5 configureRadiusProviders
-F 328 7 b0 - 182:5 configureRadiusProviders
-F 323 7 b0 - 95:5 getProviderIds
-F 323 6 b0 - 92:5 getProvider
-F 328 11 o1 - 237:5 rebuildProviders
-F 328 11 b0 - 237:5 rebuildProviders
+F 328 7 o1 - 337:2 configureRadiusProviders
+F 328 7 b0 - 337:2 configureRadiusProviders
+F 328 11 o1 - 393:2 rebuildProviders
+F 328 11 b0 - 393:2 rebuildProviders
 F 160 16 o1 - 457:2 clearProviders
 F 160 16 b0 - 457:2 clearProviders
-F 328 8 b0 - 197:5 providerIds
-F 328 9 b0 - 207:5 recomposeProvider
-F 328 10 b0 - 219:5 composeProvider
+F 328 8 b0 - 354:2 providerIds
+F 328 9 b0 - 365:2 recomposeProvider
+F 328 10 b0 - 375:2 composeProvider
+F 160 14 o1 - 447:2 setProvider
 F 160 14 b0 - 447:2 setProvider
 F 160 24 b0 - 528:2 supersedeProviderRefresh
-M 541 dist/core/provider-composer.js
-F 541 0 b0 628182474 362:1 composeModelProvider
-F 541 25 b0 - 369:26 getAllModels
-F 541 5 b0 - 6:1 getAllProviderModels
-F 541 14 b0 - 151:1 applyModelsJson
-F 541 10 b0 - 84:1 modelFromJson
-F 541 6 b0 - 9:1 mergeCompat
-F 541 15 b0 - 201:1 applyExtension
-F 541 60 b0 - 378:27 
-F 541 21 b0 - 257:1 composeApiKeyAuth
-F 541 19 b0 - 241:1 configuredHeaders
-F 541 22 b0 - 325:1 composeOAuthAuth
-F 365 14 b0 - 394:16 DefaultResourceLoader
-M 542 dist/core/event-bus.js
-F 542 0 b0 670925055 2:1 createEventBus
-F 365 67 b0 - 400:52 
-F 365 2 b0 - 111:1 isBuiltinExtension
-F 365 68 b0 - 401:83 
-F 363 40 b0 - 724:16 DefaultPackageManager
-F 363 41 b0 - 731:5 setProgressCallback
-F 351 2 b0 - 162:1 createExtensionRuntime
-F 365 27 b0 - 533:5 reload
-F 365 27 o0 - 533:5 reload
-F 276 43 b0 - 658:5 reload
-F 276 43 o0 - 658:5 reload
-F 276 23 b0 - 155:5 getRevision
+M 541 src/core/provider-composer.ts
+F 541 0 b0 537649185 586:1 composeModelProvider
+F 541 25 b0 - 599:23 getAllModels
+F 541 5 b0 - 146:1 getAllProviderModels
+F 541 14 b0 - 329:1 applyModelsJson
+F 541 10 b0 - 239:1 modelFromJson
+F 541 6 b0 - 150:1 mergeCompat
+F 541 24 b0 - 595:27 currentExtension
+F 541 15 b0 - 385:1 applyExtension
+F 541 60 b0 - 615:21 
+F 541 21 b0 - 461:1 composeApiKeyAuth
+F 541 18 b0 - 432:1 configuredApiKey
+F 541 19 b0 - 439:1 configuredHeaders
+F 541 22 b0 - 527:1 composeOAuthAuth
+F 365 14 b0 - 579:13 DefaultResourceLoader
+M 542 src/core/event-bus.ts
+F 542 0 b0 670925055 12:1 createEventBus
+F 365 67 b0 - 585:46 
+F 365 2 b0 - 187:1 isBuiltinExtension
+F 365 68 o1 - 586:77 
+F 365 68 b0 - 586:77 
+F 363 40 b0 - 1012:13 DefaultPackageManager
+F 351 2 b0 - 236:1 createExtensionRuntime
+F 365 27 b0 - 746:2 reload
+F 365 27 o0 - 746:2 reload
+F 276 43 b0 - 844:2 reload
+F 276 43 o0 - 844:2 reload
+F 276 23 b0 - 257:2 getRevision
 F - 0 o1 - 0:0 ResourcePathKeys
 F - 0 b0 - 0:0 ResourcePathKeys
-F 363 49 b0 - 871:5 resolve
-F 363 49 o0 - 871:5 resolve
-F 363 141 b0 - 2621:5 createAccumulator
-F 276 38 b0 - 618:5 getGlobalSettings
-F 276 40 b0 - 626:5 getProjectSettings
-F 276 135 o1 - 1270:5 getResolvedPackages
-F 276 135 b0 - 1270:5 getResolvedPackages
-F 276 137 b0 - 1304:5 resolvePackages
-M 543 dist/core/package-source.js
-F 543 1 b0 - 16:1 resolvePackageOverlay
-F 363 87 b0 - 1700:5 dedupePackages
-F 363 64 b0 - 1257:5 resolvePackageSources
-F 363 64 o0 - 1257:5 resolvePackageSources
-F 363 136 b0 - 2462:5 resolveLocalEntries
-F 363 137 b0 - 2476:5 addAutoDiscoveredResources
-F 363 9 b0 - 101:1 getHomeDir
-F 276 41 o1 - 629:5 isProjectTrusted
-F 276 41 b0 - 629:5 isProjectTrusted
-F 363 24 b0 - 360:1 collectAncestorAgentsSkillDirs
-F 363 23 b0 - 347:1 findGitRepoRoot
-F 363 220 b0 - 2522:63 
-F 363 1 b0 - 479:1 collectAutoExtensionEntries
-F 363 221 b0 - 2524:30 addResources
-F 363 21 b0 - 275:1 collectSkillEntries
+F 363 49 b0 - 1197:2 resolve
+F 363 49 o0 - 1197:2 resolve
+F 363 141 b0 - 3300:2 createAccumulator
+F 276 38 b0 - 797:2 getGlobalSettings
+F 276 40 b0 - 807:2 getProjectSettings
+F 276 135 o1 - 1589:2 getResolvedPackages
+F 276 135 b0 - 1589:2 getResolvedPackages
+F 276 137 b0 - 1626:2 resolvePackages
+M 543 src/core/package-source.ts
+F 543 1 b0 - 18:1 resolvePackageOverlay
+F 363 87 b0 - 2173:2 dedupePackages
+F 363 64 b0 - 1670:2 resolvePackageSources
+F 363 64 o0 - 1670:2 resolvePackageSources
+F 363 136 b0 - 3037:2 resolveLocalEntries
+F 363 137 b0 - 3060:2 addAutoDiscoveredResources
+F 363 9 b0 - 338:1 getHomeDir
+F 363 24 b0 - 621:1 collectAncestorAgentsSkillDirs
+F 363 23 b0 - 607:1 findGitRepoRoot
+F 363 220 b0 - 3117:55 
+F 363 1 b0 - 744:1 collectAutoExtensionEntries
+F 363 221 b0 - 3120:24 addResources
+F 363 21 b0 - 525:1 collectSkillEntries
 F 80 62 b0 - 1402:17 factory
 F 80 12 b0 - 1283:15 Ignore
 F 80 8 b0 - 1070:15 RuleManager
 F 80 13 b0 - 1295:3 _initCache
-F 363 13 b0 - 178:1 listWithIgnoreRules
-F 363 25 b0 - 379:1 collectAutoPromptEntries
-F 363 39 b0 - 700:1 applyAutoloadDisabledPatterns
-F 363 36 b0 - 620:1 isEnabledByOverrides
-F 363 140 b0 - 2614:5 addResource
-F 363 142 b0 - 2629:5 toResolvedPaths
-F 363 222 b0 - 2630:31 mapToResolved
-F 363 233 b0 - 2631:64 
+F 363 13 b0 - 415:1 listWithIgnoreRules
+F 363 25 b0 - 643:1 collectAutoPromptEntries
+F 363 39 b0 - 982:1 applyAutoloadDisabledPatterns
+F 363 36 b0 - 898:1 isEnabledByOverrides
+F 363 140 b0 - 3288:2 addResource
+F 363 142 b0 - 3309:2 toResolvedPaths
+F 363 222 b0 - 3310:25 mapToResolved
+F 363 233 b0 - 3313:55 
+F 491 21 b0 - 498:1 insertValues
+F 363 234 e0 - 3318:18 
+F 363 234 b0 - 3318:18 
+F 363 7 b0 - 303:1 resourcePrecedenceRank
+F 491 22 b0 - 514:1 mergeRunsAndPutBack
+F 305 4 b0 - 41:2 prepare
 F - 0 b0 - 0:0 openIterator
 F - 0 b0 - 0:0 stepIterator
-F - 0 b0 - 0:0 closeIterator
-F 491 21 b0 - 498:1 insertValues
-F 363 234 e0 - 2636:27 
-F 363 234 b0 - 2636:27 
-F 363 7 b0 - 81:1 resourcePrecedenceRank
-F 491 22 b0 - 514:1 mergeRunsAndPutBack
-F 305 4 b0 - 38:5 prepare
-F 363 235 e0 - 2639:36 
-F 363 235 b0 - 2639:36 
-F 305 2 b0 - 19:5 keyOf
-F 303 3 b0 - 25:1 getResourcePathKey
-F 303 6 b0 - 21:1 isSyntheticPath
+F 363 235 e0 - 3322:27 
+F 363 235 b0 - 3322:27 
+F 305 2 b0 - 21:2 keyOf
+F 303 3 b0 - 46:1 getResourcePathKey
+F 303 6 b0 - 41:1 isSyntheticPath
 F - 0 b0 - 0:0 flatMap
 M 544 /$bun/js/engine/ArrayPrototype.ts
 F 544 33 b0 - 1371:1 flatMapOfPristineArray
-F 365 61 b0 - 103:29 
-F 365 76 b0 - 575:37 getEnabledResources
-F 365 115 b0 - 581:37 
-F 365 116 b0 - 583:83 
-F 365 46 o3 - 1007:5 mergePaths
-F 365 46 b0 - 1007:5 mergePaths
-F 365 107 b0 - 1014:41 
-F 365 47 b0 - 1025:5 resolveResourcePath
-F 365 79 b0 - 606:151 
-F 365 5 b0 - 41:1 collectExtensionPackageWarnings
-F 365 58 b0 - 44:14 
-F 365 32 b0 - 739:5 loadFinalExtensionSet
-F 365 32 o0 - 739:5 loadFinalExtensionSet
-F 365 97 b0 - 749:54 
-F 365 30 b0 - 714:5 getExtensionPathKey
-F 365 29 b0 - 711:5 resolveExtensionLoadPath
-F 365 31 b0 - 718:5 loadExtensionPaths
-F 365 31 o0 - 718:5 loadExtensionPaths
-F 365 93 b0 - 720:64 
-F 351 7 b0 - 915:1 loadExtensionsCached
-F 351 7 o0 - 915:1 loadExtensionsCached
-F 351 24 b0 - 881:1 loadExtensionsInternal
-F 351 24 o0 - 881:1 loadExtensionsInternal
-F 351 11 b0 - 138:1 useExtensionCacheCwd
-F 365 92 b0 - 719:31 isBuiltinPath
-F 351 21 b0 - 766:1 initializeExtension
-F 351 21 o0 - 766:1 initializeExtension
-F 351 20 b0 - 749:1 createExtension
-F 303 5 b0 - 14:1 getSyntheticPathSource
-F 303 2 b0 - 38:1 createSyntheticSourceInfo
-F 351 13 b0 - 280:1 createExtensionAPI
-M 545 dist/extensions/llama/index.js
-F 545 0 b0 830970011 3:1 llamaExtension
-F 445 1 b0 - 190:1 createLlamaProvider
-F 351 79 b0 - 507:9 registerProvider
-F 351 45 b0 - 286:26 assertActive
-F 351 30 b0 - 168:26 assertActive
-F 351 50 b0 - 336:9 registerCommand
-F 351 88 b0 - 594:17 commit
-F 351 105 b0 - 515:32 
-F 351 37 b0 - 257:33 registerNativeProvider
-F 440 4 b0 - 23:12 
-F 439 2 b0 - 133:1 createCodemodeToolDefinition
-F 439 5 b0 - 48:1 describeScripts
-F 351 49 b0 - 325:9 registerTool
-F 351 31 b0 - 187:23 refreshTools
-F 351 48 b0 - 305:9 on
-F 456 2 b0 - 10:12 
-F 446 1 b0 - 52:1 createToolSearchToolDefinition
-F 455 20 b0 - 219:12 
-F 351 58 b0 - 394:9 registerToolRenderer
-F 458 2 b0 - 3:12 
-F 365 51 b0 - 1101:5 loadExtensionFactories
-F 365 51 o0 - 1101:5 loadExtensionFactories
-F 365 99 b0 - 762:18 
-F 365 100 b0 - 763:21 
-F 365 9 b0 - 119:1 omitReplacedExtensions
-F 365 65 b0 - 127:18 
-F 365 63 b0 - 120:19 names
-F 365 110 b0 - 122:47 
-F 365 66 b0 - 128:30 
-F 365 109 b0 - 121:44 
-F 365 113 e0 - 132:18 
-F 365 113 b0 - 132:18 
-F 365 8 b0 - 105:1 mergeExtensionWarnings
-F 365 33 b0 - 776:5 addExtensionConflictDiagnostics
-F 365 57 b0 - 1200:5 detectExtensionConflicts
-F 365 43 o1 - 925:5 applyExtensionSourceInfo
-F 365 43 b0 - 925:5 applyExtensionSourceInfo
-F 365 44 b0 - 938:5 findSourceInfoForPath
-F 365 45 b0 - 966:5 getDefaultSourceInfoForPath
-F 365 36 b0 - 817:5 updateSkillsFromPaths
-F 306 2 b0 - 387:1 loadSkills
-F 365 37 o3 - 841:5 deferPrompts
-F 365 37 o1 - 841:5 deferPrompts
-F 365 37 b0 - 841:5 deferPrompts
-F 365 42 b0 - 898:5 updateThemesFromPaths
-F 365 3 b0 - 303:1 loadProjectContextFiles
-F 365 12 b0 - 177:1 loadContextFileFromDir
-F 365 11 b0 - 169:1 evictContextDirEntry
-F 365 13 b0 - 280:1 findShadowedContextFile
-F 352 1 b0 - 10:1 findGitPaths
-F 365 54 o1 - 1170:5 discoverSystemPromptFile
-F 365 54 b0 - 1170:5 discoverSystemPromptFile
-F 365 10 b0 - 148:1 resolvePromptInput
-F 365 55 o1 - 1181:5 discoverAppendSystemPromptFile
-F 365 55 b0 - 1181:5 discoverAppendSystemPromptFile
-F 365 15 o1 - 450:5 getExtensions
-F 365 15 b0 - 450:5 getExtensions
-F 328 61 b0 - 810:5 registerWithoutRefresh
-F 495 3 b0 - 80:41 
-F 328 63 b0 - 824:5 registerNativeProvider
-F 328 60 b0 - 754:5 refresh
-F 328 60 o0 - 754:5 refresh
-F 328 2 b0 - 85:1 sameModelConfig
-F 328 12 o3 - 250:5 providersInCompositionOrder
-F 328 12 o1 - 250:5 providersInCompositionOrder
-F 328 12 b0 - 250:5 providersInCompositionOrder
+F 365 61 b0 - 170:26 
+F 365 76 b0 - 794:31 getEnabledResources
+F 365 115 o1 - 800:28 
+F 365 115 b0 - 800:28 
+F 365 116 o1 - 804:39 
+F 365 116 b0 - 804:39 
+F 365 46 o3 - 1312:2 mergePaths
+F 365 46 b0 - 1312:2 mergePaths
+F 365 107 b0 - 1318:35 
+F 365 47 b0 - 1331:2 resolveResourcePath
+F 365 79 b0 - 834:4 
+F 365 5 b0 - 97:1 collectExtensionPackageWarnings
+F 365 58 b0 - 104:9 
+F 365 32 b0 - 1002:2 loadFinalExtensionSet
+F 365 32 o0 - 1002:2 loadFinalExtensionSet
+F 365 97 b0 - 1019:48 
+F 365 30 b0 - 965:2 getExtensionPathKey
+F 365 29 b0 - 961:2 resolveExtensionLoadPath
+F 365 31 b0 - 970:2 loadExtensionPaths
+F 365 31 o0 - 970:2 loadExtensionPaths
+F 365 93 b0 - 973:17 
+F 351 7 b0 - 1152:1 loadExtensionsCached
+F 351 7 o0 - 1152:1 loadExtensionsCached
+F 351 24 b0 - 1103:1 loadExtensionsInternal
+F 351 24 o0 - 1103:1 loadExtensionsInternal
+F 351 11 b0 - 211:1 useExtensionCacheCwd
+F 365 92 b0 - 971:25 isBuiltinPath
+F 351 21 b0 - 923:1 initializeExtension
+F 351 21 o0 - 923:1 initializeExtension
+F 351 20 b0 - 904:1 createExtension
+F 303 5 b0 - 35:1 getSyntheticPathSource
+F 303 2 b0 - 61:1 createSyntheticSourceInfo
+F 351 13 b0 - 360:1 createExtensionAPI
+M 545 src/extensions/llama/index.ts
+F 545 0 b0 830970011 5:1 llamaExtension
+F 445 1 b0 - 259:1 createLlamaProvider
+F 351 79 b0 - 636:3 registerProvider
+F 351 45 b0 - 371:23 assertActive
+F 351 30 b0 - 242:23 assertActive
+F 351 50 b0 - 422:3 registerCommand
+F 351 88 b0 - 727:11 commit
+F 351 105 b0 - 643:23 
+F 351 37 b0 - 330:27 registerNativeProvider
+F 440 4 b0 - 38:9 
+F 439 2 b0 - 248:1 createCodemodeToolDefinition
+F 439 5 b0 - 141:1 describeScripts
+F 351 49 b0 - 408:3 registerTool
+F 351 31 b0 - 262:17 refreshTools
+F 351 48 b0 - 389:3 on
+F 456 2 b0 - 13:9 
+F 446 1 b0 - 88:1 createToolSearchToolDefinition
+F 455 20 b0 - 318:9 
+F 351 58 b0 - 499:3 registerToolRenderer
+F 458 2 b0 - 5:9 
+F 365 51 b0 - 1427:2 loadExtensionFactories
+F 365 51 o0 - 1427:2 loadExtensionFactories
+F 365 99 b0 - 1033:9 
+F 365 9 b0 - 196:1 omitReplacedExtensions
+F 365 65 b0 - 208:13 
+F 365 63 b0 - 200:16 names
+F 365 110 o1 - 202:41 
+F 365 110 b0 - 202:41 
+F 365 66 b0 - 210:27 
+F 365 109 o1 - 201:38 
+F 365 109 b0 - 201:38 
+F 365 113 e0 - 213:9 
+F 365 113 b0 - 213:9 
+F 365 8 b0 - 175:1 mergeExtensionWarnings
+F 365 33 o1 - 1049:2 addExtensionConflictDiagnostics
+F 365 33 b0 - 1049:2 addExtensionConflictDiagnostics
+F 365 57 b0 - 1544:2 detectExtensionConflicts
+F 365 43 o1 - 1214:2 applyExtensionSourceInfo
+F 365 43 b0 - 1214:2 applyExtensionSourceInfo
+F 365 44 b0 - 1228:2 findSourceInfoForPath
+F 365 45 b0 - 1266:2 getDefaultSourceInfoForPath
+F 365 36 b0 - 1094:2 updateSkillsFromPaths
+F 306 2 b0 - 499:1 loadSkills
+F 365 37 o3 - 1123:2 deferPrompts
+F 365 37 o1 - 1123:2 deferPrompts
+F 365 37 b0 - 1123:2 deferPrompts
+F 365 42 b0 - 1187:2 updateThemesFromPaths
+F 365 3 b0 - 420:1 loadProjectContextFiles
+F 365 12 b0 - 295:1 loadContextFileFromDir
+F 365 11 b0 - 288:1 evictContextDirEntry
+F 365 13 b0 - 400:1 findShadowedContextFile
+F 352 1 b0 - 17:1 findGitPaths
+F 365 54 o1 - 1507:2 discoverSystemPromptFile
+F 365 54 b0 - 1507:2 discoverSystemPromptFile
+F 365 10 b0 - 249:1 resolvePromptInput
+F 365 55 o1 - 1521:2 discoverAppendSystemPromptFile
+F 365 55 b0 - 1521:2 discoverAppendSystemPromptFile
+F 365 15 o1 - 637:2 getExtensions
+F 365 15 b0 - 637:2 getExtensions
+F 328 61 b0 - 1107:2 registerWithoutRefresh
+F 495 3 b0 - 166:38 
+F 328 63 o1 - 1121:2 registerNativeProvider
+F 328 63 b0 - 1121:2 registerNativeProvider
+F 328 60 b0 - 1051:2 refresh
+F 328 60 o0 - 1051:2 refresh
+F 328 2 b0 - 217:1 sameModelConfig
+F 328 12 o1 - 405:2 providersInCompositionOrder
+F 328 12 b0 - 405:2 providersInCompositionOrder
 F 160 17 b0 - 464:2 getProviders
 F 160 18 b0 - 468:2 getProvider
-F 328 7 o3 - 182:5 configureRadiusProviders
-F 328 11 o3 - 237:5 rebuildProviders
-F 328 13 b0 - 261:5 updateModelSnapshot
-F 328 72 b0 - 25:36 
-F 326 22 b0 - 189:37 
-F 326 18 b0 - 106:31 dynamicChatModels
+F 328 7 o3 - 337:2 configureRadiusProviders
+F 328 11 o3 - 393:2 rebuildProviders
+F 328 13 b0 - 415:2 updateModelSnapshot
+F 328 72 b0 - 116:30 
+F 326 22 b0 - 234:34 
+F 326 18 b0 - 149:28 dynamicChatModels
 F 200 7 b0 - 70:35 
-F 326 17 b0 - 258:37 
+F 326 17 b0 - 310:34 
 F 529 11 b0 - 128:35 
-F 445 22 b0 - 248:20 getModels
-F 541 28 b0 - 412:20 getModels
-F 541 63 b0 - 412:48 
-F 328 4 b0 - 39:5 ofProviders
+F 445 22 b0 - 333:14 getModels
+F 541 28 b0 - 660:14 getModels
+F 541 63 b0 - 660:42 
+F 328 4 o1 - 129:2 ofProviders
+F 328 4 b0 - 129:2 ofProviders
 F 160 28 b0 - 600:2 refresh
 F 160 28 o0 - 600:2 refresh
 M 546 ../ai/src/utils/abort.ts
@@ -1692,44 +1699,44 @@ F 160 111 b0 - 621:24
 F 160 111 o0 - 621:24 
 F 160 32 b0 - 747:2 readCredential
 F 160 32 o0 - 747:2 readCredential
-F 327 5 b0 - 19:5 read
-F 327 5 o0 - 19:5 read
-F 317 29 b0 - 391:5 read
-F 317 29 o0 - 391:5 read
-F 317 28 b0 - 352:5 readLatestData
-F 317 28 o0 - 352:5 readLatestData
-F 17 5 b0 - 85:1 getFileRevisionThisTurn
-F 17 16 b0 - 92:24 
+F 327 5 b0 - 26:2 read
+F 327 5 o0 - 26:2 read
+F 317 29 b0 - 460:2 read
+F 317 29 o0 - 460:2 read
+F 317 28 b0 - 420:2 readLatestData
+F 317 28 o0 - 420:2 readLatestData
+F 17 5 b0 - 102:1 getFileRevisionThisTurn
+F 17 16 b0 - 108:18 
 F 160 27 b0 - 577:2 runProviderRefreshPhase
 F 160 27 o0 - 577:2 runProviderRefreshPhase
-F 324 11 b0 - 113:5 read
-F 324 11 o0 - 113:5 read
-F 324 10 b0 - 59:5 readLatest
-F 324 10 o0 - 59:5 readLatest
-F 324 16 b0 - 67:63 
-F 326 21 b0 - 120:24 refreshModels
-F 326 21 o0 - 120:24 refreshModels
-F 326 10 b0 - 79:1 remoteModels
-F 326 16 b0 - 221:24 refreshModels
-F 326 16 o0 - 221:24 refreshModels
-F 326 12 b0 - 198:1 migrateOpenRouterChatImageApi
+F 324 11 b0 - 146:2 read
+F 324 11 o0 - 146:2 read
+F 324 10 b0 - 90:2 readLatest
+F 324 10 o0 - 90:2 readLatest
+F 324 16 b0 - 100:54 
+F 326 21 b0 - 164:18 refreshModels
+F 326 21 o0 - 164:18 refreshModels
+F 326 10 b0 - 101:1 remoteModels
+F 326 16 b0 - 274:18 refreshModels
+F 326 16 o0 - 274:18 refreshModels
+F 326 12 b0 - 244:1 migrateOpenRouterChatImageApi
 F 529 5 b0 - 73:18 refreshModels
 F 529 5 o0 - 73:18 refreshModels
-F 445 24 b0 - 250:24 refreshModels
-F 445 24 o0 - 250:24 refreshModels
-F 328 15 o1 - 304:5 queueAvailabilityRefresh
-F 328 15 b0 - 304:5 queueAvailabilityRefresh
-F 328 14 b0 - 270:5 runAvailabilityRefresh
-F 328 14 o0 - 270:5 runAvailabilityRefresh
-F 328 78 b0 - 275:39 
-F 328 78 o0 - 275:39 
+F 445 24 b0 - 335:18 refreshModels
+F 445 24 o0 - 335:18 refreshModels
+F 328 15 o1 - 475:2 queueAvailabilityRefresh
+F 328 15 b0 - 475:2 queueAvailabilityRefresh
+F 328 14 b0 - 425:2 runAvailabilityRefresh
+F 328 14 o0 - 425:2 runAvailabilityRefresh
+F 328 78 b0 - 437:6 
+F 328 78 o0 - 437:6 
 F 160 34 b0 - 792:2 checkAuth
 F 160 85 b0 - 794:18 
 F 160 85 o0 - 794:18 
-F 327 6 b0 - 24:5 list
-F 327 6 o0 - 24:5 list
-F 317 32 b0 - 435:5 list
-F 317 32 o0 - 435:5 list
+F 327 6 b0 - 32:2 list
+F 327 6 o0 - 32:2 list
+F 317 32 b0 - 509:2 list
+F 317 32 o0 - 509:2 list
 F 160 33 b0 - 755:2 checkProviderAuth
 F 160 33 o0 - 755:2 checkProviderAuth
 F 201 3 b0 - 55:11 resolve
@@ -1751,48 +1758,45 @@ F 204 8 o0 - 62:12 resolve
 F 209 3 b0 - 65:11 resolve
 F 209 3 o0 - 65:11 resolve
 F 209 5 o0 - 99:4 env
-F 445 20 b0 - 229:24 check
-F 445 20 o0 - 229:24 check
-F 445 4 o0 - 15:1 resolveServerUrl
-F 541 53 b0 - 273:16 check
-F 541 53 o0 - 273:16 check
-F 316 3 b0 - 110:1 isCommandConfigValue
-F 316 10 b0 - 65:1 parseConfigValueReference
-F 316 9 o1 - 21:1 parseConfigValueTemplate
-F 316 9 b0 - 21:1 parseConfigValueTemplate
-F 316 8 b0 - 11:1 appendLiteral
-F 316 2 b0 - 103:1 getConfigValueEnvVarNames
-F 316 12 b0 - 74:1 getTemplateEnvVarNames
-F 445 3 b0 - 15:1 configuredServerUrl
-F 445 2 b0 - 10:1 credentialServerUrl
+F 445 20 b0 - 315:12 check
+F 445 20 o0 - 315:12 check
+F 445 4 o0 - 42:1 resolveServerUrl
+F 541 53 b0 - 482:10 check
+F 541 53 o0 - 482:10 check
+F 316 3 b0 - 130:1 isCommandConfigValue
+F 316 10 b0 - 80:1 parseConfigValueReference
+F 316 9 o1 - 28:1 parseConfigValueTemplate
+F 316 9 b0 - 28:1 parseConfigValueTemplate
+F 316 8 b0 - 18:1 appendLiteral
+F 316 2 b0 - 121:1 getConfigValueEnvVarNames
+F 316 12 b0 - 92:1 getTemplateEnvVarNames
+F 445 3 b0 - 42:1 configuredServerUrl
+F 445 2 b0 - 36:1 credentialServerUrl
 F 148 5 b0 - 30:3 fileExists
 F 148 5 o0 - 30:3 fileExists
 F 5 10 b0 - 152:14 homedir
 F 23 64 e0 - 472:19 wrapped
 F 23 64 b0 - 472:19 wrapped
 F 23 64 o0 - 472:19 wrapped
-F 328 79 b0 - 283:60 
-F 328 80 b0 - 292:21 
-F 328 81 b0 - 293:18 
-F 328 3 o1 - 24:16 ChatModelsSnapshot
-F 328 3 b0 - 24:16 ChatModelsSnapshot
-F 328 30 b0 - 463:5 getError
-F 323 8 o1 - 98:5 getError
-F 323 8 b0 - 98:5 getError
-F 495 2 b0 - 9:1 applyExtensionFlagValues
-F - 0 b0 - 0:0 wayToStepIterator
-F - 0 b0 - 0:0 stepIteratorInWay
-F 276 180 o1 - 1559:5 getEnabledModels
-F 276 180 b0 - 1559:5 getEnabledModels
-F 314 121 o1 - 2250:5 peekSessionProjection
-F 314 121 b0 - 2250:5 peekSessionProjection
-F 314 115 b0 - 2157:5 _projection
-F 314 113 b0 - 2123:5 _leafPath
-F 314 27 b0 - 354:1 projectSessionPathWithBoundaries
-F 314 12 b0 - 27:1 buildTranscriptMeta
-F 470 15 b0 - 263:1 buildSessionOptions
-F 423 3 b0 - 342:1 resolveCliModel
-F 328 21 b0 - 393:5 getModelChoices
+F 328 79 b0 - 449:19 
+F 328 80 o1 - 462:13 
+F 328 80 b0 - 462:13 
+F 328 81 b0 - 463:10 
+F 328 3 o1 - 115:13 ChatModelsSnapshot
+F 328 3 b0 - 115:13 ChatModelsSnapshot
+F 328 30 b0 - 650:2 getError
+F 495 2 b0 - 83:1 applyExtensionFlagValues
+F 276 180 o1 - 1918:2 getEnabledModels
+F 276 180 b0 - 1918:2 getEnabledModels
+F 314 121 b0 - 2694:2 peekSessionProjection
+F 314 115 b0 - 2592:2 _projection
+F 314 113 b0 - 2560:2 _leafPath
+F 314 27 b0 - 680:1 projectSessionPathWithBoundaries
+F 314 12 o1 - 263:1 buildTranscriptMeta
+F 314 12 b0 - 263:1 buildTranscriptMeta
+F 470 15 b0 - 343:1 buildSessionOptions
+F 423 3 b0 - 466:1 resolveCliModel
+F 328 21 b0 - 568:2 getModelChoices
 F 200 5 b0 - 52:3 entries
 F 101 5 b0 - 109:14 chatNames
 F 100 1 b0 - 10:2 
@@ -1839,159 +1843,146 @@ F 142 1 b0 - 10:2
 F 143 1 b0 - 10:2 
 F 144 1 b0 - 10:2 
 F 113 1 b0 - 10:2 
-F 423 4 b0 - 87:1 resolveModelReference
-F 423 9 b0 - 120:1 resolveText
-F 423 10 b0 - 162:1 selectReference
-F 423 32 b0 - 164:29 
-F 423 8 b0 - 60:1 splitProviderPrefix
+F 423 4 b0 - 148:1 resolveModelReference
+F 423 9 b0 - 191:1 resolveText
+F 423 10 b0 - 235:1 selectReference
+F 423 32 b0 - 242:26 
+F 423 8 b0 - 122:1 splitProviderPrefix
 F - 0 b0 - 0:0 find
-F 423 33 b0 - 173:23 
-F 423 37 b0 - 183:32 
-F 328 88 b0 - 414:20 model
-F 495 0 b0 456978765 146:1 createAgentSessionFromServices
-F 495 0 o0 456978765 146:1 createAgentSessionFromServices
-F 424 1 b0 - 82:1 createAgentSession
-F 424 1 o0 - 82:1 createAgentSession
-F 314 103 o1 - 2032:5 getLeafId
-F 314 103 b0 - 2032:5 getLeafId
-F 276 79 b0 - 928:5 getModelThinkingLevel
-F 276 77 o1 - 920:5 getDefaultThinkingLevel
-F 276 77 b0 - 920:5 getDefaultThinkingLevel
+F 423 33 b0 - 250:14 
+F 423 37 o1 - 265:29 
+F 423 37 b0 - 265:29 
+F 328 88 b0 - 587:11 model
+F 495 0 b0 456978765 231:1 createAgentSessionFromServices
+F 495 0 o0 456978765 231:1 createAgentSessionFromServices
+F 424 1 b0 - 212:1 createAgentSession
+F 424 1 o0 - 212:1 createAgentSession
+F 314 103 o1 - 2464:2 getLeafId
+F 314 103 b0 - 2464:2 getLeafId
+F 276 79 b0 - 1168:2 getModelThinkingLevel
+F 276 77 o1 - 1158:2 getDefaultThinkingLevel
+F 276 77 b0 - 1158:2 getDefaultThinkingLevel
 F 160 2 b0 - 1422:1 clampThinkingLevel
 F 160 5 b0 - 1411:1 getSupportedThinkingLevels
-F 424 6 b0 - 167:99 
-F 276 2 b0 - 50:1 defaultToolNamesFor
-F 276 202 b0 - 51:54 
-F 276 181 b0 - 1564:5 getDefaultTools
-F 424 7 b0 - 182:83 
-F 422 7 b0 - 28:16 CacheWarmer
-F 314 85 o1 - 1727:5 getSessionId
-F 314 85 b0 - 1727:5 getSessionId
-F 276 70 b0 - 889:5 getSteeringMode
-F 276 72 b0 - 897:5 getFollowUpMode
-F 276 83 b0 - 952:5 getTransport
-F 276 154 o1 - 1410:5 getThinkingBudgets
-F 276 154 b0 - 1410:5 getThinkingBudgets
-F 276 109 b0 - 1130:5 getProviderRetrySettings
+F 424 6 o1 - 309:49 
+F 424 6 b0 - 309:49 
+F 276 2 b0 - 124:1 defaultToolNamesFor
+F 276 202 b0 - 125:51 
+F 276 181 b0 - 1924:2 getDefaultTools
+F 424 7 b0 - 325:80 
+F 422 7 b0 - 100:13 CacheWarmer
+F 314 85 o1 - 2137:2 getSessionId
+F 314 85 b0 - 2137:2 getSessionId
+F 276 70 b0 - 1121:2 getSteeringMode
+F 276 72 b0 - 1131:2 getFollowUpMode
+F 276 83 b0 - 1195:2 getTransport
+F 276 154 o1 - 1745:2 getThinkingBudgets
+F 276 154 b0 - 1745:2 getThinkingBudgets
+F 276 109 b0 - 1418:2 getProviderRetrySettings
 F 368 10 b0 - 244:13 Agent
 F 368 2 b0 - 84:1 createMutableAgentState
 F 159 2 b0 - 10:1 createInitialSystemMessage
-F 421 1 b0 - 77:1 markRuntimeStreamFunction
-F 314 95 b0 - 1886:5 appendModelChange
-F 314 15 o1 - 56:1 generateId
-F 314 15 o0 - 56:1 generateId
-F 314 92 b0 - 1809:5 _appendEntry
-F 314 88 b0 - 1742:5 _persist
-F 314 94 b0 - 1874:5 appendThinkingLevelChange
-F 421 11 b0 - 335:16 AgentSession
-F 368 12 b0 - 312:2 subscribe
+F 421 1 b0 - 198:1 markRuntimeStreamFunction
+F 314 95 b0 - 2295:2 appendModelChange
+F 314 15 o1 - 348:1 generateId
+F 314 15 o0 - 348:1 generateId
+F 314 92 b0 - 2221:2 _appendEntry
+F 314 88 b0 - 2157:2 _persist
+F 314 94 b0 - 2282:2 appendThinkingLevelChange
+F 421 11 b0 - 685:13 AgentSession
 F 368 11 b0 - 282:2 syncFastListeners
-F 421 20 b0 - 508:5 _installAgentToolHooks
-F 421 33 b0 - 838:5 _installAgentNextTurnRefresh
-F 421 169 b0 - 3697:5 _buildRuntime
-F 276 176 b0 - 1537:5 getImageAutoResize
-F 276 122 o1 - 1194:5 getShellCommandPrefix
-F 276 122 b0 - 1194:5 getShellCommandPrefix
-F 276 116 b0 - 1167:5 getShellPath
-F 421 10 b0 - 199:1 getCachedBuiltinToolDefinitions
-M 547 dist/core/tools/index.js
-F 547 0 b0 859322057 89:1 createAllToolDefinitions
-F 418 2 b0 - 484:1 createReadToolDefinition
+F 421 20 b0 - 881:2 _installAgentToolHooks
+F 421 33 b0 - 1263:2 _installAgentNextTurnRefresh
+F 421 169 b0 - 4454:2 _buildRuntime
+F 276 176 b0 - 1892:2 getImageAutoResize
+F 276 122 o0 - 1496:2 getShellCommandPrefix
+F 276 116 b0 - 1463:2 getShellPath
+F 421 10 b0 - 528:1 getCachedBuiltinToolDefinitions
+M 547 src/core/tools/index.ts
+F 547 0 b0 859322057 182:1 createAllToolDefinitions
+F 418 2 b0 - 612:1 createReadToolDefinition
 F - 0 b0 - 0:0 LargeFileReader
-F 390 5 b0 - 391:1 createShellToolDefinition
-F 387 1 b0 - 131:1 createShellRenderers
-F 416 3 b0 - 37:1 createPowerShellToolDefinition
-F 403 2 b0 - 85:1 createEditToolDefinition
-F 420 2 b0 - 16:1 createWriteToolDefinition
-F 413 2 b0 - 373:1 createGrepToolDefinition
-F 410 2 b0 - 78:1 createFindToolDefinition
-F 415 2 b0 - 80:1 createLsToolDefinition
-F 421 315 e0 - 3707:85 
-F 421 315 b0 - 3707:85 
-F 309 9 o1 - 254:16 ExtensionRunner
-F 309 9 b0 - 254:16 ExtensionRunner
-F 421 165 b0 - 3443:5 _bindExtensionCore
-F 309 10 o1 - 267:5 bindCore
-F 309 10 b0 - 267:5 bindCore
-F 344 18 o1 - 161:5 setChangeListener
-F 344 18 b0 - 161:5 setChangeListener
-F 421 163 b0 - 3424:5 _applyExtensionBindings
-F 309 12 b0 - 415:5 setUIContext
-F 309 11 o1 - 398:5 bindCommandContext
-F 309 11 b0 - 398:5 bindCommandContext
-F 421 166 b0 - 3575:5 _refreshToolRegistry
-F 368 13 o1 - 326:2 state
-F 368 13 b0 - 326:2 state
-F 309 36 b0 - 778:5 getAllRegisteredTools
-F 421 79 b0 - 1657:5 _isAllowedTool
-F 421 95 b0 - 1818:5 _normalizePromptGuidelines
-M 548 dist/core/extensions/wrapper.js
-F 548 3 b0 - 20:32 
-M 549 dist/core/tools/tool-definition-wrapper.js
-F 549 1 b0 - 2:1 wrapToolDefinition
-F 421 312 b0 - 3638:62 
-F 421 313 b0 - 3657:133 
-F 421 81 b0 - 1675:5 _getToolExposure
-F 421 78 o1 - 1647:5 _setActiveTools
-F 421 78 b0 - 1647:5 _setActiveTools
-F 421 83 b0 - 1700:5 _applyToolLoadout
+F 390 5 b0 - 532:1 createShellToolDefinition
+F 387 1 b0 - 153:1 createShellRenderers
+F 416 3 b0 - 69:1 createPowerShellToolDefinition
+F 403 2 b0 - 139:1 createEditToolDefinition
+F 420 2 b0 - 39:1 createWriteToolDefinition
+F 413 2 b0 - 440:1 createGrepToolDefinition
+F 410 2 b0 - 122:1 createFindToolDefinition
+F 415 2 b0 - 127:1 createLsToolDefinition
+F 421 315 e0 - 4472:44 
+F 421 315 b0 - 4472:44 
+F 309 9 o1 - 474:13 ExtensionRunner
+F 309 9 b0 - 474:13 ExtensionRunner
+F 421 165 b0 - 4193:2 _bindExtensionCore
+F 309 10 b0 - 493:2 bindCore
+F 421 163 o1 - 4169:2 _applyExtensionBindings
+F 421 163 b0 - 4169:2 _applyExtensionBindings
+F 309 12 b0 - 649:2 setUIContext
+F 309 11 o1 - 630:2 bindCommandContext
+F 309 11 b0 - 630:2 bindCommandContext
+F 421 166 b0 - 4332:2 _refreshToolRegistry
+F 368 46 b0 - 96:3 tools
+F 309 36 b0 - 1032:2 getAllRegisteredTools
+F 421 79 b0 - 2127:2 _isAllowedTool
+F 421 95 b0 - 2302:2 _normalizePromptGuidelines
+M 548 src/core/extensions/wrapper.ts
+F 548 3 b0 - 28:29 
+M 549 src/core/tools/tool-definition-wrapper.ts
+F 549 1 o1 - 27:1 wrapToolDefinition
+F 549 1 b0 - 27:1 wrapToolDefinition
+F 421 312 o1 - 4391:56 
+F 421 312 b0 - 4391:56 
+F 421 313 b0 - 4410:12 
+F 421 81 b0 - 2144:2 _getToolExposure
+F 421 78 o1 - 2117:2 _setActiveTools
+F 421 78 b0 - 2117:2 _setActiveTools
+F 421 83 b0 - 2171:2 _applyToolLoadout
 F 159 7 b0 - 78:1 getCurrentTools
 F 159 11 b0 - 72:1 getTranscriptMeta
-F 421 239 b0 - 1706:68 
-F 421 240 b0 - 1707:39 
-F 421 80 b0 - 1670:5 _isActivatable
-F 421 241 b0 - 1711:37 
+F 421 239 b0 - 2179:62 
+F 421 240 b0 - 2180:33 
+F 421 80 b0 - 2139:2 _isActivatable
+F 421 241 b0 - 2184:31 
 F 368 47 b0 - 99:3 tools
-F 421 96 o1 - 1831:5 _rebuildSystemPrompt
-F 421 96 b0 - 1831:5 _rebuildSystemPrompt
-F 421 247 b0 - 1832:49 
-F 365 21 o1 - 487:5 getSystemPrompt
-F 365 21 b0 - 487:5 getSystemPrompt
-F 365 23 o1 - 493:5 getAppendSystemPrompt
-F 365 23 b0 - 493:5 getAppendSystemPrompt
-F 365 16 o1 - 453:5 getSkills
-F 365 16 b0 - 453:5 getSkills
-F 365 20 o1 - 484:5 getAgentsFiles
-F 365 20 b0 - 484:5 getAgentsFiles
+F 421 96 b0 - 2317:2 _rebuildSystemPrompt
+F 421 247 b0 - 2318:43 
 F - 0 b0 - 0:0 fromEntries
-F 307 4 b0 - 10:1 normalizeBuildSystemPromptOptions
-F 307 17 e0 - 17:91 
-F 307 17 b0 - 17:91 
-F 421 100 b0 - 1936:5 _restoreToolsFromTranscript
-F 314 110 b0 - 2098:5 getBranchSystemMessages
-F 380 2 b0 - 28:1 registerLiveSession
-F 380 4 b0 - 10:1 registry
-F 380 5 b0 - 19:1 sessionRefs
-F 424 2 b0 - 28:1 enableCliStreamOptimization
-F 421 196 o1 - 4310:5 extensionRunner
-F 421 196 b0 - 4310:5 extensionRunner
-F 309 29 b0 - 661:5 getExtensionPaths
-F 309 175 b0 - 662:36 
-F 424 19 b0 - 30:58 
-F 421 63 o1 - 1501:5 model
-F 421 63 b0 - 1501:5 model
-F 425 3 b0 - 45:16 AgentSessionRuntime
-F 425 4 o1 - 52:5 services
-F 425 4 b0 - 52:5 services
-F 425 5 o1 - 55:5 session
-F 425 5 b0 - 55:5 session
-F 425 8 o1 - 64:5 modelFallbackMessage
-F 425 8 b0 - 64:5 modelFallbackMessage
-F 276 155 b0 - 1413:5 getTerminalCapabilityOverrides
+F 307 4 b0 - 73:1 normalizeBuildSystemPromptOptions
+F 307 17 e0 - 81:51 
+F 307 17 b0 - 81:51 
+F 421 100 b0 - 2427:2 _restoreToolsFromTranscript
+F 314 110 b0 - 2535:2 getBranchSystemMessages
+F 380 2 b0 - 34:1 registerLiveSession
+F 380 4 b0 - 14:1 registry
+F 380 5 b0 - 24:1 sessionRefs
+F 424 2 b0 - 57:1 enableCliStreamOptimization
+F 309 29 b0 - 908:2 getExtensionPaths
+F 309 175 o1 - 909:30 
+F 309 175 b0 - 909:30 
+F 424 19 b0 - 59:55 
+F 421 63 b0 - 1959:2 model
+F 425 3 b0 - 86:13 AgentSessionRuntime
+F 425 4 o1 - 100:2 services
+F 425 4 b0 - 100:2 services
+F 425 5 o1 - 104:2 session
+F 425 5 b0 - 104:2 session
+F 425 8 o1 - 116:2 modelFallbackMessage
+F 425 8 b0 - 116:2 modelFallbackMessage
+F 276 155 b0 - 1749:2 getTerminalCapabilityOverrides
 F 234 30 b0 - 267:1 setCapabilityOverrides
-F 276 39 o1 - 622:5 getGlobalHttpProxy
-F 276 39 b0 - 622:5 getGlobalHttpProxy
-F 276 105 b0 - 1109:5 getHttpIdleTimeoutMs
-F 276 10 b0 - 119:1 parseTimeoutSetting
-F 425 9 b0 - 75:5 takeUnreportedDiagnostics
-F 494 1 b0 - 11:1 deduplicateDiagnostics
-F 425 7 o1 - 61:5 diagnostics
-F 425 7 b0 - 61:5 diagnostics
-F 469 2 b0 - 10:1 getStdinFirstDataTimeoutMs
-F 469 3 b0 - 27:1 readPipedStdin
+F 276 39 o1 - 802:2 getGlobalHttpProxy
+F 276 105 b0 - 1393:2 getHttpIdleTimeoutMs
+F 276 10 b0 - 191:1 parseTimeoutSetting
+F 425 9 b0 - 128:2 takeUnreportedDiagnostics
+F 494 1 b0 - 15:1 deduplicateDiagnostics
+F 425 7 o1 - 112:2 diagnostics
+F 425 7 b0 - 112:2 diagnostics
+F 469 2 b0 - 12:1 getStdinFirstDataTimeoutMs
+F 469 3 b0 - 30:1 readPipedStdin
 F - 0 e0 - 0:0 Promise
 F - 0 b0 - 0:0 Promise
-F 469 4 b0 - 30:24 
+F 469 4 b0 - 37:21 
 F 38 69 b0 - 689:34 
 F 30 13 b0 - 1262:1 isReadableState
 F - 80 b0 - 0:0 
@@ -2030,7 +2021,7 @@ F 38 26 b0 - 1083:1 emitReadable_
 F 38 48 b0 - 2159:1 endReadable
 F 38 49 b0 - 2169:1 endReadableNT
 F - 84 b0 - 0:0 
-F 469 6 b0 - 37:23 onEnd
+F 469 6 b0 - 44:17 onEnd
 F - 119 b0 - 0:0 
 F 38 101 b0 - 2181:19 endReadableNT
 F - 89 b0 - 0:0 
@@ -2043,120 +2034,121 @@ F 33 1 b0 - 71:1 checkError
 F 33 6 b0 - 212:1 emitCloseNT
 F 33 5 b0 - 192:1 emitsToListeners
 F - 85 b0 - 0:0 
-F 470 6 o0 - 79:1 prepareInitialMessage
-M 550 dist/cli/initial-message.js
-F 550 0 b0 - 5:1 buildInitialMessage
-F 276 75 b0 - 911:5 getTheme
-F 297 15 b0 - 572:1 initThemeOnFirstUse
-M 551 dist/modes/diagnostics-stderr.js
-F 551 0 b0 - 4:1 writeDiagnosticsToStderr
-F 346 1 b0 - 34:1 printTimings
-F 467 1 o0 - 24:1 runPrintMode
-F 467 3 b0 - 50:36 registerSignalHandlers
-M 552 dist/modes/uncaught-errors.js
-F 552 0 b0 254614519 28:1 exitOnUncaughtErrors
-F 425 11 o1 - 92:5 setRebindSession
-F 425 11 b0 - 92:5 setRebindSession
-F 467 5 o0 - 73:34 rebindSession
-F 421 55 b0 - 1389:5 subscribe
-F 421 159 b0 - 3357:5 bindExtensions
-F 421 159 o0 - 3357:5 bindExtensions
-F 421 163 o1 - 3424:5 _applyExtensionBindings
-F 309 45 b0 - 881:5 onError
-F 309 68 b0 - 1264:5 emit
-F 309 68 o0 - 1264:5 emit
-F 309 33 b0 - 705:5 handlersOf
-F 309 32 b0 - 688:5 getCachedHandlers
-F 309 4 b0 - 100:1 snapshotEventHandlers
-F 309 63 b0 - 1121:5 createContext
-F 309 61 o1 - 1027:5 getSharedContextDescriptors
-F 309 61 b0 - 1027:5 getSharedContextDescriptors
-F 309 62 b0 - 1037:5 getSharedContext
-F 351 100 b0 - 307:39 registeredHandler
-F 455 74 b0 - 1066:32 
-F 455 19 b0 - 1335:1 defaultLoadConfig
-F 309 190 b0 - 1054:13 cwd
-F 309 197 b0 - 1082:31 isProjectTrusted
-F 421 296 b0 - 3522:31 isProjectTrusted
-F 447 2 b0 - 104:1 loadMcpConfig
-F 447 6 b0 - 43:1 readConfigFile
-F 309 192 b0 - 1062:13 modelRegistry
-F 455 35 b0 - 277:35 registeredServers
-F 351 83 b0 - 544:9 getMcpServers
-F 344 17 b0 - 157:5 list
-F 455 31 b0 - 264:28 emitChange
-F 455 44 b0 - 431:39 ensureDiscoveryActive
-F 455 53 b0 - 614:32 reportProblems
-F 309 47 o1 - 897:5 reportUnhandledMcpServers
-F 309 47 b0 - 897:5 reportUnhandledMcpServers
-F 421 160 b0 - 3385:5 extendResourcesFromExtensions
-F 421 160 o0 - 3385:5 extendResourcesFromExtensions
-F 309 48 b0 - 911:5 hasHandlers
-F 421 60 o1 - 1488:5 state
-F 421 60 b0 - 1488:5 state
+F 470 6 o0 - 101:1 prepareInitialMessage
+M 550 src/cli/initial-message.ts
+F 550 0 b0 - 20:1 buildInitialMessage
+F 276 75 b0 - 1147:2 getTheme
+F 276 74 b0 - 1141:2 getThemeSetting
+F 297 15 b0 - 728:1 initThemeOnFirstUse
+M 551 src/modes/diagnostics-stderr.ts
+F 551 0 b0 - 7:1 writeDiagnosticsToStderr
+F 346 1 b0 - 45:1 printTimings
+F 467 1 o0 - 43:1 runPrintMode
+F 467 3 b0 - 71:33 registerSignalHandlers
+M 552 src/modes/uncaught-errors.ts
+F 552 0 b0 254614519 30:1 exitOnUncaughtErrors
+F 425 11 o1 - 146:2 setRebindSession
+F 425 11 b0 - 146:2 setRebindSession
+F 467 5 o0 - 96:31 rebindSession
+F 421 55 b0 - 1836:2 subscribe
+F 421 159 b0 - 4087:2 bindExtensions
+F 421 159 o0 - 4087:2 bindExtensions
+F 309 68 b0 - 1574:2 emit
+F 309 68 o0 - 1574:2 emit
+F 309 33 b0 - 956:2 handlersOf
+F 309 32 b0 - 938:2 getCachedHandlers
+F 309 4 o1 - 302:1 snapshotEventHandlers
+F 309 4 b0 - 302:1 snapshotEventHandlers
+F 309 63 b0 - 1421:2 createContext
+F 309 61 o1 - 1326:2 getSharedContextDescriptors
+F 309 61 b0 - 1326:2 getSharedContextDescriptors
+F 309 62 b0 - 1337:2 getSharedContext
+F 351 100 b0 - 391:41 registeredHandler
+F 455 74 b0 - 1216:26 
+F 455 19 b0 - 1484:1 defaultLoadConfig
+F 309 190 b0 - 1353:4 cwd
+F 309 197 b0 - 1381:22 isProjectTrusted
+F 421 296 b0 - 4277:23 isProjectTrusted
+F 447 2 b0 - 138:1 loadMcpConfig
+F 447 6 b0 - 84:1 readConfigFile
+F 309 192 b0 - 1361:4 modelRegistry
+F 455 35 b0 - 383:29 registeredServers
+F 351 83 b0 - 675:3 getMcpServers
+F 344 17 b0 - 214:2 list
+F 455 31 b0 - 369:22 emitChange
+F 455 44 b0 - 545:33 ensureDiscoveryActive
+F 455 53 b0 - 729:26 reportProblems
+F 309 47 o1 - 1176:2 reportUnhandledMcpServers
+F 309 47 b0 - 1176:2 reportUnhandledMcpServers
+F 421 160 b0 - 4117:2 extendResourcesFromExtensions
+F 421 160 o0 - 4117:2 extendResourcesFromExtensions
+F 309 48 b0 - 1189:2 hasHandlers
+F 421 60 o1 - 1943:2 state
+F 421 60 b0 - 1943:2 state
 F - 0 b0 - 0:0 at
-F 421 107 b0 - 2187:5 prompt
-F 421 107 o0 - 2187:5 prompt
-F 421 108 b0 - 2252:5 _preparePrompt
-F 421 108 o0 - 2252:5 _preparePrompt
-F 421 66 o1 - 1517:5 isStreaming
-F 421 66 b0 - 1517:5 isStreaming
-F 421 105 b0 - 2145:5 _runInputHandlers
-F 421 105 o0 - 2145:5 _runInputHandlers
-F 421 112 b0 - 2334:5 _expandSkillCommand
-F 421 109 b0 - 2273:5 _validateModelAndAuth
-F 421 109 o0 - 2273:5 _validateModelAndAuth
-F 328 38 b0 - 510:5 hasConfiguredAuth
-F 421 101 b0 - 1970:5 _startRun
-F 421 101 o0 - 1970:5 _startRun
-F 421 102 b0 - 2030:5 _prepareRun
-F 421 102 o0 - 2030:5 _prepareRun
-F 421 52 b0 - 1259:5 _findLastAssistantMessage
-F 421 70 o1 - 1541:5 _currentBaseSystemPromptOptions
-F 421 70 b0 - 1541:5 _currentBaseSystemPromptOptions
-F 421 69 b0 - 1532:5 _promptModel
-F 309 81 b0 - 1751:5 emitBeforeAgentStart
-F 309 81 o0 - 1751:5 emitBeforeAgentStart
-F 440 12 b0 - 47:37 
-F 351 69 b0 - 460:9 getActiveTools
-F 421 285 b0 - 3504:29 getActiveTools
-F 421 231 b0 - 1554:43 
-F 455 76 b0 - 1134:37 
-F 421 257 b0 - 2046:59 
-F 421 72 b0 - 1553:5 getActiveToolNames
-F 421 106 b0 - 2158:5 _normalizePromptImages
-F 421 106 o0 - 2158:5 _normalizePromptImages
-F 421 97 b0 - 1868:5 _preparePromptAndToolLoadout
-F 421 236 b0 - 1702:55 
+F 421 107 b0 - 2702:2 prompt
+F 421 107 o0 - 2702:2 prompt
+F 421 108 b0 - 2772:2 _preparePrompt
+F 421 108 o0 - 2772:2 _preparePrompt
+F 421 66 o1 - 1977:2 isStreaming
+F 421 66 b0 - 1977:2 isStreaming
+F 421 105 b0 - 2650:2 _runInputHandlers
+F 421 105 o0 - 2650:2 _runInputHandlers
+F 421 112 b0 - 2878:2 _expandSkillCommand
+F 421 109 b0 - 2804:2 _validateModelAndAuth
+F 421 109 o0 - 2804:2 _validateModelAndAuth
+F 328 38 b0 - 703:2 hasConfiguredAuth
+F 421 101 b0 - 2475:2 _startRun
+F 421 101 o0 - 2475:2 _startRun
+F 421 102 b0 - 2531:2 _prepareRun
+F 421 102 o0 - 2531:2 _prepareRun
+F 421 52 b0 - 1715:2 _findLastAssistantMessage
+F 421 70 o1 - 2005:2 _currentBaseSystemPromptOptions
+F 421 70 b0 - 2005:2 _currentBaseSystemPromptOptions
+F 421 69 b0 - 1995:2 _promptModel
+F 309 81 b0 - 2080:2 emitBeforeAgentStart
+F 309 81 o0 - 2080:2 emitBeforeAgentStart
+F 440 12 b0 - 62:31 
+F 351 69 b0 - 579:3 getActiveTools
+F 421 285 b0 - 4259:21 getActiveTools
+F 421 231 o1 - 2020:37 
+F 421 231 b0 - 2020:37 
+F 455 76 b0 - 1284:31 
+F 421 257 b0 - 2548:50 
+F 421 72 b0 - 2019:2 getActiveToolNames
+F 421 106 b0 - 2670:2 _normalizePromptImages
+F 421 106 o0 - 2670:2 _normalizePromptImages
+F 421 97 b0 - 2356:2 _preparePromptAndToolLoadout
+F 421 236 b0 - 2173:49 
 F 159 6 b0 - 99:1 getCurrentSystemSections
-F 307 2 b0 - 148:1 buildSystemPromptSections
-F 307 8 b0 - 76:1 sectionsFastKey
-F 307 13 b0 - 191:1 buildSystemPromptSectionsUncached
-F 307 23 b0 - 198:48 
-F 307 24 b0 - 207:51 
-F 307 25 b0 - 208:66 
-F 307 6 b0 - 33:1 buildRules
-F 307 21 b0 - 36:21 addRule
-F 307 22 b0 - 67:22 
-F 19 23 b0 - 385:1 getReadmePath
-F 19 15 b0 - 393:1 getExamplesPath
-F 307 26 e0 - 227:44 
-F 307 26 b0 - 227:44 
-F 307 7 b0 - 69:1 renderModel
-F 307 3 b0 - 276:1 diffSystemPromptSections
-F 421 184 o1 - 3965:5 _flushPendingBashMessages
-F 421 184 b0 - 3965:5 _flushPendingBashMessages
-F 421 122 o1 - 2519:5 _flushPendingCustomMessages
-F 421 122 b0 - 2519:5 _flushPendingCustomMessages
-F 421 260 b0 - 2246:103 
-F 421 16 o1 - 454:5 _recordSelection
-F 421 16 b0 - 454:5 _recordSelection
-F 314 111 b0 - 2111:5 getRecordedSelection
-F 313 8 o1 - 35:5 read
-F 313 8 b0 - 35:5 read
-F 421 17 b0 - 466:5 _recordModelSelection
-F 421 18 b0 - 484:5 _recordThinkingLevel
-F 421 139 b0 - 2773:5 getAvailableThinkingLevels
+F 307 2 b0 - 245:1 buildSystemPromptSections
+F 307 8 b0 - 173:1 sectionsFastKey
+F 307 13 b0 - 287:1 buildSystemPromptSectionsUncached
+F 307 23 b0 - 311:45 
+F 307 24 b0 - 319:45 
+F 307 25 b0 - 321:47 
+F 307 6 b0 - 102:1 buildRules
+F 307 21 b0 - 109:18 addRule
+F 307 22 o1 - 138:19 
+F 307 22 b0 - 138:19 
+F 19 23 b0 - 477:1 getReadmePath
+F 19 15 b0 - 487:1 getExamplesPath
+F 307 26 e0 - 342:16 
+F 307 26 b0 - 342:16 
+F 307 7 b0 - 141:1 renderModel
+F 307 3 b0 - 392:1 diffSystemPromptSections
+F 421 184 o1 - 4778:2 _flushPendingBashMessages
+F 421 184 b0 - 4778:2 _flushPendingBashMessages
+F 421 122 o1 - 3093:2 _flushPendingCustomMessages
+F 421 122 b0 - 3093:2 _flushPendingCustomMessages
+F 421 260 b0 - 2763:97 
+F 421 16 b0 - 826:2 _recordSelection
+F 314 111 b0 - 2547:2 getRecordedSelection
+F 313 8 o1 - 135:2 read
+F 313 8 b0 - 135:2 read
+F 421 17 b0 - 841:2 _recordModelSelection
+F 421 18 b0 - 857:2 _recordThinkingLevel
+F 421 139 b0 - 3396:2 getAvailableThinkingLevels
 F 368 29 b0 - 423:2 prompt
 F 368 29 o0 - 423:2 prompt
 F 368 31 b0 - 463:2 normalizePromptInput
@@ -2169,7 +2161,6 @@ F 368 52 b0 - 486:31
 F 368 52 o0 - 486:31 
 F 368 34 b0 - 510:2 createContextSnapshot
 F 368 48 b0 - 102:3 messages
-F 368 46 b0 - 96:3 tools
 F 368 35 b0 - 517:2 createLoopConfig
 F 367 3 o0 - 116:1 runAgentLoop
 F 367 8 b0 - 377:1 declareToolChanges
@@ -2185,16 +2176,16 @@ F 367 52 b0 - 397:23
 F 368 59 b0 - 491:5 
 F 368 39 b0 - 620:2 processEvents
 F 368 40 b0 - 628:2 processEventsSync
-F 421 198 b0 - 1050:25 _handleAgentEvent
-F 421 47 b0 - 1128:5 _dispatchAgentEvent
-F 421 54 b0 - 1287:5 _emitExtensionEvent
-F 309 69 b0 - 1302:5 dispatch
-F 421 48 b0 - 1136:5 _finishAgentEvent
-F 421 41 b0 - 987:5 _emit
-F 467 11 b0 - 83:41 
+F 421 198 b0 - 1502:30 _handleAgentEvent
+F 421 47 b0 - 1573:2 _dispatchAgentEvent
+F 421 54 b0 - 1746:2 _emitExtensionEvent
+F 309 69 b0 - 1614:2 dispatch
+F 421 48 b0 - 1581:2 _finishAgentEvent
+F 421 41 b0 - 1435:2 _emit
+F 467 11 b0 - 107:35 
 F 368 3 b0 - 763:1 isPromiseLike
-F 455 78 b0 - 1201:29 
-F 314 93 b0 - 1862:5 appendMessage
+F 455 78 b0 - 1347:23 
+F 314 93 b0 - 2269:2 appendMessage
 F 155 1 b0 - 6:1 contentText
 F 155 6 b0 - 9:11 
 F 155 7 b0 - 10:8 
@@ -2210,49 +2201,52 @@ F 367 58 b0 - 609:45
 F 367 59 b0 - 612:12 
 F 367 12 b0 - 533:1 declarationKey
 F 367 60 b0 - 620:12 
-F 421 212 b0 - 701:37 
-F 421 212 o0 - 701:37 
-F 421 333 b0 - 705:36 buildCanonical
-F 314 119 b0 - 2232:5 buildSessionMessages
-F 314 10 b0 - 258:1 sessionEntryToContextMessages
+F 421 212 b0 - 1105:31 
+F 421 212 o0 - 1105:31 
+F 368 13 o1 - 326:2 state
+F 368 13 b0 - 326:2 state
+F 421 333 b0 - 1109:27 buildCanonical
+F 314 119 b0 - 2674:2 buildSessionMessages
+F 314 10 b0 - 570:1 sessionEntryToContextMessages
+F 314 11 o0 - 251:1 updateTranscriptMeta
 F 367 18 o1 - 876:1 buildToolMap
 F 367 18 b0 - 876:1 buildToolMap
 F 367 15 o0 - 632:1 streamAssistantResponse
-F 421 250 b0 - 1915:39 
-F 421 250 o0 - 1915:39 
-F 421 249 b0 - 1894:39 
-F 421 249 o0 - 1894:39 
-F 424 18 b0 - 366:27 transformContext
-F 424 8 b0 - 184:41 convertToLlmWithBlockImages
-F 312 2 b0 - 85:1 convertToLlm
-F 276 178 b0 - 1548:5 getBlockImages
+F 421 250 b0 - 2406:33 
+F 421 250 o0 - 2406:33 
+F 421 249 b0 - 2386:33 
+F 421 249 o0 - 2386:33 
+F 424 18 b0 - 525:21 transformContext
+F 424 8 b0 - 328:38 convertToLlmWithBlockImages
+F 312 2 b0 - 174:1 convertToLlm
+F 276 178 b0 - 1905:2 getBlockImages
 F 159 14 b0 - 30:1 normalizeContext
 F 158 6 b0 - 49:1 mergeClientIdentity
-F 424 17 b0 - 297:19 streamFn
-F 424 11 b0 - 215:33 buildRequestOptions
-F 276 110 b0 - 1137:5 getWebSocketConnectTimeoutMs
-F 422 9 b0 - 56:5 start
-F 424 9 b0 - 214:71 
-F 276 107 b0 - 1121:5 getCacheWarmingMode
+F 424 17 b0 - 456:13 streamFn
+F 424 11 b0 - 371:30 buildRequestOptions
+F 276 110 b0 - 1427:2 getWebSocketConnectTimeoutMs
+F 422 9 b0 - 132:2 start
+F 424 9 b0 - 368:3 
+F 276 107 b0 - 1407:2 getCacheWarmingMode
 F 161 5 b0 - 69:1 isCacheWarmingReplayable
 F 161 4 b0 - 55:1 getPromptCacheTtlMs
 F 98 1 b0 - 50:1 getProviderEnvValue
 F 98 2 b0 - 15:1 getBunSandboxEnvValue
-F 422 14 b0 - 129:5 stop
+F 422 14 b0 - 207:2 stop
 F 235 1 b0 - 45:1 isTtiTraceEnabled
-F 328 51 b0 - 661:5 streamSimple
+F 328 51 b0 - 910:2 streamSimple
 F 85 1 b0 - 78:1 lazyStream
 F 83 14 b0 - 224:13 AssistantMessageEventStream
 F 83 6 b0 - 38:13 EventStream
 F 83 25 b0 - 41:41 
-F 328 98 b0 - 682:34 
-F 328 98 o0 - 682:34 
+F 328 98 b0 - 939:4 
+F 328 98 o0 - 939:4 
 M 553 ../ai/src/utils/model-operations.ts
 F 553 0 b0 855283216 27:1 assertChatModel
-F 328 48 b0 - 615:5 prepareRequest
-F 328 48 o0 - 615:5 prepareRequest
-F 328 39 b0 - 513:5 getAuth
-F 328 39 o0 - 513:5 getAuth
+F 328 48 b0 - 832:2 prepareRequest
+F 328 48 o0 - 832:2 prepareRequest
+F 328 39 b0 - 709:2 getAuth
+F 328 39 o0 - 709:2 getAuth
 F 160 39 b0 - 859:2 getAuth
 F 160 39 o0 - 859:2 getAuth
 F 151 2 b0 - 33:1 resolveProviderAuth
@@ -2266,31 +2260,32 @@ F 83 13 o0 - 136:2 consume
 F 83 28 b0 - 185:29 
 F 151 6 b0 - 193:1 resolveApiKey
 F 151 6 o0 - 193:1 resolveApiKey
-F 541 54 b0 - 297:18 resolve
-F 541 54 o0 - 297:18 resolve
-F 541 20 o0 - 241:1 configContextEnv
-F 316 6 b0 - 212:1 resolveConfigValueOrThrow
-F 316 18 b0 - 205:1 resolveConfigValueUncached
-F 316 13 b0 - 83:1 resolveTemplate
-F 316 7 b0 - 247:1 resolveHeadersOrThrow
-F 541 17 b0 - 229:1 withConfiguredAuth
+F 541 54 b0 - 501:12 resolve
+F 541 54 o0 - 501:12 resolve
+F 541 20 o0 - 439:1 configContextEnv
+F 316 6 b0 - 242:1 resolveConfigValueOrThrow
+F 316 18 b0 - 234:1 resolveConfigValueUncached
+F 316 13 b0 - 101:1 resolveTemplate
+F 316 7 b0 - 284:1 resolveHeadersOrThrow
+F 541 17 b0 - 418:1 withConfiguredAuth
 F 546 7 b0 - 35:4 
 F 546 5 b0 - 25:19 cleanup
-F 541 3 b0 - 483:1 resolveConfiguredModelHeaders
-F 541 23 b0 - 341:1 rawModelHeaders
-F 541 56 b0 - 345:32 
-F 328 1 b0 - 67:1 mergeHeaders
-F 424 21 b0 - 228:13 transformHeaders
-F 424 23 b0 - 330:26 get
-F 424 24 b0 - 342:26 get
-F 309 30 b0 - 668:5 messagesImmutable
+F 323 6 b0 - 120:2 getProvider
+F 541 3 b0 - 737:1 resolveConfiguredModelHeaders
+F 541 23 b0 - 552:1 rawModelHeaders
+F 541 56 b0 - 560:26 
+F 328 1 b0 - 197:1 mergeHeaders
+F 424 21 b0 - 384:4 transformHeaders
+F 424 23 b0 - 488:11 get
+F 424 24 b0 - 501:11 get
+F 309 30 b0 - 916:2 messagesImmutable
 F 158 5 b0 - 130:1 getOpenCodeSessionHeaders
 F 158 12 b0 - 100:1 isOpenCode
 F 158 9 b0 - 84:1 matchesHost
-F 541 33 b0 - 447:23 streamSimple
-F 541 27 b0 - 390:24 streamWith
-F 541 62 b0 - 390:79 
-F 541 62 o0 - 390:79 
+F 541 33 b0 - 695:17 streamSimple
+F 541 27 b0 - 627:21 streamWith
+F 541 62 b0 - 635:4 
+F 541 62 o0 - 635:4 
 F 217 3 b0 - 144:1 getApiProvider
 F 217 24 b0 - 122:9 
 F 85 7 b0 - 149:17 streamSimple
@@ -2899,6 +2894,7 @@ F 752 40 b0 - 1211:5 buildRequest
 F 752 40 o0 - 1211:5 buildRequest
 F 752 19 b0 - 502:5 buildURL
 F 752 45 b0 - 1499:318 _OpenAI_baseURLOverridden
+F - 0 b0 - 0:0 wayToStepIterator
 F 559 2 b0 - 17:1 isEmptyObj
 F 559 7 b0 - 37:40 validatePositiveInteger
 F 752 10 b0 - 383:5 authHeaders
@@ -2957,9 +2953,10 @@ F 752 35 o0 - 1067:5 fetchWithAuth
 F 752 36 b0 - 1083:5 fetchWithTimeout
 F 752 36 o0 - 1083:5 fetchWithTimeout
 F 752 42 b0 - 1427:5 _makeAbort
-F 223 26 b0 - 287:28 resendingFetch
-F 223 26 o0 - 287:28 resendingFetch
-F 223 14 b0 - 257:1 originOf
+F 223 28 b0 - 337:25 resendingFetch
+F 223 28 o0 - 337:25 resendingFetch
+F 223 14 b0 - 282:1 withDeliveryInterval
+F 223 16 b0 - 306:1 originOf
 F - 0 o1 - 0:0 appendIterable
 F - 0 b0 - 0:0 appendIterable
 F 564 4 b0 - 99:1 redactURL
@@ -2993,8 +2990,8 @@ F 758 17 b0 - 109:2 finish
 F 758 21 b0 - 161:2 finish
 M 772 ../ai/src/utils/headers.ts
 F 772 0 b0 823329912 3:1 headersToRecord
-F 424 14 b0 - 258:36 handleProviderResponse
-F 424 14 o0 - 258:36 handleProviderResponse
+F 424 14 b0 - 416:87 handleProviderResponse
+F 424 14 o0 - 416:87 handleProviderResponse
 F 83 21 b0 - 256:2 push
 F 83 7 o1 - 46:2 push
 F 83 7 b0 - 46:2 push
@@ -3014,14 +3011,12 @@ F 555 63 b0 - 642:27 tryFastRawData
 F 763 5 b0 - 29:1 parseEventData
 F 555 65 e0 - 850:6 
 F 555 65 b0 - 850:6 
-F 424 15 b0 - 270:39 handleProviderStreamEvent
-F 309 31 o1 - 680:5 hasProviderStreamEventHandlers
-F 309 31 b0 - 680:5 hasProviderStreamEventHandlers
+F 424 15 b0 - 428:6 handleProviderStreamEvent
+F 309 31 b0 - 929:2 hasProviderStreamEventHandlers
 F 555 64 b0 - 681:25 processChunk
 F 555 58 b0 - 483:28 ensureTextBlock
-F 309 32 o1 - 688:5 getCachedHandlers
 F 555 62 b0 - 582:33 tryLearnFastTemplate
-F 424 16 b0 - 287:42 
+F 424 16 b0 - 444:39 
 F 555 10 b0 - 279:1 hasOnlyKeys
 F 555 9 o1 - 255:1 isJsonFieldValueAt
 F 555 9 b0 - 255:1 isJsonFieldValueAt
@@ -3035,11 +3030,11 @@ F 555 60 b0 - 505:32 ensureToolCallState
 F 367 37 b0 - 1465:2 observe
 F 367 19 o1 - 886:1 findTool
 F 367 19 b0 - 886:1 findTool
-F 421 205 b0 - 511:41 
-F 421 21 b0 - 519:5 _earlyToolExecution
-F 421 206 b0 - 522:25 allowed
-F 309 49 o1 - 915:5 hasHandlersOutside
-F 309 49 b0 - 915:5 hasHandlersOutside
+F 421 205 b0 - 884:35 
+F 421 21 b0 - 893:2 _earlyToolExecution
+F 421 206 b0 - 896:19 allowed
+F 309 49 o1 - 1194:2 hasHandlersOutside
+F 309 49 b0 - 1194:2 hasHandlersOutside
 F 163 38 o1 - 548:2 appendTo
 F 163 38 b0 - 548:2 appendTo
 F 83 23 b0 - 344:2 onFinalize
@@ -3082,18 +3077,18 @@ F 197 5 b0 - 84:1 cloneToolArguments
 F 367 34 b0 - 1672:1 clonePlainJson
 F 367 28 b0 - 1253:1 executePreparedToolCall
 F 367 28 o0 - 1253:1 executePreparedToolCall
-F 549 4 e0 - 12:18 execute
-F 549 4 b0 - 12:18 execute
-F 309 64 b0 - 1128:5 createToolContext
-F 418 23 e0 - 498:9 execute
-F 418 23 b0 - 498:9 execute
-F 418 23 o0 - 498:9 execute
-F 418 33 e0 - 499:32 
-F 418 33 b0 - 499:32 
-F 418 36 b0 - 510:18 
-F 418 36 o0 - 510:18 
-F 280 5 b0 - 42:1 resolveToCwd
-F 378 1 b0 - 5:1 nativeByteScans
+F 549 4 e0 - 40:12 execute
+F 549 4 b0 - 40:12 execute
+F 309 64 b0 - 1429:2 createToolContext
+F 418 23 e0 - 629:3 execute
+F 418 23 b0 - 629:3 execute
+F 418 23 o0 - 629:3 execute
+F 418 33 e0 - 637:5 
+F 418 33 b0 - 637:5 
+F 418 36 b0 - 649:7 
+F 418 36 o0 - 649:7 
+F 280 5 b0 - 48:1 resolveToCwd
+F 378 2 b0 - 132:1 nativeByteScans
 F - 27 e0 - 0:0 
 F - 27 b0 - 0:0 
 F - 0 e0 - 0:0 require
@@ -3123,75 +3118,78 @@ F 367 17 o0 - 632:1 executeToolCalls
 F 367 20 b0 - 898:1 splitAtSequentialToolCalls
 F 367 22 o0 - 985:1 executeToolCallsParallel
 F 367 25 o0 - 1106:1 prepareToolCall
-F 421 203 b0 - 509:37 
-F 421 22 b0 - 529:5 _beforeToolCall
-F 309 75 b0 - 1477:5 emitToolCall
-F 455 77 b0 - 1167:28 
+F 421 203 b0 - 882:31 
+F 421 22 b0 - 904:2 _beforeToolCall
+F 309 75 b0 - 1798:2 emitToolCall
+F 455 77 b0 - 1319:22 
 F 367 66 e0 - 1058:22 
 F 367 66 b0 - 1058:22 
 F 367 65 e0 - 1029:23 
 F 367 65 b0 - 1029:23 
 F 367 65 o0 - 1029:23 
 F 367 38 b0 - 1554:2 take
-F 421 207 b0 - 526:16 
-F 285 1 b0 - 4:1 detectSupportedImageMimeType
-F 418 9 b0 - 379:1 isStreamableRange
-F 371 5 b0 - 90:1 truncateHeadView
-F 371 9 o1 - 25:1 countLines
-F 371 9 b0 - 25:1 countLines
-F 371 1 b0 - 65:1 formatSize
-F 18 2 b0 - 30:1 detachSharedString
-F 18 3 b0 - 15:1 detachString
-F 418 34 b0 - 803:21 
-F 418 3 b0 - 44:1 toReadOutput
-F 418 24 b0 - 45:31 
-F 418 25 b0 - 46:32 
+F 421 207 b0 - 900:10 
+F 285 1 b0 - 6:1 detectSupportedImageMimeType
+F 418 9 b0 - 505:1 isStreamableRange
+F 371 5 o1 - 128:1 truncateHeadView
+F 371 5 b0 - 128:1 truncateHeadView
+F 371 9 o1 - 60:1 countLines
+F 371 9 b0 - 60:1 countLines
+F 371 1 b0 - 104:1 formatSize
+F 18 2 b0 - 34:1 detachSharedString
+F 18 3 b0 - 17:1 detachString
+F 418 34 b0 - 942:11 
+F 418 3 b0 - 103:1 toReadOutput
+F 418 24 b0 - 104:28 
+F 418 25 b0 - 105:29 
 F 367 70 b0 - 1261:18 elapsed
 F 367 71 o0 - 1261:18 drainUpdates
 F 367 78 b0 - 1655:21 
 F 367 29 o0 - 1303:1 finalizeExecutedToolCall
-F 421 204 b0 - 510:36 
-F 421 23 b0 - 559:5 _afterToolCall
+F 421 204 b0 - 883:30 
+F 421 23 b0 - 937:2 _afterToolCall
 F 367 31 o1 - 1363:1 emitToolExecutionEnd
 F 367 31 b0 - 1363:1 emitToolExecutionEnd
 F 367 23 b0 - 1102:1 shouldTerminateToolBatch
 F 367 67 b0 - 1103:59 
 F 367 40 b0 - 1592:2 discard
-F 421 215 b0 - 802:33 
-F 421 215 o0 - 802:33 
-F 421 30 b0 - 766:5 _dispatchTurnEndBoundary
-F 421 30 o0 - 766:5 _dispatchTurnEndBoundary
+F 421 215 b0 - 1216:27 
+F 421 215 o0 - 1216:27 
+F 421 30 b0 - 1174:2 _dispatchTurnEndBoundary
+F 421 30 o0 - 1174:2 _dispatchTurnEndBoundary
+F 309 48 o1 - 1189:2 hasHandlers
 F 368 54 b0 - 538:8 
 F 368 54 o0 - 538:8 
 F 368 25 b0 - 386:2 signal
-F 421 217 b0 - 843:49 
-F 421 217 o0 - 843:49 
-F 421 28 b0 - 686:5 _compactBeforeNextAssistantResponse
-F 421 28 o0 - 686:5 _compactBeforeNextAssistantResponse
-F 314 114 b0 - 2145:5 _appendedSince
-F 314 179 b0 - 2166:39 
-F 421 26 b0 - 664:5 _exceedsCompactionThreshold
-F 421 27 b0 - 675:5 _contextTokenEstimate
-F 314 120 o1 - 2242:5 getProjectionRevision
-F 314 120 b0 - 2242:5 getProjectionRevision
-F 314 122 o1 - 2254:5 getProjectionUsageBoundaries
-F 314 122 b0 - 2254:5 getProjectionUsageBoundaries
-F 374 6 b0 - 175:1 estimateSessionContextUsage
-F 374 21 b0 - 104:1 getLastAssistantUsageInfo
-F 374 22 b0 - 132:1 estimateFromAssistantUsage
-F 374 1 b0 - 71:1 calculateContextTokens
-F 374 7 b0 - 235:1 estimateTokens
-F 374 24 b0 - 216:1 estimateTextAndImageContentChars
-F 276 99 b0 - 1065:5 getCompactionSettings
-F 276 96 b0 - 1028:5 getExplicitCompactionSetting
-F 276 94 b0 - 1016:5 getCompactionEnabled
-F 276 98 b0 - 1054:5 getCompactionKeepRecentTokens
-F 374 12 b0 - 198:1 getCompactionThreshold
-F 421 32 b0 - 814:5 _canSkipNextTurnPromptRebuild
-F 421 237 b0 - 1703:88 
-F 307 12 b0 - 105:1 sameSectionsInput
-F 307 9 b0 - 80:1 sameArray
-F 307 11 b0 - 100:1 sameModel
+F 421 217 b0 - 1269:43 
+F 421 217 o0 - 1269:43 
+F 421 28 b0 - 1089:2 _compactBeforeNextAssistantResponse
+F 421 28 o0 - 1089:2 _compactBeforeNextAssistantResponse
+F 314 114 o1 - 2580:2 _appendedSince
+F 314 114 b0 - 2580:2 _appendedSince
+F 314 179 b0 - 2601:33 
+F 421 26 o1 - 1062:2 _exceedsCompactionThreshold
+F 421 26 b0 - 1062:2 _exceedsCompactionThreshold
+F 421 27 b0 - 1077:2 _contextTokenEstimate
+F 374 6 b0 - 290:1 estimateSessionContextUsage
+F 374 21 o1 - 206:1 getLastAssistantUsageInfo
+F 374 21 b0 - 206:1 getLastAssistantUsageInfo
+F 374 22 o1 - 237:1 estimateFromAssistantUsage
+F 374 22 b0 - 237:1 estimateFromAssistantUsage
+F 374 7 b0 - 362:1 estimateTokens
+F 374 24 b0 - 342:1 estimateTextAndImageContentChars
+F 276 99 b0 - 1339:2 getCompactionSettings
+F 276 96 b0 - 1284:2 getExplicitCompactionSetting
+F 276 94 b0 - 1270:2 getCompactionEnabled
+F 276 98 b0 - 1322:2 getCompactionKeepRecentTokens
+F 374 12 b0 - 322:1 getCompactionThreshold
+F 421 32 o1 - 1238:2 _canSkipNextTurnPromptRebuild
+F 421 32 b0 - 1238:2 _canSkipNextTurnPromptRebuild
+F 421 237 b0 - 2175:51 
+F 307 12 b0 - 200:1 sameSectionsInput
+F 307 9 o1 - 178:1 sameArray
+F 307 9 b0 - 178:1 sameArray
+F 307 11 b0 - 195:1 sameModel
 F 758 5 b0 - 261:1 sameExtra
 F 766 14 b0 - 104:31 
 F 555 48 b0 - 1495:31 convertSystemMessage
@@ -3211,7 +3209,7 @@ F 443 4 b0 - 3:1 sliceDetachedIfSmall
 F 443 6 o1 - 332:1 decodeSseLineDataRange
 F 443 6 b0 - 332:1 decodeSseLineDataRange
 F 443 7 b0 - 397:1 decodeSseLineData
-F 371 10 b0 - 37:1 findNonAscii
+F 371 10 b0 - 74:1 findNonAscii
 F 758 36 o1 - 593:2 reuse
 F 758 36 b0 - 593:2 reuse
 F 222 12 b0 - 373:1 asEncodedBytes
@@ -3219,94 +3217,98 @@ F 222 15 o1 - 447:1 flushPendingChunk
 F 222 15 b0 - 447:1 flushPendingChunk
 F 368 56 b0 - 555:25 getFollowUpMessages
 F 368 56 o0 - 555:25 getFollowUpMessages
-F 421 49 b0 - 1183:5 _willRetryAfterAgentEnd
-F 276 104 b0 - 1101:5 getRetrySettings
-F 276 102 b0 - 1090:5 getRetryEnabled
-F 421 171 b0 - 3777:5 _isRetryableError
-F 421 15 b0 - 447:5 _modelForMessage
+F 421 49 b0 - 1638:2 _willRetryAfterAgentEnd
+F 276 104 b0 - 1384:2 getRetrySettings
+F 276 102 b0 - 1371:2 getRetryEnabled
+F 421 171 b0 - 4560:2 _isRetryableError
+F 421 15 b0 - 819:2 _modelForMessage
 F 166 2 b0 - 156:1 isContextOverflow
 F 368 38 b0 - 602:2 finishRun
-F 421 103 o0 - 2084:5 _handlePostAgentRun
-F 421 152 b0 - 3041:5 _checkCompaction
-F 421 152 o0 - 3041:5 _checkCompaction
-F 421 151 b0 - 2991:5 _compactionRecoveryReason
+F 421 103 o0 - 2586:2 _handlePostAgentRun
+F 421 171 o1 - 4560:2 _isRetryableError
+F 421 152 b0 - 3728:2 _checkCompaction
+F 421 152 o0 - 3728:2 _checkCompaction
+F 421 151 b0 - 3669:2 _compactionRecoveryReason
 F 166 3 b0 - 198:1 isRecoverableLength
-F 314 123 b0 - 2258:5 hasProjectedContextEdits
-F 374 16 b0 - 207:1 shouldCompact
+F 374 1 o1 - 162:1 calculateContextTokens
+F 374 1 b0 - 162:1 calculateContextTokens
+F 314 123 o1 - 2704:2 hasProjectedContextEdits
+F 314 123 b0 - 2704:2 hasProjectedContextEdits
+F 374 16 b0 - 331:1 shouldCompact
 F 368 23 b0 - 375:2 hasQueuedMessages
-F 421 104 o0 - 2119:5 _runBeforeSettleBoundary
-F 421 46 b0 - 1021:5 _emitAgentSettled
-F 421 46 o0 - 1021:5 _emitAgentSettled
-F 422 10 b0 - 94:5 onAgentSettled
-F 421 45 o3 - 1012:5 _resolveIdleWaitIfIdle
-F 421 45 o1 - 1012:5 _resolveIdleWaitIfIdle
-F 421 45 b0 - 1012:5 _resolveIdleWaitIfIdle
-F 421 84 b0 - 1768:5 isCompacting
-F 362 6 b0 - 159:1 writeRawStdout
-F 467 2 b0 - 42:28 disposeRuntime
-F 467 8 b0 - 43:24 
-F 467 8 o0 - 43:24 
-F 421 229 b0 - 1394:16 
-F 425 22 b0 - 340:5 dispose
-F 425 22 o0 - 340:5 dispose
-F 421 129 b0 - 2597:5 abort
-F 421 129 o0 - 2597:5 abort
-F 421 175 o1 - 3867:5 abortRetry
-F 421 175 b0 - 3867:5 abortRetry
-F 421 149 o1 - 2980:5 abortCompaction
-F 421 149 b0 - 2980:5 abortCompaction
-F 421 150 o1 - 2987:5 abortBranchSummary
-F 421 150 b0 - 2987:5 abortBranchSummary
+F 421 104 o0 - 2624:2 _runBeforeSettleBoundary
+F 421 46 b0 - 1474:2 _emitAgentSettled
+F 421 46 o0 - 1474:2 _emitAgentSettled
+F 422 10 b0 - 173:2 onAgentSettled
+F 421 45 o3 - 1464:2 _resolveIdleWaitIfIdle
+F 421 45 o1 - 1464:2 _resolveIdleWaitIfIdle
+F 421 45 b0 - 1464:2 _resolveIdleWaitIfIdle
+F 421 84 b0 - 2240:2 isCompacting
+F 362 6 b0 - 194:1 writeRawStdout
+F 467 2 b0 - 62:25 disposeRuntime
+F 467 8 b0 - 63:18 
+F 467 8 o0 - 63:18 
+F 421 229 b0 - 1842:10 
+F 425 22 b0 - 455:2 dispose
+F 425 22 o0 - 455:2 dispose
+F 421 129 b0 - 3180:2 abort
+F 421 129 o0 - 3180:2 abort
+F 421 175 o1 - 4659:2 abortRetry
+F 421 175 b0 - 4659:2 abortRetry
+F 421 149 o1 - 3656:2 abortCompaction
+F 421 149 b0 - 3656:2 abortCompaction
+F 421 150 o1 - 3664:2 abortBranchSummary
+F 421 150 b0 - 3664:2 abortBranchSummary
 F 368 26 b0 - 391:2 abort
-F 421 130 b0 - 2610:5 waitForIdle
-F 421 130 o0 - 2610:5 waitForIdle
-F 421 67 b0 - 1521:5 isIdle
-F 467 7 b0 - 198:25 
+F 421 130 b0 - 3193:2 waitForIdle
+F 421 130 o0 - 3193:2 waitForIdle
+F 421 67 b0 - 1982:2 isIdle
+F 467 7 b0 - 224:23 
+F 421 196 o1 - 5185:2 extensionRunner
+F 421 196 b0 - 5185:2 extensionRunner
 F 309 2 o0 - 1:1 emitSessionShutdownEvent
-F 455 80 b0 - 1242:35 
-F 455 80 o0 - 1242:35 
-F 455 33 b0 - 274:29 connections
-F 421 58 o1 - 1416:5 dispose
-F 421 58 b0 - 1416:5 dispose
-F 421 181 b0 - 3948:5 abortBash
-F 309 43 b0 - 849:5 invalidate
-F 309 21 b0 - 541:5 getRegisteredPages
-F 351 33 b0 - 200:21 invalidate
-F 309 181 b0 - 883:16 
-F 421 56 o1 - 1402:5 _disconnectFromAgent
-F 421 56 b0 - 1402:5 _disconnectFromAgent
+F 455 80 b0 - 1387:29 
+F 455 80 o0 - 1387:29 
+F 455 33 b0 - 379:23 connections
+F 421 58 o1 - 1867:2 dispose
+F 421 58 b0 - 1867:2 dispose
+F 421 181 b0 - 4758:2 abortBash
+F 309 43 b0 - 1124:2 invalidate
+F 309 21 b0 - 795:2 getRegisteredPages
+F 351 33 b0 - 275:15 invalidate
+F 309 181 b0 - 1160:10 
+F 421 56 o1 - 1851:2 _disconnectFromAgent
+F 421 56 b0 - 1851:2 _disconnectFromAgent
 F 368 50 b0 - 315:10 
-F 422 12 b0 - 117:5 cancel
+F 422 12 b0 - 195:2 cancel
 F 165 4 b0 - 16:1 runCleanups
 F 221 7 b0 - 45:32 
 F 222 33 b0 - 347:32 
 F 758 11 b0 - 813:1 clearRequestCache
 F 764 2 b0 - 95:1 forgetContextEstimates
-F 314 90 o1 - 1802:5 close
-F 314 90 b0 - 1802:5 close
-F 380 3 b0 - 33:1 unregisterLiveSession
-F 380 1 b0 - 48:1 liveSessions
-F 412 1 b0 - 219:1 releaseSearchMemory
-F 408 3 b0 - 1788:1 releaseKeptWalks
-F 379 1 b0 - 35:1 collectSoon
-F 379 3 b0 - 20:1 runtimeFullCollection
-F 328 44 o1 - 586:5 settleCredentialWrites
-F 328 44 b0 - 586:5 settleCredentialWrites
-F 327 8 b0 - 44:5 settled
-F 327 8 o0 - 44:5 settled
-F 467 6 b0 - 197:35 
+F 380 3 b0 - 40:1 unregisterLiveSession
+F 380 1 b0 - 55:1 liveSessions
+F 412 1 b0 - 244:1 releaseSearchMemory
+F 408 3 b0 - 1964:1 releaseKeptWalks
+F 379 1 b0 - 54:1 collectSoon
+F 379 3 b0 - 38:1 runtimeFullCollection
+F 328 44 o1 - 798:2 settleCredentialWrites
+F 328 44 b0 - 798:2 settleCredentialWrites
+F 327 8 b0 - 61:2 settled
+F 327 8 o0 - 61:2 settled
+F 467 6 b0 - 223:26 
 F 362 1 o0 - 1:1 flushRawStdout
-F 362 10 b0 - 198:1 writeScheduledRawStdout
-F 362 13 b0 - 235:1 startRawStdoutWrite
-F 362 11 b0 - 203:1 takeStdoutBatch
-F 362 14 b0 - 239:1 writeQueuedRawStdout
-F 362 7 b0 - 38:1 writeToRealStdout
+F 362 10 b0 - 230:1 writeScheduledRawStdout
+F 362 13 b0 - 266:1 startRawStdoutWrite
+F 362 11 b0 - 235:1 takeStdoutBatch
+F 362 14 b0 - 271:1 writeQueuedRawStdout
+F 362 7 b0 - 57:1 writeToRealStdout
 F 480 19 b0 - 887:1 writeFast
-F 362 24 b0 - 242:23 onWritten
-F 362 15 b0 - 271:1 advanceRawStdoutQueue
-F 362 8 o0 - 38:1 writeRawStdoutChunk
-F 362 18 b0 - 47:31 
-F 362 26 b0 - 49:45 
-F 297 28 b0 - 723:1 stopThemeWatcher
-F 362 3 b0 - 138:1 restoreStdout
-F 362 12 b0 - 219:1 writeQueuedRawStdoutAtExit
+F 362 24 b0 - 274:20 onWritten
+F 362 15 b0 - 299:1 advanceRawStdoutQueue
+F 362 8 o0 - 57:1 writeRawStdoutChunk
+F 362 18 b0 - 72:28 
+F 362 26 b0 - 74:30 
+F 297 28 b0 - 894:1 stopThemeWatcher
+F 362 3 b0 - 170:1 restoreStdout
+F 362 12 b0 - 251:1 writeQueuedRawStdoutAtExit
