@@ -44,6 +44,8 @@ try {
 			try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', $port); $c.Close(); return } catch { Start-Sleep -Milliseconds 100 }
 		}
 	}
+	$delivery = (& $bun delivery-interval.mjs | Out-String)
+	Test-Same 'delivery: parts of a streamed body are delivered together' '12 0' ("$(([regex]::Matches($delivery, '(?m)^ok')).Count) $(([regex]::Matches($delivery, '(?m)^FAIL')).Count)")
 	$plain = Get-FreePort; Start-Server $plain
 	# Used again within 4 seconds; a new connection after 7.
 	Test-Same 'keepalive: reuse, then a new connection' '1 1 1 2 2' ((& $bun keepalive.mjs "http://127.0.0.1:$plain/" 300 1500 7000 300 | Out-String).Trim())

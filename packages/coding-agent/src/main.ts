@@ -29,7 +29,7 @@ import {
 import { formatNoModelsAvailableMessage } from "./core/auth-guidance.ts";
 import { type CompiledExtension, setCompiledExtensions } from "./core/extensions/compiled.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
-import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+import { applyHttpProxySettings, configureHttpDispatcher, setStreamDeliveryInterval } from "./core/http-dispatcher.ts";
 import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
 import type { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
@@ -1095,6 +1095,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			.catch(() => {})
 			.finally(() => clearTimeout(timeout));
 	}
+
+	// The terminal draws streamed text at most 30 times a second (TUI.capStreamedFrames()); an editor may draw at 60.
+	setStreamDeliveryInterval(appMode === "rpc" ? 16 : 34);
 
 	if (appMode === "rpc") {
 		printTimings();

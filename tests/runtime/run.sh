@@ -18,6 +18,7 @@
 #   vm-cached-data  new vm.Script(source, { cachedData }) runs the data createCachedData() made, with the JIT on and off
 #   compile-cache  an executable's module.enableCompileCache() makes the bytecode of a `// @bun` bundle from disk the second time
 #               it loads the same text and takes it from the third; not for another text, and not from a corrupted entry
+#   delivery    fetch()'s deliveryInterval: parts of a streamed body are delivered together, the first, the end and failures at once
 # Usage: tests/runtime/run.sh        Environment: PIBOLT_BUN (the runtime; default $PIBOLT_WORK/runtime/bun);
 #   PIBOLT_RUNTIME_OLDER=1 skips workdir (CI, while the released runtime is an older engine)
 source "$(dirname "$0")/../../scripts/lib/common.sh"
@@ -177,6 +178,9 @@ serve() { # serve PORT ARGS...: starts a server and waits for it to listen
 	for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return; sleep 0.1; done
 }
 trap 'kill "${servers[@]}" 2>/dev/null' EXIT
+
+delivery=$("$BUN" delivery-interval.mjs 2>&1)
+if [ "$(grep -c '^ok' <<<"$delivery")" = 12 ] && ! grep -q '^FAIL' <<<"$delivery"; then echo "PASS delivery"; else echo "FAIL delivery"; echo "$delivery"; status=1; fi
 
 plain=$(port); serve "$plain"
 # Used again within 4 seconds; a new connection after 7.

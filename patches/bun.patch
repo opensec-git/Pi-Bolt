@@ -3754,3 +3754,254 @@ diff --git a/src/sys/lib.rs b/src/sys/lib.rs
      /// SAFETY: the code that the library runs when it is loaded, searched and unloaded is sound in this process.
 -- 
 2.54.0
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 04:37:54 +0530
+Subject: [PATCH] fetch: deliveryInterval delivers the parts of a streamed body
+ together
+
+---
+ packages/bun-types/globals.d.ts           |  9 +++
+ src/event_loop/EventLoopTimer.rs          |  5 +-
+ src/runtime/dispatch.rs                   |  5 ++
+ src/runtime/webcore/fetch.rs              | 18 ++++++
+ src/runtime/webcore/fetch/FetchTasklet.rs | 72 ++++++++++++++++++++++-
+ 5 files changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/packages/bun-types/globals.d.ts b/packages/bun-types/globals.d.ts
+index 30e22501a..55264946d 100644
+--- a/packages/bun-types/globals.d.ts
++++ b/packages/bun-types/globals.d.ts
+@@ -2298,6 +2298,15 @@ interface BunFetchRequestInit extends RequestInit {
+    */
+   maxRedirects?: number;
+ 
++  /**
++   * While a streamed response body comes in faster than this many milliseconds, deliver its parts together, at most once in
++   * that time. The first parts, the end of the body, a failure and long parts are delivered as they arrive.
++   * Not part of the Fetch API specification.
++   *
++   * @default 0
++   */
++  deliveryInterval?: number;
++
+   /**
+    * Control the socket idle timeout for this request. The timer is reset on
+    * every byte sent or received; if the connection stays idle for longer than
+diff --git a/src/event_loop/EventLoopTimer.rs b/src/event_loop/EventLoopTimer.rs
+index 6c4313131..8c10bd3d1 100644
+--- a/src/event_loop/EventLoopTimer.rs
++++ b/src/event_loop/EventLoopTimer.rs
+@@ -144,6 +144,8 @@ pub enum Tag {
+     /// An N-API addon's `uv_timer_t`.
+     UvTimer,
+     WorkerWaitsForRoom,
++    /// The end of the time a `fetch()` with `deliveryInterval` holds back what it received.
++    FetchDelivery,
+ }
+ 
+ impl Tag {
+@@ -184,7 +186,8 @@ impl Tag {
+             | Tag::FakeTimersTick
+             | Tag::ViWait
+             | Tag::UvTimer
+-            | Tag::WorkerWaitsForRoom => false,
++            | Tag::WorkerWaitsForRoom
++            | Tag::FetchDelivery => false,
+         }
+     }
+ }
+diff --git a/src/runtime/dispatch.rs b/src/runtime/dispatch.rs
+index cc6bcd6d5..df1b20e11 100644
+--- a/src/runtime/dispatch.rs
++++ b/src/runtime/dispatch.rs
+@@ -1158,6 +1158,11 @@ pub(crate) unsafe fn fire_timer(
+                 |c, _now, vm| WorkerRoomTimer::run(c, vm)
+             )
+         }
++        EventLoopTimerTag::FetchDelivery => {
++            feature_timer_arm!([Fetch], FetchTasklet, delivery_timer, |c, _now, vm| {
++                (*c).on_delivery_due(vm)
++            })
++        }
+         EventLoopTimerTag::GcRepeating => {
+             timer_arm!(
+                 GarbageCollectionController,
+diff --git a/src/runtime/webcore/fetch.rs b/src/runtime/webcore/fetch.rs
+index c128bd764..12af7f549 100644
+--- a/src/runtime/webcore/fetch.rs
++++ b/src/runtime/webcore/fetch.rs
+@@ -567,6 +567,23 @@ fn fetch_impl(
+         },
+     )?;
+ 
++    // "deliveryInterval: number", in milliseconds
++    let delivery_interval_ms: u32 = match options_object {
++        Some(object) => match object.get_truthy(global_this, "deliveryInterval")? {
++            Some(value) => {
++                let n = value.get_number().unwrap_or(f64::NAN);
++                if n.is_nan() || n < 0.0 {
++                    return Err(global_this.throw_invalid_arguments(format_args!(
++                        "fetch: 'deliveryInterval' must be a non-negative number of milliseconds"
++                    )));
++                }
++                n.min(1000.0) as u32
++            }
++            None => 0,
++        },
++        None => 0,
++    };
++
+     // "session: Bun.FetchSession"
+     let session_hold: Option<fetch_session::SessionHold> = match bound_session {
+         Some(bound) => Some(fetch_session::SessionHold::from_js(global_this, bound)?),
+@@ -1462,6 +1479,7 @@ fn fetch_impl(
+         disable_timeout,
+         idle_timeout_seconds,
+         disable_decompression,
++        delivery_interval_ms,
+         max_redirects,
+         reject_unauthorized,
+         redirect_type,
+diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
+index 173dc4c8f..e0a16c02a 100644
+--- a/src/runtime/webcore/fetch/FetchTasklet.rs
++++ b/src/runtime/webcore/fetch/FetchTasklet.rs
+@@ -2,7 +2,8 @@ use core::cell::{Cell, OnceCell, RefCell, UnsafeCell};
+ use core::sync::atomic::Ordering;
+ 
+ use bun_boringssl as boringssl;
+-use bun_core::{MutableString, String as BunString};
++use bun_core::{MutableString, String as BunString, Timespec, TimespecMockMode};
++use bun_event_loop::EventLoopTimer::{OwnedTimer, State as TimerState, Tag as TimerTag};
+ use bun_event_loop::{ConcurrentTask::ConcurrentTask, Task, Taskable};
+ use bun_http as http;
+ use bun_http::Method;
+@@ -130,6 +131,8 @@ struct Progress {
+     scheduled_response_buffer: MutableString,
+     /// Body bytes received that the garbage collector hasn't been told about.
+     unreported_body_bytes: usize,
++    /// With `deliveryInterval`: more of the body waits for `delivery_timer`. The end of it, a failure and a long chunk do not.
++    is_delivery_held: bool,
+ }
+ 
+ impl Progress {
+@@ -189,6 +192,8 @@ bun_output::declare_scope!(FetchTasklet, visible);
+ /// Upper bound on the Content-Length-driven `reserve_exact` in `on_progress()`.
+ const SCHEDULED_PRERESERVE_MAX: usize = 256 * 1024 * 1024;
+ const GUESS_BEYOND_DOUBLING_MAX: usize = 32 * 1024 * 1024;
++/// With `deliveryInterval`: what is delivered at once however recent the last delivery is.
++const HELD_DELIVERY_MAX: usize = 32 * 1024;
+ 
+ use http::signals::BodyReceiveMode;
+ 
+@@ -254,6 +259,12 @@ pub struct FetchTasklet {
+     pub(crate) signal_store: http::signals::Store,
+     /// The failure that the queued update reports, after the bytes that arrived before it.
+     deferred_failure: Cell<Option<http::Error>>,
++    /// `deliveryInterval`: a body that is streamed is delivered at most this often while it comes in faster. 0: as it comes.
++    delivery_interval_ms: u32,
++    /// When a part of the body was delivered last, in milliseconds.
++    delivered_at_ms: Cell<Option<i64>>,
++    /// Ends the hold on deliveries (`Progress::is_delivery_held`).
++    pub(crate) delivery_timer: OwnedTimer,
+ 
+     // must be stored because AbortSignal stores reason weakly
+     abort_reason: StrongOptional,
+@@ -784,6 +795,9 @@ impl FetchTasklet {
+         if deferred_failure.is_none() {
+             progress.js_ref = next_update.take();
+         }
++        if this.delivery_interval_ms != 0 {
++            this.hold_next_delivery(vm, &mut progress);
++        }
+         let mut failed = None;
+         let result = this.update_progress(vm, progress, is_done, &mut failed);
+         if let Some(update) = next_update {
+@@ -800,6 +814,50 @@ impl FetchTasklet {
+         Ok(())
+     }
+ 
++    /// Called with the part of the body that is about to be delivered. Each delivery wakes this thread and runs the script that
++    /// reads the body, so while parts come in faster than `deliveryInterval`, those after this one are delivered together.
++    fn hold_next_delivery(&self, vm: &VirtualMachine, progress: &mut Progress) {
++        let was_held = core::mem::take(&mut progress.is_delivery_held);
++        if !progress.result.has_more {
++            self.delivery_timer.disarm();
++            return;
++        }
++        if self.waiting.get() != Some(Waiting::Body)
++            || progress.scheduled_response_buffer.list.is_empty()
++            || !progress.result.is_success()
++            || !self.response_stream.has_consumer()
++        {
++            return;
++        }
++        let now = Timespec::now(TimespecMockMode::ForceRealTime);
++        let interval = i64::from(self.delivery_interval_ms);
++        let last = self.delivered_at_ms.replace(Some(now.ms()));
++        if !was_held && last.is_none_or(|last| now.ms() - last >= interval) {
++            return;
++        }
++        progress.is_delivery_held = true;
++        self.delivery_timer.disarm();
++        self.delivery_timer.next.set(now.add_ms(interval));
++        // SAFETY: an unlinked field of a boxed tasklet, which unlinks it when it drops.
++        unsafe { vm.timer_insert(OwnedTimer::node(&raw const self.delivery_timer)) };
++    }
++
++    /// `delivery_timer` fired.
++    pub(crate) fn on_delivery_due(&self, vm: &VirtualMachine) {
++        self.delivery_timer.state.set(TimerState::FIRED);
++        let mut progress = self.progress.lock();
++        if progress.scheduled_response_buffer.list.is_empty() {
++            // Nothing came in: the next part is delivered as it comes.
++            progress.is_delivery_held = false;
++            return;
++        }
++        // (No ref: an update is queued.)
++        if let Some(update) = progress.js_ref.take() {
++            drop(progress);
++            vm.event_loop().enqueue_task(Task::new::<Self>(update));
++        }
++    }
++
+     pub(crate) fn on_trace_events(this: &RefPtr<FetchTasklet>) -> JsResult<()> {
+         let _context = this.global_this.bun_vm().enter_context(this.context);
+         this.publish_trace_events()
+@@ -1998,6 +2056,9 @@ impl FetchTasklet {
+             context: cx.context().id(),
+             signal_store: http::signals::Store::unclaimed(),
+             deferred_failure: Default::default(),
++            delivery_interval_ms: fetch_options.delivery_interval_ms,
++            delivered_at_ms: Default::default(),
++            delivery_timer: OwnedTimer::init_paused(TimerTag::FetchDelivery),
+             abort_reason: Default::default(),
+             check_server_identity: fetch_options.check_server_identity,
+             fetch_session: fetch_options.fetch_session,
+@@ -2677,6 +2738,14 @@ impl http::RequestOwner for HttpThreadState {
+             progress.result.fail = Some(bun_alloc::AllocError.into());
+         }
+ 
++        if progress.is_delivery_held
++            && success
++            && progress.result.has_more
++            && progress.scheduled_response_buffer.list.len() < HELD_DELIVERY_MAX
++        {
++            return;
++        }
++
+         let Some(js_ref) = progress.js_ref.take() else {
+             return;
+         };
+@@ -2746,6 +2815,7 @@ pub(crate) struct FetchOptions {
+     pub(crate) idle_timeout_seconds: Option<core::ffi::c_uint>,
+     pub(crate) disable_keepalive: bool,
+     pub(crate) disable_decompression: bool,
++    pub(crate) delivery_interval_ms: u32,
+     pub(crate) max_redirects: Option<u8>,
+     pub(crate) reject_unauthorized: bool,
+     /// Length of the URL at the start of `url_proxy_buffer`.
+-- 
+2.54.0 (Apple Git-157)
+
