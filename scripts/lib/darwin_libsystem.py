@@ -140,11 +140,13 @@ def check(executable, target):
 def main():
     directory = Path(sys.argv[1])
     executable = directory / "pi-bin"
+    if not executable.exists():
+        executable = directory / "pi"
     target = directory / "libsystem"
     shutil.rmtree(target, ignore_errors=True)
     libraries, rpaths = dependents(executable)
     if "@rpath/libSystem.B.dylib" not in libraries or rpaths[:1] != [RPATH]:
-        print("libsystem: pi-bin loads libSystem from /usr/lib (an older runtime): none made", file=sys.stderr)
+        print(f"libsystem: {executable.name} loads libSystem from /usr/lib (an older runtime): none made", file=sys.stderr)
         return 0
     try:
         build(target)
@@ -152,7 +154,7 @@ def main():
     except (subprocess.CalledProcessError, RuntimeError, OSError) as error:
         shutil.rmtree(target, ignore_errors=True)
         detail = getattr(error, "stderr", None) or error
-        print(f"libsystem: none made ({detail}); pi-bin would start with ~17 M more instructions without it", file=sys.stderr)
+        print(f"libsystem: none made ({detail}); {executable.name} would start with ~17 M more instructions without it", file=sys.stderr)
         return 1
     print(f"libsystem: {count} imports bind to the same addresses through it")
     return 0

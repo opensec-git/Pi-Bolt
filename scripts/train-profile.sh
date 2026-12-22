@@ -20,10 +20,42 @@ while [ $# -gt 0 ]; do
 	shift
 done
 BUN="$(runtime_bun)"
+BUN_VER="$("$BUN" --version 2>/dev/null || echo 0.0.0)"
+BUN_IS_150=""
+if [ "$(printf '%s\n1.5.0\n' "${BUN_VER%%-*}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.0 ]; then
+	BUN_IS_150=1
+fi
 AGENT="$(pi_agent_dir "$PI_DIR")"
 VERSION="$(pi_version "$AGENT")"
 OUT="$(abspath "${OUT:-$PIBOLT_ROOT/profiles/pi-$VERSION}")"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP" "$AGENT/.pibolt-plugins"' EXIT
+
+if [ -n "$BUN_IS_150" ]; then
+	log "building Bun $BUN_VER --aot-record-order executable of Pi $VERSION"
+	mkdir -p "$OUT"
+	EXTRA_BUILD=()
+	[ -n "$PLUGINS" ] && EXTRA_BUILD+=(--plugins "$PLUGINS")
+	PIBOLT_AOT_RECORD_ORDER=1 PIBOLT_BUN="$BUN" "$PIBOLT_ROOT/scripts/build-pi.sh" --pi "$PI_DIR" --out "$TMP/aot-rec" "${EXTRA_BUILD[@]}"
+	EXE="$TMP/aot-rec/pi"
+	log "recording AOT startup order (--version, headless, TUI)"
+	BUN_AOT_ORDER_OUT="$TMP/aot-version.order" "$EXE" --version >/dev/null
+	python3 -c '
+import os, subprocess, sys
+sys.path.insert(0, os.path.abspath("bench"))
+from harness import MODEL_ARGS, PROMPT, fake_model, pi_env, pi_home, workdir
+exe, out = sys.argv[1], sys.argv[2]
+with fake_model() as port, pi_home(port) as home, workdir() as cwd:
+    env = pi_env(home, {"BUN_AOT_ORDER_OUT": out})
+    subprocess.run([exe, "-p", PROMPT, "--no-session", *MODEL_ARGS], env=env, cwd=cwd, check=True, stdout=subprocess.DEVNULL)
+' "$EXE" "$TMP/aot-headless.order"
+	BUN_AOT_ORDER_OUT="$TMP/aot-tui.order" python3 "$PIBOLT_ROOT/scripts/lib/train_session.py" "$EXE" "$TMP/unused.order" "$TMP/unused.regexps"
+	cp "$TMP/aot-version.order" "$OUT/aot-version.order"
+	cp "$TMP/aot-headless.order" "$OUT/aot-headless.order"
+	cp "$TMP/aot-tui.order" "$OUT/aot-tui.order"
+	log "AOT order profile written to $OUT (aot-version.order, aot-headless.order, aot-tui.order)"
+	exit 0
+fi
+
 ENTRY=""
 [ -n "$PLUGINS" ] && ENTRY="$(stage_plugins "$AGENT" "$PLUGINS")"
 mapfile -t ENTRIES < <(pi_entries "$AGENT" "$ENTRY")

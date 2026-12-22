@@ -515,6 +515,11 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	let bootstrapSettingsManager: SettingsManager | undefined;
 	const getBootstrapSettings = (): SettingsManager => {
 		if (bootstrapSettingsManager === undefined) {
+			if (PIBOLT) {
+				// Keep API connections alive across multi-second tool calls even when invoked directly without a launcher.
+				process.env.BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT ??= "60";
+				process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ??= "512";
+			}
 			bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 			applyHttpProxySettings(bootstrapSettingsManager.getGlobalHttpProxy());
 			configureHttpDispatcher();

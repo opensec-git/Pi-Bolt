@@ -292,16 +292,24 @@ if ($BunIs150) {
 	$hasTrim = ($LASTEXITCODE -eq 0)
 	$ErrorActionPreference = 'Stop'
 	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
+	$hasBlobParts = ([IO.File]::ReadAllText($Bun, [Text.Encoding]::Latin1).IndexOf('request_body_released', [StringComparison]::Ordinal) -ge 0)
+	$aotOrderFiles = @('aot-version.order', 'aot-headless.order', 'aot-tui.order', 'aot.order') |
+		ForEach-Object { Join-Path $Profile $_ } |
+		Where-Object { Test-Path $_ }
 	$modeDesc = if ($Jit -eq 'off') { 'ahead of time (--aot' } else { 'bytecode (--bytecode' }
 	$trimDesc = if ($hasTrim) { ' --trim' } else { '' }
+	$orderDesc = if ($aotOrderFiles.Count -gt 0) { ' --aot-order' } else { '' }
+	$blobDesc = if ($hasBlobParts) { ' blob-parts' } else { '' }
 	$pluginsDesc = if ($Plugins) { ", plugins from $Plugins" } else { '' }
-	Log "Pi $Version, Bun $BunVerRaw $modeDesc$trimDesc): JIT $Jit, CPU $Cpu$pluginsDesc -> $Out"
+	Log "Pi $Version, Bun $BunVerRaw $modeDesc$trimDesc$orderDesc$blobDesc): JIT $Jit, CPU $Cpu$pluginsDesc -> $Out"
 	Push-Location $Agent
 	try {
 		$log = if ($env:PIBOLT_BUILD_LOG) { $env:PIBOLT_BUILD_LOG } else { Join-Path $Work 'build-pi.log' }
 		$buildScript = @'
 			const jitOff = process.env.PIBOLT_JIT === "off";
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
+			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
+			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(";").filter(Boolean);
 			const remove = [
 				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
 				"bundler", "macros", "inspector", "profiler",
@@ -324,6 +332,7 @@ if ($BunIs150) {
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
 				compile.functionSource = false;
+				if (aotOrders.length > 0) compile.aotOrder = aotOrders;
 			} else {
 				compile.bytecode = true;
 			}
@@ -337,6 +346,7 @@ if ($BunIs150) {
 					PI_BUN_BINARY: "true",
 					PI_PLATFORM: JSON.stringify("win32"),
 					PIBOLT_BUILD: JSON.stringify(process.env.PIBOLT_BUILD_STR),
+					PIBOLT_BLOB_PARTS: hasBlobParts ? "true" : "false",
 				},
 				compile,
 			});
@@ -347,6 +357,8 @@ if ($BunIs150) {
 		$env:PIBOLT_TARGET = $targetStr
 		$env:PIBOLT_JIT = $Jit
 		$env:PIBOLT_HAS_TRIM = if ($hasTrim) { '1' } else { '0' }
+		$env:PIBOLT_HAS_BLOB_PARTS = if ($hasBlobParts) { '1' } else { '0' }
+		$env:PIBOLT_AOT_ORDERS = ($aotOrderFiles -join ';')
 		$env:PIBOLT_PI_VERSION = $Version
 		$env:PIBOLT_BUILD_STR = $buildStr
 		$ErrorActionPreference = 'Continue'

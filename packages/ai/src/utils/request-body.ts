@@ -44,10 +44,16 @@ import type { EncodedItem, RequestCacheRun, SentValues } from "./request-cache.t
 const { isRawJSON } = JSON as unknown as { isRawJSON?: (value: unknown) => boolean };
 
 /**
- * Detect Bun 1.5+ where `Blob` flattens composite parts into a single native buffer and retains
- * it behind the JS wrapper until full GC. Using `Uint8Array` parts copied into a reusable scratch
- * buffer lets `fetch()` copy into a refcount-1 `FetchTasklet` body that is freed immediately on
- * response headers, avoiding 60-110 MB RSS spikes across long multi-turn sessions.
+ * Set at compile time by scripts/build-pi.sh when compiling with a runtime that implements
+ * zero-copy composite `Blob::Parts` and early request-body release (#47790).
+ */
+declare const PIBOLT_BLOB_PARTS: boolean | undefined;
+
+/**
+ * Detect unpatched Bun 1.5+ where `Blob` flattens composite parts into a single native buffer and retains
+ * it behind the JS wrapper until full GC. Using `Uint8Array` parts streamed via a coalesced ReadableStream
+ * avoids 60-110 MB RSS spikes when running on stock Bun 1.5+. Patched Pi-Bolt runtimes set `PIBOLT_BLOB_PARTS`
+ * and use zero-copy composite `Blob::Parts` instead.
  */
 function isBun15OrNewer(): boolean {
 	const g = globalThis as { Bun?: { version?: unknown } };
@@ -59,7 +65,8 @@ function isBun15OrNewer(): boolean {
 	return major > 1 || (major === 1 && minor >= 5);
 }
 
-const USE_UINT8_BODY = isBun15OrNewer();
+const HAS_BLOB_PARTS = typeof PIBOLT_BLOB_PARTS !== "undefined" && PIBOLT_BLOB_PARTS;
+const USE_UINT8_BODY = !HAS_BLOB_PARTS && isBun15OrNewer();
 /** Above this payload size on Bun 1.5+, stream coalesced Uint8Array chunks with explicit Content-Length instead of copying. */
 const STREAM_BODY_MIN_BYTES = 256 * 1024;
 const STREAM_COALESCE_BYTES = 512 * 1024;

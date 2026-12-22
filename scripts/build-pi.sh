@@ -247,10 +247,20 @@ if [ -n "$BUN_IS_150" ]; then
 		HAS_TRIM=1
 	fi
 	rm -rf "$TRIM_PROBE_DIR"
+	# Detect whether this Bun 1.5+ runtime includes Pi-Bolt's zero-copy Blob::Parts + early fetch body release (#47790).
+	HAS_BLOB_PARTS=0
+	if grep -aq "request_body_released" "$BUN" 2>/dev/null; then
+		HAS_BLOB_PARTS=1
+	fi
+	AOT_ORDERS=()
+	for f in "$PROFILE/aot-version.order" "$PROFILE/aot-headless.order" "$PROFILE/aot-tui.order" "$PROFILE/aot.order"; do
+		[ -f "$f" ] && AOT_ORDERS+=("$f")
+	done
+	AOT_ORDER_JOINED=$(IFS=:; echo "${AOT_ORDERS[*]}")
 	if [ "$JIT" = off ]; then
-		log "Pi $VERSION, Bun $BUN_VER ahead of time (--aot$([ "$HAS_TRIM" = 1 ] && echo " --trim")): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+		log "Pi $VERSION, Bun $BUN_VER ahead of time (--aot$([ "$HAS_TRIM" = 1 ] && echo " --trim")$([ -n "$AOT_ORDER_JOINED" ] && echo " --aot-order")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " blob-parts")): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	else
-		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " (blob-parts)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	fi
 	BUILD_ENV=()
 	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
@@ -264,10 +274,15 @@ if [ -n "$BUN_IS_150" ]; then
 	if ! (
 		cd "$AGENT" || exit 1
 		PIBOLT_OUT="$OUT/pi" PIBOLT_TARGET="$TARGET_STR" PIBOLT_JIT="$JIT" PIBOLT_HAS_TRIM="$HAS_TRIM" \
+		PIBOLT_HAS_BLOB_PARTS="$HAS_BLOB_PARTS" PIBOLT_AOT_ORDERS="$AOT_ORDER_JOINED" \
+		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" \
 		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" \
 		"$COMPILE_BUN" -e '
 			const jitOff = process.env.PIBOLT_JIT === "off";
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
+			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
+			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(":").filter(Boolean);
+			const aotRecordOrder = process.env.PIBOLT_AOT_RECORD_ORDER === "1";
 			// Keep "run", "install" (BUN_BE_BUN=1 for install.sh and package-manager fallback), "udp" (node:dgram
 			// for runtime extensions / tests/pi/run.sh builtin-modules), and all ICU locales.
 			// On jit-off, trim "jit" and "ffi" (jit-hint.ts maps the removed bun:ffi message to the JIT hint).
@@ -293,6 +308,11 @@ if [ -n "$BUN_IS_150" ]; then
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
 				compile.functionSource = false;
+				if (aotRecordOrder) {
+					compile.aotRecordOrder = true;
+				} else if (aotOrders.length > 0) {
+					compile.aotOrder = aotOrders;
+				}
 			} else {
 				// Bun 1.5+ AOT images unconditionally disable JSC JIT (applyCompiledCodeDefaults);
 				// --jit on uses bytecode + JIT so runtime extensions and bun:ffi have full JIT.
@@ -310,6 +330,7 @@ if [ -n "$BUN_IS_150" ]; then
 					PI_BUN_BINARY: "true",
 					PI_PLATFORM: JSON.stringify(process.env.PIBOLT_OS_NAME),
 					PIBOLT_BUILD: JSON.stringify(process.env.PIBOLT_BUILD_STR),
+					PIBOLT_BLOB_PARTS: hasBlobParts ? "true" : "false",
 				},
 				compile,
 			});
@@ -379,20 +400,19 @@ else
 	{ grep -v "^AOT: " "$BUILD_LOG" || true; } | tail -3
 fi
 [ -n "${PIBOLT_BUILD_LOG:-}" ] || rm -f "$BUILD_LOG"
-# macOS: pi is a launcher for pi-bin (cold read-ahead, HTTP keep-alive defaults, and on 1.4.x static-heap fixed-address launch + pi-spawn).
+# macOS: 1.4.x static-heap builds need pi as a launcher for pi-bin (fixed-address launch, pi-spawn helper, cold read-ahead).
+# Bun 1.5+ has no static heap and runs pi directly without wrapper/execv overhead, keeping libsystem/ beside pi for fast dyld binding.
 if [ "$PIBOLT_OS" = darwin ]; then
-	mv "$OUT/pi" "$OUT/pi-bin"
-	CLANG=(xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -I"$PIBOLT_ROOT/scripts/lib")
-	if [ -n "$BUN_IS_150" ]; then
-		"${CLANG[@]}" -DPIBOLT_NO_STATIC_HEAP -o "$OUT/pi" "$PIBOLT_ROOT/scripts/lib/darwin-launcher.c"
-	else
+	if [ -z "$BUN_IS_150" ]; then
+		mv "$OUT/pi" "$OUT/pi-bin"
+		CLANG=(xcrun clang -O2 -Wall -arch arm64 -mmacosx-version-min=13.0 -I"$PIBOLT_ROOT/scripts/lib")
 		"${CLANG[@]}" -o "$OUT/pi" "$PIBOLT_ROOT/scripts/lib/darwin-launcher.c" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-helper.c"
 		"${CLANG[@]}" -o "$OUT/pi-spawn" "$PIBOLT_ROOT/scripts/lib/darwin-spawn-proxy.c"
 	fi
-	# A libSystem through which dyld binds pi-bin's imports in a fifth of the time (scripts/lib/darwin_libsystem.py). Only
+	# A libSystem through which dyld binds pi-bin/pi's imports in a fifth of the time (scripts/lib/darwin_libsystem.py). Only
 	# for speed, but a build without it starts slower and nothing else shows it: one that cannot be made stops the build.
 	python3 "$PIBOLT_ROOT/scripts/lib/darwin_libsystem.py" "$OUT" ||
-		die "no libsystem/ beside pi-bin (above: why). It is checked in a temporary folder (TMPDIR)."
+		die "no libsystem/ beside executable (above: why). It is checked in a temporary folder (TMPDIR)."
 fi
 stage_assets "$OUT"
 printf 'Pi-Bolt %s (Pi %s), %s-%s, JIT %s, built %s\n' "$PIBOLT_VERSION" "$VERSION" "$PIBOLT_OS" "$CPU_VARIANT" "$JIT" "$(date -u +%Y-%m-%d)" >"$OUT/pi-bolt.txt"
@@ -410,9 +430,8 @@ else
 	grep -q "image registered: true" <<<"$check" || die "the executable does not use its compiled code:"$'\n'"$check"
 fi
 executable="$OUT/pi"; [ -f "$OUT/pi-bin" ] && executable="$OUT/pi-bin"
-# macOS: the parts of pi-bin a start reads, for the launcher to ask for at once when pi-bin is not in memory (a start after a
-# restart or an update: 65 ms rather than 180). Only advice: without it Pi starts as before.
-if [ "$PIBOLT_OS" = darwin ]; then
+# macOS: on 1.4.x builds with darwin-launcher, list the hot pages of pi-bin for cold read-ahead.
+if [ "$PIBOLT_OS" = darwin ] && [ -f "$OUT/pi-bin" ]; then
 	python3 "$PIBOLT_ROOT/scripts/lib/darwin_hot_pages.py" "$OUT" || { rm -f "$OUT/pi-bin.hot" "$OUT/pi-bin.headless.hot"; log "no pi-bin.hot (see above)"; }
 fi
 # Keep pi usable as a standalone executable. The npm launcher uses the optional

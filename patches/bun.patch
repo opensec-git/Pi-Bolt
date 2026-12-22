@@ -1,7 +1,7 @@
-From ffd53081527bd0d90819027bd9c2a04f8c5c8996 Mon Sep 17 00:00:00 2001
+From b312ea1bd23876f46078dcf5200350109bb5925f Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 04:27:44 +0530
-Subject: [PATCH 1/4] bun_perf (macOS): no os_log at start unless tracing was
+Subject: [PATCH 01/11] bun_perf (macOS): no os_log at start unless tracing was
  asked
 
 ---
@@ -27,10 +27,10 @@ index 2df89186d..370154122 100644
 2.54.0 (Apple Git-157)
 
 
-From 1b1a556f6229ff08cca631d30d317408b541c706 Mon Sep 17 00:00:00 2001
+From f72e722a9f9d97c153b935fdce0fb8af34d34e76 Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 04:27:44 +0530
-Subject: [PATCH 2/4] resolver: embedded code resolves nothing in the working
+Subject: [PATCH 02/11] resolver: embedded code resolves nothing in the working
  directory
 
 ---
@@ -58,10 +58,10 @@ index 2de80d913..3933a7beb 100644
 2.54.0 (Apple Git-157)
 
 
-From 6af72e138830e507174ba34e10101dc12148b607 Mon Sep 17 00:00:00 2001
+From 594c20aa89fdd6297ec9db9313fce247244c84fc Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 04:27:45 +0530
-Subject: [PATCH 3/4] fetch: 4s default keep-alive pool timeout, overridable
+Subject: [PATCH 03/11] fetch: 4s default keep-alive pool timeout, overridable
  via BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT
 
 ---
@@ -136,10 +136,10 @@ index cdb8692e6..802c26661 100644
 2.54.0 (Apple Git-157)
 
 
-From 05ab518bb9cfa3a7f0ef0553f569cf44eecc65fc Mon Sep 17 00:00:00 2001
+From f931956983acdfe2251dd4e7f9260fdf437bf03d Mon Sep 17 00:00:00 2001
 From: OpenSec <contactus@opensec.in>
 Date: Tue, 22 Dec 2026 04:27:45 +0530
-Subject: [PATCH 4/4] compile cache: support // @bun bundles and 2nd-load
+Subject: [PATCH 04/11] compile cache: support // @bun bundles and 2nd-load
  persistence in standalone executables
 
 ---
@@ -297,6 +297,2741 @@ index 958bd2272..3658b593d 100644
                      return Ok(ResolvedSource {
                          source_code: bun_core::String::clone_latin1(&source.contents),
                          source_url: input_specifier.create_if_different(path.text),
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 70c46723c8fdacb67cec01fdf973de33a638e8a9 Mon Sep 17 00:00:00 2001
+From: Jarred Sumner <jarred@jarredsumner.com>
+Date: Mon, 21 Dec 2026 02:03:05 -0800
+Subject: [PATCH 05/11] macOS: use operator new and delete of the C++ library
+
+The macOS executable exported its own 20 forms of operator new and delete. dyld
+then changes every use of them in the system's libraries each time a process
+starts, also for `bun --version`. They are gone, so the executable and every
+other image use those of the C++ library, as in Bun 1.4. malloc and free in the
+executable are still Bun's.
+
+- node_module_register is a weak definition on macOS, so that the linker sets
+  MH_WEAK_DEFINES. dyld needs it to put the executable's Node-API functions in
+  the place of an addon's weak stubs of them. The binary check asks for it.
+- A std::bad_alloc that nothing catches is reported as out of memory.
+---
+ scripts/build/binary-expectations.ts          |  15 +-
+ scripts/build/darwin-allocator.ts             |  25 +--
+ scripts/build/flags.ts                        |   6 -
+ scripts/build/trim/macho-graph.ts             |   4 +-
+ scripts/build/unified.ts                      |   2 +-
+ scripts/build/verify-binary.ts                |   2 +-
+ src/jsc/bindings/MimallocOverrideDarwin.cpp   | 176 ++----------------
+ src/jsc/bindings/ZigGlobalObject.cpp          |  15 +-
+ src/jsc/bindings/v8/node.cpp                  |   5 +
+ src/malloc/README.md                          |   3 +-
+ test/bundler/compile-trim-allocator.test.ts   |  24 +--
+ test/cli/run/run-crash-handler.test.ts        |  23 +++
+ test/js/bun/util/system-library-calls.test.ts |  18 ++
+ test/napi/addon-allocations.test.ts           |  16 ++
+ test/napi/addon-allocations/addon.cpp         |   4 +-
+ test/napi/addon-allocations/weak-stubs.cpp    |  19 ++
+ 16 files changed, 129 insertions(+), 228 deletions(-)
+ create mode 100644 test/napi/addon-allocations/weak-stubs.cpp
+
+diff --git a/scripts/build/binary-expectations.ts b/scripts/build/binary-expectations.ts
+index 4252b6242..8193826c7 100644
+--- a/scripts/build/binary-expectations.ts
++++ b/scripts/build/binary-expectations.ts
+@@ -18,11 +18,7 @@
+ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { linksWithLld, type Config } from "./config.ts";
+-import {
+-  overridesDarwinAllocator,
+-  replacedLibcAllocationSymbols,
+-  replacedOperatorNewSymbols,
+-} from "./darwin-allocator.ts";
++import { overridesDarwinAllocator, replacedLibcAllocationSymbols } from "./darwin-allocator.ts";
+ import { definesLibcFunctions, libcFunctionsScriptPath, rustLtoInLink, versionScriptPath } from "./flags.ts";
+ 
+ export type BinaryFormat = "elf" | "macho" | "pe";
+@@ -342,7 +338,7 @@ function forbiddenImports(cfg: Config): string[] {
+     // Everything linked into the executable allocates from mimalloc
+     // (MimallocOverrideDarwin.cpp). An import of one of these is code that
+     // reached the system allocator around it.
+-    forbidden.push(...replacedLibcAllocationSymbols, ...replacedOperatorNewSymbols);
++    forbidden.push(...replacedLibcAllocationSymbols);
+   }
+   if (cfg.linux && cfg.abi !== "musl") {
+     // …nor the function-local-static guards (musl/FreeBSD/macOS take them
+@@ -592,7 +588,7 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
+         format,
+         exports: {
+           symbolList: src("symbols.txt"),
+-          exact: overridesDarwinAllocator(cfg) ? replacedOperatorNewSymbols.map(name => `_${name}`) : [],
++          exact: [],
+           patterns: [],
+         },
+         neededLibs: {
+@@ -610,7 +606,10 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
+         ...(staticInitializers && { staticInitializers }),
+         ...(forbiddenSymbols && { forbiddenSymbols }),
+         macho: {
+-          flags: ["PIE", "TWOLEVEL", "DYLDLINK"],
++          // dyld puts a Node-API function of the executable in the place of an addon's weak stub of it only where the
++          // executable's header has MH_WEAK_DEFINES (oven-sh/bun#19336). The linker sets it because
++          // node_module_register is exported as a weak definition.
++          flags: ["PIE", "TWOLEVEL", "DYLDLINK", "WEAK_DEFINES"],
+           segmentMaxProt: { __TEXT: "r-x", __DATA_CONST: "rw-", __DATA: "rw-", __LINKEDIT: "r--" },
+         },
+       };
+diff --git a/scripts/build/darwin-allocator.ts b/scripts/build/darwin-allocator.ts
+index 686cf6f0d..9086ecffd 100644
+--- a/scripts/build/darwin-allocator.ts
++++ b/scripts/build/darwin-allocator.ts
+@@ -2,8 +2,7 @@ import type { Config } from "./config.ts";
+ 
+ /**
+  * macOS: src/jsc/bindings/MimallocOverrideDarwin.cpp defines the C allocation
+- * functions and operator new/delete on top of src/malloc. ASAN has to see the
+- * real ones.
++ * functions on top of src/malloc. ASAN has to see the real ones.
+  */
+ export const overridesDarwinAllocator = (cfg: Pick<Config, "darwin" | "asan">): boolean => cfg.darwin && !cfg.asan;
+ 
+@@ -23,25 +22,3 @@ export const replacedLibcAllocationSymbols: readonly string[] = [
+   "strdup",
+   "strndup",
+ ];
+-
+-/**
+- * Every replaceable form of operator new and operator delete, as the Itanium
+- * ABI mangles it. The macOS executable exports them: libc++.1.dylib allocates
+- * and releases std::string buffers that inlined code in bun also allocates and
+- * releases, and dyld binds an image to the executable's operators only if they
+- * are exported.
+- */
+-export const replacedOperatorNewSymbols: readonly string[] = ["w", "a"].flatMap(form => [
+-  `_Zn${form}m`,
+-  `_Zn${form}mRKSt9nothrow_t`,
+-  `_Zn${form}mSt11align_val_t`,
+-  `_Zn${form}mSt11align_val_tRKSt9nothrow_t`,
+-  ...[`_Zd${form === "w" ? "l" : "a"}Pv`].flatMap(del => [
+-    del,
+-    `${del}m`,
+-    `${del}RKSt9nothrow_t`,
+-    `${del}St11align_val_t`,
+-    `${del}mSt11align_val_t`,
+-    `${del}St11align_val_tRKSt9nothrow_t`,
+-  ]),
+-]);
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+index e18966971..b0e6382e8 100644
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -13,7 +13,6 @@
+ 
+ import { join } from "node:path";
+ import { bunExeName, linksWithLld, type Config } from "./config.ts";
+-import { overridesDarwinAllocator, replacedOperatorNewSymbols } from "./darwin-allocator.ts";
+ import { quote, slash } from "./shell.ts";
+ import { loadFeatures } from "./trim/features.ts";
+ import { ucrtServicingLibDir } from "./winsysroot.ts";
+@@ -1635,11 +1634,6 @@ export const linkerFlags: Flag[] = [
+     when: c => c.darwin,
+     desc: "Exported symbol list",
+   },
+-  {
+-    flag: replacedOperatorNewSymbols.map(name => `-Wl,-exported_symbol,_${name}`),
+-    when: c => overridesDarwinAllocator(c),
+-    desc: "Export operator new/delete so dyld binds libc++.1.dylib to them too",
+-  },
+   {
+     // The link exports the names in the version script's `global:` block, and only those. Not `-rdynamic`: that
+     // exports everything and leaves the hiding to the script's `local: *`, which lld applies before LTO generates
+diff --git a/scripts/build/trim/macho-graph.ts b/scripts/build/trim/macho-graph.ts
+index a72ac26d0..1132c0cdd 100644
+--- a/scripts/build/trim/macho-graph.ts
++++ b/scripts/build/trim/macho-graph.ts
+@@ -583,8 +583,8 @@ function findRoots(
+   return { roots, stringsRetained };
+ }
+ 
+-// The list has what native addons and libraries that the program loads ask for by name. Whatever else the image exports, dyld binds
+-// the system's libraries to: they call the replaced operator new and delete whatever the program does.
++// The list has what native addons and libraries that the program loads ask for by name. The link exports nothing else. If it did, dyld
++// would bind the system's libraries to that, so it would run whatever the program does.
+ function findExportedNodes(
+   executable: string,
+   exportedSymbols: string,
+diff --git a/scripts/build/unified.ts b/scripts/build/unified.ts
+index 97f108a6e..30c105713 100644
+--- a/scripts/build/unified.ts
++++ b/scripts/build/unified.ts
+@@ -58,7 +58,7 @@ const noUnify: readonly string[] = [
+   "src/jsc/bindings/napi.cpp",
+   "packages/bun-usockets/src/crypto/openssl.cpp",
+ 
+-  // Defines malloc and operator new; nothing else belongs in that translation unit.
++  // Defines malloc; nothing else belongs in that translation unit.
+   "src/jsc/bindings/MimallocOverrideDarwin.cpp",
+ 
+   // No longer heavy; kept standalone so webcore bundle composition stays put.
+diff --git a/scripts/build/verify-binary.ts b/scripts/build/verify-binary.ts
+index e2ae605d9..633e83ce0 100644
+--- a/scripts/build/verify-binary.ts
++++ b/scripts/build/verify-binary.ts
+@@ -118,7 +118,7 @@ const GUIDANCE: Record<CheckName, string[]> = {
+     "These imports mean a toolchain feature bun builds without has crept into some object",
+     "(C++ exceptions / RTTI runtime, emulated TLS, libatomic calls). Find the object that",
+     "references the symbol (llvm-nm -A over the link inputs) and fix its compile flags.",
+-    "malloc, free, operator new and their relatives on macOS: MimallocOverrideDarwin.cpp defines",
++    "malloc, free and their relatives on macOS: MimallocOverrideDarwin.cpp defines",
+     "them for the whole link, so an import means it lacks the one that is listed. Add it there.",
+   ],
+   "static initializers": [
+diff --git a/src/jsc/bindings/MimallocOverrideDarwin.cpp b/src/jsc/bindings/MimallocOverrideDarwin.cpp
+index 89669a05f..3d109451d 100644
+--- a/src/jsc/bindings/MimallocOverrideDarwin.cpp
++++ b/src/jsc/bindings/MimallocOverrideDarwin.cpp
+@@ -1,21 +1,21 @@
+-// On macOS, sends every allocation made by code linked into the executable to mimalloc. System libraries and native
++// On macOS, sends every block from malloc() in code linked into the executable to mimalloc. System libraries and native
+ // addons keep the system allocator.
+ //
+-// C: malloc, calloc, realloc, free and their relatives are defined here and not exported. Every object in the link
+-// binds to these definitions; every other image binds to libSystem by name.
++// malloc, calloc, realloc, free and their relatives are defined here and not exported. Every object in the link binds to
++// these definitions; every other image binds to libSystem by name.
+ //
+-// C++: the out-of-line half of std::string and friends lives in libc++.1.dylib, so a buffer can be allocated in the
+-// executable and released in the dylib, or the other way around. operator new and operator delete are therefore
+-// exported (replacedOperatorNewSymbols in scripts/build/darwin-allocator.ts): dyld binds every image in the process to
+-// them. operator new looks at who called it: another image gets a block from the system allocator.
++// operator new and operator delete are those of the C++ library, in the executable as in every other image. An executable
++// that exports its own makes dyld change every use of them in the system's libraries each time a process starts. One that
++// keeps its own to itself cannot release what the C++ library allocates or have it release a block of the executable.
+ //
+-// free, realloc and operator delete look the pointer up and give a block that is not mimalloc's back to the zone that
+-// owns it. Such blocks also reach the executable from realpath(path, nullptr), getcwd(nullptr, 0), __cxa_demangle,
++// free and realloc look the pointer up and give a block that is not mimalloc's back to the zone that owns it. Such blocks
++// also reach the executable from operator new, realpath(path, nullptr), getcwd(nullptr, 0), __cxa_demangle,
+ // backtrace_symbols, getdelim, and native addons that hand over ownership.
+ //
+-// The other direction has no such check: never hand a block from malloc to a system API that releases it with its own
+-// free (kCFAllocatorMalloc, freeWhenDone:YES, DISPATCH_DATA_DESTRUCTOR_FREE, a heap block for _Block_release, a buffer
+-// for getline). Pass a callback that calls free, or allocate with malloc_zone_malloc(malloc_default_zone(), size).
++// The other direction has no such check: never release a block from malloc with operator delete, and never hand one to a
++// system API that releases it with its own free (kCFAllocatorMalloc, freeWhenDone:YES, DISPATCH_DATA_DESTRUCTOR_FREE, a
++// heap block for _Block_release, a buffer for getline). Pass a callback that calls free, or allocate with
++// malloc_zone_malloc(malloc_default_zone(), size).
+ 
+ #include "root.h"
+ 
+@@ -23,13 +23,8 @@
+ 
+ #include "bun_malloc.h"
+ #include <algorithm>
+-#include <atomic>
+ #include <cstring>
+-#include <mach-o/ldsyms.h>
+-#include <mach-o/loader.h>
+ #include <malloc/malloc.h>
+-#include <new>
+-#include <sched.h>
+ 
+ namespace {
+ 
+@@ -58,70 +53,6 @@ NEVER_INLINE void* moveSystemBlock(void* block, size_t newSize)
+     return result;
+ }
+ 
+-// malloc_zone_memalign returns null for an alignment below sizeof(void*), which llvm::allocate_buffer passes.
+-ALWAYS_INLINE void* allocateAlignedSystemBlock(size_t size, std::align_val_t alignment)
+-{
+-    return malloc_zone_memalign(malloc_default_zone(), std::max(static_cast<size_t>(alignment), sizeof(void*)), size);
+-}
+-
+-// Where the executable's code is: it starts with the Mach-O header. `bun build --compile --trim` removes unused code and
+-// keeps the rest at its address, which splits the code into several segments. Another image can be mapped into a gap
+-// between them, so gapEdges records where each gap starts and ends, as ascending offsets from the header.
+-// The first thread to ask finds the answer and writes executableCodeSize last. A thread that asks meanwhile waits for it.
+-std::atomic<bool> isFindingExecutableCode;
+-std::atomic<unsigned long> executableCodeSize;
+-// A Mach-O image has at most 255 sections, and every code segment has at least one.
+-constexpr size_t maxGapEdgeCount = 2 * 254;
+-uintptr_t gapEdges[maxGapEdgeCount];
+-size_t gapEdgeCount;
+-
+-NEVER_INLINE unsigned long findExecutableCode()
+-{
+-    if (isFindingExecutableCode.exchange(true, std::memory_order_relaxed)) {
+-        for (;;) {
+-            if (unsigned long size = executableCodeSize.load(std::memory_order_acquire))
+-                return size;
+-            sched_yield();
+-        }
+-    }
+-    const mach_header_64& header = _mh_execute_header;
+-    uint64_t linkedStart = 0;
+-    unsigned long size = 0;
+-    size_t edgeCount = 0;
+-    auto* command = reinterpret_cast<const load_command*>(&header + 1);
+-    for (uint32_t i = 0; i < header.ncmds; i++) {
+-        auto* segment = reinterpret_cast<const segment_command_64*>(command);
+-        if (command->cmd == LC_SEGMENT_64 && (segment->initprot & VM_PROT_EXECUTE)) {
+-            if (!size)
+-                linkedStart = segment->vmaddr;
+-            unsigned long offset = segment->vmaddr - linkedStart;
+-            if (offset > size && edgeCount < maxGapEdgeCount) {
+-                gapEdges[edgeCount++] = size;
+-                gapEdges[edgeCount++] = offset;
+-            }
+-            size = offset + segment->vmsize;
+-        }
+-        command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize);
+-    }
+-    gapEdgeCount = edgeCount;
+-    executableCodeSize.store(size, std::memory_order_release);
+-    return size;
+-}
+-
+-NEVER_INLINE bool isInGap(uintptr_t offset)
+-{
+-    return (std::upper_bound(gapEdges, gapEdges + gapEdgeCount, offset) - gapEdges) & 1;
+-}
+-
+-ALWAYS_INLINE bool isInExecutable(const void* returnAddress)
+-{
+-    unsigned long size = executableCodeSize.load(std::memory_order_acquire);
+-    if (!size) [[unlikely]]
+-        size = findExecutableCode();
+-    uintptr_t offset = reinterpret_cast<uintptr_t>(returnAddress) - reinterpret_cast<uintptr_t>(&_mh_execute_header);
+-    return offset < size && (!gapEdgeCount || !isInGap(offset));
+-}
+-
+ } // namespace
+ 
+ #define BUN_LINKED_ONLY extern "C" __attribute__((used, visibility("hidden")))
+@@ -153,87 +84,4 @@ BUN_LINKED_ONLY char* strndup(const char* string, size_t maxLength) { return mi_
+ 
+ #undef BUN_LINKED_ONLY
+ 
+-#define BUN_WHOLE_PROCESS __attribute__((used, visibility("default")))
+-// Not inlined, so that the return address is the caller's.
+-#define BUN_OPERATOR_NEW BUN_WHOLE_PROCESS NEVER_INLINE void*
+-#define BUN_CALLED_FROM_EXECUTABLE isInExecutable(__builtin_return_address(0))
+-
+-BUN_OPERATOR_NEW operator new(size_t size)
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new(size);
+-    void* block = malloc_zone_malloc(malloc_default_zone(), size);
+-    return block ? block : mi_new(size);
+-}
+-
+-BUN_OPERATOR_NEW operator new[](size_t size)
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new(size);
+-    void* block = malloc_zone_malloc(malloc_default_zone(), size);
+-    return block ? block : mi_new(size);
+-}
+-
+-BUN_OPERATOR_NEW operator new(size_t size, const std::nothrow_t&) noexcept
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_nothrow(size);
+-    return malloc_zone_malloc(malloc_default_zone(), size);
+-}
+-
+-BUN_OPERATOR_NEW operator new[](size_t size, const std::nothrow_t&) noexcept
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_nothrow(size);
+-    return malloc_zone_malloc(malloc_default_zone(), size);
+-}
+-
+-BUN_OPERATOR_NEW operator new(size_t size, std::align_val_t alignment)
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_aligned(size, static_cast<size_t>(alignment));
+-    void* block = allocateAlignedSystemBlock(size, alignment);
+-    return block ? block : mi_new_aligned(size, static_cast<size_t>(alignment));
+-}
+-
+-BUN_OPERATOR_NEW operator new[](size_t size, std::align_val_t alignment)
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_aligned(size, static_cast<size_t>(alignment));
+-    void* block = allocateAlignedSystemBlock(size, alignment);
+-    return block ? block : mi_new_aligned(size, static_cast<size_t>(alignment));
+-}
+-
+-BUN_OPERATOR_NEW operator new(size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_aligned_nothrow(size, static_cast<size_t>(alignment));
+-    return allocateAlignedSystemBlock(size, alignment);
+-}
+-
+-BUN_OPERATOR_NEW operator new[](size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
+-{
+-    if (BUN_CALLED_FROM_EXECUTABLE) [[likely]]
+-        return mi_new_aligned_nothrow(size, static_cast<size_t>(alignment));
+-    return allocateAlignedSystemBlock(size, alignment);
+-}
+-
+-#undef BUN_CALLED_FROM_EXECUTABLE
+-#undef BUN_OPERATOR_NEW
+-
+-BUN_WHOLE_PROCESS void operator delete(void* block) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete(void* block, size_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block, size_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete(void* block, const std::nothrow_t&) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block, const std::nothrow_t&) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete(void* block, std::align_val_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block, std::align_val_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete(void* block, size_t, std::align_val_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block, size_t, std::align_val_t) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete(void* block, std::align_val_t, const std::nothrow_t&) noexcept { freeBlock(block); }
+-BUN_WHOLE_PROCESS void operator delete[](void* block, std::align_val_t, const std::nothrow_t&) noexcept { freeBlock(block); }
+-
+-#undef BUN_WHOLE_PROCESS
+-
+ #endif
+diff --git a/src/jsc/bindings/ZigGlobalObject.cpp b/src/jsc/bindings/ZigGlobalObject.cpp
+index 150b34f0c..9f935984d 100644
+--- a/src/jsc/bindings/ZigGlobalObject.cpp
++++ b/src/jsc/bindings/ZigGlobalObject.cpp
+@@ -224,6 +224,10 @@
+ #include <dlfcn.h>
+ #endif
+ 
++#if OS(DARWIN)
++#include <cxxabi.h>
++#endif
++
+ #include <wtf/NumberOfCores.h>
+ 
+ using namespace Bun;
+@@ -353,7 +357,16 @@ extern "C" void JSCInitialize(const char* envp[], size_t envc, void (*onCrash)(F
+         // JSC options come from BUN_JSC_* (applied in the callback below), not JSC_*.
+         JSC::Config::disableEnvironmentOptions();
+ 
+-        std::set_terminate([]() { Zig__GlobalObject__onCrash(); });
++        std::set_terminate([]() {
++#if OS(DARWIN)
++            // operator new of the C++ library threw, and nothing caught it. The executable is built without exceptions.
++            if (auto* type = abi::__cxa_current_exception_type()) {
++                if (!strcmp(type->name(), "St9bad_alloc"))
++                    Bun__outOfMemory();
++            }
++#endif
++            Zig__GlobalObject__onCrash();
++        });
+         WTF::initializeMainThread();
+ 
+         // Use JSC::initialize with a callback to set Options during initialization.
+diff --git a/src/jsc/bindings/v8/node.cpp b/src/jsc/bindings/v8/node.cpp
+index f5b2f9f33..70f3da1f5 100644
+--- a/src/jsc/bindings/v8/node.cpp
++++ b/src/jsc/bindings/v8/node.cpp
+@@ -99,6 +99,11 @@ v8::MaybeLocal<v8::Value> MakeCallback(v8::Isolate* isolate,
+     return isolate->currentHandleScope()->createLocal<Value>(vm, result);
+ }
+ 
++#if OS(DARWIN)
++// The linker sets MH_WEAK_DEFINES in the executable's header for an exported weak definition. Only with that does dyld put
++// the executable's Node-API functions in the place of an addon's weak stubs of them.
++__attribute__((weak))
++#endif
+ void node_module_register(void* opaque_mod)
+ {
+     // TODO unify this with napi_module_register
+diff --git a/src/malloc/README.md b/src/malloc/README.md
+index 86f463d5d..c56033c32 100644
+--- a/src/malloc/README.md
++++ b/src/malloc/README.md
+@@ -2,6 +2,7 @@
+ 
+ Bun's memory allocator. It replaced Bun's fork of mimalloc and keeps its C interface (`mi_*`), which JavaScriptCore links
+ against, and its `MIMALLOC_*` environment variables. `src/global_allocator` gives it the names `malloc` and `operator new`.
++On macOS `MimallocOverrideDarwin.cpp` gives it the name `malloc`, and `operator new` is the C++ library's.
+ 
+ The one big difference from mimalloc: **nothing about a block is stored in or next to it.** There are no free lists. A bit
+ in a separate mapping says whether a block is live. So
+@@ -130,7 +131,7 @@ hints to the processor (`cpu.rs`), and the places that give memory away.
+ | New and freed blocks are filled                                                                          | debug        |
+ | Freed blocks and the slack after a block are poisoned                                                    | ASAN         |
+ 
+-A failed check panics. The executable's `free` and `operator delete` let memory that is not the allocator's pass, because
++A failed check panics. The executable's `free`, and its `operator delete` except on macOS, let memory that is not the allocator's pass, because
+ shared libraries allocate some of what they are given. If another thread frees a block and its own thread frees it again, that is caught later, when the
+ remote bits are merged, and before the block is handed out again.
+ 
+diff --git a/test/bundler/compile-trim-allocator.test.ts b/test/bundler/compile-trim-allocator.test.ts
+index d7bebf1dc..b1c55fa4a 100644
+--- a/test/bundler/compile-trim-allocator.test.ts
++++ b/test/bundler/compile-trim-allocator.test.ts
+@@ -1,32 +1,19 @@
+ import { expect, test } from "bun:test";
+-import { bunExe, isASAN, isGlibc, isMacOS, tempDir } from "harness";
++import { bunExe, isASAN, isGlibc, tempDir } from "harness";
+ import { join } from "node:path";
+ import { run } from "../aot/harness/run";
+ import { withoutDebugInformation } from "../aot/harness/without-debug-information";
+ import { canTrim } from "./compile-trim-features";
+ 
+-// It writes what the system allocator holds to stderr: the number of blocks on macOS, the number of bytes with glibc.
+-const report = isMacOS
+-  ? `
+-  const { symbols: system } = dlopen("/usr/lib/libSystem.B.dylib", {
+-    malloc: { args: ["usize"], returns: "ptr" },
+-    free: { args: ["ptr"], returns: "void" },
+-    malloc_zone_statistics: { args: ["ptr", "ptr"], returns: "void" },
+-  });
+-  // malloc_statistics_t starts with \`unsigned blocks_in_use\`.
+-  const statistics = new Uint32Array(8);
+-  function report() {
+-    system.malloc_zone_statistics(null, statistics);
+-    console.error("Total:\\nin use blocks = " + statistics[0]);
+-  }`
+-  : `
++// It writes the number of bytes that the system allocator holds to stderr.
++const report = `
+   const { symbols: system } = dlopen("libc.so.6", {
+     malloc: { args: ["usize"], returns: "ptr" },
+     free: { args: ["ptr"], returns: "void" },
+     malloc_stats: { args: [], returns: "void" },
+   });
+   const report = system.malloc_stats;`;
+-const smallestBlock = isMacOS ? 1 : 32;
++const smallestBlock = 32;
+ const count = 2000;
+ 
+ // Bun.serve's router is C++ that allocates a few objects with `new` per route.
+@@ -53,8 +40,9 @@ const program = `
+   await server.stop(true);
+ `;
+ 
++// Elsewhere `new` is the C++ library's, or the system allocator has no such report.
+ for (const flags of [[], ["--trim"]]) {
+-  test.skipIf((!isMacOS && !isGlibc) || isASAN || (flags.includes("--trim") && !canTrim))(
++  test.skipIf(!isGlibc || isASAN || (flags.includes("--trim") && !canTrim))(
+     `${["--compile", ...flags].join(" ")}: objects that C++ allocates with new are not held by the system allocator`,
+     async () => {
+       using dir = tempDir("compile-trim-allocator", { "program.ts": program });
+diff --git a/test/cli/run/run-crash-handler.test.ts b/test/cli/run/run-crash-handler.test.ts
+index 1af0a38e1..c2d902ef9 100644
+--- a/test/cli/run/run-crash-handler.test.ts
++++ b/test/cli/run/run-crash-handler.test.ts
+@@ -8,6 +8,7 @@ import {
+   isDebug,
+   isGlibc,
+   isLinux,
++  isMacOS,
+   isPosix,
+   isWindows,
+   mergeWindowEnvs,
+@@ -334,6 +335,28 @@ describe.if(isLinux && !isASAN)("operator new that fails to allocate", () => {
+   });
+ });
+ 
++// On macOS `operator new` is the C++ library's. It throws, and no code of the executable catches.
++test.if(isMacOS && !isASAN)(
++  "operator new of the C++ library that fails to allocate reports out of memory",
++  async () => {
++    const script = `
++    const { dlopen } = require("bun:ffi");
++    const { symbols } = dlopen("/usr/lib/libc++abi.dylib", { _Znwm: { args: ["u64"], returns: "ptr" } });
++    symbols._Znwm(2n ** 62n);`;
++    await using proc = Bun.spawn({
++      cmd: [bunExe(), "-e", script],
++      env: noReportEnv,
++      stdio: ["ignore", "pipe", "pipe"],
++    });
++    const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
++
++    expect(stderr).toContain("Bun has run out of memory");
++    expect(stderr).not.toContain("A C++ exception occurred");
++    expect(proc.signalCode).toBe("SIGABRT");
++    expect(exitCode).not.toBe(0);
++  },
++);
++
+ // The report header names the CPU features the crash handler detected. On
+ // x86_64 that detection uses cpuid directly (CPUFeatures.cpp). Every supported
+ // x64 CPU has SSE4.2 and POPCNT, since the baseline build targets Nehalem.
+diff --git a/test/js/bun/util/system-library-calls.test.ts b/test/js/bun/util/system-library-calls.test.ts
+index da3ff40eb..0307be41e 100644
+--- a/test/js/bun/util/system-library-calls.test.ts
++++ b/test/js/bun/util/system-library-calls.test.ts
+@@ -75,3 +75,21 @@ describe.each([
+     });
+   });
+ });
++
++// dyld would write every use of an operator new or delete that the executable exports, each time a process starts. The
++// library of ASAN has some.
++test.skipIf(!isMacOS || isASAN)("dyld points no use of an operator in the shared cache at the executable", async () => {
++  await using child = Bun.spawn({
++    cmd: [bunExe(), "-e", "0"],
++    env: { ...bunEnv, DYLD_PRINT_BINDINGS: "1" },
++    stdout: "pipe",
++    stderr: "pipe",
++  });
++  const [stderr, exitCode] = await Promise.all([child.stderr.text(), child.exited]);
++  const lines = stderr.split("\n");
++  expect({
++    dyldPrintedItsBindings: lines.some(line => line.startsWith("dyld[")),
++    patchesOfTheSharedCache: lines.filter(line => line.includes("cache patch")),
++    exitCode,
++  }).toEqual({ dyldPrintedItsBindings: true, patchesOfTheSharedCache: [], exitCode: 0 });
++});
+diff --git a/test/napi/addon-allocations.test.ts b/test/napi/addon-allocations.test.ts
+index 655797ff4..b2c489e99 100644
+--- a/test/napi/addon-allocations.test.ts
++++ b/test/napi/addon-allocations.test.ts
+@@ -28,6 +28,7 @@ describe.skipIf(isWindows || !compiler)("a native addon's allocations", () => {
+   const folder = String(tempDir("addon-allocations", {}));
+   afterAll(() => rmSync(folder, { recursive: true, force: true }));
+   const addon = join(folder, "allocations.node");
++  const weakStubs = join(folder, "weak-stubs.node");
+ 
+   const exitLibrary = join(folder, "exit-instead-of-quick-exit.so");
+ 
+@@ -81,6 +82,7 @@ describe.skipIf(isWindows || !compiler)("a native addon's allocations", () => {
+   beforeAll(async () => {
+     await Promise.all([
+       compile("addon.cpp", addon),
++      compile("weak-stubs.cpp", weakStubs),
+       ...(isLinux ? [compile("exit-instead-of-quick-exit.cpp", exitLibrary)] : []),
+     ]);
+   }, 120_000);
+@@ -94,6 +96,20 @@ describe.skipIf(isWindows || !compiler)("a native addon's allocations", () => {
+   // When a thread ends is not tied to when the process does.
+   const whenAThreadEnds = ["released by a thread-local destructor"];
+ 
++  // The addon of Dawn (the webgpu package) has such stubs. On macOS the loader looks in the runtime for a function to
++  // put in their place only where the runtime's header has MH_WEAK_DEFINES.
++  test("a Node-API function of the runtime takes the place of an addon's weak stub of it", async () => {
++    const script = `console.log(require(${JSON.stringify(weakStubs)}).text);`;
++    await using child = Bun.spawn({ cmd: [bunExe(), "-e", script], env: bunEnv, stdout: "pipe", stderr: "pipe" });
++    const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
++    expect({ stdout, stderr, exitCode, signalCode: child.signalCode }).toEqual({
++      stdout: "made by the runtime\n",
++      stderr: "",
++      exitCode: 0,
++      signalCode: null,
++    });
++  }, 120_000);
++
+   describe.each(Object.keys(variants))("with %s", variant => {
+     const { env, callsExit } = variants[variant];
+ 
+diff --git a/test/napi/addon-allocations/addon.cpp b/test/napi/addon-allocations/addon.cpp
+index 4e342cfa8..0d7d58089 100644
+--- a/test/napi/addon-allocations/addon.cpp
++++ b/test/napi/addon-allocations/addon.cpp
+@@ -49,8 +49,8 @@ void reportDamage(const char* owner, const char* kind)
+     reportBlock(owner, kind, " does not hold the bytes that were written to it");
+ }
+ 
+-// On macOS the runtime's operator new serves the whole process, and an addon has to get a block of the system allocator
+-// from it. That allocator knows the size of its own blocks and of no others.
++// On macOS an addon gets a block of the system allocator from the C++ library's operator new. That allocator knows the size
++// of its own blocks and of no others.
+ bool systemAllocatorOwns(const void* block)
+ {
+ #ifdef __APPLE__
+diff --git a/test/napi/addon-allocations/weak-stubs.cpp b/test/napi/addon-allocations/weak-stubs.cpp
+new file mode 100644
+index 000000000..b31454d13
+--- /dev/null
++++ b/test/napi/addon-allocations/weak-stubs.cpp
+@@ -0,0 +1,19 @@
++// An addon that carries weak stubs of Node-API functions, as the one of Dawn (the webgpu package) does. The loader has
++// to put the runtime's functions in their place.
++#include <cstdio>
++#include <node_api.h>
++
++extern "C" __attribute__((weak)) napi_status napi_create_string_utf8(napi_env, const char*, size_t, napi_value*)
++{
++    puts("the addon's weak stub of napi_create_string_utf8 ran");
++    fflush(stdout);
++    return napi_generic_failure;
++}
++
++NAPI_MODULE_INIT()
++{
++    napi_value text;
++    if (napi_create_string_utf8(env, "made by the runtime", NAPI_AUTO_LENGTH, &text) == napi_ok)
++        napi_set_named_property(env, exports, "text", text);
++    return exports;
++}
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 04cd3acf2d6076f59a197479eb5fd7b922c5dc2e Mon Sep 17 00:00:00 2001
+From: Jarred Sumner <jarred@jarredsumner.com>
+Date: Mon, 21 Dec 2026 02:24:34 -0800
+Subject: [PATCH 06/11] A failed operator new is reported as out of memory in
+ every command, also on Windows and FreeBSD
+
+- The terminate handler is set when the process starts, behind the crash handler.
+  JSCInitialize set it, so a command that never starts the engine had none.
+- It covers FreeBSD too, where operator new is also the shared C++ library's.
+- On Windows, where the C++ runtime is linked statically, the executable has its
+  own operator new, which doesn't throw. With std::nothrow it returns null, as
+  std::stable_sort expects. Addons keep theirs.
+- mi_new_aligned_nothrow had no caller. mi_new_aligned has one in WebKit, on
+  Windows only.
+---
+ src/global_allocator/lib.rs            |  7 +---
+ src/jsc/bindings/ZigGlobalObject.cpp   | 14 -------
+ src/jsc/bindings/c-bindings.cpp        | 44 ++++++++++++++++++++++
+ src/malloc/include/bun_malloc.h        |  2 -
+ src/runtime/api/crash_handler_jsc.rs   | 24 +++++++++---
+ src/runtime/bin_entry/mod.rs           |  6 +++
+ test/cli/run/run-crash-handler.test.ts | 52 ++++++++++++++++++++++++--
+ 7 files changed, 120 insertions(+), 29 deletions(-)
+
+diff --git a/src/global_allocator/lib.rs b/src/global_allocator/lib.rs
+index ef0a0ef75..65c73e4e7 100644
+--- a/src/global_allocator/lib.rs
++++ b/src/global_allocator/lib.rs
+@@ -67,12 +67,9 @@ pub extern "C" fn mi_new_nothrow(size: usize) -> *mut c_void {
+     bun_malloc::mi_malloc(size)
+ }
+ 
++/// WebKit calls it (bmalloc/MimallocDomains.h).
++#[cfg(windows)]
+ #[unsafe(no_mangle)]
+ extern "C" fn mi_new_aligned(size: usize, align: usize) -> *mut c_void {
+     or_crash(bun_malloc::patient::mi_malloc_aligned(size, align))
+ }
+-
+-#[unsafe(no_mangle)]
+-extern "C" fn mi_new_aligned_nothrow(size: usize, align: usize) -> *mut c_void {
+-    bun_malloc::mi_malloc_aligned(size, align)
+-}
+diff --git a/src/jsc/bindings/ZigGlobalObject.cpp b/src/jsc/bindings/ZigGlobalObject.cpp
+index 9f935984d..8e80e7309 100644
+--- a/src/jsc/bindings/ZigGlobalObject.cpp
++++ b/src/jsc/bindings/ZigGlobalObject.cpp
+@@ -224,10 +224,6 @@
+ #include <dlfcn.h>
+ #endif
+ 
+-#if OS(DARWIN)
+-#include <cxxabi.h>
+-#endif
+-
+ #include <wtf/NumberOfCores.h>
+ 
+ using namespace Bun;
+@@ -357,16 +353,6 @@ extern "C" void JSCInitialize(const char* envp[], size_t envc, void (*onCrash)(F
+         // JSC options come from BUN_JSC_* (applied in the callback below), not JSC_*.
+         JSC::Config::disableEnvironmentOptions();
+ 
+-        std::set_terminate([]() {
+-#if OS(DARWIN)
+-            // operator new of the C++ library threw, and nothing caught it. The executable is built without exceptions.
+-            if (auto* type = abi::__cxa_current_exception_type()) {
+-                if (!strcmp(type->name(), "St9bad_alloc"))
+-                    Bun__outOfMemory();
+-            }
+-#endif
+-            Zig__GlobalObject__onCrash();
+-        });
+         WTF::initializeMainThread();
+ 
+         // Use JSC::initialize with a callback to set Options during initialization.
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+index 203a7d618..48f77ef59 100644
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -3,6 +3,7 @@
+ #include "OwnedFd.h"
+ #include <cstdio>
+ #include <cstdlib>
++#include <exception>
+ 
+ #if !OS(WINDOWS)
+ #include <wtf/Threading.h>
+@@ -24,6 +25,10 @@
+ #if OS(DARWIN)
+ #include <mach-o/loader.h>
+ #endif
++#if OS(DARWIN) || OS(FREEBSD)
++#include <cxxabi.h>
++#include <typeinfo>
++#endif
+ #if defined(BUN_SAFE_STACK)
+ #include <climits>
+ #include <sys/mman.h>
+@@ -37,6 +42,7 @@
+ #include <fcntl.h>
+ #include <windows.h>
+ #include <corecrt_io.h>
++#include <malloc.h>
+ #include <atomic>
+ #include <new>
+ #include <wtf/Threading.h>
+@@ -62,6 +68,44 @@ extern "C" [[noreturn]] void bun_abort_missing_simd()
+     exit(134);
+ }
+ 
++extern "C" [[noreturn]] void Bun__outOfMemory();
++extern "C" void Zig__GlobalObject__onCrash();
++
++extern "C" void Bun__setTerminateHandler()
++{
++    std::set_terminate([]() {
++#if OS(DARWIN) || OS(FREEBSD)
++        // operator new is the C++ library's, which addons share. It threw, and nothing caught it. A handler for
++        // std::set_new_handler would also end an addon that catches, and a new (std::nothrow) that may return null.
++        if (auto* type = abi::__cxa_current_exception_type()) {
++            if (!strcmp(type->name(), "St9bad_alloc"))
++                Bun__outOfMemory();
++        }
++#endif
++        Zig__GlobalObject__onCrash();
++    });
++}
++
++#if OS(WINDOWS) && !ASAN_ENABLED
++// The C++ runtime is linked statically, so addons don't get these. The runtime's own throw std::bad_alloc, which nothing in
++// the executable catches. operator delete stays the runtime's: it calls free(), or _aligned_free() with an alignment.
++static void* crashIfNull(void* block)
++{
++    if (!block) [[unlikely]]
++        Bun__outOfMemory();
++    return block;
++}
++
++void* operator new(size_t size) { return crashIfNull(malloc(size)); }
++void* operator new[](size_t size) { return crashIfNull(malloc(size)); }
++void* operator new(size_t size, const std::nothrow_t&) noexcept { return malloc(size); }
++void* operator new[](size_t size, const std::nothrow_t&) noexcept { return malloc(size); }
++void* operator new(size_t size, std::align_val_t alignment) { return crashIfNull(_aligned_malloc(size, static_cast<size_t>(alignment))); }
++void* operator new[](size_t size, std::align_val_t alignment) { return crashIfNull(_aligned_malloc(size, static_cast<size_t>(alignment))); }
++void* operator new(size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept { return _aligned_malloc(size, static_cast<size_t>(alignment)); }
++void* operator new[](size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept { return _aligned_malloc(size, static_cast<size_t>(alignment)); }
++#endif
++
+ #if !OS(WINDOWS)
+ // Error condition is encoded as max int32_t.
+ // The only error in this function is ESRCH (no process found)
+diff --git a/src/malloc/include/bun_malloc.h b/src/malloc/include/bun_malloc.h
+index f2d64e38c..fd037c6eb 100644
+--- a/src/malloc/include/bun_malloc.h
++++ b/src/malloc/include/bun_malloc.h
+@@ -34,9 +34,7 @@ char* mi_strndup(const char* string, size_t limit) BUN_MALLOC_NOEXCEPT __attribu
+ bool mi_is_in_heap_region(const void* address) BUN_MALLOC_NOEXCEPT;
+ 
+ void* mi_new(size_t size) BUN_MALLOC_RETURNS_NEW(1);
+-void* mi_new_aligned(size_t size, size_t alignment) BUN_MALLOC_RETURNS_NEW(1);
+ void* mi_new_nothrow(size_t size) BUN_MALLOC_NOEXCEPT BUN_MALLOC_RETURNS_NEW(1);
+-void* mi_new_aligned_nothrow(size_t size, size_t alignment) BUN_MALLOC_NOEXCEPT BUN_MALLOC_RETURNS_NEW(1);
+ 
+ // What bmalloc/MimallocDomains.h calls.
+ typedef struct mi_heap_s mi_heap_t;
+diff --git a/src/runtime/api/crash_handler_jsc.rs b/src/runtime/api/crash_handler_jsc.rs
+index 00186d70b..e92404aa5 100644
+--- a/src/runtime/api/crash_handler_jsc.rs
++++ b/src/runtime/api/crash_handler_jsc.rs
+@@ -180,16 +180,30 @@ pub(crate) fn out_of_memory() {
+     bun_core::out_of_memory();
+ }
+ 
+-/// Calls `mi_new` or `mi_new_nothrow`, which back C++ `operator new` where mimalloc overrides it.
+-/// Only `mi_new_nothrow` may return null.
++/// Calls the executable's C++ `operator new`: on Windows itself, elsewhere `mi_new` or `mi_new_nothrow`, which back it
++/// where mimalloc overrides it. Only the form with `std::nothrow` may return null.
+ pub(crate) fn operator_new(nothrow: bool) -> Option<bool> {
+-    use bun_global_allocator::{mi_new, mi_new_nothrow};
++    use core::hint::black_box;
++    #[cfg(windows)]
++    unsafe extern "C" {
++        #[link_name = "??2@YAPEAX_K@Z"]
++        safe fn new(size: usize) -> *mut core::ffi::c_void;
++        #[link_name = "??2@YAPEAX_KAEBUnothrow_t@std@@@Z"]
++        safe fn new_nothrow(size: usize, _: &u8) -> *mut core::ffi::c_void;
++    }
++    #[cfg(not(windows))]
++    use bun_global_allocator::mi_new as new;
++    #[cfg(not(windows))]
++    let new_nothrow = |size: usize, _: &u8| bun_global_allocator::mi_new_nothrow(size);
++
++    // The optimizer knows `operator new` by its name and drops a call whose block nobody uses.
++    let size = black_box(usize::MAX / 2);
+     if nothrow {
+-        let refused = mi_new_nothrow(usize::MAX / 2).is_null();
++        let refused = black_box(new_nothrow(size, &0)).is_null();
+         return Some(refused);
+     }
+     crash_handler::suppress_core_dumps_if_necessary();
+-    let _ = mi_new(usize::MAX / 2);
++    black_box(new(size));
+     None
+ }
+ 
+diff --git a/src/runtime/bin_entry/mod.rs b/src/runtime/bin_entry/mod.rs
+index 595af68c7..7f9c4b856 100644
+--- a/src/runtime/bin_entry/mod.rs
++++ b/src/runtime/bin_entry/mod.rs
+@@ -172,6 +172,12 @@ pub(crate) unsafe extern "C" fn main(argc: c_int, argv: *const CStrRef<'static>)
+ 
+     // 1. Crash handler first so anything below gets a usable trace.
+     bun_crash_handler::init();
++    {
++        unsafe extern "C" {
++            safe fn Bun__setTerminateHandler();
++        }
++        Bun__setTerminateHandler();
++    }
+ 
+     // SIGPIPE/SIGXFSZ → SIG_IGN.
+     // SAFETY: `SIGPIPE`/`SIGXFSZ` are valid signal numbers and `SIG_IGN` is a
+diff --git a/test/cli/run/run-crash-handler.test.ts b/test/cli/run/run-crash-handler.test.ts
+index c2d902ef9..1dea8866d 100644
+--- a/test/cli/run/run-crash-handler.test.ts
++++ b/test/cli/run/run-crash-handler.test.ts
+@@ -301,8 +301,8 @@ test.if(isWindows)("process.abort() ends the process with exit code 134", async
+   expect(exitCode).toBe(134);
+ });
+ 
+-// mimalloc provides `operator new` only on Linux without ASAN.
+-describe.if(isLinux && !isASAN)("operator new that fails to allocate", () => {
++// The executable has an `operator new` of its own on Linux and Windows, without ASAN.
++describe.if((isLinux || isWindows) && !isASAN)("operator new that fails to allocate", () => {
+   test.concurrent("reports out of memory", async () => {
+     await using proc = Bun.spawn({
+       cmd: [
+@@ -317,7 +317,7 @@ describe.if(isLinux && !isASAN)("operator new that fails to allocate", () => {
+     const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+ 
+     expect(stderr).toContain("Bun has run out of memory");
+-    expect(proc.signalCode).toBe("SIGABRT");
++    if (!isWindows) expect(proc.signalCode).toBe("SIGABRT");
+     expect(exitCode).not.toBe(0);
+   });
+ 
+@@ -357,6 +357,52 @@ test.if(isMacOS && !isASAN)(
+   },
+ );
+ 
++// The inserted library makes it fail in the first call of `isatty`, which every command makes when it starts.
++test.if(isMacOS && !isASAN)(
++  "operator new of the C++ library that fails in a command without JavaScript reports out of memory",
++  async () => {
++    using dir = tempDir("failed-operator-new", {
++      "fail.cpp": `
++        #include <new>
++        #include <unistd.h>
++        static int isattyWithoutMemory(int fd) {
++          static volatile bool hasFailed;
++          if (!hasFailed) {
++            hasFailed = true;
++            volatile size_t size = size_t(1) << 62;
++            ::operator delete(::operator new(size));
++          }
++          return isatty(fd);
++        }
++        __attribute__((used, section("__DATA,__interpose"))) static const struct {
++          int (*replacement)(int);
++          int (*original)(int);
++        } interpose[] = {{isattyWithoutMemory, isatty}};
++      `,
++    });
++    await using compiler = Bun.spawn({
++      cmd: [cc!, "-dynamiclib", "-o", "fail.dylib", "fail.cpp", "-lc++"],
++      cwd: String(dir),
++      env: bunEnv,
++      stdio: ["ignore", "ignore", "pipe"],
++    });
++    const [errors, compilerExitCode] = await Promise.all([compiler.stderr.text(), compiler.exited]);
++    expect({ errors, compilerExitCode }).toEqual({ errors: "", compilerExitCode: 0 });
++
++    await using proc = Bun.spawn({
++      cmd: [bunExe(), "--version"],
++      env: { ...noReportEnv, DYLD_INSERT_LIBRARIES: path.join(String(dir), "fail.dylib") },
++      stdio: ["ignore", "pipe", "pipe"],
++    });
++    const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
++
++    expect(stderr).toContain("Bun has run out of memory");
++    expect(stderr).not.toContain("uncaught exception");
++    expect(proc.signalCode).toBe("SIGABRT");
++    expect(exitCode).not.toBe(0);
++  },
++);
++
+ // The report header names the CPU features the crash handler detected. On
+ // x86_64 that detection uses cpuid directly (CPUFeatures.cpp). Every supported
+ // x64 CPU has SSE4.2 and POPCNT, since the baseline build targets Nehalem.
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 885e0ba04b3bf00362f0026baa86c2eff583675d Mon Sep 17 00:00:00 2001
+From: Jarred Sumner <jarred@jarredsumner.com>
+Date: Mon, 21 Dec 2026 02:41:05 -0800
+Subject: [PATCH 07/11] The allocator's aligned function for Windows says in
+ its type that it may have no block
+
+Only WebKit on Windows gets to bun_malloc::patient::mi_malloc_aligned through
+mi_new_aligned. It returns an Option<NonNull<_>> instead of a pointer that can be
+null. One entry of mordant's baseline is gone with it.
+
+Two tests for macOS no longer check that a message is absent. The one with the
+inserted library compares the output, the signal and the exit code at once, and
+the library says how far it got. It fails only for the executable's own call:
+libraries of the system may call isatty before main.
+---
+ .../src.global_allocator.lib.rs.toml          |  2 --
+ src/global_allocator/lib.rs                   | 12 +++++---
+ src/malloc/patient.rs                         |  8 ++---
+ test/cli/run/run-crash-handler.test.ts        | 29 +++++++++++++------
+ 4 files changed, 32 insertions(+), 19 deletions(-)
+ delete mode 100644 mordant-baseline/null_means_absent/src.global_allocator.lib.rs.toml
+
+diff --git a/mordant-baseline/null_means_absent/src.global_allocator.lib.rs.toml b/mordant-baseline/null_means_absent/src.global_allocator.lib.rs.toml
+deleted file mode 100644
+index a9c0a373d..000000000
+--- a/mordant-baseline/null_means_absent/src.global_allocator.lib.rs.toml
++++ /dev/null
+@@ -1,2 +0,0 @@
+-[bun_global_allocator]
+-"null_means_absent:src/global_allocator/lib.rs" = 1
+diff --git a/src/global_allocator/lib.rs b/src/global_allocator/lib.rs
+index 65c73e4e7..f6c82c4f4 100644
+--- a/src/global_allocator/lib.rs
++++ b/src/global_allocator/lib.rs
+@@ -34,12 +34,13 @@ static ALLOC: std::alloc::System = std::alloc::System;
+ #[rustc_std_internal_symbol]
+ fn __rust_no_alloc_shim_is_unstable_v2() {}
+ 
++unsafe extern "C" {
++    safe fn Bun__outOfMemory() -> !;
++}
++
+ /// Without exceptions, `operator new` cannot throw.
+ #[inline]
+ fn or_crash(block: *mut c_void) -> *mut c_void {
+-    unsafe extern "C" {
+-        safe fn Bun__outOfMemory() -> !;
+-    }
+     if block.is_null() {
+         Bun__outOfMemory()
+     } else {
+@@ -71,5 +72,8 @@ pub extern "C" fn mi_new_nothrow(size: usize) -> *mut c_void {
+ #[cfg(windows)]
+ #[unsafe(no_mangle)]
+ extern "C" fn mi_new_aligned(size: usize, align: usize) -> *mut c_void {
+-    or_crash(bun_malloc::patient::mi_malloc_aligned(size, align))
++    match bun_malloc::patient::mi_malloc_aligned(size, align) {
++        Some(block) => block.as_ptr(),
++        None => Bun__outOfMemory(),
++    }
+ }
+diff --git a/src/malloc/patient.rs b/src/malloc/patient.rs
+index 9e4f89258..8a359961e 100644
+--- a/src/malloc/patient.rs
++++ b/src/malloc/patient.rs
+@@ -4,7 +4,7 @@
+ 
+ #[cfg(not(windows))]
+ pub use crate::capi::{
+-    mi_heap_malloc_auto_align, mi_heap_realloc_aligned, mi_heap_zalloc_aligned, mi_malloc_aligned,
++    mi_heap_malloc_auto_align, mi_heap_realloc_aligned, mi_heap_zalloc_aligned,
+     mi_malloc_auto_align, mi_realloc, mi_realloc_aligned, mi_zalloc_aligned, mi_zalloc_auto_align,
+ };
+ #[cfg(windows)]
+@@ -79,8 +79,8 @@ mod waiting {
+     }
+ 
+     #[inline(never)]
+-    pub fn mi_malloc_aligned(size: usize, align: usize) -> *mut c_void {
+-        allocate::<false>(None, size, align)
++    pub fn mi_malloc_aligned(size: usize, align: usize) -> Option<NonNull<c_void>> {
++        NonNull::new(allocate::<false>(None, size, align))
+     }
+ 
+     #[inline(never)]
+@@ -111,7 +111,7 @@ mod waiting {
+     #[inline(always)]
+     pub fn mi_malloc_auto_align(size: usize, align: usize) -> *mut c_void {
+         match must_use_aligned_alloc(size, align) {
+-            true => mi_malloc_aligned(size, align),
++            true => mi_malloc_aligned(size, align).map_or(ptr::null_mut(), NonNull::as_ptr),
+             false => mi_malloc(size),
+         }
+     }
+diff --git a/test/cli/run/run-crash-handler.test.ts b/test/cli/run/run-crash-handler.test.ts
+index 1dea8866d..adc0b5653 100644
+--- a/test/cli/run/run-crash-handler.test.ts
++++ b/test/cli/run/run-crash-handler.test.ts
+@@ -351,26 +351,35 @@ test.if(isMacOS && !isASAN)(
+     const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
+ 
+     expect(stderr).toContain("Bun has run out of memory");
+-    expect(stderr).not.toContain("A C++ exception occurred");
+     expect(proc.signalCode).toBe("SIGABRT");
+     expect(exitCode).not.toBe(0);
+   },
+ );
+ 
+-// The inserted library makes it fail in the first call of `isatty`, which every command makes when it starts.
++// The inserted library makes it fail in the executable's first call of `isatty`, which every command makes when it starts.
++// The system's libraries get the library's `isatty` as well, and may call it before `main`.
+ test.if(isMacOS && !isASAN)(
+   "operator new of the C++ library that fails in a command without JavaScript reports out of memory",
+   async () => {
+     using dir = tempDir("failed-operator-new", {
+       "fail.cpp": `
++        #include <dlfcn.h>
++        #include <mach-o/loader.h>
+         #include <new>
+         #include <unistd.h>
++        static bool isInExecutable(const void *address) {
++          Dl_info image;
++          return dladdr(address, &image) && ((const mach_header *)image.dli_fbase)->filetype == MH_EXECUTE;
++        }
+         static int isattyWithoutMemory(int fd) {
+           static volatile bool hasFailed;
+-          if (!hasFailed) {
++          if (!hasFailed && isInExecutable(__builtin_return_address(0))) {
+             hasFailed = true;
++            write(STDERR_FILENO, "calling new\\n", 12);
+             volatile size_t size = size_t(1) << 62;
+-            ::operator delete(::operator new(size));
++            void *block = ::operator new(size);
++            write(STDERR_FILENO, "new returned\\n", 13);
++            ::operator delete(block);
+           }
+           return isatty(fd);
+         }
+@@ -394,12 +403,14 @@ test.if(isMacOS && !isASAN)(
+       env: { ...noReportEnv, DYLD_INSERT_LIBRARIES: path.join(String(dir), "fail.dylib") },
+       stdio: ["ignore", "pipe", "pipe"],
+     });
+-    const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
++    const [stdout, stderr] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
+ 
+-    expect(stderr).toContain("Bun has run out of memory");
+-    expect(stderr).not.toContain("uncaught exception");
+-    expect(proc.signalCode).toBe("SIGABRT");
+-    expect(exitCode).not.toBe(0);
++    expect({ stdout, stderr, signalCode: proc.signalCode, exitCode: proc.exitCode }).toEqual({
++      stdout: "",
++      stderr: expect.stringMatching(/^calling new\n[^]*Bun has run out of memory/),
++      signalCode: "SIGABRT",
++      exitCode: null,
++    });
+   },
+ );
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0dd149c8efb3ce499ab0806c031385b14c9924c1 Mon Sep 17 00:00:00 2001
+From: Jarred Sumner <jarred@jarredsumner.com>
+Date: Mon, 21 Dec 2026 04:39:18 -0800
+Subject: [PATCH 08/11] A body that a stream hands over is freed with its last
+ byte
+
+The stream of a Blob, or of the body of a Response or Request that was made from
+bytes, kept these bytes until it was collected. A server whose handler awaits
+something and then reads `req.body` as a stream held many uploads at a time.
+---
+ src/runtime/webcore/ByteBlobLoader.rs         |   3 +
+ .../body-is-freed-with-its-last-byte.test.ts  | 101 ++++++++++++++++++
+ 2 files changed, 104 insertions(+)
+ create mode 100644 test/js/web/streams/body-is-freed-with-its-last-byte.test.ts
+
+diff --git a/src/runtime/webcore/ByteBlobLoader.rs b/src/runtime/webcore/ByteBlobLoader.rs
+index b0792fc73..19cff0b46 100644
+--- a/src/runtime/webcore/ByteBlobLoader.rs
++++ b/src/runtime/webcore/ByteBlobLoader.rs
+@@ -68,6 +68,9 @@ impl readable_stream::SourceContext for ByteBlobLoader {
+         self.remain.set(self.remain.get().saturating_sub(copied));
+         self.offset.set(self.offset.get().saturating_add(copied));
+         if self.remain.get() == 0 {
++            // The stream can outlive its last byte by far.
++            self.clear_data();
++            self.done.set(true);
+             return streams::Result::IntoArrayAndDone(streams::IntoArray {
+                 value: array,
+                 len: copied,
+diff --git a/test/js/web/streams/body-is-freed-with-its-last-byte.test.ts b/test/js/web/streams/body-is-freed-with-its-last-byte.test.ts
+new file mode 100644
+index 000000000..1e588d30d
+--- /dev/null
++++ b/test/js/web/streams/body-is-freed-with-its-last-byte.test.ts
+@@ -0,0 +1,101 @@
++// The bytes of a Blob, a Response or a Request are freed when their stream has handed over the last of them, not when the stream is collected.
++import { describe, expect, test } from "bun:test";
++import { bunEnv, bunExe, isASAN, isLinux } from "harness";
++
++const bytes = (length: number) => Uint8Array.from({ length }, (_, i) => (i * 7 + (i >> 8)) & 255);
++const readRest = async (reader: ReadableStreamDefaultReader<Uint8Array>, chunks: Uint8Array[] = []) => {
++  for (let read; !(read = await reader.read()).done;) chunks.push(read.value);
++  return Buffer.concat(chunks);
++};
++
++// Freed memory stays in AddressSanitizer's quarantine, and other systems give it back later.
++test.skipIf(isASAN || !isLinux).each(["new Response(data)", "new Request('http://x', { method: 'POST', body: data })"])(
++  "%s is freed with its last byte",
++  async made => {
++    const program = `
++      const size = 256 * 1024 * 1024;
++      const before = process.memoryUsage.rss();
++      const data = Buffer.alloc(size, 1);
++      const reader = ${made}.body.getReader();
++      data.buffer.transfer(0);
++      let read = 0;
++      for (let chunk; !(chunk = await reader.read()).done; ) {
++        read += chunk.value.length;
++        chunk.value.buffer.transfer(0);
++      }
++      // The allocator gives the memory back a moment later.
++      const isFreed = () => process.memoryUsage.rss() - before < size / 2;
++      for (let i = 0; i < 200 && !isFreed(); i++) await Bun.sleep(20);
++      console.log(JSON.stringify({ read: read === size, isFreed: isFreed() }));
++      await reader.closed;
++    `;
++    await using child = Bun.spawn({ cmd: [bunExe(), "-e", program], env: bunEnv, stdout: "pipe", stderr: "inherit" });
++    const [output, exitCode] = await Promise.all([child.stdout.text(), child.exited]);
++    expect(JSON.parse(output)).toEqual({ read: true, isFreed: true });
++    expect(exitCode).toBe(0);
++  },
++);
++
++// The source hands over 2 MB at a time.
++const data = bytes(5 * 1024 * 1024 + 3);
++const sources: Record<string, () => ReadableStream<Uint8Array>> = {
++  "new Response()": () => new Response(data).body!,
++  "new Request()": () => new Request("http://localhost/", { method: "POST", body: data }).body!,
++  "Blob.stream()": () => new Blob([data]).stream(),
++};
++
++describe.each(Object.keys(sources))("%s", name => {
++  const open = sources[name];
++
++  test("is read whole", async () => {
++    expect((await readRest(open().getReader())).equals(data)).toBe(true);
++  });
++
++  test("tee()", async () => {
++    const [a, b] = open().tee();
++    const first = await readRest(a.getReader());
++    expect(first.equals(data)).toBe(true);
++    expect((await readRest(b.getReader())).equals(data)).toBe(true);
++  });
++
++  test("one reader after the other", async () => {
++    const stream = open();
++    const first = stream.getReader();
++    const chunks = [(await first.read()).value!];
++    first.releaseLock();
++    Bun.gc(true);
++    expect((await readRest(stream.getReader(), chunks)).equals(data)).toBe(true);
++  });
++
++  test("cancel() after a part", async () => {
++    const stream = open();
++    const reader = stream.getReader();
++    const { value } = await reader.read();
++    expect(value!.length).toBeGreaterThan(0);
++    await reader.cancel();
++    expect(await reader.read()).toEqual({ done: true, value: undefined });
++    expect(Buffer.from(data.buffer, 0, value!.length).equals(value!)).toBe(true);
++  });
++
++  test("pipeThrough()", async () => {
++    const piped = open().pipeThrough(new TransformStream<Uint8Array, Uint8Array>());
++    expect((await readRest(piped.getReader())).equals(data)).toBe(true);
++  });
++});
++
++test("clone() of a Response, read in either order", async () => {
++  for (const isCloneFirst of [true, false]) {
++    const response = new Response(data);
++    const clone = response.clone();
++    for (const each of isCloneFirst ? [clone, response] : [response, clone]) {
++      expect((await readRest(each.body!.getReader())).equals(data)).toBe(true);
++    }
++  }
++});
++
++test("a Blob is read again after its stream has ended", async () => {
++  const blob = new Blob([data]);
++  for (let i = 0; i < 3; i++) expect((await readRest(blob.stream().getReader())).equals(data)).toBe(true);
++  expect((await readRest(blob.slice(1, 100).stream().getReader())).equals(data.subarray(1, 100))).toBe(true);
++  expect(Buffer.from(await blob.arrayBuffer()).equals(data)).toBe(true);
++});
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 2d8da4deaff2a5b00f57fa80b77278a6bab0f0c6 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 14:16:14 +0530
+Subject: [PATCH 09/11] Blob, fetch: keep composite Blobs as zero-copy parts
+ and stream parts in fetch
+
+Keep composite Blobs built from in-memory Blobs (>= 256 KiB) as unjoined StoreSlot parts instead of copying them eagerly into a single buffer. Consumers that read the backing store join the parts once on demand.
+
+When slicing a composite Blob, keep only the covered parts trimmed to the slice bounds (or a single store slice / empty slot), avoiding joins of the entire parent Blob.
+
+In fetch(), pass unjoined composite Blobs to the HTTP client as HTTPRequestBody::Parts when the Blob covers all of its parts, streaming large parts (>= 64 KiB) directly and batching small parts into a 256 KiB staging buffer over direct HTTP/1.1. Fall back to joining in HTTPClient::begin_attempt for proxy, compression, verbose output, tracing, HTTP/2, or HTTP/3 requests.
+---
+ src/http/AsyncHTTP.rs                     |   7 +
+ src/http/HTTPRequestBody.rs               |   5 +
+ src/http/InternalState.rs                 |   8 +-
+ src/http/h2_client/encode.rs              |   3 +-
+ src/http/lib.rs                           | 145 ++++++++++++++++-
+ src/jsc/webcore_types.rs                  | 166 ++++++++++++++++++--
+ src/runtime/api/output_file_jsc.rs        |   2 +-
+ src/runtime/webcore/Blob.rs               | 181 +++++++++++++++++++++-
+ src/runtime/webcore/Body.rs               |   7 +-
+ src/runtime/webcore/fetch.rs              |   7 +-
+ src/runtime/webcore/fetch/FetchTasklet.rs |  47 +++++-
+ 11 files changed, 545 insertions(+), 33 deletions(-)
+
+diff --git a/src/http/AsyncHTTP.rs b/src/http/AsyncHTTP.rs
+index 64ed418c2..7487af9af 100644
+--- a/src/http/AsyncHTTP.rs
++++ b/src/http/AsyncHTTP.rs
+@@ -160,6 +160,8 @@ fn make_client<'a>(
+         compress: None,
+         compressed_request_body: Vec::new(),
+         compressed_body_len: 0,
++        joined_request_body: Vec::new(),
++        request_body_staging: Vec::new(),
+         pool: crate::PoolOptions::default(),
+         tracing: None,
+     }
+@@ -564,6 +566,8 @@ impl InFlightRequest {
+         self.state.request_body = bun_ptr::RawSlice::EMPTY;
+         self.state.original_request_body = HTTPRequestBody::Bytes(b"");
+         self.compressed_request_body = Vec::new();
++        self.joined_request_body = Vec::new();
++        self.request_body_staging = Vec::new();
+     }
+ 
+     /// Stores the first hop's URL as `original_url`. The URL of a later hop is freed.
+@@ -685,6 +689,7 @@ impl<'a> AsyncHTTP<'a> {
+         let body = match self.request_body {
+             // Stays for the next attempt.
+             HTTPRequestBody::Bytes(bytes) => HTTPRequestBody::Bytes(bytes),
++            HTTPRequestBody::Parts(parts) => HTTPRequestBody::Parts(parts),
+             _ => core::mem::replace(&mut self.request_body, HTTPRequestBody::Bytes(b"")),
+         };
+         self.client.begin_attempt(body);
+@@ -711,5 +716,7 @@ impl<'a> AsyncHTTP<'a> {
+         client.h2_retries = 0;
+         client.compressed_request_body = Vec::new();
+         client.compressed_body_len = 0;
++        client.joined_request_body = Vec::new();
++        client.request_body_staging = Vec::new();
+     }
+ }
+diff --git a/src/http/HTTPRequestBody.rs b/src/http/HTTPRequestBody.rs
+index 33add29a8..d6f00a0a7 100644
+--- a/src/http/HTTPRequestBody.rs
++++ b/src/http/HTTPRequestBody.rs
+@@ -16,6 +16,10 @@ pub enum HTTPRequestBody<'a> {
+     Bytes(&'a [u8]),
+     Sendfile(SendFile),
+     Stream(Stream),
++    /// Borrowed bytes in parts, sent one after the other as one body (a Blob made of other Blobs, never joined).
++    /// Caller guarantees they outlive the request. Over HTTP/1.1 without a proxy, compression, verbose output or
++    /// tracing; `HTTPClient::begin_attempt` joins them into a `Bytes` body for anything else.
++    Parts(&'a [&'a [u8]]),
+ }
+ 
+ pub struct Stream {
+@@ -100,6 +104,7 @@ impl<'a> HTTPRequestBody<'a> {
+     pub(crate) fn len(&self) -> usize {
+         match self {
+             HTTPRequestBody::Bytes(bytes) => bytes.len(),
++            HTTPRequestBody::Parts(parts) => parts.iter().map(|part| part.len()).sum(),
+             HTTPRequestBody::Sendfile(sendfile) => sendfile.content_size,
+             // unknown amounts
+             HTTPRequestBody::Stream(_) => usize::MAX,
+diff --git a/src/http/InternalState.rs b/src/http/InternalState.rs
+index 7d2b99b0f..101ee17de 100644
+--- a/src/http/InternalState.rs
++++ b/src/http/InternalState.rs
+@@ -60,6 +60,8 @@ pub struct InternalState<'a> {
+     // sibling field, so it lives exactly as long as this struct).
+     pub(crate) request_body: bun_ptr::RawSlice<u8>,
+     pub(crate) original_request_body: HTTPRequestBody<'a>,
++    /// For a `Parts` body: the index of the next part to send once `request_body` (the part being sent) is out.
++    pub(crate) request_body_next_part: usize,
+     pub(crate) request_sent_len: usize,
+     /// The serialized request head, held from its first partial write until all of it is out.
+     /// `request_sent_len` indexes these bytes.
+@@ -170,6 +172,7 @@ impl Default for InternalState<'_> {
+             total_body_received: 0,
+             request_body: bun_ptr::RawSlice::EMPTY,
+             original_request_body: HTTPRequestBody::Bytes(b""),
++            request_body_next_part: 0,
+             request_sent_len: 0,
+             partial_request_head: Vec::new(),
+             fail: None,
+@@ -213,7 +216,10 @@ impl<'a> InternalState<'a> {
+         match self.original_request_body {
+             HTTPRequestBody::Bytes(_) if !self.request_body.is_empty() => OutgoingBody::Inline,
+             HTTPRequestBody::Stream(_) => OutgoingBody::Streamed,
+-            HTTPRequestBody::Bytes(_) | HTTPRequestBody::Sendfile(_) => OutgoingBody::None,
++            // HTTPClient::begin_attempt joins a Parts body when HTTP/2 or HTTP/3 is possible.
++            HTTPRequestBody::Bytes(_) | HTTPRequestBody::Sendfile(_) | HTTPRequestBody::Parts(_) => {
++                OutgoingBody::None
++            }
+         }
+     }
+ 
+diff --git a/src/http/h2_client/encode.rs b/src/http/h2_client/encode.rs
+index 75702da47..aaa8840a8 100644
+--- a/src/http/h2_client/encode.rs
++++ b/src/http/h2_client/encode.rs
+@@ -355,7 +355,8 @@ fn write_body(
+                 body.buffer = None;
+             }
+         }
+-        HTTPRequestBody::Sendfile(_) => unreachable!(),
++        // (HTTPClient::begin_attempt joins a body in parts when HTTP/2 is possible.)
++        HTTPRequestBody::Sendfile(_) | HTTPRequestBody::Parts(_) => unreachable!(),
+     }
+ }
+ 
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index 802c26661..c80fc53f6 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -838,6 +838,11 @@ pub struct HTTPClient<'a> {
+     /// Compressed length for `Content-Length`; 0 when `compress` is None or
+     /// the body hasn't been compressed yet.
+     pub(crate) compressed_body_len: usize,
++    /// A `Parts` body joined (`begin_attempt`) for a request that does not send one as it is: through a proxy,
++    /// compressed, printed (`verbose`), traced, or that may go over HTTP/2 or HTTP/3.
++    pub(crate) joined_request_body: Vec<u8>,
++    /// Small parts of a `Parts` body copied together for one write (`load_request_body_part`).
++    pub(crate) request_body_staging: Vec<u8>,
+     pub(crate) pool: PoolOptions,
+     pub(crate) tracing: Option<Box<request_trace::Tracing>>,
+ }
+@@ -1488,7 +1493,63 @@ impl<'a> HTTPClient<'a> {
+             // More body chunks may still be produced by JS.
+             return true;
+         }
+-        !self.request_body().is_empty()
++        !self.request_body().is_empty() || self.has_unsent_request_body_parts()
++    }
++
++    /// A `Parts` body has parts after the one being sent that are not empty.
++    fn has_unsent_request_body_parts(&self) -> bool {
++        match self.state.original_request_body {
++            HTTPRequestBody::Parts(parts) => parts
++                .get(self.state.request_body_next_part..)
++                .is_some_and(|rest| rest.iter().any(|part| !part.is_empty())),
++            _ => false,
++        }
++    }
++
++    /// For a `Parts` body whose current part is out, loads what goes out next: a large part as it is, or the small parts
++    /// that follow copied together into `request_body_staging` (one write for many: a part per write cost more in
++    /// system calls than joining the whole body). Whether body bytes are left to send (for any other body: whether
++    /// `request_body()` is not empty).
++    fn load_request_body_part(&mut self) -> bool {
++        /// A part at least this large is written from where it is.
++        const WRITTEN_AS_IS: usize = 64 * 1024;
++        const STAGING: usize = 256 * 1024;
++        if !self.state.request_body.is_empty() {
++            return true;
++        }
++        let HTTPRequestBody::Parts(parts) = self.state.original_request_body else {
++            return false;
++        };
++        let mut next = self.state.request_body_next_part;
++        while parts.get(next).is_some_and(|part| part.is_empty()) {
++            next += 1;
++        }
++        let Some(&part) = parts.get(next) else {
++            self.state.request_body_next_part = next;
++            return false;
++        };
++        if part.len() >= WRITTEN_AS_IS {
++            self.state.request_body_next_part = next + 1;
++            self.state.request_body = bun_ptr::RawSlice::new(part);
++            return true;
++        }
++        // Refilled only once the cursor that borrows it is empty.
++        self.request_body_staging.clear();
++        while let Some(&part) = parts.get(next) {
++            if part.len() >= WRITTEN_AS_IS
++                || (!self.request_body_staging.is_empty()
++                    && self.request_body_staging.len() + part.len() > STAGING)
++            {
++                break;
++            }
++            self.request_body_staging.extend_from_slice(part);
++            next += 1;
++        }
++        self.state.request_body_next_part = next;
++        // `request_body_staging` lives on `self` and is only written above, when the cursor is empty; same
++        // invariant as `compress_body_for_send`.
++        self.state.request_body = bun_ptr::RawSlice::new(self.request_body_staging.as_slice());
++        true
+     }
+ 
+     /// Pooling a socket whose request is still going out would land the next request inside this one's body.
+@@ -1865,6 +1926,22 @@ impl<'a> HTTPClient<'a> {
+         Continue(())
+     }
+ 
++    /// A `Parts` body goes out part after part only over HTTP/1.1 with nothing in between; anything else (a proxy,
++    /// compression, verbose output, tracing, HTTP/2 or HTTP/3 being possible) gets it joined, so that those paths
++    /// only ever see one slice.
++    fn joins_request_body_parts(&self) -> bool {
++        self.http_proxy().is_some()
++            || self.compress.is_some()
++            || self.verbose != HTTPVerboseLevel::None
++            || self.tracing.is_some()
++            || self
++                .flags
++                .forced_protocol
++                .is_some_and(|p| p != Protocol::Http1_1)
++            || self.can_offer_h2()
++            || self.can_try_h3_alt_svc()
++    }
++
+     /// Whether to advertise "h2" in the TLS ALPN list. Restricted to request
+     /// shapes the HTTP/2 path currently handles end-to-end (no proxy/Upgrade,
+     /// no sendfile). Enabled by `--experimental-http2-fetch`, the
+@@ -2013,7 +2090,10 @@ impl<'a> HTTPClient<'a> {
+     /// Returns true if the request has no explicit `protocol` and its body can be sent twice.
+     pub(crate) fn can_retry_over_http1(&self) -> bool {
+         self.flags.forced_protocol.is_none()
+-            && matches!(self.state.original_request_body, HTTPRequestBody::Bytes(_))
++            && matches!(
++                self.state.original_request_body,
++                HTTPRequestBody::Bytes(_) | HTTPRequestBody::Parts(_)
++            )
+     }
+ 
+     /// False while only the program can move the request on: nothing reads the body, or all of it has arrived and a reader pulls it.
+@@ -2496,7 +2576,7 @@ impl<'a> HTTPClient<'a> {
+     fn take_request_body_from_start(&mut self) -> Option<HTTPRequestBody<'a>> {
+         let body = &mut self.state.original_request_body;
+         match body {
+-            HTTPRequestBody::Bytes(_) => {}
++            HTTPRequestBody::Bytes(_) | HTTPRequestBody::Parts(_) => {}
+             HTTPRequestBody::Sendfile(sendfile) => sendfile.rewind(),
+             HTTPRequestBody::Stream(_) => return None,
+         }
+@@ -2536,6 +2616,23 @@ impl<'a> HTTPClient<'a> {
+ 
+     /// [`InFlightRequest::connect`] sends it.
+     pub(crate) fn begin_attempt(&mut self, body: HTTPRequestBody<'a>) {
++        let body = match body {
++            HTTPRequestBody::Parts(parts) if self.joins_request_body_parts() => {
++                // Built once per client: a retry or redirect starts again with the `Bytes` body this returns.
++                self.joined_request_body.clear();
++                self.joined_request_body
++                    .reserve_exact(parts.iter().map(|part| part.len()).sum());
++                for part in parts {
++                    self.joined_request_body.extend_from_slice(part);
++                }
++                // SAFETY: `joined_request_body` lives on `self` and is only written here, for a `Parts` body, which
++                // a client gets once (`AsyncHTTP::on_start`); same erasure as `compress_body_for_send`.
++                HTTPRequestBody::Bytes(unsafe {
++                    &*core::ptr::from_ref::<[u8]>(self.joined_request_body.as_slice())
++                })
++            }
++            body => body,
++        };
+         self.state = InternalState::init(body);
+         if self.flags.pool_bypass != PoolBypass::Off {
+             self.flags.pool_bypass = if self.url.get().is_https() {
+@@ -2852,6 +2949,7 @@ impl<'a> HTTPClient<'a> {
+         }
+ 
+         let headers_len = temporary_send_buffer.len();
++        self.load_request_body_part();
+         if !self.request_body().is_empty()
+             && temporary_send_buffer.capacity() - temporary_send_buffer.len() > 0
+             && !self.flags.proxy_tunneling
+@@ -2909,11 +3007,12 @@ impl<'a> HTTPClient<'a> {
+             );
+         }
+ 
+-        let has_sent_body = if matches!(self.state.original_request_body, HTTPRequestBody::Bytes(_))
+-        {
+-            self.request_body().is_empty()
+-        } else {
+-            false
++        let has_sent_body = match self.state.original_request_body {
++            HTTPRequestBody::Bytes(_) => self.request_body().is_empty(),
++            HTTPRequestBody::Parts(_) => {
++                self.request_body().is_empty() && !self.has_unsent_request_body_parts()
++            }
++            _ => false,
+         };
+ 
+         self.spill_compressed_body();
+@@ -3177,6 +3276,11 @@ impl<'a> HTTPClient<'a> {
+                         // we should have leftover data OR we use sendfile/stream
+                         (matches!(self.state.original_request_body, HTTPRequestBody::Bytes(_))
+                             && !self.request_body().is_empty())
++                            || (matches!(
++                                self.state.original_request_body,
++                                HTTPRequestBody::Parts(_)
++                            ) && (!self.request_body().is_empty()
++                                || self.has_unsent_request_body_parts()))
+                             || matches!(
+                                 self.state.original_request_body,
+                                 HTTPRequestBody::Sendfile(_) | HTTPRequestBody::Stream(_)
+@@ -3218,6 +3322,26 @@ impl<'a> HTTPClient<'a> {
+                             return Continue(());
+                         }
+                     }
++                    HTTPRequestBody::Parts(_) => {
++                        // Part after part, until the socket takes no more (it says when it can) or all are out.
++                        while self.load_request_body_part() {
++                            let to_send = self.request_body();
++                            let sent = match write_to_socket::<IS_SSL>(socket, to_send) {
++                                Ok(s) => s,
++                                Err(err) => {
++                                    return self.close_and_fail::<IS_SSL>(err, socket);
++                                }
++                            };
++                            self.state.request_sent_len += sent;
++                            self.state.request_body =
++                                bun_ptr::RawSlice::new(&self.state.request_body.slice()[sent..]);
++                            if !self.request_body().is_empty() {
++                                return Continue(());
++                            }
++                        }
++                        self.state.request_stage = RequestStage::Done;
++                        return Continue(());
++                    }
+                     HTTPRequestBody::Stream(_) => {
+                         // flush without adding any new data
+                         return self.flush_stream::<IS_SSL>(socket, lent_wrapper);
+@@ -3307,6 +3431,11 @@ impl<'a> HTTPClient<'a> {
+                                 crate::send_file::Status::Again => {}
+                             }
+                         }
++                        HTTPRequestBody::Parts(_) => {
++                            panic!(
++                                "a body in parts is joined before it goes through a proxy (HTTPClient::begin_attempt)"
++                            );
++                        }
+                     }
+                 }
+             }
+diff --git a/src/jsc/webcore_types.rs b/src/jsc/webcore_types.rs
+index bbe206077..14eeae9ce 100644
+--- a/src/jsc/webcore_types.rs
++++ b/src/jsc/webcore_types.rs
+@@ -183,6 +183,144 @@ impl BodyFacts {
+     }
+ }
+ 
++// ──────────────────────────────────────────────────────────────────────────
++// StoreSlot: a Blob's store, or the parts it is made of
++// ──────────────────────────────────────────────────────────────────────────
++
++/// One part of a Blob made of other Blobs: `len` bytes at `offset` of an in-memory (`Data::Bytes`) store.
++pub struct BlobPart {
++    pub store: RefPtr<Store>,
++    pub offset: usize,
++    pub len: usize,
++}
++
++impl BlobPart {
++    pub fn bytes(&self) -> &[u8] {
++        let view = self.store.shared_view();
++        let start = self.offset.min(view.len());
++        &view[start..(start + self.len).min(view.len())]
++    }
++}
++
++/// The parts of a Blob made of other Blobs (`new Blob([blob, blob, ...])`), kept as they are instead of joined: the
++/// stores are immutable and shared, so the Blob is the same bytes either way. fetch() sends them one after the other;
++/// anything else that needs the bytes in one piece joins them first (`StoreSlot::get`).
++pub struct BlobParts {
++    pub parts: Box<[BlobPart]>,
++    pub len: usize,
++}
++
++impl BlobParts {
++    fn join(&self) -> Vec<u8> {
++        let mut bytes = Vec::with_capacity(self.len);
++        for part in self.parts.iter() {
++            bytes.extend_from_slice(part.bytes());
++        }
++        bytes
++    }
++}
++
++/// A Blob's backing store. Same interface as the `JsCell<Option<RefPtr<Store>>>` it replaces; a Blob made of other
++/// Blobs holds `parts` and no store until something reads the store, which joins them into one (once). Only
++/// [`StoreSlot::parts`] sees the parts without joining them.
++pub struct StoreSlot {
++    store: JsCell<Option<RefPtr<Store>>>,
++    parts: JsCell<Option<std::sync::Arc<BlobParts>>>,
++}
++
++impl StoreSlot {
++    #[inline]
++    pub const fn new(store: Option<RefPtr<Store>>) -> StoreSlot {
++        StoreSlot {
++            store: JsCell::new(store),
++            parts: JsCell::new(None),
++        }
++    }
++
++    pub fn with_parts(parts: BlobParts) -> StoreSlot {
++        StoreSlot {
++            store: JsCell::new(None),
++            parts: JsCell::new(Some(std::sync::Arc::new(parts))),
++        }
++    }
++
++    /// The parts, if this is a Blob made of other Blobs whose store nothing has needed yet.
++    #[inline]
++    pub fn parts(&self) -> Option<&std::sync::Arc<BlobParts>> {
++        self.parts.get().as_ref()
++    }
++
++    #[cold]
++    fn join_parts(&self) {
++        if let Some(parts) = self.parts.replace(None) {
++            let bytes = parts.join();
++            self.store
++                .set((!bytes.is_empty()).then(|| Store::init(bytes)));
++        }
++    }
++
++    #[inline]
++    fn ensure_store(&self) {
++        if self.parts.get().is_some() {
++            self.join_parts();
++        }
++    }
++
++    #[inline]
++    pub fn get(&self) -> &Option<RefPtr<Store>> {
++        self.ensure_store();
++        self.store.get()
++    }
++
++    /// # Safety
++    /// As [`JsCell::get_mut`].
++    #[inline]
++    pub unsafe fn get_mut(&self) -> &mut Option<RefPtr<Store>> {
++        self.ensure_store();
++        // SAFETY: forwarded to the caller.
++        unsafe { self.store.get_mut() }
++    }
++
++    #[inline]
++    pub fn with_mut<R>(&self, f: impl FnOnce(&mut Option<RefPtr<Store>>) -> R) -> R {
++        self.ensure_store();
++        self.store.with_mut(f)
++    }
++
++    #[inline]
++    pub fn set(&self, value: Option<RefPtr<Store>>) {
++        self.parts.set(None);
++        self.store.set(value);
++    }
++
++    #[inline]
++    pub fn replace(&self, value: Option<RefPtr<Store>>) -> Option<RefPtr<Store>> {
++        self.ensure_store();
++        self.store.replace(value)
++    }
++
++    #[inline]
++    pub fn take(&self) -> Option<RefPtr<Store>> {
++        self.replace(None)
++    }
++
++    /// Moves the store, or the parts, out into a new slot, leaving this one empty.
++    pub fn take_slot(&self) -> StoreSlot {
++        StoreSlot {
++            store: JsCell::new(self.store.replace(None)),
++            parts: JsCell::new(self.parts.replace(None)),
++        }
++    }
++
++    /// Another slot for the same bytes: the store +1 ref, or the same parts, without joining them.
++    pub fn dupe(&self) -> StoreSlot {
++        StoreSlot {
++            store: JsCell::new(self.store.get().clone()),
++            parts: JsCell::new(self.parts.get().clone()),
++        }
++    }
++}
++
+ // ──────────────────────────────────────────────────────────────────────────
+ // Blob
+ // ──────────────────────────────────────────────────────────────────────────
+@@ -208,7 +346,7 @@ pub struct Blob {
+     pub offset: Cell<SizeType>,
+     /// What the file had of a slice when it became a body whose stream was asked for, or `MAX_SIZE`. The stream ends there.
+     pub asked_size: Cell<SizeType>,
+-    pub store: JsCell<Option<RefPtr<Store>>>,
++    pub store: StoreSlot,
+     pub content_type: JsCell<BlobContentType>,
+     pub content_type_was_set: Cell<bool>,
+     /// Cached encoding probe of `shared_view()`.
+@@ -236,7 +374,7 @@ impl Default for Blob {
+             is_file_slice: Cell::new(false),
+             ends_like_stream: Cell::new(false),
+             asked_size: Cell::new(MAX_SIZE),
+-            store: JsCell::new(None),
++            store: StoreSlot::new(None),
+             content_type: JsCell::new(BlobContentType::default()),
+             content_type_was_set: Cell::new(false),
+             charset: Cell::new(AsciiStatus::Unknown),
+@@ -379,7 +517,7 @@ impl Blob {
+             is_file_slice: Cell::new(self.is_file_slice.get()),
+             ends_like_stream: Cell::new(self.ends_like_stream.get()),
+             asked_size: Cell::new(self.asked_size.get()),
+-            store: JsCell::new(self.store.get().clone()),
++            store: self.store.dupe(),
+             content_type: JsCell::new(self.content_type.get().clone()),
+             content_type_was_set: Cell::new(self.content_type_was_set.get()),
+             charset: Cell::new(self.charset.get()),
+@@ -403,10 +541,11 @@ impl Blob {
+     pub fn has_content_type_from_user(&self) -> bool {
+         !self.content_type_slice().is_empty()
+             && (self.content_type_was_set.get()
+-                || self
+-                    .store()
+-                    .map(|s| matches!(s.data, store::Data::File(_) | store::Data::S3(_)))
+-                    .unwrap_or(false))
++                || (self.store.parts().is_none()
++                    && self
++                        .store()
++                        .map(|s| matches!(s.data, store::Data::File(_) | store::Data::S3(_)))
++                        .unwrap_or(false)))
+     }
+ 
+     /// `Blob.contentTypeOrMimeType()` — explicit `content_type` if set, else
+@@ -416,6 +555,10 @@ impl Blob {
+         if !ct.is_empty() {
+             return Some(ct);
+         }
++        // (A Blob in parts is bytes.)
++        if self.store.parts().is_some() {
++            return None;
++        }
+         match &self.store()?.data {
+             store::Data::File(file) => Some(&file.mime_type.value),
+             store::Data::S3(s3) => Some(&s3.mime_type.value),
+@@ -426,7 +569,8 @@ impl Blob {
+     /// `Blob.isS3()` — backed by an S3 `Store::S3`.
+     #[inline]
+     pub fn is_s3(&self) -> bool {
+-        matches!(self.store.get().as_deref(), Some(s) if matches!(s.data, store::Data::S3(_)))
++        self.store.parts().is_none()
++            && matches!(self.store.get().as_deref(), Some(s) if matches!(s.data, store::Data::S3(_)))
+     }
+ 
+     /// `Blob.needsToReadFile()` — backed by a filesystem `Store::File` (a
+@@ -434,7 +578,8 @@ impl Blob {
+     /// in-memory consumer can see them.
+     #[inline]
+     pub fn needs_to_read_file(&self) -> bool {
+-        matches!(self.store.get().as_deref(), Some(s) if matches!(s.data, store::Data::File(_)))
++        self.store.parts().is_none()
++            && matches!(self.store.get().as_deref(), Some(s) if matches!(s.data, store::Data::File(_)))
+     }
+ 
+     /// A usable filename: a non-empty `name`, else [`store_path`]. (`file.name`
+@@ -452,6 +597,9 @@ impl Blob {
+     /// `Bytes.stored_name`, the file path, or the S3 key, ignoring `name`.
+     /// `None` for fd-backed or unnamed stores.
+     pub fn store_path(&self) -> Option<&[u8]> {
++        if self.store.parts().is_some() {
++            return None;
++        }
+         match &self.store.get().as_deref()?.data {
+             store::Data::Bytes(bytes) => {
+                 let n = &bytes.stored_name[..];
+diff --git a/src/runtime/api/output_file_jsc.rs b/src/runtime/api/output_file_jsc.rs
+index 3e3b04510..30feb00b8 100644
+--- a/src/runtime/api/output_file_jsc.rs
++++ b/src/runtime/api/output_file_jsc.rs
+@@ -27,7 +27,7 @@ fn init_blob_with_mime(bytes: Box<[u8]>, mime: MimeType) -> Blob {
+     Blob {
+         size: Cell::new(bytes.len() as BlobSizeType),
+         content_type: JsCell::new(BlobContentType::from_mime(&mime)),
+-        store: JsCell::new((!bytes.is_empty()).then(|| {
++        store: bun_jsc::webcore_types::StoreSlot::new((!bytes.is_empty()).then(|| {
+             let data = Data::Bytes(Bytes::init(bytes.into_vec()));
+             RefPtr::new(BlobStore::new(data, mime))
+         })),
+diff --git a/src/runtime/webcore/Blob.rs b/src/runtime/webcore/Blob.rs
+index ab8a84882..cabc2b2c8 100644
+--- a/src/runtime/webcore/Blob.rs
++++ b/src/runtime/webcore/Blob.rs
+@@ -11,6 +11,7 @@ use core::ptr::NonNull;
+ 
+ use bun_jsc::JsCell;
+ use bun_jsc::bindgen::{JsLocal, JsScope, JsWrapper};
++use bun_jsc::webcore_types;
+ 
+ use crate::webcore::jsc::{
+     self as jsc, JSGlobalObject, JSPromise, JSValue, JsResult, VirtualMachine,
+@@ -639,7 +640,7 @@ impl BlobExt for Blob {
+     }
+ 
+     fn is_detached(&self) -> bool {
+-        self.store.get().is_none()
++        self.store.parts().is_none() && self.store.get().is_none()
+     }
+     fn write_format<F, W, const ENABLE_ANSI_COLORS: bool>(
+         &self,
+@@ -1250,11 +1251,20 @@ impl BlobExt for Blob {
+ 
+         // This copies over the charset field
+         // which is okay because this will only be a <= slice
+-        let blob = self.dupe();
++        let mut blob = self.dupe();
+         blob.ends_like_stream.set(false);
+         blob.asked_size.set(MAX_SIZE);
+-        blob.offset.set(offset);
+-        blob.size.set(len);
++        if let Some(parts) = self.store.parts() {
++            // A Blob made of other Blobs: the slice keeps only the parts it covers, so that reading it (or sending it) handles
++            // its own bytes, not a join of the whole Blob's.
++            let (store, offset, size) = slice_of_parts(parts, offset as usize, len as usize);
++            blob.store = store;
++            blob.offset.set(offset);
++            blob.size.set(size);
++        } else {
++            blob.offset.set(offset);
++            blob.size.set(len);
++        }
+ 
+         let content_type_was_allocated = content_type.is_owned() && !content_type.is_empty();
+         // infer the content type if it was not specified
+@@ -1471,7 +1481,9 @@ impl BlobExt for Blob {
+ 
+         // If the file doesn't exist or is not seekable
+         // signal that the size is unknown.
+-        if let Some(store) = self.store.get() {
++        if self.store.parts().is_none()
++            && let Some(store) = self.store.get()
++        {
+             if let store::Data::File(file) = &store.data {
+                 // A slice has its size without a stat, and `clone()` learns the mode without filling `seekable`.
+                 let mode_seen_by_clone = file.mode_seen_by_clone().filter(|_| has_size);
+@@ -2085,7 +2097,7 @@ impl BlobExt for Blob {
+                                     is_file_slice: Cell::new(blob.is_file_slice.get()),
+                                     ends_like_stream: Cell::new(blob.ends_like_stream.get()),
+                                     asked_size: Cell::new(blob.asked_size.get()),
+-                                    store: JsCell::new(blob.take_store()), // ← the move
++                                    store: blob.store.take_slot(), // ← the move (of the parts too, unjoined)
+                                     content_type: JsCell::new(blob.content_type.get().clone()),
+                                     content_type_was_set: Cell::new(
+                                         blob.content_type_was_set.get(),
+@@ -2129,6 +2141,12 @@ impl BlobExt for Blob {
+             }
+         }
+ 
++        if !might_only_be_one_thing {
++            if let Some(blob) = blob_from_parts(global, arg)? {
++                return Ok(blob);
++            }
++        }
++
+         // Every value pushed here is
+         // reachable from `arg` (rooted by `_keep: EnsureStillAlive` above) via the
+         // JS object graph, so a heap `Vec<JSValue>` is GC-safe with
+@@ -2311,7 +2329,13 @@ impl BlobExt for Blob {
+         // in-memory size. not the size on disk.
+         let mut size: usize = 0;
+ 
+-        if let Some(store) = self.store.get() {
++        if let Some(parts) = self.store.parts() {
++            // What the same Blob joined would report: the collector is paced by it (reported as allocated when the
++            // Blob is made), and it must not run less often because the bytes were not copied.
++            size += core::mem::size_of::<Store>()
++                + parts.parts.len() * core::mem::size_of::<webcore_types::BlobPart>()
++                + self.size.get() as usize;
++        } else if let Some(store) = self.store.get() {
+             size += core::mem::size_of::<Store>();
+             match &store.data {
+                 store::Data::Bytes(bytes) => {
+@@ -2442,6 +2466,141 @@ impl BlobExt for Blob {
+ // JSC-integration methods (host fns, to_js/from_js, S3/file I/O state machines)
+ // ──────────────────────────────────────────────────────────────────────────
+ 
++/// The slice `[offset, offset + len)` of a Blob made of other Blobs (`get_slice_from`): a slot with only the parts it covers, the
++/// first and the last cut to it, and the slice's offset and size in that slot. A slice within one part is a slice of that part's
++/// store; an empty one has no store.
++fn slice_of_parts(
++    parts: &webcore_types::BlobParts,
++    offset: usize,
++    len: usize,
++) -> (webcore_types::StoreSlot, SizeType, SizeType) {
++    let start = offset.min(parts.len);
++    let end = start.saturating_add(len).min(parts.len);
++    let mut window: Vec<webcore_types::BlobPart> = Vec::new();
++    let mut position: usize = 0;
++    for part in parts.parts.iter() {
++        let from = position.max(start);
++        let to = (position + part.len).min(end);
++        if from < to {
++            window.push(webcore_types::BlobPart {
++                store: part.store.clone(),
++                offset: part.offset + (from - position),
++                len: to - from,
++            });
++        }
++        position += part.len;
++        if position >= end {
++            break;
++        }
++    }
++    match window.len() {
++        0 => (webcore_types::StoreSlot::new(None), 0, 0),
++        1 => {
++            let part = window.pop().expect("one part");
++            (
++                webcore_types::StoreSlot::new(Some(part.store)),
++                part.offset as SizeType,
++                part.len as SizeType,
++            )
++        }
++        _ => (
++            webcore_types::StoreSlot::with_parts(webcore_types::BlobParts {
++                parts: window.into_boxed_slice(),
++                len: end - start,
++            }),
++            0,
++            (end - start) as SizeType,
++        ),
++    }
++}
++
++/// `new Blob([blob, blob, ...])` of in-memory Blobs, 256 KiB or more: a Blob whose bytes are those Blobs' stores, kept
++/// as parts instead of copied into one (`StoreSlot`). Blobs cannot change, so it is the same bytes either way;
++/// fetch() sends the parts one after the other, and whatever else needs the bytes joins them then, once. `None`
++/// when any item is something else (a string, a typed array, a file or S3 Blob), or the array is not a plain one
++/// (reading it could run JS): the caller joins the items as before.
++fn blob_from_parts(global: &JSGlobalObject, array: JSValue) -> JsResult<Option<Blob>> {
++    const MIN_LEN: usize = 256 * 1024;
++    if !matches!(
++        array.js_type_loose(),
++        jsc::JSType::Array | jsc::JSType::DerivedArray
++    ) {
++        return Ok(None);
++    }
++    let mut iter = jsc::JSArrayIterator::init(array, global)?;
++    if !iter.is_fast() || iter.len < 2 {
++        return Ok(None);
++    }
++    let mut parts: Vec<webcore_types::BlobPart> = Vec::with_capacity(iter.len as usize);
++    let mut len: usize = 0;
++    let mut all_ascii = true;
++    while let Some(item) = iter.next()? {
++        // (Skipped, as the join below does.)
++        if item.is_undefined_or_null() {
++            continue;
++        }
++        let Some(blob) = item.as_class_ref::<Blob>() else {
++            return Ok(None);
++        };
++        if let Some(inner) = blob.store.parts() {
++            if blob.offset.get() != 0 || blob.size.get() as usize != inner.len {
++                return Ok(None);
++            }
++            for part in inner.parts.iter() {
++                parts.push(webcore_types::BlobPart {
++                    store: part.store.clone(),
++                    offset: part.offset,
++                    len: part.len,
++                });
++            }
++            len += inner.len;
++        } else {
++            match blob.store.get() {
++                None => {
++                    if blob.size.get() != 0 {
++                        return Ok(None);
++                    }
++                    continue;
++                }
++                Some(store) => {
++                    if !matches!(store.data, store::Data::Bytes(_)) {
++                        return Ok(None);
++                    }
++                    // The bytes `blob.shared_view()` reads.
++                    let view = store.shared_view();
++                    let offset = (blob.offset.get() as usize).min(view.len());
++                    let n = (view.len() - offset).min(blob.size.get() as usize);
++                    if n == 0 {
++                        continue;
++                    }
++                    parts.push(webcore_types::BlobPart {
++                        store: store.clone(),
++                        offset,
++                        len: n,
++                    });
++                    len += n;
++                }
++            }
++        }
++        all_ascii = all_ascii && blob.charset.get() == strings::AsciiStatus::AllAscii;
++    }
++    if len < MIN_LEN || parts.len() < 2 {
++        return Ok(None);
++    }
++    let mut blob = Blob::default();
++    blob.size.set(len as SizeType);
++    blob.store = webcore_types::StoreSlot::with_parts(webcore_types::BlobParts {
++        parts: parts.into_boxed_slice(),
++        len,
++    });
++    blob.charset.set(if all_ascii {
++        strings::AsciiStatus::AllAscii
++    } else {
++        strings::AsciiStatus::Unknown
++    });
++    Ok(Some(blob))
++}
++
+ use self::write_file::WriteFileWaitFromLockedValueTask;
+ use crate::api::archive::Archive;
+ use crate::image::Image;
+@@ -4627,6 +4786,9 @@ fn pipe_behind(file: &store::File, count: SizeType) -> bun_sys::Result<bun_sys::
+ 
+ /// The end that a negative index of `slice` counts from, if `blob` is a file on disk with a size.
+ pub(crate) fn size_on_disk(blob: &Blob) -> Option<SizeType> {
++    if blob.store.parts().is_some() {
++        return None;
++    }
+     let store::Data::File(file) = &blob.store.get().as_ref()?.data else {
+         return None;
+     };
+@@ -4677,7 +4839,8 @@ fn size_of_regular_file(stat: &bun_sys::Stat) -> Option<SizeType> {
+ 
+ /// The store of a `Bun.file()` that the program keeps only knows what the file had when somebody looked at it first.
+ fn update_file_stat(blob: &Blob) {
+-    if let Some(store::Data::File(file)) = blob.store().map(|store| &store.data)
++    if blob.store.parts().is_none()
++        && let Some(store::Data::File(file)) = blob.store().map(|store| &store.data)
+         && file.seekable() == Some(true)
+     {
+         resolve_file_stat(file);
+@@ -4907,6 +5070,8 @@ impl Any {
+     /// Assumed that AnyBlob itself is covered by the caller.
+     pub(crate) fn memory_cost(&self) -> usize {
+         match self {
++            // (A Blob in parts: what it would cost joined, without joining it.)
++            Any::Blob(blob) if blob.store.parts().is_some() => blob.size.get() as usize,
+             Any::Blob(blob) => blob.store().map(|s| s.memory_cost()).unwrap_or(0),
+             Any::WTFStringImpl(s) => {
+                 if s.ref_count() == 1 {
+diff --git a/src/runtime/webcore/Body.rs b/src/runtime/webcore/Body.rs
+index 974f6004c..f608db47f 100644
+--- a/src/runtime/webcore/Body.rs
++++ b/src/runtime/webcore/Body.rs
+@@ -409,7 +409,10 @@ fn set_type_of_body_blob(blob: &Blob, content_type: blob::BlobContentType, or_el
+     if !blob.content_type().is_empty() {
+         return;
+     }
+-    let content_type = if content_type.is_empty() && or_else_text && blob.store.get().is_some() {
++    let content_type = if content_type.is_empty()
++        && or_else_text
++        && (blob.store.parts().is_some() || blob.store.get().is_some())
++    {
+         bun_http_types::MimeType::TEXT.into()
+     } else {
+         content_type
+@@ -1249,7 +1252,7 @@ impl Value {
+         }
+ 
+         if let Value::Blob(b) = self {
+-            if b.store().is_some_and(blob::store_yields_bytes_once) {
++            if b.needs_to_read_file() && b.store().is_some_and(blob::store_yields_bytes_once) {
+                 // A pipe or other fd yields its bytes once: read it as one
+                 // stream and tee that.
+                 self.to_readable_stream(cx)?;
+diff --git a/src/runtime/webcore/fetch.rs b/src/runtime/webcore/fetch.rs
+index 6eeaa4d9b..c128bd764 100644
+--- a/src/runtime/webcore/fetch.rs
++++ b/src/runtime/webcore/fetch.rs
+@@ -193,6 +193,9 @@ fn system_type_error(err: &bun_sys::Error, global_this: &JSGlobalObject) -> JSVa
+ 
+ /// A pipe or a socket that no `slice()` bounds. It can be slow to end, or never end.
+ fn is_unbounded_pipe(body: &HTTPRequestBody) -> bool {
++    if !body.needs_to_read_file() {
++        return false;
++    }
+     let Some(blob::store::Data::File(file)) = body.store().map(|store| &store.data) else {
+         return false;
+     };
+@@ -1123,7 +1126,9 @@ fn fetch_impl(
+             return Ok(rejected_value);
+         }
+     }
+-    if let Some(blob::store::Data::File(file)) = body.store().map(|store| &store.data) {
++    if body.needs_to_read_file()
++        && let Some(blob::store::Data::File(file)) = body.store().map(|store| &store.data)
++    {
+         'prepare_body: {
+             let mut open_path_buf = bun_paths::Path::new();
+             let opened_fd_res: bun_sys::Result<bun_sys::Fd> = match &file.pathlike {
+diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
+index 7044ccd07..29adc3a4b 100644
+--- a/src/runtime/webcore/fetch/FetchTasklet.rs
++++ b/src/runtime/webcore/fetch/FetchTasklet.rs
+@@ -219,6 +219,9 @@ pub struct FetchTasklet {
+     /// `global_this`, once `promise` no longer keeps it alive for the updates to come.
+     realm: OnceCell<jsc::Weak<()>>,
+     request_body: RefCell<HTTPRequestBody>,
++    /// A body that is a Blob made of other Blobs (`BlobParts`): its parts' bytes, which the HTTP client sends one
++    /// after the other (`http::HTTPRequestBody::Parts`). Borrow from the parts that `request_body` holds.
++    request_body_parts: RefCell<Vec<&'static [u8]>>,
+     /// This side's ref; the HTTP thread holds the other.
+     pub(crate) request_body_streaming_buffer: RefCell<Option<RefPtr<ThreadSafeStreamBuffer>>>,
+ 
+@@ -359,6 +362,13 @@ impl HTTPRequestBody {
+         }
+     }
+ 
++    pub(crate) fn needs_to_read_file(&self) -> bool {
++        match self {
++            HTTPRequestBody::AnyBlob(blob) => blob.needs_to_read_file(),
++            _ => false,
++        }
++    }
++
+     pub(crate) fn has_content_type_from_user(&self) -> bool {
+         match self {
+             HTTPRequestBody::AnyBlob(blob) => blob.has_content_type_from_user(),
+@@ -939,6 +949,7 @@ impl FetchTasklet {
+     fn release_request_body(&self) {
+         self.close_request_body_sink();
+         self.request_body_streaming_buffer.take();
++        self.request_body_parts.take();
+         if matches!(*self.request_body.borrow(), HTTPRequestBody::AnyBlob(_)) {
+             self.request_body.take();
+         }
+@@ -1956,6 +1967,7 @@ impl FetchTasklet {
+             global_this: GlobalRef::from(cx.global()),
+             realm: Default::default(),
+             request_body: fetch_options.body.into(),
++            request_body_parts: Default::default(),
+             request_body_streaming_buffer: Default::default(),
+             is_held_body_reported: Default::default(),
+             response: Default::default(),
+@@ -2006,6 +2018,23 @@ impl FetchTasklet {
+             ProxyPolicy::Env => http::ProxySettings::from_env(env),
+         };
+ 
++        // A Blob made of other Blobs goes out as its parts, not joined (the client joins them where it must). Only the whole of
++        // them: a slice of such a Blob (`blob.slice()` keeps the parts, with its own offset and size) is joined and sliced by
++        // `request_body.slice()` below, as any other consumer of it does.
++        if let HTTPRequestBody::AnyBlob(AnyBlob::Blob(blob)) = fetch_tasklet.request_body.get_mut()
++            && let Some(parts) = blob.store.parts()
++            && blob.offset.get() == 0
++            && blob.size.get() as usize == parts.len
++        {
++            *fetch_tasklet.request_body_parts.get_mut() = parts
++                .parts
++                .iter()
++                // SAFETY: the part stores are kept alive by `parts`, which `request_body` holds until the tasklet
++                // is freed or `release_request_body` runs after the request has released it; Blob stores do not change.
++                .map(|part| unsafe { &*core::ptr::from_ref::<[u8]>(part.bytes()) })
++                .collect();
++        }
++
+         let body = fetch_tasklet.request_body.get_mut();
+         let sendfile = body.take_sendfile();
+         let is_stream = matches!(body, HTTPRequestBody::ReadableStream(_));
+@@ -2017,9 +2046,19 @@ impl FetchTasklet {
+         let fetch_tasklet = RefPtr::from(fetch_tasklet);
+         // SAFETY: the request is dropped before the HTTP thread's ref on the tasklet, and `release_request_body` frees
+         // the body only after the request has released it.
+-        let (tasklet, request_body_slice): (&'static FetchTasklet, &'static [u8]) = unsafe {
++        let (tasklet, request_body_slice, request_body_parts): (
++            &'static FetchTasklet,
++            &'static [u8],
++            &'static [&'static [u8]],
++        ) = unsafe {
+             let tasklet = &*fetch_tasklet.as_ptr();
+-            (tasklet, (*tasklet.request_body.as_ptr()).slice())
++            let parts = (*tasklet.request_body_parts.as_ptr()).as_slice();
++            let slice = if parts.is_empty() {
++                (*tasklet.request_body.as_ptr()).slice()
++            } else {
++                b""
++            };
++            (tasklet, slice, parts)
+         };
+ 
+         let signal_store = &tasklet.signal_store;
+@@ -2100,6 +2139,10 @@ impl FetchTasklet {
+         // we want to return after headers are received
+         signal_store.header_progress.store(true, Ordering::Relaxed);
+ 
++        if !request_body_parts.is_empty() {
++            http.request_body = http::HTTPRequestBody::Parts(request_body_parts);
++        }
++
+         if let Some(sendfile) = sendfile {
+             debug_assert!(url_is_http);
+             debug_assert!(!matches!(fetch_options.proxy, ProxyPolicy::Explicit { .. }));
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 94b5fab262715ffb15b6d8b7dfb6a2bee17bf811 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 14:18:27 +0530
+Subject: [PATCH 10/11] fetch: free the request body once sent and response
+ headers arrive
+
+Release a fully sent request body when the response headers arrive instead of holding it until the response stream ends.
+
+Once the response head is reported (past which no redirect or retry replays the body), HTTPClient::release_sent_request_body drops its view of the body, any compressed or joined copy, and the parts staging buffer, reporting HTTPClientResult::request_body_released. The JS thread then drops request_body_parts and detaches the AnyBlob body outside the progress lock. ReadableStream bodies are left to their producer.
+---
+ src/http/HTTPRequestBody.rs               |   3 +-
+ src/http/InternalState.rs                 |   8 ++
+ src/http/h2_client/encode.rs              |   1 +
+ src/http/h3_client/encode.rs              |   3 +-
+ src/http/lib.rs                           |  26 ++++-
+ src/runtime/webcore/fetch/FetchTasklet.rs |  14 +++
+ test/js/web/fetch/fetch-leak.test.ts      | 133 +++++++++++++++++++++-
+ 7 files changed, 184 insertions(+), 4 deletions(-)
+
+diff --git a/src/http/HTTPRequestBody.rs b/src/http/HTTPRequestBody.rs
+index d6f00a0a7..06c80956e 100644
+--- a/src/http/HTTPRequestBody.rs
++++ b/src/http/HTTPRequestBody.rs
+@@ -12,7 +12,8 @@ use crate::fold_transfer_encoding;
+ /// stack-/arena-borrowed bytes without erasing the lifetime to `&'static`
+ /// at every `AsyncHTTP::init` call site.
+ pub enum HTTPRequestBody<'a> {
+-    /// Borrowed bytes — caller guarantees they outlive the request.
++    /// Borrowed bytes — caller guarantees they outlive the request, or the
++    /// result that reports `HTTPClientResult::request_body_released`.
+     Bytes(&'a [u8]),
+     Sendfile(SendFile),
+     Stream(Stream),
+diff --git a/src/http/InternalState.rs b/src/http/InternalState.rs
+index 101ee17de..023725f48 100644
+--- a/src/http/InternalState.rs
++++ b/src/http/InternalState.rs
+@@ -123,6 +123,9 @@ pub struct InternalStateFlags {
+     /// `decoded_body` has chunks that were decoded before a malformed one. Report them before the failure.
+     pub(crate) has_body_ahead_of_failure: bool,
+     pub(crate) traced: Traced,
++    /// This attempt was started with a non-empty body; `original_request_body`
++    /// no longer tells once `HTTPClient::release_sent_request_body` emptied it.
++    pub(crate) has_request_body: bool,
+ }
+ 
+ /// How much of the request has been reported as sent.
+@@ -148,6 +151,7 @@ impl InternalStateFlags {
+             is_consumer_known: false,
+             has_body_ahead_of_failure: false,
+             traced: Traced::Nothing,
++            has_request_body: false,
+         }
+     }
+ }
+@@ -198,6 +202,10 @@ impl<'a> InternalState<'a> {
+     pub(crate) fn init(body: HTTPRequestBody<'a>) -> InternalState<'a> {
+         let request_body = bun_ptr::RawSlice::new(body.slice());
+         InternalState {
++            flags: InternalStateFlags {
++                has_request_body: body.len() > 0,
++                ..InternalStateFlags::new()
++            },
+             original_request_body: body,
+             request_body,
+             compressed_body: MutableString::init_empty(),
+diff --git a/src/http/h2_client/encode.rs b/src/http/h2_client/encode.rs
+index aaa8840a8..510529697 100644
+--- a/src/http/h2_client/encode.rs
++++ b/src/http/h2_client/encode.rs
+@@ -302,6 +302,7 @@ fn write_pending_body(session: &mut ClientSession, stream: &mut Stream, cap: usi
+     // pending_body[sent..] is a suffix of the original slice.
+     stream.pending_body = bun_ptr::RawSlice::new(&pending.slice()[sent..]);
+     if stream.pending_body.is_empty() {
++        stream.pending_body = bun_ptr::RawSlice::EMPTY;
+         stream.sent_end_stream();
+     }
+ }
+diff --git a/src/http/h3_client/encode.rs b/src/http/h3_client/encode.rs
+index 95b6d3e1c..21eeb6b02 100644
+--- a/src/http/h3_client/encode.rs
++++ b/src/http/h3_client/encode.rs
+@@ -199,13 +199,14 @@ pub(crate) fn drain_send_body(stream: &mut Stream, qs: &mut quic::Stream) {
+         };
+         remaining = bun_ptr::RawSlice::new(&remaining.slice()[w..]);
+     }
+-    stream.request_body = RequestBody::Bytes(remaining);
+     if remaining.is_empty() {
++        stream.request_body = RequestBody::Bytes(bun_ptr::RawSlice::EMPTY);
+         stream.request_body_done = true;
+         qs.shutdown();
+         client.state.request_stage = HTTPStage::Done;
+         client.trace_request_stage();
+     } else {
++        stream.request_body = RequestBody::Bytes(remaining);
+         qs.want_write();
+     }
+ }
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index c80fc53f6..561c61dd6 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -498,6 +498,9 @@ pub struct HTTPClientResult<'a> {
+     pub protocol: Protocol,
+     /// With `has_more`: only decoding is left. The connection or stream is gone, and so is the request's hold on its body.
+     pub left_transport: bool,
++    /// The client is done with the `Bytes` / `Parts` / `Sendfile` request body it was
++    /// started with, so its owner may free it. Set at most once, with `metadata`.
++    pub request_body_released: bool,
+     /// The `Content-Encoding` that the client takes off the body.
+     pub decoded_from: Encoding,
+ 
+@@ -1558,6 +1561,24 @@ impl<'a> HTTPClient<'a> {
+         self.state.request_stage == RequestStage::Done
+     }
+ 
++    /// Lets go of a fully written body as the response head is reported: past
++    /// that point no redirect or retry sends it again. A `Stream` is its
++    /// producer's to end.
++    fn release_sent_request_body(&mut self) -> bool {
++        if !self.is_request_fully_sent()
++            || matches!(self.state.original_request_body, HTTPRequestBody::Stream(_))
++        {
++            return false;
++        }
++        self.state.original_request_body = HTTPRequestBody::Bytes(b"");
++        self.state.request_body = bun_ptr::RawSlice::EMPTY;
++        self.compressed_request_body = Vec::new();
++        // (A `Parts` body: the copy it was joined into, and the small parts copied together for a write.)
++        self.joined_request_body = Vec::new();
++        self.request_body_staging = Vec::new();
++        true
++    }
++
+     #[inline]
+     fn request_body(&self) -> &[u8] {
+         // `request_body` is a `RawSlice` into `original_request_body` (sibling
+@@ -3573,7 +3594,7 @@ impl<'a> HTTPClient<'a> {
+         socket: HttpSocket<IS_SSL>,
+     ) -> ControlFlow<NextStep> {
+         bun_core::scoped_log!(fetch, "closeAndFail: {:?}", err);
+-        let has_body = self.state.original_request_body.len() > 0;
++        let has_body = self.state.flags.has_request_body;
+         if cfg!(target_os = "macos") && has_body {
+             GenHttpContext::<IS_SSL>::fail_socket(socket);
+         } else if matches!(err, crate::Error::Aborted)
+@@ -4240,6 +4261,7 @@ impl<'a> HTTPClient<'a> {
+         let certificate_info = self.state.certificate_info.take();
+         if certificate_info.is_none() {
+             if let Some(metadata) = self.state.metadata.take() {
++                let request_body_released = self.release_sent_request_body();
+                 // transfer ownership of the metadata here
+                 return HTTPClientResult {
+                     metadata: Some(metadata),
+@@ -4258,6 +4280,7 @@ impl<'a> HTTPClient<'a> {
+                     can_stream,
+                     protocol: self.flags.protocol,
+                     left_transport: self.left_transport(),
++                    request_body_released,
+                     decoded_from: self.state.encoding,
+                 };
+             }
+@@ -4279,6 +4302,7 @@ impl<'a> HTTPClient<'a> {
+             can_stream,
+             protocol: self.flags.protocol,
+             left_transport: self.left_transport(),
++            request_body_released: false,
+             decoded_from: self.state.encoding,
+         }
+     }
+diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
+index 29adc3a4b..173dc4c8f 100644
+--- a/src/runtime/webcore/fetch/FetchTasklet.rs
++++ b/src/runtime/webcore/fetch/FetchTasklet.rs
+@@ -931,6 +931,7 @@ impl FetchTasklet {
+             unread_bytes += self.take_held_body_cost(progress);
+         }
+         let left_transport = progress.result.left_transport;
++        let request_body_released = core::mem::take(&mut progress.result.request_body_released);
+         if is_done && progress.result.fail.is_some() && self.trace.get().is_some() {
+             *failed = Some(core::mem::take(progress));
+         }
+@@ -939,8 +940,11 @@ impl FetchTasklet {
+         if is_done {
+             self.cancel_request_body_sink(JSValue::UNDEFINED);
+             self.poll_ref.unref(bun_io::js_vm_ctx());
++            self.release_sent_request_body();
+         } else if left_transport {
+             self.release_request_body();
++        } else if request_body_released {
++            self.release_sent_request_body();
+         }
+         vm.jsc_vm().report_extra_memory(unread_bytes);
+         result
+@@ -949,6 +953,14 @@ impl FetchTasklet {
+     fn release_request_body(&self) {
+         self.close_request_body_sink();
+         self.request_body_streaming_buffer.take();
++        self.release_sent_request_body();
++    }
++
++    /// The HTTP thread reported `request_body_released`: a response that is
++    /// still streaming must not keep the request's bytes alive. Called outside
++    /// `progress`'s lock so freeing a large body does not stall the HTTP thread.
++    /// A `ReadableStream` body is its producer's to end.
++    fn release_sent_request_body(&self) {
+         self.request_body_parts.take();
+         if matches!(*self.request_body.borrow(), HTTPRequestBody::AnyBlob(_)) {
+             self.request_body.take();
+@@ -2565,6 +2577,7 @@ impl http::RequestOwner for HttpThreadState {
+         let prev_metadata = progress.result.metadata.take();
+         let prev_cert_info = progress.result.certificate_info.take();
+         let prev_can_stream = progress.result.can_stream;
++        let prev_request_body_released = progress.result.request_body_released;
+         // `result.body` borrows the HTTP thread's scratch buffer, or the bytes are in
+         // `body_owned`. Capture both; the stored copy keeps neither.
+         let body: &[u8] = result.body;
+@@ -2572,6 +2585,7 @@ impl http::RequestOwner for HttpThreadState {
+         // can_stream is a one-shot signal to start the request body stream; don't let a
+         // later coalesced result clobber it before the JS thread sees it.
+         progress.result.can_stream = progress.result.can_stream || prev_can_stream;
++        progress.result.request_body_released |= prev_request_body_released;
+ 
+         // Preserve pending certificate info if it was preovided in the previous update.
+         if progress.result.certificate_info.is_none() {
+diff --git a/test/js/web/fetch/fetch-leak.test.ts b/test/js/web/fetch/fetch-leak.test.ts
+index 57b8798aa..6c54e2eda 100644
+--- a/test/js/web/fetch/fetch-leak.test.ts
++++ b/test/js/web/fetch/fetch-leak.test.ts
+@@ -1,6 +1,18 @@
+ import { describe, expect, test } from "bun:test";
+-import { bunEnv, bunExe, tls as COMMON_CERT, expectRssDeltaBelow, gc, isASAN, isCI, isDebug, tempDir } from "harness";
++import {
++  bunEnv,
++  bunExe,
++  tls as COMMON_CERT,
++  expectRssDeltaBelow,
++  gc,
++  isASAN,
++  isCI,
++  isDebug,
++  isLinux,
++  tempDir,
++} from "harness";
+ import { once } from "node:events";
++import { readdirSync, readlinkSync, realpathSync } from "node:fs";
+ import { createServer } from "node:http";
+ import net from "node:net";
+ import { join } from "node:path";
+@@ -1221,3 +1233,122 @@ test.concurrent("a read that replaces a pending read unroots its promise", async
+   expect(stdout).toBe("0\n");
+   expect(exitCode).toBe(0);
+ });
++
++describe("fetch() frees a sent request body while the response is still streaming", () => {
++  // Reads the whole request, then answers with a body that never ends.
++  const serve = () =>
++    Bun.serve({
++      port: 0,
++      idleTimeout: 0,
++      async fetch(req) {
++        await req.arrayBuffer();
++        if (new URL(req.url).pathname === "/303") return Response.redirect("/", 303);
++        return new Response(
++          new ReadableStream({
++            start(controller) {
++              controller.enqueue("data: 1\n\n");
++            },
++          }),
++          { headers: { "Content-Type": "text/event-stream" } },
++        );
++      },
++    });
++
++  const bodies = {
++    // Copied per fetch().
++    "typed array": `const body = () => ascii;`,
++    // Transcoded to UTF-8 per fetch().
++    "non-ASCII string": `const shared = ascii.latin1Slice() + "\\u00e9"; const body = () => shared;`,
++    // fetch() shares these with the JS value, so each fetch() needs a value that only it keeps.
++    "ASCII string": `const body = () => ascii.latin1Slice();`,
++    "Blob": `const body = () => new Blob([ascii]);`,
++    "typed array that a 303 redirect drops": `const body = () => ascii; path = "/303";`,
++    "typed array and its compressed copy": `const body = () => random; init.compress = { encoding: "zstd", level: 1 };`,
++  };
++  test.concurrent.each(Object.keys(bodies) as (keyof typeof bodies)[])("%s", async kind => {
++    using server = serve();
++    const code = /* js */ `
++      const ascii = Buffer.alloc(4 * 1024 * 1024, "a");
++      const random = new Uint8Array(ascii.length);
++      for (let i = 0; i < random.length; i += 65536) crypto.getRandomValues(random.subarray(i, i + 65536));
++      const init = { method: "POST" };
++      let path = "/";
++      ${bodies[kind]}
++      const responses = [];
++      async function run(count) {
++        for (let i = 0; i < count; i++) {
++          responses.push(await fetch(new URL(path, ${JSON.stringify(server.url.href)}), { ...init, body: body() }));
++        }
++        Bun.gc(true);
++        return process.memoryUsage.rss();
++      }
++      const before = await run(2);
++      const after = await run(24);
++      console.log(JSON.stringify({ deltaMiB: (after - before) / 1024 / 1024 }));
++      process.exit(0);
++    `;
++    // Unfixed: 96 MiB, the 24 bodies of 4 MiB. Fixed: about 0, but 24 to 32 MiB for the values that
++    // the GC frees on a debug build, where a loop that only makes them measures the same.
++    await expectRssDeltaBelow(["--smol", "-e", code], { release: 32, debug: 60 });
++  });
++
++  test.skipIf(!isLinux)("file sent with sendfile()", async () => {
++    using server = serve();
++    using dir = tempDir("fetch-sendfile-body", { "body.bin": Buffer.alloc(64 * 1024, "a") });
++    const path = join(realpathSync(String(dir)), "body.bin");
++    const response = await fetch(server.url, { method: "POST", body: Bun.file(path) });
++    const open = readdirSync("/proc/self/fd").filter(fd => {
++      try {
++        return readlinkSync(`/proc/self/fd/${fd}`) === path;
++      } catch {
++        return false;
++      }
++    });
++    expect(open).toEqual([]);
++    await response.body!.cancel();
++  });
++
++  // Passes without the early free too; fails if the free does not wait for the send.
++  test("but not one that is still being sent", async () => {
++    const body = Buffer.alloc(16 * 1024 * 1024, "a");
++    const head = Promise.withResolvers<void>();
++    const sockets: net.Socket[] = [];
++    const server = net.createServer(socket => {
++      sockets.push(socket);
++      let header = Buffer.alloc(0);
++      let received = -1;
++      let valid = true;
++      socket.on("error", head.reject);
++      socket.on("data", chunk => {
++        if (received === -1) {
++          header = Buffer.concat([header, chunk]);
++          const end = header.indexOf("\r\n\r\n");
++          if (end === -1) return;
++          chunk = header.subarray(end + 4);
++          received = 0;
++          // Answer with most of the body unread, and read on once fetch() has resolved.
++          socket.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
++          socket.pause();
++          head.promise.then(() => socket.resume());
++        }
++        received += chunk.length;
++        valid &&= chunk.equals(body.subarray(0, chunk.length));
++        if (received >= body.length) {
++          const result = JSON.stringify({ received, valid });
++          socket.end(`${result.length.toString(16)}\r\n${result}\r\n0\r\n\r\n`);
++        }
++      });
++    });
++    await once(server.listen(0, "127.0.0.1"), "listening");
++    try {
++      const { port } = server.address() as net.AddressInfo;
++      const response = await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body });
++      Bun.gc(true);
++      head.resolve();
++      expect(await response.json()).toEqual({ received: body.length, valid: true });
++    } finally {
++      for (const socket of sockets) socket.destroy();
++      server.close();
++    }
++  });
++});
+-- 
+2.54.0 (Apple Git-157)
+
+
+From daa8657ee49a4ea15f7c6f5d1d31918495546e2f Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 14:28:04 +0530
+Subject: [PATCH 11/11] trim (Mach-O): skip small holes under 256 KiB when
+ trimming splits __TEXT into many segments
+
+---
+ src/exe_format/cut_choice.rs | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/exe_format/cut_choice.rs b/src/exe_format/cut_choice.rs
+index 611f3cfda..26442f935 100644
+--- a/src/exe_format/cut_choice.rs
++++ b/src/exe_format/cut_choice.rs
+@@ -4,7 +4,7 @@ use core::cmp::Reverse;
+ use crate::cut_model::{
+     CutCapacity, CutModel, CutPlan, Fill, NoCutReason, RemovableBytes, Uncut, UncutReason,
+ };
+-use crate::image::AddressRange;
++use crate::image::{AddressRange, ExecutableFormat};
+ 
+ pub(crate) fn choose_cuts(model: &CutModel, removable: &[RemovableBytes]) -> CutPlan {
+     let runs = find_runs(removable);
+@@ -29,13 +29,29 @@ pub(crate) fn choose_cuts(model: &CutModel, removable: &[RemovableBytes]) -> Cut
+         .filter_map(|piece| align_inward(piece, alignment))
+         .filter(|candidate| leaves_one_piece(*candidate, &model.spans_cut_only_at_end))
+         .collect();
+-    let over_budget = match model.slot_costs {
++    // On Mach-O, every cut splits __TEXT into an extra LC_SEGMENT_64 that dyld and XNU map at every start.
++    // When trimming yields many scattered holes, only cut holes >= 256 KiB (~97% of removed bytes in ~12
++    // segments instead of ~39); smaller holes stay trap-filled in fills.
++    let mut small_macho_cuts = Vec::new();
++    if model.format == ExecutableFormat::MachO && cuts.len() > 12 {
++        let mut kept = Vec::with_capacity(cuts.len());
++        for candidate in cuts {
++            if candidate.len() >= 256 * 1024 {
++                kept.push(candidate);
++            } else {
++                small_macho_cuts.push(candidate);
++            }
++        }
++        cuts = kept;
++    }
++    let mut over_budget = match model.slot_costs {
+         None => {
+             cuts.shared_sort_by_key(|candidate| (Reverse(candidate.len()), candidate.start));
+             cuts.split_off(max_cuts.min(cuts.len()))
+         }
+         Some(_) => take_what_slots_pay_for(model, &mut cuts),
+     };
++    over_budget.extend(small_macho_cuts);
+     let uncut = (!over_budget.is_empty()).then(|| Uncut {
+         reason: UncutReason::BudgetSpent,
+         bytes: over_budget.iter().map(|candidate| candidate.len()).sum(),
 -- 
 2.54.0 (Apple Git-157)
 
