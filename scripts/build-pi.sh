@@ -329,7 +329,7 @@ if [ -n "$BUN_IS_150" ]; then
 				compile.bytecode = true;
 			}
 			if (hasTrim) {
-				compile.trim = { remove };
+				compile.trim = { allow: ["interpreter"], remove };
 			}
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(1),

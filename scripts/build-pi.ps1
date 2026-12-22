@@ -407,7 +407,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			} else {
 				compile.bytecode = true;
 			}
-			if (hasTrim) compile.trim = { remove };
+			if (hasTrim) compile.trim = { allow: ["interpreter"], remove };
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(2),
 				splitting: true,

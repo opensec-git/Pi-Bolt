@@ -63,20 +63,21 @@ try {
 	$bunIs150 = try { [version]$bunVerBase -ge [version]'1.5.0' } catch { $false }
 	if ($bunIs150) {
 		$tdir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-		New-Item -ItemType Directory -Force $tdir | Out-Null
+		$runDir = Join-Path $tdir 'run'
+		New-Item -ItemType Directory -Force $runDir | Out-Null
 		try {
 			[IO.File]::WriteAllText((Join-Path $tdir 'app.mjs'), "console.log('ok-' + new Intl.NumberFormat('en-US').format(1234));`n")
-			[IO.File]::WriteAllText((Join-Path $tdir 'tsconfig.json'), "{ broken tsconfig`n")
+			[IO.File]::WriteAllText((Join-Path $runDir 'tsconfig.json'), "{ broken tsconfig`n")
 			[IO.File]::WriteAllText((Join-Path $tdir 'build.mjs'), @'
 const r = await Bun.build({
 	entrypoints: [process.argv[2]],
-	compile: { outfile: process.argv[3], aot: true, aotAllowCodeFromDisk: true, trim: { remove: ["lint"] } },
+	compile: { outfile: process.argv[3], aot: true, aotAllowCodeFromDisk: true, trim: { allow: ["interpreter"], remove: ["lint"] } },
 });
 process.exit(r.success ? 0 : 1);
 '@)
 			& $bun (Join-Path $tdir 'build.mjs') (Join-Path $tdir 'app.mjs') (Join-Path $tdir 'app.exe') *> $null
 			if ($LASTEXITCODE -eq 0) {
-				Push-Location $tdir
+				Push-Location $runDir
 				$trimOut = ((& (Join-Path $tdir 'app.exe') 2>&1 | Out-String) -replace "`r", '').Trim()
 				Pop-Location
 				Test-Same 'bun15: --trim + aotAllowCodeFromDisk ignores cwd tsconfig.json' 'ok-1,234' $trimOut

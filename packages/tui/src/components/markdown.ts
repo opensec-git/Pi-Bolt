@@ -1,4 +1,4 @@
-import type { Lexer, Marked, Token, Tokenizer, TokenizerExtension, Tokens } from "marked";
+import type { Lexer, Marked, MarkedOptions, Token, Tokenizer, TokenizerExtension, Tokens } from "marked";
 import { renderLatex } from "../latex.ts";
 import { marked, markedCjkFriendly } from "../marked-module.ts";
 import { invalidateRenderedMarkdown, renderedMarkdownGeneration } from "../rendered-markdown.ts";
@@ -482,6 +482,10 @@ function defineInlineMemoLexer(Base: typeof Lexer) {
 		 * first asked, latexStart()) and the index of the first of those at or after the position asked about last.
 		 */
 		private readonly inlineSources: Array<{ src: string; delimiters?: number[]; next: number }> = [];
+
+		constructor(options?: MarkedOptions) {
+			super(options);
+		}
 
 		override lex(src: string): ReturnType<Lexer["lex"]> {
 			try {
@@ -1570,7 +1574,7 @@ function withoutCommentsInList(list: Tokens.List): Token {
 		const item = list.items[i];
 		const tokens = withoutHtmlCommentBlocks(item.tokens);
 		if (tokens === item.tokens) continue;
-		items ??= list.items.slice();
+		if (!items) items = list.items.slice();
 		items[i] = { ...item, tokens };
 	}
 	const result: Token = items ? { ...list, items } : list;
@@ -2747,15 +2751,16 @@ export class Markdown implements Component {
 
 			case "latexBlock": {
 				const latexToken = token as LatexToken;
-				let rendered =
+				const rendered =
 					!latexToken.pending && this.options.renderLatex !== false
 						? renderLatex(latexToken.text, { display: true })
 						: undefined;
 				// A 2D layout cannot be wrapped row by row; fall back to the raw source when it does not fit.
-				if (rendered === undefined || rendered.split("\n").some((line) => visibleWidth(line) > width)) {
-					rendered = latexToken.raw.trim();
-				}
-				for (const line of rendered.split("\n")) {
+				const text =
+					rendered === undefined || rendered.split("\n").some((line) => visibleWidth(line) > width)
+						? latexToken.raw.trim()
+						: rendered;
+				for (const line of text.split("\n")) {
 					lines.push(this.applyBlockTextStyle(line, styleContext));
 				}
 				if (nextTokenType && nextTokenType !== "space") {

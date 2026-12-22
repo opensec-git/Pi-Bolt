@@ -306,20 +306,28 @@ bedrock "Bedrock loads behind a proxy (the proxy refuses)" AWS_ENDPOINT_URL_BEDR
 
 # Pi-Bolt's grep and find tools, in-process: on by default, and not with FFF loaded.
 # If native/count-lines.node is staged beside pi, verify it loads and produces exact newline + JSON-string scan results.
+# Run as an extension rather than BUN_BE_BUN=1 so trimmed binaries (which omit the Bun CLI) are exercised too.
 if [ -f "$(dirname "$PI")/native/count-lines.node" ]; then
-	addon_out=$(BUN_BE_BUN=1 "$PI" -e '
-		const { createRequire } = require("node:module");
-		const { dirname, join } = require("node:path");
-		const m = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
-		const ok = typeof m === "function" && typeof m.simdLevel === "string" &&
-			m(Buffer.from("a\nb\nc\n")) === 3 &&
-			m.jsonStringBodyEnd(Buffer.from("hi\\\"there\"tail")) === 9;
-		console.log(ok ? "ok:" + m.simdLevel : "bad");
-	' 2>&1)
-	if grep -q '^ok:' <<<"$addon_out"; then
-		echo "PASS native count-lines.node (${addon_out#ok:})"
+	addon_ext="$home/probe-addon.mjs"
+	cat >"$addon_ext" <<'JS'
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+export default function () {
+	const m = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
+	const ok = typeof m === "function" && typeof m.simdLevel === "string" &&
+		m(Buffer.from("a\nb\nc\n")) === 3 &&
+		m.jsonStringBodyEnd(Buffer.from("hi\\\"there\"tail")) === 9;
+	console.log(ok ? "count-lines:ok:" + m.simdLevel : "count-lines:bad");
+	process.exit(0);
+}
+JS
+	addon_out=$(env -i HOME="$home" PATH=/usr/bin:/bin PI_CODING_AGENT_DIR="$home/agent" DO_NOT_TRACK=1 BUN_ENABLE_CRASH_REPORTING=0 \
+		"$PI" -ne -e "$addon_ext" --offline --no-session -p hi 2>&1 </dev/null)
+	if grep -q '^count-lines:ok:' <<<"$addon_out"; then
+		lvl=$(grep -m1 '^count-lines:ok:' <<<"$addon_out" | sed 's/^count-lines:ok://')
+		echo "PASS native count-lines.node ($lvl)"
 	else
-		echo "FAIL native count-lines.node: $addon_out"
+		echo "FAIL native count-lines.node: $(head -c 300 <<<"$addon_out")"
 		status=1
 	fi
 fi

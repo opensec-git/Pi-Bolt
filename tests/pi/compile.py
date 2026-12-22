@@ -47,7 +47,7 @@ def check(name, ok, detail=""):
 # file's, as when it is loaded from its files.)
 PROBE = """import { writeFileSync } from "node:fs";
 export default function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	writeFileSync(`${process.env.PIBOLT_PROBE}/NAME`, `${how} ${import.meta.url}`);
 }
 """
@@ -68,7 +68,7 @@ async function sdk() {
 	return await import("pibolt-missing-sdk-160");
 }
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	let found = "found";
 	try {
 		await sdk();
@@ -87,7 +87,7 @@ TSC_CJS = """"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = default_1;
 function default_1() {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	require("node:fs").writeFileSync(`${process.env.PIBOLT_PROBE}/tsc-cjs`, how);
 }
 """
@@ -96,7 +96,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 const name = (n) => n;
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const seen = {};
 	const see = async (key, f) => {
 		try {
@@ -128,7 +128,7 @@ import { Editor, visibleWidth } from "@mariozechner/pi-tui";
 import { getModel } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const { Container } = await import("@mariozechner/pi-tui");
 	const same = Object.getPrototypeOf(CustomEditor) === Editor;
 	const got = [visibleWidth("abc"), typeof getModel, typeof Type.Object, typeof Container, same].join(",");
@@ -148,7 +148,7 @@ import * as host from "@earendil-works/pi-coding-agent";
 import * as staticJs from "./dist/lib.js";
 const name = (n) => n;
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const dynamicJs = await import("./dist/lib.js");
 	const fromDisk = await import(new URL(name("./dist/disk.js"), import.meta.url).href);
 	const required = createRequire(import.meta.url)("./dist/lib.cjs");
@@ -377,7 +377,7 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         # One that fails compiled in only (its top-level code throws when it runs from the executable's file system).
         (agent / "extensions" / "compiled-only.ts").write_text(
             'import { writeFileSync } from "node:fs";\n'
-            'if (new Error().stack.includes("/$bunfs/")) throw new Error("compiled-only: not in a compiled build");\n'
+            'if (/(?:\\/\\$bunfs\\/|~BUN|\\.pibolt-plugins[\\\\/])/.test(new Error().stack)) throw new Error("compiled-only: not in a compiled build");\n'
             'export default function () {\n\twriteFileSync(`${process.env.PIBOLT_PROBE}/compiled-only`, "files ok");\n}\n')
         # One whose top-level code throws at a start, when its configuration is missing (PIBOLT_ENV_THROW).
         (agent / "extensions" / "env-throw.ts").write_text(
