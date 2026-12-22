@@ -3332,3 +3332,41 @@ diff --git a/scripts/build/tools.ts b/scripts/build/tools.ts
  
 -- 
 2.54.0
+
+From bab3b361cf880fb0a3de23946827e20c59174f6c Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 23:22:59 +0530
+Subject: [PATCH] build (macOS): room in the header for the load commands
+ install_name_tool adds
+
+Pi-Bolt points the linked runtime at libSystem through an rpath with
+install_name_tool. Without a header pad, whether the new load commands fit
+depends on the alignment of the first section: bun-profile of an instrumented
+build had no room for them.
+---
+ scripts/build/flags.ts | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+index 6e582d2f8..dd469e970 100644
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -1276,6 +1276,15 @@ export const linkerFlags: Flag[] = [
+     when: c => c.darwin && !linksWithLld(c),
+     desc: "Use new Apple linker (native darwin links only)",
+   },
++  {
++    // install_name_tool adds load commands to the linked executable (an rpath
++    // for libSystem's stand-in), in the room between them and __TEXT's first
++    // section. Both linkers leave 32 bytes of it unless told otherwise, plus
++    // what the section's alignment happens to add: too little in some builds.
++    flag: "-Wl,-headerpad,0x400",
++    when: c => c.darwin,
++    desc: "macOS: room for the load commands install_name_tool adds",
++  },
+   {
+     // Cross-link from a non-darwin host: same pattern as Android/FreeBSD —
+     // target triple + explicit linker. -isysroot is added by the deployment-
+-- 
+2.54.0 (Apple Git-157)
+
