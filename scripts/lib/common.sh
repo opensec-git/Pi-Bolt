@@ -175,7 +175,7 @@ stage_plugins() {
 
 # Pi's entry points: its Bun entry (or $1, a staged plugin entry) and the workers it starts (package.json build:binary).
 pi_entries() {
-	local agent="$1" entry="${2:-./dist/bun/cli.js}"
+	local agent="$1" entry="${2:-${PIBOLT_ENTRY:-./src/bun/cli.ts}}"
 	printf '%s\n' "$entry" ./src/utils/image-resize-worker.ts ./src/core/tools/search-worker.ts
 	[ -f "$agent/src/extensions/codemode/worker.ts" ] && printf '%s\n' ./src/extensions/codemode/worker.ts
 	return 0

@@ -37,6 +37,7 @@
 #                     Not with --plugins
 # Environment: PIBOLT_BUN (the Pi-Bolt runtime; default $PIBOLT_WORK/runtime/bun); PIBOLT_BUILD_LOG (a file for everything the
 #              compiler prints, e.g. with BUN_JSC_verboseAOTCompilation=1)
+#              PIBOLT_EXPLAIN (reports of the ahead-of-time compiler for that file, such as json: what compiled to a slow path)
 source "$(dirname "$0")/lib/common.sh"
 
 PI_DIR="$PIBOLT_PI"; OUT=""; JIT=off; CPU=""; PROFILE=""; PLUGINS=""; PLUGIN_WORKERS=(); KEEP_BYTECODE=""; STABLE=""
@@ -281,7 +282,7 @@ if [ -n "$BUN_IS_150" ]; then
 		cd "$AGENT" || exit 1
 		PIBOLT_OUT="$OUT/pi" PIBOLT_TARGET="$TARGET_STR" PIBOLT_JIT="$JIT" PIBOLT_HAS_TRIM="$HAS_TRIM" \
 		PIBOLT_HAS_BLOB_PARTS="$HAS_BLOB_PARTS" PIBOLT_AOT_ORDERS="$AOT_ORDER_JOINED" \
-		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" \
+		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" PIBOLT_EXPLAIN="${PIBOLT_EXPLAIN:-}" \
 		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" \
 		"$COMPILE_BUN" -e '
 			const jitOff = process.env.PIBOLT_JIT === "off";
@@ -314,6 +315,7 @@ if [ -n "$BUN_IS_150" ]; then
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
 				compile.functionSource = false;
+				if (process.env.PIBOLT_EXPLAIN) compile.explain = process.env.PIBOLT_EXPLAIN.split(",");
 				if (aotRecordOrder) {
 					compile.aotRecordOrder = true;
 				} else if (aotOrders.length > 0) {
@@ -341,7 +343,7 @@ if [ -n "$BUN_IS_150" ]; then
 				compile,
 			});
 			for (const l of res.logs) {
-				if (l.level === "error") console.error(l.message);
+				if (l.level === "error" || process.env.PIBOLT_EXPLAIN) console.error(l.message);
 			}
 			if (!res.success) process.exit(1);
 		' -- "${ENTRIES[@]}" >"$BUILD_LOG" 2>&1
