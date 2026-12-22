@@ -287,15 +287,24 @@ if ($BunIs150) {
 	$trimProbeDir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-probe-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 	New-Item -ItemType Directory -Force $trimProbeDir | Out-Null
 	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'p.js'), "console.log(0)`n")
+	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-trim.mjs'), @'
+const r = await Bun.build({ entrypoints: [process.argv[2]], compile: { outfile: process.argv[3], trim: { remove: ["lint"] } } });
+process.exit(r.success ? 0 : 1);
+'@)
+	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-blob.mjs'), @'
+const a = new Blob([new Uint8Array(2 * 1024 * 1024)]);
+const r0 = process.memoryUsage().rss;
+const b = new Blob(Array(16).fill(a));
+const delta = process.memoryUsage().rss - r0;
+process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
+'@)
 	$ErrorActionPreference = 'Continue'
-	& $Bun -e 'const r = await Bun.build({ entrypoints: [process.argv[1]], compile: { outfile: process.argv[2], trim: { remove: ["lint"] } } }); process.exit(r.success ? 0 : 1);' (Join-Path $trimProbeDir 'p.js') (Join-Path $trimProbeDir 'p.exe') 2>&1 | Out-Null
+	& $Bun (Join-Path $trimProbeDir 'probe-trim.mjs') (Join-Path $trimProbeDir 'p.js') (Join-Path $trimProbeDir 'p.exe') 2>&1 | Out-Null
 	$hasTrim = ($LASTEXITCODE -eq 0)
-	$ErrorActionPreference = 'Stop'
-	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
-	$ErrorActionPreference = 'Continue'
-	& $Bun -e 'const a = new Blob([new Uint8Array(2 * 1024 * 1024)]); const r0 = process.memoryUsage().rss; const b = new Blob(Array(16).fill(a)); const delta = process.memoryUsage().rss - r0; process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);' 2>&1 | Out-Null
+	& $Bun (Join-Path $trimProbeDir 'probe-blob.mjs') 2>&1 | Out-Null
 	$hasBlobParts = ($LASTEXITCODE -eq 0)
 	$ErrorActionPreference = 'Stop'
+	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
 	$aotOrderFiles = @('aot-version.order', 'aot-headless.order', 'aot-tui.order', 'aot.order') |
 		ForEach-Object { Join-Path $Profile $_ } |
 		Where-Object { Test-Path $_ }
@@ -341,7 +350,7 @@ if ($BunIs150) {
 			}
 			if (hasTrim) compile.trim = { remove };
 			const res = await Bun.build({
-				entrypoints: process.argv.slice(1),
+				entrypoints: process.argv.slice(2),
 				splitting: true,
 				format: "esm",
 				define: {
@@ -356,6 +365,8 @@ if ($BunIs150) {
 			for (const l of res.logs) { if (l.level === "error") console.error(l.message); }
 			if (!res.success) process.exit(1);
 '@
+		$buildScriptPath = Join-Path ([IO.Path]::GetTempPath()) "pibolt-build-$([Guid]::NewGuid().ToString('N').Substring(0, 8)).mjs"
+		[IO.File]::WriteAllText($buildScriptPath, $buildScript)
 		$env:PIBOLT_OUT = (Join-Path $Out 'pi.exe')
 		$env:PIBOLT_TARGET = $targetStr
 		$env:PIBOLT_JIT = $Jit
@@ -365,14 +376,15 @@ if ($BunIs150) {
 		$env:PIBOLT_PI_VERSION = $Version
 		$env:PIBOLT_BUILD_STR = $buildStr
 		$ErrorActionPreference = 'Continue'
-		& $Bun -e $buildScript -- @Entries *> $log
+		& $Bun $buildScriptPath @Entries *> $log
 		$status = $LASTEXITCODE
 		$ErrorActionPreference = 'Stop'
+		Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue
 		Get-Content $log | Select-Object -Last 5
 		if ($status -ne 0) { Die "bun build failed (see $log)" }
 	} finally {
 		Pop-Location
-		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR') {
+		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR') {
 			[Environment]::SetEnvironmentVariable($k, $null)
 		}
 		Remove-PluginStage

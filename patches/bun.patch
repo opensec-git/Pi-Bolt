@@ -3151,12 +3151,33 @@ installed, link with ld64.lld and run macho-postlink so native macOS
 builds receive both --icf=safe and a trim table.
 
 ---
- scripts/build/config.ts |  9 +++++++--
- scripts/build/flags.ts  | 16 ++++++++++------
- scripts/build/shims.ts  |  7 ++++---
- scripts/build/tools.ts  |  4 +++-
- 4 files changed, 24 insertions(+), 12 deletions(-)
+ scripts/build/compile.ts |  3 ++-
+ scripts/build/config.ts  |  9 +++++++--
+ scripts/build/flags.ts   | 17 +++++++++++------
+ scripts/build/shims.ts   |  7 ++++---
+ scripts/build/tools.ts   |  4 +++-
+ 5 files changed, 27 insertions(+), 13 deletions(-)
 
+diff --git a/scripts/build/compile.ts b/scripts/build/compile.ts
+--- a/scripts/build/compile.ts
++++ b/scripts/build/compile.ts
+@@ -15,7 +15,7 @@ import { assert } from "./error.ts";
+ import { btiScriptPath, usesBranchProtection } from "./flags.ts";
+ import type { BuildNode, Graph, Rule } from "./graph.ts";
+ import { quote } from "./shell.ts";
+-import { machoPostlinkCommand } from "./shims.ts";
++import { machoPostlinkCommand, machoPostlinkImplicitInputs } from "./shims.ts";
+ import { toolIdentityFile } from "./tools.ts";
+ 
+ // ---------------------------------------------------------------------------
+@@ -576,6 +576,7 @@ export function link(n: Graph, cfg: Config, out: string, objects: string[], opts
+     toolIdentityFile(cfg, "cxx"),
+     ...(cfg.ld !== "" ? [toolIdentityFile(cfg, "ld")] : []),
+     ...(usesBranchProtection(cfg) ? [btiScriptPath(cfg)] : []),
++    ...machoPostlinkImplicitInputs(cfg).filter(p => !(opts.implicitInputs ?? []).includes(p)),
+     ...(opts.implicitInputs ?? []),
+     ...(trimmable ? [...trimScripts(cfg), removableFeaturesJson(cfg), builtinUsesJson(cfg)] : []),
+     ...lazyInputs,
 diff --git a/scripts/build/config.ts b/scripts/build/config.ts
 --- a/scripts/build/config.ts
 +++ b/scripts/build/config.ts
@@ -3204,13 +3225,14 @@ diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
      desc: "macOS cross: address-significance table for the linker's safe ICF",
    },
  
-@@ -1234,7 +1234,7 @@ export const linkerFlags: Flag[] = [
+@@ -1234,7 +1234,8 @@ export const linkerFlags: Flag[] = [
      // unsigned binaries fine, an ad-hoc signature buys nothing there, and
      // the CodeDirectory costs 32 bytes per 4 KB page ≈ 0.8% of the binary).
      flag: "-Wl,-adhoc_codesign",
 -    when: c => c.darwin && c.crossTarget !== undefined && c.arm64,
 +    when: c => c.darwin && linksWithLld(c) && c.arm64,
      desc: "macOS arm64 cross-link: emit an ad-hoc LC_CODE_SIGNATURE for macho-postlink to replace",
++    toolchain: true,
    },
    {
 @@ -1250,7 +1250,7 @@ export const linkerFlags: Flag[] = [
