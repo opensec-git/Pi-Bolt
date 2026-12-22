@@ -205,6 +205,14 @@ for (const path of new Set([...inputs, ...reached])) {
 }
 // The entry points themselves, and the build's own staging place for plugins (the entry it writes imports these).
 for (const entry of record.entries) files.add(inTree(resolve(agent, entry)));
+// The sources of Pi's packages that only types come from: neither the bundle nor the scan of imports has them, and the
+// ahead-of-time compiler uses the types.
+const sourceFolders = new Set([...files].map((file) => /^packages\/[^/]+\/src\//.exec(file.split(sep).join("/"))?.[0]).filter(Boolean));
+for (const folder of sourceFolders) {
+	for (const entry of readdirSync(join(root, folder), { recursive: true, withFileTypes: true })) {
+		if (entry.isFile() && /\.(m|c)?tsx?$/.test(entry.name)) files.add(inTree(join(entry.parentPath, entry.name)));
+	}
+}
 
 // The links in node_modules folders that lead to a folder the kit has files of: the workspace's @earendil-works/pi-* and any
 // other linked package, which resolution passes through by name.
@@ -241,6 +249,12 @@ for (const file of [...files].sort()) {
 	cpSync(join(root, file), to);
 	bytes += statSync(to).size;
 }
+// The compiler checks the types of what it builds and stops at an error. Pi's were checked with the release, the kit does not
+// have the declarations of its dependencies, and an extension with a type error runs as it does loaded from its files.
+const kitTsconfig = join(out, "tree", "tsconfig.json");
+const tsconfig = JSON.parse(readFileSync(kitTsconfig, "utf8"));
+tsconfig.compilerOptions = { ...tsconfig.compilerOptions, noCheck: true };
+writeFileSync(kitTsconfig, `${JSON.stringify(tsconfig, null, "\t")}\n`);
 for (const link of links) {
 	const to = join(out, "tree", link.path);
 	mkdirSync(dirname(to), { recursive: true });
