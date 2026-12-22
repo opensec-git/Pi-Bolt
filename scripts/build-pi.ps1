@@ -351,6 +351,15 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	$hasTrim = ($LASTEXITCODE -eq 0)
 	& $Bun (Join-Path $trimProbeDir 'probe-blob.mjs') 2>&1 | Out-Null
 	$hasBlobParts = ($LASTEXITCODE -eq 0)
+	# The regular expressions made out of strings that the profile lists get code too, if this Bun can read the list
+	# (an unknown option stops it).
+	$aotRegexps = ''
+	if ($Jit -eq 'off' -and (Test-Path (Join-Path $Profile 'regexps.txt'))) {
+		$env:BUN_JSC_aotRegExpsPath = Join-Path $Profile 'regexps.txt'
+		& $Bun -e 0 2>&1 | Out-Null
+		if ($LASTEXITCODE -eq 0) { $aotRegexps = $env:BUN_JSC_aotRegExpsPath }
+		[Environment]::SetEnvironmentVariable('BUN_JSC_aotRegExpsPath', $null)
+	}
 	$ErrorActionPreference = 'Stop'
 	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
 	$aotOrderFiles = @('aot-version.order', 'aot-headless.order', 'aot-tui.order', 'aot.order') |
@@ -360,8 +369,9 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	$trimDesc = if ($hasTrim) { ' --trim' } else { '' }
 	$orderDesc = if ($aotOrderFiles.Count -gt 0) { ' --aot-order' } else { '' }
 	$blobDesc = if ($hasBlobParts) { ' blob-parts' } else { '' }
+	$regexpsDesc = if ($aotRegexps) { ' regexps' } else { '' }
 	$pluginsDesc = if ($Plugins) { ", plugins from $Plugins" } else { '' }
-	Log "Pi $Version, Bun $BunVerRaw $modeDesc$trimDesc$orderDesc$blobDesc): JIT $Jit, CPU $Cpu$pluginsDesc -> $Out"
+	Log "Pi $Version, Bun $BunVerRaw $modeDesc$trimDesc$orderDesc$regexpsDesc$blobDesc): JIT $Jit, CPU $Cpu$pluginsDesc -> $Out"
 	Push-Location $Agent
 	try {
 		$log = if ($env:PIBOLT_BUILD_LOG) { $env:PIBOLT_BUILD_LOG } else { Join-Path $Work 'build-pi.log' }
@@ -427,6 +437,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		$env:PIBOLT_AOT_ORDERS = ($aotOrderFiles -join ';')
 		$env:PIBOLT_PI_VERSION = $Version
 		$env:PIBOLT_BUILD_STR = $buildStr
+		if ($aotRegexps) { $env:BUN_JSC_aotRegExpsPath = $aotRegexps }
 		$ErrorActionPreference = 'Continue'
 		& $Bun $buildScriptPath @Entries *> $log
 		$status = $LASTEXITCODE
@@ -439,7 +450,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	} finally {
 		if ($buildScriptPath) { Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue }
 		Pop-Location
-		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR') {
+		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR', 'BUN_JSC_aotRegExpsPath') {
 			[Environment]::SetEnvironmentVariable($k, $null)
 		}
 		Remove-PluginStage

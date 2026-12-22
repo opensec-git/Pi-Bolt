@@ -51,7 +51,9 @@ it("finds the matches highlight.js finds, in every mode of the common grammars",
 	for (const language of Object.keys(EAGER_LANGUAGE_ALIASES)) {
 		highlight("a", { language });
 		// The same grammar compiled by highlight.js alone: not used through highlight(), its matcher is highlight.js's own.
-		const definition = hljs.getLanguage(language)!.rawDefinition as Parameters<typeof hljs.registerLanguage>[1];
+		const definition = (
+			hljs.getLanguage(language) as unknown as { rawDefinition: Parameters<typeof hljs.registerLanguage>[1] }
+		).rawDefinition;
 		hljs.registerLanguage("reference", definition);
 		hljs.highlight("a", { language: "reference" });
 		const ours = modesOf(hljs.getLanguage(language));

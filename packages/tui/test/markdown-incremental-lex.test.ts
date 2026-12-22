@@ -591,8 +591,10 @@ describe("Markdown lexing of a growing source", () => {
 			let reused = 0;
 			for (let i = 0; i < 30; i++) {
 				source += part(i);
-				const block = lexMarkdownForTest(source).find((token) => token.type === "list" || token.type === "table");
-				const parts: readonly unknown[] = block?.type === "list" ? block.items : (block?.rows ?? []);
+				const block = lexMarkdownForTest(source).find((token) => token.type === "list" || token.type === "table") as
+					| { type: string; items?: unknown[]; rows?: unknown[] }
+					| undefined;
+				const parts: readonly unknown[] = (block?.type === "list" ? block.items : block?.rows) ?? [];
 				for (let j = 0; j < previous.length - 2; j++) {
 					assert.strictEqual(parts[j], previous[j]);
 					reused++;

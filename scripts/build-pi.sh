@@ -259,17 +259,25 @@ if [ -n "$BUN_IS_150" ]; then
 	' >/dev/null 2>&1; then
 		HAS_BLOB_PARTS=1
 	fi
+	# The regular expressions that Pi and its packages make out of strings (highlight.js, most of its own): the compiler makes
+	# code for those the profile lists, if this Bun can read the list (an unknown option stops it).
+	REGEXPS=""
+	if [ "$JIT" = off ] && [ -f "$PROFILE/regexps.txt" ] &&
+		BUN_JSC_aotRegExpsPath="$PROFILE/regexps.txt" "$COMPILE_BUN" -e 0 >/dev/null 2>&1; then
+		REGEXPS="$PROFILE/regexps.txt"
+	fi
 	AOT_ORDERS=()
 	for f in "$PROFILE/aot-version.order" "$PROFILE/aot-headless.order" "$PROFILE/aot-tui.order" "$PROFILE/aot.order"; do
 		[ -f "$f" ] && AOT_ORDERS+=("$f")
 	done
 	AOT_ORDER_JOINED=$(IFS=:; echo "${AOT_ORDERS[*]}")
 	if [ "$JIT" = off ]; then
-		log "Pi $VERSION, Bun $BUN_VER ahead of time (--aot$([ "$HAS_TRIM" = 1 ] && echo " --trim")$([ -n "$AOT_ORDER_JOINED" ] && echo " --aot-order")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " blob-parts")): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
+		log "Pi $VERSION, Bun $BUN_VER ahead of time (--aot$([ "$HAS_TRIM" = 1 ] && echo " --trim")$([ -n "$AOT_ORDER_JOINED" ] && echo " --aot-order")$([ -n "$REGEXPS" ] && echo " regexps")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " blob-parts")): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	else
 		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " (blob-parts)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	fi
 	BUILD_ENV=()
+	[ -z "$REGEXPS" ] || BUILD_ENV+=("BUN_JSC_aotRegExpsPath=$REGEXPS")
 	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
 		--target="$TARGET_STR" --format=esm --splitting --compile-exec-argv=--smol
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"")
@@ -280,6 +288,7 @@ if [ -n "$BUN_IS_150" ]; then
 	fi
 	if ! (
 		cd "$AGENT" || exit 1
+		[ -z "$REGEXPS" ] || export "${BUILD_ENV[@]}"
 		PIBOLT_OUT="$OUT/pi" PIBOLT_TARGET="$TARGET_STR" PIBOLT_JIT="$JIT" PIBOLT_HAS_TRIM="$HAS_TRIM" \
 		PIBOLT_HAS_BLOB_PARTS="$HAS_BLOB_PARTS" PIBOLT_AOT_ORDERS="$AOT_ORDER_JOINED" \
 		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" PIBOLT_EXPLAIN="${PIBOLT_EXPLAIN:-}" \
