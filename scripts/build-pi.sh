@@ -283,6 +283,7 @@ if [ -n "$BUN_IS_150" ]; then
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"")
 	if [ "$JIT" = off ]; then
 		BUILD_ARGS+=(--aot --aot-allow-code-from-disk --no-compile-function-source)
+		for f in "${AOT_ORDERS[@]}"; do BUILD_ARGS+=("--aot-order=$f"); done
 	else
 		BUILD_ARGS+=(--bytecode)
 	fi

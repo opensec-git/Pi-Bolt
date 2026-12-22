@@ -136,8 +136,8 @@ doctor`, `pi-bolt compile` and `pi-bolt update --rollback` run no compiled-in ex
 extension does as it loads.
 
 Pi loads each extension on its own, and `pi-bolt compile` compiles in what it can: an extension it cannot build (a static
-`import` or `require()` that does not resolve, such as a package that is not installed), one whose function is too big for the
-compiler, and one that fails in the new build as it starts (it checks the build with `pi --help`, which loads every extension)
+`import` or `require()` that does not resolve, such as a package that is not installed)
+and one that fails in the new build as it starts (it checks the build with `pi --help`, which loads every extension)
 are each left out, with a line that names it and says why, and load from their files. The rest are compiled in. These are found
 again at each compile, not recorded.
 
@@ -241,18 +241,10 @@ sibling works out that path as it runs, and a compiled executable has no file th
 modules, which is a job for each package rather than a general one. [`plugins/opensec/`](../plugins/opensec) is the worked
 example. The generator names any it finds and says why, instead of leaving them out in silence.
 
-A large module is the other limit. The compiler refuses a function of more than 256 KB of bytecode
-(`maximumAOTCandidateBytecodeSize`), and it takes the top-level code of each module of the build as one function. The build
-splits its code (`--splitting`), and the generated manifest loads each plugin with `import()`, one after the other: each plugin,
-with the modules only it imports, is a file of its own, apart from Pi's code and from the other plugins. So the limit is one
-plugin's top-level code, or one function's: a bundled `dist/index.js`, or embedded data such as a tokeniser's rank table, can
-pass it, and many small plugins together do not. Each plugin's module runs when Pi loads that plugin, as from its files, one
-after the other: one that waits at its top level (`await`) finishes before the next one starts. `pi-bolt compile` leaves a
-plugin with a function too big to compile out of the build, with a line naming it, and it loads from its files. (Until Pi-Bolt 1.0.1 the manifest imported the plugins, and every plugin's
-top-level code joined Pi's, about 200 KB of it, in one function: a few plugins together stopped the build, and leaving out any
-one of them did not help, #129. Pi-Bolt 1.0.2 required the manifest, which cannot load a plugin with an `await` at its top
-level, #142.) Leave a plugin with such a module out with `--plugins-exclude`, or raise the limit
-([Troubleshooting](#troubleshooting)). A manifest you write yourself (below) that imports its plugins puts their top-level code
+A function or a module of any size is compiled. The build splits its code (`--splitting`), and the generated manifest loads each
+plugin with `import()`, one after the other: each plugin, with the modules only it imports, is a file of its own, apart from
+Pi's code and from the other plugins. Each plugin's module runs when Pi loads that plugin, as from its files: one that waits at
+its top level (`await`) finishes before the next one starts. A manifest you write yourself (below) that imports its plugins puts their top-level code
 in one file; `factory: (await import("./extensions/jira/index.ts")).default` gives a plugin a file of its own.
 
 ### Whether it is worth it
@@ -549,8 +541,7 @@ python3 bench/ui_check.py --project . --build plugins=out/pi-bolt-plugins/pi
 
 | Symptom | Cause and fix |
 |---|---|
-| The build stops with "the build stopped" | `build-pi.sh` shows the end of what the compiler printed, and the file with all of it (set `PIBOLT_BUILD_LOG` to choose the file). An `AOT: ` line there gives the reason, most often a module the compiler refused, such as a plugin's bundled `dist`: the row below. |
-| `a function of N bytes of bytecode (...) is bigger than maximumAOTCandidateBytecodeSize` | One function holds more than 256 KB of bytecode. `(a function)`: one module of a plugin, each being a function of its own, usually with a single large literal (a bundled `dist/index.js`, or embedded data such as a tokeniser's rank table), or one very large function. `(the top-level code of a module)`: the top-level code of the whole program, which Pi's own fills to about 200 KB and each module of a plugin adds the few bytes that start it to. `pi-bolt compile` says which module and extension it is, or each extension's share. Leave that plugin out of the manifest; or set `BUN_JSC_maximumAOTCandidateBytecodeSize=N` to compile it anyway (the compiler warns that a big function takes minutes and tens of GB; one of a few hundred KB has taken seconds); or set `BUN_JSC_omitBytecodeFromStaticHeap=0` to run it from bytecode. A plugin left out still loads at run time, and on the JIT-off build its code runs in the interpreter. |
+| The build stops with "the build stopped" | `build-pi.sh` shows the end of what the compiler printed, and the file with all of it (set `PIBOLT_BUILD_LOG` to choose the file). |
 | `Could not resolve "./something"` during the build | A dynamic import or a file outside the manifest's folder. Use literal imports and keep the plugin's files under the manifest's folder. (`pi-bolt compile` leaves an `import()` it cannot resolve to run time: [what it copies](#what-it-copies).) |
 | `Could not resolve "<package>"` for a plugin's own dependency | The manifest's folder has no `node_modules` entry for that package. Run `npm install` there. An `optionalDependency` counts: once it is installed, the plugin imports it like any other, so it must be in the folder too. |
 | "changed since it was compiled in, so it was loaded from its files" | The extension changed after `pi-bolt compile` compiled it in. Run `pi-bolt compile` again. |

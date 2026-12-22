@@ -106,27 +106,9 @@ change that function. `BUN_JSC_allowAOTDeclinedFunctions=1` builds anyway: the f
 variables from outside itself, and stops the program when it is called if it does.
 
 **`pi-bolt compile` says an extension is "not compiled in".** It could not build that extension (a static `import` or
-`require()` that does not resolve: the line names it and the installed file), a function of it is too big for the compiler
-(below), or it fails in the new build as it starts and not from its files (it reads the copy the build was made from, which is
+`require()` that does not resolve: the line names it and the installed file), or it fails in the new build as it starts and not from its files (it reads the copy the build was made from, which is
 gone). The others are compiled in, and that one loads from its files as Pi loads it: it works there, or fails with
 Pi's own error. Nothing to do; to compile it in, install what it imports, or fix what it reads.
-
-**`pi-bolt compile` stops with "is bigger than maximumAOTCandidateBytecodeSize".** When `pi-bolt compile` can tell which
-extension the function is of, it leaves that one out (above) and goes on. Otherwise: one function of the program holds more than
-256 KB of bytecode. Each extension, with the modules only it imports, is a file of its own, compiled apart from Pi's code and
-from the other extensions, so the limit is one extension's. Below the compiler's line, `pi-bolt compile` says which it is:
-- `(a function)`: one very large function of an extension, or a CommonJS module (a package's prebuilt, bundled `dist/`). The
-  message names the file and the extension.
-- `(the top-level code of a module)`: the top-level code of one extension, usually one large literal (embedded data). The
-  message names the extension.
-
-Leave that extension out with `pi-bolt compile --exclude <name>`, by the name `pi-bolt compile` prints for it: it still loads
-from its files at run time, and later compiles leave it out too (`--include <name>` takes it back). Or compile
-it anyway with `BUN_JSC_maximumAOTCandidateBytecodeSize=<n> pi-bolt compile`, `<n>` being at least the size the message gives.
-compile.json keeps that limit: a later `pi-bolt compile` without the variable builds with it too, and
-`BUN_JSC_maximumAOTCandidateBytecodeSize=262144 pi-bolt compile` takes it back. The compiler warns that a big function can take
-minutes and tens of GB; one of a few hundred KB has taken seconds. The message's third remedy,
-`BUN_JSC_omitBytecodeFromStaticHeap=0`, does not apply to `pi-bolt compile`: the build keeps the release's setting.
 
 Pi-Bolt 1.0.1 and earlier added the top-level code of every extension to the program's, about 200 KB of which is Pi's: there a
 few extensions together passed the limit, and leaving out any one of them did not help (#129). Pi-Bolt 1.0.2 compiled each
