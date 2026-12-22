@@ -462,7 +462,7 @@ static inline size_t max_file_io_threads(void) {
 static inline size_t max_dir_threads(void) {
     size_t t = max_pool_threads();
 #ifdef __APPLE__
-    if (t > 2) t = 2;
+    if (t > 4) t = 4;
 #endif
     return t;
 }
@@ -470,7 +470,7 @@ static inline size_t max_dir_threads(void) {
 static inline size_t max_stamp_threads(size_t num_folders) {
     size_t t = max_pool_threads();
 #ifdef __APPLE__
-    size_t cap = num_folders < 256 ? 1 : (num_folders < 1024 ? 2 : 4);
+    size_t cap = num_folders < 32 ? 1 : (num_folders < 128 ? 4 : 8);
     if (t > cap) t = cap;
 #else
     (void)num_folders;

@@ -519,7 +519,7 @@ export class ToolExecutionComponent extends Container {
 			Number.isFinite(streamingArgsRedraw.charsPerMs) &&
 			argLen >= 1024
 		) {
-			this.ui.requestRenderWithin(80);
+			this.ui.requestRenderWithin(32);
 		} else {
 			this.ui.requestRender();
 		}
@@ -564,7 +564,7 @@ export class ToolExecutionComponent extends Container {
 				reportRenderChange(this);
 				// Piggyback on the 80 ms spinner cadence when available so deferred argument updates never trap the
 				// spinner behind a 3x33 ms = 99 ms gap.
-				if (this.ui.requestRenderWithin) this.ui.requestRenderWithin(80);
+				if (this.ui.requestRenderWithin) this.ui.requestRenderWithin(32);
 				else this.ui.requestRender();
 			}, wait);
 			this.argsTimer.unref?.();

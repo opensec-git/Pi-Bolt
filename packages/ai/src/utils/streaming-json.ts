@@ -559,18 +559,15 @@ export class ToolCallArgumentsStream {
 			}
 			this.#pending += delta;
 			this.#pieceCount++;
-			if (this.#pieceCount === 1 || (this.#pieceCount & 15) === 0 || this.#pending.length >= 2048) {
-				const now = performance.now();
-				const interval = Math.min(250, Math.max(80, totalLen / 256));
-				if (now - this.#lastPreviewAt >= interval) {
-					this.#lastPreviewAt = now;
-					this.#parsedText += this.#pending;
-					const batch = this.#pending;
-					this.#pending = "";
-					this.#pieceCount = 0;
-					this.#parsePiece(batch);
-					block.arguments = this.#arguments;
-				}
+			const now = performance.now();
+			if (now - this.#lastPreviewAt >= 28) {
+				this.#lastPreviewAt = now;
+				this.#parsedText += this.#pending;
+				const batch = this.#pending;
+				this.#pending = "";
+				this.#pieceCount = 0;
+				this.#parsePiece(batch);
+				block.arguments = this.#arguments;
 			}
 		} else {
 			block.arguments = this.append(delta);
