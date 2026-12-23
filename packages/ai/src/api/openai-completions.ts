@@ -577,9 +577,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let fastPrefix = "";
 			let fastSuffix = "";
 			let fastToolState: ToolCallState | undefined;
-			let lastRawData: string | undefined;
 
 			const tryLearnFastTemplate = (
+				raw: string,
 				chunk: OpenAI.Chat.Completions.ChatCompletionChunk,
 				choice: OpenAI.Chat.Completions.ChatCompletionChunk.Choice,
 				choiceDelta: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta,
@@ -587,9 +587,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				deltaText: string,
 				toolState?: ToolCallState,
 			): void => {
-				const raw = lastRawData;
 				if (
-					raw === undefined ||
 					isOpenRouter ||
 					hasActiveStreamObserver() ||
 					!output.responseId ||
@@ -632,7 +630,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				const encoded = JSON.stringify(deltaText);
 				const idx = raw.indexOf(encoded);
 				if (idx <= 0 || raw.indexOf(encoded, idx + 1) !== -1) return;
-				if (!isJsonFieldValueAt(raw, idx, kind === "text" ? "content" : "arguments")) return;
+				const key = kind === "text" ? "content" : "arguments";
+				if (!isJsonFieldValueAt(raw, idx, key)) return;
+				// A second field of that name could be the one found, when the delta itself is escaped in another way.
+				const keyToken = `"${key}"`;
+				if (raw.indexOf(keyToken) !== raw.lastIndexOf(keyToken)) return;
 				fastTemplateKind = kind;
 				fastPrefix = ownedSlice(raw, 0, idx + 1);
 				fastSuffix = ownedSlice(raw, idx + encoded.length - 1, raw.length);
@@ -640,7 +642,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			};
 
 			const tryFastRawData = (rawData: string): boolean => {
-				lastRawData = rawData;
 				if (fastTemplateKind === null || isOpenRouter || hasActiveStreamObserver()) {
 					return false;
 				}
@@ -678,7 +679,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				return true;
 			};
 
-			const processChunk = (chunk: OpenAI.Chat.Completions.ChatCompletionChunk): void => {
+			const processChunk = (chunk: OpenAI.Chat.Completions.ChatCompletionChunk, rawData?: string): void => {
 				if (!chunk || typeof chunk !== "object") return;
 
 				// OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
@@ -792,8 +793,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							delta: contentDelta,
 							partial: output,
 						});
-						if (lastRawData !== undefined) {
-							tryLearnFastTemplate(chunk, choice, choiceDelta, "text", contentDelta);
+						if (rawData !== undefined) {
+							tryLearnFastTemplate(rawData, chunk, choice, choiceDelta, "text", contentDelta);
 						}
 					}
 
@@ -835,9 +836,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 								toolCallsDelta.length === 1 &&
 								delta.length > 0 &&
 								input.kind === "json" &&
-								lastRawData !== undefined
+								rawData !== undefined
 							) {
-								tryLearnFastTemplate(chunk, choice, choiceDelta, "toolcall", delta, state);
+								tryLearnFastTemplate(rawData, chunk, choice, choiceDelta, "toolcall", delta, state);
 							}
 						}
 					}
@@ -848,17 +849,16 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				await consumeOpenAIStream(
 					openaiStream,
 					response,
-					(chunk) => {
+					(chunk, rawData) => {
 						if (onProviderStreamEvent) {
 							const pending = onProviderStreamEvent(chunk, model);
-							if (pending) return pending.then(() => processChunk(chunk));
+							if (pending) return pending.then(() => processChunk(chunk, rawData));
 						}
-						processChunk(chunk);
+						processChunk(chunk, rawData);
 					},
 					client,
 					tryFastRawData,
 				);
-				lastRawData = undefined;
 				fastToolState = undefined;
 				fastPrefix = "";
 				fastSuffix = "";

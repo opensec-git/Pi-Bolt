@@ -39,12 +39,13 @@ function parseEventData(data: string, client: Pick<OpenAI, "logger" | "logLevel"
 /**
  * Callback-driven consumer of a streamed OpenAI SDK response (`create(...).withResponse()` with `stream: true`).
  * Processes all SSE events in each chunk synchronously without async-generator yield or per-event Promise allocations;
- * only suspends if `onChunk` returns a Promise.
+ * only suspends if `onChunk` returns a Promise. `rawData` is the JSON text of the chunk, for events without a name: only those
+ * are offered to `tryFastRawData`.
  */
 export async function consumeOpenAIStream<T>(
 	stream: AsyncIterable<T>,
 	response: Response,
-	onChunk: (chunk: T) => void | Promise<void>,
+	onChunk: (chunk: T, rawData?: string) => void | Promise<void>,
 	client?: Pick<OpenAI, "logger" | "logLevel">,
 	tryFastRawData?: (rawData: string) => boolean,
 ): Promise<void> {
@@ -102,7 +103,7 @@ export async function consumeOpenAIStream<T>(
 		} else {
 			item = { event, data: parsed } as T;
 		}
-		const res = onChunk(item);
+		const res = onChunk(item, event === null ? rawData : undefined);
 		if (res !== undefined) {
 			pendingPromise = res;
 		}
