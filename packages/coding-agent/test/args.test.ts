@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { missingExtensionPaths, normalizeSessionName, parseArgs } from "../src/cli/args.ts";
+import { missingExtensionPaths, normalizeSessionName, parseArgs, returnFlagWords } from "../src/cli/args.ts";
 
 describe("parseArgs", () => {
 	describe("--version flag", () => {
@@ -561,6 +561,25 @@ describe("parseArgs", () => {
 			const result = parseArgs(["--unknown-flag", "message"]);
 			expect(result.messages).toEqual([]);
 			expect(result.unknownFlags.get("unknown-flag")).toBe("message");
+		});
+
+		test("returns the words after boolean flags to their places among the messages", () => {
+			const result = parseArgs([
+				"one",
+				"--plan",
+				"two",
+				"--name-of",
+				"x",
+				"--fast",
+				"three",
+				"four",
+				"--on",
+				"false",
+			]);
+			returnFlagWords(result, (name) => name !== "name-of");
+			expect(result.messages).toEqual(["one", "two", "three", "four"]);
+			expect(result.unknownFlags.get("name-of")).toBe("x");
+			expect(result.unknownFlags.get("on")).toBe("false");
 		});
 
 		test("captures unknown boolean long flags", () => {

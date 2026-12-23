@@ -8,7 +8,15 @@
 import { type ImageContent, modelsAreEqual } from "@earendil-works/pi-ai";
 import { setCapabilityOverrides, takeProgramResumeToken, ttiTrace } from "@earendil-works/pi-tui";
 import { applyAgentDirArg } from "./cli/agent-dir-arg.ts";
-import { type Args, type Mode, missingExtensionPaths, normalizeSessionName, parseArgs, printHelp } from "./cli/args.ts";
+import {
+	type Args,
+	type Mode,
+	missingExtensionPaths,
+	normalizeSessionName,
+	parseArgs,
+	printHelp,
+	returnFlagWords,
+} from "./cli/args.ts";
 import { loadAuthCommand, loadRpcMode, loadSessionPicker, loadStartupUi } from "./cli/command-modes.lazy.ts";
 import { loadDoctor } from "./cli/doctor.lazy.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
@@ -1032,6 +1040,13 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	time("createAgentSessionRuntime");
 	const { services, session, modelFallbackMessage } = runtime;
 	const { settingsManager, modelRuntime } = services;
+	if (parsed.flagWords) {
+		const { extensions } = services.resourceLoader.getExtensions();
+		returnFlagWords(
+			parsed,
+			(name) => extensions.findLast((ext) => ext.flags.has(name))?.flags.get(name)?.type === "boolean",
+		);
+	}
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
