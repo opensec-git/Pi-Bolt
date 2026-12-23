@@ -133,6 +133,28 @@ describe("discover", () => {
 		expect(text).toContain(`${note.slice(0, -1)} */`);
 	});
 
+	it("shows the fields beside anyOf, oneOf and allOf", () => {
+		const args = (inputSchema: Record<string, unknown>) =>
+			discover({ namespaces: [], tools: [{ name: "find", inputSchema }] }, "api", ["find"]);
+		const fields = {
+			type: "object",
+			properties: { owner: { type: "string" }, sku: { type: "string" }, id: { type: "number" } },
+			required: ["owner"],
+		};
+		const shown = "tools.find(args: { owner: string; sku?: string; id?: number }): Promise<unknown>;";
+		expect(args({ ...fields, anyOf: [{ required: ["sku"] }, { required: ["id"] }] })).toBe(shown);
+		expect(args({ ...fields, oneOf: [{ required: ["sku"] }, { required: ["id"] }] })).toBe(shown);
+		expect(args({ ...fields, allOf: [{ required: ["id"] }] })).toBe(shown);
+		const page = { type: "object", properties: { page: { type: "number" } } };
+		const cursor = { type: "object", properties: { cursor: { type: "string" } } };
+		expect(args({ type: "object", oneOf: [page, cursor] })).toBe(
+			"tools.find(args: { page?: number } | { cursor?: string }): Promise<unknown>;",
+		);
+		expect(args({ ...fields, oneOf: [page, cursor] })).toBe(
+			"tools.find(args: { owner: string; sku?: string; id?: number } & ({ page?: number } | { cursor?: string })): Promise<unknown>;",
+		);
+	});
+
 	it("finds a tool by its name within its namespace, and every tool a spelling fits", () => {
 		const tool = (name: string) => ({ name, namespace: "notes", description: `${name}.` });
 		const notes: DiscoveryCatalog = {

@@ -631,12 +631,18 @@ class TypeWriter {
 			: Array.isArray(schema.oneOf)
 				? schema.oneOf
 				: undefined;
-		if (variants !== undefined) return union(variants.map((variant) => this.type(variant, depth, context)));
-		if (Array.isArray(schema.allOf)) {
-			const parts = schema.allOf.map((part) => this.type(part, depth, context)).filter((part) => part !== "unknown");
-			return parts.length === 0
-				? "unknown"
-				: parts.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
+		if (variants !== undefined || Array.isArray(schema.allOf)) {
+			// The keywords beside a combinator apply together with it: often they are the type, and the combinator only
+			// says which fields go together. (Without its title: that names the whole.)
+			const { anyOf: _anyOf, oneOf: _oneOf, allOf, title: _title, ...own } = schema;
+			const parts = new Set([this.type(own, depth, context)]);
+			if (variants) parts.add(union(variants.map((variant) => this.type(variant, depth, context))));
+			if (Array.isArray(allOf)) for (const part of allOf) parts.add(this.type(part, depth, context));
+			parts.delete("unknown");
+			if (parts.size > 1) parts.delete("object");
+			if (parts.size === 0) return "unknown";
+			if (parts.size === 1) return [...parts][0]!;
+			return [...parts].map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
 		}
 		const type = schema.type;
 		if (Array.isArray(type)) return union(type.map((entry) => this.type({ ...schema, type: entry }, depth, context)));
