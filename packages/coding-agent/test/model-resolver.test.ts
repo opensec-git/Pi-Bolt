@@ -888,6 +888,41 @@ describe("default model selection", () => {
 		expect(result.fallbackMessage).toBeUndefined();
 	});
 
+	// Upstream #10812, #10623: a saved default that is gone was replaced, possibly by a more expensive model, unsaid.
+	test.each([
+		{
+			defaultModelId: "gone",
+			signedIn: true,
+			model: "first",
+			message: "Could not use the default model openai/gone.",
+		},
+		{
+			defaultModelId: "saved",
+			signedIn: false,
+			model: "first",
+			message: "Could not use the default model openai/saved.",
+		},
+		{ defaultModelId: "saved", signedIn: true, model: "saved", message: undefined },
+	])("says when the saved default cannot be used: %o", async ({ defaultModelId, signedIn, model, message }) => {
+		const models = ["first", "saved"].map((id) => ({ ...mockModels[0], provider: "openai", id }));
+		const modelRuntime = {
+			getAvailableSnapshot: () => models,
+			getProviders: () => [],
+			getProvider: () => undefined,
+			hasConfiguredAuth: () => signedIn,
+			getModel: (_provider: string, id: string) => models.find((entry) => entry.id === id),
+		} as unknown as Parameters<typeof findInitialModel>[0]["modelRuntime"];
+		const result = await findInitialModel({
+			modelRuntime,
+			scopedModels: [],
+			isContinuing: false,
+			defaultProvider: "openai",
+			defaultModelId,
+		});
+		expect(result.model?.id).toBe(model);
+		expect(result.fallbackMessage).toBe(message);
+	});
+
 	test("uses a custom extension’s current recommendation without refreshing its catalog", async () => {
 		const runtime = await gatewayRuntime(AuthStorage.inMemory());
 		let recommended = "second";

@@ -659,7 +659,11 @@ export async function findInitialModel(options: {
 		model = await restore(previous.provider, previous.modelId);
 		if (!model) warnings.push(`Could not restore model ${previous.provider}/${previous.modelId}.`);
 	}
-	if (!model && defaultProvider && defaultModelId) model = await restore(defaultProvider, defaultModelId);
+	if (!model && defaultProvider && defaultModelId) {
+		model = await restore(defaultProvider, defaultModelId);
+		// Another model can cost more, so the session does not start on one without a word (#10812).
+		if (!model) warnings.push(`Could not use the default model ${defaultProvider}/${defaultModelId}.`);
+	}
 
 	if (!model) {
 		const byProvider = Map.groupBy(modelRuntime.getAvailableSnapshot(), (entry) => entry.provider);
