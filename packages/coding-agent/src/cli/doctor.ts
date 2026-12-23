@@ -184,9 +184,7 @@ function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 		BUN_AOT_VERBOSE: "1",
 	});
 	const notUsed = /ahead-of-time compiled code is not used \(([^)]*)\)/.exec(check.output);
-	let compiledCodeUsed = false;
 	if (/image registered: true/.test(check.output) || /\[aot\] image: \d+ bytes/.test(check.output)) {
-		compiledCodeUsed = true;
 		rows.push(["compiled code", "used"]);
 	} else if (build?.jit && check.status === 0 && /Pi-Bolt /.test(check.output)) {
 		rows.push(["compiled code", "bytecode + JIT"]);
@@ -197,9 +195,6 @@ function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 		);
 	} else {
 		rows.push(["compiled code", `unknown (${firstLine(check.error?.message ?? check.output) || "no answer"})`]);
-	}
-	if (process.env.BUN_AOT === "0" && !compiledCodeUsed) {
-		report.problems.push("BUN_AOT=0 is set: the compiled code is not used.");
 	}
 	rows.push(["executable", self.executable]);
 	return { title: "Pi-Bolt", rows };
