@@ -1035,13 +1035,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	const stream = new AssistantMessageEventStream(options);
 	const compat = getAnthropicCompat(model);
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
-	let currentToolsCache: Tool[] | undefined;
-	const getStreamCurrentTools = (): Tool[] => {
-		if (currentToolsCache === undefined) {
-			currentToolsCache = getCurrentTools(normalizedContext.messages);
-		}
-		return currentToolsCache;
-	};
 
 	(async () => {
 		const output: AssistantMessage = {
@@ -1112,6 +1105,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const requestSignal = combineAbortSignals([options?.signal, firstEvent.signal]);
 			releaseRequestSignal = requestSignal.cleanup;
 			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
+			// The tools as this request declares them: the caller may change the transcript before the reply names one.
+			const sentTools = claudeCodeToolNames ? getCurrentTools(normalizedContext.messages) : undefined;
 			const requestOptions = {
 				...(requestSignal.signal ? { signal: requestSignal.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -1307,8 +1302,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const block: AssistantMessage["content"][number] = {
 							type: "toolCall",
 							id: event.content_block.id,
-							name: claudeCodeToolNames
-								? fromClaudeCodeName(event.content_block.name, getStreamCurrentTools())
+							name: sentTools
+								? fromClaudeCodeName(event.content_block.name, sentTools)
 								: event.content_block.name,
 							arguments: input,
 						};
