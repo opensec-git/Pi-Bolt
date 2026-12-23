@@ -98,7 +98,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"connection.?refused",
 	"connection.?lost",
 	// A gateway's mid-stream drop, e.g. "Connection closed." (#12064).
-	"connection.?closed",
+	"connection.?(?:was.?)?closed",
 	"other side closed",
 	"fetch failed",
 	// node-fetch system errors, e.g. the Google ADC OAuth token refresh used by

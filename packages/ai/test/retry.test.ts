@@ -58,6 +58,8 @@ describe("provider retry classification", () => {
 		"Unable to connect. Is the computer able to access the url?",
 		"Was there a typo in the url or port?",
 		"Google stream ended before interaction.completed",
+		"Connection closed.",
+		"The connection was closed.",
 	])("matches a connection that could not be opened or was closed early: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
