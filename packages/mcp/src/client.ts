@@ -353,6 +353,8 @@ export class McpClient {
 				this.options.protocol === STATELESS_PROTOCOL_VERSION
 					? await this.discover(transport, this.connectTimeoutMs())
 					: await this.initializeOrDiscover(transport);
+			// The server may have closed the connection right after its last answer.
+			if (this.connectionState !== "connecting") throw new McpConnectionClosedError();
 			this.state = "connected";
 			return result;
 		} catch (error) {

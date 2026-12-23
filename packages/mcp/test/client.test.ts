@@ -303,6 +303,38 @@ describe("McpClient", () => {
 		).toBe(false);
 	});
 
+	it.each(["legacy", "stateless"])(
+		"fails to connect when a %s server closes at the end of the handshake",
+		async (kind) => {
+			const { clientTransport, server } = await (kind === "legacy" ? createServer() : createStatelessServer());
+			if (kind === "legacy") {
+				server.transport.onMessage((message) => {
+					if ("method" in message && message.method === "notifications/initialized") void server.transport.close();
+				});
+			}
+			const client = new McpClient({ name: "test-client", version: "1.0.0" });
+			const closed = vi.fn();
+			client.onClose(closed);
+			const connected = client.connect({
+				start: () => clientTransport.start(),
+				send: (message) => clientTransport.send(message),
+				close: () => clientTransport.close(),
+				onMessage: (listener) =>
+					clientTransport.onMessage((message) => {
+						listener(message);
+						// The connection ends together with the last answer.
+						if (kind === "stateless" && "result" in message) void server.transport.close();
+					}),
+				onError: (listener) => clientTransport.onError(listener),
+				onClose: (listener) => clientTransport.onClose(listener),
+			});
+			await expect(connected).rejects.toThrow("MCP connection closed");
+			expect(client.connectionState).toBe("closed");
+			await client.close();
+			expect(closed).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it("notifies close listeners once when the transport drops", async () => {
 		const { client, server } = await connect();
 		const closed = vi.fn();
