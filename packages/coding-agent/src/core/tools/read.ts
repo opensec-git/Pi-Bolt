@@ -1,7 +1,14 @@
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { isUtf8 } from "buffer";
 import { type BigIntStats, constants } from "fs";
-import { type FileHandle, access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
+import {
+	type FileHandle,
+	access as fsAccess,
+	open as fsOpen,
+	readFile as fsReadFile,
+	stat as fsStat,
+} from "fs/promises";
+import { setTimeout as sleep } from "timers/promises";
 import type { Static } from "typebox";
 import { TextDecoder } from "util";
 import { markProcessedImageBlock, processImage } from "../../utils/image-process.ts";
@@ -90,6 +97,29 @@ async function* readLocalFileChunks(path: string): AsyncIterable<Uint8Array> {
 		yield* handle.createReadStream({ end, autoClose: false });
 	} finally {
 		await handle.close();
+	}
+}
+
+/**
+ * Ends the opening of a named pipe that no program writes to, for a read that was cancelled. It would hold one of the few
+ * threads for file access for good: after some such reads, other file tools wait forever. Opening the pipe for writing
+ * gives it its other side.
+ */
+async function releasePipe(path: string, isReleased: () => boolean): Promise<void> {
+	try {
+		if (!(await fsStat(path)).isFIFO()) return;
+	} catch {
+		return;
+	}
+	// (The read's own opening may still wait for a thread: then nothing has the pipe open yet.)
+	for (let tries = 0; tries < 100 && !isReleased(); tries++) {
+		try {
+			await (await fsOpen(path, constants.O_WRONLY | constants.O_NONBLOCK)).close();
+			return;
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) return;
+			await sleep(20);
+		}
 	}
 }
 
@@ -647,9 +677,13 @@ export function createReadToolDefinition(
 						return;
 					}
 					let aborted = false;
+					let finished = false;
 					const onAbort = () => {
 						aborted = true;
 						reject(new Error("Operation aborted"));
+						if (ops === defaultReadOperations) {
+							void releasePipe(readCandidates(path, ctx?.cwd || cwd)[0].absolutePath, () => finished);
+						}
 					};
 					signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -945,6 +979,7 @@ export function createReadToolDefinition(
 							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(error);
 						} finally {
+							finished = true;
 							if (localHandle) await localHandle.close().catch(() => {});
 						}
 					})();
