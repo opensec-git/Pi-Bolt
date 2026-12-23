@@ -43,7 +43,7 @@ class UserMessageList implements Component {
 		const lines: string[] = [];
 
 		if (this.messages.length === 0) {
-			lines.push(theme.fg("muted", "  No user messages found"));
+			lines.push(theme.fg("muted", truncateToWidth("  No user messages found", width)));
 			return lines;
 		}
 
@@ -73,14 +73,17 @@ class UserMessageList implements Component {
 			// Second line: metadata (position in history)
 			const position = i + 1;
 			const metadata = `  Message ${position} of ${this.messages.length}`;
-			const metadataLine = theme.fg("muted", metadata);
+			const metadataLine = theme.fg("muted", truncateToWidth(metadata, width));
 			lines.push(metadataLine);
 			lines.push(""); // Blank line between messages
 		}
 
 		// Add scroll indicator if needed
 		if (startIndex > 0 || endIndex < this.messages.length) {
-			const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.messages.length})`);
+			const scrollInfo = theme.fg(
+				"muted",
+				truncateToWidth(`  (${this.selectedIndex + 1}/${this.messages.length})`, width),
+			);
 			lines.push(scrollInfo);
 		}
 
