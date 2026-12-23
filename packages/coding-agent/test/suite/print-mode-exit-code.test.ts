@@ -78,6 +78,34 @@ describe("print mode exit code", () => {
 	}
 
 	for (const mode of ["text", "json"] as const) {
+		// Upstream #11238: print mode disposed the session before the prompt had started.
+		it(`runs the prompt an extension command sends in ${mode} mode`, async () => {
+			const harness = await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.registerCommand("sayhi", { handler: async () => pi.sendUserMessage("say hi") });
+						pi.registerCommand("notice", {
+							handler: async () =>
+								pi.sendMessage(
+									{ customType: "notice", content: "say bye", display: true },
+									{ triggerTurn: true },
+								),
+						});
+						pi.on("input", async () => {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+						});
+					},
+				],
+			});
+			harness.setResponses([fauxAssistantMessage("hi"), fauxAssistantMessage("bye")]);
+
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "/sayhi" })).toBe(0);
+			expect(stdout.lines.join("")).toContain("hi");
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "/notice" })).toBe(0);
+			expect(stdout.lines.join("")).toContain("bye");
+			expect(harness.getPendingResponseCount()).toBe(0);
+		});
+
 		it(`exits 0 in ${mode} mode when the final turn succeeds`, async () => {
 			const harness = await setup();
 			harness.setResponses([fauxAssistantMessage("done")]);

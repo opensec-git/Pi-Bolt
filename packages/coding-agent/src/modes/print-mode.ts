@@ -163,6 +163,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			promptReply = undefined;
 			beforePrompt = session.state.messages.at(-1);
 			await session.prompt(initialMessage, { images: initialImages });
+			// An extension command's own prompt runs after the command returns.
+			await session.waitForExtensionMessages();
 		}
 
 		for (const message of messages) {
@@ -170,6 +172,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			promptReply = undefined;
 			beforePrompt = session.state.messages.at(-1);
 			await session.prompt(message);
+			await session.waitForExtensionMessages();
 		}
 
 		// The run's outcome is its last prompt's: the last reply that prompt produced, as it ended (a retry or an overflow

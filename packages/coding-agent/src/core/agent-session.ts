@@ -632,6 +632,7 @@ export class AgentSession {
 	private _abortDuringBeforeSettle = false;
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
+	private readonly _extensionSends = new Set<Promise<void>>();
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -4258,6 +4259,25 @@ export class AgentSession {
 		this.agent.state.model = refreshedModel;
 	}
 
+	/** Report a failed `pi.sendMessage()` or `pi.sendUserMessage()`, which return before the message is handled. */
+	private _trackExtensionSend(runner: ExtensionRunner, event: string, send: Promise<void>): void {
+		const tracked = send
+			.catch((err) => {
+				runner.emitError({
+					extensionPath: "<runtime>",
+					event,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			})
+			.finally(() => this._extensionSends.delete(tracked));
+		this._extensionSends.add(tracked);
+	}
+
+	/** Wait for the messages extensions have sent, such as a command's prompt, and the runs they started. */
+	async waitForExtensionMessages(): Promise<void> {
+		while (this._extensionSends.size > 0) await Promise.all(this._extensionSends);
+	}
+
 	private _bindExtensionCore(runner: ExtensionRunner): void {
 		const getCommands = (): SlashCommandInfo[] => {
 			const extensionCommands: SlashCommandInfo[] = runner.getRegisteredCommands().map((command) => ({
@@ -4287,22 +4307,10 @@ export class AgentSession {
 		runner.bindCore(
 			{
 				sendMessage: (message, options) => {
-					this.sendCustomMessage(message, options).catch((err) => {
-						runner.emitError({
-							extensionPath: "<runtime>",
-							event: "send_message",
-							error: err instanceof Error ? err.message : String(err),
-						});
-					});
+					this._trackExtensionSend(runner, "send_message", this.sendCustomMessage(message, options));
 				},
 				sendUserMessage: (content, options) => {
-					this.sendUserMessage(content, options).catch((err) => {
-						runner.emitError({
-							extensionPath: "<runtime>",
-							event: "send_user_message",
-							error: err instanceof Error ? err.message : String(err),
-						});
-					});
+					this._trackExtensionSend(runner, "send_user_message", this.sendUserMessage(content, options));
 				},
 				appendEntry: (customType, data) => {
 					const entryId = this.sessionManager.appendCustomEntry(customType, data);
