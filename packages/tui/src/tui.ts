@@ -1983,6 +1983,19 @@ export abstract class TuiBase extends Container implements TUI {
 		return false;
 	}
 
+	/** What had the focus before `entry`, and before the overlays that had it and are not visible either. */
+	private focusBehindHiddenOverlays(entry: OverlayStackEntry): Component | null {
+		const visited = new Set<OverlayStackEntry>();
+		let current: OverlayStackEntry | undefined = entry;
+		let target = entry.preFocus;
+		while (current && !visited.has(current)) {
+			visited.add(current);
+			target = current.preFocus;
+			current = this.overlayStack.find((o) => o.component === target && !this.isOverlayVisible(o));
+		}
+		return target;
+	}
+
 	private retargetOverlayPreFocus(removed: OverlayStackEntry): void {
 		for (const overlay of this.overlayStack) {
 			if (overlay !== removed && overlay.preFocus === removed.component) {
@@ -2045,7 +2058,7 @@ export abstract class TuiBase extends Container implements TUI {
 				}
 			},
 			setHidden: (hidden: boolean) => {
-				if (entry.hidden === hidden) return;
+				if (entry.hidden === hidden || !this.overlayStack.includes(entry)) return;
 				entry.hidden = hidden;
 				// Update focus when hiding/showing
 				if (hidden) {
@@ -2556,7 +2569,10 @@ export abstract class TuiBase extends Container implements TUI {
 			if (topVisible) {
 				this.setFocus(topVisible.component);
 			} else {
-				this.setFocusInternal({ component: focusedOverlay.preFocus, overlayFocusRestore: "preserve" });
+				this.setFocusInternal({
+					component: this.focusBehindHiddenOverlays(focusedOverlay),
+					overlayFocusRestore: "preserve",
+				});
 			}
 		}
 
