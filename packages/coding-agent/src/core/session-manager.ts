@@ -2999,7 +2999,8 @@ export class SessionManager {
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
-		const fromId = this.leafId ?? "root";
+		const previousLeafId = this.leafId;
+		const fromId = previousLeafId ?? "root";
 		this.leafId = branchFromId;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
@@ -3012,7 +3013,12 @@ export class SessionManager {
 			usage,
 			fromHook,
 		};
-		this._appendEntry(entry);
+		try {
+			this._appendEntry(entry);
+		} catch (error) {
+			this.leafId = previousLeafId;
+			throw error;
+		}
 		return entry.id;
 	}
 

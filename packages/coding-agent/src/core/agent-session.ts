@@ -2620,22 +2620,26 @@ export class AgentSession {
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger);
-		} catch (error) {
-			this._isAgentRunActive = false;
+			// Messages held while the run was starting go before its starting messages, as they would
+			// have while idle. No run exists yet, so they cannot split a tool call from its result.
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
-			this._resolveIdleWaitIfIdle();
+			onStarted?.();
+
+			// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
+			this._failedResponse = undefined;
+			this._recordSelection();
+		} catch (error) {
+			// Not only preparing can fail: the session file may not take an entry (a full disk).
+			this._isAgentRunActive = false;
+			try {
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			} finally {
+				this._resolveIdleWaitIfIdle();
+			}
 			throw error;
 		}
-		// Messages held while the run was starting go before its starting messages, as they would
-		// have while idle. No run exists yet, so they cannot split a tool call from its result.
-		this._flushPendingBashMessages();
-		this._flushPendingCustomMessages();
-		onStarted?.();
-
-		// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
-		this._failedResponse = undefined;
-		this._recordSelection();
 		// The run records the loadout in the transcript; restored tools that did not register by now
 		// are dropped, so a tool that never registers does not stay pending.
 		this._pendingToolNames.clear();
@@ -2655,9 +2659,12 @@ export class AgentSession {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
-			await this._emitAgentSettled();
+			try {
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			} finally {
+				await this._emitAgentSettled();
+			}
 		}
 	}
 
@@ -5172,32 +5179,39 @@ export class AgentSession {
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
-			if (summaryText) {
-				// Create summary at target position (can be null for root)
-				const summaryId = this.sessionManager.branchWithSummary(
-					newLeafId,
-					summaryText,
-					summaryDetails,
-					fromExtension,
-					summaryUsage,
-				);
-				summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
+			try {
+				if (summaryText) {
+					// Create summary at target position (can be null for root)
+					const summaryId = this.sessionManager.branchWithSummary(
+						newLeafId,
+						summaryText,
+						summaryDetails,
+						fromExtension,
+						summaryUsage,
+					);
+					summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
 
-				// Attach label to the summary entry
-				if (label) {
-					this.sessionManager.appendLabelChange(summaryId, label);
+					// Attach label to the summary entry
+					if (label) {
+						this.sessionManager.appendLabelChange(summaryId, label);
+					}
+				} else if (newLeafId === null) {
+					// No summary, navigating to root - reset leaf
+					this.sessionManager.resetLeaf();
+				} else {
+					// No summary, navigating to non-root
+					this.sessionManager.branch(newLeafId);
 				}
-			} else if (newLeafId === null) {
-				// No summary, navigating to root - reset leaf
-				this.sessionManager.resetLeaf();
-			} else {
-				// No summary, navigating to non-root
-				this.sessionManager.branch(newLeafId);
-			}
 
-			// Attach label to target entry when not summarizing (no summary entry to label)
-			if (label && !summaryText) {
-				this.sessionManager.appendLabelChange(targetId, label);
+				// Attach label to target entry when not summarizing (no summary entry to label)
+				if (label && !summaryText) {
+					this.sessionManager.appendLabelChange(targetId, label);
+				}
+			} catch (error) {
+				// (The file did not take the summary or the label: the session stays on the branch it shows.)
+				if (oldLeafId === null) this.sessionManager.resetLeaf();
+				else this.sessionManager.branch(oldLeafId);
+				throw error;
 			}
 
 			// Update finalized context from the canonical session projection.
