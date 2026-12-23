@@ -2149,8 +2149,9 @@ export class Markdown implements Component {
 		if (parts === undefined && token.type === "code" && markdownCaching && memos) {
 			// (The lines before and of the code are flat: renderCodeBlock().)
 			const code = this.codeBlockParts(token as Tokens.Code, contentWidth, nextTokenType);
+			// (Too narrow for the indent and a two-column character: wrapped like any other line.)
 			const addShadedLine =
-				code.shade && !bgFn
+				code.shade && !bgFn && contentWidth >= visibleWidth(code.indent) + 2
 					? (line: string) => {
 							lines.push(margin + line + margin);
 						}
