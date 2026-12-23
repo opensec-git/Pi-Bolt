@@ -242,6 +242,8 @@ export function createBunIdleTimeoutFetch(
 		input: Parameters<typeof globalThis.fetch>[0],
 		init?: RequestInit,
 	): Promise<Response> => {
+		// (A Request's fields are not its own properties: spread, it would lose them all.)
+		if (init instanceof Request) return idleTimeoutFetch(new Request(input, init));
 		// A caller's own `timeout` option wins.
 		const bunInit: BunRequestInit = { timeout: false, ...init };
 		if (timeoutMs === 0 || timeoutMs > MAX_TIMER_MS) return bunFetch(input, bunInit);
@@ -281,6 +283,8 @@ export function setStreamDeliveryInterval(intervalMs: number): void {
 /** `init` with the delivery interval, for a request that sends something: a model's answer, not a download. */
 function withDeliveryInterval(init: RequestInit | undefined): RequestInit | undefined {
 	if (streamDeliveryIntervalMs === 0 || init?.method?.toUpperCase() !== "POST") return init;
+	// (A Request's fields are not its own properties: spread, it would lose them all.)
+	if (init instanceof Request) return init;
 	return { deliveryInterval: streamDeliveryIntervalMs, ...init } as RequestInit;
 }
 
