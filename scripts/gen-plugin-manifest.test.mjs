@@ -1550,6 +1550,20 @@ describe("import.meta in the copies", () => {
 		assert.equal(lines.length, 7);
 	});
 
+	it("pins __dirname and __filename given as shorthand properties", () => {
+		const DIR = '"/installed/ext/src"';
+		const SELF = '"/installed/ext/src/index.ts"';
+		for (const [source, expected] of [
+			["const info = { __dirname };", `const info = { __dirname: ${DIR} };`],
+			["use({ a: f(1, 2), __dirname, __filename });", `use({ a: f(1, 2), __dirname: ${DIR}, __filename: ${SELF} });`],
+			["return {\n\t__filename,\n};", `return {\n\t__filename: ${SELF},\n};`],
+			["const o = { paths: [a, __dirname, b], __dirname };", `const o = { paths: [a, ${DIR}, b], __dirname: ${DIR} };`],
+			["const s = `${__dirname}`, o = { f: f(a, __dirname, b) };", `const s = \`\${${DIR}}\`, o = { f: f(a, ${DIR}, b) };`],
+		]) {
+			assert.equal(rewriteCopy(source, FILE), expected);
+		}
+	});
+
 	it("leaves __dirname, __filename and require alone in a module that declares its own", () => {
 		for (const source of [
 			"const __dirname = dirname(fileURLToPath(import.meta.url));\nexport const d = __dirname;",
@@ -1557,6 +1571,11 @@ describe("import.meta in the copies", () => {
 			"(function (exports, require, module, __filename, __dirname) { use(__dirname, __filename); })();",
 			'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire(name);',
 			"const f = ({ __dirname, __filename }) => [__dirname, __filename];",
+			"function f({ __dirname }) { return { __dirname }; }",
+			"const { __dirname } = paths, { a: { __filename } } = paths;\nuse({ __dirname });\nuse({ __filename });",
+			"let a = { __dirname } = paths;\nuse(__dirname);",
+			"for (const { __dirname } of list) use({ __dirname });",
+			'import { __dirname } from "./paths.js";\nexport default { __dirname };',
 			"try { x(); } catch (__dirname) { use(__dirname); }\nconst __filename = 1;",
 			"class A { __dirname = 1; m() { return this.__dirname; } }\nlet __filename;",
 		]) {

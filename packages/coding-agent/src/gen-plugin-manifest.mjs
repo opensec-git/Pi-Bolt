@@ -880,6 +880,12 @@ const BEFORE_EXPRESSION = new Set(
 const BEFORE_CONDITION = new Set(["if", "while", "for", "with"]);
 /** Punctuators after which a `{` is an object literal rather than a block. */
 const BEFORE_OBJECT = new Set("( [ , = ? : ! & | + - * % ^ ~ < >".split(" "));
+/**
+ * What holds no destructuring pattern: a `{...}` without another in it that can only be an object (a value given or
+ * returned, or the only argument of a call), and a `(...)` or `[...]` without a `{`.
+ */
+const NO_PATTERN =
+	/(?:(?<![=!<>])=|\breturn|\bdefault)\s*\{[^{}]*\}(?!\s*=(?![=>]))|[\w$]\(\s*\{[^{}]*\}\s*\)(?=\s*(?:[;,.)\]}]|$))|\([^(){}]*\)|\[[^[\]{}]*\]/g;
 const isWordChar = (char) => /[\w$\u0080-￿]/.test(char);
 const isWordStart = (char) => char !== undefined && isWordChar(char) && !/[0-9]/.test(char);
 
@@ -950,10 +956,12 @@ export function rewriteCopy(source, file) {
 						`\\bimport\\s*(?:\\*\\s*as\\s+)?${name}\\b`,
 						`\\bimport\\s*\\{[^}]*\\b${name}\\b`,
 						`[(,]\\s*${name}\\s*(?:[,=][^()]*)?\\)\\s*(?::[^=;{]*)?(?:=>|\\{)`,
-						// (A shorthand property, which may be a destructuring pattern that declares it.)
-						`[{,]\\s*${name}\\s*[,}]`,
 					].join("|"),
-				).test(source),
+				).test(source) ||
+					// (A shorthand property, which may be of a destructuring pattern that declares it.)
+					new RegExp(`(?:(?<!\\$)\\{|,)\\s*${name}\\s*[,}]`).test(
+						name === "require" ? source : source.replace(NO_PATTERN, ""),
+					),
 			);
 		}
 		return declared.get(name);
@@ -968,6 +976,8 @@ export function rewriteCopy(source, file) {
 	const parens = [];
 	/** The open `{`, `${` and JSX `{`: "block", "object", "template", or the JSX element to go back to. */
 	const braces = [];
+	/** Every bracket open: "(", "[", "{", and "${" for that of a template literal or of JSX. */
+	const open = [];
 	const length = source.length;
 	let i = 0;
 
@@ -1066,6 +1076,7 @@ export function rewriteCopy(source, file) {
 		}
 		if (i < length && source[i] === "{") {
 			braces.push({ element, mode });
+			open.push("${");
 			previous = { kind: "punctuator", text: "{" };
 			i++;
 		} else {
@@ -1097,6 +1108,7 @@ export function rewriteCopy(source, file) {
 			i++;
 			if (skipTemplateText()) {
 				braces.push("template");
+				open.push("${");
 				previous = { kind: "punctuator", text: "{" };
 			} else {
 				previous = { kind: "value" };
@@ -1106,9 +1118,11 @@ export function rewriteCopy(source, file) {
 			const call =
 				previous.kind === "word" && !previous.property && (previous.text === "import" || previous.text === "require");
 			previous = { kind: "punctuator", text: "(", call };
+			open.push("(");
 			i++;
 		} else if (char === ")") {
 			previous = { kind: "punctuator", text: ")", expression: parens.pop() === true };
+			open.pop();
 			i++;
 		} else if (char === "{") {
 			const object =
@@ -1116,14 +1130,17 @@ export function rewriteCopy(source, file) {
 					? BEFORE_EXPRESSION.has(previous.text) && previous.text !== "else" && previous.text !== "do"
 					: previous.kind === "punctuator" && BEFORE_OBJECT.has(previous.text);
 			braces.push(object ? "object" : "block");
+			open.push("{");
 			previous = { kind: "punctuator", text: "{" };
 			i++;
 		} else if (char === "}") {
 			i++;
+			open.pop();
 			const brace = braces.pop();
 			if (brace === "template") {
 				if (skipTemplateText()) {
 					braces.push("template");
+					open.push("${");
 					previous = { kind: "punctuator", text: "{" };
 				} else {
 					previous = { kind: "value" };
@@ -1180,7 +1197,10 @@ export function rewriteCopy(source, file) {
 				const after = source.slice(i).match(/^\s*(.)/s)?.[1];
 				const key = previous.kind === "punctuator" && (previous.text === "{" || previous.text === ",");
 				if (!(key && (after === ":" || after === "("))) {
-					replace(i, JSON.stringify(word === "__dirname" ? dirname(file) : file));
+					// (A shorthand property, `{ __dirname }`, keeps its name.)
+					const shorthand = key && open[open.length - 1] === "{" && (after === "," || after === "}");
+					const value = JSON.stringify(word === "__dirname" ? dirname(file) : file);
+					replace(i, shorthand ? `${word}: ${value}` : value);
 					continue;
 				}
 			}
@@ -1202,6 +1222,8 @@ export function rewriteCopy(source, file) {
 			for (i++; i < length && /[\w.]/.test(source[i]); i++);
 			previous = { kind: "value" };
 		} else {
+			if (char === "[") open.push(char);
+			else if (char === "]") open.pop();
 			previous = { kind: "punctuator", text: char };
 			i++;
 		}
