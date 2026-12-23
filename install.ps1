@@ -610,17 +610,7 @@ function Test-PiBoltOnPath([string]$dir, [string]$path) {
 }
 
 function Add-PiBoltToPath([string]$dir, [bool]$existed = $false) {
-	# Another variant of this installation on PATH (pi-bolt-win32-x64 when this is -x64-jit, say) would be found first, and the
-	# build just installed would not be the one that runs: it comes off, unless PATH is left as it is.
-	$root = Split-Path $dir
-	foreach ($other in Get-ChildItem -LiteralPath $root -Directory -Filter 'pi-bolt-win32-*' -ErrorAction SilentlyContinue) {
-		if ($env:PIBOLT_NO_PATH -ne '1' -and $other.FullName.TrimEnd('\') -ine $dir.TrimEnd('\') -and (Test-PiBoltOnPath $other.FullName (Get-PiBoltUserPath))) {
-			Remove-PiBoltFromPath $other.FullName
-			Write-Host "  ${dim}took $($other.FullName) off your PATH: $dir is the one installed now$reset"
-		}
-	}
-	$userPath = Get-PiBoltUserPath
-	if (-not (Test-PiBoltOnPath $dir $userPath)) {
+	if (-not (Test-PiBoltOnPath $dir (Get-PiBoltUserPath))) {
 		if ($env:PIBOLT_NO_PATH -eq '1') {
 			Write-Host "`n$dir is not on your PATH (PIBOLT_NO_PATH=1). Run Pi-Bolt as:`n`n  & '$dir\pi-bolt.exe'"
 			return
@@ -636,8 +626,17 @@ function Add-PiBoltToPath([string]$dir, [bool]$existed = $false) {
 			# the user's answer or their own choice, and stays off.
 			return
 		}
+		$userPath = Get-PiBoltUserPath
 		Set-PiBoltUserPath ((@($userPath.TrimEnd(';')) + $dir | Where-Object { $_ }) -join ';')
 		Write-Host "  ${dim}added $dir to your PATH; new terminals will have it$reset"
+	}
+	# Another variant of this installation on PATH (pi-bolt-win32-x64 when this is -x64-jit, say) would be found first, and the
+	# build just installed would not be the one that runs: it comes off, unless PATH is left as it is (the answers above).
+	foreach ($other in Get-ChildItem -LiteralPath (Split-Path $dir) -Directory -Filter 'pi-bolt-win32-*' -ErrorAction SilentlyContinue) {
+		if ($env:PIBOLT_NO_PATH -ne '1' -and $other.FullName.TrimEnd('\') -ine $dir.TrimEnd('\') -and (Test-PiBoltOnPath $other.FullName (Get-PiBoltUserPath))) {
+			Remove-PiBoltFromPath $other.FullName
+			Write-Host "  ${dim}took $($other.FullName) off your PATH: $dir is the one installed now$reset"
+		}
 	}
 	# And this window.
 	if (-not (Test-PiBoltOnPath $dir $env:Path)) { $env:Path = "$($env:Path.TrimEnd(';'));$dir" }
@@ -677,6 +676,8 @@ function Select-PiBoltAction($state) {
 	$existing = Test-Path -LiteralPath (Join-Path $state.Dir 'pi-bolt.exe')
 	$default = if ($existing) { 'reinstall' } else { 'install' }
 	$installed = if ($existing) { Get-PiBoltInstalledVersion $state.Dir } else { '' }
+	# (Another build that is installed here, the JIT one say, can be uninstalled too.)
+	$removable = $existing -or (Test-Path -Path (Join-Path ([Management.Automation.WildcardPattern]::Escape($state.Install)) 'pi-bolt-win32-*\pi-bolt.exe'))
 	$state.Installed = $installed
 	$state.Existed = $existing
 	if ($existing) {
@@ -691,17 +692,17 @@ function Select-PiBoltAction($state) {
 	if ($existing) {
 		$action = if ($installed -and $installed -ne $state.Shown) { "Update to Pi-Bolt $($state.Shown)" } else { 'Reinstall Pi-Bolt' }
 		Write-Host "  ${cyan}y   $reset $green$action$reset $dim(default)$reset"
-		Write-Host "  ${cyan}u   $reset ${red}Uninstall Pi-Bolt$reset"
 	} else {
 		Write-Host "  ${cyan}y   $reset ${green}Install Pi-Bolt$reset $dim(default)$reset"
 	}
+	if ($removable) { Write-Host "  ${cyan}u   $reset ${red}Uninstall Pi-Bolt$reset" }
 	Write-Host "  ${cyan}n   $reset ${dim}Do nothing$reset"
 	$choice = $default
 	if (Test-PiBoltCanAsk) {
 		while ($true) {
 			$key = Read-PiBoltKey
 			if ($key -match '^[yY\r ]$' -or $key -eq '') { $choice = $default; break }
-			if ($key -match '^[uU]$' -and $existing) { $choice = 'uninstall'; break }
+			if ($key -match '^[uU]$' -and $removable) { $choice = 'uninstall'; break }
 			if ($key -match '^[nN]$' -or $key -eq [string][char]27) { $choice = 'none'; break }
 			Write-Host 'Please choose one of the listed keys.'
 		}
@@ -866,6 +867,33 @@ function Remove-PiBoltService([string]$install) {
 	Start-Sleep -Seconds 1 # (The service's process ends just after its task: until then its folder cannot be removed.)
 }
 
+# Removes the builds in $install and what Pi-Bolt keeps beside them. The folder may be one the user shares with other things
+# (PIBOLT_INSTALL=C:\tools, say): only what Pi-Bolt put there goes, as in install.sh.
+function Remove-PiBoltInstallation([string]$install) {
+	foreach ($dir in Get-ChildItem -LiteralPath $install -Directory -Filter 'pi-bolt-win32-x64*' -ErrorAction SilentlyContinue) {
+		Remove-PiBoltFromPath $dir.FullName
+		Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+		if (Test-Path -LiteralPath $dir.FullName) { Write-Host "  ${dim}$($dir.FullName) is in use (is Pi-Bolt running?): close it, then remove the folder$reset" }
+	}
+	# What `pi-bolt compile` keeps or leaves here: the release's files it compiles with, compile.json, compile.log from a failed
+	# build, and the work folder of one that was ended.
+	$cache = Join-Path $install 'cache'
+	$ours = @(Get-ChildItem -LiteralPath $cache -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '-pi-bolt-(runtime|kit)-' -or $_.Name -in 'SHA256SUMS', 'SHA256SUMS.sig' })
+	$ours += @(Get-ChildItem -LiteralPath $install -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\.compile-.{6}$' })
+	foreach ($item in $ours) { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+	if ((Test-Path -LiteralPath $cache) -and -not (Get-ChildItem -LiteralPath $cache -Force)) { Remove-Item -LiteralPath $cache -Force }
+	# (Files of common names, by what Pi-Bolt writes into them.)
+	foreach ($file in @{ Name = 'compile.json'; Has = '"extensions"' }, @{ Name = 'compile.log'; Has = '^# pi-bolt compile' }, @{ Name = 'channel'; Has = '^(beta|stable)\s*$' }) {
+		$path = Join-Path $install $file.Name
+		if ((Test-Path -LiteralPath $path -PathType Leaf) -and "$(Get-Content -LiteralPath $path -Raw)" -match $file.Has) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+	}
+	# What automatic updates keep: when the last one ran, its output, its lock and the release a rollback skips.
+	foreach ($item in 'auto-update.json', 'auto-update.log', 'auto-update.lock', 'auto-update.skip') {
+		Remove-Item -LiteralPath (Join-Path $install $item) -Recurse -Force -ErrorAction SilentlyContinue
+	}
+	if ((Test-Path -LiteralPath $install) -and -not (Get-ChildItem -LiteralPath $install -Force)) { Remove-Item -LiteralPath $install -Force }
+}
+
 function Install-PiBolt {
 	Initialize-PiBoltStyle
 	$launcher = $env:PIBOLT_LAUNCHER -eq '1'
@@ -942,15 +970,7 @@ function Install-PiBolt {
 	if ($action -eq 'none') { return }
 	if ($action -eq 'uninstall') {
 		Remove-PiBoltService $install
-		foreach ($dir in Get-ChildItem -LiteralPath $install -Directory -Filter 'pi-bolt-win32-*' -ErrorAction SilentlyContinue) {
-			Remove-PiBoltFromPath $dir.FullName
-			Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
-			if (Test-Path -LiteralPath $dir.FullName) { Write-Host "  ${dim}$($dir.FullName) is in use (is Pi-Bolt running?): close it, then remove the folder$reset" }
-		}
-		foreach ($item in 'cache', 'compile.json', 'channel', 'auto-update.json', 'auto-update.log', 'auto-update.lock', 'auto-update.skip') {
-			Remove-Item -LiteralPath (Join-Path $install $item) -Recurse -Force -ErrorAction SilentlyContinue
-		}
-		if ((Test-Path -LiteralPath $install) -and -not (Get-ChildItem -LiteralPath $install -Force)) { Remove-Item -LiteralPath $install -Force }
+		Remove-PiBoltInstallation $install
 		Write-Host "`nPi-Bolt was uninstalled."
 		return
 	}
