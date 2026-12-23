@@ -341,7 +341,6 @@ for (const [backend, create] of Object.entries(BACKENDS)) {
 			});
 			await waitFor(() => recorded.calls.length === 1);
 			expect(recorded.calls[0]).toMatchObject({ name: "report_next" });
-			recorded.run.deliver(1, STARTED_AT, 1, { ok: true, value: 1 });
 			expect(await recorded.run.result).toMatchObject({ ok: true, value: 1 });
 		});
 

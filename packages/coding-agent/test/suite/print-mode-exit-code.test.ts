@@ -232,6 +232,7 @@ describe("print mode exit code", () => {
 		await other.session.prompt("hi");
 		const runtime = {
 			...runtimeFor(other),
+			session: other.session,
 			rebind: async () => {},
 			setRebindSession(rebind: () => Promise<void>) {
 				this.rebind = rebind;
