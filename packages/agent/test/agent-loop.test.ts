@@ -251,6 +251,39 @@ describe("agentLoop with AgentMessage", () => {
 		await stream.result();
 	});
 
+	it("declares the tools prepareRequest put in place of others", async () => {
+		const tool = (name: string): AgentTool => ({
+			name,
+			label: name,
+			description: name,
+			parameters: obj({}),
+			execute: async () => ({ content: [{ type: "text", text: name }], details: {} }),
+		});
+		const declared: string[][] = [];
+		const stream = agentLoop(
+			[createUserMessage("go")],
+			{ messages: [], tools: [tool("old")] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				prepareRequest: async ({ context }) => ({ context: { ...context, tools: [tool("fresh")] } }),
+			},
+			undefined,
+			(_model, llmContext) => {
+				declared.push(getCurrentTools(llmContext.messages).map((entry) => entry.name));
+				const reply = createAssistantMessageEventStream();
+				reply.push({
+					type: "done",
+					reason: "stop",
+					message: createAssistantMessage([{ type: "text", text: "ok" }]),
+				});
+				return reply;
+			},
+		);
+		await stream.result();
+		expect(declared).toEqual([["fresh"]]);
+	});
+
 	it("declares the tool that runs when two have the same name", async () => {
 		const ran: string[] = [];
 		const repeat = (description: string): AgentTool => ({

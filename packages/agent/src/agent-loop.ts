@@ -264,7 +264,17 @@ async function runLoop(
 				signal,
 			);
 			if (requestUpdate) {
+				const { tools } = currentContext;
 				currentContext = requestUpdate.context ?? currentContext;
+				if (!sameTools(tools, currentContext.tools)) {
+					// The hook changed what can run: tell the model, as for a change between turns.
+					for (const message of declareToolChanges(currentContext, [])) {
+						await emit({ type: "message_start", message });
+						await emit({ type: "message_end", message });
+						currentContext.messages.push(message);
+						newMessages.push(message);
+					}
+				}
 				config = {
 					...config,
 					model: requestUpdate.model ?? config.model,
@@ -426,6 +436,10 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 	const insertIndex = pendingMessages.findIndex((message) => message.role !== "system");
 	const index = insertIndex === -1 ? pendingMessages.length : insertIndex;
 	return [...pendingMessages.slice(0, index), update, ...pendingMessages.slice(index)];
+}
+
+function sameTools(a: readonly Tool[] = [], b: readonly Tool[] = []): boolean {
+	return a === b || (a.length === b.length && a.every((tool, index) => tool === b[index]));
 }
 
 const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
