@@ -7,6 +7,10 @@ const MINIMUM_INTERVAL_MS = 1000;
 const DEFAULT_POLL_INTERVAL_SECONDS = 5;
 // RFC 8628 section 3.5: `slow_down` means the polling interval must increase by 5 seconds.
 const SLOW_DOWN_INTERVAL_INCREMENT_MS = 5000;
+// A clock that runs fast (WSL, VMs) ends every wait early for the server, whatever interval it asks for. From the
+// second slow_down on, each one adds twice the margin of the last to the waits.
+const FIRST_SLOW_DOWN_MARGIN_MS = 250;
+const MAX_SLOW_DOWN_MARGIN_MS = 5000;
 
 type OAuthDeviceCodeIncompletePollResult =
 	| { status: "pending" }
@@ -54,6 +58,7 @@ export async function pollOAuthDeviceCodeFlow<T>(options: OAuthDeviceCodePollOpt
 	);
 
 	let slowDownResponses = 0;
+	let marginMs = 0;
 	if (options.waitBeforeFirstPoll) {
 		const remainingMs = deadline - Date.now();
 		if (remainingMs > 0) {
@@ -84,6 +89,9 @@ export async function pollOAuthDeviceCodeFlow<T>(options: OAuthDeviceCodePollOpt
 				result.intervalSeconds > 0
 					? Math.max(MINIMUM_INTERVAL_MS, Math.floor(result.intervalSeconds * 1000))
 					: Math.max(MINIMUM_INTERVAL_MS, intervalMs + SLOW_DOWN_INTERVAL_INCREMENT_MS);
+			if (slowDownResponses > 1) {
+				marginMs = Math.min(MAX_SLOW_DOWN_MARGIN_MS, Math.max(FIRST_SLOW_DOWN_MARGIN_MS, marginMs * 2));
+			}
 		}
 
 		const remainingMs = deadline - Date.now();
@@ -91,7 +99,7 @@ export async function pollOAuthDeviceCodeFlow<T>(options: OAuthDeviceCodePollOpt
 			break;
 		}
 
-		await abortableSleep(Math.min(intervalMs, remainingMs), options.signal, CANCEL_MESSAGE);
+		await abortableSleep(Math.min(intervalMs + marginMs, remainingMs), options.signal, CANCEL_MESSAGE);
 	}
 
 	throw new Error(slowDownResponses > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE);

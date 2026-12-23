@@ -128,6 +128,36 @@ describe("OAuth device-code polling", () => {
 		expect(pollTimes).toEqual([startTime, startTime + 30000]);
 	});
 
+	// earendil-works/pi#10694: in WSL and VMs the clock can run fast, so each wait ends a little early for the server,
+	// which answers every poll with slow_down and a longer interval.
+	it("signs in with a clock that runs 3% fast", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-03-09T00:00:00Z"));
+		const startTime = Date.now();
+
+		let required = 5000;
+		let lastPoll = 0;
+		const poll = vi.fn(async () => {
+			const serverTime = (Date.now() - startTime) * 0.97;
+			const early = serverTime - lastPoll < required;
+			lastPoll = serverTime;
+			if (!early) return { status: "complete" as const, value: "token" };
+			required += 5000;
+			return { status: "slow_down" as const, intervalSeconds: required / 1000 };
+		});
+		const result = pollOAuthDeviceCodeFlow({
+			intervalSeconds: 5,
+			expiresInSeconds: 900,
+			waitBeforeFirstPoll: true,
+			poll,
+			signal: neverAbortedSignal,
+		}).catch((error: Error) => error.message);
+
+		await vi.advanceTimersByTimeAsync(900_000);
+		await expect(result).resolves.toBe("token");
+		expect(poll.mock.calls.length).toBeLessThan(8);
+	});
+
 	it("cancels an in-flight wait", async () => {
 		vi.useFakeTimers();
 		const controller = new AbortController();
