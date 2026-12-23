@@ -437,6 +437,10 @@ if [ "$PIBOLT_OS" = darwin ]; then
 	python3 "$PIBOLT_ROOT/scripts/lib/darwin_libsystem.py" "$OUT" ||
 		die "no libsystem/ beside executable (above: why). It is checked in a temporary folder (TMPDIR)."
 fi
+# Linux ARM64: room in the loader's path for Termux's longer one, which install.sh writes over it (scripts/lib/elf_interp_room.py).
+if [ "$PIBOLT_PLATFORM" = linux-arm64 ]; then
+	python3 "$PIBOLT_ROOT/scripts/lib/elf_interp_room.py" "$OUT/pi" || die "no room for another loader's path in $OUT/pi (above: why)"
+fi
 stage_assets "$OUT"
 printf 'Pi-Bolt %s (Pi %s), %s-%s, JIT %s, built %s\n' "$PIBOLT_VERSION" "$VERSION" "$PIBOLT_OS" "$CPU_VARIANT" "$JIT" "$(date -u +%Y-%m-%d)" >"$OUT/pi-bolt.txt"
 
