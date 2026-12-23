@@ -190,9 +190,16 @@ main() {
 	beta) printf 'beta\n' >"$INSTALL/channel" ;;
 	stable) rm -f "$INSTALL/channel" ;;
 	esac
+	# (A file or folder there that is no link is not from this installer, which only makes links: it stays.)
+	command_kept=""
 	if [ "${PIBOLT_NO_PATH:-0}" != 1 ]; then
 		mkdir -p "$BIN_DIR"
-		ln -sfn "$build_command" "$BIN_DIR/pi-bolt"
+		if [ -e "$BIN_DIR/pi-bolt" ] && [ ! -L "$BIN_DIR/pi-bolt" ]; then
+			command_kept=1
+			installed_command="$build_command"
+		else
+			ln -sfn "$build_command" "$BIN_DIR/pi-bolt"
+		fi
 	fi
 	if [ "$installed_command" = "$INSTALL/pi-bolt-jit" ] && [ "$(readlink "$installed_command" 2>/dev/null || true)" != "$build_entry" ]; then
 		if [ -e "$installed_command" ] || [ -L "$installed_command" ]; then
@@ -221,10 +228,13 @@ main() {
 	*) about="Pi $about" ;;
 	esac
 	printf '\nPi-Bolt %s was %s successfully %s(%s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$about" "$reset"
+	if [ -n "$command_kept" ]; then
+		printf '%s already exists and is not a link to Pi-Bolt: it was left as it is. For a pi-bolt command, move it away and run this again, or set PIBOLT_BIN_DIR to another folder.\n' "$BIN_DIR/pi-bolt" >&2
+	fi
 	compiled_extensions_note "$COMPILED_BEFORE"
 	offer_extensions
 	offer_paseo
-	if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then
+	if [ "${PIBOLT_NO_PATH:-0}" = 1 ] || [ -n "$command_kept" ]; then
 		printf '\nRun it with: %s%s%s\n' "$bold" "$(tilde "$installed_command")" "$reset"
 	elif [ "$(command -v pi-bolt 2>/dev/null || true)" = "$BIN_DIR/pi-bolt" ]; then
 		printf '\nRun it with: %spi-bolt%s\n' "$bold" "$reset"

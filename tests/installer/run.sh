@@ -24,7 +24,8 @@
 #   - uninstall uninstalls the remote control service of this installation, and leaves another Pi-Bolt's;
 #   - the npm package's first run keeps a build another first run, started at the same time, installed before it;
 #   - OpenSSL 3 installed as openssl3, beside an older openssl (AlmaLinux 8), checks the signature;
-#   - the Paseo step (tests/installer/paseo.py) with each of sh, dash and BusyBox's sh that is installed.
+#   - what the installer may replace and remove (tests/installer/ownership.py) and the Paseo step (tests/installer/paseo.py),
+#     with each of sh, dash and BusyBox's sh that is installed.
 # Needs curl, python3 and gh (or a GitHub token for gh), and OpenSSL 3 for the verified case.
 #
 # Usage: tests/installer/run.sh
@@ -420,5 +421,8 @@ for shell in sh dash "busybox sh"; do
 	if out=$(PIBOLT_TEST_SHELL="$shell" PIBOLT_TEST_BINARY="$runtime" python3 tests/installer/paseo.py 2>&1); then
 		pass "the Paseo step ($shell)"; else
 		fail "the Paseo step ($shell)"; printf '%s\n' "$out" | tail -n 40; fi
+	if out=$(PIBOLT_TEST_SHELL="$shell" python3 tests/installer/ownership.py 2>&1); then
+		pass "only what is Pi-Bolt's is replaced and removed ($shell)"; else
+		fail "only what is Pi-Bolt's is replaced and removed ($shell)"; printf '%s\n' "$out" | tail -n 40; fi
 done
 exit $status
