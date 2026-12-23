@@ -1587,6 +1587,9 @@ function streamSimpleWith(
 	);
 
 	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
+	// The API takes a budget of at least 1024 tokens that is smaller than max_tokens. Without room for that and an
+	// answer, near the end of the context window, this reply does without thinking.
+	if (maxTokens < 2048) return stream(model, context, { ...base, maxTokens, thinkingEnabled: false });
 
 	return stream(model, context, {
 		...base,
