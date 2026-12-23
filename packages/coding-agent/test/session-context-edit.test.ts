@@ -312,6 +312,37 @@ describe("session context edits", () => {
 		expect(boundaryBased).toBe(branchBased);
 	});
 
+	it("keeps trusting the last response's usage when a message after it is edited", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage({ role: "user", content: "long input ".repeat(4_000), timestamp: Date.now() });
+		const response = assistant("answer");
+		response.usage = { ...response.usage, input: 1_000, output: 50, totalTokens: 1_050 };
+		session.appendMessage(response);
+		const estimates = () => {
+			const projection = session.buildSessionProjection();
+			return [
+				estimateProjectedContextTokens(projection, session.getBranch()).tokens,
+				estimateSessionContextUsage(projection.messages, session.getProjectionUsageBoundaries()).tokens,
+			];
+		};
+		const draft = session.appendMessage({ role: "user", content: "draft ".repeat(100), timestamp: Date.now() });
+		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		session.appendContextEdit(draft, { content: "next" });
+		expect(estimates()).toEqual([1_052, 1_052]);
+		session.appendContextEdit(draft, null);
+		expect(estimates()).toEqual([1_051, 1_051]);
+
+		// Once a response covers it, an edit counts.
+		const later = assistant("later");
+		later.usage = { ...later.usage, input: 1_100, output: 50, totalTokens: 1_150 };
+		session.appendMessage(later);
+		expect(estimates()).toEqual([1_150, 1_150]);
+		session.appendContextEdit(draft, { content: "back" });
+		const [branchBased, boundaryBased] = estimates();
+		expect(branchBased).toBeGreaterThan(5_000);
+		expect(boundaryBased).toBe(branchBased);
+	});
+
 	it("uses assistant usage captured after the latest context edit", () => {
 		const session = SessionManager.inMemory();
 		const userId = session.appendMessage({ role: "user", content: "original", timestamp: Date.now() });

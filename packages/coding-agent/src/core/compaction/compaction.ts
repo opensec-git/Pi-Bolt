@@ -254,12 +254,12 @@ function estimateFromAssistantUsage(
 }
 
 /**
- * Whether the context edit `editId` left no message from its target on: it omitted the end of the context, such as a
- * failed attempt before its retry, so the usage of an earlier response still holds.
+ * Whether no response follows the target of the context edit `editId` up to the edit, nor is the target: it was a failed
+ * attempt omitted before its retry, or a message not sent yet, so the usage of an earlier response still holds.
  */
-function omitsContextEnd(projection: SessionProjection, editId: string, targetId: string): boolean {
+function editsAfterLastResponse(projection: SessionProjection, editId: string, targetId: string): boolean {
 	let i = projection.entries.findIndex((entry) => entry.sourceEntry.id === editId);
-	for (; i >= 0 && projection.entries[i].messages.length === 0; i--) {
+	for (; i >= 0 && projection.entries[i].messages[0]?.role !== "assistant"; i--) {
 		if (projection.entries[i].sourceEntry.id === targetId) return true;
 	}
 	return false;
@@ -289,7 +289,7 @@ export function estimateProjectedContextTokens(
 			const entry = branchEntries[i];
 			if (
 				entry.type === "compaction" ||
-				(entry.type === "context_edit" && !omitsContextEnd(projection, entry.id, entry.targetId))
+				(entry.type === "context_edit" && !editsAfterLastResponse(projection, entry.id, entry.targetId))
 			) {
 				latestInvalidatingEntryIndex = i;
 				break;

@@ -710,6 +710,7 @@ function projectSessionPathWithBoundaries(
 	let afterCompaction: number | null = null;
 	let foundAfterCompaction = false;
 	let afterEdit = 0;
+	let lastResponse = -1;
 	let hasContextEdits = false;
 	let editedOffsets: Map<string, number> | undefined;
 	for (let i = 0; i < len; i++) {
@@ -735,11 +736,13 @@ function projectSessionPathWithBoundaries(
 		} else if (entryMessages.length > 1) {
 			for (let j = 0; j < entryMessages.length; j++) messages.push(entryMessages[j]!);
 		}
+		if (edits && entryMessages[0]?.role === "assistant") lastResponse = messages.length - 1;
 		if (sourceEntry.type === "context_edit") {
 			hasContextEdits = true;
-			// An edit that omits the end of the context, such as a failed attempt before its retry, changes nothing that
-			// the usage of an earlier response covers (#10287).
-			if (editedOffsets?.get(sourceEntry.targetId) !== messages.length) afterEdit = messages.length;
+			// An edit of a message that no response follows, such as a failed attempt omitted before its retry or a
+			// message not sent yet, changes nothing that the usage of an earlier response covers (#10287).
+			const editedOffset = editedOffsets?.get(sourceEntry.targetId);
+			if (editedOffset === undefined || lastResponse >= editedOffset) afterEdit = messages.length;
 		}
 	}
 	if (checkpoint && !foundAfterCompaction) afterCompaction = messages.length;
