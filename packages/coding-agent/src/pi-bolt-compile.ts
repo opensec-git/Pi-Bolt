@@ -20,6 +20,7 @@ import {
 	chmodSync,
 	cpSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -286,7 +287,8 @@ Options:
   --status           Show what is compiled in
   --kit FILE         Build with this compile kit instead of the release's (an archive or an unpacked folder)
   --runtime FILE     Build with this runtime instead of the release's (an archive, a folder, or the bun executable)
-  --out DIR          Build into DIR and install nothing (its work folder, and DIR.compile.log when it fails, go beside DIR)
+  --out DIR          Build into DIR, a new or empty folder or an earlier build's, and install nothing (its work folder, and
+                     DIR.compile.log when it fails, go beside DIR)
 
 --only, --exclude and --include take an extension by the name --list gives it, a package also by its name or source
 (@acme/pi-tools, npm:pi-lens) or its folder, and any extension by its file or folder.
@@ -1792,6 +1794,47 @@ function install(stage: string, current: string): void {
 	renameSync(stage, current);
 }
 
+/** Refuses an --out that holds anything but an earlier build, which the new one replaces. */
+export function checkOutFolder(out: string): void {
+	const stats = statSync(out, { throwIfNoEntry: false });
+	if (!stats) return;
+	if (!stats.isDirectory()) throw new CompileError(`--out ${out} is a file: name a folder for the build`);
+	const names = readdirSync(out);
+	if (names.length === 0) return;
+	const about = join(out, "pi-bolt.txt");
+	const isBuild =
+		(names.includes("pi") || names.includes("pi.exe")) &&
+		existsSync(about) &&
+		/^Pi-Bolt \d/.test(readFileSync(about, "utf8"));
+	if (!isBuild) {
+		throw new CompileError(
+			`--out ${out} is not empty and holds no earlier build of Pi-Bolt: name a new or empty folder`,
+		);
+	}
+}
+
+/** Puts the finished build `stage` at `out`. An earlier build there goes only once the new one is in its place. */
+export function publishTo(stage: string, out: string): void {
+	checkOutFolder(out);
+	if (!lstatSync(out, { throwIfNoEntry: false })) {
+		renameSync(stage, out);
+		return;
+	}
+	const previous = `${out}.previous-${process.pid}`;
+	renameSync(out, previous);
+	try {
+		renameSync(stage, out);
+	} catch (error) {
+		renameSync(previous, out);
+		throw error;
+	}
+	try {
+		rmSync(previous, { recursive: true, force: true });
+	} catch {
+		process.stderr.write(chalk.yellow(`could not remove the build before: ${previous}\n`));
+	}
+}
+
 /** Whether the build in `buildDir` has extensions compiled in: its pi-bolt.txt names them (buildExecutable). */
 export function buildHasCompiledExtensions(buildDir: string): boolean {
 	try {
@@ -2045,6 +2088,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 	const { agentDir, packages, plan: planned, selection } = await planCompile(options, record);
 	if (options.list) return;
 	const where = options.out ? undefined : installation();
+	if (options.out) checkOutFolder(options.out);
 	const platform = platformName();
 	const workParent = where?.installDir ?? dirname(resolve(options.out!));
 	const log = compileLogPath(workParent, options.out);
@@ -2231,8 +2275,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		removeOldLog(log, where !== undefined);
 		const took = `${Math.round((Date.now() - started) / 1000)} s`;
 		if (options.out) {
-			rmSync(options.out, { recursive: true, force: true });
-			renameSync(stage, options.out);
+			publishTo(stage, options.out);
 			console.log(
 				chalk.green(
 					`Built Pi-Bolt ${build.version} with ${names.join(", ")} compiled in${leftNote}, in ${took}: ${options.out}`,

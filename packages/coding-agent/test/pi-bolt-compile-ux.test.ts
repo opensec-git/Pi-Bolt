@@ -20,10 +20,12 @@ import { extensionFingerprint } from "../src/core/extensions/compiled.ts";
 import { forBuildWithoutJit, planPlugins, writePluginFolder } from "../src/gen-plugin-manifest.mjs";
 import {
 	bundledFiles,
+	checkOutFolder,
 	compileLogPath,
 	download,
 	extensionFiles,
 	projectExtensionLines,
+	publishTo,
 	releaseArchives,
 	removeOldLog,
 	removeStaleWorkFolders,
@@ -248,6 +250,47 @@ describe("pi-bolt compile cleans up after itself (#11)", () => {
 		});
 		expect(result.status, result.stderr).toBe(0);
 		expect(existsSync(install)).toBe(false);
+	});
+});
+
+describe("pi-bolt compile --out replaces only an earlier build", () => {
+	const build = (folder: string, version: string) => {
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "pi"), version);
+		writeFileSync(join(folder, "pi-bolt.txt"), `Pi-Bolt ${version} (Pi 1.0.0), linux-x64, JIT off, built 2026-01-01\n`);
+		return folder;
+	};
+
+	test("a new folder, an empty one and an earlier build take the build", () => {
+		const out = join(dir, "out");
+		publishTo(build(join(dir, "first"), "1.0.0"), out);
+		expect(readFileSync(join(out, "pi"), "utf8")).toBe("1.0.0");
+		publishTo(build(join(dir, "second"), "1.0.1"), out);
+		expect(readFileSync(join(out, "pi"), "utf8")).toBe("1.0.1");
+		mkdirSync(join(dir, "empty"));
+		publishTo(build(join(dir, "third"), "1.0.2"), join(dir, "empty"));
+		expect(readdirSync(dir).sort()).toEqual(["empty", "out"]);
+	});
+
+	test("a folder with anything else, and a file, are refused and left as they are", () => {
+		const out = join(dir, "project");
+		mkdirSync(out);
+		writeFileSync(join(out, "notes.txt"), "mine");
+		const stage = build(join(dir, "stage"), "1.0.0");
+		expect(() => publishTo(stage, out)).toThrow("is not empty and holds no earlier build");
+		expect(() => checkOutFolder(join(out, "notes.txt"))).toThrow("is a file");
+		// (A file of that name alone is no build.)
+		writeFileSync(join(out, "pi-bolt.txt"), "what I think of Pi-Bolt");
+		writeFileSync(join(out, "pi"), "3.14");
+		expect(() => checkOutFolder(out)).toThrow("is not empty and holds no earlier build");
+		expect(readFileSync(join(out, "notes.txt"), "utf8")).toBe("mine");
+	});
+
+	test("the earlier build stays when the new one cannot be put there", () => {
+		const out = build(join(dir, "out"), "1.0.0");
+		expect(() => publishTo(join(dir, "no-stage"), out)).toThrow();
+		expect(readFileSync(join(out, "pi"), "utf8")).toBe("1.0.0");
+		expect(readdirSync(dir)).toEqual(["out"]);
 	});
 });
 
