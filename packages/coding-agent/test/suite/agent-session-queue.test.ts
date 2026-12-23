@@ -229,6 +229,33 @@ describe("AgentSession queue characterization", () => {
 		expect(getAssistantTexts(harness)).toEqual(["", "handled steer 1", "handled steer 2"]);
 	});
 
+	it.each(["steer", "followUp"] as const)(
+		"does not deliver a %s message a queue_update listener took back",
+		async (kind) => {
+			const waiting = await createWaitingHarness();
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+				fauxAssistantMessage("not asked for"),
+			]);
+
+			await waitForToolStart;
+			const unsubscribe = harness.session.subscribe((event) => {
+				if (event.type !== "queue_update" || event.steering.length + event.followUp.length === 0) return;
+				unsubscribe();
+				harness.session.clearQueue();
+			});
+			await harness.session[kind]("taken back");
+			expect(harness.session.agent.hasQueuedMessages()).toBe(false);
+			releaseToolExecution();
+			await promptPromise;
+
+			expect(getUserTexts(harness)).toEqual(["start"]);
+		},
+	);
+
 	it("delivers multiple follow-up messages in order in one-at-a-time mode", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
