@@ -128,13 +128,13 @@ describe("StdinBuffer", () => {
 		});
 
 		it("should flush incomplete sequence after timeout", async () => {
-			processInput("\x1b[<35");
+			processInput("\x1b[1;");
 			assert.deepStrictEqual(emittedSequences, []);
 
 			// Wait for timeout
 			await wait(15);
 
-			assert.deepStrictEqual(emittedSequences, ["\x1b[<35"]);
+			assert.deepStrictEqual(emittedSequences, ["\x1b[1;"]);
 		});
 
 		it("should flush a lone ESC as Escape when CR arrives after the timeout", async () => {
@@ -301,6 +301,40 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, []);
 			processInput("rgb:ffff/ffff/ffff\x1b\\");
 			assert.deepStrictEqual(emittedSequences, [replies[1].reply]);
+		});
+
+		// earendil-works/pi#11172, earendil-works/pi#10657
+		it("keeps a mouse report or a CSI reply whose rest comes late in one piece", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const report of ["\x1b[<35;48;27M", "\x1b[?61;6;7;22;23;24;28;32;42c", "\x1b[?2026;2$y"]) {
+				for (let split = 4; split < report.length; split++) {
+					emittedSequences = [];
+					processInput(report.slice(0, split));
+					t.mock.timers.tick(900);
+					assert.deepStrictEqual(emittedSequences, [], `${JSON.stringify(report)} at ${split}`);
+					processInput(`${report.slice(split)}x`);
+					assert.deepStrictEqual(emittedSequences, [report, "x"], `${JSON.stringify(report)} at ${split}`);
+				}
+			}
+		});
+
+		it("drops the start of a report whose rest never comes, and reads what comes instead", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const start of ["\x1b[<35;4", "\x1b[?61;6;"]) {
+				emittedSequences = [];
+				processInput(start);
+				t.mock.timers.tick(1000);
+				processInput("ab");
+				processInput(start);
+				processInput("\x1b[A");
+				processInput(start);
+				processInput("\x03");
+				assert.deepStrictEqual(emittedSequences, ["a", "b", "\x1b[A", "\x03"], JSON.stringify(start));
+			}
+			emittedSequences = [];
+			processInput("\x1b[<35;4");
+			processInput("hi");
+			assert.deepStrictEqual(emittedSequences, ["h", "i"]);
 		});
 
 		it("recovers from an unterminated reply when a new escape sequence arrives", (t) => {
@@ -569,13 +603,13 @@ describe("StdinBuffer", () => {
 		});
 
 		it("should emit flushed data via timeout", async () => {
-			processInput("\x1b[<35");
+			processInput("\x1b[1;");
 			assert.deepStrictEqual(emittedSequences, []);
 
 			// Wait for timeout to flush
 			await wait(15);
 
-			assert.deepStrictEqual(emittedSequences, ["\x1b[<35"]);
+			assert.deepStrictEqual(emittedSequences, ["\x1b[1;"]);
 		});
 	});
 

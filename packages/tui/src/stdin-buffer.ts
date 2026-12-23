@@ -37,6 +37,14 @@ const MAX_KEY_SEQUENCE_LENGTH = 32;
 // Until their header is complete, the input may be batched legacy Alt keystrokes.
 const TERMINAL_REPLY_HEADER_PATTERN = /^\x1b(?:\](?:1[01];|4;\d{1,3};|7501;\?)|P>\||_G(?:[a-z]=\d+,)*[a-z]=\d+;)/;
 
+// The start of an SGR mouse report or of a private CSI reply (device attributes, modes, keyboard flags), which no key
+// press begins with. A slow connection or a busy process can bring its rest much later than DEFAULT_SEQUENCE_TIMEOUT_MS;
+// read on its own, the rest would be typed into the prompt.
+const REPORT_START_PATTERN = /^\x1b\[[<?]\d[\d;$]*$/;
+// A report comes in one write: one whose rest has not come for this long is dropped.
+const REPORT_TIMEOUT_MS = 1000;
+const BROKEN_SGR_MOUSE = /\x1b\[<\d[\d;]*(?=[^\d;Mm])/y;
+
 function isControlString(data: string): boolean {
 	return data.startsWith(`${ESC}]`) || data.startsWith(`${ESC}P`) || data.startsWith(`${ESC}_`);
 }
@@ -78,13 +86,24 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 				end = pos + 6; // X10 mouse embeds three raw bytes, even when they look like a key.
 			} else if (buffer[end] === "<") {
 				SGR_MOUSE.lastIndex = pos;
-				if (!SGR_MOUSE.test(buffer)) break;
+				if (!SGR_MOUSE.test(buffer)) {
+					// Something else came instead of the report's rest: that is read, and the start is dropped.
+					BROKEN_SGR_MOUSE.lastIndex = pos;
+					if (!BROKEN_SGR_MOUSE.test(buffer)) break;
+					pos = BROKEN_SGR_MOUSE.lastIndex;
+					continue;
+				}
 				end = SGR_MOUSE.lastIndex;
 			} else {
 				while (end < buffer.length) {
 					const code = buffer.charCodeAt(end);
 					if (code >= 0x40 && code <= 0x7e) break;
+					if (code < 0x20 && buffer[pos + 2] === "?") break;
 					end++;
+				}
+				if (buffer.charCodeAt(end) < 0x20) {
+					pos = end; // A reply cut short by a key.
+					continue;
 				}
 				end++;
 			}
@@ -284,6 +303,13 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 					this.timeout = null;
 					this.buffer = "";
 				}, REPLY_TERMINATOR_TIMEOUT_MS);
+				return;
+			}
+			if (REPORT_START_PATTERN.test(this.buffer)) {
+				this.timeout = setTimeout(() => {
+					this.timeout = null;
+					this.buffer = "";
+				}, REPORT_TIMEOUT_MS);
 				return;
 			}
 			const timeoutMs = this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs;
