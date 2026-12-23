@@ -25,6 +25,7 @@ import {
 	highlightCode,
 	type Theme,
 } from "../../../modes/interactive/theme/theme.ts";
+import { areAllHighlightLanguagesLoaded } from "../../../utils/syntax-highlight.ts";
 import { detachString } from "../../../utils/text.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
@@ -62,6 +63,8 @@ type WriteHighlightCache = {
 	prefixRev?: number;
 	/** The theme whose colors the first highlightedLines have. */
 	prefixTheme?: Theme;
+	/** Whether all grammars were loaded when the first highlightedLines were made. */
+	prefixAllLanguages?: boolean;
 };
 class WriteCallRenderComponent extends Text {
 	// Line by line highlighting of a call whose content is still streaming, or the first lines of a complete call shown
@@ -174,6 +177,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: Co
 	}
 	cache.prefixRev = ++lastPrefixRev;
 	cache.prefixTheme = getThemeInstance();
+	cache.prefixAllLanguages = areAllHighlightLanguagesLoaded();
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -440,7 +444,7 @@ function updateWriteHighlightCacheIncremental(
 }
 const emptyLineHighlightCache = new Map<string, boolean>();
 function isEmptyLineHighlightedEmpty(lang: string, theme: Theme): boolean {
-	const key = `${lang}\0${theme.fg("toolOutput", "")}`;
+	const key = `${lang}\0${areAllHighlightLanguagesLoaded()}\0${theme.fg("toolOutput", "")}`;
 	let cached = emptyLineHighlightCache.get(key);
 	if (cached === undefined) {
 		cached = highlightSingleLine("", lang) === "";
@@ -539,6 +543,10 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
 		if (fileContent !== null) {
+			// (Lines made before all grammars were there, and their count, may be others now.)
+			if (component.cache?.prefixAllLanguages === false && areAllHighlightLanguagesLoaded()) {
+				component.cache = undefined;
+			}
 			// Expanded, the whole file is highlighted once it is complete. Collapsed, the first lines are, as they were
 			// while it streamed in.
 			if (!context.argsComplete) {
