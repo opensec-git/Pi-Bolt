@@ -1238,7 +1238,12 @@ describe("request cache: what a checkpoint depends on besides its messages", () 
 	async function check(
 		adapter: Adapter,
 		m: Model<Api>,
-		steps: { messages: Message[]; head: Message; cacheRetention?: SendOptions["cacheRetention"] }[],
+		steps: {
+			messages: Message[];
+			head: Message;
+			cacheRetention?: SendOptions["cacheRetention"];
+			model?: Model<Api>;
+		}[],
 	): Promise<void> {
 		const before = requestCacheStats().resumed;
 		const sessionId = `depends-${n++}`;
@@ -1250,7 +1255,7 @@ describe("request cache: what a checkpoint depends on besides its messages", () 
 				cacheRetention: step.cacheRetention ?? "short",
 				reasoning: undefined,
 			};
-			const { expected, actual } = await sendBoth(adapter, m, context, options, undefined);
+			const { expected, actual } = await sendBoth(adapter, step.model ?? m, context, options, undefined);
 			expect(expected.length, `request ${request}`).toBe(1);
 			expect(actual, `request ${request}`).toEqual(expected);
 		}
@@ -1314,6 +1319,37 @@ describe("request cache: what a checkpoint depends on besides its messages", () 
 				[system({ toolsRemoved: [{ name: "read" }] }), system({ toolsAdded: [tool("added_tool")] })],
 			),
 		);
+	});
+
+	it("how the endpoint takes tool definitions changes the tools added before the boundary (anthropic-messages)", async () => {
+		const adapter = ADAPTERS[1];
+		const compat = {
+			supportsMidConvoSystemMessages: true,
+			supportsMidConvoToolChanges: true,
+			supportsStrictTools: true,
+		};
+		const m = model("anthropic-messages", "claude-a", "anthropic", { compat }) as Model<Api>;
+		const changed = (flags: Record<string, boolean>): Model<Api> =>
+			model("anthropic-messages", "claude-a", "anthropic", { compat: { ...compat, ...flags } }) as Model<Api>;
+		const strictTool: Tool = {
+			...tool("strict_tool"),
+			constrainedSampling: { type: "json_schema", strict: "require" },
+		};
+		const head = system({ content: "You are a test.", toolsAdded: TOOLS });
+		const steps = grow(m, head, (messages) => ({ messages, head }), [
+			system({ toolsAdded: [tool("added_tool"), strictTool] }),
+		]);
+		await check(adapter, m, [
+			...steps,
+			{ ...steps[4], model: changed({ supportsEagerToolInputStreaming: false }) },
+			steps[4],
+		]);
+		// Without strict tools a tool that needs them cannot be sent.
+		const context = { messages: [steps[4].head, ...steps[4].messages] } as TranscriptContext;
+		const options = { sessionId: `strict-${n++}`, onPayload: undefined, cacheRetention: "short" as const };
+		expect((await sendBoth(adapter, m, context, options, undefined)).actual).toHaveLength(1);
+		const refused = await sendBoth(adapter, changed({ supportsStrictTools: false }), context, options, undefined);
+		expect(refused).toEqual({ expected: [], actual: [] });
 	});
 
 	it("a leading system message without tools changes how tool changes before the boundary convert (anthropic-messages)", async () => {

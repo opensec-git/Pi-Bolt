@@ -1116,6 +1116,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				claudeCodeToolNames,
 				compat.allowEmptySignature,
 				model.compat?.supportsMidConvoEffort === true,
+				compat.supportsEagerToolInputStreaming,
+				compat.supportsStrictTools,
 			]);
 			const built = buildParams(
 				model,
