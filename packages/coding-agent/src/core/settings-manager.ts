@@ -991,15 +991,20 @@ export class SettingsManager {
 			const mergedSettings: Settings = { ...currentFileSettings };
 			for (const field of modifiedFields) {
 				const value = snapshotSettings[field];
-				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
+				// (Undefined: the last of its keys was removed here, and the file may have others.)
+				if (
+					modifiedNestedFields.has(field) &&
+					(value === undefined || (typeof value === "object" && value !== null))
+				) {
 					const nestedModified = modifiedNestedFields.get(field)!;
 					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					const inMemoryNested = value as Record<string, unknown>;
+					const inMemoryNested = (value ?? {}) as Record<string, unknown>;
 					const mergedNested = { ...baseNested };
 					for (const nestedKey of nestedModified) {
 						mergedNested[nestedKey] = inMemoryNested[nestedKey];
 					}
-					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
+					const empty = value === undefined && Object.values(mergedNested).every((entry) => entry === undefined);
+					(mergedSettings as Record<string, unknown>)[field] = empty ? undefined : mergedNested;
 				} else {
 					(mergedSettings as Record<string, unknown>)[field] = value;
 				}
@@ -1186,7 +1191,7 @@ export class SettingsManager {
 			this.globalSettings.modelThinkingLevels = {};
 		}
 		this.globalSettings.modelThinkingLevels[`${provider}/${modelId}`] = level;
-		this.markModified("modelThinkingLevels");
+		this.markModified("modelThinkingLevels", `${provider}/${modelId}`);
 		this.save();
 	}
 
@@ -1196,7 +1201,7 @@ export class SettingsManager {
 		if (Object.keys(this.globalSettings.modelThinkingLevels).length === 0) {
 			delete this.globalSettings.modelThinkingLevels;
 		}
-		this.markModified("modelThinkingLevels");
+		this.markModified("modelThinkingLevels", `${provider}/${modelId}`);
 		this.save();
 	}
 

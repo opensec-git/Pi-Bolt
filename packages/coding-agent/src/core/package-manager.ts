@@ -1025,10 +1025,19 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	addSourceToSettings(source: string, options?: PackageMutationOptions): boolean {
+		const settings = options?.local
+			? this.settingsManager.getProjectSettings()
+			: this.settingsManager.getGlobalSettings();
+		return this.addSourceToPackageSettings(source, settings, options);
+	}
+
+	private addSourceToPackageSettings(
+		source: string,
+		currentSettings: Pick<Settings, "packages" | "piBolt">,
+		options?: PackageMutationOptions,
+	): boolean {
 		this.assertPackageMutationOptions(options);
 		const scope: SourceScope = options?.local ? "project" : "user";
-		const currentSettings =
-			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
 		const ownPackages = Array.isArray(currentSettings.piBolt?.packages) ? currentSettings.piBolt.packages : [];
 		const currentPackages = (options?.piBolt ? ownPackages : currentSettings.packages) ?? [];
 		let normalizedSource = this.normalizePackageSourceForSettings(source, scope);
@@ -1356,7 +1365,13 @@ export class DefaultPackageManager implements PackageManager {
 
 	async installAndPersist(source: string, options?: PackageMutationOptions): Promise<void> {
 		await this.install(source, options);
-		this.addSourceToSettings(source, options);
+		// Read again: an install takes a while, and another one may have added its package meanwhile. A file that cannot be
+		// read is reported as for every other setting.
+		const settings = await this.settingsManager
+			.getCurrentPackageSettings(options?.local ? "project" : "global")
+			.catch(() => undefined);
+		if (settings) this.addSourceToPackageSettings(source, settings, options);
+		else this.addSourceToSettings(source, options);
 	}
 
 	async remove(source: string, options?: PackageMutationOptions): Promise<void> {

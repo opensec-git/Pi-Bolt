@@ -37,6 +37,26 @@ describe("SettingsManager", () => {
 	});
 
 	describe("preserves externally added settings", () => {
+		it("keeps the thinking levels another process set for other models", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			const levels = () => JSON.parse(readFileSync(settingsPath, "utf-8")).modelThinkingLevels;
+			const [first, second] = [
+				SettingsManager.create(projectDir, agentDir),
+				SettingsManager.create(projectDir, agentDir),
+			];
+			first.setModelThinkingLevel("p", "a", "high");
+			await first.flush();
+			second.setModelThinkingLevel("p", "b", "low");
+			await second.flush();
+			expect(levels()).toEqual({ "p/a": "high", "p/b": "low" });
+			second.removeModelThinkingLevel("p", "b");
+			await second.flush();
+			expect(levels()).toEqual({ "p/a": "high" });
+			first.removeModelThinkingLevel("p", "a");
+			await first.flush();
+			expect(levels()).toBeUndefined();
+		});
+
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file
 			const settingsPath = join(agentDir, "settings.json");

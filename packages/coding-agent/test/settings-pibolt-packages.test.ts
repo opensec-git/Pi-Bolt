@@ -140,6 +140,18 @@ describe("Pi-Bolt additive package inheritance", () => {
 		expect(readSettings().piBolt?.packages).toEqual([own]);
 	});
 
+	test.each([true, false])("two installs at a time keep each other's package (Pi-Bolt: %s)", async (piBolt) => {
+		build.piBolt = piBolt;
+		const [one, two] = [localPackage("one"), localPackage("two")];
+		writeSettings({});
+		const [first, second] = [manager(), manager()];
+		await first.packages.installAndPersist(one);
+		await first.settings.flush();
+		await second.packages.installAndPersist(two);
+		await second.settings.flush();
+		expect(readSettings().packages).toEqual([relative(agentDir, one), relative(agentDir, two)]);
+	});
+
 	test("first explicit install writes only its addition, not a snapshot of shared packages", async () => {
 		const shared = localPackage("shared");
 		const own = localPackage("own");
