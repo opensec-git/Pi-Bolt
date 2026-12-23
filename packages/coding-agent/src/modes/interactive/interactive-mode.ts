@@ -5681,7 +5681,8 @@ export class InteractiveMode {
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
+		// The run goes on, and still delivers what extensions queued.
+		const restored = this.restoreQueuedMessagesToEditor({ keepCustomMessages: true });
 		if (restored === 0) {
 			this.showStatus("No queued messages to restore");
 		} else {
@@ -5906,8 +5907,8 @@ export class InteractiveMode {
 	 * Clear all queued messages and return their contents.
 	 * Clears both session queue and compaction queue.
 	 */
-	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue();
+	private clearAllQueues(options?: { keepCustomMessages?: boolean }): { steering: string[]; followUp: string[] } {
+		const { steering, followUp } = this.session.clearQueue(options);
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);
@@ -5944,8 +5945,12 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp } = this.clearAllQueues();
+	private restoreQueuedMessagesToEditor(options?: {
+		abort?: boolean;
+		currentText?: string;
+		keepCustomMessages?: boolean;
+	}): number {
+		const { steering, followUp } = this.clearAllQueues(options);
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();

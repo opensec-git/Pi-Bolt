@@ -178,8 +178,8 @@ class PendingMessageQueue {
 		return drained;
 	}
 
-	clear(): void {
-		this.messages = [];
+	clear(keep?: (message: AgentMessage) => boolean): void {
+		this.messages = keep ? this.messages.filter(keep) : [];
 	}
 }
 
@@ -370,10 +370,10 @@ export class Agent {
 		this.followUpQueue.clear();
 	}
 
-	/** Remove all queued steering and follow-up messages. */
-	clearAllQueues(): void {
-		this.clearSteeringQueue();
-		this.clearFollowUpQueue();
+	/** Remove all queued steering and follow-up messages, except those `keep` returns true for. */
+	clearAllQueues(keep?: (message: AgentMessage) => boolean): void {
+		this.steeringQueue.clear(keep);
+		this.followUpQueue.clear(keep);
 	}
 
 	/** Returns true when either queue still contains pending messages. */

@@ -3197,14 +3197,15 @@ export class AgentSession {
 	/**
 	 * Clear all queued messages and return them.
 	 * Useful for restoring to editor when user aborts.
+	 * @param options.keepCustomMessages Leave the messages extensions queued, which are not returned, in the queue
 	 * @returns Object with steering and followUp arrays
 	 */
-	clearQueue(): { steering: string[]; followUp: string[] } {
+	clearQueue(options?: { keepCustomMessages?: boolean }): { steering: string[]; followUp: string[] } {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
 		this._steeringMessages = [];
 		this._followUpMessages = [];
-		this.agent.clearAllQueues();
+		this.agent.clearAllQueues(options?.keepCustomMessages ? (message) => message.role === "custom" : undefined);
 		this._emitQueueUpdate();
 		return { steering, followUp };
 	}

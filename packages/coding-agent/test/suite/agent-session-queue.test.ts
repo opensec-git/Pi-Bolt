@@ -2,7 +2,8 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, InputEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, getAssistantTexts, getMessageText, getUserTexts, type Harness } from "./harness.ts";
 
 // Image processing omits images it cannot decode, so the fixture must be a real PNG.
@@ -375,6 +376,39 @@ describe("AgentSession queue characterization", () => {
 		expect(
 			harness.session.messages.some((message) => message.role === "custom" && message.customType === "queue-test"),
 		).toBe(true);
+	});
+
+	it("keeps extension messages queued when the user takes queued messages back to edit them", async () => {
+		const { harness, releaseToolExecution, promptPromise, waitForToolStart } = await createWaitingHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("handled"),
+		]);
+		await waitForToolStart;
+		await harness.session.followUp("typed by the user");
+		await harness.session.sendCustomMessage(
+			{ customType: "notice", content: "child done", display: true },
+			{ deliverAs: "followUp", triggerTurn: true },
+		);
+
+		const editor = { getText: () => "", setText: vi.fn() };
+		const ui = Object.assign(Object.create(InteractiveMode.prototype), {
+			runtimeHost: { session: harness.session },
+			compactionQueuedMessages: [],
+			updatePendingMessagesDisplay: vi.fn(),
+			editor,
+			showStatus: vi.fn(),
+		});
+		Reflect.get(InteractiveMode.prototype, "handleDequeue").call(ui);
+		expect(editor.setText).toHaveBeenCalledWith("typed by the user");
+		releaseToolExecution();
+		await promptPromise;
+
+		expect(getUserTexts(harness)).toEqual(["start"]);
+		expect(harness.session.messages.filter((message) => message.role === "custom")).toHaveLength(1);
+		expect(getAssistantTexts(harness)).toContain("handled");
 	});
 
 	it("injects nextTurn custom messages into the next prompt", async () => {
