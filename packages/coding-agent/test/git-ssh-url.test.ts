@@ -21,6 +21,18 @@ describe("Git URL Parsing", () => {
 			});
 		});
 
+		// earendil-works/pi#13266
+		it.each([
+			["https://github.com/user/repo#v1.0.0", "https://github.com/user/repo", "v1.0.0"],
+			["git:github.com/user/repo#feat/a", "https://github.com/user/repo", "feat/a"],
+			["git:git@github.com:user/repo#v1", "git@github.com:user/repo", "v1"],
+			["https://git.example.com/user/repo.git#v1", "https://git.example.com/user/repo.git", "v1"],
+			["https://github.com/user/repo@feat#1", "https://github.com/user/repo", "feat#1"],
+			["https://github.com/user/repo#feat@1", "https://github.com/user/repo", "feat@1"],
+		])("should take the ref of %s out of the clone URL", (url, repo, ref) => {
+			expect(parseGitUrl(url)).toMatchObject({ path: "user/repo", repo, ref, pinned: true });
+		});
+
 		it("should parse protocol URL with ref", () => {
 			const result = parseGitUrl("https://github.com/user/repo@v1.0.0");
 			expect(result).toMatchObject({
