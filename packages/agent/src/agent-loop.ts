@@ -520,14 +520,23 @@ function declarationKey(tool: Tool): string {
 	});
 }
 
+/** Without the later tools of a name: a call runs the first one (`findTool`), so that is the one to declare. */
+function firstOfEachName(tools: readonly Tool[]): readonly Tool[] {
+	const names = new Set<string>();
+	for (let i = 0; i < tools.length; i++) names.add(tools[i]!.name);
+	if (names.size === tools.length) return tools;
+	return tools.filter((tool) => names.delete(tool.name));
+}
+
 /**
  * `getToolStateChanges(previous, current.map(toToolDeclaration))`, serializing each declaration once instead of round-tripping
  * and serializing both sides of every comparison again (about nine JSON passes per tool per request).
  */
-function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
+function getToolChanges(previous: readonly Tool[], executable: readonly Tool[]): ToolStateChanges {
+	let current = executable;
 	if (previous.length === 0) {
 		return {
-			toolsAdded: current.map(toToolDeclaration),
+			toolsAdded: firstOfEachName(current).map(toToolDeclaration),
 			toolsRemoved: [],
 		};
 	}
@@ -559,6 +568,7 @@ function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): To
 		}
 		if (allMatch) return EMPTY_TOOL_CHANGES;
 	}
+	current = firstOfEachName(current);
 	const currentKeys = new Array<string | undefined>(current.length);
 	const currentKey = (index: number): string => {
 		let key = currentKeys[index];

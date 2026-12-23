@@ -251,6 +251,43 @@ describe("agentLoop with AgentMessage", () => {
 		await stream.result();
 	});
 
+	it("declares the tool that runs when two have the same name", async () => {
+		const ran: string[] = [];
+		const repeat = (description: string): AgentTool => ({
+			name: "repeat",
+			label: "repeat",
+			description,
+			parameters: obj({}),
+			execute: async () => {
+				ran.push(description);
+				return { content: [{ type: "text", text: description }], details: {} };
+			},
+		});
+		const declared: string[][] = [];
+		const context: AgentContext = { messages: [], tools: [repeat("first"), repeat("second")] };
+		let request = 0;
+		const stream = agentLoop(
+			[createUserMessage("go")],
+			context,
+			{ model: createModel(), convertToLlm: identityConverter },
+			undefined,
+			(_model, llmContext) => {
+				declared.push(getCurrentTools(llmContext.messages).map((tool) => tool.description));
+				const reply = createAssistantMessageEventStream();
+				const message =
+					request++ === 0
+						? createAssistantMessage([{ type: "toolCall", id: "call", name: "repeat", arguments: {} }], "toolUse")
+						: createAssistantMessage([{ type: "text", text: "done" }]);
+				reply.push({ type: "done", reason: message.stopReason === "toolUse" ? "toolUse" : "stop", message });
+				return reply;
+			},
+		);
+		const messages = await stream.result();
+		expect(ran).toEqual(["first"]);
+		expect(declared).toEqual([["first"], ["first"]]);
+		expect(messages.filter((message) => message.role === "system")).toHaveLength(1);
+	});
+
 	it("declares the tools again when a retry replaced a system message in the middle of its list", async () => {
 		const tool: AgentTool = {
 			name: "read",
