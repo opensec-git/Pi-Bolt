@@ -150,4 +150,33 @@ describe("OutputAccumulator.snapshot", () => {
 		});
 		for (const result of results.slice(1)) expect(result).toEqual(results[0]);
 	});
+
+	it.each([
+		["lines of one length", [100], 1],
+		["short and long lines", [40, 100], 0],
+		["short and long lines, with previews", [40, 100], 1],
+	])("adds %s to a long output without copying its tail", (_name, sizes, previewEvery) => {
+		const output = new OutputAccumulator();
+		output.append(Buffer.from(lines(2000, 70)));
+		output.append(Buffer.from(lines(2, 70)));
+		const chunks = Array.from({ length: 60 }, (_, i) => Buffer.from(`${"x".repeat(sizes[i % sizes.length] - 1)}\n`));
+		let converted = 0;
+		const from = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
+		for (const [i, chunk] of chunks.entries()) {
+			const spy = vi.spyOn(Buffer, "from").mockImplementation(((...args: unknown[]) => {
+				const result = from(...args);
+				converted += result.length;
+				return result;
+			}) as typeof Buffer.from);
+			output.append(chunk);
+			spy.mockRestore();
+			if (previewEvery > 0 && i % previewEvery === 0) output.snapshot();
+		}
+		output.finish();
+		const { content } = output.snapshot();
+		output.closeTempFile();
+		// The tail is 100 KB: a copy for each line would be 6 MB.
+		expect(converted).toBeLessThan(400_000);
+		expect(content.endsWith(chunks.slice(-10).join("").slice(0, -1))).toBe(true);
+	});
 });

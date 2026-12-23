@@ -127,8 +127,7 @@ export class OutputAccumulator {
 
 		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
 
-		this.flushTailRing();
-		if (!truncated && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
+		if (!truncated && this.tailRingLen === 0 && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
 			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 			if (this.tempFile) this.tempFile.flush();
 			const result: OutputSnapshot = {
@@ -280,6 +279,24 @@ export class OutputAccumulator {
 		return this.currentLineBytes;
 	}
 
+	/** The tail in the ring, which stays as it is: the next chunk goes behind it without another copy of the tail. */
+	private readTailRing(skipPartialLine: boolean): string {
+		const len = this.tailRingLen;
+		const ring = this.tailRing!;
+		let start = 0;
+		let atLineStart = this.tailStartsAtLineBoundary;
+		if (len > this.maxRollingBytes) {
+			start = len - this.maxRollingBytes;
+			while (start < len && (ring[start]! & 0xc0) === 0x80) start++;
+			atLineStart = ring[start - 1] === 0x0a;
+		}
+		if (skipPartialLine && !atLineStart) {
+			const newline = ring.indexOf(0x0a, start);
+			if (newline !== -1 && newline < len) start = newline + 1;
+		}
+		return ring.toString("utf8", start, len);
+	}
+
 	private flushTailRing(): void {
 		if (this.tailRingLen === 0 || !this.tailRing) return;
 		const len = this.tailRingLen;
@@ -298,6 +315,7 @@ export class OutputAccumulator {
 	}
 
 	private appendChunk(data: Buffer): void {
+		if (data.length === 0) return;
 		// UTF-8 decoding can replace a malformed sequence or hold a partial character.
 		// Neither operation adds or removes an ASCII LF from this chunk.
 		const lineFeeds =
@@ -306,9 +324,10 @@ export class OutputAccumulator {
 				: undefined;
 		// Fast path for valid UTF-8 chunks once past the initial rolling window (and BOM):
 		// maintain the rolling tail in a fixed reusable Buffer with zero TextDecoder / JS string allocations.
+		// A shorter chunk does not start the ring, but goes into one that is in use: leaving it copies the tail.
 		if (
 			this.decoderClean &&
-			data.length >= 64 &&
+			(data.length >= 64 || this.tailRingLen > 0) &&
 			this.totalRawBytes - data.length > this.maxRollingBytes &&
 			isUtf8(data)
 		) {
@@ -410,7 +429,7 @@ export class OutputAccumulator {
 			}
 		}
 		this.appendDecodedText(this.decoder.decode(data, { stream: true }), lineFeeds);
-		this.decoderClean = data.length === 0 ? this.decoderClean : isUtf8(data);
+		this.decoderClean = isUtf8(data);
 	}
 
 	private appendDecodedText(text: string, lineFeeds?: number): void {
@@ -511,14 +530,14 @@ export class OutputAccumulator {
 	 * nothing is left, so it keeps the end of that line instead.
 	 */
 	private getRetainedText(): string {
-		this.flushTailRing();
 		const clippedText = this.getSnapshotText();
 		if (hasNonWhitespaceText(clippedText)) return clippedText;
+		if (this.tailRingLen > 0) return this.readTailRing(false);
 		return this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 	}
 
 	private getSnapshotText(): string {
-		this.flushTailRing();
+		if (this.tailRingLen > 0) return this.readTailRing(true);
 		const firstNewline = this.tailStartsAtLineBoundary ? -1 : this.tailText.indexOf("\n");
 		const tail = this.tailText.slice(firstNewline + 1);
 		return this.tailIsBytes ? Buffer.from(tail, "latin1").toString("utf8") : tail;
