@@ -856,6 +856,7 @@ class SharedWalk {
 	cancelled = false;
 	error: unknown;
 	activeConsumers = 0;
+	readonly createdAt = performance.now();
 	/** What the walk has read so far; undefined once it is too large to keep. */
 	recording: KeptWalk | undefined;
 	private waiters: Array<() => void> = [];
@@ -927,13 +928,16 @@ class SharedWalk {
 
 const inFlightWalks = new Map<string, SharedWalk>();
 
-/** A change this long before a walk started may have a later time than its start: file times can come from a coarser clock. */
-const JOIN_SLACK_MS = 20;
+/** A change this long before a walk started may have a later time than its start: Linux takes file times from a coarser clock. */
+const JOIN_SLACK_MS = process.platform === "linux" ? 10 : 1;
 
-/** Whether a search that starts now can take the entries of `shared`: no folder or ignore file changed since it read it. */
-async function canJoin(shared: SharedWalk): Promise<boolean> {
+/**
+ * Whether a search that started at `askedAt` can take the entries of `shared`: the walk began after it, or no folder or ignore
+ * file changed since the walk read it.
+ */
+async function canJoin(shared: SharedWalk, askedAt: number): Promise<boolean> {
 	const { recording } = shared;
-	if (recording && recording.folders.length > 0) {
+	if (shared.createdAt < askedAt && recording && recording.folders.length > 0) {
 		const startedAt = recording.startedAt + FOLDER_TIME_SLACK_MS - JOIN_SLACK_MS;
 		if (!(await foldersUnchangedAsync({ ...recording, folders: [...recording.folders], startedAt }))) return false;
 	}
@@ -1012,6 +1016,7 @@ export async function* walkInParts(
 	options: WalkOptions,
 	partEntries: number = WALK_PART_ENTRIES,
 ): AsyncGenerator<WalkEntry[]> {
+	const askedAt = performance.now();
 	const root = path.resolve(options.root);
 	const repository = repositoryOf(root);
 	const git = repository !== undefined || !options.requireGit;
@@ -1047,7 +1052,7 @@ export async function* walkInParts(
 			for (let refused: SharedWalk | undefined; ; ) {
 				const inFlight = inFlightWalks.get(sharedKey);
 				if (!inFlight || inFlight === refused) break;
-				if (await canJoin(inFlight)) {
+				if (await canJoin(inFlight, askedAt)) {
 					yield* consumeSharedWalk(inFlight, options, partEntries, sharedKey !== key);
 					return;
 				}
