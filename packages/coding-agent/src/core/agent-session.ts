@@ -3666,7 +3666,9 @@ export class AgentSession {
 		);
 	}
 
-	private _clearManualCompactionState(): void {
+	private _clearManualCompactionState(abortController: AbortController): void {
+		// (Cleared twice: another compaction may have started after the first time.)
+		if (this._compactionAbortController !== abortController) return;
 		this._compactionAbortController = undefined;
 		this._resolveIdleWaitIfIdle();
 	}
@@ -3687,8 +3689,11 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
-		await this.abort();
-		this._compactionAbortController = new AbortController();
+		// Another compaction, or a tree navigation, can have started in the meantime.
+		do await this.abort();
+		while (this.isCompacting);
+		const abortController = new AbortController();
+		this._compactionAbortController = abortController;
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
@@ -3722,7 +3727,7 @@ export class AgentSession {
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
-					signal: this._compactionAbortController.signal,
+					signal: abortController.signal,
 				})) as SessionBeforeCompactResult | undefined;
 
 				if (result?.cancel) {
@@ -3755,7 +3760,7 @@ export class AgentSession {
 					preparation,
 					model,
 					customInstructions,
-					this._compactionAbortController.signal,
+					abortController.signal,
 					"manual",
 				);
 				summary = result.summary;
@@ -3765,7 +3770,7 @@ export class AgentSession {
 				details = result.details;
 			}
 
-			if (this._compactionAbortController.signal.aborted) {
+			if (abortController.signal.aborted) {
 				throw new Error("Compaction cancelled");
 			}
 
@@ -3801,7 +3806,7 @@ export class AgentSession {
 			};
 			this._thresholdCompactionFailedFor = undefined;
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
-			this._clearManualCompactionState();
+			this._clearManualCompactionState(abortController);
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -3812,9 +3817,9 @@ export class AgentSession {
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const aborted = this._compactionAbortController.signal.aborted || cancelledByExtension;
+			const aborted = abortController.signal.aborted || cancelledByExtension;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
-			this._clearManualCompactionState();
+			this._clearManualCompactionState(abortController);
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -3832,7 +3837,7 @@ export class AgentSession {
 			});
 			throw aborted ? new Error("Compaction cancelled") : error;
 		} finally {
-			this._clearManualCompactionState();
+			this._clearManualCompactionState(abortController);
 		}
 	}
 
@@ -5175,6 +5180,9 @@ export class AgentSession {
 				summaryDetails = extensionSummary.details;
 				summaryUsage = extensionSummary.usage;
 			}
+
+			// (An extension's session_before_tree handler can return its result after the navigation was cancelled.)
+			if (abortController.signal.aborted) return { cancelled: true, aborted: true };
 
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
