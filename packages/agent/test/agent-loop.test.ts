@@ -249,6 +249,30 @@ describe("agentLoop with AgentMessage", () => {
 		await stream.result();
 	});
 
+	it("keeps the streaming reply out of the context its stream function reads", async () => {
+		const read: string[][] = [];
+		const stream = agentLoop(
+			[createUserMessage("hi")],
+			{ messages: [createUserMessage("before")], tools: [] },
+			{ model: createModel(), convertToLlm: (messages) => messages as Message[] },
+			undefined,
+			(_model, context) => {
+				const reply = createAssistantMessageEventStream();
+				const message = createAssistantMessage([{ type: "text", text: "a" }]);
+				void (async () => {
+					reply.push({ type: "start", partial: message });
+					await new Promise((resolve) => setTimeout(resolve, 1));
+					// A provider that builds its request after the first event, for example once a token is refreshed.
+					read.push(context.messages.map((entry) => entry.role));
+					reply.push({ type: "done", reason: "stop", message });
+				})();
+				return reply;
+			},
+		);
+		await stream.result();
+		expect(read).toEqual([["user", "user"]]);
+	});
+
 	it("should handle custom message types via convertToLlm", async () => {
 		// Create a custom message type
 		interface CustomNotification {

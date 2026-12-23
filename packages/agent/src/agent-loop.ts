@@ -14,6 +14,7 @@ import {
 	normalizeContext,
 	PI_ATTRIBUTION,
 	type SystemMessage,
+	setTranscriptMeta,
 	type Tool,
 	type ToolCall,
 	type ToolResultMessage,
@@ -657,7 +658,14 @@ async function streamAssistantResponse(
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
-	const llmMessages = await config.convertToLlm(messages);
+	let llmMessages = await config.convertToLlm(messages);
+	if ((llmMessages as readonly unknown[]) === context.messages) {
+		// The reply is added to context.messages while it streams. The request gets a list of its own: a stream function
+		// may read its context at any time, also after its first event.
+		const meta = getTranscriptMeta(llmMessages);
+		llmMessages = llmMessages.slice();
+		if (meta) setTranscriptMeta(llmMessages, meta);
+	}
 
 	const llmContext = normalizeContext({ messages: llmMessages });
 
