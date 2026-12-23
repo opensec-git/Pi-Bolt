@@ -275,6 +275,7 @@ describe("@ completion from an fd listing", { skip: !fdPath }, () => {
 		unlinkSync(join(root, "later.txt"));
 		assert.deepStrictEqual(await values("@lat"), []);
 		// The same query again.
+		await settle();
 		writeFiles(root, ["same-one.txt"]);
 		now += 60_000;
 		assert.deepStrictEqual(await values("@same"), ["@same-one.txt"]);
