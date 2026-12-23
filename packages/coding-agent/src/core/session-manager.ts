@@ -942,7 +942,8 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 		if (fileSize === 0) return entries;
 		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
 		const buffer = Buffer.allocUnsafe(bufferSize);
-		let carry: Buffer | undefined;
+		// The pieces of a line no read has ended yet, joined once it ends.
+		let carry: Buffer[] = [];
 		let firstChunk = true;
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
@@ -956,14 +957,14 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 			}
 			const raw = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
 			endedWithNewline = raw[raw.length - 1] === 0x0a;
-			const combined = carry !== undefined && carry.length > 0 ? Buffer.concat([carry, raw]) : raw;
-			const lastNl = combined.lastIndexOf(0x0a);
+			const lastNl = raw.lastIndexOf(0x0a);
 			if (lastNl === -1) {
-				carry = Buffer.from(combined);
+				carry.push(Buffer.from(raw));
 				continue;
 			}
-			const completeSlice = combined.subarray(0, lastNl + 1);
-			carry = lastNl + 1 < combined.length ? Buffer.from(combined.subarray(lastNl + 1)) : undefined;
+			const lines = raw.subarray(0, lastNl + 1);
+			const completeSlice = carry.length > 0 ? Buffer.concat([...carry, lines]) : lines;
+			carry = lastNl + 1 < raw.length ? [Buffer.from(raw.subarray(lastNl + 1))] : [];
 			const res = bunJsonl.parseChunk(completeSlice);
 			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
@@ -980,8 +981,8 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 				if (validHeader && isSessionRecord(entry, entriesHaveIds)) entries.push(entry);
 			}
 		}
-		if (carry !== undefined && carry.length > 0) {
-			const res = bunJsonl.parseChunk(carry);
+		if (carry.length > 0) {
+			const res = bunJsonl.parseChunk(carry.length === 1 ? carry[0]! : Buffer.concat(carry));
 			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
 			for (let i = 0; i < values.length; i++) {

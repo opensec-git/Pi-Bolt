@@ -16,7 +16,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR, getSessionsDir } from "../../src/config.ts";
 import { findMostRecentSession, loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
 import { assistantMsg, readSessionFileRoles, userMsg } from "../utilities.ts";
@@ -33,6 +33,27 @@ describe("loadEntriesFromFile", () => {
 
 	afterEach(() => {
 		rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it("joins the reads of a long line once", () => {
+		const parseChunk = (chunk: Uint8Array) => {
+			const lines = Buffer.from(chunk).toString("utf8").split("\n").filter(Boolean);
+			return { values: lines.map((line) => JSON.parse(line)), read: chunk.length, done: true, error: null };
+		};
+		vi.stubGlobal("Bun", { JSONL: { parseChunk } });
+		const entry = (id: string, content: string) => ({ type: "message", id, message: { role: "user", content } });
+		const entries = [{ type: "session", version: 3, id: "s" }, entry("a", "x".repeat(18 * 2 ** 20)), entry("b", "y")];
+		for (const end of ["\n", ""]) {
+			const file = join(tempDir, `long${end.length}.jsonl`);
+			writeFileSync(file, entries.map((value) => JSON.stringify(value)).join("\n") + end);
+			const concat = vi.spyOn(Buffer, "concat");
+			const loaded = loadEntriesFromFile(file);
+			const joined = concat.mock.results.reduce((sum, result) => sum + (result.value as Buffer).length, 0);
+			concat.mockRestore();
+			expect(loaded.length).toBe(3);
+			expect(loaded).toEqual(entries);
+			expect(joined).toBeLessThan(24 * 2 ** 20);
+		}
 	});
 
 	function writeSessionHeader(file: string, cwd: string, id: string, prefix = ""): void {
