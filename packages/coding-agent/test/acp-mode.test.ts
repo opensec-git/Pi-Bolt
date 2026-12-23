@@ -942,6 +942,28 @@ export default function (pi) {
 		expect(text.join("")).toBe("After a pause.");
 	});
 
+	it("applies the user's own idle timeout", async () => {
+		const settingsPath = join(agentDir, "settings.json");
+		const settings = readFileSync(settingsPath, "utf8");
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({ ...JSON.parse(settings), httpIdleTimeoutMs: 200, retry: { enabled: false } }),
+		);
+		try {
+			const { client } = await startClient();
+			const { sessionId } = await client.request<SessionResponse>("session/new", {
+				cwd: projectDir,
+				mcpServers: [],
+			});
+			client.updates.length = 0;
+			await client.call("session/prompt", { sessionId, prompt: [{ type: "text", text: "[pause] go" }] });
+			const text = client.updatesOf("agent_message_chunk").map((update) => blockText(update.content));
+			expect(text.join("")).not.toContain("After a pause.");
+		} finally {
+			writeFileSync(settingsPath, settings);
+		}
+	});
+
 	it("exports to a file of the session's directory whatever the session id says", async () => {
 		const sessionDir = join(root, "export-sessions");
 		const dir = join(root, "export-project", "nested");
