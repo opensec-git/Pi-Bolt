@@ -3,9 +3,11 @@ import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type TranscriptCon
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { createMcpToolName, type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
+import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import type { CodemodeToolDetails } from "../../src/extensions/codemode/tool.ts";
@@ -13,6 +15,8 @@ import type { McpExposure, McpServerEntry } from "../../src/extensions/mcp/confi
 import { createMcpExtension, MCP_SERVERS_SECTION } from "../../src/extensions/mcp/index.ts";
 import { createToolSearchExtension } from "../../src/extensions/tool-search/index.ts";
 import { TOOL_SEARCH_DESCRIPTION } from "../../src/extensions/tool-search/tool.ts";
+import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import {
 	createHarness,
@@ -1229,6 +1233,65 @@ describe("AgentSession MCP servers registered by extensions", () => {
 
 		pi.unregisterMcpServer("late");
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__late__search"));
+	});
+
+	// earendil-works/pi#12713
+	it("keeps a server disabled in /mcp when its extension registers it again", async () => {
+		let api: ExtensionAPI | undefined;
+		const { harness, connected } = await setup((pi) => {
+			api = pi;
+			pi.registerMcpServer("plugin", { url: "http://plugin.invalid", headers: { Authorization: "Bearer 1" } });
+		});
+		if (!api) throw new Error("No extension API");
+		const pi = api;
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+
+		initTheme("dark");
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		let view: Component | undefined;
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createTestUiContext({
+				custom: (factory) =>
+					new Promise((resolve) => {
+						const tui = { requestRender: () => {} } as unknown as TUI;
+						void Promise.resolve(factory(tui, theme, keybindings, resolve)).then((component) => {
+							view = component;
+						});
+					}),
+			}),
+		});
+		const screen = () => stripAnsi(view?.render(100).join("\n") ?? "");
+		const choose = async (label: string) => {
+			await vi.waitFor(() => expect(screen()).toContain(label));
+			for (let i = 0; i < 20 && !screen().includes(`→ ${label}`); i++) view?.handleInput?.("\x1b[B");
+			expect(screen()).toContain(`→ ${label}`);
+			view?.handleInput?.("\r");
+		};
+		const command = harness.session.prompt("/mcp");
+		await choose("plugin");
+		await choose("Disable");
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__plugin__search"));
+
+		const connections = connected.length;
+		// A new token: the config differs, so the server's entry is built again.
+		pi.registerMcpServer("plugin", { url: "http://plugin.invalid", headers: { Authorization: "Bearer 2" } });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(connected.length).toBe(connections);
+		expect(harness.session.getCallableToolNames()).not.toContain("mcp__plugin__search");
+
+		// Unregistering ends the session's change: the next registration connects.
+		pi.unregisterMcpServer("plugin");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		pi.registerMcpServer("plugin", { url: "http://plugin.invalid" });
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+
+		for (let i = 0; i < 5; i++) {
+			view?.handleInput?.("\x1b");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		await command;
 	});
 
 	// "my_docs" shares the namespace of "my-docs" (#10239).
