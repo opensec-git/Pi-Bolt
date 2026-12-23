@@ -1175,6 +1175,12 @@ function readSessionHeaderForDiscovery(filePath: string): SessionHeader | null {
 	}
 }
 
+/** The cwd a session file's header names. */
+export function readSessionCwd(filePath: string): string | undefined {
+	const header = readSessionHeaderForDiscovery(filePath);
+	return header ? getSessionHeaderCwd(header) : undefined;
+}
+
 function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 	const cwd = (header as { cwd?: unknown }).cwd;
 	return typeof cwd === "string" ? cwd : undefined;
