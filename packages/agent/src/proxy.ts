@@ -180,8 +180,9 @@ export function streamProxy(
 			const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
 			const processLine = (line: string): void => {
-				if (!line.startsWith("data: ")) return;
-				const data = line.slice(6).trim();
+				// (The space after the colon is optional in server-sent events.)
+				if (!line.startsWith("data:")) return;
+				const data = line.slice(5).trim();
 				if (!data) return;
 				const proxyEvent = JSON.parse(data) as ProxyAssistantMessageEvent;
 				const event = processProxyEvent(proxyEvent, partial, toolArguments);
@@ -391,6 +392,12 @@ function processProxyEvent(
 		}
 
 		case "done":
+			// A call without its end event has only a preview: read its whole text, which reports input that broke off.
+			for (const [index, args] of toolArguments) {
+				const content = partial.content[index];
+				if (content?.type === "toolCall") Object.assign(content, args.finish());
+			}
+			toolArguments.clear();
 			partial.stopReason = proxyEvent.reason;
 			partial.usage = proxyEvent.usage;
 			if (proxyEvent.providerThinkingLevel !== undefined) {
