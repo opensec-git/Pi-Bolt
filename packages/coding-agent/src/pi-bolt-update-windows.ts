@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { PIBOLT_RELEASE_KEY, piBoltReleaseTag } from "./pi-bolt.ts";
-import { downloadWithRetry } from "./pi-bolt-download.ts";
+import { downloadWithRetry, SMALL_FILE_MAX_BYTES } from "./pi-bolt-download.ts";
 import { chalk } from "./utils/lazy-packages.ts";
 
 const REPO = "https://github.com/opensec-git/Pi-Bolt";
@@ -252,7 +252,7 @@ export function keepPrevious(dir: string, incoming: string, note: (text: string)
 export async function download(
 	url: string,
 	what: string | undefined,
-	options: { retryDelayMs?: number } = {},
+	options: { retryDelayMs?: number; maxBytes?: number } = {},
 ): Promise<Buffer | undefined> {
 	let shown = 0;
 	const clear = () => {
@@ -262,6 +262,7 @@ export async function download(
 		return await downloadWithRetry(url, {
 			headers: { "user-agent": "pi-bolt-updater" },
 			retryDelayMs: options.retryDelayMs,
+			maxBytes: options.maxBytes,
 			onProgress: (got, total) => {
 				if (!what || !process.stdout.isTTY || Date.now() - shown < 100) return;
 				shown = Date.now();
@@ -291,9 +292,9 @@ export function releaseDownloadBase(version: string): string {
  */
 export async function fetchSignedSums(version: string, publicKeyPem: string = PIBOLT_RELEASE_KEY): Promise<string> {
 	const base = releaseDownloadBase(version);
-	const sumsBytes = await download(`${base}/SHA256SUMS`, undefined);
+	const sumsBytes = await download(`${base}/SHA256SUMS`, undefined, { maxBytes: SMALL_FILE_MAX_BYTES });
 	if (!sumsBytes) throw new Error(`download failed: ${base}/SHA256SUMS`);
-	const signature = await download(`${base}/SHA256SUMS.sig`, undefined);
+	const signature = await download(`${base}/SHA256SUMS.sig`, undefined, { maxBytes: SMALL_FILE_MAX_BYTES });
 	if (!signature)
 		throw new Error(
 			"the release has no signature (SHA256SUMS.sig), and every release since 0.6.0 is signed. Nothing was installed.",

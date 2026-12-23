@@ -53,7 +53,7 @@ import {
 	piBoltReleasePlatform,
 	piBoltReleaseTag,
 } from "./pi-bolt.ts";
-import { downloadWithRetry, megabytes } from "./pi-bolt-download.ts";
+import { downloadWithRetry, megabytes, SMALL_FILE_MAX_BYTES } from "./pi-bolt-download.ts";
 import { chalk } from "./utils/lazy-packages.ts";
 
 /** What `pi-bolt compile` was asked for, kept in <install>/compile.json for the next compile without options. */
@@ -356,13 +356,19 @@ const NETWORK_HINT =
  */
 export async function download(
 	url: string,
-	options: { idleSeconds?: number; onSize?: (bytes: number | undefined) => void; retryDelayMs?: number } = {},
+	options: {
+		idleSeconds?: number;
+		onSize?: (bytes: number | undefined) => void;
+		retryDelayMs?: number;
+		maxBytes?: number;
+	} = {},
 ): Promise<Buffer> {
 	try {
 		return await downloadWithRetry(url, {
 			idleSeconds: options.idleSeconds ?? DOWNLOAD_IDLE_SECONDS,
 			onSize: options.onSize,
 			retryDelayMs: options.retryDelayMs,
+			maxBytes: options.maxBytes,
 			onRetry: (line) => process.stderr.write(chalk.yellow(`download of ${basename(url)} failed: ${line}\n`)),
 		});
 	} catch (error) {
@@ -471,8 +477,8 @@ export async function releaseArchives(
 		);
 	} else if (!sha) {
 		process.stderr.write(chalk.dim(`checking the release: ${base}/SHA256SUMS\n`));
-		const sums = await download(`${base}/SHA256SUMS`);
-		const signature = await download(`${base}/SHA256SUMS.sig`);
+		const sums = await download(`${base}/SHA256SUMS`, { maxBytes: SMALL_FILE_MAX_BYTES });
+		const signature = await download(`${base}/SHA256SUMS.sig`, { maxBytes: SMALL_FILE_MAX_BYTES });
 		sha = checkReleaseSums(sums, signature, version, key);
 		mkdirSync(cacheDir, { recursive: true });
 		writeFileSync(join(cacheDir, CACHED_SUMS), sums);

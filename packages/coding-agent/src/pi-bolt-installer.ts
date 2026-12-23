@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PIBOLT_RELEASE_KEY, piBoltInstallerProcess } from "./pi-bolt.ts";
+import { SMALL_FILE_MAX_BYTES } from "./pi-bolt-download.ts";
 import { download, fetchSignedSums, releaseDownloadBase, sha256, sumsEntry } from "./pi-bolt-update-windows.ts";
 import { spawnProcess, waitForChildProcess } from "./utils/child-process.ts";
 
@@ -37,7 +38,7 @@ export async function fetchReleaseInstaller(
 	const expected = sumsEntry(sums, name);
 	if (!expected) return { name };
 	const url = `${releaseDownloadBase(version)}/${name}`;
-	const script = await download(url, undefined);
+	const script = await download(url, undefined, { maxBytes: SMALL_FILE_MAX_BYTES });
 	if (!script) throw new Error(`download failed: ${url}. Nothing was installed.`);
 	if (sha256(script) !== expected) {
 		throw new Error(`${name} is not the one the release's signed SHA256SUMS lists. Nothing was installed.`);

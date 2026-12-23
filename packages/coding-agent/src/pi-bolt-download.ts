@@ -27,6 +27,8 @@ export interface DownloadOptions {
 	idleSeconds?: number;
 	/** How many attempts in all (default 4). */
 	attempts?: number;
+	/** The most the file may be (default 512 MB): a larger one, by its size or by what came, fails at once. */
+	maxBytes?: number;
 	/** The delay before the first retry; each next one is twice the one before (default 1 s). */
 	retryDelayMs?: number;
 	/** The size of the file, when the server says it, once, before the body comes. */
@@ -36,6 +38,11 @@ export interface DownloadOptions {
 	/** Before each retry: why the attempt failed, and what happens next. */
 	onRetry?: (line: string) => void;
 }
+
+/** The most a release's build may be (they are under 100 MB): what comes is kept in memory until it can be checked. */
+const MAX_BYTES = 512 * 1024 * 1024;
+/** The most a release's SHA256SUMS, its signature or an installer may be. */
+export const SMALL_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
 /** The HTTP answers worth asking again: the server's trouble, or a limit that passes. */
 const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504]);
@@ -78,6 +85,8 @@ interface DownloadState {
 /** One attempt: from what `state` has, when there is some and the server can send the rest. */
 async function downloadOnce(url: string, state: DownloadState, options: DownloadOptions): Promise<Buffer> {
 	const idleSeconds = options.idleSeconds ?? 20;
+	const maxBytes = options.maxBytes ?? MAX_BYTES;
+	const tooLarge = () => new DownloadError(`the file is larger than ${megabytes(maxBytes)}`, false);
 	const controller = new AbortController();
 	let timedOut = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -114,6 +123,10 @@ async function downloadOnce(url: string, state: DownloadState, options: Download
 			state.resumable = !response.headers.has("content-encoding");
 			const length = Number(response.headers.get("content-length"));
 			state.total = state.resumable && Number.isFinite(length) && length > 0 ? length : undefined;
+			if (state.total !== undefined && state.total > maxBytes) {
+				await response.body?.cancel().catch(() => {});
+				throw tooLarge();
+			}
 		}
 		if (!state.sizeSaid) {
 			state.sizeSaid = true;
@@ -125,6 +138,10 @@ async function downloadOnce(url: string, state: DownloadState, options: Download
 				wait();
 				const { done, value } = await reader.read();
 				if (done) break;
+				if (state.received + value.length > maxBytes) {
+					controller.abort();
+					throw tooLarge();
+				}
 				state.chunks.push(Buffer.from(value));
 				state.received += value.length;
 				options.onProgress?.(state.received, state.total);
