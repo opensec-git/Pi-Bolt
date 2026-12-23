@@ -1,4 +1,5 @@
 import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
+import { fuzzyMatch } from "../fuzzy.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
@@ -490,6 +491,7 @@ type AutocompleteToken = {
 	/** The line after the cursor: typing in the token leaves it as it is, moving the cursor does not. */
 	after: string;
 	prefix: string;
+	items: readonly AutocompleteItem[];
 };
 
 // The text from a removed trigger to the cursor while completion continues: an unquoted path or an open quoted one.
@@ -2939,7 +2941,7 @@ export class Editor implements Component, Focusable {
 		list.onSelect = (selected) => {
 			if (!this.autocompleteProvider) return;
 			const prefix = this.currentAutocompletePrefix();
-			if (prefix !== undefined) this.insertCompletion(selected, prefix);
+			if (prefix !== undefined) this.insertSelected(selected, prefix);
 			this.cancelAutocomplete();
 			this.notifyChange();
 		};
@@ -3101,11 +3103,11 @@ export class Editor implements Component, Focusable {
 	 */
 	private insertCompletion(item: AutocompleteItem, prefix: string): void {
 		if (!this.autocompleteProvider) return;
-		this.pushUndoSnapshot();
-		this.lastAction = null;
 		const view = this.completionView();
 		const cursorLine = this.state.cursorLine;
 		const result = this.autocompleteProvider.applyCompletion(view.lines, cursorLine, view.cursorCol, item, prefix);
+		this.pushUndoSnapshot();
+		this.lastAction = null;
 		this.state.lines = result.lines;
 		this.state.cursorLine = result.cursorLine;
 		this.setCursorCol(result.cursorCol);
@@ -3220,6 +3222,7 @@ export class Editor implements Component, Focusable {
 			text: line.slice(start, view.cursorCol),
 			after: line.slice(view.cursorCol),
 			prefix: suggestions.prefix,
+			items: suggestions.items,
 		};
 		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
 
@@ -3285,7 +3288,7 @@ export class Editor implements Component, Focusable {
 		if (applied === "none") {
 			return "none";
 		}
-		// A stale list closed without a change: Enter is used up, the prompt is not sent.
+		// The list closed without a change: Enter is used up, the prompt is not sent.
 		if (applied === "stale") {
 			return "applied";
 		}
@@ -3293,13 +3296,38 @@ export class Editor implements Component, Focusable {
 		if (submitsCommand) {
 			return "submit";
 		}
-		if (this.onChange) this.onChange(this.getText());
+		this.notifyChange();
 		return "applied";
 	}
 
+	/** insertCompletion() for an item chosen in the list. False when the provider failed: the text stays as it is. */
+	private insertSelected(item: AutocompleteItem, prefix: string): boolean {
+		try {
+			this.insertCompletion(item, prefix);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
-	 * Insert the selected autocomplete suggestion and close the menu. Returns "none" if nothing was selected, "stale" if
-	 * the list no longer fits the text (closed without a change, see currentAutocompletePrefix).
+	 * Whether the text typed since the list was made rules out its selected item: the item matched the token before and does
+	 * not now, or the token now is another item of the list.
+	 */
+	private typedPastSelected(selected: AutocompleteItem, typed: string): boolean {
+		const { text: before, prefix, items } = this.autocompleteToken!;
+		if (typed === before || typed === prefix) return false;
+		const name = (text: string) => text.replace(/^[^\p{L}\p{N}]+/u, "");
+		const matches = (text: string) =>
+			fuzzyMatch(name(text), selected.value).matches || fuzzyMatch(name(text), selected.label ?? "").matches;
+		if (matches(before) && !matches(typed)) return true;
+		return selected.value !== name(typed) && items.some((item) => item.value === name(typed));
+	}
+
+	/**
+	 * Insert the selected autocomplete suggestion and close the menu. Returns "none" if nothing was selected or the text
+	 * typed since then does not match it, "stale" if the list no longer fits the text or the provider failed (closed
+	 * without a change, see currentAutocompletePrefix).
 	 */
 	private applySelectedCompletion(): "applied" | "stale" | "none" {
 		if (!this.autocompleteState || !this.autocompleteList || !this.autocompleteProvider) {
@@ -3311,9 +3339,10 @@ export class Editor implements Component, Focusable {
 		}
 
 		const prefix = this.currentAutocompletePrefix();
-		if (prefix !== undefined) this.insertCompletion(selected, prefix);
+		const outdated = prefix !== undefined && this.typedPastSelected(selected, prefix);
+		const applied = prefix !== undefined && !outdated && this.insertSelected(selected, prefix);
 		this.cancelAutocomplete();
-		return prefix === undefined ? "stale" : "applied";
+		return outdated ? "none" : applied ? "applied" : "stale";
 	}
 
 	public isShowingAutocomplete(): boolean {

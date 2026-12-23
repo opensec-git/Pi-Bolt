@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type AutocompleteProvider, CombinedAutocompleteProvider } from "../src/autocomplete.ts";
 import { Editor, wordWrapLine } from "../src/components/editor.ts";
-import { CURSOR_MARKER, FAKE_CURSOR_START, renderFakeCursor, type TUI } from "../src/tui.ts";
+import { CURSOR_MARKER, FAKE_CURSOR_START, renderFakeCursor, type TUI, type TuiMouseEvent } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { defaultEditorTheme } from "./test-themes.ts";
@@ -2601,6 +2601,83 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "see src/m");
 			assert.deepStrictEqual(submitted, []);
 			assert.strictEqual(editor.isShowingAutocomplete(), false);
+		});
+
+		it("submits the typed text when it no longer matches the selected suggestion", async () => {
+			for (const [typed, rest, expected] of [
+				["/log", "out", "/logout"],
+				["/log", "in", "/login"],
+				["/l", "ogi", "/login"],
+				["/log", "s are full", "/logs are full"],
+			] as const) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.setAutocompleteProvider(
+					new CombinedAutocompleteProvider([{ name: "login" }, { name: "logout" }], process.cwd()),
+				);
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+				for (const char of typed) editor.handleInput(char);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				for (const char of rest) editor.handleInput(char);
+				editor.handleInput("\r");
+				assert.deepStrictEqual(submitted, [expected]);
+			}
+		});
+
+		it("tells both listeners of a suggestion chosen with Enter", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setAutocompleteProvider({
+				getSuggestions: async () => ({
+					prefix: "n",
+					items: [
+						{ value: "new", label: "new" },
+						{ value: "next", label: "next" },
+					],
+				}),
+				applyCompletion: () => ({ lines: ["new"], cursorLine: 0, cursorCol: 3 }),
+			});
+			editor.setText("n");
+			const calls: string[] = [];
+			editor.onChange = (text) => calls.push(text);
+			editor.onTextChange = () => calls.push("changed");
+			editor.handleInput("\t");
+			await flushAutocomplete();
+			editor.handleInput("\r");
+			assert.deepStrictEqual(calls, ["changed", "new"]);
+		});
+
+		it("keeps the text and closes the list when the provider fails to apply an item", async () => {
+			for (const choose of ["\t", "\r", "click"]) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+				editor.setAutocompleteProvider({
+					getSuggestions: async () => ({
+						prefix: "n",
+						items: [
+							{ value: "new", label: "new" },
+							{ value: "next", label: "next" },
+						],
+					}),
+					applyCompletion: () => {
+						throw new Error("failed");
+					},
+				});
+				editor.setText("n");
+				editor.handleInput("\t");
+				await flushAutocomplete();
+				editor.render(80);
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				if (choose === "click") {
+					editor.handleMouse({ type: "click", button: "left", x: 2, y: 3, width: 80, height: 5 } as TuiMouseEvent);
+				} else {
+					editor.handleInput(choose);
+				}
+				assert.strictEqual(editor.getText(), "n");
+				assert.strictEqual(editor.isShowingAutocomplete(), false);
+				assert.deepStrictEqual(submitted, []);
+			}
 		});
 
 		it("closes the list without a change when the cursor was moved to the end of the line", async () => {
