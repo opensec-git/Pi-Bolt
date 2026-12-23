@@ -456,8 +456,13 @@ function extensionModelFromDefinition(
 	definition: ProviderModelConfig,
 ): AnyModel {
 	const type = definition.type ?? "chat";
-	const defaults = findModelDefaults(models, type, definition.id, definition.api);
-	const api = definition.api ?? (type === "chat" ? config.api : undefined) ?? defaults?.api;
+	const ownApi = definition.api ?? (type === "chat" ? config.api : undefined);
+	// As in modelFromJson(): with the api and base URL given, the catalog is not searched.
+	const defaults =
+		ownApi && (definition.baseUrl ?? config.baseUrl)
+			? undefined
+			: findModelDefaults(models, type, definition.id, definition.api);
+	const api = ownApi ?? defaults?.api;
 	if (!api) {
 		throw new Error(
 			`Provider ${providerId}, model ${definition.id}: no "api" specified. Set it at model level${type === "chat" ? " or provider level" : ""}.`,

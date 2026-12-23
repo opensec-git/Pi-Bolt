@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelConfig } from "../src/core/model-config.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
-import { composeModelProvider } from "../src/core/provider-composer.ts";
+import { composeModelProvider, type ProviderModelConfig } from "../src/core/provider-composer.ts";
 
 /** A chat implementation that records the models it streams and answers at once. */
 function recordingStreams(calls: string[]): ProviderStreams {
@@ -46,6 +46,48 @@ function recordingStreams(calls: string[]): ProviderStreams {
 }
 
 const auth: Provider["auth"] = { apiKey: { name: "Key", resolve: async () => ({ auth: {}, source: "test" }) } };
+
+describe("provider composer extension models", () => {
+	it("does not search the provider's catalog for models that name their api and base URL", async () => {
+		let searched = 0;
+		const model = (id: string): Model<"openai-completions"> => ({
+			id,
+			name: id,
+			api: "openai-completions",
+			provider: "native",
+			baseUrl: "https://example.test/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		});
+		const counted = Array.from({ length: 50 }, (_, index) =>
+			Object.defineProperty(model(`base-${index}`), "type", {
+				get: () => {
+					searched++;
+					return "chat";
+				},
+				enumerable: false,
+			}),
+		);
+		const base: Provider = {
+			...createProvider({ id: "native", auth, models: [], api: recordingStreams([]) }),
+			getModels: () => counted,
+			getAllModels: () => counted,
+		};
+		const { provider: _provider, ...definition } = model("own");
+		const compose = (models: ProviderModelConfig[]) =>
+			ModelConfig.load(undefined).then((config) => composeModelProvider("native", base, config, { models }));
+
+		const provider = await compose(Array.from({ length: 50 }, (_, index) => ({ ...definition, id: `own-${index}` })));
+		expect(searched).toBe(0);
+		expect(provider.getModels()).toHaveLength(50);
+		const { api: _api, baseUrl: _baseUrl, ...bare } = definition;
+		const inherited = await compose([bare]);
+		expect(inherited.getModels()[0]).toMatchObject({ api: "openai-completions", baseUrl: "https://example.test/v1" });
+	});
+});
 
 describe("provider composer chat routing", () => {
 	const tempDirs: string[] = [];
