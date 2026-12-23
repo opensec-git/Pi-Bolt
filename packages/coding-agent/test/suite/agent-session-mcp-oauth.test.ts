@@ -219,6 +219,33 @@ describe("AgentSession MCP OAuth", () => {
 		expect(fallback.server.registrations.map((metadata) => metadata.application_type)).toEqual(["native"]);
 	});
 
+	// earendil-works/pi#12757: /mcp login and "Sign in" have nothing to sign in to for such a server.
+	it("names the provider's /login for a server that uses a provider's token", async () => {
+		const server = await startOAuthMcpServer();
+		cleanups.push(server.close);
+		const entry: McpServerEntry = {
+			name: "issues",
+			config: { url: server.url, auth: { provider: "mycompany" } },
+			source: "test",
+		};
+		const notifications: string[] = [];
+		const harness = await createHarness({
+			extensionFactories: [createMcpExtension({ loadConfig: () => ({ servers: [entry], errors: [] }) })],
+		});
+		cleanups.push(() => harness.cleanup());
+		await harness.session.bindExtensions({
+			uiContext: createTestUiContext({ notify: (message) => notifications.push(message) }),
+		});
+		await vi.waitFor(() => expect(notifications.join("\n")).toContain("issues: needs sign-in, run /login mycompany"));
+		notifications.length = 0;
+		await harness.session.prompt("/mcp");
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications).toEqual([
+			"issues: needs sign-in, run /login mycompany (codemode)",
+			'MCP server "issues" uses the credentials of provider "mycompany": use /login mycompany and /logout.',
+		]);
+	});
+
 	it("adds the listening port to a callback URL without one", async () => {
 		const { harness, notifications, opened } = await setup("follow", { callbackUrl: "http://127.0.0.1/oauth/done" });
 		await harness.session.prompt("/mcp login issues");

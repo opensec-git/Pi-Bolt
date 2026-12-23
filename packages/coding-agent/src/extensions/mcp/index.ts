@@ -268,14 +268,21 @@ function serverNamespace(entry: McpServerEntry, instructions?: string): ToolName
 	};
 }
 
+/** The provider whose token the server gets (`auth.provider`), so /login signs in to it, not /mcp. */
+function authProviderOf(entry: McpServerEntry): string | undefined {
+	return "url" in entry.config ? entry.config.auth?.provider : undefined;
+}
+
 /** Short state for lists and the startup report. `withError` appends the first line of a failure. */
 function describeState(server: McpServer, withError = true): string {
 	if (!isEnabled(server)) return "disabled";
 	const connection = server.connection;
 	if (!connection) return "starting";
 	switch (connection.state) {
-		case "needs-auth":
-			return "needs sign-in";
+		case "needs-auth": {
+			const provider = authProviderOf(server.entry);
+			return provider ? `needs sign-in, run /login ${provider}` : "needs sign-in";
+		}
 		case "failed":
 			return withError ? `failed: ${firstLine(connection.error ?? "unknown error")}` : "failed";
 		case "connected": {
@@ -949,7 +956,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 			} else {
 				const state = connection?.state;
-				if (state === "needs-auth")
+				if (state === "needs-auth" && connection?.oauthUrl)
 					items.push({ value: "signin", label: "Sign in", description: "opens the browser" });
 				if (state === "connected" && connection) {
 					items.push({ value: "tools", label: "Tools", description: `${connection.tools.length} offered` });
@@ -1134,7 +1141,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const exposure = exposureOf(server.entry);
 				const connection = server.connection;
 				if (connection?.state === "needs-auth")
-					return `${name}: needs sign-in, run /mcp login ${name} (${exposure})`;
+					return `${name}: needs sign-in, run /${authProviderOf(server.entry) ? `login ${authProviderOf(server.entry)}` : `mcp login ${name}`} (${exposure})`;
 				const tools = connection?.state === "connected" ? `, ${connection.tools.length} tools` : "";
 				const state = !isEnabled(server)
 					? "disabled"
@@ -1156,12 +1163,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const pickServer = async (
 			name: string | undefined,
 			ctx: ExtensionCommandContext,
-			options: { eligible: (server: McpServer) => boolean; preferred: (server: McpServer) => boolean; none: string },
+			options: {
+				eligible: (server: McpServer) => boolean;
+				preferred: (server: McpServer) => boolean;
+				none: string;
+				/** What to say of a named server that is not eligible, instead of `none`. */
+				not?: (server: McpServer) => string | undefined;
+			},
 		): Promise<McpServer | undefined> => {
 			if (name) {
 				const server = findServer(name);
 				if (!server) ctx.ui.notify(`No MCP server named "${name}".`, "error");
-				else if (!options.eligible(server)) ctx.ui.notify(options.none, "error");
+				else if (!options.eligible(server)) ctx.ui.notify(options.not?.(server) ?? options.none, "error");
 				return server && options.eligible(server) ? server : undefined;
 			}
 			const candidates = servers.filter(options.eligible);
@@ -1184,6 +1197,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			eligible: usesOAuth,
 			preferred: (server: McpServer) => server.connection?.state === "needs-auth",
 			none: "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+			not: ({ entry }: McpServer) => {
+				const provider = authProviderOf(entry);
+				return (
+					provider &&
+					`MCP server "${entry.name}" uses the credentials of provider "${provider}": use /login ${provider} and /logout.`
+				);
+			},
 		};
 
 		const loginCommand = async (server: McpServer, ctx: ExtensionCommandContext) => {
