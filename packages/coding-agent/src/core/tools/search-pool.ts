@@ -162,10 +162,12 @@ export class SearchPool {
 						files: files.slice(sent * CHUNK_FILES, (sent + 1) * CHUNK_FILES),
 						limit: remaining(),
 					};
-					results[sent] = this.send(request).catch((err) => {
+					const result = this.send(request).catch((err) => {
 						if (finished || signal?.aborted) throw err;
 						return inProcess(request);
 					});
+					result.catch(() => {}); // (Nobody waits for a chunk sent ahead once the search has ended.)
+					results[sent] = result;
 				}
 				const result = await unlessAborted(results[next] as Promise<ChunkResult>, signal);
 				results[next] = undefined;
@@ -190,6 +192,7 @@ export class SearchPool {
 	/** Ends the workers. */
 	close(): void {
 		clearTimeout(this.idleTimer);
+		this.worked = true; // (Closed, not failed: a pool can be made again.)
 		this.fail(new Error("the search workers were closed"));
 	}
 

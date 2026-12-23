@@ -111,6 +111,30 @@ console.log("found", found.matches.length);`;
 		expect((await search({ pattern: "TODO" }, true)).matches.length).toBe(64);
 	});
 
+	test("the workers can be closed right after an abort", async () => {
+		releaseSearchMemory();
+		const unhandled: unknown[] = [];
+		const note = (error: unknown) => unhandled.push(error);
+		process.on("unhandledRejection", note);
+		try {
+			const files = Array.from({ length: 96 }, () => join(root, "dir0", "f0000.ts"));
+			const template = { pattern: { pattern: "needle" }, keepChars: 200, slowLines: "stop" as const };
+			const abort = new AbortController();
+			const inProcess = () => Promise.reject(new Error("not searched in-process"));
+			const first = searchPool(1)!
+				.search(files, template, () => 100, inProcess, abort.signal)
+				.next();
+			abort.abort();
+			await expect(first).rejects.toThrow("Operation aborted");
+			releaseSearchMemory();
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(unhandled).toEqual([]);
+			expect(searchPool(1)).toBeDefined();
+		} finally {
+			process.off("unhandledRejection", note);
+		}
+	});
+
 	test("a search that ends in its first files starts no worker", async () => {
 		releaseSearchMemory();
 		const pool = () => searchPool(3);
