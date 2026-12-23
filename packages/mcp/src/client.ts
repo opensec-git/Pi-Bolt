@@ -622,6 +622,7 @@ export class McpClient {
 	 */
 	async listen(filter: SubscriptionFilter, options: { signal?: AbortSignal } = {}): Promise<McpSubscription> {
 		if (!this.stateless) throw new Error("subscriptions/listen needs a server on the stateless revision");
+		if (options.signal?.aborted) throw new McpAbortError();
 		const controller = new AbortController();
 		const close = () => controller.abort();
 		options.signal?.addEventListener("abort", close, { once: true });

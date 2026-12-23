@@ -890,6 +890,16 @@ describe("McpClient subscriptions (2026-07-28)", () => {
 		await client.close();
 	});
 
+	it("is not opened when the signal is already aborted", async () => {
+		const { client, listens } = await listening();
+		await expect(client.listen({ toolsListChanged: true }, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
+			McpAbortError,
+		);
+		await client.ping();
+		expect(listens).toHaveLength(0);
+		await client.close();
+	});
+
 	it("is only for servers on the stateless revision", async () => {
 		const { client } = await connect();
 		await expect(client.listen({ toolsListChanged: true })).rejects.toThrow(
