@@ -1,3 +1,4 @@
+// vitest: isolated (counts the sessions open in the process)
 // The search workers and the walks kept for the next search (tools/search-pool.ts, tools/native-search.ts) serve every
 // session in the process; they are let go when the last session ends, not before.
 import { mkdirSync, writeFileSync } from "node:fs";

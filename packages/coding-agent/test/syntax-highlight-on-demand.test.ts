@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import { describe, expect, it } from "vitest";
 import { loadAllHighlightLanguagesOnDemand, supportsLanguage } from "../src/utils/syntax-highlight.ts";
 

@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import hljs from "highlight.js/lib/core.js";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import {

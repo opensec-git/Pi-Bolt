@@ -20,7 +20,7 @@
 #               it loads the same text and takes it from the third; not for another text, and not from a corrupted entry
 #   delivery    fetch()'s deliveryInterval: parts of a streamed body are delivered together, the first, the end and failures at once
 # Usage: tests/runtime/run.sh        Environment: PIBOLT_BUN (the runtime; default $PIBOLT_WORK/runtime/bun);
-#   PIBOLT_RUNTIME_OLDER=1 skips workdir (CI, while the released runtime is an older engine)
+#   PIBOLT_RUNTIME_OLDER=1 skips workdir and delivery (CI, while the released runtime is an older engine)
 source "$(dirname "$0")/../../scripts/lib/common.sh"
 set +e
 BUN="$(runtime_bun)"
@@ -179,8 +179,12 @@ serve() { # serve PORT ARGS...: starts a server and waits for it to listen
 }
 trap 'kill "${servers[@]}" 2>/dev/null' EXIT
 
+if [ -n "${PIBOLT_RUNTIME_OLDER:-}" ]; then
+	echo "SKIP delivery: the runtime is an older engine than this commit's"
+else
 delivery=$("$BUN" delivery-interval.mjs 2>&1)
 if [ "$(grep -c '^ok' <<<"$delivery")" = 12 ] && ! grep -q '^FAIL' <<<"$delivery"; then echo "PASS delivery"; else echo "FAIL delivery"; echo "$delivery"; status=1; fi
+fi
 
 plain=$(port); serve "$plain"
 # Used again within 4 seconds; a new connection after 7.

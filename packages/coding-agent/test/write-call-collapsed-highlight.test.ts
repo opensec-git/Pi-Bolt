@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
