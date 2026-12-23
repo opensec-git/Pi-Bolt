@@ -1968,7 +1968,7 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Delete grapheme before cursor (handles emojis, combining characters, etc.)
-			let line = this.state.lines[this.state.cursorLine] || "";
+			const line = this.state.lines[this.state.cursorLine] || "";
 			const beforeCursor = line.slice(0, this.state.cursorCol);
 
 			// Find the last grapheme in the text before cursor
@@ -1978,7 +1978,11 @@ export class Editor implements Component, Focusable {
 
 			// This contains the id part e.g 4 from [paste #4 +123 lines]
 			const targetId = isPastedSegmented ? Number(isPastedSegmented[1]) : 0;
-			if (isPastedSegmented && this.canDropPasteAndRenumber(targetId)) {
+			const renumber = isPastedSegmented !== null && this.canDropPasteAndRenumber(targetId);
+			let before = line.slice(0, this.state.cursorCol - graphemeLength);
+			const after = line.slice(this.state.cursorCol);
+			this.state.lines[this.state.cursorLine] = before + after;
+			if (renumber) {
 				this.pastes.delete(targetId);
 				this.pastesVersion++;
 				this.pasteCounter--;
@@ -1992,23 +1996,17 @@ export class Editor implements Component, Focusable {
 					this.pastes.delete(id);
 				}
 
-				// Renumber markers with ids greater than the removed one.
-				this.state.lines = this.state.lines.map((line) =>
-					line.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
+				// Renumber markers with ids greater than the removed one. (A lower number can be a character shorter.)
+				const renumbered = (text: string) =>
+					text.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
 						const x = Number(idGroup);
 						if (x <= targetId) return fullMatch;
 						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
-					}),
-				);
+					});
+				this.state.lines = this.state.lines.map(renumbered);
+				before = renumbered(before);
 			}
-
-			line = this.state.lines[this.state.cursorLine] || "";
-
-			const before = line.slice(0, this.state.cursorCol - graphemeLength);
-			const after = line.slice(this.state.cursorCol);
-
-			this.state.lines[this.state.cursorLine] = before + after;
-			this.setCursorCol(this.state.cursorCol - graphemeLength);
+			this.setCursorCol(before.length);
 		} else if (this.state.cursorLine > 0) {
 			this.pushUndoSnapshot();
 

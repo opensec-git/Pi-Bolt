@@ -4765,6 +4765,25 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getExpandedText(), pastedText);
 		});
 
+		it("deletes a marker before one whose number gets a digit shorter", () => {
+			for (const count of [9, 10, 11]) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const submitted: string[] = [];
+				editor.onSubmit = (text) => submitted.push(text);
+				const text = (n: number) => Array.from({ length: 11 }, () => `paste ${n}`).join("\n");
+				const paste = (n: number) => editor.handleInput(`\x1b[200~${text(n)}\x1b[201~`);
+				paste(1);
+				for (const key of "TAIL") editor.handleInput(key);
+				editor.handleInput("\x01");
+				for (let n = 2; n <= count; n++) paste(n);
+				editor.handleInput("\x1b[C");
+				editor.handleInput("\x7f");
+				editor.handleInput("\r");
+				const rest = Array.from({ length: count - 1 }, (_, index) => text(index + 2)).join("");
+				assert.deepStrictEqual(submitted, [`${rest}TAIL`], `${count} pastes`);
+			}
+		});
+
 		it("moves up from the cursor that undo restored", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			editor.setText(`\u{1f642}\n${"ABCDEFGHIJ".repeat(8)}`);
