@@ -3,6 +3,7 @@
 // where npm is not, and runs install.sh's scripts.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +14,13 @@ const checks = {
 	"node:sqlite": async () => new (await load("node:sqlite")).DatabaseSync(":memory:").prepare("select 1 as x").get().x === 1,
 	"bun:sqlite": async () => new (await load("bun:sqlite")).Database(":memory:").query("select 41 + 1 as x").get().x === 42,
 	"node:inspector": async () => typeof (await load("node:inspector")).Session === "function",
+	"node:repl": async () => typeof (await load("node:repl")).start === "function",
+	"every builtin module": async () => {
+		const missing = [];
+		for (const name of builtinModules) await load(name).catch(() => missing.push(name));
+		if (missing.length) throw new Error(missing.join(", "));
+		return true;
+	},
 	"node:test": async () => typeof (await load("node:test")).test === "function",
 	WebAssembly: () => new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])) instanceof WebAssembly.Module,
 	URLPattern: () => new URLPattern({ pathname: "/a/:b" }).test("https://x/a/c"),

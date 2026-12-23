@@ -21,3 +21,11 @@ function transform(opts: TransformOptions): TransformResult {
 export function createJiti(id: string, opts: JitiOptions = {}): Jiti {
 	return createJitiCore(id, opts.transform ? opts : { ...opts, transform });
 }
+
+/**
+ * Not called. An extension may load node:repl, which Pi itself does not: of Node's modules it is the only one that the compiler
+ * leaves out of the executable unless the program names it (tests/pi/runtime-apis.js loads each of them).
+ */
+export function loadRepl(): unknown {
+	return require("node:repl");
+}
