@@ -98,7 +98,8 @@ describe("writeRawStdout", () => {
 		const large = "界".repeat(70 * 1024);
 		writeRawStdout(large);
 		writeRawStdout("last\n");
-		const exitHook = process.listeners("exit").find((listener) => listener.name === "writeQueuedRawStdoutAtExit");
+		// (The last one: a file that ran before in this worker and loaded the module anew has left the hook of its own copy.)
+		const exitHook = process.listeners("exit").findLast((listener) => listener.name === "writeQueuedRawStdoutAtExit");
 		expect(exitHook).toBeDefined();
 		exitHook?.(0);
 		expect(writes).toEqual([`${large}last\n`]);
