@@ -4141,3 +4141,165 @@ index 000000000..280b44f43
 -- 
 2.54.0 (Apple Git-157)
 
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Wed, 23 Dec 2026 07:06:21 +0530
+Subject: [PATCH] gc timer: collect only what was allocated, the first idle
+ full collection at 30 s
+
+---
+ src/jsc/GarbageCollectionController.rs       | 22 ++++++++++++---
+ src/jsc/VM.rs                                |  6 +++++
+ src/jsc/bindings/bindings.cpp                |  6 +++++
+ test/js/bun/gc/gc-controller-cadence.test.ts | 28 ++++++++++++++++++++
+ 4 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
+index fd7af8137..91eb6e62e 100644
+--- a/src/jsc/GarbageCollectionController.rs
++++ b/src/jsc/GarbageCollectionController.rs
+@@ -1,4 +1,4 @@
+-//! Idle GC timer: JSC's own `GCActivityCallback` (via `WTFTimer`) paces eden/full against allocation rate; this adds a 1 s / 30 s idle `collect_async()` so a process that stops allocating still releases memory, and once the heap has been quiet for `BUN_IDLE_GC_SECONDS` (default "10,110,480": 10 s, 2 min and 10 min of quiet; 0 = off) full collections so JSC can age out code that no longer runs, the last of which also drops the bytecode JSC can decode again. Knobs: `BUN_GC_TIMER_INTERVAL` (ms), `BUN_GC_TIMER_DISABLE`. One per JS thread, not thread-safe.
++//! Idle GC timer: JSC's own `GCActivityCallback` (via `WTFTimer`) paces eden/full against allocation rate; this adds a 1 s / 30 s idle `collect_async()`, when something was allocated since the last one, so a process that stops allocating still releases memory, and once the heap has been quiet for `BUN_IDLE_GC_SECONDS` (default "30,90,480": 30 s, 2 min and 10 min of quiet; 0 = off) full collections so JSC can age out code that no longer runs, the last of which also drops the bytecode JSC can decode again. Knobs: `BUN_GC_TIMER_INTERVAL` (ms), `BUN_GC_TIMER_DISABLE`. One per JS thread, not thread-safe.
+ 
+ use core::cell::Cell;
+ use core::ffi::c_int;
+@@ -22,6 +22,8 @@ pub struct GarbageCollectionController {
+     /// nominal time (from tick intervals) since the JS heap last grew.
+     idle_gc_at_ms: Cell<[u32; 3]>,
+     idle_quiet_ms: Cell<u32>,
++    /// `VM::total_bytes_allocated` when this timer last collected.
++    allocated_at_last_gc: Cell<u64>,
+ }
+ 
+ impl Default for GarbageCollectionController {
+@@ -35,6 +37,7 @@ impl Default for GarbageCollectionController {
+             disabled: Cell::new(false),
+             idle_gc_at_ms: Cell::new([0; 3]),
+             idle_quiet_ms: Cell::new(0),
++            allocated_at_last_gc: Cell::new(0),
+         }
+     }
+ }
+@@ -80,8 +83,10 @@ impl GarbageCollectionController {
+         // "a,b,c": seconds of quiet before the first idle full collection, then between consecutive ones (at least a
+         // CodeBlock-aging lease apart so each can expire what has not run since the previous); "0"/"" = off. Every JS
+         // thread, for its own heap: a Worker that has finished a burst gives its garbage back too.
++        // The first at 30 s: a program that waits for a model or for its user is often quiet for 10 s and then goes on, and
++        // each full collection costs as much as some 20 small ones.
+         // The second at 2 min: what a program does next compiles again what that collection aged out.
+-        let spec = env_var::BUN_IDLE_GC_SECONDS::get().unwrap_or(b"10,110,480");
++        let spec = env_var::BUN_IDLE_GC_SECONDS::get().unwrap_or(b"30,90,480");
+         let mut at = [0u32; 3];
+         let mut sum = 0u32;
+         for (slot, part) in at.iter_mut().zip(bun_core::strings::split(spec, b",")) {
+@@ -147,6 +152,7 @@ impl GarbageCollectionController {
+             vm.collect_async(false);
+         }
+         self.gc_last_heap_size.set(vm.block_bytes_allocated());
++        self.allocated_at_last_gc.set(vm.total_bytes_allocated());
+     }
+ 
+     /// `Tag::GcRepeating` fire body: `BUN_GC_TIMER_INTERVAL` (default 1 s) in fast mode, 30 s in slow mode; drops to slow after 30 fires without heap growth beyond the chatter slack, back to fast when it grows.
+@@ -167,7 +173,17 @@ impl GarbageCollectionController {
+         let prev_heap_size = self.gc_last_heap_size.get();
+         let grew = vm.jsc_vm().block_bytes_allocated() > prev_heap_size + idle_growth_slack;
+         let (full, idle_gc_due_in) = self.idle_tick(vm, grew, interval);
+-        self.perform_gc(full);
++        // An eden collection frees only what was allocated since the collection before it: with next to nothing allocated
++        // there is nothing to find, and its cost is all that is left (0.3-0.6 ms and three woken threads, each second at a
++        // prompt). What is skipped still counts for the ticks after it.
++        const EDEN_WORTH_COLLECTING: u64 = 256 * 1024;
++        let allocated = vm
++            .jsc_vm()
++            .total_bytes_allocated()
++            .saturating_sub(self.allocated_at_last_gc.get());
++        if full || allocated >= EDEN_WORTH_COLLECTING {
++            self.perform_gc(full);
++        }
+         // Growth is activity; a shrinking heap is a collection (possibly the one requested above) doing its job.
+         if !grew {
+             let ticks = self
+diff --git a/src/jsc/VM.rs b/src/jsc/VM.rs
+index 07dfd361d..2aea073c7 100644
+--- a/src/jsc/VM.rs
++++ b/src/jsc/VM.rs
+@@ -31,6 +31,7 @@ unsafe extern "C" {
+     safe fn JSC__VM__releaseWeakRefs(vm: &VM);
+     safe fn JSC__VM__drainMicrotasks(vm: &VM);
+     safe fn JSC__VM__blockBytesAllocated(vm: &VM) -> usize;
++    safe fn JSC__VM__totalBytesAllocated(vm: &VM) -> u64;
+ }
+ 
+ bun_opaque::opaque_handle! {
+@@ -162,6 +163,11 @@ impl VM {
+     pub(crate) fn block_bytes_allocated(&self) -> usize {
+         JSC__VM__blockBytesAllocated(self)
+     }
++
++    /// Every byte JavaScript has allocated since the VM started; it only grows.
++    pub(crate) fn total_bytes_allocated(&self) -> u64 {
++        JSC__VM__totalBytesAllocated(self)
++    }
+ }
+ 
+ /// RAII JSLockHolder returned by [`VM::get_api_lock`]. Released on `Drop`.
+diff --git a/src/jsc/bindings/bindings.cpp b/src/jsc/bindings/bindings.cpp
+index 603e3e0b4..5ffccb910 100644
+--- a/src/jsc/bindings/bindings.cpp
++++ b/src/jsc/bindings/bindings.cpp
+@@ -5950,6 +5950,12 @@ bool JSC__JSValue__isInstanceOf(JSC::EncodedJSValue JSValue0, JSC::JSGlobalObjec
+     return result;
+ }
+ 
++// Every byte JavaScript has allocated since the VM started (memory that cells report as their own included): it only grows.
++extern "C" uint64_t JSC__VM__totalBytesAllocated(JSC::VM* vm)
++{
++    return vm->heap.totalBytesAllocated();
++}
++
+ extern "C" size_t JSC__VM__blockBytesAllocated(JSC::VM* vm)
+ {
+ #if ENABLE(RESOURCE_USAGE)
+diff --git a/test/js/bun/gc/gc-controller-cadence.test.ts b/test/js/bun/gc/gc-controller-cadence.test.ts
+index 00ce03d1a..4e3e18625 100644
+--- a/test/js/bun/gc/gc-controller-cadence.test.ts
++++ b/test/js/bun/gc/gc-controller-cadence.test.ts
+@@ -162,6 +162,34 @@ describe.skipIf(isDebug)("GarbageCollectionController eden cadence", () => {
+   });
+ });
+ 
++// An eden collection frees what was allocated since the one before it: a program that waits is not collected at every tick.
++test("a tick of the timer collects only when something was allocated", async () => {
++  const collections = async (work: string) => {
++    await using proc = Bun.spawn({
++      cmd: [bunExe(), "-e", `setInterval(() => {${work}}, 20); setTimeout(() => process.exit(0), 3000)`],
++      env: {
++        ...bunEnv,
++        BUN_GC_TIMER_DISABLE: undefined,
++        BUN_GC_TIMER_INTERVAL: "100",
++        BUN_IDLE_GC_SECONDS: "0",
++        BUN_JSC_logGC: "true",
++      },
++      stdout: "pipe",
++      stderr: "pipe",
++    });
++    const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
++    expect(exitCode, stderr).toBe(0);
++    return ((stdout + stderr).match(/=> EdenCollection/g) ?? []).length;
++  };
++  // About 30 ticks. The second program allocates some 500 KB between two of them.
++  const [idle, working] = await Promise.all([
++    collections(""),
++    collections("globalThis.sink = Array.from({ length: 2000 }, (_, i) => ({ i, a: 1, b: 2 }))"),
++  ]);
++  expect(idle).toBeLessThanOrEqual(3);
++  expect(working).toBeGreaterThanOrEqual(6);
++});
++
+ // After BUN_IDLE_GC_SECONDS of timer ticks in which the JS heap did not grow,
+ // the controller requests a full collection (so JSC can age out code that no
+ // longer runs and return memory). An app parked at a prompt still fires the odd
+-- 
+2.54.0 (Apple Git-157)
+
