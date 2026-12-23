@@ -2885,20 +2885,26 @@ export class InteractiveMode {
 	 * changed stays as it is. Each call starts the wait again.
 	 */
 	private compactedUpTo = 0;
+	/** Where compactSettledRowsIncremental() started the last time. */
+	private compactedFrom = 0;
 
 	/**
 	 * Incrementally compact already-rendered settled rows at agent_end so sustained multi-turn sessions
 	 * without 500 ms idle pauses (e.g. turn_cost --tui) still release Markdown/Box subtrees promptly.
+	 * Each row is tried at the end of two turns: the last rows of a turn may be drawn only after its end.
 	 */
 	private compactSettledRowsIncremental(): void {
 		const children = this.chatContainer.mountedRows;
 		if (children.length === 0) {
 			this.compactedUpTo = 0;
+			this.compactedFrom = 0;
 			return;
 		}
 		if (this.compactedUpTo > children.length) this.compactedUpTo = 0;
+		const from = Math.min(this.compactedFrom, this.compactedUpTo);
+		this.compactedFrom = this.compactedUpTo;
 		let advance = true;
-		for (let i = this.compactedUpTo; i < children.length; i++) {
+		for (let i = from; i < children.length; i++) {
 			const child = children[i]!;
 			if (child === this.streamingComponent) {
 				advance = false;

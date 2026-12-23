@@ -1,9 +1,10 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { Container, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { Container, renderLiveLines, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 // A settled transcript entry that compact()s keeps the lines it rendered last and lets go of the components it rendered them
@@ -287,5 +288,24 @@ describe("transcript entries that compact", () => {
 		partial.updateResult({ content: [{ type: "text", text: "partial" }], isError: false }, true);
 		partial.render(80);
 		expect(partial.compact()).toBe(false);
+	});
+
+	it("messages whose last frame comes after the end of their turn compact at the end of the next one", () => {
+		const rows: AssistantMessageComponent[] = [];
+		const host = {
+			chatContainer: { mountedRows: rows },
+			compactedUpTo: 0,
+			compactedFrom: 0,
+			streamingComponent: undefined,
+		};
+		const endTurn = Reflect.get(InteractiveMode.prototype, "compactSettledRowsIncremental") as (
+			this: typeof host,
+		) => void;
+		for (let turn = 0; turn < 10; turn++) {
+			rows.push(new AssistantMessageComponent(assistantMessage(), false, getMarkdownTheme()));
+			endTurn.call(host);
+			expect(rows.map((row) => row.isCompacted())).toEqual(rows.map((_, index) => index < turn));
+			for (const row of rows) renderLiveLines(row, 80);
+		}
 	});
 });
