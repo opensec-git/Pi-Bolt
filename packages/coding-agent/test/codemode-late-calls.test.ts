@@ -53,4 +53,8 @@ describe("calls a script did not wait for", () => {
 	it("starts no queued model call after the script returned", async () => {
 		expect((await returnBeforeClassified()).started).toBe(4);
 	});
+
+	it("publishes no progress after the script returned", async () => {
+		expect((await returnBeforeClassified()).late).toBe(0);
+	});
 });

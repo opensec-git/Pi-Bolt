@@ -563,9 +563,10 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
  * most `NESTED_CALL_LIMITS.maxCalls` rows; later calls are only counted, with their cost.
  */
 class CodemodeCallLog {
-	readonly calls: CodemodeNestedCall[] = [];
+	private calls: CodemodeNestedCall[] = [];
 	private omittedCalls = 0;
 	private omittedCost = 0;
+	private closed = false;
 	private readonly onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined;
 
 	constructor(onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined) {
@@ -586,11 +587,18 @@ class CodemodeCallLog {
 
 	/** Publish the finished row, or add the cost of an omitted call. */
 	finish(record: CodemodeNestedCall): void {
+		if (this.closed) return;
 		if (!this.calls.includes(record)) {
 			this.omittedCost += record.cost ?? 0;
 			return;
 		}
 		this.publish();
+	}
+
+	/** End the log when the script has: calls still running were cut off, and what they do later changes nothing. */
+	close(): void {
+		this.closed = true;
+		this.calls = this.calls.map((call) => (call.status === "running" ? { ...call, status: "cancelled" } : call));
 	}
 
 	snapshot(): CodemodeToolDetails {
@@ -603,6 +611,7 @@ class CodemodeCallLog {
 	}
 
 	publish(): void {
+		if (this.closed) return;
 		this.onUpdate?.({ content: [], details: this.snapshot() });
 	}
 }
@@ -746,10 +755,7 @@ export async function executeCodemode(
 			releaseCodemodeWorker();
 		}
 	}
-	// Calls still marked running were cut off by the script ending, a timeout, or an abort.
-	for (const call of log.calls) {
-		if (call.status === "running") call.status = "cancelled";
-	}
+	log.close();
 
 	const scriptOutput = [...result.output];
 	if (result.ok) {
@@ -1052,8 +1058,7 @@ function createModelGlobals(
 				args as unknown[],
 				signal,
 				checkClassifierContext,
-				(resolved, context) =>
-					models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
+				(resolved, context) => models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
 			),
 		"models.generateImages": (args, { signal }) => {
 			const [, , rawOptions] = args as unknown[];
