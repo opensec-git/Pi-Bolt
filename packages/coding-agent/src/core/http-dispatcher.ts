@@ -359,8 +359,12 @@ function originOf(input: Parameters<typeof globalThis.fetch>[0]): string {
 	return pathStart === -1 ? url : url.slice(0, pathStart);
 }
 
-/** Whether the request can be sent again as it is: its body is not a stream (a stream is read once). */
+/**
+ * Whether the request can be sent again as it is: its body is not a stream (a stream is read once), and it could go out on
+ * a kept connection.
+ */
 function canResend(input: Parameters<typeof globalThis.fetch>[0], init: RequestInit | undefined): boolean {
+	if (init?.keepalive === false) return false;
 	if (input instanceof Request && input.body !== null) return false;
 	return !(init?.body instanceof ReadableStream);
 }

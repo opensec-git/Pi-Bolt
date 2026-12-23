@@ -472,6 +472,10 @@ describe("Bun fetch on a kept connection the server closed", () => {
 		await expect(failing("http://kept.test/a", { method: "POST", body: new ReadableStream() })).rejects.toBe(reset);
 		await expect(failing("http://kept.test/refused")).rejects.toMatchObject({ code: "ECONNREFUSED" });
 		expect(calls).toBe(3);
+		// (A request that asks for a connection of its own was not on a kept one: the server may have acted on it.)
+		await expect(failing("http://kept.test/a", { method: "POST", body: "{}", keepalive: false })).rejects.toBe(reset);
+		expect(calls).toBe(4);
+		calls = 3;
 		// (Sent again once only.)
 		await expect(failing("http://kept.test/a", { method: "POST", body: "{}" })).rejects.toBe(reset);
 		expect(calls).toBe(5);
