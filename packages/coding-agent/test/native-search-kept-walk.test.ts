@@ -4,7 +4,13 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { keptWalkStats, nativeFind, nativeGrep, releaseKeptWalks } from "../src/core/tools/native-search.ts";
+import {
+	keptWalkStats,
+	nativeFind,
+	nativeGrep,
+	releaseKeptWalks,
+	walkInParts,
+} from "../src/core/tools/native-search.ts";
 
 let root: string;
 
@@ -58,6 +64,40 @@ const FOUND = [".gitignore", "a.ts", "src/", "src/b.ts", "src/deep/", "src/deep/
 async function warm(search: () => Promise<string[]>, expected: string[]): Promise<void> {
 	for (let k = 0; k < 3; k++) expect(await search()).toEqual(expected);
 }
+
+describe("a walk under way", () => {
+	const names = Array.from({ length: 600 }, (_, i) => `d${String(i).padStart(3, "0")}/e/f/target.ts`);
+	const search = () => nativeFind({ root: ws(), pattern: "*.ts", limit: 2000 });
+	const others = ["a.ts", "src/b.ts", "src/deep/c.ts"];
+
+	/** Starts a walk in parts, and stops after its first part: the rest of the folders are still to be read. */
+	async function begin() {
+		const walk = walkInParts({ root: ws(), requireGit: false }, 1);
+		await walk.next();
+		return walk;
+	}
+
+	test.each(["file", "rule", "removed rule"])(
+		"is not used by a search that starts after a change: a %s",
+		async (change) => {
+			for (const name of names) write(`ws/${name}`);
+			if (change === "removed rule") write("ws/.gitignore", "d000/\n");
+			const walk = await begin();
+			if (change === "file") write("ws/new.ts");
+			if (change === "rule") write("ws/.gitignore", "d000/\n");
+			if (change === "removed rule") write("ws/.gitignore", "# none\n");
+			const expected = [
+				...(change === "rule" ? names.slice(1) : names),
+				...others,
+				...(change === "file" ? ["new.ts"] : []),
+			];
+			// (Two at once: they share one new walk.)
+			const found = await Promise.all([search(), search()]);
+			await walk.return(undefined);
+			for (const one of found) expect([...one].sort()).toEqual(expected.sort());
+		},
+	);
+});
 
 describe("a kept walk", () => {
 	test("the same results when nothing changed, and a file's new contents", async () => {

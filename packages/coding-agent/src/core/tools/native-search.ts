@@ -856,6 +856,8 @@ class SharedWalk {
 	cancelled = false;
 	error: unknown;
 	activeConsumers = 0;
+	/** What the walk has read so far; undefined once it is too large to keep. */
+	recording: KeptWalk | undefined;
 	private waiters: Array<() => void> = [];
 
 	constructor(root: string, key: string) {
@@ -924,6 +926,19 @@ class SharedWalk {
 }
 
 const inFlightWalks = new Map<string, SharedWalk>();
+
+/** A change this long before a walk started may have a later time than its start: file times can come from a coarser clock. */
+const JOIN_SLACK_MS = 20;
+
+/** Whether a search that starts now can take the entries of `shared`: no folder or ignore file changed since it read it. */
+async function canJoin(shared: SharedWalk): Promise<boolean> {
+	const { recording } = shared;
+	if (recording && recording.folders.length > 0) {
+		const startedAt = recording.startedAt + FOLDER_TIME_SLACK_MS - JOIN_SLACK_MS;
+		if (!(await foldersUnchangedAsync({ ...recording, folders: [...recording.folders], startedAt }))) return false;
+	}
+	return !shared.cancelled;
+}
 
 async function* consumeSharedWalk(
 	shared: SharedWalk,
@@ -1028,15 +1043,16 @@ export async function* walkInParts(
 	}
 	// Coalesce concurrent walks of the same folder tree (e.g. 20-100 parallel subagents searching the same repo).
 	if (!options.override && key !== undefined) {
-		const baseInFlight = options.skipDir ? inFlightWalks.get(baseKey) : undefined;
-		if (baseInFlight && !baseInFlight.cancelled) {
-			yield* consumeSharedWalk(baseInFlight, options, partEntries, true);
-			return;
-		}
-		const sameInFlight = inFlightWalks.get(key);
-		if (sameInFlight && !sameInFlight.cancelled) {
-			yield* consumeSharedWalk(sameInFlight, options, partEntries, false);
-			return;
+		for (const sharedKey of options.skipDir ? [baseKey, key] : [key]) {
+			for (let refused: SharedWalk | undefined; ; ) {
+				const inFlight = inFlightWalks.get(sharedKey);
+				if (!inFlight || inFlight === refused) break;
+				if (await canJoin(inFlight)) {
+					yield* consumeSharedWalk(inFlight, options, partEntries, sharedKey !== key);
+					return;
+				}
+				refused = inFlight;
+			}
 		}
 		const shared = new SharedWalk(root, key);
 		inFlightWalks.set(key, shared);
@@ -1057,6 +1073,7 @@ export async function* walkInParts(
 				bytes: 0,
 				usedAt: 0,
 			};
+			shared.recording = recording;
 			try {
 				const read = (file: string, base: string) => {
 					const stamp = stampOf(file);
@@ -1323,6 +1340,7 @@ export async function* walkInParts(
 							(firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)
 						) {
 							recording = undefined;
+							shared.recording = undefined;
 						}
 					}
 					shared.pushBatch({ rels: batchRels, kinds: batchKinds, more: hasMore });
