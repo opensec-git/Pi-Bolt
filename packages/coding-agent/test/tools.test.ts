@@ -887,6 +887,24 @@ describe("Coding Agent Tools", () => {
 			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
 		});
 
+		// earendil-works/pi#10015: the notice called such a line 0B long.
+		it("should give the length of an over-long last line only when it is known", async () => {
+			const run = async (output: string): Promise<string> => {
+				const operations: BashOperations = {
+					exec: async (_command, _cwd, { onData }) => {
+						onData(Buffer.from(output));
+						return { exitCode: 0 };
+					},
+				};
+				return getTextOutput(await createBashTool(testDir, { operations }).execute("id", { command: "long-line" }));
+			};
+			expect(await run(`${"a".repeat(60_000)}\n`)).toContain("[Showing last 50.0KB of line 1 (line is 58.6KB). ");
+			expect(await run(`x\n${"a".repeat(60_000)}`)).toContain("[Showing last 50.0KB of line 2 (line is 58.6KB). ");
+			expect(await run(`x\n${"a".repeat(60_000)}\n`)).toContain(
+				"[Showing last 50.0KB of line 2 (line is over 50.0KB). ",
+			);
+		});
+
 		// #12350: an over-long line followed by a blank line returned "(no output)".
 		it.each([
 			[60_000, "\n"],

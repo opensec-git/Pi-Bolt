@@ -656,8 +656,11 @@ export function createShellToolDefinition(
 					const startLine = truncation.totalLines - truncation.outputLines + 1;
 					const endLine = truncation.totalLines;
 					if (truncation.lastLinePartial) {
-						const lastLineSize = formatSize(output.getLastLineBytes());
-						text += `\n\n[Showing last ${formatSize(truncation.outputBytes)} of line ${startLine} (line is ${lastLineSize}). ${fullOutput}]`;
+						// (The line's length is known while it is open, and when it is all of the output.)
+						const lineBytes = truncation.totalLines === 1 ? truncation.totalBytes : output.getLastLineBytes();
+						const shownSize = formatSize(truncation.outputBytes);
+						const lineSize = lineBytes >= truncation.outputBytes ? formatSize(lineBytes) : `over ${shownSize}`;
+						text += `\n\n[Showing last ${shownSize} of line ${startLine} (line is ${lineSize}). ${fullOutput}]`;
 					} else if (truncation.truncatedBy === "lines") {
 						text += `\n\n[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. ${fullOutput}]`;
 					} else {
