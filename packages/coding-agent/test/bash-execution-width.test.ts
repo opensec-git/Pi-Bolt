@@ -57,6 +57,19 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 		}
 	});
 
+	it("says that the start of the output is hidden when wrapping hides it", () => {
+		const { stub } = createTuiStub(80);
+		const show = (output: string) => {
+			const component = new BashExecutionComponent("cat", stub);
+			component.appendOutput(output);
+			component.setComplete(0, false);
+			return component.render(80).join("\n");
+		};
+		expect(show(`START${"x".repeat(80 * 30)}`)).toContain("start of the output hidden");
+		expect(show("line\n".repeat(19).concat("line"))).not.toContain("hidden");
+		expect(show("short")).not.toContain("hidden");
+	});
+
 	it("re-computes lines when width changes between renders", () => {
 		const { stub } = createTuiStub(200);
 		const component = new BashExecutionComponent("echo hello", stub);

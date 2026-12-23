@@ -39,16 +39,23 @@ class BashPreviewBlock {
 	private cachedLines: readonly string[] | undefined;
 	private styledInput: string;
 	private outputPad: number;
+	private hint: string | undefined;
 
-	constructor(styledInput: string, outputPad: number) {
+	/** `hint` is shown below when the rows of the wrapped text do not all fit in the preview. */
+	constructor(styledInput: string, outputPad: number, hint?: string) {
 		this.styledInput = styledInput;
 		this.outputPad = outputPad;
+		this.hint = hint;
 	}
 
 	render(width: number): readonly string[] {
 		if (this.cachedLines === undefined || this.cachedWidth !== width) {
 			const result = truncateToVisualLines(this.styledInput, PREVIEW_LINES, width, this.outputPad);
-			this.cachedLines = result.visualLines;
+			// (The first row is empty: skipping only that hides nothing.)
+			this.cachedLines =
+				this.hint !== undefined && result.skippedCount > 1
+					? [...result.visualLines, ...new Text(`\n${this.hint}`, this.outputPad, 0).render(width)]
+					: result.visualLines;
 			this.cachedWidth = width;
 		}
 		return this.cachedLines;
@@ -268,7 +275,11 @@ export class BashExecutionComponent extends Container {
 			} else {
 				// Use shared visual truncation utility with width-aware caching
 				const styledOutput = previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n");
-				this.content.addChild(new BashPreviewBlock(`\n${styledOutput}`, this.outputPad));
+				const hint =
+					this.status === "running" || hiddenLineCount > 0
+						? undefined
+						: `${theme.fg("muted", "... start of the output hidden (")}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+				this.content.addChild(new BashPreviewBlock(`\n${styledOutput}`, this.outputPad, hint));
 			}
 		}
 
