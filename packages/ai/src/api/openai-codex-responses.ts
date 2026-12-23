@@ -528,13 +528,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				canCompressRequestBodyZstd() &&
 				!(compressionSessionId !== undefined && uncompressedSseSessions.has(compressionSessionId))
 			) {
-				const rawBytes = await materializeUncompressedBodyBytes();
-				compressedBody = await compressRequestBodyZstd(rawBytes);
+				// (The uncompressed bytes get no name here: this function runs until the reply ends, and would keep them.)
+				compressedBody = await compressRequestBodyZstd(await materializeUncompressedBodyBytes());
 				if (compressedBody) {
 					sseHeaders.set("content-encoding", "zstd");
 					sseBody = compressedBody;
 				} else {
-					sseBody = rawBytes;
+					sseBody = await materializeUncompressedBodyBytes();
 				}
 			} else {
 				sseBody = await materializeUncompressedBodyBytes();
