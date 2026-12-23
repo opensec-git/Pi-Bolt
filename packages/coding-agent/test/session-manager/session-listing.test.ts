@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 import { createInterface } from "readline";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type SessionInfo, SessionManager } from "../../src/core/session-manager.ts";
 
 const INDEX_FILE = ".session-index.json";
@@ -395,5 +395,19 @@ describe("session listing", () => {
 		const sessions = await SessionManager.list("/work", dir);
 		expect(sessions[0]?.messageCount).toBe(3);
 		await expectSameAsReference(sessions, "/work");
+	});
+
+	it("reads small sessions with small buffers", async () => {
+		writeFileSync(
+			join(dir, "small.jsonl"),
+			'{"type":"session","version":3,"id":"small","timestamp":"2025-01-01T00:00:00Z","cwd":"/work"}\n',
+		);
+		const allocate = vi.spyOn(Buffer, "allocUnsafe");
+		try {
+			expect(await SessionManager.listAll(dir)).toHaveLength(1);
+			expect(Math.max(...allocate.mock.calls.map(([size]) => size))).toBeLessThan(64 * 1024);
+		} finally {
+			allocate.mockRestore();
+		}
 	});
 });

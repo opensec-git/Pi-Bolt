@@ -904,6 +904,12 @@ function getBunJsonl(): BunJsonlParser | undefined {
 	return typeof j?.parseChunk === "function" ? j : undefined;
 }
 
+function countLineFeeds(bytes: Buffer): number {
+	let count = 0;
+	for (let at = bytes.indexOf(0x0a); at !== -1; at = bytes.indexOf(0x0a, at + 1)) count++;
+	return count;
+}
+
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	const bunJsonl = getBunJsonl();
@@ -960,6 +966,8 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 			const res = bunJsonl.parseChunk(completeSlice);
 			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
+			// The parser also takes a record that spans lines, as a damaged file can seem to have.
+			if (values.length !== countLineFeeds(completeSlice)) return undefined;
 			for (let i = 0; i < values.length; i++) {
 				const entry = values[i] as FileEntry;
 				if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
@@ -1284,7 +1292,9 @@ async function forEachLineOfFile(
 				}
 			}
 			if (pos < bytesRead) carry.push(Buffer.from(buffer.subarray(pos)));
-			if (chunk.length !== SESSION_READ_BUFFER_SIZE) chunk = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+			if (bytesRead === chunk.length && chunk.length !== SESSION_READ_BUFFER_SIZE) {
+				chunk = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+			}
 		}
 		if (carry.length > 0) {
 			const line = Buffer.concat(carry);
@@ -1315,7 +1325,9 @@ async function scanSessionInfo(
 	let name: string | undefined;
 	let lastActivityTime: number | undefined;
 
-	const firstReadSize = idPrefix === undefined ? SESSION_READ_BUFFER_SIZE : SESSION_HEADER_READ_BUFFER_SIZE;
+	// (One byte more than the file has: the first read then shows that it was all.)
+	const firstReadSize =
+		idPrefix === undefined ? Math.min(SESSION_READ_BUFFER_SIZE, stats.size + 1) : SESSION_HEADER_READ_BUFFER_SIZE;
 	const bytesRead = await forEachLineOfFile(filePath, signal, firstReadSize, (buffer, start, end) => {
 		if (header) {
 			const kind = classifySessionLine(buffer, start, end);
