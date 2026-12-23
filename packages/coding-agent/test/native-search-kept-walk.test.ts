@@ -152,6 +152,39 @@ describe("a kept walk, after its first use", () => {
 		expect((await search()).sort()).toEqual(["b.ts", "deep/c.ts"]);
 	});
 
+	test("another exclude file, once a linked worktree's files name another common folder", async () => {
+		for (const [name, rule] of [
+			["one", "# none\n"],
+			["two", "src/\n"],
+			["three", "deep/\n"],
+		]) {
+			write(`${name}/info/exclude`, rule);
+			write(`${name}/worktrees/ws/commondir`, "../..\n");
+		}
+		rmSync(join(root, "ws", ".git"), { recursive: true });
+		write("ws/.git", `gitdir: ${join(root, "one", "worktrees", "ws")}\n`);
+		clockAhead();
+		const globbed = async () =>
+			(
+				await nativeGrep({
+					root: ws(),
+					isDirectory: true,
+					pattern: "needle",
+					glob: "*.ts",
+					limit: 1000,
+					keepChars: 100,
+				})
+			).matches.map((m) => m.filePath.slice(ws().length + 1));
+		await warm(globbed, ALL);
+		await warm(grep, ALL);
+		write("one/worktrees/ws/commondir", join(root, "two"));
+		expect(await globbed()).toEqual(["a.ts"]);
+		expect(await grep()).toEqual(["a.ts"]);
+		write("ws/.git", `gitdir: ${join(root, "three", "worktrees", "ws")}\n`);
+		expect(await globbed()).toEqual(["a.ts", "src/b.ts"]);
+		expect(await grep()).toEqual(["a.ts", "src/b.ts"]);
+	});
+
 	test("an ignore file edited, or a folder replaced by a file", async () => {
 		await warm(grep, ALL);
 		write("ws/.gitignore", "*.log\na.ts\n");

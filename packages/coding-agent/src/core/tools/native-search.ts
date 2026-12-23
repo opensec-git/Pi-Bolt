@@ -719,17 +719,21 @@ function globalExcludesFile(): string {
 /**
  * The info/exclude file of the repository whose working folder is `dir`, as `git rev-parse --git-path info/exclude` finds it: in
  * `.git`, or, where `.git` is a file (a linked worktree, a submodule), in the folder it names, or in that one's common folder.
+ * `stamps` gets the files that say where, as they decide which rules count.
  */
-function excludeFileOf(dir: string): string {
+function excludeFileOf(dir: string, stamps: Map<string, string> | undefined): string {
 	const dotGit = path.join(dir, ".git");
 	try {
 		if (statSync(dotGit).isDirectory()) return path.join(dotGit, "info", "exclude");
+		stamps?.set(dotGit, stampOf(dotGit));
 		const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(readSmallFile(dotGit))?.[1];
 		if (!gitDir) return path.join(dotGit, "info", "exclude");
 		const resolved = path.resolve(dir, gitDir);
 		let common = resolved;
+		const commonDir = path.join(resolved, "commondir");
+		stamps?.set(commonDir, stampOf(commonDir));
 		try {
-			common = path.resolve(resolved, readSmallFile(path.join(resolved, "commondir")).trim());
+			common = path.resolve(resolved, readSmallFile(commonDir).trim());
 		} catch {
 			// (A submodule's folder, or an older layout: its own info/exclude.)
 		}
@@ -1065,7 +1069,7 @@ export async function* walkInParts(
 					globalRules ??= read(globalExcludesFile(), "");
 					return globalRules;
 				};
-				const gitRules = repository ? [...read(excludeFileOf(repository), "")] : [];
+				const gitRules = repository ? [...read(excludeFileOf(repository, recording?.stamps), "")] : [];
 				const ignoreRules: IgnoreRule[] = [];
 				let dir = top;
 				for (const segment of rootRel ? rootRel.split("/") : []) {
@@ -1107,7 +1111,7 @@ export async function* walkInParts(
 					const base = topRel(task.rel);
 					if (task.rel !== "" && hasGit) {
 						const outer = nestedStartsAfresh ? [] : taskRules.git;
-						const exclude = read(excludeFileOf(task.abs), base);
+						const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 						taskRules = ruleSets(
 							taskGit ? taskRules.global : globalExcludes(),
 							[...outer, ...exclude],
@@ -1256,7 +1260,7 @@ export async function* walkInParts(
 								const base = topRel(task.rel);
 								if (task.rel !== "" && hasGit) {
 									const outer = nestedStartsAfresh ? [] : taskRules.git;
-									const exclude = read(excludeFileOf(task.abs), base);
+									const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 									taskRules = ruleSets(
 										taskGit ? taskRules.global : globalExcludes(),
 										[...outer, ...exclude],
@@ -1367,7 +1371,7 @@ export async function* walkInParts(
 		return globalRules;
 	};
 	const skipIgnore = options.overrideAll === true;
-	const gitRules = !skipIgnore && repository ? [...read(excludeFileOf(repository), "")] : [];
+	const gitRules = !skipIgnore && repository ? [...read(excludeFileOf(repository, recording?.stamps), "")] : [];
 	const ignoreRules: IgnoreRule[] = [];
 	// The ignore files of the folders from the top folder down to the search folder's parent.
 	if (!skipIgnore) {
@@ -1414,7 +1418,7 @@ export async function* walkInParts(
 			if (task.rel !== "" && hasGit) {
 				// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
 				const outer = nestedStartsAfresh ? [] : taskRules.git;
-				const exclude = read(excludeFileOf(task.abs), base);
+				const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 				taskRules = ruleSets(
 					taskGit ? taskRules.global : globalExcludes(),
 					[...outer, ...exclude],
@@ -1578,7 +1582,7 @@ export async function* walkInParts(
 						const base = rootRel ? (task.rel ? `${rootRel}/${task.rel}` : rootRel) : task.rel;
 						if (task.rel !== "" && hasGit) {
 							const outer = nestedStartsAfresh ? [] : taskRules.git;
-							const exclude = read(excludeFileOf(task.abs), base);
+							const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 							taskRules = ruleSets(
 								taskGit ? taskRules.global : globalExcludes(),
 								[...outer, ...exclude],
