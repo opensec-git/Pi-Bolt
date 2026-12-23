@@ -306,7 +306,12 @@ describe("StdinBuffer", () => {
 		// earendil-works/pi#11172, earendil-works/pi#10657
 		it("keeps a mouse report or a CSI reply whose rest comes late in one piece", (t) => {
 			t.mock.timers.enable({ apis: ["setTimeout"] });
-			for (const report of ["\x1b[<35;48;27M", "\x1b[?61;6;7;22;23;24;28;32;42c", "\x1b[?2026;2$y"]) {
+			for (const report of [
+				"\x1b[<35;48;27M",
+				"\x1b[?61;6;7;22;23;24;28;32;42c",
+				"\x1b[?2026;2$y",
+				"\x1b[6;20;8t",
+			]) {
 				for (let split = 4; split < report.length; split++) {
 					emittedSequences = [];
 					processInput(report.slice(0, split));
