@@ -74,7 +74,7 @@ A pre-release is a version like any other: one that needs a fix is followed by t
 
 Old-distribution and old-CPU checks (`tests/compat/run.sh`: CentOS 7, Debian 9, Amazon Linux 2, emulated Haswell to Nehalem)
 need bubblewrap and qemu-user, which GitHub's runners do not allow; run them on a Linux machine before a release that changes
-the engine or the build. On Windows, the same for older CPUs is Intel SDE (`-snb`: no AVX2, the bytecode is used; `-hsw`).
+the engine or the build. On Windows, the same for older CPUs is Intel SDE (`-snb`: no AVX2; `-hsw`).
 
 ## What a release holds
 
@@ -146,7 +146,7 @@ earlier engine, or a fetch that stopped halfway): delete that folder and run it 
 
 Say in the release notes, for each runtime, where it was built, the engine commits it was built from (`.work/webkit` and
 `.work/bun`, whose trees the patches make) and its SHA-256, so that it can be built again elsewhere and compared. (A runtime is
-not yet built bit for bit the same twice; the prebuilt heap of a Pi build is checked that way: `-VerifyDeterminism`.)
+not yet built bit for bit the same twice.)
 
 ## Provenance
 
@@ -310,13 +310,7 @@ By hand:
    (`git log vX.Y.Z..pi-bolt -- packages/`).
 2. `scripts/bump-version.sh --pi X.Y.Z` (the version goes up as for any release), `scripts/prepare-pi.sh --refresh-models`
    (the model catalog of the new Pi, `packages/ai/src/providers/data`), then `scripts/train-profile.sh` **on Linux**, and commit
-   `profiles/pi-X.Y.Z` and the catalog. A profile recorded on Linux serves every platform (recorded on macOS first with
-   `--out DIR` and merged in on Linux with `--with DIR`, it also places what only macOS runs). On Windows, `scripts\train-heap.ps1`
-   then adds the prebuilt heap's order to it (`heap-functions.txt`, and the strings' order in `bytecode.order`): commit that too.
-   The `heap-profile` workflow runs it on the Windows runner with the latest release's runtime (when the engine changed, with
-   the Windows runtime the `runtime` workflow attached to the version's draft)
-   (`gh workflow run heap-profile.yml -R opensec-git/Pi-Bolt --ref <branch>`), uploads the profile as an artifact and pushes it to
-   the branch `heap-profile/pi-X.Y.Z`; open a pull request from that branch by hand.
+   `profiles/pi-X.Y.Z` and the catalog. A profile recorded on Linux serves every platform.
 3. Push; `ci` builds and tests it, and it is released as above.
 
 ## The macOS builds
@@ -325,18 +319,16 @@ By hand:
 no executable or library asks for a later macOS. The executables are signed ad hoc, as `bun build --compile`
 signs them, which is what an install through `install.sh` or npm needs: neither quarantines what it downloads. A build downloaded
 with a browser is quarantined, and Gatekeeper only accepts a Developer ID signature that is notarized. Notarization requires the
-hardened runtime, under which the executable needs the entitlement `com.apple.security.cs.disable-library-validation` to map
-its compiled code from its own file (and the `-jit` build `com.apple.security.cs.allow-jit`);
+hardened runtime, under which the executable needs the entitlement `com.apple.security.cs.disable-library-validation` to load
+the ad hoc signed libraries beside it and extensions' native modules (and the `-jit` build `com.apple.security.cs.allow-jit`);
 [ARCHITECTURE.md](ARCHITECTURE.md#the-macos-arm64-port) says why.
 
 ## The Windows builds
 
 `release` builds them on the Windows runners, on the Windows runtime: `scripts\package-release.ps1` makes
 `pi-bolt-win32-x64.zip` (JIT off) and `pi-bolt-win32-x64-jit.zip` (JIT on, for extensions that do heavy JavaScript work at run
-time: [PLUGINS.md](PLUGINS.md)). Each is built twice to check that its prebuilt heap does not depend on where the runtime was
-loaded (`-VerifyDeterminism`); that check sometimes fails on one record of the heap ([WINDOWS.md](WINDOWS.md#the-design)), and `release` builds
-again, up to three times, so that only a build whose two copies agreed is released. Each archive is then tested as unpacked:
-`tests\pi\run.ps1`, `scripts\windows-selftest.ps1`, and `tests\runtime\run.ps1`.
+time: [PLUGINS.md](PLUGINS.md)). How the executable is laid out is in [WINDOWS.md](WINDOWS.md#the-design). Each archive is tested as
+unpacked: `tests\pi\run.ps1`, `scripts\windows-selftest.ps1`, and `tests\runtime\run.ps1`.
 
 `install.ps1` verifies the signature itself (it carries an Ed25519 verifier, since Windows has none), and refuses a Windows
 release without one. The executables carry no Authenticode signature yet: SmartScreen may warn about one downloaded with a

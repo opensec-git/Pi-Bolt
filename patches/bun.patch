@@ -4331,3 +4331,384 @@ index 00ce03d1a..4484d9ca8 100644
 -- 
 2.54.0 (Apple Git-157)
 
+
+From 215671bc6d975ef8a95315f3267e02c1ba5a22b4 Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:53:31 +0530
+Subject: [PATCH] runtime: Pi-Bolt's crash message, reports sent only when
+ asked for, 1.6.0's link flags, idle connections across sleep
+
+---
+ scripts/build/binary-expectations.ts |  9 +++---
+ scripts/build/flags.ts               | 12 +++++++-
+ src/bun_core/util.rs                 | 19 ++++++++++++
+ src/crash_handler/lib.rs             | 46 +++++++---------------------
+ src/http/HTTPContext.rs              |  6 ++--
+ src/http/lib.rs                      |  8 ++++-
+ 6 files changed, 55 insertions(+), 45 deletions(-)
+
+diff --git a/scripts/build/binary-expectations.ts b/scripts/build/binary-expectations.ts
+index 8193826c7..d3f67ae16 100644
+--- a/scripts/build/binary-expectations.ts
++++ b/scripts/build/binary-expectations.ts
+@@ -569,14 +569,13 @@ export function binaryExpectations(cfg: Config): BinaryExpectations {
+         ...(forbiddenSymbols && { forbiddenSymbols }),
+         elf: {
+           // Android requires PIE; everywhere else bun is a fixed-address
+-          // executable (-fno-pic, see flags.ts). No RELRO / BIND_NOW anywhere:
+-          // flags.ts links `-z norelro -z lazy` (a startup-time choice from
+-          // the CMake era, kept as is); recorded so a change is deliberate.
++          // executable (-fno-pic, see flags.ts). Linux links with
++          // `-z relro -z now`; FreeBSD keeps `-z norelro -z lazy`.
+           type: android || cfg.hardened ? "DYN" : "EXEC",
+           execStack: false,
+           rwxLoad: false,
+-          relro: cfg.hardened,
+-          bindNow: cfg.hardened,
++          relro: cfg.linux,
++          bindNow: cfg.linux,
+           tlsSegment: !android,
+         },
+         debugInfo: { symtab: true, debugSections: cfg.debugInfo !== "none", compressed: true },
+diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
+index 75c99bce3..905ffd2bc 100644
+--- a/scripts/build/flags.ts
++++ b/scripts/build/flags.ts
+@@ -1463,6 +1463,14 @@ export const linkerFlags: Flag[] = [
+     when: c => (c.linux || c.freebsd) && !c.asan,
+     desc: "Report abort() in a compiled program whatever handles SIGABRT",
+   },
++  {
++    // The usual loader, named with 200 more slashes: the same file, with room in PT_INTERP for a longer path written over it
++    // where the loader is elsewhere (Termux's glibc on Android, $PREFIX/glibc/lib/ld-linux-aarch64.so.1), without moving
++    // anything in the executable.
++    flag: `-Wl,--dynamic-linker=/lib${"/".repeat(200)}ld-linux-aarch64.so.1`,
++    when: c => c.linux && c.abi === "gnu" && c.arm64,
++    desc: "Pi-Bolt: room in PT_INTERP for another loader's path",
++  },
+   {
+     flag: ["-static-libstdc++", "-static-libgcc"],
+     when: c => c.linux && c.abi === "gnu",
+@@ -1534,7 +1542,9 @@ export const linkerFlags: Flag[] = [
+     flag: c => [
+       "-Wl,--as-needed",
+       "-Wl,-z,stack-size=12800000",
+-      ...(c.hardened ? ["-Wl,-z,now", "-Wl,-z,relro", "-Wl,-z,separate-code"] : ["-Wl,-z,lazy", "-Wl,-z,norelro"]),
++      "-Wl,-z,now",
++      "-Wl,-z,relro",
++      ...(c.hardened ? ["-Wl,-z,separate-code"] : []),
+       // (no --pack-dyn-relocs=relr: DT_RELR needs glibc ≥ 2.36 to load,
+       // and we wrap symbols for portability down to 2.17. With -no-pie
+       // there are <500 R_*_RELATIVE entries anyway — not worth the compat
+diff --git a/src/bun_core/util.rs b/src/bun_core/util.rs
+index c45b9cb27..04909fc07 100644
+--- a/src/bun_core/util.rs
++++ b/src/bun_core/util.rs
+@@ -4536,6 +4536,25 @@ impl Timespec {
+         Self::now_real()
+     }
+ 
++    /// A clock that goes on while the machine sleeps, for how long something outside of it has waited (a server's end of an idle
++    /// connection): `CLOCK_BOOTTIME` on Linux, whose monotonic clock stops in suspend. macOS's `CLOCK_MONOTONIC` counts it.
++    pub fn now_with_sleep() -> Timespec {
++        #[cfg(any(target_os = "linux", target_os = "android"))]
++        {
++            let mut ts = libc::timespec {
++                tv_sec: 0,
++                tv_nsec: 0,
++            };
++            if crate::ffi::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) == 0 {
++                return Timespec {
++                    sec: ts.tv_sec,
++                    nsec: ts.tv_nsec,
++                };
++            }
++        }
++        Self::now_real()
++    }
++
+     #[inline]
+     pub fn since_now(&self, mode: TimespecMockMode) -> u64 {
+         Self::now(mode).duration(self).ns()
+diff --git a/src/crash_handler/lib.rs b/src/crash_handler/lib.rs
+index 3e91225a1..b7714cfc8 100644
+--- a/src/crash_handler/lib.rs
++++ b/src/crash_handler/lib.rs
+@@ -537,7 +537,9 @@ mod draft {
+     const ENABLE: bool = true;
+ 
+     /// Overridable with BUN_CRASH_REPORT_URL environment variable.
+-    const DEFAULT_REPORT_BASE_URL: &str = "https://bun.report";
++    /// This runtime is built for Pi-Bolt only, and Bun's team cannot decode a trace of it: its crashes go to Pi-Bolt, with the
++    /// trace in the same encoding, which Pi-Bolt decodes against its own symbols.
++    const DEFAULT_REPORT_BASE_URL: &str = "https://pi-bolt.opensec.in/crash";
+ 
+     /// Only print the `Bun has crashed` message once. Once this is true, control
+     /// flow is not returned to the main application.
+@@ -1107,7 +1109,7 @@ mod draft {
+                                 let native_plugin_name =
+                                     unsafe { bun_core::ffi::cstr(name) }.to_bytes();
+                                 if write!(writer, bun_core::pretty_fmt!(
+-                                "Bun has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
++                                "Pi-Bolt has encountered a crash while running the <red><d>\"{s}\"<r> native plugin.\n\nPlease report it at https://github.com/opensec-git/Pi-Bolt/issues/new\nwith the link below and what you were doing:\n\n",
+                                 true,
+                             ), bstr::BStr::new(native_plugin_name)).is_err() { abort(); }
+                             } else if bun_analytics::features::unsupported_uv_function
+@@ -1128,11 +1130,11 @@ mod draft {
+                                 }
+                             } else if matches!(reason, CrashReason::OutOfMemory) {
+                                 if writer.write_all(
+-                                b"Bun has run out of memory.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
++                                b"Pi-Bolt has run out of memory.\n\nPlease report it at https://github.com/opensec-git/Pi-Bolt/issues/new\nwith the link below and what you were doing:\n\n",
+                             ).is_err() { abort(); }
+                             } else {
+                                 if writer.write_all(
+-                                b"Bun has crashed. This indicates a bug in Bun, not your code.\n\nTo send a redacted crash report to Bun's team,\nplease file a GitHub issue using the link below:\n\n",
++                                b"Pi-Bolt has crashed. This is a bug in Pi-Bolt, not in your code.\n\nPlease report it at https://github.com/opensec-git/Pi-Bolt/issues/new\nwith the link below and what you were doing:\n\n",
+                             ).is_err() { abort(); }
+                             }
+                         }
+@@ -1993,9 +1995,9 @@ mod draft {
+                     let _ = writer.write_all(b": ");
+                 }
+                 let _ = writer.write_all(
+-                    b"Bun has crashed. This indicates a bug in Bun, not your code.\n\n\
+-                  To send a redacted crash report to Bun's team,\n\
+-                  please file a GitHub issue using the link below:\n\n ",
++                    b"Pi-Bolt has crashed. This is a bug in Pi-Bolt, not in your code.\n\n\
++                  Please report it at https://github.com/opensec-git/Pi-Bolt/issues/new\n\
++                  with the link below and what you were doing:\n\n ",
+                 );
+                 if enable_ansi_colors_stderr() {
+                     let _ = writer.write_all(pretty_fmt!("<cyan>", true).as_bytes());
+@@ -2876,34 +2878,8 @@ mod draft {
+             return enable_crash_reporting;
+         }
+ 
+-        // A hardened build starts no other program and opens no connection that nobody asked for.
+-        if cfg!(bun_hardened) {
+-            return false;
+-        }
+-
+-        // Debug builds shouldn't report to the default url by default
+-        if cfg!(debug_assertions) {
+-            return false;
+-        }
+-
+-        if Environment::ENABLE_ASAN {
+-            return false;
+-        }
+-
+-        // Honor DO_NOT_TRACK (and the bunfig telemetry setting)
+-        if !bun_analytics::is_enabled() {
+-            return false;
+-        }
+-
+-        if Environment::IS_CANARY {
+-            return true;
+-        }
+-
+-        // Change in v1.1.10: enable crash reporter auto upload on macOS and Windows.
+-        if cfg!(target_os = "macos") || cfg!(windows) {
+-            return true;
+-        }
+-
++        // Nothing is sent that nobody asked for: the link is printed for the user to follow, and uploading is opt-in
++        // (BUN_ENABLE_CRASH_REPORTING=1 or BUN_CRASH_REPORT_URL).
+         false
+     }
+ 
+diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
+index 2477616c6..48b2e53f0 100644
+--- a/src/http/HTTPContext.rs
++++ b/src/http/HTTPContext.rs
+@@ -228,7 +228,7 @@ pub struct PooledSocket<const SSL: bool> {
+     pub(crate) pool_id: u64,
+     /// Seconds it can be idle before the timer closes it.
+     pub(crate) idle_timeout_seconds: u32,
+-    /// `find_in` closes the socket instead of reusing it once `Timespec::now_coarse()` passes this many nanoseconds. `u64::MAX` is the default timeout, which only the timer enforces.
++    /// `find_in` closes the socket instead of reusing it once `Timespec::now_with_sleep()` passes this many nanoseconds. `u64::MAX` is the default timeout, which only the timer enforces.
+     pub(crate) reuse_deadline_ns: u64,
+     /// If the request that parked it was traced.
+     pub(crate) endpoints: Option<Arc<Endpoints>>,
+@@ -664,7 +664,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+                 idle_timeout_seconds: pool.idle_timeout_ms_or_default().div_ceil(1000),
+                 reuse_deadline_ns: match pool.idle_timeout_ms_or_default() {
+                     0 => u64::MAX,
+-                    ms => Timespec::now_coarse()
++                    ms => Timespec::now_with_sleep()
+                         .ns()
+                         .saturating_add(u64::from(ms) * 1_000_000),
+                 },
+@@ -887,7 +887,7 @@ impl<const SSL: bool> HTTPContext<SSL> {
+ 
+                 // The origin is about to close it, and a non-idempotent request that loses that race isn't retried.
+                 if socket.reuse_deadline_ns != u64::MAX
+-                    && Timespec::now_coarse().ns() >= socket.reuse_deadline_ns
++                    && Timespec::now_with_sleep().ns() >= socket.reuse_deadline_ns
+                 {
+                     Self::close_socket(http_socket);
+                     continue;
+diff --git a/src/http/lib.rs b/src/http/lib.rs
+index ba8b01fa7..5b6587569 100644
+--- a/src/http/lib.rs
++++ b/src/http/lib.rs
+@@ -4206,6 +4206,12 @@ impl<'a> HTTPClient<'a> {
+             GenHttpContext::<IS_SSL>::close_socket(socket);
+             return Break(NextStep::Finish);
+         }
++        // Opened ahead of a request that has yet to be made (while the user types it): no server has said how long it keeps it,
++        // so it waits longer than the few seconds a connection does after a response.
++        let mut pool = self.pool;
++        if pool.idle_timeout_ms == 0 {
++            pool.idle_timeout_ms = 5 * 60 * 1000;
++        }
+         let ctx = self.get_ssl_ctx::<IS_SSL>();
+         Self::ssl_ctx_mut(ctx).release_socket(
+             socket,
+@@ -4220,7 +4226,7 @@ impl<'a> HTTPClient<'a> {
+             0,
+             None,
+             b"",
+-            self.pool,
++            pool,
+             None,
+         );
+         Break(NextStep::Finish)
+
+
+From 2a881a64cdbc46abfd255a2bcd92e28cd85967cb Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:36:17 +0530
+Subject: [PATCH] runtime: terminal keys from /dev/tty on macOS, queued file
+ writes in one call, a transpiler cache folder of its own
+
+---
+ src/js/internal/fs/streams.ts        |  8 +++++---
+ src/jsc/RuntimeTranspilerCache.rs    |  7 ++++---
+ src/jsc/bindings/ZigGlobalObject.cpp |  8 ++++++++
+ src/jsc/bindings/c-bindings.cpp      | 22 ++++++++++++++++++++++
+ 4 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/src/js/internal/fs/streams.ts b/src/js/internal/fs/streams.ts
+index 9b46302a8..c392ca8c0 100644
+--- a/src/js/internal/fs/streams.ts
++++ b/src/js/internal/fs/streams.ts
+@@ -482,7 +482,8 @@ function WriteStream(this: FSStream, path: string | null | undefined, options?:
+     if (!write) this._write = null;
+     if (!writev) this._writev = null;
+   } else {
+-    this._writev = undefined;
++    // The prototype's _writev stays: writes queued while one is in flight go out in one writev, as in Node, not in one round
++    // trip to the thread pool each.
+     $assert(this[kFs].write, "assuming user does not delete fs.write!");
+   }
+ 
+@@ -582,7 +583,8 @@ function writeAll(data, size, pos, cb, retries = 0) {
+ }
+ 
+ function writevAll(chunks, size, pos, cb, retries = 0) {
+-  this[kFs].writev(this.fd, chunks, this.pos, (er, bytesWritten, buffers) => {
++  // At `pos`, as writeAll() writes: this.pos is already past the whole batch, and a retry writes after what was written.
++  this[kFs].writev(this.fd, chunks, pos, (er, bytesWritten, buffers) => {
+     // No data currently available and operation should be retried later.
+     if (er?.code === "EAGAIN") {
+       er = null;
+@@ -597,7 +599,7 @@ function writevAll(chunks, size, pos, cb, retries = 0) {
+ 
+     retries = bytesWritten ? 0 : retries + 1;
+     size -= bytesWritten;
+-    pos += bytesWritten;
++    if (pos !== undefined) pos += bytesWritten;
+ 
+     // Try writing non-zero number of bytes up to 5 times.
+     if (retries > 5) {
+diff --git a/src/jsc/RuntimeTranspilerCache.rs b/src/jsc/RuntimeTranspilerCache.rs
+index a7e91bd96..2b05f57a6 100644
+--- a/src/jsc/RuntimeTranspilerCache.rs
++++ b/src/jsc/RuntimeTranspilerCache.rs
+@@ -641,15 +641,16 @@ impl RuntimeTranspilerCache {
+             Path::resolve(&[top, &bun_paths::portable::from_portable_rooted(dir), subdir])
+         };
+ 
++        // Beside stock Bun's `@t@`: the entries of two versions of Bun have the same names, and each would replace the other's.
+         if let Some(dir) = env_var::XDG_CACHE_HOME.get() {
+-            return Some(below(dir, b"bun/@t@"));
++            return Some(below(dir, b"bun/@t@pi-bolt"));
+         }
+ 
+         // macOS uses ~/Library/Caches, not the install cache.
+         let cache_subdir: &[u8] = if cfg!(target_os = "macos") {
+-            b"Library/Caches/bun/@t@"
++            b"Library/Caches/bun/@t@pi-bolt"
+         } else {
+-            b".bun/install/cache/@t@"
++            b".bun/install/cache/@t@pi-bolt"
+         };
+         Some(below(env_var::HOME.get()?, cache_subdir))
+     }
+diff --git a/src/jsc/bindings/ZigGlobalObject.cpp b/src/jsc/bindings/ZigGlobalObject.cpp
+index b87797483..5b5055b34 100644
+--- a/src/jsc/bindings/ZigGlobalObject.cpp
++++ b/src/jsc/bindings/ZigGlobalObject.cpp
+@@ -476,6 +476,14 @@ extern "C" void JSCInitialize(const char* envp[], size_t envc, void (*onCrash)(F
+                 s_samplingProfilerDirectory = directory;
+                 JSC::Options::samplingProfilerPath() = nullptr;
+             }
++            // A program compiled ahead of time has its code from the executable, whatever BUN_JSC_* says.
++            if (runsCompiledCode) {
++                JSC::Options::useDollarVM() = false;
++                JSC::Options::functionOverrides() = nullptr;
++                JSC::Options::jitMemoryReservationAddress() = 0;
++                JSC::Options::dumpJITMemoryPath() = nullptr;
++                JSC::Options::diskCachePath() = nullptr;
++            }
+             // After the loop: the environment does not change the code a release build of Bun compiles ahead of time.
+             if (isCompiler)
+                 Bun::discardBackEndOptionsOfEnvironment();
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+index b26a4eeca..7f8180476 100644
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -24,6 +24,7 @@
+ #include <sys/ioctl.h>
+ #if OS(DARWIN)
+ #include <mach-o/loader.h>
++#include <libproc.h>
+ #endif
+ #if OS(DARWIN) || OS(FREEBSD)
+ #include <cxxabi.h>
+@@ -1080,9 +1081,30 @@ extern "C" int32_t open_as_nonblocking_tty(int32_t fd, int32_t mode)
+     }
+ 
+     char pathbuf[PATH_MAX + 1];
++#if OS(DARWIN)
++    // The path of the terminal, from the kernel: ttyname_r() lists /dev and stats each entry until it finds it (some 370 of
++    // them). Only of a terminal, as ttyname_r() answers (/dev/null, say, has a path in /dev too).
++    if (!isatty(fd))
++        return -1;
++    if (fcntl(fd, F_GETPATH, pathbuf) != 0 || strncmp(pathbuf, "/dev/", 5) != 0) {
++        if (ttyname_r(fd, pathbuf, sizeof(pathbuf)) != 0)
++            return -1;
++    }
++    // A terminal opened as /dev/tty (`program </dev/tty`, as a script piped to sh starts one) has that path, and ttyname_r()
++    // says the same; kqueue cannot watch a file opened from it (EINVAL). The device behind it is the controlling terminal's.
++    if (!strcmp(pathbuf, "/dev/tty")) {
++        struct proc_bsdinfo info;
++        if (proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info)) && info.e_tdev != static_cast<uint32_t>(NODEV)) {
++            char name[64];
++            if (devname_r(info.e_tdev, S_IFCHR, name, sizeof(name)))
++                snprintf(pathbuf, sizeof(pathbuf), "/dev/%s", name);
++        }
++    }
++#else
+     if (ttyname_r(fd, pathbuf, sizeof(pathbuf)) != 0) {
+         return -1;
+     }
++#endif
+ 
+     return open(pathbuf, mode | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+ }
+-- 
+2.54.0 (Apple Git-157)
+

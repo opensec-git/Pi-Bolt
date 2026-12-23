@@ -1,7 +1,7 @@
 # Troubleshooting
 
 - [Is the compiled code being used?](#is-the-compiled-code-being-used)
-- [Notices at startup](#notices-at-startup)
+- [Errors at startup](#errors-at-startup)
 - [Environment variables](#environment-variables)
 - [Common problems](#common-problems)
 - [macOS](#macos)
@@ -11,37 +11,41 @@
 ## Is the compiled code being used?
 
 ```bash
-BUN_STATIC_HEAP_VERBOSE=1 pi-bolt --version
+BUN_AOT_VERBOSE=1 pi-bolt --version
 ```
 
 ```
-[aot] image of 42467328 bytes mapped, 35635200 of them code
-[static heap] 94109736 bytes in executable, mapped: true
-[aot] image registered: true
-1.0.0
+[aot] image: 54067200 bytes, 43781444 of code at 0x10dba4000
+[aot] module: /$bunfs/root/dist/bun/cli.js
+Pi-Bolt 1.7.0, Pi 1.11.0, darwin-arm64, JIT off
 ```
 
-`image registered: true` means Pi runs its ahead-of-time compiled code. Without the variable, a healthy executable prints nothing
-extra.
+The `[aot] image` line means Pi runs its ahead-of-time compiled code. Without the variable, the executable prints nothing extra.
+The `-jit` build has no such line: it runs Pi from bytecode with the JIT.
 
-## Notices at startup
+## Errors at startup
 
-When the compiled code cannot be used, the executable prints one line on stderr, then runs Pi from its bytecode. That is correct,
-but slower to start, and uses more CPU:
+When the compiled code cannot be used, the executable prints one line on stderr and exits with status 1:
 
 ```
-pi-bolt: the executable's ahead-of-time compiled code is not used (<reason>); running from bytecode
+error: can't run this executable's compiled code: <reason>
 ```
 
 | Reason | Cause | What to do |
 |---|---|---|
-| `the address space for it is not available` | An address-space limit (`ulimit -v`, `RLIMIT_AS`, or `vm.overcommit_memory=2`) leaves no room for the fixed regions the code expects. | The compiled code needs about 10 GB of *virtual* address space. It is reserved, not used, so it costs no memory. Raise or remove the limit. Below it, Pi still works from bytecode, down to about 1.5 GB. |
-| `this CPU lacks an instruction set the code was compiled for` | A `linux-x64` build on a CPU without AVX2. | Use the `linux-x64-baseline` build (`PIBOLT_VARIANT=x64-baseline` with the installer). |
-| `the image is not one for this engine`, `the image could not be mapped executable`, `the prebuilt heap could not be mapped` | A damaged executable, or a system that forbids executable file mappings. | Re-download the release and check `SHA256SUMS`. Report it if it persists. On macOS, an executable re-signed with the hardened runtime needs `com.apple.security.cs.disable-library-validation` (see [macOS](#macos)). |
-| `the executable could not be loaded where its prebuilt heap expects it` | macOS: the executable could not be started where its prebuilt heap expects it (see [ARCHITECTURE.md](ARCHITECTURE.md#the-macos-arm64-port)). | Report it, with `sw_vers` and how Pi-Bolt was started. |
+| `the file is truncated. Copy or download it again`, `the file is corrupt (...)`, `the code isn't page-aligned. Something modified the executable after it was built` | A damaged or modified executable. | Download the release again and check `SHA256SUMS`. |
+| `its code could not be mapped as executable memory`, `... The system refuses to map the file as executable memory` | A system that forbids executable file mappings. | Allow them for the folder Pi-Bolt is in, or install it in another. Report it if it persists. |
+| `it was built with different engine options than this process uses. ...`, `compiled code is disabled (BUN_JSC_useAOT=0)` | A `BUN_JSC_*` variable is set in the environment. | Unset it. |
+| `the compiler that built it doesn't match the runtime in this executable. Rebuild it` | A build whose compiled code belongs to another runtime. | Build Pi again with the runtime it is to run on, or install a release. |
 
-One failure is fatal instead: `the executable's ahead-of-time code image was rejected by the engine; run with BUN_AOT=0 to use
-the bytecode instead`. It should not happen with release builds. Run with `BUN_AOT=0` and report it.
+An address-space limit (`ulimit -v`, `RLIMIT_AS`) that leaves too little room gives its own message, which says how much is
+needed:
+
+```
+error: this executable needs N MB of address space to start, and the limit on address space (ulimit -v) leaves N MB. Raise the limit.
+```
+
+Raise or remove the limit. The addresses are reserved, not used, so they cost no memory.
 
 ## Environment variables
 
@@ -49,13 +53,14 @@ These are read by the executable at run time.
 
 | Variable | Effect |
 |---|---|
-| `BUN_AOT=0` | Ignore the compiled code and static heap; run from bytecode. Use it to tell whether a problem is specific to the AOT code. |
-| `BUN_STATIC_HEAP_VERBOSE=1` | Report how the static heap and code image were mapped. |
+| `BUN_AOT_VERBOSE=1` | Report the compiled code the executable runs. |
 | `PI_TIMING=1` | Pi's own startup timings, including each extension's factory. |
 | `BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT=N` | How many seconds an idle connection to a server waits to be used again when the server does not say (default 4, as in Node). Longer saves a handshake after a pause; a connection that went dead while it waited makes the next request wait for its timeout. |
 | `PI_TUI_SCROLL_ROWS=0` | Fullscreen mode draws every row that changed instead of scrolling the rows that only moved. For a terminal that does not scroll a region of the screen correctly; tmux, zmx, xterm, kitty, Ghostty and VTE terminals do. |
 | `BUN_JSC_numberOfGCMarkers=N` | Threads that mark during a garbage collection (default 2; the engine's own default is up to 8). More shorten collections of a very large heap and cost wake-ups on every small one. |
-| `MIMALLOC_PURGE_HOLES_MIN_INTERVAL=N` | Milliseconds between two sweeps that give freed memory back to the system (default 250; the allocator's own default is 100). Lower gives memory back sooner for more CPU while Pi is busy. |
+| `MIMALLOC_PURGE_HOLES_MIN_INTERVAL=N` | Milliseconds between two sweeps that give freed memory back to the system (default 100). Lower gives memory back sooner for more CPU while Pi is busy. |
+| `BUN_ENABLE_CRASH_REPORTING=1` | Send a report when Pi-Bolt crashes ([A crash](#a-crash)). |
+| `BUN_CRASH_REPORT_URL=URL` | Send a report to this address when Pi-Bolt crashes. |
 | `JITI_FS_CACHE=false` | Do not keep the transformed source of run-time extensions (it is kept in `cache/jiti` of the agent directory). |
 
 Pi's own variables (`PI_CODING_AGENT_DIR`, `PI_OFFLINE`, ...) work as documented by Pi.
@@ -64,18 +69,7 @@ A `.env` file in the working directory is not read. Pi's own Bun binary loads on
 any program; Pi on Node does not, and a project's `.env` (its API keys, its proxy settings) is the project's, not Pi's. Set what
 Pi should see in the shell that starts it.
 
-Build-time variables (`BUN_STATIC_HEAP`, `BUN_AOT`, `BUN_AOT_JIT`, `BUN_AOT_CPU`, `BUN_JSC_*`) are set by `scripts/build-pi.sh`.
-See [ARCHITECTURE.md](ARCHITECTURE.md#build-pipeline).
-
-To rule a compiler optimization in or out of a problem, build with it off (each is on by default) and compare:
-
-| Build with | Turns off |
-|---|---|
-| `BUN_JSC_useAOTVariableNarrowing=0` | Module and closure variables taken for what they are written with, in loops |
-| `BUN_JSC_maximumAOTMethodCandidates=1` | Inlining of methods whose name several functions share |
-| `BUN_JSC_useAOTMethodInliningByName=0` | All inlining of methods by name |
-| `BUN_JSC_useAOTIntegerRemainderOfNumbers=0` | The integer fast path of `%` |
-| `BUN_JSC_useImmutableIntrinsics=0` | Inlining of array callbacks, and the freezing of the standard objects it needs |
+The settings of the build are in `scripts/build-pi.sh`. See [ARCHITECTURE.md](ARCHITECTURE.md#build-pipeline).
 
 ## Common problems
 
@@ -95,15 +89,10 @@ folder together, and link or alias the executable instead of copying it.
 
 **`bun:ffi requires the JIT`.** The extension calls into a native library through `bun:ffi`, which works only on the JIT build.
 The message names the extension and gives the command that installs the JIT build
-([README](../README.md#jit-build-for-heavy-plugins)); `pi-bolt doctor` lists every extension that uses `bun:ffi`.
+([installation guide](https://pi-bolt.opensec.in/docs/installation.html#builds)); `pi-bolt doctor` lists every extension that uses `bun:ffi`.
 
 **A plugin works with stock Pi but not when compiled in.** See the [compatibility checklist](PLUGINS.md#compatibility-checklist):
 usually a dynamic import, or a file read from next to the plugin's source.
-
-**The build stops with "cannot be compiled ahead of time".** The compiler declined a function, and in a compiled executable a
-function that is not compiled cannot be relied on to run. The message names the function and says why; the usual way out is to
-change that function. `BUN_JSC_allowAOTDeclinedFunctions=1` builds anyway: the function then runs from bytecode if it uses no
-variables from outside itself, and stops the program when it is called if it does.
 
 **`pi-bolt compile` says an extension is "not compiled in".** It could not build that extension (a static `import` or
 `require()` that does not resolve: the line names it and the installed file), or it fails in the new build as it starts and not from its files (it reads the copy the build was made from, which is
@@ -150,7 +139,7 @@ Pi (`pi`), which must be installed.
 the integrations it ships, and Pi-Bolt is not one of them. The pane's state and its resume command are stored anyway, so the
 sidebar and a Herdr restart work; what is missing is the session, which automation reading `herdr agent list` or
 `herdr pane get` does not find. Start Pi-Bolt in the pane with `pi-bolt --herdr-pi`, which reports as Herdr's own Pi
-integration so the session is stored ([README](../README.md#herdr)). The flag needs the running process to be named `pi`: on
+integration so the session is stored ([integrations](https://pi-bolt.opensec.in/docs/integrations.html)). The flag needs the running process to be named `pi`: on
 Linux and macOS Pi-Bolt re-executes itself with `pi` as its command name, and on Windows the process has to start from a
 file named `pi.exe`, a hardlink or a copy. When that did not happen, a startup warning says so and Pi-Bolt reports as
 `pi-bolt` after all. On Windows the session is stored only for the run started as `pi.exe`: the reported resume command
@@ -179,11 +168,11 @@ an Apple silicon Mac, the installer installs the ARM64 build, which runs nativel
 
 **Re-signing the executable.** `codesign` may re-sign it, keeping the whole file covered: Pi-Bolt maps its compiled code from the
 file. With the hardened runtime (`-o runtime`), add the entitlement `com.apple.security.cs.disable-library-validation`: without
-it the executable runs from bytecode, with one notice. The `-jit` build also needs `com.apple.security.cs.allow-jit` for its JIT.
+it macOS does not load the ad hoc signed libraries beside the executable (`native/`, `libsystem/`) or an extension's native
+modules. The `-jit` build also needs `com.apple.security.cs.allow-jit` for its JIT.
 
-**`pi`, `pi-bin` and `pi-spawn`.** In a macOS build `pi` is a small launcher, and `pi-bin` beside it the Pi-Bolt executable,
-which runs from either; `pi-spawn` starts Pi's programs (above). Link `pi` (as the installer does) rather than copy it alone: it
-starts the `pi-bin` beside its real path. `BUN_STATIC_HEAP_VERBOSE=1 pi --version` reports on `pi-bin`. Re-sign `pi-bin` (above); the launcher needs nothing.
+**`libsystem/`.** The folder beside `pi` makes starting faster ([ARCHITECTURE.md](ARCHITECTURE.md#the-macos-arm64-port)). Link `pi`
+(as the installer does) rather than copy it alone.
 
 ## Windows
 
@@ -237,15 +226,15 @@ Please [open an issue](https://github.com/opensec-git/Pi-Bolt/issues/new) with:
 - the output of `pi-bolt doctor` (the build, installation, extensions and packages, and the problems it finds; no keys or
   tokens, and your home folder shown as `~`);
 - on Linux, `ldd --version | head -1`; on Windows, the terminal (Windows Terminal, the console window, VS Code);
-- whether the problem also happens with `BUN_AOT=0 pi-bolt`, and with stock Pi.
+- whether the problem also happens with the `-jit` build ([installation guide](https://pi-bolt.opensec.in/docs/installation.html#builds)), and with stock Pi.
 
-If it only happens with the compiled code, it is a Pi-Bolt bug. If it also happens with stock Pi, report it to
+If it does not happen with stock Pi, it is a Pi-Bolt bug. If it also happens with stock Pi, report it to
 [Pi](https://github.com/earendil-works/pi/issues).
 
 ### A crash
 
 When Pi-Bolt crashes it prints "Pi-Bolt has crashed", some lines about the system, and a link that starts with
 `https://pi-bolt.opensec.in/crash/`. The link holds an encoded stack trace and nothing else: no file names, paths or data of
-yours. Please include it in the issue, with what you were doing. Pi-Bolt's maintainers decode it against the symbols of that
-release. (In Pi-Bolt 0.3.0 and earlier the message named Bun and the link went to bun.report, which cannot decode Pi-Bolt
-traces: report those here too.)
+yours. Nothing is sent, unless you set `BUN_ENABLE_CRASH_REPORTING=1` or `BUN_CRASH_REPORT_URL`. Please include the link in the
+issue, with what you were doing. Pi-Bolt's maintainers decode it against the symbols of that release. (In Pi-Bolt 0.3.0 and
+earlier the message named Bun and the link went to bun.report, which cannot decode Pi-Bolt traces: report those here too.)

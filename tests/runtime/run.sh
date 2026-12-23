@@ -18,6 +18,8 @@
 #   vm-cached-data  new vm.Script(source, { cachedData }) runs the data createCachedData() made, with the JIT on and off
 #   compile-cache  an executable's module.enableCompileCache() makes the bytecode of a `// @bun` bundle from disk the second time
 #               it loads the same text and takes it from the third; not for another text, and not from a corrupted entry
+#   dev-tty     a program started as `program </dev/tty` reads the keys of its terminal (not on Windows)
+#   write-stream  fs.WriteStream writes what is queued in one call, in order and at the right place, also after a part was written
 #   delivery    fetch()'s deliveryInterval: parts of a streamed body are delivered together, the first, the end and failures at once
 # Usage: tests/runtime/run.sh        Environment: PIBOLT_BUN (the runtime; default $PIBOLT_WORK/runtime/bun);
 #   PIBOLT_RUNTIME_OLDER=1 skips workdir and delivery (CI, while the released runtime is an older engine)
@@ -89,6 +91,15 @@ else
 	if [ "$BUN_IS_15_PLUS" = 1 ]; then
 		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/aot" >/dev/null 2>&1
 		check "crash: kill and process.kill() reach the listener" "listener heard 2" "$("$crash/aot" kill 2>&1)"
+		# A crash: Pi-Bolt's message and link, and no program started to send a report (a curl that notes that it ran).
+		mkdir "$crash/bin"
+		printf '#!/bin/sh\necho "$@" >>"%s/sent"\n' "$crash" >"$crash/bin/curl"
+		chmod 755 "$crash/bin/curl"
+		(ulimit -c 0 && env -u DO_NOT_TRACK -u BUN_ENABLE_CRASH_REPORTING -u BUN_CRASH_REPORT_URL PATH="$crash/bin:$PATH" \
+			"$crash/aot" fault >"$crash/fault.out" 2>"$crash/fault.err") 2>/dev/null
+		sleep 1
+		check "crash: Pi-Bolt's message and link" "1 1 0" "$(grep -c 'Pi-Bolt has crashed' "$crash/fault.err") $(grep -c 'https://pi-bolt.opensec.in/crash/' "$crash/fault.err") $(grep -c "bun\.report\|Bun's team" "$crash/fault.err")"
+		check "crash: nothing is sent" "none" "$(cat "$crash/sent" 2>/dev/null || echo none)"
 	else
 		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/bc" >/dev/null
 		BUN_BYTECODE_ORDER_OUT="$crash/order" "$crash/bc" warm >/dev/null 2>&1
@@ -168,6 +179,13 @@ else
 	check "compile-cache: noted, made, taken; again for another text; a corrupted entry compiled from source" \
 		"42/0 42/0 42/1 42/1 43/0 43/0 43/1 43/0 43/1" "$runs"
 	rm -rf "$cache"
+fi
+
+if runtime_is_older "$BUN"; then
+	echo "SKIP dev-tty, write-stream: the runtime is an older engine than this commit's"
+else
+	check "dev-tty: a key typed at the terminal" "ready key k" "$(python3 dev-tty.py "$(command -v "$BUN")" dev-tty.mjs 2>&1)"
+	check "write-stream: queued writes" "together same same same same" "$("$BUN" write-stream.mjs 2>&1)"
 fi
 
 port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
