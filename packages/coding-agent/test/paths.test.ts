@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	canonicalizePath,
+	createParentLookup,
 	getCwdRelativePath,
 	getFileRevision,
 	getFileRevisionThisTurn,
@@ -56,12 +57,37 @@ describe("path comparison", () => {
 		expect(isPathWithin("C:\\Users\\Me", "C:\\Users\\Me2")).toBe(false);
 		expect(isPathWithin("C:\\", "c:\\Users")).toBe(true);
 		expect(isPathWithin("\\\\server\\share", "\\\\SERVER\\Share\\folder")).toBe(true);
+		const lookup = createParentLookup(["D:\\", "\\\\server\\share", "C:\\Users\\Me"]);
+		expect(lookup("c:\\users\\me\\project")).toBe("C:\\Users\\Me");
+		expect(lookup("\\\\SERVER\\Share\\folder")).toBe("\\\\server\\share");
+		expect(lookup("d:\\x")).toBe("D:\\");
+		expect(lookup("C:\\Users\\Me2")).toBeUndefined();
 	});
 
 	it("keeps casing on case-sensitive platforms", () => {
 		simulatePlatform("linux");
 		expect(pathsEqual("/home/me", "/home/Me")).toBe(false);
 		expect(isPathWithin("/home/me", "/home/Me/project")).toBe(false);
+	});
+
+	it("createParentLookup finds the first parent that isPathWithin holds for", () => {
+		const parents = ["/p/a/b", "/p/a/", "/p/ab", "/p/c/one.md", "/p/c", "/p/c/two.md", "/p/a/b/c", "/q/../r"];
+		const children = [
+			...parents,
+			"/p",
+			"/p/a/b/c/d",
+			"/p/a/x",
+			"/p/abc",
+			"/p/c/one.md",
+			"/p/c/two.md",
+			"/r/s",
+			"/none",
+		];
+		const lookup = createParentLookup(parents);
+		for (const child of children) {
+			expect([child, lookup(child)]).toEqual([child, parents.find((parent) => isPathWithin(parent, child))]);
+		}
+		expect(createParentLookup(["/p", "/"])("/x")).toBe("/");
 	});
 
 	it("isPathWithin matches whole path segments", () => {

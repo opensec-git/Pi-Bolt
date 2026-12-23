@@ -889,6 +889,36 @@ Extra prompt content`,
 			expect(loadedPrompt?.sourceInfo?.path).toBe(promptPath);
 		});
 
+		it("should not go through every extension path for each prompt", async () => {
+			const promptsDir = join(tempDir, "many-prompts");
+			mkdirSync(promptsDir, { recursive: true });
+			const metadata = (index: number) => ({
+				source: `extension:${index}`,
+				scope: "temporary" as const,
+				origin: "top-level" as const,
+			});
+			const promptPaths = Array.from({ length: 40 }, (_, index) => {
+				const path = join(promptsDir, `prompt-${index}.md`);
+				writeFileSync(path, `Prompt ${index}`);
+				return { path, metadata: metadata(index) };
+			});
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+			loader.extendResources({ promptPaths: promptPaths.slice(0, 20) });
+			expect(loader.getPrompts().prompts).toHaveLength(20);
+			loader.extendResources({ promptPaths: promptPaths.slice(20) });
+
+			const entries = vi.spyOn(Map.prototype, "entries");
+			const { prompts } = loader.getPrompts();
+			const passes = entries.mock.calls.length;
+			entries.mockRestore();
+
+			expect(prompts.map((prompt) => [prompt.name, prompt.sourceInfo?.source])).toEqual(
+				promptPaths.map((_, index) => [`prompt-${index}`, `extension:${index}`]),
+			);
+			expect(passes).toBeLessThan(10);
+		});
+
 		it("should load extension resources returned as file URLs", async () => {
 			const extraSkillDir = join(tempDir, "extra skills", "file-url-skill");
 			mkdirSync(extraSkillDir, { recursive: true });

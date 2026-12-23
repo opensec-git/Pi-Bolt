@@ -63,6 +63,29 @@ export function isPathWithin(parent: string, child: string): boolean {
 	return childKey.startsWith(parentKey.endsWith(pathSep) ? parentKey : `${parentKey}${pathSep}`);
 }
 
+/** For looking up many paths among the same `parents`: the first of them, in their order, that isPathWithin holds for. */
+export function createParentLookup(parents: Iterable<string>): (child: string) => string | undefined {
+	const firstByKey = new Map<string, { parent: string; order: number }>();
+	let order = 0;
+	for (const parent of parents) {
+		const key = getPathComparisonKey(parent);
+		if (!firstByKey.has(key)) firstByKey.set(key, { parent, order });
+		order++;
+	}
+	return (child) => {
+		const { dirname } = getPlatformPathApi();
+		let first: { parent: string; order: number } | undefined;
+		let key = getPathComparisonKey(child);
+		for (;;) {
+			const found = firstByKey.get(key);
+			if (found && (!first || found.order < first.order)) first = found;
+			const above = dirname(key);
+			if (above === key) return first?.parent;
+			key = above;
+		}
+	};
+}
+
 /** Replace a leading home directory with `~` for display. Relative paths are returned unchanged. */
 export function shortenHomePath(path: string, homeDir: string = homedir()): string {
 	const pathApi = getPlatformPathApi();

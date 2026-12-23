@@ -11,6 +11,7 @@ export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 import { PIBOLT } from "../pi-bolt.ts";
 import {
 	canonicalizePath,
+	createParentLookup,
 	isLocalPath,
 	isPathWithin,
 	pathsEqual,
@@ -594,6 +595,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private promptListing?: PromptTemplateListing;
 	/** The last pass was reload's, which reports explicit prompt paths that do not exist. */
 	private reportMissingPromptPaths: boolean;
+	/** Which of an extension's skill, prompt or theme paths a file comes from (findSourceInfoForPath). */
+	private sourceInfoLookups = new WeakMap<
+		Map<string, SourceInfo>,
+		{ size: number; find: (path: string) => string | undefined }
+	>();
 	private lastThemePaths: string[];
 	private loaded: boolean;
 
@@ -1280,11 +1286,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const normalizedResourcePath = resolve(resourcePath);
 		if (extraSourceInfos) {
-			for (const [sourcePath, sourceInfo] of extraSourceInfos.entries()) {
-				if (isPathWithin(sourcePath, normalizedResourcePath)) {
-					return { ...sourceInfo, path: resourcePath };
-				}
+			// (Entries are only added, so the size tells whether the lookup knows them all.)
+			let lookup = this.sourceInfoLookups.get(extraSourceInfos);
+			if (!lookup || lookup.size !== extraSourceInfos.size) {
+				lookup = { size: extraSourceInfos.size, find: createParentLookup(extraSourceInfos.keys()) };
+				this.sourceInfoLookups.set(extraSourceInfos, lookup);
 			}
+			const sourcePath = lookup.find(normalizedResourcePath);
+			const sourceInfo = sourcePath === undefined ? undefined : extraSourceInfos.get(sourcePath);
+			if (sourceInfo) return { ...sourceInfo, path: resourcePath };
 		}
 
 		if (metadataByPath) {
