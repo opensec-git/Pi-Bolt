@@ -847,10 +847,12 @@ function writeSessionEntries(fd: number, entries: readonly FileEntry[]): void {
  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
  */
 function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
-	const resolvedCwd = resolvePath(cwd);
-	const resolvedAgentDir = resolvePath(agentDir);
-	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-	return join(resolvedAgentDir, "sessions", safePath);
+	return join(resolvePath(agentDir), "sessions", defaultSessionDirName(resolvePath(cwd)));
+}
+
+/** Different directories can have the same name: demo/api and demo-api. */
+function defaultSessionDirName(resolvedCwd: string): string {
+	return `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 }
 
 export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultAgentDir()): string {
@@ -1150,8 +1152,22 @@ function sessionCwdMatches(cwd: string | undefined, resolvedCwd: string): boolea
 	return cwd !== undefined && cwd !== "" && pathsEqual(resolvePath(cwd), resolvedCwd);
 }
 
-/** Exported for testing */
-export function findMostRecentSession(sessionDir: string, cwd?: string): string | null {
+/**
+ * Whether a session in the default directory of `resolvedCwd` is of another project whose default directory is the same one.
+ * A session that names no cwd, or one with another default directory (its project was moved), counts as this project's.
+ */
+function isOtherProjectsSession(cwd: string | undefined, resolvedCwd: string): boolean {
+	if (!cwd || cwd === resolvedCwd || sessionCwdMatches(cwd, resolvedCwd)) return false;
+	return defaultSessionDirName(resolvePath(cwd)) === defaultSessionDirName(resolvedCwd);
+}
+
+/** Whether a session with the header cwd `cwd` is listed for the project `resolvedCwd`; `defaultDir`: from its default directory. */
+function isProjectSession(cwd: string | undefined, resolvedCwd: string, defaultDir: boolean): boolean {
+	return defaultDir ? !isOtherProjectsSession(cwd, resolvedCwd) : sessionCwdMatches(cwd, resolvedCwd);
+}
+
+/** `defaultDir`: `sessionDir` is the default directory of `cwd`. Exported for testing */
+export function findMostRecentSession(sessionDir: string, cwd?: string, defaultDir = false): string | null {
 	const resolvedSessionDir = normalizePath(sessionDir);
 	const resolvedCwd = cwd ? resolvePath(cwd) : undefined;
 	try {
@@ -1170,7 +1186,9 @@ export function findMostRecentSession(sessionDir: string, cwd?: string): string 
 
 		for (const { path } of files) {
 			const header = readSessionHeaderForDiscovery(path);
-			if (header && (!resolvedCwd || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))) return path;
+			if (header && (!resolvedCwd || isProjectSession(getSessionHeaderCwd(header), resolvedCwd, defaultDir))) {
+				return path;
+			}
 		}
 		return null;
 	} catch {
@@ -3081,8 +3099,8 @@ export class SessionManager {
 	 */
 	static continueRecent(cwd: string, sessionDir?: string): SessionManager {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
-		const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const mostRecent = findMostRecentSession(dir, cwd, defaultDir);
 		if (mostRecent) {
 			return new SessionManager(cwd, sessionDir, mostRecent, true);
 		}
@@ -3198,7 +3216,7 @@ export class SessionManager {
 		match: "exact" | "unique-prefix" = "exact",
 	): string | undefined {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const resolvedCwd = resolvePath(cwd);
 
 		let prefixMatch: string | undefined;
@@ -3215,7 +3233,7 @@ export class SessionManager {
 				}
 				const exact = header.id === id;
 				if (!exact && (match === "exact" || !id || !header.id.startsWith(id))) continue;
-				if (filterCwd && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd)) continue;
+				if (!isProjectSession(getSessionHeaderCwd(header), resolvedCwd, defaultDir)) continue;
 				if (exact) return path;
 				if (prefixMatch) needsListing = true;
 				prefixMatch = path;
@@ -3240,9 +3258,9 @@ export class SessionManager {
 		idPrefix?: string,
 	): Promise<SessionInfo[]> {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const resolvedCwd = resolvePath(cwd);
-		const includeSession = (session: SessionInfo) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+		const includeSession = (session: SessionInfo) => isProjectSession(session.cwd, resolvedCwd, defaultDir);
 		const progress: SessionListProgress | undefined = onProgress
 			? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
 			: undefined;

@@ -11,6 +11,7 @@ import {
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 	writeSync,
 } from "fs";
@@ -18,7 +19,12 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR, getSessionsDir } from "../../src/config.ts";
-import { findMostRecentSession, loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
+import {
+	findMostRecentSession,
+	getDefaultSessionDir,
+	loadEntriesFromFile,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
 import { assistantMsg, readSessionFileRoles, userMsg } from "../utilities.ts";
 
 const HEADER_SCAN_LIMIT_BYTES = 1024 * 1024;
@@ -325,6 +331,54 @@ describe("findMostRecentSession", () => {
 
 		expect(findMostRecentSession(tempDir, projectA)).toBe(fileA);
 		expect(findMostRecentSession(tempDir, projectB)).toBe(fileB);
+	});
+});
+
+describe("two projects with one default session directory", () => {
+	let root: string;
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "session-shared-dir-"));
+		vi.stubEnv(ENV_AGENT_DIR, join(root, "agent"));
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	/** A session with `cwd` in its header, in the default directory of `project`, last changed at `time`. */
+	const write = (project: string, id: string, time: number, cwd?: string) => {
+		const file = join(getDefaultSessionDir(project), `${id}.jsonl`);
+		const header = { type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00.000Z", cwd };
+		const message = { role: "user", content: id, timestamp: 1 };
+		const entry = { type: "message", id: "e1", parentId: null, timestamp: header.timestamp, message };
+		writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`);
+		utimesSync(file, time, time);
+		return file;
+	};
+
+	it("each finds only its own sessions", async () => {
+		const nested = join(root, "demo", "api");
+		const flat = join(root, "demo-api");
+		expect(getDefaultSessionDir(nested)).toBe(getDefaultSessionDir(flat));
+		const own = write(nested, "own", 1_700_000_000, nested);
+		const other = write(flat, "other", 1_700_000_100, flat);
+		for (const sessionDir of [undefined, getDefaultSessionDir(nested)]) {
+			expect(SessionManager.continueRecent(nested, sessionDir).getSessionFile()).toBe(own);
+			expect((await SessionManager.list(nested, sessionDir)).map((session) => session.id)).toEqual(["own"]);
+			expect(SessionManager.findById(nested, "other", sessionDir)).toBeUndefined();
+			expect(SessionManager.findById(flat, "other", sessionDir && getDefaultSessionDir(flat))).toBe(other);
+		}
+		rmSync(own);
+		expect(SessionManager.continueRecent(nested).getSessionFile()).not.toBe(other);
+	});
+
+	it("the sessions of a project that was moved, and those that name no directory, are still found", async () => {
+		const project = join(root, "now");
+		const moved = write(project, "moved", 1_700_000_100, join(root, "before"));
+		const unnamed = write(project, "unnamed", 1_700_000_000);
+		expect(SessionManager.continueRecent(project).getSessionFile()).toBe(moved);
+		expect(SessionManager.findById(project, "unnamed")).toBe(unnamed);
+		expect((await SessionManager.list(project)).map((session) => session.id).sort()).toEqual(["moved", "unnamed"]);
 	});
 });
 
