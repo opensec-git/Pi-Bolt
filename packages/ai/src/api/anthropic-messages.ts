@@ -369,8 +369,12 @@ function isPlainJsonValue(value: unknown, budget: { nodes: number }, depth = 0):
 	if (typeof value !== "object" || depth >= 16) return false;
 	if (--budget.nodes <= 0) return false;
 	if (Array.isArray(value)) {
+		if ("toJSON" in value) return false;
 		for (let i = 0; i < value.length; i++) {
-			if (!isPlainJsonValue(value[i], budget, depth + 1)) return false;
+			// A getter can give another value each time. (A hole is sent as null.)
+			const desc = Object.getOwnPropertyDescriptor(value, i);
+			if (!desc || !("value" in desc)) return false;
+			if (!isPlainJsonValue(desc.value, budget, depth + 1)) return false;
 		}
 		return true;
 	}

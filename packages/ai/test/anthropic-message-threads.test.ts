@@ -418,6 +418,37 @@ describe("Anthropic message threads", () => {
 		},
 	);
 
+	it.each([
+		[
+			"an accessor",
+			(read: () => string) => Object.defineProperty([""], 0, { get: read, enumerable: true, configurable: true }),
+		],
+		["its own toJSON", (read: () => string) => Object.assign([""], { toJSON: () => [read()] })],
+	])("reads the current JSON of a tool argument's array with %s", async (_name, makePaths) => {
+		const seed = harness();
+		seed.queue.push((request) =>
+			reply(request, { id: "initial-call", toolCalls: [{ id: "call", name: "lookup", input: { path: "a" } }] }),
+		);
+		const messages = [user("inspect")];
+		const assistant = await say(seed, messages);
+		let path = "first";
+		const paths = makePaths(() => path);
+		messages[1] = {
+			...assistant,
+			content: assistant.content.map((block) =>
+				block.type === "toolCall" ? { ...block, arguments: { paths } } : block,
+			),
+		};
+		messages.push(toolResult("call", "lookup"));
+		const h = harness();
+		for (const next of ["first", "first", "second"]) {
+			path = next;
+			messages.push(user("again"));
+			await say(h, messages, { options: { immutableMessages: true } });
+		}
+		expect(h.requests.map((r) => r.body.thread?.type)).toEqual(["create", "continue", "create"]);
+	});
+
 	it("reads a tool argument's current JSON before deciding which history to send", async () => {
 		const seed = harness();
 		seed.queue.push((request) =>
