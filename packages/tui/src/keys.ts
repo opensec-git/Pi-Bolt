@@ -983,11 +983,10 @@ function matchesKeyUncached(data: string, keyId: KeyId): boolean {
 	switch (key) {
 		case "escape":
 		case "esc":
-			if (modifier !== 0) return false;
 			return (
-				data === "\x1b" ||
-				matchesKittySequence(data, CODEPOINTS.escape, 0) ||
-				matchesModifyOtherKeys(data, CODEPOINTS.escape, 0)
+				(modifier === 0 && data === "\x1b") ||
+				matchesKittySequence(data, CODEPOINTS.escape, modifier) ||
+				matchesModifyOtherKeys(data, CODEPOINTS.escape, modifier)
 			);
 
 		case "space":

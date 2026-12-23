@@ -331,6 +331,17 @@ describe("matchesKey", () => {
 			assert.strictEqual(matchesKey("\x04", "ctrl+d"), true);
 		});
 
+		it("should match Escape with modifiers as parseKey() names it", () => {
+			for (const data of ["\x1b[27;5u", "\x1b[27;5;27~"]) {
+				assert.strictEqual(parseKey(data), "ctrl+escape");
+				assert.strictEqual(matchesKey(data, "ctrl+escape"), true);
+				assert.strictEqual(matchesKey(data, "escape"), false);
+				assert.strictEqual(matchesKey(data, "shift+escape"), false);
+			}
+			assert.strictEqual(matchesKey("\x1b", "ctrl+escape"), false);
+			assert.strictEqual(matchesKey("\x1b", "alt+escape"), false);
+		});
+
 		it("should match escape key", () => {
 			assert.strictEqual(matchesKey("\x1b", "escape"), true);
 		});
