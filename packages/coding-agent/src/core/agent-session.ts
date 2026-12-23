@@ -1572,30 +1572,27 @@ export class AgentSession {
 		this._cacheWarmer?.onAgentSettled();
 		this._isAgentRunActive = false;
 		this._isEmittingAgentSettled = true;
+		// Whoever waits for the session goes on, whatever fails.
+		const errors: unknown[] = [];
 		try {
 			const aborted = this._agentRunAbortRequested;
 			await this._extensionRunner.emit({ type: "agent_settled", aborted });
 			this._emit({ type: "agent_settled", aborted });
-		} finally {
-			this._isEmittingAgentSettled = false;
+		} catch (error) {
+			errors.push(error);
 		}
+		this._isEmittingAgentSettled = false;
 
-		const deferred = this._deferredSettledActions.splice(0);
-		if (deferred.length > 0) {
-			// One that is refused does not take the ones after it along.
-			const errors: unknown[] = [];
-			for (const action of deferred) {
-				try {
-					await action();
-				} catch (error) {
-					errors.push(error);
-				}
+		// One that is refused does not take the ones after it along.
+		for (const action of this._deferredSettledActions.splice(0)) {
+			try {
+				await action();
+			} catch (error) {
+				errors.push(error);
 			}
-			this._resolveIdleWaitIfIdle();
-			if (errors.length > 0) throw errors[0];
-			return;
 		}
 		this._resolveIdleWaitIfIdle();
+		if (errors.length > 0) throw errors[0];
 	}
 
 	/**
@@ -3714,11 +3711,11 @@ export class AgentSession {
 		while (this.isCompacting);
 		const abortController = new AbortController();
 		this._compactionAbortController = abortController;
-		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
 
 		try {
+			this._emit({ type: "compaction_start", reason: "manual" });
 			const model = this.model;
 			if (!model) {
 				throw new Error(formatNoModelSelectedMessage());
