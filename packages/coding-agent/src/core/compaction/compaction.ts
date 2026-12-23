@@ -7,6 +7,7 @@
 
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
+	clearSessionRequestCaches,
 	contentText,
 	getCurrentSystemMessage,
 	type Message,
@@ -745,11 +746,8 @@ export async function completeSummarization(
 ): Promise<AssistantMessage> {
 	// Avoid cache writes for one-off summaries. Reuse caller-supplied routing when available;
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
-	const requestOptions: SimpleStreamOptions = {
-		...options,
-		cacheRetention: "none",
-		sessionId: options.sessionId ?? uuidv7(),
-	};
+	const sessionId = options.sessionId ?? uuidv7();
+	const requestOptions: SimpleStreamOptions = { ...options, cacheRetention: "none", sessionId };
 	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
 		streamFn
 			? (await streamFn(model, context, attemptOptions)).result()
@@ -758,20 +756,25 @@ export async function completeSummarization(
 		retryAssistantCall(() => produce(attemptOptions), retry, requestOptions.signal, callbacks);
 	const { reasoning, ...withoutReasoning } = requestOptions;
 	const { maxTokens, ...uncapped } = withoutReasoning;
-	let response = await send(requestOptions);
-	// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
-	// Summarize once more without reasoning instead of failing the compaction.
-	if (response.stopReason === "length" && reasoning) {
-		const retried = await send(withoutReasoning);
-		response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+	try {
+		let response = await send(requestOptions);
+		// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
+		// Summarize once more without reasoning instead of failing the compaction.
+		if (response.stopReason === "length" && reasoning) {
+			const retried = await send(withoutReasoning);
+			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+		}
+		// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
+		// which upstream asks for from the start, leaves room for the summary.
+		if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
+			const retried = await send(uncapped);
+			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+		}
+		return response;
+	} finally {
+		// No later request has the ID made here: what the request caches keep for it, the whole prompt, would only take room.
+		if (options.sessionId === undefined) clearSessionRequestCaches(sessionId);
 	}
-	// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
-	// which upstream asks for from the start, leaves room for the summary.
-	if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
-		const retried = await send(uncapped);
-		response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
-	}
-	return response;
 }
 
 /**

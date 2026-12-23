@@ -1,5 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Model, normalizeContext, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	type Model,
+	normalizeContext,
+	registerSessionResourceCleanup,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type CompactionPreparation,
@@ -414,6 +420,24 @@ describe("generateSummary reasoning options", () => {
 				...Array<number>(capped).fill(4096),
 				undefined,
 			]);
+		},
+	);
+
+	it.each(["stop", "error"] as const)(
+		"releases what the request caches keep for a one-off summary that ends with %s, not for a caller's session",
+		async (stopReason) => {
+			completeSimpleMock.mockResolvedValue({ ...mockSummaryResponse, stopReason });
+			const released: Array<string | undefined> = [];
+			const unregister = registerSessionResourceCleanup((sessionId) => released.push(sessionId), "request-cache");
+			try {
+				const context = normalizeContext({ messages: [{ role: "user", content: "x", timestamp: 1 }] });
+				await completeSummarization(createModel(false), context, { sessionId: "session" });
+				expect(released).toEqual([]);
+				await completeSummarization(createModel(false), context, {});
+				expect(released).toEqual([completeSimpleMock.mock.calls[1][2].sessionId]);
+			} finally {
+				unregister();
+			}
 		},
 	);
 });
