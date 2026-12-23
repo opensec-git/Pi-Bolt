@@ -39,6 +39,8 @@ import {
 	compositeTuiLine,
 	dispatchMouseEvent,
 	type OverlayHandle,
+	renderLiveLines,
+	renderSharedLines,
 	retargetMouseEvent,
 	TuiBase,
 	type TuiMouseButton,
@@ -50,6 +52,7 @@ import {
 	type ViewportTUI,
 } from "./tui.ts";
 import {
+	endInSameStyle,
 	extractAnsiCode,
 	getGraphemeCellRange,
 	getOsc8LinkAtColumn,
@@ -451,6 +454,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly requestViewRenderBound: () => void;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
+	/** Where the last frame shows the text of components that overwriteDrawnText() was called for (isDrawnBy()). */
+	private overwriteOwners: Map<Component, { row: number; column: number }> | undefined;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
@@ -594,7 +599,42 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.trimHistoryAtEnd) this.requestRender();
 	}
 
-	protected override overwriteDrawnText(text: string, from: string, to: string): boolean {
+	/**
+	 * Whether the text at `row` and `column` is what `owner` drew, whose change from `from` to `to` is reported already: the
+	 * component laid out there gives the same lines now but for that. Rendered once after a frame, and not for each step.
+	 */
+	private isDrawnBy(
+		owner: Component | undefined,
+		row: number,
+		column: number,
+		text: string,
+		from: string,
+		to: string,
+	): boolean {
+		const known = owner && this.overwriteOwners?.get(owner);
+		if (known) return known.row === row && known.column === column;
+		if (!this.currentLayout) return false;
+		const box = getLayoutBoxesAt(this.currentLayout, column, row).find((candidate) => candidate.lines);
+		if (!box?.lines) return false;
+		const index = row - box.rect.y + (box.lineOffset ?? 0);
+		const height = box.lines.length;
+		// (Read before the component renders: its lines may be changed in place.)
+		const line = box.lines[index];
+		const start = line?.indexOf(text) ?? -1;
+		if (line === undefined || start === -1) return false;
+		const before = line.slice(0, start);
+		if (box.rect.x + visibleWidth(before) !== column) return false;
+		const lines =
+			renderLiveLines(box.component, box.rect.width)?.lines ?? renderSharedLines(box.component, box.rect.width);
+		if (lines.length !== height || lines[index] !== before + to + line.slice(start + from.length)) return false;
+		if (owner) {
+			this.overwriteOwners ??= new Map();
+			this.overwriteOwners.set(owner, { row, column });
+		}
+		return true;
+	}
+
+	protected override overwriteDrawnText(text: string, from: string, to: string, owner?: Component): boolean {
 		const screen = this.previousScreen;
 		if (
 			!this.altScreenActive ||
@@ -603,7 +643,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.previousScreenWidth !== this.terminal.columns ||
 			this.previousScreenHeight !== this.terminal.rows ||
 			!text.startsWith(from) ||
-			visibleWidth(from) !== visibleWidth(to)
+			visibleWidth(from) !== visibleWidth(to) ||
+			// (The text after it would change its style.)
+			!endInSameStyle(from, to)
 		) {
 			return false;
 		}
@@ -621,8 +663,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const before = line.slice(0, start);
 		// What the text before it leaves on: colors, which are set again here. A hyperlink is left to a frame.
 		if (before.includes("\x1b]")) return false;
+		const column = visibleWidth(before);
+		if (!this.isDrawnBy(owner, row, column, text, from, to)) return false;
 		const styles = before.match(SGR_SEQUENCE)?.join("") ?? "";
-		const cell = `\x1b[${row + 1};${visibleWidth(before) + 1}H${styles}${to}\x1b[0m${this.previousCursorState}`;
+		const cell = `\x1b[${row + 1};${column + 1}H${styles}${to}\x1b[0m${this.previousCursorState}`;
 		this.terminal.write(this.syncOutputDisabled ? cell : BEGIN_SYNCHRONIZED_OUTPUT + cell + END_SYNCHRONIZED_OUTPUT);
 		screen[row] = before + to + line.slice(start + from.length);
 		// The row no longer is what its input gives: the next frame finishes it again.
@@ -2583,5 +2627,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
+		this.overwriteOwners = undefined;
 	}
 }

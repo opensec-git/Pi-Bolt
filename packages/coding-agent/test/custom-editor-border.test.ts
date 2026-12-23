@@ -1,8 +1,9 @@
-import { TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { Container, Text, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 import { defaultEditorTheme } from "../../tui/test/test-themes.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
 import { CustomEditor } from "../src/modes/interactive/components/custom-editor.ts";
 import { StatusIndicator } from "../src/modes/interactive/components/status-indicator.ts";
 
@@ -64,5 +65,50 @@ describe("CustomEditor status border", () => {
 		spinner = "t";
 		expect(editor.drawTopBorder(8, 7)).toBe("── t ───");
 		expect(editor.drawTopBorder(4)).toBe("───t");
+	});
+
+	it("draws the spinner's steps in the input dock without a frame", async () => {
+		vi.useFakeTimers();
+		const terminal = new VirtualTerminal(60, 12);
+		const tui = new TuiAltScreen(terminal);
+		const editor = new CustomEditor(tui, defaultEditorTheme, new KeybindingsManager(), { embedWorkingStatus: true });
+		const indicator = new StatusIndicator(
+			"working",
+			tui,
+			(text) => `\x1b[33m${text}\x1b[39m`,
+			(text) => `\x1b[2m${text}\x1b[22m`,
+			"Working...",
+			{ frames: ["\x1b[33ma\x1b[39m", "\x1b[33mb\x1b[39m"], intervalMs: 80 },
+		);
+		try {
+			editor.setWorkingStatusIndicator(indicator);
+			const dock = new Container();
+			dock.addChild(editor);
+			tui.setLayoutRoot(
+				createChatViewport({
+					document: new Text("hello", 0, 0),
+					pendingMessages: new Container(),
+					status: new Container(),
+					editor: dock,
+					footer: new Text("footer", 0, 0),
+				}).root,
+			);
+			tui.setFocus(editor);
+			tui.start();
+			tui.renderNow();
+			vi.advanceTimersByTime(79);
+			const border = () => tui.getScreenLines().find((line) => line.includes("Working..."));
+			const first = border();
+			const steps = vi.spyOn(tui, "replaceDrawnText");
+			const writes = vi.spyOn(terminal, "write");
+			vi.advanceTimersByTime(81);
+			expect(steps.mock.results.map((result) => result.value)).toEqual([true, true]);
+			expect(writes).toHaveBeenCalledTimes(2);
+			expect(border()).toBe(first);
+		} finally {
+			indicator.dispose();
+			tui.stop();
+			vi.useRealTimers();
+		}
 	});
 });

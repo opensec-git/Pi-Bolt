@@ -27,10 +27,12 @@ class Screen implements Component {
 	above = "first";
 	below = "last";
 	copies = 1;
+	/** Whether the loader is drawn. */
+	shown = true;
 	frames = 0;
 	render(width: number): string[] {
 		this.frames++;
-		const status = (this.loader?.render(width)[1] ?? "").trimEnd();
+		const status = ((this.shown ? this.loader : undefined)?.render(width)[1] ?? "").trimEnd();
 		const border = `\x1b[48;5;236m\x1b[38;5;240m── \x1b[39m${status}\x1b[38;5;240m ─────\x1b[39m\x1b[49m`;
 		const second = this.second ? [this.second.render(width)[1] ?? ""] : [];
 		return [this.above, ...new Array<string>(this.copies).fill(border), ...second, this.below];
@@ -99,11 +101,64 @@ describe("a spinner's step on a still screen", () => {
 
 	it("writes the spinner's cells only, in its colors", async () => {
 		tick();
-		assert.strictEqual(screen.frames, 0);
+		// (Rendered once after a frame, to tell that the row is the spinner's.)
+		assert.strictEqual(screen.frames, 1);
 		assert.strictEqual(terminal.writes.length, 1);
 		assert.ok(terminal.writes[0]!.length < 100, JSON.stringify(terminal.writes[0]));
 		assert.ok(terminal.writes[0]!.includes("⠙"));
 		await compareWithFullRedraw();
+	});
+
+	it("renders nothing for the steps after the first one", async () => {
+		for (let i = 0; i < 5; i++) tick();
+		assert.strictEqual(screen.frames, 1);
+		assert.strictEqual(terminal.writes.length, 5);
+		await compareWithFullRedraw();
+	});
+
+	it("leaves the same text alone where another component drew it", async () => {
+		screen.shown = false;
+		screen.above = `log: ${screen.loader!.render(COLUMNS)[1]!.trim()}`;
+		tui.renderNow();
+		const shown = await cells(terminal);
+		terminal.writes.length = 0;
+		tick();
+		assert.strictEqual(terminal.writes.length, 0);
+		assert.deepStrictEqual(await cells(terminal), shown);
+	});
+
+	it("leaves the same text alone when the spinner is scrolled off the screen", async () => {
+		const text = screen.loader!.render(COLUMNS)[1]!.trim();
+		screen.below = ["one", "two", "three", "four", `log: ${text}`, "six"].join("\n");
+		const rows = { render: () => screen.below.split("\n"), invalidate() {} };
+		tui.clear();
+		tui.addChild(screen.loader!);
+		tui.addChild(rows);
+		tui.renderNow(true);
+		assert.ok(tui.getScreenLines()[4]!.includes("Working"));
+		const shown = await cells(terminal);
+		terminal.writes.length = 0;
+		tick();
+		assert.strictEqual(terminal.writes.length, 0);
+		assert.deepStrictEqual(await cells(terminal), shown);
+	});
+
+	it("leaves the step to a frame when the indicator changes the message's color", async () => {
+		screen.loader!.stop();
+		screen.loader = new Loader(
+			tui,
+			(text) => text,
+			(text) => text,
+			"Working",
+			{
+				frames: ["\x1b[31ma", "\x1b[32mb"],
+				intervalMs: 80,
+			},
+		);
+		tui.renderNow();
+		terminal.writes.length = 0;
+		tick();
+		assert.strictEqual(terminal.writes.length, 0);
 	});
 
 	it("shows what a frame shows after any number of steps, and the frames after it draw only what changed", async () => {

@@ -1298,6 +1298,16 @@ export function getActiveBackgroundAnsi(text: string): string {
 	return bgAnsiTracker.getActiveBackgroundCode();
 }
 
+/** Whether text after `a` is drawn in the same style and hyperlink as after `b`. */
+export function endInSameStyle(a: string, b: string): boolean {
+	bgAnsiTracker.clear();
+	updateTrackerFromText(a, bgAnsiTracker);
+	const style = bgAnsiTracker.getActiveCodes();
+	bgAnsiTracker.clear();
+	updateTrackerFromText(b, bgAnsiTracker);
+	return bgAnsiTracker.getActiveCodes() === style;
+}
+
 /**
  * Split text into words while keeping ANSI codes attached. `widths`, if given, gets each token's visible width where it is
  * known without measuring it again (printable ASCII and ANSI codes only: one column a character), and -1 elsewhere.

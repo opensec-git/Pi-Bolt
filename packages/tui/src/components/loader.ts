@@ -222,7 +222,7 @@ export class Loader extends Text {
 			frameDelayMs !== undefined &&
 			previousIndicator !== "" &&
 			this.displayedIndicator !== "" &&
-			this.ui.replaceDrawnText?.(previousText, previousIndicator, this.displayedIndicator)
+			this.ui.replaceDrawnText?.(previousText, previousIndicator, this.displayedIndicator, this)
 		) {
 			return;
 		}
