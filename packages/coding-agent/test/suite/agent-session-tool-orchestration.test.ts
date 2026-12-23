@@ -183,6 +183,33 @@ describe("AgentSession tool orchestration", () => {
 		expect(initial.session.getActiveToolNames()).toEqual(["tool_search"]);
 	});
 
+	// Nothing after the tool (the transcript, the terminal UI) can read such a result.
+	it("reports a tool that returns a string as content as a failed call", async () => {
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) =>
+					pi.registerTool({
+						name: "text",
+						label: "text",
+						description: "Returns a string.",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: "plain" as unknown as [], details: {} }),
+					}),
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("text", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.find((message) => message.role === "toolResult") as ToolResultMessage;
+		expect(result.isError).toBe(true);
+		expect(result.content).toEqual([{ type: "text", text: "Tool result content is not an array of content blocks" }]);
+	});
+
 	it("leaves results without nested calls unchanged", async () => {
 		const harness = await createHarness({ initialActiveToolNames: [], extensionFactories: [orchestratorExtension] });
 		harnesses.push(harness);
