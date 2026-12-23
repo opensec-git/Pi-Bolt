@@ -1202,6 +1202,8 @@ const WEBSOCKET_SSE_FALLBACK_BASE_COOLDOWN_MS = 60 * 1000;
 const WEBSOCKET_SSE_FALLBACK_MAX_COOLDOWN_MS = 30 * 60 * 1000;
 
 const websocketSessionCache = new Map<string, Map<string, CachedWebSocketConnection>>();
+/** Connections being opened for a session; `ended` is set when the session is cleaned up before they open. */
+const openingWebSockets = new Set<{ sessionId: string; ended: boolean }>();
 const websocketDebugStats = new Map<string, OpenAICodexWebSocketDebugStats>();
 const websocketSseFallbackSessions = new Map<string, WebSocketSseFallbackState>();
 
@@ -1250,6 +1252,9 @@ export function closeOpenAICodexWebSocketSessions(sessionId?: string): void {
 		entry.continuation = undefined;
 		closeWebSocketSilently(entry.socket, 1000, "debug_close");
 	};
+	for (const opening of openingWebSockets) {
+		if (!sessionId || opening.sessionId === sessionId) opening.ended = true;
+	}
 	if (sessionId) {
 		for (const entry of websocketSessionCache.get(sessionId)?.values() ?? []) closeEntry(entry);
 		websocketSessionCache.delete(sessionId);
@@ -1528,6 +1533,8 @@ async function acquireWebSocket(
 	socket: WebSocketLike;
 	entry?: CachedWebSocketConnection;
 	reused: boolean;
+	/** The session was cleaned up while the connection opened: it is used for this request only. */
+	ended?: boolean;
 	release: (options?: { keep?: boolean }) => void;
 }> {
 	if (signal?.aborted) throw new Error("Request was aborted");
@@ -1541,7 +1548,17 @@ async function acquireWebSocket(
 		closeWebSocketSilently(cached.socket, 1000, expired ? "connection_age_limit" : "done");
 	}
 
-	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	const opening = sessionId ? { sessionId, ended: false } : undefined;
+	if (opening) openingWebSockets.add(opening);
+	let socket: WebSocketLike;
+	try {
+		socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	} finally {
+		if (opening) openingWebSockets.delete(opening);
+	}
+	if (opening?.ended) {
+		return { socket, reused: false, ended: true, release: () => closeWebSocketSilently(socket) };
+	}
 	// A concurrent connect may have filled the slot while this socket was opening.
 	let entries = sessionId ? websocketSessionCache.get(sessionId) : undefined;
 	if (!sessionId || cached?.busy || entries?.has(accountId)) {
@@ -1993,7 +2010,7 @@ async function processWebSocketStream(
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
-	const { socket, entry, reused, release } = await acquireWebSocket(
+	const { socket, entry, reused, ended, release } = await acquireWebSocket(
 		url,
 		headers,
 		cacheSessionId,
@@ -2010,7 +2027,7 @@ async function processWebSocketStream(
 		if (options?.signal?.aborted) throw new Error("Request was aborted");
 		const prepared = prepareWebSocketFrame(body, useCachedContext ? entry : undefined, hooked);
 
-		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
+		const stats = cacheSessionId && !ended ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 		if (stats) {
 			stats.requests++;
 			if (reused) stats.connectionsReused++;

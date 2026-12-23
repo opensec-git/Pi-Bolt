@@ -12,6 +12,7 @@ import {
 	stream as streamOpenAICodexResponses,
 	streamSimple as streamSimpleOpenAICodexResponses,
 } from "../src/api/openai-codex-responses.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessage, Context, Message, Model, ToolResultMessage } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 import { requestCacheStats } from "../src/utils/request-cache.ts";
@@ -1824,6 +1825,7 @@ describe("openai-codex streaming", () => {
 	describe("cached connections", () => {
 		const frames: { url: string; headers: Record<string, string>; previous: unknown }[] = [];
 		const sockets: { readyState: number }[] = [];
+		let onConnecting: (() => void) | undefined;
 
 		class MockWebSocket extends EventTarget {
 			static OPEN = 1;
@@ -1837,6 +1839,7 @@ describe("openai-codex streaming", () => {
 				this.headers = options?.headers ?? {};
 				sockets.push(this);
 				queueMicrotask(() => {
+					onConnecting?.();
 					this.readyState = 1;
 					this.dispatchEvent(new Event("open"));
 				});
@@ -1876,6 +1879,7 @@ describe("openai-codex streaming", () => {
 		beforeEach(() => {
 			frames.length = 0;
 			sockets.length = 0;
+			onConnecting = undefined;
 			vi.stubGlobal("WebSocket", MockWebSocket);
 			vi.stubGlobal(
 				"fetch",
@@ -1911,6 +1915,17 @@ describe("openai-codex streaming", () => {
 			await send();
 			expect(sockets).toHaveLength(1);
 			expect(frames[1]?.previous).toBe("resp_1");
+		});
+
+		it("are not kept when their session ends while they open", async () => {
+			onConnecting = () => cleanupSessionResources("bound");
+			expect((await send()).stopReason).toBe("stop");
+			expect(sockets.map((socket) => socket.readyState)).toEqual([3]);
+			expect(getOpenAICodexWebSocketDebugStats("bound")).toBeUndefined();
+			onConnecting = undefined;
+			await send();
+			await send();
+			expect(sockets).toHaveLength(2);
 		});
 	});
 
