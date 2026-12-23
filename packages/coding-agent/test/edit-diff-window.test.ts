@@ -106,3 +106,30 @@ describe("generateEditDiff", () => {
 		expect(output).toBe("-100001 TARGET = 1\n+100001 TARGET = 2");
 	});
 });
+
+describe("a change of thousands of lines", () => {
+	const lines = (name: string, count: number) => Array.from({ length: count }, (_, i) => `${name} ${i}\n`).join("");
+	const change = (count: number, end: string) => {
+		const oldText = `${lines("old", count)}shared\n${lines("old again", count)}`;
+		const newText = `${lines("new", count)}shared\n${lines("new again", count)}`;
+		const content = `head\n${oldText}${end}`;
+		const newContent = `head\n${newText}${end}`;
+		const replacements = [{ matchIndex: 5, matchLength: oldText.length, newText }];
+		return { content, newContent, ...generateEditDiff("f.txt", content, newContent, replacements) };
+	};
+
+	it("is one removed and one added part, without a search for lines in common", () => {
+		for (const end of ["tail\n", "tail", ""]) {
+			const { content, newContent, patch } = change(1100, end);
+			expect(patch).toContain("\n-shared\n");
+			expect(patch).toContain("\n+shared\n");
+			expect(applyPatch(content, patch)).toBe(newContent);
+		}
+	});
+
+	it("keeps the lines in common when it is smaller", () => {
+		const { content, newContent, patch } = change(100, "tail\n");
+		expect(patch).toContain("\n shared\n");
+		expect(applyPatch(content, patch)).toBe(newContent);
+	});
+});

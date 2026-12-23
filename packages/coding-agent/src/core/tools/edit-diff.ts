@@ -845,6 +845,12 @@ function buildRuns(lastComponent: LineComponent | undefined): LineRun[] {
 	return runs.reverse();
 }
 
+/**
+ * The most removed and added lines the search looks for: its work grows with their square, on the main thread (8,000 lines all
+ * replaced took 6 s). With more, everything between the common start and end is one removed and one added part.
+ */
+const MAX_SEARCHED_EDIT_LINES = 4000;
+
 /** jsdiff's Myers search (`Diff.diffWithOptionsObj`, default options) over lazily split lines. */
 function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: number, suffixLines: number): LineRun[] {
 	const oldLen = oldLines.count;
@@ -898,7 +904,7 @@ function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: num
 
 	let minDiagonalToConsider = -Infinity;
 	let maxDiagonalToConsider = Infinity;
-	const maxEditLength = newLen + oldLen;
+	const maxEditLength = Math.min(newLen + oldLen, MAX_SEARCHED_EDIT_LINES);
 	for (let editLength = 1; editLength <= maxEditLength; editLength++) {
 		for (
 			let diagonalPath = Math.max(minDiagonalToConsider, -editLength);
@@ -935,8 +941,12 @@ function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: num
 			}
 		}
 	}
-	// Unreachable: an edit script of length oldLen + newLen always exists.
-	throw new Error("Line diff did not terminate.");
+	return [
+		{ count: prefixLines, added: false, removed: false },
+		{ count: oldLen - prefixLines - suffixLines, added: false, removed: true },
+		{ count: newLen - prefixLines - suffixLines, added: true, removed: false },
+		{ count: suffixLines, added: false, removed: false },
+	].filter((run) => run.count > 0);
 }
 
 function computeLineDiff(oldText: string, newText: string): LineDiff {
