@@ -502,8 +502,7 @@ interface SelectedLines {
 }
 
 /**
- * Whether a range can be streamed. Other values (fractional, negative limit) keep the whole-file path,
- * whose array slicing defines what they select, for example limit -1 as all lines but the last.
+ * Whether a range is of whole lines. The tool makes one of any other (fractional, negative limit) before it reads.
  */
 function isStreamableRange(offset: number | undefined, limit: number | undefined): boolean {
 	return (
@@ -636,6 +635,11 @@ export function createReadToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			// Whole lines, and at least one, as for grep, find and ls: the notice tells where to continue from.
+			if (!isStreamableRange(offset, limit)) {
+				if (offset !== undefined) offset = Math.floor(offset);
+				if (limit !== undefined) limit = Math.max(1, Math.floor(limit));
+			}
 			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
 				(resolve, reject) => {
 					if (signal?.aborted) {

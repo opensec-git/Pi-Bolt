@@ -166,6 +166,18 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("[90 more lines in file. Use offset=11 to continue.]");
 		});
 
+		// earendil-works/pi#10380
+		it("should tell where to continue after a negative or fractional limit", async () => {
+			const testFile = join(testDir, "odd-limit-test.txt");
+			writeFileSync(testFile, Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`).join("\n"));
+			const read = async (offset: number | undefined, limit: number): Promise<string> =>
+				getTextOutput(await readTool.execute("id", { path: testFile, offset, limit }));
+
+			expect(await read(undefined, -90)).toBe("Line 1\n\n[99 more lines in file. Use offset=2 to continue.]");
+			expect(await read(5, 2.5)).toBe("Line 5\nLine 6\n\n[94 more lines in file. Use offset=7 to continue.]");
+			expect(await read(5.5, 1)).toBe("Line 5\n\n[95 more lines in file. Use offset=6 to continue.]");
+		});
+
 		it("should handle offset + limit together", async () => {
 			const testFile = join(testDir, "offset-limit-test.txt");
 			const lines = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`);
