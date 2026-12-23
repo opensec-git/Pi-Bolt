@@ -323,6 +323,13 @@ const MAX_IDLE_REQUESTS = 1024;
 const MAX_IDLE_MS = 10 * 60 * 1000;
 /** Target contiguous chunk size: 512 KiB on Bun 1.5+ (fewer ReadableStream enqueues), 128 KiB on composite-Blob runtimes. */
 const COALESCE_TARGET_BYTES = USE_UINT8_BODY ? 512 * 1024 : 128 * 1024;
+/**
+ * The target after the first SMALL_CHUNKS chunks (1 MiB). Each chunk is a write of its own on composite-Blob runtimes: a
+ * 17 MB request in 128 KiB chunks took 1 to 1.6 ms longer to send. A shorter conversation keeps the smaller ones, as the
+ * items not in a chunk yet are sent as a part each.
+ */
+const COALESCE_LONG_TARGET_BYTES = 512 * 1024;
+const SMALL_CHUNKS = 8;
 const COALESCE_MIN_FLUSH_BYTES = 64 * 1024;
 const COALESCE_MAX_ITEM_BYTES = USE_UINT8_BODY ? 512 * 1024 : 128 * 1024;
 
@@ -892,7 +899,8 @@ function jsonBodyPartsInternal(
 								toolContentByteLength,
 							});
 							state.pendingByteLength += byteLength;
-							if (state.pendingByteLength >= COALESCE_TARGET_BYTES) {
+							const target = chunks.length < SMALL_CHUNKS ? COALESCE_TARGET_BYTES : COALESCE_LONG_TARGET_BYTES;
+							if (state.pendingByteLength >= target) {
 								flushPendingChunk(state);
 							}
 						} else {
