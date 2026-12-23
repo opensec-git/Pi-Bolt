@@ -125,6 +125,23 @@ describe("remote catalog provider", () => {
 		expect(requested.searchParams.get("types")).toBe(REMOTE_CATALOG_MODEL_TYPES.join(","));
 	});
 
+	it("leaves out catalog and saved entries whose ID is not a text", async () => {
+		const numeric = { ...model("numeric"), id: 11 };
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () => new Response(JSON.stringify([numeric, model("dynamic")]), { status: 200 }),
+		);
+		const store = new InMemoryModelsStore();
+		const provider = testProvider();
+		await refreshProvider(provider, store);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
+
+		const restored = testProvider();
+		const saved = [numeric as unknown as Model<"openai-completions">, model("dynamic")];
+		await restoreOffline(restored, { models: saved, checkedAt: 1 });
+		expect(restored.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+	});
+
 	it("gives each caller its own list of the models, and the models as they are after a refresh", async () => {
 		vi.spyOn(globalThis, "fetch").mockImplementation(
 			async () =>

@@ -76,7 +76,10 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 				: undefined;
 	if (!entries) throw new Error(`Invalid model catalog for provider "${providerId}"`);
 	return entries
-		.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "id" in entry)
+		.filter(
+			(entry): entry is Record<string, unknown> =>
+				typeof entry === "object" && entry !== null && "id" in entry && typeof entry.id === "string",
+		)
 		.filter(isSupportedModelType)
 		.map((model) => ({ ...model, provider: providerId }) as AnyModel);
 }
@@ -97,6 +100,11 @@ async function readCatalog(
 /** Whether a pi.dev catalog is newer than the model data shipped with pi. */
 function isNewer(lastModified: number | undefined, localGeneratedAt: number | undefined): boolean {
 	return localGeneratedAt === undefined || (lastModified !== undefined && lastModified > localGeneratedAt);
+}
+
+/** The provider's models in a saved list. An older pi also saved entries whose ID is not a text. */
+function savedModels(models: readonly AnyModel[], providerId: string): AnyModel[] {
+	return models.filter((model) => model.provider === providerId && typeof model.id === "string");
 }
 
 function remoteModels(entry: ModelsStoreEntry | undefined, localGeneratedAt: number | undefined): readonly AnyModel[] {
@@ -165,7 +173,7 @@ export function withRemoteCatalog(
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
 			const stored = context.stored;
-			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
+			const restored = savedModels(remoteModels(stored, localGeneratedAt), provider.id);
 			// Offline with nothing to restore and nothing to clear (every provider without a newer stored catalog, at every
 			// start), publishing would change nothing.
 			if (!context.allowNetwork && restored.length === 0 && dynamicModels.length === 0) return;
@@ -296,9 +304,7 @@ export function withPersonalizedCatalog(
 			const savedFor = context.stored?.source;
 			const source = savedFor === undefined ? undefined : personalizedCatalogSource(context);
 			const stored = source === undefined || source === savedFor ? context.stored?.models : undefined;
-			const restored = migrateOpenRouterChatImageApi(
-				(stored ?? []).filter((model) => model.provider === provider.id),
-			);
+			const restored = migrateOpenRouterChatImageApi(savedModels(stored ?? [], provider.id));
 			// (As in withRemoteCatalog: offline, nothing to restore or clear changes nothing.)
 			if (!context.allowNetwork && restored.length === 0 && personalModels.length === 0) return;
 			if (
