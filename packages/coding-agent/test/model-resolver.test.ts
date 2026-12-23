@@ -414,6 +414,18 @@ describe("resolveModelScopeWithDiagnostics", () => {
 		}
 	});
 
+	test("takes a bracketed ID that ends in a thinking level literally", async () => {
+		const models = [referenceModel("local", "model[1m]"), referenceModel("local", "model[1m]:high")];
+		const registry = {
+			getAvailable: () => models,
+		} as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
+
+		const { scopedModels } = await resolveModelScopeWithDiagnostics(["local/model[1m]:high"], registry);
+		expect(scopedModels).toEqual([{ model: models[1], thinkingLevel: undefined }]);
+		const other = await resolveModelScopeWithDiagnostics(["local/model[1m]:low"], registry);
+		expect(other.scopedModels).toEqual([{ model: models[0], thinkingLevel: "low" }]);
+	});
+
 	test("adds every provider for a pattern matching the same id on several providers, with a warning", async () => {
 		const registry = {
 			getAvailable: () => [

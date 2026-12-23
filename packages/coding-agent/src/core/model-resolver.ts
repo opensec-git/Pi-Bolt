@@ -398,16 +398,15 @@ export function resolveModelScopeFromModels(
 		// Check if pattern contains glob characters
 		if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
 			// Extract optional thinking level suffix (e.g., "provider/*:high")
-			const thinking = splitThinkingSuffix(pattern);
+			const suffix = splitThinkingSuffix(pattern);
+			const literal = (text: string) =>
+				resolveModelReference({ text, thinkingSuffix: "none", fuzzy: false }, models, () => true);
+			// Ids such as `bracketed-model[1m]` are not globs, and `bracketed-model[1m]:high` may be one as well
+			const whole = literal(pattern);
+			const thinking = whole.status === "not-found" ? suffix : undefined;
 			const globPattern = thinking?.base ?? pattern;
 			const thinkingLevel = thinking?.thinkingLevel;
-
-			// Ids such as `bracketed-model[1m]` are not globs
-			const exact = resolveModelReference(
-				{ text: globPattern, thinkingSuffix: "none", fuzzy: false },
-				models,
-				() => true,
-			);
+			const exact = thinking ? literal(globPattern) : whole;
 			let matches: readonly Model<Api>[] = [];
 			if (exact.status === "resolved") matches = [exact.model];
 			else if (exact.status === "ambiguous") {
