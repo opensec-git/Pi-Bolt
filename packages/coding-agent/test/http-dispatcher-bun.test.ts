@@ -170,6 +170,22 @@ describe("http dispatcher on Bun", () => {
 		]);
 	});
 
+	it("asks for every part at once when the idle timeout is about as short as the interval", async () => {
+		setStreamDeliveryInterval(31);
+		try {
+			for (const [timeoutMs, interval] of [
+				[20, undefined],
+				[1_000, 31],
+			] as const) {
+				configureHttpDispatcher(timeoutMs);
+				await globalThis.fetch("https://upstream.test/v1/messages", { method: "POST", body: "{}" });
+				expect((runtimeFetch.inits.at(-1) as { deliveryInterval?: number }).deliveryInterval).toBe(interval);
+			}
+		} finally {
+			setStreamDeliveryInterval(0);
+		}
+	});
+
 	it("keeps the options an object of a caller's class has from its class", async () => {
 		class PostOptions {
 			get method() {

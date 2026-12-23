@@ -97,6 +97,8 @@ function createUndiciOriginDispatcher(origin: string | URL, options: object): Un
 /** Bun's fetch options: `timeout: false` turns off its own idle timer for the request. */
 interface BunRequestInit extends RequestInit {
 	timeout?: boolean;
+	/** See setStreamDeliveryInterval(). */
+	deliveryInterval?: number;
 }
 
 // Statuses whose response cannot be constructed with a body.
@@ -276,6 +278,10 @@ export function createBunIdleTimeoutFetch(
 		// A caller's own `timeout` option wins.
 		const bunInit: BunRequestInit = { timeout: false, ...ownFields(init) };
 		if (timeoutMs === 0 || timeoutMs > MAX_TIMER_MS) return bunFetch(input, bunInit);
+		// What the runtime holds back for the interval must not look like a silent server.
+		if (bunInit.deliveryInterval !== undefined && timeoutMs <= 2 * bunInit.deliveryInterval) {
+			delete bunInit.deliveryInterval;
+		}
 		const controller = new AbortController();
 		const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
 		bunInit.signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
