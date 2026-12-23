@@ -629,10 +629,9 @@ export class ToolCallArgumentsStream {
 		this.#earlierRuns = undefined;
 		this.#pieceCount = 0;
 		if (this.#throttledStream) {
-			if (text) {
-				this.#pending = text;
-				this.#pieceCount = 1;
-			}
+			// One piece even when it is empty: the arguments shown so far are gone with the text they came from.
+			this.#pending = text;
+			this.#pieceCount = 1;
 		} else {
 			this.#queue(text);
 		}
