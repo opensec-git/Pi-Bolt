@@ -99,6 +99,42 @@ class OwnershipTests(unittest.TestCase):
             self.assertNotIn("already exists", self.run_installer())
             self.assertEqual(self.command.readlink(), program)
 
+    def test_uninstall_leaves_the_other_files_of_a_shared_folder(self):
+        others = ["cache/other-tool/index", "channel", "compile.json", "compile.log", "pi-bolt-darwin-guides/notes",
+                  "other-tool/notes"]
+        for name in others:
+            file = self.install / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("not Pi-Bolt's\n")
+        self.run_installer()
+        self.assertIn("Pi-Bolt was uninstalled.", self.run_installer(CHOICE="u"))
+        left = sorted(str(path.relative_to(self.install)) for path in self.install.rglob("*") if path.is_file())
+        self.assertEqual(left, sorted(others))
+        self.assertFalse(self.command.is_symlink())
+
+    def test_uninstall_takes_everything_of_pi_bolt(self):
+        self.run_installer()
+        self.release("second")
+        self.run_installer(PIBOLT_CHANNEL="stable")
+        self.assertTrue((self.install / f"{BUILD}.previous").is_dir())
+        for name, text in {
+            "cache/SHA256SUMS": "", "cache/SHA256SUMS.sig": "",
+            "cache/0123456789abcdef-pi-bolt-kit-darwin-arm64.tar.gz": "",
+            "cache/0123456789abcdef-pi-bolt-runtime-darwin-arm64.tar.gz": "",
+            "cache/0123456789abcdef-pi-bolt-runtime-darwin-arm64.tar.gz.unpacked/.ready": "",
+            "cache/0123456789abcdef-pi-bolt-kit-darwin-arm64.tar.gz.part-12": "",
+            "channel": "beta\n",
+            "compile.json": '{\n\t"version": "1.7.0",\n\t"extensions": []\n}\n',
+            "compile.log": "# pi-bolt compile: all of what the compiler printed, 2026-12-24T00:00:00.000Z\n",
+            ".compile-a1B2c3/stage/pi": "", ".download.a1B2c3/part.0": "",
+            "auto-update.json": "{}", "auto-update.log": "", "auto-update.lock/x": "", "auto-update.skip": "1.6.0\n",
+        }.items():
+            file = self.install / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        self.run_installer(CHOICE="u")
+        self.assertFalse(self.install.exists(), list(self.install.rglob("*")) if self.install.exists() else "")
+
 
 if __name__ == "__main__":
     unittest.main()

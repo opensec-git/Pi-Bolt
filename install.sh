@@ -1044,16 +1044,23 @@ install_release() {
 
 uninstall() {
 	uninstall_service
-	# (The builds kept for a rollback too: pi-bolt-<platform>-<variant>.previous.)
+	# (The folder may be one the user shares with other things, PIBOLT_INSTALL=~/tools say: only what Pi-Bolt put there goes. A
+	# folder of that name goes if it is a build: one kept for a rollback too, pi-bolt-<platform>-<variant>.previous.)
 	for dir in "$INSTALL"/pi-bolt-linux-* "$INSTALL"/pi-bolt-darwin-*; do
-		[ -d "$dir" ] && rm -rf "$dir"
+		if [ -f "$dir/pi-bolt.txt" ] || [ -f "$dir/pi" ]; then rm -rf "$dir"; fi
 	done
-	# (And what `pi-bolt compile` keeps or leaves here: compile.log from a failed build, and the work folder of one killed; what
-	# automatic updates keep: when the last one ran, its output, its lock and the release a rollback skips; and the download of an
-	# installer that was killed.)
-	rm -rf "$INSTALL/cache" "$INSTALL/compile.json" "$INSTALL/compile.log" "$INSTALL/channel" "$INSTALL"/.compile-* \
-		"$INSTALL/auto-update.json" "$INSTALL/auto-update.log" "$INSTALL/auto-update.lock" "$INSTALL/auto-update.skip" \
-		"$INSTALL"/.download.*
+	# What `pi-bolt compile` keeps or leaves here: the release's files it compiles with, compile.json, compile.log from a failed
+	# build, and the work folder of one killed.
+	rm -rf "$INSTALL"/cache/*-pi-bolt-runtime-* "$INSTALL"/cache/*-pi-bolt-kit-* "$INSTALL/cache/SHA256SUMS" "$INSTALL/cache/SHA256SUMS.sig" \
+		"$INSTALL"/.compile-??????
+	rmdir "$INSTALL/cache" 2>/dev/null || true
+	if grep -q '"extensions"' "$INSTALL/compile.json" 2>/dev/null; then rm -f "$INSTALL/compile.json"; fi
+	if grep -q '^# pi-bolt compile' "$INSTALL/compile.log" 2>/dev/null; then rm -f "$INSTALL/compile.log"; fi
+	case "$(cat "$INSTALL/channel" 2>/dev/null || true)" in beta | stable) rm -f "$INSTALL/channel" ;; esac
+	# What automatic updates keep (when the last one ran, its output, its lock and the release a rollback skips), and the
+	# download of an installer that was killed.
+	rm -rf "$INSTALL/auto-update.json" "$INSTALL/auto-update.log" "$INSTALL/auto-update.lock" "$INSTALL/auto-update.skip" \
+		"$INSTALL"/.download.??????
 	rm -f "$INSTALL"/pi-bolt-linux-*.start
 	target=$(readlink "$BIN_DIR/pi-bolt" 2>/dev/null || true)
 	case "$target" in
