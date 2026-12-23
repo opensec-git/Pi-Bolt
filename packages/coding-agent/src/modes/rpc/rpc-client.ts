@@ -53,12 +53,17 @@ export type RpcEventListener = (event: JsonAgentSessionEvent) => void;
 // RPC Client
 // ============================================================================
 
+/** A wait for events ended because its time was up, not because the process did. */
+class EventTimeoutError extends Error {}
+
 export class RpcClient {
 	private process: ChildProcess | null = null;
 	private stopReadingStdout: (() => void) | null = null;
 	private eventListeners: RpcEventListener[] = [];
 	private pendingRequests: Map<string, { resolve: (response: RpcResponse) => void; reject: (error: Error) => void }> =
 		new Map();
+	/** Rejects each wait for events of the current process (waitForIdle, collectEvents, promptAndWait). */
+	private eventWaits = new Set<(error: Error) => void>();
 	private requestId = 0;
 	private stderr = "";
 	private exitError: Error | null = null;
@@ -168,7 +173,8 @@ export class RpcClient {
 		});
 
 		this.process = null;
-		this.pendingRequests.clear();
+		// (A process killed above may exit later: its requests and waits end here.)
+		this.rejectPendingRequests(new Error("Agent process stopped"));
 	}
 
 	/**
@@ -482,20 +488,7 @@ export class RpcClient {
 	 * Resolves when agent_settled event is received.
 	 */
 	waitForIdle(timeout = 60000): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				unsubscribe();
-				reject(new Error(`Timeout waiting for agent to become idle. Stderr: ${this.stderr}`));
-			}, timeout);
-
-			const unsubscribe = this.onEvent((event) => {
-				if (event.type === "agent_settled") {
-					clearTimeout(timer);
-					unsubscribe();
-					resolve();
-				}
-			});
-		});
+		return this.startWait(timeout, "Timeout waiting for agent to become idle", () => {}).settled;
 	}
 
 	/**
@@ -513,8 +506,6 @@ export class RpcClient {
 	 */
 	async promptAndWait(message: string, images?: ImageContent[], timeout = 60000): Promise<JsonAgentSessionEvent[]> {
 		const collector = this.startCollecting(timeout);
-		// Seen here, so that a timeout before the response comes is not an unhandled rejection.
-		collector.settled.catch(() => {});
 		let disposition: PromptDisposition;
 		try {
 			disposition = await this.prompt(message, images);
@@ -525,7 +516,8 @@ export class RpcClient {
 		try {
 			return await collector.settled;
 		} catch (error) {
-			if (disposition === "handled" && !collector.events.some((event) => event.type === "agent_start")) {
+			const timedOut = error instanceof EventTimeoutError;
+			if (timedOut && disposition === "handled" && !collector.events.some((event) => event.type === "agent_start")) {
 				return collector.events;
 			}
 			throw error;
@@ -543,25 +535,45 @@ export class RpcClient {
 		stop: () => void;
 	} {
 		const events: JsonAgentSessionEvent[] = [];
+		const wait = this.startWait(timeout, "Timeout collecting events", (event) => events.push(event));
+		const settled = wait.settled.then(() => events);
+		settled.catch(() => {});
+		return { events, settled, stop: wait.stop };
+	}
+
+	/** Wait until the agent settles. Fails after `timeout`, and when the process ends. */
+	private startWait(
+		timeout: number,
+		timeoutMessage: string,
+		onEvent: RpcEventListener,
+	): { settled: Promise<void>; stop: () => void } {
 		let stop = () => {};
-		const settled = new Promise<JsonAgentSessionEvent[]>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				unsubscribe();
-				reject(new Error(`Timeout collecting events. Stderr: ${this.stderr}`));
-			}, timeout);
+		const settled = new Promise<void>((resolve, reject) => {
+			const fail = (error: Error) => {
+				stop();
+				reject(error);
+			};
+			const timer = setTimeout(
+				() => fail(new EventTimeoutError(`${timeoutMessage}. Stderr: ${this.stderr}`)),
+				timeout,
+			);
 			const unsubscribe = this.onEvent((event) => {
-				events.push(event);
+				onEvent(event);
 				if (event.type === "agent_settled") {
 					stop();
-					resolve(events);
+					resolve();
 				}
 			});
+			this.eventWaits.add(fail);
 			stop = () => {
 				clearTimeout(timer);
 				unsubscribe();
+				this.eventWaits.delete(fail);
 			};
 		});
-		return { events, settled, stop };
+		// A caller that does not look at the wait any more gets no unhandled rejection when the process ends.
+		settled.catch(() => {});
+		return { settled, stop };
 	}
 
 	private handleLine(line: string): void {
@@ -602,6 +614,7 @@ export class RpcClient {
 			pending.reject(error);
 		}
 		this.pendingRequests.clear();
+		for (const rejectWait of this.eventWaits) rejectWait(error);
 	}
 
 	private async send(command: RpcCommandBody): Promise<RpcResponse> {
