@@ -208,6 +208,8 @@ export function streamProxy(
 				for (const line of lines) {
 					processLine(line);
 					if (sawTerminalEvent) break;
+					// A listener of the event may have cancelled the request.
+					if (options.signal?.aborted) throw new Error("Request aborted by user");
 				}
 				if (sawTerminalEvent) {
 					reader.cancel().catch(() => {});
@@ -247,6 +249,8 @@ export function streamProxy(
 				stream.end();
 				return;
 			}
+			// Nobody reads the rest of the response.
+			reader?.cancel().catch(() => {});
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
 			partial.stopReason = reason;
