@@ -175,8 +175,9 @@ async function execUnixWithBunSpawn(
 		throw err;
 	}
 
-	if (proc.pid) trackDetachedChildPid(proc.pid);
+	// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the setup below.
 	const startedAt = performance.now();
+	if (proc.pid) trackDetachedChildPid(proc.pid);
 	let shellExitedAfterMs: number | undefined;
 	let timedOut = false;
 	let exited = false;
@@ -188,11 +189,14 @@ async function execUnixWithBunSpawn(
 
 	try {
 		if (timeoutMs !== undefined) {
-			timeoutHandle = setTimeout(() => {
-				timedOut = true;
-				exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
-				if (proc.pid) killProcessTree(proc.pid, exited);
-			}, timeoutMs);
+			timeoutHandle = setTimeout(
+				() => {
+					timedOut = true;
+					exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+					if (proc.pid) killProcessTree(proc.pid, exited);
+				},
+				timeoutMs - (performance.now() - startedAt),
+			);
 		}
 		if (signal) {
 			if (signal.aborted) onAbort();
@@ -364,12 +368,14 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				windowsHide: true,
 				...(msysSpawn && { windowsVerbatimArguments: true, argv0: msysSpawn.argv0 }),
 			});
+			// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the
+			// setup below, and not the work of spawn() itself.
+			const startedAt = performance.now();
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid, msys);
-			const startedAt = performance.now();
 			let shellExitedAfterMs: number | undefined;
 			let outputPaused = false;
 			const resumeOutput = () => {
@@ -393,13 +399,16 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			try {
 				// Set timeout if provided.
 				if (timeoutMs !== undefined) {
-					timeoutHandle = setTimeout(() => {
-						timedOut = true;
-						exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
-						// Also when the shell already exited: on Unix the group kill still reaches background
-						// processes holding the pipes. Windows cannot find them once the shell pid is gone.
-						if (child.pid) killProcessTree(child.pid);
-					}, timeoutMs);
+					timeoutHandle = setTimeout(
+						() => {
+							timedOut = true;
+							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+							// Also when the shell already exited: on Unix the group kill still reaches background
+							// processes holding the pipes. Windows cannot find them once the shell pid is gone.
+							if (child.pid) killProcessTree(child.pid);
+						},
+						timeoutMs - (performance.now() - startedAt),
+					);
 				}
 				// Stream stdout and stderr.
 				const handleData = waitForOutputDrain
