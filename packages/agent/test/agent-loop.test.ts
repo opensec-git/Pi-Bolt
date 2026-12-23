@@ -2509,6 +2509,36 @@ describe("runToolCall", () => {
 		expect(hookCalls).toEqual(["before a", "after a", "before c", "before e", "after e"]);
 	});
 
+	it("does not run a tool when the caller cancels while the call is prepared", async () => {
+		let ran = false;
+		const tool: AgentTool = {
+			name: "record",
+			label: "record",
+			description: "Record",
+			parameters: obj({}),
+			execute: async () => {
+				ran = true;
+				return { content: [{ type: "text", text: "recorded" }], details: {} };
+			},
+		};
+		const controller = new AbortController();
+		const outcome = runToolCall(
+			{ type: "toolCall", id: "call", name: "record", arguments: {} },
+			{
+				tools: [tool],
+				assistantMessage: createAssistantMessage([], "toolUse"),
+				context: { messages: [], tools: [tool] },
+				signal: controller.signal,
+			},
+		);
+		controller.abort();
+		expect(await outcome).toMatchObject({
+			isError: true,
+			result: { content: [{ type: "text", text: "Operation aborted" }] },
+		});
+		expect(ran).toBe(false);
+	});
+
 	it("answers a call of a tool it does not have with missingToolError's text, else not found", async () => {
 		const options = {
 			tools: [echo],

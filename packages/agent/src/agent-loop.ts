@@ -1240,6 +1240,8 @@ async function executePreparedToolCall(
 	signal: AbortSignal | undefined,
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
+	// Cancelled since the call was prepared: a tool need not check the signal before it does its work.
+	if (signal?.aborted) return { result: createErrorToolResult("Operation aborted"), isError: true, durationMs: 0 };
 	let inFlightUpdates: Set<Promise<void>> | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
