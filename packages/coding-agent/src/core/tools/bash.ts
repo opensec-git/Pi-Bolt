@@ -575,7 +575,7 @@ export function createShellToolDefinition(
 			let updatesFailed = false;
 			const onUpdate =
 				sendUpdate &&
-				((update: Parameters<typeof sendUpdate>[0]) => {
+				((update: Parameters<NonNullable<typeof sendUpdate>>[0]) => {
 					if (updatesFailed) return;
 					try {
 						sendUpdate(update);
