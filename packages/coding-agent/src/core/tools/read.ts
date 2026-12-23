@@ -772,8 +772,9 @@ export function createReadToolDefinition(
 							let details: ReadToolDetails | undefined;
 							if (mimeType) {
 								// Read image as binary (reusing open handle if we already opened a >= 1 MiB image).
+								// (The native read may have stopped after the first text a read shows: it does not know BMP.)
 								const buffer =
-									smallFile ??
+									(nativeHeadMeta ? await ops.readFile(absolutePath) : smallFile) ??
 									(localHandle && stat?.isFile()
 										? await readSizedFromHandle(localHandle, fileSize)
 										: await ops.readFile(absolutePath));
