@@ -2603,6 +2603,26 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.isShowingAutocomplete(), false);
 		});
 
+		it("closes the list without a change when the cursor was moved to the end of the line", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setAutocompleteProvider(
+				new CombinedAutocompleteProvider([{ name: "model", description: "Choose a model" }], process.cwd()),
+			);
+			const submitted: string[] = [];
+			editor.onSubmit = (text) => submitted.push(text);
+			editor.setText("/mo please keep these words");
+			editor.handleInput("\x01");
+			for (let i = 0; i < 3; i++) editor.handleInput("\x1b[C");
+			editor.handleInput("\t");
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+			editor.handleInput("\x05");
+			editor.handleInput("\r");
+			assert.strictEqual(editor.getText(), "/mo please keep these words");
+			assert.deepStrictEqual(submitted, []);
+			assert.strictEqual(editor.isShowingAutocomplete(), false);
+		});
+
 		// #12758: every completion decision reads the text as the provider sees it
 		it("decides on triggers and Tab with a removed trigger back in place", async (t) => {
 			t.mock.timers.enable({ apis: ["setTimeout"] });

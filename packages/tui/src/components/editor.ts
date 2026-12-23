@@ -482,7 +482,15 @@ type RemovedTrigger = { trigger: string; line: number; col: number; before: stri
  * The token an open autocomplete list replaces, as the provider saw it (completionView): its `line`, its `start`, the
  * line's text `before` it, and the token `text` and the provider's `prefix` for it then.
  */
-type AutocompleteToken = { line: number; start: number; before: string; text: string; prefix: string };
+type AutocompleteToken = {
+	line: number;
+	start: number;
+	before: string;
+	text: string;
+	/** The line after the cursor: typing in the token leaves it as it is, moving the cursor does not. */
+	after: string;
+	prefix: string;
+};
 
 // The text from a removed trigger to the cursor while completion continues: an unquoted path or an open quoted one.
 const removedTriggerTokenRegex = new RegExp(`^(?:"[^"]*|${unquotedAutocompleteSuffixRegex.source})$`, "u");
@@ -3209,6 +3217,7 @@ export class Editor implements Component, Focusable {
 			start,
 			before: line.slice(0, start),
 			text: line.slice(start, view.cursorCol),
+			after: line.slice(view.cursorCol),
 			prefix: suggestions.prefix,
 		};
 		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
@@ -3242,7 +3251,7 @@ export class Editor implements Component, Focusable {
 	 * The prefix to apply the open list's item with: the list was computed for a token, and the text may have changed
 	 * since (a key typed before the refreshed list arrived). The item replaces that token as it is now; with the stale
 	 * prefix the provider would replace the wrong range (and a trigger put back by completionView would stay in the text).
-	 * Undefined when the cursor left the token or the text before it changed.
+	 * Undefined when the cursor was moved or the text before the token changed.
 	 */
 	private currentAutocompletePrefix(): string | undefined {
 		const token = this.autocompleteToken;
@@ -3250,6 +3259,7 @@ export class Editor implements Component, Focusable {
 		const view = this.completionView();
 		const line = view.lines[token.line] ?? "";
 		if (view.cursorCol < token.start || !line.startsWith(token.before)) return undefined;
+		if (line.length - view.cursorCol !== token.after.length || !line.endsWith(token.after)) return undefined;
 		const text = line.slice(token.start, view.cursorCol);
 		return text === token.text ? token.prefix : text;
 	}
