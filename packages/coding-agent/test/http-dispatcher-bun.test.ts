@@ -41,6 +41,30 @@ afterAll(() => {
 	globalThis.fetch = runtimeFetch.nodeFetch;
 });
 
+// First in the file: the timer that watches the reads is one for the whole process, and other tests start it too.
+describe("Bun idle timeout fetch, a response that is dropped", () => {
+	it("lets go of a response that is not read to its end", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		try {
+			const fetch = createBunIdleTimeoutFetch(
+				async () =>
+					new Response(new ReadableStream({ pull: (controller) => controller.enqueue(new Uint8Array(4)) })),
+				30_000,
+			);
+			const read = (await fetch("https://upstream.test/part")).body?.getReader();
+			expect((await read?.read())?.value).toHaveLength(4);
+			await vi.advanceTimersByTimeAsync(1_000);
+			// Nothing waits for the server, so nothing watches it or holds the response.
+			expect(vi.getTimerCount()).toBe(0);
+			// It can still be read on.
+			expect((await read?.read())?.value).toHaveLength(4);
+			await read?.cancel();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("http dispatcher on Bun", () => {
 	afterEach(() => {
 		configureHttpDispatcher();
@@ -282,22 +306,24 @@ describe("Bun idle timeout fetch", () => {
 		expect(await response.text()).toBe("data: 1\n\ndata: 2\n\n");
 	});
 
-	it("lets go of a response that is not read to its end", async () => {
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+	it("does not count a pause of the reader in which the server sent nothing", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		try {
-			const fetch = createBunIdleTimeoutFetch(
-				async () =>
-					new Response(new ReadableStream({ pull: (controller) => controller.enqueue(new Uint8Array(4)) })),
-				30_000,
-			);
-			const read = (await fetch("https://upstream.test/part")).body?.getReader();
-			expect((await read?.read())?.value).toHaveLength(4);
+			let send = (_text: string) => {};
+			const upstream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					send = (text) => controller.enqueue(new TextEncoder().encode(text));
+				},
+			});
+			const fetch = createBunIdleTimeoutFetch(async () => new Response(upstream), 200);
+			const response = await fetch("https://upstream.test/pause");
+			const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+			send("1");
+			expect(new TextDecoder().decode((await reader.read()).value)).toBe("1");
 			await vi.advanceTimersByTimeAsync(1_000);
-			// Nothing waits for the server, so nothing watches it or holds the response.
-			expect(vi.getTimerCount()).toBe(0);
-			expect((await read?.read())?.value).toHaveLength(4);
+			send("2");
+			expect(new TextDecoder().decode((await reader.read()).value)).toBe("2");
 		} finally {
-			vi.clearAllTimers();
 			vi.useRealTimers();
 		}
 	});

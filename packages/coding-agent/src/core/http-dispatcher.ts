@@ -173,44 +173,48 @@ function withBodyIdleTimeout(response: Response, controller: AbortController, ti
 	const cleanupShared = () => {
 		if (sharedEntry !== undefined) unregisterBodyRead(sharedEntry);
 	};
-	const body = new ReadableStream<Uint8Array>({
-		async pull(streamController) {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			if (sharedEntry !== undefined) {
-				sharedEntry.deadline = performance.now() + timeoutMs;
-				if (!sharedEntry.registered) registerBodyRead(sharedEntry);
-			} else {
-				timer = setTimeout(() => {
-					timedOut = idleTimeoutError(timeoutMs);
-					controller.abort(timedOut);
-				}, timeoutMs);
-			}
-			let result: Awaited<ReturnType<typeof reader.read>>;
-			try {
-				result = await reader.read();
-			} catch (error) {
+	// No read ahead (the queue size below): the server's time counts only while the consumer waits for it.
+	const body = new ReadableStream<Uint8Array>(
+		{
+			async pull(streamController) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				if (sharedEntry !== undefined) {
+					sharedEntry.deadline = performance.now() + timeoutMs;
+					if (!sharedEntry.registered) registerBodyRead(sharedEntry);
+				} else {
+					timer = setTimeout(() => {
+						timedOut = idleTimeoutError(timeoutMs);
+						controller.abort(timedOut);
+					}, timeoutMs);
+				}
+				let result: Awaited<ReturnType<typeof reader.read>>;
+				try {
+					result = await reader.read();
+				} catch (error) {
+					cleanupShared();
+					throw timedOut ?? error;
+				} finally {
+					if (sharedEntry !== undefined) sharedEntry.deadline = Number.POSITIVE_INFINITY;
+					else clearTimeout(timer);
+				}
+				if (timedOut) {
+					cleanupShared();
+					throw timedOut;
+				}
+				if (result.done) {
+					cleanupShared();
+					streamController.close();
+				} else {
+					streamController.enqueue(result.value);
+				}
+			},
+			cancel(reason) {
 				cleanupShared();
-				throw timedOut ?? error;
-			} finally {
-				if (sharedEntry !== undefined) sharedEntry.deadline = Number.POSITIVE_INFINITY;
-				else clearTimeout(timer);
-			}
-			if (timedOut) {
-				cleanupShared();
-				throw timedOut;
-			}
-			if (result.done) {
-				cleanupShared();
-				streamController.close();
-			} else {
-				streamController.enqueue(result.value);
-			}
+				return reader.cancel(reason);
+			},
 		},
-		cancel(reason) {
-			cleanupShared();
-			return reader.cancel(reason);
-		},
-	});
+		{ highWaterMark: 0 },
+	);
 	const wrapped = new Response(body, {
 		status: response.status,
 		statusText: response.statusText,
