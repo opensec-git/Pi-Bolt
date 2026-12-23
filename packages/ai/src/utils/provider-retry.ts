@@ -133,6 +133,7 @@ export async function retryProviderRequest<T>(
 ): Promise<T> {
 	const maxRetries = options.maxRetries ?? 0;
 	let retriesRemaining = maxRetries;
+	let sentWhole = false;
 
 	for (;;) {
 		try {
@@ -140,7 +141,10 @@ export async function retryProviderRequest<T>(
 			return await request();
 		} catch (error) {
 			if (options.signal?.aborted) throw createAbortError();
-			if (sendBodiesWhole(error)) continue;
+			if (!sentWhole && sendBodiesWhole(error)) {
+				sentWhole = true;
+				continue;
+			}
 			if (isProviderError(error) && error.status !== undefined) {
 				const headers = error.headers ? headersToRecord(error.headers) : {};
 				await options.onErrorResponse?.({ status: error.status, headers });

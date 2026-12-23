@@ -53,15 +53,17 @@ describe("a large request behind a redirect", () => {
 				apiKey: "key",
 				maxRetries: 0,
 			}).result();
-		const first = await send();
-		expect(first.stopReason, first.errorMessage).toBe("stop");
-		expect(runtime.bodies.map((body) => body instanceof ReadableStream)).toEqual([true, false]);
-		const sent = JSON.parse(new TextDecoder().decode(runtime.bodies[1] as Uint8Array)) as {
+		// Two at once: both were streamed when the redirect came.
+		for (const reply of await Promise.all([send(), send()])) {
+			expect(reply.stopReason, reply.errorMessage).toBe("stop");
+		}
+		expect(runtime.bodies.map((body) => body instanceof ReadableStream)).toEqual([true, true, false, false]);
+		const sent = JSON.parse(new TextDecoder().decode(runtime.bodies[2] as Uint8Array)) as {
 			messages: { content: unknown }[];
 		};
 		expect(sent.messages[0]?.content).toBe(content);
 
 		expect((await send()).stopReason).toBe("stop");
-		expect(runtime.bodies.map((body) => body instanceof ReadableStream)).toEqual([true, false, false]);
+		expect(runtime.bodies.map((body) => body instanceof ReadableStream)).toEqual([true, true, false, false, false]);
 	});
 });

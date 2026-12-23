@@ -7,10 +7,10 @@ export function mayStreamBodies(): boolean {
 
 /**
  * Whether `error` is a redirect (307, 308) that needs a streamed body a second time. From then on bodies are sent in one
- * piece, which a redirect can repeat: the request can be sent again at once.
+ * piece, which a redirect can repeat: the request, and others that were under way with it, can be sent again at once.
  */
 export function sendBodiesWhole(error: unknown): boolean {
-	if (!streamedBodies || !(error instanceof Error)) return false;
+	if (!(error instanceof Error)) return false;
 	const { message } = error.cause instanceof Error ? error.cause : error;
 	if (!/ReadableStream.*cannot be replayed/.test(message)) return false;
 	streamedBodies = false;
