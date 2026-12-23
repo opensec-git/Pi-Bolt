@@ -190,6 +190,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	challenge: OAuthChallenge | undefined;
 	private client: McpClient | undefined;
 	private opening: Promise<McpClient> | undefined;
+	/** The tool listing in progress; `again` when the server's tools changed since it started. */
+	private listing: { client: McpClient; again: boolean } | undefined;
 	/** Requests running on each client. */
 	private readonly running = new Map<McpClient, number>();
 	/** Clients whose session expired, until they are closed, with their closing. Each closes after its last request. */
@@ -464,9 +466,11 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		};
 		this.shutdown.signal.addEventListener("abort", closeClient, { once: true });
 		let transport: McpTransport | undefined;
+		const listing = { client, again: false };
 		try {
 			transport = this.createTransport(this.entry, this.cwd, this.authProvider);
 			await client.connect(transport);
+			this.listing = listing;
 			client.onNotification("notifications/tools/list_changed", () => {
 				void this.refreshTools(client);
 			});
@@ -484,6 +488,8 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			this.error = undefined;
 			this.onTools(this);
 			this.changed();
+			this.listing = undefined;
+			if (listing.again) void this.refreshTools(client);
 			if (client.protocolVersion === STATELESS_PROTOCOL_VERSION && client.serverCapabilities?.tools?.listChanged) {
 				void this.watchToolChanges(client);
 			}
@@ -496,6 +502,7 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 			throw error;
 		} finally {
 			this.shutdown.signal.removeEventListener("abort", closeClient);
+			if (this.listing === listing) this.listing = undefined;
 		}
 	}
 
@@ -549,17 +556,34 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		}
 	}
 
+	/**
+	 * List the tools again after the server changed them. One listing at a time: a change during it, or while the
+	 * connection is set up, asks for one more, so the last list published is the newest.
+	 */
 	private async refreshTools(client: McpClient): Promise<void> {
-		if (this.client !== client || this.closed) return;
-		try {
-			const tools = await client.listTools();
-			if (this.client !== client || this.closed) return;
-			this.tools = tools;
-			this.onTools(this);
-		} catch (error) {
-			this.error = `Failed to refresh tools: ${errorMessage(error)}`;
+		if (this.listing?.client === client) {
+			this.listing.again = true;
+			return;
 		}
-		this.changed();
+		if (this.client !== client || this.closed) return;
+		const listing = { client, again: false };
+		this.listing = listing;
+		do {
+			listing.again = false;
+			try {
+				const tools = await client.listTools();
+				if (this.client !== client || this.closed) break;
+				this.tools = tools;
+				this.onTools(this);
+				this.error = undefined;
+			} catch (error) {
+				// (A connection that was replaced or closed meanwhile keeps its own state.)
+				if (this.client !== client || this.closed) break;
+				this.error = `Failed to refresh tools: ${errorMessage(error)}`;
+			}
+			this.changed();
+		} while (listing.again);
+		if (this.listing === listing) this.listing = undefined;
 	}
 
 	/** Resolves once no transport of this server is open, including one that was still connecting. */
