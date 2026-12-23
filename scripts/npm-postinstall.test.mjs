@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -479,6 +479,26 @@ test("Windows: installing again replaces the files that are there", async (t) =>
 	assert.deepEqual(readFileSync(join(pkgDir, "bin", "pi-bolt.exe")), EXE);
 	const leftovers = readdirSync(join(pkgDir, "bin"), { recursive: true }).filter((name) => String(name).endsWith(".pibolt-old"));
 	assert.deepEqual(leftovers, []);
+});
+
+test("Windows: a file that cannot be put in place leaves the build that was there whole", async (t) => {
+	const signer = newKey();
+	const { fetch } = fakeFetch(githubRoutes(makeRelease({ signer })));
+	const pkgDir = makePackage(t);
+	const bin = join(pkgDir, "bin");
+	mkdirSync(join(bin, "theme"));
+	for (const name of ["pi-bolt.exe", "pi-bolt.txt", join("theme", "dark.json")]) writeFileSync(join(bin, name), "the build before");
+	const files = () => Object.fromEntries(readdirSync(bin, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+		.map((entry) => [join(entry.parentPath, entry.name), readFileSync(join(entry.parentPath, entry.name), "utf8")]));
+	const before = files();
+	const rename = fs.renameSync;
+	t.mock.method(fs, "renameSync", (from, to) => {
+		// (An antivirus that has the new executable open.)
+		if (to === join(bin, "pi-bolt.exe") && !String(from).endsWith(".pibolt-old")) throw new Error("EPERM: operation not permitted");
+		rename(from, to);
+	});
+	await assert.rejects(run(pkgDir, { fetch, key: signer.key }).promise, /EPERM/);
+	assert.deepEqual(files(), before);
 });
 
 test("the npm package's tar: the file asked for, also under a pax name; false when it is not there", async (t) => {

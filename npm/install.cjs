@@ -418,10 +418,14 @@ function removeOld(dir) {
 
 /**
  * Moves the files of the tree `from` into `to`. A running Pi-Bolt keeps its executable open, and Windows lets that be renamed
- * but not replaced: each file that is there is renamed out of the way first, and deleted now if it can be (or by the next
- * installation). pi-bolt.exe goes last, so that the command is the new executable only once everything it needs is there.
+ * but not replaced: each file that is there is renamed out of the way first. pi-bolt.exe goes last, so that the command is the
+ * new executable only once everything it needs is there. `moves` gets each rename as it is made, [from, to].
  */
-function moveFiles(from, to, stamp, last) {
+function moveFiles(from, to, stamp, moves, last) {
+	const move = (source, target) => {
+		fs.renameSync(source, target);
+		moves.push([source, target]);
+	};
 	fs.mkdirSync(to, { recursive: true });
 	const entries = fs.readdirSync(from, { withFileTypes: true });
 	entries.sort((a, b) => (a.name === last) - (b.name === last));
@@ -433,28 +437,36 @@ function moveFiles(from, to, stamp, last) {
 			existing = fs.lstatSync(target);
 		} catch {}
 		if (entry.isDirectory()) {
-			if (existing && !existing.isDirectory()) fs.renameSync(target, `${target}.${stamp}.pibolt-old`);
-			moveFiles(source, target, stamp);
+			if (existing && !existing.isDirectory()) move(target, `${target}.${stamp}.pibolt-old`);
+			moveFiles(source, target, stamp, moves);
 			continue;
 		}
-		const aside = `${target}.${stamp}.pibolt-old`;
-		if (existing) fs.renameSync(target, aside);
-		try {
-			fs.renameSync(source, target);
-		} catch (error) {
-			// (The old one back, rather than none: the command keeps working.)
-			if (existing && !fs.existsSync(target)) {
-				try {
-					fs.renameSync(aside, target);
-				} catch {}
-			}
-			throw error;
-		}
-		if (existing) {
+		if (existing) move(target, `${target}.${stamp}.pibolt-old`);
+		move(source, target);
+	}
+}
+
+/**
+ * Puts the build in `tree` into `bin`. If a file cannot be put in place, those before it are put back: the folder does not
+ * keep files of two builds. What was there is deleted once all are in place if it can be (or by the next installation).
+ */
+function replaceBuild(tree, bin) {
+	const moves = [];
+	try {
+		moveFiles(tree, bin, Date.now(), moves, "pi-bolt.exe");
+	} catch (error) {
+		for (const [source, target] of moves.reverse()) {
 			try {
-				fs.rmSync(aside, { recursive: true, force: true });
+				fs.renameSync(target, source);
 			} catch {}
 		}
+		throw error;
+	}
+	for (const [, target] of moves) {
+		if (!target.endsWith(".pibolt-old")) continue;
+		try {
+			fs.rmSync(target, { recursive: true, force: true });
+		} catch {}
 	}
 }
 
@@ -532,7 +544,7 @@ async function installWindows({
 		if (!fs.existsSync(exe)) fail(`${archive} does not have ${name}\\pi-bolt.exe`);
 		if (!runs(exe)) fail("the downloaded executable does not run on this system. Nothing was installed.");
 		removeOld(bin);
-		moveFiles(tree, bin, Date.now(), "pi-bolt.exe");
+		replaceBuild(tree, bin);
 		const size = (fs.statSync(zip).size / 1048576).toFixed(1);
 		log(`pi-bolt: installed Pi-Bolt ${version} (win32-${variant}, ${size} MB from ${from}${signed ? ", signature verified" : ""})`);
 		if (!signed) {
