@@ -240,7 +240,9 @@ export function resolveSchemaRef(ref: string, root: unknown): CodemodeJsonSchema
 			return undefined;
 		}
 		const key = decoded.replaceAll("~1", "/").replaceAll("~0", "~");
-		if (typeof current !== "object" || current === null || Array.isArray(current) || !(key in current)) {
+		if (typeof current !== "object" || current === null) return undefined;
+		// Of an array, only its items: `length` and the like are no part of the schema.
+		if (Array.isArray(current) ? !/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= current.length : !(key in current)) {
 			return undefined;
 		}
 		current = (current as Record<string, unknown>)[key];

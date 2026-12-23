@@ -210,6 +210,17 @@ describe("schemaToType", () => {
 		expect(schemaToType(schema, { maxChars: 10 })).toBe("unknown");
 	});
 
+	it("resolves a local reference to an item of an array", () => {
+		const root = { $defs: { pair: { prefixItems: [{ type: "string" }, { type: "number" }] } } };
+		expect(resolveSchemaRef("#/$defs/pair/prefixItems/1", root)).toEqual({ type: "number" });
+		for (const key of ["2", "01", "-1", "length", "at"]) {
+			expect(resolveSchemaRef(`#/$defs/pair/prefixItems/${key}`, root)).toBeUndefined();
+		}
+		expect(
+			schemaToType({ ...root, type: "object", properties: { key: { $ref: "#/$defs/pair/prefixItems/0" } } }),
+		).toContain("key?: string");
+	});
+
 	it("resolves local references and stops at recursive ones", () => {
 		const schema = {
 			type: "object",
