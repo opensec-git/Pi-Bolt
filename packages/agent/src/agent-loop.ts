@@ -1033,9 +1033,15 @@ async function executeToolCallsParallel(
 		});
 	}
 
-	const orderedFinalizedCalls = await Promise.all(
-		finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry))),
-	);
+	const runningCalls = finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry)));
+	let orderedFinalizedCalls: FinalizedToolCallOutcome[];
+	try {
+		orderedFinalizedCalls = await Promise.all(runningCalls);
+	} catch (error) {
+		// The run ends with this error, but not before the other tools: their events belong to it, not to the next run.
+		await Promise.allSettled(runningCalls);
+		throw error;
+	}
 	const messages: ToolResultMessage[] = [];
 	for (const finalized of orderedFinalizedCalls) {
 		const toolResultMessage = createToolResultMessage(finalized);

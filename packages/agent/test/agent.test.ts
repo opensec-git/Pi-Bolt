@@ -636,6 +636,49 @@ describe("Agent", () => {
 		}
 	});
 
+	it("ends a run whose listener failed only after its other parallel tools", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const slow: AgentTool = {
+			...createTool("slow"),
+			execute: async () => {
+				await gate;
+				return { content: [{ type: "text", text: "slow" }], details: {} };
+			},
+		};
+		const agent = new Agent({
+			initialState: { tools: [createTool("fast"), slow] },
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					const message = createAssistantToolUseMessage([
+						{ type: "toolCall", id: "call-fast", name: "fast", arguments: {} },
+						{ type: "toolCall", id: "call-slow", name: "slow", arguments: {} },
+					]);
+					stream.push({ type: "done", reason: "toolUse", message });
+				});
+				return stream;
+			},
+		});
+		const events: string[] = [];
+		agent.subscribe((event) => {
+			events.push(event.type === "tool_execution_end" ? `${event.type}:${event.toolCallId}` : event.type);
+			if (event.type === "tool_execution_end" && event.toolCallId === "call-fast") {
+				setImmediate(release);
+				throw new Error("listener failed");
+			}
+		});
+
+		await agent.prompt("hello");
+		await gate;
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(events).toContain("tool_execution_end:call-slow");
+		expect(events.at(-1)).toBe("agent_end");
+		expect(agent.state.errorMessage).toBe("listener failed");
+	});
+
 	it("should pass the active abort signal to subscribers", async () => {
 		let receivedSignal: AbortSignal | undefined;
 		const agent = new Agent({
