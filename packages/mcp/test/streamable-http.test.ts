@@ -468,6 +468,41 @@ describe("StreamableHttpTransport", () => {
 		await other.close();
 	});
 
+	it("does not reopen the stream of a request cancelled during the wait before it", async () => {
+		const opened: string[] = [];
+		const primed = Promise.withResolvers<void>();
+		const fetch = streamingFetch((method) => {
+			opened.push(method);
+			if (method === "GET") return new ReadableStream();
+			let sent = false;
+			return new ReadableStream({
+				pull(controller) {
+					if (sent) {
+						controller.close();
+						primed.resolve();
+					} else controller.enqueue(new TextEncoder().encode("id: 1\nretry: 100\ndata:\n\n"));
+					sent = true;
+				},
+			});
+		});
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		await client.connect(new StreamableHttpTransport({ url: "http://mcp.invalid/mcp", fetch, openGetStream: false }));
+		vi.useFakeTimers();
+		try {
+			const controller = new AbortController();
+			const call = expect(client.callTool("echo", {}, { signal: controller.signal })).rejects.toThrow();
+			await primed.promise;
+			await vi.advanceTimersByTimeAsync(50);
+			controller.abort();
+			await call;
+			await vi.advanceTimersByTimeAsync(200);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(opened).toEqual(["POST"]);
+		await client.close();
+	});
+
 	it("matches a streamed response that echoes the request id as a string", async () => {
 		const { url, requests } = await startServer(async (request, response, requests) => {
 			if (request.method !== "POST") return protocolHandler(request, response, requests);

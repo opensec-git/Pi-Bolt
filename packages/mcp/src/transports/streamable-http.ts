@@ -519,10 +519,11 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			if (cursor.received) attempt = 0;
 			cursor.received = false;
 			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
-			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs)))) return;
+			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs), signal))) return;
 			try {
-				stream = await this.openSseStream(cursor.lastEventId);
+				stream = await this.openSseStream(cursor.lastEventId, signal);
 			} catch (error) {
+				if (signal?.aborted) return;
 				failure = error;
 				if (!this.isRetryable(error)) break;
 				stream = undefined;
@@ -573,14 +574,19 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		}
 	}
 
-	/** Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). */
-	private async openSseStream(lastEventId: string | undefined): Promise<ReadableStream<Uint8Array> | undefined> {
-		const response = await this.authorizedFetch("GET", {
-			headers: {
-				accept: "text/event-stream",
-				...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
-			},
-		});
+	/**
+	 * Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). Fails without asking the
+	 * server when `signal` is aborted by then.
+	 */
+	private async openSseStream(
+		lastEventId: string | undefined,
+		signal?: AbortSignal,
+	): Promise<ReadableStream<Uint8Array> | undefined> {
+		const headers = {
+			accept: "text/event-stream",
+			...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+		};
+		const response = await this.authorizedFetch("GET", { headers }, signal);
 		if (response.status === 405) {
 			await discard(response);
 			return undefined;
@@ -620,9 +626,9 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		return this.options.reconnect?.maxRetries ?? DEFAULT_RECONNECT_MAX_RETRIES;
 	}
 
-	/** Resolves false when the transport closed while waiting. */
-	private sleep(ms: number): Promise<boolean> {
-		const signal = this.controller.signal;
+	/** Resolves false when the transport closed, or `stop` was aborted, while waiting. */
+	private sleep(ms: number, stop?: AbortSignal): Promise<boolean> {
+		const signal = stop ? AbortSignal.any([this.controller.signal, stop]) : this.controller.signal;
 		if (signal.aborted) return Promise.resolve(false);
 		return new Promise((resolve) => {
 			const onAbort = () => {
