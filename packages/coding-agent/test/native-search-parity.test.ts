@@ -317,6 +317,12 @@ describe("ignore files", () => {
 		write("ws/keep /d.js");
 		expect(await find("*.js")).toEqual(["keep/c.js"]);
 	});
+
+	test("braces are alternatives, and a pattern that does not parse is passed over", async () => {
+		write("ws/.gitignore", "*.{log,tmp}\n*.{js\n{gen,out}/\n");
+		for (const file of ["a.log", "b.tmp", "c.js", "gen/d.ts", "out/e.ts", "f.ts"]) write(`ws/${file}`);
+		expect(await find("*")).toEqual([".gitignore", "c.js", "f.ts"]);
+	});
 });
 
 describe("globs", () => {

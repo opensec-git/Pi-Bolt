@@ -513,6 +513,17 @@ interface IgnoreRule {
 	anchored: boolean;
 }
 
+/** The patterns of an ignore file's glob: as in ripgrep and fd, its braces expanded (`*.{log,tmp}`), and none for one they refuse. */
+function ignorePatterns(glob: string): string[] {
+	if (!/[[{}\\]/.test(glob)) return [glob];
+	if (globError(glob)) return [];
+	try {
+		return expandBraces(glob);
+	} catch {
+		return []; // (Too many patterns.)
+	}
+}
+
 /** The rules of a .gitignore-style file (gitignore(5)). */
 export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 	const rules: IgnoreRule[] = [];
@@ -533,7 +544,9 @@ export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 		if (!line) continue;
 		const anchored = line.includes("/");
 		if (line.startsWith("/")) line = line.slice(1);
-		rules.push({ base, baseSlash, pattern: line, matches: compileGlob(line), negate, dirOnly, anchored });
+		for (const pattern of ignorePatterns(line)) {
+			rules.push({ base, baseSlash, pattern, matches: compileGlob(pattern), negate, dirOnly, anchored });
+		}
 	}
 	return rules;
 }
