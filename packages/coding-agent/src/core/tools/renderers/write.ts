@@ -21,6 +21,7 @@ import { keyHint } from "../../../modes/interactive/components/keybinding-hints.
 import {
 	CodeHighlighter,
 	getLanguageFromPath,
+	getThemeInstance,
 	highlightCode,
 	type Theme,
 } from "../../../modes/interactive/theme/theme.ts";
@@ -59,6 +60,8 @@ type WriteHighlightCache = {
 	trailingEmpty?: number;
 	/** Another number whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed, in this cache or a new one. */
 	prefixRev?: number;
+	/** The theme whose colors the first highlightedLines have. */
+	prefixTheme?: Theme;
 };
 class WriteCallRenderComponent extends Text {
 	// Line by line highlighting of a call whose content is still streaming, or the first lines of a complete call shown
@@ -170,6 +173,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: Co
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
 	cache.prefixRev = ++lastPrefixRev;
+	cache.prefixTheme = getThemeInstance();
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -584,6 +588,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		}
 		// Fast path for collapsed streaming calls whose header + 10-line preview hasn't changed.
 		if (fileContent && cache && !cache.all && !context.expanded) {
+			if (cache.prefixTheme !== getThemeInstance()) refreshWriteHighlightPrefix(cache, component.prefixHighlighter);
 			const totalLines = countCollapsedLines(cache, theme);
 			const prefixRev = cache.prefixRev ?? 0;
 			const cv = component.collapsedView;

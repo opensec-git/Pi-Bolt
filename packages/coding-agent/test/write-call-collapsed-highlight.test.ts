@@ -177,4 +177,28 @@ describe("write call, collapsed", () => {
 			expect(stripAnsi(shown(component).join("\n")), `${lines} lines, complete`).toContain("const third = 8;");
 		}
 	});
+
+	test("a call shows the colors of the theme it is drawn with", () => {
+		const complete = (lines: number) => {
+			const component = writeCall(false);
+			component.updateArgs({ path: "a.ts", content: Array(lines).fill("const sample = 1;").join("\n") });
+			component.setArgsComplete();
+			component.markExecutionStarted();
+			component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false }, false);
+			return component;
+		};
+		try {
+			for (const lines of [9, 20, 21, 60]) {
+				initTheme("dark");
+				const component = complete(lines);
+				const dark = shown(component);
+				initTheme("light");
+				component.invalidate();
+				expect(shown(component), `${lines} lines`).toEqual(shown(complete(lines)));
+				expect(shown(component)).not.toEqual(dark);
+			}
+		} finally {
+			initTheme("dark");
+		}
+	});
 });
