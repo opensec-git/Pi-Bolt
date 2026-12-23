@@ -1394,6 +1394,13 @@ export class SettingsManager {
 		return parseTimeoutSetting(this.settings.httpIdleTimeoutMs, "httpIdleTimeoutMs") ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS;
 	}
 
+	/** Without a project's setting: for a process whose sessions are in several projects. */
+	getGlobalHttpIdleTimeoutMs(): number {
+		return (
+			parseTimeoutSetting(this.globalSettings.httpIdleTimeoutMs, "httpIdleTimeoutMs") ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS
+		);
+	}
+
 	setHttpIdleTimeoutMs(timeoutMs: number): void {
 		if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
 			throw new Error(`Invalid httpIdleTimeoutMs setting: ${String(timeoutMs)}`);

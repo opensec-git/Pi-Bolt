@@ -1003,6 +1003,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		};
 	};
 	time("createRuntime");
+	// Their sessions are in several projects and share the process's connections: the user's own setting is for all of them.
+	if (acp || mcp || service) configureHttpDispatcher(startupSettingsManager.getGlobalHttpIdleTimeoutMs());
 	if (acp) {
 		// ACP hands extensions a UI context whose `theme` is the shared live theme, and the terminal modes only
 		// set it later, after their own startup. Without this the first extension to draw in ACP throws
