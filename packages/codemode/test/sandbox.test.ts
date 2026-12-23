@@ -568,6 +568,44 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(result).toMatchObject({ ok: true, value: ["found", "found"] });
 		});
 
+		// earendil-works/pi#13108, earendil-works/pi#13488
+		it("never takes a call under one namespace to another that is spelled alike", async () => {
+			const tool = (name: string) => ({ name, execute: () => name });
+			const executePending = async (name: string) => `pending ${name}`;
+			const run = async (names: string[], script: string, pendingNamespaces: string[] = []): Promise<unknown> => {
+				const result = await createSandbox(names.map(tool)).execute(script, { pendingNamespaces, executePending });
+				return result.ok ? result.value : result.error.message;
+			};
+			const alike = ["mcp__docs_api__get", "mcp__docsapi__get", "mcp__docs_api__only"];
+			const both =
+				"return [await tools.mcp.docsapi.get({}), await tools.mcp.docs_api.get({}), await tools.mcp__docsapi.get({})]";
+			const expected = ["mcp__docsapi__get", "mcp__docs_api__get", "mcp__docsapi__get"];
+			expect(await run(alike, both)).toEqual(expected);
+			expect(await run([...alike].reverse(), both)).toEqual(expected);
+			for (const call of [
+				"tools.mcp.docsapi.only({})",
+				"tools.mcp__docsapi__only({})",
+				"tools.mcp.DocsApi.only({})",
+			]) {
+				expect(await run(alike, `return await ${call}`)).toContain("does not exist");
+			}
+
+			// One of them, or both, still connecting.
+			const flat = "return [await tools.mcp__docsapi__get({}), await tools.mcp.docsapi.get({})]";
+			const waiting = ["pending mcp__docsapi__get", "pending mcp__docsapi__get"];
+			expect(await run(["mcp__docs_api__get"], flat, ["mcp__docsapi"])).toEqual(waiting);
+			expect(await run([], flat, ["mcp__docs_api", "mcp__docsapi"])).toEqual(waiting);
+
+			const crm = ["mcp__acme__crm_list", "mcp__mycrm__list"];
+			expect(await run(crm, "return await tools.mcp__acme_crm__list({})")).toContain("does not exist");
+			expect(await run(crm, "return await tools.mcp__acme_crm__list({})", ["mcp__acme_crm"])).toBe(
+				"pending mcp__acme_crm__list",
+			);
+			// A single underscore for two, as models write.
+			expect(await run(crm, "return await tools.mcp_acme_crm_list({})")).toBe("mcp__acme__crm_list");
+			expect(await run(crm, "return await tools.mcp__acme_crm_list({})")).toBe("mcp__acme__crm_list");
+		});
+
 		it("supports register and unregister between executions", async () => {
 			const sandbox = createSandbox();
 			sandbox.registerTool(echo);
