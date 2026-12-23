@@ -944,6 +944,8 @@ async function processStream(
 
 	const processCodexRaw = (rawData: string): boolean | undefined => {
 		if (stopped) return false;
+		// Cancelled by a listener of an event before this one.
+		if (signal?.aborted) throw new Error("Request was aborted");
 		const data = rawData.trim();
 		if (!data || data === "[DONE]") return undefined;
 		let parsed: Record<string, unknown>;

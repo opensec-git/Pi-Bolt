@@ -482,6 +482,7 @@ async function* readMistralEvents(
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const { data } of events) {
+				if (signal?.aborted) throw signal.reason;
 				const event = parseMistralEvent(data.trim());
 				if (event === MISTRAL_STREAM_DONE) return;
 				if (event) yield event;
