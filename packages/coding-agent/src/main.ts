@@ -1102,8 +1102,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			.finally(() => clearTimeout(timeout));
 	}
 
-	// The terminal draws streamed text at most 30 times a second (TUI.capStreamedFrames()); an editor may draw at 60.
-	setStreamDeliveryInterval(appMode === "rpc" ? 16 : 34);
+	// The terminal draws streamed text at most every 32 ms (TUI.capStreamedFrames()), and a delivery comes up to a millisecond
+	// after its interval; an editor may draw at 60 frames a second.
+	setStreamDeliveryInterval(appMode === "rpc" ? 16 : 31);
 
 	if (appMode === "rpc") {
 		printTimings();

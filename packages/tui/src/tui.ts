@@ -200,13 +200,13 @@ const FRAME_DURATIONS_KEPT = 5;
 
 /**
  * With capStreamedFrames(), frames that no input asked for (the model's stream, timers, widgets) are drawn every
- * STREAMED_FRAME_INTERVAL_MS at most, on average (30 a second; one may come early when the one before it was late, so that
+ * STREAMED_FRAME_INTERVAL_MS at most, on average (31 a second; one may come early when the one before it was late, so that
  * text delivered at about that rate is drawn as it comes and not by a timer of its own) unless the user typed, pasted, clicked or scrolled in the last RECENT_INPUT_MS, and at most every
  * UNFOCUSED_FRAME_INTERVAL_MS while the terminal reports that it lost focus. A frame for input is drawn as soon as before,
  * and so is the frame at the end of a turn (requestImmediateRender()). A 60,000-character answer drew 2,500 frames at the
  * 16 ms minimum: most of them showed a few words more to someone reading, not typing.
  */
-const STREAMED_FRAME_INTERVAL_MS = 33;
+const STREAMED_FRAME_INTERVAL_MS = 32;
 const RECENT_INPUT_MS = 600;
 const UNFOCUSED_FRAME_INTERVAL_MS = 100;
 
@@ -2337,7 +2337,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/**
-	 * Draw frames that no input asked for at most 30 times a second while the user is not typing, and 10 while the terminal
+	 * Draw frames that no input asked for at most 31 times a second while the user is not typing, and 10 while the terminal
 	 * is not focused (STREAMED_FRAME_INTERVAL_MS). Frames for input and requestImmediateRender() are not held.
 	 */
 	capStreamedFrames(): void {
