@@ -2371,6 +2371,67 @@ export function sliceWithWidth(
 	return { text: result, width: resultWidth };
 }
 
+/**
+ * `line` with the text in `ranges` (columns; in order, not overlapping) given to `style`, piece by piece between its ANSI
+ * codes. After each range the styles of the line are set again: `style` may have ended one of them.
+ */
+export function styleColumns<T extends { startCol: number; endCol: number }>(
+	line: string,
+	ranges: readonly T[],
+	style: (text: string, range: T) => string,
+): string {
+	const tracker = new AnsiCodeTracker();
+	let result = "";
+	let index = 0;
+	let col = 0;
+	let next = 0;
+	let styled = false;
+	const add = (text: string, width: number): void => {
+		while (next < ranges.length && col >= ranges[next]!.endCol) {
+			if (styled) result += tracker.getActiveCodes();
+			styled = false;
+			next++;
+		}
+		const range = ranges[next];
+		if (range !== undefined && col >= range.startCol) {
+			result += style(text, range);
+			styled = true;
+		} else {
+			result += text;
+		}
+		col += width;
+	};
+	while (index < line.length) {
+		const ansiLength = ansiCodeLength(line, index);
+		if (ansiLength > 0) {
+			const code = line.slice(index, index + ansiLength);
+			tracker.process(code);
+			result += code;
+			index += ansiLength;
+			continue;
+		}
+		const end = textRunEnd(line, index);
+		const run = line.slice(index, end);
+		index = end;
+		if (!isPrintableAscii(run)) {
+			for (const segment of graphemesOf(run)) add(segment, graphemeWidth(segment));
+			continue;
+		}
+		for (let from = 0; from < run.length; ) {
+			let upTo = run.length;
+			for (let i = next; i < ranges.length; i++) {
+				const { startCol, endCol } = ranges[i]!;
+				if (col >= endCol) continue;
+				upTo = Math.min(upTo, from + (col < startCol ? startCol : endCol) - col);
+				break;
+			}
+			add(run.slice(from, upTo), upTo - from);
+			from = upTo;
+		}
+	}
+	return result;
+}
+
 // Pooled tracker instance for extractSegments (avoids allocation per call)
 const pooledStyleTracker = new AnsiCodeTracker();
 

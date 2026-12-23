@@ -59,6 +59,7 @@ import {
 	getWordSegmenter,
 	sliceByColumn,
 	stripTerminalSequences,
+	styleColumns,
 	truncateToWidth,
 	visibleWidth,
 } from "./utils.ts";
@@ -2065,26 +2066,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return true;
 	}
 
-	private applySearchTextHighlight(text: string, current: boolean): string {
-		const style = current ? this.searchCurrentMatchStyle : this.searchMatchStyle;
-		let result = "";
-		let plainStart = 0;
-		let index = 0;
-		while (index < text.length) {
-			const ansi = extractAnsiCode(text, index);
-			if (!ansi) {
-				index += 1;
-				continue;
-			}
-			if (index > plainStart) result += style(text.slice(plainStart, index));
-			result += ansi.code;
-			index += ansi.length;
-			plainStart = index;
-		}
-		if (plainStart < text.length) result += style(text.slice(plainStart));
-		return result;
-	}
-
 	private applySearchHighlights(screen: string[], layout: LayoutFrame): string[] {
 		const search = this.activeSearch;
 		if (!search || search.selectedIndex < 0 || search.matches.length === 0) return screen;
@@ -2131,19 +2112,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const result = [...screen];
 		for (const [row, ranges] of rangesByRow) {
-			let line = result[row] ?? "";
+			const line = result[row] ?? "";
 			if (isImageLine(line)) continue;
-			const lineWidth = visibleWidth(line);
-			for (const range of ranges.sort((a, b) => b.startCol - a.startCol)) {
-				const startCol = Math.min(range.startCol, lineWidth);
-				const endCol = Math.min(range.endCol, lineWidth);
-				if (endCol <= startCol) continue;
-				const before = sliceByColumn(line, 0, startCol, true);
-				const highlighted = sliceByColumn(line, startCol, endCol - startCol, true);
-				const after = sliceByColumn(line, endCol, Math.max(0, lineWidth - endCol), true);
-				line = `${before}${this.applySearchTextHighlight(highlighted, range.current)}${after}`;
-			}
-			result[row] = line;
+			ranges.sort((a, b) => a.startCol - b.startCol);
+			result[row] = styleColumns(line, ranges, (text, { current }) =>
+				current ? this.searchCurrentMatchStyle(text) : this.searchMatchStyle(text),
+			);
 		}
 		return result;
 	}
