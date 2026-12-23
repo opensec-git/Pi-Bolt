@@ -377,6 +377,31 @@ describe("StreamableHttpTransport", () => {
 		await client.close();
 	});
 
+	it("resumes before an event that the stream broke off in", async () => {
+		const lastEventIds: (string | null)[] = [];
+		const answer = JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "whole" }] } });
+		const headers = { "content-type": "text/event-stream" };
+		const fetch: McpFetch = async (_url, init) => {
+			if (init?.method === "GET") {
+				lastEventIds.push(new Headers(init.headers).get("last-event-id"));
+				return new Response(`id: 8\ndata: ${answer}\n\n`, { headers });
+			}
+			const message = JSON.parse(String(init?.body)) as { id?: number; method: string };
+			if (message.method === "initialize") {
+				const serverInfo = { name: "http-fixture", version: "1.0.0" };
+				const result = { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, serverInfo };
+				return Response.json({ jsonrpc: "2.0", id: message.id, result });
+			}
+			if (message.id === undefined) return new Response(null, { status: 202 });
+			return new Response(`id: 7\nretry: 0\ndata:\n\nid: 8\ndata: ${answer.slice(0, 30)}`, { headers });
+		};
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		await client.connect(new StreamableHttpTransport({ url: "http://mcp.invalid/mcp", fetch, openGetStream: false }));
+		expect(await client.callTool("echo")).toEqual({ content: [{ type: "text", text: "whole" }] });
+		expect(lastEventIds).toEqual(["7"]);
+		await client.close();
+	});
+
 	it("matches a streamed response that echoes the request id as a string", async () => {
 		const { url, requests } = await startServer(async (request, response, requests) => {
 			if (request.method !== "POST") return protocolHandler(request, response, requests);

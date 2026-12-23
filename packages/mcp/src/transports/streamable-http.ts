@@ -38,7 +38,10 @@ export interface SseEvent {
 export interface ConsumeSseOptions {
 	maxEventBytes?: number;
 	onEvent(event: SseEvent): void;
-	/** Called for every `id` field, including events without data (for example resumption priming events). */
+	/**
+	 * Called with the ID of every complete event, before `onEvent`, including events without data (for example resumption
+	 * priming events). Not for an event the stream ends in: resuming after its ID would skip it.
+	 */
 	onId?(id: string): void;
 	/** Called for every valid `retry` field, in milliseconds. */
 	onRetry?(delayMs: number): void;
@@ -79,6 +82,7 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 			pendingLineBytes = 0;
 		}
 		if (line === "") {
+			if (eventId !== undefined) options.onId?.(eventId);
 			dispatch();
 			return;
 		}
@@ -94,7 +98,6 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 		} else if (field === "event") eventName = value;
 		else if (field === "id" && !value.includes("\0")) {
 			eventId = value;
-			options.onId?.(value);
 		} else if (field === "retry" && /^\d+$/.test(value)) options.onRetry?.(Number(value));
 	};
 
