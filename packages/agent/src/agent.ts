@@ -581,7 +581,12 @@ export class Agent {
 		try {
 			await executor(abortController.signal);
 		} catch (error) {
-			await this.handleRunFailure(error, abortController.signal.aborted);
+			try {
+				await this.handleRunFailure(error, abortController.signal.aborted);
+			} finally {
+				// A reply that was still arriving has nobody left to read it.
+				abortController.abort();
+			}
 		} finally {
 			this.finishRun();
 		}

@@ -679,6 +679,35 @@ describe("Agent", () => {
 		expect(agent.state.errorMessage).toBe("listener failed");
 	});
 
+	it("cancels the request of a run that ends because a listener failed", async () => {
+		let requestSignal: AbortSignal | undefined;
+		const agent = new Agent({
+			streamFn: (_model, _context, options) => {
+				requestSignal = options?.signal;
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					// The reply starts and goes on: nothing ends it.
+					stream.push({ type: "start", partial: createAssistantMessage("") });
+				});
+				return stream;
+			},
+		});
+		const signals: boolean[] = [];
+		agent.subscribe((event, signal) => {
+			if (event.type === "agent_end") signals.push(signal.aborted);
+			if (event.type === "message_start" && event.message.role === "assistant" && signals.length === 0) {
+				signals.push(signal.aborted);
+				throw new Error("listener failed");
+			}
+		});
+
+		await agent.prompt("hello");
+		expect(agent.state.errorMessage).toBe("listener failed");
+		expect(requestSignal?.aborted).toBe(true);
+		// The run failed, it was not cancelled by the user.
+		expect(signals).toEqual([false, false]);
+	});
+
 	it("should pass the active abort signal to subscribers", async () => {
 		let receivedSignal: AbortSignal | undefined;
 		const agent = new Agent({
