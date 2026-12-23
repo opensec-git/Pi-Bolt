@@ -1140,9 +1140,12 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		this.fdIndexes.set(fdBaseDir, index);
 
 		const sessionKey = `${fdBaseDir}\0${tokenKey}`;
-		// The next prompt can have its @ token where the last one had it: a query that does not go on from the last one starts
-		// a new completion too, unless the listing is recent.
-		const goesOn = this.fdSessionQuery !== "" && fdQuery.startsWith(this.fdSessionQuery);
+		// The next prompt can have its @ token where the last one had it: a query that does not add to the last one (it may be
+		// the same) starts a new completion too, unless the listing is recent.
+		const goesOn =
+			this.fdSessionQuery !== "" &&
+			fdQuery.length > this.fdSessionQuery.length &&
+			fdQuery.startsWith(this.fdSessionQuery);
 		this.fdSessionQuery = fdQuery;
 		if (sessionKey !== this.fdSessionKey || (!goesOn && index.isStale)) {
 			// The previous completion is over: a walk of another folder still running for it is not needed.

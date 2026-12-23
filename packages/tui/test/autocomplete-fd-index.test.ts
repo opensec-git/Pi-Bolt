@@ -274,6 +274,16 @@ describe("@ completion from an fd listing", { skip: !fdPath }, () => {
 		now += 60_000;
 		unlinkSync(join(root, "later.txt"));
 		assert.deepStrictEqual(await values("@lat"), []);
+		// The same query again.
+		writeFiles(root, ["same-one.txt"]);
+		now += 60_000;
+		assert.deepStrictEqual(await values("@same"), ["@same-one.txt"]);
+		await settle();
+		now += 60_000;
+		unlinkSync(join(root, "same-one.txt"));
+		writeFiles(root, ["same-two.txt"]);
+		assert.deepStrictEqual(await values("@same"), ["@same-two.txt"]);
+		unlinkSync(join(root, "same-two.txt"));
 	});
 
 	test("keeps a listing per folder, and a new provider lists its own folder", async () => {
