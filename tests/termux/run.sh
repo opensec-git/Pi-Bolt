@@ -134,8 +134,8 @@ what="it runs within Android's 512 GB of addresses"
 out=$(LD_PRELOAD="$WORK/android-addresses.so" "$INSTALL/$NAME/pi" -ne -e "$WORK/extensions/address-space.js" --offline --no-session -p hi 2>&1 </dev/null)
 code=$?
 line=$(grep '^address-space: ' <<<"$out")
-highest=$(sed -n 's/.* highest=\(0x[0-9a-f]*\)$/\1/p' <<<"$line")
-if [ "$code" = 0 ] && [ -n "$highest" ] && [ "$((highest))" -le $((0x8000000000)) ] && ! grep -q 'from-file=0 ' <<<"$line"; then
+highest=$(sed -n 's/.* highest=\(0x[0-9a-f]*\) .*/\1/p' <<<"$line")
+if [ "$code" = 0 ] && [ -n "$highest" ] && [ "$((highest))" -le $((0x8000000000)) ] && ! grep -q 'from-file=0 ' <<<"$line" && grep -q ' above=0$' <<<"$line"; then
 	pass "$what ($line)"
 else
 	fail "$what (exit $code)" "$out"

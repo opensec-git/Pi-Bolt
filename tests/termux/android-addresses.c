@@ -22,8 +22,13 @@ static void take(uint64_t from, uint64_t to)
 {
     if (from < limit)
         from = limit;
-    if (from < to)
-        mmap((void*)from, to - from, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (from >= to)
+        return;
+    void* taken = mmap((void*)from, to - from, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    if (taken != (void*)from) {
+        fprintf(stderr, "android-addresses: %#llx-%#llx could not be taken\n", (unsigned long long)from, (unsigned long long)to);
+        _exit(3);
+    }
 }
 
 // The stack grows down into addresses that are about to be taken: 6 of its 8 MB are made now.

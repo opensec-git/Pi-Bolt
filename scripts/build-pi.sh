@@ -185,7 +185,8 @@ if [ -n "$STABLE" ]; then
 	need "$BUN"
 	log "Pi $VERSION with stock Bun $("$BUN" --version) (bytecode, no AOT) -> $OUT"
 	# Named Pi-Bolt as the builds it is compared with are (PRODUCT_NAME, in messages and the window title), on stock Bun.
-	(cd "$AGENT" && "$BUN" build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm \
+	# (--root: the workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one.)
+	(cd "$AGENT" && "$BUN" build --compile --root . --no-compile-autoload-bunfig --no-compile-autoload-dotenv --target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm \
 		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $PIBOLT_ARCH-stable jit-on\"" \
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"" \
 		"${ENTRIES[@]}" --outfile "$OUT/pi" >/dev/null)
@@ -406,7 +407,7 @@ else
 	# chunk of its own, loaded when it is imported. One file is one module, and all of a module's function declarations are created
 	# before any of it runs: `pi --version` made every function of Pi (87 -> 73 M instructions on the M5 without them), `pi -p` every
 	# function of the interactive mode (-4 M; -12 M with the JIT on).
-	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
+	BUILD_ARGS=(build --compile --root . --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
 		--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}"
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
 		--compile-exec-argv=--smol)
