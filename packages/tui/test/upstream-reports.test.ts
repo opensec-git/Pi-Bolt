@@ -52,4 +52,14 @@ describe("faults reported to upstream", () => {
 			"\x1b[7;31mfoo\x1b[27m bar\x1b[39m",
 		]);
 	});
+
+	it("a squeezed table keeps two columns for a two-column character (earendil-works/pi#13039)", () => {
+		const table = "| Flag | 值 |\n| --- | --- |\n| ENABLE_EXPERIMENTAL_FEATURE | 否 |\n| X | 是 |";
+		const rows = new Markdown(table, 1, 0, defaultMarkdownTheme).render(32).map((row) => stripTerminalSequences(row));
+		assert.ok(
+			rows.some((row) => /│ X +│ 是 │/.test(row)),
+			rows.join("\n"),
+		);
+		for (const row of rows) assert.strictEqual(visibleWidth(row.trimEnd()), 31, rows.join("\n"));
+	});
 });

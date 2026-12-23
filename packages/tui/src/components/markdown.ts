@@ -3538,6 +3538,16 @@ export class Markdown implements Component {
 					minColumnWidths[i]!++;
 					leftover--;
 				}
+				// One column holds no two-column character (CJK, emoji), whose rows would then come out broken: take it
+				// from the widest column.
+				for (let i = 0; i < numCols; i++) {
+					if (minColumnWidths[i] !== 1 || minWordWidths[i]! < 2) continue;
+					let widest = 0;
+					for (let j = 1; j < numCols; j++) if (minColumnWidths[j]! > minColumnWidths[widest]!) widest = j;
+					if (minColumnWidths[widest]! < 3) break;
+					minColumnWidths[widest]!--;
+					minColumnWidths[i] = 2;
+				}
 			}
 
 			minCellsWidth = 0;
