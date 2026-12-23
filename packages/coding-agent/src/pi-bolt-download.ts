@@ -103,7 +103,8 @@ async function downloadOnce(url: string, state: DownloadState, options: Download
 	wait();
 	try {
 		const response = await fetch(url, { headers, redirect: "follow", signal: controller.signal });
-		const resumed = from > 0 && response.status === 206 && contentRangeStart(response) === from;
+		const range = response.status === 206 ? contentRange(response) : undefined;
+		const resumed = from > 0 && range?.start === from;
 		if (!response.ok || (response.status === 206 && !resumed)) {
 			await response.body?.cancel().catch(() => {});
 			if (response.status === 206 || response.status === 416) {
@@ -127,6 +128,9 @@ async function downloadOnce(url: string, state: DownloadState, options: Download
 				await response.body?.cancel().catch(() => {});
 				throw tooLarge();
 			}
+		} else {
+			// (The part may end before the file does: the file's size says whether there is more to ask for.)
+			state.total ??= range?.total;
 		}
 		if (!state.sizeSaid) {
 			state.sizeSaid = true;
@@ -166,10 +170,10 @@ async function downloadOnce(url: string, state: DownloadState, options: Download
 	}
 }
 
-/** Where a 206 answer's part starts ("Content-Range: bytes 100-199/200" -> 100), or undefined. */
-function contentRangeStart(response: Response): number | undefined {
-	const match = /^bytes (\d+)-\d+\/(?:\d+|\*)$/.exec(response.headers.get("content-range")?.trim() ?? "");
-	return match ? Number(match[1]) : undefined;
+/** Where a 206 answer's part starts, and the whole file's size if it says ("Content-Range: bytes 100-199/200" -> 100, 200). */
+function contentRange(response: Response): { start: number; total?: number } | undefined {
+	const match = /^bytes (\d+)-\d+\/(?:(\d+)|\*)$/.exec(response.headers.get("content-range")?.trim() ?? "");
+	return match ? { start: Number(match[1]), total: match[2] ? Number(match[2]) : undefined } : undefined;
 }
 
 /** An error as a reason: its message, and the system's reason behind it (Node's fetch says only "fetch failed"). */

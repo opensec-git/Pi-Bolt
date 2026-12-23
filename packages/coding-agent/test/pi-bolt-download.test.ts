@@ -102,6 +102,24 @@ describe("a release download tries again after a failure that may pass", () => {
 		expect(requests.map((request) => request.range)).toEqual([undefined, `bytes=${FILE.length / 2}-`, undefined]);
 	});
 
+	test("a 206 that ends before the file does is followed by a request for the rest, also when no answer said a length", async () => {
+		const parts = [0, 60_000, 120_000, FILE.length];
+		await serve((_request, response, attempt) => {
+			const [start, end] = [parts[attempt - 1], parts[attempt]];
+			if (attempt === 1) {
+				// (No content-length: the size is not known when the connection drops.)
+				response.writeHead(200);
+				response.write(FILE.subarray(start, end), () => setTimeout(() => response.socket?.destroy(), 20));
+				return;
+			}
+			response.writeHead(206, { "content-range": `bytes ${start}-${end - 1}/${FILE.length}` });
+			response.end(FILE.subarray(start, end));
+		});
+		const data = await downloadWithRetry(`${base}/runtime.tar.gz`, { retryDelayMs: 0 });
+		expect(data.equals(FILE)).toBe(true);
+		expect(requests.map((request) => request.range)).toEqual([undefined, "bytes=60000-", "bytes=120000-"]);
+	});
+
 	test("a 503, then the file", async () => {
 		await serve((request, response, attempt) => {
 			if (attempt === 1) {
