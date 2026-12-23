@@ -483,7 +483,8 @@ jobs:
                 PIBOLT_DOWNLOAD_BASE=http://127.0.0.1:8765 PIBOLT_UNVERIFIED="$SUMS" PIBOLT_VARIANT="$variant" sh /install.sh </dev/null
               /root/t/.local/bin/pi-bolt --version | tee /dev/stderr | grep -q "Pi-Bolt $VERSION"
               # (Intl with ICU in the executable: no ICU package is installed here.)
-              BUN_BE_BUN=1 /root/t/.local/bin/pi-bolt -e "console.log(new Intl.DateTimeFormat(\"de-DE\", { month: \"long\" }).format(new Date(2026, 2, 1)))" | grep -qx "März"
+              echo "console.log(new Intl.DateTimeFormat(\"de-DE\", { month: \"long\" }).format(new Date(2026, 2, 1)))" >/root/t/month.js
+              BUN_BE_BUN=1 /root/t/.local/bin/pi-bolt /root/t/month.js | grep -qx "März"
               rm -rf /root/t
             done'
 

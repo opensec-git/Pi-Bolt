@@ -66,6 +66,7 @@ Test-Extension 'capture-stack' 3
 if (Get-ChildItem (Join-Path $home_ 'agent\cache\jiti') -Filter '*capture-stack*' -ErrorAction SilentlyContinue) { Write-Host 'PASS the transformed extension is kept in the agent directory' }
 else { Write-Host "FAIL the transformed extension is not in $home_\agent\cache\jiti"; $script:status = 1 }
 Test-Extension 'builtin-modules' 2
+Test-Extension 'runtime-apis' 1
 
 # An extension package's own dependencies resolve as on Node, through their package.json ("exports" here, as sharp finds its
 # native module), with import and with require.

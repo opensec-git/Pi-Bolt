@@ -13,4 +13,4 @@ cp -p "$entry" "$entry.orig"
 trap 'mv "$entry.orig" "$entry"' EXIT
 { head -1 "$entry.orig"; echo "import \"$hook\";"; tail -n +2 "$entry.orig"; } >"$entry"
 touch -r "$entry.orig" "$entry" # (build-pi.sh refuses sources newer than their dist.)
-PIBOLT_KEEP_PROFILER=1 "$root/scripts/build-pi.sh" --out "$out" "$@"
+"$root/scripts/build-pi.sh" --out "$out" "$@"

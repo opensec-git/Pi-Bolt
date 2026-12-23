@@ -304,21 +304,19 @@ if [ -n "$BUN_IS_150" ]; then
 			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
 			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(":").filter(Boolean);
 			const aotRecordOrder = process.env.PIBOLT_AOT_RECORD_ORDER === "1";
-			// Keep "run", "install" (BUN_BE_BUN=1 for install.sh and package-manager fallback), "udp" (node:dgram
-			// for runtime extensions / tests/pi/run.sh builtin-modules), and all ICU locales.
-			// On jit-off, trim "jit" and "ffi" (jit-hint.ts maps the removed bun:ffi message to the JIT hint).
-			const remove = [
-				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
-				"bundler", "macros", "inspector", "profiler",
-				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
-				"archive", "markdown", "image", "http3", "fs-router",
-				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"dialogs", "open-in-editor", "reload", "shadow-realm",
-				"password",
+			// Extensions and scripts loaded from disk use APIs that Pi itself does not, and the compiler sees only what Pi
+			// uses: "allow" keeps the others. "install" and "run" are the package manager that installs extensions where npm
+			// is not, and the scripts of install.sh (BUN_BE_BUN=1). Left out: tools no program calls, and in the default build
+			// the JIT and bun:ffi, which works only with it (jit-hint.ts names the build that has them).
+			const allow = [
+				"interpreter", "install", "run",
+				"archive", "bundler", "color", "cookie", "cron", "csrf", "dialogs", "fs-router", "html-rewriter", "http3",
+				"image", "inspector", "json5", "jsonc", "markdown", "open-in-editor", "password", "profiler", "redis", "s3",
+				"secrets", "shadow-realm", "shell", "sql", "sqlite", "temporal", "test", "toml", "url-pattern",
+				"webassembly", "webview", "xml", "yaml",
 			];
-			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
-			// (Profiling builds, bench/turn_prof_build.sh.)
-			if (process.env.PIBOLT_KEEP_PROFILER === "1") remove.splice(remove.indexOf("profiler"), 1);
+			const remove = ["lint", "fmt", "check", "aot", "repl", "create", "upgrade", "macros", "reload"];
+			if (jitOff) remove.push("jit", "ffi");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -343,7 +341,7 @@ if [ -n "$BUN_IS_150" ]; then
 				compile.bytecode = true;
 			}
 			if (hasTrim) {
-				compile.trim = { allow: ["interpreter"], remove };
+				compile.trim = { allow, remove };
 			}
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(1),

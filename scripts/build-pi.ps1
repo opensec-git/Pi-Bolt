@@ -388,16 +388,19 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
 			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
 			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(";").filter(Boolean);
-			const remove = [
-				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
-				"bundler", "macros", "inspector", "profiler",
-				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
-				"archive", "markdown", "image", "http3", "fs-router",
-				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"dialogs", "open-in-editor", "reload", "shadow-realm",
-				"password",
+			// (As in build-pi.sh.) Extensions and scripts loaded from disk use APIs that Pi itself does not, and the compiler sees only what Pi
+			// uses: "allow" keeps the others. "install" and "run" are the package manager that installs extensions where npm
+			// is not, and the scripts of install.sh (BUN_BE_BUN=1). Left out: tools no program calls, and in the default build
+			// the JIT and bun:ffi, which works only with it (jit-hint.ts names the build that has them).
+			const allow = [
+				"interpreter", "install", "run",
+				"archive", "bundler", "color", "cookie", "cron", "csrf", "dialogs", "fs-router", "html-rewriter", "http3",
+				"image", "inspector", "json5", "jsonc", "markdown", "open-in-editor", "password", "profiler", "redis", "s3",
+				"secrets", "shadow-realm", "shell", "sql", "sqlite", "temporal", "test", "toml", "url-pattern",
+				"webassembly", "webview", "xml", "yaml",
 			];
-			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
+			const remove = ["lint", "fmt", "check", "aot", "repl", "create", "upgrade", "macros", "reload"];
+			if (jitOff) remove.push("jit", "ffi");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -418,7 +421,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			} else {
 				compile.bytecode = true;
 			}
-			if (hasTrim) compile.trim = { allow: ["interpreter"], remove };
+			if (hasTrim) compile.trim = { allow, remove };
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(2),
 				splitting: true,

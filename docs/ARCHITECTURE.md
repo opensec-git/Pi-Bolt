@@ -41,7 +41,7 @@ is the default build. The `-jit` build holds the program as bytecode instead of 
 | `compile.aot` | Compile the program to machine code. The default build; `--jit on` sets `bytecode` instead. |
 | `compile.aotAllowCodeFromDisk` | Let the program load code from files, such as run-time extensions. That code is interpreted. |
 | `compile.aotOrder` | Lay out the compiled program in the order the training sessions first used it (`profiles/.../aot-*.order`). |
-| `compile.trim` | Leave out the parts of Bun that Pi does not use: the linter, the bundler, the SQL and Redis clients, the inspector and others. The default build also leaves out the JIT, `bun:ffi`, SQLite and Bun's shell. |
+| `compile.trim` | Leave out Bun's developer tools: the linter, the formatter, the type checker, the ahead-of-time compiler and others. The default build also leaves out the JIT and `bun:ffi`. What extensions may use stays, also where Pi does not use it (SQLite, Bun's shell, the bundler, YAML and others, listed in `scripts/build-pi.sh`), and so does the package manager. |
 | `BUN_JSC_aotRegExpsPath=profiles/.../regexps.txt` | Compile regular expressions that Pi builds from strings at run time, as well as its literals. |
 
 The steps are:
