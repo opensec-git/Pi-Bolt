@@ -371,6 +371,8 @@ function repeatedGroup(
 ): { steps: number; ways: number } {
 	const once = follow([inner], 0, { groups: 1, size: 1 }, walk, []);
 	const [narrowest, widest] = width(inner);
+	// (`(\b)*`: takes no character, so it ends where it starts.)
+	if (widest === 0) return { steps: (min + 1) * (once.steps + 1) * GROUP_ITERATION_STEPS, ways: 1 };
 	// Every character the iterations take is one the group's parts match: they are within a run of those characters.
 	const parts = characters(inner);
 	const run = parts ? facts.run(parts.join("|")) : facts.length;

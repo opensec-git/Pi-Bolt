@@ -66,6 +66,15 @@ describe("the bound", () => {
 		}
 	});
 
+	test("a repeated group that takes no character ends where it starts", () => {
+		const text = "xx Foo bar ".repeat(1000);
+		for (const group of ["(\\b)*", "(\\b)*?", "(^)+", "(?:$|\\B){2,}", "()*", "(?=x)*"]) {
+			expect(regexWork(`${group}Foo`, false).fits(text), group).toBe(true);
+			// (What follows it still counts.)
+			expect(regexWork(`${group}\\w*\\w*\\w*!`, false).fits("w".repeat(20_000)), group).toBe(false);
+		}
+	});
+
 	// The bound is of the worst case: an expression that fits runs within about the budget's time, whatever the text holds.
 	test("what fits runs quickly", () => {
 		const cases: Array<[string, boolean, string]> = [
