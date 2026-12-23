@@ -197,8 +197,13 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			}
 			exitCode = 1;
 		} else {
-			if (mode === "text" && lastMessage?.role === "assistant") {
-				for (const content of (lastMessage as AssistantMessage).content) {
+			// (An extension's message may follow the reply: the prompt's reply is printed all the same.)
+			const answer =
+				lastMessage?.role === "custom" && reply
+					? state.messages.findLast((message) => message.role !== "custom")
+					: lastMessage;
+			if (mode === "text" && answer?.role === "assistant") {
+				for (const content of (answer as AssistantMessage).content) {
 					if (content.type === "text") {
 						// The reply as text: escape sequences in it would act on the terminal it is printed to.
 						writeRawStdout(`${sanitizeTerminalText(content.text)}\n`);
