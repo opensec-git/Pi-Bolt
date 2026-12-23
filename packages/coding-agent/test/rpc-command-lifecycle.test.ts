@@ -162,3 +162,25 @@ describe("a shutdown an extension requests", () => {
 		expect(dispose).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("stdin that ends", () => {
+	it("answers the dialogs opened afterwards with their defaults, so startup ends", async () => {
+		const answers: unknown[] = [];
+		const { dispose } = await start(
+			fakeSession("/a", {
+				bindExtensions: async ({ uiContext }: ExtensionBindings) => {
+					answers.push(await uiContext?.input("First"));
+					answers.push(await uiContext?.confirm("Second", "Sure?"));
+					answers.push(await uiContext?.editor("Third"));
+				},
+			}),
+		);
+		await vi.waitFor(() => expect(io.lines).toHaveLength(1));
+		io.onEnd?.();
+		await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+		expect(answers).toEqual([undefined, false, undefined]);
+		expect(dispose).toHaveBeenCalledTimes(1);
+		// The client is gone: no further request was written.
+		expect(io.lines).toHaveLength(1);
+	});
+});

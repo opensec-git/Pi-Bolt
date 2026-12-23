@@ -103,7 +103,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		sheet: (request, signal) => {
 			const id = crypto.randomUUID();
 			return new Promise<ViewSheetAnswer | undefined>((resolve) => {
-				if (signal.aborted) {
+				if (inputEnded || signal.aborted) {
 					resolve(undefined);
 					return;
 				}
@@ -132,6 +132,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let shutdownRequested = false;
 	let shuttingDown = false;
 	let inputReady = false;
+	// The client closed stdin: no dialog can be answered any more, so each gets its default at once.
+	let inputEnded = false;
 	let activeCommands = 0;
 	// SIGTERM/SIGHUP received so far. Only a repeated signal forces exit during shutdown.
 	let signalCount = 0;
@@ -144,7 +146,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		request: Record<string, unknown>,
 		parseResponse: (response: RpcExtensionUIResponse) => T,
 	): Promise<T> {
-		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
+		if (inputEnded || opts?.signal?.aborted) return Promise.resolve(defaultValue);
 
 		const id = crypto.randomUUID();
 		return new Promise((resolve, reject) => {
@@ -302,6 +304,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		},
 
 		async editor(title: string, prefill?: string): Promise<string | undefined> {
+			if (inputEnded) return undefined;
 			const id = crypto.randomUUID();
 			return new Promise((resolve, reject) => {
 				pendingExtensionRequests.set(id, {
@@ -456,6 +459,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let dispatchInputLine: ((line: string) => Promise<void>) | undefined;
 
 	const onInputEnd = () => {
+		inputEnded = true;
 		if (!sessionReady) {
 			inputEndedBeforeReady = true;
 			// Cancel any startup dialog waiting on a closed stdin so rebindSession() can finish.
