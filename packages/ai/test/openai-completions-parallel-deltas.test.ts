@@ -28,7 +28,9 @@ const args = (index: number, text: string, extra?: Record<string, unknown>): str
 	chunk({ tool_calls: [{ index, function: { arguments: text } }] }, extra);
 const open = (index: number): string =>
 	chunk({
-		tool_calls: [{ index, id: `call_${index}`, type: "function", function: { name: "read", arguments: '{"path":"' } }],
+		tool_calls: [
+			{ index, id: `call_${index}`, type: "function", function: { name: "read", arguments: '{"path":"' } },
+		],
 	});
 
 /** The answer's text and the path each call got. */
