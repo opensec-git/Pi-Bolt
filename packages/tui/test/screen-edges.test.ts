@@ -51,6 +51,26 @@ describe("fullscreen", () => {
 	});
 	afterEach(() => tui.stop());
 
+	it("does not copy other text after a new width moved the selected text", async () => {
+		start(20, 8, new Text("alpha beta gamma\nDELTA\nomega", 0, 0));
+		selectRow(2, 5);
+		await tui.copyActiveSelectionToClipboard();
+		terminal.resize(12, 8);
+		tui.renderNow();
+		await tui.copyActiveSelectionToClipboard();
+		assert.deepStrictEqual(copied, ["DELTA"]);
+		assert.strictEqual(tui.hasActiveSelection(), false);
+	});
+
+	it("keeps the selection when a new width leaves the text where it is", async () => {
+		start(20, 8, new Text("alpha beta\nDELTA\nomega", 0, 0));
+		selectRow(2, 5);
+		terminal.resize(15, 8);
+		tui.renderNow();
+		await tui.copyActiveSelectionToClipboard();
+		assert.deepStrictEqual(copied, ["DELTA"]);
+	});
+
 	it("scrolls nothing behind a view that contains its scrolling", () => {
 		for (const overscroll of ["contain", "chain"] as const) {
 			start(20, 4, undefined, { wheelScrollLines: 3 });

@@ -2022,13 +2022,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return { start: Math.max(minColumn, start), end: Math.min(maxColumn, end) };
 	}
 
-	private getActiveSelectionText(): string | undefined {
+	private getActiveSelectionText(layout = this.currentLayout): string | undefined {
 		const selection = this.getSelectionBounds();
 		if (!selection) return undefined;
 		let sourceLines: readonly string[] = this.previousScreen;
 		if (selection.start.scrollView) {
-			if (!this.currentLayout) return undefined;
-			const box = getScrollViewBox(this.currentLayout, selection.start.scrollView);
+			if (!layout) return undefined;
+			const box = getScrollViewBox(layout, selection.start.scrollView);
 			if (!box?.scrollContentLines) return undefined;
 			sourceLines = box.scrollContentLines;
 		}
@@ -2316,6 +2316,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const wasFollowing = view.isFollowingEnd;
 		let heightBeforeTrim: number | undefined;
 		let documentChanged = false;
+		const rewraps = this.previousScreenWidth > 0 && width !== this.previousScreenWidth;
+		const selected = rewraps && this.getSelectionBounds() ? this.getActiveSelectionText() : undefined;
 		if (
 			this.currentLayout &&
 			this.beforeViewportScroll &&
@@ -2371,6 +2373,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
 		}
+		// (Its rows and columns are other text at another width, or the same where nothing above or in it wraps.)
+		if (selected !== undefined && this.getActiveSelectionText(nextLayout) !== selected) this.clearTextSelection();
 		// Resolve fake cursors before highlighting and compositing, which only track SGR codes. A row that is a row of the frame
 		// before (most of the screen, while a reply streams in) is resolved as that one was, and is that same string.
 		const showHardwareCursor = this.getShowHardwareCursor();
