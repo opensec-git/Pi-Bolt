@@ -236,6 +236,8 @@ export function keepPrevious(dir: string, incoming: string, note: (text: string)
 		rmSync(previous, { recursive: true, force: true });
 		cpSync(dir, previous, { recursive: true, filter: (source) => !ASIDE.test(source) });
 	} catch (error) {
+		// (Part of a copy would pass for a build to go back to.)
+		removeIfPossible(previous, { recursive: true });
 		note(
 			`the build this replaces was not kept (${(error as Error).message}): pi-bolt update --rollback has none to go back to`,
 		);

@@ -248,6 +248,20 @@ describe("keepPrevious", () => {
 		expect(readFileSync(join(`${current}.previous`, "pi-bolt.exe"), "utf8")).toBe("exe 0.9.6");
 		expect(existsSync(join(`${current}.previous`, "pi-bolt.exe.5.pibolt-old"))).toBe(false);
 	});
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"a copy that fails part of the way is not left as a build to go back to",
+		() => {
+			const current = join(dir, "pi-bolt-win32-x64"),
+				incoming = join(dir, "new");
+			build(current, "0.9.6");
+			build(incoming, "0.9.7");
+			writeFileSync(join(current, "unreadable.txt"), "", { mode: 0 });
+			const notes: string[] = [];
+			keepPrevious(current, incoming, (text) => notes.push(text));
+			expect(notes).toEqual([expect.stringContaining("was not kept")]);
+			expect(existsSync(`${current}.previous`)).toBe(false);
+		},
+	);
 	test("not when the same build is installed again, nor when there is none", () => {
 		const current = join(dir, "pi-bolt-win32-x64"),
 			incoming = join(dir, "new");
