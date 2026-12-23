@@ -704,7 +704,9 @@ function projectSessionPathWithBoundaries(
 	const messages: AgentMessage[] = [];
 	let afterCompaction: number | null = null;
 	let foundAfterCompaction = false;
-	let afterEdit: number | undefined;
+	let afterEdit = 0;
+	let hasContextEdits = false;
+	let editedOffsets: Map<string, number> | undefined;
 	for (let i = 0; i < len; i++) {
 		const sourceEntry = contextEntries[i]!;
 		if (sameAsPath) applySessionContextSetting(settings, sourceEntry);
@@ -716,23 +718,29 @@ function projectSessionPathWithBoundaries(
 		// buildContextEntries() may retain an older compaction entry because its
 		// raw ID lies inside the newest retained range. Only the newest compaction
 		// at index zero contributes a checkpoint and summary.
-		const entryMessages =
-			sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edits?.get(sourceEntry.id));
+		const edit = edits?.get(sourceEntry.id);
+		if (edit) (editedOffsets ??= new Map<string, number>()).set(sourceEntry.id, messages.length);
+		const entryMessages = sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edit);
 		projectedEntries[i] = { sourceEntry, messages: entryMessages };
 		if (entryMessages.length === 1) {
 			messages.push(entryMessages[0]!);
 		} else if (entryMessages.length > 1) {
 			for (let j = 0; j < entryMessages.length; j++) messages.push(entryMessages[j]!);
 		}
-		if (sourceEntry.type === "context_edit") afterEdit = messages.length;
+		if (sourceEntry.type === "context_edit") {
+			hasContextEdits = true;
+			// An edit that omits the end of the context, such as a failed attempt before its retry, changes nothing that
+			// the usage of an earlier response covers (#10287).
+			if (editedOffsets?.get(sourceEntry.targetId) !== messages.length) afterEdit = messages.length;
+		}
 	}
 	if (checkpoint && !foundAfterCompaction) afterCompaction = messages.length;
 	return {
 		projection: { entries: projectedEntries, messages, thinkingLevel: settings.thinkingLevel, model: settings.model },
 		usageBoundaries: {
 			afterCompaction,
-			afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit ?? 0),
-			hasContextEdits: afterEdit !== undefined,
+			afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit),
+			hasContextEdits,
 		},
 	};
 }

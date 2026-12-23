@@ -279,6 +279,39 @@ describe("session context edits", () => {
 		expect(estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch()).tokens).toBe(0);
 	});
 
+	it("keeps trusting the last response's usage when the failed attempt after it is omitted", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage({ role: "user", content: "long input ".repeat(4_000), timestamp: Date.now() });
+		const response = assistant("answer");
+		response.usage = { ...response.usage, input: 1_000, output: 50, totalTokens: 1_050 };
+		const answerId = session.appendMessage(response);
+		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		const estimates = () => {
+			const projection = session.buildSessionProjection();
+			return [
+				estimateProjectedContextTokens(projection, session.getBranch()).tokens,
+				estimateSessionContextUsage(projection.messages, session.getProjectionUsageBoundaries()).tokens,
+			];
+		};
+		expect(estimates()).toEqual([1_051, 1_051]);
+
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const failed = assistant("");
+			failed.content = [];
+			failed.usage = { ...failed.usage, input: 0, output: 0, totalTokens: 0 };
+			failed.stopReason = "error";
+			session.appendContextEdit(session.appendMessage(failed), null);
+			expect(estimates()).toEqual([1_051, 1_051]);
+		}
+		expect(session.hasProjectedContextEdits()).toBe(true);
+
+		// An edit of what the response's usage covers still counts.
+		session.appendContextEdit(answerId, { content: "changed" });
+		const [branchBased, boundaryBased] = estimates();
+		expect(branchBased).toBeGreaterThan(5_000);
+		expect(boundaryBased).toBe(branchBased);
+	});
+
 	it("uses assistant usage captured after the latest context edit", () => {
 		const session = SessionManager.inMemory();
 		const userId = session.appendMessage({ role: "user", content: "original", timestamp: Date.now() });

@@ -253,6 +253,18 @@ function estimateFromAssistantUsage(
 	};
 }
 
+/**
+ * Whether the context edit `editId` left no message from its target on: it omitted the end of the context, such as a
+ * failed attempt before its retry, so the usage of an earlier response still holds.
+ */
+function omitsContextEnd(projection: SessionProjection, editId: string, targetId: string): boolean {
+	let i = projection.entries.findIndex((entry) => entry.sourceEntry.id === editId);
+	for (; i >= 0 && projection.entries[i].messages.length === 0; i--) {
+		if (projection.entries[i].sourceEntry.id === targetId) return true;
+	}
+	return false;
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
@@ -275,7 +287,10 @@ export function estimateProjectedContextTokens(
 		let latestInvalidatingEntryIndex = -1;
 		for (let i = branchEntries.length - 1; i >= 0; i--) {
 			const entry = branchEntries[i];
-			if (entry.type === "context_edit" || entry.type === "compaction") {
+			if (
+				entry.type === "compaction" ||
+				(entry.type === "context_edit" && !omitsContextEnd(projection, entry.id, entry.targetId))
+			) {
 				latestInvalidatingEntryIndex = i;
 				break;
 			}
