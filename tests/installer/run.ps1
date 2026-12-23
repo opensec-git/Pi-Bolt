@@ -8,6 +8,7 @@
 #     again does not replace the one kept;
 #   - an update that cannot replace a file (another program has it open) leaves the build that was there whole, with nothing of the
 #     new one in it;
+#   - a copy of the build it replaces that fails part of the way is not kept as .previous;
 #   - PIBOLT_CHANNEL=beta is kept for the installation's updates (<install>\channel), and stable takes it away.
 # Each run installs into a folder of its own and leaves PATH as it is (PIBOLT_NO_PATH). Needs Python 3 and gh (or a
 # GitHub token for gh).
@@ -128,6 +129,11 @@ try {
 	if ($out -match 'could not put' -and (Test-Installed) -and $left.Count -eq 0 -and
 		(Select-String -LiteralPath (Join-Path $dir 'pi-bolt.txt') -Pattern 'an older build' -Quiet)) { Write-Pass 'a file that cannot be replaced: the build that was there stays whole' }
 	else { Write-Fail 'a file that cannot be replaced: the build that was there stays whole' "$out`n$($left.FullName -join "`n")" }
+	# (Open for nobody else, it cannot be copied either. pi-bolt.txt still says 'an older build'.)
+	$lock = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+	try { $out = Invoke-Installer good -Again } finally { $lock.Dispose() }
+	if ($out -match 'was not kept' -and -not (Test-Path -LiteralPath $previous)) { Write-Pass 'part of a copy is not kept as .previous' }
+	else { Write-Fail 'part of a copy is not kept as .previous' $out }
 	$out = Invoke-Installer good
 
 	$channel = Join-Path $inst 'channel'

@@ -567,6 +567,8 @@ function Install-PiBoltRelease($state) {
 					Remove-Item -Force -ErrorAction SilentlyContinue
 				Protect-PiBoltFolder $previous
 			} catch {
+				# (Part of a copy would pass for a build to go back to.)
+				Remove-Item -LiteralPath $previous -Recurse -Force -ErrorAction SilentlyContinue
 				Clear-PiBoltProgress
 				Write-Host "  ${dim}the build this replaces was not kept ($($_.Exception.Message)): pi-bolt update --rollback has none to go back to$reset"
 			}
