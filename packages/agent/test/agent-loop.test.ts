@@ -290,6 +290,24 @@ describe("agentLoop with AgentMessage", () => {
 		expect(await send()).toEqual(["read"]);
 	});
 
+	it("ends with an error message when the request cannot be started", async () => {
+		const failing = () => {
+			throw new Error("No API key");
+		};
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		const prompt = createUserMessage("go");
+		const context: AgentContext = { messages: [prompt], tools: [] };
+		for (const stream of [
+			agentLoop([prompt], { messages: [], tools: [] }, config, undefined, failing),
+			agentLoopContinue(context, config, undefined, failing),
+		]) {
+			const types: string[] = [];
+			for await (const event of stream) types.push(event.type);
+			expect(types.slice(-2)).toEqual(["turn_end", "agent_end"]);
+			expect((await stream.result()).at(-1)).toMatchObject({ stopReason: "error", errorMessage: "No API key" });
+		}
+	});
+
 	it("keeps the streaming reply out of the context its stream function reads", async () => {
 		const read: string[][] = [];
 		const stream = agentLoop(

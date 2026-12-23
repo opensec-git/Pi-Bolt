@@ -58,22 +58,7 @@ export function agentLoop(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
-	const stream = createAgentStream();
-
-	void runAgentLoop(
-		prompts,
-		context,
-		config,
-		(event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+	return streamRun(config, signal, (emit) => runAgentLoop(prompts, context, config, emit, signal, streamFn));
 }
 
 /**
@@ -98,21 +83,7 @@ export function agentLoopContinue(
 		throw new Error("Cannot continue from message role: assistant");
 	}
 
-	const stream = createAgentStream();
-
-	void runAgentLoopContinue(
-		context,
-		config,
-		(event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+	return streamRun(config, signal, (emit) => runAgentLoopContinue(context, config, emit, signal, streamFn));
 }
 
 export async function runAgentLoop(
@@ -164,6 +135,48 @@ export async function runAgentLoopContinue(
 
 	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
 	return newMessages;
+}
+
+/** The events of `run` as a stream. A run that fails ends it with an error message, as a run of `Agent` does. */
+function streamRun(
+	config: AgentLoopConfig,
+	signal: AbortSignal | undefined,
+	run: (emit: AgentEventSink) => Promise<AgentMessage[]>,
+): EventStream<AgentEvent, AgentMessage[]> {
+	const stream = createAgentStream();
+	const messages: AgentMessage[] = [];
+	run((event) => {
+		if (event.type === "message_end") messages.push(event.message);
+		stream.push(event);
+	}).then(
+		(result) => stream.end(result),
+		(error: unknown) => {
+			const { api, provider, id } = config.model;
+			const message: AssistantMessage = {
+				role: "assistant",
+				content: [{ type: "text", text: "" }],
+				api,
+				provider,
+				model: id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: signal?.aborted ? "aborted" : "error",
+				errorMessage: error instanceof Error ? error.message : String(error),
+				timestamp: Date.now(),
+			};
+			stream.push({ type: "message_start", message });
+			stream.push({ type: "message_end", message });
+			stream.push({ type: "turn_end", message, toolResults: [] });
+			stream.push({ type: "agent_end", messages: [...messages, message] });
+		},
+	);
+	return stream;
 }
 
 function createAgentStream(): EventStream<AgentEvent, AgentMessage[]> {
