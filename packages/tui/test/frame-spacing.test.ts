@@ -344,6 +344,23 @@ describe("frame spacing", () => {
 		tui.stop();
 	});
 
+	it("with the cap, keeps drawing a stream after someone typed or scrolled during it", async () => {
+		const { tui, terminal, component } = setup(2);
+		tui.capStreamedFrames();
+		tui.start();
+		await advance(20);
+		for (let i = 0; i < 20; i++) {
+			terminal.sendInput(`k${i}`);
+			await advance(100, () => tui.requestRender());
+		}
+		component.starts = [now];
+		await advance(1500, () => tui.requestRender());
+		component.starts.push(now);
+		// (Each frame moves the fake clock 2 ms.)
+		assert.ok(Math.max(...gaps(component.starts)) <= 36, gaps(component.starts).join());
+		tui.stop();
+	});
+
 	// Unfocused (fullscreen) streams draw at the unfocused rate; a key proves the terminal has focus again, so a focus-in
 	// report the terminal dropped does not keep frames there.
 	it("with the cap, leaves the unfocused rate on a key even without a focus-in report", async () => {

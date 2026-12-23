@@ -2289,9 +2289,14 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 		this.renderRequested = false;
 		this.lastRenderAt = renderClock();
-		this.streamedFrameDueAt = Math.max(
-			this.streamedFrameDueAt + STREAMED_FRAME_INTERVAL_MS,
-			this.lastRenderAt + TuiBase.MIN_RENDER_INTERVAL_MS,
+		// (No later than an interval from now: the frames of someone typing come sooner than they are due, and must not add up
+		// to a time without frames once the typing ends.)
+		this.streamedFrameDueAt = Math.min(
+			Math.max(
+				this.streamedFrameDueAt + STREAMED_FRAME_INTERVAL_MS,
+				this.lastRenderAt + TuiBase.MIN_RENDER_INTERVAL_MS,
+			),
+			this.lastRenderAt + STREAMED_FRAME_INTERVAL_MS,
 		);
 		this.renderFrame();
 		if (this.renderRequested) {
