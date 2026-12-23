@@ -134,7 +134,9 @@ export async function execCommand(
 		if (!(error instanceof Error)) throw error;
 		// Child-process errors (e.g. ENOENT) are failed executions, not host failures.
 		code = 1;
-		if (!stderr) stderr = error.message;
+		// (The message as Node words it, "spawn nope ENOENT": Bun's for a missing command has no code in it, #11085.)
+		const { syscall, code: errorCode } = error as NodeJS.ErrnoException;
+		if (!stderr) stderr = syscall && errorCode ? `${syscall} ${errorCode}` : error.message;
 	} finally {
 		clearTimeout(timeoutId);
 		clearTimeout(forceKillId);

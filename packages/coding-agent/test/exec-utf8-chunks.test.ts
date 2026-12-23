@@ -51,3 +51,20 @@ it.each(["stdout", "stderr"] as const)(
 		expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(3);
 	},
 );
+
+// earendil-works/pi#11085: Bun's error for a missing command has its code in `code` only.
+it("reports a spawn error in Node's words when the runtime words it otherwise", async () => {
+	const child = new ChildProcess();
+	vi.mocked(spawn).mockReturnValueOnce(child);
+	const resultPromise = execCommand("nope", [], process.cwd());
+	child.emit(
+		"error",
+		Object.assign(new Error('Executable not found in $PATH: "nope"'), {
+			code: "ENOENT",
+			errno: -2,
+			syscall: "spawn nope",
+			path: "nope",
+		}),
+	);
+	expect(await resultPromise).toMatchObject({ code: 1, stdout: "", stderr: "spawn nope ENOENT" });
+});
