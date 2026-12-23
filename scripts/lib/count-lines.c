@@ -840,6 +840,8 @@ typedef struct {
     uint8_t *flags;
     size_t batch_size;
     time_t now_sec;
+    size_t enough; // files with a needle after which no more files are taken; 0: all files
+    size_t found;
     _Alignas(64) size_t next_idx;
 } FilterContext;
 
@@ -2125,14 +2127,18 @@ static void filter_worker_task(void *arg, size_t worker_id) {
     size_t batch = ctx->batch_size > 0 ? ctx->batch_size : FILTER_BATCH_FILES;
     uint32_t noatime_eperms = 0;
     for (;;) {
+        if (ctx->enough > 0 && __atomic_load_n(&ctx->found, __ATOMIC_RELAXED) >= ctx->enough) break;
         size_t start = __atomic_fetch_add(&ctx->next_idx, batch, __ATOMIC_RELAXED);
         if (start >= ctx->num_files) break;
         size_t end = start + batch;
         if (end > ctx->num_files) end = ctx->num_files;
+        size_t found = 0;
         for (size_t i = start; i < end; i++) {
             const char *path = ctx->path_arena + ctx->path_offsets[i];
             ctx->flags[i] = check_one_file(ctx, path, &buf, &cap, &noatime_eperms);
+            found += ctx->flags[i];
         }
+        if (ctx->enough > 0 && found > 0) __atomic_fetch_add(&ctx->found, found, __ATOMIC_RELAXED);
     }
     if (!use_pool_buf) {
         free(buf);
@@ -2782,6 +2788,8 @@ typedef struct {
     bool ignore_case;
     size_t whole_file_bytes;
     uint8_t *flags;
+    size_t enough;
+    size_t scanned; // the files taken, all before the others: the length of the result
 } AsyncFilterWork;
 
 static void async_filter_free(napi_env env, AsyncFilterWork *w) {
@@ -2812,9 +2820,11 @@ static void async_filter_execute(napi_env env, void *data) {
         .flags = w->flags,
         .batch_size = dynamic_batch_size(w->paths.count, nthreads),
         .now_sec = time(NULL),
+        .enough = w->enough,
         .next_idx = 0,
     };
     pool_run(filter_worker_task, &ctx, nthreads);
+    w->scanned = ctx.next_idx < w->paths.count ? ctx.next_idx : w->paths.count;
 }
 
 static void async_filter_complete(napi_env env, napi_status status, void *data) {
@@ -2823,10 +2833,10 @@ static void async_filter_complete(napi_env env, napi_status status, void *data) 
     if (status == napi_ok) {
         napi_value ab = NULL;
         void *ab_data = NULL;
-        if (napi_create_arraybuffer(env, w->paths.count, &ab_data, &ab) == napi_ok &&
-            napi_create_typedarray(env, napi_uint8_array, w->paths.count, ab, 0, &result) == napi_ok) {
-            if (w->paths.count > 0 && ab_data && w->flags) {
-                memcpy(ab_data, w->flags, w->paths.count);
+        if (napi_create_arraybuffer(env, w->scanned, &ab_data, &ab) == napi_ok &&
+            napi_create_typedarray(env, napi_uint8_array, w->scanned, ab, 0, &result) == napi_ok) {
+            if (w->scanned > 0 && ab_data && w->flags) {
+                memcpy(ab_data, w->flags, w->scanned);
             }
         } else {
             napi_get_null(env, &result);
@@ -2839,10 +2849,10 @@ static void async_filter_complete(napi_env env, napi_status status, void *data) 
 }
 
 static napi_value filter_files_async(napi_env env, napi_callback_info info) {
-    size_t argc = 4;
-    napi_value argv[4];
+    size_t argc = 5;
+    napi_value argv[5];
     if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 4) {
-        napi_throw_type_error(env, NULL, "filterFilesAsync expects (paths, needles, ignoreCase, wholeFileBytes)");
+        napi_throw_type_error(env, NULL, "filterFilesAsync expects (paths, needles, ignoreCase, wholeFileBytes, enough?)");
         return NULL;
     }
     bool is_needles_arr = false;
@@ -2858,6 +2868,8 @@ static napi_value filter_files_async(napi_env env, napi_callback_info info) {
         return NULL;
     }
     size_t whole_file_bytes = clamp_whole_file_bytes(whole_file_d);
+    uint32_t enough = 0;
+    if (argc < 5 || napi_get_value_uint32(env, argv[4], &enough) != napi_ok) enough = 0;
 
     napi_deferred deferred = NULL;
     napi_value promise = NULL;
@@ -2882,6 +2894,7 @@ static napi_value filter_files_async(napi_env env, napi_callback_info info) {
     w->ignore_case = ignore_case;
     w->whole_file_bytes = whole_file_bytes;
     w->num_needles = num_needles;
+    w->enough = enough;
 
     if (!extract_paths(env, argv[0], false, &w->paths)) {
         async_filter_free(env, w);
@@ -3606,7 +3619,19 @@ typedef struct {
     time_t now_sec;
     _Alignas(64) size_t next_idx;
     _Alignas(64) size_t stop_file;
+    size_t last_match_file; // the highest index of a file whose matches `found` has
+    size_t found;
 } GrepContext;
+
+static inline void atomic_lower(size_t *at, size_t value) {
+    size_t cur = __atomic_load_n(at, __ATOMIC_RELAXED);
+    while (value < cur && !__atomic_compare_exchange_n(at, &cur, value, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+
+static inline void atomic_raise(size_t *at, size_t value) {
+    size_t cur = __atomic_load_n(at, __ATOMIC_RELAXED);
+    while (value > cur && !__atomic_compare_exchange_n(at, &cur, value, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
 
 static void grep_file_result_free(GrepFileResult *r) {
     free(r->recs);
@@ -3888,12 +3913,14 @@ static void grep_one_file(
         }
     }
 
-    if (!out->fallback && mc >= (size_t)limit) {
-        size_t target = file_idx + 1;
-        size_t cur = __atomic_load_n(&ctx->stop_file, __ATOMIC_RELAXED);
-        while (target < cur) {
-            if (__atomic_compare_exchange_n(&ctx->stop_file, &cur, target, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-                break;
+    if (!out->fallback) {
+        if (mc >= (size_t)limit) {
+            atomic_lower(&ctx->stop_file, file_idx + 1);
+        } else {
+            // The files up to the last one with matches have enough of them together: none after it is needed.
+            atomic_raise(&ctx->last_match_file, file_idx);
+            if (__atomic_add_fetch(&ctx->found, mc, __ATOMIC_ACQ_REL) >= (size_t)limit) {
+                atomic_lower(&ctx->stop_file, __atomic_load_n(&ctx->last_match_file, __ATOMIC_ACQUIRE) + 1);
             }
         }
     }

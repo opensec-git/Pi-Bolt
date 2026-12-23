@@ -3400,8 +3400,21 @@ interface PendingFilterQuery {
 	needles: Uint8Array[];
 	ignoreCase: boolean;
 	wholeFileBytes: number;
-	resolve: (candidates: string[] | null) => void;
+	/** After this many candidates the rest of the files may be left unread. */
+	enough: number;
+	resolve: (filtered: FilteredFiles | null) => void;
 }
+
+/** The files among the first `scanned` that may have a match. */
+interface FilteredFiles {
+	candidates: string[];
+	scanned: number;
+}
+
+/** The most files of one native pass while other searches run, whose passes read all their files. */
+const SHARED_CHUNK_FILES = 2048;
+/** The candidates after which a pass stops, at first; then as many as were searched without filling the limit. */
+const ENOUGH_CANDIDATES = 32;
 
 const DEFAULT_MAX_COALESCED_FILTER_QUERIES = 64;
 const pendingFilterQueries: PendingFilterQuery[] = [];
@@ -3530,13 +3543,13 @@ async function applyNativeGrepBatch(
 	return res.limitReached && numFb === 0;
 }
 
-function resolveSingleFilterFlags(files: readonly string[], flags: Uint8Array | null): string[] | null {
+function resolveSingleFilterFlags(files: readonly string[], flags: Uint8Array | null): FilteredFiles | null {
 	if (flags === null) return null;
 	const candidates: string[] = [];
 	for (let i = 0; i < flags.length; i++) {
 		if (flags[i] !== 0) candidates.push(files[i]!);
 	}
-	return candidates;
+	return { candidates, scanned: flags.length };
 }
 
 function drainFilterQueue(): void {
@@ -3572,7 +3585,7 @@ function drainFilterQueue(): void {
 
 	if (wave.length === 1 || !nativeFilterMultiAsync) {
 		const q = wave[0]!;
-		nativeFilterAsync(packPathsNul(q.files), q.needles, q.ignoreCase, q.wholeFileBytes)
+		nativeFilterAsync(packPathsNul(q.files), q.needles, q.ignoreCase, q.wholeFileBytes, q.enough)
 			.then(
 				(flags) => q.resolve(resolveSingleFilterFlags(q.files, flags)),
 				() => q.resolve(null),
@@ -3636,7 +3649,7 @@ function drainFilterQueue(): void {
 					candidates.push(files[i]!);
 				}
 			}
-			wave[q]!.resolve(candidates);
+			wave[q]!.resolve({ candidates, scanned: files.length });
 		}
 	};
 
@@ -3675,12 +3688,13 @@ function runNativeFilterCoalesced(
 	needles: Uint8Array[],
 	ignoreCase: boolean,
 	wholeFileBytes: number,
-): Promise<string[] | null> {
+	enough: number,
+): Promise<FilteredFiles | null> {
 	if (ignoreCase && hasNonAsciiNeedle(needles)) return Promise.resolve(null);
 	const nativeFilterAsync = nativeByteScans()?.filterFilesAsync;
 	if (!nativeFilterAsync) return Promise.resolve(null);
-	return new Promise<string[] | null>((resolve) => {
-		pendingFilterQueries.push({ files, needles, ignoreCase, wholeFileBytes, resolve });
+	return new Promise<FilteredFiles | null>((resolve) => {
+		pendingFilterQueries.push({ files, needles, ignoreCase, wholeFileBytes, enough, resolve });
 		if (!filterBatchInFlight && !filterDrainScheduled) {
 			filterDrainScheduled = true;
 			queueMicrotask(drainFilterQueue);
@@ -3830,24 +3844,35 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			if (canNativeFilter && files.length >= 16) {
 				let pos = 0;
 				let chunkSize = options.limit <= 200 ? 64 : 256;
+				let searchedCandidates = 0;
 				let fallbackToJs = false;
 				while (pos < files.length) {
 					if (options.signal?.aborted) throw new Error("Operation aborted");
+					// The chunks end after 256, 768, 1792 and 3840 files, then every 2048, while other searches run.
+					if (activeNativeGreps > 1)
+						chunkSize = pos < 256 ? Math.min(chunkSize, 256 - pos) : Math.min(SHARED_CHUNK_FILES, pos + 256);
 					const end = Math.min(files.length, pos + chunkSize);
 					const batch = pos === 0 && end === files.length ? files : files.slice(pos, end);
-					let candidates: string[] | null;
+					let filtered: FilteredFiles | null;
 					if (nativeFilterAsync !== undefined) {
-						candidates = await runNativeFilterCoalesced(batch, nativeNeedles, nativeIgnoreCase, wholeFileBytes);
+						filtered = await runNativeFilterCoalesced(
+							batch,
+							nativeNeedles,
+							nativeIgnoreCase,
+							wholeFileBytes,
+							Math.min(SHARED_CHUNK_FILES, Math.max(ENOUGH_CANDIDATES, searchedCandidates)),
+						);
 						if (options.signal?.aborted) throw new Error("Operation aborted");
 					} else {
 						const flags = nativeFilter!(packPathsNul(batch), nativeNeedles, nativeIgnoreCase, wholeFileBytes);
-						candidates = resolveSingleFilterFlags(batch, flags);
+						filtered = resolveSingleFilterFlags(batch, flags);
 					}
-					if (candidates === null) {
+					if (filtered === null) {
 						files = pos === 0 ? files : files.slice(pos);
 						fallbackToJs = true;
 						break;
 					}
+					const { candidates, scanned } = filtered;
 					if (candidates.length > 0) {
 						let handledCandidates = false;
 						if (canNativeGrep && candidates.length >= 4 && nativeGrepAsync !== undefined) {
@@ -3896,16 +3921,12 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 							}
 						}
 					}
-					pos = end;
-					// Only ramp aggressively to large chunks when no matches have been found yet (rare/full-repo
-					// search). When matches are already accumulating, double conservatively so limit-bounded greps
-					// do not overshoot and scan thousands of unneeded files.
-					if (matches.length === 0) {
-						if (chunkSize < 2048) chunkSize = 2048;
-						else if (chunkSize < 16384) chunkSize = 16384;
-					} else if (chunkSize < 2048) {
-						chunkSize *= 2;
-					}
+					pos += scanned;
+					searchedCandidates += candidates.length;
+					// Large chunks only while nothing turns up; a pass that stopped early goes on in chunks no larger than 2048.
+					if (scanned < batch.length) chunkSize = Math.min(chunkSize, SHARED_CHUNK_FILES);
+					else if (chunkSize < 2048) chunkSize = matches.length === 0 ? 2048 : chunkSize * 2;
+					else if (matches.length === 0 && candidates.length < 4 * ENOUGH_CANDIDATES) chunkSize = 16384;
 				}
 				if (!fallbackToJs) continue;
 			}
