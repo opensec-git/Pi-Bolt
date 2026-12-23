@@ -216,7 +216,11 @@ export class NestedToolCallRunner {
 		let outcome: AgentToolCallOutcome;
 		try {
 			outcome = await this.host.runToolCall(toolCall, callerId, options.signal, async (partialResult) => {
-				options.onUpdate?.(partialResult);
+				// A listener that fails, now or later, fails neither the call nor the program.
+				try {
+					const pending: unknown = options.onUpdate?.(partialResult);
+					if (pending instanceof Promise) pending.catch(() => {});
+				} catch {}
 				await this.host.emit({
 					type: "tool_execution_update",
 					toolCallId: toolCall.id,
