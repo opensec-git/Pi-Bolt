@@ -58,6 +58,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 
 		if (this.directConsumer) {
 			this.directConsumer(event);
+			if (this.done) this.releaseConsumers();
 			return;
 		}
 
@@ -73,6 +74,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		const waiter = this.waiting.dequeue();
 		if (waiter) {
 			waiter({ value: event, done: false });
+			if (this.done) this.releaseConsumers();
 		} else {
 			this.queue.enqueue(event);
 		}
@@ -83,12 +85,16 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		if (result !== undefined) {
 			this.resolveFinalResult(result);
 		}
+		this.releaseConsumers();
+	}
+
+	/** Lets go of whoever waits for another event: none comes after the last one. */
+	private releaseConsumers(): void {
 		if (this.wakeConsumer) {
 			const wake = this.wakeConsumer;
 			this.wakeConsumer = undefined;
 			wake();
 		}
-		// Notify all waiting consumers that we're done
 		while (this.waiting.length > 0) {
 			const waiter = this.waiting.dequeue()!;
 			waiter({ value: undefined as any, done: true });
