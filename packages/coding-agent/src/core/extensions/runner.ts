@@ -2084,7 +2084,7 @@ export class ExtensionRunner {
 			return { messages: [], systemPromptOptions: currentOptions };
 		}
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
-		const ctx = Object.create(this.getSharedContext()) as ExtensionContext;
+		const ctx = this.createContext();
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
 			return renderCurrentSystemPrompt();
