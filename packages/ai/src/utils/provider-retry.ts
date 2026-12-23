@@ -1,5 +1,6 @@
 import type { ProviderResponse } from "../types.ts";
 import { headersToRecord } from "./headers.ts";
+import { sendBodiesWhole } from "./request-body.ts";
 
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 
@@ -139,6 +140,7 @@ export async function retryProviderRequest<T>(
 			return await request();
 		} catch (error) {
 			if (options.signal?.aborted) throw createAbortError();
+			if (sendBodiesWhole(error)) continue;
 			if (isProviderError(error) && error.status !== undefined) {
 				const headers = error.headers ? headersToRecord(error.headers) : {};
 				await options.onErrorResponse?.({ status: error.status, headers });

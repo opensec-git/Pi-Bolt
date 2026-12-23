@@ -67,6 +67,20 @@ function isBun15OrNewer(): boolean {
 
 const HAS_BLOB_PARTS = typeof PIBOLT_BLOB_PARTS !== "undefined" && PIBOLT_BLOB_PARTS;
 const USE_UINT8_BODY = !HAS_BLOB_PARTS && isBun15OrNewer();
+let streamBodies = USE_UINT8_BODY;
+
+/**
+ * Whether `error` is a redirect (307, 308) that needs a streamed body a second time. From then on bodies are sent in one
+ * piece, which a redirect can repeat: the request can be sent again at once.
+ */
+export function sendBodiesWhole(error: unknown): boolean {
+	if (!streamBodies || !(error instanceof Error)) return false;
+	const { message } = error.cause instanceof Error ? error.cause : error;
+	if (!/ReadableStream.*cannot be replayed/.test(message)) return false;
+	streamBodies = false;
+	return true;
+}
+
 /** Above this payload size on Bun 1.5+, stream coalesced Uint8Array chunks with explicit Content-Length instead of copying. */
 const STREAM_BODY_MIN_BYTES = 256 * 1024;
 const STREAM_COALESCE_BYTES = 512 * 1024;
@@ -1119,7 +1133,7 @@ export function sendJsonBodyAsBytes(
 								if (USE_UINT8_BODY) {
 									let total = 0;
 									for (let i = 0; i < parts.length; i++) total += byteSize(parts[i]!);
-									if (total >= STREAM_BODY_MIN_BYTES && typeof ReadableStream === "function") {
+									if (streamBodies && total >= STREAM_BODY_MIN_BYTES && typeof ReadableStream === "function") {
 										return {
 											...probe,
 											bodyHeaders: mergeContentLengthHeader(probe.bodyHeaders, total),
