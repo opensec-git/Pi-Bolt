@@ -373,6 +373,18 @@ uninstall_with "$svc/inst/$NAME/pi"
 if grep -qx "service uninstall" "$svc/calls" 2>/dev/null && [ ! -e "$svc/inst/$NAME" ]; then
 	pass "uninstall: this installation's remote control service is uninstalled"; else
 	fail "uninstall: this installation's remote control service is uninstalled"; cat "$svc/calls" 2>/dev/null; fi
+# (The start command of each Linux build that has one goes with it, and so does the installation's folder.)
+for build in pi-bolt-linux-x64 pi-bolt-linux-arm64; do
+	start="$WORK/start-$build" && mkdir -p "$start/home" "$start/inst/$build" "$start/bin"
+	{
+		sed '/^main "\$@"$/d' install.sh
+		printf '%s\n' 'set -eu' setup_style 'TERMUX=""' "INSTALL='$start/inst'" "BIN_DIR='$start/bin'" "NAME='$build'" PLATFORM=linux \
+			write_linux_start_command "ln -s '$start/inst/$build.start' '$start/bin/pi-bolt'" uninstall
+	} >"$start/uninstall.sh"
+	env -u XDG_CONFIG_HOME HOME="$start/home" sh "$start/uninstall.sh" </dev/null >/dev/null 2>&1 || true
+	if [ ! -e "$start/inst" ] && [ ! -L "$start/bin/pi-bolt" ]; then pass "uninstall: nothing of $build is left"; else
+		fail "uninstall: nothing of $build is left"; ls -A "$start/inst" "$start/bin"; fi
+done
 uninstall_with "$WORK/elsewhere/pi"
 if [ ! -e "$svc/calls" ] && [ ! -e "$svc/inst/$NAME" ]; then pass "uninstall: another Pi-Bolt's remote control service is left alone"; else
 	fail "uninstall: another Pi-Bolt's remote control service is left alone"; cat "$svc/calls" 2>/dev/null; fi

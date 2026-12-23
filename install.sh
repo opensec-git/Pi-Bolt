@@ -1044,7 +1044,7 @@ uninstall() {
 	rm -rf "$INSTALL/cache" "$INSTALL/compile.json" "$INSTALL/compile.log" "$INSTALL/channel" "$INSTALL"/.compile-* \
 		"$INSTALL/auto-update.json" "$INSTALL/auto-update.log" "$INSTALL/auto-update.lock" "$INSTALL/auto-update.skip" \
 		"$INSTALL"/.download.*
-	rm -f "$INSTALL/pi-bolt-linux-x64.start"
+	rm -f "$INSTALL"/pi-bolt-linux-*.start
 	target=$(readlink "$BIN_DIR/pi-bolt" 2>/dev/null || true)
 	case "$target" in
 	"$INSTALL"/*) rm -f "$BIN_DIR/pi-bolt" ;;
