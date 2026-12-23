@@ -530,6 +530,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 							preflightSucceeded = true;
 							output(success(id, "prompt", { disposition }));
 						},
+						onDeferredError: (e) => {
+							if (!preflightSucceeded) output(error(id, "prompt", e.message));
+						},
 					})
 					.catch((e) => {
 						if (!preflightSucceeded) {

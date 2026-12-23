@@ -414,6 +414,11 @@ export interface PromptOptions {
 	source?: InputSource;
 	/** Internal hook used by RPC mode to observe how an accepted prompt was dispatched. Not called if the prompt is rejected. */
 	preflightResult?: (disposition: PromptDisposition) => void;
+	/**
+	 * Internal hook used by RPC mode. A prompt sent while `agent_settled` is handled starts afterwards, when prompt() has
+	 * returned already: this gets its rejection.
+	 */
+	onDeferredError?: (error: Error) => void;
 }
 
 /** Options for model/thinking mutations. */
@@ -1576,11 +1581,17 @@ export class AgentSession {
 
 		const deferred = this._deferredSettledActions.splice(0);
 		if (deferred.length > 0) {
-			try {
-				for (const action of deferred) await action();
-			} finally {
-				this._resolveIdleWaitIfIdle();
+			// One that is refused does not take the ones after it along.
+			const errors: unknown[] = [];
+			for (const action of deferred) {
+				try {
+					await action();
+				} catch (error) {
+					errors.push(error);
+				}
 			}
+			this._resolveIdleWaitIfIdle();
+			if (errors.length > 0) throw errors[0];
 			return;
 		}
 		this._resolveIdleWaitIfIdle();
@@ -2850,7 +2861,14 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		if (this._isEmittingAgentSettled) {
-			this._deferredSettledActions.push(async () => await this.prompt(text, options));
+			this._deferredSettledActions.push(async () => {
+				try {
+					await this.prompt(text, options);
+				} catch (error) {
+					if (!options?.onDeferredError) throw error;
+					options.onDeferredError(error instanceof Error ? error : new Error(String(error)));
+				}
+			});
 			return;
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;

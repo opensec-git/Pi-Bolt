@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, getUserTexts, type Harness } from "../harness.ts";
 
 function createWaitTool(released: Promise<void>): AgentTool {
@@ -154,5 +154,27 @@ describe("regression #6363: agent settled event and idle waiting", () => {
 
 		expect(commandResults).toEqual([true]);
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+	});
+
+	// Upstream #12196: RPC never answered a prompt that was refused after it had waited for agent_settled handlers.
+	it("reports a refused prompt from agent_settled to its sender and still runs the ones after it", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("start"), fauxAssistantMessage("second")]);
+		const errors: string[] = [];
+		const unsubscribe = harness.session.subscribe((event) => {
+			if (event.type !== "agent_settled") return;
+			unsubscribe();
+			vi.spyOn(harness.session.modelRuntime, "hasConfiguredAuth").mockImplementationOnce(() => {
+				throw new Error("not signed in");
+			});
+			void harness.session.prompt("refused", { onDeferredError: (error) => errors.push(error.message) });
+			void harness.session.prompt("accepted");
+		});
+
+		await harness.session.prompt("start");
+
+		expect(errors).toEqual(["not signed in"]);
+		expect(getUserTexts(harness)).toEqual(["start", "accepted"]);
 	});
 });
