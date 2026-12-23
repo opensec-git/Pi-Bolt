@@ -139,6 +139,7 @@ import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.t
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
+	type CompactionEntry,
 	type ContextEditEntry,
 	type SessionEntry,
 	SessionManager,
@@ -3718,6 +3719,21 @@ export class AgentSession {
 		this._branchSummaryAbortController?.abort();
 	}
 
+	/**
+	 * Whether a reply is older than a compaction. Both can be of the same millisecond: a request that fails without being
+	 * sent, as the input is still too large right after the compaction. Their order in the session decides then.
+	 */
+	private _isFromBeforeCompaction(message: AssistantMessage, compaction: CompactionEntry): boolean {
+		const compactedAt = new Date(compaction.timestamp).getTime();
+		if (message.timestamp !== compactedAt) return message.timestamp < compactedAt;
+		const entryId = this._findPersistedMessageEntryId(message);
+		if (entryId === undefined) return true;
+		const branch = this.sessionManager.getBranch();
+		return (
+			branch.findIndex((entry) => entry.id === entryId) < branch.findIndex((entry) => entry.id === compaction.id)
+		);
+	}
+
 	/** Check the persisted context only for a response that could actually require overflow recovery. */
 	private _compactionRecoveryReason(
 		message: AssistantMessage,
@@ -3800,9 +3816,7 @@ export class AgentSession {
 		// A compacted projection starts with its latest checkpoint, followed by any retained entries.
 		const firstEntry = projection.entries[0]?.sourceEntry;
 		const compactionEntry = firstEntry?.type === "compaction" ? firstEntry : null;
-		const assistantIsFromBeforeCompaction =
-			compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
-		if (assistantIsFromBeforeCompaction) {
+		if (compactionEntry !== null && this._isFromBeforeCompaction(assistantMessage, compactionEntry)) {
 			return false;
 		}
 
@@ -3866,7 +3880,7 @@ export class AgentSession {
 				if (
 					compactionEntry &&
 					usageMsg.role === "assistant" &&
-					(usageMsg as AssistantMessage).timestamp <= new Date(compactionEntry.timestamp).getTime()
+					this._isFromBeforeCompaction(usageMsg, compactionEntry)
 				) {
 					return false;
 				}

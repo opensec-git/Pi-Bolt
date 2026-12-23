@@ -247,6 +247,42 @@ describe("AgentSession auto-compaction queue resume", () => {
 		expect(runAutoCompactionSpy).not.toHaveBeenCalled();
 	});
 
+	// A request whose input leaves no room for output fails without being sent, in the millisecond of the compaction before it.
+	it("should recover from an overflow in the same millisecond as the compaction before it", async () => {
+		const model = session.model!;
+		const now = Date.now();
+		const reply = (timestamp: number, errorMessage?: string): AssistantMessage => ({
+			...fauxAssistantMessage("reply"),
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			stopReason: errorMessage === undefined ? "stop" : "error",
+			errorMessage,
+			timestamp,
+		});
+		vi.useFakeTimers({ now });
+		try {
+			const kept = reply(now, "prompt is too long: 1000001 tokens > 1000000 maximum");
+			const overflow = reply(now, "prompt is too long: 1000001 tokens > 1000000 maximum");
+			const firstKeptEntryId = sessionManager.appendMessage({ role: "user", content: "hi", timestamp: now });
+			sessionManager.appendMessage(kept);
+			sessionManager.appendCompaction("summary", firstKeptEntryId, 1000, undefined, false);
+			sessionManager.appendMessage(overflow);
+
+			const internals = session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+				_checkCompaction: (assistantMessage: AssistantMessage) => Promise<boolean>;
+			};
+			const runAutoCompaction = vi.spyOn(internals, "_runAutoCompaction").mockResolvedValue(true);
+			expect(await internals._checkCompaction(kept)).toBe(false);
+			expect(runAutoCompaction).not.toHaveBeenCalled();
+			expect(await internals._checkCompaction(overflow)).toBe(true);
+			expect(runAutoCompaction).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("should trigger threshold compaction for error messages using last successful usage", async () => {
 		const model = session.model!;
 
