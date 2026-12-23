@@ -45,4 +45,11 @@ describe("faults reported to upstream", () => {
 			}
 		}
 	});
+
+	it("inverse text that wraps ends at the line's end (earendil-works/pi#13150)", () => {
+		assert.deepStrictEqual(wrapTextWithAnsi("\x1b[31mhello \x1b[7mworld foo\x1b[27m bar\x1b[39m", 12), [
+			"\x1b[31mhello \x1b[7mworld\x1b[27m",
+			"\x1b[7;31mfoo\x1b[27m bar\x1b[39m",
+		]);
+	});
 });

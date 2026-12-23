@@ -1252,7 +1252,7 @@ class AnsiCodeTracker {
 
 	/**
 	 * Get reset codes for attributes that need to be turned off at line end.
-	 * Underline and strikethrough must be closed to prevent bleeding into padding.
+	 * Underline, inverse and strikethrough must be closed to prevent bleeding into padding.
 	 * Active OSC 8 hyperlinks must be closed and re-opened on the next line.
 	 * Returns empty string if no attributes need closing.
 	 */
@@ -1260,6 +1260,9 @@ class AnsiCodeTracker {
 		let result = "";
 		if (this.underline) {
 			result += "\x1b[24m"; // Underline off only
+		}
+		if (this.inverse) {
+			result += "\x1b[27m"; // Inverse off only, re-opened at line start via getActiveCodes()
 		}
 		if (this.strikethrough) {
 			result += "\x1b[29m"; // Strikethrough off only, re-opened at line start via getActiveCodes()
