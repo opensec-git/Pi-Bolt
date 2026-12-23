@@ -185,6 +185,32 @@ writeFileSync(file, "{platform}" === "darwin" ? launchAgentPlist(spec) : systemd
         self.assertFalse(self.install.exists())
         self.assertFalse(self.command.is_symlink())
 
+    def test_a_build_that_cannot_be_moved_into_place_leaves_the_one_before(self):
+        program = self.install / BUILD / "pi"
+        self.run_installer()
+        blocked = 'mv() { case "$1" in */.download.*/pi-bolt-*) return 1 ;; esac; command mv "$@"; }\n'
+        for label in ("first", "second"):
+            with self.subTest(release=label):
+                if label == "second":
+                    self.release(label)
+                output = self.run_installer(stubs=blocked, status=1)
+                self.assertIn("could not move the new build", output)
+                self.assertIn('echo "first"', program.read_text())
+                self.assertEqual(self.command.resolve(), program)
+                self.assertEqual([path.name for path in self.install.iterdir()], [BUILD])
+
+    def test_two_installations_at_once_leave_one_whole_build(self):
+        # The other installation puts its build there just before this one's last move.
+        other = f'mv() {{ case "$1" in */.download.*/pi-bolt-*) cp -R "$HOME/mirror-$OTHER/{BUILD}" "$2" ;; esac; command mv "$@"; }}\n'
+        self.release("second")
+        for label, status in (("second", 0), ("first", 1)):
+            with self.subTest(other=label):
+                output = self.run_installer(stubs=other, status=status, OTHER=label)
+                if status:
+                    self.assertIn("another installation of Pi-Bolt ran at the same time", output)
+                self.assertFalse((self.install / BUILD / BUILD).exists())
+                self.assertIn(f'echo "{label}"', (self.install / BUILD / "pi").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

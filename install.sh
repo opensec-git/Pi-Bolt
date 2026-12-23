@@ -1021,17 +1021,30 @@ install_release() {
 		rm -rf "$TMP"
 	else
 		rm -rf "$INSTALL/$NAME.old"
+		replaced=""
 		# The build this replaces is kept as $NAME.previous, for `pi-bolt update --rollback`; the same build installed again
 		# (the same pi-bolt.txt) is not, and the one kept before stays.
 		if [ -d "$INSTALL/$NAME" ]; then
 			if [ "$LAUNCHER" != 1 ] && ! cmp -s "$INSTALL/$NAME/pi-bolt.txt" "$TMP/$NAME/pi-bolt.txt"; then
 				rm -rf "$INSTALL/$NAME.previous"
-				mv "$INSTALL/$NAME" "$INSTALL/$NAME.previous"
+				replaced="$INSTALL/$NAME.previous"
 			else
-				mv "$INSTALL/$NAME" "$INSTALL/$NAME.old"
+				replaced="$INSTALL/$NAME.old"
 			fi
+			mv "$INSTALL/$NAME" "$replaced"
 		fi
-		mv "$TMP/$NAME" "$INSTALL/$NAME"
+		if ! mv "$TMP/$NAME" "$INSTALL/$NAME"; then
+			# (The build that was there goes back: the command keeps working.)
+			if [ -n "$replaced" ] && [ ! -e "$INSTALL/$NAME" ]; then mv "$replaced" "$INSTALL/$NAME"; fi
+			fail "could not move the new build to $(tilde "$INSTALL/$NAME")"
+		fi
+		# (Another installation put its build there since the move above: mv then moved this one into that folder.)
+		if [ -d "$INSTALL/$NAME/$NAME" ]; then
+			same=""
+			if cmp -s "$INSTALL/$NAME/pi-bolt.txt" "$INSTALL/$NAME/$NAME/pi-bolt.txt"; then same=1; fi
+			rm -rf "${INSTALL:?}/$NAME/$NAME"
+			[ -n "$same" ] || fail "another installation of Pi-Bolt ran at the same time, and its build is the one installed: run this again"
+		fi
 		rm -rf "$INSTALL/$NAME.old" "$TMP"
 	fi
 	trap - EXIT INT TERM HUP
