@@ -242,16 +242,17 @@ export class OutputAccumulator {
 			const tailBytes = maxBytes - headBytes;
 			const head = Buffer.allocUnsafe(headBytes);
 			const bytesRead = await readRangeAsync(handle, head, headBytes, 0);
-			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
+			// Cut at character boundaries: the head leaves out an incomplete trailing sequence,
 			// and the tail skips leading continuation bytes.
-			const headText = new TextDecoder().decode(head.subarray(0, bytesRead), { stream: true });
+			const headEnd = bytesRead - incompleteUtf8Bytes(head.subarray(0, bytesRead));
+			const headText = new TextDecoder().decode(head.subarray(0, headEnd), { stream: true });
 			if (capped) {
 				// The file stops at its size limit, so its end is not the output's: that is the tail kept in memory.
 				const tailText = truncateTail(this.getSnapshotText(), {
 					maxLines: Number.MAX_SAFE_INTEGER,
 					maxBytes: tailBytes,
 				}).content;
-				const omitted = Math.max(0, this.totalRawBytes - bytesRead - byteLength(tailText));
+				const omitted = Math.max(0, this.totalRawBytes - headEnd - byteLength(tailText));
 				return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 			}
 			const tail = Buffer.allocUnsafe(tailBytes);
@@ -259,7 +260,7 @@ export class OutputAccumulator {
 			let tailStart = 0;
 			while (tailStart < tailRead && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
 			const tailText = new TextDecoder().decode(tail.subarray(tailStart, tailRead));
-			const omitted = Math.max(0, size - bytesRead - (tailRead - tailStart));
+			const omitted = Math.max(0, size - headEnd - (tailRead - tailStart));
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
 			await handle.close().catch(() => {});
@@ -572,6 +573,17 @@ export class OutputAccumulator {
 		this.rawChunks = [];
 		return file;
 	}
+}
+
+/** How many bytes at the end of `buf` start a UTF-8 sequence that goes on behind it. */
+function incompleteUtf8Bytes(buf: Buffer): number {
+	for (let count = 1; count <= 3 && count <= buf.length; count++) {
+		const byte = buf[buf.length - count]!;
+		if ((byte & 0xc0) === 0x80) continue;
+		const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+		return length > count ? count : 0;
+	}
+	return 0;
 }
 
 async function readRangeAsync(handle: FileHandle, buf: Buffer, length: number, position: number): Promise<number> {

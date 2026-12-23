@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,26 @@ describe("OutputAccumulator.readFullOutput", () => {
 		// Of all the output, not of the file.
 		expect(Number(omitted)).toBe(11 + 30 * 100 + 16 - head.length - tail.length);
 	});
+
+	it.each(["\u{1f600}", "日", "é", "ab"])(
+		"counts every byte it leaves out when the cut is inside %s",
+		async (character) => {
+			mkdirSync(scratch, { recursive: true });
+			// A whole file, and one that reached its size limit.
+			for (const end of [40, 2000]) {
+				const text = `${"a".repeat(19)}${character}${"b".repeat(end)}`;
+				const output = new OutputAccumulator({ maxBytes: 10 });
+				output.append(Buffer.from(text));
+				output.finish();
+				output.closeTempFile();
+
+				const { content } = await output.readFullOutput(40);
+
+				const [head, omitted, tail] = content.split(/\n\n\[\.\.\. (\d+) bytes omitted \.\.\.\]\n\n/);
+				expect(Number(omitted)).toBe(Buffer.byteLength(text) - Buffer.byteLength(head) - Buffer.byteLength(tail));
+			}
+		},
+	);
 });
 
 describe("OutputAccumulator.snapshot", () => {
