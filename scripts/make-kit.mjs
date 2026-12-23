@@ -16,7 +16,7 @@
  * kit with no plugins is then the same as the release's.
  *
  * Usage: bun scripts/make-kit.mjs --bun BUN --pi DIR --agent DIR --record FILE --profile DIR --platform P --version V --out DIR
- *   --record FILE  JSON: { env, args, entries } of the build (build-pi.sh writes it)
+ *   --record FILE  JSON: { env, args, entries, trim } of the build (build-pi.sh writes it)
  */
 
 import { spawnSync } from "node:child_process";
@@ -328,6 +328,7 @@ const kit = {
 	entries: record.entries,
 	args: record.args.map(kitPath),
 	env: Object.fromEntries(Object.entries(record.env).map(([name, value]) => [name, kitPath(value)])),
+	...(record.trim ? { trim: record.trim } : {}),
 };
 writeFileSync(join(out, "kit.json"), `${JSON.stringify(kit, null, "\t")}\n`);
 process.stderr.write(

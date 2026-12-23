@@ -1,7 +1,7 @@
 """`pi-bolt compile` with a release's compile kit and runtime, into an installation made from the build under test:
 the extensions installed here are compiled in and used in place of their files, and find the skills and prompts beside their
 modules from import.meta.url as they do loaded from their files (#53); one changed since is loaded from its files with a warning; one removed since is not loaded; the build it replaced is kept, and `pi-bolt update --rollback` swaps the two
-(and back); `pi-bolt update --channel beta` is kept for the installation; and `--out` builds without installing. An import()
+(and back); what extensions may use of Bun and Node.js, and the package manager, stay in the executable (runtime-apis.js); `pi-bolt update --channel beta` is kept for the installation; and `--out` builds without installing. An import()
 of a package that is not installed is left to run time, where it fails inside the extension as loaded from its files (#160);
 and an extension finds files, modules and Pi's packages from where it is installed, as loaded from its files (loader parity). An
 extension that imports Pi's modules by the other names Pi's loader gives them (@mariozechner/pi-*, @sinclair/typebox, the pi-ai
@@ -288,6 +288,11 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         about = (build / "pi-bolt.txt").read_text()
         check("pi-bolt.txt says what is compiled in", "Extensions compiled in" in about and "file-ext" in about, about)
         out = subprocess.run([str(build / "pi"), "--version"], capture_output=True, text=True).stdout
+        # What the release's build keeps of Bun besides what Pi uses (its command line and package manager among it) is kept.
+        r = subprocess.run([str(build / "pi"), "-ne", "-e", str(ROOT / "tests" / "pi" / "runtime-apis.js"), "--offline",
+                            "--no-session", "-p", "hi"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=tmp)
+        check("what extensions may use, and the package manager, are still in the executable",
+              r.returncode == 0 and "runtime-apis: " in r.stderr, f"{r.stdout[-300:]} {r.stderr[-600:]}")
         check("--version is the same version", out == version, f"{out!r} vs {version!r}")
 
         r, loaded = session()

@@ -98,6 +98,13 @@ interface Kit {
 	entries: string[];
 	args: string[];
 	env: Record<string, string>;
+	/** What the build keeps in and leaves out of Bun besides what its code uses. In no kit before 1.7.0. */
+	trim?: KitTrim;
+}
+
+interface KitTrim {
+	allow: string[];
+	remove: string[];
 }
 
 /**
@@ -598,6 +605,44 @@ if (check) {
 
 setupCli();
 main(args, { compiledExtensions: compiledExtensionsOf(sources, manifest) });
+`;
+
+/**
+ * Runs `bun build --compile` through Bun.build(), whose arguments it takes after compile.trim: the command has no option for
+ * that, and leaves out of an ahead-of-time compiled executable what its own code does not use. That is Bun's command line too,
+ * with the package manager and the scripts that BUN_BE_BUN=1 runs, which the release has. Errors are printed as the command
+ * prints them (BUNDLER_ERROR).
+ */
+const TRIMMED_BUILD = `const [trim, ...args] = process.argv.slice(2);
+const options = { entrypoints: [], define: {}, throw: false, compile: { trim: JSON.parse(trim) } };
+const { compile } = options;
+for (let i = 0; i < args.length; i++) {
+	const [, name, value] = /^(--[^=]+)(?:=(.*))?$/s.exec(args[i]) ?? [];
+	if (name === undefined) options.entrypoints.push(args[i]);
+	else if (name === "--define") {
+		const define = args[++i];
+		const at = define.indexOf("=");
+		options.define[define.slice(0, at)] = define.slice(at + 1);
+	} else if (name === "--outfile") compile.outfile = args[++i];
+	else if (name === "--target") compile.target = value;
+	else if (name === "--format") options.format = value;
+	else if (name === "--splitting") options.splitting = true;
+	else if (name === "--compile-exec-argv") compile.execArgv = value.split(" ");
+	else if (name === "--no-compile-autoload-bunfig") compile.autoloadBunfig = false;
+	else if (name === "--no-compile-autoload-dotenv") compile.autoloadDotenv = false;
+	else if (name === "--compile-autoload-package-json") compile.autoloadPackageJson = true;
+	else if (name === "--aot") compile.aot = true;
+	else if (name === "--aot-allow-code-from-disk") compile.aotAllowCodeFromDisk = true;
+	else if (name === "--no-compile-function-source") compile.functionSource = false;
+	else if (name === "--aot-order") (compile.aotOrder ??= []).push(value);
+	else throw new Error("the build has an option that pi-bolt compile does not know: " + args[i]);
+}
+const { success, logs } = await Bun.build(options);
+for (const { level, message, position } of logs) {
+	const at = position ? "\\n    at " + position.file + ":" + position.line + ":" + position.column : "";
+	console.error((level === "warning" ? "warn" : level) + ": " + message + at);
+}
+process.exit(success ? 0 : 1);
 `;
 
 /**
@@ -1650,7 +1695,7 @@ async function buildExecutable(
 	if (!kitArgs.some((arg) => arg.startsWith("PI_PLATFORM="))) {
 		extraDefines.push("--define", `PI_PLATFORM="${process.platform}"`);
 	}
-	const args = [
+	const buildArgs = [
 		...kitArgs,
 		...extraDefines,
 		"--define",
@@ -1661,6 +1706,13 @@ async function buildExecutable(
 		"--outfile",
 		executable,
 	];
+	let args = buildArgs;
+	// (The build with the JIT is not trimmed: it has all of Bun.)
+	if (isBun15Aot && !build.jit && kit.trim) {
+		const script = join(staging, "build.mjs");
+		writeFileSync(script, TRIMMED_BUILD);
+		args = [script, JSON.stringify(kit.trim), ...buildArgs.filter((arg) => arg !== "build" && arg !== "--compile")];
+	}
 	const compilingLine = `compiling ahead of time to machine code (about ${build.jit ? 40 : 20} s)\n`;
 	process.stderr.write(chalk.dim(`bundling Pi ${kit.pi} with ${plan.plugins.length} extension(s)\n`));
 	// (The compiler's first "AOT: " line: the bundle is made, and its code is being compiled. Bun 1.5+ does not emit "AOT: " lines.)
