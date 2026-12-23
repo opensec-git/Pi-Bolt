@@ -538,7 +538,7 @@ function formatWriteResult(
 export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const renderArgs = args as { path?: string; file_path?: string; content?: string } | undefined;
-		const rawPath = str(renderArgs?.file_path ?? renderArgs?.path);
+		const rawPath = str(renderArgs?.path ?? renderArgs?.file_path);
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
