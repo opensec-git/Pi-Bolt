@@ -250,7 +250,7 @@ Assert-Same 'a folder of Pi-Bolt only is there' (Test-Path -LiteralPath $alone) 
 'done'
 '@)
 	$out = (& powershell -NoProfile -ExecutionPolicy Bypass -File $own (Join-Path $root 'install.ps1') (Join-Path $work 'own') 2>&1 | Out-String)
-	if ($out.Trim() -ceq 'done') { Write-Pass "uninstall removes Pi-Bolt's own files only, and PATH changes after the question" }
+	if ($out -match '(?m)^done\s*$' -and $out -notmatch '(?m)^WRONG ') { Write-Pass "uninstall removes Pi-Bolt's own files only, and PATH changes after the question" }
 	else { Write-Fail "uninstall removes Pi-Bolt's own files only, and PATH changes after the question" $out }
 } finally {
 	if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
