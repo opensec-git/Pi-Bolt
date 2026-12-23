@@ -7,6 +7,7 @@
 // space limit (run.sh: ulimit -v) the engine runs out of it: "Out of address space for a realm's ahead-of-time code".
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { read } from "bun:ffi";
 
 const mode = process.argv[2];
 const module = new URL(import.meta.url.endsWith(".mjs") ? "./crash-report-mod.mjs" : "./crash-report-mod.js", import.meta.url).href;
@@ -34,7 +35,6 @@ if (mode === "warm") {
   console.log(fs.readFileSync("/proc/self/status", "utf8").match(/VmSize:\s+(\d+)/)[1]);
 } else if (mode === "fault") {
   // (A read of address 8: a crash of the program itself. A signal that is sent is not reported.)
-  const { read } = await import("bun:ffi");
   read.u8(8, 0);
   console.log("no crash");
 } else if (mode === "crash" || mode === "crash-unlistened") {
