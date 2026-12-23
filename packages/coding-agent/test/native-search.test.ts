@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createFindTool } from "../src/core/tools/find.ts";
 import { createGrepTool } from "../src/core/tools/grep.ts";
 import {
@@ -242,6 +243,24 @@ describe("grep", () => {
 
 	// A file larger than `wholeFileBytes` is read a piece at a time: the same matches, line numbers and lines as when it is
 	// read whole, with lines cut by the pieces anywhere (the 7-byte pieces cut most lines, and the long line many times).
+	test("a named file is not read on after enough matches", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pibolt-named-"));
+		try {
+			const file = join(dir, "a.log");
+			writeFileSync(file, `needle\nneedle\n${"some other line\n".repeat(5000)}needle\n`);
+			const handle = await open(file);
+			const read = vi.spyOn(Object.getPrototypeOf(handle), "read");
+			await handle.close();
+			const query = { root: file, isDirectory: false, pattern: "needle", limit: 2, keepChars: 60 };
+			const { matches } = await nativeGrep({ ...query, wholeFileBytes: 0, pieceBytes: 1000 });
+			expect(matches.map((m) => m.lineNumber)).toEqual([1, 2]);
+			expect(read.mock.calls.length).toBeLessThan(5);
+			read.mockRestore();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("a file read a piece at a time has the matches of the file read whole", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "pibolt-pieces-"));
 		try {

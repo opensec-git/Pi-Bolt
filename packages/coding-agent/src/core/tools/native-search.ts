@@ -3386,7 +3386,8 @@ async function searchInPieces(
 					countedAt += upTo;
 				}
 			}
-			if (end) return found;
+			// (Where a NUL byte does not make a file binary, the rest of it changes nothing once there are enough matches.)
+			if (end || (binary !== "skip" && found.length >= budget)) return found;
 			bufferAt += upTo;
 			[buffer, spare] = [spare ?? buffer, buffer];
 		}
