@@ -7,7 +7,7 @@
 
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { matchesKey } from "../src/keys.ts";
+import { matchesKey, parseKey } from "../src/keys.ts";
 import { StdinBuffer } from "../src/stdin-buffer.ts";
 
 describe("StdinBuffer", () => {
@@ -76,6 +76,29 @@ describe("StdinBuffer", () => {
 			const metaA = "\x1ba";
 			processInput(metaA);
 			assert.deepStrictEqual(emittedSequences, [metaA]);
+		});
+
+		it("reads the function keys of the Linux console and the Shift keys of rxvt in one piece", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const keys = ["[[A", "[[B", "[[C", "[[D", "[[E", "[[5~", "[[6~", "[2$", "[3$", "[5$", "[6$", "[7$", "[8$"];
+			for (const key of keys.map((rest) => `\x1b${rest}`)) {
+				assert.notStrictEqual(parseKey(key), undefined, JSON.stringify(key));
+				for (let split = 1; split <= key.length; split++) {
+					emittedSequences = [];
+					processInput(key.slice(0, split));
+					processInput(`${key.slice(split)}X`);
+					assert.deepStrictEqual(emittedSequences, [key, "X"], `${JSON.stringify(key)} at ${split}`);
+				}
+			}
+			// What only starts like one of them is read as before.
+			for (const rest of ["x", "5x"]) {
+				emittedSequences = [];
+				processInput(`\x1b[[${rest}`);
+				assert.deepStrictEqual(emittedSequences, ["\x1b[[", ...rest]);
+			}
+			emittedSequences = [];
+			processInput("\x1b[2;1$y");
+			assert.deepStrictEqual(emittedSequences, ["\x1b[2;1$y"]);
 		});
 
 		it("should pass through SS3 sequences", () => {

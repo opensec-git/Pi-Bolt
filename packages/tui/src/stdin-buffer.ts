@@ -96,6 +96,17 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 					continue;
 				}
 				end = SGR_MOUSE.lastIndex;
+			} else if (buffer[end] === "[") {
+				// Function keys of the Linux console (`[[A`) and Page Up/Down of old terminals (`[[5~`).
+				const next = buffer[end + 1];
+				if (next === undefined) break;
+				if (next >= "A" && next <= "E") end += 2;
+				else if (next === "5" || next === "6") {
+					if (end + 2 === buffer.length) break;
+					end += buffer[end + 2] === "~" ? 3 : 1;
+				} else end++;
+			} else if (buffer[end + 1] === "$" && "235678".includes(buffer[end]!)) {
+				end += 2; // Shift with an editing key in rxvt.
 			} else {
 				while (end < buffer.length) {
 					const code = buffer.charCodeAt(end);
