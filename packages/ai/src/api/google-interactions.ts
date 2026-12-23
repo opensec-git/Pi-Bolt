@@ -184,6 +184,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			const reason = mapStatus(converter.status);
 			if (reason === "error") throw new Error(`Interaction ended with status ${converter.status}`);
 			output.stopReason = reason;
+			if (reason !== "length") converter.finishOpenToolCalls();
 
 			eventStream.push({ type: "done", reason, message: output });
 			eventStream.end();
@@ -423,6 +424,11 @@ class StepConverter {
 			if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
+	}
+
+	/** Reads the whole input of the tool calls the stream did not stop: input that was cut off is then reported, not run. */
+	finishOpenToolCalls(): void {
+		for (const index of [...this.toolArguments.keys()]) this.stop(index);
 	}
 
 	private setUsage(usage: Interactions.Usage): void {
