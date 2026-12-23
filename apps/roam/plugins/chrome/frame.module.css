@@ -1,0 +1,220 @@
+/* The page's frame (frame.tsx): Elanor's layout at the viewport's height, the bar at the top and the main area taking
+ * the rest below it. The document never scrolls; the main area does, so its scrollbar starts below the bar and never
+ * runs under an app's window controls (a document's scrollbar runs the window's whole height, and no CSS moves it), the
+ * same in a browser and in both apps, on a desktop and on a phone. The main area is a stacking context of its own:
+ * whatever a view layers (a fixed toolbar, any z-index) stays inside it, under the bar and the corner button, which
+ * come around it. It is the containing block of what a view positions absolutely, which scrolls with the view, and the
+ * scroller a view's sticky element sticks in, at its padding's edge. Under the bar the main area is inset by Elanor's
+ * x-large padding (even on a phone with a tighter bar) and from it (block padding, in a
+ * short window no more than a quarter of the height below the bar each; none at the foot of a view that keeps its own
+ * room there, `data-main-foot`). A whole-page view's main area is the window's and no scroller, not even for a script
+ * or a focus (a scrollbar there would run under the window controls and the corner button): the view scrolls its own
+ * parts. Elanor's tokens only, but the 44 px touch target (no Elanor size; below).
+ *
+ * In an app (the macOS and Windows apps, through the host bridge) the bar, the desktop's or the phone's, is the app's
+ * titlebar area, which the bridge sets as `--titlebar-area-{x,y,width,height}` on the root (ERNDL-1209): the bar
+ * starts at the area's top (below an opaque full-screen bar), is the area's height but at least a touch target's
+ * (44px; the phone bar's 48 px buttons, Elanor's x-large size, keep it at 48), also where the area has none (full
+ * screen with the bar away, or below an opaque bar), and keeps its content inside the area: after the macOS window
+ * buttons, before the Windows caption buttons. Both apps leave a gap between their controls and the area, so the bar
+ * adds no padding inside it, only its own at the window's edges (`max()`). The window drags from the bar's empty parts
+ * (`--app-region: drag`, the host bridge's stand-in for CSS `app-region`). A whole-page view's area starts at the
+ * area's top too. In a browser the properties are absent: the bar is full width and, unless it shares the row,
+ * the top navigation's own height on a desktop or a single line around a phone's controls.
+ *
+ * The bar is the window's one title bar, over every app too. An app's main area has no padding: an app draws the whole
+ * main area its own way and insets what it draws itself (the coding app's sidebar and screens, the home app's
+ * launcher); a view and an app whose view failed are inset (`data-inset`). The bar is on the page's canvas with
+ * a hairline at its foot, as Elanor's top navigation: the lines below the bar (the rail's edge, the dividers between
+ * panes) start from it.
+ *
+ * An app sharing the window's top row (`data-bar="row"` on desktop web or in the Radius shell) gets the row:
+ * the bar draws no row of its own, no canvas and no hairline, and does not drag the window; it lies over the app's
+ * top across the titlebar area's span (the window's in a browser), its slots alone at the row's right end taking
+ * presses (title-bar.module.css), and the main area starts at the row's top. In a browser the row is as tall as a
+ * large control; in the shell it follows the titlebar area (below). The frame publishes its height,
+ * `--title-row-block-size`, in this form only (absent otherwise, so each reader's fallback gives the look below a
+ * bar). The app draws the row's background and its own drag zones; where its controls may go, the row's free space,
+ * is the chrome's `TitleRow` (title-row.ts): the bar's box less the regions taken in it (the chrome's slots among them). */
+
+/* The window's height: the root's (`#root`, 100 %) where `dvh` is unknown (Chrome before 108; Pi Roam runs from
+ * 102); as a length for the main area's padding (below), `vh` there. */
+.frame {
+	--frame-block-size: 100vh;
+	block-size: 100%;
+}
+
+@supports (block-size: 100dvh) {
+	.frame {
+		--frame-block-size: 100dvh;
+		block-size: 100dvh;
+	}
+}
+
+/* Only a browser lacks the host's height: a large control (40 px) leaves 4 px above the tabs. An explicit zero
+ * from a shell still gets the usual bar: only then is `1px - height` positive and the clamp reaches its limit. */
+.frame[data-bar="row"] {
+	--row-height: var(--titlebar-area-height, var(--semantic-dimension-size-large));
+	--title-row-block-size: max(
+		var(--row-height),
+		clamp(0px, (1px - var(--row-height)) * 1000, max(var(--semantic-dimension-size-top-navigation), 44px))
+	);
+}
+
+/* The base's least width (reset.css) would let a window narrower than it (a desktop app at a large text size) scroll
+ * the document, its scrollbar under the window controls: the frame puts this class on the root element (frame.tsx;
+ * `html:has()` is unknown before Chrome 105; kept when the frame goes, so an apply of the chrome takes the old main
+ * area's position at the window's width), and the document is the window's width. */
+.document {
+	min-width: 0;
+}
+
+.frame > header {
+	--bar-padding: var(--semantic-dimension-space-padding-x-large);
+	--app-region: drag;
+	/* Its controls past its end (a narrow window at a large text size) are cut, not left to widen the document, which
+	 * would scroll under the window controls. */
+	overflow-x: clip;
+	/* Above the main area's stacking context: a view's fixed element (a toolbar at the window's top) never covers it. */
+	z-index: 1;
+	block-size: var(--titlebar-area-height, var(--semantic-dimension-size-top-navigation));
+	min-block-size: 44px;
+	margin-block-start: var(--titlebar-area-y, 0px);
+	/* Physical sides: the area is the window's, whatever the page's writing direction. */
+	padding-right: max(var(--bar-padding), calc(100% - var(--titlebar-area-x, 0px) - var(--titlebar-area-width, 100%)));
+	padding-left: max(var(--bar-padding), var(--titlebar-area-x, 0px));
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-canvas);
+}
+
+.frame > header[data-top-bar="phone"] {
+	min-block-size: var(--semantic-dimension-size-x-large);
+}
+
+/* One line, with a tighter inset around the controls but not around the page below. */
+.frame > header[data-standalone-phone-bar] {
+	--bar-padding: var(--semantic-dimension-space-padding-x-small);
+	block-size: var(--titlebar-area-height, max(52px, var(--semantic-dimension-size-x-large) + var(--bar-padding)));
+}
+
+/* The host's controls stay in a measured row even when Pi's text size grows. */
+.frame > header[data-shared-phone-bar] {
+	--phone-button: 32px;
+	--phone-room: calc(var(--titlebar-area-width) - var(--phone-button));
+	min-block-size: var(--titlebar-area-height);
+	padding-right: calc(100% - var(--titlebar-area-x) - var(--phone-room));
+	padding-left: var(--titlebar-area-x);
+}
+
+.frame > header[data-second-row] {
+	block-size: auto;
+	--halo: var(--semantic-dimension-border-width-focus-halo);
+	padding: calc(var(--titlebar-area-height) + var(--halo)) max(8px, var(--safe-area-inset-right)) var(--halo)
+		max(8px, var(--safe-area-inset-left));
+}
+
+/* The bar over the row an app shares: out of the flow at the row's place, across the titlebar area's span (the
+ * window's in a browser, `100%` of the window), the row's height, nothing of its own drawn; presses pass through it to
+ * the app's top but on its slots. Its end keeps the bar's padding from the window's edge, none from a host's controls
+ * beside the area (the hosts leave their own gap). No drag of its own (`initial`: no value to inherit): the app marks
+ * where the window drags. */
+.frame > header[data-top-bar="row"] {
+	--app-region: initial;
+	position: absolute;
+	inset-block-start: var(--titlebar-area-y, 0px);
+	left: var(--titlebar-area-x, 0px);
+	width: var(--titlebar-area-width, 100%);
+	block-size: var(--title-row-block-size);
+	min-block-size: 0;
+	margin-block-start: 0;
+	padding-left: 0;
+	padding-right: clamp(
+		0px,
+		var(--semantic-dimension-space-padding-x-large) -
+		(100% - var(--titlebar-area-x, 0px) - var(--titlebar-area-width, 100%)),
+		var(--semantic-dimension-space-padding-x-large)
+	);
+	border-block-end: none;
+	background: none;
+	pointer-events: none;
+}
+
+.frame > header[data-top-bar="row"] > [data-title-bar-slot] {
+	pointer-events: auto;
+}
+
+.main {
+	position: relative;
+	isolation: isolate;
+	display: flex;
+	flex-direction: column;
+	min-inline-size: 0;
+	min-block-size: 0;
+	overflow: auto;
+}
+
+/* No scroll anchoring while a position is put back (entry-scroll.ts, scrollers.ts): the restore places the main area,
+ * or a scroller inside it, itself. */
+.main[data-restoring],
+.main [data-restoring] {
+	overflow-anchor: none;
+}
+
+/* Focused only where nothing else was, for the keyboard's scrolling (entry-scroll.ts): the main area is no control. */
+.main:focus {
+	outline: none;
+}
+
+.frame[data-area="page"] > .main {
+	margin-block-start: var(--titlebar-area-y, 0px);
+	overflow: clip;
+}
+
+/* Under the row an app shares: the main area from the area's top, as a whole-page view's, the app's top in the row. */
+.frame[data-bar="row"] > .main {
+	margin-block-start: var(--titlebar-area-y, 0px);
+}
+
+/* Each block padding no more than a quarter of the height left below the bar: a padding never shrinks, and in a short
+ * window (a large text size) it would make the main area taller than that space and scroll the document, or leave the
+ * view no room; the view keeps at least half. The bar counted at its tallest least height (the phone's touch target,
+ * x-large), so the padding never comes out too large. */
+.frame[data-area="main"][data-inset] > .main {
+	padding-block: max(
+		0px,
+		min(
+			var(--semantic-dimension-space-padding-x-large),
+			(
+				var(--frame-block-size) -
+				var(--titlebar-area-y, 0px) -
+				max(
+					var(--semantic-dimension-size-x-large),
+					var(--titlebar-area-height, var(--semantic-dimension-size-top-navigation))
+				)
+			) /
+			4
+		)
+	);
+	padding-inline: var(--semantic-dimension-space-padding-x-large);
+}
+
+/*
+ * A view whose foot keeps its own room to the window's bottom edge (a conversation's composer, Max's Transcript spec:
+ * the transcript's dock) marks it `data-main-foot`: while the main area holds one, it leaves out its own bottom
+ * padding, so the two never add up.
+ */
+.frame[data-area="main"][data-inset] > .main:has([data-main-foot]) {
+	padding-block-end: 0;
+}
+
+/* Printed, the frame flows over the printed pages as the document did: the whole view, not the window's worth of it. */
+@media print {
+	.frame {
+		block-size: auto;
+	}
+
+	/* Not a scroller either: not every engine splits a scroller's content over printed pages. */
+	.frame[data-area] > .main {
+		overflow: visible;
+	}
+}

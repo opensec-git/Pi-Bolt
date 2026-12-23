@@ -32,6 +32,7 @@ import { withFileMutationQueue } from "../src/tools/file-mutation-queue.ts";
 import { detectSupportedImageMimeType } from "../src/tools/image.ts";
 import {
 	createBashTool,
+	createCodingTools,
 	createEditTool,
 	createPowerShellTool,
 	createReadTool,
@@ -279,6 +280,35 @@ describe("durable tools", () => {
 			expect(result.details).not.toHaveProperty("truncation.content");
 		});
 
+		it("truncates by the line and byte limits it was made with, and says them in its description", async () => {
+			const env = createEnv();
+			const lines = Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join("\n");
+			getOrThrow(await env.writeFile("lines.txt", lines, BACKGROUND_CONTEXT));
+			const byLines = createReadTool({ maxLines: 10 });
+			expect(byLines.description).toContain("truncated to 10 lines or 50KB");
+			expect(byLines.outputLimits).toEqual({ maxLines: 10, maxBytes: 50 * 1024 });
+			const result = await run(byLines, { path: "lines.txt" }, env);
+			expect(textOutput(result).split("\n")).toHaveLength(10);
+			expect(diagnosticText(result)).toBe("Showing lines 1-10 of 100. Use offset=11 to continue.");
+			const byBytes = createReadTool({ maxBytes: 64 });
+			expect(byBytes.description).toContain("truncated to 2000 lines or 64B");
+			const cut = await run(byBytes, { path: "lines.txt" }, env);
+			expect(Buffer.byteLength(textOutput(cut))).toBeLessThanOrEqual(64);
+			expect(diagnosticText(cut)).toMatch(/^Showing lines 1-\d+ of 100 \(64B limit\)/);
+			// More than the defaults: a read past 2000 lines returns them all.
+			getOrThrow(
+				await env.writeFile(
+					"large.txt",
+					Array.from({ length: 2500 }, (_, index) => `Line ${index + 1}`).join("\n"),
+					BACKGROUND_CONTEXT,
+				),
+			);
+			const whole = await run(createReadTool({ maxLines: 5000 }), { path: "large.txt" }, env);
+			expect(textOutput(whole)).toContain("Line 2500");
+			expect(result.diagnostics?.[0]?.code).toBe("truncated");
+			expect(whole.diagnostics).toEqual([]);
+		});
+
 		it("rejects offsets beyond the file", async () => {
 			const env = createEnv();
 			getOrThrow(await env.writeFile("short.txt", "one\ntwo\nthree", BACKGROUND_CONTEXT));
@@ -316,11 +346,17 @@ describe("durable tools", () => {
 			const result = await run(createReadTool(), { path: "image.txt" }, env);
 			expect(result.output).toEqual([{ type: "image", data, mimeType: "image/png" }]);
 			expect(result.isError).toBeUndefined();
-			expect(diagnosticText(result)).toBe("Read image file [image/png].");
+			expect(diagnosticText(result)).toBe("Read image file image.txt [image/png].");
 		});
 	});
 
 	describe("write", () => {
+		it("names the file it writes as a call's subject, for callers that list their calls", () => {
+			expect(createWriteTool().subject!({ path: "src/a.ts", content: "x".repeat(10_000) })).toEqual({
+				path: "src/a.ts",
+			});
+		});
+
 		it("writes files and creates parent directories", async () => {
 			const env = createEnv();
 			const result = await run(createWriteTool(), { path: "nested/dir/file.txt", content: "hello" }, env);
@@ -351,6 +387,11 @@ describe("durable tools", () => {
 	});
 
 	describe("edit", () => {
+		it("names the file it edits as a call's subject, for callers that list their calls", () => {
+			const edits = [{ oldText: "a".repeat(5000), newText: "b" }];
+			expect(createEditTool().subject!({ path: "src/a.ts", edits })).toEqual({ path: "src/a.ts" });
+		});
+
 		it("applies disjoint edits and returns both diff formats", async () => {
 			const env = createEnv();
 			const original = "alpha\nbeta\ngamma\ndelta\n";
@@ -550,9 +591,10 @@ describe("durable tools", () => {
 	});
 
 	describe("powershell", () => {
-		/** An environment where only the listed programs exist; it records each command and prints `output`. */
+		/** An environment where only the listed programs exist; it records each command and its env, and prints `output`. */
 		function programsEnv(installed: readonly string[], output: string, exitCode = 0) {
 			const commands: (string | readonly string[])[] = [];
+			const envs: (Record<string, string> | undefined)[] = [];
 			class ProgramsEnv extends NodeExecutionEnv {
 				override async exec(
 					command: string | readonly string[],
@@ -560,6 +602,7 @@ describe("durable tools", () => {
 					context: Context,
 				): Promise<Result<ShellExecResult, ExecutionError>> {
 					commands.push(command);
+					envs.push(options?.env);
 					if (typeof command === "string" || !installed.includes(command[0]!)) {
 						return err(new ExecutionError("spawn_error", `spawn ${command[0]} ENOENT`));
 					}
@@ -567,11 +610,11 @@ describe("durable tools", () => {
 					return { ok: true, value: { exitCode } };
 				}
 			}
-			return { env: new ProgramsEnv({ cwd: createTempDir() }), commands };
+			return { env: new ProgramsEnv({ cwd: createTempDir() }), commands, envs };
 		}
 
-		it("runs the command with pwsh as one argument, forcing UTF-8 output", async () => {
-			const { env, commands } = programsEnv(["pwsh"], "héllo\n");
+		it("runs the command with pwsh as one argument, forcing UTF-8 output, telemetry off", async () => {
+			const { env, commands, envs } = programsEnv(["pwsh"], "héllo\n");
 			const result = await run(createPowerShellTool(), { command: "Write-Output 'héllo'" }, env);
 			expect(result.streamed.join("")).toBe("héllo\n");
 			expect(commands).toEqual([
@@ -585,6 +628,18 @@ describe("durable tools", () => {
 					"try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\nWrite-Output 'héllo'",
 				],
 			]);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "1" }]);
+		});
+
+		it("keeps the telemetry setting prepare chose", async () => {
+			const { env, envs } = programsEnv(["pwsh"], "");
+			const tool = createPowerShellTool({
+				prepare: (execution) => {
+					execution.env = { POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x" };
+				},
+			});
+			await run(tool, { command: "1" }, env);
+			expect(envs).toEqual([{ POWERSHELL_TELEMETRY_OPTOUT: "0", OTHER: "x" }]);
 		});
 
 		it("falls back to Windows PowerShell and reports the last start failure", async () => {
@@ -743,6 +798,32 @@ describe("durable tools", () => {
 			const fullOutputPath = result.reported[0]?.message.match(/^Full output: (.+)$/)?.[1];
 			expect(fullOutputPath).toBeDefined();
 			expect(getOrThrow(await env.readTextFile(fullOutputPath!, BACKGROUND_CONTEXT))).toBe(expected);
+		});
+
+		it("spills past the limits it was made with, keeping them as its output limits and in its description", async () => {
+			const env = createEnv();
+			const tool = createBashTool({ maxLines: 10, maxBytes: 4096 });
+			expect(tool.description).toContain("truncated to last 10 lines or 4KB");
+			expect(tool.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
+			const result = await run(
+				tool,
+				{ command: "i=1; while [ $i -le 20 ]; do echo line-$i; i=$((i + 1)); done" },
+				env,
+			);
+			expect(result.reported[0]?.message).toMatch(/^Full output: /);
+			const within = await run(createBashTool({ maxLines: 10 }), { command: "printf 'a\\nb\\n'" }, env);
+			expect(within.reported).toEqual([]);
+		});
+
+		it("hands the coding tools' limits to read and bash alike", () => {
+			const { tools } = createCodingTools({ maxLines: 10, maxBytes: 4096 });
+			const byName = new Map((tools ?? []).map((tool) => [tool.name, tool]));
+			expect(byName.get("read")?.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096 });
+			expect(byName.get("bash")?.outputLimits).toEqual({ maxLines: 10, maxBytes: 4096, retain: "tail" });
+			// Without limits: the descriptions as they always were.
+			const defaults = new Map((createCodingTools().tools ?? []).map((tool) => [tool.name, tool]));
+			expect(defaults.get("bash")?.description).toContain("truncated to last 2000 lines or 50KB");
+			expect(defaults.get("read")?.description).toContain("truncated to 2000 lines or 50KB");
 		});
 
 		it("does not spill output within the limits", async () => {

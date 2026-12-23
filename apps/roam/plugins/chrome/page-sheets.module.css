@@ -1,0 +1,19 @@
+/* The phone's apps sheet (page-sheets.tsx): its groups of rows. Elanor's tokens only. */
+
+/* The sheets' groups: a small label over a list, the same gap between every group. */
+.groups {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-flow-medium);
+}
+
+.group {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.label {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-label);
+}

@@ -6,12 +6,13 @@ import { loadRadiusOAuth } from "../auth/oauth/load.ts";
 import type { Provider } from "../models.ts";
 import type { ClassifierModel, ImageModel, Model } from "../types.ts";
 import { isModelType } from "../utils/model-operations.ts";
+import { ModelsError } from "../utils/models-error.ts";
 import { namedModelListing, setModelListing } from "./model-listing.ts";
 import { RADIUS_MODEL_CATALOG } from "./radius.catalog.generated.ts";
 import {
+	assertRadiusCredentialGateway,
 	DEFAULT_RADIUS_GATEWAY,
 	getRadiusAllModelsFromConfig,
-	getRadiusModels,
 	loadRadiusGatewayConfig,
 	normalizeRadiusGatewayUrl,
 } from "./radius-config.ts";
@@ -20,6 +21,8 @@ export interface RadiusProviderOptions {
 	id?: string;
 	name?: string;
 	gateway?: string;
+	/** The app signing in, as Radius names its products (`RadiusOAuthOptions.product`). */
+	product?: string;
 }
 
 type RadiusModel = Model<"pi-messages"> | ClassifierModel<"pi-decision"> | ImageModel<"pi-image">;
@@ -29,6 +32,10 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 	const id = options.id ?? "radius";
 	const name = options.name ?? "Radius";
 	const gateway = normalizeRadiusGatewayUrl(options.gateway ?? DEFAULT_RADIUS_GATEWAY);
+	// A catalog names the gateway that served it, so another gateway's models (and their `baseUrl`) never get this
+	// gateway's bearer. One without (cached before it was recorded, by any gateway) is discarded and fetched again; so is the catalog a credential
+	// from before the ModelsStore carries (`gatewayConfig`).
+	const origin = new URL(gateway).origin;
 	const defaultGateway = gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY);
 	// (Made when first asked for.)
 	let baselineModels: RadiusModel[] | undefined;
@@ -45,6 +52,7 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 	// Gateway catalog for this account. Radius org owners can disable models, so once known it replaces
 	// the shipped baseline instead of overlaying it. The baseline only covers the time before any catalog exists.
 	let dynamicModels: RadiusModel[] | undefined;
+	let defaultModelId: string | undefined;
 	let currentChatModels: { from: RadiusModel[]; chat: Model<"pi-messages">[] } | undefined;
 	// Filtered once per catalog, not per read: getModels() is on hot paths such as Models.getModel() (#12311).
 	const chatModels = (): Model<"pi-messages">[] => {
@@ -66,61 +74,53 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 		name,
 		auth: {
 			apiKey: envApiKeyAuth("Radius API key", ["RADIUS_API_KEY"]),
-			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway }) }),
+			oauth: lazyOAuth({ name, load: () => loadRadiusOAuth({ name, gateway, product: options.product }) }),
 		},
 		getModels: chatModels,
 		getAllModels: () => dynamicModels ?? baseline(),
+		getDefaultModelId: () => defaultModelId,
 		refreshModels: async (context) => {
-			const stored = context.stored;
-			if (stored) {
-				const restored = stored.models.filter(
-					(model): model is RadiusModel =>
-						model.provider === id &&
-						(isModelType(model, "chat") || isModelType(model, "classifier") || isModelType(model, "image")),
-				);
-				if (
-					!(await context.publish({
-						update: () => {
-							dynamicModels = restored;
-						},
-					}))
-				) {
-					return;
+			const stored = context.stored?.source === origin ? context.stored : undefined;
+			const restored = stored?.models.filter(
+				(model): model is RadiusModel =>
+					model.provider === id &&
+					(isModelType(model, "chat") || isModelType(model, "classifier") || isModelType(model, "image")),
+			);
+			// The disk catalog can belong to a previous account. Only a successful authenticated
+			// refresh may recommend a default; never restore one offline or after a failed refresh.
+			const published = await context.publish({
+				update: () => {
+					if (restored) dynamicModels = restored;
+					defaultModelId = undefined;
+				},
+			});
+			if (!published || !context.allowNetwork || context.signal.aborted) return;
+			if (context.credential?.type === "oauth") {
+				try {
+					assertRadiusCredentialGateway(context.credential, gateway);
+				} catch (error) {
+					throw new ModelsError("oauth", `Model refresh failed for ${id}`, { cause: error });
 				}
 			}
-
-			// Import catalogs cached by the pre-ModelsStore Radius implementation.
-			if (!stored && context.credential?.type === "oauth") {
-				const legacy = getRadiusModels(id, context.credential);
-				if (legacy.length > 0) {
-					if (
-						!(await context.publish({
-							persist: { models: legacy, checkedAt: Date.now() },
-							update: () => {
-								dynamicModels = legacy;
-							},
-						}))
-					) {
-						return;
-					}
-				}
-			}
-
-			if (!context.allowNetwork || context.signal.aborted) return;
 			const apiKey = context.credential?.type === "oauth" ? context.credential.access : context.credential?.key;
+			if (!apiKey) return;
 			const config = await loadRadiusGatewayConfig(gateway, apiKey, context.signal);
 			if (context.signal.aborted) return;
 			const refreshed = getRadiusAllModelsFromConfig(id, config);
 			await context.publish({
-				persist: { models: refreshed, checkedAt: Date.now() },
+				persist: { models: refreshed, checkedAt: Date.now(), source: origin },
 				update: () => {
 					dynamicModels = refreshed;
+					defaultModelId = config.defaultModel;
 				},
 			});
 		},
+		chatApis: ["pi-messages"],
 		stream: (model, context, streamOptions) => streams.stream(model, context, streamOptions),
 		streamSimple: (model, context, streamOptions) => streams.streamSimple(model, context, streamOptions),
+		classifierApis: ["pi-decision"],
 		classify: (model, context, classifyOptions) => classifiers.classify(model, context, classifyOptions),
+		imageApis: ["pi-image"],
 		generateImages: (model, context, imageOptions) => images.generateImages(model, context, imageOptions),
 	};
 	// The shipped baseline can be named without building it until a gateway catalog replaces it.

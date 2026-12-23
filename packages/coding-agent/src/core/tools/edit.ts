@@ -5,6 +5,7 @@ import { splitBom } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { processHeapBytes, runtimeFullCollection } from "../idle-gc.ts";
 import {
+	accessErrorText,
 	applyEditsToNormalizedContent,
 	applyReplacementsToOriginal,
 	type Edit,
@@ -12,8 +13,8 @@ import {
 	normalizeToLF,
 	releaseFuzzyMatchCache,
 } from "./edit-diff.ts";
-import { withFileMutationQueue } from "./file-mutation-queue.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { withFileMutationQueues } from "./file-mutation-queue.ts";
+import { findFile, readCandidates } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { editSchema } from "./tool-schemas.generated.ts";
@@ -61,7 +62,10 @@ export interface EditOperations {
 	readFile: (absolutePath: string) => Promise<Buffer>;
 	/** Write content to a file */
 	writeFile: (absolutePath: string, content: string) => Promise<void>;
-	/** Check if file is readable and writable (throw if not) */
+	/**
+	 * Check if file is readable and writable (throw if not). Reject with an error whose `code` is `ENOENT` for a path
+	 * that names nothing: only then does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	access: (absolutePath: string) => Promise<void>;
 }
 
@@ -132,6 +136,11 @@ function validateEditInput(input: EditToolInput): { path: string; edits: Edit[] 
 	return { path: input.path, edits: input.edits };
 }
 
+/** The default operations' access check without a trip to the thread pool. */
+async function localAccess(absolutePath: string): Promise<void> {
+	accessSync(absolutePath, constants.R_OK | constants.W_OK);
+}
+
 // Large edits can finish back to back before Bun reclaims their temporary strings and buffers.
 const LARGE_EDIT_BYTES = 1024 * 1024;
 const LARGE_EDIT_HEAP_GROWTH = 128 * 1024 * 1024;
@@ -157,92 +166,85 @@ export function createEditToolDefinition(
 		prepareArguments: prepareEditArguments,
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
 			const { path, edits } = validateEditInput(input);
-			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
+			const candidates = readCandidates(path, ctx?.cwd || cwd);
 
-			return withFileMutationQueue(absolutePath, async () => {
-				// Do not reject from an abort event listener here: that would release the
-				// mutation queue while an in-flight filesystem operation may still finish.
-				// Checking signal.aborted after each await observes the same aborts while
-				// keeping the queue locked until the current operation has settled.
-				const throwIfAborted = (): void => {
-					if (signal?.aborted) throw new Error("Operation aborted");
-				};
+			// Queued on every place the path may name, in request order: the lookup runs inside, so an edit and a
+			// later write of one file never swap, and other files' mutations don't wait for it.
+			return withFileMutationQueues(
+				candidates.map((candidate) => candidate.absolutePath),
+				async () => {
+					// Do not reject from an abort event listener here: that would release the
+					// mutation queue while an in-flight filesystem operation may still finish.
+					// Checking signal.aborted after each await observes the same aborts while
+					// keeping the queue locked until the current operation has settled.
+					const throwIfAborted = (): void => {
+						if (signal?.aborted) throw new Error("Operation aborted");
+					};
 
-				throwIfAborted();
-
-				let buffer: Buffer;
-				if (ops === defaultEditOperations) {
-					// 2-hop local fast path: sync access + async readFile + async writeFile avoids 4 extra FileHandle hops.
-					try {
-						accessSync(absolutePath, constants.R_OK | constants.W_OK);
-					} catch (error: unknown) {
-						throwIfAborted();
-						const errorMessage =
-							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
-					}
-					buffer = await ops.readFile(absolutePath);
-				} else {
-					// Check if file exists.
-					try {
-						await ops.access(absolutePath);
-					} catch (error: unknown) {
-						throwIfAborted();
-						const errorMessage =
-							error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-						throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
-					}
 					throwIfAborted();
 
+					// Find the file and check it exists and is writable. Messages and the patch name the spelling found.
+					const lookup = await findFile(
+						candidates,
+						ops === defaultEditOperations ? localAccess : (candidate) => ops.access(candidate),
+						options?.operations ? "custom" : "local",
+						signal,
+					);
+					throwIfAborted();
+					const { spelling: shown, absolutePath } = lookup.candidate;
+					if (lookup.kind === "failed")
+						throw new Error(`Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.`);
+
 					// Read the file.
-					buffer = await ops.readFile(absolutePath);
-				}
-				throwIfAborted();
-				if (buffer.byteLength >= LARGE_EDIT_BYTES) {
-					const collect = runtimeFullCollection();
-					if (collect) {
-						const heap = processHeapBytes();
-						largeEditHeapFloor = Math.min(largeEditHeapFloor ?? heap, heap);
-						if (heap - largeEditHeapFloor >= LARGE_EDIT_HEAP_GROWTH) {
-							// Previous edits have finished using their intermediate text. Collect before decoding the next file.
-							collect();
-							largeEditHeapFloor = processHeapBytes();
+					const buffer = await ops.readFile(absolutePath);
+					throwIfAborted();
+					if (buffer.byteLength >= LARGE_EDIT_BYTES) {
+						const collect = runtimeFullCollection();
+						if (collect) {
+							const heap = processHeapBytes();
+							largeEditHeapFloor = Math.min(largeEditHeapFloor ?? heap, heap);
+							if (heap - largeEditHeapFloor >= LARGE_EDIT_HEAP_GROWTH) {
+								// Previous edits have finished using their intermediate text. Collect before decoding the next file.
+								collect();
+								largeEditHeapFloor = processHeapBytes();
+							}
 						}
 					}
-				}
-				const rawContent = buffer.toString("utf-8");
-				throwIfAborted();
+					const rawContent = buffer.toString("utf-8");
+					throwIfAborted();
 
-				// Strip BOM before matching. The model will not include an invisible BOM in oldText.
-				const { bom, text: content } = splitBom(rawContent);
-				const normalizedContent = normalizeToLF(content);
-				const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(
-					normalizedContent,
-					edits,
-					path,
-				);
-				// Diff before writing, so diff computation cannot fail after the write.
-				const editDiff = generateEditDiff(path, baseContent, newContent, replacements);
-				throwIfAborted();
+					// Strip BOM before matching. The model will not include an invisible BOM in oldText.
+					const { bom, text: content } = splitBom(rawContent);
+					const normalizedContent = normalizeToLF(content);
+					const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(
+						normalizedContent,
+						edits,
+						shown,
+					);
+					// Diff before writing, so diff computation cannot fail after the write.
+					const editDiff = generateEditDiff(shown, baseContent, newContent, replacements);
+					throwIfAborted();
 
-				// Splice into the original text, so untouched lines keep their line endings. Without any CR
-				// the original is the normalized text, and the normalized result is already final.
-				const finalContent =
-					bom + (content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
-				await ops.writeFile(absolutePath, finalContent);
-				releaseFuzzyMatchCache(normalizedContent);
-				throwIfAborted();
+					// Splice into the original text, so untouched lines keep their line endings. Without any CR
+					// the original is the normalized text, and the normalized result is already final.
+					const finalContent =
+						bom +
+						(content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
+					await ops.writeFile(absolutePath, finalContent);
+					releaseFuzzyMatchCache(normalizedContent);
+					throwIfAborted();
 
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Successfully replaced ${edits.length} block(s) in ${path}.`,
-						},
-					],
-					details: editDiff,
-				};
-			});
+					return {
+						content: [
+							{
+								type: "text",
+								text: `Successfully replaced ${edits.length} block(s) in ${shown}.`,
+							},
+						],
+						details: editDiff,
+					};
+				},
+			);
 		},
 		...editRenderers,
 	};

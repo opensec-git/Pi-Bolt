@@ -26,7 +26,6 @@ export class CompactionSummaryMessageComponent extends Box {
 		timestamp?: string,
 	) {
 		super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
-		this.setBackgroundReported(true);
 		this.message = message;
 		this.markdownTheme = markdownTheme;
 		this.markdownTransformers = markdownTransformers;

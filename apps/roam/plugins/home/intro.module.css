@@ -1,0 +1,14 @@
+/* The Pi Roam intro's canvas (intro.tsx): over Home's whole area and above the first run while it plays, a tap anywhere
+ * there skipping it. The drawing reads its colors from the canvas's style: the page's text and the brand's logo tokens
+ * (the Pi symbol's three). Elanor's tokens only. */
+
+.canvas {
+	position: absolute;
+	inset: 0;
+	z-index: 1;
+	display: block;
+	inline-size: 100%;
+	block-size: 100%;
+	color: var(--semantic-color-text-primary);
+	cursor: pointer;
+}

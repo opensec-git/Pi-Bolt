@@ -44,7 +44,7 @@ body:
     id: version
     attributes:
       label: pi-bolt --version
-      placeholder: "Pi-Bolt 1.5.0, Pi 1.10.0, darwin-arm64, JIT off"
+      placeholder: "Pi-Bolt 1.5.0, Pi 1.11.0, darwin-arm64, JIT off"
     validations:
       required: true
   - type: input

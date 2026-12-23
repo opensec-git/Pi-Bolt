@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam-providers-picker",
+	"version": "0.0.0",
+	"title": "Providers picker",
+	"description": "A test plugin of Pi Roam's suite: providers picker."
+}

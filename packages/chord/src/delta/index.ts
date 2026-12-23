@@ -129,7 +129,10 @@ export function overlap(a: string, b: string, scan: number, probe = 64, maxCandi
 	return 0;
 }
 
-const HAS_BUFFER = typeof globalThis.Buffer === "function";
+/** Node's and Bun's Buffer, where there is one (typed here: a package that builds against Chord may have no Node types). */
+const NodeBuffer = (
+	globalThis as { Buffer?: { from(text: string, encoding: string): { toString(encoding: string): string } } }
+).Buffer;
 
 function isLatin1(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
@@ -144,9 +147,9 @@ function isLatin1(text: string): boolean {
 export function ownedSlice(text: string, start: number, end = text.length): string {
 	const slice = text.slice(start, end);
 	if (slice.length === 0) return "";
-	if (HAS_BUFFER) {
+	if (NodeBuffer !== undefined) {
 		const enc = isLatin1(slice) ? "latin1" : "utf16le";
-		return globalThis.Buffer.from(slice, enc).toString(enc);
+		return NodeBuffer.from(slice, enc).toString(enc);
 	}
 	return `${slice} `.slice(0, -1);
 }

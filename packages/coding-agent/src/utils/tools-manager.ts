@@ -1,3 +1,4 @@
+import { formatUserAgent } from "@earendil-works/pi-ai";
 import { type SpawnSyncReturns, spawnSync } from "child_process";
 import {
 	accessSync,
@@ -17,7 +18,6 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { getBinDir, VERSION } from "../config.ts";
 import { fetchWithRetry } from "./management-http.ts";
-import { getPiUserAgent } from "./pi-user-agent.ts";
 import { windowsPathDirectories } from "./windows-path.ts";
 
 const NETWORK_TIMEOUT_MS = 10_000;
@@ -137,7 +137,8 @@ export async function getLatestVersion(repo: string): Promise<string> {
 	const response = await fetchWithRetry(
 		`https://github.com/${repo}/releases/latest`,
 		{
-			headers: { "User-Agent": getPiUserAgent(VERSION) },
+			// GitHub gets pi's version and platform, not the client token only pi.dev requests carry.
+			headers: { "User-Agent": formatUserAgent({ userAgent: "detailed", version: VERSION, client: "" }) },
 			redirect: "manual",
 		},
 		{ timeoutMs: NETWORK_TIMEOUT_MS },

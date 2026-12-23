@@ -407,6 +407,7 @@ export function createLlamaProvider(): LlamaProviderController {
 				},
 			});
 		},
+		chatApis: ["openai-completions"],
 		stream: (model, context, options) => {
 			chatApi ??= openAICompletionsApi();
 			return chatApi.stream(model, context, options as ProviderStreamOptions | undefined);
@@ -415,6 +416,7 @@ export function createLlamaProvider(): LlamaProviderController {
 			chatApi ??= openAICompletionsApi();
 			return chatApi.streamSimple(model, context, options);
 		},
+		classifierApis: ["typesafe-system-one", "llama-cpp-classify"],
 		classify: (model, context, options) => {
 			if (model.api === "typesafe-system-one") {
 				decisionClassifier ??= typesafeSystemOneApi();

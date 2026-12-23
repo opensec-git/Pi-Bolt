@@ -27,7 +27,6 @@ export class SkillInvocationMessageComponent extends Box {
 		timestamp?: string,
 	) {
 		super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
-		this.setBackgroundReported(true);
 		this.skillBlock = skillBlock;
 		this.markdownTheme = markdownTheme;
 		this.markdownTransformers = markdownTransformers;

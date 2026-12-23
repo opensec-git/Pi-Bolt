@@ -1,0 +1,384 @@
+/* The window's title bar (title-bar.tsx, title-bar-items.tsx, title-bar-more.tsx): one row, never wrapped; the page's
+ * items and ⋯ at its start, the page's title taking the room left (it gives way first, truncated), the chrome's end
+ * items at its end; every button keeps its size, and what doesn't fit folds into ⋯ (title-bar-fold.ts) before anything
+ * is cut but the title. On a desktop the chrome's end items normally keep to half the bar, the Plugins label and the
+ * account's name (capped itself) truncating. In the shared desktop row the slots and title sit on the right in either
+ * writing direction, leaving the rest of the row to the app.
+ * The title: the icon and the title in a heading's type on the bar's text baseline, centred on the bar; the subtitle
+ * only before it on a standalone phone. Where it sits and how tall it is: frame.module.css. Elanor's tokens only. */
+
+.bar {
+	flex-wrap: nowrap;
+	--bar-gap: var(--semantic-dimension-space-gap-medium);
+	gap: var(--bar-gap);
+}
+
+.bar[data-standalone-phone-bar] {
+	--bar-gap: var(--semantic-dimension-space-gap-x-small);
+
+	/* A phone control fills the row. Draw its halo inside rather than across the tabs below. */
+	:is(.item > button, .item > a, .more):focus-visible {
+		outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+	}
+}
+
+/* Elanor extends compact links' hit areas beyond their boxes. Keep taps below either row on the page. */
+.bar[data-framed-bar] {
+	overflow-y: clip;
+}
+
+/* The first row has a fixed height. The second grows around the focus halo (frame.module.css). */
+.bar[data-framed-bar]:not([data-second-row]) :is(.item > button, .item > a, .more, .bounded > a) {
+	max-block-size: calc(
+		max(44px, var(--titlebar-area-height)) -
+		var(--semantic-dimension-border-width-default) -
+		2 *
+		var(--semantic-dimension-border-width-focus-halo)
+	);
+}
+
+/* The host leaves one separate slot on the physical left, outside the span the fold measures. The menu
+ * stays on the physical right even with right-to-left labels. */
+.bar[data-shared-phone-bar] {
+	position: relative;
+	gap: 0;
+}
+
+.rail {
+	position: absolute;
+	display: flex;
+}
+
+.bar[data-second-row] .rail {
+	top: calc((var(--titlebar-area-height) - var(--phone-button)) / 2);
+}
+
+/* Match the host's medium controls, including the hover fill, independently of Pi's text size. */
+.bar[data-shared-phone-bar] :is(.rail > button, .more, [data-phone-menu]) {
+	--semantic-dimension-size-medium: var(--phone-button);
+	--semantic-dimension-size-icon: 20px;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+}
+
+.bar[data-shared-phone-bar]:dir(rtl) {
+	flex-direction: row-reverse;
+}
+
+.bar[data-shared-phone-bar]:dir(rtl) [data-title-bar-slot="end"] {
+	margin-right: 0;
+	margin-left: auto;
+}
+
+.slot {
+	display: flex;
+	flex: none;
+	flex-wrap: nowrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+/* At double text size the two 3rem phone buttons alone take 192px. Keep the 48px touch targets but
+ * leave room for both statuses, the gaps and the edge padding when the standalone bar is narrow. */
+.bar[data-standalone-phone-bar],
+.bar[data-top-bar="phone"]:not([data-shared-phone-bar]):has([data-plugins-link], [data-connection]) {
+	gap: min(16px, var(--bar-gap));
+
+	.slot {
+		--semantic-dimension-size-x-large: clamp(48px, 50vw - 3rem, 3rem);
+	}
+}
+
+/* A slot nothing shows in takes no room and no gap (`:has` from Chrome 105: before, an empty slot keeps its gap). */
+.slot:not(:has(> :not(.row, [hidden]), > .row > .item:not(:empty))) {
+	display: none;
+}
+
+/* The chrome's end items at the row's end. */
+.slot[data-title-bar-slot="end"] {
+	margin-inline-start: auto;
+}
+
+.bar[data-standalone-phone-bar] .slot[data-title-bar-slot="end"] {
+	gap: var(--bar-gap);
+}
+
+/* In the row's form, the end items keep to the end, the items and the title packed beside them. */
+.bar[data-top-bar="row"] {
+	overflow: clip;
+	justify-content: flex-end;
+}
+
+.bar[data-top-bar="row"] > .slot[data-title-bar-slot="end"] {
+	margin-inline-start: 0;
+}
+
+/* Right to left too, the slots keep to the window's right edge in the same order, as the host's area is the window's. */
+.bar[data-top-bar="row"]:dir(rtl) {
+	flex-direction: row-reverse;
+}
+
+/* The page's items: laid out as the slot's own children. */
+.row {
+	display: contents;
+}
+
+/* An item: a box of its own, so the fold measures it; one with nothing in it takes no room. */
+.item {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.item:empty,
+.more[hidden] {
+	display: none;
+}
+
+/* ⋯'s panel: the folded items, wrapped as their content takes it. */
+.panel {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.bounded {
+	max-inline-size: 50%;
+	block-size: 100%;
+}
+
+/* The host's desktop bar can be just 44px tall even when the page's text is doubled. Keep the links
+ * inside the bar without scaling their labels down. */
+.bounded > a {
+	max-block-size: 100%;
+}
+
+/* Large text can need more than half for Plugins, Offline and a clickable account. Leave room for
+ * ⋯ and both gaps, even when the title between the slots has shrunk to zero. */
+.bar:has(.bounded [data-plugins-link]) {
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.bounded:has([data-plugins-link]) {
+	gap: var(--semantic-dimension-space-gap-x-small);
+	max-inline-size: clamp(50%, 15rem, 100% - var(--semantic-dimension-size-medium));
+}
+
+/* The links start at their minimums. Give the connection its natural width if it fits between
+ * them, then share the remaining room between the Plugins label and the person's name. */
+.bounded:has([data-connection]) > a {
+	flex: 1 1 0;
+}
+
+.bounded [data-connection] {
+	min-inline-size: 20px;
+	max-block-size: 100%;
+}
+
+/* The title takes the room the slots leave, never theirs: a long name gives way, never the controls. Without a title
+ * it takes no room and no gap. It takes the bar's whole height, so its block can centre on the bar. Its width is the
+ * room left, so it is the container its steps below ask. */
+.title {
+	display: flex;
+	flex: 1 1 0;
+	align-self: stretch;
+	min-inline-size: 0;
+	container: title-bar-title / inline-size;
+}
+
+.title:empty,
+.bar[data-shared-phone-bar] .title {
+	display: none;
+}
+
+/* In the row's form the title takes only its words' width, up to eight control heights (20rem), never the row's rest:
+ * what it takes is the chrome's (a region of the row, title-row.ts), and the app's tabs keep the rest. Sized by its
+ * words, it is no container: its steps below don't apply, it truncates. */
+.bar[data-top-bar="row"] > .title {
+	flex: 0 1 auto;
+	max-inline-size: calc(8 * var(--semantic-dimension-size-large));
+	container-type: normal;
+}
+
+/* Equal space above and below centres the title and its icon on the bar. */
+.titleBlock {
+	display: grid;
+	flex: 1 1 auto;
+	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+	min-inline-size: 0;
+}
+
+/*
+ * The title's line: one line of the bar's own text (`ui-primary`, the type of the chrome's items and the account).
+ * A zero-width strut in that type gives the line its baseline and height, so a larger heading never moves it.
+ */
+.titleLine {
+	display: flex;
+	grid-row: 2;
+	grid-column: 2;
+	align-items: baseline;
+	block-size: calc(
+		var(--semantic-typography-ui-primary-font-size) *
+		var(--semantic-typography-ui-primary-line-height)
+	);
+	min-inline-size: 0;
+}
+
+.titleLine::before {
+	content: "\200b";
+	inline-size: 0;
+	font: var(--semantic-typography-ui-primary);
+}
+
+.icon {
+	display: inline-flex;
+	grid-row: 2;
+	grid-column: 1;
+	align-self: center;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	margin-inline-end: var(--semantic-dimension-space-control-gap-large);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.icon > svg {
+	inline-size: 100%;
+	block-size: 100%;
+}
+
+.heading {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: baseline;
+	min-inline-size: 0;
+	margin: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The subtitle (the place) shows on a standalone phone bar only (below). A desktop bar names the title alone, centred
+ * on the bar beside the app's tabs, and a phone bar under a shell is too short for it. */
+.subtitle {
+	display: none;
+}
+
+/* A phone browser has one line. The subtitle takes at most a third; the heading gets the rest.
+ * Let the icon itself take the space, so omitting a decorative idle mark leaves no empty column. */
+.bar[data-standalone-phone-bar] {
+	.titleBlock {
+		display: flex;
+		align-items: center;
+		overflow: clip;
+		gap: var(--semantic-dimension-space-gap-x-small);
+	}
+
+	.icon {
+		--title-bar-idle-mark: none;
+		display: contents;
+	}
+
+	.icon > svg {
+		flex: none;
+		inline-size: var(--semantic-dimension-size-icon);
+		block-size: var(--semantic-dimension-size-icon);
+	}
+
+	.subtitle {
+		display: block;
+		flex: none;
+		align-self: center;
+		max-inline-size: 33%;
+		overflow: hidden;
+		font: var(--semantic-typography-ui-primary);
+		letter-spacing: var(--semantic-typography-ui-primary-letter-spacing);
+		color: var(--semantic-color-text-secondary);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.titleLine {
+		order: 1;
+	}
+
+	.titleLine:not(:last-child)::before {
+		content: "/" / "";
+		inline-size: auto;
+		margin-inline-end: var(--semantic-dimension-space-gap-x-small);
+		color: var(--semantic-color-text-secondary);
+	}
+}
+
+/* A crowded standalone bar keeps one useful name rather than two fragments. Keep the status
+ * even when a name no longer fits. */
+@container title-bar-title (width <= 11rem) {
+	.bar[data-standalone-phone-bar] .subtitle,
+	.bar[data-standalone-phone-bar] .titleLine::before {
+		display: none;
+	}
+}
+
+/*
+ * The other bars' steps as the room the items leave shrinks, by the title's own width (the bar's room, not the viewport's:
+ * the host's controls, the items and the account take a share that no viewport width tells): the icon and the title,
+ * the title truncating; below 8rem the title alone, so its name keeps the icon's room; below 4rem none, as a name cut
+ * to a letter or two says nothing. Container queries can't read `var()`, so the steps are rem: 4rem, about four letters
+ * of the heading's type and its ellipsis; 8rem, those and the icon with its gap (`semantic.dimension.size.icon`,
+ * `semantic.dimension.space.controlGap.large`) and room to spare.
+ */
+@container title-bar-title (width < 8rem) {
+	.icon {
+		display: none;
+	}
+}
+
+@container title-bar-title (width < 4rem) {
+	.titleBlock,
+	.bar[data-standalone-phone-bar] .titleLine {
+		display: none;
+	}
+}
+
+/* An item a replaced bar view places itself (title-bar-items.tsx, `ItemPlace`): the item's container as if in place. */
+.place {
+	display: contents;
+}
+
+/* The Pi mark at the bar's start, a link to Home: the mark at the icon's size in a control's square (a finger's on a
+ * phone, as the bar's other controls). */
+.home {
+	display: grid;
+	flex: none;
+	place-items: center;
+	inline-size: var(--semantic-dimension-size-medium);
+	block-size: var(--semantic-dimension-size-medium);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-icon-primary);
+}
+
+.home > svg {
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+.bar[data-top-bar="phone"] .home {
+	inline-size: var(--semantic-dimension-size-x-large);
+	block-size: var(--semantic-dimension-size-x-large);
+}
+
+@media (hover: hover) {
+	.home:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.home:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}

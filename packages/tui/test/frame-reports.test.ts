@@ -76,6 +76,7 @@ interface Tree {
 	transcript: Container;
 	entries: Container[];
 	streaming?: { markdown: Markdown; text: string };
+	extensionBoxes: Box[];
 	tools: Array<{ box: Box; result: Text; output: string; expanded: boolean }>;
 	texts: Text[];
 	spacers: Spacer[];
@@ -116,7 +117,18 @@ function makeTree(): Tree {
 		{ component: scroll, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 		{ component: new Text("footer", 0, 0), basis: "auto", grow: 0, shrink: 0, minSize: 1 },
 	]);
-	return { world, document, transcript, entries: [], tools: [], texts: [], spacers: [], scroll, root };
+	return {
+		world,
+		document,
+		transcript,
+		entries: [],
+		extensionBoxes: [],
+		tools: [],
+		texts: [],
+		spacers: [],
+		scroll,
+		root,
+	};
 }
 
 /** The reference tree's lines, rendered from nothing: containers and boxes by plain loops, Markdown without caches. */
@@ -190,9 +202,8 @@ function addEntry(tree: Tree, draw: Draw): void {
 		entry.addChild(markdown);
 		if (draw(2) === 0) tree.streaming = { markdown, text: (markdown as unknown as { text: string }).text };
 	} else if (kind === 2) {
-		// A tool: its call and its result in a box whose background reads the theme (declared reported).
+		// A tool: its call and its result in a box whose background reads the theme (a theme change invalidates).
 		const box = new Box(1, 1, bg(tree.world, "hue"));
-		box.setBackgroundReported(true);
 		const result = new Text("", 0, 0);
 		const output = words(draw, 10 + draw(30));
 		box.addChild(new MouseRegion(new Text(`$ ${words(draw, 2)}`, 0, 0), () => undefined));
@@ -209,10 +220,11 @@ function addEntry(tree: Tree, draw: Draw): void {
 			draw(2) === 0 ? new ExtensionComponent(tree.world, index) : new InPlaceComponent(tree.world, index),
 		);
 	} else if (kind === 4) {
-		// An extension's box with a background it changes without telling the box.
+		// An extension's box with a background it changes, then invalidates the box.
 		const box = new Box(draw(2), draw(2), bg(tree.world, "extensionHue"));
 		const text = new Text(words(draw, 3), 0, 0);
 		tree.texts.push(text);
+		tree.extensionBoxes.push(box);
 		box.addChild(text);
 		entry.addChild(box);
 	} else if (kind === 7) {
@@ -295,13 +307,14 @@ const STEPS: Step[] = [
 			tree.transcript.removeChild(tree.transcript.children[index]!);
 		}
 	},
-	// State the components read changed without telling them: an extension's, and an extension box's background.
+	// State the components read changed: an extension's, without telling them, and an extension box's background.
 	(tree, draw) => {
 		if (tree.world.extension.length === 0) return;
 		tree.world.extension[draw(tree.world.extension.length)] = words(draw, draw(5));
 	},
 	(tree, draw) => {
 		tree.world.extensionHue = 52 + draw(4);
+		for (const box of tree.extensionBoxes) box.invalidate();
 	},
 	// A theme change: the theme's colors change, and the UI is invalidated.
 	(tree, draw) => {
@@ -330,6 +343,12 @@ const STEPS: Step[] = [
 
 const WIDTHS = [60, 60, 60, 60, 40, 90];
 
+function copyScrollPosition(from: ScrollView, to: ScrollView): void {
+	type Position = { currentScrollTop: number; followingEnd: boolean; followSuppressedAtEnd: boolean };
+	const { currentScrollTop, followingEnd, followSuppressedAtEnd } = from as unknown as Position;
+	Object.assign(to, { currentScrollTop, followingEnd, followSuppressedAtEnd });
+}
+
 describe("frames from reported changes", () => {
 	for (let seed = 1; seed <= 30; seed++) {
 		it(`every frame is the tree rendered from nothing (seed ${seed})`, () => {
@@ -340,6 +359,7 @@ describe("frames from reported changes", () => {
 			let source: LiveLines | undefined;
 			let revision = -1;
 			let followed: string[] = [];
+			let shownWidth = 0;
 			const log: string[] = [];
 			for (let step = 0; step < 250; step++) {
 				const stepIndex = Math.floor(next() * STEPS.length);
@@ -361,6 +381,10 @@ describe("frames from reported changes", () => {
 				const height = 8 + Math.floor(next() * 10);
 
 				const frame = renderLayoutFrame(live.root, width, height, () => {});
+				// (At a new width the view keeps the text at its top in view, which layout.test.ts checks: the reference document is
+				// no container to find that text in, so its view is put where the live one is.)
+				if (width !== shownWidth) copyScrollPosition(live.scroll, reference.scroll);
+				shownWidth = width;
 				const want = renderLayoutFrame(reference.root, width, height, () => {});
 				assert.deepStrictEqual(frame.lines, want.lines, `${label}: the frame`);
 				assert.strictEqual(live.scroll.scrollTop, reference.scroll.scrollTop, `${label}: the scroll position`);

@@ -21,7 +21,14 @@ import {
 	stripImageSequences,
 } from "./terminal-image.ts";
 import { isTtiTraceEnabled, ttiTrace } from "./tti-trace.ts";
-import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
+import {
+	extractAnsiCode,
+	extractSegments,
+	normalizeTerminalOutput,
+	sliceByColumn,
+	sliceWithWidth,
+	visibleWidth,
+} from "./utils.ts";
 
 /**
  * Component interface - all components must implement this
@@ -188,6 +195,8 @@ export function setRenderClockForTest(clock: (() => number) | undefined): void {
  * thread is not starved. A frame for input (a key, a paste, the mouse, a resize) is drawn as soon as before.
  */
 const FRAME_SPACING_FACTOR = 3;
+/** How many frames' durations are kept for it: a single slow one is not what frames take. */
+const FRAME_DURATIONS_KEPT = 5;
 
 /**
  * With capStreamedFrames(), frames that no input asked for (the model's stream, timers, widgets) are drawn every
@@ -437,7 +446,7 @@ export function markSharedRender<T extends Component>(
  */
 export function isStableRender(component: Component): boolean {
 	return (
-		(component instanceof Container && component.render === Container.prototype.render) ||
+		(component instanceof Container && component.render === containerRender) ||
 		stableRenders.has(component.render) ||
 		sharedRenders.has(component.render)
 	);
@@ -448,7 +457,7 @@ export function isStableRender(component: Component): boolean {
  * not override render(), or a component registered with markSharedRender(). The caller must not modify them.
  */
 export function renderSharedLines(component: Component, width: number): readonly string[] {
-	if (component instanceof Container && component.render === Container.prototype.render) {
+	if (component instanceof Container && component.render === containerRender) {
 		return component.renderShared(width);
 	}
 	const shared = sharedRenders.get(component.render);
@@ -528,7 +537,7 @@ export function markLiveRender(
  */
 export function renderLiveLines(component: Component, width: number): LiveLines | undefined {
 	const key =
-		component instanceof Container && component.render === Container.prototype.render
+		component instanceof Container && component.render === containerRender
 			? component.renderShared
 			: component.render;
 	return liveRenders.get(key)?.call(component, width);
@@ -648,7 +657,7 @@ const renderOwners = new WeakMap<Component, OwnerSlot>();
 const CHILD_CHANGED = Symbol("pi-tui.childChanged");
 
 function renderKey(component: Component): object {
-	return component instanceof Container && component.render === Container.prototype.render
+	return component instanceof Container && component.render === containerRender
 		? component.renderShared
 		: component.render;
 }
@@ -665,7 +674,7 @@ function renderKey(component: Component): object {
 export function markReportsChanges(componentClass: { prototype: Component }): void {
 	const prototype = componentClass.prototype;
 	reportingRenders.add(
-		prototype.render === Container.prototype.render ? (prototype as Container).renderShared : prototype.render,
+		prototype.render === containerRender ? (prototype as Container).renderShared : prototype.render,
 	);
 }
 
@@ -945,6 +954,42 @@ function childChangedFrom(
 }
 
 /**
+ * A place in a container's lines that survives rewrapping (Container.keepRowAcrossWidths()). The leaf child is found by its
+ * index path, so repeated instances of one component stay apart. Inside it the place is the visible text above it, which
+ * rewrapping does not change.
+ */
+export interface RowAnchor {
+	readonly path: readonly number[];
+	readonly component: Component;
+	/** Visible characters of the leaf child above the place (countText()). */
+	readonly textBefore: number;
+	/**
+	 * A row with text is found as the row holding the next character. A row without text, such as a blank line between
+	 * paragraphs, is found as the first row after the text above it, plus the blank rows that were above it: undefined for a
+	 * row with text.
+	 */
+	readonly blankRowsAbove: number | undefined;
+}
+
+/**
+ * Number of visible characters in a rendered line that keep their count at any width: escape sequences, spaces and
+ * box-drawing and block characters (rules, borders, quote bars, whose length or number follows the width) are skipped.
+ */
+function countText(line: string): number {
+	let count = 0;
+	for (let index = 0; index < line.length; index++) {
+		const code = line.charCodeAt(index);
+		if (code === 0x1b) {
+			const ansi = extractAnsiCode(line, index);
+			if (ansi) index += ansi.length - 1;
+		} else if (code > 0x20 && code !== 0xa0 && (code < 0x2500 || code > 0x259f)) {
+			count++;
+		}
+	}
+	return count;
+}
+
+/**
  * Container - a component that contains other components
  */
 export class Container implements Component {
@@ -962,6 +1007,9 @@ export class Container implements Component {
 	private childrenExposed = false;
 	/** This container's owners were told of a change since its last render. */
 	private changeReported = false;
+	/** keepRowAcrossWidths()'s row, and its place in the lines that a render at another width replaced. */
+	private keptRow?: () => number | undefined;
+	private keptAnchor?: RowAnchor;
 
 	/**
 	 * The children. Changing the array (or using it, which may change it) is a change to this container's lines, reported
@@ -1044,6 +1092,7 @@ export class Container implements Component {
 	 * renders them as from nothing.
 	 */
 	protected forgetRendered(): void {
+		this.keepAnchor();
 		this.rendered = undefined;
 		this.sharedLines = undefined;
 		this.changedChildren = [];
@@ -1085,6 +1134,7 @@ export class Container implements Component {
 	}
 
 	invalidate(): void {
+		this.keepAnchor();
 		this.rendered = undefined;
 		this.sharedLines = undefined;
 		this.changedChildren = [];
@@ -1093,6 +1143,126 @@ export class Container implements Component {
 			child.invalidate?.();
 		}
 		this.reportChange();
+	}
+
+	/**
+	 * Keep the place that `row` returns (undefined: none) when the lines are replaced by those of another width:
+	 * takeKeptAnchor() then has it. Read before the children are rendered again, so no old lines are held for it.
+	 */
+	keepRowAcrossWidths(row: () => number | undefined): void {
+		this.keptRow = row;
+	}
+
+	/** The place kept since the last call (keepRowAcrossWidths()), if the lines were replaced since. */
+	takeKeptAnchor(): RowAnchor | undefined {
+		const anchor = this.keptAnchor;
+		this.keptAnchor = undefined;
+		return anchor;
+	}
+
+	private keepAnchor(): void {
+		// (The first place kept is the one in the lines last shown.)
+		if (this.keptRow === undefined || this.keptAnchor !== undefined || this.rendered === undefined) return;
+		const row = this.keptRow();
+		if (row !== undefined) this.keptAnchor = this.anchorAt(row);
+	}
+
+	/** The width, the number of lines and the state of the lines last rendered: `lines` and `revision` differ after a change. */
+	renderedState(): { width: number; height: number; lines: object; revision: number } | undefined {
+		const rendered = this.rendered;
+		if (rendered === undefined) return undefined;
+		const { live } = rendered;
+		return { width: rendered.width, height: live.lines.length, lines: live, revision: live.revision };
+	}
+
+	/** The nested container whose own lines are those recorded for the child at `index`. */
+	private static plainChild(rendered: ContainerLines, index: number): Container | undefined {
+		const child = rendered.children[index]!;
+		if (
+			!(child instanceof Container) ||
+			child.render !== containerRender ||
+			child.renderShared !== Container.prototype.renderShared
+		) {
+			return undefined;
+		}
+		return child.rendered?.width === rendered.width && child.rendered.live.lines.length === rendered.heights[index]
+			? child
+			: undefined;
+	}
+
+	/** The place `row` shows, in a form that rowOf() finds again in the lines of another width. */
+	private anchorAt(row: number): RowAnchor | undefined {
+		const path: number[] = [];
+		let rendered = this.rendered;
+		let offset = row;
+		while (rendered !== undefined) {
+			let index = 0;
+			while (index < rendered.heights.length && offset >= rendered.heights[index]!) {
+				offset -= rendered.heights[index]!;
+				index++;
+			}
+			if (index === rendered.heights.length) return undefined;
+			path.push(index);
+			const nested = Container.plainChild(rendered, index);
+			if (nested !== undefined) {
+				rendered = nested.rendered;
+				continue;
+			}
+			const lines = rendered.live.lines;
+			const start = rendered.offsets[index]!;
+			let textBefore = 0;
+			for (let line = 0; line < offset; line++) textBefore += countText(lines[start + line]!);
+			let blankRowsAbove: number | undefined;
+			if (countText(lines[start + offset]!) === 0) {
+				blankRowsAbove = 0;
+				while (blankRowsAbove < offset && countText(lines[start + offset - blankRowsAbove - 1]!) === 0) {
+					blankRowsAbove++;
+				}
+			}
+			return { path, component: rendered.children[index]!, textBefore, blankRowsAbove };
+		}
+		return undefined;
+	}
+
+	/** The row that shows `anchor` in the lines last rendered. Undefined when another component is at the anchor's path. */
+	rowOf(anchor: RowAnchor): number | undefined {
+		const { path, textBefore, blankRowsAbove } = anchor;
+		let rendered = this.rendered;
+		let row = 0;
+		for (let depth = 0; rendered !== undefined && depth < path.length; depth++) {
+			const index = path[depth]!;
+			if (index >= rendered.children.length) return undefined;
+			row += rendered.offsets[index]!;
+			const nested = Container.plainChild(rendered, index);
+			if (depth < path.length - 1) {
+				if (nested === undefined) return undefined;
+				rendered = nested.rendered;
+				continue;
+			}
+			if (nested !== undefined || rendered.children[index] !== anchor.component) return undefined;
+			const lines = rendered.live.lines;
+			const start = rendered.offsets[index]!;
+			const height = rendered.heights[index]!;
+			let line = 0;
+			let count = 0;
+			if (blankRowsAbove === undefined) {
+				// The row holding the first character after the text above.
+				while (line < height && count + countText(lines[start + line]!) <= textBefore) {
+					count += countText(lines[start + line]!);
+					line++;
+				}
+			} else {
+				// The first row after the text above, then as many blank rows on as were above the anchor.
+				while (line < height && count < textBefore) count += countText(lines[start + line++]!);
+				for (let blank = 0; blank < blankRowsAbove && line + 1 < height; blank++) {
+					if (countText(lines[start + line + 1]!) > 0) break;
+					line++;
+				}
+			}
+			// Text cut off at this width (code blocks, tool output) can leave less text than was above the anchor.
+			return row + Math.min(line, Math.max(0, height - 1));
+		}
+		return undefined;
 	}
 
 	/** Height from the most recent layout, when this child still occupies the same index at this width. */
@@ -1144,6 +1314,7 @@ export class Container implements Component {
 		const count = children.length;
 		let state = this.rendered;
 		if (state === undefined || state.width !== width) {
+			if (state !== undefined) this.keepAnchor();
 			state = emptyContainerLines(width);
 			this.rendered = state;
 		}
@@ -1379,6 +1550,10 @@ export class Container implements Component {
 	}
 }
 
+// The render() plain containers have; compared by identity, so a later patch of Container.prototype.render counts as
+// a render() of their own.
+const containerRender = Container.prototype.render;
+
 markLiveRender(Container.prototype.renderShared, function (this: Component, width: number) {
 	return Container.renderLive(this as Container, width);
 });
@@ -1547,6 +1722,8 @@ export abstract class TuiBase extends Container implements TUI {
 	private static readonly MIN_RENDER_INTERVAL_MS = 16;
 	/** How long the last frame took to draw (FRAME_SPACING_FACTOR). */
 	private lastFrameDuration = 0;
+	/** How long the last frames took, the newest last: one slow frame among fast ones spaces nothing. */
+	private readonly frameDurations: number[] = [];
 	/**
 	 * The next frame is not spaced by the last one's duration, and its own does not space the one after it: the first frame,
 	 * a resize's and a forced redraw's, which draw everything again, are drawn as soon as before.
@@ -1557,6 +1734,8 @@ export abstract class TuiBase extends Container implements TUI {
 	 * after it, so a typist cannot keep the thread busy with frames the stream asked for).
 	 */
 	private nextFrameForInput = false;
+	/** The next frame shows a scroll, a selection or another view change: not spaced by the last ones' duration either. */
+	private nextFrameForView = false;
 	/** Terminal input is being handled: frames asked for meanwhile are for input. */
 	private handlingInput = false;
 	/** When terminal input last arrived (renderClock()): streamed frames are capped only some time after it. */
@@ -1613,9 +1792,16 @@ export abstract class TuiBase extends Container implements TUI {
 			this.deferredRenderTimer = undefined;
 		}
 		this.doRender();
-		this.lastFrameDuration = this.nextFrameUnspaced ? 0 : renderClock() - start;
+		if (this.nextFrameUnspaced) {
+			this.lastFrameDuration = 0;
+		} else {
+			this.lastFrameDuration = renderClock() - start;
+			this.frameDurations.push(this.lastFrameDuration);
+			if (this.frameDurations.length > FRAME_DURATIONS_KEPT) this.frameDurations.shift();
+		}
 		this.nextFrameUnspaced = false;
 		this.nextFrameForInput = false;
+		this.nextFrameForView = false;
 		if (this.framesToTrace > 0 && !this.stopped) {
 			this.framesToTrace--;
 			ttiTrace("frame.written", String(++this.framesTraced));
@@ -2175,11 +2361,23 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		this.contentChanged = true;
-		this.requestViewRender();
+		this.requestFrame();
 	}
 
 	/** Request a frame for a change that leaves component output unchanged, such as a scroll position. */
 	protected requestViewRender(): void {
+		if (!this.nextFrameForView) {
+			this.nextFrameForView = true;
+			if (this.renderTimer) {
+				// The pending timer may wait for a content frame's longer interval.
+				this.cancelRenderTimer();
+				process.nextTick(() => this.scheduleRender());
+			}
+		}
+		this.requestFrame();
+	}
+
+	private requestFrame(): void {
 		if (this.handlingInput && !this.nextFrameForInput) {
 			// A frame for input: not held by the spacing of slow frames (FRAME_SPACING_FACTOR), also when one waits already.
 			this.nextFrameForInput = true;
@@ -2263,8 +2461,8 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 		const now = renderClock();
 		const elapsed = now - this.lastRenderAt;
-		const unforced = !this.nextFrameUnspaced && !this.nextFrameForInput;
-		const spacing = unforced ? FRAME_SPACING_FACTOR * this.lastFrameDuration : 0;
+		const unforced = !this.nextFrameUnspaced && !this.nextFrameForInput && !this.nextFrameForView;
+		const spacing = unforced ? FRAME_SPACING_FACTOR * this.usualFrameDuration() : 0;
 		const interval =
 			!unforced || !this.streamedFramesCapped
 				? TuiBase.MIN_RENDER_INTERVAL_MS
@@ -2279,6 +2477,14 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		this.renderTimer = setTimeout(() => this.renderTimedFrame(), delay);
+	}
+
+	/** The last frame's duration, or the median of the last ones when that is less (a pause of the collector, say). */
+	private usualFrameDuration(): number {
+		const last = this.lastFrameDuration;
+		if (FRAME_SPACING_FACTOR * last <= TuiBase.MIN_RENDER_INTERVAL_MS) return last;
+		const sorted = this.frameDurations.slice().sort((a, b) => a - b);
+		return Math.min(last, sorted[Math.floor(sorted.length / 2)] ?? last);
 	}
 
 	/** A frame from the timer of scheduleRender(), and the next one scheduled if more was requested meanwhile. */

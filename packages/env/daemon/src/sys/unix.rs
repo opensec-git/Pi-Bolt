@@ -1,6 +1,6 @@
 //! Linux, macOS and Android.
 
-use super::{CommandTransport, OpenMode, ShellConfig, path_exists};
+use super::{CommandTransport, Input, Launch, OpenMode, ShellConfig, path_exists};
 use crate::errors::Failure;
 use serde_json::{Map, Value};
 use std::ffi::{CString, OsStr};
@@ -9,7 +9,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, ExitStatus, Stdio};
+pub use std::process::Child;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// libuv's name for an OS error.
@@ -205,43 +206,54 @@ pub fn read_pipe(mut pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut
     }
 }
 
-/// A pipe a writer thread can poll, so that it stops when the program settles.
-pub trait WritePipe: io::Write + std::os::fd::AsRawFd {}
-impl<T: io::Write + std::os::fd::AsRawFd> WritePipe for T {}
+/// The daemon's end of a pipe a writer thread writes, made nonblocking once, so a write can stop when the program
+/// settles.
+pub struct PipeWriter<P>(P);
 
-/// Write all of `bytes`, waiting while the program does not read; false once the pipe is closed or `stop` is set
-/// (looked at every 100 ms, also while the write waits).
-pub fn write_pipe(pipe: &mut impl WritePipe, mut bytes: &[u8], stop: &AtomicBool) -> bool {
-    let fd = pipe.as_raw_fd();
-    // SAFETY: fcntl on a descriptor this thread owns; only the daemon's end of the pipe becomes nonblocking.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
-    while !bytes.is_empty() {
-        if stop.load(Ordering::SeqCst) {
-            return false;
-        }
-        match pipe.write(bytes) {
-            Ok(0) => return false,
-            Ok(written) => bytes = &bytes[written..],
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut poll = libc::pollfd {
-                    fd,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: one valid pollfd.
-                let ready = unsafe { libc::poll(&mut poll, 1, 100) };
-                if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                    return false;
-                }
+impl<P: io::Write + std::os::fd::AsRawFd> PipeWriter<P> {
+    /// Make `pipe` nonblocking; only the daemon's end of it, not the program's.
+    pub fn new(pipe: P) -> io::Result<PipeWriter<P>> {
+        let fd = pipe.as_raw_fd();
+        // SAFETY: fcntl on a descriptor `pipe` owns.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
         }
+        Ok(PipeWriter(pipe))
     }
-    true
+
+    /// Write all of `bytes`, waiting while the program does not read; false once the pipe is closed or `stop` is set
+    /// (looked at every 100 ms, also while the write waits).
+    pub fn write_all(&mut self, mut bytes: &[u8], stop: &AtomicBool) -> bool {
+        let fd = self.0.as_raw_fd();
+        while !bytes.is_empty() {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            match self.0.write(bytes) {
+                Ok(0) => return false,
+                Ok(written) => bytes = &bytes[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let mut poll = libc::pollfd {
+                        fd,
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    // SAFETY: one valid pollfd.
+                    let ready = unsafe { libc::poll(&mut poll, 1, 100) };
+                    if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                    {
+                        return false;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
 }
 
 /// The program an argv command runs; `Command` searches `PATH` like `execvp`, as libuv does.
@@ -327,7 +339,42 @@ pub fn configure(
     }
 }
 
-pub fn after_spawn(_child: &Child) {}
+/// Start `program` with piped stdout and stderr, as libuv starts commands (`configure`), with its group (`Group`): a
+/// session of its own. It inherits only its fd 0–2: the standard library opens every other descriptor close-on-exec.
+pub fn spawn(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+) -> io::Result<(Child, Group)> {
+    let mut command = Command::new(program);
+    command
+        .current_dir(launch.cwd)
+        .stdin(match stdin {
+            Input::Null => Stdio::null(),
+            Input::Pipe => Stdio::piped(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure(&mut command, args, launch.env, launch.inherit_env);
+    let child = command.spawn()?;
+    let group = group(&child);
+    Ok((child, group))
+}
+
+/// Start `program` outside every group of the daemon's, for a process that outlives it (a kept terminal's holder): a
+/// session of its own (`configure`), so neither the daemon's exit nor its killing of what it started reaches it. Its
+/// stdin and stdout are pipes, its stderr the null device; it runs in `/`, which is never removed.
+pub fn spawn_detached(program: &str, args: &[String]) -> io::Result<Child> {
+    let mut command = Command::new(program);
+    command
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure(&mut command, args, &Map::new(), true);
+    command.spawn()
+}
 
 /// Run `on_signal` with the signal on its own thread when `SIGTERM`, `SIGINT` or `SIGHUP` arrives, instead of dying
 /// at once. Call before starting any other thread: threads inherit the blocked signals, so only this one receives
@@ -452,44 +499,48 @@ fn all_pids() -> Vec<i32> {
     }
 }
 
-/// The process group of a `process` program: what the program started there is killed once it exits.
+/// The process group (and session) of an `exec` command, a `process` program or a terminal's program.
 pub struct Group {
     pid: u32,
 }
 
-/// The group of a program just started; `configure` already made it a process group of its own.
-pub fn group(child: &Child) -> io::Result<Group> {
-    Ok(Group { pid: child.id() })
+/// The group of a program just started in a session of its own (`configure`, or a terminal's start).
+pub fn group(child: &Child) -> Group {
+    Group { pid: child.id() }
 }
 
 impl Group {
-    /// Wait until the program has exited, leaving it unreaped: its pid, which is the group's id, names no other
-    /// process until it is reaped.
-    pub fn wait_for_exit(&self, child: &mut Child) -> io::Result<()> {
-        loop {
-            // SAFETY: a zeroed siginfo_t for waitid to fill; WNOWAIT leaves the program unreaped.
-            let waited = unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                libc::waitid(
-                    libc::P_PID,
-                    child.id() as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if waited == 0 {
-                return Ok(());
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-    }
-
-    /// Kill what is left in the group, the program too if it still runs.
+    /// Kill what is left in the group, the program too if it still runs. Only while the program is not reaped: until
+    /// then its pid names no other process.
     pub fn end(&self) {
         kill_tree(self.pid);
+    }
+
+    /// Let go of the group, leaving what is left in it running: nothing holds it here.
+    pub fn release(self) {}
+}
+
+/// Wait until `child` has exited, leaving it unreaped: its pid, which is its group's id, names no other process until it
+/// is reaped.
+pub fn wait_for_exit(child: &mut Child) -> io::Result<()> {
+    loop {
+        // SAFETY: a zeroed siginfo_t for waitid to fill; WNOWAIT leaves the program unreaped.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                child.id() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if waited == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 
@@ -540,7 +591,7 @@ mod tests {
             true,
         );
         let mut child = command.spawn().unwrap();
-        let group = group(&child).unwrap();
+        let group = group(&child);
         let mut stdout = String::new();
         child
             .stdout
@@ -549,7 +600,7 @@ mod tests {
             .read_to_string(&mut stdout)
             .unwrap();
         let sleeper: i32 = stdout.trim().parse().unwrap();
-        group.wait_for_exit(&mut child).unwrap();
+        wait_for_exit(&mut child).unwrap();
         group.end();
         assert!(child.wait().unwrap().success());
         // The killed sleeper is an orphan; it is gone once init has reaped it.

@@ -14,9 +14,24 @@ import { loadTypeBoxValue } from "./typebox-lazy.ts";
 type ModelsConfigSchemas = ReturnType<typeof buildModelsConfigSchemas>;
 
 export type ModelsJsonModel = Static<ModelsConfigSchemas["ModelDefinitionSchema"]>;
-export type ModelsJsonModelOverride = Static<ModelsConfigSchemas["ModelOverrideSchema"]>;
-export type ModelsJsonProvider = Static<ModelsConfigSchemas["ProviderConfigSchema"]>;
+export type ModelsJsonModelOverride = Static<ModelsConfigSchemas["ModelsJsonSchemas"]["modelOverride"]>;
+export type ModelsJsonImageModelOverride = Static<ModelsConfigSchemas["ModelsJsonSchemas"]["imageModelOverride"]>;
+export type ModelsJsonClassifierModelOverride = Static<
+	ModelsConfigSchemas["ModelsJsonSchemas"]["classifierModelOverride"]
+>;
+export type ModelsJsonProvider = Static<ModelsConfigSchemas["ModelsJsonSchemas"]["provider"]>;
 type ModelsJson = Static<ModelsConfigSchemas["ModelsConfigSchema"]>;
+
+const MODEL_TYPES = ["chat", "image", "classifier"] as const;
+
+/** What modelsConfigErrors() reads of the generated schema, an object schema's properties and items. */
+interface JsonSchemaNode {
+	properties: Record<string, JsonSchemaNode>;
+	patternProperties: Record<string, JsonSchemaNode>;
+	items: JsonSchemaNode;
+	/** A models entry's schemas, in the order of MODEL_TYPES. */
+	anyOf: JsonSchemaNode[];
+}
 
 function formatValidationPath(error: TLocalizedValidationError): string {
 	if (error.keyword === "required") {
@@ -29,6 +44,59 @@ function formatValidationPath(error: TLocalizedValidationError): string {
 	}
 	const path = error.instancePath.replace(/^\//, "").replace(/\//g, ".");
 	return path || "root";
+}
+
+/** The schema errors of a models.json value, one line each. Runs only for a file that failed validation. */
+function modelsConfigErrors(value: unknown): string[] {
+	const { Value } = loadTypeBoxValue();
+	const schema = modelsConfigSchema() as unknown as JsonSchemaNode;
+	const [pattern, provider] = Object.entries(schema.properties.providers.patternProperties)[0];
+	const { models, ...providerFields } = provider.properties;
+	// The schema with its models entries left open. Each entry matches one of three schemas; errors are reported against
+	// the one its `type` selects, not against all three.
+	const shape = {
+		...schema,
+		properties: {
+			...schema.properties,
+			providers: {
+				...schema.properties.providers,
+				patternProperties: {
+					[pattern]: { ...provider, properties: { ...providerFields, models: { type: "array", items: {} } } },
+				},
+			},
+		},
+	};
+	const lines = [...Value.Errors(shape, value)].map(formatValidationError);
+	// The value failed validation, so any part of it may be malformed: walk only what is there.
+	const providers = isRecord(value) && isRecord(value.providers) ? value.providers : {};
+	for (const [providerId, config] of Object.entries(providers)) {
+		const entries = isRecord(config) && Array.isArray(config.models) ? config.models : [];
+		const path = `/providers/${providerId.replaceAll("~", "~0").replaceAll("/", "~1")}/models`;
+		for (const [index, entry] of entries.entries()) {
+			lines.push(...modelEntryErrors(entry, `${path}/${index}`, models.items.anyOf));
+		}
+	}
+	return lines;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatValidationError(error: TLocalizedValidationError): string {
+	return `  - ${formatValidationPath(error)}: ${error.message}`;
+}
+
+/** The errors of one models entry against the one of `schemas` its `type` (omitted: chat) selects. */
+function modelEntryErrors(entry: unknown, path: string, schemas: JsonSchemaNode[]): string[] {
+	const type = isRecord(entry) ? entry.type : undefined;
+	const selected = MODEL_TYPES.findIndex((modelType) => modelType === (type === undefined ? "chat" : type));
+	if (selected === -1) {
+		return [`  - ${path.slice(1).replaceAll("/", ".")}.type: must be "chat", "image" or "classifier"`];
+	}
+	return [...loadTypeBoxValue().Value.Errors(schemas[selected], entry)].map((error) =>
+		formatValidationError({ ...error, instancePath: `${path}${error.instancePath}` }),
+	);
 }
 
 function deepFreeze<T>(value: T): T {
@@ -92,11 +160,7 @@ export class ModelConfig {
 
 		// (TypeBox's check, generated at build time: TypeBox itself is loaded only to explain an invalid file.)
 		if (!checkModelsConfig(parsed)) {
-			const errors =
-				loadTypeBoxValue()
-					.Value.Errors(modelsConfigSchema(), parsed)
-					.map((error) => `  - ${formatValidationPath(error)}: ${error.message}`)
-					.join("\n") || "Unknown schema error";
+			const errors = modelsConfigErrors(parsed).join("\n") || "Unknown schema error";
 			return ModelConfig.loaded(
 				path,
 				revision,

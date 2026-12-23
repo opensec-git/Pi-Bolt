@@ -1,3 +1,4 @@
+// vitest: isolated (checks which catalogs are built)
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

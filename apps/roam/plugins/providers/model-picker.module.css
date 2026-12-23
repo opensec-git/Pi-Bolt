@@ -1,0 +1,218 @@
+/*
+ * The model picker's triggers, texts and selection marks (`model-picker.tsx`). The two triggers sit
+ * in one row; where the row is too narrow for both (a phone's composer), the model's name gives way first, cut short,
+ * then the thinking level. Both looks' triggers are as wide as their values.
+ */
+
+/* A `fieldset` (the picker's group in a form) without a fieldset's own border, margin and padding. */
+.picker {
+	display: inline-flex;
+	margin: 0;
+	border: 0;
+	padding: 0;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+
+/* Shrinks far ahead of the thinking level, which gives way only once the model's name is gone. */
+.model {
+	flex: 0 1000 auto;
+	min-inline-size: 0;
+}
+
+.thinking {
+	flex: 0 1 auto;
+	min-inline-size: 0;
+}
+
+/* Elanor's field trigger fills its container: here, as wide as its value. */
+.field {
+	inline-size: auto;
+}
+
+/* A toolbar's parts read in its secondary text (Max's Composer spec: the footer's pickers, 14px/20px). */
+.ghost {
+	font: var(--semantic-typography-ui-secondary);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+}
+
+/*
+ * A toolbar's choice as plain text (read-only) stands where a trigger's text does: a small control's padding inside, as
+ * Elanor's composer example sets its footer's figures, so the footer's edge and its gaps between texts hold for it too.
+ */
+.ghost.text {
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-small);
+}
+
+/* The model's name and its provider in brackets after it. */
+.modelLabel,
+.rowLabel {
+	display: flex;
+	align-items: center;
+	min-inline-size: 0;
+	column-gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.modelName {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* The provider, and the mark of a model no longer offered. */
+.modelProvider,
+.notAvailable {
+	flex: 0 1000 auto;
+	min-inline-size: 0;
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/*
+ * A toolbar's picker in a narrow container (the composer, whose panel is the nearest container, up to the 40rem at
+ * which Elanor keeps its footer on one line) leaves the provider out: the list shows it. Unnamed: CSS modules would
+ * rename Elanor's container name `composer`. The thinking level shows its short form where it has one (`LevelText`).
+ */
+@container (inline-size <= 40rem) {
+	.ghost .modelProvider {
+		display: none;
+	}
+
+	.ghost .levelFull {
+		display: none;
+	}
+
+	.ghost .levelShort {
+		display: inline;
+	}
+}
+
+/* A thinking level's short form ("med" for "medium", `LevelText`): only in a narrow toolbar (above). */
+.levelShort {
+	display: none;
+}
+
+/* As in the sidebar's choice sheets, scroll a long list inside the drawer, leaving search in reach. */
+.sheet {
+	display: flex;
+	flex-direction: column;
+	max-block-size: min(calc((100dvh - var(--drawer-keyboard-inset, 0px)) * 0.6), 36rem);
+}
+
+/* In Settings rows and their drawer, shorten or wrap the model name before splitting a short provider name. */
+.rowLabel .modelProvider,
+.sheet .provider {
+	flex-shrink: 0;
+	max-inline-size: 50%;
+}
+
+/* Elanor starts the check on the first text line. Centre it with the provider when a name wraps. */
+.option > :last-child {
+	align-self: center;
+}
+
+/* A listed model's provider, after its name. */
+.provider {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A list with no models: what it says, and the way to add a model provider. */
+.none {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+/*
+ * A settings row's value as its list's trigger: the row's value look (muted, small, with the dropdown's icon),
+ * its press area stretched over the whole row (the row's item is its containing block), so the row is what a pointer
+ * and the keyboard mark, as a pressable row (rows.module.css) and the folder picker's row look: the ghost fill over the
+ * row under a pointer, and for the keyboard Elanor's focus halo around the row, inset so the separators under the rows
+ * (drawn after this one) never cut it; the trigger itself keeps no fill, border or ring of its own.
+ */
+.row {
+	position: static;
+	justify-content: flex-end;
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	padding-inline: 0;
+	background: none;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.row::after {
+	position: absolute;
+	inset: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	content: "";
+}
+
+@media (hover: hover) {
+	.row:hover::after {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.row:active::after {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.row:focus-visible {
+	border-color: transparent;
+	outline: none;
+}
+
+.row:focus-visible::after {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+/* "No model", first in a list that offers it: an item's look (its check at the end while chosen). */
+.noModel {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-large);
+	/* This button is outside the list. Include both the list's inset and the option's padding. */
+	padding-inline: calc(
+		var(--semantic-dimension-space-padding-x-small) +
+		var(--semantic-dimension-space-control-padding-inline-small)
+	);
+	border: 0;
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	background: none;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	text-align: start;
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	.noModel:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.noModel:active {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.noModel:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.noModel > svg {
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}

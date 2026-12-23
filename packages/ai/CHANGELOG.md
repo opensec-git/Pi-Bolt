@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.11.0] - 2026-12-21
+
+### Added
+
+- Exported `mergeHeaders()`: one set of request headers over another, names compared case-insensitively, as `Models` merges an auth's and a request's headers
+- Added the optional `catchRedirect` member to `AuthInteraction` (types `AuthRedirectRequest`, `AuthRedirectAccepts`, `AuthRedirect`): an app can catch a browser sign-in's redirect itself, for example on its own web server, instead of the flow's loopback callback server; `Models.login` forwards it. The Radius browser sign-in uses it, and also takes the pasted redirect URL and falls back to a free port when its callback port is taken. See [OAuth Providers](README.md#oauth-providers)
+- Added optional `source` to `ModelsStoreEntry`: where a provider fetched a persisted catalog from, for providers whose source can change between runs (Radius stores its gateway's origin). Stores keep it verbatim
+- Added the issuing gateway to Radius OAuth credentials (`gateway`, its origin), recorded at sign-in and at each refresh
+- Added optional `default` to the `select` login prompt (`AuthPrompt`): the option an app may pick without asking. The Anthropic, OpenAI Codex and Radius logins set it to their browser login; apps that ignore it ask as before
+- Added `@earendil-works/pi-ai/providers/model-data-generated-at` with `getBuiltinModelDataGeneratedAt()`: when the built-in model data was generated, read from its manifest alone, so an app that loads providers one at a time can tell whether a remote catalog is newer without importing `providers/all` (every provider). `providers/all` re-exports it as before
+- Added `@earendil-works/pi-ai/providers/openrouter-user-models` with `personalizeOpenRouterCatalog()`, so an app can narrow a catalog to an OpenRouter key's models without loading the OpenRouter provider and its model data. Its context parameter now takes only `credential`, `baseUrl` and `signal` (a full `RefreshModelsContext` still fits). `providers/openrouter` re-exports it as before
+- Added Cloudflare's Clef 2 decision model (`@cf/cloudflare/clef-2`) to `cloudflare-workers-ai`. System One classifiers now read their image count limit from `inputLimits.images.maxPerRequest`: 32 for Clef 2, four for the other Clef models on Workers AI ([#13210](https://github.com/earendil-works/pi/issues/13210))
+- Added optional `chatApis`, `classifierApis` and `imageApis` to `Provider`: the APIs it implements per model type, also before it lists a model on them. `createProvider()` fills them from its `api`, `classifiers` and `images` maps; a single `api` implementation lists the APIs of the models the provider was created with. The Radius provider sets them. Unset changes nothing: callers also count an API on which the provider lists a model
+- Added a classifier API registry to `@earendil-works/pi-ai/compat` (`registerClassifierApiProvider()`, `getClassifierApiProvider()`), next to the chat and image ones, with every built-in classifier API registered. The image registry now also holds `pi-image`
+- Added `oauthPageHtml()` (with `OAuthPageOptions`) and `OAUTH_PAGE_STYLE` to `@earendil-works/pi-ai/utils/oauth-page`: the OAuth landing page with Pi's logo and custom texts, and its one inline stylesheet, so a server can allow it in a Content-Security-Policy by hash.
+- Added optional `product` to `radiusProvider()` and `createRadiusOAuth()` (`RadiusOAuthOptions`): the app signing in, as Radius names its products (`pi-roam`). Sign-in sends it on the authorization request and the device flow, and Radius decides what it offers a new or unfunded account; it grants nothing, and a Radius that doesn't know it ignores it
+- Added Gemini Helium (`gemini-helium`) to the `google-ai-ultra` provider, with thinking levels `minimal` to `xhigh`. Hydrogen, Neon and Carbon are now named without the 4 (`Gemini Hydrogen`), as Google names them; their IDs are unchanged
+- Added `thinkingConfig` (`"level"` or `"budget"`) and `requiresToolCallId` to the compat of `google-generative-ai` and `google-vertex` models. The built-in catalog sets them and `supportsStrictMode` on every model of these APIs from its models.dev thinking levels and its model ID, instead of the API code guessing them from the model ID alone. Without them, the model ID decides as before; set them in `models.json` for Gemini 3+ models whose IDs have no version
+- Added optional `Provider.getDefaultModelId()` for providers that recommend a default model for the current account. Dynamic providers can update their recommendation whenever they refresh their model catalog.
+- Added Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) to the `anthropic` provider, with effort levels `low` to `max`, per-message effort changes, and system prompt and tool changes mid-conversation, as on Claude 5.5. Sonnet 5.6 is defined in the catalog until models.dev lists it
+
+### Changed
+
+- The OAuth landing page follows the system's light or dark appearance (was dark only), and the ChatGPT sign-in's page says "Signed in to ChatGPT" like the other sign-ins
+
+### Fixed
+
+- Fixed Claude Opus 5.6 and Sonnet 5.6 rejecting a whole request when a `strict: "prefer"` tool's schema has a keyword outside JSON Schema, such as OpenAPI's `nullable`: the Anthropic and Bedrock adapters send such tools non-strict and try again, as for Claude's strict tool limits
+- Fixed the `schema_enforcement_failed` stop reason of Claude 5.6 and later failing with "Unhandled stop reason": it is a retryable error, and the session's `strict: "prefer"` tools are sent non-strict from the next request on
+- Fixed Radius credentials being sent to another gateway than the one that issued them (after `PI_RADIUS_GATEWAY` changed, for example): refresh, request auth and the catalog refresh refuse such a credential with "Sign in to Radius again" before sending anything. Credentials without the field, from before, work as before and gain it at their next refresh
+- Fixed a cached Radius catalog of another gateway being restored, which could send the configured gateway's bearer to that catalog's `baseUrl`: the catalog is stored with its gateway and only the configured gateway's is restored. A catalog cached before without a gateway, also one a pre-ModelsStore credential carries (`gatewayConfig`), is discarded and fetched again
+- Fixed `Models.checkAuth()` and `getAvailable()` able to refresh an expired OAuth token, which checking must never do: for a provider with an API key and OAuth, the check read the credential a second time and could find an OAuth credential written after the first read ([#11692](https://github.com/earendil-works/pi/issues/11692))
+- Fixed Gemini models whose IDs have no version (`gemini-helium`, `gemini-pro-latest`, `gemini-robotics-er-2-preview`) getting a token budget instead of a thinking level, no tool call IDs and no strict tools on `google` and `google-vertex`; `gemini-flash-latest` and `gemini-flash-lite-latest` also lacked the tool call IDs and strict tools
+- Fixed `gemini-flash-latest` and `gemini-flash-lite-latest` taking the thinking levels and prices of the models they pointed to once (`gemini-3.5-flash`, `gemini-3.1-flash-lite`): `gemini-flash-latest` offered `minimal`, which Google rejects, and both had wrong prices (`gemini-flash-latest` at $1.50/$9 instead of $0.75/$3.75 per million tokens). The aliases now take their own models.dev entries
+
 ## [1.10.0] - 2026-12-11
 
 ### Added

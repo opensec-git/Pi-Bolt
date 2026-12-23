@@ -132,10 +132,12 @@ describe("mdCodeBlockBg", () => {
 	it("shares transcript styles until indentation changes and keeps old rows responsive to shading", () => {
 		let indent = "  ";
 		const mode: {
-			runtimeHost: { session: { settingsManager: { getCodeBlockIndent(): string } } };
+			runtimeHost: { session: { settingsManager: { getCodeBlockIndent(): string; getShowLinkUrls(): boolean } } };
 			getMarkdownThemeWithSettings(): ReturnType<typeof getMarkdownTheme>;
 		} = Object.create(InteractiveMode.prototype);
-		mode.runtimeHost = { session: { settingsManager: { getCodeBlockIndent: () => indent } } };
+		mode.runtimeHost = {
+			session: { settingsManager: { getCodeBlockIndent: () => indent, getShowLinkUrls: () => false } },
+		};
 		const original = mode.getMarkdownThemeWithSettings();
 		expect(mode.getMarkdownThemeWithSettings()).toBe(original);
 		indent = "";

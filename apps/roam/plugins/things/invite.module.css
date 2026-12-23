@@ -1,0 +1,53 @@
+/* The invite sheet (invite-dialog.tsx): its name, its role, Options folded, one full-width Create link. Elanor's
+ * tokens only. */
+
+.sheet {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The place invited to, under the title "Invite to": smaller than the title, wrapping when long. */
+.place {
+	margin: 0 0 var(--semantic-dimension-space-gap-medium);
+	font: var(--semantic-typography-heading-app-6);
+	overflow-wrap: anywhere;
+}
+
+/* The note: its field without the rows' lines, its line under it, then space before the rows. */
+.note {
+	margin-block-end: var(--semantic-dimension-space-gap-medium);
+}
+
+.note :is(ul, li) {
+	border-block: 0;
+}
+
+.create {
+	align-self: stretch;
+	margin-block-start: var(--semantic-dimension-space-gap-medium);
+}
+
+/* A made link (the invite sheet's, a link's Show link): one centred block, its lines, its field across the sheet (the
+ * link read whole where it fits), Copy, the note that it works only on this device and the offer of a public address,
+ * its QR code. */
+.made,
+.link {
+	align-self: stretch;
+	text-align: center;
+}
+
+.url {
+	align-self: stretch;
+	text-align: start;
+}
+
+/* The link's QR code (`QrImage`), below the link's notes. */
+.qr {
+	margin-block-start: var(--semantic-dimension-space-gap-large);
+}
+
+.muted {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

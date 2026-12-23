@@ -406,12 +406,14 @@ host.serve(Transcript, (params, principal, { mode, granted }, self) => ({
   names your plugin stored at an older version. Another value
   rebuilds the person's object; an equal one changes nothing. What a list shows is not in it: a list's condition is
   an argument of its named query.
-- A denial shows `failed { denied }`; running calls reject `forbidden/revoked`, later ones `forbidden`. Sync reads
-  keep the last state (values, `ref.granted` and its given members), as they do once a reference ended (released, its
-  object ended, gone, its host closed): one gone thing never fails a whole render or turn. Watch `ref.state` to let go
-  of it, and never act on a grant alone for work that is not a call on the reference (a flag tick): wait out `loading`
-  and act only while the reference is `live` and grants the tick. An object that had failed shows the denial too;
-  when the person is allowed again it is retried.
+- A denial shows `failed { denied }`; running calls reject `forbidden/revoked` (except one whose write already
+  committed: it answers with its result), later ones `forbidden`. After a write that may take your own access, answer
+  without waiting on your own object (design §6, "A call that committed answers"). Sync reads keep the last state
+  (values, `ref.granted` and its given members), as they do once a reference ended (released, its object ended, gone,
+  its host closed): one gone thing never fails a whole render or turn. Watch `ref.state` to let go of it, and never act
+  on a grant alone for work that is not a call on the reference (a flag tick): wait out `loading` and act only while the
+  reference is `live` and grants the tick. An object that had failed shows the denial too; when the person is allowed
+  again it is retried.
 - **In a component, read the reference with `useLive(ref)`** (a terminal: `scope.live(ref)`) and ask for the right
   you need: `ref?.say && <Send />`, `useWatch(ref?.history)`, `ref?.granted.has("export")`. `useLive` gives the
   reference while it is live (and while it rebinds after it was), `undefined` otherwise, and re-renders when the
@@ -463,6 +465,12 @@ Refused at build, each with the file, line and rule:
 - A Node builtin in a browser build; `import.meta`, `__dirname`, `__filename`, a literal `import("x")`, top-level
   `await` (read files through `pluginFile`).
 - In a single-file plugin, anything but host packages.
+- A name a host package doesn't export (`import { defineFacet } from "@acme/app/v3/web"` where `defineFacet` is
+  `@acme/app/v3`'s): `No matching export in "@acme/app/v3/web" for import "defineFacet"`. Checked when the app gives
+  its host packages' names (`hostExports`), for an ES import of a host package that is an ES module, as the app's
+  hosts load it. Not checked: a CommonJS package (React) or one re-exporting CommonJS (their names are known only
+  when they run), a `require(…)`, a namespace import's property (`api.absent()`), and a TypeScript file's
+  `export { x } from` a host package (esbuild takes it for a possible type).
 
 File names carry no rule: a `contract.web.tsx` is a convention for what only web facets use, and the API's per-kind
 modules are what keeps one kind's code out of another's facets. Contract files mention native things (React
@@ -593,6 +601,11 @@ export const messages = defineMessages("bob.stats", {
   `installPlugin(source, root, kinds, ctx, options)` takes them. Refused: a root that is one repository (its
   `package.json` lists its plugins), a repository discovery reports a problem in (plugins overlapping through a link
   included), a plugin path the app has already, an existing directory, a ref or name starting with `-`.
+- The standalone `fetchPlugin(source, dir, ctx, { npmCommand, maxUnpackedBytes })` from `@earendil-works/chord/plugins`
+  is the fetch alone: the repository written into `dir` (a new folder), nothing discovered, named or installed, an npm
+  package refused before extraction when it unpacks to more than `maxUnpackedBytes` (its archive's bytes decompressed,
+  headers included). An app that shows a repository before trusting it checks the folder, then installs its dependencies
+  with `installDependencies` once the person agreed.
 - Removing is deleting the directory. To update, install another ref (a new directory) or delete and install again.
 
 ## Testing a plugin alone

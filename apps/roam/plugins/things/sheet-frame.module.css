@@ -1,0 +1,78 @@
+/* The sheet frame (sheet-frame.tsx) uses a modal from 48rem of the viewport and a drawer below. In an
+ * app (the host bridge's `--safe-area-inset-top` and `--titlebar-area-*`) the drawer keeps out of the top inset and
+ * the titlebar area, so the window's own buttons never cover its title or its close button (ERNDL-1209). */
+
+.modal {
+	--sheet-gutter: calc(
+		var(--semantic-dimension-space-padding-xxx-large) -
+		var(--semantic-dimension-border-width-default)
+	);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	inline-size: min(40rem, 100%);
+	max-block-size: 85dvh;
+}
+
+.pane {
+	--sheet-gutter: 0px;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+.accessibleTitle {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.viewport {
+	inset-block-start: max(
+		var(--safe-area-inset-top, 0px),
+		calc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px))
+	);
+}
+
+.drawer {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
+	block-size: 100%;
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+	/* Shorten only the content. Safari's keyboard toolbar is translucent and would reveal the sheet underneath. */
+	padding-block-end: max(
+		var(--semantic-dimension-space-padding-x-large),
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)),
+		var(--drawer-keyboard-inset, 0px)
+	);
+	border: none;
+	border-radius: 0;
+}
+
+.detailHeader {
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.body,
+.detailBody {
+	--search-field-ring-room: var(--semantic-dimension-border-width-focus-halo) 0;
+	flex: 1;
+	min-block-size: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+
+/* The scroller spans the frame so a sticky footer can draw its rule all the way across. */
+.body {
+	margin-inline: calc(-1 * var(--sheet-gutter));
+	padding-inline: var(--sheet-gutter);
+}
+
+/* The framed sheets use Elanor's default inline padding. Settings details use the row drawer's own inset. */
+[data-sheet-frame="drawer"] > .body {
+	--sheet-gutter: var(--semantic-dimension-space-padding-x-large);
+}

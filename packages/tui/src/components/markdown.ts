@@ -1757,6 +1757,13 @@ export interface MarkdownTheme {
 	 * the row keeps it.
 	 */
 	codeBlockBg?: (text: string) => string;
+	/**
+	 * URL a terminal can open for a link href, or undefined when the link points nowhere and renders as plain text
+	 * (default: keeps http, https, mailto and file URLs).
+	 */
+	resolveLink?: (href: string) => string | undefined;
+	/** Print link targets after the link text also when the terminal makes links clickable (default: false). */
+	showLinkUrls?: boolean;
 }
 
 export interface MarkdownOptions {
@@ -1799,6 +1806,11 @@ function applyStyledText(text: string, applyText: (segment: string) => string): 
 		nl = text.indexOf("\n", start);
 	}
 	return `${out}\n${applyText(text.slice(start))}`;
+}
+
+/** Keeps hrefs a terminal can open; relative paths and placeholders need a resolver that knows the base. */
+function defaultLinkUrl(href: string): string | undefined {
+	return /^(https?|mailto|file):/i.test(href) ? href : undefined;
 }
 
 export class Markdown implements Component {
@@ -3080,28 +3092,32 @@ export class Markdown implements Component {
 
 				case "link": {
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
-					const styledLink = this.theme.link(this.theme.underline(linkText));
-					const hyperlinks = getCapabilities().hyperlinks;
-					if (hyperlinks && isWebLink(token.href)) {
-						// OSC 8: a web or mail link is drawn as its text only, a hyperlink that a browser or mail program opens.
-						result += hyperlink(styledLink, token.href) + stylePrefix;
+					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
+					const web = url !== undefined && isWebLink(url);
+					// OSC 8: a web or mail link is a hyperlink that a browser or mail program opens, a local file
+					// (localFileLinkTarget()) one that opens what a click on its printed URL opens.
+					const linked =
+						url !== undefined && getCapabilities().hyperlinks
+							? web
+								? url
+								: localFileLinkTarget(url)
+							: undefined;
+					// Only a clickable web or mail link is drawn as its text alone: every other link shows where it goes, unless
+					// its text does (autolinked emails use text "foo@bar.com" with href "mailto:foo@bar.com").
+					const showTarget =
+						(linked === undefined || !web || this.theme.showLinkUrls) &&
+						token.text !== token.href &&
+						`mailto:${token.text}` !== token.href;
+					const target = showTarget ? this.theme.linkUrl(` (${token.href})`) : "";
+					if (url === undefined) {
+						// Link styling would promise a click that leads nowhere.
+						result += linkText + target + stylePrefix;
 						break;
 					}
-					// Any other link, and every link without hyperlinks, shows its URL in parentheses after its text (unless
-					// the text is the URL), so where it goes is never hidden. Compare raw token.text (not styled) against href.
-					// For mailto: links strip the prefix (autolinked emails use text="foo@bar.com" but
-					// href="mailto:foo@bar.com").
-					const hrefForComparison = token.href.startsWith("mailto:") ? token.href.slice(7) : token.href;
-					const shown =
-						token.text === token.href || token.text === hrefForComparison
-							? styledLink
-							: styledLink + this.theme.linkUrl(` (${token.href})`);
-					// A local file (localFileLinkTarget()) is a hyperlink, text and URL together: a click opens what a click on
-					// the printed URL opens (in fullscreen mode, through TuiAltScreen's openUrl). Any other link is not: a click
-					// on a relative path or another scheme (an app's handler, a target `open` reads as an option) could run a
-					// program.
-					const target = hyperlinks ? localFileLinkTarget(token.href) : undefined;
-					result += (target === undefined ? shown : hyperlink(shown, target)) + stylePrefix;
+					const styledLink = this.theme.link(this.theme.underline(linkText));
+					if (linked === undefined) result += styledLink + target + stylePrefix;
+					else if (web) result += hyperlink(styledLink, linked) + target + stylePrefix;
+					else result += hyperlink(styledLink + target, linked) + stylePrefix;
 					break;
 				}
 

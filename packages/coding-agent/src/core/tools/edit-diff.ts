@@ -2,9 +2,9 @@
  * Shared diff computation utilities for the edit and similar tools.
  */
 
-import { readFile } from "fs/promises";
+import { access, constants, readFile } from "fs/promises";
 import { detachString, splitBom } from "../../utils/text.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { findFile, readCandidates } from "./path-utils.ts";
 
 export function normalizeToLF(text: string): string {
 	return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
@@ -1333,6 +1333,11 @@ export interface EditDiffError {
 	error: string;
 }
 
+/** An access failure as `edit` and its preview report it: its code when it has one. */
+export function accessErrorText(error: unknown): string {
+	return error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+}
+
 /**
  * Compute the diff for one or more edit operations without applying them.
  * Used for preview rendering in the TUI before the tool executes.
@@ -1342,25 +1347,25 @@ export async function computeEditsDiff(
 	edits: Edit[],
 	cwd: string,
 ): Promise<EditDiffResult | EditDiffError> {
-	const absolutePath = resolveToCwd(path, cwd);
-
 	try {
-		// Read the file directly; report access/read errors with the same format.
-		let rawContent: string;
-		try {
-			rawContent = await readFile(absolutePath, "utf-8");
-		} catch (error: unknown) {
-			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-			return { error: `Could not edit file: ${path}. ${errorMessage}.` };
-		}
+		// Find the file as the edit tool does, and check it exists and is readable
+		const lookup = await findFile(
+			readCandidates(path, cwd),
+			(candidate) => access(candidate, constants.R_OK),
+			"local",
+		);
+		const { spelling: shown, absolutePath } = lookup.candidate;
+		if (lookup.kind === "failed")
+			return { error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
+		const rawContent = await readFile(absolutePath, "utf-8");
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);
 		const normalizedContent = normalizeToLF(content);
-		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, path);
+		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, shown);
 
 		// Generate the display diff only (preview does not use the unified patch).
-		const { diff, firstChangedLine } = generateEditDiff(path, baseContent, newContent, replacements, 4, false);
+		const { diff, firstChangedLine } = generateEditDiff(shown, baseContent, newContent, replacements, 4, false);
 		return { diff, firstChangedLine };
 	} catch (err) {
 		return { error: err instanceof Error ? err.message : String(err) };

@@ -2,7 +2,8 @@
 // registries followed, one `changed` callback for every change, everything released at `dispose`, and the host's page
 // state shared by every scope (decision "Tutorial gaps" (1)), and messages in the host's language, a change redrawing
 // (decision "Messages and languages in the app kit"), an optimistic value shown while a call is pending (decision
-// "A call's answer follows its state"), and a reference read while live (`live`, slice 15 §1.5).
+// "A call's answer follows its state"), a reference read while live (`live`, slice 15 §1.5), and a registry usable at
+// the first draw, else read once usable (ERNDL-1744).
 
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
@@ -98,6 +99,62 @@ describe("a component's scope", () => {
 			watch: () => Promise.reject(new Error("not ready")),
 		});
 		expect(read()).toBeUndefined();
+		scope.dispose();
+		await h.close(context);
+	});
+});
+
+describe("a scope's registry (ERNDL-1744)", () => {
+	const Absent = defineRegistry<string, readonly string[]>("test.absent", { version: 1 });
+	/** Serves `Absent` with `contribution`, as a reload adding its provider does. */
+	const serving = (contribution: string) =>
+		defineFacet((h, self) => {
+			h.serve(Absent, { compose: (table) => table.map(({ value }) => value) });
+			self.contribute(Absent, contribution);
+		});
+
+	it("has a usable value at the first draw; disposed at once, its watch never starts", async () => {
+		const h = await host();
+		const scope = new TuiScope(h, () => {});
+		expect(scope.registry(Panels)()).toEqual(["notes"]);
+		// Before the watch is made: it must not start once made (an unhandled rejection otherwise).
+		scope.dispose();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		await h.close(context);
+	});
+
+	it("has none for a registry nobody serves, then the value once a reload serves it", async () => {
+		const h = await host();
+		let changes = 0;
+		const scope = new TuiScope(h, () => changes++);
+		const absent = scope.registry(Absent);
+		const panels = scope.registry(Panels);
+		expect(absent()).toBeUndefined();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(absent()).toBeUndefined();
+		const before = changes;
+		await h.reload([{ name: "@test/absent", facet: serving("a") }], context);
+		await until(() => absent()?.[0] === "a" && changes > before);
+		// The reload removed `@test/notes`: `Panels` has no provider now, and shows nothing.
+		expect(panels()).toBeUndefined();
+		scope.dispose();
+		await h.close(context);
+	});
+
+	it("follows a reload's new composition; a scope opened after it reads it at its first draw", async () => {
+		const h = createHost({ onError: () => {} });
+		await h.load([{ name: "@test/absent", facet: serving("a") }], context);
+		let changes = 0;
+		const scope = new TuiScope(h, () => changes++);
+		const read = scope.registry(Absent);
+		expect(read()).toEqual(["a"]);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const before = changes;
+		await h.reload([{ name: "@test/absent", facet: serving("b") }], context);
+		await until(() => read()?.[0] === "b" && changes > before);
+		const next = new TuiScope(h, () => {});
+		expect(next.registry(Absent)()).toEqual(["b"]);
+		next.dispose();
 		scope.dispose();
 		await h.close(context);
 	});
@@ -326,7 +383,28 @@ describe("a scope's messages", () => {
 		expect(changes).toBe(1);
 		await h.close(context);
 	});
+	it("keeps no language of its own: one the host replaced is collected while the scope lives (hot swap)", async () => {
+		const h = await host();
+		const notes = defineMessages("notes", { en: { title: "Notes" }, de: { title: "Notizen" } });
+		const scope = new TuiScope(h, () => {});
+		const t = scope.messages(notes);
+		const first = setLanguage(h, "en");
+		expect(t("title")).toBe("Notes");
+		// Replaced with no call since: nothing of the scope keeps the one `t` last rendered in.
+		setLanguage(h, "de");
+		await expectCollected(first);
+		expect(t("title")).toBe("Notizen");
+		scope.dispose();
+		await h.close(context);
+	});
 });
+
+/** Sets `host`'s language to a new one for `locale`; a weak reference to it. */
+function setLanguage(host: Parameters<typeof hostLanguage>[0], locale: string): WeakRef<object> {
+	const language = createLanguage(locale, NO_TRANSLATIONS, () => {});
+	hostLanguage(host).set(language);
+	return new WeakRef(language);
+}
 
 describe("live after a link drop before a redraw (review round 2, Sol 5)", () => {
 	it("returns the reference loading again after it was live, though no redraw read it live", async () => {

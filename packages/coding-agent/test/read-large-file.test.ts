@@ -2,7 +2,7 @@ import { appendFileSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileS
 import { type FileHandle, open, readFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
 
 /** Deterministic pseudo-random numbers, so a failing case can be found again. */
@@ -52,6 +52,9 @@ describe("read tool on files read in chunks", () => {
 
 	beforeAll(() => {
 		dir = mkdtempSync(join(tmpdir(), "pi-read-large-"));
+	});
+
+	beforeEach(() => {
 		// Fixtures are written just before they are read. Index reuse waits until a change is older than two seconds.
 		const now = Date.now.bind(Date);
 		vi.spyOn(Date, "now").mockImplementation(() => now() + 60_000);

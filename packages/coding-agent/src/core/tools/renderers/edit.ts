@@ -64,7 +64,6 @@ class EditCallBox extends Box implements EditCallRenderComponent {
 
 	constructor() {
 		super(1, 1, (text: string) => text);
-		this.setBackgroundReported(true);
 	}
 }
 
@@ -174,7 +173,7 @@ function buildEditCallComponent(
 	cwd: string,
 	outputPad: number,
 ): EditCallRenderComponent {
-	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
+	component.replaceBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 	component.setPaddingX(outputPad);
 	const themeInstance = getThemeInstance();
 	const previous = component.built?.theme === themeInstance ? component.built : undefined;

@@ -65,6 +65,29 @@ function fed(initial?: JsonValue) {
 	return { source, batch, errors, reports, calls, subscribe };
 }
 
+describe("what a failed framed source keeps (hot swap)", () => {
+	it("keeps every failure of an episode as an inert copy: what made each is collected while it stays failed", async () => {
+		const { source, batch, reports } = fed(1);
+		const fail = (message: string): WeakRef<object> => {
+			const code = { message };
+			class ReadError extends Error {
+				get detail(): string {
+					return code.message;
+				}
+			}
+			batch.commit(() => source.fail(new ReadError(code.message)), context);
+			return new WeakRef(code);
+		};
+		const first = fail("first");
+		const second = fail("second");
+		// Reported once (the episode's first, the error itself); the second is only kept.
+		expect(reports).toHaveLength(1);
+		reports.length = 0;
+		await expectCollected(first, second);
+		expect(source.start()).toMatchObject({ kind: "failed", error: { message: "second" } });
+	});
+});
+
 describe("a framed source set several times in one batch", () => {
 	it("delivers one frame: its last value, diffed from the value before the batch", () => {
 		const before = { a: 1, b: 1, c: 1 };
@@ -206,7 +229,7 @@ describe("a framed source failing and recovering in one batch", () => {
 		}, context);
 		expect(calls).toEqual([]);
 		expect(errors).toEqual([]);
-		expect(source.detached).toBe(true);
+		expect(source.ended).toBe(true);
 	});
 });
 
@@ -408,12 +431,44 @@ describe("a framed source's availability (ERNDL-1242)", () => {
 		expect(calls[1]).toMatchObject({ kind: "value", ops: [["r", { n: 1 }]] });
 	});
 
-	it("rejects a watch waiting for its first value with its first failure", async () => {
+	it("has a watch waiting for its first value wait through its first failure and open at the value after it", async () => {
 		const { source, batch } = fed();
-		const watching = source.watch(context);
-		const error = new Error("first run failed");
-		batch.commit(() => source.fail(error), context);
-		await expect(watching).rejects.toBe(error);
+		let opened = false;
+		const watching = source.watch(context).then((watch) => {
+			opened = true;
+			return watch;
+		});
+		batch.commit(() => source.fail(new Error("first run failed")), context);
+		await microtasks();
+		// Its follower waits (ERNDL-1797): the failure is no start for a watch.
+		expect([opened, source.followers]).toEqual([false, 1]);
+		batch.commit(() => source.put({ n: 1 }), context);
+		const watch = await watching;
+		expect([watch.value, source.followers]).toEqual([{ n: 1 }, 1]);
+		await watch.stop();
 		expect(source.followers).toBe(0);
+	});
+
+	// Astra, ERNDL-1797 review round 1: told a failure, the next failure sends no call, though it now has a last value.
+	it("opens a watch waiting through a failure when a value and a failure in one batch give it a last value", async () => {
+		const { source, batch, calls, subscribe } = fed();
+		subscribe();
+		batch.commit(() => source.fail(new Error("first run failed")), context);
+		let opened: unknown = "pending";
+		const watching = source.watch(context).then((watch) => {
+			opened = watch.value;
+			return watch;
+		});
+		await microtasks();
+		expect(opened).toBe("pending");
+		batch.commit(() => {
+			source.put({ n: 2 });
+			source.fail(new Error("failed again"));
+		}, context);
+		const watch = await watching;
+		// Open at the last value, as a watch asked for now; the subscriber told the failure gets no second one.
+		expect([watch.value, (await source.watch(context)).value]).toEqual([{ n: 2 }, { n: 2 }]);
+		expect(calls.map(({ kind }) => kind)).toEqual(["failed"]);
+		await watch.stop();
 	});
 });

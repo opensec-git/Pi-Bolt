@@ -10,6 +10,7 @@ import {
 	ModelPromptCacheSchema,
 	PartialModelCostSchema,
 	ProviderCompatSchema,
+	SystemOneCompatSchema,
 	ThinkingLevelMapSchema,
 } from "./pi-ai-schemas.ts";
 
@@ -41,18 +42,49 @@ export function buildModelsConfigSchemas() {
 		reasoning: "Whether the model supports thinking.",
 		contextWindow: "Context window in tokens.",
 		maxTokens: "Maximum output tokens.",
+		output: 'Output modalities. Must include "image"; "text" means the model can also return text.',
 	} as const;
 
-	const ModelDefinitionSchema = Type.Object({
+	/** An image model's output modalities, with the default a models entry fills in. */
+	function modelOutputSchema(defaultValue?: ["image"]) {
+		return Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image")]), {
+			contains: Type.Literal("image"),
+			description: ModelFieldDescriptions.output,
+			...(defaultValue && { default: defaultValue }),
+		});
+	}
+
+	/** The ID and name every models entry has, listed before its api. */
+	const ModelIdentityFields = {
 		id: Type.String({ minLength: 1, description: "Model ID sent to the API." }),
 		name: Type.Optional(Type.String({ minLength: 1, description: ModelFieldDescriptions.name })),
-		api: Type.Optional(Type.String({ minLength: 1, description: "Overrides the provider api." })),
+	};
+
+	/** The other fields every models entry has, whatever its type. */
+	const ModelDefinitionFields = {
 		baseUrl: Type.Optional(Type.String({ minLength: 1, description: "Overrides the provider baseUrl." })),
-		reasoning: Type.Optional(Type.Boolean({ default: false, description: ModelFieldDescriptions.reasoning })),
-		thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 		input: Type.Optional(Type.Array(ModelInputModalitySchema, { default: ["text"] })),
 		inputLimits: Type.Optional(ModelInputLimitsSchema),
 		cost: Type.Optional(ModelCostSchema),
+		headers: Type.Optional(HeadersSchema),
+	};
+
+	/** The api of image and classifier entries: the provider api describes its chat models. */
+	const NonChatApiSchema = Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"API for this model. Required unless the entry replaces the provider's model of the same type and ID, whose api it then keeps; the provider api applies to chat models only.",
+		}),
+	);
+
+	const ChatModelDefinitionSchema = Type.Object({
+		type: Type.Optional(Type.Literal("chat", { default: "chat", description: "A chat model." })),
+		...ModelIdentityFields,
+		api: Type.Optional(Type.String({ minLength: 1, description: "Overrides the provider api." })),
+		...ModelDefinitionFields,
+		reasoning: Type.Optional(Type.Boolean({ default: false, description: ModelFieldDescriptions.reasoning })),
+		thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 		promptCache: Type.Optional(ModelPromptCacheSchema),
 		contextWindow: Type.Optional(
 			Type.Number({ exclusiveMinimum: 0, default: 128000, description: ModelFieldDescriptions.contextWindow }),
@@ -62,17 +94,48 @@ export function buildModelsConfigSchemas() {
 		),
 		samplingParams: Type.Optional(SamplingParamsFieldSchema),
 		samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
-		headers: Type.Optional(HeadersSchema),
 		compat: Type.Optional(ProviderCompatSchema),
 	});
 
-	const ModelOverrideSchema = Type.Object({
+	const ImageModelDefinitionSchema = Type.Object({
+		type: Type.Literal("image", { description: "An image generation model." }),
+		...ModelIdentityFields,
+		api: NonChatApiSchema,
+		...ModelDefinitionFields,
+		output: Type.Optional(modelOutputSchema(["image"])),
+	});
+
+	const ClassifierModelDefinitionSchema = Type.Object({
+		type: Type.Literal("classifier", { description: "A decision model." }),
+		...ModelIdentityFields,
+		api: NonChatApiSchema,
+		...ModelDefinitionFields,
+		contextWindow: Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.contextWindow }),
+		compat: Type.Optional(SystemOneCompatSchema),
+	});
+
+	const ModelDefinitionSchema = Type.Union([
+		ChatModelDefinitionSchema,
+		ImageModelDefinitionSchema,
+		ClassifierModelDefinitionSchema,
+	]);
+
+	/** Override fields every model type has. */
+	const ModelOverrideFields = {
 		name: Type.Optional(Type.String({ minLength: 1, description: ModelFieldDescriptions.name })),
-		reasoning: Type.Optional(Type.Boolean({ description: ModelFieldDescriptions.reasoning })),
-		thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
 		input: Type.Optional(Type.Array(ModelInputModalitySchema)),
 		inputLimits: Type.Optional(ModelInputLimitsSchema),
 		cost: Type.Optional(PartialModelCostSchema),
+		headers: Type.Optional(HeadersSchema),
+	};
+
+	const ModelOverrideSchema = Type.Object({
+		name: ModelOverrideFields.name,
+		reasoning: Type.Optional(Type.Boolean({ description: ModelFieldDescriptions.reasoning })),
+		thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
+		input: ModelOverrideFields.input,
+		inputLimits: ModelOverrideFields.inputLimits,
+		cost: ModelOverrideFields.cost,
 		promptCache: Type.Optional(ModelPromptCacheSchema),
 		contextWindow: Type.Optional(
 			Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.contextWindow }),
@@ -80,11 +143,25 @@ export function buildModelsConfigSchemas() {
 		maxTokens: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.maxTokens })),
 		samplingParams: Type.Optional(SamplingParamsFieldSchema),
 		samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
-		headers: Type.Optional(HeadersSchema),
+		headers: ModelOverrideFields.headers,
 		compat: Type.Optional(ProviderCompatSchema),
 	});
 
-	const ProviderConfigSchema = Type.Object({
+	const ImageModelOverrideSchema = Type.Object({
+		...ModelOverrideFields,
+		output: Type.Optional(modelOutputSchema()),
+	});
+
+	const ClassifierModelOverrideSchema = Type.Object({
+		...ModelOverrideFields,
+		contextWindow: Type.Optional(
+			Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.contextWindow }),
+		),
+		compat: Type.Optional(SystemOneCompatSchema),
+	});
+
+	/** Provider fields besides its models and model override maps. */
+	const ProviderFields = {
 		name: Type.Optional(Type.String({ minLength: 1, description: "Display name." })),
 		baseUrl: Type.Optional(
 			Type.String({ minLength: 1, description: "API base URL. Also applies to the provider's built-in models." }),
@@ -99,7 +176,7 @@ export function buildModelsConfigSchemas() {
 			Type.String({
 				minLength: 1,
 				description:
-					'API for the provider\'s models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-generative-ai".',
+					'API for the provider\'s chat models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-generative-ai".',
 			}),
 		),
 		oauth: Type.Optional(Type.Literal("radius", { description: "OAuth login flow. Requires baseUrl." })),
@@ -111,8 +188,14 @@ export function buildModelsConfigSchemas() {
 				description: "Whether to send the resolved API key as Authorization: Bearer.",
 			}),
 		),
+	};
+
+	const ProviderConfigSchema = Type.Object({
+		...ProviderFields,
 		models: Type.Optional(Type.Array(ModelDefinitionSchema)),
 		modelOverrides: Type.Optional(Type.Record(Type.String(), ModelOverrideSchema)),
+		imageModelOverrides: Type.Optional(Type.Record(Type.String(), ImageModelOverrideSchema)),
+		classifierModelOverrides: Type.Optional(Type.Record(Type.String(), ClassifierModelOverrideSchema)),
 	});
 
 	const ModelsConfigSchema = Type.Object({
@@ -120,5 +203,18 @@ export function buildModelsConfigSchemas() {
 		providers: Type.Record(Type.String(), ProviderConfigSchema),
 	});
 
-	return { ModelDefinitionSchema, ModelOverrideSchema, ProviderConfigSchema, ModelsConfigSchema };
+	/** Entry schemas rendered into docs/models-configuration.md. */
+	const ModelsJsonSchemas = {
+		provider: ProviderConfigSchema,
+		models: {
+			chat: ChatModelDefinitionSchema,
+			image: ImageModelDefinitionSchema,
+			classifier: ClassifierModelDefinitionSchema,
+		},
+		modelOverride: ModelOverrideSchema,
+		imageModelOverride: ImageModelOverrideSchema,
+		classifierModelOverride: ClassifierModelOverrideSchema,
+	};
+
+	return { ModelDefinitionSchema, ModelsConfigSchema, ModelsJsonSchemas };
 }

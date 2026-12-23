@@ -13,7 +13,7 @@ import {
 import { detachSharedString } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { nativeByteScans } from "../native-byte-scans.ts";
-import { readPathVariants, resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
+import { findFile, readCandidates } from "./path-utils.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { readOutputSchema, readSchema } from "./tool-schemas.generated.ts";
@@ -52,7 +52,10 @@ export interface ReadToolDetails {
 export interface ReadOperations {
 	/** Read file contents as a Buffer */
 	readFile: (absolutePath: string) => Promise<Buffer>;
-	/** Check if file is readable (throw if not) */
+	/**
+	 * Check if file is readable (throw if not). Reject with an error whose `code` is `ENOENT` for a path that names
+	 * nothing: only then does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	access: (absolutePath: string) => Promise<void>;
 	/** Detect image MIME type, return null or undefined for non-images */
 	detectImageMimeType?: (absolutePath: string) => Promise<string | null | undefined>;
@@ -650,7 +653,23 @@ export function createReadToolDefinition(
 						let localHandle: FileHandle | undefined;
 						try {
 							const baseCwd = ctx?.cwd || cwd;
-							let absolutePath: string;
+							const candidates = readCandidates(path, baseCwd);
+							let found = candidates[0];
+							let absolutePath = found.absolutePath;
+							// The place among the candidates that names an entry, checked to be readable.
+							const locate = async (): Promise<boolean> => {
+								const lookup = await findFile(
+									candidates,
+									(candidate) => ops.access(candidate),
+									options?.operations ? "custom" : "local",
+									signal,
+								);
+								if (aborted) return false;
+								if (lookup.kind === "failed") throw lookup.error;
+								found = lookup.candidate;
+								absolutePath = found.absolutePath;
+								return true;
+							};
 							let stat: BigIntStats | undefined;
 							let fileSize = 0;
 							let smallFile: Buffer | undefined;
@@ -665,23 +684,17 @@ export function createReadToolDefinition(
 							let sniffBytes: Buffer | undefined;
 							let knownNonImage = false;
 							if (ops === defaultReadOperations) {
-								// Open directly first; only probe macOS/NFD/curly-quote path variants on ENOENT.
-								absolutePath = resolveToCwd(path, baseCwd);
+								// Open the path as written first; only look for its other spellings on ENOENT.
 								const nativeReadSmall = nativeByteScans()?.readFileSmallAsync;
 								const headLimit = !offset && limit === undefined ? DEFAULT_MAX_BYTES : 0;
 								if (nativeReadSmall !== undefined) {
 									let nativeRes = await nativeReadSmall(absolutePath, CHUNKED_READ_MIN_BYTES, headLimit);
 									if (aborted) return;
 									if (nativeRes?.status === "error" && nativeRes.code === "ENOENT") {
-										const variants = readPathVariants(absolutePath);
-										for (const variant of variants) {
-											const vRes = await nativeReadSmall(variant, CHUNKED_READ_MIN_BYTES, headLimit);
+										if (candidates.length > 1) {
+											if (!(await locate())) return;
+											nativeRes = await nativeReadSmall(absolutePath, CHUNKED_READ_MIN_BYTES, headLimit);
 											if (aborted) return;
-											if (vRes && (vRes.status !== "error" || vRes.code !== "ENOENT")) {
-												absolutePath = variant;
-												nativeRes = vRes;
-												break;
-											}
 										}
 									}
 									if (nativeRes?.status === "ok") {
@@ -706,17 +719,9 @@ export function createReadToolDefinition(
 										localHandle = await fsOpen(absolutePath, "r");
 									} catch (openError: any) {
 										if (aborted) return;
-										if (openError?.code === "ENOENT") {
-											const variants = readPathVariants(absolutePath);
-											for (const variant of variants) {
-												try {
-													localHandle = await fsOpen(variant, "r");
-													absolutePath = variant;
-													break;
-												} catch {
-													if (aborted) return;
-												}
-											}
+										if (openError?.code === "ENOENT" && candidates.length > 1) {
+											if (!(await locate())) return;
+											localHandle = await fsOpen(absolutePath, "r");
 										}
 										if (!localHandle) {
 											await ops.access(absolutePath);
@@ -746,10 +751,8 @@ export function createReadToolDefinition(
 									}
 								}
 							} else {
-								absolutePath = await resolveReadPathAsync(path, baseCwd);
-								if (aborted) return;
-								// Check if file exists and is readable.
-								await ops.access(absolutePath);
+								// Find the file and check it exists and is readable.
+								if (!(await locate())) return;
 							}
 							if (aborted) return;
 							const mimeType = knownNonImage
@@ -779,11 +782,13 @@ export function createReadToolDefinition(
 									resizeOptions: ctx?.model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
 								};
 								const processed = await processImage(buffer, mimeType, processOptions);
+								// Name the file: after several reads the model cannot otherwise tell which image is which.
+								const shown = found.spelling;
 								if (!processed.ok) {
-									const textNote = `Read image file [${mimeType}]\n${processed.message}`;
+									const textNote = `Read image file ${shown} [${mimeType}]\n${processed.message}`;
 									content = [{ type: "text", text: textNote }];
 								} else {
-									let textNote = `Read image file [${processed.mimeType}]`;
+									let textNote = `Read image file ${shown} [${processed.mimeType}]`;
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
 									const image: ImageContent = {
 										type: "image",
@@ -898,7 +903,7 @@ export function createReadToolDefinition(
 								if (truncation.firstLineExceedsLimit) {
 									// First line alone exceeds the byte limit. Point the model at a bash fallback.
 									const firstLineSize = formatSize(firstLineBytes());
-									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
+									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${found.spelling} | head -c ${DEFAULT_MAX_BYTES}]`;
 									details = { truncation: truncationDetails(truncation) };
 									outputIsStandalone = true;
 								} else if (truncation.truncated) {

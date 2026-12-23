@@ -1,0 +1,20 @@
+/* The Session defaults and Connected acts (defaults-act.tsx, connected-act.tsx): their actions a column, clear space between them, Continue the act's full width (2.5rem tall, the
+ * design's). Elanor's tokens. */
+
+.actions {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.continue {
+	inline-size: 100%;
+	min-block-size: 2.5rem;
+}
+
+@media (width < 48rem) {
+	.actions > button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}

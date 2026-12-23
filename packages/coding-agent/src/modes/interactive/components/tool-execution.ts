@@ -205,7 +205,6 @@ export class ToolExecutionComponent extends Container {
 		} else {
 			const container = new Box(1, 1);
 			// (Its backgrounds read the theme, and every theme change invalidates the transcript.)
-			container.setBackgroundReported(true);
 			this.addChild(container);
 			this.shell = { kind: "default", container };
 		}
@@ -815,7 +814,7 @@ export class ToolExecutionComponent extends Container {
 			// Checked, not taken from `shell.kind`, as upstream: an extension may assign a Container to `contentBox` (no
 			// background) or a Box to `selfRenderContainer` (#339).
 			if (renderContainer instanceof Box) {
-				renderContainer.setBgFn(bgFn);
+				renderContainer.replaceBgFn(bgFn);
 				renderContainer.setPaddingX(this.outputPad);
 			}
 			const nextChildren: Component[] = [];

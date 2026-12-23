@@ -26,7 +26,7 @@ import {
 	versionAt,
 } from "../contracts/internal.ts";
 import { ChordError, type FailureCause, isChordError, type Principal } from "../data/index.ts";
-import { asChordError } from "../data/internal.ts";
+import { asChordError, keptCause, keptError } from "../data/internal.ts";
 import { type Encoder, encoder, type Op, PendingOps } from "../delta/index.ts";
 import {
 	type Attempt,
@@ -458,10 +458,12 @@ export class Hold implements Holder, UnboundRequest {
 	 * Its object no longer shows it live (a restart, a live failure): no longer subscribed or waiting to send its `bound`,
 	 * pending again. With `cause` (a failure, sent by `#pending`, which a consumer applies to a bound hold as a rebinding
 	 * too, model §5) its calls in flight are rejected with its error, `forbidden/revoked` for a denial (slice 14 §2.2:
-	 * access withdrawn under a running call). Without (`loading`, which tells the consumer it rebinds) they stay, and
-	 * calls by the names it was bound with keep arriving (sent before its consumer learnt of the `loading`): each gets
-	 * exactly one answer from what it waits on, the instance it already runs on (its result, or `released` at the seal) or
-	 * its object's gate (the new instance's result, its failure, `park_timeout`, its end), design §22.
+	 * access withdrawn under a running call), except a call that committed: it answers from the instance it runs on
+	 * (`unboundByFailure`, §6 "A call that committed answers"). Without (`loading`, which tells the consumer it
+	 * rebinds) they stay, and calls by the names it was bound with keep arriving (sent before its consumer learnt of the
+	 * `loading`): each gets exactly one answer from what it waits on, the instance it already runs on (its result, or
+	 * `released` at the seal) or its object's gate (the new instance's result, its failure, `park_timeout`, its end),
+	 * design §22.
 	 */
 	#unbind(cause: FailureCause | undefined, object: ChordObject): void {
 		const state = this.#state;
@@ -472,7 +474,7 @@ export class Hold implements Holder, UnboundRequest {
 		this.#touched = false;
 		if (cause !== undefined) {
 			const { error } = cause;
-			this.#provider.unbound(this, cause.kind === "denied" ? revoked(object.label, error) : error);
+			this.#provider.unboundByFailure(this, cause.kind === "denied" ? revoked(object.label, error) : error);
 			this.#state = PENDING;
 			return;
 		}
@@ -516,7 +518,7 @@ export class Hold implements Holder, UnboundRequest {
 			// One that still arrives was sent before its consumer learnt of the failure; for a denial that is access
 			// withdrawn under the call (`forbidden/revoked`), whether it had reached this host or not.
 			const refusal = cause.kind === "denied" ? revoked(object.label, cause.error) : cause.error;
-			this.#latest = { kind: "refused", error: refusal };
+			this.#latest = { kind: "refused", error: keptError(refusal) };
 			this.#state = { kind: "pending", told: cause.error };
 		} else if (state.kind === "loading" && current.told !== undefined) {
 			this.#provider.send({ kind: "loading", hold: this.id });
@@ -885,10 +887,25 @@ export class Hold implements Holder, UnboundRequest {
 	 * held no object: the hold sends `gone` with `error`.
 	 */
 	end(error: ChordError): void {
+		this.#gone(error, () => {
+			this.drop();
+			this.#object = undefined;
+		});
+	}
+
+	/**
+	 * Its wake by a reload's publication threw (a fault in Chord), maybe after it took its object: it lets go of that
+	 * object (`release`) and sends `gone` with `error`, once.
+	 */
+	wakeFailed(error: ChordError): void {
+		this.#gone(error, () => this.release());
+	}
+
+	/** Ends the hold with `error` (once): its calls forgotten, `letGo` of its object, `gone` sent. */
+	#gone(error: ChordError, letGo: () => void): void {
 		if (this.#state.kind === "released") return;
 		this.#provider.forget(this, error);
-		this.drop();
-		this.#object = undefined;
+		letGo();
 		this.#provider.send({ kind: "gone", hold: this.id, error: wireError(error) });
 	}
 
@@ -1076,9 +1093,11 @@ export class Hold implements Holder, UnboundRequest {
 	 * publication starts it again), for a `retry` otherwise.
 	 */
 	#refuse(request: HoldRequest, cause: FailureCause): void {
-		this.#state = { kind: "refused", request: owned(request), cause };
-		this.#latest = { kind: "refused", error: cause.error };
-		if (cause.kind === "waiting") this.#provider.link.host.index(request.type, this, cause);
+		// Kept until a retry or a publication: an inert copy (a host address's throw keeps its plugin's code).
+		const kept = keptCause(cause);
+		this.#state = { kind: "refused", request: owned(request), cause: kept };
+		this.#latest = { kind: "refused", error: kept.error };
+		if (kept.kind === "waiting") this.#provider.link.host.index(request.type, this, kept);
 		this.#provider.send({
 			kind: "failed",
 			hold: this.id,

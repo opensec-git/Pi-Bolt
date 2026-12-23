@@ -256,6 +256,8 @@ export class ModelRuntime implements Models {
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	/** The base URL each model's latest request went to, after its auth (which may set its own) was resolved. */
 	private readonly requestBaseUrls = new Map<string, string>();
+	/** Aborted by dispose(), so a replaced runtime starts no new OAuth refresh. */
+	private readonly lifetime = new AbortController();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -487,6 +489,27 @@ export class ModelRuntime implements Models {
 		});
 	}
 
+	/**
+	 * Both models.json and a provider refresh can change the catalog before an availability
+	 * check runs. Cancellation does not roll those changes back.
+	 * Keep eligibility by provider and ID, not by model object: a removed ID disappears,
+	 * a retained ID uses its current definition, and a new ID waits for approval.
+	 * Unlike updateModelSnapshot(), this never infers eligibility from configured auth.
+	 */
+	private filteredCatalog(approved: readonly Model<Api>[]) {
+		const ids = new Map<string, Set<string>>();
+		for (const model of approved) {
+			const providerIds = ids.get(model.provider);
+			if (providerIds) providerIds.add(model.id);
+			else ids.set(model.provider, new Set([model.id]));
+		}
+		const all = new ChatModelsSnapshot(this.models.getProviders());
+		// (Only the approved models' providers have models to look up.)
+		const candidates = all.ofProviders(new Set(ids.keys()));
+		return { all, available: candidates.filter((model) => ids.get(model.provider)?.has(model.id)) };
+	}
+
+	/** A scoped check can change eligibility only for its own provider. */
 	private async refreshProviderAvailability(providerId: string, signal: AbortSignal): Promise<void> {
 		// Invalidate any full availability pass that started before this credential change.
 		++this.availabilityRefreshSeq;
@@ -513,20 +536,9 @@ export class ModelRuntime implements Models {
 			}
 			if (credential) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = new ChatModelsSnapshot(this.models.getProviders());
-			const availableById = new Map(
-				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
-					`${model.provider}\0${model.id}`,
-					model,
-				]),
-			);
-			// (Only the providers of these models have models to look up.)
-			const availableProviders = new Set(Array.from(availableById.values(), (model) => model.provider));
+			const others = this.snapshot.available.filter((model) => model.provider !== providerId);
 			this.snapshot = {
-				all,
-				available: all
-					.ofProviders(availableProviders)
-					.flatMap((model) => availableById.get(`${model.provider}\0${model.id}`) ?? []),
+				...this.filteredCatalog([...others, ...available]),
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
@@ -710,8 +722,10 @@ export class ModelRuntime implements Models {
 		providerOrModel: string | AnyModel,
 		overrides: ModelRuntimeAuthOverrides = {},
 	): Promise<AuthResult | undefined> {
-		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, overrides);
-		const resolution = await this.models.getAuth(providerOrModel, overrides);
+		// Auth resolution refreshes an expiring OAuth token, so it stops with the runtime.
+		const resolutionOverrides = { ...overrides, signal: this.withLifetime(overrides.signal) };
+		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
+		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
 		const configuredHeaders = resolveConfiguredModelHeaders(
 			providerOrModel,
@@ -763,7 +777,6 @@ export class ModelRuntime implements Models {
 			if (result.aborted) signal.throwIfAborted();
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
-			this.updateModelSnapshot();
 			await this.refreshProviderAvailability(providerId, signal);
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
@@ -797,6 +810,21 @@ export class ModelRuntime implements Models {
 	 */
 	settleCredentialWrites(): Promise<void> {
 		return this.credentials.settled();
+	}
+
+	/**
+	 * Retire this runtime when a session replaces it: its catalog refreshes and auth resolution stop,
+	 * so it starts no new OAuth refresh. Resolves when credential writes in progress have finished. pi-ai
+	 * finishes and saves an OAuth refresh whose token request has started even when it is aborted, so
+	 * exiting after this does not lose a rotated refresh token (#11692).
+	 */
+	dispose(): Promise<void> {
+		this.lifetime.abort();
+		return this.credentials.settled();
+	}
+
+	private withLifetime(signal: AbortSignal | undefined): AbortSignal {
+		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
 	}
 
 	listCredentials(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
@@ -1049,11 +1077,13 @@ export class ModelRuntime implements Models {
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
+		// A catalog refresh resolves (and so refreshes) expired OAuth credentials; it stops with the runtime.
+		const signal = this.withLifetime(options.signal);
+		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
 		this.config = await ModelConfig.load(this.modelsPath);
 		if (options.providers) {
 			this.configureRadiusProviders();
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-			this.updateModelSnapshot();
 		} else if (
 			!this.composedConfig ||
 			!sameModelConfig(this.composedConfig, this.config) ||
@@ -1066,37 +1096,40 @@ export class ModelRuntime implements Models {
 		// registration since recomposed its own.)
 		const refreshOptions = {
 			...options,
+			signal,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
 		};
 		// Published pi-ai builds before ModelsStore returned void and accepted a provider ID.
 		// The fallback keeps source-mode CLI tests working without rebuilding workspace dependencies.
 		const result = ((await this.models.refresh(refreshOptions)) as ModelsRefreshResult | undefined) ?? {
-			aborted: refreshOptions.signal?.aborted ?? false,
+			aborted: signal.aborted,
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
 		if (options.providers) {
-			this.updateModelSnapshot();
+			this.snapshot = { ...this.snapshot, ...this.filteredCatalog(this.snapshot.available) };
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
 					try {
-						await this.refreshProviderAvailability(providerId, operationSignal(options.signal));
+						await this.refreshProviderAvailability(providerId, signal);
 					} catch (error) {
-						if (!options.signal?.aborted) {
+						if (!signal.aborted) {
 							errors.set(providerId, error instanceof Error ? error : new Error(String(error)));
 						}
 					}
 				}),
 			);
 		} else {
+			this.updateModelSnapshot();
 			try {
-				await this.queueAvailabilityRefresh(options.signal);
+				// (Only a caller's signal is passed on: the checks refresh no token, so they need not stop with the runtime.)
+				await this.queueAvailabilityRefresh(options.signal && signal);
 			} catch {
 				// Availability errors are recorded by the latest pass; ensure refreshed models remain visible.
 				this.updateModelSnapshot();
 			}
 		}
-		return { aborted: result.aborted || (options.signal?.aborted ?? false), errors };
+		return { aborted: result.aborted || signal.aborted, errors };
 	}
 
 	/**

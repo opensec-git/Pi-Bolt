@@ -7,12 +7,13 @@ let registrationQueue = Promise.resolve();
 let activeMutations = 0;
 let activeSingle:
 	| {
-			filePath: string;
+			filePaths: readonly string[];
 			done: Promise<void>;
 			promoted: boolean;
 	  }
 	| undefined;
 
+// A key, not a lookup (path-utils' `isAbsence`): a path under a file (ENOTDIR) has no real path either.
 function isMissingPathError(error: unknown): boolean {
 	return (
 		typeof error === "object" &&
@@ -36,11 +37,33 @@ async function getMutationQueueKey(filePath: string): Promise<string> {
 	}
 }
 
+/** The queues of `filePaths` (see withFileMutationQueues): only the first, the path as written, must resolve. */
+async function getMutationQueueKeys(filePaths: readonly string[]): Promise<readonly string[]> {
+	const [written, ...others] = filePaths;
+	if (others.length === 0) return [await getMutationQueueKey(written)];
+	return [...new Set(await Promise.all([getMutationQueueKey(written), ...others.map(getLenientQueueKey)]))];
+}
+
+function getLenientQueueKey(filePath: string): Promise<string> {
+	return getMutationQueueKey(filePath).catch(() => getPathComparisonKey(resolve(filePath)));
+}
+
 /**
  * Serialize file mutation operations targeting the same file.
  * Operations for different files still run in parallel.
  */
-export async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+export function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+	return withFileMutationQueues([filePath], fn);
+}
+
+/**
+ * Serialize a mutation with every mutation of any of `filePaths` requested before it, in request order: for a tool
+ * that picks its file among a path's spellings (`readCandidates`) inside `fn`. The first is the path as written; the
+ * others are places the lookup may pick, and one that doesn't resolve (a link loop, a name too long) is queued by its
+ * lexical place, so it never fails the mutation: the lookup reports what is wrong with the place it picks. Operations
+ * whose files share none of these still run in parallel.
+ */
+export async function withFileMutationQueues<T>(filePaths: readonly string[], fn: () => Promise<T>): Promise<T> {
 	// Uncontended fast path: when no other mutation is in flight, skip realpath() and
 	// registrationQueue hops. If a concurrent call arrives before fn() finishes, this
 	// operation is lazily promoted into fileMutationQueues before the newcomer runs.
@@ -50,7 +73,7 @@ export async function withFileMutationQueue<T>(filePath: string, fn: () => Promi
 		const done = new Promise<void>((resolveDone) => {
 			releaseSingle = resolveDone;
 		});
-		const single = { filePath, done, promoted: false };
+		const single = { filePaths, done, promoted: false };
 		activeSingle = single;
 		try {
 			return await fn();
@@ -65,48 +88,52 @@ export async function withFileMutationQueue<T>(filePath: string, fn: () => Promi
 	try {
 		// Resolve realpath() concurrently outside registrationQueue so parallel edits to distinct files
 		// don't serialize their filesystem metadata lookups behind each other.
-		const keyPromise = getMutationQueueKey(filePath);
-		keyPromise.catch(() => {});
+		const keysPromise = getMutationQueueKeys(filePaths);
+		keysPromise.catch(() => {});
 		const registration = registrationQueue.then(async () => {
 			if (activeSingle && !activeSingle.promoted) {
 				const single = activeSingle;
 				single.promoted = true;
-				const prevKey = await getMutationQueueKey(single.filePath);
-				const prevCurrent = fileMutationQueues.get(prevKey);
-				const prevChain = prevCurrent ? prevCurrent.then(() => single.done) : single.done;
-				fileMutationQueues.set(prevKey, prevChain);
-				void prevChain.finally(() => {
-					if (fileMutationQueues.get(prevKey) === prevChain) {
-						fileMutationQueues.delete(prevKey);
-					}
-				});
+				// (Leniently: a path of the running mutation that does not resolve must not fail the newcomer.)
+				for (const prevKey of new Set(await Promise.all(single.filePaths.map(getLenientQueueKey)))) {
+					const prevCurrent = fileMutationQueues.get(prevKey);
+					const prevChain = prevCurrent ? prevCurrent.then(() => single.done) : single.done.then(() => {});
+					fileMutationQueues.set(prevKey, prevChain);
+					void prevChain.finally(() => {
+						if (fileMutationQueues.get(prevKey) === prevChain) {
+							fileMutationQueues.delete(prevKey);
+						}
+					});
+				}
 			}
 
-			const key = await keyPromise;
-			const currentQueue = fileMutationQueues.get(key) ?? Promise.resolve();
+			const keys = await keysPromise;
+			const currentQueue = Promise.all(keys.map((key) => fileMutationQueues.get(key)));
 
 			let releaseNext!: () => void;
 			const nextQueue = new Promise<void>((resolveQueue) => {
 				releaseNext = resolveQueue;
 			});
 			const chainedQueue = currentQueue.then(() => nextQueue);
-			fileMutationQueues.set(key, chainedQueue);
+			for (const key of keys) fileMutationQueues.set(key, chainedQueue);
 
-			return { key, currentQueue, chainedQueue, releaseNext };
+			return { keys, currentQueue, chainedQueue, releaseNext };
 		});
 		registrationQueue = registration.then(
 			() => undefined,
 			() => undefined,
 		);
 
-		const { key, currentQueue, chainedQueue, releaseNext } = await registration;
+		const { keys, currentQueue, chainedQueue, releaseNext } = await registration;
 		await currentQueue;
 		try {
 			return await fn();
 		} finally {
 			releaseNext();
-			if (fileMutationQueues.get(key) === chainedQueue) {
-				fileMutationQueues.delete(key);
+			for (const key of keys) {
+				if (fileMutationQueues.get(key) === chainedQueue) {
+					fileMutationQueues.delete(key);
+				}
 			}
 		}
 	} finally {

@@ -22,6 +22,7 @@ import {
 	type MembersData,
 	type QueriesData,
 	takesNoArgs,
+	type VersionData,
 } from "../contracts/internal.ts";
 import { type ChordError, forbidden } from "../data/index.ts";
 import { invalid, sameJson } from "../data/internal.ts";
@@ -31,6 +32,7 @@ import {
 	type Contributor,
 	RegistryContribution,
 	type RegistryRecord,
+	RegistryValueSource,
 } from "../registries/internal.ts";
 import { type Derive, type DeriveInput, type DeriveSource, NativeSource } from "../state/internal.ts";
 import { type CachedCaches, checkCached, type OwnCaches } from "./cached-member.ts";
@@ -141,15 +143,15 @@ type Implementation = { readonly [member: string]: unknown };
 
 /**
  * The error of a use of `member` (`what`: a method, a state member) that the object `label` lacks: `forbidden` for a
- * member grantable at `version` (the caller's; the current one by default) it was not granted (slice 15 §1.3: the
- * member exists), else `invalid/member`.
+ * member grantable at `version` (the caller's contract version) it was not granted (slice 15 §1.3: the member exists),
+ * else `invalid/member`. It takes the version's data, not a contract: a shared remote object keeps no consumer's
+ * contract (design §7).
  */
 export function lacking(
 	label: string,
-	contract: Contract,
+	version: VersionData,
 	member: string,
 	what: "method" | "state member",
-	version = currentVersion(contract),
 ): ChordError {
 	if (version.grantable.has(member)) return notGranted(label, member);
 	return invalid("member", `${label} has no ${what} "${member}"`);
@@ -503,8 +505,12 @@ export function contributionOf(
 	return new RegistryContribution(record, contributor, version, contentOf(value));
 }
 
-/** What Chord follows behind a contribution: its JSON or native source when it is a Chord watchable. */
+/**
+ * What Chord follows behind a contribution: its JSON or native source when it is a Chord watchable, another registry's
+ * value apart (what it read is retired with its inputs, §17).
+ */
 function contentOf(value: unknown): ContributionContent {
+	if (value instanceof RegistryValueSource) return { kind: "registry", source: value };
 	if (value instanceof NativeSource) return { kind: "native", source: value };
 	const source = resolveWatchable(value);
 	return source === undefined ? { kind: "plain", value } : { kind: "json", source };

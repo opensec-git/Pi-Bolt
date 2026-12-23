@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "roam-test-tiles",
+	"version": "0.0.0",
+	"title": "Test tiles",
+	"description": "A test plugin of Pi Roam's suite: test tiles."
+}

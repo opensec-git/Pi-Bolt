@@ -1,6 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type Component, markSharedRender, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
+import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
@@ -60,7 +61,8 @@ interface FooterInputs {
 	contextPercentValue: number;
 	/** Whether the context usage's percentage is known (not null). */
 	contextPercentKnown: boolean;
-	usingSubscription: boolean;
+	/** How the model is billed, such as "(sub)" (getBillingLabel()). */
+	billingLabel: string | undefined;
 	autoCompactEnabled: boolean;
 	experimental: boolean;
 	hasModel: boolean;
@@ -90,7 +92,7 @@ const FOOTER_VALUE_INPUTS = [
 	"contextWindow",
 	"contextPercentValue",
 	"contextPercentKnown",
-	"usingSubscription",
+	"billingLabel",
 	"autoCompactEnabled",
 	"experimental",
 	"hasModel",
@@ -147,11 +149,9 @@ function renderFooterLines(inputs: FooterInputs): string[] {
 		statsParts.push(`CH${inputs.latestCacheHitRate.toFixed(1)}%`);
 	}
 
-	const usingSubscription = inputs.usingSubscription;
-	if (inputs.cost || usingSubscription) {
-		const costStr = `$${inputs.cost.toFixed(3)}${usingSubscription ? " (sub)" : ""}`;
-		statsParts.push(costStr);
-	}
+	const billingLabel = inputs.billingLabel;
+	if (inputs.cost || billingLabel) statsParts.push(`$${inputs.cost.toFixed(3)}`);
+	if (billingLabel) statsParts.push(billingLabel);
 
 	// Colorize context percentage based on usage
 	let contextPercentStr: string;
@@ -422,10 +422,7 @@ export class FooterComponent implements Component {
 			contextWindow: contextUsage?.contextWindow ?? model?.contextWindow ?? 0,
 			contextPercentValue: contextUsage?.percent ?? 0,
 			contextPercentKnown: contextUsage?.percent !== null,
-			// Kimi Coding is subscription-backed despite using API-key authentication.
-			usingSubscription: model
-				? model.provider === "kimi-coding" || this.session.modelRuntime.isUsingSubscription(model.provider)
-				: false,
+			billingLabel: getBillingLabel(this.session),
 			autoCompactEnabled: this.autoCompactEnabled,
 			experimental: areExperimentalFeaturesEnabled(),
 			hasModel: Boolean(model),
@@ -455,10 +452,7 @@ export class FooterComponent implements Component {
 			const cwd = this.session.sessionManager.getCwd();
 			const home = process.env.HOME || process.env.USERPROFILE;
 			const statuses = this.footerData.getExtensionStatuses();
-			const usingSubscription = state.model
-				? state.model.provider === "kimi-coding" ||
-					this.session.modelRuntime.isUsingSubscription(state.model.provider)
-				: false;
+			const billingLabel = getBillingLabel(this.session);
 			if (
 				known.session === this.session &&
 				known.sessionStats === sessionStats &&
@@ -471,7 +465,7 @@ export class FooterComponent implements Component {
 				known.home === home &&
 				isAbsolute(cwd) &&
 				(home === undefined || isAbsolute(home)) &&
-				known.inputs.usingSubscription === usingSubscription &&
+				known.inputs.billingLabel === billingLabel &&
 				known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
 				known.inputs.experimental === areExperimentalFeaturesEnabled() &&
 				known.providerCount === this.footerData.getAvailableProviderCount() &&

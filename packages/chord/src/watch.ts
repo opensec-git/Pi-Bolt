@@ -62,18 +62,29 @@ export interface WatchHandle<T> {
 export interface Watchable<T> {
 	/** The current value. */
 	readonly value: T;
-	/** A watch holding the current value, then its changes; aborting the context ends it. */
+	/**
+	 * A watch holding the current value, then its changes; aborting the context ends it. A member or derive with no value
+	 * to start at (none yet, or a failure before its first) is waited for, through failures: the watch rejects only when
+	 * the source ends or the context aborts first. The direct keyed opens (`ref.member.watch(key, ctx)`,
+	 * `ref.member.at(key).watch(ctx)`) reject with the failure instead (design §11).
+	 */
 	watch(context: Context): Promise<WatchHandle<T>>;
 }
 
 /**
  * An in-process value that changes and can be watched (it may hold anything, errors and functions included): a change
- * is a new value by identity, delivered without ops.
+ * is a new value by identity, delivered without ops. A value lost after the watch had one (a registry whose provider
+ * went, or whose composition a reload retired) is one `failed` call, and the next value comes whatever its identity
+ * (design §11); the watch's `value` keeps the last value delivered for as long as the handle is kept, stopped or not.
  */
 export interface NativeWatchable<T> {
 	/** The current value. */
 	readonly value: T;
-	/** A watch holding the current value, then one frame per new value; aborting the context ends it. */
+	/**
+	 * A watch holding the current value, then one frame per new value; aborting the context ends it. A failure with no
+	 * last value to start at (a registry whose first `compose` threw) rejects with it: native sources are not waited for
+	 * (design §11).
+	 */
 	watch(context: Context): Promise<NativeWatchHandle<T>>;
 }
 

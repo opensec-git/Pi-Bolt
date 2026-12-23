@@ -8,7 +8,7 @@ import { createInterface } from "../../utils/readline.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { nativeFind } from "./native-search.ts";
-import { pathExists, resolveToCwd } from "./path-utils.ts";
+import { existing, findExisting, localEntry, lookupFailure, pathExists, readCandidates } from "./path-utils.ts";
 import { findRenderers } from "./renderers/find.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { findSchema } from "./tool-schemas.generated.ts";
@@ -161,14 +161,28 @@ export function createFindToolDefinition(
 
 				(async () => {
 					try {
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						const ops = customOps ?? defaultFindOperations;
+						const lookup = await findExisting(
+							readCandidates(searchDir || ".", ctx?.cwd || cwd),
+							customOps ? existing((candidate) => ops.exists(candidate)) : localEntry,
+							signal,
+						);
+						if (signal?.aborted) {
+							settle(() => reject(new Error("Operation aborted")));
+							return;
+						}
+						if (lookup.kind === "failed") {
+							settle(() => reject(lookupFailure(lookup.candidate, lookup.error)));
+							return;
+						}
+						const searchPath = lookup.candidate.absolutePath;
 						// fd treats --max-results 0 as unlimited, so a limit below 1 means 1.
 						const effectiveLimit = Math.max(1, Math.floor(limit ?? DEFAULT_LIMIT));
-						const ops = customOps ?? defaultFindOperations;
 
 						// If custom operations provide glob(), use that instead of fd.
 						if (customOps?.glob) {
-							if (!(await ops.exists(searchPath))) {
+							const checked = lookup.kind === "found" && lookup.answer === "exists";
+							if (lookup.kind === "missing" || (!checked && !(await ops.exists(searchPath)))) {
 								settle(() => reject(new Error(`Path not found: ${searchPath}`)));
 								return;
 							}

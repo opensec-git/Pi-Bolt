@@ -325,6 +325,7 @@ function restore(
 				settingsManager: {
 					isProjectTrusted: () => true,
 					getCodeBlockIndent: () => "  ",
+					getShowLinkUrls: () => false,
 					getShowImages: () => false,
 					getImageWidthCells: () => 60,
 					getNotices: () => SETTINGS_DEFAULTS.notices,

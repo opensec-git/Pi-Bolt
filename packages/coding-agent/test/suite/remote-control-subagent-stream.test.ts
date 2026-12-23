@@ -994,7 +994,13 @@ describe("subagent stream binding", () => {
 		const file = agent("11111111aaaa", "task", "earlier", 100);
 		const emit = live(file, "general-purpose#11111111", [{ role: "user", content: "task" }], 100);
 		vi.useFakeTimers();
-		const timers = vi.spyOn(globalThis, "setTimeout");
+		// (Counted by hand: a spy on the fake timer would put it back after the test, over the real one.)
+		const setTimer = globalThis.setTimeout;
+		let timers = 0;
+		globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+			timers++;
+			return setTimer(...args);
+		}) as typeof setTimeout;
 		try {
 			streams.subscribe("run");
 			vi.advanceTimersByTime(100);
@@ -1004,12 +1010,12 @@ describe("subagent stream binding", () => {
 				emit({ type: "tool_execution_end", toolCallId: id, toolName: "read", isError: false });
 			const delivered = (id: string) =>
 				sent.some((m) => (m.events as Message[] | undefined)?.some((e) => e.toolCallId === id));
-			timers.mockClear();
+			timers = 0;
 			end();
 			tool("waiting");
 			vi.advanceTimersByTime(1400);
 			expect(delivered("waiting")).toBe(false);
-			expect(timers.mock.calls.length).toBeLessThanOrEqual(2);
+			expect(timers).toBeLessThanOrEqual(2);
 			appendFileSync(file, JSON.stringify({ type: "message", message }) + "\n");
 			vi.advanceTimersByTime(100);
 			expect(delivered("waiting")).toBe(true);
@@ -1025,7 +1031,7 @@ describe("subagent stream binding", () => {
 			expect(delivered("expired")).toBe(true);
 		} finally {
 			streams.clear();
-			timers.mockRestore();
+			globalThis.setTimeout = setTimer;
 			vi.useRealTimers();
 		}
 	});
