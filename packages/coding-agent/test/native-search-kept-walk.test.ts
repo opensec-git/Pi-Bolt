@@ -143,6 +143,15 @@ describe("a kept walk, after its first use", () => {
 		expect(await afterRule).toEqual(names.slice(1));
 	});
 
+	test("rules of the repository's exclude file and a .gitignore above the search folder, one of them removed", async () => {
+		write("ws/.git/info/exclude", "# none\n");
+		write("ws/.gitignore", "b.ts\n");
+		const search = () => nativeFind({ root: join(ws(), "src"), pattern: "*.ts", limit: 1000 });
+		expect(await search()).toEqual(["deep/c.ts"]);
+		write("ws/.gitignore", "# no rule now\n");
+		expect((await search()).sort()).toEqual(["b.ts", "deep/c.ts"]);
+	});
+
 	test("an ignore file edited, or a folder replaced by a file", async () => {
 		await warm(grep, ALL);
 		write("ws/.gitignore", "*.log\na.ts\n");

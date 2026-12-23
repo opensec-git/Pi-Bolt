@@ -665,6 +665,7 @@ function readSmallFile(file: string): string {
 const PARSED_RULES_CACHE_MAX = 256;
 const parsedRulesCache = new Map<string, { stamp: string; rules: IgnoreRule[] }>();
 
+/** An ignore file's rules: the kept list itself while the file is unchanged, for the caller to copy before adding to it. */
 function readRules(file: string, base: string, knownStamp?: string): IgnoreRule[] {
 	const stamp = knownStamp ?? stampOf(file);
 	if (stamp === "-") return [];
@@ -1064,7 +1065,7 @@ export async function* walkInParts(
 					globalRules ??= read(globalExcludesFile(), "");
 					return globalRules;
 				};
-				const gitRules = repository ? read(excludeFileOf(repository), "") : [];
+				const gitRules = repository ? [...read(excludeFileOf(repository), "")] : [];
 				const ignoreRules: IgnoreRule[] = [];
 				let dir = top;
 				for (const segment of rootRel ? rootRel.split("/") : []) {
@@ -1366,7 +1367,7 @@ export async function* walkInParts(
 		return globalRules;
 	};
 	const skipIgnore = options.overrideAll === true;
-	const gitRules = !skipIgnore && repository ? read(excludeFileOf(repository), "") : [];
+	const gitRules = !skipIgnore && repository ? [...read(excludeFileOf(repository), "")] : [];
 	const ignoreRules: IgnoreRule[] = [];
 	// The ignore files of the folders from the top folder down to the search folder's parent.
 	if (!skipIgnore) {
