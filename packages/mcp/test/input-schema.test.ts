@@ -36,4 +36,17 @@ describe("isMcpInputSchemaDeclarable", () => {
 		expect(isMcpInputSchemaDeclarable({ properties: {}, $defs: { x: { properties: { "a b": {} } } } })).toBe(false);
 		expect(isMcpInputSchemaDeclarable({ properties: { ["x".repeat(65)]: {} } })).toBe(false);
 	});
+
+	// earendil-works/pi#13235
+	it("rejects a type other than object and properties that are not an object", () => {
+		for (const type of ["string", ["object", "null"]]) {
+			expect(isMcpInputSchemaDeclarable({ type })).toBe(false);
+		}
+		for (const properties of [null, [], "a"]) {
+			expect(isMcpInputSchemaDeclarable({ type: "object", properties })).toBe(false);
+			expect(isMcpInputSchemaDeclarable({ properties: { cfg: { type: "object", properties } } })).toBe(false);
+		}
+		expect(isMcpInputSchemaDeclarable({})).toBe(true);
+		expect(isMcpInputSchemaDeclarable({ properties: { a: { type: "string" }, properties: {} } })).toBe(true);
+	});
 });
