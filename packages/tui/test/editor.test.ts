@@ -2625,6 +2625,25 @@ describe("Editor component", () => {
 			}
 		});
 
+		it("completes again after a cancelled request that never ends", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const provider = new CombinedAutocompleteProvider(
+				[{ name: "wait", getArgumentCompletions: () => new Promise<never>(() => {}) }, { name: "help" }],
+				process.cwd(),
+			);
+			editor.setAutocompleteProvider(provider);
+			editor.setText("/wait ");
+			editor.handleInput("a");
+			await flushAutocomplete();
+			editor.setText("/he");
+			editor.handleInput("\t");
+			t.mock.timers.tick(250);
+			await flushAutocomplete();
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+		});
+
 		it("tells both listeners of a suggestion chosen with Enter", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			editor.setAutocompleteProvider({

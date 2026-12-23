@@ -447,6 +447,7 @@ const SLASH_COMMAND_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 };
 
 const ATTACHMENT_AUTOCOMPLETE_DEBOUNCE_MS = 20;
+const CANCELLED_AUTOCOMPLETE_WAIT_MS = 250;
 const DEFAULT_AUTOCOMPLETE_TRIGGER_CHARACTERS = ["@", "#"];
 // Unquoted completions end at whitespace or CJK punctuation; quoted paths may contain either.
 const unquotedAutocompleteSuffixRegex = new RegExp(`(?:(?!${autocompleteSeparatorRegex.source}).)*`, "u");
@@ -3188,15 +3189,20 @@ export class Editor implements Component, Focusable {
 		if (!this.autocompleteProvider) return;
 
 		const view = this.completionView();
-		const suggestions = await this.autocompleteProvider.getSuggestions(
-			view.lines,
-			this.state.cursorLine,
-			view.cursorCol,
-			{
-				signal: controller.signal,
+		// (The next request waits for this one: once cancelled, only for a moment, as a provider may not heed the signal.)
+		const { signal } = controller;
+		const cancelled = new Promise<null>((resolve) => {
+			signal.addEventListener("abort", () => setTimeout(resolve, CANCELLED_AUTOCOMPLETE_WAIT_MS, null), {
+				once: true,
+			});
+		});
+		const suggestions = await Promise.race([
+			this.autocompleteProvider.getSuggestions(view.lines, this.state.cursorLine, view.cursorCol, {
+				signal,
 				force: options.force,
-			},
-		);
+			}),
+			cancelled,
+		]);
 
 		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol)) {
 			return;
