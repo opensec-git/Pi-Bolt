@@ -1058,10 +1058,10 @@ install_release() {
 
 uninstall() {
 	uninstall_service
-	# (The folder may be one the user shares with other things, PIBOLT_INSTALL=~/tools say: only what Pi-Bolt put there goes. A
-	# folder of that name goes if it is a build: one kept for a rollback too, pi-bolt-<platform>-<variant>.previous.)
-	for dir in "$INSTALL"/pi-bolt-linux-* "$INSTALL"/pi-bolt-darwin-*; do
-		if [ -f "$dir/pi-bolt.txt" ] || [ -f "$dir/pi" ]; then rm -rf "$dir"; fi
+	# (The folder may be one the user shares with other things, PIBOLT_INSTALL=~/tools say: only what Pi-Bolt put there goes. The
+	# builds, those kept for a rollback too: pi-bolt-<platform>-<variant>.previous.)
+	for dir in "$INSTALL"/pi-bolt-linux-x64* "$INSTALL"/pi-bolt-linux-arm64* "$INSTALL"/pi-bolt-darwin-arm64*; do
+		[ -d "$dir" ] && rm -rf "$dir"
 	done
 	# What `pi-bolt compile` keeps or leaves here: the release's files it compiles with, compile.json, compile.log from a failed
 	# build, and the work folder of one killed.
