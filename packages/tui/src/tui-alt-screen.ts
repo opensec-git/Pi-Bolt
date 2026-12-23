@@ -1428,6 +1428,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const result = overlay.result ?? (overlay.hit ? undefined : this.dispatchMouseToLayout(event));
 		if (result) {
+			if (raw.release && this.selectionPressActive) {
+				// The button is up, also when a component took its release: the selection ends here.
+				this.selectionPressActive = false;
+				this.stopSelectionAutoScroll();
+			}
 			const render = this.applyMouseDispatchResult(event, result);
 			if (type === "press") {
 				this.clearTextSelection();

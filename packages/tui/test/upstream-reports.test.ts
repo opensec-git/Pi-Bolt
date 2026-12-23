@@ -7,8 +7,10 @@ import { MouseRegion } from "../src/components/mouse-region.ts";
 import { Text } from "../src/components/text.ts";
 import { TruncatedText } from "../src/components/truncated-text.ts";
 import type { Component } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../src/utils.ts";
 import { defaultMarkdownTheme } from "./test-themes.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
 
 describe("faults reported to upstream", () => {
 	it("a component without invalidate() inside a MouseRegion (earendil-works/pi#13029)", () => {
@@ -61,5 +63,29 @@ describe("faults reported to upstream", () => {
 			rows.join("\n"),
 		);
 		for (const row of rows) assert.strictEqual(visibleWidth(row.trimEnd()), 31, rows.join("\n"));
+	});
+
+	it("a selection stops scrolling when a component takes the release (earendil-works/pi#13357)", async () => {
+		const terminal = new VirtualTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal);
+		tui.setCopyOnSelect(false);
+		const rows = (count: number) => new Text(Array(count).fill("row").join("\n"), 0, 0);
+		tui.addChild(new MouseRegion(rows(40), (event) => (event.type === "release" ? { handled: true } : undefined)));
+		tui.addChild(rows(4));
+		tui.start();
+		try {
+			tui.renderNow();
+			const start = tui.viewportTop;
+			terminal.sendInput("\x1b[<0;1;3M");
+			terminal.sendInput("\x1b[<32;1;1M");
+			await new Promise((resolve) => setTimeout(resolve, 175));
+			terminal.sendInput("\x1b[<0;1;1m");
+			const released = tui.viewportTop;
+			assert.ok(released < start, "the drag scrolled");
+			await new Promise((resolve) => setTimeout(resolve, 175));
+			assert.strictEqual(tui.viewportTop, released);
+		} finally {
+			tui.stop();
+		}
 	});
 });
