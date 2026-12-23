@@ -1775,6 +1775,11 @@ function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversi
 	return true;
 }
 
+/** The text of a tool result block. Extension tools are not type checked: anything but a string reads as join() has it. */
+function textOf(text: string): string {
+	return typeof text === "string" ? text : [text].join();
+}
+
 /**
  * The run of tool results that starts at `start` onto `out`, with a user message for their images when the model takes
  * images; the role of the last message pushed.
@@ -1796,13 +1801,14 @@ function convertToolResults(
 		let textResult = "";
 		let hasImages = false;
 		if (content.length === 1 && content[0]!.type === "text") {
-			textResult = content[0]!.text;
+			textResult = textOf(content[0]!.text);
 		} else {
 			let firstText = true;
 			for (let c = 0; c < content.length; c++) {
 				const block = content[c]!;
 				if (block.type === "text") {
-					textResult = firstText ? block.text : `${textResult}\n${block.text}`;
+					const text = textOf(block.text);
+					textResult = firstText ? text : `${textResult}\n${text}`;
 					firstText = false;
 				} else if (block.type === "image") {
 					hasImages = true;
