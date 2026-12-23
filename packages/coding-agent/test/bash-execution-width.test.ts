@@ -80,6 +80,25 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 	});
 });
 
+describe("BashExecutionComponent output while the command runs", () => {
+	beforeAll(() => {
+		initTheme(undefined, false);
+	});
+
+	it("shows the rows it shows once the command completes", () => {
+		for (const output of ["\nfirst\nlast\n", "\n", "one", `${"line\n".repeat(30)}`, "\n\nx"]) {
+			const { stub } = createTuiStub(80);
+			const component = new BashExecutionComponent("cmd", stub);
+			component.appendOutput(output);
+			// (All but the border above the command; the running row ends with the loader and the border below.)
+			const running = component.render(80).slice(0, -3);
+			component.setComplete(0, false);
+			expect(component.render(80).slice(0, running.length), JSON.stringify(output)).toEqual(running);
+			expect(running.length).toBe(3 + Math.min(20, output.split("\n").length + 1));
+		}
+	});
+});
+
 // Regression test for https://github.com/earendil-works/pi/issues/12517
 describe("BashExecutionComponent cancel hint", () => {
 	beforeAll(() => {
