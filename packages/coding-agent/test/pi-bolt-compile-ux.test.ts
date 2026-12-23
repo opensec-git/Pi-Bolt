@@ -288,7 +288,10 @@ describe("pi-bolt compile --out replaces only an earlier build", () => {
 	const build = (folder: string, version: string) => {
 		mkdirSync(folder, { recursive: true });
 		writeFileSync(join(folder, "pi"), version);
-		writeFileSync(join(folder, "pi-bolt.txt"), `Pi-Bolt ${version} (Pi 1.0.0), linux-x64, JIT off, built 2026-01-01\n`);
+		writeFileSync(
+			join(folder, "pi-bolt.txt"),
+			`Pi-Bolt ${version} (Pi 1.0.0), linux-x64, JIT off, built 2026-01-01\n`,
+		);
 		return folder;
 	};
 
@@ -520,7 +523,9 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 		for (const plugin of plan.plugins) {
 			const entry = realpathSync(plugin.entry);
 			const paths = files.get(plugin.name)!;
-			expect(extensionFingerprint({ entry, scope: "file", root: extension, files: [entry, ...paths] })).toBeDefined();
+			expect(
+				extensionFingerprint({ entry, scope: "file", root: extension, files: [entry, ...paths] }),
+			).toBeDefined();
 			// The package's own package.json is one: an update of the package is a change.
 			if (plugin.name === "search") expect(paths).toContain(realpathSync(join(dep, "package.json")));
 		}

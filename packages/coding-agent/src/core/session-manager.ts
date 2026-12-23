@@ -16,6 +16,7 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-ai";
 import {
+	accessSync,
 	appendFileSync,
 	closeSync,
 	copyFileSync,
@@ -30,6 +31,9 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
+	renameSync,
+	rmSync,
 	type Stats,
 	statSync,
 	unlinkSync,
@@ -840,6 +844,34 @@ function writeSessionEntries(fd: number, entries: readonly FileEntry[]): void {
 	const writer = new SessionBatchWriter(fd);
 	for (const entry of entries) writer.write(JSON.stringify(entry));
 	writer.flush();
+}
+
+/** Writes `entries` as the session file `path`, first into a file beside it: a write that fails leaves `path` as it was. */
+function replaceSessionFile(path: string, entries: readonly FileEntry[]): void {
+	const write = (file: string, flags: "w" | "wx") => {
+		const fd = openSessionFile(file, flags);
+		try {
+			writeSessionEntries(fd, entries);
+		} finally {
+			closeSync(fd);
+		}
+	};
+	let target = path;
+	if (existsSync(path)) {
+		target = realpathSync(path);
+		// (A file that may not be written is not replaced either.)
+		accessSync(target, fsConstants.W_OK);
+	}
+	const temp = join(dirname(target), `.fork-${createSessionId()}.tmp`);
+	try {
+		write(temp, "wx");
+		renameSync(temp, target);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		// In a folder that takes no new files, or while another program on Windows has the file open, only it can be written.
+		if (!["EACCES", "EPERM", "EROFS", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		write(target, "w");
+	}
 }
 
 /**
@@ -1995,23 +2027,26 @@ export class SessionManager {
 
 	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
 		this._closeAppendFile();
-		this.sessionFile = resolvePath(sessionFile);
-		if (existsSync(this.sessionFile)) {
-			const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+		const path = resolvePath(sessionFile);
+		// (Nothing of the session before changes until the file is read, and written where it has to be: either can fail.)
+		if (existsSync(path)) {
+			const entries = preloadedFileEntries ?? loadEntriesFromFile(path);
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
 			if (entries.length === 0) {
-				const explicitPath = this.sessionFile;
-				if (statSync(explicitPath).size > 0) {
-					throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
+				if (statSync(path).size > 0) {
+					throw new Error(`Session file is not a valid ${APP_NAME} session: ${path}`);
 				}
-				this.newSession();
-				this.sessionFile = explicitPath;
-				this._rewriteFile();
+				const header = this._newHeader();
+				this._writeFile(path, [header]);
+				this._startSession(header);
+				this.sessionFile = path;
 				this.flushed = true;
 				return;
 			}
+			if (migrateToCurrentVersion(entries)) this._writeFile(path, entries);
+			this.sessionFile = path;
 
 			// (Only a file with a parent missing, or after its child, is walked again: a healthy file is not.)
 			const relinked = this._loadEntries(entries) ? relinkOrphanedEntries(this.fileEntries, this.byId) : 0;
@@ -2023,9 +2058,8 @@ export class SessionManager {
 			}
 			this.flushed = true;
 		} else {
-			const explicitPath = this.sessionFile;
 			this.newSession();
-			this.sessionFile = explicitPath; // preserve explicit path from --session flag
+			this.sessionFile = path; // preserve explicit path from --session flag
 		}
 	}
 
@@ -2033,16 +2067,28 @@ export class SessionManager {
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
 		}
-		this.sessionId = options?.id ?? createSessionId();
-		const timestamp = new Date().toISOString();
-		const header: SessionHeader = {
+		const header = this._newHeader(options);
+		this._startSession(header);
+		if (this.persist) {
+			const fileTimestamp = header.timestamp.replace(/[:.]/g, "-");
+			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+		}
+		return this.sessionFile;
+	}
+
+	private _newHeader(options?: NewSessionOptions): SessionHeader {
+		return {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
-			id: this.sessionId,
-			timestamp,
+			id: options?.id ?? createSessionId(),
+			timestamp: new Date().toISOString(),
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
+	}
+
+	private _startSession(header: SessionHeader): void {
+		this.sessionId = header.id;
 		this._closeAppendFile();
 		this.fileEntries = [header];
 		this.leafPath = undefined;
@@ -2059,12 +2105,6 @@ export class SessionManager {
 		this.leafId = null;
 		this.linksMayCycle = false;
 		this.flushed = false;
-
-		if (this.persist) {
-			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
-		}
-		return this.sessionFile;
 	}
 
 	/** Returns whether an entry names a parent that is not before it in the file (_buildIndex()). */
@@ -2075,9 +2115,7 @@ export class SessionManager {
 			this.fileEntries = entries;
 			this.sessionId = header.id;
 
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
-			}
+			migrateToCurrentVersion(this.fileEntries);
 		} else {
 			this.newSession(options);
 			this.fileEntries = this.fileEntries.concat(entries);
@@ -2142,16 +2180,12 @@ export class SessionManager {
 		return unlinked;
 	}
 
-	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
+	/** Writes a whole session file: `path` has what it had until all of it is written. */
+	private _writeFile(path: string, entries: readonly FileEntry[]): void {
+		if (!this.persist) return;
 		this._closeAppendFile();
-		mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
-		const fd = openSessionFile(this.sessionFile, "w");
-		try {
-			writeSessionEntries(fd, this.fileEntries);
-		} finally {
-			closeSync(fd);
-		}
+		mkdirSync(dirname(path), { recursive: true, mode: SESSION_DIR_MODE });
+		replaceSessionFile(path, entries);
 	}
 
 	isPersisted(): boolean {
@@ -2216,10 +2250,14 @@ export class SessionManager {
 					throw error;
 				}
 			}
+			let written = false;
 			try {
 				writeSessionEntries(fd, this.fileEntries);
+				written = true;
 			} finally {
 				closeSync(fd);
+				// (The next entry creates the file again, with all of them.)
+				if (!written) rmSync(this.sessionFile, { force: true });
 			}
 			this.flushed = true;
 		} else {
@@ -3054,11 +3092,10 @@ export class SessionManager {
 		if (!this.persist) return undefined;
 
 		// Match _persist(): setup-only branches create their file when the first conversation message arrives.
+		this.flushed = false;
 		if (this._hasConversation()) {
-			this._rewriteFile();
+			this._writeFile(newSessionFile, this.fileEntries);
 			this.flushed = true;
-		} else {
-			this.flushed = false;
 		}
 		return newSessionFile;
 	}
