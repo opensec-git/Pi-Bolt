@@ -451,6 +451,16 @@ class FdFolderIndex {
 		this.sessionGeneration = this.build();
 	}
 
+	/** Whether the listing this completion uses is older than FD_INDEX_STALE_MS. */
+	get isStale(): boolean {
+		const listing = this.listing;
+		return (
+			listing !== undefined &&
+			listing.generation >= this.sessionGeneration &&
+			Date.now() - listing.walkedAt > FD_INDEX_STALE_MS
+		);
+	}
+
 	/** Stop the walk that is running, if any (a newer completion does not use it); its fd process is killed. */
 	cancelListing(): void {
 		this.building?.abort.abort();
@@ -599,6 +609,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	/** The folder and @ token of the last @ completion request (a different one starts a new completion). */
 	private fdSessionKey: string | undefined;
 	private fdSessionIndex: FdFolderIndex | undefined;
+	/** The query of the last @ completion request. */
+	private fdSessionQuery = "";
 
 	constructor(commands: (SlashCommand | AutocompleteItem)[] = [], basePath: string, fdPath: string | null = null) {
 		this.commands = commands;
@@ -1125,7 +1137,11 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		this.fdIndexes.set(fdBaseDir, index);
 
 		const sessionKey = `${fdBaseDir}\0${tokenKey}`;
-		if (sessionKey !== this.fdSessionKey) {
+		// The next prompt can have its @ token where the last one had it: a query that does not go on from the last one starts
+		// a new completion too, unless the listing is recent.
+		const goesOn = this.fdSessionQuery !== "" && fdQuery.startsWith(this.fdSessionQuery);
+		this.fdSessionQuery = fdQuery;
+		if (sessionKey !== this.fdSessionKey || (!goesOn && index.isStale)) {
 			// The previous completion is over: a walk of another folder still running for it is not needed.
 			if (this.fdSessionIndex !== index) this.fdSessionIndex?.cancelListing();
 			this.fdSessionKey = sessionKey;
