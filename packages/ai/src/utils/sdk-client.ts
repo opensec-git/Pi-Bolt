@@ -88,6 +88,11 @@ export function reusableClient<T>(configuration: ClientConfiguration, make: () =
 	return client;
 }
 
+/** Forgets `client`, so that the next request with its configuration makes a new one. */
+export function forgetReusableClient(client: unknown): void {
+	for (const [key, kept] of clients) if (kept.client === client) clients.delete(key);
+}
+
 /** Forgets every kept client. For tests that check what a client is made with. */
 export function forgetReusableClients(): void {
 	clients.clear();
