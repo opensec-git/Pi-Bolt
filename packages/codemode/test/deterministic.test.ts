@@ -332,6 +332,19 @@ for (const [backend, create] of Object.entries(BACKENDS)) {
 			});
 		});
 
+		it("calls a tool by the script name the run passes when it is another tool's name", async () => {
+			const recorded = start(create(), "return await tools.report(1)", {
+				tools: [
+					{ name: "report", jsName: "report_v1" },
+					{ name: "report_next", jsName: "report" },
+				],
+			});
+			await waitFor(() => recorded.calls.length === 1);
+			expect(recorded.calls[0]).toMatchObject({ name: "report_next" });
+			recorded.run.deliver(1, STARTED_AT, 1, { ok: true, value: 1 });
+			expect(await recorded.run.result).toMatchObject({ ok: true, value: 1 });
+		});
+
 		it("ends with an error the script cannot catch when the caller aborts", async () => {
 			const sandbox = create();
 			const controller = new AbortController();

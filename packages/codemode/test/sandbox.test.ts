@@ -342,10 +342,28 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 			expect(result).toMatchObject({ ok: true, value: { values: [1, 2, 3], names: ["echo", "delay"] } });
 		});
 
+		it("calls the tool of exactly the name a script writes, whichever was listed first", async () => {
+			const tool = (name: string): CodemodeTool => ({ name, execute: () => name });
+			const code = `return [
+				await tools["inventory-list"](), await tools["inventory_list"](), await tools.inventory_list(),
+				ALL_TOOLS.map((tool) => tool.name),
+			]`;
+			for (const names of [
+				["inventory-list", "inventory_list"],
+				["inventory_list", "inventory-list"],
+			]) {
+				const result = await createSandbox(names.map(tool)).execute(code);
+				expect(result).toMatchObject({
+					ok: true,
+					value: ["inventory-list", "inventory_list", "inventory_list", ["inventory_list"]],
+				});
+			}
+		});
+
 		it("exposes tools under normalized identifiers and lists them in ALL_TOOLS", async () => {
 			const sandbox = createSandbox([
 				{ name: "my-tool", description: "Dashes", execute: () => "dash" },
-				{ name: "my_tool", description: "Shadowed", execute: () => "underscore" },
+				{ name: "my.tool", description: "Shadowed", execute: () => "dot" },
 				{ name: "mcp__docs__search", execute: () => "mcp" },
 			]);
 			const result = await sandbox.execute(`

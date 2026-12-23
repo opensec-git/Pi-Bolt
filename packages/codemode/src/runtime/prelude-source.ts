@@ -232,14 +232,21 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	const tools = Object.create(null);
 	const allTools = [];
-	for (const { name, jsName, description } of parse(toolsJson)) {
+	const listedTools = parse(toolsJson);
+	// The tool of each identifier. When several names give the same one, it is the tool of exactly that name, else the
+	// first; the others are called by their own names (\`tools["my-tool"]\`).
+	const byIdentifier = new Map();
+	for (const tool of listedTools) {
+		if (tool.jsName === tool.name || !byIdentifier.has(tool.jsName)) byIdentifier.set(tool.jsName, tool);
+	}
+	for (const tool of listedTools) {
+		const { name, jsName, description } = tool;
 		const fn = caller("call", name);
-		// The first tool wins when two names normalize to the same identifier.
-		if (!(jsName in tools)) {
+		if (byIdentifier.get(jsName) === tool) {
 			tools[jsName] = fn;
 			allTools.push(Object.freeze({ name: jsName, description }));
 		}
-		if (!(name in tools)) tools[name] = fn;
+		if (!byIdentifier.has(name)) tools[name] = fn;
 	}
 	Object.freeze(tools);
 	Object.freeze(allTools);
