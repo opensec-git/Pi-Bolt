@@ -1052,7 +1052,8 @@ export async function* walkInParts(
 			for (let refused: SharedWalk | undefined; ; ) {
 				const inFlight = inFlightWalks.get(sharedKey);
 				if (!inFlight || inFlight === refused) break;
-				if (await canJoin(inFlight, askedAt)) {
+				// (Its last consumer can leave in the tick between the check and here, which cancels it.)
+				if ((await canJoin(inFlight, askedAt)) && !inFlight.cancelled) {
 					yield* consumeSharedWalk(inFlight, options, partEntries, sharedKey !== key);
 					return;
 				}
