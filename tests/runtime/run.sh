@@ -89,6 +89,15 @@ else
 	if [ "$BUN_IS_15_PLUS" = 1 ]; then
 		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/aot" >/dev/null 2>&1
 		check "crash: kill and process.kill() reach the listener" "listener heard 2" "$("$crash/aot" kill 2>&1)"
+		# A crash: Pi-Bolt's message and link, and no program started to send a report (a curl that notes that it ran).
+		mkdir "$crash/bin"
+		printf '#!/bin/sh\necho "$@" >>"%s/sent"\n' "$crash" >"$crash/bin/curl"
+		chmod 755 "$crash/bin/curl"
+		(ulimit -c 0 && env -u DO_NOT_TRACK -u BUN_ENABLE_CRASH_REPORTING -u BUN_CRASH_REPORT_URL PATH="$crash/bin:$PATH" \
+			"$crash/aot" fault >"$crash/fault.out" 2>"$crash/fault.err") 2>/dev/null
+		sleep 1
+		check "crash: Pi-Bolt's message and link" "1 1 0" "$(grep -c 'Pi-Bolt has crashed' "$crash/fault.err") $(grep -c 'https://pi-bolt.opensec.in/crash/' "$crash/fault.err") $(grep -c "bun\.report\|Bun's team" "$crash/fault.err")"
+		check "crash: nothing is sent" "none" "$(cat "$crash/sent" 2>/dev/null || echo none)"
 	else
 		"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" crash-report.mjs crash-report-mod.mjs --outfile "$crash/bc" >/dev/null
 		BUN_BYTECODE_ORDER_OUT="$crash/order" "$crash/bc" warm >/dev/null 2>&1
