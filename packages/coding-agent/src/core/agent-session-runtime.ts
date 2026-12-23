@@ -235,12 +235,16 @@ export class AgentSessionRuntime {
 		}
 	}
 
-	private async finishSessionReplacement(withSession?: (ctx: ReplacedSessionContext) => Promise<void>): Promise<void> {
-		if (this.rebindSession) {
-			await this.rebindSession(this.session);
+	/** `session`: the one the replacement made. Another replacement may have taken its place while an extension's setup ran. */
+	private async finishSessionReplacement(
+		withSession?: (ctx: ReplacedSessionContext) => Promise<void>,
+		session = this.session,
+	): Promise<void> {
+		if (this.rebindSession && session === this.session) {
+			await this.rebindSession(session);
 		}
 		if (withSession) {
-			await withSession(this.session.createReplacedSessionContext());
+			await withSession(session.createReplacedSessionContext());
 		}
 	}
 
@@ -308,11 +312,12 @@ export class AgentSessionRuntime {
 				sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile },
 			}),
 		);
+		const { session } = this;
 		if (options?.setup) {
-			await options.setup(this.session.sessionManager);
-			this.session.refreshContext();
+			await options.setup(session.sessionManager);
+			session.refreshContext();
 		}
-		await this.finishSessionReplacement(options?.withSession);
+		await this.finishSessionReplacement(options?.withSession, session);
 		return { cancelled: false };
 	}
 

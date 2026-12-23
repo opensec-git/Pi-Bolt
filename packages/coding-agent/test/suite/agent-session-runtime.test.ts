@@ -229,6 +229,36 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(branch.filter((entry) => entry.type === "custom" && entry.customType === "at-the-end")).toHaveLength(1);
 	});
 
+	it("does not give the callback of a new session the one that replaced it meanwhile", async () => {
+		const { runtime } = await createRuntimeForTest(() => {});
+		await runtime.session.bindExtensions({});
+		let finishSetup = () => {};
+		let inSetup = () => {};
+		const setupStarted = new Promise<void>((resolve) => {
+			inSetup = resolve;
+		});
+		let first: string | undefined;
+		const replaced = runtime.newSession({
+			setup: (sessionManager) => {
+				first = sessionManager.getSessionId();
+				inSetup();
+				return new Promise<void>((resolve) => {
+					finishSetup = resolve;
+				});
+			},
+			withSession: async (ctx) => {
+				await ctx.sendMessage({ customType: "for-the-first", content: "hello", display: true });
+			},
+		});
+		await setupStarted;
+		await runtime.newSession();
+		const second = runtime.session;
+		finishSetup();
+		await replaced.catch(() => {});
+		expect(second.sessionManager.getSessionId()).not.toBe(first);
+		expect(second.sessionManager.getEntries().some((entry) => entry.type === "custom_message")).toBe(false);
+	});
+
 	it("starts no prompt while it is disposed", async () => {
 		const prompts: Promise<unknown>[] = [];
 		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
