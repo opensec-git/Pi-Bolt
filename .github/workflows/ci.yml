@@ -151,6 +151,15 @@ jobs:
       - name: Coding agent
         working-directory: packages/coding-agent
         run: npx vitest run --retry 2
+      - name: Coding agent, the files that run on their own
+        working-directory: packages/coding-agent
+        run: npx vitest run --retry 2 --config vitest.isolated.config.ts
+      - name: Code mode
+        working-directory: packages/codemode
+        run: npx vitest run --retry 2
+      - name: MCP
+        working-directory: packages/mcp
+        run: npx vitest run --retry 2
 
   pi-bolt:
     name: Pi-Bolt on ${{ matrix.name }}
