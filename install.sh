@@ -59,6 +59,7 @@ main() {
 	VERSION="${PIBOLT_VERSION:-latest}"
 	INSTALL="${PIBOLT_INSTALL:-$HOME/.pi-bolt}"
 	case "$INSTALL" in /*) ;; *) INSTALL="$PWD/$INSTALL" ;; esac
+	while [ "$INSTALL" != / ] && [ "${INSTALL%/}" != "$INSTALL" ]; do INSTALL=${INSTALL%/}; done
 	TERMUX=""
 	if is_termux; then TERMUX=1; fi
 	# "-musl" on a musl-based Linux such as Alpine: its builds are named so (pi-bolt-linux-x64-musl). Not in Termux, which runs
@@ -1077,11 +1078,15 @@ uninstall() {
 uninstall_service() {
 	config=$HOME/.config
 	case "${XDG_CONFIG_HOME:-}" in /*) config=$XDG_CONFIG_HOME ;; esac
-	for unit in "$HOME/Library/LaunchAgents/in.opensec.pi-bolt.remote-control.plist" "$config/systemd/user/pi-bolt-remote-control.service"; do
-		if [ -f "$unit" ] && grep -qF "$INSTALL/pi-bolt-" "$unit" && exe=$(installed_pibolt); then
+	# (The program each file starts, written as Pi-Bolt writes it there: the folder alone may be in the service's PATH too.)
+	plist=$(printf '%s' "$INSTALL" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\\&apos;/g")
+	systemd=$(printf '%s' "$INSTALL" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')
+	if grep -F "<string>$plist/pi-bolt-" "$HOME/Library/LaunchAgents/in.opensec.pi-bolt.remote-control.plist" 2>/dev/null | grep -q '/pi[^/:]*</string>' ||
+		grep -qF "ExecStart=\"$systemd/pi-bolt-" "$config/systemd/user/pi-bolt-remote-control.service" 2>/dev/null; then
+		if exe=$(installed_pibolt); then
 			(cd "$INSTALL" && "$exe" service uninstall >/dev/null 2>&1) || true
 		fi
-	done
+	fi
 }
 
 # --- Questions --------------------------------------------------------------------------------------------------------

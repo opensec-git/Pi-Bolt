@@ -7,9 +7,11 @@ PIBOLT_TEST_SHELL: the shell that runs the installer (default sh).
 """
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -27,6 +29,12 @@ sw_vers() { echo 13; }
 has_tty() { [ -n "${CHOICE:-}" ]; }
 read_key() { if [ -f "$HOME/asked" ]; then printf n; else touch "$HOME/asked"; printf '%s' "$CHOICE"; fi; }
 '''
+
+
+def node_runs_typescript():
+    node = shutil.which("node")
+    return node is not None and subprocess.run([node, "-p", "!!process.features.typescript"], text=True,
+                                               stdout=subprocess.PIPE).stdout.strip() == "true"
 
 
 @unittest.skipIf(os.name == "nt", "POSIX installer")
@@ -134,6 +142,39 @@ class OwnershipTests(unittest.TestCase):
             file.write_text(text)
         self.run_installer(CHOICE="u")
         self.assertFalse(self.install.exists(), list(self.install.rglob("*")) if self.install.exists() else "")
+
+    def service(self, platform, program, path):
+        """The service file `pi-bolt service install` writes to run `program` with `path` as its PATH."""
+        files = (ROOT / "packages/coding-agent/src/remote-control/service-files.ts").as_uri()
+        spec = {"program": [str(program), "service", "run"], "env": {"PATH": path}, "home": str(self.home),
+                "stderrPath": str(self.home / "err")}
+        write = f"""import {{ launchAgentPlist, serviceFilePath, systemdUserUnit }} from {json.dumps(files)};
+import {{ mkdirSync, writeFileSync }} from "node:fs";
+import {{ dirname }} from "node:path";
+const spec = {json.dumps(spec)};
+const file = serviceFilePath("{platform}", spec.home, spec.home);
+mkdirSync(dirname(file), {{ recursive: true }});
+writeFileSync(file, "{platform}" === "darwin" ? launchAgentPlist(spec) : systemdUserUnit(spec));
+"""
+        subprocess.run(["node", "--input-type=module", "--no-warnings", "-e", write], cwd=ROOT, check=True)
+        return self.home / ("Library" if platform == "darwin" else ".config")
+
+    @unittest.skipUnless(node_runs_typescript(), "Node 22.18 or later writes the service files")
+    def test_uninstall_ends_the_service_of_this_installation_only(self):
+        for platform in ("darwin", "linux"):
+            for folder in ("plain", "R&D 'x' 100% $HOME", "slash/"):
+                self.install = self.home / folder
+                program = self.install / BUILD / "pi"
+                other = self.home / "other/pi-bolt"
+                for service, path, asked in ((program, "/bin", True), (other, f"{program.parent}:/bin", False)):
+                    with self.subTest(platform=platform, folder=folder, service=str(service)):
+                        given = {"PIBOLT_INSTALL": f"{self.home}/{folder}"}
+                        self.run_installer(**given)
+                        files = self.service(platform, service, path)
+                        self.run_installer(CHOICE="u", **given)
+                        calls = (self.home / "calls").read_text() if (self.home / "calls").exists() else ""
+                        self.assertEqual("service uninstall" in calls, asked)
+                        shutil.rmtree(files)
 
 
 if __name__ == "__main__":
