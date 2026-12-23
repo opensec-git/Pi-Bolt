@@ -27,7 +27,8 @@
 #   -VerifyDeterminism
 #                     build a second time with a copy of the runtime (another file, so Windows loads it at another address) and
 #                     check that the prebuilt heaps are the same byte for byte: a pointer the executable's writer did not relocate,
-#                     or a table hashed by address, would differ (scripts\lib\compare-static-heaps.py)
+#                     or a table hashed by address, would differ (scripts\lib\compare-static-heaps.py). Not with Bun 1.5+, whose
+#                     executable has no prebuilt heap
 #   -FunctionCellsOut FILE
 #                     write where each function's executables are in the prebuilt heap, by name (for scripts\train-heap.ps1)
 # Environment: PIBOLT_BUN (the Pi-Bolt runtime; default .work\runtime\bun.exe); PIBOLT_BUILD_LOG (a file for what the compiler
@@ -481,6 +482,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		$about += "plugins: $compiledIn"
 	}
 	$about | Set-Content -Encoding ascii (Join-Path $Out 'pi-bolt.txt')
+	if ($VerifyDeterminism) { Log 'built once: the executable of Bun 1.5+ has no prebuilt heap to compare with a second build' }
 	$env:BUN_AOT_VERBOSE = '1'
 	$ErrorActionPreference = 'Continue'
 	$check = (& (Join-Path $Out 'pi.exe') --version 2>&1 | Out-String)

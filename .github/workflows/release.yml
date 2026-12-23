@@ -531,14 +531,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Build and package
         run: |
-          # Each build is made twice, and released only if its prebuilt heap is the same both times (-VerifyDeterminism). That
-          # check sometimes fails on one record of the heap (docs/WINDOWS.md, "The release's determinism check"), which package-release.ps1 says with exit code 3:
-          # only that is tried again, up to three times. Any other failure ends the job.
+          # With Bun 1.5+ each build is made once: its executable has no prebuilt heap to compare. An older runtime's is made
+          # twice, and released only if the heap is the same both times (-VerifyDeterminism). That check sometimes fails on one
+          # record of the heap, which package-release.ps1 says with exit code 3: only that is tried again, up to three times. Any
+          # other failure ends the job.
           for ($try = 1; $try -le 3; $try++) {
             & scripts\package-release.ps1
             $status = $LASTEXITCODE
             if ($status -eq 0) {
-              Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY "Windows builds: the prebuilt heap was the same in both builds on try $try of 3."
+              Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY "Windows builds: made and packaged on try $try of 3."
               exit 0
             }
             if ($status -ne 3) { exit $status }
