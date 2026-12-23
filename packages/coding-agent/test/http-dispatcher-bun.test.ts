@@ -55,6 +55,18 @@ describe("http dispatcher on Bun", () => {
 			expect(runtimeFetch.inits.at(-1)).toMatchObject({ method: "POST", body: "{}", deliveryInterval: 34 });
 			await globalThis.fetch("https://upstream.test/v1/models");
 			expect(runtimeFetch.inits.at(-1)).toBeUndefined();
+			// (Options whose fields are not their own would lose them in a copy.)
+			class PostOptions {
+				get method() {
+					return "POST";
+				}
+				get body() {
+					return "{}";
+				}
+			}
+			const options = new PostOptions();
+			await globalThis.fetch("https://upstream.test/v1/messages", options);
+			expect(runtimeFetch.inits.at(-1)).toBe(options);
 		} finally {
 			setStreamDeliveryInterval(0);
 		}

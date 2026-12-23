@@ -283,8 +283,9 @@ export function setStreamDeliveryInterval(intervalMs: number): void {
 /** `init` with the delivery interval, for a request that sends something: a model's answer, not a download. */
 function withDeliveryInterval(init: RequestInit | undefined): RequestInit | undefined {
 	if (streamDeliveryIntervalMs === 0 || init?.method?.toUpperCase() !== "POST") return init;
-	// (A Request's fields are not its own properties: spread, it would lose them all.)
-	if (init instanceof Request) return init;
+	// (The fields of a Request, or of an object of a caller's class, are not its own: spread, it would lose them.)
+	const prototype: unknown = Object.getPrototypeOf(init);
+	if (prototype !== Object.prototype && prototype !== null) return init;
 	return { deliveryInterval: streamDeliveryIntervalMs, ...init } as RequestInit;
 }
 
