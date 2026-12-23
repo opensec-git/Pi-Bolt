@@ -2279,7 +2279,8 @@ async function off(installAgain: () => Promise<boolean>): Promise<boolean> {
 	} finally {
 		for (const [signal, handler] of handlers) process.off(signal, handler);
 		if (had) {
-			if (installed) rmSync(aside, { force: true });
+			// (Both: a --status or --list run meanwhile puts the record back.)
+			if (installed) for (const path of [aside, record]) rmSync(path, { force: true });
 			else recoverRecord(installDir);
 		}
 	}
@@ -2293,9 +2294,11 @@ async function off(installAgain: () => Promise<boolean>): Promise<boolean> {
 export async function runPiBoltCompile(args: string[], installAgain: () => Promise<boolean>): Promise<number> {
 	const options: CompileOptions = {};
 	let mode: "compile" | "status" | "off" = "compile";
+	const given = new Set<string>();
 	try {
 		for (let index = 0; index < args.length; index++) {
 			const arg = args[index];
+			given.add(arg);
 			switch (arg) {
 				case "-h":
 				case "--help":
@@ -2341,6 +2344,8 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 					throw new CompileError(`unknown option ${arg}\n\n${USAGE}`);
 			}
 		}
+		// (--off installs the release again: not what a command that also asks for a list or a build elsewhere means.)
+		if (given.has("--off") && given.size > 1) throw new CompileError("--off takes no other options");
 		if (!PIBOLT) throw new CompileError("compiling extensions in is for Pi-Bolt builds");
 		if (process.platform === "win32")
 			throw new CompileError("compiling extensions in is not available on Windows yet");

@@ -81,6 +81,28 @@ describe.skipIf(process.platform === "win32")("pi-bolt compile --off", () => {
 		expect(existsSync(join(install, "compile.json.off"))).toBe(false);
 	});
 
+	test("forgets the record when a --status run meanwhile put it back", async () => {
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		expect(
+			await runPiBoltCompile(["--off"], async () => (await runPiBoltCompile(["--status"], async () => true)) === 0),
+		).toBe(0);
+		expect(existsSync(join(install, "compile.json"))).toBe(false);
+	});
+
+	test.each([["--list"], ["--status"], ["--out", "elsewhere"], ["--only", "word-count"]])(
+		"installs nothing when given together with %s",
+		async (...other) => {
+			vi.spyOn(console, "log").mockImplementation(() => {});
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			const installAgain = vi.fn(async () => true);
+			expect(await runPiBoltCompile([...other, "--off"], installAgain)).toBe(1);
+			expect(await runPiBoltCompile(["--off", ...other], installAgain)).toBe(1);
+			expect(installAgain).not.toHaveBeenCalled();
+			expect(error.mock.calls.flat().join("\n")).toContain("--off takes no other options");
+			expect(existsSync(join(install, "compile.json"))).toBe(true);
+		},
+	);
+
 	test("puts compile.json back when the installer throws", async () => {
 		expect(
 			await runPiBoltCompile(["--off"], async () => {
