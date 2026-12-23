@@ -250,6 +250,18 @@ describe("createAgentSession stream options", () => {
 		expect(options?.timeoutMs).toBe(1234);
 	});
 
+	it("sends a request without a transport, such as a summary, over the configured one", async () => {
+		const fromSettings = await captureStreamOptions("openai-codex-responses", { transport: "sse" });
+		expect(fromSettings?.transport).toBe("sse");
+
+		const explicit = await captureStreamOptions(
+			"openai-codex-responses",
+			{ transport: "sse" },
+			{ transport: "websocket" },
+		);
+		expect(explicit?.transport).toBe("websocket");
+	});
+
 	const builtin = { name: "usage", builtin: true, factory: () => {} };
 
 	it.each<[string, ExtensionMode, boolean, InlineExtension]>([

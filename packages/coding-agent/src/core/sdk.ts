@@ -369,6 +369,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settingsManager.getWebSocketConnectTimeoutMs(),
 			maxRetries: options.maxRetries ?? providerRetrySettings.maxRetries,
 			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
+			// Agent requests bring theirs; compaction and branch summaries do not.
+			transport: options.transport ?? settingsManager.getTransport(),
 			// Replaces the agent loop's default identity.
 			identity: getClientIdentity(),
 			// Only attach transformHeaders when a before_provider_headers handler is active (live via getter for /reload).
