@@ -45,6 +45,18 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
+/** What a frame reads from the session and the footer data, once. */
+interface FooterState {
+	sessionStats: SessionStats;
+	branch: string | null;
+	sessionName: string | undefined;
+	cwd: string;
+	home: string | undefined;
+	statuses: ReadonlyMap<string, string>;
+	billingLabel: string | undefined;
+	providerCount: number;
+}
+
 /** What the footer's lines are drawn from (FooterComponent.renderInputs()). */
 interface FooterInputs {
 	width: number;
@@ -387,28 +399,26 @@ export class FooterComponent implements Component {
 	 * Everything the footer's lines are drawn from, read from the session, the footer data and the theme. While a reply
 	 * streams in, the footer is drawn on every frame and none of this changes.
 	 */
-	private renderInputs(width: number): FooterInputs {
+	private renderInputs(width: number, current: FooterState): FooterInputs {
 		const state = this.session.state;
 		const model = state.model;
-		const { usageTotals, latestCacheHitRate, contextUsage } = this.getSessionStats();
+		const { usageTotals, latestCacheHitRate, contextUsage } = current.sessionStats;
 
 		// Replace home directory with ~
-		let pwd = this.formatCwd(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
+		let pwd = this.formatCwd(current.cwd, current.home);
 
 		// Add git branch if available
-		const branch = this.footerData.getGitBranch();
+		const { branch, sessionName, statuses } = current;
 		if (branch) {
 			pwd = `${pwd} (${branch})`;
 		}
 
 		// Add session name if set
-		const sessionName = this.session.sessionManager.getSessionName();
 		if (sessionName) {
 			pwd = `${pwd} • ${sessionName}`;
 		}
 
 		const routed = this.session.routedModel;
-		const statuses = this.footerData.getExtensionStatuses();
 		return {
 			width,
 			theme,
@@ -422,7 +432,7 @@ export class FooterComponent implements Component {
 			contextWindow: contextUsage?.contextWindow ?? model?.contextWindow ?? 0,
 			contextPercentValue: contextUsage?.percent ?? 0,
 			contextPercentKnown: contextUsage?.percent !== null,
-			billingLabel: getBillingLabel(this.session),
+			billingLabel: current.billingLabel,
 			autoCompactEnabled: this.autoCompactEnabled,
 			experimental: areExperimentalFeaturesEnabled(),
 			hasModel: Boolean(model),
@@ -433,7 +443,7 @@ export class FooterComponent implements Component {
 			routed: Boolean(routed),
 			routedModelId: routed?.model.id,
 			routedThinkingLevel: routed?.thinkingLevel,
-			providerCount: this.footerData.getAvailableProviderCount(),
+			providerCount: current.providerCount,
 			extensionStatuses: statuses.size === 0 ? NO_EXTENSION_STATUSES : Array.from(statuses.entries()),
 		};
 	}
@@ -444,64 +454,58 @@ export class FooterComponent implements Component {
 
 	renderShared(width: number): readonly string[] {
 		const known = this.rendered;
-		if (known !== undefined && known.inputs.width === width && known.inputs.theme === theme) {
-			const state = this.session.state;
-			const sessionStats = this.getSessionStats();
-			const branch = this.footerData.getGitBranch();
-			const sessionName = this.session.sessionManager.getSessionName();
-			const cwd = this.session.sessionManager.getCwd();
-			const home = process.env.HOME || process.env.USERPROFILE;
-			const statuses = this.footerData.getExtensionStatuses();
-			const billingLabel = getBillingLabel(this.session);
-			if (
-				known.session === this.session &&
-				known.sessionStats === sessionStats &&
-				known.model === state.model &&
-				known.thinkingLevel === (state.thinkingLevel || "off") &&
-				known.routed === this.session.routedModel &&
-				known.branch === branch &&
-				known.sessionName === sessionName &&
-				known.cwd === cwd &&
-				known.home === home &&
-				isAbsolute(cwd) &&
-				(home === undefined || isAbsolute(home)) &&
-				known.inputs.billingLabel === billingLabel &&
-				known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
-				known.inputs.experimental === areExperimentalFeaturesEnabled() &&
-				known.providerCount === this.footerData.getAvailableProviderCount() &&
-				known.statusesEmpty &&
-				statuses.size === 0
-			) {
-				return known.lines;
-			}
-		}
 		const state = this.session.state;
-		const sessionStats = this.getSessionStats();
-		const branch = this.footerData.getGitBranch();
-		const sessionName = this.session.sessionManager.getSessionName();
-		const cwd = this.session.sessionManager.getCwd();
 		const home = process.env.HOME || process.env.USERPROFILE;
-		const statuses = this.footerData.getExtensionStatuses();
-		const providerCount = this.footerData.getAvailableProviderCount();
-		const inputs = this.renderInputs(width);
-		if (known && sameFooterInputs(known.inputs, inputs)) {
+		const current: FooterState = {
+			sessionStats: this.getSessionStats(),
+			branch: this.footerData.getGitBranch(),
+			sessionName: this.session.sessionManager.getSessionName(),
+			cwd: this.session.sessionManager.getCwd(),
+			home,
+			statuses: this.footerData.getExtensionStatuses(),
+			billingLabel: getBillingLabel(this.session),
+			providerCount: this.footerData.getAvailableProviderCount(),
+		};
+		if (
+			known !== undefined &&
+			known.inputs.width === width &&
+			known.inputs.theme === theme &&
+			known.session === this.session &&
+			known.sessionStats === current.sessionStats &&
+			known.model === state.model &&
+			known.thinkingLevel === (state.thinkingLevel || "off") &&
+			known.routed === this.session.routedModel &&
+			known.branch === current.branch &&
+			known.sessionName === current.sessionName &&
+			known.cwd === current.cwd &&
+			known.home === home &&
+			isAbsolute(current.cwd) &&
+			(home === undefined || isAbsolute(home)) &&
+			known.inputs.billingLabel === current.billingLabel &&
+			known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
+			known.inputs.experimental === areExperimentalFeaturesEnabled() &&
+			known.providerCount === current.providerCount &&
+			known.statusesEmpty &&
+			current.statuses.size === 0
+		) {
 			return known.lines;
 		}
-		const lines = renderFooterLines(inputs);
+		const inputs = this.renderInputs(width, current);
+		const lines = known && sameFooterInputs(known.inputs, inputs) ? known.lines : renderFooterLines(inputs);
 		this.rendered = {
 			inputs,
 			lines,
 			session: this.session,
-			sessionStats,
+			sessionStats: current.sessionStats,
 			model: state.model,
 			thinkingLevel: state.thinkingLevel || "off",
 			routed: this.session.routedModel,
-			branch,
-			sessionName,
-			cwd,
+			branch: current.branch,
+			sessionName: current.sessionName,
+			cwd: current.cwd,
 			home,
-			providerCount,
-			statusesEmpty: statuses.size === 0,
+			providerCount: current.providerCount,
+			statusesEmpty: current.statuses.size === 0,
 		};
 		return lines;
 	}
