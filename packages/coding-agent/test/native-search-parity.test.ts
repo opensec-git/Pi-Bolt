@@ -418,3 +418,18 @@ describe("expressions", () => {
 		expect(await grep("", { literal: true, ignoreCase: true })).toEqual(["a.txt:1:one", "a.txt:2:two"]);
 	});
 });
+
+test("a context far larger than the files ends with them", async () => {
+	const expected: string[] = [];
+	for (let i = 10; i < 30; i++) {
+		write(`ws/${i}.txt`, "before\nneedle\nafter\n");
+		expected.push(`${i}.txt-1- before`, `${i}.txt:2: needle`, `${i}.txt-3- after`);
+	}
+	const start = performance.now();
+	const result = await createGrepTool(join(root, "ws"), { native: true }).execute("t", {
+		pattern: "needle",
+		context: 30_000_000,
+	});
+	expect((result.content[0] as { text: string }).text).toBe(expected.join("\n"));
+	expect(performance.now() - start).toBeLessThan(2000);
+});

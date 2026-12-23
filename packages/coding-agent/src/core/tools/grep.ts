@@ -402,12 +402,16 @@ async function formatNativeMatches(
 					fallbackDone++;
 				}
 				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				const lastMatch = fileMatches[fileMatches.length - 1]!.lineNumber;
 				for (let r = 0; r < ranges.length; r++) {
 					const [from, to] = ranges[r]!;
 					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
 						const matchText = matchLines.get(lineNumber);
 						const text = lines?.get(lineNumber) ?? matchText;
-						if (text === undefined) continue;
+						if (text === undefined) {
+							if (lineNumber > lastMatch) break; // (Past the file's end: a context of millions goes on past it.)
+							continue;
+						}
 						pushLine(relativePath, lineNumber, text, matchText !== undefined);
 					}
 				}
@@ -418,12 +422,16 @@ async function formatNativeMatches(
 				const { filePath, relativePath, fileMatches, ranges } = groups[g]!;
 				const lines = contextLines!.get(filePath);
 				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				const lastMatch = fileMatches[fileMatches.length - 1]!.lineNumber;
 				for (let r = 0; r < ranges.length; r++) {
 					const [from, to] = ranges[r]!;
 					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
 						const matchText = matchLines.get(lineNumber);
 						const text = lines?.get(lineNumber) ?? matchText;
-						if (text === undefined) continue;
+						if (text === undefined) {
+							if (lineNumber > lastMatch) break; // (Past the file's end: a context of millions goes on past it.)
+							continue;
+						}
 						pushLine(relativePath, lineNumber, text, matchText !== undefined);
 					}
 				}
