@@ -160,9 +160,16 @@ export class OutputAccumulator {
 			skipTotalLines: true,
 			knownTotalBytes,
 		});
-		const truncatedBy = truncated
-			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > this.maxBytes ? "bytes" : "lines"))
-			: null;
+		let truncatedBy = truncated ? tailTruncation.truncatedBy : null;
+		if (truncated && truncatedBy === null) {
+			// The retained text fits because the over-long line before it is gone already. The result is the one the
+			// whole output has: without the "\n" that ends it, and limited by lines when no other line would fit.
+			truncatedBy = tailTruncation.outputLines >= this.maxLines ? "lines" : "bytes";
+			if (tailTruncation.content.endsWith("\n")) {
+				tailTruncation.content = tailTruncation.content.slice(0, -1);
+				tailTruncation.outputBytes--;
+			}
+		}
 		const truncation: TruncationResult = {
 			...tailTruncation,
 			truncated,

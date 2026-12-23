@@ -179,4 +179,28 @@ describe("OutputAccumulator.snapshot", () => {
 		expect(converted).toBeLessThan(400_000);
 		expect(content.endsWith(chunks.slice(-10).join("").slice(0, -1))).toBe(true);
 	});
+
+	it.each([
+		["one line", "done\n"],
+		["blank lines at the end", "done\n\n"],
+		["as many lines as are shown", "a\n".repeat(2000)],
+	])("shows the same after an over-long line however the output arrives: %s", (_name, end) => {
+		const text = `${"h".repeat(102_401)}${"e".repeat(64)}\n${end}`;
+		const expected = truncateTail(text);
+		for (const cuts of [[], [102_401], [102_401, 102_466], [50_000, 102_401]]) {
+			for (const preview of [false, true]) {
+				const output = new OutputAccumulator();
+				let from = 0;
+				for (const cut of [...cuts, text.length]) {
+					output.append(Buffer.from(text.slice(from, cut)));
+					from = cut;
+					if (preview) output.snapshot();
+				}
+				output.finish();
+				const { truncation } = output.snapshot();
+				output.closeTempFile();
+				expect(truncation).toEqual(expected);
+			}
+		}
+	});
 });
