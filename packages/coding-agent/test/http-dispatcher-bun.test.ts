@@ -94,6 +94,19 @@ describe("http dispatcher on Bun", () => {
 		}
 	});
 
+	it("has no preconnect when https requests go through HTTP_PROXY: Bun's would connect directly", () => {
+		for (const name of ["http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY"]) {
+			vi.stubEnv(name, undefined);
+		}
+		const bunFetch = Object.assign(async () => new Response(), { preconnect: () => {} });
+		vi.stubEnv("HTTP_PROXY", undefined);
+		configureHttpDispatcher();
+		expect(createBunResendingFetch(bunFetch)).toHaveProperty("preconnect");
+		vi.stubEnv("HTTP_PROXY", "http://proxy.test:8080");
+		configureHttpDispatcher();
+		expect(createBunResendingFetch(bunFetch)).not.toHaveProperty("preconnect");
+	});
+
 	it("passes a Request given as the options on as it is", async () => {
 		const request = new Request("https://caller.test/v1/messages", { method: "POST", body: "{}" });
 		configureHttpDispatcher();

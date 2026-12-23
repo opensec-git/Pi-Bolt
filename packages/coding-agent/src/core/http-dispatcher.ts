@@ -395,7 +395,10 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	// The request body reaches `bunFetch` unchanged (see createBunIdleTimeoutFetch).
 	Object.defineProperty(resendingFetch, RUNTIME_FETCH_WRAPPER, { value: bunFetch });
 	const preconnect = (bunFetch as { preconnect?: unknown }).preconnect;
-	if (typeof preconnect === "function") Object.assign(resendingFetch, { preconnect: preconnect.bind(bunFetch) });
+	// (Not beside `httpsProxyFallback`: it would connect to the provider directly, a connection no request takes.)
+	if (typeof preconnect === "function" && httpsProxyFallback === undefined) {
+		Object.assign(resendingFetch, { preconnect: preconnect.bind(bunFetch) });
+	}
 	return resendingFetch as typeof globalThis.fetch;
 }
 
