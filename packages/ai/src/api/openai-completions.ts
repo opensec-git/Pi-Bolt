@@ -1080,7 +1080,7 @@ function buildParams(
 	}
 
 	if (transcriptTools.requestTools.length > 0) {
-		params.tools = convertTools(transcriptTools.requestTools, compat);
+		params.tools = convertTools(transcriptTools.requestTools, compat, cache !== undefined);
 		if (compat.zaiToolStream) {
 			(params as any).tool_stream = true;
 		}
@@ -1499,7 +1499,7 @@ function convertResolvedMessages(
 		if (addedTools.length > 0) {
 			const kimiToolMessage: KimiToolSystemMessageParam = {
 				role: "system",
-				tools: convertTools(addedTools, compat),
+				tools: convertTools(addedTools, compat, cache !== undefined),
 			};
 			params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
 		}
@@ -1930,13 +1930,18 @@ interface CachedConvertedTools {
 }
 const convertedToolsCache = new WeakMap<Tool[], CachedConvertedTools>();
 
+/**
+ * `allowCache`: the request has a cache run (request-cache.ts), so the messages and the tools they declare never change in
+ * place, and no payload hook can change the converted tools.
+ */
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
+	allowCache: boolean,
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
 	const grammarEnabled = Boolean(compat.supportsOpenAIGrammarTools);
 	const strictEnabled = compat.supportsStrictMode !== false;
-	const cached = convertedToolsCache.get(tools);
+	const cached = allowCache ? convertedToolsCache.get(tools) : undefined;
 	if (
 		cached !== undefined &&
 		cached.grammar === grammarEnabled &&
@@ -1983,6 +1988,7 @@ function convertTools(
 			},
 		};
 	});
+	if (!allowCache) return converted;
 	convertedToolsCache.set(tools, {
 		grammar: grammarEnabled,
 		strict: strictEnabled,
