@@ -40,8 +40,9 @@ const MAX_KEY_SEQUENCE_LENGTH = 32;
 const TERMINAL_REPLY_HEADER_PATTERN = /^\x1b(?:\](?:1[01];|4;\d{1,3};|7501;\?)|P>\||_G(?:[a-z]=\d+,)*[a-z]=\d+;)/;
 
 // The start of an SGR mouse report, of a private CSI reply (device attributes, modes, keyboard flags) or of the reply with
-// the size of a character cell, which no key press begins with (but for `6;`, whose rest is short and comes with it). A slow connection or a busy process can bring its rest much later than DEFAULT_SEQUENCE_TIMEOUT_MS;
-// read on its own, the rest would be typed into the prompt.
+// the size of a character cell, which no key press begins with (`6;` starts Page Down with a modifier, too, which comes in
+// one piece). A slow connection or a busy process can bring its rest much later than DEFAULT_SEQUENCE_TIMEOUT_MS; read on
+// its own, the rest would be typed into the prompt.
 const REPORT_START_PATTERN = /^\x1b\[(?:[<?]\d|6;)[\d;$]*$/;
 // A report comes in one write: one whose rest has not come for this long is dropped.
 const REPORT_TIMEOUT_MS = 1000;
