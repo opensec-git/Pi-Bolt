@@ -1,9 +1,11 @@
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
+	getCurrentTools,
 	type Message,
 	type Model,
 	type ToolResultMessage,
+	toToolDeclaration,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
 import { arr, obj, str } from "@earendil-works/pi-schema";
@@ -247,6 +249,45 @@ describe("agentLoop with AgentMessage", () => {
 		);
 
 		await stream.result();
+	});
+
+	it("declares the tools again when a retry replaced a system message in the middle of its list", async () => {
+		const tool: AgentTool = {
+			name: "read",
+			label: "Read",
+			description: "Read a file",
+			parameters: obj({}),
+			execute: async () => ({ content: [], details: undefined }),
+		};
+		const context: AgentContext = {
+			messages: [
+				createUserMessage("one"),
+				{ role: "system", content: "", toolsAdded: [toToolDeclaration(tool)], timestamp: 1 },
+				createUserMessage("two"),
+			],
+			tools: [tool],
+		};
+		const send = async (): Promise<string[]> => {
+			let sent: string[] = [];
+			const stream = agentLoopContinue(
+				context,
+				{ model: createModel(), convertToLlm: identityConverter },
+				undefined,
+				(_model, request) => {
+					sent = getCurrentTools(request.messages).map((declared) => declared.name);
+					const reply = createAssistantMessageEventStream();
+					reply.push({ type: "done", reason: "stop", message: createAssistantMessage([]) });
+					return reply;
+				},
+			);
+			await stream.result();
+			// The reply is added to the list; a retry starts again without it.
+			expect(context.messages.pop()?.role).toBe("assistant");
+			return sent;
+		};
+		expect(await send()).toEqual(["read"]);
+		context.messages[1] = { role: "system", content: "changed", timestamp: 1 };
+		expect(await send()).toEqual(["read"]);
 	});
 
 	it("keeps the streaming reply out of the context its stream function reads", async () => {
