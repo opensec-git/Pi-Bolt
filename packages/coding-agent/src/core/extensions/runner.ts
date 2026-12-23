@@ -2079,9 +2079,11 @@ export class ExtensionRunner {
 		return headers;
 	}
 
+	/** `afterHandler` brings the options up to date with what a handler changed in the session, for the handlers after it. */
 	async emitBeforeAgentStart(
 		trigger: BeforeAgentStartTrigger,
 		systemPromptOptions: BuildSystemPromptOptions,
+		afterHandler?: (options: NormalizedBuildSystemPromptOptions) => void,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const snapshot = this.handlersOf("before_agent_start");
@@ -2126,6 +2128,7 @@ export class ExtensionRunner {
 						stack,
 					});
 				}
+				afterHandler?.(currentOptions);
 			}
 		}
 

@@ -568,6 +568,10 @@ function withSystemMessageFirst(messages: AgentMessage[]): AgentMessage[] {
 	return [messages[index], ...messages.slice(0, index), ...messages.slice(index + 1)];
 }
 
+function sameNames(left: readonly string[], right: readonly string[]): boolean {
+	return left.length === right.length && left.every((name, index) => name === right[index]);
+}
+
 /** Each system message's tool changes without its text, one object per message so that requests can reuse conversions. */
 const toolChangesByMessage = new WeakMap<SystemMessage, SystemMessage>();
 
@@ -2645,27 +2649,33 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
-		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const baseBefore = this._currentBaseSystemPromptOptions();
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseBefore);
-		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
-		// which updates the live loadout instead. An explicit edit wins; otherwise the live
-		// loadout is authoritative, so a setActiveTools() call is not undone here.
-		const handlerEditedTools =
-			result.systemPromptOptions.selectedTools.length !== selectedToolsBefore.length ||
-			result.systemPromptOptions.selectedTools.some((name, index) => name !== selectedToolsBefore[index]);
-		if (!handlerEditedTools) result.systemPromptOptions.selectedTools = this.getActiveToolNames();
-		// Tools registered by the handlers are not in the options the handlers were given.
-		const base = this._baseSystemPromptOptions;
-		if (base !== baseBefore) {
-			const { toolSnippets, toolGuidelines } = result.systemPromptOptions;
+		let base = this._currentBaseSystemPromptOptions();
+		let selectedTools = base.selectedTools;
+		const followSession = (options: NormalizedBuildSystemPromptOptions): void => {
+			// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(), which updates the
+			// live loadout instead. An explicit edit wins; otherwise the live loadout is authoritative, so a
+			// setActiveTools() call is not undone here, and the prompt that later handlers see and may extend
+			// describes the tools the request carries (#9932).
+			if (sameNames(options.selectedTools, selectedTools)) {
+				const active = this.getActiveToolNames();
+				if (!sameNames(active, selectedTools)) {
+					options.selectedTools = [...active];
+					selectedTools = active;
+				}
+			}
+			// Tools registered by the handler are not in the options the handlers were given.
+			const previous = base;
+			base = this._baseSystemPromptOptions;
+			if (base === previous) return;
 			for (const [name, snippet] of Object.entries(base.toolSnippets)) {
-				if (!(name in baseBefore.toolSnippets)) toolSnippets[name] ??= snippet;
+				if (!(name in previous.toolSnippets)) options.toolSnippets[name] ??= snippet;
 			}
 			for (const [name, guidelines] of Object.entries(base.toolGuidelines)) {
-				if (!(name in baseBefore.toolGuidelines)) toolGuidelines[name] ??= [...guidelines];
+				if (!(name in previous.toolGuidelines)) options.toolGuidelines[name] ??= [...guidelines];
 			}
-		}
+		};
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, base, followSession);
+		followSession(result.systemPromptOptions);
 
 		const messages: AgentMessage[] = [];
 		if (trigger.messageType === "custom") {

@@ -580,4 +580,44 @@ describe("system prompt updates", () => {
 			harness.cleanup();
 		}
 	});
+
+	// Upstream #9932: the forced prompt went on advertising a tool that an earlier handler had taken away.
+	test("shows before_agent_start handlers the prompt for the tools earlier handlers activated", async () => {
+		const tool = (name: string): AgentTool => ({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: name }], details: {} }),
+		});
+		const prompts: string[] = [];
+		const harness = await createHarness({
+			tools: [tool("kept")],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({ ...tool("ghost"), promptSnippet: "Ghost snippet" });
+					pi.on("before_agent_start", () => pi.setActiveTools(["kept"]));
+				},
+				(pi) => {
+					pi.on("before_agent_start", (event) => ({ systemPrompt: `${event.systemPrompt}\n\nforced` }));
+				},
+			],
+		});
+		try {
+			harness.session.setActiveToolsByName(["kept", "ghost"]);
+			expect(harness.session.systemPrompt).toContain("Ghost snippet");
+			harness.setResponses([
+				(context) => {
+					prompts.push(getCurrentSystemPrompt(context.messages));
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			await harness.session.prompt("go");
+
+			expect(prompts[0]).toMatch(/forced$/);
+			expect(prompts[0]).not.toContain("Ghost snippet");
+		} finally {
+			harness.cleanup();
+		}
+	});
 });
