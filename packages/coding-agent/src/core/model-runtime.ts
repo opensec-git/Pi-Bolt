@@ -402,7 +402,13 @@ export class ModelRuntime implements Models {
 			return base;
 		}
 		try {
-			const provider = composeModelProvider(providerId, base, this.config, extension);
+			const provider = composeModelProvider(
+				providerId,
+				base,
+				this.config,
+				extension,
+				this.compositions.get(providerId)?.provider,
+			);
 			this.compositionErrors.delete(providerId);
 			return provider;
 		} catch (error) {
@@ -800,6 +806,8 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		try {
 			signal.throwIfAborted();
+			// The models an extension published may be those of the previous credential.
+			this.compositions.delete(providerId);
 			this.recomposeProvider(providerId);
 			const compositionError = this.compositionErrors.get(providerId);
 			if (compositionError) throw new Error(compositionError);

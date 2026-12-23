@@ -99,4 +99,39 @@ describe("ModelRuntime refresh of some providers", () => {
 		await runtime.refresh({ allowNetwork: false });
 		expect(await route(runtime, "extension", "known")).toBe("third.invalid none");
 	});
+
+	it("keeps the models an extension published when a refresh of its provider fails or is cancelled", async () => {
+		const runtime = await createRuntime();
+		let fail = false;
+		runtime.registerProvider("extension", {
+			apiKey: "test",
+			baseUrl: "https://original.invalid/v1",
+			models: [definition("known", "original.invalid")],
+			refreshModels: async () => {
+				if (fail) throw new Error("offline");
+				return [definition("known", "current.invalid"), definition("added", "current.invalid", "added")];
+			},
+		});
+		await runtime.refresh({ allowNetwork: false });
+		const ids = () => runtime.getModels("extension").map((model) => model.id);
+		expect(ids()).toEqual(["known", "added"]);
+
+		fail = true;
+		const failed = await runtime.refresh({ allowNetwork: false, providers: ["extension"] });
+		expect(failed.errors.has("extension")).toBe(true);
+		expect(ids()).toEqual(["known", "added"]);
+		expect(await route(runtime, "extension", "added")).toBe("current.invalid added");
+
+		const cancelled = await runtime.refresh({
+			allowNetwork: false,
+			providers: ["extension"],
+			signal: AbortSignal.abort(),
+		});
+		expect(cancelled.aborted).toBe(true);
+		expect(ids()).toEqual(["known", "added"]);
+
+		// A key of another account starts from the registered models.
+		await expect(runtime.setRuntimeApiKey("extension", "other")).rejects.toThrow("local synchronization failed");
+		expect(ids()).toEqual(["known"]);
+	});
 });
