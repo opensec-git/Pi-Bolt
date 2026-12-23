@@ -246,7 +246,10 @@ function selectReference(
 	usable: (provider: string) => boolean,
 ): ResolvedOrAmbiguous | undefined {
 	const lowerText = text.toLowerCase();
-	const raw = pool.filter((model) => model.id.toLowerCase() === lowerText);
+	// IDs that differ only in case: the one written as asked comes first.
+	const raw = pool
+		.filter((model) => model.id.toLowerCase() === lowerText)
+		.sort((a, b) => Number(b.id === text) - Number(a.id === text));
 	const split = splitProviderPrefix(text, pool);
 	if (!split && raw.length === 0) return undefined;
 	let named: Model<Api> | undefined;
@@ -254,6 +257,7 @@ function selectReference(
 		const lowerModelText = split.modelText.toLowerCase();
 		// The provider's own literal id (OpenRouter's `openrouter/free`) beats its fuzzy matches
 		named =
+			pool.find((model) => model.provider === split.provider && model.id === split.modelText) ??
 			pool.find((model) => model.provider === split.provider && model.id.toLowerCase() === lowerModelText) ??
 			raw.find((model) => model.provider === split.provider);
 		if (!named && fuzzy) {

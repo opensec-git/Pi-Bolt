@@ -120,6 +120,8 @@ const referenceCatalog = [
 	referenceModel("gw-b", "claude-opus-4-8"),
 	referenceModel("gw-b", "gw-b/free"),
 	referenceModel("gw-b", "zz:free"),
+	referenceModel("gw-b", "cased"),
+	referenceModel("gw-b", "CASED"),
 	// URL-derived provider id containing "/" (#11394)
 	referenceModel("llama=http://host:10800", "unsloth/qwen-gguf:BF16"),
 	// llama.cpp's entries for one preset: the preset, its model file from the cache, and its draft.
@@ -326,6 +328,14 @@ const referenceCases: ReferenceCase[] = [
 		thinkingSuffix: "lenient",
 		expected: "not-found",
 	},
+	{ name: "a qualified ID in capitals is taken literally", text: "gw-b/CASED", expected: { model: "gw-b/CASED" } },
+	{
+		name: "a qualified ID in small letters is taken literally",
+		text: "gw-b/cased",
+		expected: { model: "gw-b/cased" },
+	},
+	{ name: "a bare ID in capitals is taken literally", text: "CASED", expected: { model: "gw-b/CASED" } },
+	{ name: "a bare ID in small letters is taken literally", text: "cased", expected: { model: "gw-b/cased" } },
 	// Reverse ID order alone would pick the draft (z-lab/...).
 	{ name: "fuzzy matches prefer the lowest rank", text: "qwen3.8", expected: { model: "llama.cpp/qwen3.8-27b" } },
 	{
