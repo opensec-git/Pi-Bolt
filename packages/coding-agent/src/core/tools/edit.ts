@@ -231,7 +231,13 @@ export function createEditToolDefinition(
 					const finalContent =
 						bom +
 						(content === normalizedContent ? newContent : applyReplacementsToOriginal(content, replacements));
-					await ops.writeFile(absolutePath, finalContent);
+					try {
+						await ops.writeFile(absolutePath, finalContent);
+					} catch (error) {
+						// (A full disk, a file size limit: the file is cut off by then. Its old contents fit before.)
+						if (ops === defaultEditOperations) await fsWriteFile(absolutePath, buffer).catch(() => {});
+						throw error;
+					}
 					releaseFuzzyMatchCache(normalizedContent);
 					throwIfAborted();
 
