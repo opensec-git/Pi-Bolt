@@ -669,6 +669,29 @@ describe("ToolExecutionComponent parity", () => {
 		expect(shown()).toContain("call TWO 200001");
 	});
 
+	test("measures arguments that change several times between two frames once", () => {
+		const component = new ToolExecutionComponent(
+			"measured",
+			"tool-13",
+			{},
+			{},
+			createBaseToolDefinition("measured"),
+			createFakeTui(),
+			".",
+		);
+		component.render(120);
+		let reads = 0;
+		const update = (text: string) =>
+			component.updateArgs({
+				get text() {
+					reads++;
+					return text;
+				},
+			});
+		for (const text of ["a", "ab", "abc"]) expect(update(text)).toBe(true);
+		expect(reads).toBe(1);
+	});
+
 	// Measuring arguments to decide how often to draw them looks at a bounded number of values, however wide or deep.
 	test("counts argument text within a bound of values", () => {
 		expect(argumentTextLength({ path: "a.ts", content: "x".repeat(1000), edits: [{ newText: "yz" }] })).toBe(1006);

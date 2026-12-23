@@ -498,6 +498,13 @@ export class ToolExecutionComponent extends Container {
 			this.argsPending = true;
 			return true;
 		}
+		if (this.argsPending) {
+			// The next frame draws these instead, and decides again whether to wait: nothing to measure until then.
+			this.args = args;
+			reportRenderChange(this);
+			this.ui.requestRender();
+			return true;
+		}
 		this.thaw(false);
 		this.args = args;
 		this.argsPending = true;

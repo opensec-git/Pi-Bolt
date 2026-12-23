@@ -696,6 +696,12 @@ export function getSummarizationFailure(response: AssistantMessage, label: strin
 	if (response.stopReason === "length") {
 		return `${label} failed: generation hit the token cap and the summary is incomplete`;
 	}
+	if (response.stopReason === "aborted") {
+		return `${label} failed: the summary was cut off`;
+	}
+	if (response.stopReason === "stop" && contentText(response.content).trim() === "") {
+		return `${label} failed: the summary is empty`;
+	}
 	return undefined;
 }
 

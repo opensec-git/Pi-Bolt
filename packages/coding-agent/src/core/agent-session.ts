@@ -3823,7 +3823,7 @@ export class AgentSession {
 				willRetry: false,
 				fromExtension,
 			});
-			throw error;
+			throw aborted ? new Error("Compaction cancelled") : error;
 		} finally {
 			this._clearManualCompactionState();
 		}
@@ -4589,7 +4589,7 @@ export class AgentSession {
 		const allowedBuiltIns: Array<{ definition: ToolDefinition; sourceInfo: SourceInfo }> = [];
 		for (const [name, definition] of this._baseToolDefinitions) {
 			if (!this._isAllowedTool(name)) continue;
-			const sourceInfo = getBuiltinToolSourceInfo(name);
+			const sourceInfo = { ...getBuiltinToolSourceInfo(name) };
 			definitionRegistry.set(name, { definition, sourceInfo });
 			allowedBuiltIns.push({ definition, sourceInfo });
 		}

@@ -534,6 +534,20 @@ describe("AgentSession compaction characterization", () => {
 		},
 	);
 
+	it.each([
+		["empty", fauxAssistantMessage(" "), "the summary is empty"],
+		["cut off", fauxAssistantMessage("## Goal", { stopReason: "aborted" }), "the summary was cut off"],
+	])("keeps the conversation when the summary is %s", async (_name, summary, reason) => {
+		const harness = await createHarness({ settings: { compaction: { keepRecentTokens: 1 } } });
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), summary, summary]);
+		await harness.session.prompt("first instruction");
+		await harness.session.prompt("second instruction");
+
+		await expect(harness.session.compact()).rejects.toThrow(reason);
+		expect(getUserTexts(harness)).toEqual(["first instruction", "second instruction"]);
+	});
+
 	// Upstream #9051: the retry ran without what a session_compact handler put back into the context.
 	it("gives the overflow retry the context a session_compact handler restores", async () => {
 		const harness = await createHarness({
