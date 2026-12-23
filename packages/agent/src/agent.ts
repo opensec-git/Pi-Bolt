@@ -649,7 +649,8 @@ export class Agent {
 		const run = this.activeRun;
 		if (!run || run.listenerFailure || event.type === "tool_execution_update") return;
 		run.listenerFailure = { error, aborted: run.abortController.signal.aborted };
-		run.abortController.abort();
+		// (Not within the event being delivered: a provider that answers the abort with an event would send it from inside.)
+		queueMicrotask(() => run.abortController.abort());
 	}
 
 	private processEventsSync(event: AgentEvent): Promise<void> | undefined {

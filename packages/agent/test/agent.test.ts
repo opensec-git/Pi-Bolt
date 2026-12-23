@@ -636,6 +636,32 @@ describe("Agent", () => {
 		}
 	});
 
+	it("keeps the reply a provider gives to the cancel out of a run whose listener failed", async () => {
+		const agent = new Agent({
+			streamFn: (_model, _context, options) => {
+				const stream = createAssistantMessageEventStream();
+				const partial = createAssistantMessage("part");
+				options?.signal?.addEventListener("abort", () => {
+					stream.push({ type: "error", reason: "aborted", error: { ...partial, stopReason: "aborted" } });
+				});
+				queueMicrotask(() => {
+					stream.push({ type: "start", partial });
+					stream.push({ type: "text_start", contentIndex: 0, partial });
+					// (Later, when the loop waits for it: it is delivered from inside push().)
+					setImmediate(() => stream.push({ type: "text_delta", contentIndex: 0, delta: "part", partial }));
+				});
+				return stream;
+			},
+		});
+		agent.subscribe((event) => {
+			if (event.type !== "message_update" || event.assistantMessageEvent.type !== "text_delta") return;
+			throw new Error("listener failed");
+		});
+		await agent.prompt("hello");
+		const replies = agent.state.messages.filter((message) => message.role === "assistant");
+		expect(replies.map((message) => message.errorMessage)).toEqual(["listener failed"]);
+	});
+
 	it("ends a run whose listener failed only after its other parallel tools", async () => {
 		let release = () => {};
 		const gate = new Promise<void>((resolve) => {
