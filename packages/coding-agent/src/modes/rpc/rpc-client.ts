@@ -136,7 +136,8 @@ export class RpcClient {
 		// Wait a moment for process to initialize
 		await new Promise((resolve) => setTimeout(resolve, 100));
 
-		if (this.process.exitCode !== null) {
+		// (A process that could not be started, or that a signal ended, has no exit code.)
+		if (this.exitError || this.process.exitCode !== null || this.process.signalCode !== null) {
 			const error = this.exitError ?? this.createProcessExitError(this.process.exitCode, this.process.signalCode);
 			this.exitError = error;
 			throw error;

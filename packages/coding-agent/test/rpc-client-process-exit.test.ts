@@ -35,4 +35,11 @@ process.stdin.resume();
 
 		await expect(client.getCommands()).rejects.toThrow(/Agent process exited \(code=43 signal=null\)/);
 	});
+
+	test("start() fails when the process cannot be started", async () => {
+		const cliPath = writeChildScript("process.stdin.resume();\n");
+		const client = new RpcClient({ cliPath, cwd: join(cliPath, "..", "missing") });
+
+		await expect(client.start()).rejects.toThrow(/Agent process error: /);
+	});
 });
