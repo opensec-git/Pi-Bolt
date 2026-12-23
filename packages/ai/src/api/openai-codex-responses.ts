@@ -1925,7 +1925,9 @@ function prepareWebSocketFrame(
 	let tailKey = tail;
 	if (Object.hasOwn(after, "max_output_tokens")) {
 		const { max_output_tokens: _limit, ...rest } = after;
-		tailKey = JSON.stringify(rest);
+		// Written as `tail` is: a turn without a limit continues a response that had one, and the other way round.
+		const settingsEnd = JSON.stringify(rest).slice(1);
+		tailKey = settingsEnd === "}" ? settingsEnd : `,${settingsEnd}`;
 	}
 	if (matched?.tailKey !== tailKey) matched = undefined;
 	const from = matched ? priorCount : 0;

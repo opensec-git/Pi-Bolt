@@ -2699,7 +2699,7 @@ describe("openai-codex streaming", () => {
 
 	// Regression test for https://github.com/earendil-works/pi/issues/12444: past about 125k input tokens the context clamp
 	// changes max_output_tokens every turn, which dropped previous_response_id and resent the whole input.
-	it("keeps sending input deltas in websocket-cached mode when max_output_tokens changes", async () => {
+	it("keeps sending input deltas in websocket-cached mode when max_output_tokens changes, comes or goes", async () => {
 		const token = mockToken();
 		const sentBodies: Array<{ input: unknown[]; previous_response_id?: string; max_output_tokens?: number }> = [];
 
@@ -2766,7 +2766,7 @@ describe("openai-codex streaming", () => {
 		const model = buildCodexModel("gpt-6.2-sol");
 		const sessionId = "session-max-tokens-deltas";
 		const messages: Context["messages"] = [];
-		for (const [turn, maxTokens] of [128000, 122789, 128000].entries()) {
+		for (const [turn, maxTokens] of [128000, 122789, undefined, 128000].entries()) {
 			messages.push({ role: "user", content: `Turn ${turn + 1}`, timestamp: turn });
 			const reply = await streamOpenAICodexResponses(model, normalizeContext({ messages }), {
 				apiKey: token,
@@ -2777,14 +2777,15 @@ describe("openai-codex streaming", () => {
 			messages.push(reply);
 		}
 
-		expect(sentBodies.map((body) => body.max_output_tokens)).toEqual([128000, 122789, 128000]);
-		expect(sentBodies.map((body) => body.previous_response_id)).toEqual([undefined, "resp_1", "resp_2"]);
+		expect(sentBodies.map((body) => body.max_output_tokens)).toEqual([128000, 122789, undefined, 128000]);
+		expect(sentBodies.map((body) => body.previous_response_id)).toEqual([undefined, "resp_1", "resp_2", "resp_3"]);
 		expect(sentBodies.map((body) => summarizeInput(body as Record<string, unknown>))).toEqual([
 			["user"],
 			["user"],
 			["user"],
+			["user"],
 		]);
-		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({ fullContextRequests: 1, deltaRequests: 2 });
+		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({ fullContextRequests: 1, deltaRequests: 3 });
 	});
 
 	it("sends only response input deltas in websocket-cached mode", async () => {
