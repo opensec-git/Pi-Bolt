@@ -4562,12 +4562,12 @@ export class AgentSession {
 				getCallableTools: () => this._getCallableTools(),
 			},
 			{
-				registerProvider: (name, config) => {
-					this._modelRuntime.registerProvider(name, config);
+				registerProvider: (name, config, extensionPath) => {
+					this._modelRuntime.registerProvider(name, config, extensionPath);
 					this._refreshCurrentModelFromRegistry();
 				},
-				registerNativeProvider: (provider) => {
-					this._modelRuntime.registerNativeProvider(provider);
+				registerNativeProvider: (provider, extensionPath) => {
+					this._modelRuntime.registerNativeProvider(provider, extensionPath);
 					this._refreshCurrentModelFromRegistry();
 				},
 				unregisterProvider: (name) => {
@@ -4805,6 +4805,7 @@ export class AgentSession {
 		await this.settingsManager.reload();
 		this.syncQueueModesFromSettings();
 		resetApiProviders();
+		const removed = new Set(this._resourceLoader.getExtensions().extensions.map((extension) => extension.path));
 		await this._resourceLoader.reload();
 		if (this._disposed) {
 			// Closed in the meantime: nothing uses the new extensions, nor ends them.
@@ -4822,6 +4823,10 @@ export class AgentSession {
 			flagValues: previousFlagValues,
 			includeAllExtensionTools: true,
 		});
+		// (One that only failed to load keeps its providers: the session may be using one while it is edited.)
+		const { extensions, errors } = this._resourceLoader.getExtensions();
+		for (const { path } of [...extensions, ...errors]) removed.delete(path);
+		if (this._modelRuntime.releaseProviders(removed)) this._refreshCurrentModelFromRegistry();
 		return true;
 	}
 

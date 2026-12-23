@@ -494,8 +494,8 @@ export class ExtensionRunner {
 		actions: ExtensionActions,
 		contextActions: ExtensionContextActions,
 		providerActions?: {
-			registerProvider?: (name: string, config: ProviderConfig) => void;
-			registerNativeProvider?: (provider: Provider) => void;
+			registerProvider?: (name: string, config: ProviderConfig, extensionPath?: string) => void;
+			registerNativeProvider?: (provider: Provider, extensionPath?: string) => void;
 			unregisterProvider?: (name: string) => void;
 			registerVirtualModel?: (definition: VirtualModelDefinition) => void;
 			unregisterVirtualModel?: (provider: string, id: string) => void;
@@ -548,7 +548,7 @@ export class ExtensionRunner {
 		for (const { name, config, extensionPath } of this.runtime.pendingProviderRegistrations) {
 			try {
 				if (providerActions?.registerProvider) {
-					providerActions.registerProvider(name, config);
+					providerActions.registerProvider(name, config, extensionPath);
 				} else {
 					this.modelRegistry.registerProvider(name, config);
 				}
@@ -565,7 +565,7 @@ export class ExtensionRunner {
 		for (const { provider, extensionPath } of this.runtime.pendingNativeProviderRegistrations) {
 			try {
 				if (providerActions?.registerNativeProvider) {
-					providerActions.registerNativeProvider(provider);
+					providerActions.registerNativeProvider(provider, extensionPath);
 				} else {
 					this.modelRegistry.registerProvider(provider);
 				}
@@ -599,16 +599,16 @@ export class ExtensionRunner {
 
 		// From this point on, provider registration/unregistration takes effect immediately
 		// without requiring a /reload.
-		this.runtime.registerProvider = (name, config) => {
+		this.runtime.registerProvider = (name, config, extensionPath) => {
 			if (providerActions?.registerProvider) {
-				providerActions.registerProvider(name, config);
+				providerActions.registerProvider(name, config, extensionPath);
 				return;
 			}
 			this.modelRegistry.registerProvider(name, config);
 		};
-		this.runtime.registerNativeProvider = (provider) => {
+		this.runtime.registerNativeProvider = (provider, extensionPath) => {
 			if (providerActions?.registerNativeProvider) {
-				providerActions.registerNativeProvider(provider);
+				providerActions.registerNativeProvider(provider, extensionPath);
 				return;
 			}
 			this.modelRegistry.registerProvider(provider);

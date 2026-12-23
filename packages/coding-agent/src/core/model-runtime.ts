@@ -243,6 +243,8 @@ export class ModelRuntime implements Models {
 	private readonly builtins = new Map<string, Provider>();
 	private readonly nativeExtensionProviders = new Map<string, Provider>();
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
+	/** The extension that registered a provider last, by its path. */
+	private readonly providerExtensions = new Map<string, string>();
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
@@ -1162,8 +1164,9 @@ export class ModelRuntime implements Models {
 		if (!this.registeringWithoutRefresh) void this.refresh({ allowNetwork: false });
 	}
 
-	registerNativeProvider(provider: Provider): void {
+	registerNativeProvider(provider: Provider, extensionPath?: string): void {
 		if (!provider.id.trim()) throw new Error("Provider id must not be empty.");
+		if (extensionPath !== undefined) this.providerExtensions.set(provider.id, extensionPath);
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
 		this.recomposeProvider(provider.id);
@@ -1201,10 +1204,11 @@ export class ModelRuntime implements Models {
 		};
 	}
 
-	registerProvider(providerId: string, config: ProviderConfigInput): void {
+	registerProvider(providerId: string, config: ProviderConfigInput, extensionPath?: string): void {
 		// Validate the incoming registration on its own, like the legacy registry:
 		// a broken re-registration must throw without touching the stored config.
 		validateExtensionProvider(providerId, this.builtins.get(providerId), this.config.getProvider(providerId), config);
+		if (extensionPath !== undefined) this.providerExtensions.set(providerId, extensionPath);
 		this.nativeExtensionProviders.delete(providerId);
 		// Re-registration merges defined values over the previous registration and
 		// preserves undefined ones, matching the legacy ModelRegistry contract.
@@ -1224,7 +1228,15 @@ export class ModelRuntime implements Models {
 		this.refreshAfterChange();
 	}
 
+	/** Unregister the providers of extensions that are gone, by their paths. Returns whether there were any. */
+	releaseProviders(extensionPaths: ReadonlySet<string>): boolean {
+		const released = [...this.providerExtensions].filter(([, path]) => extensionPaths.has(path));
+		for (const [providerId] of released) this.unregisterProvider(providerId);
+		return released.length > 0;
+	}
+
 	unregisterProvider(providerId: string): void {
+		this.providerExtensions.delete(providerId);
 		this.extensionProviders.delete(providerId);
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
