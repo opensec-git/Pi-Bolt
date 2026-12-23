@@ -217,6 +217,18 @@ describe("grep", () => {
 		expect(await grep("^start", { wholeFileBytes: 1024, pieceBytes: 4096 })).toEqual(["big.txt:1:start"]);
 	});
 
+	test.each(["utf16le", "utf16be"])("a %s file that is not read whole", async (encoding) => {
+		const lines = ["one target", ..."abc".repeat(20).split(""), "two target"];
+		const bytes = Buffer.from(`\ufeff${lines.join("\n")}\n`, "utf16le");
+		write("ws/large.txt", encoding === "utf16be" ? bytes.swap16() : bytes);
+		const expected = ["large.txt:1:one target", "large.txt:62:two target"];
+		const large = { wholeFileBytes: 64, pieceBytes: 32 };
+		expect(await grep("target", large)).toEqual(expected);
+		expect(await grep("t\\w+t$", large)).toEqual(expected);
+		const named = await grep("target", { ...large, root: join(root, "ws", "large.txt"), isDirectory: false });
+		expect(named).toEqual(expected);
+	});
+
 	// hunt-tools-9: ripgrep and fd stop at their limit; the walk of the whole tree came first, and took minutes in a home
 	// folder. A part of the walk that has the results is the last one walked: "0/0x" in the second part is not reached.
 	test("a search that has its results in the first part of the walk walks no further", async () => {

@@ -3180,6 +3180,8 @@ class Turns {
  * read at the disk's speed. At most READ_AHEAD files of this size are in memory now (128 MB), and one piece of a larger one.
  */
 const WHOLE_FILE_BYTES = 2 * 1024 * 1024;
+/** The largest UTF-16 file searched: it is read whole, as it is searched decoded. */
+const UTF16_FILE_BYTES = 64 * 1024 * 1024;
 /** What a larger file is read in. */
 const PIECE_BYTES = 1024 * 1024;
 
@@ -3193,6 +3195,8 @@ const PIECE_BYTES = 1024 * 1024;
  * of is moved to its front); and line breaks are counted only up to the last piece that can have a match, as a file read
  * whole counts them only up to its matches: a piece without the matcher's prefilter is not counted, and when a later piece
  * has it, the pieces since are read again and counted then.
+ *
+ * "utf16" for a file that starts with a UTF-16 byte order mark: its bytes are not the text to search.
  */
 async function searchInPieces(
 	file: string,
@@ -3203,7 +3207,7 @@ async function searchInPieces(
 	turns: Turns,
 	slow: SlowLine,
 	binary: Binary,
-): Promise<NativeGrepMatch[] | undefined> {
+): Promise<NativeGrepMatch[] | "utf16" | undefined> {
 	let handle: FileHandle;
 	try {
 		// (Without blocking: what was a file when it was found may be a pipe by now.)
@@ -3246,6 +3250,10 @@ async function searchInPieces(
 				} catch {
 					return undefined;
 				}
+			}
+			if (readAt === 0 && bytesRead >= 2) {
+				const mark = buffer.readUInt16BE(0);
+				if (mark === 0xfffe || mark === 0xfeff) return "utf16";
 			}
 			readAt += bytesRead;
 			const filled = kept + bytesRead;
@@ -4267,10 +4275,11 @@ async function searchFiles(
 			}
 			try {
 				if (typeof contents === "number") {
+					const file = files[index]!;
 					const budget = settings.limit - matches.length;
 					const pieceBytes = settings.pieceBytes ?? PIECE_BYTES;
 					const found = await searchInPieces(
-						files[index]!,
+						file,
 						matcher,
 						budget,
 						settings.keepChars,
@@ -4279,8 +4288,11 @@ async function searchFiles(
 						slow,
 						binary,
 					);
-					if (found) matches.push(...found);
-				} else {
+					if (found === "utf16")
+						contents = contents <= UTF16_FILE_BYTES ? await readFile(file).catch(skip) : undefined;
+					else if (found) for (const match of found) matches.push(match);
+				}
+				if (typeof contents !== "number") {
 					if (!contents || contents.length === 0) continue;
 					const b0 = contents[0];
 					if (b0 === 0xef || b0 === 0xff || b0 === 0xfe) {
