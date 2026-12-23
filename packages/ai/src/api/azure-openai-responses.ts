@@ -120,6 +120,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 
 			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
+				close: () => openaiStream.controller?.abort(),
 				grammarToolInputProperties,
 			});
 			if (stream.hasDirectConsumer()) {

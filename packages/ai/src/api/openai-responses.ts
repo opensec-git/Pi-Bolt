@@ -255,6 +255,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 
 			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
+				close: () => openaiStream.controller?.abort(),
 				serviceTier: options?.serviceTier,
 				grammarToolInputProperties,
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),

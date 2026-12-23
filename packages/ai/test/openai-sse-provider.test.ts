@@ -240,6 +240,52 @@ describe("OpenAI providers read the same events from a stream as the SDK's Strea
 		});
 	}
 
+	it.each([
+		[
+			"openai-responses",
+			(fetch: typeof globalThis.fetch) => streamResponses(responsesModel, context, { apiKey: "k", fetch }),
+		],
+		[
+			"azure-openai-responses",
+			(fetch: typeof globalThis.fetch) => streamAzureResponses(azureModel, context, { apiKey: "k", fetch }),
+		],
+	])("%s: a complete reply ends when the server keeps the connection open", async (_name, start) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			for (const iterate of [false, true]) {
+				let reads = 0;
+				let closed = false;
+				const body = new ReadableStream<Uint8Array>(
+					{
+						// Called for each read: the first gets the whole reply, the next waits.
+						async pull(controller) {
+							if (reads++ === 0) controller.enqueue(encoder.encode(RESPONSES.text));
+							else await vi.advanceTimersByTimeAsync(5_000);
+						},
+						cancel() {
+							closed = true;
+						},
+					},
+					{ highWaterMark: 0 },
+				);
+				const reply = start(
+					(async () =>
+						new Response(body, {
+							status: 200,
+							headers: { "content-type": "text/event-stream" },
+						})) as unknown as typeof globalThis.fetch,
+				);
+				if (iterate) for await (const _event of reply);
+				const message = await reply.result();
+				expect(message.stopReason, message.errorMessage).toBe("stop");
+				expect(message.content).toMatchObject([{ type: "text" }]);
+				expect(closed).toBe(true);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("openai-completions: an HTTP error is reported as before", async () => {
 		await both(
 			() =>

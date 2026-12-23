@@ -115,6 +115,9 @@ function convertToolResultOutput<TApi extends Api>(
 	return output;
 }
 
+/** How long to wait for the end of the response after its terminal event: some servers keep the connection open. */
+const RESPONSES_END_TIMEOUT_MS = 1_000;
+
 export interface OpenAIResponsesStreamOptions {
 	onProviderStreamEvent?: StreamOptions["onProviderStreamEvent"];
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
@@ -127,6 +130,8 @@ export interface OpenAIResponsesStreamOptions {
 		usage: Usage,
 		serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 	) => void;
+	/** Ends the stream; called when the server has not ended it a second after the terminal event. */
+	close?: () => void;
 }
 
 export interface ConvertResponsesMessagesOptions {
@@ -648,6 +653,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 	options?: OpenAIResponsesStreamOptions,
 ): ResponsesStreamProcessor {
 	let sawTerminalResponseEvent = false;
+	let endTimer: ReturnType<typeof setTimeout> | undefined;
 	const outputSlots = new Map<number, ResponsesOutputSlot>();
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
@@ -782,6 +788,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		response: Extract<ResponseStreamEvent, { type: "response.completed" | "response.incomplete" }>["response"],
 	): void => {
 		sawTerminalResponseEvent = true;
+		if (options?.close) endTimer ??= setTimeout(options.close, RESPONSES_END_TIMEOUT_MS);
 		backfillReasoningSignatures(response.output ?? []);
 		appendReasoningRemovals(output, response.input_transformations);
 		if (response?.id) {
@@ -988,6 +995,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 	};
 
 	const finish = (): void => {
+		clearTimeout(endTimer);
 		if (!sawTerminalResponseEvent) {
 			throw new Error("OpenAI Responses stream ended before a terminal response event");
 		}
