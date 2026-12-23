@@ -1453,7 +1453,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const sgr = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data);
 		if (sgr) {
 			const button = Number.parseInt(sgr[1], 10);
-			if ((button & 64) === 0) return undefined;
+			// With the motion bit (32) it is no wheel notch: urxvt reports pointer motion after one that way.
+			if ((button & 96) !== 64) return undefined;
 			const direction = button & 3;
 			if (direction !== 0 && direction !== 1) return undefined;
 			return {
@@ -1465,7 +1466,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (data.length === 6 && data.startsWith("\x1b[M")) {
 			const button = data.charCodeAt(3) - 32;
-			if ((button & 64) === 0) return undefined;
+			if ((button & 96) !== 64) return undefined;
 			const direction = button & 3;
 			if (direction !== 0 && direction !== 1) return undefined;
 			return {
@@ -1498,8 +1499,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
 		if (!match) return undefined;
+		const button = Number.parseInt(match[1], 10);
 		return {
-			button: Number.parseInt(match[1], 10),
+			// Motion with a wheel button (see parseWheelEvent) is motion without a button (3), not a drag.
+			button: (button & 96) === 96 ? (button & ~64) | 3 : button,
 			x: Number.parseInt(match[2], 10) - 1,
 			y: Number.parseInt(match[3], 10) - 1,
 			release: match[4] === "m",

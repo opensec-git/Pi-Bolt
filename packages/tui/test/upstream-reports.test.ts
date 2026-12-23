@@ -88,4 +88,30 @@ describe("faults reported to upstream", () => {
 			tui.stop();
 		}
 	});
+
+	it("pointer motion reported with a wheel button does not scroll (earendil-works/pi#13377)", () => {
+		const terminal = new VirtualTerminal(20, 4);
+		const tui = new TuiAltScreen(terminal);
+		const types: string[] = [];
+		tui.addChild(
+			new MouseRegion(new Text(Array(40).fill("row").join("\n"), 0, 0), (event) => {
+				types.push(event.type);
+				return undefined;
+			}),
+		);
+		tui.start();
+		try {
+			tui.renderNow();
+			terminal.sendInput("\x1b[<64;1;2M");
+			tui.renderNow();
+			const scrolled = tui.viewportTop;
+			for (const x of [2, 3, 4]) terminal.sendInput(`\x1b[<96;${x};2M`);
+			terminal.sendInput('\x1b[M\x80!"');
+			tui.renderNow();
+			assert.strictEqual(tui.viewportTop, scrolled);
+			assert.deepStrictEqual(types, ["wheel", "move", "move", "move"]);
+		} finally {
+			tui.stop();
+		}
+	});
 });
