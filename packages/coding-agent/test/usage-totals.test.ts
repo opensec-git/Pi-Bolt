@@ -1,6 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
-import { combineUsage } from "../src/core/usage-totals.ts";
+import type { SessionMessageEntry } from "../src/core/session-manager.ts";
+import { accumulateSessionStats, combineUsage, getUsageCostBreakdown } from "../src/core/usage-totals.ts";
 
 function usage(total: number, totalFromProvider?: boolean): Usage {
 	return {
@@ -19,6 +20,27 @@ function usage(total: number, totalFromProvider?: boolean): Usage {
 		},
 	};
 }
+
+describe("a session of an early version", () => {
+	const answer = (usage: unknown) =>
+		({
+			type: "message",
+			id: "a",
+			parentId: null,
+			timestamp: "2025-01-01T00:00:00Z",
+			message: { role: "assistant", provider: "p", model: "m", content: [], usage },
+		}) as unknown as SessionMessageEntry;
+
+	it("has totals though its answers have no costs, or no usage", () => {
+		const entries = [
+			answer({ input: 3, output: 1, cacheRead: 0, cacheWrite: 0 }),
+			answer(undefined),
+			answer(usage(2)),
+		];
+		expect(accumulateSessionStats(entries)).toMatchObject({ assistantMessages: 3, input: 4, output: 2, cost: 2 });
+		expect(getUsageCostBreakdown(entries)).toEqual([{ key: "p/m", cost: 2, tokens: 6 }]);
+	});
+});
 
 describe("combineUsage", () => {
 	it("marks the combined total as provider-reported only when both totals are", () => {

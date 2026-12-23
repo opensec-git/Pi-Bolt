@@ -19,12 +19,13 @@ export function createUsageTotals(): UsageTotals {
 	};
 }
 
+/** Sessions of early versions and of other tools have messages whose usage has no costs, or that have none. */
 export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.input += usage.input;
 	totals.output += usage.output;
 	totals.cacheRead += usage.cacheRead;
 	totals.cacheWrite += usage.cacheWrite;
-	totals.cost += usage.cost.total;
+	totals.cost += usage.cost?.total ?? 0;
 }
 
 /** Billable usage across all branches and the message counts reported by the session. */
@@ -64,6 +65,7 @@ export function accumulateSessionStats(
 				if (Array.isArray(message.content)) {
 					for (const part of message.content) if (part.type === "toolCall") stats.toolCalls++;
 				}
+				if (!message.usage) continue;
 				addUsageToTotals(stats, message.usage);
 				const { input, cacheRead, cacheWrite } = message.usage;
 				const promptTokens = input + cacheRead + cacheWrite;
