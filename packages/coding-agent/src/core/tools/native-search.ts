@@ -1707,8 +1707,10 @@ interface KeptWalk {
 	foldersBuf: Buffer | undefined;
 	/** Each folder's mtime, ctime, size and inode, from the first use (see above); undefined before it. */
 	folderStamps: Float64Array | undefined;
-	/** In-flight async folder stamp check shared across concurrent subagents hitting the same walk. */
+	/** The check of the folders under way. */
 	checkingStamps?: Promise<boolean>;
+	/** The check after it, not begun yet: shared by the searches that ask for one until it begins. */
+	nextCheck?: Promise<boolean>;
 	/** True when `entries` was sorted once in place for single-batch replay fast paths. */
 	sorted?: boolean;
 	/** Lazily pre-sorted copy of `entries` for single-part replays (avoids sorting 50-100x across concurrent subagents). */
@@ -1824,17 +1826,35 @@ const STAT_NO_THROW = { throwIfNoEntry: false } as const;
 /** Below this many folders a kept walk is checked on the main thread. */
 const SYNC_CHECKED_FOLDERS = 64;
 
-/** Whether no ignore file or folder of `walk` changed since it was read, off the main thread when available, coalescing concurrent callers. */
-function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
-	if (walk.checkingStamps !== undefined) return walk.checkingStamps;
+function ignoreFilesUnchanged(walk: KeptWalk): boolean {
 	for (const [file, stamp] of walk.stamps) {
-		if (stampOf(file) !== stamp) {
-			return Promise.resolve(false);
-		}
+		if (stampOf(file) !== stamp) return false;
 	}
-	const { folders } = walk;
+	return true;
+}
+
+/**
+ * Whether no ignore file or folder of `walk` changed since it was read. Searches that start together share a check; one that
+ * starts while a check runs waits for the next, as a change made in between may be in a folder the first has passed.
+ */
+function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
 	// A few folders take less time to check here (about 2 us each) than a trip to the thread pool does.
-	if (folders.length < SYNC_CHECKED_FOLDERS) return Promise.resolve(foldersUnchanged(walk));
+	if (walk.folders.length < SYNC_CHECKED_FOLDERS) {
+		return Promise.resolve(ignoreFilesUnchanged(walk) && foldersUnchanged(walk));
+	}
+	if (walk.nextCheck === undefined) {
+		const begin = () => {
+			walk.nextCheck = undefined;
+			return ignoreFilesUnchanged(walk) && checkFolders(walk);
+		};
+		walk.nextCheck = (walk.checkingStamps ?? Promise.resolve(true)).then(begin, begin);
+	}
+	return walk.nextCheck;
+}
+
+/** `foldersUnchanged` off the main thread. */
+function checkFolders(walk: KeptWalk): Promise<boolean> {
+	const { folders } = walk;
 	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
 	if (nativeCheckStampsAsync === undefined) {
 		const first = walk.folderStamps === undefined;

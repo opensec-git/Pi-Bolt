@@ -123,6 +123,26 @@ describe("a kept walk, after its first use", () => {
 		expect(await find()).toEqual([".gitignore", "a.ts", "src/", "src/deep/", "src/deep/d.ts", "src/deep/e.ts"]);
 	});
 
+	test("a search that starts after an edit finds it while an earlier one still runs", async () => {
+		const names = Array.from({ length: 80 }, (_, i) => `gen${String(i).padStart(2, "0")}/target.ts`);
+		for (const name of names) write(`ws/${name}`);
+		write("ws/.gitignore", "*.log\n");
+		clockAhead();
+		const search = () => nativeFind({ root: ws(), pattern: "target.ts", limit: 1000 });
+		await search();
+		expect(await search()).toEqual(names);
+		const { replays } = keptWalkStats();
+		// Searches that start together share one check, and all use the kept walk.
+		expect(await Promise.all([search(), search(), search()])).toEqual([names, names, names]);
+		expect(keptWalkStats().replays).toBe(replays + 3);
+		const beforeRule = search();
+		await Promise.resolve();
+		write("ws/.gitignore", "gen00/\n");
+		const afterRule = search();
+		await beforeRule;
+		expect(await afterRule).toEqual(names.slice(1));
+	});
+
 	test("an ignore file edited, or a folder replaced by a file", async () => {
 		await warm(grep, ALL);
 		write("ws/.gitignore", "*.log\na.ts\n");
