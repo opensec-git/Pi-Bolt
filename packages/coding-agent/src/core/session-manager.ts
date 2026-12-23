@@ -719,7 +719,10 @@ function projectSessionPathWithBoundaries(
 		// raw ID lies inside the newest retained range. Only the newest compaction
 		// at index zero contributes a checkpoint and summary.
 		const edit = edits?.get(sourceEntry.id);
-		if (edit) (editedOffsets ??= new Map<string, number>()).set(sourceEntry.id, messages.length);
+		if (edit) {
+			editedOffsets ??= new Map<string, number>();
+			editedOffsets.set(sourceEntry.id, messages.length);
+		}
 		const entryMessages = sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edit);
 		projectedEntries[i] = { sourceEntry, messages: entryMessages };
 		if (entryMessages.length === 1) {
