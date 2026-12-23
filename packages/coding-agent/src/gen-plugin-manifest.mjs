@@ -1314,7 +1314,7 @@ export function renderManifest(plan) {
 		"",
 		"/** The factory of the extension `module` imports, imported when it is first called: one with none fails as from its files. */",
 		'function lazy(module: () => Promise<{ default?: unknown }>): InlineExtension["factory"] {',
-		"\treturn async (pi) => {",
+		"\treturn async (pi: any) => {",
 		"\t\tconst factory = factoryOf(await module());",
 		'\t\tif (!factory) throw new Error("Extension does not export a valid factory function");',
 		"\t\treturn factory(pi);",
@@ -1537,6 +1537,38 @@ export function writePluginFolder(plan, out) {
 		rewriteCopies(staged, dependency.from);
 	}
 	writeFileSync(manifest, renderManifest(plan));
+	// Bun 1.5+ --aot typechecks staged .ts extensions against the nearest tsconfig.json. Inherit the
+	// Pi tree's tsconfig.json so @earendil-works/pi-* path aliases resolve to Pi's own modules, while
+	// disabling strict checks that third-party extensions (loaded without tsconfig at runtime) do not enable.
+	let ancestor = dirname(resolve(out));
+	while (true) {
+		const candidate = join(ancestor, "tsconfig.json");
+		if (existsSync(candidate)) {
+			const rel = relative(resolve(out), candidate).split(sep).join("/");
+			writeFileSync(
+				join(out, "tsconfig.json"),
+				`${JSON.stringify(
+					{
+						extends: rel.startsWith(".") ? rel : `./${rel}`,
+						compilerOptions: {
+							strict: false,
+							noImplicitAny: false,
+							strictNullChecks: false,
+							noImplicitThis: false,
+							useUnknownInCatchVariables: false,
+							alwaysStrict: false,
+						},
+					},
+					null,
+					"\t",
+				)}\n`,
+			);
+			break;
+		}
+		const parent = dirname(ancestor);
+		if (parent === ancestor) break;
+		ancestor = parent;
+	}
 	return manifest;
 }
 

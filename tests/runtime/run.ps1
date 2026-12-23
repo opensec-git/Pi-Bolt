@@ -60,6 +60,38 @@ try {
 	# The connection is dead after 5 idle seconds and nothing says so: the request after 7 must not wait on it.
 	Test-Same 'keepalive: a connection that went dead while idle' '1 2' ((& $bun keepalive.mjs "http://127.0.0.1:$silent/" 7000 | Out-String).Trim())
 
+	$bunVerRaw = (& $bun --version 2>$null | Select-Object -First 1)
+	$bunVerBase = if ($bunVerRaw) { ($bunVerRaw -split '-')[0] } else { '0.0.0' }
+	$bunIs150 = try { [version]$bunVerBase -ge [version]'1.5.0' } catch { $false }
+	if ($bunIs150) {
+		$tdir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+		$runDir = Join-Path $tdir 'run'
+		New-Item -ItemType Directory -Force $runDir | Out-Null
+		try {
+			[IO.File]::WriteAllText((Join-Path $tdir 'app.mjs'), "console.log('ok-' + new Intl.NumberFormat('en-US').format(1234));`n")
+			[IO.File]::WriteAllText((Join-Path $runDir 'tsconfig.json'), "{ broken tsconfig`n")
+			[IO.File]::WriteAllText((Join-Path $tdir 'build.mjs'), @'
+const r = await Bun.build({
+	entrypoints: [process.argv[2]],
+	compile: { outfile: process.argv[3], aot: true, aotAllowCodeFromDisk: true, trim: { allow: ["interpreter"], remove: ["lint"] } },
+});
+process.exit(r.success ? 0 : 1);
+'@)
+			& $bun (Join-Path $tdir 'build.mjs') (Join-Path $tdir 'app.mjs') (Join-Path $tdir 'app.exe') *> $null
+			if ($LASTEXITCODE -eq 0) {
+				Push-Location $runDir
+				$trimOut = ((& (Join-Path $tdir 'app.exe') 2>&1 | Out-String) -replace "`r", '').Trim()
+				Pop-Location
+				Test-Same 'bun15: --trim + aotAllowCodeFromDisk ignores cwd tsconfig.json' 'ok-1,234' $trimOut
+			} else {
+				Write-Host 'FAIL bun15: --trim + aotAllowCodeFromDisk build failed'
+				$script:status = 1
+			}
+		} finally {
+			Remove-Item -LiteralPath $tdir -Recurse -Force -ErrorAction SilentlyContinue
+		}
+	}
+
 } finally {
 	foreach ($s in $servers) { Stop-Process -Id $s.Id -Force -ErrorAction SilentlyContinue }
 	Pop-Location

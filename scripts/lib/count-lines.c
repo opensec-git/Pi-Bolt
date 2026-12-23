@@ -1647,8 +1647,8 @@ static bool fcache_try_admit(
 
     size_t slot = (size_t)((h >> 16) & (FCACHE_SEEN_SLOTS - 1));
     pthread_mutex_lock(&s->mu);
-    if (!immediate && s->seen[slot] != h) {
-        s->seen[slot] = h;
+    if (!immediate && __atomic_load_n(&s->seen[slot], __ATOMIC_RELAXED) != h) {
+        __atomic_store_n(&s->seen[slot], h, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&s->mu);
         return false;
     }
@@ -1743,7 +1743,9 @@ static void fcache_clear_all(void) {
                 fcache_unlink_entry(s, s->buckets[b]);
             }
         }
-        memset(s->seen, 0, sizeof(s->seen));
+        for (size_t slot = 0; slot < FCACHE_SEEN_SLOTS; slot++) {
+            __atomic_store_n(&s->seen[slot], 0u, __ATOMIC_RELAXED);
+        }
         pthread_mutex_unlock(&s->mu);
     }
     if (freed_any) malloc_zone_pressure_relief(NULL, 0);
@@ -2145,6 +2147,12 @@ static void filter_worker_task(void *arg, size_t worker_id) {
     g_pool.filter_caps[worker_id] = cap;
 }
 
+static inline size_t clamp_whole_file_bytes(double v) {
+    if (!isfinite(v) || v < 1.0) return 2 * 1024 * 1024;
+    if (v > (double)(256 * 1024 * 1024)) return 256 * 1024 * 1024;
+    return (size_t)v;
+}
+
 static napi_value filter_files(napi_env env, napi_callback_info info) {
     size_t argc = 4;
     napi_value argv[4];
@@ -2164,7 +2172,7 @@ static napi_value filter_files(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, NULL, "invalid ignoreCase or wholeFileBytes");
         return NULL;
     }
-    size_t whole_file_bytes = whole_file_d > 0 ? (size_t)whole_file_d : (2 * 1024 * 1024);
+    size_t whole_file_bytes = clamp_whole_file_bytes(whole_file_d);
 
     uint32_t num_needles = 0;
     if (napi_get_array_length(env, argv[1], &num_needles) != napi_ok) {
@@ -2849,7 +2857,7 @@ static napi_value filter_files_async(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, NULL, "invalid ignoreCase or wholeFileBytes");
         return NULL;
     }
-    size_t whole_file_bytes = whole_file_d > 0 ? (size_t)whole_file_d : (2 * 1024 * 1024);
+    size_t whole_file_bytes = clamp_whole_file_bytes(whole_file_d);
 
     napi_deferred deferred = NULL;
     napi_value promise = NULL;
@@ -3183,7 +3191,7 @@ static napi_value filter_files_multi_async(napi_env env, napi_callback_info info
         napi_resolve_deferred(env, deferred, null_val);
         return promise;
     }
-    size_t whole_file_bytes = whole_file_d > 0 ? (size_t)whole_file_d : (2 * 1024 * 1024);
+    size_t whole_file_bytes = clamp_whole_file_bytes(whole_file_d);
 
     AsyncMultiFilterWork *w = (AsyncMultiFilterWork *)calloc(1, sizeof(AsyncMultiFilterWork));
     if (!w) {
@@ -4895,12 +4903,32 @@ static void init_simd_dispatch(void) {
 #endif
 }
 
-static napi_value init_module(napi_env env, napi_value exports) {
-    (void)exports;
+#ifdef _WIN32
+static INIT_ONCE g_init_once = INIT_ONCE_STATIC_INIT;
+static bool g_win_napi_ok = false;
+
+static BOOL CALLBACK win_init_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    g_win_napi_ok = init_win_napi();
+    init_simd_dispatch();
+    return TRUE;
+}
+#else
+static pthread_once_t g_init_once = PTHREAD_ONCE_INIT;
+
+static void posix_init_once_cb(void) {
     init_simd_dispatch();
 #if defined(__linux__) && defined(__GLIBC__)
     // Cap glibc thread arenas for our native worker pool inside pi only (without polluting child process environ).
     (void)mallopt(M_ARENA_MAX, 4);
+#endif
+}
+#endif
+
+static napi_value init_module(napi_env env, napi_value exports) {
+    (void)exports;
+#ifndef _WIN32
+    pthread_once(&g_init_once, posix_init_once_cb);
 #endif
     napi_value fn, scan, trim_fn, simd_str, max_multi_val;
     if (napi_create_function(env, "countLineFeeds", NAPI_AUTO_LENGTH, count_line_feeds, NULL, &fn) != napi_ok)
@@ -4957,7 +4985,8 @@ BOOL WINAPI _DllMainCRTStartup(HINSTANCE instance, DWORD reason, LPVOID reserved
 }
 
 __declspec(dllexport) napi_value __cdecl napi_register_module_v1(napi_env env, napi_value exports) {
-    if (!init_win_napi()) return NULL;
+    InitOnceExecuteOnce(&g_init_once, win_init_once_cb, NULL, NULL);
+    if (!g_win_napi_ok) return NULL;
     return init_module(env, exports);
 }
 #else

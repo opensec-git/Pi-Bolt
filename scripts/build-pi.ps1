@@ -226,16 +226,18 @@ function Build-CountLinesAddon($dir) {
 		$clangCl = Get-Command clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 		if (-not $clangCl -and (Test-Path 'C:\Program Files\LLVM\bin\clang-cl.exe')) { $clangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe' }
 		$vsDevCmd = ''
-		$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-		if (Test-Path -LiteralPath $vswhere) {
-			$vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-			if ($vsPath) {
-				$cand = Join-Path $vsPath 'Common7\Tools\VsDevCmd.bat'
-				if (Test-Path -LiteralPath $cand) { $vsDevCmd = $cand }
+		if (${env:ProgramFiles(x86)}) {
+			$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+			if (Test-Path -LiteralPath $vswhere) {
+				$vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+				if ($vsPath) {
+					$cand = Join-Path $vsPath 'Common7\Tools\VsDevCmd.bat'
+					if (Test-Path -LiteralPath $cand) { $vsDevCmd = $cand }
+				}
 			}
 		}
 		$cc = if ($clangCl) { "`"$clangCl`"" } else { 'cl.exe' }
-		$cmdLines = @('@echo off', "cd /d `"$buildTmp`"")
+		$cmdLines = @('@echo off', 'chcp 65001 >nul', "cd /d `"$buildTmp`"")
 		if (-not $env:LIB -and $vsDevCmd) {
 			$cmdLines += "call `"$vsDevCmd`" -no_logo -arch=x64 -host_arch=x64 >nul"
 			$cmdLines += 'if errorlevel 1 exit /b %errorlevel%'
@@ -245,7 +247,7 @@ function Build-CountLinesAddon($dir) {
 		$cmdLines += "$cc /nologo /TC /std:c11 /O2 /GS- /LD /Fo:`"$buildTmp\count-lines.obj`" /Fe:`"$outNode`" `"$src`" /link /NOENTRY /NODEFAULTLIB /IMPLIB:`"$buildTmp\count-lines.lib`" kernel32.lib /OPT:REF /OPT:ICF"
 		$cmdLines += 'if errorlevel 1 exit /b %errorlevel%'
 		$bat = Join-Path $buildTmp 'build.cmd'
-		[IO.File]::WriteAllText($bat, ($cmdLines -join "`r`n") + "`r`n", (New-Object Text.ASCIIEncoding))
+		[IO.File]::WriteAllText($bat, ($cmdLines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $false))
 		$ErrorActionPreference = 'Continue'
 		& cmd.exe /d /s /c "`"$bat`"" *> (Join-Path $buildTmp 'build.log')
 		$rc = $LASTEXITCODE
@@ -253,6 +255,7 @@ function Build-CountLinesAddon($dir) {
 		if ($rc -eq 0 -and (Test-Path -LiteralPath $outNode)) {
 			Log "native addon: $outNode"
 		} else {
+			Remove-Item -LiteralPath $outNode -Force -ErrorAction SilentlyContinue
 			$errTail = (Get-Content (Join-Path $buildTmp 'build.log') -ErrorAction SilentlyContinue | Select-Object -Last 6) -join "`n"
 			Write-Host "warning: could not build count-lines.node (falling back to JS):`n$errTail" -ForegroundColor Yellow
 		}
@@ -334,34 +337,37 @@ if ($BunIs150) {
 	$buildStr = "$PiboltVersion $CpuVariant jit-$Jit$stampSuffix"
 	$trimProbeDir = Join-Path ([IO.Path]::GetTempPath()) "pibolt-trim-probe-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 	New-Item -ItemType Directory -Force $trimProbeDir | Out-Null
-	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'p.js'), "console.log(0)`n")
-	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-trim.mjs'), @'
+	try {
+		[IO.File]::WriteAllText((Join-Path $trimProbeDir 'p.js'), "console.log(0)`n")
+		[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-trim.mjs'), @'
 const r = await Bun.build({ entrypoints: [process.argv[2]], compile: { outfile: process.argv[3], trim: { remove: ["lint"] } } });
 process.exit(r.success ? 0 : 1);
 '@)
-	[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-blob.mjs'), @'
+		[IO.File]::WriteAllText((Join-Path $trimProbeDir 'probe-blob.mjs'), @'
 const a = new Blob([new Uint8Array(2 * 1024 * 1024)]);
 const r0 = process.memoryUsage().rss;
 const b = new Blob(Array(16).fill(a));
 const delta = process.memoryUsage().rss - r0;
 process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 '@)
-	$ErrorActionPreference = 'Continue'
-	& $Bun (Join-Path $trimProbeDir 'probe-trim.mjs') (Join-Path $trimProbeDir 'p.js') (Join-Path $trimProbeDir 'p.exe') 2>&1 | Out-Null
-	$hasTrim = ($LASTEXITCODE -eq 0)
-	& $Bun (Join-Path $trimProbeDir 'probe-blob.mjs') 2>&1 | Out-Null
-	$hasBlobParts = ($LASTEXITCODE -eq 0)
-	# The regular expressions made out of strings that the profile lists get code too, if this Bun can read the list
-	# (an unknown option stops it).
-	$aotRegexps = ''
-	if ($Jit -eq 'off' -and (Test-Path (Join-Path $Profile 'regexps.txt'))) {
-		$env:BUN_JSC_aotRegExpsPath = Join-Path $Profile 'regexps.txt'
-		& $Bun -e 0 2>&1 | Out-Null
-		if ($LASTEXITCODE -eq 0) { $aotRegexps = $env:BUN_JSC_aotRegExpsPath }
-		[Environment]::SetEnvironmentVariable('BUN_JSC_aotRegExpsPath', $null)
+		$ErrorActionPreference = 'Continue'
+		& $Bun (Join-Path $trimProbeDir 'probe-trim.mjs') (Join-Path $trimProbeDir 'p.js') (Join-Path $trimProbeDir 'p.exe') 2>&1 | Out-Null
+		$hasTrim = ($LASTEXITCODE -eq 0)
+		& $Bun (Join-Path $trimProbeDir 'probe-blob.mjs') 2>&1 | Out-Null
+		$hasBlobParts = ($LASTEXITCODE -eq 0)
+		# The regular expressions made out of strings that the profile lists get code too, if this Bun can read the list
+		# (an unknown option stops it).
+		$aotRegexps = ''
+		if ($Jit -eq 'off' -and (Test-Path (Join-Path $Profile 'regexps.txt'))) {
+			$env:BUN_JSC_aotRegExpsPath = Join-Path $Profile 'regexps.txt'
+			& $Bun -e 0 2>&1 | Out-Null
+			if ($LASTEXITCODE -eq 0) { $aotRegexps = $env:BUN_JSC_aotRegExpsPath }
+			[Environment]::SetEnvironmentVariable('BUN_JSC_aotRegExpsPath', $null)
+		}
+		$ErrorActionPreference = 'Stop'
+	} finally {
+		Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
 	}
-	$ErrorActionPreference = 'Stop'
-	Remove-Item -Recurse -Force $trimProbeDir -ErrorAction SilentlyContinue
 	$aotOrderFiles = @('aot-version.order', 'aot-headless.order', 'aot-tui.order', 'aot.order') |
 		ForEach-Object { Join-Path $Profile $_ } |
 		Where-Object { Test-Path $_ }
@@ -375,6 +381,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	Push-Location $Agent
 	try {
 		$log = if ($env:PIBOLT_BUILD_LOG) { $env:PIBOLT_BUILD_LOG } else { Join-Path $Work 'build-pi.log' }
+		New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 		$buildScript = @'
 			const jitOff = process.env.PIBOLT_JIT === "off";
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
@@ -383,13 +390,13 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			const remove = [
 				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
 				"bundler", "macros", "inspector", "profiler",
-				"sqlite", "sql", "redis", "s3", "html-rewriter", "webview", "cron", "shell",
+				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
 				"archive", "markdown", "image", "http3", "fs-router",
 				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"url-pattern", "dialogs", "open-in-editor", "reload", "shadow-realm", "temporal",
+				"dialogs", "open-in-editor", "reload", "shadow-realm",
 				"password",
 			];
-			if (jitOff) remove.push("jit", "ffi");
+			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -410,7 +417,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			} else {
 				compile.bytecode = true;
 			}
-			if (hasTrim) compile.trim = { remove };
+			if (hasTrim) compile.trim = { allow: ["interpreter"], remove };
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(2),
 				splitting: true,
@@ -471,7 +478,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	$check = (& (Join-Path $Out 'pi.exe') --version 2>&1 | Out-String)
 	$ErrorActionPreference = 'Stop'
 	[Environment]::SetEnvironmentVariable('BUN_AOT_VERBOSE', $null)
-	if ($Jit -eq 'off' -and $check -notmatch '\[aot\] image: \d+ bytes' -and $check -notmatch 'Pi-Bolt ') { Die "the Bun 1.5+ AOT executable failed check:`n$check" }
+	if ($Jit -eq 'off' -and ($check -notmatch '\[aot\] image: \d+ bytes' -or $check -notmatch 'Pi-Bolt ')) { Die "the Bun 1.5+ AOT executable failed check:`n$check" }
 	if ($Jit -eq 'on' -and $check -notmatch 'Pi-Bolt ') { Die "the Bun 1.5+ JIT executable failed check:`n$check" }
 	Log "done: $Out\pi.exe ($([math]::Round((Get-Item (Join-Path $Out 'pi.exe')).Length / 1MB)) MB, $(($check.Trim() -split "`n")[-1]))"
 	exit 0

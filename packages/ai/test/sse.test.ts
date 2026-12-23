@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	createSseDecoder,
 	decodeSseText,
+	forEachSseEventFields,
 	iterateSseMessages,
 	type ServerSentEvent,
 	SseDecoder,
@@ -340,5 +341,27 @@ describe("SseDecoder", () => {
 		expect(decoder.push(encoder.encode(": ping\n\ndata: x\n\n"))).toEqual([
 			{ event: null, data: "x", raw: ["data: x"] },
 		]);
+	});
+
+	it("decodes 2-line event+data frames across LF, CRLF, and mixed CR+CRLF line endings", () => {
+		const collect = (input: string) => {
+			const state = createSseDecoder({ stripLineBom: true });
+			const out: Array<{ event: string | null; data: string }> = [];
+			forEachSseEventFields(state, input, true, (event, data) => {
+				out.push({ event, data });
+				return true;
+			});
+			return out;
+		};
+		expect(collect('event: delta\ndata: {"x":1}\n\nevent: stop\ndata: {}\n\n')).toEqual([
+			{ event: "delta", data: '{"x":1}' },
+			{ event: "stop", data: "{}" },
+		]);
+		expect(collect('event: delta\r\ndata: {"x":1}\r\n\r\nevent: stop\r\ndata: {}\r\n\r\n')).toEqual([
+			{ event: "delta", data: '{"x":1}' },
+			{ event: "stop", data: "{}" },
+		]);
+		expect(collect("event: ping\rdata: {}\r\n\r\n")).toEqual([{ event: "ping", data: "{}" }]);
+		expect(collect("\uFEFFevent: ping\ndata: ok\n\n")).toEqual([{ event: "ping", data: "ok" }]);
 	});
 });

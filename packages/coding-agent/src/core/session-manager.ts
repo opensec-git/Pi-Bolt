@@ -947,11 +947,11 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 			const completeSlice = combined.subarray(0, lastNl + 1);
 			carry = lastNl + 1 < combined.length ? Buffer.from(combined.subarray(lastNl + 1)) : undefined;
 			const res = bunJsonl.parseChunk(completeSlice);
-			if (res.error !== null) return undefined;
+			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
 			for (let i = 0; i < values.length; i++) {
 				const entry = values[i] as FileEntry;
-				if (!entry || typeof entry !== "object") continue;
+				if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
 				hadAnyNonEmptyLine = true;
 				if (validHeader === undefined) {
 					validHeader = entry.type === "session" && typeof entry.id === "string";
@@ -962,11 +962,11 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 		}
 		if (carry !== undefined && carry.length > 0) {
 			const res = bunJsonl.parseChunk(carry);
-			if (res.error !== null) return undefined;
+			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
 			for (let i = 0; i < values.length; i++) {
 				const entry = values[i] as FileEntry;
-				if (!entry || typeof entry !== "object") continue;
+				if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
 				hadAnyNonEmptyLine = true;
 				if (validHeader === undefined) {
 					validHeader = entry.type === "session" && typeof entry.id === "string";

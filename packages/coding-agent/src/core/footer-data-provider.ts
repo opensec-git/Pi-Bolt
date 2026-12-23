@@ -18,7 +18,12 @@ export function findGitPaths(cwd: string): GitPaths | null {
 	let dir = cwd;
 	while (true) {
 		const gitPath = join(dir, ".git");
-		const stat = statSync(gitPath, { throwIfNoEntry: false });
+		let stat: ReturnType<typeof statSync> | undefined;
+		try {
+			stat = statSync(gitPath, { throwIfNoEntry: false });
+		} catch {
+			return null;
+		}
 		if (stat !== undefined) {
 			try {
 				if (stat.isFile()) {

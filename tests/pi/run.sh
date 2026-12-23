@@ -265,7 +265,9 @@ out=$(cd "$home" && env -i HOME="$home" PATH=/usr/bin:/bin PI_CODING_AGENT_DIR="
 	"$PI" doctor --offline 2>&1 </dev/null)
 doctor_status=$?
 real_home=$(cd "$home" && pwd -P)
-if [ "$doctor_status" = 0 ] && grep -q "^Pi-Bolt doctor" <<<"$out" && grep -Eq "^  compiled code  *(used|bytecode \+ JIT)" <<<"$out" &&
+if [ "$doctor_status" = 0 ] && grep -q "^Pi-Bolt doctor" <<<"$out" &&
+	{ { [ -n "$jit_on" ] && grep -Eq "^  compiled code  *(used|bytecode \+ JIT)" <<<"$out"; } ||
+		{ [ -z "$jit_on" ] && grep -Eq "^  compiled code  *used" <<<"$out"; }; } &&
 	{ { [ -n "$jit_on" ] && grep -q "run time  *~/agent/extensions/needs-jit/index.ts: JIT, loaded" <<<"$out"; } ||
 		{ [ -z "$jit_on" ] && grep -q "needs-jit needs Pi-Bolt's JIT build" <<<"$out"; }; } &&
 	! grep -q "$home\|$real_home" <<<"$out"; then
@@ -303,5 +305,31 @@ bedrock "Bedrock loads (the request is refused)" AWS_ENDPOINT_URL_BEDROCK_RUNTIM
 bedrock "Bedrock loads behind a proxy (the proxy refuses)" AWS_ENDPOINT_URL_BEDROCK_RUNTIME=https://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1
 
 # Pi-Bolt's grep and find tools, in-process: on by default, and not with FFF loaded.
+# If native/count-lines.node is staged beside pi, verify it loads and produces exact newline + JSON-string scan results.
+# Run as an extension rather than BUN_BE_BUN=1 so trimmed binaries (which omit the Bun CLI) are exercised too.
+if [ -f "$(dirname "$PI")/native/count-lines.node" ]; then
+	addon_ext="$home/probe-addon.mjs"
+	cat >"$addon_ext" <<'JS'
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+export default function () {
+	const m = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
+	const ok = typeof m === "function" && typeof m.simdLevel === "string" &&
+		m(Buffer.from("a\nb\nc\n")) === 3 &&
+		m.jsonStringBodyEnd(Buffer.from("hi\\\"there\"tail")) === 9;
+	console.log(ok ? "count-lines:ok:" + m.simdLevel : "count-lines:bad");
+	process.exit(0);
+}
+JS
+	addon_out=$(env -i HOME="$home" PATH=/usr/bin:/bin PI_CODING_AGENT_DIR="$home/agent" DO_NOT_TRACK=1 BUN_ENABLE_CRASH_REPORTING=0 \
+		"$PI" -ne -e "$addon_ext" --offline --no-session -p hi 2>&1 </dev/null)
+	if grep -q '^count-lines:ok:' <<<"$addon_out"; then
+		lvl=$(grep -m1 '^count-lines:ok:' <<<"$addon_out" | sed 's/^count-lines:ok://')
+		echo "PASS native count-lines.node ($lvl)"
+	else
+		echo "FAIL native count-lines.node: $(head -c 300 <<<"$addon_out")"
+		status=1
+	fi
+fi
 python3 search-tools.py "$PI" || status=1
 exit $status

@@ -164,13 +164,21 @@ function importClosure(starts) {
 		seen.add(path);
 		const loader = loaderOf(path);
 		if (!loader) continue;
-		let imports;
+		let imports = [];
+		const text = readFileSync(path, "utf8");
 		try {
-			imports = scanners[loader].scanImports(readFileSync(path, "utf8"));
+			imports = scanners[loader].scanImports(text);
 		} catch {
-			continue; // (Not parseable as itself, such as a .js file of another dialect: the metafile has what the bundle used.)
+			// (Not parseable as itself, such as a .js file of another dialect: the metafile has what the bundle used.)
 		}
-		for (const { path: specifier } of imports) {
+		const specifiers = new Set(imports.map((i) => i.path));
+		// Bun 1.5+ --aot typechecks .ts inputs, so type-only imports/exports (which scanImports omits) must be in the kit too.
+		if (loader === "ts" || loader === "tsx") {
+			for (const match of text.matchAll(/(?:^|[;\s])(?:import|export)\s+type\b[^;]*?\bfrom\s+["']([^"']+)["']/gm)) {
+				specifiers.add(match[1]);
+			}
+		}
+		for (const specifier of specifiers) {
 			if (/^(node:|bun:|bun$)/.test(specifier)) continue;
 			let resolved;
 			try {
@@ -213,6 +221,49 @@ for (const folder of sourceFolders) {
 		if (entry.isFile() && /\.(m|c)?tsx?$/.test(entry.name)) files.add(inTree(join(entry.parentPath, entry.name)));
 	}
 }
+
+// Bun 1.5+ --aot runs typechecking on .ts inputs in the kit (Pi's workspace sources and user extensions).
+// Include the .d.ts declarations of every package already in the kit, plus @types/node (from tsconfig.base.json)
+// and any @types/<pkg> / undici-types packages they reference.
+const typePackageDirs = new Set();
+const addTypePackage = (pkgDir) => {
+	if (!existsSync(pkgDir) || lstatSync(pkgDir).isSymbolicLink()) return;
+	const rel = relative(root, pkgDir);
+	if (rel.startsWith("..") || isAbsolute(rel)) return;
+	typePackageDirs.add(pkgDir);
+};
+for (const rel of [...files]) {
+	const parts = rel.split(sep);
+	const nmIdx = parts.lastIndexOf("node_modules");
+	if (nmIdx !== -1 && nmIdx + 1 < parts.length) {
+		const isScoped = parts[nmIdx + 1].startsWith("@");
+		const end = isScoped ? nmIdx + 3 : nmIdx + 2;
+		if (end <= parts.length) {
+			const pkgDir = join(root, ...parts.slice(0, end));
+			addTypePackage(pkgDir);
+			const pkgName = isScoped ? `${parts[nmIdx + 1].slice(1)}__${parts[nmIdx + 2]}` : parts[nmIdx + 1];
+			addTypePackage(join(root, "node_modules", "@types", pkgName));
+		}
+	} else if (parts[0] === "packages" && parts.length >= 2) {
+		// Include any ambient .d.ts files in workspace packages that the kit uses.
+		const srcDir = join(root, "packages", parts[1], "src");
+		if (existsSync(srcDir)) typePackageDirs.add(srcDir);
+	}
+}
+for (const extra of ["node_modules/@types/node", "node_modules/undici-types", "node_modules/@types/bun"]) {
+	addTypePackage(join(root, ...extra.split("/")));
+}
+const addDeclarations = (dir) => {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const p = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name !== "node_modules") addDeclarations(p);
+		} else if (entry.name === "package.json" || /\.d\.(m|c)?ts$/.test(entry.name)) {
+			files.add(inTree(p));
+		}
+	}
+};
+for (const dir of typePackageDirs) addDeclarations(dir);
 
 // The links in node_modules folders that lead to a folder the kit has files of: the workspace's @earendil-works/pi-* and any
 // other linked package, which resolution passes through by name.

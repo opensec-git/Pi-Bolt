@@ -330,7 +330,25 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					inv = false;
 					strike = false;
 				} else if (code === 4) {
-					ul = true;
+					if (sep === 58 /* : */) {
+						let sub = 0;
+						let hasSub = false;
+						while (k < j) {
+							const d = line.charCodeAt(k);
+							if (d === 59 /* ; */) {
+								k++;
+								break;
+							}
+							if (d >= 48 && d <= 57) {
+								sub = sub * 10 + (d - 48);
+								hasSub = true;
+							}
+							k++;
+						}
+						ul = hasSub ? sub !== 0 : true;
+					} else {
+						ul = true;
+					}
 				} else if (code === 24) {
 					ul = false;
 				} else if (code === 7) {
@@ -345,7 +363,7 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					bg = true;
 				} else if (code === 49) {
 					bg = false;
-				} else if (code === 48 || code === 38) {
+				} else if (code === 48 || code === 38 || code === 58) {
 					if (code === 48) bg = true;
 					// Skip extended color arguments (5;N or 2;R;G;B, or colon sub-parameters like 38:2:R:G:B)
 					// while continuing to parse subsequent SGR codes in the same sequence.

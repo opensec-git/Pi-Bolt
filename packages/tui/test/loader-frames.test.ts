@@ -195,4 +195,40 @@ describe("loader frames", () => {
 		assert.strictEqual(recorder.starts.length, frames);
 		loader.stop();
 	});
+
+	it("invalidates cached frames on setCustomBgFn and respects overridden getRenderedIndicator", () => {
+		const { tui } = setup();
+		const loader = new Loader(
+			tui,
+			(s) => s,
+			(s) => s,
+			"msg",
+			{ frames: ["a", "b"], intervalMs: 80 },
+		);
+		const before = loader.render(20);
+		loader.setCustomBgFn((s) => `[bg]${s}`);
+		const after = loader.render(20);
+		assert.notStrictEqual(after[1], before[1]);
+		assert.ok(after[1]!.includes("[bg]"));
+		loader.stop();
+
+		let count = 0;
+		class DynamicLoader extends Loader {
+			protected override getRenderedIndicator(): string {
+				return `step${++count}`;
+			}
+		}
+		const dyn = new DynamicLoader(
+			tui,
+			(s) => s,
+			(s) => s,
+			"work",
+			{ frames: ["x"], intervalMs: 80 },
+		);
+		const first = dyn.render(20)[1];
+		dyn.setMessage("work");
+		const second = dyn.render(20)[1];
+		assert.notStrictEqual(second, first);
+		dyn.stop();
+	});
 });

@@ -83,7 +83,7 @@ jobs:
           test "$(python3 -c 'import json; print(json.load(open("npm/package.json"))["version"])')" = "$version"
           grep -q "^VERSION=$version\$" npm/bin/pi-bolt
           pi=$(python3 -c 'import json; print(json.load(open("sources.json"))["pi"]["tag"][1:])')
-          test -f "profiles/pi-$pi/bytecode.order" || { echo "no training profile for Pi $pi (scripts/train-profile.sh)"; exit 1; }
+          test -f "profiles/pi-$pi/aot-tui.order" || test -f "profiles/pi-$pi/bytecode.order" || { echo "no training profile for Pi $pi (scripts/train-profile.sh)"; exit 1; }
           test -f "docs/releases/$version.md" || { echo "no release notes: docs/releases/$version.md"; exit 1; }
           stamp=$(scripts/runtime-stamp.sh)
           previous=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)
@@ -288,7 +288,7 @@ jobs:
           cache: npm
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Tools (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -483,7 +483,7 @@ jobs:
       # (Stock Bun: the reference tests\aot compares the compiled programs' output with.)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Tools
         run: |
           # The x64 build's code uses what the building CPU has (AVX2: what JSC's x86 back end can use).

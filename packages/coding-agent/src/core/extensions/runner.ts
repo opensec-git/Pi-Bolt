@@ -1537,7 +1537,7 @@ export class ExtensionRunner {
 					});
 				}
 
-				if (entriesReplaced || entries !== prevEntries || entries.length !== prevLength || !valid) {
+				if (entriesReplaced || entries !== prevEntries || prevLength !== 0 || entries.length !== 0 || !valid) {
 					try {
 						context = await buildContext(entries);
 						valid = true;

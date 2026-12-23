@@ -89,19 +89,17 @@ diff --git a/src/http/HTTPContext.rs b/src/http/HTTPContext.rs
 index 123456789..abcdef123 100644
 --- a/src/http/HTTPContext.rs
 +++ b/src/http/HTTPContext.rs
-@@ -662,12 +662,9 @@ impl<const SSL: bool> HTTPContext<SSL> {
+@@ -662,12 +662,12 @@ impl<const SSL: bool> HTTPContext<SSL> {
                  h2_session,
                  pool_id: pool.id,
                  idle_timeout_seconds: pool.idle_timeout_ms_or_default().div_ceil(1000),
 -                reuse_deadline_ns: match pool.idle_timeout_ms {
--                    0 => u64::MAX,
--                    ms => Timespec::now_coarse()
--                        .ns()
--                        .saturating_add(u64::from(ms) * 1_000_000),
--                },
-+                reuse_deadline_ns: Timespec::now_coarse()
-+                    .ns()
-+                    .saturating_add(u64::from(pool.idle_timeout_ms_or_default()) * 1_000_000),
++                reuse_deadline_ns: match pool.idle_timeout_ms_or_default() {
+                     0 => u64::MAX,
+                     ms => Timespec::now_coarse()
+                         .ns()
+                         .saturating_add(u64::from(ms) * 1_000_000),
+                 },
                  endpoints,
              };
              let parked = match transport {
@@ -158,7 +156,7 @@ index cdb8692e6..802c26661 100644
              return self.pool;
          };
 +        let idle_timeout_ms = match self.pool.idle_timeout_ms {
-+            0 => reuse_ms,
++            0 => reuse_ms.min(5 * 60 * 1000),
 +            ms => ms.min(reuse_ms),
 +        };
          PoolOptions {
@@ -3227,7 +3225,7 @@ diff --git a/scripts/build/config.ts b/scripts/build/config.ts
 -export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget">): boolean {
 -  return !c.darwin || c.crossTarget !== undefined;
 +export function linksWithLld(c: Pick<Config, "darwin" | "crossTarget"> & { ld?: string }): boolean {
-+  return !c.darwin || c.crossTarget !== undefined || (c.ld !== undefined && c.ld.endsWith("ld64.lld"));
++  return !c.darwin || c.crossTarget !== undefined || (c.ld !== undefined && /(?:^|[\\/])ld64\.lld(?:-\d+)?$/.test(c.ld));
  }
  
  /**
@@ -3510,13 +3508,28 @@ Subject: [PATCH 17/18] trim (Windows): support native Windows hosts in COFF
   forward slashes to stay under Windows' 32,767-char CreateProcessW limit.
 - Split `llvm-cxxfilt` stdout on `/\r?\n/` so CRLF does not corrupt demangled
   symbol names on Windows hosts.
+- Accept `IMAGE_FILE_MACHINE_UNKNOWN` (`0x0000`) architecture-neutral COFF
+  data objects (such as ICU's `genccode` `icudt79l_dat.obj`) in `CoffObject.open`.
 
 ---
- scripts/build/trim/link.ts        | 11 +++++++++--
- scripts/build/trim/linker-coff.ts |  5 +++--
- scripts/build/trim/report.ts      |  2 +-
- 3 files changed, 13 insertions(+), 5 deletions(-)
+ scripts/build/trim/coff-objects.ts |  2 ++
+ scripts/build/trim/link.ts         | 11 +++++++++--
+ scripts/build/trim/linker-coff.ts  |  5 +++--
+ scripts/build/trim/report.ts       |  2 +-
+ 4 files changed, 15 insertions(+), 5 deletions(-)
 
+diff --git a/scripts/build/trim/coff-objects.ts b/scripts/build/trim/coff-objects.ts
+--- a/scripts/build/trim/coff-objects.ts
++++ b/scripts/build/trim/coff-objects.ts
+@@ -154,6 +154,8 @@ export class CoffObject {
+     const machine = header.readUInt16LE(0);
+     if (machine === 0 && header.readUInt16LE(2) === 0xffff) {
+       if (header.readUInt16LE(4) < 2) return undefined;
++    } else if (machine === 0) {
++      if (header.readUInt16LE(2) === 0 || header.readUInt16LE(16) !== 0) return undefined;
+     } else if (machine !== 0x8664 && machine !== 0xaa64) return undefined;
+     return new CoffObject(fd, base, header);
+   }
 diff --git a/scripts/build/trim/link.ts b/scripts/build/trim/link.ts
 --- a/scripts/build/trim/link.ts
 +++ b/scripts/build/trim/link.ts
@@ -3615,15 +3628,17 @@ Subject: [PATCH 18/18] runtime (Windows & AOT): stack commit, PipeWriter
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -1101,6 +1101,12 @@ export const linkerFlags: Flag[] = [
+@@ -1101,6 +1101,14 @@ export const linkerFlags: Flag[] = [
      when: c => c.windows && linkRunsLto(c),
      desc: "LTO: inline at a cold call site only what is cheaper than the call (lld-link)",
    },
 +  {
-+    // Reuse unchanged ThinLTO module codegen across relinks (e.g. orderfile second link).
-+    flag: c => [`/lldltocache:${c.buildDir}/lto-cache`, "/lldltocachepolicy:cache_size_bytes=8g"],
-+    when: c => c.windows && linkRunsLto(c),
-+    desc: "ThinLTO cache for the link's code generation (lld-link)",
++    // Reuse unchanged ThinLTO module codegen across relinks on non-trimmable links.
++    // Excluded when trimmable: lld-link /lldsavetemps:prelink writes 0-byte .lto.obj files
++    // on ThinLTO cache hits, which scripts/build/trim/linker-coff.ts rejects.
++    flag: c => [quote(`/lldltocache:${slash(join(c.buildDir, "lto-cache"))}`, true), "/lldltocachepolicy:cache_size_bytes=8g"],
++    when: c => c.windows && linkRunsLto(c) && !c.trimmable,
++    desc: "ThinLTO cache for the link's code generation (lld-link, non-trimmable)",
 +  },
  
    // ─── PGO (link-side) ───

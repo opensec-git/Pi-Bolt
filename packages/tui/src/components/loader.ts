@@ -105,6 +105,12 @@ export class Loader extends Text {
 		}
 	}
 
+	override setCustomBgFn(customBgFn?: (text: string) => string): void {
+		this.cachedRenderedFrames = undefined;
+		this.cachedRenderedKey = undefined;
+		super.setCustomBgFn(customBgFn);
+	}
+
 	override setText(text: string): void {
 		this.displayText = text;
 		if (!this.settingFromUpdateDisplay) {
@@ -160,31 +166,45 @@ export class Loader extends Text {
 
 	/** Sets the text and asks for a frame: at once, or within `frameDelayMs` (an animation step). */
 	private updateDisplay(frameDelayMs?: number): void {
-		const key = this.cachedFrameKey;
-		if (
-			!this.cachedFrameTexts ||
-			!key ||
-			key.message !== this.message ||
-			key.spinnerColorFn !== this.spinnerColorFn ||
-			key.messageColorFn !== this.messageColorFn ||
-			key.renderIndicatorVerbatim !== this.renderIndicatorVerbatim ||
-			key.frames !== this.frames
-		) {
-			this.cachedFrameTexts = new Array(this.frames.length);
-			this.cachedFrameKey = {
-				message: this.message,
-				spinnerColorFn: this.spinnerColorFn,
-				messageColorFn: this.messageColorFn,
-				renderIndicatorVerbatim: this.renderIndicatorVerbatim,
-				frames: this.frames,
-			};
-		}
-		let text = this.cachedFrameTexts[this.currentFrame];
-		if (text === undefined) {
+		const canCacheFrames = this.getRenderedIndicator === Loader.prototype.getRenderedIndicator;
+		let text: string;
+		if (canCacheFrames) {
+			const key = this.cachedFrameKey;
+			if (
+				!this.cachedFrameTexts ||
+				!key ||
+				key.message !== this.message ||
+				key.spinnerColorFn !== this.spinnerColorFn ||
+				key.messageColorFn !== this.messageColorFn ||
+				key.renderIndicatorVerbatim !== this.renderIndicatorVerbatim ||
+				key.frames !== this.frames
+			) {
+				this.cachedFrameTexts = new Array(this.frames.length);
+				this.cachedFrameKey = {
+					message: this.message,
+					spinnerColorFn: this.spinnerColorFn,
+					messageColorFn: this.messageColorFn,
+					renderIndicatorVerbatim: this.renderIndicatorVerbatim,
+					frames: this.frames,
+				};
+			}
+			const cachedText = this.cachedFrameTexts[this.currentFrame];
+			if (cachedText !== undefined) {
+				text = cachedText;
+			} else {
+				const renderedFrame = this.getRenderedIndicator();
+				const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
+				text = `${indicator}${this.messageColorFn(this.message)}`;
+				this.cachedFrameTexts[this.currentFrame] = text;
+			}
+		} else {
+			this.cachedFrameTexts = undefined;
+			this.cachedFrameKey = undefined;
+			this.cachedRenderedFrames = undefined;
+			this.cachedRenderedKey = undefined;
 			const renderedFrame = this.getRenderedIndicator();
 			const indicator = renderedFrame.length > 0 ? `${renderedFrame} ` : "";
 			text = `${indicator}${this.messageColorFn(this.message)}`;
-			this.cachedFrameTexts[this.currentFrame] = text;
 		}
 		this.settingFromUpdateDisplay = true;
 		try {
