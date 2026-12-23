@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { InMemoryCodingAgentModelsStore } from "../src/core/models-store.ts";
+import type { ProviderConfigInput, ProviderModelConfig } from "../src/core/provider-composer.ts";
 
 /** A model definition at `https://<host>`, with an `X-Route` header when `route` is given. */
 function definition(id: string, host: string, route?: string) {
@@ -74,5 +75,28 @@ describe("ModelRuntime refresh of some providers", () => {
 
 		await runtime.refresh({ allowNetwork: false });
 		expect(await route(runtime, "first", "model")).toBe("replacement.invalid replacement");
+	});
+
+	it("uses the headers of the model definitions an extension's refresh returned", async () => {
+		const runtime = await createRuntime();
+		let refreshed: ProviderModelConfig[] = [definition("known", "original.invalid", "original")];
+		const config: ProviderConfigInput = {
+			apiKey: "test",
+			baseUrl: "https://original.invalid/v1",
+			models: [definition("known", "original.invalid", "original")],
+			refreshModels: async () => refreshed,
+		};
+		runtime.registerProvider("extension", config);
+		await runtime.refresh({ allowNetwork: false });
+		expect(await route(runtime, "extension", "known")).toBe("original.invalid original");
+
+		refreshed = [definition("known", "current.invalid", "current"), definition("added", "added.invalid", "added")];
+		await runtime.refresh({ allowNetwork: false });
+		expect(await route(runtime, "extension", "known")).toBe("current.invalid current");
+		expect(await route(runtime, "extension", "added")).toBe("added.invalid added");
+
+		refreshed = [definition("known", "third.invalid")];
+		await runtime.refresh({ allowNetwork: false });
+		expect(await route(runtime, "extension", "known")).toBe("third.invalid none");
 	});
 });

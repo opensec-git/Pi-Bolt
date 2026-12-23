@@ -742,6 +742,21 @@ export function validateExtensionProvider(
 	);
 }
 
+/** The model definitions an extension's latest successful refreshModels() returned, by the provider composed with it. */
+const refreshedModels = new WeakMap<Provider, NonNullable<ProviderConfigInput["models"]>>();
+
+/**
+ * The extension layer that `provider` was composed with, with the model definitions of its latest refresh. The registered
+ * ones stay before them: a session may still use a model that the refreshed list no longer has.
+ */
+export function withRefreshedModels(
+	extension: ProviderConfigInput | undefined,
+	provider: Provider | undefined,
+): ProviderConfigInput | undefined {
+	const refreshed = provider && refreshedModels.get(provider);
+	return extension && refreshed ? { ...extension, models: [...(extension.models ?? []), ...refreshed] } : extension;
+}
+
 /** Compose built-in, models.json, and extension layers without reading credentials. */
 export function composeModelProvider(
 	providerId: string,
@@ -860,6 +875,7 @@ export function composeModelProvider(
 										},
 									);
 									refreshedExtensionModels = refreshed;
+									refreshedModels.set(provider, refreshed);
 								}
 								extensionOAuthCredential = oauthCredential;
 							},

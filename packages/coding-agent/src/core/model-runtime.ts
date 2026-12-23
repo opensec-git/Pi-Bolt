@@ -83,6 +83,7 @@ import {
 	resolveCompatibilityRequestConfig,
 	resolveConfiguredModelHeaders,
 	validateExtensionProvider,
+	withRefreshedModels,
 } from "./provider-composer.ts";
 import { withPersonalizedCatalog, withRemoteCatalog } from "./remote-catalog-provider.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
@@ -248,8 +249,8 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
-	/** The models.json load each provider was last composed from: a request takes its model's headers from the same one. */
-	private readonly compositions = new Map<string, { config: ModelConfig }>();
+	/** What each provider was last composed from and to: a request takes its model's headers from the same layers. */
+	private readonly compositions = new Map<string, { config: ModelConfig; provider: Provider | undefined }>();
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
@@ -381,7 +382,7 @@ export class ModelRuntime implements Models {
 	/** Returns the provider without virtual models, or undefined when only virtual models define it. */
 	private recomposeProvider(providerId: string): Provider | undefined {
 		const provider = this.composeProvider(providerId);
-		this.compositions.set(providerId, { config: this.config });
+		this.compositions.set(providerId, { config: this.config, provider });
 		const virtualModels = [...(this.virtualModels.get(providerId)?.values() ?? [])].map((entry) => entry.model);
 		if (virtualModels.length > 0) this.models.setProvider(withVirtualModels(providerId, provider, virtualModels));
 		else if (provider) this.models.setProvider(provider);
@@ -728,7 +729,7 @@ export class ModelRuntime implements Models {
 		const composition = this.compositions.get(providerId);
 		return {
 			config: (composition?.config ?? this.config).getProvider(providerId),
-			extension: this.extensionProviders.get(providerId),
+			extension: withRefreshedModels(this.extensionProviders.get(providerId), composition?.provider),
 		};
 	}
 
