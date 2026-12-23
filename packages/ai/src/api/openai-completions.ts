@@ -797,8 +797,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						}
 					}
 
-					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | undefined;
-					if (toolCallsDelta !== undefined && toolCallsDelta.length > 0) {
+					// (null in every chunk without a tool call from SGLang and others.)
+					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | null | undefined;
+					if (toolCallsDelta && toolCallsDelta.length > 0) {
 						for (let t = 0; t < toolCallsDelta.length; t++) {
 							const toolCall = toolCallsDelta[t]!;
 							const state = ensureToolCallState(toolCall);
