@@ -158,4 +158,23 @@ describe("write call, collapsed", () => {
 		expect(performance.now() - began).toBeLessThan(500);
 		expect(shown(component)[12]).toMatch(/more lines, \d+ total/);
 	});
+
+	test("a call whose text is replaced shows the new text", () => {
+		for (const lines of [9, 19, 25, 60]) {
+			const args = (name: string) => ({
+				path: "a.ts",
+				content: Array.from({ length: lines }, (_, n) => `const ${name} = ${n};`).join("\n"),
+			});
+			const component = writeCall(false);
+			component.updateArgs(args("first"));
+			component.render(200);
+			component.updateArgs(args("second"));
+			expect(stripAnsi(shown(component).join("\n")), `${lines} lines, streaming`).toContain("const second = 8;");
+			component.updateArgs(args("third"));
+			component.setArgsComplete();
+			component.markExecutionStarted();
+			component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false }, false);
+			expect(stripAnsi(shown(component).join("\n")), `${lines} lines, complete`).toContain("const third = 8;");
+		}
+	});
 });

@@ -57,7 +57,7 @@ type WriteHighlightCache = {
 	omitted?: number;
 	/** With `omitted`: the empty lines at the end of the file, the last one included. */
 	trailingEmpty?: number;
-	/** Incremented whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed. */
+	/** Another number whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed, in this cache or a new one. */
 	prefixRev?: number;
 };
 class WriteCallRenderComponent extends Text {
@@ -159,6 +159,7 @@ function highlightSingleLine(line: string, lang: string): string {
 	const highlighted = highlightCode(line, lang);
 	return highlighted[0] ?? "";
 }
+let lastPrefixRev = 0;
 function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: CodeHighlighter): void {
 	const prefixCount = Math.min(WRITE_PARTIAL_FULL_HIGHLIGHT_LINES, cache.normalizedLines.length);
 	if (prefixCount === 0) return;
@@ -168,7 +169,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: Co
 		cache.highlightedLines[i] =
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
-	cache.prefixRev = (cache.prefixRev ?? 0) + 1;
+	cache.prefixRev = ++lastPrefixRev;
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
