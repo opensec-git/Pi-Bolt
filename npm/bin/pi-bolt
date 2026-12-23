@@ -38,12 +38,14 @@ if [ ! -x "$DIR/pi" ]; then
 	PIBOLT_LAUNCHER=1 PIBOLT_VERSION="$TAG" PIBOLT_VARIANT="$VARIANT" PIBOLT_INSTALL="$HOME_DIR/npm/$VERSION" \
 		sh "$here/../install.sh" 1>&2
 	printf '\n' >&2
-	# The versions installed before this one are not run again, except by sessions still running: those keep their folder (on
-	# macOS a session starts its programs through pi-spawn there). Without a list of processes, nothing is removed. (BusyBox's
+	# The versions older than this one are not run again, except by sessions still running: those keep their folder (on
+	# macOS a session starts its programs through pi-spawn there). A newer one stays: a project may pin this version beside it,
+	# and each would download the other's build again. Without a list of processes, nothing is removed. (BusyBox's
 	# ps, as on Alpine, has neither -A nor -ww, and lists every process with their whole command line as it is.)
 	if running=$(ps -A -ww -o args= 2>/dev/null || ps -o args 2>/dev/null); then
 		for old in "$HOME_DIR"/npm/*; do
 			case "${old##*/}" in "$VERSION") continue ;; [0-9]*.[0-9]*.[0-9]*) ;; *) continue ;; esac
+			[ "$(printf '%s\n%s\n' "${old##*/}" "$VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != "$VERSION" ] || continue
 			case "$running" in *"$old/"*) ;; *) rm -rf "$old" 2>/dev/null || true ;; esac
 		done
 	fi

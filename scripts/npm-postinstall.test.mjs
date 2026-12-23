@@ -658,7 +658,7 @@ test("the placeholder, run without the install script: on Linux it starts the la
 	assert.equal(linux.status, 0);
 });
 
-test("the launcher's first run of a version removes the versions installed before it", { skip: (!findSh() || process.platform === "win32") && "no sh" }, (t) => {
+test("the launcher's first run of a version removes the versions older than it", { skip: (!findSh() || process.platform === "win32") && "no sh" }, (t) => {
 	const pkgDir = makePackage(t);
 	// (Linux: no macOS folder, and uname says Linux.)
 	launcherSeesMacosAt(pkgDir, join(pkgDir, "no-such-folder"));
@@ -670,6 +670,9 @@ test("the launcher's first run of a version removes the versions installed befor
 	);
 	mkdirSync(join(home, "npm", "0.7.4", "pi-bolt-linux-x64"), { recursive: true });
 	mkdirSync(join(home, "npm", "notes"), { recursive: true });
+	// A newer version, installed globally beside a project's pinned one, say, is not downloaded again at its next run.
+	const newer = `${major}.${minor + 10}.0`;
+	mkdirSync(join(home, "npm", newer, "pi-bolt-linux-x64"), { recursive: true });
 	// A session of 0.7.3 that is still running keeps its folder.
 	const running = join(home, "npm", "0.7.3", "pi-bolt-linux-x64");
 	mkdirSync(running, { recursive: true });
@@ -682,7 +685,7 @@ test("the launcher's first run of a version removes the versions installed befor
 	});
 	assert.equal(result.stdout, "the build: --version\n", result.stderr);
 	assert.equal(result.status, 0);
-	assert.deepEqual(readdirSync(join(home, "npm")).sort(), ["0.7.3", VERSION, "notes"]);
+	assert.deepEqual(readdirSync(join(home, "npm")).sort(), ["0.7.3", VERSION, newer, "notes"].sort());
 });
 
 // #280: on a musl system (Alpine) the launcher runs the musl build, which install.sh names so.
