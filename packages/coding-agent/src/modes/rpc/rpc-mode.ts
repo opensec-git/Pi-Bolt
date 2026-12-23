@@ -139,7 +139,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			const id = crypto.randomUUID();
 			return new Promise<ViewSheetAnswer | undefined>((resolve) => {
 				if (inputEnded || signal.aborted) {
-					resolve(undefined);
+					void unansweredDialog(undefined).then(resolve);
 					return;
 				}
 				const done = (answer: ViewSheetAnswer | undefined) => {
@@ -174,6 +174,13 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let signalCount = 0;
 	let idleCollector: IdleCollector | undefined;
 
+	/**
+	 * The default answer of a dialog opened after stdin ended. It comes in a later tick: an extension that asks until it gets
+	 * a value would otherwise keep the shutdown from ever running.
+	 */
+	const unansweredDialog = <T>(defaultValue: T): Promise<T> =>
+		new Promise((resolve) => setImmediate(() => resolve(defaultValue)));
+
 	/** Helper for dialog methods with signal/timeout support */
 	function createDialogPromise<T>(
 		opts: ExtensionUIDialogOptions | undefined,
@@ -181,7 +188,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		request: Record<string, unknown>,
 		parseResponse: (response: RpcExtensionUIResponse) => T,
 	): Promise<T> {
-		if (inputEnded || opts?.signal?.aborted) return Promise.resolve(defaultValue);
+		if (inputEnded) return unansweredDialog(defaultValue);
+		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
 
 		const id = crypto.randomUUID();
 		return new Promise((resolve, reject) => {
@@ -339,7 +347,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		},
 
 		async editor(title: string, prefill?: string): Promise<string | undefined> {
-			if (inputEnded) return undefined;
+			if (inputEnded) return unansweredDialog(undefined);
 			const id = crypto.randomUUID();
 			return new Promise((resolve, reject) => {
 				pendingExtensionRequests.set(id, {

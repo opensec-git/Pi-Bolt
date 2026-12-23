@@ -184,6 +184,27 @@ describe("stdin that ends", () => {
 		expect(io.lines).toHaveLength(1);
 	});
 
+	it("exits also when an extension asks until it gets an answer", async () => {
+		let asked = 0;
+		await start(
+			fakeSession("/a", {
+				bindExtensions: async ({ uiContext }: ExtensionBindings) => {
+					void (async () => {
+						// (The bound only ends the test when it fails.)
+						while (asked < 100_000) {
+							asked++;
+							if ((await uiContext?.input("Name?")) || (await uiContext?.editor("Text?"))) return;
+						}
+					})();
+				},
+			}),
+		);
+		await vi.waitFor(() => expect(io.lines).toHaveLength(1));
+		io.onEnd?.();
+		await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+		expect(asked).toBeLessThan(100_000);
+	});
+
 	it("waits for a command that replaces the session, and its response", async () => {
 		const replacing = gate();
 		const { dispose } = await start(fakeSession("/a"), {
