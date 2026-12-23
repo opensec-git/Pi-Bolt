@@ -194,6 +194,10 @@ function* retainedContentStrings(messages: readonly AgentMessage[]): Iterable<st
 	}
 }
 
+function isImageBlock(block: { type: string }): boolean {
+	return block.type === "image";
+}
+
 /** Mark `streamFn` as resolving auth through `modelRuntime` on its own. */
 export function markRuntimeStreamFunction(streamFn: StreamFn, modelRuntime: ModelRuntime): void {
 	runtimeStreamFunctions.set(streamFn, modelRuntime);
@@ -969,17 +973,9 @@ export class AgentSession {
 		const runner = this._extensionRunner;
 		const hasHook = runner.hasHandlers("tool_result");
 		if (!hasHook) {
-			const content = result.content;
-			let hasImage = false;
-			if (content) {
-				for (let i = 0; i < content.length; i++) {
-					if (content[i]?.type === "image") {
-						hasImage = true;
-						break;
-					}
-				}
-			}
-			if (!hasImage) {
+			// (Throws on content that is not a list of blocks, as an untyped extension tool can return: the call then
+			// gets an error result instead of storing a message that no later request can be built from.)
+			if (!result.content?.some(isImageBlock)) {
 				return Promise.resolve(undefined);
 			}
 		}
@@ -1012,13 +1008,7 @@ export class AgentSession {
 
 		const content = hookResult?.content ?? result.content ?? [];
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
-		let hasImage = false;
-		for (let i = 0; i < content.length; i++) {
-			if (content[i]?.type === "image") {
-				hasImage = true;
-				break;
-			}
-		}
+		const hasImage = content.some(isImageBlock);
 		const resizeOptions = hasImage ? this._limitsModel()?.inputLimits?.images?.resize : undefined;
 		const normalizedContent = hasImage
 			? await normalizeToolResultImages(content, {
