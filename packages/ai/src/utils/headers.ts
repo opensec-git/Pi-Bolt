@@ -1,4 +1,4 @@
-import type { ProviderHeaders } from "../types.ts";
+import type { Api, Model, ProviderHeaders, StreamOptions } from "../types.ts";
 
 export function headersToRecord(headers: Headers): Record<string, string> {
 	const result: Record<string, string> = {};
@@ -6,6 +6,20 @@ export function headersToRecord(headers: Headers): Record<string, string> {
 		result[key] = value;
 	}
 	return result;
+}
+
+/** Tells `onResponse` about a response. When it fails, the body that nobody will read is cancelled. */
+export async function reportResponse(
+	onResponse: NonNullable<StreamOptions["onResponse"]>,
+	response: Response,
+	model: Model<Api>,
+): Promise<void> {
+	try {
+		await onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
+	} catch (error) {
+		response.body?.cancel().catch(() => {});
+		throw error;
+	}
 }
 
 export function providerHeadersToRecord(

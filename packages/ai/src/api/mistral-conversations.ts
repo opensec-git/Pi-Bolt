@@ -17,7 +17,7 @@ import { withHeaderTimeout } from "../utils/abort-signals.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { cacheJsonSerialization } from "../utils/json-body.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -321,7 +321,7 @@ async function requestMistralStream(
 		}
 		requestSignal.headersReceived();
 
-		await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+		if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 
 		if (!response.ok) {
 			const body = await response.text();

@@ -17,7 +17,7 @@ import type {
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-retry.ts";
@@ -248,9 +248,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				},
 			);
 			cache?.end();
-			if (options?.onResponse) {
-				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			}
+			if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 			stream.push({ type: "start", partial: output });
 
 			const processor = createResponsesStreamProcessor(output, stream, model, {

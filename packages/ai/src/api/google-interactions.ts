@@ -23,7 +23,7 @@ import type {
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { providerHeadersToRecord, reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
@@ -146,7 +146,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 					} finally {
 						clearTimeout(timer);
 					}
-					await options?.onResponse?.({ status: res.status, headers: headersToRecord(res.headers) }, model);
+					if (options?.onResponse) await reportResponse(options.onResponse, res, model);
 					if (!res.ok) {
 						const { status, headers } = res;
 						const error = classifyGoogleInteractionsError({

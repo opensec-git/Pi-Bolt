@@ -46,7 +46,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { withCauseDetail } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { ShortHash, shortHash } from "../utils/hash.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { hostMatches, hostOf } from "../utils/host.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { parseJsonWithRepair } from "../utils/json-parse.ts";
@@ -1208,9 +1208,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				? await sendThreadRequest(prepared, params, send, output, options?.signal)
 				: await send(params);
 			cache?.end();
-			if (options?.onResponse) {
-				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			}
+			if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 			stream.push({ type: "start", partial: output });
 
 			// Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.

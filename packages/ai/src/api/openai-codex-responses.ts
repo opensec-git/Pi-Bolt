@@ -27,7 +27,7 @@ import {
 } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream, FifoQueue } from "../utils/event-stream.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { headersToRecord, reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { cachedArrayToJSON, cacheJsonSerialization } from "../utils/json-body.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
@@ -553,6 +553,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				const headerTimeoutSignal =
 					httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
 				// The caller's signal still cancels an error body that stops arriving.
+				let hookPending = false;
 				const requestSignal = withHeaderTimeout(options?.signal, headerTimeoutSignal);
 				try {
 					try {
@@ -569,10 +570,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						throw error;
 					}
 					requestSignal.headersReceived();
-					await options?.onResponse?.(
-						{ status: response.status, headers: headersToRecord(response.headers) },
-						model,
-					);
+					// (The backend has the request: a hook that fails must not send it again.)
+					if (options?.onResponse) {
+						hookPending = true;
+						await reportResponse(options.onResponse, response, model);
+						hookPending = false;
+					}
 
 					if (response.ok) {
 						break;
@@ -619,6 +622,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					// Network errors are retryable
 					if (
 						attempt < maxRetries &&
+						!hookPending &&
 						!(lastError instanceof RetryDelayExceededError) &&
 						!lastError.message.includes("usage limit")
 					) {
