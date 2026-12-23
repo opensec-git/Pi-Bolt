@@ -369,4 +369,10 @@ describe("globs", () => {
 			await expect(grep("needle", { glob })).rejects.toThrow(error);
 		}
 	});
+
+	test("an empty pattern, or the search folder itself, finds everything", async () => {
+		write("ws/src/a.ts");
+		expect(await find("")).toEqual(["src/", "src/a.ts"]);
+		expect(await find("./")).toEqual(["src/", "src/a.ts"]);
+	});
 });

@@ -2170,8 +2170,8 @@ export interface NativeFindOptions {
  * to find `limit` (walkInParts). As fd's smart case, a pattern without capital letters matches names in any case.
  */
 export async function nativeFind(options: NativeFindOptions): Promise<string[]> {
-	// A leading "./" is the search folder itself (#12020).
-	const pattern = options.pattern.replace(/^(?:\.\/)+(?=.)/, "");
+	// A leading "./" is the search folder itself (#12020). An empty pattern matches every name, as for fd.
+	const pattern = options.pattern.replace(/^(?:\.\/)+/, "") || "*";
 	const fullPath = pattern.includes("/");
 	const rootPrefix =
 		fullPath && path.isAbsolute(pattern) ? `${options.root.split(path.sep).join("/").replace(/\/+$/, "")}/` : "";
