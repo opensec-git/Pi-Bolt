@@ -195,7 +195,7 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 	};
 	const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
-	return (event: PiMessagesEvent): AssistantMessageEvent => {
+	const convert = (event: PiMessagesEvent): AssistantMessageEvent => {
 		if ("contentIndex" in event) {
 			// The index comes from the wire and keys the content array: `__proto__` would reach Array.prototype, and a huge
 			// index would make a sparse array of billions of holes. A start adds the next block; other events need one.
@@ -301,6 +301,7 @@ function createEventConverter(model: Model<"pi-messages">, stream: AssistantMess
 
 		return { ...event, partial } as AssistantMessageEvent;
 	};
+	return { convert, received: partial.content };
 }
 
 async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<PiMessagesEvent> {
@@ -333,11 +334,17 @@ async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncG
 	}
 }
 
-function createErrorEvent(model: Model<"pi-messages">, error: unknown, aborted: boolean): AssistantMessageEvent {
+/** The end of a reply that broke off: `received` is the content that arrived before. */
+function createErrorEvent(
+	model: Model<"pi-messages">,
+	error: unknown,
+	aborted: boolean,
+	received: AssistantMessage["content"],
+): AssistantMessageEvent {
 	const reason = aborted ? "aborted" : "error";
 	const assistantMessage: AssistantMessage = {
 		role: "assistant",
-		content: [],
+		content: received,
 		api: model.api,
 		provider: model.provider,
 		model: model.id,
@@ -371,7 +378,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 	options?: PiMessagesOptions,
 ): AssistantMessageEventStream => {
 	const eventStream = new AssistantMessageEventStream(options);
-	const convertEvent = createEventConverter(model, eventStream);
+	const { convert, received } = createEventConverter(model, eventStream);
 
 	void (async () => {
 		try {
@@ -433,7 +440,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 					const pending = onProviderStreamEvent(piEvent, model);
 					if (pending) await pending;
 				}
-				const event = convertEvent(piEvent);
+				const event = convert(piEvent);
 				eventStream.push(event);
 				if (event.type === "done" || event.type === "error") {
 					return;
@@ -442,7 +449,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 
 			throw new Error(`${model.provider} stream ended without a terminal event`);
 		} catch (error) {
-			eventStream.push(createErrorEvent(model, error, options?.signal?.aborted ?? false));
+			eventStream.push(createErrorEvent(model, error, options?.signal?.aborted ?? false, received));
 		}
 	})();
 
