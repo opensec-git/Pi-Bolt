@@ -3466,7 +3466,7 @@ interface PendingFilterQuery {
 	needles: Uint8Array[];
 	ignoreCase: boolean;
 	wholeFileBytes: number;
-	/** After this many candidates the rest of the files may be left unread. */
+	/** After this many candidates the rest of the files may be left unread; 0: none may. */
 	enough: number;
 	resolve: (filtered: FilteredFiles | null) => void;
 }
@@ -3481,6 +3481,8 @@ interface FilteredFiles {
 const SHARED_CHUNK_FILES = 2048;
 /** The candidates after which a pass stops, at first; then as many as were searched without filling the limit. */
 const ENOUGH_CANDIDATES = 32;
+/** A pass over at most this many files reads them all: another pass would take longer than the files it could leave out. */
+const SMALL_BATCH_FILES = 1024;
 
 const DEFAULT_MAX_COALESCED_FILTER_QUERIES = 64;
 const pendingFilterQueries: PendingFilterQuery[] = [];
@@ -3926,7 +3928,9 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 							nativeNeedles,
 							nativeIgnoreCase,
 							wholeFileBytes,
-							Math.min(SHARED_CHUNK_FILES, Math.max(ENOUGH_CANDIDATES, searchedCandidates)),
+							batch.length <= SMALL_BATCH_FILES
+								? 0
+								: Math.min(SHARED_CHUNK_FILES, Math.max(ENOUGH_CANDIDATES, searchedCandidates)),
 						);
 						if (options.signal?.aborted) throw new Error("Operation aborted");
 					} else {

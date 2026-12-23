@@ -89,6 +89,16 @@ describe.skipIf(process.platform === "win32" || include === undefined)("files re
 		expect(all.matches.length).toBe((FILES - MISSES) * 65);
 	});
 
+	test("a folder of a few hundred files takes two passes, however many have the text", async () => {
+		const small = join(dir, "small");
+		mkdirSync(small);
+		for (let i = 0; i < 400; i++) linkSync(paths[MISSES + i]!, join(small, `${i}.txt`));
+		const passes = vi.spyOn(addon, "filterFilesAsync");
+		const options = { root: small, isDirectory: true, limit: 101, keepChars: 500 };
+		expect((await nativeGrep({ ...options, pattern: "needle [a-z]" })).matches).toEqual([]);
+		expect(passes).toHaveBeenCalledTimes(2);
+	});
+
 	test("every file is searched when the ones with the text do not match", async () => {
 		writeFileSync(join(dir, "tree", "z.txt"), "needle x\n");
 		const options = { root: join(dir, "tree"), isDirectory: true, limit: 101, keepChars: 500 };
