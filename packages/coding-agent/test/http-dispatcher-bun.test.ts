@@ -79,6 +79,13 @@ describe("http dispatcher on Bun", () => {
 			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
 			const request = new Request("https://caller.test/", init);
 			expect(await send(url, request)).toEqual({ proxy: "http://proxy.test:8080" });
+			// A proxy without a scheme is an http one; Bun's `proxy` option takes no other kind than http and https.
+			vi.stubEnv("HTTP_PROXY", "proxy.test:8080");
+			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
+			for (const unusable of ["socks5://proxy.test:1080", "http://"]) {
+				vi.stubEnv("HTTP_PROXY", unusable);
+				expect(await send(url, init)).toBe(init);
+			}
 			// Bun reads these itself.
 			vi.stubEnv("HTTPS_PROXY", "http://secure-proxy.test:8080");
 			expect(await send(url, init)).toBe(init);

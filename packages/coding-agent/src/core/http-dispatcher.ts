@@ -296,7 +296,12 @@ let httpsProxyFallback: string | undefined;
 
 function readHttpsProxyFallback(env: NodeJS.ProcessEnv): string | undefined {
 	if ((env.https_proxy ?? env.HTTPS_PROXY) || env.all_proxy || env.ALL_PROXY) return undefined;
-	return (env.http_proxy ?? env.HTTP_PROXY) || undefined;
+	const proxy = (env.http_proxy ?? env.HTTP_PROXY)?.trim();
+	if (!proxy) return undefined;
+	// (`proxy.corp:8080`: an http proxy, as Bun reads the variables itself. As an option it refuses one without a scheme.)
+	const url = proxy.includes("://") ? proxy : `http://${proxy}`;
+	// Bun has no other kind of proxy (`socks5://`): given one, every request would fail.
+	return /^https?:/i.test(url) && URL.canParse(url) ? url : undefined;
 }
 
 /** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
