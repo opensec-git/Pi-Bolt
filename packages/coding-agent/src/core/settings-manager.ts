@@ -2,7 +2,9 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@earendil-works/pi-tui";
 import {
+	accessSync,
 	chmodSync,
+	constants,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -336,20 +338,26 @@ export class FileSettingsStorage implements SettingsStorage {
 				if (existsSync(path)) next = fn(readFileSync(path, "utf-8"));
 			}
 			if (next !== undefined) {
-				if (process.platform !== "win32") {
-					let targetPath = path;
-					let existingMode: number | undefined;
-					try {
-						const lst = lstatSync(path);
-						if (lst.isSymbolicLink()) {
-							targetPath = realpathSync(path);
-							existingMode = statSync(targetPath).mode & 0o777;
-						} else {
-							existingMode = lst.mode & 0o777;
-						}
-					} catch {
-						// File does not exist yet or dangling symlink; write to `path`.
+				// A new file that replaces the old one, so that a crash leaves one of them whole. Not for a link whose target
+				// does not exist yet and a file with other names (hard links): those stay what they are.
+				let replaces = process.platform !== "win32";
+				let targetPath = path;
+				let existingMode: number | undefined;
+				if (replaces) {
+					const lst = lstatSync(path, { throwIfNoEntry: false });
+					const isLink = lst?.isSymbolicLink() === true;
+					const file = isLink ? statSync(path, { throwIfNoEntry: false }) : lst;
+					if (file) {
+						if (isLink) targetPath = realpathSync(path);
+						existingMode = file.mode & 0o777;
+						replaces = file.nlink === 1;
+						// Replacing would also succeed for a file the user made read-only.
+						accessSync(targetPath, constants.W_OK);
+					} else if (isLink) {
+						replaces = false;
 					}
+				}
+				if (replaces) {
 					const tmpPath = `${targetPath}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
 					try {
 						writeFileSync(tmpPath, next, "utf-8");
