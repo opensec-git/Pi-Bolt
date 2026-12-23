@@ -23,3 +23,20 @@ describe("edit with an oldText of only whitespace (earendil-works/pi#13131)", ()
 		expect(() => edit("a   b   c\n", "   ")).toThrow("Found 2 occurrences");
 	});
 });
+
+describe("edit with an oldText that overlaps itself in the file", () => {
+	const replace = (content: string, oldText: string, newText: string): string =>
+		applyEditsToNormalizedContent(content, [{ oldText, newText }], "file.txt").newContent;
+
+	it("is refused where the result depends on which place is replaced", () => {
+		expect(() => replace("path/to/to/to/dir\n", "to/to", "x")).toThrow("Found 2 occurrences");
+		expect(() => replace("10000\n", "000", "7")).toThrow("Found 2 occurrences");
+		expect(() => replace("a    b\n", "   ", "\t")).toThrow("Found 2 occurrences");
+	});
+
+	it("is applied where every place gives the same result", () => {
+		expect(replace("a\na\na\nb\n", "a\na\n", "a\n")).toBe("a\na\nb\n");
+		expect(replace("x\n\n\n\ny\n", "\n\n\n", "\n\n")).toBe("x\n\n\ny\n");
+		expect(replace(`${"=".repeat(5000)}\n`, "=".repeat(4000), "=".repeat(3000))).toBe(`${"=".repeat(4000)}\n`);
+	});
+});

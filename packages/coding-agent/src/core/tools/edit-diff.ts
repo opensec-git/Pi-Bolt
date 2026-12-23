@@ -398,26 +398,37 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	};
 }
 
+/**
+ * Whether `content` has `oldText` again within its only occurrence at `index` (`to/to` in `to/to/to`), where the replacement
+ * would give another text. (One of three equal lines can go: which one makes no difference.)
+ */
+function overlapsAnother(content: string, oldText: string, newText: string, index: number): boolean {
+	const end = index + oldText.length;
+	let at = index;
+	// (A few are enough: text that overlaps itself more often repeats one short piece.)
+	for (let tried = 0; tried < 8; tried++) {
+		at = content.indexOf(oldText, at + 1);
+		if (at === -1 || at >= end) return false;
+		if (newText + content.slice(end, at + oldText.length) !== content.slice(index, at) + newText) return true;
+	}
+	return false;
+}
+
 /** Occurrences of `oldText` in `fuzzyContent`, which is `content` fuzzy-normalized. */
 function countOccurrences(
 	content: string,
 	fuzzyContent: string,
 	oldText: string,
+	newText: string,
 	exactIndex: number | undefined,
 ): number {
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
 	let count = 0;
 	// Text of only trailing whitespace normalizes to nothing: its exact occurrences count.
-	if (fuzzyOldText.length === 0) {
-		for (let at = content.indexOf(oldText); at !== -1; at = content.indexOf(oldText, at + oldText.length)) count++;
-		return count;
-	}
-	let index = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : fuzzyContent.indexOf(fuzzyOldText);
-	while (index !== -1) {
-		count++;
-		index = fuzzyContent.indexOf(fuzzyOldText, index + fuzzyOldText.length);
-	}
-	return count;
+	const [text, searched] = fuzzyOldText.length === 0 ? [content, oldText] : [fuzzyContent, fuzzyOldText];
+	const first = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : text.indexOf(searched);
+	for (let at = first; at !== -1; at = text.indexOf(searched, at + searched.length)) count++;
+	return count === 1 && overlapsAnother(text, searched, newText, first) ? 2 : count;
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
@@ -510,7 +521,7 @@ export function applyEditsToNormalizedContent(
 
 		// normalizeForFuzzyMatch is idempotent, so this is the normalized replacement base either way.
 		const exactIndex = sameSearchText && !matchResult.usedFuzzyMatch ? matchResult.index : undefined;
-		const occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, exactIndex);
+		const occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, edit.newText, exactIndex);
 		if (occurrences > 1) {
 			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
 		}
