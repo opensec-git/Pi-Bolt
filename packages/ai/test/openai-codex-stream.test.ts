@@ -2726,97 +2726,103 @@ describe("openai-codex streaming", () => {
 	});
 
 	// Regression test for https://github.com/earendil-works/pi/issues/12269
-	it("keeps sending input deltas in websocket-cached mode when the thinking level changes", async () => {
-		const token = mockToken();
-		const sentBodies: Array<{ input: unknown[]; previous_response_id?: string; reasoning?: unknown }> = [];
+	it.each(["websocket-cached", undefined] as const)(
+		"keeps sending input deltas with transport %s when the thinking level changes",
+		async (transport) => {
+			const token = mockToken();
+			const sentBodies: Array<{ input: unknown[]; previous_response_id?: string; reasoning?: unknown }> = [];
 
-		class MockWebSocket {
-			static OPEN = 1;
-			readyState = MockWebSocket.OPEN;
-			private listeners = new Map<string, Set<(event: unknown) => void>>();
+			class MockWebSocket {
+				static OPEN = 1;
+				readyState = MockWebSocket.OPEN;
+				private listeners = new Map<string, Set<(event: unknown) => void>>();
 
-			constructor(_url: string, _protocols?: string | string[] | { headers?: Record<string, string> }) {
-				queueMicrotask(() => this.dispatch("open", {}));
-			}
+				constructor(_url: string, _protocols?: string | string[] | { headers?: Record<string, string> }) {
+					queueMicrotask(() => this.dispatch("open", {}));
+				}
 
-			addEventListener(type: string, listener: (event: unknown) => void): void {
-				const listeners = this.listeners.get(type) ?? new Set();
-				listeners.add(listener);
-				this.listeners.set(type, listeners);
-			}
+				addEventListener(type: string, listener: (event: unknown) => void): void {
+					const listeners = this.listeners.get(type) ?? new Set();
+					listeners.add(listener);
+					this.listeners.set(type, listeners);
+				}
 
-			removeEventListener(type: string, listener: (event: unknown) => void): void {
-				this.listeners.get(type)?.delete(listener);
-			}
+				removeEventListener(type: string, listener: (event: unknown) => void): void {
+					this.listeners.get(type)?.delete(listener);
+				}
 
-			send(data: string): void {
-				sentBodies.push(JSON.parse(data));
-				const responseId = `resp_${sentBodies.length}`;
-				const item = {
-					type: "message",
-					id: `msg_${sentBodies.length}`,
-					role: "assistant",
-					status: "completed",
-					content: [{ type: "output_text", text: "OK" }],
-				};
-				const events = [
-					{ type: "response.created", response: { id: responseId } },
-					{ type: "response.output_item.added", item: { ...item, status: "in_progress", content: [] } },
-					{ type: "response.content_part.added", part: { type: "output_text", text: "" } },
-					{ type: "response.output_text.delta", delta: "OK" },
-					{ type: "response.output_item.done", item },
-					{
-						type: "response.completed",
-						response: {
-							id: responseId,
-							status: "completed",
-							usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
+				send(data: string): void {
+					sentBodies.push(JSON.parse(data));
+					const responseId = `resp_${sentBodies.length}`;
+					const item = {
+						type: "message",
+						id: `msg_${sentBodies.length}`,
+						role: "assistant",
+						status: "completed",
+						content: [{ type: "output_text", text: "OK" }],
+					};
+					const events = [
+						{ type: "response.created", response: { id: responseId } },
+						{ type: "response.output_item.added", item: { ...item, status: "in_progress", content: [] } },
+						{ type: "response.content_part.added", part: { type: "output_text", text: "" } },
+						{ type: "response.output_text.delta", delta: "OK" },
+						{ type: "response.output_item.done", item },
+						{
+							type: "response.completed",
+							response: {
+								id: responseId,
+								status: "completed",
+								usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
+							},
 						},
-					},
-				];
-				queueMicrotask(() => {
-					for (const event of events) this.dispatch("message", { data: JSON.stringify(event) });
-				});
+					];
+					queueMicrotask(() => {
+						for (const event of events) this.dispatch("message", { data: JSON.stringify(event) });
+					});
+				}
+
+				close(): void {
+					this.readyState = 3;
+				}
+
+				private dispatch(type: string, event: unknown): void {
+					for (const listener of this.listeners.get(type) ?? []) listener(event);
+				}
 			}
 
-			close(): void {
-				this.readyState = 3;
+			vi.stubGlobal("WebSocket", MockWebSocket);
+
+			const model = buildCodexModel("gpt-6.2-sol", { supportsMidConvoEffort: true });
+			const sessionId = `session-effort-deltas-${transport}`;
+			const messages: Context["messages"] = [];
+			for (const [turn, reasoningEffort] of (["low", "high", "high"] as const).entries()) {
+				messages.push({ role: "user", content: `Turn ${turn + 1}`, timestamp: turn });
+				const reply = await streamOpenAICodexResponses(model, normalizeContext({ messages }), {
+					apiKey: token,
+					sessionId,
+					transport,
+					reasoningEffort,
+				}).result();
+				messages.push(reply);
 			}
 
-			private dispatch(type: string, event: unknown): void {
-				for (const listener of this.listeners.get(type) ?? []) listener(event);
-			}
-		}
-
-		vi.stubGlobal("WebSocket", MockWebSocket);
-
-		const model = buildCodexModel("gpt-6.2-sol", { supportsMidConvoEffort: true });
-		const sessionId = "session-effort-deltas";
-		const messages: Context["messages"] = [];
-		for (const [turn, reasoningEffort] of (["low", "high", "high"] as const).entries()) {
-			messages.push({ role: "user", content: `Turn ${turn + 1}`, timestamp: turn });
-			const reply = await streamOpenAICodexResponses(model, normalizeContext({ messages }), {
-				apiKey: token,
-				sessionId,
-				transport: "websocket-cached",
-				reasoningEffort,
-			}).result();
-			messages.push(reply);
-		}
-
-		expect(sentBodies.map((body) => body.reasoning)).toEqual([
-			{ effort: "low", summary: "auto" },
-			{ effort: "low", summary: "auto" },
-			{ effort: "low", summary: "auto" },
-		]);
-		expect(sentBodies.map((body) => body.previous_response_id)).toEqual([undefined, "resp_1", "resp_2"]);
-		expect(sentBodies.map((body) => summarizeInput(body as Record<string, unknown>))).toEqual([
-			["user"],
-			["user", "configuration_update:high"],
-			["user"],
-		]);
-		expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({ fullContextRequests: 1, deltaRequests: 2 });
-	});
+			expect(sentBodies.map((body) => body.reasoning)).toEqual([
+				{ effort: "low", summary: "auto" },
+				{ effort: "low", summary: "auto" },
+				{ effort: "low", summary: "auto" },
+			]);
+			expect(sentBodies.map((body) => body.previous_response_id)).toEqual([undefined, "resp_1", "resp_2"]);
+			expect(sentBodies.map((body) => summarizeInput(body as Record<string, unknown>))).toEqual([
+				["user"],
+				["user", "configuration_update:high"],
+				["user"],
+			]);
+			expect(getOpenAICodexWebSocketDebugStats(sessionId)).toMatchObject({
+				fullContextRequests: 1,
+				deltaRequests: 2,
+			});
+		},
+	);
 
 	// Regression test for https://github.com/earendil-works/pi/issues/12444: past about 125k input tokens the context clamp
 	// changes max_output_tokens every turn, which dropped previous_response_id and resent the whole input.
