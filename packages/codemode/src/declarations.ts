@@ -199,6 +199,15 @@ function union(types: string[]): string {
 	return unique.length === 0 ? "never" : unique.join(" | ");
 }
 
+function intersection(types: string[]): string {
+	const parts = types.filter((type) => type !== "unknown");
+	if (parts.length <= 1) return parts[0] ?? "unknown";
+	return parts.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
+}
+
+/** How an object schema without properties renders. */
+const ANY_OBJECT = "{ [key: string]: unknown; }";
+
 /**
  * Convert a JSON Schema to a TypeScript type expression: objects on one line (`{ a: string; b?: number; }`) with properties sorted by name,
  * or one property per line with `//` comments when a property has a description or constraints the
@@ -272,15 +281,12 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 	if ("const" in schema) return JSON.stringify(schema.const) ?? "unknown";
 	if (Array.isArray(schema.enum)) return union(schema.enum.map((value) => JSON.stringify(value) ?? "unknown"));
 
-	const variants = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
-	if (variants) return union(variants.map((variant) => toType(variant as CodemodeJsonSchema, context)));
-	if (Array.isArray(schema.allOf)) {
-		const parts = schema.allOf
-			.map((part) => toType(part as CodemodeJsonSchema, context))
-			.filter((part) => part !== "unknown");
-		return parts.length === 0
-			? "unknown"
-			: parts.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
+	const combined = combinedType(schema, context);
+	if (combined !== undefined) {
+		if (!("properties" in schema)) return combined;
+		// Properties beside anyOf, oneOf or allOf apply too, as in "either `path` or `url` is required".
+		const parts = [objectType(schema, context), combined].filter((part) => part !== ANY_OBJECT);
+		return parts.length === 0 ? ANY_OBJECT : intersection(parts);
 	}
 
 	const type = schema.type;
@@ -308,6 +314,14 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 		default:
 			return "unknown";
 	}
+}
+
+/** The type that `anyOf`, `oneOf` or `allOf` of `schema` gives, or undefined without one. */
+function combinedType(schema: Record<string, unknown>, context: SchemaContext): string | undefined {
+	const variants = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
+	if (variants) return union(variants.map((variant) => toType(variant as CodemodeJsonSchema, context)));
+	if (!Array.isArray(schema.allOf)) return undefined;
+	return intersection(schema.allOf.map((part) => toType(part as CodemodeJsonSchema, context)));
 }
 
 function arrayType(schema: Record<string, unknown>, context: SchemaContext): string {

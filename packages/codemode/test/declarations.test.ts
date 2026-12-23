@@ -43,6 +43,26 @@ describe("schemaToType", () => {
 		expect(schemaToType({ type: "object", properties: {}, additionalProperties: false })).toBe("{}");
 	});
 
+	// earendil-works/pi#12814: schemas of MCP servers name the arguments beside "one of them is required".
+	it("keeps the properties beside anyOf, oneOf, and allOf", () => {
+		const properties = { path: { type: "string" }, url: { type: "string" } };
+		const either = [{ required: ["path"] }, { required: ["url"] }];
+		const conditional = [{ not: { required: ["path", "url"] } }];
+		const type = "{ path?: string; url?: string; }";
+		expect(schemaToType({ type: "object", properties, anyOf: either })).toBe(type);
+		expect(schemaToType({ type: "object", properties, oneOf: either })).toBe(type);
+		expect(schemaToType({ type: "object", properties, allOf: conditional })).toBe(type);
+		expect(
+			schemaToType({
+				type: "object",
+				properties: { id: { type: "string" } },
+				required: ["id"],
+				oneOf: [{ properties: { a: { type: "number" } } }, { properties: { b: { type: "number" } } }],
+			}),
+		).toBe("{ id: string; } & ({ a?: number; } | { b?: number; })");
+		expect(schemaToType({ type: "object", properties: {}, anyOf: either })).toBe("{ [key: string]: unknown; }");
+	});
+
 	it("puts property descriptions on comment lines", () => {
 		expect(
 			schemaToType({
