@@ -9,7 +9,8 @@
 #   - an update that cannot replace a file (another program has it open) leaves the build that was there whole, with nothing of the
 #     new one in it;
 #   - a copy of the build it replaces that fails part of the way is not kept as .previous;
-#   - PIBOLT_CHANNEL=beta is kept for the installation's updates (<install>\channel), and stable takes it away.
+#   - PIBOLT_CHANNEL=beta is kept for the installation's updates (<install>\channel), and stable takes it away;
+#   - uninstall uninstalls the remote control task of this installation, and leaves another Pi-Bolt's.
 # Each run installs into a folder of its own and leaves PATH as it is (PIBOLT_NO_PATH). Needs Python 3 and gh (or a
 # GitHub token for gh).
 #
@@ -144,6 +145,45 @@ try {
 	if (-not (Test-Path -LiteralPath $channel)) { Write-Pass 'PIBOLT_CHANNEL=stable takes it away' } else { Write-Fail 'PIBOLT_CHANNEL=stable takes it away' $out }
 	$out = Invoke-Installer good @{ PIBOLT_CHANNEL = 'nightly' } -Again
 	if ($out -match 'PIBOLT_CHANNEL must be stable or beta') { Write-Pass 'another channel is refused' } else { Write-Fail 'another channel is refused' $out }
+
+	# (Uninstall: the remote control task that runs this installation's executable is uninstalled with it, by that executable; one
+	# that runs another Pi-Bolt is left alone, this installation's folder on its PATH or not. The installer's function, with a program
+	# in place of pi-bolt.exe that notes what it was asked: this machine's own task is not touched.)
+	$svc = Join-Path $work 'svc'
+	$svcInstall = Join-Path $svc 'inst'
+	$svcExe = Join-Path $svcInstall "$name\pi-bolt.exe"
+	$svcCalls = Join-Path $svcInstall "$name\calls.txt"
+	$svcTask = Join-Path $svc 'agent\remote-control\service-task.cmd'
+	New-Item -ItemType Directory -Force -Path (Split-Path $svcExe), (Split-Path $svcTask) | Out-Null
+	$svcTest = Join-Path $svc 'test.ps1'
+	[IO.File]::WriteAllText($svcTest, @'
+param([string]$Installer, [string]$Folder, [string]$Exe)
+if (-not (Test-Path -LiteralPath $Exe)) {
+	Add-Type -OutputAssembly $Exe -OutputType ConsoleApplication -TypeDefinition @"
+public static class Program {
+	public static void Main(string[] args) {
+		System.IO.File.AppendAllText(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "calls.txt"), string.Join(" ", args));
+	}
+}
+"@
+}
+$env:PIBOLT_INSTALLER_NO_MAIN = '1'
+. $Installer
+Remove-PiBoltService $Folder
+'@)
+	foreach ($case in @{ Runs = $svcExe; Asked = 'service uninstall'; What = "this installation's remote control task is uninstalled" },
+		@{ Runs = 'C:\elsewhere\pi-bolt-win32-x64\pi-bolt.exe'; Asked = ''; What = "another Pi-Bolt's remote control task is left alone" }) {
+		Remove-Item -LiteralPath $svcCalls -Force -ErrorAction SilentlyContinue
+		$lines = '@echo off', "set `"PATH=$svcInstall\$name;C:\Windows`"", "`"$($case.Runs)`" `"service`" `"run`"", 'exit /b %ERRORLEVEL%', ''
+		[IO.File]::WriteAllText($svcTask, ($lines -join "`r`n"))
+		$agent = $env:PI_CODING_AGENT_DIR
+		$env:PI_CODING_AGENT_DIR = Join-Path $svc 'agent'
+		try { $out = (& powershell -NoProfile -ExecutionPolicy Bypass -File $svcTest (Join-Path $root 'install.ps1') $svcInstall $svcExe 2>&1 | Out-String) }
+		finally { $env:PI_CODING_AGENT_DIR = $agent }
+		$asked = if (Test-Path -LiteralPath $svcCalls) { [IO.File]::ReadAllText($svcCalls) } else { '' }
+		if ((Test-Path -LiteralPath $svcExe) -and $asked -eq $case.Asked) { Write-Pass "uninstall: $($case.What)" }
+		else { Write-Fail "uninstall: $($case.What)" "asked: $asked`n$out" }
+	}
 } finally {
 	if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
 	Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

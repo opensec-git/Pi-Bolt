@@ -846,6 +846,26 @@ function Install-PiBoltExtensions($state) {
 
 # --- Main -------------------------------------------------------------------------------------------------------------
 
+# Uninstalls the remote control task (`pi-bolt service install`) that runs an executable of the installation in $install, by that
+# executable, as install.sh does: Task Scheduler would otherwise go on starting what is removed here at each logon. A task that
+# runs another Pi-Bolt (the npm package's, Scoop's) stays. There is one task, and the script it runs says which executable that is.
+function Remove-PiBoltService([string]$install) {
+	$agent = if ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
+	$task = Join-Path $agent 'remote-control\service-task.cmd'
+	if (-not (Test-Path -LiteralPath $task)) { return }
+	# (The line that starts it: "C:\...\pi-bolt-win32-x64\pi-bolt.exe" "service" "run", a % written twice. The folder alone may be in
+	# the script's PATH too.)
+	$ours = '^"' + [regex]::Escape($install.TrimEnd('\').Replace('%', '%%')) + '\\pi-bolt-win32-[^\\"]+\\pi-bolt\.exe"'
+	if (-not (Get-Content -LiteralPath $task -Encoding UTF8 | Where-Object { $_ -match $ours })) { return }
+	$exe = Get-ChildItem -LiteralPath $install -Directory -Filter 'pi-bolt-win32-*' -ErrorAction SilentlyContinue |
+		Where-Object { $_.Name -notlike '*.*' } | ForEach-Object { Join-Path $_.FullName 'pi-bolt.exe' } |
+		Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+	if (-not $exe) { return }
+	Push-Location -LiteralPath $install
+	try { & $exe service uninstall *> $null } catch { } finally { Pop-Location }
+	Start-Sleep -Seconds 1 # (The service's process ends just after its task: until then its folder cannot be removed.)
+}
+
 function Install-PiBolt {
 	Initialize-PiBoltStyle
 	$launcher = $env:PIBOLT_LAUNCHER -eq '1'
@@ -921,6 +941,7 @@ function Install-PiBolt {
 	$action = Select-PiBoltAction $state
 	if ($action -eq 'none') { return }
 	if ($action -eq 'uninstall') {
+		Remove-PiBoltService $install
 		foreach ($dir in Get-ChildItem -LiteralPath $install -Directory -Filter 'pi-bolt-win32-*' -ErrorAction SilentlyContinue) {
 			Remove-PiBoltFromPath $dir.FullName
 			Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
