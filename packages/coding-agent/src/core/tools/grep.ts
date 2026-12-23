@@ -632,6 +632,8 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (effectiveGlob) args.push("--glob", effectiveGlob);
+						// (What the in-process search leaves to ripgrep has no results in .git either.)
+						if (native && isDirectory) args.push("--glob", "!.git");
 						// rg emits the surrounding lines as `context` events, so no matched file is ever read here (#9276).
 						if (contextValue > 0) args.push("--context", String(contextValue));
 						// rg roots --glob at its own cwd, so a directory search runs inside searchPath (#11807).

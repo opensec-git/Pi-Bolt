@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -109,6 +109,20 @@ describe("grep with a pattern in ripgrep's own syntax", () => {
 			expect(text(inProcess)).toBe(text(withRg));
 		}
 		expect(mocks.ensureTool).toHaveBeenCalledWith("rg");
+	});
+
+	test.skipIf(!rgPath)("finds nothing in .git, as the in-process search", async () => {
+		mocks.ensureTool.mockResolvedValue(rgPath);
+		const repository = join(dir, "repository");
+		mkdirSync(join(repository, ".git"), { recursive: true });
+		writeFileSync(join(repository, ".git", "notes.md"), "Only here\n");
+		writeFileSync(join(repository, "notes.md"), "Only here\n");
+		for (const pattern of ["\\p{Lu}nly", "[A-Z]nly"]) {
+			for (const glob of [undefined, "*.md"]) {
+				const result = await createGrepTool(repository, { native: true }).execute("t", { pattern, glob });
+				expect(text(result)).toBe("notes.md:1: Only here");
+			}
+		}
 	});
 
 	test("without ripgrep, says what it lacks instead of searching for another text", async () => {
