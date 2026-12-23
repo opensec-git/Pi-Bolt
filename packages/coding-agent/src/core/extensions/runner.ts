@@ -497,7 +497,7 @@ export class ExtensionRunner {
 			registerProvider?: (name: string, config: ProviderConfig, extensionPath?: string) => void;
 			registerNativeProvider?: (provider: Provider, extensionPath?: string) => void;
 			unregisterProvider?: (name: string) => void;
-			registerVirtualModel?: (definition: VirtualModelDefinition) => void;
+			registerVirtualModel?: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 			unregisterVirtualModel?: (provider: string, id: string) => void;
 		},
 	): void {
@@ -579,13 +579,13 @@ export class ExtensionRunner {
 			}
 		}
 		this.runtime.pendingNativeProviderRegistrations = [];
-		const registerVirtualModel = (definition: VirtualModelDefinition) => {
-			if (providerActions?.registerVirtualModel) providerActions.registerVirtualModel(definition);
+		const registerVirtualModel = (definition: VirtualModelDefinition, extensionPath?: string) => {
+			if (providerActions?.registerVirtualModel) providerActions.registerVirtualModel(definition, extensionPath);
 			else this.modelRegistry.registerVirtualModel(definition);
 		};
 		for (const { definition, extensionPath } of this.runtime.pendingVirtualModelRegistrations) {
 			try {
-				registerVirtualModel(definition);
+				registerVirtualModel(definition, extensionPath);
 			} catch (err) {
 				this.emitError({
 					extensionPath,

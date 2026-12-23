@@ -144,6 +144,29 @@ describe("AgentSession dynamic provider registration", () => {
 		session.dispose();
 	});
 
+	it("forgets the virtual models of an extension that is removed", async () => {
+		const file = join(agentDir, "extensions", "router.ts");
+		mkdirSync(join(agentDir, "extensions"));
+		writeFileSync(
+			file,
+			`export default (pi) => pi.registerVirtualModel({
+				provider: "router",
+				id: "auto",
+				name: "Auto",
+				route: ({ modelRegistry }) => ({ model: modelRegistry.find("anthropic", "claude-sonnet-4-6") }),
+			});`,
+		);
+		const session = await createSession([]);
+		const listed = () => session.modelRuntime.getModel("router", "auto") !== undefined;
+		expect(listed()).toBe(true);
+		await session.reload();
+		expect(listed()).toBe(true);
+		rmSync(file);
+		await session.reload();
+		expect(listed()).toBe(false);
+		session.dispose();
+	});
+
 	it("registers native pi-ai providers during extension loading", async () => {
 		const session = await createSession([
 			(pi) => {

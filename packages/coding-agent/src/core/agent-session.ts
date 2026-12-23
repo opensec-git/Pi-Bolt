@@ -4574,8 +4574,8 @@ export class AgentSession {
 					this._modelRuntime.unregisterProvider(name);
 					this._refreshCurrentModelFromRegistry();
 				},
-				registerVirtualModel: (definition) => {
-					this._modelRuntime.registerVirtualModel(definition, runner);
+				registerVirtualModel: (definition, extensionPath) => {
+					this._modelRuntime.registerVirtualModel(definition, runner, extensionPath);
 					this._refreshCurrentModelFromRegistry();
 				},
 				unregisterVirtualModel: (provider, id) => {

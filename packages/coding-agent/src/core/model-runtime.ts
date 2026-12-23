@@ -102,6 +102,8 @@ interface RegisteredVirtualModel {
 	route: VirtualModelDefinition["route"];
 	/** Who registered it: sessions that share this runtime each register the virtual models of their extensions. */
 	owner: object | undefined;
+	/** The extension that registered it. */
+	extensionPath?: string;
 	/** The owner has ended. The registration stays until another one takes over. */
 	released?: boolean;
 	/** The other owners' registrations of the model, which this one replaces while it is there. */
@@ -1243,11 +1245,29 @@ export class ModelRuntime implements Models {
 		this.refreshAfterChange();
 	}
 
-	/** Unregister the providers of extensions that are gone, by their paths. Returns whether there were any. */
+	/** Unregister the providers and virtual models of extensions that are gone, by their paths. Returns whether there were any. */
 	releaseProviders(extensionPaths: ReadonlySet<string>): boolean {
 		const released = [...this.providerExtensions].filter(([, path]) => extensionPaths.has(path));
 		for (const [providerId] of released) this.unregisterProvider(providerId);
-		return released.length > 0;
+		const changed = new Set<string>();
+		for (const [providerId, models] of this.virtualModels) {
+			for (const [id, current] of models) {
+				const all = [...current.replaced, current];
+				const rest = all.filter(({ extensionPath }) => !extensionPath || !extensionPaths.has(extensionPath));
+				if (rest.length === all.length) continue;
+				const next = rest.pop();
+				if (next) models.set(id, { ...next, replaced: rest });
+				else models.delete(id);
+				changed.add(providerId);
+			}
+			if (models.size === 0) this.virtualModels.delete(providerId);
+			if (changed.has(providerId)) this.recomposeProvider(providerId);
+		}
+		if (changed.size > 0) {
+			this.updateModelSnapshot();
+			this.refreshAfterChange();
+		}
+		return changed.size > 0 || released.length > 0;
 	}
 
 	unregisterProvider(providerId: string): void {
@@ -1265,7 +1285,7 @@ export class ModelRuntime implements Models {
 	 * Throws when the id belongs to a physical model of that provider. With an `owner`, the registrations
 	 * of other owners come back once this owner unregisters the model or is released.
 	 */
-	registerVirtualModel(definition: VirtualModelDefinition, owner?: object): void {
+	registerVirtualModel(definition: VirtualModelDefinition, owner?: object, extensionPath?: string): void {
 		const { provider: providerId, id } = definition;
 		if (!providerId.trim() || !id.trim()) throw new Error("Virtual model provider and id must not be empty.");
 		const existing = this.models.getModel(providerId, id);
@@ -1278,6 +1298,7 @@ export class ModelRuntime implements Models {
 			model: createVirtualModel(definition),
 			route: (request) => definition.route(request),
 			owner,
+			extensionPath,
 			replaced: current ? registrationsWithout(current, owner) : [],
 		});
 		this.virtualModels.set(providerId, models);
