@@ -1170,6 +1170,8 @@ interface CachedWebSocketConnection {
 	target: string;
 	busy: boolean;
 	createdAt: number;
+	/** When its last request ended. */
+	idleSince?: number;
 	cancelIdle?: () => void;
 	continuation?: CachedWebSocketContinuationState;
 }
@@ -1377,7 +1379,10 @@ function isWebSocketReusable(socket: WebSocketLike): boolean {
 }
 
 function isWebSocketSessionExpired(entry: CachedWebSocketConnection): boolean {
-	return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS;
+	const now = Date.now();
+	if (now - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS) return true;
+	// The idle timer stands still while the computer sleeps; the other end may be gone without a close.
+	return entry.idleSince !== undefined && now - entry.idleSince >= SESSION_WEBSOCKET_CACHE_TTL_MS;
 }
 
 function closeWebSocketSilently(socket: WebSocketLike, code = 1000, reason = "done"): void {
@@ -1413,6 +1418,7 @@ function leaseCachedWebSocket(sessionId: string, accountId: string, entry: Cache
 				return;
 			}
 			entry.busy = false;
+			entry.idleSince = Date.now();
 			const onClose = () => forgetWebSocket(sessionId, accountId, entry);
 			const timer = setTimeout(() => {
 				onClose();

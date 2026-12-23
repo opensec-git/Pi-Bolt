@@ -1917,6 +1917,19 @@ describe("openai-codex streaming", () => {
 			expect(frames[1]?.previous).toBe("resp_1");
 		});
 
+		it("are not used again after a sleep longer than they may be idle", async () => {
+			vi.setSystemTime(1_000_000);
+			await send();
+			vi.setSystemTime(1_000_000 + 4 * 60 * 1000);
+			await send();
+			expect(sockets).toHaveLength(1);
+			// The clock moved on, but no timer ran.
+			vi.setSystemTime(1_000_000 + 10 * 60 * 1000);
+			await send();
+			expect(sockets.map((socket) => socket.readyState)).toEqual([3, 1]);
+			expect(frames[2]?.previous).toBeUndefined();
+		});
+
 		it("are not kept when their session ends while they open", async () => {
 			onConnecting = () => cleanupSessionResources("bound");
 			expect((await send()).stopReason).toBe("stop");
