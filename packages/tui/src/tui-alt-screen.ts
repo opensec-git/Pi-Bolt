@@ -585,9 +585,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.trimHistoryAtEnd) this.requestRender();
 	}
 
-	/** Where overwriteDrawnText() last found its text: that row, for as long as `screen` is the frame shown. */
-	private drawnText: { screen: string[]; text: string; row: number } | undefined;
-
 	protected override overwriteDrawnText(text: string, from: string, to: string): boolean {
 		const screen = this.previousScreen;
 		if (
@@ -602,20 +599,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return false;
 		}
 		let row = -1;
-		const known = this.drawnText;
-		if (known !== undefined && known.screen === screen && known.text === text) {
-			row = known.row;
-		} else {
-			for (let i = 0; i < screen.length; i++) {
-				if (!screen[i]!.includes(text)) continue;
-				if (row !== -1) return false;
-				row = i;
-			}
-			if (row === -1) return false;
+		for (let i = 0; i < screen.length; i++) {
+			if (!screen[i]!.includes(text)) continue;
+			// (Which of two spinners with the same text it is can't be told.)
+			if (row !== -1) return false;
+			row = i;
 		}
+		if (row === -1) return false;
 		const line = screen[row]!;
 		const start = line.indexOf(text);
-		if (start === -1 || line.indexOf(text, start + 1) !== -1) return false;
+		if (line.indexOf(text, start + 1) !== -1) return false;
 		const before = line.slice(0, start);
 		// What the text before it leaves on: colors, which are set again here. A hyperlink is left to a frame.
 		if (before.includes("\x1b]")) return false;
@@ -625,7 +618,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen[row] = before + to + line.slice(start + from.length);
 		// The row no longer is what its input gives: the next frame finishes it again.
 		this.finishInputs[row] = OVERWRITTEN_ROW;
-		this.drawnText = { screen, text: to + text.slice(from.length), row };
 		return true;
 	}
 

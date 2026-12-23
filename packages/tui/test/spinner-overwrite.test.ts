@@ -23,6 +23,7 @@ class RecordingTerminal extends VirtualTerminal {
 
 class Screen implements Component {
 	loader: Loader | undefined;
+	second: Loader | undefined;
 	above = "first";
 	below = "last";
 	copies = 1;
@@ -31,7 +32,8 @@ class Screen implements Component {
 		this.frames++;
 		const status = (this.loader?.render(width)[1] ?? "").trimEnd();
 		const border = `\x1b[48;5;236m\x1b[38;5;240m── \x1b[39m${status}\x1b[38;5;240m ─────\x1b[39m\x1b[49m`;
-		return [this.above, ...new Array<string>(this.copies).fill(border), this.below];
+		const second = this.second ? [this.second.render(width)[1] ?? ""] : [];
+		return [this.above, ...new Array<string>(this.copies).fill(border), ...second, this.below];
 	}
 	invalidate(): void {}
 }
@@ -137,6 +139,31 @@ describe("a spinner's step on a still screen", () => {
 		tick();
 		await compareWithFullRedraw();
 		assert.ok(tui.getScreenLines().some((line) => line.includes("Waiting") && line.includes(FRAMES[0]!)));
+	});
+
+	it("writes over the right one of two spinners with the same message", async () => {
+		const first = screen.loader!;
+		const stepFirst = step;
+		screen.second = makeLoader();
+		const stepSecond = step;
+		tui.renderNow();
+		// Out of step with each other, then showing the same.
+		now += 80;
+		stepSecond();
+		now += 80;
+		stepSecond();
+		now += 80;
+		stepFirst();
+		await new Promise((resolve) => setTimeout(resolve, 1));
+		now += 80;
+		stepFirst();
+		await new Promise((resolve) => setTimeout(resolve, 1));
+		now += 80;
+		stepSecond();
+		await new Promise((resolve) => setTimeout(resolve, 1));
+		screen.second.stop();
+		first.stop();
+		await compareWithFullRedraw();
 	});
 
 	it("leaves the step to a frame when the text is on the screen twice, is due anyway, or a frame was just drawn", () => {
