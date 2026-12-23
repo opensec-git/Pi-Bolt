@@ -4949,6 +4949,47 @@ describe("Editor component", () => {
 			assert.deepStrictEqual(editor.getCursor(), { line: 4, col: 10 });
 		});
 
+		it("keeps the column when moving down past the rows of a wrapped paste marker", () => {
+			const bigPaste = `\x1b[200~${"line\n".repeat(12)}\x1b[201~`;
+			const type = (editor: Editor, text: string) => {
+				for (const char of text) editor.handleInput(char);
+			};
+			const editor = new Editor(createTestTUI(10, 24), defaultEditorTheme);
+			type(editor, "ab");
+			editor.handleInput(bigPaste);
+			type(editor, "uvwxyzuvwxyz");
+			editor.render(10);
+			editor.handleInput("\x01");
+			editor.handleInput("\x1b[C");
+			editor.handleInput("\x1b[C");
+			// On the marker's first row, in its first column: the next row after the marker's, in the same column.
+			editor.handleInput("\x1b[B");
+			const { col } = editor.getCursor();
+			editor.handleInput("\x1b[A");
+			editor.handleInput("\x1b[B");
+			assert.strictEqual(editor.getCursor().col, col);
+			assert.strictEqual(col, 25);
+		});
+
+		it("keeps the cursor in the text when Page Down skips the rows of a wrapped paste marker", () => {
+			const bigPaste = `\x1b[200~${"line\n".repeat(12)}\x1b[201~`;
+			const editor = new Editor(createTestTUI(4, 24), defaultEditorTheme);
+			for (const char of "hello world foo bar baz qux quux") editor.handleInput(char);
+			editor.handleInput("\n");
+			editor.handleInput(bigPaste);
+			for (const char of "zyxwvuts") editor.handleInput(char);
+			editor.render(4);
+			// The end of the first line.
+			editor.handleInput("\x01");
+			editor.handleInput("\x1b[D");
+			editor.handleInput("\x1b[6~");
+			const { line, col } = editor.getCursor();
+			assert.strictEqual(line, 1);
+			assert.ok(col >= 0, `column ${col}`);
+			editor.handleInput("!");
+			assert.strictEqual(editor.getText().split("\n")[1]![col], "!");
+		});
+
 		it("does not get stuck moving down from a multi-visual-line paste marker", () => {
 			const tui = createTestTUI(20, 24);
 			const editor = new Editor(tui, defaultEditorTheme);

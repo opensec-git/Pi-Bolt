@@ -2109,6 +2109,7 @@ export class Editor implements Component, Focusable {
 		visualLines: Array<{ logicalLine: number; startCol: number; length: number }>,
 		currentVisualLine: number,
 		targetVisualLine: number,
+		sourceVisualCol?: number,
 	): void {
 		const currentVL = visualLines[currentVisualLine];
 		const targetVL = visualLines[targetVisualLine];
@@ -2118,7 +2119,9 @@ export class Editor implements Component, Focusable {
 		// position against the VL it belongs to. This gives the correct visual
 		// column even after a resize reshuffles VLs.
 		let currentVisualCol: number;
-		if (this.snappedFromCursorCol !== null) {
+		if (sourceVisualCol !== undefined) {
+			currentVisualCol = sourceVisualCol;
+		} else if (this.snappedFromCursorCol !== null) {
 			const vlIndex = this.findVisualLineAt(visualLines, currentVL.logicalLine, this.snappedFromCursorCol);
 			currentVisualCol = this.snappedFromCursorCol - visualLines[vlIndex].startCol;
 		} else {
@@ -2136,6 +2139,7 @@ export class Editor implements Component, Focusable {
 			visualLines[targetVisualLine + 1]?.logicalLine !== targetVL.logicalLine;
 		const targetMaxVisualCol = isLastTargetSegment ? targetVL.length : Math.max(0, targetVL.length - 1);
 
+		const { preferredVisualCol } = this;
 		const moveToVisualCol = this.computeVerticalMoveColumn(currentVisualCol, sourceMaxVisualCol, targetMaxVisualCol);
 
 		// Set cursor position
@@ -2167,7 +2171,9 @@ export class Editor implements Component, Focusable {
 					next++;
 				}
 				if (next < visualLines.length) {
-					this.moveToVisualLine(visualLines, currentVisualLine, next);
+					// (From where the cursor was, not from the row it was just set to.)
+					this.preferredVisualCol = preferredVisualCol;
+					this.moveToVisualLine(visualLines, currentVisualLine, next, currentVisualCol);
 					return;
 				}
 			}
