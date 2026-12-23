@@ -4784,6 +4784,15 @@ describe("Editor component", () => {
 			}
 		});
 
+		it("keeps the text of a marker inside a paste", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const first = `${"log\n".repeat(11)}see [paste #2] there`;
+			const second = "other\n".repeat(11);
+			editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+			editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+			assert.strictEqual(editor.getExpandedText(), first + second);
+		});
+
 		it("moves up from the cursor that undo restored", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			editor.setText(`\u{1f642}\n${"ABCDEFGHIJ".repeat(8)}`);
