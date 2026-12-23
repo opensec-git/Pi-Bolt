@@ -1328,8 +1328,8 @@ export class ExtensionRunner {
 	}
 
 	/**
-	 * Reusable ExtensionContext for internal event dispatch. Every property resolves live via `runner`,
-	 * avoiding 19 closure allocations per emitted event.
+	 * What every context is made from (createContext). Every property resolves live via `runner`, so one set of closures does
+	 * for all. Not handed to extensions: one may set properties of the context it gets.
 	 */
 	private getSharedContext(): ExtensionContext {
 		if (this.sharedContext !== undefined) return this.sharedContext;
@@ -1504,7 +1504,7 @@ export class ExtensionRunner {
 		if (snapshot.length === 0) {
 			return { entries, continue: false, context, valid: true };
 		}
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let valid = true;
 		let contextCurrent = true;
 
@@ -1673,7 +1673,7 @@ export class ExtensionRunner {
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
 		const snapshot = this.handlersOf(event.type);
 		if (snapshot.length === 0) return event.action;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let action = event.action;
 
 		for (const { ext, handlers } of snapshot) {
@@ -1698,7 +1698,7 @@ export class ExtensionRunner {
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
 		const snapshot = this.handlersOf("message_end");
 		if (snapshot.length === 0) return undefined;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentMessage = event.message;
 		let modified = false;
 
@@ -1739,7 +1739,7 @@ export class ExtensionRunner {
 	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
 		const snapshot = this.handlersOf("tool_result");
 		if (snapshot.length === 0) return undefined;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -2019,7 +2019,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
 		const snapshot = this.handlersOf("before_provider_request");
 		if (snapshot.length === 0) return payload;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentPayload = payload;
 
 		for (const { ext, handlers } of snapshot) {
@@ -2052,7 +2052,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
 		const snapshot = this.handlersOf("before_provider_headers");
 		if (snapshot.length === 0) return headers;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
@@ -2147,7 +2147,7 @@ export class ExtensionRunner {
 		if (snapshot.length === 0) {
 			return { skillPaths: [], promptPaths: [], themePaths: [] };
 		}
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const skillPaths: Array<{ path: string; extensionPath: string }> = [];
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
@@ -2193,7 +2193,7 @@ export class ExtensionRunner {
 	): Promise<InputEventResult> {
 		const snapshot = this.handlersOf("input");
 		if (snapshot.length === 0) return { action: "continue" };
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentText = text;
 		let currentImages = images;
 

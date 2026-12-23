@@ -43,6 +43,36 @@ describe("ExtensionRunner.emit without handlers", () => {
 	});
 });
 
+describe("the context an extension changes", () => {
+	it("is that event's own", async () => {
+		const seen: string[] = [];
+		const runner = await createRunner([
+			(pi) => {
+				pi.on("input", (_event, ctx) => {
+					ctx.getSystemPrompt = () => "changed";
+				});
+				pi.on("before_provider_request", (_event, ctx) => {
+					ctx.getSystemPrompt = () => "changed";
+				});
+			},
+			(pi) => {
+				pi.on("before_provider_headers", (_event, ctx) => {
+					seen.push(ctx.getSystemPrompt());
+				});
+				pi.on("agent_start", (_event, ctx) => {
+					seen.push(ctx.getSystemPrompt());
+				});
+			},
+		]);
+		await runner.emitInput("hello", undefined, "interactive");
+		await runner.emitBeforeProviderRequest({});
+		await runner.emitBeforeProviderHeaders({});
+		await runner.emit({ type: "agent_start" });
+		expect(seen).toHaveLength(2);
+		expect(seen).not.toContain("changed");
+	});
+});
+
 describe("ExtensionRunner.emit with handlers", () => {
 	it("passes one context to every handler in order and returns the cancelling result", async () => {
 		const calls: Array<{ name: string; ctx: ExtensionContext }> = [];
