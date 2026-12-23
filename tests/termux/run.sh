@@ -6,8 +6,7 @@
 #     Android's libc), so that a glibc program started with it stops, as in Termux;
 #   - Android's system call filter (android-filter.c): the calls Android 10 refuses to apps, which kill the process (SIGSYS);
 #     glibc's rseq is off, as in Termux's glibc;
-#   - Android's 39-bit address space (512 GB): what Pi-Bolt maps at fixed addresses must be below it. (Only where it is: qemu-user's
-#     reserved_va, which would make the limit real, stops on stock Bun as well, at mimalloc's address hints above it.)
+#   - Android's 39-bit address space (512 GB): every address above it is taken before Pi-Bolt runs (android-addresses.c).
 # The build is served from a local folder as a release from before releases were signed, which install.sh takes with
 # PIBOLT_UNVERIFIED set to the SHA-256 of its SHA256SUMS. Not covered: Termux's patched glibc itself, Android's SELinux policy and kernel.
 #
@@ -60,6 +59,7 @@ printf '#include <stdio.h>\n#include <stdlib.h>\nint main(void) { const char* v 
 cc -static -O2 -o "$PREFIX/bin/show-preload" "$WORK/show.c" || { echo "cc -static failed (libc6-dev)"; exit 2; }
 export SHOW_PRELOAD="$PREFIX/bin/show-preload"
 cc -static -O2 -o "$WORK/android-filter" "$ROOT/tests/termux/android-filter.c" || { echo "cc failed"; exit 2; }
+cc -shared -fPIC -O2 -o "$WORK/android-addresses.so" "$ROOT/tests/termux/android-addresses.c" || { echo "cc failed"; exit 2; }
 
 if out=$(LD_PRELOAD="$PRELOAD" /bin/true 2>&1); then fail "the LD_PRELOAD stops a glibc program, as Termux's does" "$out"; else pass "the LD_PRELOAD stops a glibc program, as Termux's does"; fi
 
@@ -128,13 +128,16 @@ for filter in "" "$WORK/android-filter"; do
 	if grep -qxF "$want" <<<"$out"; then pass "$what"; else fail "$what" "$out"; fi
 done
 
-# Android's 512 GB of addresses: the prebuilt heap and code (mapped from the executable) and the Structures are below them.
-out=$(LD_PRELOAD="$PRELOAD" pi-bolt -ne -e "$WORK/extensions/address-space.js" --offline --no-session -p hi 2>&1 </dev/null)
+# Android's 512 GB of addresses: with none above them (android-addresses.c), it starts, and its prebuilt heap and code (mapped from
+# the executable) are below. (The executable itself: the launcher takes LD_PRELOAD away.)
+what="it runs within Android's 512 GB of addresses"
+out=$(LD_PRELOAD="$WORK/android-addresses.so" "$INSTALL/$NAME/pi" -ne -e "$WORK/extensions/address-space.js" --offline --no-session -p hi 2>&1 </dev/null)
+code=$?
 line=$(grep '^address-space: ' <<<"$out")
-highest=$(sed -n 's/.* highest=\(0x[0-9a-f]*\) .*/\1/p' <<<"$line")
-if [ -n "$highest" ] && [ "$((highest))" -le $((0x8000000000)) ] && ! grep -q 'from-file=0 ' <<<"$line" && grep -q 'structures=true' <<<"$line"; then
-	pass "what it maps at fixed addresses is within Android's 512 GB ($line)"
+highest=$(sed -n 's/.* highest=\(0x[0-9a-f]*\)$/\1/p' <<<"$line")
+if [ "$code" = 0 ] && [ -n "$highest" ] && [ "$((highest))" -le $((0x8000000000)) ] && ! grep -q 'from-file=0 ' <<<"$line"; then
+	pass "$what ($line)"
 else
-	fail "what it maps at fixed addresses is within Android's 512 GB" "$out"
+	fail "$what (exit $code)" "$out"
 fi
 exit $status
