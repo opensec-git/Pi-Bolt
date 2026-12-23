@@ -195,6 +195,25 @@ describe("installFiles", () => {
 			}
 		},
 	);
+	// #360: a file that could not be put in place left those before it from the new build, with the old executable. (A folder
+	// where the old file goes aside to stands in for Windows' lock: the rename fails.)
+	test("a file that cannot be put in place leaves the build that was there as it was (#360)", () => {
+		const from = join(dir, "new"),
+			to = join(dir, "pi-bolt-win32-x64");
+		const files = ["a.txt", "b.txt", "pi-bolt.exe"];
+		for (const [folder, version] of [
+			[from, "new"],
+			[to, "old"],
+		]) {
+			mkdirSync(folder);
+			for (const file of files) writeFileSync(join(folder, file), `${version} ${file}`);
+		}
+		writeFileSync(join(from, "added.txt"), "new added.txt");
+		mkdirSync(join(to, "pi-bolt.exe.8.pibolt-old", "held"), { recursive: true });
+		expect(() => installFiles(from, to, 8)).toThrow(/could not put .*pi-bolt\.exe in place .*is unchanged/);
+		expect(readdirSync(to).sort()).toEqual([...files, "pi-bolt.exe.8.pibolt-old"].sort());
+		for (const file of files) expect(readFileSync(join(to, file), "utf8")).toBe(`old ${file}`);
+	});
 	test("says which file it could not put in place", () => {
 		const from = join(dir, "new"),
 			to = join(dir, "pi-bolt-win32-x64");

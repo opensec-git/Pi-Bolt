@@ -158,11 +158,12 @@ function moveFile(from: string, to: string): void {
 
 /**
  * Moves the new build in `from` into place over the one in `to`, as install.ps1's Install-PiBoltFiles: a running Pi-Bolt keeps
- * its executable and DLLs open, and Windows lets those be renamed but not replaced or deleted. Each new file is first moved
- * next to its target, then the old one renamed aside, then the new one renamed into place (if that fails, the old one is put
- * back); pi-bolt.exe last, so that until it is in place the one that runs is the old one. What was renamed aside is deleted
- * now if it can be, or by the next install: what an earlier install left aside and an older Pi-Bolt still has open is left for
- * a later one, and does not stop this install (#316). Only a file that cannot be put in place stops it.
+ * its executable and DLLs open, and Windows lets those be renamed but not replaced or deleted. All new files are first moved
+ * next to their targets; then each old one is renamed aside and the new one into place, pi-bolt.exe last, so that until it is
+ * in place the one that runs is the old one. If a file cannot be put in place, those before it are put back: the folder does not
+ * keep files of two builds (#360). What was renamed aside is deleted once all are in place if it can be, or by the next install:
+ * what an earlier install left aside and an older Pi-Bolt still has open is left for a later one, and does not stop this install
+ * (#316). Only a file that cannot be put in place stops it.
  */
 export function installFiles(from: string, to: string, stamp: number = Date.now()): void {
 	if (existsSync(to)) {
@@ -172,30 +173,43 @@ export function installFiles(from: string, to: string, stamp: number = Date.now(
 	const files = filesIn(from).sort(
 		(a, b) => Number(/(^|[\\/])pi-bolt\.exe$/i.test(a)) - Number(/(^|[\\/])pi-bolt\.exe$/i.test(b)),
 	);
-	for (const file of files) {
-		const target = join(to, file);
-		const staged = `${target}.${stamp}.pibolt-new`;
-		const aside = `${target}.${stamp}.pibolt-old`;
-		try {
-			mkdirSync(dirname(target), { recursive: true });
-			moveFile(join(from, file), staged);
-			if (existsSync(target)) renameSync(target, aside);
-			try {
-				renameSync(staged, target);
-			} catch (error) {
-				if (existsSync(aside) && !existsSync(target)) renameSync(aside, target);
-				throw error;
-			}
-			// (Still running, this executable or an older Pi-Bolt: the next install deletes it.)
-			removeIfPossible(aside);
-		} catch (error) {
-			// (A .pibolt-new left behind is deleted by the next install: the error says which file could not be put in place.)
-			removeIfPossible(staged);
-			throw new Error(
-				`could not put ${target} in place (${(error as Error).message}). Close Pi-Bolt and anything that has its files open, then run \`pi-bolt update\` again.`,
-			);
+	const stagedOf = (file: string) => join(to, `${file}.${stamp}.pibolt-new`);
+	const asideOf = (file: string) => join(to, `${file}.${stamp}.pibolt-old`);
+	/** The files whose replacement was begun, in order. */
+	const begun: string[] = [];
+	let current = "";
+	try {
+		for (const file of files) {
+			current = file;
+			mkdirSync(dirname(join(to, file)), { recursive: true });
+			moveFile(join(from, file), stagedOf(file));
 		}
+		for (const file of files) {
+			current = file;
+			const target = join(to, file);
+			begun.push(file);
+			if (existsSync(target)) renameSync(target, asideOf(file));
+			renameSync(stagedOf(file), target);
+		}
+	} catch (error) {
+		let restored = true;
+		for (const file of begun.reverse()) {
+			const target = join(to, file);
+			try {
+				if (!existsSync(stagedOf(file))) renameSync(target, stagedOf(file));
+				if (!existsSync(target) && existsSync(asideOf(file))) renameSync(asideOf(file), target);
+			} catch {
+				restored = false;
+			}
+		}
+		// (A .pibolt-new left behind is deleted by the next install: the error says which file could not be put in place.)
+		for (const file of files) removeIfPossible(stagedOf(file));
+		throw new Error(
+			`could not put ${join(to, current)} in place (${(error as Error).message}). ${restored ? "The build that was there is unchanged. " : ""}Close Pi-Bolt and anything that has its files open, then run \`pi-bolt update\` again.`,
+		);
 	}
+	// (Still running, this executable or an older Pi-Bolt: the next install deletes it.)
+	for (const file of files) removeIfPossible(asideOf(file));
 	// No build ships the mobile UI skill: the copy an earlier build left in this folder goes (when a file of it is open, at a
 	// later install: the new build is in place by now).
 	if (!existsSync(join(from, "skills", "pibolt-mobile-ui")))
