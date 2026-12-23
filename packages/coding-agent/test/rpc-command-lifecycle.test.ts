@@ -260,3 +260,32 @@ describe("a shell command whose session is replaced before it runs", () => {
 		}
 	});
 });
+
+describe("settings commands", () => {
+	it("refuse a value of the wrong kind, and change nothing", async () => {
+		const setters = {
+			setSteeringMode: vi.fn(),
+			setFollowUpMode: vi.fn(),
+			setAutoCompactionEnabled: vi.fn(),
+			setAutoRetryEnabled: vi.fn(),
+		};
+		await start(fakeSession("/a", setters));
+		send({ id: "1", type: "set_steering_mode", mode: "one-by-one" });
+		send({ id: "2", type: "set_follow_up_mode" });
+		send({ id: "3", type: "set_auto_compaction", enabled: "false" });
+		send({ id: "4", type: "set_auto_retry", enabled: "false" });
+		await vi.waitFor(() => expect(response("4")).toBeDefined());
+		for (const id of ["1", "2"]) {
+			expect(response(id)).toMatchObject({ success: false, error: 'mode must be "all" or "one-at-a-time"' });
+		}
+		for (const id of ["3", "4"]) {
+			expect(response(id)).toMatchObject({ success: false, error: "enabled must be true or false" });
+		}
+		for (const setter of Object.values(setters)) expect(setter).not.toHaveBeenCalled();
+		send({ id: "5", type: "set_steering_mode", mode: "all" });
+		send({ id: "6", type: "set_auto_retry", enabled: false });
+		await vi.waitFor(() => expect(response("6")).toMatchObject({ success: true }));
+		expect(setters.setSteeringMode).toHaveBeenCalledWith("all");
+		expect(setters.setAutoRetryEnabled).toHaveBeenCalledWith(false);
+	});
+});

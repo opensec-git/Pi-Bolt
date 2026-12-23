@@ -69,6 +69,24 @@ const FINISHED_BEFORE_EXIT: ReadonlySet<string> = new Set<RpcCommand["type"]>([
 	"export_html",
 ]);
 
+/** What is wrong with the value a settings command sends, or undefined. Checked because these values are saved. */
+function invalidSetting(command: RpcCommand): string | undefined {
+	switch (command.type) {
+		case "set_steering_mode":
+		case "set_follow_up_mode": {
+			const mode: unknown = command.mode;
+			return mode === "all" || mode === "one-at-a-time" ? undefined : 'mode must be "all" or "one-at-a-time"';
+		}
+		case "set_auto_compaction":
+		case "set_auto_retry": {
+			const enabled: unknown = command.enabled;
+			return typeof enabled === "boolean" ? undefined : "enabled must be true or false";
+		}
+		default:
+			return undefined;
+	}
+}
+
 /** How long those commands may keep Pi running after stdin ended, such as with an extension handler that never returns. */
 const FINISH_TIMEOUT_MS = 5_000;
 
@@ -540,6 +558,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	// Handle a single command
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
+		const invalid = invalidSetting(command);
+		if (invalid) return error(id, command.type, invalid);
 
 		switch (command.type) {
 			// =================================================================
