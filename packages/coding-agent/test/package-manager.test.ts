@@ -911,6 +911,20 @@ Content`,
 			);
 		});
 
+		// earendil-works/pi#10202
+		it("should uninstall with the settings pnpm installs with", async () => {
+			settingsManager = SettingsManager.inMemory({ npmCommand: ["pnpm"] });
+			packageManager = new DefaultPackageManager({ cwd: tempDir, agentDir, settingsManager });
+			const runCommandSpy = vi.spyOn(packageManager as any, "runCommand").mockResolvedValue(undefined);
+
+			await packageManager.install("npm:@scope/pkg");
+			await packageManager.remove("npm:@scope/pkg");
+
+			const [install, uninstall] = runCommandSpy.mock.calls.map((call) => call[1] as string[]);
+			expect(uninstall).toEqual(["uninstall", ...install.slice(1)]);
+			expect(uninstall).toContain("--config.auto-install-peers=false");
+		});
+
 		// Regression test for #11358: npm writes nested package-lock.json entries for a symlinked --prefix
 		it("should pass the real path as --prefix when the agent dir is a symlink", async () => {
 			const realAgentDir = join(tempDir, "dotfiles", "agent");

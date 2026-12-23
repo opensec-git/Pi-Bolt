@@ -2489,7 +2489,14 @@ export class DefaultPackageManager implements PackageManager {
 			return;
 		}
 		const args = ["uninstall", source.name, "--prefix", installRoot];
-		if (packageManagerName !== "pnpm") {
+		if (packageManagerName === "pnpm") {
+			// As on install: pnpm otherwise resolves the lockfile again with its own defaults, peers included.
+			args.push(
+				"--config.auto-install-peers=false",
+				"--config.strict-peer-dependencies=false",
+				"--config.strict-dep-builds=false",
+			);
+		} else {
 			args.push("--legacy-peer-deps", "--no-audit", "--no-fund");
 		}
 		await this.runNpmCommandInRoot(installRoot, args, "remove", `npm:${source.name}`);
