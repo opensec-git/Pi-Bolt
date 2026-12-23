@@ -634,6 +634,7 @@ export class AgentSession {
 
 	// Branch summarization state
 	private _branchSummaryAbortController: AbortController | undefined = undefined;
+	private _isReloading = false;
 
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
@@ -4765,7 +4766,26 @@ export class AgentSession {
 		if (this.isCompacting) {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
+		if (this._isReloading) {
+			throw new Error("Wait for the current reload to finish before reloading.");
+		}
+		this._isReloading = true;
+		try {
+			if (!(await this._reloadExtensions())) return;
+		} finally {
+			this._isReloading = false;
+		}
 
+		if (this._extensionsBound) {
+			await options?.beforeSessionStart?.();
+			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+			this._extensionRunner.reportUnhandledMcpServers();
+			await this.extendResourcesFromExtensions("reload");
+		}
+	}
+
+	/** The part of reload() that replaces the extensions. False when the session was closed while they were loaded. */
+	private async _reloadExtensions(): Promise<boolean> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
@@ -4786,6 +4806,11 @@ export class AgentSession {
 		this.syncQueueModesFromSettings();
 		resetApiProviders();
 		await this._resourceLoader.reload();
+		if (this._disposed) {
+			// Closed in the meantime: nothing uses the new extensions, nor ends them.
+			this._resourceLoader.getExtensions().runtime.invalidate();
+			return false;
+		}
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
@@ -4797,13 +4822,7 @@ export class AgentSession {
 			flagValues: previousFlagValues,
 			includeAllExtensionTools: true,
 		});
-
-		if (this._extensionsBound) {
-			await options?.beforeSessionStart?.();
-			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
-			this._extensionRunner.reportUnhandledMcpServers();
-			await this.extendResourcesFromExtensions("reload");
-		}
+		return true;
 	}
 
 	// =========================================================================
