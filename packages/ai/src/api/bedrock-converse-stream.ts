@@ -637,6 +637,11 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 		);
 
 		const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
+		// A budget is at least 1024 tokens and smaller than maxTokens. Without room for that and an answer, near the end of
+		// the context window, this reply does without thinking.
+		if (maxTokens < 2048) {
+			return stream(model, context, { ...base, maxTokens, reasoning: undefined } satisfies BedrockOptions);
+		}
 
 		return stream(model, context, {
 			...base,

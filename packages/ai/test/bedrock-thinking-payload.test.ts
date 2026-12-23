@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { type BedrockOptions, stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
+import {
+	type BedrockOptions,
+	stream as streamBedrock,
+	streamSimple as streamSimpleBedrock,
+} from "../src/api/bedrock-converse-stream.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
 import type { Context, Model } from "../src/types.ts";
 import { hasBedrockCredentials } from "./bedrock-utils.ts";
 
 interface BedrockThinkingPayload {
+	inferenceConfig?: { maxTokens?: number };
 	additionalModelRequestFields?: {
 		thinking?: {
 			type: string;
@@ -68,6 +73,31 @@ async function capturePayload(
 }
 
 describe("Bedrock thinking payload", () => {
+	it("sends a budget the API takes, or none where the context window has no room for one", async () => {
+		const base = getModel("amazon-bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0");
+		const payloadFor = async (room: number) => {
+			let captured: BedrockThinkingPayload | undefined;
+			// "Hello" is estimated at 2 tokens, and 4096 stay free.
+			const model = { ...base, contextWindow: 2 + 4096 + room, maxTokens: 64_000 };
+			await streamSimpleBedrock(model, normalizeContext(makeContext()), {
+				reasoning: "high",
+				onPayload: (payload) => {
+					captured = payload as BedrockThinkingPayload;
+					throw new PayloadCaptured();
+				},
+			}).result();
+			return captured;
+		};
+		for (const room of [1025, 1536, 2047]) {
+			const payload = await payloadFor(room);
+			expect(payload?.inferenceConfig?.maxTokens).toBe(room);
+			expect(payload?.additionalModelRequestFields?.thinking?.budget_tokens).toBeUndefined();
+		}
+		const payload = await payloadFor(2048);
+		expect(payload?.inferenceConfig?.maxTokens).toBe(2048);
+		expect(payload?.additionalModelRequestFields?.thinking).toMatchObject({ type: "enabled", budget_tokens: 1024 });
+	});
+
 	it("uses adaptive thinking for Claude Opus 4.8 when reasoning is enabled", async () => {
 		const baseModel = getModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1");
 		const model: Model<"bedrock-converse-stream"> = {
