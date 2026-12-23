@@ -1126,6 +1126,9 @@ ask() {
 
 choose_action() {
 	if [ -n "$EXISTING" ]; then default=reinstall; else default=install; fi
+	# (Another build that is installed here, the JIT one say, can be uninstalled too.)
+	removable=""
+	if [ -n "$EXISTING" ] || installed_pibolt >/dev/null; then removable=1; fi
 	if [ -n "$EXISTING" ]; then
 		installed=""
 		[ -f "$EXISTING/pi-bolt.txt" ] && installed=$(sed -n 's/^Pi-Bolt \([0-9.]*\) .*/\1/p' "$EXISTING/pi-bolt.txt")
@@ -1150,10 +1153,10 @@ choose_action() {
 	if [ -n "$EXISTING" ]; then
 		if [ -n "$installed" ] && [ "$installed" != "$SHOWN_VERSION" ]; then action="Update to Pi-Bolt $SHOWN_VERSION"; else action="Reinstall Pi-Bolt"; fi
 		printf '  %s%-4s%s %s%s%s %s(default)%s\n' "$cyan" y "$reset" "$green" "$action" "$reset" "$dim" "$reset"
-		printf '  %s%-4s%s %sUninstall Pi-Bolt%s\n' "$cyan" u "$reset" "$red" "$reset"
 	else
 		printf '  %s%-4s%s %sInstall Pi-Bolt%s %s(default)%s\n' "$cyan" y "$reset" "$green" "$reset" "$dim" "$reset"
 	fi
+	[ -z "$removable" ] || printf '  %s%-4s%s %sUninstall Pi-Bolt%s\n' "$cyan" u "$reset" "$red" "$reset"
 	printf '  %s%-4s%s %sDo nothing%s\n' "$cyan" n "$reset" "$dim" "$reset"
 	if ! has_tty; then
 		ACTION=$default
@@ -1162,7 +1165,7 @@ choose_action() {
 			key=$(read_key)
 			case "$key" in
 			"" | " " | "$CR" | y | Y) ACTION=$default; break ;;
-			u | U) if [ -n "$EXISTING" ]; then ACTION=uninstall; break; fi ;;
+			u | U) if [ -n "$removable" ]; then ACTION=uninstall; break; fi ;;
 			n | N | "$ESC") ACTION=none; break ;;
 			"$ETX") exit 130 ;;
 			esac

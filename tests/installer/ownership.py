@@ -176,6 +176,15 @@ writeFileSync(file, "{platform}" === "darwin" ? launchAgentPlist(spec) : systemd
                         self.assertEqual("service uninstall" in calls, asked)
                         shutil.rmtree(files)
 
+    def test_uninstall_is_offered_when_only_another_build_is_installed(self):
+        self.assertNotIn("Uninstall Pi-Bolt", self.run_installer(CHOICE="n"))
+        self.run_installer(PIBOLT_VARIANT="jit")
+        output = self.run_installer(CHOICE="u")
+        self.assertIn("Uninstall Pi-Bolt", output)
+        self.assertIn("Pi-Bolt was uninstalled.", output)
+        self.assertFalse(self.install.exists())
+        self.assertFalse(self.command.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()
