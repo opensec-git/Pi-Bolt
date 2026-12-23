@@ -259,12 +259,13 @@ function isPlainPrintableAscii(text: string): boolean {
 	return true;
 }
 
-/** Whether any cell-visible style (background, underline, inverse, strikethrough) is active at `end` of `line`. */
+/** Whether any cell-visible style (background, underline, inverse, strikethrough, overline) is active at `end` of `line`. */
 function hasTrailingCellStyle(line: string, end: number): boolean {
 	let bg = false;
 	let ul = false;
 	let inv = false;
 	let strike = false;
+	let over = false;
 	let start = 0;
 	if (!line.includes("\x1b]")) {
 		if (
@@ -305,6 +306,7 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 			ul = false;
 			inv = false;
 			strike = false;
+			over = false;
 		} else {
 			let k = i + 2;
 			while (k < j) {
@@ -329,6 +331,7 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					ul = false;
 					inv = false;
 					strike = false;
+					over = false;
 				} else if (code === 4) {
 					if (sep === 58 /* : */) {
 						let sub = 0;
@@ -349,6 +352,8 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					} else {
 						ul = true;
 					}
+				} else if (code === 21) {
+					ul = true;
 				} else if (code === 24) {
 					ul = false;
 				} else if (code === 7) {
@@ -359,6 +364,10 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					strike = true;
 				} else if (code === 29) {
 					strike = false;
+				} else if (code === 53) {
+					over = true;
+				} else if (code === 55) {
+					over = false;
 				} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
 					bg = true;
 				} else if (code === 49) {
@@ -399,10 +408,10 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 		}
 		i = line.indexOf("\x1b", j + 1);
 	}
-	return bg || ul || inv || strike;
+	return bg || ul || inv || strike || over;
 }
 
-/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough is active. */
+/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough/overline is active. */
 function trimUnstyledTrailingSpaces(line: string): string {
 	const len = line.length;
 	if (len === 0) return line;

@@ -2447,6 +2447,31 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
+	it("keeps trailing spaces that show a double underline or an overline, and only those", async () => {
+		const styles: [sequence: string, kept: boolean][] = [
+			["21", true],
+			["53", true],
+			["1;21;31", true],
+			["21;24", false],
+			["53;55", false],
+			["21;53;0", false],
+		];
+		const terminal = new RecordingTerminal(30, styles.length);
+		const tui = new TuiAltScreen(terminal);
+		const rows = styles.map(([sequence]) => `\x1b[${sequence}mhi     \x1b[0m`);
+		tui.addChild({ render: () => rows, invalidate() {} });
+		tui.start();
+		await terminal.waitForRender();
+		const wrote = terminal.events
+			.filter((e) => e.type === "write")
+			.map((e) => e.data)
+			.join("");
+		for (const [sequence, kept] of styles) {
+			assert.strictEqual(wrote.includes(`\x1b[${sequence}mhi     `), kept, sequence);
+		}
+		tui.stop();
+	});
+
 	it("emits full updated rows when only a single character changes in place", async () => {
 		const terminal = new RecordingTerminal(80, 3);
 		const tui = new TuiAltScreen(terminal);
