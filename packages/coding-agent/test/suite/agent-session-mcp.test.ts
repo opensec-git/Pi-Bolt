@@ -1192,6 +1192,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		closing?: Promise<void>,
 	) {
 		const connected: McpServerEntry[] = [];
+		let closeServer = async () => {};
 		const harness = await createHarness({
 			initialActiveToolNames: [],
 			extensionFactories: [
@@ -1203,6 +1204,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 						connected.push(entry);
 						const pair = createFakeServer([]);
 						void pair.server.start();
+						closeServer = () => pair.server.close();
 						if (closing) {
 							const close = pair.client.close.bind(pair.client);
 							pair.client.close = async () => {
@@ -1218,7 +1220,35 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		harnesses.push(harness);
 		// `/reload` emits session_start only to bound extensions.
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
-		return { harness, connected };
+		return { harness, connected, closeServer: () => closeServer() };
+	}
+
+	/** Binds a TUI to the session, so `/mcp` opens its manager. `choose` selects an entry of its menu. */
+	async function openManager(harness: Harness) {
+		initTheme("dark");
+		const keybindings = new KeybindingsManager();
+		setKeybindings(keybindings);
+		let view: Component | undefined;
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createTestUiContext({
+				custom: (factory) =>
+					new Promise((resolve) => {
+						const tui = { requestRender: () => {} } as unknown as TUI;
+						void Promise.resolve(factory(tui, theme, keybindings, resolve)).then((component) => {
+							view = component;
+						});
+					}),
+			}),
+		});
+		const screen = () => stripAnsi(view?.render(100).join("\n") ?? "");
+		const choose = async (label: string) => {
+			await vi.waitFor(() => expect(screen()).toContain(label));
+			for (let i = 0; i < 20 && !screen().includes(`→ ${label}`); i++) view?.handleInput?.("\x1b[B");
+			expect(screen()).toContain(`→ ${label}`);
+			view?.handleInput?.("\r");
+		};
+		return { view: () => view, screen, choose };
 	}
 
 	it("connects servers registered while extensions load", async () => {
@@ -1336,29 +1366,7 @@ return (await hits).structuredContent;`;
 		const pi = api;
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 
-		initTheme("dark");
-		const keybindings = new KeybindingsManager();
-		setKeybindings(keybindings);
-		let view: Component | undefined;
-		await harness.session.bindExtensions({
-			mode: "tui",
-			uiContext: createTestUiContext({
-				custom: (factory) =>
-					new Promise((resolve) => {
-						const tui = { requestRender: () => {} } as unknown as TUI;
-						void Promise.resolve(factory(tui, theme, keybindings, resolve)).then((component) => {
-							view = component;
-						});
-					}),
-			}),
-		});
-		const screen = () => stripAnsi(view?.render(100).join("\n") ?? "");
-		const choose = async (label: string) => {
-			await vi.waitFor(() => expect(screen()).toContain(label));
-			for (let i = 0; i < 20 && !screen().includes(`→ ${label}`); i++) view?.handleInput?.("\x1b[B");
-			expect(screen()).toContain(`→ ${label}`);
-			view?.handleInput?.("\r");
-		};
+		const { view, choose } = await openManager(harness);
 		const command = harness.session.prompt("/mcp");
 		await choose("plugin");
 		await choose("Disable");
@@ -1378,7 +1386,30 @@ return (await hits).structuredContent;`;
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 
 		for (let i = 0; i < 5; i++) {
-			view?.handleInput?.("\x1b");
+			view()?.handleInput?.("\x1b");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
+		await command;
+	});
+
+	it("applies an exposure chosen in /mcp while the server is disconnected", async () => {
+		const { harness, closeServer } = await setup((pi) => {
+			pi.registerMcpServer("plugin", { url: "http://plugin.invalid", exposure: "direct" });
+		});
+		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__plugin__search"));
+		const { view, screen, choose } = await openManager(harness);
+		const command = harness.session.prompt("/mcp");
+		await choose("plugin");
+		await vi.waitFor(() => expect(screen()).toContain("State: connected"));
+		await closeServer();
+		await vi.waitFor(() => expect(screen()).toContain("State: disconnected"));
+		await choose("Exposure");
+		await choose("  codemode");
+		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).not.toContain("mcp__plugin__search"));
+		// Still callable from scripts: a call reconnects the server.
+		expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search");
+		for (let i = 0; i < 5; i++) {
+			view()?.handleInput?.("\x1b");
 			await new Promise((resolve) => setTimeout(resolve, 5));
 		}
 		await command;

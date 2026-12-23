@@ -888,7 +888,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const setExposure = (server: McpServer, exposure: McpExposure): string | undefined => {
 			const failed = saveConfig(server, { exposure });
 			if (failed) return failed;
-			if (server.connection?.state === "connected") registerTools(server.connection);
+			// Also while the server is disconnected: its tools stay callable, and a call reconnects it.
+			const { connection } = server;
+			if (connection && (connection.state === "connected" || connection.tools.length > 0)) registerTools(connection);
 			syncResourceTools();
 			// Tools no longer exposed directly leave the declared set; direct tools are activated on registration.
 			const indirect = new Set(
