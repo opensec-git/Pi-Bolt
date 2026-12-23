@@ -1539,7 +1539,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		for (const scrollView of this.currentLayout ? getScrollViewsAt(this.currentLayout, event.x, event.y) : []) {
 			seen.add(scrollView);
 			remaining = this.scrollViewBy(scrollView, remaining);
-			if (remaining === 0 || scrollView.overscroll === "contain") break;
+			if (scrollView.overscroll === "contain") remaining = 0;
+			if (remaining === 0) break;
 		}
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) this.scrollViewBy(primary, remaining);
