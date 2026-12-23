@@ -174,8 +174,7 @@ export async function consumeOpenAIStream<T>(
 		failed = true;
 		if (
 			receivedCompletionSentinel ||
-			(!(error instanceof APIError) && isAbortError(error)) ||
-			(signal.aborted && error === signal.reason)
+			(signal.aborted && (error === signal.reason || (!(error instanceof APIError) && isAbortError(error))))
 		) {
 			return;
 		}
@@ -343,8 +342,7 @@ export async function* iterateOpenAIStream<T>(
 		failed = true;
 		if (
 			receivedCompletionSentinel ||
-			(!(error instanceof APIError) && isAbortError(error)) ||
-			(signal.aborted && error === signal.reason)
+			(signal.aborted && (error === signal.reason || (!(error instanceof APIError) && isAbortError(error))))
 		) {
 			return;
 		}
