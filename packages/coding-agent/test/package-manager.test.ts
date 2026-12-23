@@ -2411,6 +2411,42 @@ Content`,
 		});
 	});
 
+	describe("a package's file that the settings name too", () => {
+		const setup = () => {
+			const pkgDir = join(tempDir, "named-twice");
+			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
+			const paths = ["kept.ts", "off.ts"].map((name) => join(pkgDir, "extensions", name));
+			for (const path of paths) writeFileSync(path, "export default function() {}");
+			return { pkgDir, paths, entries: [...paths, `-${paths[1]}`] };
+		};
+		const enabledNames = async (paths: string[]) => {
+			const { extensions } = await packageManager.resolve();
+			return extensions.filter((r) => r.enabled && paths.includes(r.path)).map((r) => relative(tempDir, r.path));
+		};
+
+		it("is off when the settings turn it off", async () => {
+			const { pkgDir, paths, entries } = setup();
+			settingsManager.setPackages([pkgDir]);
+			expect(await enabledNames(paths)).toHaveLength(2);
+			settingsManager.setExtensionPaths(entries);
+			expect(await enabledNames(paths)).toEqual([relative(tempDir, paths[0])]);
+		});
+
+		it("stays on when the project asks for the package and the user's settings turn it off", async () => {
+			const { pkgDir, paths, entries } = setup();
+			settingsManager.setProjectPackages([pkgDir]);
+			settingsManager.setExtensionPaths(entries);
+			expect(await enabledNames(paths)).toHaveLength(2);
+		});
+
+		it("stays off when the package's filter turns it off", async () => {
+			const { pkgDir, paths } = setup();
+			settingsManager.setPackages([{ source: pkgDir, extensions: ["!**/off.ts"] }]);
+			settingsManager.setExtensionPaths(paths);
+			expect(await enabledNames(paths)).toEqual([relative(tempDir, paths[0])]);
+		});
+	});
+
 	describe("force-exclude patterns", () => {
 		it("should force-exclude top-level resources", async () => {
 			const extDir = join(agentDir, "extensions");

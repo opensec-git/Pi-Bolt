@@ -3325,7 +3325,16 @@ export class DefaultPackageManager implements PackageManager {
 		enabled: boolean,
 	): void {
 		if (!path) return;
-		if (!map.has(path)) {
+		const existing = map.get(path);
+		// Packages are added first. A setting that turns off a file of a package has the last word, unless the project
+		// asks for the package and the setting is the user's.
+		const turnsOffPackageFile =
+			existing?.enabled === true &&
+			!enabled &&
+			existing.metadata.origin === "package" &&
+			metadata.origin === "top-level" &&
+			(existing.metadata.scope !== "project" || metadata.scope === "project");
+		if (!existing || turnsOffPackageFile) {
 			map.set(path, { metadata, enabled });
 		}
 	}
