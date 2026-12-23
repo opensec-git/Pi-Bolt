@@ -473,11 +473,12 @@ export async function releaseArchives(
 		? cachedArchive(cacheDir, names.runtime, sha!)
 		: await releaseFile(base, names.runtime, sha!, cacheDir);
 	const kit = cached ? cachedArchive(cacheDir, names.kit, sha!) : await releaseFile(base, names.kit, sha!, cacheDir);
-	// (A compile needs the files of one release: the others go.)
+	// (A compile needs the files of one release: the other releases' go. The folder may be one the user keeps other things in:
+	// those stay.)
 	const unpackedRuntime = `${runtime}.unpacked`;
 	const keep = [runtime, unpackedRuntime, kit, join(cacheDir, CACHED_SUMS), join(cacheDir, CACHED_SIGNATURE)];
 	for (const name of readdirSync(cacheDir)) {
-		if (keep.includes(join(cacheDir, name))) continue;
+		if (keep.includes(join(cacheDir, name)) || !/^[0-9a-f]{16}-pi-bolt-/.test(name)) continue;
 		// (Another compile's, still being written.)
 		const writer = /\.(?:tmp|part)-(\d+)$/.exec(name);
 		if (writer && Number(writer[1]) !== process.pid && processRunning(Number(writer[1]))) continue;

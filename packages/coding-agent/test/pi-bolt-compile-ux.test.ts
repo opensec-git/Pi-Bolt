@@ -127,6 +127,17 @@ describe("pi-bolt compile works offline once the release's files are cached (#6,
 		expect([active, partial, left].map((path) => existsSync(path))).toEqual([true, true, false]);
 	});
 
+	test("another release's files go, and what is not a release's stays: the installation may be in a folder the user shares", async () => {
+		const cache = join(dir, "cache");
+		const old = join(cache, "0123456789abcdef-pi-bolt-runtime-linux-x64.tar.gz");
+		mkdirSync(join(cache, "other-tool"), { recursive: true });
+		mkdirSync(`${old}.unpacked`);
+		for (const file of [old, join(cache, "other-tool", "index"), join(cache, "notes")]) writeFileSync(file, "x");
+		await releaseArchives(base, "0.9.0", "linux-x64", cache, key);
+		expect([old, `${old}.unpacked`].map((path) => existsSync(path))).toEqual([false, false]);
+		expect(["other-tool/index", "notes"].map((name) => existsSync(join(cache, name)))).toEqual([true, true]);
+	});
+
 	test("the runtime another compile unpacked first is the one that stays", () => {
 		const unpacked = (name: string, ready: boolean) => {
 			mkdirSync(join(dir, name));
