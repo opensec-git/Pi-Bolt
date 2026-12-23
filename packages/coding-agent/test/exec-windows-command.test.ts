@@ -3,7 +3,7 @@ import { execCommand } from "../src/core/exec.ts";
 import * as childProcess from "../src/utils/child-process.ts";
 
 vi.mock("../src/utils/child-process.ts", async (importOriginal) => {
-	const original = await importOriginal<typeof import("../src/utils/child-process.ts")>();
+	const original = await importOriginal<typeof childProcess>();
 	return { ...original, spawnProcess: vi.fn(original.spawnProcess) };
 });
 

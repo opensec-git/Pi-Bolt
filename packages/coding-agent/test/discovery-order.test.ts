@@ -1,3 +1,4 @@
+import type * as NodeFs from "node:fs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -9,7 +10,7 @@ import { loadSkillsFromDir } from "../src/core/skills.ts";
 
 // Node lists a folder by name, Bun (the runtime of Pi-Bolt) in the file system's order: here the reverse.
 vi.mock("node:fs", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs")>();
+	const actual = await importOriginal<typeof NodeFs>();
 	const readdirSync = ((...args: Parameters<typeof actual.readdirSync>) =>
 		actual.readdirSync(...args).reverse()) as unknown as typeof actual.readdirSync;
 	return { ...actual, readdirSync, default: { ...actual, readdirSync } };

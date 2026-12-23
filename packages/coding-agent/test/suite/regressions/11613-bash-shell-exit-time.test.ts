@@ -1,10 +1,11 @@
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import { createBashTool } from "../../../src/core/tools/bash.ts";
+import type * as Shell from "../../../src/utils/shell.ts";
 
 // Work between spawn() and the start of the shell's clock, as a loaded machine or a fork's extra setup takes it.
 vi.mock("../../../src/utils/shell.ts", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../../src/utils/shell.ts")>();
+	const actual = await importOriginal<typeof Shell>();
 	return {
 		...actual,
 		trackDetachedChildPid: (pid: number) => {
