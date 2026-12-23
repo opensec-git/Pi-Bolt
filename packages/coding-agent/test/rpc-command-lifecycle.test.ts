@@ -1,0 +1,141 @@
+// What RPC mode does around a command: idle collection, a shutdown request, stdin that ends, a session replaced meanwhile.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionBindings } from "../src/core/agent-session.ts";
+import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import type * as IdleGc from "../src/core/idle-gc.ts";
+import { runRpcMode } from "../src/modes/rpc/rpc-mode.ts";
+
+const io = vi.hoisted(() => ({
+	lines: [] as Array<Record<string, unknown>>,
+	onLine: undefined as ((line: string) => void) | undefined,
+	onEnd: undefined as (() => void) | undefined,
+	scheduled: 0,
+	cancelled: 0,
+}));
+
+vi.mock("../src/core/output-guard.js", () => ({
+	flushRawStdout: async () => {},
+	takeOverStdout: () => {},
+	waitForRawStdoutBackpressure: async () => {},
+	writeRawStdout: (line: string) => {
+		io.lines.push(JSON.parse(line) as Record<string, unknown>);
+	},
+}));
+
+vi.mock("../src/modes/rpc/jsonl.js", () => ({
+	attachJsonlLineReader: (_stream: unknown, onLine: (line: string) => void) => {
+		io.onLine = onLine;
+		return () => {};
+	},
+	serializeJsonLine: (value: unknown) => `${JSON.stringify(value)}\n`,
+}));
+
+vi.mock("../src/core/idle-gc.js", async (importOriginal) => ({
+	...(await importOriginal<typeof IdleGc>()),
+	runtimeFullCollection: () => () => {},
+	IdleCollector: class {
+		schedule() {
+			io.scheduled++;
+		}
+		cancel() {
+			io.cancelled++;
+		}
+		dispose() {}
+	},
+}));
+
+interface Gate {
+	promise: Promise<void>;
+	open: () => void;
+}
+
+function gate(): Gate {
+	let open = () => {};
+	const promise = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	return { promise, open };
+}
+
+/** The parts of a session RPC mode uses here. */
+function fakeSession(cwd: string, overrides: Record<string, unknown> = {}) {
+	return {
+		cwd,
+		isStreaming: false,
+		isCompacting: false,
+		isIdle: true,
+		bindings: undefined as ExtensionBindings | undefined,
+		subscribe: () => () => {},
+		agent: { subscribe: () => () => {} },
+		sessionManager: { getCwd: () => cwd },
+		async bindExtensions(bindings: ExtensionBindings) {
+			this.bindings = bindings;
+		},
+		...overrides,
+	};
+}
+
+type FakeSession = ReturnType<typeof fakeSession>;
+
+async function start(session: FakeSession, host: Record<string, unknown> = {}) {
+	const dispose = vi.fn(async () => {});
+	const runtimeHost = {
+		session,
+		rebind: async () => {},
+		setRebindSession(rebind: () => Promise<void>) {
+			this.rebind = rebind;
+		},
+		takeUnreportedDiagnostics: () => [],
+		dispose,
+		...host,
+	};
+	void runRpcMode(runtimeHost as unknown as AgentSessionRuntime);
+	await vi.waitFor(() => expect(io.onLine).toBeDefined());
+	return { runtimeHost, dispose };
+}
+
+const send = (command: Record<string, unknown>) => io.onLine?.(JSON.stringify(command));
+const response = (id: string) => io.lines.find((line) => line.type === "response" && line.id === id);
+
+beforeEach(() => {
+	io.lines = [];
+	io.onLine = undefined;
+	io.onEnd = undefined;
+	io.scheduled = 0;
+	io.cancelled = 0;
+	vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+	const on = process.stdin.on.bind(process.stdin);
+	vi.spyOn(process.stdin, "on").mockImplementation(((event: string, listener: () => void) => {
+		if (event !== "end") return on(event, listener);
+		io.onEnd = listener;
+		return process.stdin;
+	}) as never);
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe("idle collection", () => {
+	it("is scheduled again after a prompt that starts no run", async () => {
+		const handling = gate();
+		await start(
+			fakeSession("/a", {
+				prompt: async (message: string, options: { preflightResult: (disposition: string) => void }) => {
+					await handling.promise;
+					if (message === "refused") throw new Error("no model");
+					options.preflightResult("handled");
+				},
+			}),
+		);
+		send({ id: "1", type: "prompt", message: "/handled" });
+		send({ id: "2", type: "prompt", message: "refused" });
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(io.cancelled).toBe(2);
+		expect(io.scheduled).toBe(0);
+		handling.open();
+		await vi.waitFor(() => expect(io.scheduled).toBe(1));
+		expect(response("1")).toMatchObject({ success: true });
+		expect(response("2")).toMatchObject({ success: false, error: "no model" });
+	});
+});

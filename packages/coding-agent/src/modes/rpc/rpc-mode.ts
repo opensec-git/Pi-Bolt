@@ -540,7 +540,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 						}
 					})
 					.finally(() => {
-						activeCommands--;
+						endCommand();
 						checkShutdownRequested();
 					});
 				return undefined;
@@ -899,6 +899,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			})
 		: undefined;
 
+	/** A command (or a prompt it started) ended. The last one schedules the idle collection that its arrival cancelled. */
+	function endCommand(): void {
+		activeCommands--;
+		if (activeCommands === 0 && !session.isStreaming && !session.isCompacting) idleCollector?.schedule();
+	}
+
 	/** Dispose the runtime and exit. Runs once; later calls (stdin EOF after a signal) do nothing. */
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {
 		if (shuttingDown) return;
@@ -981,10 +987,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			try {
 				response = await handleCommand(command);
 			} finally {
-				activeCommands--;
-				if (activeCommands === 0 && !session.isStreaming && !session.isCompacting) {
-					idleCollector?.schedule();
-				}
+				endCommand();
 			}
 			if (response) {
 				if (response.success && response.command === "get_tree") {
