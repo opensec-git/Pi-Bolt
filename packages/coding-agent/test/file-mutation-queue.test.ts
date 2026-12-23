@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -125,6 +125,34 @@ describe("withFileMutationQueue", () => {
 
 			expect(order).toEqual(["lower:start", "lower:end", "upper:start", "upper:end"]);
 		});
+	});
+
+	it("uses the same queue for a file's hard links, and for a missing file in other casing where that is one file", async () => {
+		const dir = await createTempDir();
+		await writeFile(join(dir, "one.txt"), "");
+		await link(join(dir, "one.txt"), join(dir, "two.txt"));
+		const pairs = [["one.txt", "two.txt"]];
+		if (process.platform === "darwin") pairs.push(["Missing.txt", "missing.txt"]);
+		for (const names of pairs) {
+			const order: string[] = [];
+			const started = createDeferred();
+			const release = createDeferred();
+			const first = withFileMutationQueue(join(dir, names[0]), async () => {
+				started.resolve();
+				await release.promise;
+				order.push("first");
+			});
+			await started.promise;
+			const second = withFileMutationQueue(join(dir, names[1]), async () => {
+				order.push("second");
+			});
+			// (Another file's mutation asked for later: once it has run, the second would have, in a queue of its own.)
+			await withFileMutationQueue(join(dir, "other.txt"), async () => {});
+			await withFileMutationQueue(join(dir, "other.txt"), async () => {});
+			release.resolve();
+			await Promise.all([first, second]);
+			expect(order, names.join()).toEqual(["first", "second"]);
+		}
 	});
 
 	it("keeps the queue of a file that is created below a symlinked folder while others wait", async () => {
