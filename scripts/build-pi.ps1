@@ -272,7 +272,8 @@ if (Test-Path $Out) {
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $TargetTriple = if ($Cpu -eq 'baseline') { 'bun-windows-x64-baseline' } else { 'bun-windows-x64' }
-$CommonArgs = @('build', '--compile', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=$TargetTriple", '--bytecode', '--format=esm', '--define', "PI_VERSION=\`"$Version\`"", '--define', 'PI_BUN_BINARY=true', '--define', 'PI_PLATFORM=\"win32\"')
+# (--root: the workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one.)
+$CommonArgs = @('build', '--compile', '--root', '.', '--no-compile-autoload-bunfig', '--no-compile-autoload-dotenv', "--target=$TargetTriple", '--bytecode', '--format=esm', '--define', "PI_VERSION=\`"$Version\`"", '--define', 'PI_BUN_BINARY=true', '--define', 'PI_PLATFORM=\"win32\"')
 
 if ($Stable) {
 	$Bun = if ($env:PIBOLT_STABLE_BUN) { $env:PIBOLT_STABLE_BUN } else { 'bun' }

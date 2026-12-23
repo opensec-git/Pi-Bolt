@@ -20,6 +20,7 @@ from harness import FIXTURES, MODEL_ARGS, fake_model, parse_builds, pi_env, pi_h
 
 # The tools fake_model_tools.py calls (codemode is not active unless asked for).
 TOOLS = "ls,find,grep,write,edit,bash,read,codemode"
+SCRIPT_RESULT = b'{"lines":5,"hash":2517602445,"sum":10}'
 
 
 def run(build, port, root):
@@ -54,6 +55,10 @@ def main():
         ref = run(reference, port, root)
         if b"Done: tools exercised" not in (ref / "transcript.txt").read_bytes():
             print("the reference run did not finish:\n" + (ref / "transcript.txt").read_text()[-500:])
+            sys.exit(2)
+        # (The script's own result: a reference that cannot run scripts would agree with a build that cannot either.)
+        if SCRIPT_RESULT not in (ref / "transcript.txt").read_bytes():
+            print("the reference did not run the script (codemode):\n" + (ref / "transcript.txt").read_text()[-500:])
             sys.exit(2)
         for build in parse_builds(a.build):
             diffs = same_tree(ref, run(build, port, root))

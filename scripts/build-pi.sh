@@ -185,7 +185,8 @@ if [ -n "$STABLE" ]; then
 	need "$BUN"
 	log "Pi $VERSION with stock Bun $("$BUN" --version) (bytecode, no AOT) -> $OUT"
 	# Named Pi-Bolt as the builds it is compared with are (PRODUCT_NAME, in messages and the window title), on stock Bun.
-	(cd "$AGENT" && "$BUN" build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm \
+	# (--root: the workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one.)
+	(cd "$AGENT" && "$BUN" build --compile --root . --no-compile-autoload-bunfig --no-compile-autoload-dotenv --target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm \
 		--define "PIBOLT_BUILD=\"$PIBOLT_VERSION $PIBOLT_ARCH-stable jit-on\"" \
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\"" \
 		"${ENTRIES[@]}" --outfile "$OUT/pi" >/dev/null)
@@ -406,7 +407,7 @@ else
 	# chunk of its own, loaded when it is imported. One file is one module, and all of a module's function declarations are created
 	# before any of it runs: `pi --version` made every function of Pi (87 -> 73 M instructions on the M5 without them), `pi -p` every
 	# function of the interactive mode (-4 M; -12 M with the JIT on).
-	BUILD_ARGS=(build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
+	BUILD_ARGS=(build --compile --root . --no-compile-autoload-bunfig --no-compile-autoload-dotenv --compile-autoload-package-json
 		--target="bun-$PIBOLT_PLATFORM" --bytecode --format=esm --splitting "${ORDER_ARGS[@]}"
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
 		--compile-exec-argv=--smol)
@@ -436,6 +437,10 @@ if [ "$PIBOLT_OS" = darwin ]; then
 	# for speed, but a build without it starts slower and nothing else shows it: one that cannot be made stops the build.
 	python3 "$PIBOLT_ROOT/scripts/lib/darwin_libsystem.py" "$OUT" ||
 		die "no libsystem/ beside executable (above: why). It is checked in a temporary folder (TMPDIR)."
+fi
+# Linux ARM64: room in the loader's path for Termux's longer one, which install.sh writes over it (scripts/lib/elf_interp_room.py).
+if [ "$PIBOLT_PLATFORM" = linux-arm64 ]; then
+	python3 "$PIBOLT_ROOT/scripts/lib/elf_interp_room.py" "$OUT/pi" || die "no room for another loader's path in $OUT/pi (above: why)"
 fi
 stage_assets "$OUT"
 printf 'Pi-Bolt %s (Pi %s), %s-%s, JIT %s, built %s\n' "$PIBOLT_VERSION" "$VERSION" "$PIBOLT_OS" "$CPU_VARIANT" "$JIT" "$(date -u +%Y-%m-%d)" >"$OUT/pi-bolt.txt"

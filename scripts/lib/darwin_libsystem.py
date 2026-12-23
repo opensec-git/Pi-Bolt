@@ -98,9 +98,13 @@ def loaded_libraries(executable):
 
 def check(executable, target):
     """Every libSystem import of `executable` binds to the same address with `target` as without it."""
-    # (The name is the word before "(from libSystem)": Xcode 16's dyld_info prints no index before it.)
-    imports = [line.split()[-3] for line in run("xcrun", "dyld_info", "-imports", str(executable)).splitlines()
-               if line.strip().endswith("(from libSystem)")]
+    # (From nm, not dyld_info -imports: Xcode 16's stops at an assertion on an executable with as many segments as --trim makes.
+    # nm leaves out __tlv_bootstrap, which every executable with thread-locals imports.)
+    imports = ["__tlv_bootstrap"]
+    for line in run("xcrun", "nm", "-m", "-u", str(executable)).splitlines():
+        words = line.split()
+        if words[-2:] == ["(from", "libSystem)"]:
+            imports.append(words[-3])
     if len(imports) < 100:
         raise RuntimeError(f"only {len(imports)} imports from libSystem: not the runtime this was made for")
     with tempfile.TemporaryDirectory() as temp:
