@@ -1106,6 +1106,7 @@ async function loadExtensionsInternal(
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
 	useCache = false,
+	herdrIntegration = false,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
@@ -1117,7 +1118,7 @@ async function loadExtensionsInternal(
 
 	for (const extPath of paths) {
 		// Pi-Bolt's built-in Herdr extension takes the place of Herdr's Pi integration.
-		if (PIBOLT && isHerdrPiIntegration(resolvePath(extPath, resolvedCwd))) continue;
+		if (PIBOLT && !herdrIntegration && isHerdrPiIntegration(resolvePath(extPath, resolvedCwd))) continue;
 		const loaded = await loadExtension(extPath, resolvedCwd, resolvedEventBus, resolvedRuntime, cacheToken);
 		const { extension, error } = loaded;
 		for (const warning of loaded.warnings) warnings.push({ path: extPath, warning });
@@ -1149,13 +1150,15 @@ export async function loadExtensions(
 	return loadExtensionsInternal(paths, cwd, eventBus, runtime);
 }
 
+/** `herdrIntegration`: also load Herdr's Pi integration, for a session without the built-in Herdr extension. */
 export async function loadExtensionsCached(
 	paths: string[],
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
+	herdrIntegration?: boolean,
 ): Promise<LoadExtensionsResult> {
-	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true);
+	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true, herdrIntegration);
 }
 
 function isExtensionFile(name: string): boolean {
