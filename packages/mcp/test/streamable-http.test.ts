@@ -264,6 +264,35 @@ describe("consumeSseStream", () => {
 	});
 });
 
+/** A server on `fetch` alone, whose tool calls and GET requests are answered with `open()`'s event streams. */
+function streamingFetch(open: (method: "GET" | "POST") => ReadableStream<Uint8Array>): McpFetch {
+	return async (_url, init) => {
+		const headers = { "content-type": "text/event-stream" };
+		if (init?.method === "GET") return new Response(open("GET"), { headers });
+		if (init?.method !== "POST") return new Response(null, { status: 200 });
+		const message = JSON.parse(String(init.body)) as { id?: number; method: string };
+		if (message.id === undefined) return new Response(null, { status: 202 });
+		if (message.method !== "initialize") return new Response(open("POST"), { headers });
+		const serverInfo = { name: "http-fixture", version: "1.0.0" };
+		const result = { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, serverInfo };
+		return Response.json({ jsonrpc: "2.0", id: message.id, result });
+	};
+}
+
+/** A stream with one event, which then ends or, with `failure`, breaks. */
+function eventStream(id: number, message: object, failure?: Error): ReadableStream<Uint8Array> {
+	let sent = false;
+	return new ReadableStream({
+		pull(controller) {
+			if (!sent) {
+				sent = true;
+				controller.enqueue(new TextEncoder().encode(`id: ${id}\nretry: 0\ndata: ${JSON.stringify(message)}\n\n`));
+			} else if (failure) controller.error(failure);
+			else controller.close();
+		},
+	});
+}
+
 describe("StreamableHttpTransport", () => {
 	it("handles JSON and SSE responses with session and protocol headers", async () => {
 		const { url, requests } = await startServer(protocolHandler);
@@ -400,6 +429,43 @@ describe("StreamableHttpTransport", () => {
 		expect(await client.callTool("echo")).toEqual({ content: [{ type: "text", text: "whole" }] });
 		expect(lastEventIds).toEqual(["7"]);
 		await client.close();
+	});
+
+	it("does not count streams that delivered an event as failed attempts, however they end", async () => {
+		const change = { jsonrpc: "2.0", method: "notifications/tools/list_changed" };
+		const answer = { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "fourth" }] } };
+		const opened = { GET: 0, POST: 0 };
+		const broken = () => new TypeError("terminated");
+		// A tool call's stream ends or breaks after each event; so does the server's own one, which stays open at last.
+		let phase: "call" | "server" = "call";
+		const fetch = streamingFetch((method) => {
+			const count = ++opened[method];
+			if (phase === "server" && count > 4) return new ReadableStream();
+			const last = phase === "call" && opened.GET + opened.POST === 4;
+			return eventStream(
+				count,
+				last ? answer : change,
+				count % 2 === 0 || phase === "server" ? broken() : undefined,
+			);
+		});
+		const url = "http://mcp.invalid/mcp";
+		const client = new McpClient({ name: "http-test", version: "1.0.0" });
+		await client.connect(
+			new StreamableHttpTransport({ url, fetch, openGetStream: false, reconnect: { maxRetries: 1 } }),
+		);
+		expect(await client.callTool("echo")).toEqual(answer.result);
+		expect(opened).toEqual({ GET: 3, POST: 1 });
+		await client.close();
+
+		phase = "server";
+		opened.GET = 0;
+		const other = new McpClient({ name: "http-test", version: "1.0.0" });
+		const errors: Error[] = [];
+		other.onError((error) => errors.push(error));
+		await other.connect(new StreamableHttpTransport({ url, fetch, reconnect: { maxRetries: 1 } }));
+		await vi.waitFor(() => expect(opened.GET + errors.length).toBeGreaterThanOrEqual(5));
+		expect(errors).toEqual([]);
+		await other.close();
 	});
 
 	it("matches a streamed response that echoes the request id as a string", async () => {

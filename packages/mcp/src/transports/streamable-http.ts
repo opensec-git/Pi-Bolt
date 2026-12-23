@@ -515,9 +515,10 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			// An aborted `signal`: the request settled without this stream (timed out, cancelled).
 			if (answered || this.closed || signal?.aborted) return;
 			if (failure !== undefined && !this.isRetryable(failure)) break;
-			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
+			// Only attempts without any event count towards the limit.
 			if (cursor.received) attempt = 0;
 			cursor.received = false;
+			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
 			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs)))) return;
 			try {
 				stream = await this.openSseStream(cursor.lastEventId);
@@ -553,7 +554,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 				const openedAt = Date.now();
 				await this.consumeSse(stream, cursor);
 				// A stream that stayed up for a while counts as healthy, even if it was idle.
-				if (cursor.received || Date.now() - openedAt > this.maxDelay()) attempt = 0;
+				if (Date.now() - openedAt > this.maxDelay()) attempt = 0;
 			} catch (error) {
 				if (this.closed) return;
 				if (!this.isRetryable(error)) {
@@ -561,6 +562,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					return;
 				}
 			}
+			// Also when the connection broke after an event.
+			if (cursor.received) attempt = 0;
 			cursor.received = false;
 			if (attempt >= this.maxRetries()) {
 				this.emitError(new Error("MCP server-to-client stream dropped and could not be reopened"));
