@@ -71,6 +71,7 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 			editorContainer: new Container(),
 			extensionDialogs: [],
 			disposeActiveSelector() {},
+			onEditorText() {},
 		};
 		const setCustomEditorComponent = Reflect.get(InteractiveMode.prototype, "setCustomEditorComponent") as (
 			this: typeof host,
@@ -86,6 +87,56 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 		paste(host.editor, backToDefault);
 		setCustomEditorComponent.call(host, undefined);
 		expect(submit(host.editor)).toBe(backToDefault);
+	});
+
+	test("a replacement editor's text turns shell mode on and off", () => {
+		class PlainEditor extends Container implements EditorComponent {
+			onChange?: (text: string) => void;
+			private text = "";
+			getText() {
+				return this.text;
+			}
+			setText(text: string) {
+				this.text = text;
+				this.onChange?.(text);
+			}
+			handleInput(data: string) {
+				this.setText(this.text + data);
+			}
+		}
+		const factories: EditorFactory[] = [
+			(tui, theme, bindings) => new CustomEditor(tui, theme, bindings),
+			(tui, theme) => new Editor(tui, theme),
+			() => new PlainEditor(),
+		];
+		for (const factory of factories) {
+			const defaultEditor = new CustomEditor(ui, getEditorTheme(), keybindings);
+			const editor: EditorComponent = defaultEditor;
+			const host = {
+				ui,
+				keybindings,
+				defaultEditor,
+				editor,
+				editorContainer: new Container(),
+				extensionDialogs: [],
+				isBashMode: false,
+				disposeActiveSelector() {},
+				updateEditorBorderColor: vi.fn(),
+				onEditorText: Reflect.get(InteractiveMode.prototype, "onEditorText"),
+			};
+			const setCustomEditorComponent = Reflect.get(InteractiveMode.prototype, "setCustomEditorComponent") as (
+				this: typeof host,
+				factory: EditorFactory | undefined,
+			) => void;
+			setCustomEditorComponent.call(host, factory);
+			expect(host.editor).not.toBe(defaultEditor);
+			for (const key of "!cat ") host.editor.handleInput(key);
+			expect(host.isBashMode).toBe(true);
+			expect(host.updateEditorBorderColor).toHaveBeenCalledTimes(1);
+			host.editor.setText("");
+			expect(host.isBashMode).toBe(false);
+			expect(host.updateEditorBorderColor).toHaveBeenCalledTimes(2);
+		}
 	});
 
 	describe("around non-overlay custom UI", () => {

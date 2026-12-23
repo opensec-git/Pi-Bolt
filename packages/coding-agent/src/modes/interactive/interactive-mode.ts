@@ -3818,6 +3818,22 @@ export class InteractiveMode {
 			}
 
 			this.editor = newEditor;
+
+			// Follow the text as the default editor's is followed (shell mode). An editor based on Editor tells its first
+			// character without making a string of the whole text.
+			const based = newEditor as EditorComponent &
+				Partial<Pick<CustomEditor, "getFirstNonWhitespaceChar" | "onTextChange">>;
+			if (typeof based.getFirstNonWhitespaceChar === "function") {
+				const own = based.onTextChange;
+				based.onTextChange = () => {
+					own?.call(based);
+					if (this.editor === newEditor) this.onEditorText(based.getFirstNonWhitespaceChar!());
+				};
+			} else {
+				newEditor.onChange = (text) => {
+					if (this.editor === newEditor) this.onEditorText(text.trimStart().charAt(0));
+				};
+			}
 		} else {
 			// Restore default editor with text from custom editor
 			this.defaultEditor.setText(currentText);
@@ -4025,25 +4041,27 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
-		this.defaultEditor.onTextChange = () => {
-			const firstChar = this.defaultEditor.getFirstNonWhitespaceChar();
-			const wasBashMode = this.isBashMode;
-			this.isBashMode = firstChar === "!";
-			if (wasBashMode !== this.isBashMode) {
-				this.updateEditorBorderColor();
-			}
-			if (this.connectionWarmer && !this.session.isStreaming && !this.session.isCompacting) {
-				const model = this.session.model;
-				const baseUrl = model && this.session.modelRuntime.lastRequestBaseUrl(model);
-				this.connectionWarmer.onTypingFirstChar(firstChar, model, baseUrl);
-			}
-		};
+		this.defaultEditor.onTextChange = () => this.onEditorText(this.defaultEditor.getFirstNonWhitespaceChar());
 
 		// Handle clipboard paste (triggered on Ctrl+V). Copied files use their original paths,
 		// images are attached via temporary files, and plain text is the final fallback.
 		this.defaultEditor.onPasteImage = () => {
 			void this.handleClipboardPaste();
 		};
+	}
+
+	/** After a change of the prompt in any editor: `firstChar` is its first character that is not white space, or "". */
+	private onEditorText(firstChar: string): void {
+		const wasBashMode = this.isBashMode;
+		this.isBashMode = firstChar === "!";
+		if (wasBashMode !== this.isBashMode) {
+			this.updateEditorBorderColor();
+		}
+		if (this.connectionWarmer && !this.session.isStreaming && !this.session.isCompacting) {
+			const model = this.session.model;
+			const baseUrl = model && this.session.modelRuntime.lastRequestBaseUrl(model);
+			this.connectionWarmer.onTypingFirstChar(firstChar, model, baseUrl);
+		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
