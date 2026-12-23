@@ -997,7 +997,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				}
 				await waitForRawStdoutBackpressure();
 			}
-			checkShutdownRequested();
 		} catch (commandError: unknown) {
 			output(
 				error(
@@ -1008,6 +1007,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			);
 			await waitForRawStdoutBackpressure();
 		}
+		// After a failed command too: the shutdown may have been requested while it ran.
+		checkShutdownRequested();
 	};
 
 	dispatchInputLine = handleInputLine;

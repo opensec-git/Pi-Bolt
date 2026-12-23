@@ -139,3 +139,26 @@ describe("idle collection", () => {
 		expect(response("2")).toMatchObject({ success: false, error: "no model" });
 	});
 });
+
+describe("a shutdown an extension requests", () => {
+	it("happens after a command that fails", async () => {
+		const session = fakeSession("/a");
+		const running = gate();
+		const { dispose } = await start(session, {
+			newSession: async () => {
+				session.bindings?.shutdownHandler?.();
+				await running.promise;
+				throw new Error("session_before_switch failed");
+			},
+		});
+		send({ id: "1", type: "new_session" });
+		// The check of the request itself runs while the command is active.
+		await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(dispose).not.toHaveBeenCalled();
+		running.open();
+		await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+		expect(response("1")).toMatchObject({ success: false, error: "session_before_switch failed" });
+		expect(dispose).toHaveBeenCalledTimes(1);
+	});
+});
