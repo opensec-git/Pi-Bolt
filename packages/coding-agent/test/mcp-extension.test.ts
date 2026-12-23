@@ -529,6 +529,62 @@ describe("MCP connections", () => {
 		await connection.close();
 	});
 
+	it("closes an expired session after its last request, and asks it for nothing more", async () => {
+		const answer = Promise.withResolvers<void>();
+		const methods: string[] = [];
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport({ methods });
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					if (!("method" in message) || message.method !== "tools/call") return send(message);
+					// The server forgets the session while a call runs, which still gets its answer.
+					if ((message.params as { name: string }).name !== "slow") throw new McpSessionExpiredError("gone");
+					await answer.promise;
+					return send(message);
+				};
+				return transport;
+			},
+			() => createTransport(),
+		]);
+		const slow = connection.callTool("slow", {}, {});
+		await connection.getClient();
+		const expired = servers.at(-1);
+		const closed = vi.fn();
+		expired?.onClose(closed);
+		await connection.callTool("echo", {}, {});
+		expect(closed).not.toHaveBeenCalled();
+		await expired?.send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+		answer.resolve();
+		expect(await slow).toEqual({ content: [{ type: "text", text: "ok" }] });
+		await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+		expect(methods).toEqual(["initialize", "tools/list", "tools/call"]);
+		await connection.close();
+	});
+
+	it("closes an expired session with the connection though a request still runs on it", async () => {
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport();
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					if (!("method" in message) || message.method !== "tools/call") return send(message);
+					if ((message.params as { name: string }).name !== "slow") throw new McpSessionExpiredError("gone");
+				};
+				return transport;
+			},
+			() => createTransport(),
+		]);
+		const slow = expect(connection.callTool("slow", {}, {})).rejects.toThrow("MCP connection closed");
+		await connection.getClient();
+		const closed = vi.fn();
+		servers.at(-1)?.onClose(closed);
+		await connection.callTool("echo", {}, {});
+		await connection.close();
+		expect(closed).toHaveBeenCalledTimes(1);
+		await slow;
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"expands ~ in the command, arguments, and cwd of stdio servers",
 		async () => {
