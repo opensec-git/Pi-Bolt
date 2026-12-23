@@ -323,7 +323,7 @@ describe("applyEditsToNormalizedContent with shared normalization", () => {
 				const normalized = (value: unknown) =>
 					normalizeForFuzzyMatch((value as { newContent: string }).newContent).replace(/\s+/g, "");
 				expect(normalized(result.value), label).toBe(normalized(expected.value));
-			} else if ("error" in expected) expect(result, label).toEqual(expected);
+			} else if (!overlapping) expect(result, label).toEqual(expected);
 			// Same content again, as the edit preview and the edit itself do.
 			expect(
 				captureResult(() => applied(content.slice(0))),
