@@ -27,6 +27,7 @@ import type {
 	AgentContext,
 	AgentEvent,
 	AgentLoopConfig,
+	AgentLoopTurnUpdate,
 	AgentMessage,
 	AgentTool,
 	AgentToolCall,
@@ -198,7 +199,17 @@ async function runLoop(
 		while (hasMoreToolCalls || pendingMessages.length > 0) {
 			let preparedMessages: AgentMessage[] = [];
 			if (lastCompletedTurn) {
-				const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				let nextTurnSnapshot: AgentLoopTurnUpdate | undefined;
+				try {
+					nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				} catch (error) {
+					// The run ends here. The messages already taken from the queue stay in the transcript.
+					for (const message of pendingMessages) {
+						await emit({ type: "message_start", message });
+						await emit({ type: "message_end", message });
+					}
+					throw error;
+				}
 				if (nextTurnSnapshot) {
 					currentContext = nextTurnSnapshot.context ?? currentContext;
 					preparedMessages = nextTurnSnapshot.messages ?? [];

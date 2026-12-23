@@ -1061,6 +1061,34 @@ describe("Agent", () => {
 		}
 	});
 
+	it("keeps a steering message when the preparation of the next turn fails", async () => {
+		let requests = 0;
+		const agent = new Agent({
+			initialState: { tools: [createTool("echo")] },
+			prepareNextTurn: async () => {
+				agent.steer(createUserMessage("second"));
+				throw new Error("no space left");
+			},
+			streamFn: () => {
+				requests++;
+				agent.steer(createUserMessage("first"));
+				const stream = createAssistantMessageEventStream();
+				const message = createAssistantToolUseMessage([
+					{ type: "toolCall", id: "call_1", name: "echo", arguments: {} },
+				]);
+				stream.push({ type: "done", reason: "toolUse", message });
+				return stream;
+			},
+		});
+		await agent.prompt("go");
+		expect(requests).toBe(1);
+		expect(agent.state.errorMessage).toBe("no space left");
+		const texts = agent.state.messages.flatMap((message) => (message.role === "user" ? [message.content] : []));
+		expect(texts).toEqual([[{ type: "text", text: "go" }], "first"]);
+		// Queued later: still in the queue.
+		expect(agent.hasQueuedMessages()).toBe(true);
+	});
+
 	it("keeps legacy prepareNextTurn signal callback behavior", async () => {
 		const schema = obj({});
 		const tool: AgentTool<typeof schema> = {
