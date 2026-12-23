@@ -567,9 +567,22 @@ export function createShellToolDefinition(
 			_toolCallId,
 			{ command, timeout }: { command: string; timeout?: number },
 			signal?: AbortSignal,
-			onUpdate?,
+			sendUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			// An update that fails must not end the reading of the command's output, which is inside the same call: the
+			// command goes on without updates, and its result has all of the output.
+			let updatesFailed = false;
+			const onUpdate =
+				sendUpdate &&
+				((update: Parameters<typeof sendUpdate>[0]) => {
+					if (updatesFailed) return;
+					try {
+						sendUpdate(update);
+					} catch {
+						updatesFailed = true;
+					}
+				});
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
 				resolvedCommand,

@@ -845,6 +845,24 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(result)).toContain("line 4999");
 		});
 
+		it("keeps the whole output when a progress update throws", async () => {
+			const operations: BashOperations = {
+				exec: async (_command, _cwd, { onData }) => {
+					onData(Buffer.from("before\n"));
+					onData(Buffer.from("after\n"));
+					return { exitCode: 0 };
+				},
+			};
+			const bash = createBashTool(testDir, { operations });
+			let updates = 0;
+			const result = await bash.execute("test-call-throwing-update", { command: "two" }, undefined, (update) => {
+				updates++;
+				if (update.content.length > 0) throw new Error("no more updates");
+			});
+			expect(getTextOutput(result)).toBe("before\nafter\n");
+			expect(updates).toBe(2);
+		});
+
 		it("should not count a trailing newline as an extra truncated bash output line", async () => {
 			const operations: BashOperations = {
 				exec: async (_command, _cwd, { onData }) => {
