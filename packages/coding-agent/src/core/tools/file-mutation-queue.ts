@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { getPathComparisonKey } from "../../utils/paths.ts";
 
 const fileMutationQueues = new Map<string, Promise<void>>();
@@ -31,10 +31,22 @@ async function getMutationQueueKey(filePath: string): Promise<string> {
 		return getPathComparisonKey(await realpath(resolvedPath));
 	} catch (error) {
 		if (isMissingPathError(error)) {
-			return getPathComparisonKey(resolvedPath);
+			return getPathComparisonKey(await realPlaceOfMissing(resolvedPath));
 		}
 		throw error;
 	}
+}
+
+/** Where `missing` will be once it is created: in the real path of its closest folder, so its queue stays the same then. */
+async function realPlaceOfMissing(missing: string): Promise<string> {
+	for (let folder = dirname(missing); folder !== dirname(folder); folder = dirname(folder)) {
+		try {
+			return join(await realpath(folder), relative(folder, missing));
+		} catch (error) {
+			if (!isMissingPathError(error)) break;
+		}
+	}
+	return missing;
 }
 
 /** The queues of `filePaths` (see withFileMutationQueues): only the first, the path as written, must resolve. */
