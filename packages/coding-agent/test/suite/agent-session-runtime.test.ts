@@ -215,6 +215,33 @@ describe("AgentSessionRuntime characterization", () => {
 		]);
 	});
 
+	it("resumes the session in use with what it wrote while it ended", async () => {
+		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
+			pi.on("session_shutdown", () => {
+				pi.appendEntry("at-the-end", {});
+			});
+		});
+		await runtime.session.bindExtensions({});
+		await runtime.session.prompt("hello");
+		await runtime.switchSession(runtime.session.sessionFile!);
+		await runtime.session.prompt("again");
+		const branch = SessionManager.open(runtime.session.sessionFile!).getBranch();
+		expect(branch.filter((entry) => entry.type === "custom" && entry.customType === "at-the-end")).toHaveLength(1);
+	});
+
+	it("starts no prompt while it is disposed", async () => {
+		const prompts: Promise<unknown>[] = [];
+		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
+			pi.on("session_shutdown", () => {
+				prompts.push(runtime.session.prompt("too late").catch(() => "refused"));
+			});
+		});
+		await runtime.session.bindExtensions({});
+		await runtime.session.prompt("hello");
+		await runtime.dispose();
+		expect(await Promise.all(prompts)).toEqual(["refused"]);
+	});
+
 	it("keeps a custom session directory across resume, new session and fork", async () => {
 		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		const sessionDir = join(cwd, "custom-sessions");

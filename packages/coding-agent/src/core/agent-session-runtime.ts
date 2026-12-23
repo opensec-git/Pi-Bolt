@@ -258,13 +258,15 @@ export class AgentSessionRuntime {
 		}
 
 		const previousSessionFile = this.session.sessionFile;
-		const sessionManager = SessionManager.open(
-			sessionPath,
-			this.session.sessionManager.getCustomSessionDir(),
-			options?.cwdOverride,
-		);
+		const sessionDir = this.session.sessionManager.getCustomSessionDir();
+		let sessionManager = SessionManager.open(sessionPath, sessionDir, options?.cwdOverride);
 		assertSessionCwdExists(sessionManager, this.cwd);
-		await this.teardownCurrent("resume", sessionManager.getSessionFile());
+		const resumedFile = sessionManager.getSessionFile();
+		await this.teardownCurrent("resume", resumedFile);
+		// The session in use, resumed: what it wrote while it ended (an interrupted answer, extensions' entries) belongs to it.
+		if (resumedFile && previousSessionFile && pathsEqual(resumedFile, previousSessionFile)) {
+			sessionManager = SessionManager.open(sessionPath, sessionDir, options?.cwdOverride);
+		}
 		this.apply(
 			await this.createRuntime({
 				cwd: sessionManager.getCwd(),
@@ -493,6 +495,7 @@ export class AgentSessionRuntime {
 	 * the login (#11692).
 	 */
 	async dispose(): Promise<void> {
+		this.session.markClosing();
 		await this.session.abort();
 		await emitSessionShutdownEvent(this.session.extensionRunner, {
 			type: "session_shutdown",
