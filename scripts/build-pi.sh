@@ -289,7 +289,9 @@ if [ -n "$BUN_IS_150" ]; then
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
 		--define "PIBOLT_BLOB_PARTS=$BLOB_PARTS_STR")
 	if [ "$JIT" = off ]; then
-		BUILD_ARGS+=(--aot --aot-allow-code-from-disk --no-compile-function-source)
+		BUILD_ARGS+=(--aot --aot-allow-code-from-disk)
+		# (An extension may send a function's source to a browser page or a worker; Pi's own code does not.)
+		[ -n "$PLUGINS" ] || BUILD_ARGS+=(--no-compile-function-source)
 		for f in "${AOT_ORDERS[@]}"; do BUILD_ARGS+=(--aot-order="$f"); done
 	else
 		BUILD_ARGS+=(--bytecode)
@@ -301,6 +303,7 @@ if [ -n "$BUN_IS_150" ]; then
 		PIBOLT_HAS_BLOB_PARTS="$HAS_BLOB_PARTS" PIBOLT_AOT_ORDERS="$AOT_ORDER_JOINED" \
 		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" PIBOLT_EXPLAIN="${PIBOLT_EXPLAIN:-}" \
 		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" PIBOLT_TRIM_RECORD="$TRIM_RECORD" \
+		PIBOLT_HAS_PLUGINS="${PLUGINS:+1}" \
 		"$COMPILE_BUN" -e '
 			const jitOff = process.env.PIBOLT_JIT === "off";
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
@@ -331,7 +334,7 @@ if [ -n "$BUN_IS_150" ]; then
 			if (jitOff) {
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
-				compile.functionSource = false;
+				compile.functionSource = process.env.PIBOLT_HAS_PLUGINS === "1";
 				if (process.env.PIBOLT_EXPLAIN) compile.explain = process.env.PIBOLT_EXPLAIN.split(",");
 				if (aotRecordOrder) {
 					compile.aotRecordOrder = true;

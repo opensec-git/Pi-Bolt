@@ -1682,6 +1682,9 @@ async function buildExecutable(
 					!arg.startsWith("--aot-order="),
 			);
 			if (!kitArgs.includes("--bytecode")) kitArgs.push("--bytecode");
+		} else if (plan.plugins.length > 0) {
+			// An extension may send a function's source elsewhere: a browser page's evaluate(), a worker, `new Function`.
+			kitArgs = kitArgs.filter((arg) => arg !== "--no-compile-function-source");
 		}
 		if (build.variant.endsWith("-baseline")) {
 			kitArgs = kitArgs.map((arg) =>

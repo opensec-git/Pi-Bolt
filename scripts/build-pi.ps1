@@ -412,7 +412,8 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			if (jitOff) {
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
-				compile.functionSource = false;
+				// (An extension may send a function's source to a browser page or a worker; Pi's own code does not.)
+				compile.functionSource = process.env.PIBOLT_HAS_PLUGINS === "1";
 				if (process.env.PIBOLT_AOT_RECORD_ORDER === "1") {
 					compile.aotRecordOrder = true;
 				} else if (aotOrders.length > 0) {
@@ -445,6 +446,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		$env:PIBOLT_JIT = $Jit
 		$env:PIBOLT_HAS_TRIM = if ($hasTrim) { '1' } else { '0' }
 		$env:PIBOLT_HAS_BLOB_PARTS = if ($hasBlobParts) { '1' } else { '0' }
+		$env:PIBOLT_HAS_PLUGINS = if ($Plugins) { '1' } else { '0' }
 		$env:PIBOLT_AOT_ORDERS = ($aotOrderFiles -join ';')
 		$env:PIBOLT_PI_VERSION = $Version
 		$env:PIBOLT_BUILD_STR = $buildStr
@@ -461,7 +463,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	} finally {
 		if ($buildScriptPath) { Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue }
 		Pop-Location
-		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR', 'BUN_JSC_aotRegExpsPath') {
+		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_HAS_PLUGINS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR', 'BUN_JSC_aotRegExpsPath') {
 			[Environment]::SetEnvironmentVariable($k, $null)
 		}
 		Remove-PluginStage

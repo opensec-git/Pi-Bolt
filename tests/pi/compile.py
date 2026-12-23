@@ -109,6 +109,7 @@ export default async function () {
 	await see("requireResolve", () => require.resolve("./data.txt"));
 	await see("require", () => require(name("./dyn.cjs")));
 	await see("metaResolve", () => import.meta.resolve("./data.txt"));
+	await see("functionSource", () => new Function(`return (${name})("ran")`)());
 	await see("fromDisk", async () => (await import(pathToFileURL(join(__dirname, name("disk.ts"))).href)).found);
 	writeFileSync(`${process.env.PIBOLT_PROBE}/parity-ext`, `${how} ${JSON.stringify(seen)}`);
 }
@@ -253,7 +254,8 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         parity_from_files = loaded["parity-ext"]
         check("before: the loader-parity probes load from their files",
               parity_from_files[0] == "files" and loaded["tsc-cjs"][0] == "files"
-              and json.loads(parity_from_files[1])["fromDisk"] == ["function", "function"], str(loaded))
+              and json.loads(parity_from_files[1])["fromDisk"] == ["function", "function"]
+              and json.loads(parity_from_files[1])["functionSource"] == "ran", str(loaded))
         resources = commands()
         check("before: the skill and prompt beside the module are loaded",
               resources == ["probe-prompt", "skill:probe-skill"], str(resources))
