@@ -699,6 +699,36 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, ["a", "\r"]);
 		});
 
+		it("takes the rest of a paste that stalled for over 1 s as a paste, not as keys", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first\r");
+			t.mock.timers.tick(1000);
+			const middle = "a line of the paste that came late\r";
+			processInput(middle);
+			processInput("last\r\x1b[201~x");
+			assert.deepStrictEqual(emittedPaste, ["first\r", `${middle}last\r`]);
+			assert.deepStrictEqual(emittedSequences, ["x"]);
+
+			emittedPaste = [];
+			emittedSequences = [];
+			processInput("\x1b[200~all of it");
+			t.mock.timers.tick(1000);
+			processInput("\x1b[201~");
+			processInput("\r");
+			assert.deepStrictEqual(emittedPaste, ["all of it"]);
+			assert.deepStrictEqual(emittedSequences, ["\r"]);
+		});
+
+		it("reads keys and another paste after a paste whose end sequence never came", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			processInput("\x1b[200~second\x1b[201~");
+			assert.deepStrictEqual(emittedPaste, ["first", "second"]);
+			processInput("\r");
+			assert.deepStrictEqual(emittedSequences, ["\r"]);
+		});
+
 		it("passes Ctrl+C on during a paste whose end sequence has not come", () => {
 			for (const ctrlC of ["\x03", "\x1b[99;5u", "\x1b[27;5;99~"]) {
 				emittedPaste = [];

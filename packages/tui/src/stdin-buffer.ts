@@ -170,6 +170,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	 */
 	private pasteChunks: string[] = [];
 	private pasteTail: string = "";
+	/** The last paste ended for want of input (PASTE_IDLE_TIMEOUT_MS): its rest may still come, after a stalled connection. */
+	private pasteTimedOut: boolean = false;
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
@@ -216,6 +218,21 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				this.endUnterminatedPaste();
 			} else {
 				this.buffer = "";
+			}
+		}
+
+		if (this.pasteTimedOut && str.length > 0) {
+			this.pasteTimedOut = false;
+			const end = str.indexOf(BRACKETED_PASTE_END);
+			const start = str.indexOf(BRACKETED_PASTE_START);
+			if (end === 0) {
+				str = str.slice(BRACKETED_PASTE_END.length);
+				if (str.length === 0) return;
+			} else if (
+				// (Read as keys, the rest of the paste would be typed, and its first line break would submit it.)
+				end !== -1 ? start === -1 || end < start : str.length > MAX_KEY_SEQUENCE_LENGTH && str[0] !== ESC
+			) {
+				this.pasteMode = true;
 			}
 		}
 
@@ -298,6 +315,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			this.timeout = setTimeout(() => {
 				this.timeout = null;
 				this.endUnterminatedPaste();
+				this.pasteTimedOut = true;
 			}, PASTE_IDLE_TIMEOUT_MS);
 			return;
 		}
@@ -374,6 +392,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 		this.buffer = "";
 		this.pasteMode = false;
+		this.pasteTimedOut = false;
 		this.pasteChunks = [];
 		this.pasteTail = "";
 		this.pendingKittyPrintableCodepoint = undefined;
