@@ -11,6 +11,7 @@ import { getModelListing, setModelListing } from "@earendil-works/pi-ai/provider
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { isCommandConfigValue } from "./resolve-config-value.ts";
 
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
@@ -252,9 +253,26 @@ function migrateOpenRouterChatImageApi(models: readonly AnyModel[]): readonly An
 }
 
 /**
+ * Which key and address a personalized list was made with, as a short digest. Undefined when the key is not known: before
+ * network access a refresh gets only a stored credential, not a key of the environment or one a command prints.
+ */
+function personalizedCatalogSource(context: RefreshModelsContext): string | undefined {
+	const key = context.credential?.type === "oauth" ? context.credential.access : context.credential?.key;
+	if (!key || isCommandConfigValue(key)) return undefined;
+	// (node:crypto looked up, not imported: evaluating it at every start costs about 2 M instructions.)
+	return process
+		.getBuiltinModule("node:crypto")
+		.createHash("sha256")
+		.update(`${context.baseUrl ?? ""}\0${key}`)
+		.digest("hex")
+		.slice(0, 16);
+}
+
+/**
  * Like `withRemoteCatalog`, but on each network refresh the catalog (built-in models plus a newer
  * pi.dev catalog) is passed through `personalize` and the result is saved. The saved entry holds
- * the personalized list, not the pi.dev catalog, and replaces the catalog, including offline.
+ * the personalized list, not the pi.dev catalog, and replaces the catalog, including offline. A list saved for another
+ * key or address is not used.
  * The refresh interval and etag revalidation are skipped. An empty list (nothing saved yet, or an
  * empty catalog saved by an older pi after a failed or missing pi.dev catalog) falls back to the
  * built-in models.
@@ -275,8 +293,11 @@ export function withPersonalizedCatalog(
 		getAllModels,
 		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		refreshModels: async (context) => {
+			const savedFor = context.stored?.source;
+			const source = savedFor === undefined ? undefined : personalizedCatalogSource(context);
+			const stored = source === undefined || source === savedFor ? context.stored?.models : undefined;
 			const restored = migrateOpenRouterChatImageApi(
-				(context.stored?.models ?? []).filter((model) => model.provider === provider.id),
+				(stored ?? []).filter((model) => model.provider === provider.id),
 			);
 			// (As in withRemoteCatalog: offline, nothing to restore or clear changes nothing.)
 			if (!context.allowNetwork && restored.length === 0 && personalModels.length === 0) return;
@@ -302,7 +323,7 @@ export function withPersonalizedCatalog(
 			const personalized = await personalize(mergeModels(builtinModels(), remote), context);
 			if (context.signal.aborted) return;
 			await context.publish({
-				persist: { models: personalized, checkedAt: Date.now() },
+				persist: { models: personalized, checkedAt: Date.now(), source: personalizedCatalogSource(context) },
 				update: () => {
 					personalModels = personalized;
 				},
