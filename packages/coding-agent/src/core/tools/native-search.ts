@@ -2350,7 +2350,7 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 			.join("");
 		return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
 	});
-	if (!/[[\\({\n]/.test(source)) return { source, ignoreCase };
+	if (!/[[\\({\n\ud800-\udbff]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
 
@@ -2405,6 +2405,12 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			if (range || source[classFrom - 1] === "^") ripgrepOnly ??= "a range or negated class past U+FFFF";
 			pairs.push(pair[0]);
 			i = after - 1;
+			continue;
+		}
+		if (classFrom === -1 && /^[\ud800-\udbff][\udc00-\udfff][*+?{]/.test(source.slice(i, i + 3))) {
+			// (Repeated: in JavaScript that would be its second unit only.)
+			out += `(?:${source.slice(i, i + 2)})`;
+			i++;
 			continue;
 		}
 		if (classFrom === -1 && (c === "\n" || (c === "\\" && next === "n"))) throw new Error(LINE_BREAK_ERROR);

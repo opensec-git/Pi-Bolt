@@ -233,6 +233,14 @@ describe("grep", () => {
 		}
 	});
 
+	test("a repeated character past U+FFFF is repeated as a whole", async () => {
+		write("ws/a.txt", "ab\na😀b\na😀😀b\n");
+		expect(await grep("a😀?b")).toEqual(["a.txt:1:ab", "a.txt:2:a😀b"]);
+		expect(await grep("a😀*b")).toEqual(["a.txt:1:ab", "a.txt:2:a😀b", "a.txt:3:a😀😀b"]);
+		expect(await grep("a😀{2}b")).toEqual(["a.txt:3:a😀😀b"]);
+		expect(await grep("a😀b")).toEqual(["a.txt:2:a😀b"]);
+	});
+
 	test("a pattern with a line break is refused, as a match is within one line", async () => {
 		write("ws/a.txt", "foo\nbar\nfoo bar\n");
 		for (const pattern of ["foo\\nbar", "foo\nbar", "foo|bar\\r?\\n"]) {
