@@ -10,11 +10,12 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { extensionFingerprint } from "../src/core/extensions/compiled.ts";
 import { forBuildWithoutJit, planPlugins, writePluginFolder } from "../src/gen-plugin-manifest.mjs";
@@ -279,11 +280,12 @@ describe("pi-bolt compile cleans up after itself (#11)", () => {
 		mkdirSync(join(install, "pi-bolt-linux-x64"), { recursive: true });
 		mkdirSync(join(install, ".compile-Ab12Cd", "kit"), { recursive: true });
 		mkdirSync(join(install, "cache"));
+		// (What the installer knows its own files by: those of these names that are someone else's stay.)
 		const files = {
-			"compile.json": '{ "version": "1.0.0", "extensions": ["a"] }\n',
-			"compile.log": "# pi-bolt compile: all of what the compiler printed, 2026-01-01T00:00:00.000Z\n",
+			"compile.json": '{ "extensions": [] }',
+			"compile.log": "# pi-bolt compile: all of what the compiler printed, 2026-10-27T00:00:00.000Z\nerror\n",
 			channel: "beta\n",
-			"auto-update.json": "{}",
+			"auto-update.json": "",
 			"auto-update.log": "",
 		};
 		for (const [file, text] of Object.entries(files)) writeFileSync(join(install, file), text);
@@ -545,5 +547,53 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 			// The package's own package.json is one: an update of the package is a change.
 			if (plugin.name === "search") expect(paths).toContain(realpathSync(join(dep, "package.json")));
 		}
+	});
+
+	test("with the bundler: an extension whose dependency is a link that leads to another folder since has changed", (context) => {
+		if (spawnSync("bun", ["--version"]).status !== 0) return context.skip();
+		const store = join(dir, "store");
+		for (const version of ["1.0.0", "2.0.0"]) {
+			at(join(store, version, "package.json"), `{"name":"lib","version":"${version}","main":"index.js"}\n`, 1);
+			at(
+				join(store, version, "index.js"),
+				`export const from = "version ${version}, ${version}";\n`,
+				version === "1.0.0" ? 1 : 2,
+			);
+		}
+		const link = (path: string, version: string) => {
+			rmSync(path, { recursive: true, force: true });
+			mkdirSync(dirname(path), { recursive: true });
+			symlinkSync(join(store, version), path, "junction");
+		};
+		const agentDir = join(dir, "agent-dir");
+		const code = 'import { from } from "lib";\nexport default () => from;\n';
+		// One has the link in its own folder, which is copied with it; a package of a workspace has it above its folder.
+		at(join(agentDir, "extensions", "own", "index.ts"), code, 1);
+		const own = join(agentDir, "extensions", "own", "node_modules", "lib");
+		const root = join(dir, "workspace", "packages", "shared");
+		const entry = at(join(root, "index.ts"), code, 1);
+		at(join(root, "package.json"), '{"name":"shared","dependencies":{"lib":"*"}}\n', 1);
+		const shared = join(dir, "workspace", "node_modules", "lib");
+		link(own, "1.0.0");
+		link(shared, "1.0.0");
+
+		const agent = join(dir, "kit-agent");
+		const plan = planPlugins({ agentDir, packages: [{ source: root, root, entries: [entry] }] });
+		const manifest = writePluginFolder(plan, join(agent, ".pibolt-plugins", "src"));
+		const files = extensionFiles("bun", { ...plan, manifest }, agent, dir);
+		const fingerprints = () =>
+			plan.plugins.map((plugin) =>
+				extensionFingerprint({ entry: plugin.entry, scope: "file", root: dir, files: files.get(plugin.name)! }),
+			);
+		expect(plan.plugins.map((plugin) => plugin.name)).toEqual(["own", "shared"]);
+		const [ownBefore, sharedBefore] = fingerprints();
+		link(own, "2.0.0");
+		expect(fingerprints()[0]).not.toBe(ownBefore);
+		expect(fingerprints()[1]).toBe(sharedBefore);
+		link(shared, "2.0.0");
+		expect(fingerprints()[1]).not.toBe(sharedBefore);
+		link(own, "1.0.0");
+		link(shared, "1.0.0");
+		expect(fingerprints()).toEqual([ownBefore, sharedBefore]);
 	});
 });
