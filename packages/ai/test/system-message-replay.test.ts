@@ -142,4 +142,18 @@ describe("system message replay", () => {
 		expect(hasNonAdditiveToolChanges(redeclared.messages)).toBe(true);
 		expect(hasToolRedefinitions(redeclared.messages)).toBe(true);
 	});
+
+	test("a sole system message changed in place is replayed again, an unchanged one gives the same message", () => {
+		const block = { type: "text" as const, text: "first" };
+		const context = normalizeContext({
+			messages: [
+				{ role: "system", content: [block], sections: { a: "1" }, toolsAdded: [tool("first")], timestamp: 1 },
+				{ role: "user", content: "hello", timestamp: 2 },
+			],
+		});
+		const first = collapseSystemMessages(context).messages[0];
+		expect(collapseSystemMessages(context).messages[0]).toBe(first);
+		block.text = "updated";
+		expect(collapseSystemMessages(context).messages[0]).toMatchObject({ content: "updated", sections: { a: "1" } });
+	});
 });

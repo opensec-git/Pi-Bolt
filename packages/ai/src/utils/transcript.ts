@@ -172,7 +172,22 @@ export function getCurrentSystemPrompt(messages: TranscriptMessages): string {
 	return message ? getSystemMessageText(message) : "";
 }
 
+/** The message a sole system message was last replayed into: given again while it is the same, for caches keyed by it. */
 const collapsedSingleSystem = new WeakMap<SystemMessage, SystemMessage>();
+
+/** Whether two replayed messages (getCurrentSystemMessage()) say the same, with the same tool objects. */
+function isSameReplay(a: SystemMessage, b: SystemMessage): boolean {
+	if (a.content !== b.content || a.timestamp !== b.timestamp) return false;
+	const toolsA = a.toolsAdded ?? [];
+	const toolsB = b.toolsAdded ?? [];
+	if (toolsA.length !== toolsB.length || toolsA.some((tool, index) => tool !== toolsB[index])) return false;
+	const sectionsA = Object.entries(a.sections ?? {});
+	const sectionsB = Object.entries(b.sections ?? {});
+	return (
+		sectionsA.length === sectionsB.length &&
+		sectionsA.every(([name, value], index) => name === sectionsB[index]![0] && value === sectionsB[index]![1])
+	);
+}
 
 function hasCleanSections(sections: Record<string, string | null> | undefined): boolean {
 	if (sections === undefined) return true;
@@ -236,10 +251,12 @@ export function collapseSystemMessages(context: TranscriptContext): TranscriptCo
 	let head: SystemMessage | undefined;
 	if (systemCount === 1) {
 		const sole = input[firstSystemIndex] as SystemMessage;
-		head = collapsedSingleSystem.get(sole);
-		if (head === undefined) {
-			head = getCurrentSystemMessage([sole]);
-			if (head) collapsedSingleSystem.set(sole, head);
+		head = getCurrentSystemMessage([sole]);
+		if (head) {
+			// (Replayed every time: a caller may have changed the message in place.)
+			const known = collapsedSingleSystem.get(sole);
+			if (known !== undefined && isSameReplay(known, head)) head = known;
+			else collapsedSingleSystem.set(sole, head);
 		}
 	} else {
 		for (let i = firstSystemIndex; i < input.length; i++) {
