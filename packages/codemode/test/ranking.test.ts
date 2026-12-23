@@ -151,6 +151,19 @@ describe("rankDocuments", () => {
 		// An exact name still ranks first.
 		expect(rankDocuments("window", peekaboo, 1)).toEqual(["mcp__peekaboo__window"]);
 	});
+
+	it("finds a tool by its exact name when no word of the query matches", () => {
+		const tools = [
+			doc("other", "Convert readfile replies."),
+			doc("mcp__files__readFile", "Return the text at a path."),
+			doc("mcp__files__is", "Compare two paths."),
+		];
+		expect(rankDocuments("readfile", tools, 1)).toEqual(["mcp__files__readFile"]);
+		expect(rankDocuments("READFILE", tools, 5)).toEqual(["mcp__files__readFile", "other"]);
+		expect(rankDocuments("is", tools, 5)).toEqual(["mcp__files__is"]);
+		expect(rankDocuments("the", tools, 5)).toEqual([]);
+		expect(rankDocuments(" ", tools, 5)).toEqual([]);
+	});
 });
 
 // #11803
