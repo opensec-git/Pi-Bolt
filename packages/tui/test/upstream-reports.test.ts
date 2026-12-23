@@ -25,4 +25,24 @@ describe("faults reported to upstream", () => {
 			cursorCol: 7,
 		});
 	});
+
+	it("no component is wider than a terminal too narrow for its padding (earendil-works/pi#13144)", () => {
+		const box = new Box(2, 1);
+		box.addChild(new Text("hello", 0, 0));
+		const components = [
+			box,
+			new Markdown("hello\n\n```\ncode\n```", 2, 1, defaultMarkdownTheme),
+			new TruncatedText("hello", 2, 1),
+		];
+		for (let width = 1; width <= 7; width++) {
+			for (const component of components) {
+				for (const line of component.render(width)) {
+					assert.ok(
+						visibleWidth(line) <= width,
+						`${component.constructor.name} at ${width}: ${JSON.stringify(line)}`,
+					);
+				}
+			}
+		}
+	});
 });

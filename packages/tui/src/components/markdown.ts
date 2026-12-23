@@ -2100,12 +2100,11 @@ export class Markdown implements Component {
 		this.blockHighlightedCode = undefined;
 
 		const width = settings.width;
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
+		const margin = " ".repeat(this.sidePadding(width));
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
 		const addText = (line: string) => {
-			const lineWithMargins = leftMargin + line + rightMargin;
+			const lineWithMargins = margin + line + margin;
 			let drawn: string;
 			if (bgFn) {
 				drawn = applyBackgroundToLine(lineWithMargins, width, bgFn);
@@ -2153,7 +2152,7 @@ export class Markdown implements Component {
 			const addShadedLine =
 				code.shade && !bgFn
 					? (line: string) => {
-							lines.push(leftMargin + line + rightMargin);
+							lines.push(margin + line + margin);
 						}
 					: addRendered;
 			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered, addShadedLine);
@@ -2339,10 +2338,15 @@ export class Markdown implements Component {
 		return lines;
 	}
 
+	/** The side padding at `width`: less than paddingX where that and one column of content would not fit (Text's too). */
+	private sidePadding(width: number): number {
+		return Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+	}
+
 	/** The tokens of the text at `width` (after the transform and tab replacement), or undefined when it has nothing to show. */
 	private tokensFor(width: number): { tokens: Token[]; contentWidth: number } | undefined {
 		// Calculate available width for content (subtract horizontal padding)
-		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const contentWidth = Math.max(1, width - this.sidePadding(width) * 2);
 		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
 		// (Only for the text as it is: a transform, such as one an extension adds, may give another.)
 		const transformed = text !== this.text;

@@ -122,10 +122,16 @@ export class Box implements Component {
 		}
 	}
 
+	/** The side padding at `width`: less than paddingX where that and one column of content would not fit (Text's too). */
+	private sidePadding(width: number): number {
+		return Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+	}
+
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
-		const contentWidth = Math.max(1, event.width - this.paddingX * 2);
+		const paddingX = this.sidePadding(event.width);
+		const contentWidth = Math.max(1, event.width - paddingX * 2);
 		const contentY = event.y - this.paddingY;
-		const contentX = event.x - this.paddingX;
+		const contentX = event.x - paddingX;
 		if (contentY < 0 || contentX < 0 || contentX >= contentWidth) return undefined;
 
 		// The children as last drawn, at their drawn heights.
@@ -156,7 +162,8 @@ export class Box implements Component {
 			return this.emptyLines;
 		}
 
-		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const paddingX = this.sidePadding(width);
+		const contentWidth = Math.max(1, width - paddingX * 2);
 
 		// Render all children. Keep the child lines unpadded: children usually return the same string
 		// objects every frame, so the cache check below is a cheap identity comparison per line.
@@ -185,7 +192,7 @@ export class Box implements Component {
 		}
 
 		// Apply background and padding
-		const leftPad = " ".repeat(this.paddingX);
+		const leftPad = " ".repeat(paddingX);
 		const result: string[] = [];
 		let reused = cache !== undefined && cache.childLines.length === childLines.length;
 
