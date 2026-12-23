@@ -282,6 +282,26 @@ describe("Bun idle timeout fetch", () => {
 		expect(await response.text()).toBe("data: 1\n\ndata: 2\n\n");
 	});
 
+	it("lets go of a response that is not read to its end", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		try {
+			const fetch = createBunIdleTimeoutFetch(
+				async () =>
+					new Response(new ReadableStream({ pull: (controller) => controller.enqueue(new Uint8Array(4)) })),
+				30_000,
+			);
+			const read = (await fetch("https://upstream.test/part")).body?.getReader();
+			expect((await read?.read())?.value).toHaveLength(4);
+			await vi.advanceTimersByTimeAsync(1_000);
+			// Nothing waits for the server, so nothing watches it or holds the response.
+			expect(vi.getTimerCount()).toBe(0);
+			expect((await read?.read())?.value).toHaveLength(4);
+		} finally {
+			vi.clearAllTimers();
+			vi.useRealTimers();
+		}
+	});
+
 	it("still ends the request when the caller aborts", async () => {
 		const fetch = createBunIdleTimeoutFetch(runtimeFetch.nodeFetch, 0);
 		const controller = new AbortController();

@@ -111,7 +111,9 @@ function idleTimeoutError(timeoutMs: number): DOMException {
  * churn when 50-100 streaming subagents read thousands of SSE chunks per second.
  */
 interface ActiveBodyRead {
+	/** Infinity while nobody waits for the server. */
 	deadline: number;
+	registered: boolean;
 	onTimeout: () => void;
 }
 const activeBodyReads = new Set<ActiveBodyRead>();
@@ -120,19 +122,20 @@ const BODY_READ_SWEEP_MS = 500;
 const SHARED_SWEEP_MIN_TIMEOUT_MS = 2_000;
 
 function registerBodyRead(entry: ActiveBodyRead): void {
+	entry.registered = true;
 	activeBodyReads.add(entry);
 	if (bodyReadSweepTimer === undefined) {
 		bodyReadSweepTimer = setInterval(() => {
 			const now = performance.now();
 			for (const item of activeBodyReads) {
 				if (now >= item.deadline) {
-					activeBodyReads.delete(item);
+					unregisterBodyRead(item);
 					item.onTimeout();
+				} else if (item.deadline === Number.POSITIVE_INFINITY) {
+					// Between two reads, or a response nobody reads on: held here, its connection would never be freed. The
+					// next read registers it again.
+					unregisterBodyRead(item);
 				}
-			}
-			if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
-				clearInterval(bodyReadSweepTimer);
-				bodyReadSweepTimer = undefined;
 			}
 		}, BODY_READ_SWEEP_MS);
 		bodyReadSweepTimer.unref?.();
@@ -140,6 +143,8 @@ function registerBodyRead(entry: ActiveBodyRead): void {
 }
 
 function unregisterBodyRead(entry: ActiveBodyRead): void {
+	if (!entry.registered) return;
+	entry.registered = false;
 	activeBodyReads.delete(entry);
 	if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
 		clearInterval(bodyReadSweepTimer);
@@ -158,28 +163,22 @@ function withBodyIdleTimeout(response: Response, controller: AbortController, ti
 	const sharedEntry: ActiveBodyRead | undefined = useSharedSweep
 		? {
 				deadline: Number.POSITIVE_INFINITY,
+				registered: false,
 				onTimeout: () => {
 					timedOut = idleTimeoutError(timeoutMs);
 					controller.abort(timedOut);
 				},
 			}
 		: undefined;
-	let sharedRegistered = false;
 	const cleanupShared = () => {
-		if (sharedEntry !== undefined && sharedRegistered) {
-			sharedRegistered = false;
-			unregisterBodyRead(sharedEntry);
-		}
+		if (sharedEntry !== undefined) unregisterBodyRead(sharedEntry);
 	};
 	const body = new ReadableStream<Uint8Array>({
 		async pull(streamController) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			if (sharedEntry !== undefined) {
 				sharedEntry.deadline = performance.now() + timeoutMs;
-				if (!sharedRegistered) {
-					sharedRegistered = true;
-					registerBodyRead(sharedEntry);
-				}
+				if (!sharedEntry.registered) registerBodyRead(sharedEntry);
 			} else {
 				timer = setTimeout(() => {
 					timedOut = idleTimeoutError(timeoutMs);
