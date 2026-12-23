@@ -37,6 +37,7 @@ import type {
 	StreamOptions,
 	TextContent,
 	Tool,
+	ToolCall,
 	ToolResultMessage,
 	UserMessage,
 } from "../types.ts";
@@ -1213,8 +1214,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					contentIndex: number;
 					block: AssistantMessage["content"][number];
 					arguments?: ToolCallArgumentsStream;
+					/** The input a tool call's start event carried. */
+					input?: ToolCall["arguments"];
 				}
 			>();
+			const finishToolCall = (block: ToolCall, streamed: ToolCallArgumentsStream, input: ToolCall["arguments"]) => {
+				const finished = streamed.finish();
+				// Anthropic streams the input; some proxies send it whole with the start event instead.
+				block.arguments = streamed.text === "" ? input : finished.arguments;
+				if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
+			};
 
 			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			let sawFirstEvent = false;
@@ -1279,19 +1288,25 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						openBlocks.set(event.index, { contentIndex: output.content.length - 1, block });
 						stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
 					} else if (event.content_block.type === "tool_use") {
+						const sent = event.content_block.input;
+						const input: ToolCall["arguments"] =
+							typeof sent === "object" && sent !== null && !Array.isArray(sent)
+								? (sent as Record<string, any>)
+								: {};
 						const block: AssistantMessage["content"][number] = {
 							type: "toolCall",
 							id: event.content_block.id,
 							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, getStreamCurrentTools())
 								: event.content_block.name,
-							arguments: (event.content_block.input as Record<string, any>) ?? {},
+							arguments: input,
 						};
 						output.content.push(block);
 						openBlocks.set(event.index, {
 							contentIndex: output.content.length - 1,
 							block,
 							arguments: new ToolCallArgumentsStream(stream),
+							input,
 						});
 						stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
 					}
@@ -1353,9 +1368,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall" && open.arguments !== undefined) {
-							const finished = open.arguments.finish();
-							block.arguments = finished.arguments;
-							if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
+							finishToolCall(block, open.arguments, open.input ?? {});
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,
@@ -1443,6 +1456,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
+			}
+			// A tool call without its content_block_stop: its complete text decides, not the preview of a cut-off one.
+			if (output.stopReason !== "length") {
+				for (const { block, arguments: streamed, input } of openBlocks.values()) {
+					if (block.type === "toolCall" && streamed) finishToolCall(block, streamed, input ?? {});
+				}
 			}
 			if (thread) recordThreadReply(model, thread, output, claudeCodeToolNames, compat.allowEmptySignature);
 			if (inputTransformations && inputTransformations.length > 0) {

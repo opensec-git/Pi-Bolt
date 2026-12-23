@@ -478,6 +478,49 @@ describe("Anthropic raw SSE parsing", () => {
 		});
 	});
 
+	async function toolCallOf(input: unknown, deltas: string[], stop: boolean): Promise<ToolCall> {
+		const send = (data: { type: string } & Record<string, unknown>) => ({
+			event: data.type,
+			data: JSON.stringify(data),
+		});
+		const response = createSseResponse([
+			minimalAnthropicEvents[0],
+			send({
+				type: "content_block_start",
+				index: 0,
+				content_block: { type: "tool_use", id: "toolu_1", name: "record", input },
+			}),
+			...deltas.map((partial_json) =>
+				send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } }),
+			),
+			...(stop ? [send({ type: "content_block_stop", index: 0 })] : []),
+			send({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } }),
+			send({ type: "message_stop" }),
+		]);
+		const result = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "go", timestamp: 1 }] }),
+			{ client: createFakeAnthropicClient(response) },
+		).result();
+		expect(result.stopReason).toBe("toolUse");
+		return result.content[0] as ToolCall;
+	}
+
+	it("reports the arguments of a tool call that has no content_block_stop as cut off, or takes them when complete", async () => {
+		const cut = await toolCallOf({}, ['{"value":', '"A'], false);
+		expect(cut.argumentsError).toBeDefined();
+		const complete = await toolCallOf({}, ['{"value":', '"A"}'], false);
+		expect(complete.arguments).toEqual({ value: "A" });
+		expect(complete.argumentsError).toBeUndefined();
+	});
+
+	it.each([[], [""]])("keeps tool input sent whole with content_block_start (deltas: %j)", async (...deltas) => {
+		const toolCall = await toolCallOf({ value: "A" }, deltas, true);
+		expect(toolCall.arguments).toEqual({ value: "A" });
+		expect(toolCall.argumentsError).toBeUndefined();
+		for (const input of [{}, "", null]) expect((await toolCallOf(input, deltas, true)).arguments).toEqual({});
+	});
+
 	it("preserves content from content_block_start events", async () => {
 		const model = getModel("anthropic", "claude-haiku-4-5");
 		const context = normalizeContext({
