@@ -70,4 +70,45 @@ describe("ModelRuntime availability", () => {
 		expect(runtime.hasConfiguredAuth("unconfigured")).toBe(false);
 		expect(runtime.hasConfiguredAuth("unconfiguredFiltered")).toBe(false);
 	});
+
+	it("keeps a provider's models filtered when a full check is cancelled or another provider's filter fails", async () => {
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory({
+				narrowed: { type: "api_key", key: "limited" },
+				failing: { type: "api_key", key: "k" },
+			}),
+			modelsStore: new InMemoryModelsStore(),
+			modelsPath: null,
+			allowModelNetwork: false,
+		});
+		let fail = false;
+		runtime.registerNativeProvider(provider("narrowed", true));
+		runtime.registerNativeProvider({
+			...provider("failing", true),
+			filterModels: (models) => {
+				if (fail) throw new Error("no answer");
+				return models;
+			},
+		});
+		await runtime.refresh({ allowNetwork: false });
+		const ids = (id: string) =>
+			runtime
+				.getAvailableSnapshot()
+				.filter((model) => model.provider === id)
+				.map((model) => model.id);
+		expect(ids("narrowed")).toEqual(["one", "two"]);
+
+		await runtime.refresh({ allowNetwork: false, signal: AbortSignal.abort() });
+		expect(ids("narrowed")).toEqual(["one", "two"]);
+
+		fail = true;
+		await runtime.refresh({ allowNetwork: false });
+		expect(runtime.getError()).toContain("no answer");
+		expect(ids("narrowed")).toEqual(["one", "two"]);
+		expect(ids("failing")).toEqual(["one", "two", "three"]);
+
+		fail = false;
+		await runtime.refresh({ allowNetwork: false });
+		expect(ids("narrowed")).toEqual(["one", "two"]);
+	});
 });

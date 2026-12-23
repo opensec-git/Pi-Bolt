@@ -265,6 +265,8 @@ export class ModelRuntime implements Models {
 		storedProviders: new Set(),
 		auth: new Map(),
 	};
+	/** `snapshot.available` as the last completed availability check left it: with the models its account may use. */
+	private checkedModels: readonly Model<Api>[] = [];
 	/** Set while registerWithoutRefresh() runs its registrations. */
 	private registeringWithoutRefresh = false;
 	private availabilityRefreshSeq = 0;
@@ -448,6 +450,24 @@ export class ModelRuntime implements Models {
 		};
 	}
 
+	/**
+	 * After an availability check that failed: refreshed models are listed as updateModelSnapshot() lists them, but a
+	 * provider that filters its models by credential keeps to those its last check allowed, if it still has any.
+	 */
+	private keepCheckedFilters(): void {
+		const checked = Map.groupBy(this.checkedModels, (model) => model.provider);
+		const available = Map.groupBy(this.snapshot.available, (model) => model.provider);
+		this.snapshot = {
+			...this.snapshot,
+			available: [...available].flatMap(([providerId, models]) => {
+				if (!this.compositions.get(providerId)?.provider?.filterModels) return models;
+				const ids = new Set(checked.get(providerId)?.map((model) => model.id));
+				if (!models.some((model) => ids.has(model.id))) return models;
+				return models.filter((model) => ids.has(model.id) || isVirtualModel(model));
+			}),
+		};
+	}
+
 	/** `callerSignal`: the caller's own signal, if any (`signal` is made from it). */
 	private async runAvailabilityRefresh(
 		seq: number,
@@ -496,6 +516,7 @@ export class ModelRuntime implements Models {
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
 		};
+		this.checkedModels = this.snapshot.available;
 		if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 	}
 
@@ -568,6 +589,7 @@ export class ModelRuntime implements Models {
 				storedProviders,
 				auth: authByProvider,
 			};
+			this.checkedModels = [...this.checkedModels.filter((model) => model.provider !== providerId), ...available];
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
 			if (
@@ -1165,6 +1187,7 @@ export class ModelRuntime implements Models {
 			} catch {
 				// Availability errors are recorded by the latest pass; ensure refreshed models remain visible.
 				this.updateModelSnapshot();
+				this.keepCheckedFilters();
 			}
 		}
 		return { aborted: result.aborted || signal.aborted, errors };
