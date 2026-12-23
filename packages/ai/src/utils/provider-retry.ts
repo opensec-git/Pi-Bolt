@@ -1,6 +1,6 @@
 import type { ProviderResponse } from "../types.ts";
 import { headersToRecord } from "./headers.ts";
-import { sendBodiesWhole } from "./request-body.ts";
+import { sendBodiesWhole } from "./streamed-body.ts";
 
 const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 
