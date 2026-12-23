@@ -318,6 +318,14 @@ const referenceCases: ReferenceCase[] = [
 		expected: { model: "openai/gpt-4o" },
 	},
 	{ name: "explicit provider never leaves the provider", text: "gpt-4o", provider: "gw-a", expected: "not-found" },
+	{ name: "a thinking suffix alone names no model", text: ":medium", usable: ["openai"], expected: "not-found" },
+	{ name: "a provider and a thinking suffix name no model", text: "anthropic/:medium", expected: "not-found" },
+	{
+		name: "an invalid suffix alone names no model",
+		text: ":bogus",
+		thinkingSuffix: "lenient",
+		expected: "not-found",
+	},
 	// Reverse ID order alone would pick the draft (z-lab/...).
 	{ name: "fuzzy matches prefer the lowest rank", text: "qwen3.8", expected: { model: "llama.cpp/qwen3.8-27b" } },
 	{
@@ -490,6 +498,18 @@ describe("resolveCliModel", () => {
 		const result = resolveCliModel({ cliModel: "anthropic/local-test", modelRuntime: registry });
 		expect(materialize.mock.calls).toEqual([[preferred]]);
 		expect(result.model).toEqual({ ...preferred, maxTokens: 2048, id: "local-test", name: "local-test" });
+	});
+
+	test("reports a model that is only a thinking suffix, with and without a provider", () => {
+		const registry = {
+			getModelChoices: () => modelChoices(allModels),
+			hasConfiguredAuth: () => true,
+		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
+		for (const cliProvider of [undefined, "anthropic"]) {
+			const result = resolveCliModel({ cliProvider, cliModel: ":medium", modelRuntime: registry });
+			expect(result.model).toBeUndefined();
+			expect(result.error).toContain('Model ":medium" not found');
+		}
 	});
 
 	// Issue #456: an extension written for stock Pi hands over an object with the methods stock's resolver calls.
