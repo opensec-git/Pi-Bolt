@@ -4919,25 +4919,29 @@ export class AgentSession {
 
 		const delayMs = retryDelayMs(settings, this._retryAttempt, message.retryAfterMs);
 
-		this._emit({
-			type: "auto_retry_start",
-			attempt: this._retryAttempt,
-			maxAttempts: settings.maxRetries,
-			delayMs,
-			errorMessage: message.errorMessage || "Unknown error",
-		});
-
-		// Keep the failed attempt in raw history while durably omitting it from model projection.
-		this._omitRecoveryAttempt(this._recoveryAttemptEntryIds(message));
-
-		// Wait with exponential backoff (abortable)
-		this._retryAbortController = new AbortController();
+		// A listener of the event may cancel the retry already.
+		const abortController = new AbortController();
+		this._retryAbortController = abortController;
 		try {
-			await sleep(delayMs, this._retryAbortController.signal);
-		} catch {
-			// Aborted during sleep - emit end event so UI can clean up
-			this._finishCancelledRetry();
-			return false;
+			this._emit({
+				type: "auto_retry_start",
+				attempt: this._retryAttempt,
+				maxAttempts: settings.maxRetries,
+				delayMs,
+				errorMessage: message.errorMessage || "Unknown error",
+			});
+
+			// Keep the failed attempt in raw history while durably omitting it from model projection.
+			this._omitRecoveryAttempt(this._recoveryAttemptEntryIds(message));
+
+			// Wait with exponential backoff (abortable)
+			try {
+				await sleep(delayMs, abortController.signal);
+			} catch {
+				// Aborted during sleep - emit end event so UI can clean up
+				this._finishCancelledRetry();
+				return false;
+			}
 		} finally {
 			this._retryAbortController = undefined;
 		}
