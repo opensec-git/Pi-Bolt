@@ -4529,7 +4529,8 @@ export class InteractiveMode {
 							const existing = this.pendingTools.get(target.id);
 							if (existing) {
 								existing.updateArgs(target.arguments);
-							} else {
+							} else if (target.id && target.name) {
+								// (An ID or a name can come after the first arguments: the row is made once both are there.)
 								this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
 								const component = new ToolExecutionComponent(
 									target.name,
@@ -4558,7 +4559,7 @@ export class InteractiveMode {
 							const existing = this.pendingTools.get(content.id);
 							if (existing) {
 								existing.updateArgs(content.arguments);
-							} else {
+							} else if (content.id && content.name) {
 								const component = new ToolExecutionComponent(
 									content.name,
 									content.id,

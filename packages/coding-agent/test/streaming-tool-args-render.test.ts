@@ -285,4 +285,35 @@ describe("streaming a write call's arguments", () => {
 		expect(renderRequests()).toBe(2);
 		expect(host.pendingTools.get("second")?.render(WIDTH).join("\n")).toContain("x");
 	});
+
+	test("a call whose ID or name comes after its first arguments has one row", async () => {
+		for (const first of [
+			{ id: "", name: "write" },
+			{ id: "late", name: "" },
+		]) {
+			const { host } = createHost(false);
+			const call: ToolCall = { type: "toolCall", ...first, arguments: { path: "a.txt" } };
+			const message = assistantMessage([call]);
+			const send = (type: "toolcall_start" | "toolcall_delta", args: ToolCall["arguments"]) => {
+				call.arguments = args;
+				const assistantMessageEvent = {
+					type,
+					contentIndex: 0,
+					delta: "",
+					partial: message,
+				} as AssistantMessageEvent;
+				return handleEvent.call(host, { type: "message_update", message, assistantMessageEvent });
+			};
+			await send("toolcall_start", {});
+			await send("toolcall_delta", { path: "a" });
+			call.id = "late";
+			call.name = "write";
+			await send("toolcall_delta", { path: "a.txt" });
+			await send("toolcall_delta", { path: "a.txt", content: "text" });
+			const rows = host.chatContainer.children.filter((child) => child instanceof ToolExecutionComponent);
+			expect(rows).toEqual([host.pendingTools.get("late")]);
+			expect(host.pendingTools.size).toBe(1);
+			expect(rows[0]!.render(WIDTH).join("\n")).toContain("write");
+		}
+	});
 });
