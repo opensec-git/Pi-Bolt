@@ -1810,7 +1810,18 @@ export class DefaultPackageManager implements PackageManager {
 			const stats = statSync(resolved);
 			if (stats.isFile()) {
 				metadata.baseDir = dirname(resolved);
-				this.addResource(accumulator.extensions, resolved, metadata, true);
+				const patterns = filter?.extensions;
+				if (filter?.autoload === false) {
+					const chosen = applyAutoloadDisabledPatterns([resolved], patterns ?? [], metadata.baseDir);
+					for (const [file, enabled] of chosen) {
+						this.addResource(accumulator.extensions, file, metadata, enabled);
+					}
+					return;
+				}
+				const enabled =
+					patterns === undefined ||
+					(patterns.length > 0 && applyPatterns([resolved], patterns, metadata.baseDir).has(resolved));
+				this.addResource(accumulator.extensions, resolved, metadata, enabled);
 				return;
 			}
 			if (stats.isDirectory()) {

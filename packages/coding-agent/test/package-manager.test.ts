@@ -2137,6 +2137,22 @@ Content`,
 		});
 
 		// earendil-works/pi#13140
+		it("applies the filter of a package that is a single file", async () => {
+			const file = join(tempDir, "single.ts");
+			writeFileSync(file, "export default function() {}");
+			const enabled = async (filter: object) => {
+				settingsManager.setPackages([{ source: file, ...filter }]);
+				return (await packageManager.resolve()).extensions.some((r) => r.path === file && r.enabled);
+			};
+			expect(await enabled({})).toBe(true);
+			expect(await enabled({ skills: [] })).toBe(true);
+			expect(await enabled({ extensions: ["single.ts"] })).toBe(true);
+			expect(await enabled({ extensions: [] })).toBe(false);
+			expect(await enabled({ extensions: ["-single.ts"] })).toBe(false);
+			expect(await enabled({ autoload: false })).toBe(false);
+			expect(await enabled({ autoload: false, extensions: ["+single.ts"] })).toBe(true);
+		});
+
 		it("should accept a leading ./ in package filters", async () => {
 			const pkgDir = join(tempDir, "dot-slash-pkg");
 			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
