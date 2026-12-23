@@ -689,19 +689,30 @@ function readRules(file: string, base: string, knownStamp?: string): IgnoreRule[
 	}
 }
 
+/** git's folder of configuration below the home folder: $XDG_CONFIG_HOME/git, or ~/.config/git. */
+function gitConfigFolder(): string {
+	return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git");
+}
+
+/** git's configuration files of the user, the one that decides first. */
+function gitConfigFiles(): string[] {
+	return [path.join(homedir(), ".gitconfig"), path.join(gitConfigFolder(), "config")];
+}
+
 /** git's global excludes file: core.excludesFile, or $XDG_CONFIG_HOME/git/ignore. */
 function globalExcludesFile(): string {
-	try {
-		const config = readSmallFile(path.join(homedir(), ".gitconfig"));
-		const match = /^\s*excludesfile\s*=\s*(.+?)\s*$/im.exec(config);
-		if (match) {
-			const value = match[1].replace(/^"(.*)"$/, "$1");
-			return value.startsWith("~") ? path.join(homedir(), value.slice(1)) : value;
+	for (const file of gitConfigFiles()) {
+		try {
+			const match = /^\s*excludesfile\s*=\s*(.+?)\s*$/im.exec(readSmallFile(file));
+			if (match) {
+				const value = match[1].replace(/^"(.*)"$/, "$1");
+				return value.startsWith("~") ? path.join(homedir(), value.slice(1)) : value;
+			}
+		} catch {
+			// (No such file: the next one, or git's default place.)
 		}
-	} catch {
-		// (No ~/.gitconfig: git's default place.)
 	}
-	return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git", "ignore");
+	return path.join(gitConfigFolder(), "ignore");
 }
 
 /**
@@ -1049,7 +1060,7 @@ export async function* walkInParts(
 				};
 				let globalRules: IgnoreRule[] | undefined;
 				const globalExcludes = () => {
-					recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+					for (const file of gitConfigFiles()) recording?.stamps.set(file, stampOf(file));
 					globalRules ??= read(globalExcludesFile(), "");
 					return globalRules;
 				};
@@ -1349,8 +1360,8 @@ export async function* walkInParts(
 	// git's global excludes file counts in every repository, nested ones too, and anywhere where git's files do (find).
 	let globalRules: IgnoreRule[] | undefined;
 	const globalExcludes = () => {
-		// (git's config names the file.)
-		recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+		// (git's config files name it.)
+		for (const file of gitConfigFiles()) recording?.stamps.set(file, stampOf(file));
 		globalRules ??= read(globalExcludesFile(), "");
 		return globalRules;
 	};

@@ -323,6 +323,19 @@ describe("ignore files", () => {
 		for (const file of ["a.log", "b.tmp", "c.js", "gen/d.ts", "out/e.ts", "f.ts"]) write(`ws/${file}`);
 		expect(await find("*")).toEqual([".gitignore", "c.js", "f.ts"]);
 	});
+
+	test("the global excludes file that git's configuration in ~/.config names", async () => {
+		mkdirSync(join(root, "ws", ".git"), { recursive: true });
+		write("home/.config/git/config", "[core]\n\texcludesFile = ~/excludes\n");
+		write("home/excludes", "*.log\n");
+		write("home/.config/git/ignore", "*.txt\n");
+		write("ws/a.log");
+		write("ws/b.txt");
+		expect(await grep("needle")).toEqual(["b.txt:1:needle"]);
+		// ~/.gitconfig decides over it; a change of either is seen by the next search.
+		write("home/.gitconfig", `[core]\n\texcludesFile = "${join(root, "home", ".config", "git", "ignore")}"\n`);
+		expect(await grep("needle")).toEqual(["a.log:1:needle"]);
+	});
 });
 
 describe("globs", () => {
