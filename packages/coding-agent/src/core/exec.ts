@@ -3,10 +3,9 @@
  */
 
 import { constants as bufferConstants } from "node:buffer";
-import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
-import { waitForChildProcess } from "../utils/child-process.ts";
+import { spawnProcess, waitForChildProcess } from "../utils/child-process.ts";
 
 const DEFAULT_EXEC_MAX_BUFFER = Math.min(256 * 1024 * 1024, bufferConstants.MAX_STRING_LENGTH);
 const FORCE_KILL_DELAY_MS = 5000;
@@ -57,7 +56,8 @@ export async function execCommand(
 		throw new RangeError(`maxBuffer must be an integer between 0 and ${bufferConstants.MAX_STRING_LENGTH} bytes`);
 	}
 
-	const proc = spawn(command, args, {
+	// On Windows npm, npx and most installed CLIs are .cmd files, which a plain spawn does not start.
+	const proc = spawnProcess(command, args, {
 		cwd,
 		shell: false,
 		stdio: ["ignore", "pipe", "pipe"],
