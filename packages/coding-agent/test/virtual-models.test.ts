@@ -15,7 +15,7 @@ import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../src/core/virtual-models.ts";
-import { createTestResourceLoader } from "./utilities.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "./utilities.ts";
 
 async function createRuntime(requests: ModelRouteRequest[] = []) {
 	const runtime = await ModelRuntime.create({
@@ -341,6 +341,58 @@ describe("createAgentSession with virtual models", () => {
 
 		expect(modelFallbackMessage).toBeUndefined();
 		expect(session.model).toMatchObject({ provider: "late", id: "auto" });
+	});
+
+	// Upstream #12770: a subagent's session registers the parent's virtual model again, and took it along when it ended.
+	it("keeps another session's virtual model when a session that registered it again is disposed", async () => {
+		const { runtime } = await createRuntime();
+		runtime.unregisterVirtualModel("router", "auto");
+		const openSession = async (name: string) => {
+			const extensionsResult = await createTestExtensionsResult(
+				[
+					(pi) =>
+						pi.registerVirtualModel({
+							provider: "router",
+							id: "auto",
+							name,
+							contextWindow: 1000,
+							maxTokens: 100,
+							route: (_request, ctx) => ({
+								model: ctx.modelRegistry.find("faux", "large")!,
+								thinkingLevel: "off",
+							}),
+						}),
+				],
+				tempDir,
+			);
+			const { session } = await createAgentSession({
+				cwd: tempDir,
+				agentDir: tempDir,
+				modelRuntime: runtime,
+				sessionManager: SessionManager.inMemory(tempDir),
+				resourceLoader: createTestResourceLoader({ extensionsResult }),
+			});
+			onTestFinished(() => session.dispose());
+			return session;
+		};
+		const route = () =>
+			runtime.resolveModel(runtime.getModel("router", "auto")!, [], { reason: "user", thinkingLevel: "off" });
+		const parent = await openSession("parent");
+		const first = await openSession("first child");
+		const second = await openSession("second child");
+		expect(runtime.getModel("router", "auto")?.name).toBe("second child");
+
+		first.dispose();
+		second.dispose();
+		expect(runtime.getModel("router", "auto")?.name).toBe("parent");
+		expect((await route()).model).toMatchObject({ provider: "faux", id: "large" });
+
+		// The session that opens after the last one was replaced takes the model over.
+		parent.dispose();
+		const next = await openSession("next");
+		expect((await route()).model).toMatchObject({ provider: "faux", id: "large" });
+		next.dispose();
+		expect(runtime.getModel("router", "auto")?.name).toBe("next");
 	});
 
 	it("falls back to the physical model when the virtual model is not registered", async () => {

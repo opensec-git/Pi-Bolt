@@ -99,6 +99,17 @@ import {
 interface RegisteredVirtualModel {
 	model: Model<Api>;
 	route: VirtualModelDefinition["route"];
+	/** Who registered it: sessions that share this runtime each register the virtual models of their extensions. */
+	owner: object | undefined;
+	/** The owner has ended. The registration stays until another one takes over. */
+	released?: boolean;
+	/** The other owners' registrations of the model, which this one replaces while it is there. */
+	replaced: RegisteredVirtualModel[];
+}
+
+/** The registrations of one virtual model, latest last, without those of `owner` and of owners that have ended. */
+function registrationsWithout(current: RegisteredVirtualModel, owner: object | undefined): RegisteredVirtualModel[] {
+	return [...current.replaced, current].filter((entry) => entry.owner !== owner && !entry.released);
 }
 
 /**
@@ -1224,9 +1235,10 @@ export class ModelRuntime implements Models {
 	/**
 	 * Register a virtual model under `definition.provider`, which may also list physical models or
 	 * several virtual models. Re-registering the same provider and id replaces the virtual model.
-	 * Throws when the id belongs to a physical model of that provider.
+	 * Throws when the id belongs to a physical model of that provider. With an `owner`, the registrations
+	 * of other owners come back once this owner unregisters the model or is released.
 	 */
-	registerVirtualModel(definition: VirtualModelDefinition): void {
+	registerVirtualModel(definition: VirtualModelDefinition, owner?: object): void {
 		const { provider: providerId, id } = definition;
 		if (!providerId.trim() || !id.trim()) throw new Error("Virtual model provider and id must not be empty.");
 		const existing = this.models.getModel(providerId, id);
@@ -1234,7 +1246,13 @@ export class ModelRuntime implements Models {
 			throw new Error(`Virtual model ${providerId}/${id} conflicts with a physical model.`);
 		}
 		const models = this.virtualModels.get(providerId) ?? new Map<string, RegisteredVirtualModel>();
-		models.set(id, { model: createVirtualModel(definition), route: (request) => definition.route(request) });
+		const current = models.get(id);
+		models.set(id, {
+			model: createVirtualModel(definition),
+			route: (request) => definition.route(request),
+			owner,
+			replaced: current ? registrationsWithout(current, owner) : [],
+		});
 		this.virtualModels.set(providerId, models);
 		if (!this.recomposeProvider(providerId) && !this.snapshot.configuredProviders.has(providerId)) {
 			// A provider of only virtual models needs no credentials. Mark it configured now: session
@@ -1247,11 +1265,44 @@ export class ModelRuntime implements Models {
 		this.refreshAfterChange();
 	}
 
-	unregisterVirtualModel(providerId: string, id: string): void {
+	unregisterVirtualModel(providerId: string, id: string, owner?: object): void {
 		const models = this.virtualModels.get(providerId);
-		if (!models?.delete(id)) return;
+		const current = models?.get(id);
+		if (!models || !current) return;
+		const isOwn = owner !== undefined && [current, ...current.replaced].some((entry) => entry.owner === owner);
+		const rest = isOwn ? registrationsWithout(current, owner) : [];
+		const next = rest.pop();
+		if (next) models.set(id, { ...next, replaced: rest });
+		else models.delete(id);
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
+		this.updateModelSnapshot();
+		this.refreshAfterChange();
+	}
+
+	/**
+	 * An owner of virtual models has ended: the registrations of the other owners come back. A model nobody else
+	 * registered stays listed until it is registered again, as on a reload.
+	 */
+	releaseVirtualModels(owner: object): void {
+		let changed = false;
+		for (const [providerId, models] of this.virtualModels) {
+			for (const [id, current] of models) {
+				if (current.owner !== owner) {
+					current.replaced = current.replaced.filter((entry) => entry.owner !== owner);
+					continue;
+				}
+				const next = current.replaced.pop();
+				if (!next) {
+					current.released = true;
+					continue;
+				}
+				models.set(id, { ...next, replaced: current.replaced });
+				this.recomposeProvider(providerId);
+				changed = true;
+			}
+		}
+		if (!changed) return;
 		this.updateModelSnapshot();
 		this.refreshAfterChange();
 	}

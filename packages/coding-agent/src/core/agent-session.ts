@@ -1966,6 +1966,7 @@ export class AgentSession {
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
+		this._modelRuntime.releaseVirtualModels(this._extensionRunner);
 		// The runner keeps its error listener: a command that replaced the session is still running and reports its errors there.
 		this._extensionErrorUnsubscriber = undefined;
 		this._extensionErrorListener = undefined;
@@ -4460,11 +4461,11 @@ export class AgentSession {
 					this._refreshCurrentModelFromRegistry();
 				},
 				registerVirtualModel: (definition) => {
-					this._modelRuntime.registerVirtualModel(definition);
+					this._modelRuntime.registerVirtualModel(definition, runner);
 					this._refreshCurrentModelFromRegistry();
 				},
 				unregisterVirtualModel: (provider, id) => {
-					this._modelRuntime.unregisterVirtualModel(provider, id);
+					this._modelRuntime.unregisterVirtualModel(provider, id, runner);
 					this._refreshCurrentModelFromRegistry();
 				},
 			},
@@ -4656,6 +4657,7 @@ export class AgentSession {
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
+		this._modelRuntime.releaseVirtualModels(oldRunner);
 		const getDefaultTools = () => {
 			if (!this._usesDefaultTools) return [];
 			const builtIn = defaultToolNamesFor(
