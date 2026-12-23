@@ -199,15 +199,6 @@ function union(types: string[]): string {
 	return unique.length === 0 ? "never" : unique.join(" | ");
 }
 
-function intersection(types: string[]): string {
-	const parts = types.filter((type) => type !== "unknown");
-	if (parts.length <= 1) return parts[0] ?? "unknown";
-	return parts.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
-}
-
-/** How an object schema without properties renders. */
-const ANY_OBJECT = "{ [key: string]: unknown; }";
-
 /**
  * Convert a JSON Schema to a TypeScript type expression: objects on one line (`{ a: string; b?: number; }`) with properties sorted by name,
  * or one property per line with `//` comments when a property has a description or constraints the
@@ -260,6 +251,9 @@ export function resolveSchemaRef(ref: string, root: unknown): CodemodeJsonSchema
 		: undefined;
 }
 
+/** The type of an object schema that names no properties. */
+const OPEN_OBJECT = "{ [key: string]: unknown; }";
+
 function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 	if (schema === true) return "unknown";
 	if (schema === false) return "never";
@@ -281,12 +275,19 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 	if ("const" in schema) return JSON.stringify(schema.const) ?? "unknown";
 	if (Array.isArray(schema.enum)) return union(schema.enum.map((value) => JSON.stringify(value) ?? "unknown"));
 
-	const combined = combinedType(schema, context);
-	if (combined !== undefined) {
-		if (!("properties" in schema)) return combined;
-		// Properties beside anyOf, oneOf or allOf apply too, as in "either `path` or `url` is required".
-		const parts = [objectType(schema, context), combined].filter((part) => part !== ANY_OBJECT);
-		return parts.length === 0 ? ANY_OBJECT : intersection(parts);
+	const variants = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
+	if (variants || Array.isArray(schema.allOf)) {
+		// The keywords beside a combinator apply together with it: often they are the type, and the combinator only
+		// adds constraints (`required`, `pattern`, `if`) to it.
+		const { anyOf: _anyOf, oneOf: _oneOf, allOf, ...own } = schema;
+		const parts = new Set([toType(own, context)]);
+		if (variants) parts.add(union(variants.map((variant) => toType(variant as CodemodeJsonSchema, context))));
+		if (Array.isArray(allOf)) for (const part of allOf) parts.add(toType(part as CodemodeJsonSchema, context));
+		parts.delete("unknown");
+		if (parts.size > 1) parts.delete(OPEN_OBJECT);
+		if (parts.size === 0) return "unknown";
+		if (parts.size === 1) return [...parts][0];
+		return [...parts].map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
 	}
 
 	const type = schema.type;
@@ -316,24 +317,19 @@ function toType(schema: CodemodeJsonSchema, context: SchemaContext): string {
 	}
 }
 
-/** The type that `anyOf`, `oneOf` or `allOf` of `schema` gives, or undefined without one. */
-function combinedType(schema: Record<string, unknown>, context: SchemaContext): string | undefined {
-	const variants = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : undefined;
-	if (variants) return union(variants.map((variant) => toType(variant as CodemodeJsonSchema, context)));
-	if (!Array.isArray(schema.allOf)) return undefined;
-	return intersection(schema.allOf.map((part) => toType(part as CodemodeJsonSchema, context)));
-}
-
 function arrayType(schema: Record<string, unknown>, context: SchemaContext): string {
-	if (schema.items !== undefined && !Array.isArray(schema.items)) {
-		return `Array<${toType(schema.items as CodemodeJsonSchema, context)}>`;
+	const prefix = Array.isArray(schema.prefixItems) && schema.prefixItems.length > 0 ? schema.prefixItems : undefined;
+	const hasItems = schema.items !== undefined && !Array.isArray(schema.items);
+	if (hasItems && !prefix) return `Array<${toType(schema.items as CodemodeJsonSchema, context)}>`;
+	const tuple = prefix ?? (Array.isArray(schema.items) ? schema.items : []);
+	if (tuple.length > 0) {
+		const types = tuple.map((item) => toType(item as CodemodeJsonSchema, context));
+		// Beside `prefixItems`, `items` is the type of the items after them; `false` allows none.
+		if (hasItems && schema.items !== false) {
+			types.push(`...Array<${toType(schema.items as CodemodeJsonSchema, context)}>`);
+		}
+		return `[${types.join(", ")}]`;
 	}
-	const tuple = Array.isArray(schema.prefixItems)
-		? schema.prefixItems
-		: Array.isArray(schema.items)
-			? schema.items
-			: [];
-	if (tuple.length > 0) return `[${tuple.map((item) => toType(item as CodemodeJsonSchema, context)).join(", ")}]`;
 	return "unknown[]";
 }
 

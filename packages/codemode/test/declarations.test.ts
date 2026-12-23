@@ -241,6 +241,38 @@ describe("schemaToType", () => {
 		expect(schemaToType({ type: "array" })).toBe("unknown[]");
 	});
 
+	// earendil-works/pi#10740
+	it("renders items beside prefixItems as the rest of the tuple", () => {
+		const prefixItems = [{ type: "string" }, { type: "number" }];
+		expect(schemaToType({ type: "array", prefixItems, items: false })).toBe("[string, number]");
+		expect(schemaToType({ type: "array", prefixItems, items: { type: "boolean" } })).toBe(
+			"[string, number, ...Array<boolean>]",
+		);
+		expect(schemaToType({ type: "array", prefixItems: [], items: { type: "boolean" } })).toBe("Array<boolean>");
+	});
+
+	// earendil-works/pi#11122
+	it("keeps the type beside allOf, anyOf and oneOf", () => {
+		expect(schemaToType({ type: "string", allOf: [{ pattern: "^a" }, { pattern: "z$" }] })).toBe("string");
+		const own = { type: "object", properties: { a: { type: "string" }, b: { type: "number" } } };
+		const type = "{ a?: string; b?: number; }";
+		expect(
+			schemaToType({ ...own, allOf: [{ if: {}, else: { required: ["a"] } }, { not: { required: ["b"] } }] }),
+		).toBe(type);
+		for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+			expect(schemaToType({ ...own, [keyword]: [{ required: ["a"] }, { required: ["b"] }] })).toBe(type);
+		}
+		expect(schemaToType({ ...own, allOf: [{ properties: { c: { type: "boolean" } } }] })).toBe(
+			`${type} & { c?: boolean; }`,
+		);
+		expect(schemaToType({ type: "object", anyOf: [{ properties: { c: {} } }, { properties: { d: {} } }] })).toBe(
+			"{ c?: unknown; } | { d?: unknown; }",
+		);
+		expect(schemaToType({ type: "string", anyOf: [{ format: "date" }, { type: "string", format: "time" }] })).toBe(
+			"string",
+		);
+	});
+
 	it("renders types over the budget as unknown", () => {
 		const properties = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`field${i}`, { type: "string" }]));
 		const schema = { type: "object", properties };
