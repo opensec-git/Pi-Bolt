@@ -226,6 +226,38 @@ describe("AgentSessionRuntime session lifecycle events", () => {
 		]);
 	});
 
+	it("reports the error of a command that threw after it replaced the session", async () => {
+		const { runtimeHost } = await createRuntimeHost((pi) => {
+			pi.registerCommand("replace", {
+				handler: async (_args, ctx) => {
+					await ctx.newSession();
+					throw new Error("after replacement");
+				},
+			});
+		});
+		const errors: string[] = [];
+		const bind = () =>
+			runtimeHost.session.bindExtensions({
+				commandContextActions: {
+					waitForIdle: async () => {},
+					newSession: (options) => runtimeHost.newSession(options),
+					fork: async () => ({ cancelled: true }),
+					navigateTree: async () => ({ cancelled: true }),
+					switchSession: async () => ({ cancelled: true }),
+					reload: async () => {},
+				},
+				onError: (error) => errors.push(`${error.extensionPath}: ${error.error}`),
+			});
+		runtimeHost.setRebindSession(bind);
+		await bind();
+
+		const replaced = runtimeHost.session;
+		await replaced.prompt("/replace");
+
+		expect(runtimeHost.session).not.toBe(replaced);
+		expect(errors).toEqual(["command:replace: after replacement"]);
+	});
+
 	it("emits session_before_fork and session_start and honors cancellation", async () => {
 		const events: RecordedSessionEvent[] = [];
 		let cancelNextFork = false;

@@ -1143,9 +1143,6 @@ export class ExtensionRunner {
 			this.handlerIndex.clear();
 			this.handlerIndexVersion = -1;
 			this.uiContext = noOpUIContext;
-			if (this.openPages.size === 0 && this.pageQueues.size === 0) {
-				this.errorListeners.clear();
-			}
 		}
 	}
 
