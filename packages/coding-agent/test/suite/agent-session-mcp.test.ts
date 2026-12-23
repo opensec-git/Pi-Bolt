@@ -28,6 +28,9 @@ import {
 	getToolResult as toolResult,
 } from "./harness.ts";
 
+/** (The MCP runtime loads on first use, which can take more than the second vi.waitFor() waits on a busy machine.) */
+const waitFor = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, { timeout: 10_000 });
+
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
@@ -205,7 +208,7 @@ describe("AgentSession MCP integration", () => {
 		});
 		// The first prompt waits only for servers with direct tools; wait for the others here.
 		if (waitForTools) {
-			await vi.waitFor(() =>
+			await waitFor(() =>
 				expect(harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
 			);
 		}
@@ -251,9 +254,7 @@ describe("AgentSession MCP integration", () => {
 			allowedToolNames: ["codemode"],
 			toolExposure: { fail: "direct" },
 		});
-		await vi.waitFor(() =>
-			expect(harness.session.getAllTools().map((tool) => tool.name)).toContain("mcp__docs__fail"),
-		);
+		await waitFor(() => expect(harness.session.getAllTools().map((tool) => tool.name)).toContain("mcp__docs__fail"));
 		expect(harness.session.getActiveToolNames()).toEqual(["codemode"]);
 	});
 
@@ -310,7 +311,7 @@ describe("AgentSession MCP integration", () => {
 			resources: true,
 			toolExposure: { shot: "direct" },
 		});
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toEqual(["codemode", "mcp__docs__shot"]));
+		await waitFor(() => expect(harness.session.getActiveToolNames()).toEqual(["codemode", "mcp__docs__shot"]));
 		const registered = harness.session.getAllTools().map((tool) => tool.name);
 		expect(registered).toEqual(expect.arrayContaining(["mcp__docs__search", "mcp__docs__shot"]));
 		expect(registered).not.toContain("mcp__docs__fail");
@@ -490,7 +491,7 @@ describe("AgentSession MCP integration", () => {
 		expect(harness.session.getActiveToolNames()).not.toContain("mcp__docs__vector");
 		expect(harness.session.getActiveToolNames()).toContain("codemode");
 		expect(calls).toContain("vector:{}");
-		await vi.waitFor(() =>
+		await waitFor(() =>
 			expect(notifications.join("\n")).toContain(
 				"docs: vector only reachable from codemode (parameter names providers reject)",
 			),
@@ -824,7 +825,7 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		const description = () => harness.session.agent.state.tools.find((tool) => tool.name === "codemode")?.description;
 		const before = description();
 		expect(before).toBeDefined();
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
 		expect(description()).toBe(before);
 	});
 
@@ -833,7 +834,7 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
 
 		await harness.session.prompt("first");
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__slow__search"));
 		await harness.session.prompt("second");
 
 		const systemMessages = harness.session.messages.filter(
@@ -1243,7 +1244,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		});
 		const screen = () => stripAnsi(view?.render(100).join("\n") ?? "");
 		const choose = async (label: string) => {
-			await vi.waitFor(() => expect(screen()).toContain(label));
+			await waitFor(() => expect(screen()).toContain(label));
 			for (let i = 0; i < 20 && !screen().includes(`→ ${label}`); i++) view?.handleInput?.("\x1b[B");
 			expect(screen()).toContain(`→ ${label}`);
 			view?.handleInput?.("\r");
@@ -1271,13 +1272,13 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		const pi = api;
 
 		pi.registerMcpServer("late", { url: "http://late.invalid" });
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__late__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__late__search"));
 		expect(connected.map((entry) => entry.name)).toEqual(["late"]);
 		// Codemode-exposed tools need the codemode tool, which is activated for them.
 		expect(harness.session.getActiveToolNames()).toContain("codemode");
 
 		pi.unregisterMcpServer("late");
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__late__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__late__search"));
 	});
 
 	it("keeps calls waiting for a replaced server, which connects once the old one closed", async () => {
@@ -1308,7 +1309,7 @@ describe("AgentSession MCP servers registered by extensions", () => {
 			opened = connected.length;
 		};
 		if (!api) throw new Error("No extension API");
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 		harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "release"]);
 
 		// In two steps too: the second one drops no server, and still waits for the first.
@@ -1340,7 +1341,7 @@ return (await hits).structuredContent;`;
 			[],
 			closing.promise,
 		);
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 		api?.unregisterMcpServer("plugin");
 		let ended = false;
 		const shutdown = emitSessionShutdownEvent(harness.session.extensionRunner, {
@@ -1364,13 +1365,13 @@ return (await hits).structuredContent;`;
 		});
 		if (!api) throw new Error("No extension API");
 		const pi = api;
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 
 		const { view, choose } = await openManager(harness);
 		const command = harness.session.prompt("/mcp");
 		await choose("plugin");
 		await choose("Disable");
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__plugin__search"));
 
 		const connections = connected.length;
 		// A new token: the config differs, so the server's entry is built again.
@@ -1383,7 +1384,7 @@ return (await hits).structuredContent;`;
 		pi.unregisterMcpServer("plugin");
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		pi.registerMcpServer("plugin", { url: "http://plugin.invalid" });
-		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
 
 		for (let i = 0; i < 5; i++) {
 			view()?.handleInput?.("\x1b");
@@ -1396,16 +1397,16 @@ return (await hits).structuredContent;`;
 		const { harness, closeServer } = await setup((pi) => {
 			pi.registerMcpServer("plugin", { url: "http://plugin.invalid", exposure: "direct" });
 		});
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__plugin__search"));
 		const { view, screen, choose } = await openManager(harness);
 		const command = harness.session.prompt("/mcp");
 		await choose("plugin");
-		await vi.waitFor(() => expect(screen()).toContain("State: connected"));
+		await waitFor(() => expect(screen()).toContain("State: connected"));
 		await closeServer();
-		await vi.waitFor(() => expect(screen()).toContain("State: disconnected"));
+		await waitFor(() => expect(screen()).toContain("State: disconnected"));
 		await choose("Exposure");
 		await choose("  codemode");
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).not.toContain("mcp__plugin__search"));
+		await waitFor(() => expect(harness.session.getActiveToolNames()).not.toContain("mcp__plugin__search"));
 		// Still callable from scripts: a call reconnects the server.
 		expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search");
 		for (let i = 0; i < 5; i++) {
@@ -1428,7 +1429,7 @@ return (await hits).structuredContent;`;
 			},
 			[configured],
 		);
-		await vi.waitFor(() => expect(connected).toEqual([configured]));
+		await waitFor(() => expect(connected).toEqual([configured]));
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(connected).toEqual([configured]);
 	});
@@ -1536,7 +1537,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 
 		// The session restores its tools before the server connects again.
 		const second = await setup(first.harness.sessionManager);
-		await vi.waitFor(() => expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		await waitFor(() => expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
 		second.harness.setResponses([
 			fauxAssistantMessage([fauxToolCall("mcp__docs__search", { query: "again" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
@@ -1564,7 +1565,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 				pi.on("session_start", () => pi.setActiveTools(loadout ? [...loadout] : [...pi.getActiveTools(), "read"]));
 			};
 			const second = await setup(first.harness.sessionManager, [setLoadout]);
-			await vi.waitFor(() =>
+			await waitFor(() =>
 				expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
 			);
 
@@ -1589,7 +1590,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		const first = await setup(undefined, [dropLoader]);
 		await loadDocsSearch(first.harness);
 		const second = await setup(first.harness.sessionManager, [dropLoader]);
-		await vi.waitFor(() =>
+		await waitFor(() =>
 			expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
 		);
 		expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search");
@@ -1600,8 +1601,8 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		const { harness, connected } = await setup(undefined, [dropLoader]);
 		await loadDocsSearch(harness);
 		await harness.session.reload();
-		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		await waitFor(() => expect(connected).toEqual(["docs", "docs"]));
+		await waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
 		expect(harness.session.getActiveToolNames()).not.toContain("loader");
 	});
 
@@ -1613,7 +1614,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		const second = await setup(first.harness.sessionManager, [], 200);
 		second.harness.setResponses([fauxAssistantMessage("done")]);
 		await second.harness.session.prompt("go");
-		await vi.waitFor(() =>
+		await waitFor(() =>
 			expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
 		);
 
@@ -1626,7 +1627,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 
 		await harness.session.reload();
 
-		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
-		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		await waitFor(() => expect(connected).toEqual(["docs", "docs"]));
+		await waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
 	});
 });
