@@ -248,6 +248,8 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
+	/** The models.json load each provider was last composed from: a request takes its model's headers from the same one. */
+	private readonly compositions = new Map<string, { config: ModelConfig }>();
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
@@ -379,6 +381,7 @@ export class ModelRuntime implements Models {
 	/** Returns the provider without virtual models, or undefined when only virtual models define it. */
 	private recomposeProvider(providerId: string): Provider | undefined {
 		const provider = this.composeProvider(providerId);
+		this.compositions.set(providerId, { config: this.config });
 		const virtualModels = [...(this.virtualModels.get(providerId)?.values() ?? [])].map((entry) => entry.model);
 		if (virtualModels.length > 0) this.models.setProvider(withVirtualModels(providerId, provider, virtualModels));
 		else if (provider) this.models.setProvider(provider);
@@ -710,11 +713,23 @@ export class ModelRuntime implements Models {
 
 	/** @internal Compatibility fallback for ModelRegistry when provider auth is unconfigured. */
 	getCompatibilityRequestConfig(model: Model<Api>): CompatibilityRequestConfig {
-		return resolveCompatibilityRequestConfig(
-			model,
-			this.config.getProvider(model.provider),
-			this.extensionProviders.get(model.provider),
-		);
+		const { config, extension } = this.modelLayers(model.provider);
+		return resolveCompatibilityRequestConfig(model, config, extension);
+	}
+
+	/**
+	 * The models.json and extension layers the provider's current models were built from. A refresh of other providers
+	 * loads a changed models.json without composing this one, whose models then keep their earlier base URLs.
+	 */
+	private modelLayers(providerId: string): {
+		config: ReturnType<ModelConfig["getProvider"]>;
+		extension: ProviderConfigInput | undefined;
+	} {
+		const composition = this.compositions.get(providerId);
+		return {
+			config: (composition?.config ?? this.config).getProvider(providerId),
+			extension: this.extensionProviders.get(providerId),
+		};
 	}
 
 	isUsingOAuth(providerId: string): boolean {
@@ -740,12 +755,11 @@ export class ModelRuntime implements Models {
 		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
 		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
-		const configuredHeaders = resolveConfiguredModelHeaders(
-			providerOrModel,
-			this.config.getProvider(providerOrModel.provider),
-			this.extensionProviders.get(providerOrModel.provider),
-			{ ...(resolution.env ?? {}), ...(overrides.env ?? {}) },
-		);
+		const { config, extension } = this.modelLayers(providerOrModel.provider);
+		const configuredHeaders = resolveConfiguredModelHeaders(providerOrModel, config, extension, {
+			...(resolution.env ?? {}),
+			...(overrides.env ?? {}),
+		});
 		return {
 			...resolution,
 			auth: {
