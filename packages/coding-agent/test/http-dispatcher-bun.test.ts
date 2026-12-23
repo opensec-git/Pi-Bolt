@@ -47,8 +47,10 @@ describe("Bun idle timeout fetch, a response that is dropped", () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		try {
 			const fetch = createBunIdleTimeoutFetch(
-				async () =>
-					new Response(new ReadableStream({ pull: (controller) => controller.enqueue(new Uint8Array(4)) })),
+				(async () =>
+					new Response(
+						new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(4)) }),
+					)) as typeof globalThis.fetch,
 				30_000,
 			);
 			const read = (await fetch("https://upstream.test/part")).body?.getReader();
@@ -179,7 +181,9 @@ describe("http dispatcher on Bun", () => {
 			] as const) {
 				configureHttpDispatcher(timeoutMs);
 				await globalThis.fetch("https://upstream.test/v1/messages", { method: "POST", body: "{}" });
-				expect((runtimeFetch.inits.at(-1) as { deliveryInterval?: number }).deliveryInterval).toBe(interval);
+				const init = expect(runtimeFetch.inits.at(-1));
+				if (interval === undefined) init.not.toHaveProperty("deliveryInterval");
+				else init.toHaveProperty("deliveryInterval", interval);
 			}
 		} finally {
 			setStreamDeliveryInterval(0);
@@ -346,7 +350,7 @@ describe("Bun idle timeout fetch", () => {
 					send = (text) => controller.enqueue(new TextEncoder().encode(text));
 				},
 			});
-			const fetch = createBunIdleTimeoutFetch(async () => new Response(upstream), 200);
+			const fetch = createBunIdleTimeoutFetch((async () => new Response(upstream)) as typeof globalThis.fetch, 200);
 			const response = await fetch("https://upstream.test/pause");
 			const reader = (response.body as ReadableStream<Uint8Array>).getReader();
 			send("1");
