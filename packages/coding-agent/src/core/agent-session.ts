@@ -4728,6 +4728,17 @@ export class AgentSession {
 		this._baseToolDefinitions = new Map(
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
 		);
+		const read = this._baseToolsOverride ? undefined : this._baseToolDefinitions.get("read");
+		if (read) {
+			// The setting of an image is the one at the time it is read, not when the session was made.
+			const cwd = this._cwd;
+			const execute: ToolDefinition["execute"] = (...args) => {
+				const current = this.settingsManager.getImageAutoResize();
+				if (current === autoResizeImages) return read.execute(...args);
+				return getCachedBuiltinToolDefinitions(cwd, current, shellCommandPrefix, shellPath).read.execute(...args);
+			};
+			this._baseToolDefinitions.set("read", { ...read, execute });
+		}
 
 		const extensionsResult = this._resourceLoader.getExtensions();
 		if (options.flagValues) {
