@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
@@ -754,6 +754,40 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
 		expect(result.usage.input).toBe(12);
 		expect(result.usage.totalTokens).toBe(12);
+	});
+
+	it("ends the reply when the connection stays open after message_stop", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const model = getModel("anthropic", "claude-haiku-4-5");
+			const text = `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+			let reads = 0;
+			let closed = false;
+			const body = new ReadableStream<Uint8Array>(
+				{
+					// Called for each read: the first gets the whole reply, the next waits.
+					async pull(controller) {
+						if (reads++ === 0) controller.enqueue(new TextEncoder().encode(text));
+						else await vi.advanceTimersByTimeAsync(5_000);
+					},
+					cancel() {
+						closed = true;
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const response = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+			const message = await streamAnthropic(
+				model,
+				normalizeContext({ messages: [{ role: "user", content: "Say hello.", timestamp: 0 }] }),
+				{ client: createFakeAnthropicClient(response) },
+			).result();
+			expect(message.stopReason, message.errorMessage).toBe("stop");
+			expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
+			expect(closed).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("ignores unknown SSE events after message_stop", async () => {

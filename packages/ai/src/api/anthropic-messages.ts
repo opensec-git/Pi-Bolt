@@ -839,6 +839,9 @@ const ANTHROPIC_MESSAGE_EVENTS: ReadonlySet<string> = new Set([
 // api.anthropic.com finishes the prompt before it sends the response headers, so message_start follows them at once.
 const ANTHROPIC_FIRST_EVENT_TIMEOUT_MS = 60_000;
 
+/** How long to wait for the end of the response after message_stop: some proxies keep the connection open. */
+const ANTHROPIC_END_TIMEOUT_MS = 1_000;
+
 /**
  * Fails a request whose response sends no message event within a deadline after its headers. Subscription requests
  * can get a 200 followed only by `ping` events, for minutes (#10019). Pings are bytes, so the HTTP idle timeout never
@@ -896,6 +899,7 @@ async function consumeAnthropicEvents(
 	let sawMessageStart = false;
 	let sawMessageEnd = false;
 	let finished = false;
+	let endTimer: ReturnType<typeof setTimeout> | undefined;
 	let cancellation: Promise<void> | undefined;
 	const cancel = (): Promise<void> | undefined => {
 		if (finished || cancellation) return cancellation;
@@ -991,12 +995,15 @@ async function consumeAnthropicEvents(
 			}
 			forEachSseEventFields(state, decoder.decode(value, { stream: true }), false, handleFields);
 			if (pendingPromise !== undefined) await drainDeferred();
+			// The reply is complete; the cancelled reader reports its end.
+			if (sawMessageEnd) endTimer ??= setTimeout(() => void cancel(), ANTHROPIC_END_TIMEOUT_MS);
 		}
 		if (!signal?.aborted) {
 			forEachSseEventFields(state, decoder.decode(), true, handleFields);
 			if (pendingPromise !== undefined) await drainDeferred();
 		}
 	} finally {
+		clearTimeout(endTimer);
 		signal?.removeEventListener("abort", onAbort);
 		try {
 			await cancel();
