@@ -130,6 +130,8 @@ export class StreamingJsonParser {
 	/** Changes of the piece being read. */
 	#changes: OpenChange[] = [];
 	readonly #reportChanges: boolean;
+	/** The first backslash of the piece being read at or after a place already read: -1 for none, -2 not looked for yet. */
+	#nextSlash = -2;
 
 	/** Readers that only take snapshots can skip building a change list and paths for every piece. */
 	constructor(options?: { reportChanges?: boolean }) {
@@ -145,6 +147,7 @@ export class StreamingJsonParser {
 			this.#changes = [];
 			if (this.#string !== undefined) this.#string.change = undefined;
 		}
+		this.#nextSlash = -2;
 		let index = 0;
 		while (index < text.length && !this.#done) {
 			const open = this.#string;
@@ -183,7 +186,7 @@ export class StreamingJsonParser {
 		let dirty = false;
 		const len = text.length;
 		let nextQuote = -2;
-		let nextSlash = -2;
+		let nextSlash = this.#nextSlash;
 		while (index < len) {
 			if (open.escape !== "") {
 				if (this.#continueEscape(open, text[index]!)) {
@@ -195,7 +198,7 @@ export class StreamingJsonParser {
 				// Fall through to handle text[index] as a normal character.
 			}
 			if (nextQuote !== -1 && nextQuote < index) nextQuote = text.indexOf('"', index);
-			if (nextSlash !== -1 && nextSlash < index) nextSlash = text.indexOf("\\", index);
+			if (nextSlash !== -1 && nextSlash < index) this.#nextSlash = nextSlash = text.indexOf("\\", index);
 			if (nextQuote === -1 && nextSlash === -1) {
 				if (index < len) {
 					this.#appendStringDeferred(open, text.slice(index));

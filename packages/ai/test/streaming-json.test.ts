@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { JsonValue, ToolCall } from "../src/types.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 import { parseStreamingJson, parseToolCallArguments } from "../src/utils/json-parse.ts";
@@ -925,6 +925,19 @@ describe("ToolCallArgumentsStream", () => {
 		})();
 		await collectGarbage();
 		expect(references.filter((reference) => reference.deref() !== undefined)).toEqual([]);
+	});
+
+	it("looks for backslashes once in a piece with many strings", () => {
+		const lines = Array.from({ length: 2000 }, (_, index) => `line ${index}`);
+		const expected = { lines, last: 'a\\b "c"' };
+		const text = JSON.stringify(expected);
+		const parser = new StreamingJsonParser({ reportChanges: false });
+		const indexOf = vi.spyOn(String.prototype, "indexOf");
+		parser.append(text);
+		const looks = indexOf.mock.calls.filter(([search]) => search === "\\").length;
+		indexOf.mockRestore();
+		expect(parser.snapshot()).toEqual(expected);
+		expect(looks).toBeLessThan(10);
 	});
 
 	it("preserves buffered arguments when coalesceTextDeltas stream finishes via replaceFor", () => {
