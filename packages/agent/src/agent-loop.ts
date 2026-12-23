@@ -1337,12 +1337,15 @@ async function finalizeExecutedToolCall(
 			);
 			if (afterResult) {
 				// Structured content not replaced along with the content may no longer match it.
+				// (null is a value here, as in `details`: a hook takes data out with it.)
 				const structuredContent =
-					afterResult.structuredContent ?? (afterResult.content ? undefined : result.structuredContent);
+					afterResult.structuredContent !== undefined || afterResult.content
+						? afterResult.structuredContent
+						: result.structuredContent;
 				result = {
 					...result,
 					content: afterResult.content ?? result.content,
-					details: afterResult.details ?? result.details,
+					details: afterResult.details === undefined ? result.details : afterResult.details,
 					usage: afterResult.usage ?? result.usage,
 					terminate: afterResult.terminate ?? result.terminate,
 				};

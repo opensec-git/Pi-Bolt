@@ -2627,6 +2627,17 @@ describe("runToolCall", () => {
 		});
 	});
 
+	it("lets afterToolCall take details and structured content out with null", async () => {
+		const outcome = await runToolCall(call("x", "echo", { value: "original" }), {
+			tools: [echo],
+			assistantMessage,
+			context: { messages: [] },
+			afterToolCall: async () => ({ details: null, structuredContent: null }),
+		});
+		expect(outcome.result.details).toBeNull();
+		expect(outcome.result.structuredContent).toBeNull();
+	});
+
 	it("lets afterToolCall replace structured content and drops it when only content is replaced", async () => {
 		const redacted = [{ type: "text" as const, text: "redacted" }];
 		const results = [
