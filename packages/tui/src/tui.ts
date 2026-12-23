@@ -2207,7 +2207,7 @@ export abstract class TuiBase extends Container implements TUI {
 		// (Also when no Markdown component is mounted to be told: what was rendered before may be taken up by a later one.)
 		invalidateRenderedMarkdown();
 		for (const root of this.getMountedRoots()) root.invalidate();
-		for (const overlay of this.overlayStack) overlay.component.invalidate();
+		for (const overlay of this.overlayStack) overlay.component.invalidate?.();
 	}
 
 	start(): void {

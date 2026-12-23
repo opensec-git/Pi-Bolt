@@ -3609,7 +3609,7 @@ export class InteractiveMode {
 		const top = this.extensionDialogs.at(-1);
 		const component = top?.component ?? this.editor;
 		// A covered dialog or the editor missed invalidations while unmounted, such as a theme change.
-		component.invalidate();
+		component.invalidate?.();
 		this.editorContainer.clear();
 		this.editorContainer.addChild(component);
 		this.ui.setFocus(component);

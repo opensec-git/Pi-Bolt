@@ -517,7 +517,7 @@ export class TopCroppedRows implements Component {
 	}
 
 	invalidate(): void {
-		this.component.invalidate();
+		this.component.invalidate?.();
 	}
 }
 
