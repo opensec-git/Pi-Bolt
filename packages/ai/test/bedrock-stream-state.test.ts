@@ -144,6 +144,23 @@ describe("Bedrock stream state", () => {
 		]);
 	});
 
+	it.each([
+		["whole", '{"path":"a.txt","content":"hello"}', { path: "a.txt", content: "hello" }, false],
+		["cut off", '{"path":"a.txt","content":"hel', undefined, true],
+	])("reads %s tool input when the block is not stopped", async (_name, text, args, failed) => {
+		bedrockMock.streamEvents = () => [...events(text)].filter((_event, index, all) => index !== all.length - 2);
+		const stream = streamBedrock(model, context);
+		const ended: unknown[] = [];
+		for await (const event of stream) if (event.type === "toolcall_end") ended.push(event.toolCall);
+		const message = await stream.result();
+		expect(message.stopReason, message.errorMessage).toBe("toolUse");
+		const call = message.content[1];
+		if (call?.type !== "toolCall") throw new Error("expected a tool call");
+		expect(ended).toEqual([call]);
+		if (args) expect(call.arguments).toEqual(args);
+		expect(call.argumentsError !== undefined).toBe(failed);
+	});
+
 	it("allocates linearly in the argument text", async () => {
 		const run = async (size: number) => {
 			const { text } = writeCall(size);

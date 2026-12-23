@@ -410,6 +410,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			}
 
 			// A stream can settle without stopping every block, so finalize here too.
+			if (output.stopReason !== "length") finishOpenToolCalls(openBlocks, output, stream);
 			flushOpenBlocks(openBlocks, output);
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
@@ -771,6 +772,19 @@ function flushRedactedContent(open: OpenBlock, output: AssistantMessage): void {
 function flushOpenBlocks(openBlocks: OpenBlocks, output: AssistantMessage): void {
 	for (const open of openBlocks.values()) flushRedactedContent(open, output);
 	openBlocks.clear();
+}
+
+/** Reads the whole input of the tool calls the stream did not stop: input that was cut off is then reported, not run. */
+function finishOpenToolCalls(
+	openBlocks: OpenBlocks,
+	output: AssistantMessage,
+	stream: AssistantMessageEventStream,
+): void {
+	for (const [contentBlockIndex, open] of [...openBlocks]) {
+		if (output.content[open.contentIndex]?.type === "toolCall") {
+			handleContentBlockStop({ contentBlockIndex }, openBlocks, output, stream);
+		}
+	}
 }
 
 function handleMetadata(
