@@ -101,9 +101,14 @@ export function clearResourceCaches(): void {
 	contextDirCacheChars = 0;
 }
 
+/**
+ * Fails when the package.json of an extension package cannot be parsed. With `running`, for the reload of a session whose
+ * extensions have already ended, that is a warning as well, or the session would be left without any.
+ */
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
 	metadataByPath: Map<string, PathMetadata>,
+	running: boolean,
 ): Array<{ path: string; warning: string }> {
 	const warnings: Array<{ path: string; warning: string }> = [];
 	const packageRoots = new Set(
@@ -130,7 +135,15 @@ function collectExtensionPackageWarnings(
 			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
 			continue;
 		}
-		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		let manifest: { dependencies?: unknown };
+		try {
+			manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		} catch (error) {
+			if (!running) throw error;
+			const message = error instanceof Error ? error.message : String(error);
+			warnings.push({ path: packageJsonPath, warning: `Cannot read the package manifest: ${message}` });
+			continue;
+		}
 		let warning: string | null = null;
 		if (
 			typeof manifest.dependencies === "object" &&
@@ -843,7 +856,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 				!this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length)),
 		);
 
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath, this.loaded);
 		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
@@ -945,7 +958,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 				resource.metadata,
 			]),
 		);
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath, this.loaded);
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,

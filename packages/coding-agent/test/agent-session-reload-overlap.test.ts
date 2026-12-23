@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getModel } from "@earendil-works/pi-ai/compat";
@@ -68,6 +68,21 @@ describe("AgentSession.reload() while the extensions load", () => {
 		expect(log).toEqual(["start 1", "end 1", "start 2"]);
 		await session.reload();
 		expect(log.slice(3)).toEqual(["end 2", "start 3"]);
+		session.dispose();
+	});
+
+	it("keeps the extensions when a package.json cannot be parsed", async () => {
+		const { session, log, finish } = await createSession();
+		finish();
+		mkdirSync(join(dir, "package", "extensions"), { recursive: true });
+		writeFileSync(join(dir, "package", "extensions", "extra.ts"), "export default function() {}");
+		writeFileSync(join(dir, "package", "package.json"), "{");
+		session.settingsManager.setPackages([join(dir, "package")]);
+		await session.reload();
+		expect(log).toEqual(["start 1", "end 1", "start 2"]);
+		const { extensions, warnings } = session.resourceLoader.getExtensions();
+		expect(extensions).toHaveLength(2);
+		expect(warnings?.map(({ path }) => path)).toEqual([join(dir, "package", "package.json")]);
 		session.dispose();
 	});
 
