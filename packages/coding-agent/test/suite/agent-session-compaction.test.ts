@@ -509,6 +509,46 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.session.getLastAssistantText()).toBe("completed response");
 	});
 
+	// Upstream #9051: the retry ran without what a session_compact handler put back into the context.
+	it("gives the overflow retry the context a session_compact handler restores", async () => {
+		const harness = await createHarness({
+			models: [{ id: "faux-1", contextWindow: 1000, maxTokens: 100 }],
+			settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => ({
+						compaction: {
+							summary: "overflow compacted",
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+							details: {},
+						},
+					}));
+					pi.on("session_compact", () => {
+						pi.sendMessage(
+							{ customType: "state", content: "restored state", display: false },
+							{ triggerTurn: false },
+						);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		let retried = "";
+		harness.setResponses([
+			fauxAssistantMessage("partial response", { stopReason: "length" }),
+			(context) => {
+				retried = JSON.stringify(context.messages);
+				return fauxAssistantMessage("completed response");
+			},
+		]);
+
+		await harness.session.prompt("x".repeat(5000));
+
+		expect(retried).toContain("restored state");
+		expect(harness.session.messages.filter((message) => message.role === "custom")).toHaveLength(1);
+	});
+
 	// Regression coverage for #8133: model overrides must also apply between assistant turns.
 	// Regression coverage for #9740: an oversized trailing tool result must still produce a cut point.
 	it.each([false, true])(

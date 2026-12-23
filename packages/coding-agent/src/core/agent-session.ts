@@ -4121,6 +4121,8 @@ export class AgentSession {
 					reason,
 					willRetry,
 				});
+				// Auto-compaction runs between turns, so what the handlers sent can go before the next request.
+				this._flushPendingCustomMessages();
 			}
 
 			const result: CompactionResult = {
