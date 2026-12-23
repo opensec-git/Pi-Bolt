@@ -67,3 +67,17 @@ test("two commands sent while a handler works on the first write to their own pa
 	]);
 	expect(host.bashComponent).toBeUndefined();
 });
+
+test("a command whose session is replaced while a handler works on it does not run in the new one", async () => {
+	initTheme("dark");
+	const host = createHost();
+	const first = host.session;
+	const command = handleBashCommand.call(host, "pwd");
+	host.session = fakeSession("/b");
+	first.release("pwd");
+	await command;
+	expect(first.executeBash).not.toHaveBeenCalled();
+	expect(host.session.executeBash).not.toHaveBeenCalled();
+	expect(host.panels).toHaveLength(0);
+	expect(host.showError).toHaveBeenCalledWith("The session was replaced before the command ran: pwd");
+});

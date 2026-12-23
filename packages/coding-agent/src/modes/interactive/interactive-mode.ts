@@ -8474,7 +8474,9 @@ export class InteractiveMode {
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
-		const extensionRunner = this.session.extensionRunner;
+		// The command belongs to the session it was sent to, in that project's folder.
+		const session = this.session;
+		const extensionRunner = session.extensionRunner;
 
 		// Emit user_bash event to let extensions intercept
 		let eventResult: UserBashEventResult | undefined;
@@ -8518,9 +8520,14 @@ export class InteractiveMode {
 			);
 
 			// Record the result in session
-			this.session.recordBashResult(command, result, { excludeFromContext });
+			if (this.session === session) session.recordBashResult(command, result, { excludeFromContext });
 			if (this.bashComponent === component) this.bashComponent = undefined;
 			this.ui.requestRender();
+			return;
+		}
+
+		if (this.session !== session) {
+			this.showError(`The session was replaced before the command ran: ${command}`);
 			return;
 		}
 
