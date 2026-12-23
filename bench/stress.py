@@ -39,6 +39,8 @@ from harness import FIXTURES, MACOS, fake_model, maxrss_mb, memory_mb, parse_bui
 
 # Which of the model server's APIs Pi talks to it with (--api).
 MODEL_ARGS = ["--model", "fake/fake-model"]
+# Room for the heavy scenario's 1 MB file: these tests are not about compaction, and the fake model writes no summaries.
+CONTEXT_WINDOW = 2_000_000
 CRASH = re.compile(rb"panic|has crashed|Segmentation fault|SIGSEGV|SIGILL|SIGBUS|Illegal instruction|core dumped|ASSERTION FAILED")
 DIGEST = re.compile(rb"(\d+) tool results, (\d+) characters, digest ([0-9a-f]{16}), sent ([0-9a-f]{16})\. Done: (\w+)\.")
 failures = []
@@ -81,7 +83,7 @@ def crashed(code, out):
 def concurrent(build, port, root, n, reference_digest):
     print(f"[{build.name}] concurrent: {n} processes, heavy tool work", flush=True)
     results = [None] * n
-    with pi_home(port) as home:
+    with pi_home(port, CONTEXT_WINDOW) as home:
         dirs = [new_workdir(root, f"{build.name}-c{i}") for i in range(n)]
 
         def one(i):
@@ -118,7 +120,7 @@ def concurrent(build, port, root, n, reference_digest):
 
 def faults(build, port, root):
     print(f"[{build.name}] faults", flush=True)
-    with pi_home(port) as home:
+    with pi_home(port, CONTEXT_WINDOW) as home:
         for scenario, expect_ok in [("stream", True), ("bigargs", True), ("drop", False), ("http500", False), ("http429", False), ("garbage", False)]:
             code, out, rss, secs = run_print(build, home, new_workdir(root, f"{build.name}-{scenario}"), scenario, timeout=300)
             done = f"Done: {scenario}.".encode() in out
@@ -138,7 +140,7 @@ def faults(build, port, root):
 
 def signals(build, port, root):
     print(f"[{build.name}] signals", flush=True)
-    with pi_home(port) as home:
+    with pi_home(port, CONTEXT_WINDOW) as home:
         for sig in (signal.SIGINT, signal.SIGTERM):
             cwd = new_workdir(root, f"{build.name}-sig{int(sig)}")
             p = subprocess.Popen([*build.argv, "-p", "--no-session", *MODEL_ARGS, f"SCENARIO sleep CWD {cwd}"], cwd=cwd,
@@ -192,7 +194,7 @@ def soak(build, port, root, prompts, run=0):
     """Returns the floor of memory in the last quarter of the run (MB), or None."""
     print(f"[{build.name}] soak: {prompts} prompts in one RPC session" + (f" (run {run + 1})" if run else ""), flush=True)
     cwd = new_workdir(root, f"{build.name}-soak-{run}")
-    with pi_home(port) as home:
+    with pi_home(port, CONTEXT_WINDOW) as home:
         p = subprocess.Popen([*build.argv, "--mode", "rpc", "--no-session", *MODEL_ARGS], cwd=cwd, env=pi_env(home, {"TERM": "dumb"}),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         stderr, lines = [], queue.Queue()
@@ -210,7 +212,7 @@ def soak(build, port, root, prompts, run=0):
                 scenario = "heavy" if i % 50 == 49 else "light"
                 p.stdin.write(json.dumps({"id": f"r{i}", "type": "prompt", "message": f"SCENARIO {scenario} CWD {cwd}"}).encode() + b"\n")
                 p.stdin.flush()
-                finished = False
+                finished = answered = False
                 deadline = time.perf_counter() + 300
                 while time.perf_counter() < deadline:
                     try:
@@ -227,11 +229,18 @@ def soak(build, port, root, prompts, run=0):
                     if event.get("type") == "response" and event.get("success") is False:
                         fail(build.name, f"soak prompt {i} rejected: {line[:200]!r}")
                         break
+                    if event.get("type") == "tool_execution_end" and event.get("isError") and scenario == "light":
+                        fail(build.name, f"soak prompt {i}: a tool failed: {line[:200]!r}")
+                    if event.get("type") == "message_end" and f"Done: {scenario}.".encode() in line:
+                        answered = True
                     if event.get("type") == "agent_settled":
                         finished = True
                         break
                 if not finished:
                     fail(build.name, f"soak prompt {i} did not finish (process exit {p.poll()}); last events: {recent!r}")
+                    break
+                if not answered:
+                    fail(build.name, f"soak prompt {i} ended without the scripted answer; last events: {recent!r}")
                     break
                 done += 1
                 # After every prompt: the floors below are the least of these, and sparser samples miss the low points.
@@ -327,7 +336,7 @@ _homes = []
 
 
 def _home_and_dir(port, root, name):
-    ctx = pi_home(port)
+    ctx = pi_home(port, CONTEXT_WINDOW)
     home = ctx.__enter__()
     _homes.append(ctx)
     return home, new_workdir(root, f"{name}-ref"), "heavy"

@@ -106,7 +106,7 @@ TRAIN = [
     [("read", {"path": "train/missing.txt"})],
 ]
 LIGHT = [
-    [("read", {"path": "fixture/README.md"})],
+    [("read", {"path": "fixture/tui.ts", "limit": 40})],
     [("bash", {"command": "echo light; ls fixture | wc -l"})],
 ]
 
@@ -217,8 +217,8 @@ class Handler(BaseHTTPRequestHandler):
         if cwd:
             for form in cwd_forms(cwd):
                 sent = sent.replace(form, "<CWD>")
+        sent = re.sub(r"/[^\s\"']+/(README\.md|docs|examples|CHANGELOG\.md)\b", r"<PI>/\1", sent)  # Where Pi is installed, also in a temporary folder.
         sent = re.sub(r"(?:/tmp|/private/var/folders|/var/folders)/[^\s\"')\]\\]+", "<TMP>", sent)  # (macOS: $TMPDIR)
-        sent = re.sub(r"/[^\s\"']+/(README\.md|docs|examples|CHANGELOG\.md)\b", r"<PI>/\1", sent)  # Where Pi is installed.
         sent = re.sub(r"\d{4}-\d\d-\d\d[T ]?[\d:.]*Z?|\b\d{1,2}:\d\d(:\d\d)?( ?[AP]M)?|\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,? [A-Z][a-z]+ \d{1,2},? \d{4}", "<DATE>", sent)
         sent = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<ID>", sent)  # The session's.
         sent_digest = hashlib.sha256(sent.encode()).hexdigest()[:16]

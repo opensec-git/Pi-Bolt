@@ -140,10 +140,10 @@ def fake_model(pace_ms: float = 0, script: str = "fake_model.py", log_sizes: str
 
 
 @contextlib.contextmanager
-def pi_home(port: int):
+def pi_home(port: int, context_window: int = 200000):
     """A Pi agent directory with only the fake model configured."""
     home = Path(tempfile.mkdtemp(prefix="pibolt-home-"))
-    models = [{"id": "fake-model", "contextWindow": 200000, "maxTokens": 8192}]
+    models = [{"id": "fake-model", "contextWindow": context_window, "maxTokens": 8192}]
     # (The other two speak the other APIs: fake_model_stress.py answers all three.)
     (home / "models.json").write_text(json.dumps({"providers": {
         "fake": {"baseUrl": f"http://127.0.0.1:{port}/v1", "api": "openai-completions", "apiKey": "fake", "models": models},
