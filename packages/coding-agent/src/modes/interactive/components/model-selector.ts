@@ -64,6 +64,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	private onSelectCallback: (model: Model<any>) => void;
 	private onSelectAsDefaultCallback?: (model: Model<any>) => void;
 	private onCancelCallback: () => void;
+	private onRefreshedCallback?: () => void;
 	private errorMessage?: string;
 	private refreshStatusMessage = "Refreshing model catalogs…";
 	private refreshStatusSuccess = false;
@@ -87,6 +88,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		initialSearchInput?: string,
 		onSelectAsDefault?: (model: Model<any>) => void,
 		defaultModel?: DefaultModelReference,
+		onRefreshed?: () => void,
 	) {
 		super();
 
@@ -99,6 +101,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		this.onSelectCallback = onSelect;
 		this.onSelectAsDefaultCallback = onSelectAsDefault;
 		this.onCancelCallback = onCancel;
+		this.onRefreshedCallback = onRefreshed;
 
 		// Add top border
 		this.addChild(new DynamicBorder());
@@ -194,6 +197,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}, timeoutMs);
 		try {
 			const result = await refreshModelCatalogs(this.modelRuntime, this.refreshAbortController.signal);
+			this.onRefreshedCallback?.();
 			if (this.closed) return;
 			this.refreshStatusMessage = "";
 			if (result.aborted && timedOut) {

@@ -6617,8 +6617,10 @@ export class InteractiveMode {
 			timedOut = true;
 			controller.abort();
 		}, 15_000);
+		const refreshed = this.session.followModelRefresh();
 		try {
 			const result = await refreshModelCatalogs(this.session.modelRuntime, controller.signal);
+			refreshed();
 			if (result.aborted && timedOut) {
 				this.showWarning("Model refresh timed out; searching cached models.");
 			} else if (result.errors.size > 0) {
@@ -6758,6 +6760,7 @@ export class InteractiveMode {
 				initialSearchInput,
 				(model) => selectModel(model, true),
 				defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
+				this.session.followModelRefresh(),
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
@@ -6838,8 +6841,10 @@ export class InteractiveMode {
 					},
 				},
 			);
+			const refreshed = this.session.followModelRefresh();
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
 				.then((result) => {
+					refreshed();
 					if (disposed) return;
 					availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
 					availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
