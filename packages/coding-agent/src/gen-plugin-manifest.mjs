@@ -1422,8 +1422,9 @@ function importClosure(files, root) {
 	return [...found].map((file) => relative(realRoot, file));
 }
 
-function isSkippedStageFile(name) {
-	return name.endsWith(".map") || name.endsWith(".d.ts") || name.endsWith(".d.mts") || name.endsWith(".d.cts");
+/** A source map or type declarations, which nothing reads as an extension runs. (A folder can have such a name too.) */
+function isSkippedStageFile(source, name) {
+	return /\.(?:map|d\.[mc]?ts)$/.test(name) && !statSync(source, { throwIfNoEntry: false })?.isDirectory();
 }
 
 function copyRoot(from, to) {
@@ -1434,7 +1435,7 @@ function copyRoot(from, to) {
 		dereference: true,
 		filter: (source) => {
 			const name = basename(source);
-			return !NOT_COPIED.has(name) && !isSkippedStageFile(name) && !isPiCopy(source) && !notToFollow(source, start);
+			return !NOT_COPIED.has(name) && !isSkippedStageFile(source, name) && !isPiCopy(source) && !notToFollow(source, start);
 		},
 	});
 }

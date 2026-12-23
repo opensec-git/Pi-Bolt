@@ -1847,6 +1847,21 @@ describe("Pi's other names for its modules in the copies", () => {
 	});
 });
 
+describe("source maps and type declarations", () => {
+	it("are not copied, and folders with such names are", () => {
+		const agentDir = agent();
+		const extension = join(agentDir, "extensions", "demo.map");
+		write(join(extension, "index.ts"));
+		write(join(extension, "index.js.map"), "{}\n");
+		write(join(extension, "types.d.ts"), "export {};\n");
+		write(join(extension, "node_modules", "example.map", "index.js"), "export default 1;\n");
+		const out = join(scratch(), "folder");
+		writePluginFolder(planPlugins({ agentDir }), out);
+		assert.deepEqual(readdirSync(join(out, "global", "demo.map")).sort(), ["index.ts", "node_modules"]);
+		assert.deepEqual(readdirSync(join(out, "global", "demo.map", "node_modules")), ["example.map"]);
+	});
+});
+
 describe("the command", () => {
 	it("stops at an --exclude that names no extension, and lists the extensions (#174)", () => {
 		const agentDir = agent();
