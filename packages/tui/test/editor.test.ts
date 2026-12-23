@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type AutocompleteProvider, CombinedAutocompleteProvider } from "../src/autocomplete.ts";
 import { Editor, wordWrapLine } from "../src/components/editor.ts";
-import { FAKE_CURSOR_START, renderFakeCursor, type TUI } from "../src/tui.ts";
+import { CURSOR_MARKER, FAKE_CURSOR_START, renderFakeCursor, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { defaultEditorTheme } from "./test-themes.ts";
@@ -4561,6 +4561,23 @@ describe("Editor component", () => {
 				assert.ok(
 					visibleWidth(line) <= 8,
 					`line exceeds width 8: visible=${visibleWidth(line)} text=${JSON.stringify(line)}`,
+				);
+			}
+		});
+
+		it("keeps the cursor in view after paging through markers wider than the editor", () => {
+			const editor = new Editor(createTestTUI(80, 24), defaultEditorTheme, { paddingX: 2 });
+			editor.focused = true;
+			const paste = `\x1b[200~${"l\n".repeat(15)}\x1b[201~`;
+			const keys = [paste, "\x1b[C", "\n", paste, "\n", "a", "a", "\x1b[5~", "a", paste, "\x1b[6~"];
+			editor.render(10);
+			for (const key of keys) {
+				editor.handleInput(key);
+				const lines = editor.render(10);
+				assert.strictEqual(
+					lines.filter((line) => line.includes(CURSOR_MARKER)).length,
+					1,
+					`after ${JSON.stringify(key)}: ${JSON.stringify(lines)}`,
 				);
 			}
 		});

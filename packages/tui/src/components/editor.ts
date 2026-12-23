@@ -1481,7 +1481,8 @@ export class Editor implements Component, Focusable {
 
 		const wrapCache = this.wrapCacheFor(contentWidth);
 		const cursorLine = this.state.cursorLine;
-		const cursorPos = this.state.cursorCol;
+		// (Moving through a paste marker wider than the editor can leave the column below 0: drawn at the line's start.)
+		const cursorPos = Math.max(0, this.state.cursorCol);
 		let totalVisualLines = 0;
 		let cursorLineIndex = 0;
 		let foundCursor = false;
@@ -1593,6 +1594,8 @@ export class Editor implements Component, Focusable {
 
 		// Process each logical line
 		const wrapCache = this.wrapCacheFor(contentWidth);
+		// (Below 0: see layoutVisibleWindow().)
+		const cursorPos = Math.max(0, this.state.cursorCol);
 		for (let i = 0; i < this.state.lines.length; i++) {
 			const line = this.state.lines[i] || "";
 			const isCurrentLine = i === this.state.cursorLine;
@@ -1601,7 +1604,7 @@ export class Editor implements Component, Focusable {
 			if (chunks === null) {
 				// Line fits in one layout line
 				if (isCurrentLine) {
-					layoutLines.push(new LayoutLine(line, true, this.state.cursorCol));
+					layoutLines.push(new LayoutLine(line, true, cursorPos));
 				} else {
 					layoutLines.push(new LayoutLine(line, false, -1));
 				}
@@ -1611,7 +1614,6 @@ export class Editor implements Component, Focusable {
 					const chunk = chunks[chunkIndex];
 					if (!chunk) continue;
 
-					const cursorPos = this.state.cursorCol;
 					const isLastChunk = chunkIndex === chunks.length - 1;
 
 					// Determine if cursor is in this chunk
@@ -2447,13 +2449,9 @@ export class Editor implements Component, Focusable {
 		for (let i = 0; i < visualLines.length; i++) {
 			const vl = visualLines[i];
 			if (!vl || vl.logicalLine !== line) continue;
-			const offset = col - vl.startCol;
-			// Cursor is in this segment if it's within range. For the last
-			// segment of a logical line, cursor can be at length (end position)
-			const isLastSegmentOfLine = i === visualLines.length - 1 || visualLines[i + 1]?.logicalLine !== vl.logicalLine;
-			if (offset >= 0 && (offset < vl.length || (isLastSegmentOfLine && offset === vl.length))) {
-				return i;
-			}
+			// A segment holds the columns from its start to the next one's, and the last segment of a line also the end of
+			// the line. A column outside the line (an autocomplete provider may return one) stays on its first or last segment.
+			if (col < vl.startCol + vl.length || visualLines[i + 1]?.logicalLine !== vl.logicalLine) return i;
 		}
 		return visualLines.length - 1;
 	}
