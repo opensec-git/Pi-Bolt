@@ -181,15 +181,19 @@ describe("OutputAccumulator.snapshot", () => {
 		output.append(Buffer.from(lines(2, 70)));
 		const chunks = Array.from({ length: 60 }, (_, i) => Buffer.from(`${"x".repeat(sizes[i % sizes.length] - 1)}\n`));
 		let converted = 0;
-		const from = Buffer.from.bind(Buffer) as (...args: unknown[]) => Buffer;
+		const from = Buffer.from as unknown as (...args: unknown[]) => Buffer;
+		const counting = (...args: unknown[]) => {
+			const result = from.apply(Buffer, args);
+			converted += result.length;
+			return result;
+		};
 		for (const [i, chunk] of chunks.entries()) {
-			const spy = vi.spyOn(Buffer, "from").mockImplementation(((...args: unknown[]) => {
-				const result = from(...args);
-				converted += result.length;
-				return result;
-			}) as typeof Buffer.from);
-			output.append(chunk);
-			spy.mockRestore();
+			Buffer.from = counting as unknown as typeof Buffer.from;
+			try {
+				output.append(chunk);
+			} finally {
+				Buffer.from = from as unknown as typeof Buffer.from;
+			}
 			if (previewEvery > 0 && i % previewEvery === 0) output.snapshot();
 		}
 		output.finish();
