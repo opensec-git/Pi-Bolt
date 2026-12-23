@@ -1346,7 +1346,12 @@ describe("request cache: what a checkpoint depends on besides its messages", () 
 		]);
 		// Without strict tools a tool that needs them cannot be sent.
 		const context = { messages: [steps[4].head, ...steps[4].messages] } as TranscriptContext;
-		const options = { sessionId: `strict-${n++}`, onPayload: undefined, cacheRetention: "short" as const };
+		const options = {
+			sessionId: `strict-${n++}`,
+			onPayload: undefined,
+			cacheRetention: "short" as const,
+			reasoning: undefined,
+		};
 		expect((await sendBoth(adapter, m, context, options, undefined)).actual).toHaveLength(1);
 		const refused = await sendBoth(adapter, changed({ supportsStrictTools: false }), context, options, undefined);
 		expect(refused).toEqual({ expected: [], actual: [] });
