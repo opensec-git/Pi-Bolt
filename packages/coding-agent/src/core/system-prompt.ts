@@ -115,8 +115,9 @@ function buildRules(
 
 	const hasBash = selectedTools.includes("bash");
 	const hasPowerShell = selectedTools.includes("powershell");
-	const hasGrep = selectedTools.includes("grep");
-	const hasFind = selectedTools.includes("find");
+	// (ffgrep and fffind: FFF's, which Pi-Bolt's defaults leave grep and find out for, settings-manager.ts.)
+	const hasGrep = selectedTools.includes("grep") || selectedTools.includes("ffgrep");
+	const hasFind = selectedTools.includes("find") || selectedTools.includes("fffind");
 	const hasLs = selectedTools.includes("ls");
 
 	if ((hasBash || hasPowerShell) && !hasGrep && !hasFind && !hasLs) {
