@@ -24,14 +24,27 @@ function output(child) {
 async function run() {
 	const probe = process.env.PIBOLT_TEST_PROBE;
 	if (probe) {
-		// Each start of a program must put it somewhere else, not always at the same place.
-		const places = new Set();
-		for (let i = 0; i < 4; i++) places.add(execFileSync(probe, { encoding: "utf8" }).trim());
-		check("new address each start", places.size === 4, [...places].join(" "));
-		const nested = execFileSync("/bin/sh", ["-c", `"${probe}"; "${probe}"`], { encoding: "utf8" }).trim().split("\n");
-		check("new address in a shell's programs", nested.length === 2 && nested[0] !== nested[1] && !places.has(nested[0]), nested.join(" "));
-		const async_ = await output(spawn(probe));
-		check("new address (spawn)", async_.code === 0 && !places.has(async_.text.trim()), async_.text);
+		// Each start of a program must put it somewhere else, not always at the same place. macOS picks one of 4,096 places, so
+		// two starts can get the same one by chance: a group that has a repeat is started again, up to three times.
+		const starts = {
+			"new address each start": () => Array.from({ length: 4 }, () => execFileSync(probe, { encoding: "utf8" }).trim()),
+			"new address in a shell's programs": () =>
+				execFileSync("/bin/sh", ["-c", `"${probe}"; "${probe}"`], { encoding: "utf8" }).trim().split("\n"),
+			"new address (spawn)": async () => {
+				const started = [await output(spawn(probe)), await output(spawn(probe))];
+				return started.map(({ code, text }) => (code === 0 ? text.trim() : ""));
+			},
+		};
+		const expected = { "new address each start": 4, "new address in a shell's programs": 2, "new address (spawn)": 2 };
+		for (const [name, start] of Object.entries(starts)) {
+			let places = [];
+			let ok = false;
+			for (let tries = 0; !ok && tries < 3; tries++) {
+				places = await start();
+				ok = places.every(Boolean) && new Set(places).size === expected[name];
+			}
+			check(name, ok, places.join(" "));
+		}
 	}
 
 	check("exit code", spawnSync("/bin/sh", ["-c", "exit 7"]).status === 7, "");
