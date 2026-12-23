@@ -197,7 +197,7 @@ describe("generateSummary reasoning options", () => {
 	});
 
 	it("rejects a length-limited history summary", async () => {
-		completeSimpleMock.mockResolvedValueOnce({
+		completeSimpleMock.mockResolvedValue({
 			...mockSummaryResponse,
 			stopReason: "length",
 			content: [{ type: "text", text: "partial" }],
@@ -209,7 +209,7 @@ describe("generateSummary reasoning options", () => {
 	});
 
 	it("rejects a length-limited split-turn summary", async () => {
-		completeSimpleMock.mockResolvedValueOnce({
+		completeSimpleMock.mockResolvedValue({
 			...mockSummaryResponse,
 			stopReason: "length",
 			content: [{ type: "text", text: "partial" }],
@@ -386,4 +386,34 @@ describe("generateSummary reasoning options", () => {
 		).rejects.toThrow("generation hit the token cap");
 		expect(completeSimpleMock).toHaveBeenCalledTimes(2);
 	});
+
+	it.each([
+		["a model that reasons although it is not declared to", false, 1],
+		["a model that reasons although it is asked not to", true, 2],
+	])(
+		"asks for the model's own output limit when the cap cuts off the summary of %s",
+		async (_name, reasoning, capped) => {
+			const cutOff: AssistantMessage = { ...mockSummaryResponse, stopReason: "length", content: [] };
+			for (let i = 0; i < capped; i++) completeSimpleMock.mockResolvedValueOnce(cutOff);
+
+			const result = await generateSummaryWithUsage(
+				messages,
+				createModel(reasoning, 32000),
+				4000,
+				"test-key",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				"high",
+			);
+
+			expect(result.text).toBe("## Goal\nTest summary");
+			expect(result.usage.totalTokens).toBe(20 * (capped + 1));
+			expect(completeSimpleMock.mock.calls.map((call) => call[2]?.maxTokens)).toEqual([
+				...Array<number>(capped).fill(4096),
+				undefined,
+			]);
+		},
+	);
 });

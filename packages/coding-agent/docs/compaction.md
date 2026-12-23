@@ -34,7 +34,7 @@ contextTokens > min(contextWindow - reserveTokens, floor(contextWindow * thresho
 
 By default, `reserveTokens` is 16384 tokens and `thresholdPercent` is 90 (configurable in `~/.pi/agent/settings.json` or `<project-dir>/.pi/settings.json`). The reserve leaves room for the LLM's response; the percentage keeps headroom on large context windows, where 16384 tokens is a small share. Up to a 163840-token window the reserve is the lower limit, so the threshold is `contextWindow - reserveTokens`.
 
-A compaction summary may produce at most the largest of 80% of `reserveTokens`, 4096 tokens and 3.2% of the summarizer's context window, capped by the model's output limit. A split turn's prefix summary gets half the shares: 50% of `reserveTokens`, 4096 tokens or 1.6% of the window. If reasoning uses that whole limit, the summary is requested again without reasoning.
+A compaction summary may produce at most the largest of 80% of `reserveTokens`, 4096 tokens and 3.2% of the summarizer's context window, capped by the model's output limit. A split turn's prefix summary gets half the shares: 50% of `reserveTokens`, 4096 tokens or 1.6% of the window. If reasoning uses that whole limit, the summary is requested again without reasoning. If the summary is still cut off, it is requested once more with the model's own output limit.
 
 The defaults scale with the context window only while the matching setting is unset:
 

@@ -754,15 +754,24 @@ export async function completeSummarization(
 		streamFn
 			? (await streamFn(model, context, attemptOptions)).result()
 			: completeSimple(model, context, attemptOptions);
-	const response = await retryAssistantCall(() => produce(requestOptions), retry, requestOptions.signal, callbacks);
+	const send = (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
+		retryAssistantCall(() => produce(attemptOptions), retry, requestOptions.signal, callbacks);
+	const { reasoning, ...withoutReasoning } = requestOptions;
+	const { maxTokens, ...uncapped } = withoutReasoning;
+	let response = await send(requestOptions);
 	// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
 	// Summarize once more without reasoning instead of failing the compaction.
-	if (response.stopReason !== "length" || !requestOptions.reasoning) {
-		return response;
+	if (response.stopReason === "length" && reasoning) {
+		const retried = await send(withoutReasoning);
+		response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
 	}
-	const { reasoning: _reasoning, ...withoutReasoning } = requestOptions;
-	const retried = await retryAssistantCall(() => produce(withoutReasoning), retry, requestOptions.signal, callbacks);
-	return { ...retried, usage: combineUsage(response.usage, retried.usage) };
+	// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
+	// which upstream asks for from the start, leaves room for the summary.
+	if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
+		const retried = await send(uncapped);
+		response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+	}
+	return response;
 }
 
 /**
