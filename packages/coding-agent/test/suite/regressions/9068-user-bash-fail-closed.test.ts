@@ -116,7 +116,7 @@ async function startRpcHarness(extension: (pi: ExtensionAPI) => void): Promise<{
 
 type InteractiveBashContext = {
 	defaultEditor: { onSubmit?: (text: string) => Promise<void> | void };
-	editor: { addToHistory?: (text: string) => void };
+	editor: { addToHistory?: (text: string) => void; getText(): string };
 	session: Harness["session"];
 	sessionManager: Harness["sessionManager"];
 	ui: { requestRender(): void };
@@ -238,7 +238,7 @@ describe("Interactive user_bash failure handling (#9068)", () => {
 		const executeBash = vi.spyOn(harness.session, "executeBash").mockResolvedValue(localResult);
 		const context: InteractiveBashContext = {
 			defaultEditor: {},
-			editor: { addToHistory: vi.fn() },
+			editor: { addToHistory: vi.fn(), getText: () => "" },
 			session: harness.session,
 			sessionManager: harness.sessionManager,
 			ui: { requestRender: vi.fn() },
