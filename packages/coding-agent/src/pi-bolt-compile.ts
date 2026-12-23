@@ -1153,7 +1153,8 @@ process.stdout.write(JSON.stringify(inputs));
  * bundler's graph (`inputs`, paths relative to `cwd`) that are in the generator's folder `src`, each mapped to the file it was
  * copied from (its own, or a dependency's), with the package.json nearest each, within the folder it was copied from: its
  * `imports`, `exports` and `main` choose the modules too. Pi's modules, which the build has from the kit, are not the
- * extension's.
+ * extension's. Each is a real path, but one of a package found through a link: that by way of the link, so that the extension
+ * counts as changed once the link leads to another folder.
  */
 export function bundledFiles(
 	inputs: Record<string, string[]>,
@@ -1168,6 +1169,17 @@ export function bundledFiles(
 		]),
 	);
 	const bounds = [...plan.roots.map((root) => root.root), ...plan.dependencies.map((dependency) => dependency.from)];
+	const links = plan.dependencies.filter((dependency) => dependency.via !== undefined);
+	const installed = (file: string): string => {
+		if (!existsSync(file)) return file;
+		const real = realpathSync(file);
+		const link = links.find(({ from }) => isInside(from, file));
+		if (link) return join(link.via!, relative(link.from, file));
+		// (Below a folder copied as a whole, such as an extension's own node_modules.)
+		const root = plan.roots.find((candidate) => isInside(candidate.root, file));
+		const linked = root && relative(root.root, file).includes(`node_modules${sep}`);
+		return linked && real !== join(realpathSync(root.root), relative(root.root, file)) ? file : real;
+	};
 	const files = new Map<string, string[]>();
 	for (const plugin of plan.plugins) {
 		const start = resolve(src, plugin.importPath);
@@ -1186,14 +1198,14 @@ export function bundledFiles(
 		for (const copy of seen) {
 			const original = originalOfCopy(copy, src, plan);
 			if (!original) continue;
-			originals.add(existsSync(original) ? realpathSync(original) : original);
+			originals.add(installed(original));
 			const dir = dirname(original);
 			let manifest: string | undefined;
 			if (manifestMemo.has(dir)) {
 				manifest = manifestMemo.get(dir);
 			} else {
 				const found = nearestManifest(original, bounds);
-				manifest = found ? realpathSync(found) : undefined;
+				manifest = found ? installed(found) : undefined;
 				manifestMemo.set(dir, manifest);
 			}
 			if (manifest) originals.add(manifest);
@@ -1203,11 +1215,14 @@ export function bundledFiles(
 	return files;
 }
 
+function isInside(folder: string, file: string): boolean {
+	const path = relative(folder, file);
+	return !path.startsWith("..") && !isAbsolute(path);
+}
+
 /** The package.json nearest `file`, in its folder or one above it up to the folder of `bounds` it is in. */
 function nearestManifest(file: string, bounds: string[]): string | undefined {
-	const bound = bounds
-		.filter((folder) => !relative(folder, file).startsWith("..") && !isAbsolute(relative(folder, file)))
-		.sort((a, b) => b.length - a.length)[0];
+	const bound = bounds.filter((folder) => isInside(folder, file)).sort((a, b) => b.length - a.length)[0];
 	if (!bound) return undefined;
 	for (let folder = dirname(file); ; folder = dirname(folder)) {
 		if (existsSync(join(folder, "package.json"))) return join(folder, "package.json");

@@ -319,8 +319,14 @@ function resolvePackageFrom(dir, name) {
 	}
 }
 
+/** For a package found at `found` through a link of its own (npm link, a workspace, pnpm): `{ via }`, the link. */
+function linkTo(found, real) {
+	return join(realpathSync(dirname(found)), basename(found)) === real ? {} : { via: found };
+}
+
 /**
- * Every package a package in `dir` needs, transitively, that is not copied with it: `{ name, from }`, `from` a real path.
+ * Every package a package in `dir` needs, transitively, that is not copied with it: `{ name, from }`, `from` a real path,
+ * with `via`, the link it is found by, if there is one.
  *
  * Its dependencies are found as Node finds them, from the real folder of each requiring package up through the folders
  * above it: `pi install` hoists into one flat node_modules, so an npm package's dependencies are its siblings; a local
@@ -358,7 +364,7 @@ function dependencyClosure(dir) {
 			// (Listed by the name it is required by: two names may lead to one folder, and each is imported by its own.)
 			if (!travels && !listed.has(`${name}\0${real}`)) {
 				listed.add(`${name}\0${real}`);
-				needed.push({ name, from: real });
+				needed.push({ name, from: real, ...linkTo(found, real) });
 			}
 			const next = { real, copied: travels ? current.copied : real };
 			if (visited.has(`${next.real}\0${next.copied}`)) continue;
@@ -654,7 +660,8 @@ export function planPlugins(options) {
 		const pkg = packageOf.get(root.stageDir);
 		const own = new Map();
 		let conflict;
-		for (const { name, from } of dependencyClosure(root.root)) {
+		for (const { name, ...dependency } of dependencyClosure(root.root)) {
+			const { from } = dependency;
 			const before = own.get(name) ?? dependencies.get(name);
 			if (before && before.from !== from) {
 				const its = `${name}@${readJson(join(from, "package.json"))?.version ?? "?"} (${from})`;
@@ -664,7 +671,7 @@ export function planPlugins(options) {
 						: `its ${its} differs from the one ${before.owner.name} is compiled in with (${before.from})`;
 				break;
 			}
-			if (!own.has(name)) own.set(name, { from, owner: pkg });
+			if (!own.has(name)) own.set(name, { ...dependency, owner: pkg });
 		}
 		if (conflict) {
 			conflicting.add(root.stageDir);
@@ -677,7 +684,7 @@ export function planPlugins(options) {
 	return {
 		plugins: chosen.filter((plugin) => !conflicting.has(plugin.stageDir)),
 		roots: roots.filter((root) => used.has(root.stageDir) && !conflicting.has(root.stageDir)),
-		dependencies: [...dependencies].map(([name, { from }]) => ({ name, from })),
+		dependencies: [...dependencies].map(([name, { owner: _owner, ...dependency }]) => ({ name, ...dependency })),
 		skipped,
 		excluded,
 		found: plugins.map((plugin) => ({ name: plugin.name, aliases: plugin.aliases })),
@@ -1631,7 +1638,7 @@ export async function copyDependenciesFound(plan, out) {
 	/** Copies a package and what it needs, but those there already; whether it copied any. */
 	const copy = (name, found) => {
 		const from = realpathSync(found);
-		const fresh = [{ name, from }, ...dependencyClosure(from)].filter(
+		const fresh = [{ name, from, ...linkTo(found, from) }, ...dependencyClosure(from)].filter(
 			(dependency, index, all) =>
 				all.findIndex((other) => other.name === dependency.name) === index &&
 				!plan.dependencies.some((known) => known.name === dependency.name),

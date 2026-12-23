@@ -25,8 +25,11 @@ export interface ExcludedPlugin {
 export interface PluginPlan {
 	plugins: PlannedPlugin[];
 	roots: Array<{ stageDir: string; root: string; origin: string; files?: string[] }>;
-	/** The packages copied into the node_modules beside the manifest, and the folder each was copied from. */
-	dependencies: Array<{ name: string; from: string }>;
+	/**
+	 * The packages copied into the node_modules beside the manifest, and the folder each was copied from, with the link it was
+	 * found by, if there is one.
+	 */
+	dependencies: Array<{ name: string; from: string; via?: string }>;
 	skipped: Array<{ path: string; reason: string }>;
 	excluded: ExcludedPlugin[];
 	/** Every extension found, compiled in or not, with the other names --only and --exclude take for it. */
