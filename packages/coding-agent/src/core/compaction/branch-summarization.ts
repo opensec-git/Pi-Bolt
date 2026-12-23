@@ -325,7 +325,12 @@ export async function generateBranchSummary(
 
 	// Token budget = context window minus reserved space for prompt + response
 	const contextWindow = model.contextWindow || 128000;
-	const tokenBudget = contextWindow - reserveTokens;
+	const maxTokens = Math.min(4096, model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
+	// A model with a window no larger than the reserve gets what its response and the prompt leave.
+	const tokenBudget =
+		contextWindow > reserveTokens
+			? contextWindow - reserveTokens
+			: Math.max(contextWindow - maxTokens - 1024, Math.floor(contextWindow / 2));
 
 	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
 
@@ -356,8 +361,6 @@ export async function generateBranchSummary(
 			timestamp: Date.now(),
 		},
 	];
-
-	const maxTokens = Math.min(4096, model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
 
 	// Call LLM for summarization. Prefer the session stream function so SDK
 	// request behavior (timeouts, retries, attribution headers) stays consistent
