@@ -7018,6 +7018,18 @@ export class InteractiveMode {
 		});
 	}
 
+	/** Rename from the session list. The open session is renamed as `/name` does it, so that it knows its new name. */
+	private renameSavedSession(sessionFilePath: string, nextName: string | undefined): void {
+		const next = (nextName ?? "").trim();
+		if (!next) return;
+		const current = this.sessionManager.getSessionFile();
+		if (current && pathsEqual(current, sessionFilePath)) {
+			this.session.setSessionName(next);
+			return;
+		}
+		SessionManager.open(sessionFilePath).appendSessionInfo(next);
+	}
+
 	private showSessionSelector(): void {
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
@@ -7043,12 +7055,8 @@ export class InteractiveMode {
 				},
 				() => this.ui.requestRender(),
 				{
-					renameSession: async (sessionFilePath: string, nextName: string | undefined) => {
-						const next = (nextName ?? "").trim();
-						if (!next) return;
-						const mgr = SessionManager.open(sessionFilePath);
-						mgr.appendSessionInfo(next);
-					},
+					renameSession: async (sessionFilePath: string, nextName: string | undefined) =>
+						this.renameSavedSession(sessionFilePath, nextName),
 					showRenameHint: true,
 					keybindings: this.keybindings,
 				},
