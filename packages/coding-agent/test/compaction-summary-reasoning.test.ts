@@ -102,6 +102,17 @@ describe("generateSummary reasoning options", () => {
 		});
 	});
 
+	it("keeps the end of a message that needs more requests than a split summary makes", async () => {
+		const model = { ...createModel(false), contextWindow: 12_288 };
+		const content = `start${"x".repeat(500_000)}end`;
+		await generateSummaryWithUsage([{ role: "user", content, timestamp: 1 }], model, 4096, "test-key");
+
+		const prompts = completeSimpleMock.mock.calls.map(([, context]) => JSON.stringify(context));
+		expect(prompts).toHaveLength(12);
+		expect(prompts[0]).toContain("earlier characters omitted");
+		expect(prompts[11]).toContain("xend");
+	});
+
 	it("preserves the string result from generateSummary", async () => {
 		await expect(generateSummary(messages, createModel(false), 2000, "test-key")).resolves.toBe(
 			"## Goal\nTest summary",

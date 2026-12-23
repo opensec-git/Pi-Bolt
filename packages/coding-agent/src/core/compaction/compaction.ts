@@ -971,6 +971,8 @@ const MIN_SUMMARY_CHUNK_TOKENS = 1024;
 const MIN_SUMMARY_SPLIT_TOKENS = 8192;
 /** Most requests a split summary makes. Older history beyond them is omitted with a marker. */
 const MAX_SUMMARY_CHUNKS = 12;
+/** Room each request of a split summary has for the markers of omitted and continued text. */
+const SUMMARY_MARKER_CHARS = 200;
 /** Most times a split summary halves its budget because the provider still reports an overflow. */
 const MAX_SUMMARY_BUDGET_HALVINGS = 6;
 
@@ -1073,7 +1075,7 @@ async function foldSummary(
 		const roomChars = roomTokens * 4;
 
 		// Omit the oldest messages that the remaining requests cannot cover.
-		const allowedChars = (MAX_SUMMARY_CHUNKS - requests) * roomChars;
+		const allowedChars = (MAX_SUMMARY_CHUNKS - requests) * (roomChars - SUMMARY_MARKER_CHARS);
 		let keptChars = 0;
 		let keepFrom = pieces.length;
 		while (keepFrom > 0 && keptChars + pieces[keepFrom - 1].length + 2 <= allowedChars) {
