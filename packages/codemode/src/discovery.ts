@@ -101,10 +101,15 @@ export function codemodeSection(
 	const ungrouped: SectionEntry[] = [];
 	const groups = new Map(namespaces.map((namespace) => [namespace.name, [] as SectionEntry[]]));
 	for (const tool of catalog.tools) {
+		const group = (tool.namespace === undefined ? undefined : groups.get(tool.namespace)) ?? ungrouped;
+		// Without a budget only the inline tools are shown, so only they are drawn.
+		if (budget <= 0 && !inline.has(tool.name)) {
+			group.push({ name: tool.name, text: "", cost: Number.POSITIVE_INFINITY });
+			continue;
+		}
 		const id = toCodemodeIdentifier(tool.name);
 		const heading = id === tool.name ? `### \`${id}\`` : `### \`${id}\` (\`${tool.name}\`)`;
 		const text = `${heading}\n${renderToolSample(tool).trim()}`;
-		const group = (tool.namespace === undefined ? undefined : groups.get(tool.namespace)) ?? ungrouped;
 		group.push({ name: tool.name, text, cost: Math.ceil(text.length / CHARS_PER_TOKEN) });
 	}
 	const budgeted = [ungrouped, ...groups.values()].map((entries) => entries.filter(({ name }) => !inline.has(name)));
@@ -507,8 +512,8 @@ class Answer {
 
 	/** The connecting namespaces a search could not search, among `within` or all. */
 	private unsearched(within: readonly DiscoveryNamespace[] | undefined): void {
-		const connecting = (within ?? this.catalog.namespaces).filter((namespace) =>
-			isConnecting(namespace, toolsOf(this.catalog, namespace)),
+		const connecting = (within ?? this.catalog.namespaces).filter(
+			(namespace) => namespace.pending === true && isConnecting(namespace, toolsOf(this.catalog, namespace)),
 		);
 		if (connecting.length === 0) return;
 		const names = connecting.map((namespace) => namespace.name).join(", ");
@@ -523,7 +528,7 @@ class Answer {
 		if (name === undefined || this.headers.has(name)) return "";
 		this.headers.add(name);
 		const namespace = this.catalog.namespaces.find((candidate) => candidate.name === name);
-		const connecting = namespace !== undefined && isConnecting(namespace, toolsOf(this.catalog, namespace));
+		const connecting = namespace?.pending === true && isConnecting(namespace, toolsOf(this.catalog, namespace));
 		const title = connecting ? `// ${name} (${PENDING_NOTE})` : `// ${name}`;
 		const text = namespace?.instructions?.replace(/\s+/g, " ").trim();
 		if (!text) return title;

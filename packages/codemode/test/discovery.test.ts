@@ -314,6 +314,43 @@ describe("codemodeSection", () => {
 		);
 	});
 
+	it("does not read the schemas of tools it does not show with a zero budget", () => {
+		const read: string[] = [];
+		const watched: DiscoveryCatalog = {
+			namespaces: [],
+			tools: ["shown", "named"].map((name) => ({
+				name,
+				description: "A tool.",
+				get inputSchema() {
+					read.push(name);
+					return { type: "object", properties: {} };
+				},
+			})),
+		};
+		expect(codemodeSection(watched, 0, new Set(["shown"]))).toContain("Tools scripts can call: named");
+		expect(new Set(read)).toEqual(new Set(["shown"]));
+	});
+
+	it("reads each tool a fixed number of times to search, however many namespaces there are", () => {
+		const reads = (count: number) => {
+			let total = 0;
+			const names = Array.from({ length: count }, (_, index) => `space${index}`);
+			const watched: DiscoveryCatalog = {
+				namespaces: names.map((name) => ({ name })),
+				tools: names.map((name) => ({
+					name: `${name}__run`,
+					get namespace() {
+						total++;
+						return name;
+					},
+				})),
+			};
+			expect(discover(watched, "api", [{ query: "nothing" }])).toBe('// nothing matches "nothing"');
+			return total / count;
+		};
+		expect(reads(64)).toBe(reads(8));
+	});
+
 	it("fills the budget round-robin, cheapest first", () => {
 		// Each small declaration costs about 42 tokens: one tool per group, then one more.
 		const section = codemodeSection(catalog, 170) ?? "";
