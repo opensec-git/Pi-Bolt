@@ -1085,6 +1085,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private navigateSearch(direction: -1 | 1): void {
 		const search = this.activeSearch;
 		if (!search?.query) return;
+		// (A step before this one that no frame has taken yet: each key counts.)
+		if (search.selectionMode !== "retain" && this.currentLayout) this.refreshSearch(this.currentLayout);
 		search.selectionMode = direction < 0 ? "previous" : "next";
 		this.requestRender();
 	}

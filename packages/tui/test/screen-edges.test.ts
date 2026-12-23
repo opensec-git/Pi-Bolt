@@ -67,4 +67,16 @@ describe("fullscreen", () => {
 			if (overscroll === "contain") tui.stop();
 		}
 	});
+
+	it("moves one match on for each Enter, also for two before a frame", async () => {
+		start(100, 10, { render: () => ["X", "X", "X", "X"], invalidate() {} });
+		terminal.sendInput("\x1b[102;6u");
+		terminal.sendInput("X");
+		tui.renderNow();
+		terminal.sendInput("\r");
+		terminal.sendInput("\r");
+		tui.renderNow();
+		await terminal.flush();
+		assert.match(terminal.getViewport().join(""), /3\/4/);
+	});
 });
