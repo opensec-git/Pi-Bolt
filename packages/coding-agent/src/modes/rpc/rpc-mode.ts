@@ -725,21 +725,28 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			// =================================================================
 
 			case "bash": {
-				const eventResult = await session.extensionRunner.emitUserBash({
+				// The command belongs to the session it was sent to, in that project's folder.
+				const target = session;
+				const eventResult = await target.extensionRunner.emitUserBash({
 					type: "user_bash",
 					command: command.command,
 					excludeFromContext: command.excludeFromContext ?? false,
-					cwd: session.sessionManager.getCwd(),
+					cwd: target.sessionManager.getCwd(),
 				});
+				const replaced = runtimeHost.session !== target;
 
 				if (eventResult?.result) {
-					session.recordBashResult(command.command, eventResult.result, {
-						excludeFromContext: command.excludeFromContext,
-					});
+					// (An extension ran it: the client gets the output, also when its session is closed by now.)
+					if (!replaced) {
+						target.recordBashResult(command.command, eventResult.result, {
+							excludeFromContext: command.excludeFromContext,
+						});
+					}
 					return success(id, "bash", eventResult.result);
 				}
+				if (replaced) return error(id, "bash", "The session was replaced before the command ran");
 
-				const result = await session.executeBash(command.command, undefined, {
+				const result = await target.executeBash(command.command, undefined, {
 					excludeFromContext: command.excludeFromContext,
 					id,
 					operations: eventResult?.operations,

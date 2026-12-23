@@ -219,3 +219,44 @@ describe("stdin that ends", () => {
 		expect(dispose).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("a shell command whose session is replaced before it runs", () => {
+	it.each(["backend", "result"])("does not reach the new session (an extension's %s)", async (kind) => {
+		const hook = gate();
+		const shellResult = { output: "from a", exitCode: 0, cancelled: false, truncated: false };
+		const shell = () => ({ executeBash: vi.fn(async () => shellResult), recordBashResult: vi.fn() });
+		const first = shell();
+		const second = shell();
+		const old = fakeSession("/a", {
+			...first,
+			extensionRunner: {
+				emitUserBash: async () => {
+					await hook.promise;
+					return kind === "result" ? { result: shellResult } : { operations: {} };
+				},
+			},
+		});
+		const { runtimeHost } = await start(old, {
+			async switchSession() {
+				this.session = fakeSession("/b", second);
+				await this.rebind();
+				return { cancelled: false };
+			},
+		} as Record<string, unknown> & ThisType<{ session: FakeSession; rebind: () => Promise<void> }>);
+		send({ id: "shell", type: "bash", command: "pwd" });
+		send({ id: "switch", type: "switch_session", sessionPath: "/b.jsonl" });
+		await vi.waitFor(() => expect(response("switch")).toMatchObject({ success: true }));
+		expect(runtimeHost.session.cwd).toBe("/b");
+		hook.open();
+		await vi.waitFor(() => expect(response("shell")).toBeDefined());
+		expect(response("shell")).toMatchObject(
+			kind === "result"
+				? { success: true, data: { output: "from a" } }
+				: { success: false, error: "The session was replaced before the command ran" },
+		);
+		for (const calls of [first, second]) {
+			expect(calls.executeBash).not.toHaveBeenCalled();
+			expect(calls.recordBashResult).not.toHaveBeenCalled();
+		}
+	});
+});
