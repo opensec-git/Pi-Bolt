@@ -230,6 +230,32 @@ function withBodyIdleTimeout(response: Response, controller: AbortController, ti
 /** The longest delay setTimeout() holds (about 24.8 days); a longer one fires after 1 ms. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
+/** `init` for a copy with `...`, which leaves out what an object of a caller's class has from its class. */
+function ownFields(init: RequestInit | undefined): RequestInit | undefined {
+	const prototype: unknown = init && Object.getPrototypeOf(init);
+	if (init === undefined || prototype === Object.prototype || prototype === null) return init;
+	const fields: Record<string, unknown> = { ...init };
+	for (const name of REQUEST_FIELDS) {
+		if (init[name] !== undefined) fields[name] = init[name];
+	}
+	return fields as RequestInit;
+}
+
+const REQUEST_FIELDS: readonly (keyof RequestInit)[] = [
+	"method",
+	"headers",
+	"body",
+	"signal",
+	"redirect",
+	"keepalive",
+	"cache",
+	"credentials",
+	"integrity",
+	"mode",
+	"referrer",
+	"referrerPolicy",
+];
+
 /**
  * Bun's fetch with the HTTP idle timeout applied as undici's headersTimeout and bodyTimeout apply it on Node: no
  * response headers within `timeoutMs`, or a body read that waits longer than `timeoutMs`, fails the request; 0 waits
@@ -248,7 +274,7 @@ export function createBunIdleTimeoutFetch(
 		// (A Request's fields are not its own properties: spread, it would lose them all.)
 		if (init instanceof Request) return idleTimeoutFetch(new Request(input, init));
 		// A caller's own `timeout` option wins.
-		const bunInit: BunRequestInit = { timeout: false, ...init };
+		const bunInit: BunRequestInit = { timeout: false, ...ownFields(init) };
 		if (timeoutMs === 0 || timeoutMs > MAX_TIMER_MS) return bunFetch(input, bunInit);
 		const controller = new AbortController();
 		const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
@@ -371,7 +397,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 				init = undefined;
 			}
 			// Bun leaves the hosts of NO_PROXY out itself. A caller's own `proxy` option wins.
-			init = { proxy: httpsProxyFallback, ...init } as RequestInit;
+			init = { proxy: httpsProxyFallback, ...ownFields(init) } as RequestInit;
 		}
 		const mayReuse = answered.has(origin);
 		let retries = 0;

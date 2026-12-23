@@ -170,6 +170,21 @@ describe("http dispatcher on Bun", () => {
 		]);
 	});
 
+	it("keeps the options an object of a caller's class has from its class", async () => {
+		class PostOptions {
+			get method() {
+				return "POST";
+			}
+			get body() {
+				return "{}";
+			}
+			headers = { "x-own": "1" };
+		}
+		configureHttpDispatcher(0);
+		await globalThis.fetch("https://upstream.test/v1/messages", new PostOptions());
+		expect(runtimeFetch.inits.at(-1)).toMatchObject({ method: "POST", body: "{}", headers: { "x-own": "1" } });
+	});
+
 	it("leaves the global dispatcher alone and Bun's own timer on with the default timeout", async () => {
 		const dispatcher = undici.getGlobalDispatcher();
 		configureHttpDispatcher();
