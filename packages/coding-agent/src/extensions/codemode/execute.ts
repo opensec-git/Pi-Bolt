@@ -304,14 +304,15 @@ interface ModelCallResult {
 	usage?: Usage;
 }
 
-/** Runs at most `limit` calls at once, in call order. */
-function createLimiter(limit: number): <T>(run: () => Promise<T>) => Promise<T> {
+/** Runs at most `limit` calls at once, in call order. A call whose `signal` aborted before its turn fails without running. */
+function createLimiter(limit: number): <T>(signal: AbortSignal, run: () => Promise<T>) => Promise<T> {
 	let active = 0;
 	const waiting: (() => void)[] = [];
-	return async (run) => {
+	return async (signal, run) => {
 		if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
 		active++;
 		try {
+			signal.throwIfAborted();
 			return await run();
 		} finally {
 			active--;
@@ -973,6 +974,7 @@ function createModelGlobals(
 		name: string,
 		type: TType,
 		[model, context]: unknown[],
+		signal: AbortSignal,
 		checkContext: (context: unknown) => TContext,
 		run: (resolved: ModelTypeMap[TType], context: TContext) => Promise<TResult>,
 	): Promise<TResult> => {
@@ -1012,7 +1014,7 @@ function createModelGlobals(
 		};
 		log.start(record);
 		const startedAt = performance.now();
-		const result = await limit(() => run(resolved, checked));
+		const result = await limit(signal, () => run(resolved, checked));
 		record.durationMs = performance.now() - startedAt;
 		record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
 		if (result.errorMessage) record.error = truncateText(result.errorMessage, ERROR_PREVIEW_CHARS);
@@ -1044,8 +1046,14 @@ function createModelGlobals(
 			return model === undefined ? undefined : toModelInfo(model);
 		},
 		"models.classify": (args, { signal }) =>
-			runModelCall("models.classify", "classifier", args as unknown[], checkClassifierContext, (resolved, context) =>
-				models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
+			runModelCall(
+				"models.classify",
+				"classifier",
+				args as unknown[],
+				signal,
+				checkClassifierContext,
+				(resolved, context) =>
+					models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
 			),
 		"models.generateImages": (args, { signal }) => {
 			const [, , rawOptions] = args as unknown[];
@@ -1053,6 +1061,7 @@ function createModelGlobals(
 				"models.generateImages",
 				"image",
 				args as unknown[],
+				signal,
 				(context) => ({ context: checkImagesContext(context), options: checkImagesOptions(rawOptions) }),
 				async (resolved, { context, options }) => {
 					const result = await models.generateImages(resolved, context, {
