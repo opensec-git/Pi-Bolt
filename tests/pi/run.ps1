@@ -118,6 +118,7 @@ if ($r.Text -match "(?m)^jit-only: $want") { Write-Host "PASS a package that nee
 else { Write-Host "FAIL a package that needs bun:ffi: expected the $want backend"; $script:status = 1 }
 Test-Extension 'child-processes-windows' 3
 Test-Extension 'workers' 3
+Test-Extension 'own-workers' 1
 
 # The DLLs Pi delay-loads are Windows's (USERENV for the home folder, ...): from System32, not from the executable's folder. A copy
 # of Pi next to a USERENV.dll that is no DLL at all must start and run as the original does.

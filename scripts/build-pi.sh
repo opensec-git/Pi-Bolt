@@ -352,6 +352,8 @@ if [ -n "$BUN_IS_150" ]; then
 			}
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(1),
+				// The workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one (--aot keeps them itself).
+				...(jitOff ? {} : { root: process.cwd() }),
 				splitting: true,
 				format: "esm",
 				define: {

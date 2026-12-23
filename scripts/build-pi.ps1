@@ -425,6 +425,8 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			if (hasTrim) compile.trim = { allow, remove };
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(2),
+				// The workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one (--aot keeps them itself).
+				...(jitOff ? {} : { root: process.cwd() }),
 				splitting: true,
 				format: "esm",
 				define: {
