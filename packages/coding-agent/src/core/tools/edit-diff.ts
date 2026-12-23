@@ -265,29 +265,59 @@ function lineEndAfter(text: string, offset: number): number {
 	return newline === -1 ? text.length : newline + 1;
 }
 
+/** Whether two characters are the same once signs are normalized one for one. */
+function sameSign(char: string, normalized: string): boolean {
+	return char === normalized || char.replace(FUZZY_UNICODE_RE, replaceFuzzyUnicode) === normalized;
+}
+
 /**
- * The place in `line` of `column` of its normalized form `base`: where all before it, or all after it, is the same but for
- * signs normalized one for one. Undefined inside or between others (`ﬁ`).
+ * Gives the place in `line` of a column of its normalized form `base`: where all before it, or all after it, is the same but
+ * for signs normalized one for one. Undefined inside or between others (`ﬁ`). The line is compared once for all columns.
  */
-function originalColumn(line: string, base: string, column: number): number | undefined {
-	const same = (text: string, normalized: string) =>
-		text === normalized || text.replace(FUZZY_UNICODE_RE, replaceFuzzyUnicode) === normalized;
-	if (same(line.slice(0, column), base.slice(0, column))) return column;
-	const fromEnd = line.trimEnd().length - (base.length - column);
-	return fromEnd >= 0 && same(line.slice(fromEnd).trimEnd(), base.slice(column)) ? fromEnd : undefined;
+function originalColumns(line: string, base: string): (column: number) => number | undefined {
+	const end = line.trimEnd().length;
+	const shorter = Math.min(line.length, base.length);
+	let sameStart = 0;
+	while (sameStart < shorter && sameSign(line[sameStart]!, base[sameStart]!)) sameStart++;
+	let sameEnd = 0;
+	if (sameStart < base.length) {
+		while (
+			sameEnd < Math.min(end, base.length) &&
+			sameSign(line[end - 1 - sameEnd]!, base[base.length - 1 - sameEnd]!)
+		) {
+			sameEnd++;
+		}
+	}
+	return (column) => {
+		if (column <= sameStart) return column;
+		const after = base.length - column;
+		return after <= sameEnd ? end - after : undefined;
+	};
 }
 
 /** `replacements` of `base`, a block of normalized lines, as replacements of `block`, the lines before; undefined if unclear. */
 function replacementsOfBlock(block: string, base: string, replacements: MatchedEdit[]): TextReplacement[] | undefined {
+	// (The replacements are in order: the cursors only go on, and each line is compared once.)
+	let from = 0;
+	let baseFrom = 0;
+	let line: string | undefined;
+	let baseLine = "";
+	let columnOf: ((column: number) => number | undefined) | undefined;
 	const toOriginal = (offset: number, matchStart: number | undefined): number | undefined => {
-		let from = 0;
-		let baseFrom = 0;
-		for (let next = lineEndAfter(base, 0); next <= offset && next < base.length; next = lineEndAfter(base, next)) {
+		for (
+			let next = lineEndAfter(base, baseFrom);
+			next <= offset && next < base.length;
+			next = lineEndAfter(base, next)
+		) {
 			baseFrom = next;
 			from = lineEndAfter(block, from);
+			line = undefined;
 		}
-		const line = block.slice(from, lineEndAfter(block, from)).replace(/\n$/, "");
-		const baseLine = base.slice(baseFrom, lineEndAfter(base, baseFrom)).replace(/\n$/, "");
+		if (line === undefined) {
+			line = block.slice(from, lineEndAfter(block, from)).replace(/\n$/, "");
+			baseLine = base.slice(baseFrom, lineEndAfter(base, baseFrom)).replace(/\n$/, "");
+			columnOf = undefined;
+		}
 		if (offset - baseFrom > baseLine.length) return block.length; // (After the last line's break.)
 		// (Text matched up to the line's end goes with the whitespace the line ends in.)
 		if (
@@ -298,7 +328,8 @@ function replacementsOfBlock(block: string, base: string, replacements: MatchedE
 		) {
 			return from + line.length;
 		}
-		const column = originalColumn(line, baseLine, offset - baseFrom);
+		columnOf ??= originalColumns(line, baseLine);
+		const column = columnOf(offset - baseFrom);
 		return column === undefined ? undefined : from + column;
 	};
 	const mapped: TextReplacement[] = [];
