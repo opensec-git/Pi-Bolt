@@ -56,6 +56,23 @@ export type {
 } from "./rpc-types.ts";
 
 /**
+ * Commands Pi finishes and answers when stdin ends while they run: they change what is saved, and take no longer than
+ * the change. (Exiting ends the others that take time: a run, a shell command, a compaction, a provider lookup.)
+ */
+const FINISHED_BEFORE_EXIT: ReadonlySet<string> = new Set<RpcCommand["type"]>([
+	"new_session",
+	"switch_session",
+	"fork",
+	"clone",
+	"set_model",
+	"cycle_model",
+	"export_html",
+]);
+
+/** How long those commands may keep Pi running after stdin ended, such as with an extension handler that never returns. */
+const FINISH_TIMEOUT_MS = 5_000;
+
+/**
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
@@ -457,19 +474,29 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	const bufferedStartupLines: string[] = [];
 	let inputEndedBeforeReady = false;
 	let dispatchInputLine: ((line: string) => Promise<void>) | undefined;
+	/** The running commands of FINISHED_BEFORE_EXIT. */
+	const unanswered = new Set<Promise<void>>();
 
 	const onInputEnd = () => {
 		inputEnded = true;
+		// Cancel any dialog waiting on a closed stdin so rebindSession() or its command can finish.
+		for (const [id, pending] of pendingExtensionRequests) {
+			pendingExtensionRequests.delete(id);
+			pending.resolve({ type: "extension_ui_response", id, cancelled: true });
+		}
 		if (!sessionReady) {
 			inputEndedBeforeReady = true;
-			// Cancel any startup dialog waiting on a closed stdin so rebindSession() can finish.
-			for (const [id, pending] of pendingExtensionRequests) {
-				pendingExtensionRequests.delete(id);
-				pending.resolve({ type: "extension_ui_response", id, cancelled: true });
-			}
 			return;
 		}
-		void shutdown();
+		// In the next tick: the line reader hands over a last line without a line break at this event too.
+		setImmediate(() => {
+			if (unanswered.size === 0) {
+				void shutdown();
+				return;
+			}
+			setTimeout(() => void shutdown(), FINISH_TIMEOUT_MS);
+			void Promise.all(unanswered).then(() => shutdown());
+		});
 	};
 	process.stdin.on("end", onInputEnd);
 
@@ -984,6 +1011,16 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 
 		const command = parsed as RpcCommand;
+		const running = runCommand(command);
+		if (FINISHED_BEFORE_EXIT.has(command.type)) {
+			unanswered.add(running);
+			void running.finally(() => unanswered.delete(running));
+		}
+		await running;
+	};
+
+	/** Handle a command and write its response. */
+	const runCommand = async (command: RpcCommand): Promise<void> => {
 		idleCollector?.cancel();
 		activeCommands++;
 		try {

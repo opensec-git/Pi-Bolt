@@ -183,4 +183,39 @@ describe("stdin that ends", () => {
 		// The client is gone: no further request was written.
 		expect(io.lines).toHaveLength(1);
 	});
+
+	it("waits for a command that replaces the session, and its response", async () => {
+		const replacing = gate();
+		const { dispose } = await start(fakeSession("/a"), {
+			newSession: async () => {
+				await replacing.promise;
+				return { cancelled: false };
+			},
+		});
+		send({ id: "1", type: "new_session" });
+		io.onEnd?.();
+		await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(dispose).not.toHaveBeenCalled();
+		replacing.open();
+		await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+		expect(response("1")).toMatchObject({ success: true, data: { cancelled: false } });
+		expect(dispose).toHaveBeenCalledTimes(1);
+	});
+
+	it("handles a last line that arrives with the end, and does not wait for a shell command", async () => {
+		const { dispose } = await start(
+			fakeSession("/a", {
+				extensionRunner: { emitUserBash: () => new Promise(() => {}) },
+				sessionManager: { getCwd: () => "/a", getLeafId: () => "leaf" },
+			}),
+			{ fork: async () => ({ cancelled: false }) },
+		);
+		send({ id: "1", type: "bash", command: "sleep 100" });
+		io.onEnd?.();
+		send({ id: "2", type: "clone" });
+		await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+		expect(response("2")).toMatchObject({ success: true });
+		expect(dispose).toHaveBeenCalledTimes(1);
+	});
 });
