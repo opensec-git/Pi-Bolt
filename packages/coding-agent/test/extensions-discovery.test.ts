@@ -458,6 +458,21 @@ describe("extensions discovery", () => {
 		expect(result.extensions).toHaveLength(0);
 	});
 
+	it("drops a tool namespace that an extension announced before it failed to load", async () => {
+		const announce = (name: string) =>
+			`pi.registerPendingNamespace({ name: "${name}", description: "" }, new Promise(() => {}));`;
+		fs.writeFileSync(
+			path.join(extensionsDir, "a-fails.ts"),
+			`export default function(pi) { ${announce("lab")} throw new Error("no lab"); }`,
+		);
+		fs.writeFileSync(path.join(extensionsDir, "b-loads.ts"), `export default function(pi) { ${announce("shed")} }`);
+
+		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+
+		expect(result.errors).toHaveLength(1);
+		expect([...result.runtime.pendingNamespaces.keys()]).toEqual(["shed"]);
+	});
+
 	it("reports error when extension has no default export", async () => {
 		const extCode = `
 			export function notDefault(pi) {

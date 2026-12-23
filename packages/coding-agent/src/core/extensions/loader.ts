@@ -596,6 +596,8 @@ function createExtensionAPI(
 					runtime.pendingNamespaces.delete(namespace.name);
 			};
 			entry.ready.then(end, end);
+			// (One of an extension that then fails to load goes with it.)
+			if (state === "loading") loadingUnsubscribers.push(end);
 		},
 
 		getPendingNamespaces() {
