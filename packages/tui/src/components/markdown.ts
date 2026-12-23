@@ -1969,6 +1969,8 @@ export class Markdown implements Component {
 		this.highlightedCode = undefined;
 		this.nextHighlightedCode = undefined;
 		this.lastHighlight = undefined;
+		// (render() may come before the next renderLive(), which would then take its lines for current.)
+		this.live.text = undefined;
 		reportRenderChange(this);
 	}
 
@@ -1987,6 +1989,7 @@ export class Markdown implements Component {
 			this.cachedText = undefined;
 			this.cachedLines = undefined;
 			this.cachedTokens = undefined;
+			this.live.text = undefined;
 			this.live.tokens = undefined;
 			this.live.settings = undefined;
 			this.piecedTokens = false;
