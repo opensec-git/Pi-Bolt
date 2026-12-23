@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createEventBus } from "../src/core/event-bus.ts";
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import { DefaultResourceLoader, loadProjectContextFiles } from "../src/core/resource-loader.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -1356,6 +1357,41 @@ export default function(pi: ExtensionAPI) {
 				{ path: "builtin:missing", error: "Unknown built-in extension: builtin:missing" },
 			]);
 			expect(loaded).toEqual(["mcp"]);
+		});
+
+		it("should leave nothing of a user extension that project settings turn off once trust resolves", async () => {
+			const extensionsDir = join(agentDir, "extensions");
+			mkdirSync(extensionsDir, { recursive: true });
+			const extension = (name: string, enabled: boolean) => `export default function (pi) {
+				pi.registerFlag("shared", { type: "boolean", default: ${enabled} });
+				pi.registerFlag("of-${name}", { type: "string", default: "${name}" });
+				pi.registerMcpServer("${name}", { command: "unused" });
+				pi.registerPendingNamespace({ name: "${name}" }, new Promise(() => {}));
+				pi.events.on("probe", (seen) => seen.push("${name}"));
+			}`;
+			writeFileSync(join(extensionsDir, "a-off.ts"), extension("off", true));
+			writeFileSync(join(extensionsDir, "b-on.ts"), extension("on", false));
+			mkdirSync(join(cwd, ".pi"), { recursive: true });
+			const offPath = join(extensionsDir, "a-off.ts");
+			writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ extensions: [offPath, `-${offPath}`] }));
+			const eventBus = createEventBus();
+			const loader = new DefaultResourceLoader({ cwd, agentDir, eventBus });
+			await loader.reload({
+				resolveProjectTrust: async ({ extensionsResult }) => {
+					expect(extensionsResult.extensions).toHaveLength(2);
+					return true;
+				},
+			});
+
+			const { extensions, errors, runtime } = loader.getExtensions();
+			expect(errors).toEqual([]);
+			expect(extensions.map((loaded) => loaded.path)).toEqual([join(extensionsDir, "b-on.ts")]);
+			expect(runtime.mcpServers.list().map((server) => server.name)).toEqual(["on"]);
+			expect([...runtime.pendingNamespaces.keys()]).toEqual(["on"]);
+			expect(Object.fromEntries(runtime.flagValues)).toEqual({ shared: false, "of-on": "on" });
+			const seen: string[] = [];
+			eventBus.emit("probe", seen);
+			expect(seen).toEqual(["on"]);
 		});
 
 		it("should apply project built-in extension overrides after trust resolves", async () => {

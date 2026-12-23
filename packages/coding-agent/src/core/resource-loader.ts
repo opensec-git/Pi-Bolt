@@ -24,6 +24,7 @@ import {
 	createExtensionRuntime,
 	loadExtensionFromFactory,
 	loadExtensionsCached,
+	withdrawExtension,
 } from "./extensions/loader.ts";
 import type {
 	Extension,
@@ -1047,6 +1048,18 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const pathKey = this.getExtensionPathKey(path);
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
+		// Those that the project's settings turn off leave nothing behind for the others to meet.
+		const wantedPaths = new Set(extensionPaths.map((path) => this.getExtensionPathKey(path)));
+		const unwanted = [...preloadedByPath].filter(([pathKey]) => !wantedPaths.has(pathKey));
+		if (preTrustExtensions && unwanted.length > 0) {
+			for (const [, extension] of unwanted) withdrawExtension(extension);
+			// (A flag has the default of the first extension that registers it: now that of one that stays.)
+			const { flagValues } = preTrustExtensions.runtime;
+			const staying = preloaded.filter((extension) => !unwanted.some(([, other]) => other === extension));
+			for (const flag of staying.flatMap((extension) => [...extension.flags.values()])) {
+				if (flag.default !== undefined && !flagValues.has(flag.name)) flagValues.set(flag.name, flag.default);
+			}
+		}
 		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {

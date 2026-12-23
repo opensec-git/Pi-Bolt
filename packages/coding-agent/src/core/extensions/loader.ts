@@ -362,7 +362,7 @@ function createExtensionAPI(
 	runtime: ExtensionRuntime,
 	cwd: string,
 	eventBus: EventBus,
-): { api: ExtensionAPI; commit: () => void; discard: () => void; warnings: string[] } {
+): { api: ExtensionAPI; commit: () => () => void; discard: () => void; warnings: string[] } {
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const warnings: string[] = [];
 	const pendingRuntimeChanges: Array<() => void> = [];
@@ -727,14 +727,22 @@ function createExtensionAPI(
 		api,
 		warnings,
 		commit: () => {
-			if (state !== "loading") return;
 			runtime.assertActive();
+			const defaults: string[] = [];
 			for (const [name, value] of pendingFlagValues) {
-				if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
+				if (runtime.flagValues.has(name)) continue;
+				runtime.flagValues.set(name, value);
+				defaults.push(name);
 			}
 			for (const apply of pendingRuntimeChanges) apply();
 			state = "active";
+			const unsubscribers = [...loadingUnsubscribers];
 			clearPending();
+			return () => {
+				for (const unsubscribe of unsubscribers) unsubscribe();
+				for (const name of defaults) runtime.flagValues.delete(name);
+				for (const { name } of runtime.mcpServers.list()) runtime.mcpServers.unregister(name, extension.path);
+			};
 		},
 		discard: () => {
 			if (state !== "loading") return;
@@ -922,6 +930,19 @@ function createExtension(extensionPath: string, resolvedPath: string, messagesRe
 	};
 }
 
+/** What takes back each loaded extension's registrations with the runtime (withdrawExtension). */
+const withdrawals = new WeakMap<Extension, () => void>();
+
+/**
+ * Takes back what `extension` registered with its runtime while it loaded, for one that turns out not to be wanted before the
+ * runtime is bound (project settings turn it off): its event bus listeners, pending namespaces, MCP servers and flag
+ * defaults. Its model providers stay: a session may be using one.
+ */
+export function withdrawExtension(extension: Extension): void {
+	withdrawals.get(extension)?.();
+	withdrawals.delete(extension);
+}
+
 async function initializeExtension(
 	factory: ExtensionFactory,
 	extensionPath: string,
@@ -936,7 +957,7 @@ async function initializeExtension(
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
-		load.commit();
+		withdrawals.set(extension, load.commit());
 	} catch (error) {
 		load.discard();
 		throw error;
