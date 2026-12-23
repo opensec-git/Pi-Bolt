@@ -3085,7 +3085,9 @@ function globFilter(glob: string | undefined): {
 } {
 	if (!glob) return { take: () => true };
 	const exclude = glob.startsWith("!");
-	const pattern = exclude ? glob.slice(1) : glob;
+	// (`!dist/`: folders only, which are not walked.)
+	const foldersOnly = exclude && glob.length > 2 && glob.endsWith("/");
+	const pattern = exclude ? glob.slice(1, foldersOnly ? -1 : undefined) : glob;
 	const fullPath = pattern.includes("/");
 	const normalized = pattern.startsWith("/") ? pattern.slice(1) : pattern;
 	if (!exclude && ((!fullPath && normalized === "*") || normalized === "**" || normalized === "**/*")) {
@@ -3105,7 +3107,7 @@ function globFilter(glob: string | undefined): {
 		return patterns.some((matchesPattern) => matchesPattern(subject));
 	};
 	if (exclude) {
-		return { take: (rel) => !matches(rel), skipDir: matches, cacheKey: `g:${glob}` };
+		return { take: foldersOnly ? () => true : (rel) => !matches(rel), skipDir: matches, cacheKey: `g:${glob}` };
 	}
 	const prefixPruning = fullPath ? buildPrefixSkipDir(expanded, false) : undefined;
 	return {

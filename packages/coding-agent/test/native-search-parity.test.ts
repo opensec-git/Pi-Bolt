@@ -217,6 +217,22 @@ describe("grep", () => {
 		expect(await grep("^start", { wholeFileBytes: 1024, pieceBytes: 4096 })).toEqual(["big.txt:1:start"]);
 	});
 
+	test("a glob with ! and a / at its end leaves out folders", async () => {
+		for (const name of ["dist/a.ts", "src/dist/b.ts", "src/c.ts", "x/dist"]) write(`ws/${name}`, "needle\n");
+		for (const [glob, files] of [
+			["!dist/", ["src/c.ts", "x/dist"]],
+			["!**/dist/", ["src/c.ts", "x/dist"]],
+			["!/dist/", ["src/c.ts", "src/dist/b.ts", "x/dist"]],
+			["!src/dist/", ["dist/a.ts", "src/c.ts", "x/dist"]],
+			["!dist", ["src/c.ts"]],
+		] as const) {
+			// (The second time, from the kept walk.)
+			for (let k = 0; k < 2; k++) {
+				expect(await grep("needle", { glob }), glob).toEqual(files.map((file) => `${file}:1:needle`));
+			}
+		}
+	});
+
 	test.each(["utf16le", "utf16be"])("a %s file that is not read whole", async (encoding) => {
 		const lines = ["one target", ..."abc".repeat(20).split(""), "two target"];
 		const bytes = Buffer.from(`\ufeff${lines.join("\n")}\n`, "utf16le");
