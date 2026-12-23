@@ -48,6 +48,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { isBuiltin } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1612,7 +1613,8 @@ function originalOf(file, out, plan) {
 
 /**
  * Copies into the node_modules of the plugin folder `out` each package a copy imports that the build cannot resolve from
- * the copy but Pi finds from the file it was copied from (#7 of the loader-parity review): an extension in the agent
+ * the copy, or finds in another version above the plugin folder (a package Pi itself has, in its own version), but Pi finds
+ * from the file it was copied from (#7 of the loader-parity review): an extension in the agent
  * directory's extensions/ that imports a package installed in the agent directory's node_modules, a configured path in a
  * workspace whose packages are hoisted above it, a package that imports what it does not declare. Pi loads those from
  * their files and finds them, as Node resolution walks up from the file; the copy is elsewhere, and the build stopped.
@@ -1626,34 +1628,74 @@ export async function copyDependenciesFound(plan, out) {
 	const manifest = join(out, "plugins.ts");
 	const realOut = realpathSync(out);
 	const copied = [];
+	/** Copies a package and what it needs, but those there already; whether it copied any. */
+	const copy = (name, found) => {
+		const from = realpathSync(found);
+		const fresh = [{ name, from }, ...dependencyClosure(from)].filter(
+			(dependency, index, all) =>
+				all.findIndex((other) => other.name === dependency.name) === index &&
+				!plan.dependencies.some((known) => known.name === dependency.name),
+		);
+		for (const dependency of fresh) {
+			const staged = join(out, "node_modules", ...dependency.name.split("/"));
+			copyRoot(dependency.from, staged);
+			rewriteCopies(staged, dependency.from);
+			plan.dependencies.push(dependency);
+			copied.push(dependency);
+		}
+		return fresh.length > 0;
+	};
+	/** The package a specifier names, when it is one to copy. */
+	const packageToCopy = (specifier) => {
+		if (/^[./#]/.test(specifier) || /^[a-z]+:/.test(specifier) || isBuiltin(specifier)) return undefined;
+		const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+		return isProvidedByPi(name) || plan.dependencies.some((dependency) => dependency.name === name) ? undefined : name;
+	};
+	const versionOf = (folder) => readJson(join(folder, "package.json"))?.version;
 	for (let pass = 0; pass < 16; pass++) {
+		/** The folders of the copies that import a package, by the package. */
+		const importers = new Map();
 		const result = await globalThis.Bun.build({
 			entrypoints: [manifest],
 			target: "bun",
 			format: "esm",
 			splitting: true,
 			throw: false,
+			plugins: [
+				{
+					name: "imported packages",
+					setup(build) {
+						build.onResolve({ filter: /^[^./]/ }, ({ path, importer, kind }) => {
+							if (kind !== "import-statement" && kind !== "require-call" && kind !== "dynamic-import") return undefined;
+							const name = packageToCopy(path);
+							if (name && !importers.has(name)) importers.set(name, new Set());
+							if (name) importers.get(name).add(dirname(importer));
+							return undefined;
+						});
+					},
+				},
+			],
 		});
 		let more = false;
 		for (const log of result.logs) {
 			const specifier = log.specifier;
 			if (typeof specifier !== "string" || !log.position?.file) continue;
 			if (log.importKind !== "import-statement" && log.importKind !== "require-call") continue;
-			if (/^[./]/.test(specifier) || /^[a-z]+:/.test(specifier)) continue;
-			const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-			if (isProvidedByPi(name) || plan.dependencies.some((dependency) => dependency.name === name)) continue;
+			const name = packageToCopy(specifier);
+			if (!name) continue;
 			const original = originalOf(log.position.file, realOut, plan);
 			const found = original && resolvePackageFrom(dirname(original), name);
-			if (!found) continue;
-			const from = realpathSync(found);
-			for (const dependency of [{ name, from }, ...dependencyClosure(from)]) {
-				if (plan.dependencies.some((known) => known.name === dependency.name)) continue;
-				const staged = join(out, "node_modules", ...dependency.name.split("/"));
-				copyRoot(dependency.from, staged);
-				rewriteCopies(staged, dependency.from);
-				plan.dependencies.push(dependency);
-				copied.push(dependency);
-				more = true;
+			if (found && copy(name, found)) more = true;
+		}
+		for (const [name, folders] of importers) {
+			for (const folder of folders) {
+				const original = originalOf(folder, realOut, plan);
+				const inBuild = original && resolvePackageFrom(folder, name);
+				if (!inBuild || !relative(realOut, inBuild).startsWith("..")) continue;
+				const found = resolvePackageFrom(original, name);
+				if (!found || versionOf(found) === versionOf(inBuild)) continue;
+				if (copy(name, found)) more = true;
+				break;
 			}
 		}
 		if (!more) break;

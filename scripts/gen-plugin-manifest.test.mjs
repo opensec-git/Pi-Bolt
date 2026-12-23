@@ -1015,6 +1015,50 @@ describe("packages imported from above the extension's folder", () => {
 		const ran = spawnSync("bun", [join(out, "dist", "main.js")], { encoding: "utf8" });
 		assert.equal(ran.stdout.trim(), "its+above scoped", ran.stderr);
 	});
+
+	it("copies the installed version of a package Pi has in another one, and leaves one Pi has in the same", (context) => {
+		const bun = spawnSync("bun", ["--version"], { encoding: "utf8" });
+		if (bun.status !== 0) return context.skip("no bun on PATH");
+		const agentDir = agent();
+		const out = join(scratch(), "build");
+		const install = (root, name, version, value) => {
+			write(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
+			write(join(root, "node_modules", name, "index.js"), `module.exports = ${JSON.stringify(value)};\n`);
+		};
+		for (const name of ["lib", "lazy-lib"]) {
+			install(agentDir, name, "2.0.0", "installed");
+			install(out, name, "1.0.0", "of Pi");
+		}
+		install(agentDir, "same-lib", "1.0.0", "installed");
+		install(out, "same-lib", "1.0.0", "of Pi");
+		install(out, "only-pi", "1.0.0", "of Pi");
+		write(
+			join(agentDir, "extensions", "uses-libs.ts"),
+			[
+				'import lib from "lib";',
+				'import same from "same-lib";',
+				'import only from "only-pi";',
+				'export default async () => [lib, (await import("lazy-lib")).default, same, only].join();',
+			].join("\n"),
+		);
+		const script = join(out, "run.mjs");
+		write(
+			script,
+			[
+				`import { copyDependenciesFound, planPlugins, writePluginFolder } from ${JSON.stringify(GENERATOR_URL)};`,
+				`const plan = planPlugins({ agentDir: ${JSON.stringify(agentDir)} });`,
+				`writePluginFolder(plan, ${JSON.stringify(join(out, "src"))});`,
+				`const copied = await copyDependenciesFound(plan, ${JSON.stringify(join(out, "src"))});`,
+				"console.log(copied.map((dependency) => dependency.name).sort().join());",
+			].join("\n"),
+		);
+		const generated = spawnSync("bun", [script], { encoding: "utf8" });
+		assert.equal(generated.stdout.trim(), "lazy-lib,lib", generated.stderr);
+		const main = join(out, "main.ts");
+		writeFileSync(main, 'import plugins from "./src/plugins.ts";\nconsole.log(await plugins[0].factory());\n');
+		const ran = spawnSync("bun", [main], { encoding: "utf8" });
+		assert.equal(ran.stdout.trim(), "installed,installed,of Pi,of Pi", ran.stderr);
+	});
 });
 
 // Loader-parity review #11 (cases a18, b14): from its files, Pi gives a package's `node` export, and without the JIT refuses
