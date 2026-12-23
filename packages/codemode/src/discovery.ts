@@ -719,7 +719,8 @@ class TypeWriter {
 			return `${key}${optional}: ${this.type(property, depth + 1, context)}${note(property, context)}`;
 		});
 		const text = `{ ${members.join("; ")} }`;
-		if (title === undefined || declared !== undefined) return text;
+		// (A field of it may have declared another type of the same title.)
+		if (title === undefined || this.named.has(title)) return text;
 		this.named.set(title, { schema, notes: context.notes, text });
 		return title;
 	}

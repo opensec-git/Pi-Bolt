@@ -155,6 +155,18 @@ describe("discover", () => {
 		);
 	});
 
+	it("writes a type out whose title one of its fields has too", () => {
+		const child = { title: "Entry", type: "object", properties: { amount: { type: "number" } } };
+		const entry = { title: "Entry", type: "object", properties: { child } };
+		const nested: DiscoveryCatalog = {
+			namespaces: [],
+			tools: [{ name: "add", inputSchema: { type: "object", properties: { entry } } }],
+		};
+		expect(discover(nested, "api", ["add"])).toBe(
+			"type Entry = { amount?: number };\n\ntools.add(args: { entry?: { child?: Entry } }): Promise<unknown>;",
+		);
+	});
+
 	it("shows tuples with the type of each item", () => {
 		const items = (schema: Record<string, unknown>) =>
 			/pair: (.*) }\)/.exec(
