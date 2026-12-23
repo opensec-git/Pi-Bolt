@@ -18,34 +18,34 @@ export type GitSource = {
 	pinned: boolean;
 };
 
-/** Splits a repository path from the ref after its first "@" or "#". */
-function splitPathRef(path: string): { repoPath: string; ref: string } | undefined {
-	const separator = path.search(/[@#]/);
-	if (separator < 1 || separator === path.length - 1) return undefined;
-	return { repoPath: path.slice(0, separator), ref: path.slice(separator + 1) };
-}
-
 function splitRef(url: string): { repo: string; ref?: string } {
 	const scpLikeMatch = url.match(/^git@([^:]+):(.+)$/);
 	if (scpLikeMatch) {
-		const split = splitPathRef(scpLikeMatch[2] ?? "");
-		if (!split) return { repo: url };
+		const pathWithMaybeRef = scpLikeMatch[2] ?? "";
+		const refSeparator = pathWithMaybeRef.indexOf("@");
+		if (refSeparator < 0) return { repo: url };
+		const repoPath = pathWithMaybeRef.slice(0, refSeparator);
+		const ref = pathWithMaybeRef.slice(refSeparator + 1);
+		if (!repoPath || !ref) return { repo: url };
 		return {
-			repo: `git@${scpLikeMatch[1] ?? ""}:${split.repoPath}`,
-			ref: split.ref,
+			repo: `git@${scpLikeMatch[1] ?? ""}:${repoPath}`,
+			ref,
 		};
 	}
 
 	if (url.includes("://")) {
 		try {
 			const parsed = new URL(url);
-			const split = splitPathRef(parsed.pathname.replace(/^\/+/, "") + parsed.hash);
-			if (!split) return { repo: url };
-			parsed.pathname = `/${split.repoPath}`;
-			parsed.hash = "";
+			const pathWithMaybeRef = parsed.pathname.replace(/^\/+/, "");
+			const refSeparator = pathWithMaybeRef.indexOf("@");
+			if (refSeparator < 0) return { repo: url };
+			const repoPath = pathWithMaybeRef.slice(0, refSeparator);
+			const ref = pathWithMaybeRef.slice(refSeparator + 1);
+			if (!repoPath || !ref) return { repo: url };
+			parsed.pathname = `/${repoPath}`;
 			return {
 				repo: parsed.toString().replace(/\/$/, ""),
-				ref: split.ref,
+				ref,
 			};
 		} catch {
 			return { repo: url };
@@ -57,14 +57,31 @@ function splitRef(url: string): { repo: string; ref?: string } {
 		return { repo: url };
 	}
 	const host = url.slice(0, slashIndex);
-	const split = splitPathRef(url.slice(slashIndex + 1));
-	if (!split) {
+	const pathWithMaybeRef = url.slice(slashIndex + 1);
+	const refSeparator = pathWithMaybeRef.indexOf("@");
+	if (refSeparator < 0) {
+		return { repo: url };
+	}
+	const repoPath = pathWithMaybeRef.slice(0, refSeparator);
+	const ref = pathWithMaybeRef.slice(refSeparator + 1);
+	if (!repoPath || !ref) {
 		return { repo: url };
 	}
 	return {
-		repo: `${host}/${split.repoPath}`,
-		ref: split.ref,
+		repo: `${host}/${repoPath}`,
+		ref,
 	};
+}
+
+/** splitRef() for a source that may give its ref after "#" too: after its first "@" or "#". */
+function splitSource(url: string): { repo: string; ref?: string } {
+	const hash = url.indexOf("#");
+	if (hash < 0) return splitRef(url);
+	const source = url.slice(0, hash);
+	const { repo, ref } = splitRef(source);
+	if (ref === undefined) return hash === url.length - 1 ? { repo: url } : { repo, ref: url.slice(hash + 1) };
+	// ("…@feat#1": the ref goes on after the "#".)
+	return source.endsWith(ref) ? { repo, ref: url.slice(hash - ref.length) } : splitRef(url);
 }
 
 function decodeForValidation(value: string): string | null {
@@ -118,7 +135,7 @@ function buildGitSource(args: { repo: string; host: string; path: string; ref?: 
 }
 
 function parseGenericGitUrl(url: string): GitSource | null {
-	const { repo: repoWithoutRef, ref } = splitRef(url);
+	const { repo: repoWithoutRef, ref } = splitSource(url);
 	let repo = repoWithoutRef;
 	let host = "";
 	let path = "";
@@ -172,7 +189,7 @@ export function parseGitUrl(source: string): GitSource | null {
 		return null;
 	}
 
-	const split = splitRef(url);
+	const split = splitSource(url);
 
 	const hostedCandidates = [split.ref ? `${split.repo}#${split.ref}` : undefined, url].filter(
 		(value): value is string => Boolean(value),
