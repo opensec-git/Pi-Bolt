@@ -22,9 +22,7 @@ import {
 	bundleErrorReason,
 	bundlePieces,
 	bundlerErrorAdvice,
-	bytecodeSizeLimit,
 	candidateLines,
-	canRaiseLimit,
 	checkReleaseSums,
 	chooseExtensions,
 	extensionsOfModule,
@@ -37,6 +35,7 @@ import {
 	measuredSizes,
 	measurePieces,
 	originalOfCopy,
+	piBoltCompileUsage,
 	resolveCompilePackages,
 } from "../src/pi-bolt-compile.ts";
 
@@ -546,14 +545,13 @@ describe("pi-bolt compile says why a build stopped", () => {
 		"",
 	].join("\n");
 
-	test("the AOT line that says why is shown, with the ways round it (#108)", () => {
+	test("the AOT line that says why is shown, with the way round it (#108)", () => {
 		const reason = buildFailureReason(log);
 		expect(reason.split("\n")).toEqual([
 			"[0.12ms] bundle 2104 modules",
 			tooBig,
 			expect.stringContaining("pi-bolt compile --exclude <name>"),
 		]);
-		expect(reason).toContain("BUN_JSC_maximumAOTCandidateBytecodeSize=<n> pi-bolt compile");
 		expect(reason).not.toContain("methods are closed");
 	});
 
@@ -813,32 +811,14 @@ describe("pi-bolt compile says which extension a function too big to compile is 
 			"That function is big's.",
 			"Leave it out.",
 		]);
-		expect(buildFailureReason(log)).toContain("compile.json keeps for later compiles");
+		expect(buildFailureReason(log)).toContain("pi-bolt compile --exclude <name>");
 	});
 });
 
-// Issue #129: a raised limit was lost at the next `pi-bolt update`, which then installed the release without the extensions.
-// 3 of 56 published extensions have a function over the compiler's 262144 bytes (355 to 609 KB): with the limit raised they
-// built in about a minute at 2.7 GB. A compile raises it by itself up to 1 MB, on a machine with 8 GB.
-describe("pi-bolt compile raises the limit on the size of a function by itself, within bounds", () => {
-	test("up to 1 MB of bytecode, with 8 GB of memory", () => {
-		const gb = 2 ** 30;
-		expect(canRaiseLimit(609_173, 16 * gb)).toBe(true);
-		expect(canRaiseLimit(1 << 20, 8 * gb)).toBe(true);
-		expect(canRaiseLimit((1 << 20) + 1, 16 * gb)).toBe(false);
-		expect(canRaiseLimit(355_101, 7 * gb)).toBe(false);
-	});
-});
-
-describe("pi-bolt compile keeps a raised limit on the size of a function (#129)", () => {
-	test("the environment's limit, else the one compile.json records, else the compiler's own", () => {
-		const variable = "BUN_JSC_maximumAOTCandidateBytecodeSize";
-		expect(bytecodeSizeLimit({ [variable]: "400000" }, { maximumBytecodeSize: 300000 })).toBe(400000);
-		expect(bytecodeSizeLimit({}, { maximumBytecodeSize: 300000 })).toBe(300000);
-		expect(bytecodeSizeLimit({ [variable]: "" }, undefined)).toBeUndefined();
-		expect(() => bytecodeSizeLimit({ [variable]: "lots" }, undefined)).toThrow(/not a number of bytes/);
-		// (A compile.json edited by hand into something else is not a limit.)
-		expect(bytecodeSizeLimit({}, { maximumBytecodeSize: "big" as unknown as number })).toBeUndefined();
+describe("pi-bolt compile and the engine's options", () => {
+	test("the help names no engine option: one it does not know keeps the engine from starting", () => {
+		expect(piBoltCompileUsage()).toContain("--exclude");
+		expect(piBoltCompileUsage()).not.toContain("BUN_JSC_");
 	});
 });
 

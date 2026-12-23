@@ -31,7 +31,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { constants, totalmem } from "node:os";
+import { constants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "./config.ts";
 import {
@@ -62,11 +62,6 @@ export interface CompileSelection {
 	only?: string[];
 	exclude?: string[];
 	noPackages?: boolean;
-	/**
-	 * The compiler's limit on the bytecode of one function, when a compile raised it (BUN_JSC_maximumAOTCandidateBytecodeSize):
-	 * the next compile uses it too.
-	 */
-	maximumBytecodeSize?: number;
 }
 
 interface CompileRecord extends CompileSelection {
@@ -232,8 +227,7 @@ export function candidateLines(
 class CompileError extends Error {}
 
 /**
- * A build stopped at a function too big to compile, of `size` bytes of bytecode: of the extensions `names`, or (none) to be
- * built again with the limit raised to its size (canRaiseLimit).
+ * A build stopped at a function too big to compile, of `size` bytes of bytecode, of the extensions `names`.
  */
 class TooBigToCompile extends Error {
 	names: string[];
@@ -243,20 +237,6 @@ class TooBigToCompile extends Error {
 		this.names = names;
 		this.size = size;
 	}
-}
-
-/**
- * The limit a compile raises by itself, to compile a function too big for the compiler's own (262144 bytes of bytecode) without
- * being asked, and the memory that takes. Measured on 56 published extensions: the 3 that passed 262144 had functions of 355 to
- * 609 KB, and built with the limit raised in 54 to 105 s, at about 2.7 GB at the most (the compiler's "minutes and tens of GB"
- * is for much bigger ones).
- */
-const RAISED_LIMIT_CAP = 1 << 20;
-const RAISED_LIMIT_MEMORY = 8 * 2 ** 30;
-
-/** Whether a compile raises the limit to `size` by itself: up to RAISED_LIMIT_CAP, on a machine with RAISED_LIMIT_MEMORY. */
-export function canRaiseLimit(size: number, memory = totalmem()): boolean {
-	return size <= RAISED_LIMIT_CAP && memory >= RAISED_LIMIT_MEMORY;
 }
 
 /** Where kit.json's paths say "the kit's folder" (scripts/make-kit.mjs). */
@@ -292,11 +272,6 @@ Options:
 
 --only, --exclude and --include take an extension by the name --list gives it, a package also by its name or source
 (@acme/pi-tools, npm:pi-lens) or its folder, and any extension by its file or folder.
-
-Environment:
-  BUN_JSC_maximumAOTCandidateBytecodeSize=N
-                     Compile functions of up to N bytes of bytecode (default 262144). compile.json keeps it: a later
-                     \`pi-bolt compile\` without it uses it too; N=262144 takes it back
 `;
 
 export function piBoltCompileUsage(): string {
@@ -672,14 +647,12 @@ process.exit(success ? 0 : 1);
 `;
 
 /**
- * The build's environment for this variant: the kit's (the release's default build), with this build's JIT and CPU, and the
- * limit on the bytecode of one function if one is set.
+ * The build's environment for this variant: the kit's (the release's default build), with this build's JIT and CPU.
  */
-function buildEnvironment(kit: Kit, kitDir: string, maximumBytecodeSize: number | undefined): NodeJS.ProcessEnv {
+function buildEnvironment(kit: Kit, kitDir: string): NodeJS.ProcessEnv {
 	const build = PIBOLT!;
 	const isBun15Aot = kit.args.includes("--aot");
 	const env: NodeJS.ProcessEnv = { ...process.env };
-	if (maximumBytecodeSize !== undefined && !isBun15Aot) env[SIZE_LIMIT] = String(maximumBytecodeSize);
 	for (const [name, value] of Object.entries(kit.env)) env[name] = value.split(KIT_FOLDER).join(kitDir);
 	delete env.BUN_AOT_JIT;
 	delete env.BUN_AOT_CPU;
@@ -696,10 +669,6 @@ function buildEnvironment(kit: Kit, kitDir: string, maximumBytecodeSize: number 
 	delete env.BUN_INTERNAL_SPAWN_HELPER;
 	return env;
 }
-
-/** The variable that sets the compiler's limit on the bytecode of one function, and its default (WebKit's OptionsList.h). */
-const SIZE_LIMIT = "BUN_JSC_maximumAOTCandidateBytecodeSize";
-const DEFAULT_SIZE_LIMIT = 262144;
 
 /** The compiler's "AOT: " lines that say why a build stops (the others report its progress). */
 const AOT_STOP = /cannot be compiled ahead of time|could not be compiled ahead of time|maximumAOTCandidateBytecodeSize/;
@@ -719,31 +688,13 @@ export function buildFailureReason(output: string, tooBig: string[] = []): strin
 	if (reason.length === 0) return lines.slice(-8).join("\n") || "(the compiler printed nothing)";
 	if (stops.some((index) => lines[index].includes("maximumAOTCandidateBytecodeSize"))) {
 		reason.push(
-			...(tooBig.length > 0
-				? tooBig
-				: [
-						`Leave that extension out with \`pi-bolt compile --exclude <name>\`, or compile it anyway with \`${SIZE_LIMIT}=<n> pi-bolt compile\`, which compile.json keeps for later compiles (docs/TROUBLESHOOTING.md).`,
-					]),
+			...(tooBig.length > 0 ? tooBig : ["Leave that extension out with `pi-bolt compile --exclude <name>`."]),
 		);
 	}
 	return reason.join("\n");
 }
 
 // --- a function too big to compile -----------------------------------------------------------------------------------
-
-/**
- * The limit a compile builds with: the one the environment sets, else the one compile.json keeps (a compile that raised it
- * records it, so that a later compile builds with it again). Undefined: the compiler's own.
- */
-export function bytecodeSizeLimit(env: NodeJS.ProcessEnv, record: { maximumBytecodeSize?: number } | undefined) {
-	const set = env[SIZE_LIMIT];
-	if (set === undefined || set === "") {
-		const kept = record?.maximumBytecodeSize;
-		return Number.isSafeInteger(kept) && kept! > 0 ? kept : undefined;
-	}
-	if (!/^\d+$/.test(set.trim())) throw new CompileError(`${SIZE_LIMIT}=${set}: not a number of bytes`);
-	return Number(set.trim());
-}
 
 /** The compiler's line for a function too big to compile (the WebKit patch, AOTCompiler.cpp). */
 const TOO_BIG =
@@ -1011,7 +962,6 @@ function explainTooBig(
 	if (pieces.length === 0) return nothing;
 	const sizes = measurePieces(bun, pieces, names, work, env);
 	const kb = (bytes: number) => (bytes < 10240 ? `${bytes} bytes` : `${Math.round(bytes / 1024)} KB`);
-	const raise = `compile it anyway with \`${SIZE_LIMIT}=${tooBig.size} pi-bolt compile\`, which compile.json keeps for later compiles (docs/TROUBLESHOOTING.md).`;
 
 	if (!tooBig.topLevel) {
 		const ranked = pieces
@@ -1024,8 +974,8 @@ function explainTooBig(
 		const lines = [
 			`That function is ${describePiece(largest.piece, plan, names)}: the largest of the extensions' functions, about ${kb(largest.size)} of bytecode as measured outside the compiler (which encodes it shorter)${next ? `, where the next largest is ${kb(next.size)}` : ""}.`,
 			names.length > 0
-				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`, or ${raise}`
-				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`.`
+				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`).`,
 		];
 		return { lines, names };
 	}
@@ -1046,8 +996,8 @@ function explainTooBig(
 		const lines = [
 			`That is the top-level code of ${names.length > 0 ? `the extension ${names.join(", ")}` : owner}, a file of its own: about ${kb(size)} of bytecode as measured outside the compiler (which encodes it shorter)${next ? `, where the next largest is ${kb(next[1])} (${next[0]})` : ""}.`,
 			names.length > 0
-				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`, or ${raise}`
-				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`.`
+				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`).`,
 		];
 		return { lines, names };
 	}
@@ -1055,7 +1005,7 @@ function explainTooBig(
 	const more = shares.size - listed.length;
 	const lines = [
 		`That is the top-level code of the whole program, not of one extension: Pi's own (about ${kb(Math.max(0, tooBig.size - theirs))}) and what each extension adds to it, measured outside the compiler: ${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
-		`Leave out the extensions with the largest shares (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+		`Leave out the extensions with the largest shares (\`pi-bolt compile --exclude <name>\`).`,
 	];
 	return { lines, names: [] };
 }
@@ -1681,7 +1631,6 @@ async function buildExecutable(
 	buildDir: string,
 	log: string,
 	kinds: ReadonlyMap<string, CompilePackage["kind"]>,
-	maximumBytecodeSize: number | undefined,
 	chosen: { only?: string[]; exclude?: string[] },
 ): Promise<void> {
 	const build = PIBOLT!;
@@ -1753,16 +1702,11 @@ async function buildExecutable(
 		compiling = true;
 		process.stderr.write(chalk.dim("compiling ahead of time to machine code (about 20 s)\n"));
 	}
-	const result = await runBuild(
-		bun,
-		args,
-		{ cwd: agent, env: buildEnvironment(kit, kitDir, maximumBytecodeSize) },
-		(line) => {
-			if (compiling || !line.startsWith("AOT: ")) return;
-			compiling = true;
-			process.stderr.write(chalk.dim(compilingLine));
-		},
-	);
+	const result = await runBuild(bun, args, { cwd: agent, env: buildEnvironment(kit, kitDir) }, (line) => {
+		if (compiling || !line.startsWith("AOT: ")) return;
+		compiling = true;
+		process.stderr.write(chalk.dim(compilingLine));
+	});
 	if (result.interrupted) throw new CompileError(`interrupted (${result.interrupted}): nothing was installed`);
 	if (result.status !== 0 || !existsSync(executable)) {
 		const output = result.output;
@@ -1774,8 +1718,6 @@ async function buildExecutable(
 				? `the compiler was stopped by ${result.signal}${result.signal === "SIGKILL" ? " (by the system when memory runs out, most often)" : ""}\n`
 				: "";
 		const tooBig = functionTooBig(output);
-		// (Not over a limit the command was given.)
-		if (tooBig && !process.env[SIZE_LIMIT] && canRaiseLimit(tooBig.size)) throw new TooBigToCompile([], tooBig.size);
 		const explained = tooBig
 			? explainTooBig(tooBig, plan, bun, agent, dirname(stage), kit.args.includes("--splitting"))
 			: { lines: [], names: [] };
@@ -2235,36 +2177,14 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		// (Built again without the extensions whose module throws in the build, until none does: once, as a rule.)
 		for (let attempt = 0; ; attempt++) {
 			try {
-				await buildExecutable(
-					kit,
-					kitDir,
-					bun,
-					plan,
-					stage,
-					buildDir,
-					log,
-					kinds,
-					options.maximumBytecodeSize,
-					selection,
-				);
+				await buildExecutable(kit, kitDir, bun, plan, stage, buildDir, log, kinds, selection);
 			} catch (error) {
 				if (!(error instanceof TooBigToCompile) || attempt >= 4) throw error;
-				const limit = options.maximumBytecodeSize ?? DEFAULT_SIZE_LIMIT;
-				if (error.names.length === 0) {
-					// (Kept in compile.json, as one the command was given: the next compile builds with it at once.)
-					options.maximumBytecodeSize = error.size;
-					process.stderr.write(
-						chalk.dim(
-							`a function is ${error.size} bytes of bytecode, over the compiler's limit of ${limit}: building again with ${SIZE_LIMIT}=${error.size} (a minute or two more)\n`,
-						),
-					);
-					continue;
-				}
 				leave(
 					error.names.map((name) => ({
 						name,
 						origin: plan.plugins.find((plugin) => plugin.name === name)?.origin ?? "?",
-						reason: `a function of it is too big for the compiler (${error.size} bytes of bytecode, over ${limit}; \`${SIZE_LIMIT}=${error.size} pi-bolt compile\` compiles it in)`,
+						reason: `a function of it is too big for the compiler (${error.size} bytes of bytecode)`,
 					})),
 				);
 				continue;
@@ -2313,10 +2233,6 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 			...(selection.only?.length ? { only: selection.only } : {}),
 			...(selection.exclude.length > 0 ? { exclude: selection.exclude } : {}),
 			...(options.noPackages ? { noPackages: true } : {}),
-			// (The compiler's own limit is not recorded: setting it so is how a raised one is taken back.)
-			...(options.maximumBytecodeSize !== undefined && options.maximumBytecodeSize !== DEFAULT_SIZE_LIMIT
-				? { maximumBytecodeSize: options.maximumBytecodeSize }
-				: {}),
 		};
 		writeFileSync(join(where!.installDir, "compile.json"), `${JSON.stringify(record, null, "\t")}\n`);
 		console.log(chalk.green(`Compiled into Pi-Bolt ${build.version} in ${took}: ${names.join(", ")}${leftNote}`));
@@ -2455,14 +2371,6 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 		const selects = [options.only, options.exclude, options.include, options.noExclude, options.noPackages];
 		if (record && selects.every((value) => value === undefined)) {
 			Object.assign(options, { again: true, only: record.only, noPackages: record.noPackages });
-		}
-		options.maximumBytecodeSize = bytecodeSizeLimit(process.env, record);
-		if (options.maximumBytecodeSize !== undefined && !process.env[SIZE_LIMIT]) {
-			process.stderr.write(
-				chalk.dim(
-					`compiling with ${SIZE_LIMIT}=${options.maximumBytecodeSize}, as ${join(installDir!, "compile.json")} records (${SIZE_LIMIT}=${DEFAULT_SIZE_LIMIT} takes it back)\n`,
-				),
-			);
 		}
 		await compile(options, record);
 		return 0;
