@@ -267,11 +267,18 @@ describe("pi-bolt compile cleans up after itself (#11)", () => {
 	test("the installer's uninstall removes compile.log and the work folders too", () => {
 		const install = join(dir, "install");
 		mkdirSync(join(install, "pi-bolt-linux-x64"), { recursive: true });
+		writeFileSync(join(install, "pi-bolt-linux-x64", "pi"), "");
 		mkdirSync(join(install, ".compile-Ab12Cd", "kit"), { recursive: true });
 		mkdirSync(join(install, "cache"));
-		for (const file of ["compile.json", "compile.log", "channel", "auto-update.json", "auto-update.log"]) {
-			writeFileSync(join(install, file), "");
-		}
+		// (What the installer knows its own files by: those of these names that are someone else's stay.)
+		const files = {
+			"compile.json": '{ "extensions": [] }',
+			"compile.log": "# pi-bolt compile: all of what the compiler printed, 2026-10-27T00:00:00.000Z\nerror\n",
+			channel: "beta\n",
+			"auto-update.json": "",
+			"auto-update.log": "",
+		};
+		for (const [file, text] of Object.entries(files)) writeFileSync(join(install, file), text);
 		mkdirSync(join(install, "auto-update.lock"));
 		const installer = readFileSync(resolve(__dirname, "../../../install.sh"), "utf8");
 		const uninstall = /^uninstall\(\) \{\n[\s\S]*?\n\}\n/m.exec(installer)?.[0];
