@@ -1,4 +1,6 @@
+import { getCurrentSystemPrompt, getCurrentTools, getTranscriptMeta } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { convertToLlm } from "../../src/core/messages.ts";
 import {
 	buildContextEntries,
 	buildSessionProjection,
@@ -189,5 +191,49 @@ describe("SessionManager projection cache", () => {
 		expect(session.getProjectionRevision()).toBe(revision);
 		session.appendMessage(assistantMsg("two"));
 		expect(session.getProjectionRevision()).not.toBe(revision);
+	});
+
+	it("reads an edited copy of the messages as it is", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage(userMsg("one"));
+		session.appendMessage({
+			...systemMsg("Follow the rules"),
+			toolsAdded: [{ name: "read", description: "Read", parameters: { type: "object", properties: {} } }],
+		});
+		for (const copy of [
+			() => session.buildSessionMessages(),
+			() => session.buildSessionProjection().messages,
+			() => session.buildSessionContext().messages,
+		]) {
+			const reversed = copy();
+			expect(getTranscriptMeta(reversed)?.systemIndices).toEqual([1]);
+			reversed.reverse();
+			expect(getCurrentSystemPrompt(reversed)).toBe("Follow the rules");
+			expect(getCurrentTools(reversed).map((tool) => tool.name)).toEqual(["read"]);
+
+			const replaced = copy();
+			replaced[0] = {
+				role: "bashExecution",
+				command: "env",
+				output: "kept out",
+				exitCode: 0,
+				cancelled: false,
+				truncated: false,
+				timestamp: 1,
+				excludeFromContext: true,
+			};
+			expect(convertToLlm(replaced)).toEqual([replaced[1]]);
+		}
+	});
+
+	it("still knows an earlier copy after more messages", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage(systemMsg("Follow the rules"));
+		const copy = session.buildSessionMessages();
+		session.appendMessage(userMsg("one"));
+		expect(getTranscriptMeta(copy)?.length).toBe(1);
+		expect(getTranscriptMeta(session.buildSessionMessages())?.length).toBe(2);
+		copy.push(userMsg("other"));
+		expect(getTranscriptMeta(copy)).toBeUndefined();
 	});
 });

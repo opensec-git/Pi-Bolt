@@ -273,12 +273,13 @@ function buildTranscriptMeta(messages: readonly AgentMessage[]): MutableTranscri
 	return meta;
 }
 
-function snapshotTranscriptMeta(meta: MutableTranscriptMeta): TranscriptMeta {
+function snapshotTranscriptMeta(meta: MutableTranscriptMeta, source: readonly AgentMessage[]): TranscriptMeta {
 	return {
 		length: meta.length,
 		allStandardLlmRoles: meta.allStandardLlmRoles,
 		systemIndices: meta.systemIndices.slice(),
 		hasDiagnostics: meta.hasDiagnostics,
+		source,
 	};
 }
 
@@ -2647,7 +2648,7 @@ export class SessionManager {
 			usageBoundaries = built.usageBoundaries;
 			meta = buildTranscriptMeta(projection.messages);
 		}
-		const metaSnapshot = snapshotTranscriptMeta(meta);
+		const metaSnapshot = snapshotTranscriptMeta(meta, projection.messages);
 		setTranscriptMeta(projection.messages, metaSnapshot);
 		this.projection = {
 			leafId,
