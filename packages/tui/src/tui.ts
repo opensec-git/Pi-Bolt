@@ -2251,6 +2251,11 @@ export abstract class TuiBase extends Container implements TUI {
 			() => {
 				// (A resize is drawn as soon as before, however slow frames are.)
 				this.nextFrameUnspaced = true;
+				// (A frame asked for before may still wait for as long as those are spaced.)
+				if (this.renderTimer) {
+					this.cancelRenderTimer();
+					process.nextTick(() => this.scheduleRender());
+				}
 				this.requestRender();
 			},
 		);
