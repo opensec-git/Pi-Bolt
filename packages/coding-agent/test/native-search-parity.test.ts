@@ -308,4 +308,13 @@ describe("ignore files", () => {
 		expect(await grep("needle")).toEqual(["c.js:1:needle"]);
 		expect(await find("*.js")).toEqual(["c.js"]);
 	});
+
+	test("whitespace after a pattern is not part of it, but for an escaped space", async () => {
+		write("ws/.gitignore", "dist\t\nout \t \nkeep\\ \n");
+		write("ws/dist/a.js");
+		write("ws/out/b.js");
+		write("ws/keep/c.js");
+		write("ws/keep /d.js");
+		expect(await find("*.js")).toEqual(["keep/c.js"]);
+	});
 });
