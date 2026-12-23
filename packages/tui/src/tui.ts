@@ -1480,6 +1480,13 @@ export interface TUI extends Component {
 	 */
 	requestRenderWithin?(delayMs: number): void;
 	/**
+	 * Writes `to` over `from`, which starts the styled text `text` on the screen, without drawing a frame: for a spinner's
+	 * step, for which a frame would lay out and compare the whole screen to change one character. The component must have
+	 * reported the change already, for the frames after it. False when it wrote nothing, and the change needs a frame: one is
+	 * due anyway, or `text` is not on the screen exactly once, as it is given.
+	 */
+	replaceDrawnText?(text: string, from: string, to: string): boolean;
+	/**
 	 * A frame on the next tick, not held by MIN_RENDER_INTERVAL_MS or the spacing of slow frames, as for a key: for a change
 	 * someone waits to see, such as the end of a model's answer.
 	 */
@@ -2210,6 +2217,20 @@ export abstract class TuiBase extends Container implements TUI {
 			this.deferredRenderTimer = undefined;
 			this.requestRender();
 		}, delayMs);
+	}
+
+	replaceDrawnText(text: string, from: string, to: string): boolean {
+		if (this.stopped || this.renderRequested) return false;
+		// While frames are drawn for something else, one of them draws the change (requestRenderWithin()).
+		if (renderClock() - this.lastRenderAt <= STREAMED_FRAME_INTERVAL_MS + 2) return false;
+		if (!this.overwriteDrawnText(text, from, to)) return false;
+		this.contentChanged = true;
+		return true;
+	}
+
+	/** replaceDrawnText() once no frame is due: a TUI that keeps what each row of the screen shows can do it. */
+	protected overwriteDrawnText(_text: string, _from: string, _to: string): boolean {
+		return false;
 	}
 
 	requestImmediateRender(): void {

@@ -32,6 +32,8 @@ export class Loader extends Text {
 	private message: string = "Loading...";
 	/** The text last set: the indicator and the message, as drawn. */
 	private displayText = "";
+	/** The indicator `displayText` starts with. */
+	private displayedIndicator = "";
 	private cachedSuperLines?: readonly string[];
 	private cachedLoaderLines?: string[];
 	private cachedFrameTexts?: string[];
@@ -167,6 +169,8 @@ export class Loader extends Text {
 	/** Sets the text and asks for a frame: at once, or within `frameDelayMs` (an animation step). */
 	private updateDisplay(frameDelayMs?: number): void {
 		const canCacheFrames = this.getRenderedIndicator === Loader.prototype.getRenderedIndicator;
+		const previousText = this.displayText;
+		const previousIndicator = this.displayedIndicator;
 		let text: string;
 		if (canCacheFrames) {
 			const key = this.cachedFrameKey;
@@ -212,7 +216,16 @@ export class Loader extends Text {
 		} finally {
 			this.settingFromUpdateDisplay = false;
 		}
+		this.displayedIndicator = canCacheFrames ? this.getRenderedIndicator() : "";
 		if (!this.ui) return;
+		if (
+			frameDelayMs !== undefined &&
+			previousIndicator !== "" &&
+			this.displayedIndicator !== "" &&
+			this.ui.replaceDrawnText?.(previousText, previousIndicator, this.displayedIndicator)
+		) {
+			return;
+		}
 		if (frameDelayMs !== undefined && this.ui.requestRenderWithin) this.ui.requestRenderWithin(frameDelayMs);
 		else this.ui.requestRender();
 	}
