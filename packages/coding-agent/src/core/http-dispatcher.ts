@@ -237,13 +237,15 @@ function ownFields(init: RequestInit | undefined): RequestInit | undefined {
 	const prototype: unknown = init && Object.getPrototypeOf(init);
 	if (init === undefined || prototype === Object.prototype || prototype === null) return init;
 	const fields: Record<string, unknown> = { ...init };
+	const given = init as unknown as Record<string, unknown>;
 	for (const name of REQUEST_FIELDS) {
-		if (init[name] !== undefined) fields[name] = init[name];
+		if (given[name] !== undefined) fields[name] = given[name];
 	}
 	return fields as RequestInit;
 }
 
-const REQUEST_FIELDS: readonly (keyof RequestInit)[] = [
+// (By name: the types of Node and of Bun do not list the same ones.)
+const REQUEST_FIELDS: readonly string[] = [
 	"method",
 	"headers",
 	"body",
