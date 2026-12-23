@@ -480,7 +480,11 @@ export function resolveCliModel(options: {
 	// Important: use *all* models here, not just models with pre-configured auth.
 	// This allows "--api-key" to be used for first-time setup.
 	// (Catalogs not built yet take part by provider, id and name; only the chosen model's provider is built.)
-	const choices = modelRuntime.getModelChoices();
+	// Extensions written for stock Pi pass an object with stock's getModels() and hasConfiguredAuth() only (#456).
+	const choices =
+		typeof modelRuntime.getModelChoices === "function"
+			? modelRuntime.getModelChoices()
+			: { models: modelRuntime.getModels(), model: (model: Model<Api>) => model };
 	const models = choices.models;
 	if (models.length === 0) {
 		return {

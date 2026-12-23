@@ -492,6 +492,21 @@ describe("resolveCliModel", () => {
 		expect(result.model).toEqual({ ...preferred, maxTokens: 2048, id: "local-test", name: "local-test" });
 	});
 
+	// Issue #456: an extension written for stock Pi hands over an object with the methods stock's resolver calls.
+	test("resolves with a runtime that has only getModels() and hasConfiguredAuth()", () => {
+		const registry = {
+			getModels: () => allModels,
+			hasConfiguredAuth: () => true,
+		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
+
+		expect(resolveCliModel({ cliModel: "openai/gpt-4o:high", modelRuntime: registry })).toMatchObject({
+			model: { provider: "openai", id: "gpt-4o" },
+			thinkingLevel: "high",
+			error: undefined,
+		});
+		expect(resolveCliModel({ cliModel: "openai/local-test", modelRuntime: registry }).model?.id).toBe("local-test");
+	});
+
 	test("does not strip invalid :suffix as thinking level in --model (treat as raw id)", () => {
 		const registry = {
 			getModels: () => allModels,
