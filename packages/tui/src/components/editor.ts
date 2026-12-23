@@ -1667,6 +1667,26 @@ export class Editor implements Component, Focusable {
 		return this.state.lines.join("\n");
 	}
 
+	/** Replaces the registry, but for the pastes the kill ring has markers of: yanked, those stand for what was killed. */
+	private setPastes(pastes: Map<number, string>, counter: number): void {
+		const previous = this.pastes;
+		this.pastes = pastes;
+		this.pasteCounter = counter;
+		this.pastesVersion++;
+		if (previous.size === 0) return;
+		this.killRing.some((entry) => {
+			if (!entry.includes("[paste #")) return false;
+			for (const match of entry.matchAll(PASTE_MARKER_REGEX)) {
+				const id = Number(match[1]);
+				const content = previous.get(id);
+				if (content === undefined) continue;
+				if (!pastes.has(id)) pastes.set(id, content);
+				if (id > this.pasteCounter) this.pasteCounter = id;
+			}
+			return false;
+		});
+	}
+
 	private expandPasteMarkers(text: string): string {
 		if (this.pastes.size === 0) return text;
 		// (In one pass: a paste may itself contain the text of a marker.)
@@ -1698,9 +1718,7 @@ export class Editor implements Component, Focusable {
 		if (this.getText() !== normalized) {
 			this.pushUndoSnapshot();
 		}
-		this.pastes.clear();
-		this.pastesVersion++;
-		this.pasteCounter = 0;
+		this.setPastes(new Map(), 0);
 		this.setTextInternal(normalized);
 	}
 
@@ -1945,9 +1963,7 @@ export class Editor implements Component, Focusable {
 		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
 
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
-		this.pastes.clear();
-		this.pastesVersion++;
-		this.pasteCounter = 0;
+		this.setPastes(new Map(), 0);
 		this.exitHistoryBrowsing();
 		this.scrollOffset = 0;
 		this.undoStack.clear();
@@ -2798,9 +2814,7 @@ export class Editor implements Component, Focusable {
 		if (!snapshot) return;
 		this.removedTrigger = undefined;
 		Object.assign(this.state, snapshot.state);
-		this.pastes = snapshot.pastes;
-		this.pastesVersion++;
-		this.pasteCounter = snapshot.pasteCounter;
+		this.setPastes(snapshot.pastes, snapshot.pasteCounter);
 		this.lastAction = null;
 		this.preferredVisualCol = null;
 		this.snappedFromCursorCol = null;

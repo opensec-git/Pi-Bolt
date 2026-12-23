@@ -4793,6 +4793,29 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getExpandedText(), first + second);
 		});
 
+		it("yanks a killed paste with its own text after the draft was submitted, undone or replaced", () => {
+			const text = (label: string) => Array.from({ length: 11 }, () => label).join("\n");
+			for (const reset of ["submit", "undo", "setText"]) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				editor.handleInput(`\x1b[200~${text("alpha")}\x1b[201~`);
+				editor.handleInput("\x15");
+				if (reset === "submit") {
+					editor.handleInput("x");
+					editor.handleInput("\r");
+				} else if (reset === "undo") {
+					editor.handleInput("\x1b[45;5u");
+					editor.handleInput("\x1b[45;5u");
+				} else {
+					editor.setText("");
+				}
+				assert.strictEqual(editor.getText(), "");
+				editor.handleInput(`\x1b[200~${text("beta")}\x1b[201~`);
+				editor.handleInput(" ");
+				editor.handleInput("\x19");
+				assert.strictEqual(editor.getExpandedText(), `${text("beta")} ${text("alpha")}`, reset);
+			}
+		});
+
 		it("moves up from the cursor that undo restored", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			editor.setText(`\u{1f642}\n${"ABCDEFGHIJ".repeat(8)}`);
