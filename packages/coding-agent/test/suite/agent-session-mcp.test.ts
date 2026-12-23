@@ -6,6 +6,7 @@ import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
@@ -1181,8 +1182,15 @@ describe("AgentSession MCP servers registered by extensions", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
-	/** `configured` are the mcp.json servers; `plugins` register servers through the extension API. */
-	async function setup(plugins: ExtensionFactory | ExtensionFactory[], configured: McpServerEntry[] = []) {
+	/**
+	 * `configured` are the mcp.json servers; `plugins` register servers through the extension API. Transports
+	 * close once `closing` settles.
+	 */
+	async function setup(
+		plugins: ExtensionFactory | ExtensionFactory[],
+		configured: McpServerEntry[] = [],
+		closing?: Promise<void>,
+	) {
 		const connected: McpServerEntry[] = [];
 		const harness = await createHarness({
 			initialActiveToolNames: [],
@@ -1195,6 +1203,13 @@ describe("AgentSession MCP servers registered by extensions", () => {
 						connected.push(entry);
 						const pair = createFakeServer([]);
 						void pair.server.start();
+						if (closing) {
+							const close = pair.client.close.bind(pair.client);
+							pair.client.close = async () => {
+								await closing;
+								await close();
+							};
+						}
 						return pair.client;
 					},
 				}),
@@ -1233,6 +1248,81 @@ describe("AgentSession MCP servers registered by extensions", () => {
 
 		pi.unregisterMcpServer("late");
 		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).not.toContain("mcp__late__search"));
+	});
+
+	it("keeps calls waiting for a replaced server, which connects once the old one closed", async () => {
+		const closing = Promise.withResolvers<void>();
+		let api: ExtensionAPI | undefined;
+		let beforeRelease = () => {};
+		const { harness, connected } = await setup(
+			(pi) => {
+				api = pi;
+				pi.registerMcpServer("plugin", { url: "http://one.invalid" });
+				pi.registerTool({
+					name: "release",
+					label: "Release",
+					description: "Lets the old server close",
+					parameters: Type.Object({}),
+					execute: async () => {
+						beforeRelease();
+						closing.resolve();
+						return { content: [{ type: "text", text: "released" }], details: undefined };
+					},
+				});
+			},
+			[],
+			closing.promise,
+		);
+		let opened = 0;
+		beforeRelease = () => {
+			opened = connected.length;
+		};
+		if (!api) throw new Error("No extension API");
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "release"]);
+
+		// In two steps too: the second one drops no server, and still waits for the first.
+		api.unregisterMcpServer("plugin");
+		api.registerMcpServer("plugin", { url: "http://two.invalid" });
+		const code = `const hits = tools.mcp__plugin__search({ query: "q" });
+await tools.release({});
+return (await hits).structuredContent;`;
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+
+		const result = getMessageText(toolResult(harness, "codemode"));
+		expect(JSON.parse(result.split("\n").at(-1) ?? "")).toEqual({ hits: ["q guide", "q faq"] });
+		expect(opened).toBe(1);
+		expect(connected).toHaveLength(2);
+	});
+
+	it("waits at shutdown for an unregistered server that still closes", async () => {
+		const closing = Promise.withResolvers<void>();
+		let api: ExtensionAPI | undefined;
+		const { harness } = await setup(
+			(pi) => {
+				api = pi;
+				pi.registerMcpServer("plugin", { url: "http://plugin.invalid" });
+			},
+			[],
+			closing.promise,
+		);
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__plugin__search"));
+		api?.unregisterMcpServer("plugin");
+		let ended = false;
+		const shutdown = emitSessionShutdownEvent(harness.session.extensionRunner, {
+			type: "session_shutdown",
+			reason: "quit",
+		}).then(() => {
+			ended = true;
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(ended).toBe(false);
+		closing.resolve();
+		await shutdown;
 	});
 
 	// earendil-works/pi#12713

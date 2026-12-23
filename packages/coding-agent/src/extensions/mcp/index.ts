@@ -387,6 +387,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const findServer = (name: string) => servers.find((server) => server.entry.name === name);
 		/** `/mcp` changes to servers extensions registered, kept for the session across re-registrations. */
 		const sessionPatches = new Map<string, McpServerConfigPatch>();
+		/** Registered servers that were dropped and still close, by name: a replacement connects once they have. */
+		const closingServers = new Map<string, Promise<void>>();
 
 		/** Servers extensions registered, except names `mcp.json` defines, which take precedence. */
 		const registeredServers = (): { servers: McpServer[]; overridden: string[] } => {
@@ -1396,16 +1398,26 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					next.get(server.entry.name)?.registeredConfig !== server.registeredConfig,
 			);
 			servers = servers.filter((server) => !removed.includes(server));
-			for (const server of removed) hideTools(server.entry.name);
+			for (const server of removed) {
+				const { name } = server.entry;
+				hideTools(name);
+				const steps = [server.connection?.close(), server.ready, server.closing, closingServers.get(name)];
+				const closing = track(Promise.allSettled(steps)).then(() => {
+					if (closingServers.get(name) === closing) closingServers.delete(name);
+				});
+				closingServers.set(name, closing);
+			}
 			const added = registered.servers.filter((server) => !findServer(server.entry.name));
+			// (For a server that /mcp has disabled too: enabling it waits for the closing.)
+			for (const server of added) server.closing = closingServers.get(server.entry.name);
 			servers.push(...added);
 			emitChange();
 			ensureDiscoveryActive(ctx);
-			await Promise.all(removed.map((server) => server.connection?.close()));
 			const connecting = added.filter(isEnabled);
-			if (signal.aborted || connecting.length === 0) return;
 			try {
-				await Promise.all(connecting.map((server) => startConnection(server)));
+				// Started here and not after the closing, so that calls wait for the replacement meanwhile.
+				await Promise.all(connecting.map((server) => startConnection(server, server.closing)));
+				await Promise.all(removed.map((server) => closingServers.get(server.entry.name)));
 				if (signal.aborted) {
 					await Promise.all(connecting.map((server) => server.connection?.close()));
 					return;
@@ -1414,7 +1426,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				ctx.ui.notify(`MCP failed to load: ${errorMessage(error)}`, "error");
 				return;
 			}
-			if (signal.aborted) return;
+			if (signal.aborted || connecting.length === 0) return;
 			reportProblems(ctx, connecting);
 		});
 
