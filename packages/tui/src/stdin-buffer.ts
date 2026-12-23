@@ -28,6 +28,8 @@ const BRACKETED_PASTE_END = "\x1b[201~";
 // Upstream #11383: the end of a bracketed paste can be lost (another reader on the same tty took it, or the paste
 // was cut short). A terminal writes a paste without pauses, so a paste that has had no input for this long has ended.
 const PASTE_IDLE_TIMEOUT_MS = 1000;
+// For this long after that, text with a line break in one read is still the rest of the paste, also after shorter pieces of it.
+const PASTE_REST_TIMEOUT_MS = 5000;
 // A recognized reply header waits for its terminator, also across network delays. If the terminator was lost, the
 // buffered string is dropped after this much time without input, so later keys are read again.
 const REPLY_TERMINATOR_TIMEOUT_MS = 10_000;
@@ -191,6 +193,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	private pasteTail: string = "";
 	/** The last paste ended for want of input (PASTE_IDLE_TIMEOUT_MS): its rest may still come, after a stalled connection. */
 	private pasteTimedOut: boolean = false;
+	/** Runs for PASTE_REST_TIMEOUT_MS after a paste timed out. */
+	private pasteRestTimer: ReturnType<typeof setTimeout> | undefined;
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
@@ -241,16 +245,22 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 
 		if (this.pasteTimedOut && str.length > 0) {
-			this.pasteTimedOut = false;
 			const end = str.indexOf(BRACKETED_PASTE_END);
 			const start = str.indexOf(BRACKETED_PASTE_START);
+			const resting = this.pasteRestTimer !== undefined;
+			// (A line break alone is the Enter key. Other short reads are keys, or pieces of the paste that keys give as well.)
+			const rest = str[0] !== ESC && str.length > 1;
+			if (!resting || end !== -1 || start !== -1 || str === "\r" || str === "\n") this.clearPasteTimedOut();
 			if (end === 0) {
 				str = str.slice(BRACKETED_PASTE_END.length);
 				if (str.length === 0) return;
 			} else if (
 				// (Read as keys, the rest of the paste would be typed, and its first line break would submit it.)
-				end !== -1 ? start === -1 || end < start : str.length > MAX_KEY_SEQUENCE_LENGTH && str[0] !== ESC
+				end !== -1
+					? start === -1 || end < start
+					: rest && (str.length > MAX_KEY_SEQUENCE_LENGTH || (resting && /[\r\n]/.test(str)))
 			) {
+				this.clearPasteTimedOut();
 				this.pasteMode = true;
 			}
 		}
@@ -342,6 +352,9 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				this.timeout = null;
 				this.endUnterminatedPaste();
 				this.pasteTimedOut = true;
+				this.pasteRestTimer = setTimeout(() => {
+					this.pasteRestTimer = undefined;
+				}, PASTE_REST_TIMEOUT_MS);
 			}, PASTE_IDLE_TIMEOUT_MS);
 			return;
 		}
@@ -362,6 +375,12 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		if (remaining.length > 0) {
 			this.process(remaining);
 		}
+	}
+
+	private clearPasteTimedOut(): void {
+		this.pasteTimedOut = false;
+		if (this.pasteRestTimer) clearTimeout(this.pasteRestTimer);
+		this.pasteRestTimer = undefined;
 	}
 
 	/** End a paste whose end sequence never came, and emit what came of it as the paste. */
@@ -418,7 +437,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 		this.buffer = "";
 		this.pasteMode = false;
-		this.pasteTimedOut = false;
+		this.clearPasteTimedOut();
 		this.pasteChunks = [];
 		this.pasteTail = "";
 		this.pendingKittyPrintableCodepoint = undefined;

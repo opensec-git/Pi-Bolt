@@ -753,6 +753,39 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, ["\r"]);
 		});
 
+		it("never reads a line break in the rest of a stalled paste as Enter, wherever the reads are cut", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const rest = "two\rthree\x1b[201~";
+			for (let cut = 1; cut < rest.length; cut++) {
+				emittedPaste = [];
+				emittedSequences = [];
+				processInput("\x1b[200~one\r");
+				t.mock.timers.tick(1500);
+				processInput(rest.slice(0, cut));
+				processInput(rest.slice(cut));
+				assert.ok(!emittedSequences.includes("\r"), `cut at ${cut}`);
+				processInput("\r");
+				assert.strictEqual(emittedSequences.at(-1), "\r", `cut at ${cut}`);
+			}
+		});
+
+		it("reads typed text and Enter after a paste whose end sequence was lost", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			for (const key of ["a", "b", "\x1b[D", "\r", "c\r"]) processInput(key);
+			assert.deepStrictEqual(emittedSequences, ["a", "b", "\x1b[D", "\r", "c", "\r"]);
+
+			// Also without a line break alone in between, once the rest of the paste is not waited for any more.
+			emittedSequences = [];
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			processInput("a");
+			t.mock.timers.tick(5000);
+			processInput("b\r");
+			assert.deepStrictEqual(emittedSequences, ["a", "b", "\r"]);
+		});
+
 		it("reads keys and another paste after a paste whose end sequence never came", (t) => {
 			t.mock.timers.enable({ apis: ["setTimeout"] });
 			processInput("\x1b[200~first");
