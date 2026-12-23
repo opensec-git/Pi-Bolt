@@ -2004,11 +2004,16 @@ function keepWalk(key: string, walk: KeptWalk): void {
 	keptWalks.set(key, walk);
 	let total = 0;
 	for (const other of keptWalks.values()) total += other.bytes;
-	for (const [other, oldest] of keptWalks) {
+	// The walks of other globs go first, as every other search of a folder uses its walk without one; and where that one and
+	// this glob's do not fit together, this one is not kept.
+	const isGlob = (other: string) => other.includes("\0g:");
+	const others = [...keptWalks.keys()].filter((other) => other !== key);
+	const order = others.filter(isGlob);
+	if (isGlob(key) && total > MAX_KEPT_BYTES && keptWalks.has(key.slice(0, key.indexOf("\0g:")))) order.push(key);
+	for (const other of [...order, ...others]) {
 		if (keptWalks.size <= MAX_KEPT_WALKS && total <= MAX_KEPT_BYTES) break;
-		if (other === key) break;
+		total -= keptWalks.get(other)?.bytes ?? 0;
 		keptWalks.delete(other);
-		total -= oldest.bytes;
 	}
 	keptWalksTimer ??= scheduleKeptWalksRelease(KEPT_WALK_IDLE_MS);
 }

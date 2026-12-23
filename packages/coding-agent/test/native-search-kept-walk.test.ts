@@ -231,6 +231,18 @@ describe("a kept walk, after its first use", () => {
 describe.each([20, 200])("a kept walk of %i folders", (count) => {
 	beforeEach(clockAhead);
 
+	test("the walk without a glob stays when four globs are searched for after it", async () => {
+		await find();
+		await find();
+		const { replays } = keptWalkStats();
+		for (const glob of ["*.a", "*.b", "*.c", "*.d"]) {
+			await nativeGrep({ root: ws(), isDirectory: true, pattern: "needle", glob, limit: 10, keepChars: 100 });
+		}
+		expect(keptWalkStats()).toMatchObject({ walks: 4, replays });
+		expect(await find()).toEqual(FOUND);
+		expect(keptWalkStats().replays).toBe(replays + 1);
+	});
+
 	test("answers while nothing changed, and not after a change in any folder", async () => {
 		const names = Array.from({ length: count }, (_, k) => `src/m${String(k).padStart(3, "0")}/f.ts`);
 		for (const name of names) write(`ws/${name}`);
