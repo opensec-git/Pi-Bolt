@@ -3764,9 +3764,9 @@ Subject: [PATCH] fetch: deliveryInterval delivers the parts of a streamed body
  packages/bun-types/globals.d.ts           |  9 +++
  src/event_loop/EventLoopTimer.rs          |  5 +-
  src/runtime/dispatch.rs                   |  5 ++
- src/runtime/webcore/fetch.rs              | 18 ++++++
- src/runtime/webcore/fetch/FetchTasklet.rs | 72 ++++++++++++++++++++++-
- 5 files changed, 107 insertions(+), 2 deletions(-)
+ src/runtime/webcore/fetch.rs              | 18 +++++
+ src/runtime/webcore/fetch/FetchTasklet.rs | 83 ++++++++++++++++++++++-
+ 5 files changed, 118 insertions(+), 2 deletions(-)
 
 diff --git a/packages/bun-types/globals.d.ts b/packages/bun-types/globals.d.ts
 index 30e22501a..55264946d 100644
@@ -3864,7 +3864,7 @@ index c128bd764..12af7f549 100644
          reject_unauthorized,
          redirect_type,
 diff --git a/src/runtime/webcore/fetch/FetchTasklet.rs b/src/runtime/webcore/fetch/FetchTasklet.rs
-index 173dc4c8f..e0a16c02a 100644
+index 173dc4c8f..0b471e07a 100644
 --- a/src/runtime/webcore/fetch/FetchTasklet.rs
 +++ b/src/runtime/webcore/fetch/FetchTasklet.rs
 @@ -2,7 +2,8 @@ use core::cell::{Cell, OnceCell, RefCell, UnsafeCell};
@@ -3877,16 +3877,18 @@ index 173dc4c8f..e0a16c02a 100644
  use bun_event_loop::{ConcurrentTask::ConcurrentTask, Task, Taskable};
  use bun_http as http;
  use bun_http::Method;
-@@ -130,6 +131,8 @@ struct Progress {
+@@ -130,6 +131,10 @@ struct Progress {
      scheduled_response_buffer: MutableString,
      /// Body bytes received that the garbage collector hasn't been told about.
      unreported_body_bytes: usize,
 +    /// With `deliveryInterval`: more of the body waits for `delivery_timer`. The end of it, a failure and a long chunk do not.
 +    is_delivery_held: bool,
++    /// How many parts of the body came in since then.
++    held_parts: u32,
  }
  
  impl Progress {
-@@ -189,6 +192,8 @@ bun_output::declare_scope!(FetchTasklet, visible);
+@@ -189,6 +194,8 @@ bun_output::declare_scope!(FetchTasklet, visible);
  /// Upper bound on the Content-Length-driven `reserve_exact` in `on_progress()`.
  const SCHEDULED_PRERESERVE_MAX: usize = 256 * 1024 * 1024;
  const GUESS_BEYOND_DOUBLING_MAX: usize = 32 * 1024 * 1024;
@@ -3895,7 +3897,7 @@ index 173dc4c8f..e0a16c02a 100644
  
  use http::signals::BodyReceiveMode;
  
-@@ -254,6 +259,12 @@ pub struct FetchTasklet {
+@@ -254,6 +261,12 @@ pub struct FetchTasklet {
      pub(crate) signal_store: http::signals::Store,
      /// The failure that the queued update reports, after the bytes that arrived before it.
      deferred_failure: Cell<Option<http::Error>>,
@@ -3908,7 +3910,7 @@ index 173dc4c8f..e0a16c02a 100644
  
      // must be stored because AbortSignal stores reason weakly
      abort_reason: StrongOptional,
-@@ -784,6 +795,9 @@ impl FetchTasklet {
+@@ -784,6 +797,9 @@ impl FetchTasklet {
          if deferred_failure.is_none() {
              progress.js_ref = next_update.take();
          }
@@ -3918,14 +3920,16 @@ index 173dc4c8f..e0a16c02a 100644
          let mut failed = None;
          let result = this.update_progress(vm, progress, is_done, &mut failed);
          if let Some(update) = next_update {
-@@ -800,6 +814,50 @@ impl FetchTasklet {
+@@ -800,6 +816,58 @@ impl FetchTasklet {
          Ok(())
      }
  
 +    /// Called with the part of the body that is about to be delivered. Each delivery wakes this thread and runs the script that
-+    /// reads the body, so while parts come in faster than `deliveryInterval`, those after this one are delivered together.
++    /// reads the body, so while parts come in at least twice as fast as `deliveryInterval`, those after this one are delivered
++    /// together. (A timer for one part would only add a wake-up.)
 +    fn hold_next_delivery(&self, vm: &VirtualMachine, progress: &mut Progress) {
 +        let was_held = core::mem::take(&mut progress.is_delivery_held);
++        let held_parts = core::mem::take(&mut progress.held_parts);
 +        if !progress.result.has_more {
 +            self.delivery_timer.disarm();
 +            return;
@@ -3940,7 +3944,13 @@ index 173dc4c8f..e0a16c02a 100644
 +        let now = Timespec::now(TimespecMockMode::ForceRealTime);
 +        let interval = i64::from(self.delivery_interval_ms);
 +        let last = self.delivered_at_ms.replace(Some(now.ms()));
-+        if !was_held && last.is_none_or(|last| now.ms() - last >= interval) {
++        let is_fast = if was_held {
++            held_parts > 1
++        } else {
++            last.is_some_and(|last| (now.ms() - last) * 2 <= interval)
++        };
++        if !is_fast {
++            self.delivery_timer.disarm();
 +            return;
 +        }
 +        progress.is_delivery_held = true;
@@ -3969,7 +3979,7 @@ index 173dc4c8f..e0a16c02a 100644
      pub(crate) fn on_trace_events(this: &RefPtr<FetchTasklet>) -> JsResult<()> {
          let _context = this.global_this.bun_vm().enter_context(this.context);
          this.publish_trace_events()
-@@ -1998,6 +2056,9 @@ impl FetchTasklet {
+@@ -1998,6 +2066,9 @@ impl FetchTasklet {
              context: cx.context().id(),
              signal_store: http::signals::Store::unclaimed(),
              deferred_failure: Default::default(),
@@ -3979,10 +3989,11 @@ index 173dc4c8f..e0a16c02a 100644
              abort_reason: Default::default(),
              check_server_identity: fetch_options.check_server_identity,
              fetch_session: fetch_options.fetch_session,
-@@ -2677,6 +2738,14 @@ impl http::RequestOwner for HttpThreadState {
+@@ -2677,6 +2748,15 @@ impl http::RequestOwner for HttpThreadState {
              progress.result.fail = Some(bun_alloc::AllocError.into());
          }
  
++        progress.held_parts = progress.held_parts.saturating_add(1);
 +        if progress.is_delivery_held
 +            && success
 +            && progress.result.has_more
@@ -3994,7 +4005,7 @@ index 173dc4c8f..e0a16c02a 100644
          let Some(js_ref) = progress.js_ref.take() else {
              return;
          };
-@@ -2746,6 +2815,7 @@ pub(crate) struct FetchOptions {
+@@ -2746,6 +2826,7 @@ pub(crate) struct FetchOptions {
      pub(crate) idle_timeout_seconds: Option<core::ffi::c_uint>,
      pub(crate) disable_keepalive: bool,
      pub(crate) disable_decompression: bool,
@@ -4002,6 +4013,116 @@ index 173dc4c8f..e0a16c02a 100644
      pub(crate) max_redirects: Option<u8>,
      pub(crate) reject_unauthorized: bool,
      /// Length of the URL at the start of `url_proxy_buffer`.
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenSec <contactus@opensec.in>
+Date: Tue, 22 Dec 2026 16:56:13 -0600
+Subject: [PATCH] test: regular expressions of a recorded list have code in the
+ executable
+
+---
+ .../aot/regular-expressions-of-a-list.test.ts | 89 +++++++++++++++++++
+ 1 file changed, 89 insertions(+)
+ create mode 100644 test/aot/regular-expressions-of-a-list.test.ts
+
+diff --git a/test/aot/regular-expressions-of-a-list.test.ts b/test/aot/regular-expressions-of-a-list.test.ts
+new file mode 100644
+index 000000000..280b44f43
+--- /dev/null
++++ b/test/aot/regular-expressions-of-a-list.test.ts
+@@ -0,0 +1,89 @@
++import { expect } from "bun:test";
++import { bunEnv, bunExe, isWindows, tempDir } from "harness";
++import { appendFileSync, existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++import { run } from "./harness/run";
++import { test } from "./supported";
++
++// The texts come from a file that the build does not see, so only the list can tell the compiler of them.
++const patterns = [
++  ["", "\\b(\\d+)\\s*(px|em)\\b", "margin 12px 3 em"],
++  ["g", "a/b\\\\c", "a/b\\c a/b\\c"],
++  ["m", "^line\n(?<rest>.*)$", "first\nline\nand more\nlast"],
++  ["gi", "caf\u00e9|\u4e2d\u6587", "CAF\u00c9 \u4e2d\u6587 cafe"],
++  ["u", "[\\u{1F600}-\\u{1F64F}]", "a \u{1F603} b"],
++  ["", "\ud83d", "\u{1F603}"],
++  ["y", "\r\t+", "\r\t\tx"],
++  ["gm", "\\\\u0041|\\\\n", "\\u0041 \\n A"],
++  ["", "(a+)+$|(?<=x)y(?!z)", "aaab xyz xyw"],
++];
++const program = `
++const { readFileSync } = require("node:fs");
++const out = [];
++for (const [flags, pattern, subject] of JSON.parse(readFileSync(process.argv[2], "utf8"))) {
++  const regexp = new RegExp(pattern, flags);
++  for (let turn = 0; turn < 3; turn++) {
++    const match = regexp.exec(subject);
++    out.push([regexp.source, regexp.flags, regexp.lastIndex, match && [...match], match && match.index, match && { ...match.groups }]);
++  }
++  out.push(subject.replace(regexp, "<$&>"));
++}
++for (const bad of ["(", "[b-a]"]) {
++  try { new RegExp(bad + process.argv[3]); out.push("made"); } catch (error) { out.push(String(error)); }
++}
++console.log(JSON.stringify(out));
++`;
++
++test("regular expressions of a list have code in the executable", async () => {
++  using dir = tempDir("aot-regular-expressions-of-a-list", {
++    "main.cjs": program,
++    "patterns.json": JSON.stringify(patterns),
++  });
++  const at = (name: string) => join(String(dir), name);
++  const list = at("list.txt");
++  const build = async (name: string, env: Record<string, string>) => {
++    const executable = at(name + (isWindows ? ".exe" : ""));
++    const built = await run([bunExe(), "build", "--compile", "--aot", "main.cjs", "--outfile", executable], String(dir), {
++      ...bunEnv,
++      ...env,
++    });
++    expect({
++      stderr: built.stderr.split("\n").filter(line => line.startsWith("error")),
++      exitCode: built.exitCode,
++    }).toEqual({ stderr: [], exitCode: 0 });
++    const counts = at(name + ".counts");
++    const recorded = at(name + ".recorded");
++    const ran = await run([executable, at("patterns.json"), ""], String(dir), {
++      ...bunEnv,
++      BUN_JSC_aotCountsPath: counts,
++      BUN_JSC_aotRecordRegExpsPath: recorded,
++    });
++    expect({ stderr: ran.stderr, exitCode: ran.exitCode }).toEqual({ stderr: "", exitCode: 0 });
++    const lines = readFileSync(counts, "utf8").split("\n");
++    const interpreted = Number(lines.find(line => line.endsWith("counter:RegExpMatchesInterpreted"))?.split("\t")[0]);
++    return {
++      stdout: ran.stdout,
++      interpreted,
++      recorded: existsSync(recorded) ? readFileSync(recorded, "utf8") : "",
++      size: Bun.file(executable).size,
++    };
++  };
++
++  const plain = await run([bunExe(), "main.cjs", at("patterns.json"), ""], String(dir));
++  const without = await build("without", {});
++  expect(without.stdout).toBe(plain.stdout);
++  expect(without.interpreted).toBeGreaterThan(0);
++  const lines = without.recorded.split("\n").filter(Boolean);
++  expect(lines.length).toBeGreaterThanOrEqual(patterns.length);
++  // Printable ASCII, one to a line.
++  expect(without.recorded).toMatch(/^[\n\x20-\x7e]*$/);
++
++  // As a file edited on Windows, with lines that name no regular expression.
++  await Bun.write(list, lines.join("\r\n"));
++  appendFileSync(list, "\r\n\r\nno slash\r\nq/unknown flag\r\n/(\r\n/[b-a]\r\ngg/twice\r\n");
++  const withList = await build("with", { BUN_JSC_aotRegExpsPath: list });
++  expect(withList.stdout).toBe(plain.stdout);
++  expect(withList.interpreted).toBe(0);
++  for (const line of lines.filter(line => !["/(", "/[b-a]"].includes(line)))
++    expect(withList.recorded.split("\n")).not.toContain(line);
++}, 240_000);
 -- 
 2.54.0 (Apple Git-157)
 
