@@ -481,6 +481,19 @@ describe("Bun fetch on a kept connection the server closed", () => {
 		expect(calls).toBe(5);
 	});
 
+	it("remembers no data: URL", async () => {
+		let calls = 0;
+		const reset = Object.assign(new Error("closed"), { code: "ECONNRESET" });
+		const fetch = createBunResendingFetch((async () => {
+			if (calls++ > 0) throw reset;
+			return new Response("ok");
+		}) as typeof globalThis.fetch);
+		await fetch("data:text/plain,hello");
+		// Remembered, it would be taken for an origin with a kept connection, and sent again.
+		await expect(fetch("data:text/plain,hello")).rejects.toBe(reset);
+		expect(calls).toBe(2);
+	});
+
 	it("loses no request to a server that closes every connection after its answer", async () => {
 		// (The race of a server closing idle connections: the next request may go out on the connection as it closes.)
 		const resending = createBunResendingFetch(keptConnectionFetch(agent()));

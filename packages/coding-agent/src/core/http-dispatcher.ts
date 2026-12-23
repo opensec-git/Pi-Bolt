@@ -408,7 +408,8 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 		for (;;) {
 			try {
 				const response = await bunFetch(input, init);
-				if (!mayReuse) answered.add(origin);
+				// (A data: URL has no connection, and its "origin" is all of its data.)
+				if (!mayReuse && /^https?:/i.test(origin)) answered.add(origin);
 				return response;
 			} catch (error) {
 				const code = extractErrorCode(error);
