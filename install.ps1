@@ -349,33 +349,41 @@ function Install-PiBoltFiles([string]$from, [string]$to) {
 	}
 	New-Item -ItemType Directory -Force -Path $to | Out-Null
 	$stamp = [DateTime]::UtcNow.Ticks
-	# pi-bolt.exe last: until it is in place, the one that runs is the old one. (If a move fails part of the way, the files moved
-	# before it are the new ones; the installer says so and stops, and running it again puts the rest in place.) Each new file is
-	# first moved next to its target (from %TEMP%, perhaps another drive: a copy, which can fail on a full disk), and only then is
-	# the old one renamed aside and the new one renamed into place, in the same folder; if that last step fails, the old one is
-	# put back. A file is never missing because a copy failed.
-	$files = @(Get-ChildItem -LiteralPath $from -Recurse -File | Sort-Object { $_.Name -ieq 'pi-bolt.exe' })
-	foreach ($file in $files) {
-		$relative = $file.FullName.Substring($from.Length).TrimStart('\')
-		$target = Join-Path $to $relative
-		$staged = "$target.$stamp.pibolt-new"
-		$aside = "$target.$stamp.pibolt-old"
-		try {
-			New-Item -ItemType Directory -Force -Path (Split-Path $target) -ErrorAction Stop | Out-Null
-			Move-Item -LiteralPath $file.FullName -Destination $staged -ErrorAction Stop
-			if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $aside -Force -ErrorAction Stop }
-			try {
-				Move-Item -LiteralPath $staged -Destination $target -ErrorAction Stop
-			} catch {
-				if ((Test-Path -LiteralPath $aside) -and -not (Test-Path -LiteralPath $target)) { Move-Item -LiteralPath $aside -Destination $target -ErrorAction SilentlyContinue }
-				throw
-			}
-			Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
-		} catch {
-			Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
-			Stop-PiBolt "could not put $target in place ($($_.Exception.Message)). Close Pi-Bolt and anything that has its files open, then run the installer again."
+	# Every new file is first moved next to its target (from %TEMP%, perhaps another drive: a copy, which can fail on a full disk).
+	# Only when all are there is each old one renamed aside and the new one renamed into place, in the same folder; pi-bolt.exe last,
+	# so that the one that runs is the old one until everything it needs is there. When a file cannot be moved, those before it are
+	# put back: the build that was there stays whole.
+	$files = @(Get-ChildItem -LiteralPath $from -Recurse -File | Sort-Object { $_.Name -ieq 'pi-bolt.exe' } | ForEach-Object {
+		$target = Join-Path $to ($_.FullName.Substring($from.Length).TrimStart('\'))
+		@{ From = $_.FullName; Target = $target; Staged = "$target.$stamp.pibolt-new"; Aside = "$target.$stamp.pibolt-old" }
+	})
+	$current = $to
+	$begun = @() # the files whose replacement was begun, the last one first
+	try {
+		foreach ($file in $files) {
+			$current = $file.Target
+			New-Item -ItemType Directory -Force -Path (Split-Path $file.Target) -ErrorAction Stop | Out-Null
+			Move-Item -LiteralPath $file.From -Destination $file.Staged -ErrorAction Stop
 		}
+		foreach ($file in $files) {
+			$current = $file.Target
+			$begun = @($file) + $begun
+			if (Test-Path -LiteralPath $file.Target) { Move-Item -LiteralPath $file.Target -Destination $file.Aside -Force -ErrorAction Stop }
+			Move-Item -LiteralPath $file.Staged -Destination $file.Target -ErrorAction Stop
+		}
+	} catch {
+		$why = $_.Exception.Message
+		$kept = 'The build that was there is unchanged. '
+		foreach ($file in $begun) {
+			try {
+				if (-not (Test-Path -LiteralPath $file.Staged)) { Move-Item -LiteralPath $file.Target -Destination $file.Staged -ErrorAction Stop }
+				if (-not (Test-Path -LiteralPath $file.Target) -and (Test-Path -LiteralPath $file.Aside)) { Move-Item -LiteralPath $file.Aside -Destination $file.Target -ErrorAction Stop }
+			} catch { $kept = '' }
+		}
+		foreach ($file in $files) { Remove-Item -LiteralPath $file.Staged -Force -ErrorAction SilentlyContinue }
+		Stop-PiBolt "could not put $current in place ($why). ${kept}Close Pi-Bolt and anything that has its files open, then run the installer again."
 	}
+	foreach ($file in $files) { Remove-Item -LiteralPath $file.Aside -Force -ErrorAction SilentlyContinue }
 }
 
 # A folder Pi-Bolt is installed in outside the user's profile (PIBOLT_INSTALL=C:\tools\pi-bolt) inherits its parent's

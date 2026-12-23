@@ -6,6 +6,8 @@
 #   - an archive replaced together with its checksum is not installed (the signature of SHA256SUMS does not match);
 #   - an update keeps the build it replaces as <name>.previous (for pi-bolt update --rollback), and the same build installed
 #     again does not replace the one kept;
+#   - an update that cannot replace a file (another program has it open) leaves the build that was there whole, with nothing of the
+#     new one in it;
 #   - PIBOLT_CHANNEL=beta is kept for the installation's updates (<install>\channel), and stable takes it away.
 # Each run installs into a folder of its own and leaves PATH as it is (PIBOLT_NO_PATH). Needs Python 3 and gh (or a
 # GitHub token for gh).
@@ -115,6 +117,18 @@ try {
 	if (Select-String -LiteralPath (Join-Path $previous 'pi-bolt.txt') -Pattern 'an older build' -Quiet -ErrorAction SilentlyContinue) {
 		Write-Pass 'the same build installed again leaves the previous one'
 	} else { Write-Fail 'the same build installed again leaves the previous one' $out }
+
+	# (pi-bolt.exe is replaced last: the files before it have to go back. Open for reading, it can be copied but not renamed.)
+	$dir = Join-Path $inst $name
+	$out = Invoke-Installer good
+	Add-Content -LiteralPath (Join-Path $dir 'pi-bolt.txt') -Value 'an older build'
+	$lock = [IO.File]::Open($exe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+	try { $out = Invoke-Installer good -Again } finally { $lock.Dispose() }
+	$left = @(Get-ChildItem -LiteralPath $dir -Recurse -File | Where-Object { $_.Name -like '*.pibolt-new' -or $_.Name -like '*.pibolt-old' })
+	if ($out -match 'could not put' -and (Test-Installed) -and $left.Count -eq 0 -and
+		(Select-String -LiteralPath (Join-Path $dir 'pi-bolt.txt') -Pattern 'an older build' -Quiet)) { Write-Pass 'a file that cannot be replaced: the build that was there stays whole' }
+	else { Write-Fail 'a file that cannot be replaced: the build that was there stays whole' "$out`n$($left.FullName -join "`n")" }
+	$out = Invoke-Installer good
 
 	$channel = Join-Path $inst 'channel'
 	$out = Invoke-Installer good @{ PIBOLT_CHANNEL = 'beta' } -Again
