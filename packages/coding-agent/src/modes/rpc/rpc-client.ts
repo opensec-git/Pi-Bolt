@@ -501,36 +501,67 @@ export class RpcClient {
 	 * Collect events until agent becomes idle.
 	 */
 	collectEvents(timeout = 60000): Promise<JsonAgentSessionEvent[]> {
-		return new Promise((resolve, reject) => {
-			const events: JsonAgentSessionEvent[] = [];
-			const timer = setTimeout(() => {
-				unsubscribe();
-				reject(new Error(`Timeout collecting events. Stderr: ${this.stderr}`));
-			}, timeout);
-
-			const unsubscribe = this.onEvent((event) => {
-				events.push(event);
-				if (event.type === "agent_settled") {
-					clearTimeout(timer);
-					unsubscribe();
-					resolve(events);
-				}
-			});
-		});
+		return this.startCollecting(timeout).settled;
 	}
 
 	/**
 	 * Send prompt and wait for completion, returning all events.
+	 *
+	 * An extension command may handle the prompt and send one of its own. If no run starts within `timeout` after a
+	 * handled prompt, the events until then are returned.
 	 */
 	async promptAndWait(message: string, images?: ImageContent[], timeout = 60000): Promise<JsonAgentSessionEvent[]> {
-		const eventsPromise = this.collectEvents(timeout);
-		await this.prompt(message, images);
-		return eventsPromise;
+		const collector = this.startCollecting(timeout);
+		// Seen here, so that a timeout before the response comes is not an unhandled rejection.
+		collector.settled.catch(() => {});
+		let disposition: PromptDisposition;
+		try {
+			disposition = await this.prompt(message, images);
+		} catch (error) {
+			collector.stop();
+			throw error;
+		}
+		try {
+			return await collector.settled;
+		} catch (error) {
+			if (disposition === "handled" && !collector.events.some((event) => event.type === "agent_start")) {
+				return collector.events;
+			}
+			throw error;
+		}
 	}
 
 	// =========================================================================
 	// Internal
 	// =========================================================================
+
+	/** Collect events until the agent settles; `stop` ends it before that, and leaves `settled` pending. */
+	private startCollecting(timeout: number): {
+		events: JsonAgentSessionEvent[];
+		settled: Promise<JsonAgentSessionEvent[]>;
+		stop: () => void;
+	} {
+		const events: JsonAgentSessionEvent[] = [];
+		let stop = () => {};
+		const settled = new Promise<JsonAgentSessionEvent[]>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				unsubscribe();
+				reject(new Error(`Timeout collecting events. Stderr: ${this.stderr}`));
+			}, timeout);
+			const unsubscribe = this.onEvent((event) => {
+				events.push(event);
+				if (event.type === "agent_settled") {
+					stop();
+					resolve(events);
+				}
+			});
+			stop = () => {
+				clearTimeout(timer);
+				unsubscribe();
+			};
+		});
+		return { events, settled, stop };
+	}
 
 	private handleLine(line: string): void {
 		try {
