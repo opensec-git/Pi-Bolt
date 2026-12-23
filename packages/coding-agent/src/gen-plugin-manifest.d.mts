@@ -57,7 +57,11 @@ export function collectAutoExtensionEntries(dir: string): string[];
 export function ignoreRulesOf(dir: string): (name: string, folder: boolean) => boolean;
 export function expandPackageEntry(entry: string): string[];
 export function planPlugins(options: PlanOptions): PluginPlan;
-export function namesPlugin(value: string, plugin: Pick<PlannedPlugin, "name" | "aliases">): boolean;
+export function namesPlugin(
+	value: string,
+	plugin: Pick<PlannedPlugin, "name" | "aliases">,
+	found?: ReadonlyArray<Pick<PlannedPlugin, "name">>,
+): boolean;
 export function selectionProblem(plan: PluginPlan, agentDir: string): string | undefined;
 export function rewriteCopy(source: string, file: string): string;
 export function renderManifest(plan: Pick<PluginPlan, "plugins" | "roots">): string;

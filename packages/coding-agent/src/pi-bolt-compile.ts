@@ -1893,7 +1893,7 @@ export function chooseExtensions(
 	];
 	const unknown = given.filter((value) => !known(value));
 	const named = (values: string[] = []) =>
-		found.filter((plugin) => values.some((value) => namesPlugin(value, plugin))).map((plugin) => plugin.name);
+		found.filter((plugin) => values.some((value) => namesPlugin(value, plugin, found))).map((plugin) => plugin.name);
 	const kept = options.again || !(options.noExclude || options.only?.length) ? (record?.exclude ?? []) : [];
 	const included = named(options.include);
 	const stale = kept.filter((name) => !found.some((plugin) => plugin.name === name));

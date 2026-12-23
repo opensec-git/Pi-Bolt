@@ -493,6 +493,17 @@ describe("pi-bolt compile leaves out what compile.json records as excluded", () 
 		});
 	});
 
+	test("an extension's name is its own, whatever package is called the same", () => {
+		const same = [
+			{ name: "simple", aliases: ["/agent/extensions/simple.ts"] },
+			{ name: "simple-package", aliases: ["simple", "npm:simple"] },
+		];
+		const only = (value: string) => chooseExtensions(same, { only: [value] }, undefined).only;
+		expect(only("/agent/extensions/simple.ts")).toEqual(["simple"]);
+		expect(only("simple")).toEqual(["simple"]);
+		expect(only("npm:simple")).toEqual(["simple-package"]);
+	});
+
 	test("a value that names no extension, and a recorded one no longer there, are told apart", () => {
 		const selection = chooseExtensions(
 			found,

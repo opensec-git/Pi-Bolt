@@ -1159,6 +1159,16 @@ describe("what it leaves out", () => {
 		);
 	});
 
+	it("takes the name it gives an extension as that one's, though a package has the same", () => {
+		const agentDir = agent({ extensions: [] });
+		write(join(agentDir, "extensions", "simple.ts"));
+		const root = installPackage(agentDir, "simple", { pi: { extensions: ["./index.ts"] } }, ["index.ts"]);
+		const packages = [{ source: "npm:simple", root, entries: [join(root, "index.ts")] }];
+		assert.deepEqual(names(planPlugins({ agentDir, packages })), ["simple", "simple-package"]);
+		assert.deepEqual(names(planPlugins({ agentDir, packages, only: ["simple"] })), ["simple"]);
+		assert.deepEqual(names(planPlugins({ agentDir, packages, exclude: ["simple"] })), ["simple-package"]);
+	});
+
 	it("says what is wrong with --only and --exclude: a value that names nothing, one both name, nothing left", () => {
 		const agentDir = agent();
 		for (const name of ["a", "b"]) write(join(agentDir, "extensions", `${name}.ts`));

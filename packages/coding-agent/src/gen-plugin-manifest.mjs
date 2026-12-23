@@ -639,8 +639,8 @@ export function planPlugins(options) {
 	/** Those both --only and --exclude name. */
 	const contradicted = [];
 	for (const plugin of plugins) {
-		const inOnly = only.some((value) => namesPlugin(value, plugin));
-		const inExclude = exclude.some((value) => namesPlugin(value, plugin));
+		const inOnly = only.some((value) => namesPlugin(value, plugin, plugins));
+		const inExclude = exclude.some((value) => namesPlugin(value, plugin, plugins));
 		if (inOnly && inExclude) contradicted.push(plugin.name);
 		const by = only.length > 0 && !inOnly ? "only" : inExclude ? "exclude" : "";
 		if (by) excluded.push({ name: plugin.name, origin: plugin.origin, entry: plugin.entry, by });
@@ -697,9 +697,12 @@ export function planPlugins(options) {
  * Whether `value`, given to --only or --exclude, names `plugin`: by the name this prints for it, or (#174) as the user knows
  * it: a package by its name (`@acme/pi-tools`, which this names acme-pi-tools), its source (`npm:pi-lens`, without its version
  * too) or its folder, and any extension by its file or its folder. A path is taken from the current folder, `~` for home.
+ * A name this prints for one of `found` is that one's alone, whatever else is known by it (a package of the same name).
  */
-export function namesPlugin(value, plugin) {
-	if (value === plugin.name || plugin.aliases.includes(value)) return true;
+export function namesPlugin(value, plugin, found = [plugin]) {
+	if (value === plugin.name) return true;
+	if (found.some((other) => other.name === value)) return false;
+	if (plugin.aliases.includes(value)) return true;
 	return plugin.aliases.includes(resolve(value.startsWith("~") ? join(homedir(), value.slice(1)) : value));
 }
 
