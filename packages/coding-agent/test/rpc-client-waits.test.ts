@@ -86,3 +86,26 @@ describe("event listeners", () => {
 		expect(seen).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("commands without data", () => {
+	it("fail when Pi refuses them", async () => {
+		const client = new RpcClient();
+		answer(client, { success: false, error: "refused" });
+		const calls: Array<Promise<void>> = [
+			client.abort(),
+			client.setThinkingLevel("high"),
+			client.setSteeringMode("all"),
+			client.setFollowUpMode("all"),
+			client.setAutoCompaction(true),
+			client.setAutoRetry(true),
+			client.abortRetry(),
+			client.abortBash(),
+			client.setSessionName(""),
+		];
+		for (const result of await Promise.allSettled(calls)) {
+			expect(result).toMatchObject({ status: "rejected", reason: { message: "refused" } });
+		}
+		answer(client, { success: true });
+		await expect(client.setSessionName("name")).resolves.toBeUndefined();
+	});
+});

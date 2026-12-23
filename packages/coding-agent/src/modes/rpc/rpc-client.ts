@@ -228,7 +228,7 @@ export class RpcClient {
 	 * Abort current operation.
 	 */
 	async abort(): Promise<void> {
-		await this.send({ type: "abort" });
+		this.getData(await this.send({ type: "abort" }));
 	}
 
 	/**
@@ -297,7 +297,7 @@ export class RpcClient {
 	 * Set thinking level.
 	 */
 	async setThinkingLevel(level: ThinkingLevel): Promise<void> {
-		await this.send({ type: "set_thinking_level", level });
+		this.getData(await this.send({ type: "set_thinking_level", level }));
 	}
 
 	/**
@@ -320,14 +320,14 @@ export class RpcClient {
 	 * Set steering mode.
 	 */
 	async setSteeringMode(mode: "all" | "one-at-a-time"): Promise<void> {
-		await this.send({ type: "set_steering_mode", mode });
+		this.getData(await this.send({ type: "set_steering_mode", mode }));
 	}
 
 	/**
 	 * Set follow-up mode.
 	 */
 	async setFollowUpMode(mode: "all" | "one-at-a-time"): Promise<void> {
-		await this.send({ type: "set_follow_up_mode", mode });
+		this.getData(await this.send({ type: "set_follow_up_mode", mode }));
 	}
 
 	/**
@@ -342,21 +342,21 @@ export class RpcClient {
 	 * Set auto-compaction enabled/disabled.
 	 */
 	async setAutoCompaction(enabled: boolean): Promise<void> {
-		await this.send({ type: "set_auto_compaction", enabled });
+		this.getData(await this.send({ type: "set_auto_compaction", enabled }));
 	}
 
 	/**
 	 * Set auto-retry enabled/disabled.
 	 */
 	async setAutoRetry(enabled: boolean): Promise<void> {
-		await this.send({ type: "set_auto_retry", enabled });
+		this.getData(await this.send({ type: "set_auto_retry", enabled }));
 	}
 
 	/**
 	 * Abort in-progress retry.
 	 */
 	async abortRetry(): Promise<void> {
-		await this.send({ type: "abort_retry" });
+		this.getData(await this.send({ type: "abort_retry" }));
 	}
 
 	/**
@@ -371,7 +371,7 @@ export class RpcClient {
 	 * Abort running bash command.
 	 */
 	async abortBash(): Promise<void> {
-		await this.send({ type: "abort_bash" });
+		this.getData(await this.send({ type: "abort_bash" }));
 	}
 
 	/**
@@ -453,7 +453,7 @@ export class RpcClient {
 	 * Set the session display name.
 	 */
 	async setSessionName(name: string): Promise<void> {
-		await this.send({ type: "set_session_name", name });
+		this.getData(await this.send({ type: "set_session_name", name }));
 	}
 
 	/**
