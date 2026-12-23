@@ -116,6 +116,9 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"reset before headers",
 	"socket hang up",
 	"socket connection was closed",
+	// Bun's fetch when no connection could be opened (ConnectionRefused, FailedToOpenSocket).
+	"unable to connect\\. is the computer able to access the url",
+	"was there a typo in the url or port",
 	"timed? out",
 	"timeout",
 	"terminated",
@@ -137,6 +140,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"ended without",
 	"stream ended before message_stop",
 	"stream ended before a terminal response event",
+	"stream ended before interaction\\.completed",
 	"http2 request did not get a response",
 	// An OpenAI-compatible stream that ended with `finish_reason: "error"`, which OpenRouter
 	// sends when its provider fails mid-stream; see `mapStopReason` in openai-completions.ts.
