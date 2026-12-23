@@ -355,6 +355,11 @@ export function createFindToolDefinition(
 						if (signal?.aborted) return;
 						const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 						const rl = createInterface({ input: child.stdout });
+						// A child that did not start can also fail its pipes (on Windows, with ENOTCONN). Without a listener
+						// that ends Pi; the child's own events say what went wrong.
+						rl.on("error", () => {});
+						child.stdout.on("error", () => {});
+						child.stderr.on("error", () => {});
 						let stderr = "";
 						// Results within the limit, stored only up to the first one past the byte cap:
 						// truncateHead drops the rest anyway, so they are counted but not kept.

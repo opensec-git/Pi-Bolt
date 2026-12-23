@@ -645,6 +645,11 @@ export function createGrepToolDefinition(
 							windowsHide: true,
 						});
 						const rl = createInterface({ input: child.stdout });
+						// A child that did not start can also fail its pipes (on Windows, with ENOTCONN). Without a listener
+						// that ends Pi; the child's own events say what went wrong.
+						rl.on("error", () => {});
+						child.stdout.on("error", () => {});
+						child.stderr.on("error", () => {});
 						let stderr = "";
 						let matchCount = 0;
 						let matchLimitReached = false;
