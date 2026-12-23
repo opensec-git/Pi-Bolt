@@ -1798,7 +1798,7 @@ export class ExtensionRunner {
 	}
 
 	emitToolCall(event: ToolCallEvent): ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined> {
-		const groups = this.getCachedHandlers("tool_call");
+		const groups = this.handlersOf("tool_call");
 		if (groups.length === 0) return undefined;
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;

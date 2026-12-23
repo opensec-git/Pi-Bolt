@@ -435,6 +435,31 @@ describe("PI_CHECK_MESSAGES=1", () => {
 		expect(texts(messages[1])[0].text).toBe("second!");
 	});
 
+	it("names a declared extension that changes a message in a tool_call handler", async () => {
+		const messages = conversation();
+		let kept: AgentMessage | undefined;
+		const { runner, errors } = await checkedRunner([
+			[
+				"<inline:bad>",
+				declared((pi) => {
+					pi.on("context", (event) => {
+						kept = event.messages[1];
+					});
+					pi.on("tool_call", () => {
+						texts(kept!)[0].text += "!";
+					});
+				}),
+			],
+			["<inline:good>", declared((pi) => pi.on("tool_call", () => {}))],
+		]);
+		await runner.emitContext(messages);
+		await runner.emitToolCall({ type: "tool_call", toolCallId: "1", toolName: "read", input: { path: "a" } });
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toMatch(
+			/^<inline:bad>: changed message 1 \(user\) of the conversation in its tool_call handler/,
+		);
+	});
+
 	it("finds a change made outside the handlers before the next request", async () => {
 		const messages = conversation();
 		let kept: AgentMessage | undefined;
