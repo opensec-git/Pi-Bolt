@@ -702,7 +702,7 @@ function bracketedPaste(text: string): string {
 }
 
 /** Inserts `text` at the cursor, apart from the words next to it. */
-function insertBetweenSpaces(editor: EditorComponent, text: string): void {
+function insertBetweenSpaces(editor: ActiveEditor, text: string): void {
 	const cursor = editor.getCursor?.();
 	const currentLine = cursor ? (editor.getText().split("\n")[cursor.line] ?? "") : "";
 	const characterBeforeCursor = cursor && cursor.col > 0 ? currentLine[cursor.col - 1] : "";
