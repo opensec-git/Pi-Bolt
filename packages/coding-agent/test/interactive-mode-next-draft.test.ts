@@ -88,3 +88,48 @@ test("/copy that ends does not clear the next prompt", async () => {
 	expect(host.showStatus).toHaveBeenCalled();
 	expect(host.editor.getText()).toBe("next");
 });
+
+test.each(["files", "image", "text"] as const)(
+	"%s read after the prompt was sent do not go into the next one",
+	async (kind) => {
+		const host = createHost();
+		const read = Promise.withResolvers<never>();
+		clipboard[kind].mockReturnValue(read.promise);
+		host.editor.setText("draft");
+		const pasted = host.handleClipboardPaste();
+		host.editor.handleInput("\r");
+		host.editor.setText("next");
+		read.resolve(
+			{ files: ["/tmp/a.txt"], image: { bytes: new Uint8Array(1), mimeType: "image/png" }, text: "x" }[
+				kind
+			] as never,
+		);
+		await pasted;
+		expect(host.pendingUserInputs).toEqual(["draft"]);
+		expect(host.editor.getText()).toBe("next");
+		expect(host.showStatus).toHaveBeenCalledTimes(1);
+		expect(host.showError).not.toHaveBeenCalled();
+	},
+);
+
+test("the path of a pasted image is apart from the words around it", async () => {
+	const host = createHost();
+	clipboard.image.mockResolvedValue({ bytes: new Uint8Array(1), mimeType: "image/png" });
+	host.editor.setText("seenow");
+	for (let i = 0; i < 3; i++) host.editor.handleInput("\x1b[D");
+	await host.handleClipboardPaste();
+	expect(host.editor.getText()).toBe("see /tmp/pasted.png now");
+});
+
+test.each(["handleClipboardPaste", "handleRightClickPaste"] as const)(
+	"%s takes the text as a terminal's paste",
+	async (name) => {
+		const host = createHost();
+		const long = "y".repeat(1001);
+		clipboard.text.mockResolvedValue(`\x1b[32mgreen\x1b[0m\x1b[201~\r${long}`);
+		await host[name]();
+		expect(host.pendingUserInputs).toEqual([]);
+		expect(host.editor.getText()).toMatch(/^\[paste #1 /);
+		expect(host.editor.getExpandedText?.()).toBe(`green\n${long}`);
+	},
+);

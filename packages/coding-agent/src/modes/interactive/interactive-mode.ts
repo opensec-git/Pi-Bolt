@@ -696,6 +696,22 @@ function getDroppedReasoning(message: AssistantMessage): DroppedReasoning | unde
 	return undefined;
 }
 
+/** `text` as a terminal sends what is pasted. An end marker in the text itself would end the paste early. */
+function bracketedPaste(text: string): string {
+	return `\x1b[200~${text.replaceAll("\x1b[201~", "")}\x1b[201~`;
+}
+
+/** Inserts `text` at the cursor, apart from the words next to it. */
+function insertBetweenSpaces(editor: EditorComponent, text: string): void {
+	const cursor = editor.getCursor?.();
+	const currentLine = cursor ? (editor.getText().split("\n")[cursor.line] ?? "") : "";
+	const characterBeforeCursor = cursor && cursor.col > 0 ? currentLine[cursor.col - 1] : "";
+	const characterAfterCursor = cursor ? currentLine[cursor.col] : "";
+	const leadingSpace = characterBeforeCursor && !/\s/.test(characterBeforeCursor) ? " " : "";
+	const trailingSpace = characterAfterCursor && !/\s/.test(characterAfterCursor) ? " " : "";
+	editor.insertTextAtCursor?.(`${leadingSpace}${text}${trailingSpace}`);
+}
+
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
 	private renderer: TuiMainScreen | TuiAltScreen;
@@ -801,6 +817,8 @@ export class InteractiveMode {
 
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
+	/** Counts the prompts sent: what was pasted for one is not put into the next (handleClipboardPaste()). */
+	private promptsSent = 0;
 
 	// Track current bash execution component
 	private bashComponent: BashExecutionComponent | undefined = undefined;
@@ -4075,7 +4093,7 @@ export class InteractiveMode {
 		try {
 			const text = await readClipboardText();
 			if (!text || this.renderer.getFocusedComponent() !== target) return;
-			handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
+			handleInput.call(target, bracketedPaste(text));
 			this.ui.requestRender();
 		} catch {
 			// Silently ignore clipboard errors (may not have permission, etc.)
@@ -4083,34 +4101,39 @@ export class InteractiveMode {
 	}
 
 	private async handleClipboardPaste(): Promise<void> {
+		const { promptsSent } = this;
+		// (Reading the clipboard takes time: the prompt may have been sent meanwhile.)
+		const isLate = () => {
+			if (this.promptsSent === promptsSent) return false;
+			this.showStatus("Nothing pasted: the prompt was sent before the clipboard was read");
+			return true;
+		};
 		try {
 			const filePaths = await readClipboardFilePaths();
 			if (filePaths) {
+				if (isLate()) return;
 				if (filePaths.some((filePath) => /\p{Cc}/u.test(filePath))) {
 					throw new Error("Clipboard file path contains control characters");
 				}
 				const paths = this.isBashMode ? filePaths.map(quoteIfNeeded).join(" ") : filePaths.join("\n");
-				const cursor = this.editor.getCursor?.();
-				const currentLine = cursor ? (this.editor.getText().split("\n")[cursor.line] ?? "") : "";
-				const characterBeforeCursor = cursor && cursor.col > 0 ? currentLine[cursor.col - 1] : "";
-				const characterAfterCursor = cursor ? currentLine[cursor.col] : "";
-				const leadingSpace = characterBeforeCursor && !/\s/.test(characterBeforeCursor) ? " " : "";
-				const trailingSpace = characterAfterCursor && !/\s/.test(characterAfterCursor) ? " " : "";
-				this.editor.insertTextAtCursor?.(`${leadingSpace}${paths}${trailingSpace}`);
+				insertBetweenSpaces(this.editor, paths);
 				this.ui.requestRender();
 				return;
 			}
 
 			const image = await readClipboardImage();
 			if (image) {
-				this.editor.insertTextAtCursor?.(writePastedImage(image));
+				if (isLate()) return;
+				insertBetweenSpaces(this.editor, writePastedImage(image));
 				this.ui.requestRender();
 				return;
 			}
 
 			const text = await readClipboardText();
 			if (text) {
-				this.editor.insertTextAtCursor?.(text);
+				if (isLate()) return;
+				// (As pasted by the terminal: without control sequences, and a long text as a marker.)
+				this.editor.handleInput(bracketedPaste(text));
 				this.ui.requestRender();
 			}
 		} catch (error) {
@@ -4127,6 +4150,7 @@ export class InteractiveMode {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			text = text.trim();
 			if (!text) return;
+			this.promptsSent++;
 
 			// Handle commands
 			if (text === "/settings") {
@@ -5696,6 +5720,7 @@ export class InteractiveMode {
 	private async handleFollowUp(): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		if (!text) return;
+		this.promptsSent++;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
