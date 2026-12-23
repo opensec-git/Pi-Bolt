@@ -1530,6 +1530,7 @@ async function acquireWebSocket(
 	reused: boolean;
 	release: (options?: { keep?: boolean }) => void;
 }> {
+	if (signal?.aborted) throw new Error("Request was aborted");
 	const target = webSocketTarget(url, headers);
 	const cached = sessionId ? websocketSessionCache.get(sessionId)?.get(accountId) : undefined;
 	if (sessionId && cached && !cached.busy) {
@@ -2006,6 +2007,7 @@ async function processWebSocketStream(
 	// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 	// WebSocket continuation still works via connection-scoped previous_response_id state.
 	try {
+		if (options?.signal?.aborted) throw new Error("Request was aborted");
 		const prepared = prepareWebSocketFrame(body, useCachedContext ? entry : undefined, hooked);
 
 		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;

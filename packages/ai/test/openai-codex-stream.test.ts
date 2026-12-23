@@ -1902,6 +1902,16 @@ describe("openai-codex streaming", () => {
 			expect(sockets).toHaveLength(1);
 			expect(frames[1]?.previous).toBe("resp_1");
 		});
+
+		it("do not send a request that is already cancelled, and stay open", async () => {
+			await send();
+			const cancelled = await send({ signal: AbortSignal.abort() });
+			expect(cancelled.stopReason).toBe("aborted");
+			expect(frames).toHaveLength(1);
+			await send();
+			expect(sockets).toHaveLength(1);
+			expect(frames[1]?.previous).toBe("resp_1");
+		});
 	});
 
 	it("closes one-shot websockets when cacheRetention is none", async () => {
