@@ -207,7 +207,8 @@ export function withRemoteCatalog(
 					persist: {
 						...(stored ?? { models: [] }),
 						checkedAt,
-						lastModified: 0,
+						// The stored catalog keeps its date: without one, the next start would not restore it (#11593).
+						lastModified: stored?.lastModified ?? 0,
 						etag: undefined,
 					},
 				});

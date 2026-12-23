@@ -257,6 +257,29 @@ describe("remote catalog provider", () => {
 		expect((await store.read(provider.id))?.etag).toBeUndefined();
 	});
 
+	it("restores the stored catalog after pi.dev once answered 404", async () => {
+		const localGeneratedAt = Date.parse("2026-01-01");
+		const responses = [
+			new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+				headers: { "content-type": "application/json", "last-modified": new Date("2026-02-01").toUTCString() },
+			}),
+			new Response("not found", { status: 404 }),
+		];
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => responses.shift() as Response);
+		const store = new InMemoryModelsStore();
+		await refreshProvider(testProvider(localGeneratedAt), store);
+		await refreshProvider(testProvider(localGeneratedAt), store, { force: true });
+
+		const restarted = testProvider(localGeneratedAt);
+		await refreshProvider(restarted, store, { allowNetwork: false });
+		expect(restarted.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+
+		// Pi with newer model data of its own does not use it.
+		const updated = testProvider(Date.parse("2026-03-01"));
+		await refreshProvider(updated, store, { allowNetwork: false });
+		expect(updated.getModels().map((entry) => entry.id)).toEqual(["static"]);
+	});
+
 	it("keeps the etag and overlay after a transient failure", async () => {
 		const responses = [
 			new Response(JSON.stringify({ dynamic: model("dynamic") }), {
