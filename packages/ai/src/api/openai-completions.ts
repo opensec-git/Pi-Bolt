@@ -1694,7 +1694,12 @@ function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversi
 			// reasoning_details is the structured alternative to a raw reasoning field.
 			if (reasoningReplay?.kind !== "details") {
 				let field = reasoningReplay?.field;
-				if (model.provider === "opencode-go" && field === "reasoning") {
+				// Some servers read reasoning and reasoning_content as one field and refuse a message with both, so where
+				// the fill below would add reasoning_content, the text goes there.
+				if (
+					field === "reasoning" &&
+					(model.provider === "opencode-go" || compat.requiresReasoningContentOnAssistantMessages)
+				) {
 					field = "reasoning_content";
 				}
 				if (field) {
