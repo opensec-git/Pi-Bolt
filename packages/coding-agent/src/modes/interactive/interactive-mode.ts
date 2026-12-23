@@ -5979,7 +5979,18 @@ export class InteractiveMode {
 	 * Clears both session queue and compaction queue.
 	 */
 	private clearAllQueues(options?: { keepCustomMessages?: boolean }): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue(options);
+		const { steering, followUp } = this.session.clearQueue({
+			...options,
+			// (The editor holds text: an image an extension sent along is given as a file, like a pasted one.)
+			describeImage: (image) => {
+				try {
+					return writePastedImage({ bytes: Buffer.from(image.data, "base64"), mimeType: image.mimeType });
+				} catch (error) {
+					this.showError(`Failed to keep an image: ${error instanceof Error ? error.message : String(error)}`);
+					return "";
+				}
+			},
+		});
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);

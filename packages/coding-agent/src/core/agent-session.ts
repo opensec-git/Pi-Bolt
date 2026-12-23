@@ -3324,14 +3324,30 @@ export class AgentSession {
 	 * Clear all queued messages and return them.
 	 * Useful for restoring to editor when user aborts.
 	 * @param options.keepCustomMessages Leave the messages extensions queued, which are not returned, in the queue
+	 * @param options.describeImage Text for an image of a message, added below the message's text; images are dropped without it
 	 * @returns Object with steering and followUp arrays
 	 */
-	clearQueue(options?: { keepCustomMessages?: boolean }): { steering: string[]; followUp: string[] } {
+	clearQueue(options?: { keepCustomMessages?: boolean; describeImage?: (image: ImageContent) => string }): {
+		steering: string[];
+		followUp: string[];
+	} {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
 		this._steeringMessages = [];
 		this._followUpMessages = [];
-		this.agent.clearAllQueues(options?.keepCustomMessages ? (message) => message.role === "custom" : undefined);
+		const describeImage = options?.describeImage;
+		this.agent.clearAllQueues((message) => {
+			if (describeImage && message.role === "user" && typeof message.content !== "string") {
+				const images = message.content.filter((block): block is ImageContent => block.type === "image");
+				const text = contentText(message.content, "");
+				const texts = steering.includes(text) ? steering : followUp;
+				const index = texts.indexOf(text);
+				if (images.length > 0 && index !== -1) {
+					texts[index] = [text, ...images.map(describeImage)].filter((part) => part).join("\n");
+				}
+			}
+			return options?.keepCustomMessages === true && message.role === "custom";
+		});
 		this._emitQueueUpdate();
 		return { steering, followUp };
 	}
