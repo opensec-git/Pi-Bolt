@@ -79,6 +79,18 @@ describe.skipIf(process.platform === "win32")("pi-bolt update --rollback", () =>
 		expect(skipsRelease(dir, "0.9.0")).toBe(false);
 	});
 
+	test("a rollback whose release to skip cannot be kept is done all the same, and says why", () => {
+		const current = join(dir, "pi-bolt-linux-x64");
+		build(current, "0.9.0");
+		build(`${current}.previous`, "0.8.8");
+		mkdirSync(join(dir, "auto-update.skip"));
+		const result = rollBackInstallation(current, "linux");
+		expect(result).toMatchObject({ from: "Pi-Bolt 0.9.0", to: "Pi-Bolt 0.8.8" });
+		expect(result.skipError).toContain("EISDIR");
+		expect(versionOf(current)).toBe("0.8.8");
+		expect(versionOf(`${current}.previous`)).toBe("0.9.0");
+	});
+
 	test("says what was compiled in", () => {
 		const current = join(dir, "pi-bolt-linux-x64");
 		build(current, "0.9.0");

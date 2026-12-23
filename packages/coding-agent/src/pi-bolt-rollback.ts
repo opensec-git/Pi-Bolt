@@ -110,12 +110,13 @@ export function swapFolderContents(current: string, previous: string): void {
 
 /**
  * Swaps the build in `current` (the folder of the running executable) with <current>.previous. Returns what was there and
- * what is there now; throws, changing nothing, when there is no previous build or it does not run.
+ * what is there now; throws, changing nothing, when there is no previous build or it does not run. `skipError`: the builds
+ * are swapped, but automatic updates could not be told to leave the newer release alone.
  */
 export function rollBackInstallation(
 	current: string,
 	platform: NodeJS.Platform = process.platform,
-): { from: string; to: string } {
+): { from: string; to: string; skipError?: string } {
 	const previous = `${current}.previous`;
 	if (!existsSync(previous)) {
 		throw new Error(
@@ -149,7 +150,11 @@ export function rollBackInstallation(
 	}
 	// (Back to an older release: automatic updates leave the newer one alone. Forward, or the same release: nothing is skipped.)
 	const back = fromRelease && toRelease && isNewerPackageVersion(fromRelease, toRelease);
-	setSkippedRelease(dirname(current), back ? fromRelease : undefined);
+	try {
+		setSkippedRelease(dirname(current), back ? fromRelease : undefined);
+	} catch (error) {
+		return { from, to, skipError: error instanceof Error ? error.message : String(error) };
+	}
 	return { from, to };
 }
 
@@ -187,8 +192,13 @@ export function rollbackPiBolt(): number {
 		return 1;
 	}
 	try {
-		const { from, to } = rollBackInstallation(dirname(process.execPath));
+		const { from, to, skipError } = rollBackInstallation(dirname(process.execPath));
 		console.log(chalk.green(`Rolled back from ${from} to ${to}.`));
+		if (skipError) {
+			console.error(
+				chalk.yellow(`Warning: automatic updates could not be told which release to leave alone: ${skipError}`),
+			);
+		}
 		console.log(chalk.dim(`pi-bolt update --rollback again goes back to ${from}.`));
 		return 0;
 	} catch (error) {
