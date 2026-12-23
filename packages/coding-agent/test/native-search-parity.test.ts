@@ -390,6 +390,29 @@ describe("expressions", () => {
 		expect(await grep("import {")).toEqual(["b.ts:1:import { a }"]);
 	});
 
+	test("words of any script", async () => {
+		const lines = [
+			"name: Über",
+			"name: 日本",
+			"name: -",
+			"éfoo",
+			"foo é",
+			"привет мир",
+			"мирный",
+			"x.foo-é",
+			"foo {ü}",
+		];
+		write("ws/a.txt", `${lines.join("\n")}\n`);
+		const found = async (pattern: string) => (await grep(pattern)).map((line) => line.split(":").slice(2).join(":"));
+		expect(await found("name: \\w+")).toEqual(["name: Über", "name: 日本"]);
+		expect(await found("name: [\\w.-]+")).toEqual(["name: Über", "name: 日本", "name: -"]);
+		expect(await found("\\bfoo\\b")).toEqual(["foo é", "x.foo-é", "foo {ü}"]);
+		expect(await found("\\Bfoo")).toEqual(["éfoo"]);
+		expect(await found("\\bмир\\b")).toEqual(["привет мир"]);
+		expect(await found("при\\w+ \\w")).toEqual(["привет мир"]);
+		expect(await found("foo\\W\\{\\w}")).toEqual(["foo {ü}"]);
+	});
+
 	test("an empty text in either case matches each line once", async () => {
 		write("ws/a.txt", "one\ntwo\n");
 		expect(await grep("", { literal: true, ignoreCase: true })).toEqual(["a.txt:1:one", "a.txt:2:two"]);

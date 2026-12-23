@@ -2589,9 +2589,64 @@ function firstOfAny(
 	};
 }
 
+/** A word's characters in ripgrep's `\w` and `\b`, as the inside of a class of an expression with the u flag. */
+const WORD_CHARS = "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\u200c\\u200d";
+const WORD_FORMS: Record<string, string> = {
+	w: `[${WORD_CHARS}]`,
+	W: `[^${WORD_CHARS}]`,
+	b: `(?:(?<=[${WORD_CHARS}])(?![${WORD_CHARS}])|(?<![${WORD_CHARS}])(?=[${WORD_CHARS}]))`,
+	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?![${WORD_CHARS}]))`,
+};
+
+/**
+ * `source` for the u flag, with `\w`, `\W`, `\b` and `\B` of words in any script, as ripgrep has them (JavaScript's know ASCII
+ * words only: `name: \w+` would not find "name: Über"). Undefined for an expression without them, or with a `\W` in a class.
+ */
+function unicodeWords(source: string): string | undefined {
+	if (!/\\[wWbB]/.test(source)) return undefined;
+	let out = "";
+	let inClass = false;
+	let words = false;
+	for (let i = 0; i < source.length; i++) {
+		const c = source[i];
+		if (c === "\\") {
+			const next = source[++i] ?? "";
+			if (inClass ? next === "w" : next in WORD_FORMS) {
+				words = true;
+				out += inClass ? WORD_CHARS : WORD_FORMS[next];
+				// (`[\w-.]`: with the u flag the `-` has to be escaped.)
+				if (inClass && source[i + 1] === "-" && source[i + 2] !== "]") {
+					out += "\\-";
+					i++;
+				}
+			} else if (inClass && next === "W") {
+				return undefined;
+			} else {
+				// (With the u flag only signs of the syntax may be escaped: `\"` is refused.)
+				out += /[0-9A-Za-z^$\\.*+?()[\]{}|/]/.test(next) || (inClass && next === "-") ? c + next : next;
+			}
+		} else if (inClass) {
+			if (c === "]") inClass = false;
+			out += c;
+		} else if (c === "[") {
+			inClass = true;
+			out += c;
+		} else if (c === "{") {
+			const count = /^\{\d+(?:,\d*)?\}/.exec(source.slice(i))?.[0];
+			out += count ?? "\\{";
+			if (count) i += count.length - 1;
+		} else {
+			out += c === "}" || c === "]" ? `\\${c}` : c;
+		}
+	}
+	return words ? out : undefined;
+}
+
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
 interface LineTest {
 	test: (line: string) => boolean;
+	/** The test of a line with characters outside ASCII, where it differs (`unicodeWords`); compiled at its first use. */
+	unicodeTest?: () => (line: string) => boolean;
 	work: RegexWork;
 	slow: SlowLine;
 }
@@ -2668,7 +2723,15 @@ function searchLines(
 			// (A long line is decoded whole only when an expression has to see all of it.)
 			const sliceEnd = test !== undefined ? end : end - start > maxKeepBytes ? start + maxKeepBytes : end;
 			const text = String(buffer.toString("utf8", start, sliceEnd));
-			const verdict = test === undefined ? "match" : lineVerdict(text, test.test, test.work);
+			let verdict: "match" | "none" | "slow" = "match";
+			if (test !== undefined) {
+				// (Fewer characters than bytes: some are outside ASCII. The bound holds for `unicodeTest` from the counts only.)
+				const run =
+					test.unicodeTest !== undefined && text.length !== end - start && test.work.fitsByCounts(text)
+						? test.unicodeTest()
+						: test.test;
+				verdict = lineVerdict(text, run, test.work);
+			}
 			if (verdict !== "none") {
 				line += countLines(buffer, counted, start);
 				counted = start;
@@ -2785,7 +2848,8 @@ function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
 }
 
 function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: Term[][] | undefined): Matcher {
-	const flags = ignoreCase ? "i" : "";
+	let flags = ignoreCase ? "i" : "";
+	const unicodeSource = unicodeWords(source);
 	// One line at a time, without the m flag: in it `^` and `$` also match after and before a CR (and U+2028, U+2029),
 	// where for ripgrep, as here, only "\n" ends a line. A line's CRLF ending counts as its end too (ripgrep's --crlf):
 	// `bar$` finds "bar\r\n", and `^$` the empty lines of a file with CRLF line endings, not all of them.
@@ -2795,10 +2859,33 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	} catch (error) {
 		throw new Error(`regex parse error: ${error instanceof Error ? error.message : String(error)}`);
 	}
+	const unicodeOne = () => {
+		try {
+			return unicodeSource === undefined ? undefined : new RegExp(unicodeSource, `${flags}u`);
+		} catch {
+			return undefined; // (A form the u flag does not take: ASCII words.)
+		}
+	};
 	const anchored = /[$^]/.test(source);
-	const test = anchored
-		? (line: string) => one.test(line) || (line.endsWith("\r") && one.test(line.slice(0, -1)))
-		: (line: string) => one.test(line);
+	const testOf = (expression: RegExp) =>
+		anchored
+			? (line: string) => expression.test(line) || (line.endsWith("\r") && expression.test(line.slice(0, -1)))
+			: (line: string) => expression.test(line);
+	// An expression with text outside ASCII of its own (`\bмир\b`) is run with words of any script everywhere.
+	const beyondAscii = /[^\x00-\x7f]/.test(source) ? unicodeOne() : undefined;
+	if (beyondAscii) {
+		one = beyondAscii;
+		flags += "u";
+	}
+	const test = testOf(one);
+	let unicode: ((line: string) => boolean) | undefined;
+	const unicodeTest =
+		unicodeSource === undefined || beyondAscii
+			? undefined
+			: () => {
+					unicode ??= testOf(unicodeOne() ?? one);
+					return unicode;
+				};
 	const work = regexWork(source, ignoreCase, parsedAlternatives);
 	// Texts every match contains one of: only the lines that have one are run through the expression.
 	const literals = requiredLiterals(source, ignoreCase, parsedAlternatives);
@@ -2821,7 +2908,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 									? indexOfIgnoringCase(buffer, needles[0]!, from, pivots[0]!)
 									: buffer.indexOf(needles[0]!, from)
 						: firstOfAny(buffer, needles, indexOf, ignoreCase ? pivots : undefined),
-					{ test, work, slow },
+					{ test, unicodeTest, work, slow },
 					filePath,
 					budget,
 					keepChars,
@@ -2835,7 +2922,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	// backtracking expression can make take minutes with no chance to stop it. A match is within one line as before
 	// (ripgrep's rule); only lookbehind and lookahead do not see past a window's first and last lines. A window the
 	// expression could take too long on is halved, down to a line, and a line it could take too long on is passed to `slow`.
-	const all = new RegExp(source, `${flags}gm`);
+	const all = new RegExp(one.source, `${flags}gm`);
 	return {
 		search(buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) {
 			let found = 0;
