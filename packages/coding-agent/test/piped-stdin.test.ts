@@ -52,6 +52,19 @@ describe("readPipedStdin", () => {
 		expect(await reading).toBe("first part\nsecond part");
 	});
 
+	// `pi -p "prompt" <.`: Node's stdin is empty then, Bun's throws as it is first read.
+	it("takes a folder as stdin for empty, and no other failure", async () => {
+		const failing = (code: string) => {
+			const stdin = new PassThrough();
+			stdin.on = () => {
+				throw Object.assign(new Error(code), { code });
+			};
+			return stdin;
+		};
+		expect(await readPipedStdin(failing("EISDIR"), 50)).toBeUndefined();
+		await expect(readPipedStdin(failing("EIO"), 50)).rejects.toThrow("EIO");
+	});
+
 	it("waits for the end of input without a timeout", async () => {
 		const stdin = new PassThrough();
 		const reading = readPipedStdin(stdin);
