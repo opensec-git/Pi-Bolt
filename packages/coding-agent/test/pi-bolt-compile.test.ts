@@ -1,6 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +46,7 @@ import {
 	originalOfCopy,
 	piBoltCompileUsage,
 	resolveCompilePackages,
+	sourceOf,
 } from "../src/pi-bolt-compile.ts";
 
 // (Pi-Bolt applies piBolt.packages to `packages` only in a Pi-Bolt build.)
@@ -86,6 +96,27 @@ describe("an extension compiled in stands in for its installed copy", () => {
 		setCompiledExtensions([extension]);
 		touch(entry, 2_000_000);
 		expect(compiledExtensionFor(entry)).toEqual({ changed: extension });
+	});
+
+	test("one edited while it was compiled is loaded from its files", () => {
+		const entry = join(dir, "word-count.ts");
+		writeFileSync(entry, "export default () => {};\n");
+		touch(entry, 1_000_000);
+		const file = realpathSync(entry);
+		const plugin = { name: "word-count", origin: "global", stageDir: "global", entry } as Parameters<
+			typeof sourceOf
+		>[0];
+		const { ctimeMs } = statSync(file);
+		const compiledAt = (copiedAt: number): CompiledExtension => ({
+			...sourceOf(plugin, [], new Map(), [file], copiedAt),
+			factory,
+		});
+		const before = compiledAt(ctimeMs + 1);
+		setCompiledExtensions([before]);
+		expect(compiledExtensionFor(file)).toEqual({ factory, extension: before });
+		const during = compiledAt(ctimeMs);
+		setCompiledExtensions([during]);
+		expect(compiledExtensionFor(file)).toEqual({ changed: during });
 	});
 
 	test("a folder extension changes with any of its own files, and not with its node_modules", () => {

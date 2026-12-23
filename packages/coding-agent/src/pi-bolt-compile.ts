@@ -526,13 +526,15 @@ function runtimeBun(path: string): string {
 
 /**
  * How each extension is fingerprinted (core/extensions/compiled.ts), from where the generator found it. `kinds`: each
- * package's kind by its folder.
+ * package's kind by its folder. `copiedAt`: when the generator began to copy the files. One changed since (its ctime: a
+ * package's files keep the times of their archive) may not be as it was copied, so the extension counts as changed.
  */
-function sourceOf(
+export function sourceOf(
 	plugin: ManifestPlan["plugins"][number],
 	roots: ManifestPlan["roots"],
 	kinds: ReadonlyMap<string, CompilePackage["kind"]>,
 	files: string[] | undefined,
+	copiedAt: number,
 ): CompiledExtensionSource {
 	const root = roots.find((r) => r.stageDir === plugin.stageDir)?.root ?? dirname(plugin.entry);
 	const entry = realpathSync(plugin.entry);
@@ -557,7 +559,8 @@ function sourceOf(
 	if (files) source = { ...source, files: files.includes(entry) ? files : [entry, ...files] };
 	const fingerprint = extensionFingerprint(source);
 	if (!fingerprint) throw new CompileError(`${plugin.entry}: could not read it`);
-	return { ...source, fingerprint };
+	const changed = (source.files ?? [entry]).some((file) => statSync(file).ctimeMs >= copiedAt);
+	return { ...source, fingerprint: changed ? `changed:${fingerprint}` : fingerprint };
 }
 
 /**
@@ -1632,13 +1635,17 @@ async function buildExecutable(
 	log: string,
 	kinds: ReadonlyMap<string, CompilePackage["kind"]>,
 	chosen: { only?: string[]; exclude?: string[] },
+	copiedAt: number,
 ): Promise<void> {
 	const build = PIBOLT!;
 	const agent = join(kitDir, kit.agent);
 	const staging = join(agent, ".pibolt-plugins");
 	const files = extensionFiles(bun, plan, agent, dirname(stage));
 	const sources = Object.fromEntries(
-		plan.plugins.map((plugin) => [plugin.name, sourceOf(plugin, plan.roots, kinds, files.get(plugin.name))]),
+		plan.plugins.map((plugin) => [
+			plugin.name,
+			sourceOf(plugin, plan.roots, kinds, files.get(plugin.name), copiedAt),
+		]),
 	);
 	writeFileSync(join(staging, "sources.json"), `${JSON.stringify(sources, null, "\t")}\n`);
 	writeFileSync(join(staging, "entry.ts"), ENTRY);
@@ -2138,6 +2145,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		const kinds = new Map(packages.packages.map((pkg) => [resolve(pkg.root), pkg.kind]));
 		const generatorEnv = { ...process.env };
 		delete generatorEnv.BUN_BE_BUN;
+		const copiedAt = Date.now();
 		const generated = run(bun, generatorArgs, { env: generatorEnv });
 		if (generated.status !== 0) throw new CompileError(generated.stderr.trim().replace(/^error: /, ""));
 		let plan = JSON.parse(generated.stdout) as ManifestPlan;
@@ -2177,7 +2185,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		// (Built again without the extensions whose module throws in the build, until none does: once, as a rule.)
 		for (let attempt = 0; ; attempt++) {
 			try {
-				await buildExecutable(kit, kitDir, bun, plan, stage, buildDir, log, kinds, selection);
+				await buildExecutable(kit, kitDir, bun, plan, stage, buildDir, log, kinds, selection, copiedAt);
 			} catch (error) {
 				if (!(error instanceof TooBigToCompile) || attempt >= 4) throw error;
 				leave(
