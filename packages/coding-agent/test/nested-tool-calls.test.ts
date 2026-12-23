@@ -97,6 +97,43 @@ describe("NestedToolCallRunner", () => {
 		expect(runner.takeRecord("other")).toBeUndefined();
 	});
 
+	it.each(["sequential", "parallel"] as const)(
+		"runs the sequential calls of a %s nested call one at a time",
+		async (executionMode) => {
+			const running = { now: 0, most: 0 };
+			const tool = (name: string, mode: AgentTool["executionMode"], execute: AgentTool["execute"]): AgentTool => ({
+				name,
+				label: name,
+				description: name,
+				parameters: Type.Object({}),
+				executionMode: mode,
+				execute,
+			});
+			const tools: AgentTool[] = [
+				tool("leaf", "sequential", async () => {
+					running.most = Math.max(running.most, ++running.now);
+					await new Promise((resolve) => setImmediate(resolve));
+					running.now--;
+					return { content: [], details: {} };
+				}),
+			];
+			const { runner } = createRunner(tools);
+			// (One of its calls makes another call, which takes its turn too.)
+			tools.push(
+				tool("between", "parallel", async (id) => {
+					await runner.execute(id, "leaf", {});
+					return { content: [], details: {} };
+				}),
+				tool("parent", executionMode, async (id) => {
+					await Promise.all(["leaf", "between", "leaf"].map((name) => runner.execute(id, name, {})));
+					return { content: [], details: {} };
+				}),
+			);
+			expect((await runner.execute("call", "parent", {})).isError).toBe(false);
+			expect(running.most).toBe(1);
+		},
+	);
+
 	it("goes on when a progress listener fails, now or later", async () => {
 		const steps: AgentTool = {
 			name: "steps",

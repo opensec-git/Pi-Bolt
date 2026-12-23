@@ -147,8 +147,11 @@ export interface NestedToolCallHost {
 interface CallScope {
 	recorder: NestedCallRecorder;
 	nextId: number;
-	/** Set inside a call that holds the exclusive queue, so its own nested calls do not wait on it. */
-	holdsQueue: boolean;
+	/**
+	 * Serializes the nested calls below this one that must not run concurrently. One of those has a queue of its own for the
+	 * calls it makes, which would otherwise wait for the call they are part of.
+	 */
+	queue: { tail: Promise<void> };
 }
 
 function textOf(result: AgentToolResult<unknown>): string {
@@ -162,8 +165,8 @@ export class NestedToolCallRunner {
 	private readonly host: NestedToolCallHost;
 	/** Scopes by the id of the calling tool call. */
 	private readonly scopes = new Map<string, CallScope>();
-	/** Serializes nested calls that must not run concurrently. */
-	private queueTail: Promise<void> = Promise.resolve();
+	/** The queue of the calls that model-issued calls make. */
+	private readonly queue: CallScope["queue"] = { tail: Promise.resolve() };
 
 	constructor(host: NestedToolCallHost) {
 		this.host = host;
@@ -181,7 +184,7 @@ export class NestedToolCallRunner {
 	): Promise<AgentToolCallOutcome> {
 		let scope = this.scopes.get(callerId);
 		if (!scope) {
-			scope = { recorder: new NestedCallRecorder(), nextId: 1, holdsQueue: false };
+			scope = { recorder: new NestedCallRecorder(), nextId: 1, queue: this.queue };
 			this.scopes.set(callerId, scope);
 		}
 		const toolCall: AgentToolCall = {
@@ -199,11 +202,11 @@ export class NestedToolCallRunner {
 			parentToolCallId: callerId,
 		});
 
-		const exclusive = !scope.holdsQueue && this.host.isExclusive(name);
+		const exclusive = this.host.isExclusive(name);
 		let release: (() => void) | undefined;
 		if (exclusive) {
-			const previous = this.queueTail;
-			this.queueTail = new Promise((resolve) => {
+			const previous = scope.queue.tail;
+			scope.queue.tail = new Promise((resolve) => {
 				release = resolve;
 			});
 			await previous;
@@ -211,7 +214,7 @@ export class NestedToolCallRunner {
 		this.scopes.set(toolCall.id, {
 			recorder: scope.recorder,
 			nextId: 1,
-			holdsQueue: scope.holdsQueue || exclusive,
+			queue: exclusive ? { tail: Promise.resolve() } : scope.queue,
 		});
 		let outcome: AgentToolCallOutcome;
 		try {
