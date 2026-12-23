@@ -643,6 +643,8 @@ type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
 export interface ResponsesStreamProcessor {
 	processEvent: (event: ResponseStreamEvent) => void | Promise<void>;
+	/** Whether the terminal event has arrived: the reply is complete, whatever becomes of the connection. */
+	ended: () => boolean;
 	finish: () => void;
 }
 
@@ -1012,7 +1014,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		}
 	};
 
-	return { processEvent, finish };
+	return { processEvent, ended: () => sawTerminalResponseEvent, finish };
 }
 
 export async function processResponsesStream<TApi extends Api>(

@@ -790,6 +790,28 @@ describe("Anthropic raw SSE parsing", () => {
 		}
 	});
 
+	it("keeps a complete reply whose connection breaks off after message_stop", async () => {
+		const text = `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+		let reads = 0;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					if (reads++ === 0) controller.enqueue(new TextEncoder().encode(text));
+					else controller.error(new Error("connection reset"));
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const response = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+		const message = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "Say hello.", timestamp: 0 }] }),
+			{ client: createFakeAnthropicClient(response) },
+		).result();
+		expect(message.stopReason, message.errorMessage).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
+	});
+
 	it("ignores unknown SSE events after message_stop", async () => {
 		const model = getModel("anthropic", "claude-haiku-4-5");
 		const context = normalizeContext({

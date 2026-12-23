@@ -40,7 +40,8 @@ function parseEventData(data: string, client: Pick<OpenAI, "logger" | "logLevel"
  * Callback-driven consumer of a streamed OpenAI SDK response (`create(...).withResponse()` with `stream: true`).
  * Processes all SSE events in each chunk synchronously without async-generator yield or per-event Promise allocations;
  * only suspends if `onChunk` returns a Promise. `rawData` is the JSON text of the chunk, for events without a name: only those
- * are offered to `tryFastRawData`.
+ * are offered to `tryFastRawData`. `replyEnded`: whether the events so far hold the whole reply; a connection that breaks off
+ * after that is no error.
  */
 export async function consumeOpenAIStream<T>(
 	stream: AsyncIterable<T>,
@@ -48,6 +49,7 @@ export async function consumeOpenAIStream<T>(
 	onChunk: (chunk: T, rawData?: string) => void | Promise<void>,
 	client?: Pick<OpenAI, "logger" | "logLevel">,
 	tryFastRawData?: (rawData: string) => boolean,
+	replyEnded?: () => boolean,
 ): Promise<void> {
 	if (!(stream instanceof Stream) || !response.body) {
 		for await (const item of stream) {
@@ -154,7 +156,10 @@ export async function consumeOpenAIStream<T>(
 				result = await reader.read();
 			} catch (error) {
 				if (signal.aborted && (isAbortError(error) || error === signal.reason)) break;
-				throw error;
+				if (!replyEnded?.()) throw error;
+				// The connection broke off after the reply: there is nothing left to read.
+				receivedCompletionSentinel = true;
+				break;
 			}
 			if (signal.aborted) break;
 			if (result.done) {
@@ -201,6 +206,7 @@ export async function* iterateOpenAIStream<T>(
 	stream: AsyncIterable<T>,
 	response: Response,
 	client?: Pick<OpenAI, "logger" | "logLevel">,
+	replyEnded?: () => boolean,
 ): AsyncGenerator<T> {
 	if (!(stream instanceof Stream) || !response.body) {
 		yield* stream;
@@ -242,7 +248,10 @@ export async function* iterateOpenAIStream<T>(
 				result = await reader.read();
 			} catch (error) {
 				if (signal.aborted && (isAbortError(error) || error === signal.reason)) break;
-				throw error;
+				if (!replyEnded?.()) throw error;
+				// The connection broke off after the reply: there is nothing left to read.
+				receivedCompletionSentinel = true;
+				break;
 			}
 			if (signal.aborted) break;
 			if (result.done) {

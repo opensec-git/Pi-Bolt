@@ -259,9 +259,16 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
 			});
 			if (stream.hasDirectConsumer()) {
-				await consumeOpenAIStream(openaiStream, response, processor.processEvent, client);
+				await consumeOpenAIStream(
+					openaiStream,
+					response,
+					processor.processEvent,
+					client,
+					undefined,
+					processor.ended,
+				);
 			} else {
-				for await (const event of iterateOpenAIStream(openaiStream, response, client)) {
+				for await (const event of iterateOpenAIStream(openaiStream, response, client, processor.ended)) {
 					const pending = processor.processEvent(event);
 					if (pending !== undefined) await pending;
 				}

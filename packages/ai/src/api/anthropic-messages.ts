@@ -989,7 +989,16 @@ async function consumeAnthropicEvents(
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
-			const { done, value } = await reader.read();
+			let result: Awaited<ReturnType<typeof reader.read>>;
+			try {
+				result = await reader.read();
+			} catch (error) {
+				// A connection that breaks off after the reply is no error: there is nothing left to read.
+				if (!sawMessageEnd || signal?.aborted) throw error;
+				finished = true;
+				return;
+			}
+			const { done, value } = result;
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
