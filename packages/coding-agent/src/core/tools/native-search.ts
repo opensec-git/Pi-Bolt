@@ -393,12 +393,23 @@ export function globMatch(pattern: string, text: string): boolean {
 
 const GLOB_META = /[*?[\\]/;
 
+/** `glob` with each `**` that is not a whole name of its path (`src/**.ts`) as the `*` that it is in ripgrep and fd. */
+function starsWithinNames(glob: string): string {
+	return glob
+		.split("/")
+		.map((name) =>
+			name === "**" ? name : name.replace(/(\\.)|\*{2,}/g, (_stars, escaped?: string) => escaped ?? "*"),
+		)
+		.join("/");
+}
+
 /**
  * `globMatch` for one pattern, as a function: the common shapes (a name, `*.ext`, `prefix*`, `**` then a name) without the general
  * matcher. Every entry of a walk is checked against every ignore rule, and on a build without the JIT this is most of its time.
  */
-export function compileGlob(pattern: string): (text: string) => boolean {
-	if (!GLOB_META.test(pattern)) return (text) => text === pattern;
+export function compileGlob(glob: string): (text: string) => boolean {
+	if (!GLOB_META.test(glob)) return (text) => text === glob;
+	const pattern = glob.includes("**") ? starsWithinNames(glob) : glob;
 	if (pattern.startsWith("*") && !GLOB_META.test(pattern.slice(1)) && !pattern.includes("/")) {
 		const suffix = pattern.slice(1);
 		return (text) => text.endsWith(suffix) && text.indexOf("/") === -1;

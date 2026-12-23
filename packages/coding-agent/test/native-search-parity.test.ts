@@ -336,6 +336,14 @@ describe("globs", () => {
 		expect(await find("[{]q[}].md")).toEqual(["{q}.md"]);
 	});
 
+	test("** within a name does not cross folders", async () => {
+		write("ws/src/a.ts");
+		write("ws/src/sub/b.ts");
+		expect(await find("src/**.ts")).toEqual(["src/a.ts"]);
+		expect(await grep("needle", { glob: "src/**.ts" })).toEqual(["src/a.ts:1:needle"]);
+		expect(await find("**.ts")).toEqual(["src/a.ts", "src/sub/b.ts"]);
+	});
+
 	test("one that does not parse is an error, not a search without results", async () => {
 		write("ws/a.ts");
 		for (const [glob, error] of [
