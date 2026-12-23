@@ -58,6 +58,31 @@ function classEnd(p: string, start: number): number {
 	return -1;
 }
 
+/** Why ripgrep and fd refuse `glob`, in their words; undefined for one they take. */
+function globError(glob: string): string | undefined {
+	let depth = 0;
+	for (let i = 0; i < glob.length; i++) {
+		const c = glob[i];
+		if (c === "\\") {
+			if (++i === glob.length) return "dangling '\\'";
+		} else if (c === "{") {
+			depth++;
+		} else if (c === "}") {
+			if (--depth < 0) return "unopened alternate group; missing '{' (maybe escape '}' with '[}]'?)";
+		} else if (c === "[") {
+			i = classEnd(glob, i) - 1;
+			if (i < 0) return "unclosed character class; missing ']'";
+		}
+	}
+	return depth > 0 ? "unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)" : undefined;
+}
+
+/** Throws ripgrep's and fd's error for a glob they refuse: with no match for it, the model would take the files as missing. */
+function checkGlob(glob: string): void {
+	const error = globError(glob);
+	if (error) throw new Error(`error parsing glob '${glob}': ${error}`);
+}
+
 /**
  * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too), and `*.{ts}` -> `*.ts`; a pattern without braces as it is. A brace in
  * a class (`[{]`) is a plain character. Throws when that is more than `limit` patterns.
@@ -2115,6 +2140,7 @@ export async function nativeFind(options: NativeFindOptions): Promise<string[]> 
 	const fullPath = pattern.includes("/");
 	const rootPrefix =
 		fullPath && path.isAbsolute(pattern) ? `${options.root.split(path.sep).join("/").replace(/\/+$/, "")}/` : "";
+	checkGlob(pattern);
 	const expanded = expandBraces(pattern);
 	const patterns = expanded.map(compileGlob);
 	// (A pattern without letters is the same in either case: no subject is lowered for it.)
@@ -2902,6 +2928,7 @@ function globFilter(glob: string | undefined): {
 			cacheKey: `g:${glob}`,
 		};
 	}
+	checkGlob(pattern);
 	const expanded = expandBraces(normalized);
 	const patterns = expanded.map(compileGlob);
 	const matches = (rel: string) => {

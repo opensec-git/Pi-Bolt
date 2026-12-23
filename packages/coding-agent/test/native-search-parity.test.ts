@@ -329,4 +329,17 @@ describe("globs", () => {
 		expect(await grep("needle", { glob: "!*.{ts}" })).toEqual(["b.js:1:needle", "{q}.md:1:needle"]);
 		expect(await find("[{]q[}].md")).toEqual(["{q}.md"]);
 	});
+
+	test("one that does not parse is an error, not a search without results", async () => {
+		write("ws/a.ts");
+		for (const [glob, error] of [
+			["*.{ts,js", "unclosed alternate group"],
+			["*.ts}", "unopened alternate group"],
+			["app/[id/*.ts", "unclosed character class"],
+			["a\\", "dangling"],
+		] as const) {
+			await expect(find(glob)).rejects.toThrow(error);
+			await expect(grep("needle", { glob })).rejects.toThrow(error);
+		}
+	});
 });
