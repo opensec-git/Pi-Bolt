@@ -234,6 +234,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				config.credentials = credentials;
 			}
 
+			let credentialClientConfig: { requestHandler: NodeHttpHandler } | undefined;
 			const proxyUrl = resolveHttpProxyUrlForTarget(model.baseUrl, options.env);
 			if (proxyUrl) {
 				// Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
@@ -245,16 +246,22 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				});
 				config.requestHandler = requestHandler;
 				// The default credential chain builds its own SSO and SSO OIDC clients, which do
-				// not inherit the Bedrock client's request handler (#12353). The SDK uses this
-				// chain only when `credentials` is unset, so explicit keys keep their precedence.
-				// Those are static (env keys, skip-auth dummies) and make no requests, so they
-				// need no proxy.
-				config.credentialDefaultProvider = (init: DefaultProviderInit) =>
-					defaultProvider({ ...init, clientConfig: { ...init.clientConfig, requestHandler } });
+				// not inherit the Bedrock client's request handler (#12353).
+				credentialClientConfig = { requestHandler };
 			} else if (getProviderEnvValue("AWS_BEDROCK_FORCE_HTTP1", options.env) === "1") {
 				// Some custom endpoints require HTTP/1.1 instead of HTTP/2
 				config.requestHandler = new NodeHttpHandler();
 			}
+			// The SDK keeps the shared config and credentials files it read first for the life of the process;
+			// `ignoreCache` reads them again, so that keys renewed during a long session are used (#11221). The SDK
+			// uses this chain only when `credentials` is unset, so explicit keys keep their precedence. Those are
+			// static (env keys, skip-auth dummies) and make no requests, so they need no proxy.
+			config.credentialDefaultProvider = (init: DefaultProviderInit) =>
+				defaultProvider({
+					...init,
+					ignoreCache: true,
+					...(credentialClientConfig && { clientConfig: { ...init.clientConfig, ...credentialClientConfig } }),
+				});
 		} else {
 			// Non-Node environment (browser): fall back to us-east-1 since
 			// there's no config file resolution available.
