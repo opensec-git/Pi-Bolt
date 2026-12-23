@@ -479,7 +479,8 @@ interface IgnoreRule {
 export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 	const rules: IgnoreRule[] = [];
 	const baseSlash = base === "" ? "" : `${base}/`;
-	for (const raw of text.split(/\r?\n/)) {
+	// (A byte order mark, which Windows editors write, is not part of the first pattern.)
+	for (const raw of (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).split(/\r?\n/)) {
 		let line = raw.replace(/(?<!\\) +$/, "");
 		if (!line || line.startsWith("#")) continue;
 		let negate = false;

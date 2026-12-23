@@ -296,3 +296,16 @@ describe("grep", () => {
 		}
 	});
 });
+
+// Compared with ripgrep 15.2.0 and fd 10.5.0, as Pi runs them.
+describe("ignore files", () => {
+	test("a byte order mark is not part of the first pattern", async () => {
+		mkdirSync(join(root, "ws", ".git"), { recursive: true });
+		write("ws/.gitignore", "\ufeffnode_modules\ndist\n");
+		write("ws/node_modules/a.js");
+		write("ws/dist/b.js");
+		write("ws/c.js");
+		expect(await grep("needle")).toEqual(["c.js:1:needle"]);
+		expect(await find("*.js")).toEqual(["c.js"]);
+	});
+});
