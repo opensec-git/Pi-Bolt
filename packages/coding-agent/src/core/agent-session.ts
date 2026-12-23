@@ -2646,7 +2646,8 @@ export class AgentSession {
 		}
 
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions());
+		const baseBefore = this._currentBaseSystemPromptOptions();
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, baseBefore);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -2654,6 +2655,17 @@ export class AgentSession {
 			result.systemPromptOptions.selectedTools.length !== selectedToolsBefore.length ||
 			result.systemPromptOptions.selectedTools.some((name, index) => name !== selectedToolsBefore[index]);
 		if (!handlerEditedTools) result.systemPromptOptions.selectedTools = this.getActiveToolNames();
+		// Tools registered by the handlers are not in the options the handlers were given.
+		const base = this._baseSystemPromptOptions;
+		if (base !== baseBefore) {
+			const { toolSnippets, toolGuidelines } = result.systemPromptOptions;
+			for (const [name, snippet] of Object.entries(base.toolSnippets)) {
+				if (!(name in baseBefore.toolSnippets)) toolSnippets[name] ??= snippet;
+			}
+			for (const [name, guidelines] of Object.entries(base.toolGuidelines)) {
+				if (!(name in baseBefore.toolGuidelines)) toolGuidelines[name] ??= [...guidelines];
+			}
+		}
 
 		const messages: AgentMessage[] = [];
 		if (trigger.messageType === "custom") {

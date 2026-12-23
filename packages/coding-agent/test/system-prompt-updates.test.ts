@@ -539,4 +539,45 @@ describe("system prompt updates", () => {
 			harness.cleanup();
 		}
 	});
+
+	// Upstream #11529: the first request lacked the tool's line and rules, and adding them to the second missed the cache.
+	test("describes a tool registered in before_agent_start in the first request already", async () => {
+		const prompts: string[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					let registered = false;
+					pi.on("before_agent_start", () => {
+						if (registered) return;
+						registered = true;
+						pi.registerTool({
+							name: "late",
+							label: "Late",
+							description: "Registered with the first prompt",
+							promptSnippet: "Late snippet",
+							promptGuidelines: ["Late rule."],
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [{ type: "text", text: "late" }], details: {} }),
+						});
+					});
+				},
+			],
+		});
+		try {
+			const reply = (context: TranscriptContext) => {
+				prompts.push(getCurrentSystemPrompt(context.messages));
+				return fauxAssistantMessage("ok");
+			};
+			harness.setResponses([reply, reply]);
+			await harness.session.prompt("one");
+			await harness.session.prompt("two");
+
+			expect(harness.session.getActiveToolNames()).toContain("late");
+			expect(prompts[0]).toContain("- late: Late snippet");
+			expect(prompts[0]).toContain("Late rule.");
+			expect(prompts[1]).toBe(prompts[0]);
+		} finally {
+			harness.cleanup();
+		}
+	});
 });
