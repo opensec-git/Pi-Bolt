@@ -259,7 +259,8 @@ Apple silicon, Linux x86-64 and Linux ARM64 (the `.tar.gz` archives), unpacked i
 `publish`'s last job, `homebrew`, points the formula at the release once the release and npm are done (not for a
 pre-release): it checks the release's `SHA256SUMS` against `keys/release.pub`, rewrites the formula's version, URLs and
 checksums with `scripts/update-homebrew-formula.mjs`, and pushes the commit `pi-bolt X.Y.Z` to the tap as OpenSec. It needs the
-repository secret `HOMEBREW_TAP_TOKEN`; without it the job prints a notice and does nothing, and the release is not affected.
+repository secret `HOMEBREW_TAP_TOKEN`; without it the job fails and the formula stays at the version before. Nothing depends on
+the job, so the rest of the release is published: add the secret and run the failed job again, or update the tap by hand (below).
 To create the token:
 
 1. GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
