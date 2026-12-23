@@ -3,7 +3,6 @@ import { spawn } from "child_process";
 import path from "path";
 import type { Static } from "typebox";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { createInterface } from "../../utils/readline.ts";
 import { detachString } from "../../utils/text.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -646,10 +645,8 @@ export function createGrepToolDefinition(
 							stdio: ["ignore", "pipe", "pipe"],
 							windowsHide: true,
 						});
-						const rl = createInterface({ input: child.stdout });
 						// A child that did not start can also fail its pipes (on Windows, with ENOTCONN). Without a listener
 						// that ends Pi; the child's own events say what went wrong.
-						rl.on("error", () => {});
 						child.stdout.on("error", () => {});
 						child.stderr.on("error", () => {});
 						let stderr = "";
@@ -661,7 +658,6 @@ export function createGrepToolDefinition(
 						const outputLines: string[] = [];
 
 						const cleanup = () => {
-							rl.close();
 							signal?.removeEventListener("abort", onAbort);
 						};
 						const stopChild = (dueToLimit = false) => {
@@ -710,7 +706,20 @@ export function createGrepToolDefinition(
 							outputLineCount++;
 						};
 
-						rl.on("line", (line) => {
+						// (Not node:readline, which also ends a line at U+2028 and U+2029: rg writes them as they are in an event.)
+						let openLine: string[] = [];
+						child.stdout.setEncoding("utf8");
+						child.stdout.on("data", (chunk: string) => {
+							let start = 0;
+							for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+								openLine.push(chunk.slice(start, end));
+								readEvent(openLine.length === 1 ? openLine[0] : openLine.join(""));
+								openLine = [];
+								start = end + 1;
+							}
+							if (start < chunk.length) openLine.push(chunk.slice(start));
+						});
+						const readEvent = (line: string) => {
 							if (done || line.length === 0) return;
 							// Skip JSON.parse for non-match/context ripgrep events (begin, end, summary).
 							if (!line.includes('"type":"match"') && !line.includes('"type":"context"')) return;
@@ -742,7 +751,7 @@ export function createGrepToolDefinition(
 							// Only another match proves that the limit cut results off.
 							if (isMatch) matchLimitReached = true;
 							if (matchLimitReached && !(inWindow && lineNumber < trailingContextEnd)) finish();
-						});
+						};
 
 						child.on("error", (error) => {
 							cleanup();

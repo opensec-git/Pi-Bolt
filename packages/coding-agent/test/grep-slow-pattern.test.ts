@@ -125,6 +125,20 @@ describe("grep with a pattern in ripgrep's own syntax", () => {
 		}
 	});
 
+	test.skipIf(!rgPath)("finds a line with U+2028 or U+2029 in it", async () => {
+		mocks.ensureTool.mockResolvedValue(rgPath);
+		const separators = join(dir, "separators.txt");
+		const long = "z".repeat(200_000);
+		writeFileSync(separators, `one Key\u2028a\ntwo Key\u2029b\n${long}Key\u2028\nfour Key`);
+		for (const pattern of ["\\p{Lu}ey", "[A-Z]ey"]) {
+			const result = await createGrepTool(dir, { native: true }).execute("t", { pattern, path: separators });
+			const lines = text(result).split("\n");
+			expect(lines.slice(0, 2)).toEqual(["separators.txt:1: one Key\u2028a", "separators.txt:2: two Key\u2029b"]);
+			expect(lines[2]).toMatch(/^separators\.txt:3: z+/);
+			expect(lines[3]).toBe("separators.txt:4: four Key");
+		}
+	});
+
 	test("without ripgrep, says what it lacks instead of searching for another text", async () => {
 		mocks.ensureTool.mockResolvedValue(undefined);
 		await expect(createGrepTool(dir, { native: true }).execute("t", { pattern: "\\p{Lu}nly" })).rejects.toThrow(
