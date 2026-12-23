@@ -800,6 +800,8 @@ export class InteractiveMode {
 
 	// Track current bash execution component
 	private bashComponent: BashExecutionComponent | undefined = undefined;
+	/** A notice was switched on or off while a reply, tool or ! command ran (refreshNotices()). */
+	private noticeRebuildPending = false;
 
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
@@ -4653,6 +4655,7 @@ export class InteractiveMode {
 			case "agent_settled":
 				// The session records deferred user bash results when the run settles; show them there too.
 				this.flushPendingBashComponents();
+				if (this.noticeRebuildPending) this.refreshNotices();
 				this.ui.requestRender();
 				return this.checkShutdownRequested();
 
@@ -5387,6 +5390,15 @@ export class InteractiveMode {
 				resolve(text);
 			};
 		});
+	}
+
+	/**
+	 * Cache miss, cache warming and compaction notices are derived when the transcript is rendered from the session, which
+	 * does not have the reply, the tool rows and the ! command that still run: a rebuild waits for them.
+	 */
+	private refreshNotices(): void {
+		this.noticeRebuildPending = this.session.isStreaming || this.bashComponent !== undefined;
+		if (!this.noticeRebuildPending) this.rebuildChatFromMessages();
 	}
 
 	private rebuildChatFromMessages(): void {
@@ -6380,8 +6392,7 @@ export class InteractiveMode {
 					},
 					onNoticeChange: (key, shown) => {
 						this.settingsManager.setNotice(key, shown);
-						// Cache miss, cache warming and compaction notices are derived when the transcript renders.
-						this.rebuildChatFromMessages();
+						this.refreshNotices();
 					},
 					onCancel: () => {
 						done();
@@ -8483,9 +8494,14 @@ export class InteractiveMode {
 				this.bashComponent.setComplete(undefined, false);
 			}
 			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
+			// (The session has nothing of a command that failed to run: the next run's end rebuilds.)
+			this.bashComponent = undefined;
+			this.ui.requestRender();
+			return;
 		}
 
 		this.bashComponent = undefined;
+		if (this.noticeRebuildPending) this.refreshNotices();
 		this.ui.requestRender();
 	}
 
