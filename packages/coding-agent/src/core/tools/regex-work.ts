@@ -602,9 +602,9 @@ const escapeChar = (char: string) => (/[\\^$.*+?()[\]{}|/-]/.test(char) ? `\\${c
 // --- the expression -----------------------------------------------------------------------------------------------------
 
 /**
- * The parts of `source`, an expression `new RegExp` already took (JavaScript without the u flag, with the web's extensions:
- * a `{` that is not a count is a character). Undefined for what the bound does not follow (an inline flag group): the
- * expression is then never within the budget.
+ * The parts of `source` (JavaScript without the u flag, with the web's extensions: a `{` that is not a count is a character).
+ * Undefined for an expression that `new RegExp` refuses (`*.ts`), and for what the bound does not follow (an inline flag
+ * group): the expression is then never within the budget.
  */
 export function parse(source: string): Term[][] | undefined {
 	const parser = { source, at: 0, namedGroups: /\(\?<[^=!]/.test(source) };
@@ -682,6 +682,7 @@ function parseAtom(parser: Parser): Term {
 	}
 	if (c === "(") return parseGroup(parser);
 	if (c === "\\") return parseEscape(parser);
+	if (c === "*" || c === "+" || c === "?") throw new Error("nothing to repeat");
 	parser.at++;
 	return { kind: "char", char: c };
 }

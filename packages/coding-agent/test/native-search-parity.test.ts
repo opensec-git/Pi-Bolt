@@ -376,3 +376,17 @@ describe("globs", () => {
 		expect(await find("./")).toEqual(["src/", "src/a.ts"]);
 	});
 });
+
+describe("expressions", () => {
+	test("one that ripgrep refuses is an error, not a search for another text", async () => {
+		write("ws/a.ts", "*.ts Z h x{,3}\n");
+		await expect(grep("*.ts")).rejects.toThrow("Nothing to repeat");
+		await expect(grep("foo|*.ts")).rejects.toThrow("Nothing to repeat");
+		await expect(grep("needle\\Z")).rejects.toThrow("unrecognized escape sequence \\Z");
+		await expect(grep("\\h")).rejects.toThrow("unrecognized escape sequence \\h");
+		await expect(grep("x{,3}")).rejects.toThrow("lower bound");
+		// (A brace that starts no repetition is taken as text.)
+		write("ws/b.ts", "import { a }\n");
+		expect(await grep("import {")).toEqual(["b.ts:1:import { a }"]);
+	});
+});

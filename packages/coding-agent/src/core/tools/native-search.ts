@@ -2329,7 +2329,7 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 			.join("");
 		return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
 	});
-	if (!/[[\\(]/.test(source)) return { source, ignoreCase };
+	if (!/[[\\({]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
 
@@ -2354,6 +2354,9 @@ const POSIX_CLASSES: Record<string, string> = {
 /** A character that `\b` next to it makes `\<` or `\>`: a plain word character, not made optional. */
 const isWordChar = (c: string | undefined) => c !== undefined && /^[0-9A-Za-z_]$/.test(c);
 
+/** Letters that after a backslash mean nothing to ripgrep, which refuses them. (`\c` and `\k` have a meaning in JavaScript.) */
+const NO_ESCAPE = /[CEFGHIJKLMNOQRTVXYZeghijlmoqy]/;
+
 /** `translatePattern`'s pass over classes, escapes and groups. */
 function translateForms(source: string): { source: string; ripgrepOnly?: string } {
 	let out = "";
@@ -2374,6 +2377,9 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			} else if (classFrom === -1 && next === ">") {
 				const plain = isWordChar(out[out.length - 1]) && out[out.length - 2] !== "\\";
 				out += plain ? "\\b" : "\\b(?<=\\w)";
+			} else if (next !== undefined && NO_ESCAPE.test(next)) {
+				// (`\Z`, `\h`: in JavaScript the letter itself, a search for another text.)
+				throw new Error(`regex parse error: unrecognized escape sequence \\${next}`);
 			} else {
 				out += c + (next ?? "");
 			}
@@ -2407,6 +2413,10 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			out += next === "^" ? "[^" : "[";
 			if (next === "^") i++;
 			continue;
+		}
+		if (c === "{" && /^\{,\d+\}/.test(source.slice(i, i + 12))) {
+			// (`x{,3}`: in JavaScript the text "x{,3}".)
+			throw new Error("regex parse error: a repetition needs its lower bound: {0,n}");
 		}
 		if (c === "(" && next === "?" && !/^\(\?(?:[:=!]|<[=!]|<[A-Za-z_])/.test(source.slice(i))) {
 			ripgrepOnly ??= "an inline flag group";
