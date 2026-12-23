@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -4324,6 +4325,21 @@ export class AgentSession {
 		}
 
 		this.agent.state.model = refreshedModel;
+	}
+
+	/**
+	 * To be called before the model catalogs are refreshed, and what it returns afterwards: the selected model then has
+	 * the limits and prices the refresh found, such as the context size a llama.cpp server runs with (#10082). A model
+	 * that differs from the catalog's to begin with, such as an embedder's own, stays as it is.
+	 */
+	followModelRefresh(): () => void {
+		const selected = this.model;
+		if (!selected) return () => {};
+		const listed = this._modelRuntime.getModel(selected.provider, selected.id);
+		if (!isDeepStrictEqual(listed, selected)) return () => {};
+		return () => {
+			if (this.model === selected) this._refreshCurrentModelFromRegistry();
+		};
 	}
 
 	/** Report a failed `pi.sendMessage()` or `pi.sendUserMessage()`, which return before the message is handled. */

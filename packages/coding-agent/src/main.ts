@@ -1096,8 +1096,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	if (!offlineMode && appMode === "rpc") {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 15_000);
+		const refreshed = session.followModelRefresh();
 		void modelRuntime
 			.refresh({ signal: controller.signal })
+			.then(refreshed)
 			.catch(() => {})
 			.finally(() => clearTimeout(timeout));
 	}

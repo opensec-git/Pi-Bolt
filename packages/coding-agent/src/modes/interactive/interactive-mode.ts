@@ -1617,8 +1617,12 @@ export class InteractiveMode {
 		if (!process.env.PI_OFFLINE) {
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 15_000);
+			const refreshed = this.session.followModelRefresh();
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then(() => this.updateAvailableProviderCount())
+				.then(() => {
+					refreshed();
+					this.updateAvailableProviderCount();
+				})
 				.catch(() => {})
 				.finally(() => clearTimeout(timeout));
 		}
