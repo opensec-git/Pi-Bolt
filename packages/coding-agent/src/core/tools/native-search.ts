@@ -2508,7 +2508,7 @@ function nonLetterPivot(needle: Buffer): number {
 /** Where `needle` (lower case, ASCII) is in `buffer` from `from` on, letters in either case; -1 if nowhere. */
 function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number, pivotIdx = -2): number {
 	const needleLen = needle.length;
-	if (needleLen === 0) return from <= buffer.length ? from : -1;
+	if (needleLen === 0) return from < buffer.length ? from : -1;
 	if (from + needleLen > buffer.length) return -1;
 	const pIdx = pivotIdx === -2 ? nonLetterPivot(needle) : pivotIdx;
 	if (pIdx >= 0) {

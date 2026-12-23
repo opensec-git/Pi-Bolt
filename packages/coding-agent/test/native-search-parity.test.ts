@@ -389,4 +389,9 @@ describe("expressions", () => {
 		write("ws/b.ts", "import { a }\n");
 		expect(await grep("import {")).toEqual(["b.ts:1:import { a }"]);
 	});
+
+	test("an empty text in either case matches each line once", async () => {
+		write("ws/a.txt", "one\ntwo\n");
+		expect(await grep("", { literal: true, ignoreCase: true })).toEqual(["a.txt:1:one", "a.txt:2:two"]);
+	});
 });
