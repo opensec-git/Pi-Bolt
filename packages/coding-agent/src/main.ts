@@ -941,7 +941,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
-		if (isInitialRuntime) {
+		// Process-wide, so only for the runtime started here: ACP, MCP and the service create one per session, and a session
+		// opened later must not change the connections of those already open.
+		if (usesStartupCheck) {
 			setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 			applyHttpProxySettings(settingsManager.getGlobalHttpProxy());
 			configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());

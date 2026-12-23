@@ -775,6 +775,7 @@ export class InteractiveMode {
 	private hideThinkingBlock = false;
 	private outputPad = 1;
 	private markdownTheme?: MarkdownTheme;
+	private markdownThemeMadeFor: { showLinkUrls: boolean; cwd: string } | undefined;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer = createMermaidMarkdownTransformer({
 		getMode: () => this.settingsManager.getMermaidRenderingMode(),
 		theme,
@@ -1899,14 +1900,29 @@ export class InteractiveMode {
 	private getMarkdownThemeWithSettings(): MarkdownTheme {
 		const indent = this.settingsManager.getCodeBlockIndent();
 		const showLinkUrls = this.settingsManager.getShowLinkUrls();
+		const cwd = this.sessionManager.getCwd();
 		const known = this.markdownTheme;
-		if (known !== undefined && known.codeBlockIndent === indent && known.showLinkUrls === showLinkUrls) return known;
-		// Rows retain their indentation. Color callbacks and the shading getter follow the live theme.
+		const madeFor = this.markdownThemeMadeFor;
+		if (
+			known !== undefined &&
+			known.codeBlockIndent === indent &&
+			madeFor?.showLinkUrls === showLinkUrls &&
+			madeFor.cwd === cwd
+		) {
+			return known;
+		}
+		// Rows retain their indentation and the directory their links are in (rendered blocks are kept by theme object).
+		// Color callbacks, the shading getter and the one for link URLs follow the live theme and settings.
 		const markdownTheme = getMarkdownTheme();
 		markdownTheme.codeBlockIndent = indent;
-		markdownTheme.showLinkUrls = showLinkUrls;
-		markdownTheme.resolveLink = (href) => resolveLinkUrl(href, this.sessionManager.getCwd());
+		Object.defineProperty(markdownTheme, "showLinkUrls", {
+			get: () => this.settingsManager.getShowLinkUrls(),
+			enumerable: true,
+			configurable: true,
+		});
+		markdownTheme.resolveLink = (href) => resolveLinkUrl(href, cwd);
 		this.markdownTheme = markdownTheme;
+		this.markdownThemeMadeFor = { showLinkUrls, cwd };
 		return markdownTheme;
 	}
 
@@ -5235,7 +5251,8 @@ export class InteractiveMode {
 		this.renderSessionEntries(entries);
 		// Kept entries can render nothing (none kept, or only context edits): the summary then
 		// comes right after, and the notice would only repeat it.
-		if (this.chatContainer.children.at(-1) === notice) {
+		// (Not read from `children`, which builds every row a fullscreen transcript holds back.)
+		if (this.chatContainer.childFromEnd(0) === notice) {
 			this.chatContainer.removeChild(spacer);
 			this.chatContainer.removeChild(notice);
 		}
@@ -6254,9 +6271,11 @@ export class InteractiveMode {
 						this.ui.requestRender();
 					},
 					onShowLinkUrlsChange: (show) => {
+						prepareTranscriptReflow(this.renderer);
 						this.settingsManager.setShowLinkUrls(show);
-						// Rendered messages hold the Markdown theme they were created with.
-						this.rebuildChatFromMessages();
+						// (Redrawn, not rebuilt: an answer that is streaming keeps its component.)
+						this.ui.invalidate();
+						this.ui.requestRender();
 					},
 					onCollapseChangelogChange: (collapsed) => {
 						this.settingsManager.setCollapseChangelog(collapsed);

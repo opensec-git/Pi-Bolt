@@ -2,6 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { describe, expect, test, vi } from "vitest";
 import type { SessionEntry } from "../src/core/session-manager.ts";
+import { TranscriptContainer } from "../src/modes/interactive/components/transcript-container.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -219,7 +220,7 @@ describe("InteractiveMode compaction events", () => {
 			tokensBefore: number,
 		) => void;
 		const createFakeThis = () => {
-			const chatContainer = new Container();
+			const chatContainer = new TranscriptContainer();
 			return {
 				chatContainer,
 				outputPad: 1,

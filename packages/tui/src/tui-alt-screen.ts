@@ -663,8 +663,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			(!following || this.selectionAnchor || this.lastClick)
 		) {
 			let added = typeof completed === "number" ? completed : undefined;
-			if (added !== undefined) view.updateLayout(oldHeight + added, view.viewportHeight, () => this.requestRender());
-			else {
+			// A new width moves the rows: the view finds the text at its top again only from lines laid out at the old one.
+			const rewraps = this.previousScreenWidth > 0 && this.previousScreenWidth !== this.terminal.columns;
+			if (added !== undefined && !rewraps) {
+				view.updateLayout(oldHeight + added, view.viewportHeight, () => this.requestRender());
+			} else {
 				// Measure the prefix at the width of the current frame, even if a resize triggered this read.
 				const layout = renderLayoutFrame(
 					this.layoutRoot ?? this.implicitScrollView,
@@ -672,7 +675,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.previousScreenHeight,
 					() => this.requestRender(),
 				);
-				added = (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
+				added ??= (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
 			}
 			this.shiftSelection(view, added);
 			if (!following) view.scrollTo(oldTop + added, { disableFollow: true });

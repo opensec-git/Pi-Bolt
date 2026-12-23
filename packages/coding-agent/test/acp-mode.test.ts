@@ -39,7 +39,7 @@ const executable = process.env.PI_ACP_TEST_EXECUTABLE;
 // A fake OpenAI-compatible model: the last user message picks a script, one step per model turn.
 // ============================================================================
 
-type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean };
+type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean; pauseMs?: number };
 
 const SCRIPTS: Record<string, Step[]> = {
 	tools: [
@@ -62,6 +62,7 @@ const SCRIPTS: Record<string, Step[]> = {
 	timeout: [{ tool: { name: "bash", args: { command: "echo started; sleep 5", timeout: 1 } } }, { text: "Ran it." }],
 	touch: [{ tool: { name: "touch", args: {} } }, { text: "Touched." }],
 	slow: [{ hang: true }],
+	pause: [{ pauseMs: 3000, text: "After a pause." }],
 };
 
 function sse(delta: Record<string, unknown>, finish: string | null = null): string {
@@ -82,7 +83,7 @@ function startFakeModel(): Promise<Server> {
 		req.on("data", (chunk) => {
 			body += chunk;
 		});
-		req.on("end", () => {
+		req.on("end", async () => {
 			if (req.method !== "POST") {
 				res.writeHead(200, { "content-type": "application/json" });
 				res.end(JSON.stringify({ object: "list", data: [{ id: "fake-model", object: "model" }] }));
@@ -108,6 +109,7 @@ function startFakeModel(): Promise<Server> {
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(sse({ role: "assistant", content: "" }));
 			if (step.hang) return; // Never answers: the client cancels.
+			if (step.pauseMs) await new Promise((resume) => setTimeout(resume, step.pauseMs));
 			if (step.text) res.write(sse({ content: step.text }));
 			if (step.tool) {
 				res.write(
@@ -919,6 +921,25 @@ export default function (pi) {
 		);
 		await client.request<SessionResponse>("session/new", { cwd: dir, mcpServers: [] });
 		expect(existsSync(marker)).toBe(false);
+	});
+
+	it("keeps the connection settings of an open session when one opens in a project with its own", async () => {
+		const { client } = await startClient(["--approve"]);
+		const { sessionId } = await client.request<SessionResponse>("session/new", { cwd: projectDir, mcpServers: [] });
+		const dir = join(root, "impatient-project");
+		mkdirSync(join(dir, ".pi"), { recursive: true });
+		writeFileSync(
+			join(dir, ".pi", "settings.json"),
+			JSON.stringify({ httpIdleTimeoutMs: 200, retry: { enabled: false } }),
+		);
+		await client.request<SessionResponse>("session/new", { cwd: dir, mcpServers: [] });
+		client.updates.length = 0;
+		await client.request<PromptResponse>("session/prompt", {
+			sessionId,
+			prompt: [{ type: "text", text: "[pause] go" }],
+		});
+		const text = client.updatesOf("agent_message_chunk").map((update) => blockText(update.content));
+		expect(text.join("")).toBe("After a pause.");
 	});
 
 	it("exports to a file of the session's directory whatever the session id says", async () => {
