@@ -1219,7 +1219,7 @@ export class AgentSession {
 				toolResultEntryIds,
 				outcome: this._lastActivityOutcome,
 			},
-			(entries) => this._buildBoundaryContext(entries, "turn_end"),
+			this._boundaryContextBuilder("turn_end"),
 		);
 		this._commitBoundaryDrafts(boundary.entries);
 		if (boundary.continue && !this._buildBoundaryContext([], "turn_end").canContinue) {
@@ -1405,6 +1405,31 @@ export class AgentSession {
 
 	private _getPendingBoundaryMessages(): AgentMessage[] {
 		return [...this.agent.peekQueuedMessages(), ...this._pendingCustomMessages];
+	}
+
+	/** Builds the boundary contexts of one dispatch. While nothing changed the session or its queues, the last one is given again. */
+	private _boundaryContextBuilder(
+		boundary: "turn_end" | "agent_before_settle",
+	): (drafts: SessionBoundaryDraft[]) => BoundaryContextPreview {
+		let last: BoundaryContextPreview | undefined;
+		let lastRevision = -1;
+		return (drafts) => {
+			if (drafts.length) return this._buildBoundaryContext(drafts, boundary);
+			const revision = this.sessionManager.getProjectionRevision();
+			if (last && revision === lastRevision) {
+				const { pendingMessages } = last;
+				const pending = this._getPendingBoundaryMessages();
+				if (
+					pending.length === pendingMessages.length &&
+					pending.every((message, index) => message === pendingMessages[index])
+				) {
+					return last;
+				}
+			}
+			last = this._buildBoundaryContext(drafts, boundary);
+			lastRevision = revision;
+			return last;
+		};
 	}
 
 	private _buildBoundaryContext(
@@ -2651,7 +2676,7 @@ export class AgentSession {
 		try {
 			const result = await this._extensionRunner.emitBoundary(
 				{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
-				(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),
+				this._boundaryContextBuilder("agent_before_settle"),
 			);
 			this._commitBoundaryDrafts(result.entries);
 			this._flushPendingCustomMessages();

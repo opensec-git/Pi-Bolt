@@ -19,6 +19,45 @@ describe("AgentSession actionable boundaries", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	it("shows a turn_end handler the messages and entries that the handler before it added", async () => {
+		const seen: Array<{ pending: number; canContinue: boolean; entries: number }> = [];
+		const observe = (event: {
+			context: { pendingMessages: unknown[]; canContinue: boolean; contextEntries: unknown[] };
+		}) => {
+			seen.push({
+				pending: event.context.pendingMessages.length,
+				canContinue: event.context.canContinue,
+				entries: event.context.contextEntries.length,
+			});
+		};
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					let queued = false;
+					pi.on("turn_end", (event) => {
+						observe(event);
+						if (queued) return;
+						queued = true;
+						pi.sendMessage({ customType: "more", content: "more", display: true }, { deliverAs: "followUp" });
+						pi.appendEntry("note", {});
+					});
+				},
+				(pi) => {
+					pi.on("turn_end", observe);
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+
+		await harness.session.prompt("start");
+
+		expect(seen).toHaveLength(4);
+		expect(seen[0]).toMatchObject({ pending: 0, canContinue: false });
+		expect(seen[1]).toEqual({ pending: 1, canContinue: true, entries: seen[0]!.entries + 1 });
+		expect(seen[3]).toEqual(seen[2]);
+	});
+
 	it("commits a retain-none turn_end compaction and explicitly continues once", async () => {
 		let handled = false;
 		const observedIds: string[] = [];

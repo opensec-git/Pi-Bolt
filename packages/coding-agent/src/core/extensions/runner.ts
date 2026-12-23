@@ -1506,9 +1506,13 @@ export class ExtensionRunner {
 		}
 		const ctx = this.getSharedContext();
 		let valid = true;
+		let contextCurrent = true;
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
+				// The handler before this one may have queued messages or appended entries.
+				if (!contextCurrent) context = await buildContext(entries);
+				contextCurrent = false;
 				const prevEntries = entries;
 				const prevLength = entries.length;
 				const event = {
@@ -1535,6 +1539,7 @@ export class ExtensionRunner {
 				}
 
 				if (entriesReplaced || entries !== prevEntries || prevLength !== 0 || entries.length !== 0 || !valid) {
+					contextCurrent = true;
 					try {
 						context = await buildContext(entries);
 						valid = true;
