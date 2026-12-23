@@ -207,6 +207,54 @@ describe("print mode exit code", () => {
 		});
 	}
 
+	it("prints nothing for a command that runs no turn in a session with an older reply", async () => {
+		const harness = await setup({
+			extensionFactories: [(pi) => pi.registerCommand("noop", { description: "No turn", handler: async () => {} })],
+		});
+		harness.setResponses([fauxAssistantMessage("older reply")]);
+		expect(await runPrintMode(runtimeFor(harness), { mode: "text", initialMessage: "hi" })).toBe(0);
+		expect(stdout.lines).toEqual(["older reply\n"]);
+		stdout.lines = [];
+
+		expect(await runPrintMode(runtimeFor(harness), { mode: "text", initialMessage: "/noop" })).toBe(0);
+		expect(stdout.lines).toEqual([]);
+
+		// The answer of an earlier prompt of the same run is still its output.
+		harness.setResponses([fauxAssistantMessage("new reply")]);
+		const options = { mode: "text" as const, initialMessage: "again", messages: ["/noop"] };
+		expect(await runPrintMode(runtimeFor(harness), options)).toBe(0);
+		expect(stdout.lines).toEqual(["new reply\n"]);
+	});
+
+	it("prints nothing for a command that opens another session with a reply", async () => {
+		const other = await setup();
+		other.setResponses([fauxAssistantMessage("reply of the other session")]);
+		await other.session.prompt("hi");
+		const runtime = {
+			...runtimeFor(other),
+			rebind: async () => {},
+			setRebindSession(rebind: () => Promise<void>) {
+				this.rebind = rebind;
+			},
+		};
+		const harness = await setup({
+			extensionFactories: [
+				(pi) =>
+					pi.registerCommand("open", {
+						description: "Open the other session",
+						handler: async () => {
+							runtime.session = other.session;
+							await runtime.rebind();
+						},
+					}),
+			],
+		});
+		runtime.session = harness.session;
+		const host = runtime as unknown as AgentSessionRuntime;
+		expect(await runPrintMode(host, { mode: "text", initialMessage: "/open" })).toBe(0);
+		expect(stdout.lines).toEqual([]);
+	});
+
 	it("exits 0 when a successful reply that overflowed could not be compacted afterwards", async () => {
 		const harness = await setup({
 			models: [{ id: "faux-1", contextWindow: 1000, maxTokens: 100 }],
