@@ -557,6 +557,16 @@ chmod +x "$dir/pi"
 		expect(requests).toEqual(["/opensec-git/Pi-Bolt/releases/latest"]);
 	});
 
+	it("pi-bolt update --channel beta says that the npm package has stable releases only", async () => {
+		const printed = () => vi.mocked(console.log).mock.calls.join("\n");
+		await handlePackageCommand(["update", "--extensions", "--channel", "beta"]);
+		expect(printed()).toContain("Release channel: beta");
+		expect(printed()).not.toContain("stable releases only");
+		vi.stubEnv("PIBOLT_NPM", "1");
+		await handlePackageCommand(["update", "--extensions", "--channel", "beta"]);
+		expect(printed()).toContain("The npm package has stable releases only");
+	});
+
 	it("one at a time: an update another Pi-Bolt holds the lock of is not started again", async () => {
 		const release = await lockfile.lock(autoUpdatePaths(installDir).lock, { realpath: false });
 		try {

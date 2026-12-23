@@ -1597,6 +1597,13 @@ export async function handlePackageCommand(
 						return true;
 					}
 					console.log(chalk.dim(`Release channel: ${options.channel}`));
+					if (options.channel === "beta" && piBoltInstallMethod() === "npm") {
+						console.log(
+							chalk.yellow(
+								`The npm package has stable releases only. For pre-releases, use the installer: ${PIBOLT_INSTALL_COMMAND}`,
+							),
+						);
+					}
 				}
 				if (updateTargetIncludesSelf(target)) {
 					const configuredSelfUpdateArgv = getConfiguredSelfUpdateArgv(
