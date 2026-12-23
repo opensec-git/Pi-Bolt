@@ -71,4 +71,13 @@ describe("clampMaxTokensToContext", () => {
 			/Context window exceeded/,
 		);
 	});
+
+	it("leaves a model with a very small window room for its answer", () => {
+		for (const contextWindow of [2048, 4096, 5120]) {
+			expect(clampMaxTokensToContext(modelWith(768, contextWindow), contextWithInput(2), 768)).toBe(768);
+		}
+		// 15% of the window stays free, and a full one still asks for a token.
+		expect(clampMaxTokensToContext(modelWith(4096, 4096), contextWithInput(1000), 4096)).toBe(4096 - 1000 - 615);
+		expect(clampMaxTokensToContext(modelWith(4096, 4096), contextWithInput(4000), 4096)).toBe(1);
+	});
 });
