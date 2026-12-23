@@ -288,6 +288,8 @@ export class McpClient {
 	private errorListeners = new Set<ErrorListener>();
 	private closeListeners = new Set<CloseListener>();
 	private disposers: (() => void)[] = [];
+	/** Aborted when the connection closes. */
+	private readonly closing = new AbortController();
 
 	constructor(options: McpClientOptions) {
 		this.options = Object.freeze({ ...options });
@@ -709,7 +711,8 @@ export class McpClient {
 		result: Exclude<StatelessResult, { kind: "complete" }>,
 		options: McpRequestOptions,
 	): Promise<Record<string, unknown>> {
-		const signal = options.signal ?? new AbortController().signal;
+		// A handler may take long (it asks the user, say): closing the connection ends it as cancelling the request does.
+		const signal = options.signal ? AbortSignal.any([options.signal, this.closing.signal]) : this.closing.signal;
 		if (result.kind === "extension") {
 			if (!options.onExtensionResult) throw invalid(`Unsupported MCP ${method} result type: ${result.resultType}`);
 			const { requestState } = await options.onExtensionResult(result.result, { signal });
@@ -729,6 +732,7 @@ export class McpClient {
 		const responses: Record<string, unknown> = {};
 		for (const [key, request] of Object.entries(requests)) {
 			const handler = this.requestHandlers.get(request.method);
+			if (signal.aborted) throw new McpAbortError();
 			if (!handler) throw new Error(`MCP server asked for input this client does not provide: ${request.method}`);
 			responses[key] = (await handler(request.params, { signal })) ?? {};
 		}
@@ -963,6 +967,7 @@ export class McpClient {
 		const wasClosed = this.state === "closed";
 		this.state = "closed";
 		this.rejectPending(error);
+		this.closing.abort(error);
 		for (const controller of this.incoming.values()) controller.abort(error);
 		this.incoming.clear();
 		if (wasClosed) return;

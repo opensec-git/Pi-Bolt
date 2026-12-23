@@ -596,6 +596,34 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await client.close();
 	});
 
+	it.each(["close", "cancel"])(
+		"ends the input handlers of a request on %s, and starts no further one",
+		async (how) => {
+			const { client, server } = await connectStateless();
+			server.setHandler("tools/call", () => ({
+				resultType: "input_required",
+				inputRequests: { first: { method: "test/first" }, second: { method: "test/second" } },
+			}));
+			const controller = new AbortController();
+			const second = vi.fn(() => ({}));
+			client.setRequestHandler("test/second", second);
+			const started = new Promise<AbortSignal>((resolve) => {
+				client.setRequestHandler("test/first", (_params, { signal }) => {
+					resolve(signal);
+					return new Promise((finish) => signal.addEventListener("abort", () => finish({}), { once: true }));
+				});
+			});
+			const call = expect(client.callTool("ask", {}, { signal: controller.signal })).rejects.toThrow();
+			const signal = await started;
+			if (how === "close") await client.close();
+			else controller.abort();
+			await call;
+			expect(signal.aborted).toBe(true);
+			expect(second).not.toHaveBeenCalled();
+			await client.close();
+		},
+	);
+
 	it("fails requests that ask for input the client does not provide, or that never complete", async () => {
 		const { client, server } = await connectStateless();
 		server.setHandler("tools/call", (request) =>
