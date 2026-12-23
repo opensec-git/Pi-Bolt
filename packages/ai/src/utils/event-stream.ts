@@ -195,6 +195,12 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	}
 }
 
+/** Runs `callback` when all that arrived in one piece has been read: after the promise reactions that read it. */
+const afterDelivery: (callback: () => void) => void =
+	typeof process === "object" && typeof process.nextTick === "function"
+		? (callback) => process.nextTick(callback)
+		: (callback) => setTimeout(callback, 0);
+
 /**
  * Event stream of one assistant response. It also times the response: the final message (`done` or `error` event, or
  * the result passed to `end()`) gets `durationMs`, measured with a monotonic clock from the stream's creation, unless
@@ -219,6 +225,16 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	readonly #onTextTimer = (): void => {
 		this.#textTimer = undefined;
 		this.#flushText();
+	};
+	#awaitsDeliveryEnd = false;
+	readonly #onDeliveryEnd = (): void => {
+		this.#awaitsDeliveryEnd = false;
+		const pending = this.#pendingText;
+		if (pending === null || this.#textTimer !== undefined) return;
+		// Isolated updates go out at once. A burst can share a notification within a fraction of a TUI frame.
+		const wait = (pending.type === "toolcall_delta" ? 12 : 4) - (performance.now() - this.#lastTextAt);
+		if (wait <= 0) this.#flushText();
+		else this.#textTimer = setTimeout(this.#onTextTimer, wait);
 	};
 
 	constructor(options?: Pick<StreamOptions, "skipToolArgumentPreviews" | "skipTextDeltas" | "coalesceTextDeltas">) {
@@ -264,54 +280,21 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 			if (this.coalesceTextDeltas) {
 				const pending = this.#pendingText;
 				if (pending !== null) {
-					if (
-						event.type === pending.type &&
-						event.contentIndex === pending.contentIndex &&
-						this.#textTimer !== undefined
-					) {
+					if (event.type === pending.type && event.contentIndex === pending.contentIndex) {
 						pending.delta += event.delta;
 						pending.partial = event.partial;
 						return;
 					}
-					if (event.type !== pending.type || event.contentIndex !== pending.contentIndex) {
-						this.#flushText();
-					}
+					this.#flushText();
 				}
-				const now = performance.now();
-				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
-				const wait = (event.type === "toolcall_delta" ? 12 : 4) - (now - this.#lastTextAt);
-				if (wait > 0 || this.#pendingText !== null) {
-					const current = this.#pendingText;
-					if (current !== null) {
-						current.delta += event.delta;
-						current.partial = event.partial;
-					} else if (event.type === "text_delta") {
-						this.#pendingText = {
-							type: "text_delta",
-							contentIndex: event.contentIndex,
-							delta: event.delta,
-							partial: event.partial,
-						};
-					} else if (event.type === "thinking_delta") {
-						this.#pendingText = {
-							type: "thinking_delta",
-							contentIndex: event.contentIndex,
-							delta: event.delta,
-							partial: event.partial,
-						};
-					} else {
-						this.#pendingText = {
-							type: "toolcall_delta",
-							contentIndex: event.contentIndex,
-							delta: event.delta,
-							partial: event.partial,
-						};
-					}
-					if (wait <= 0) this.#flushText();
-					else this.#textTimer ??= setTimeout(this.#onTextTimer, wait);
-					return;
+				const { type, contentIndex, delta, partial } = event;
+				this.#pendingText = { type, contentIndex, delta, partial };
+				// What arrived together is passed on together: one notification, and one frame that shows all of it.
+				if (!this.#awaitsDeliveryEnd) {
+					this.#awaitsDeliveryEnd = true;
+					afterDelivery(this.#onDeliveryEnd);
 				}
-				this.#lastTextAt = now;
+				return;
 			}
 		} else if (this.#pendingText !== null) this.#flushText();
 		if (event.type === "done" || event.type === "error") {
