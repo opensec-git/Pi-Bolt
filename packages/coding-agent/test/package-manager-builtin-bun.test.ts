@@ -205,6 +205,20 @@ describe.skipIf(process.platform === "win32")("DefaultPackageManager in a compil
 		);
 	});
 
+	it("starts the executable as bun also when it reads a command's output", async () => {
+		const executable = join(tempDir, "fake-pi");
+		writeFileSync(executable, '#!/bin/sh\n[ "$BUN_BE_BUN" = 1 ] && echo \'"9.9.9"\'\n');
+		chmodSync(executable, 0o755);
+		const execPath = process.execPath;
+		process.execPath = executable;
+		try {
+			const { packageManager } = createPackageManager();
+			expect(await (packageManager as any).getLatestNpmVersion("@scope/pkg")).toBe("9.9.9");
+		} finally {
+			process.execPath = execPath;
+		}
+	});
+
 	it("uses bun pm view for a configured bun", async () => {
 		const { packageManager } = createPackageManager({ npmCommand: ["bun"] });
 		const runCommandCaptureSpy = vi.spyOn(packageManager as any, "runCommandCapture").mockResolvedValue('"2.0.0"');

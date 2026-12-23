@@ -3363,19 +3363,19 @@ export class DefaultPackageManager implements PackageManager {
 	private spawnCaptureCommand(
 		command: string,
 		args: string[],
-		options?: { cwd?: string },
+		options?: { cwd?: string; env?: Record<string, string> },
 	): ChildProcessByStdio<null, Readable, Readable> {
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env: getNonInteractiveGitEnv(getEnv()),
+			env: getNonInteractiveGitEnv(options?.env ? { ...getEnv(), ...options.env } : getEnv()),
 		});
 	}
 
 	private runCommandCapture(
 		command: string,
 		args: string[],
-		options?: { cwd?: string; timeoutMs?: number },
+		options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
 	): Promise<string> {
 		return new Promise((resolvePromise, reject) => {
 			const child = this.spawnCaptureCommand(command, args, options);
