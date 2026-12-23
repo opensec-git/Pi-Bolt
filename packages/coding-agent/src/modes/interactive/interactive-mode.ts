@@ -4158,18 +4158,18 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/export" || text.startsWith("/export ")) {
-				await this.handleExportCommand(text);
 				this.editor.setText("");
+				await this.handleExportCommand(text);
 				return;
 			}
 			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
 				this.editor.setText("");
+				await this.handleImportCommand(text);
 				return;
 			}
 			if (text === "/share") {
-				await this.handleShareCommand();
 				this.editor.setText("");
+				await this.handleShareCommand();
 				return;
 			}
 			if (text === "/remote-control" || text.startsWith("/remote-control ")) {
@@ -4184,8 +4184,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/copy") {
-				await this.handleCopyCommand();
 				this.editor.setText("");
+				await this.handleCopyCommand();
 				return;
 			}
 			if (text === "/name" || text.startsWith("/name ")) {
@@ -4300,7 +4300,8 @@ export class InteractiveMode {
 					}
 					this.editor.addToHistory?.(text);
 					await this.handleBashCommand(command, isExcluded);
-					this.isBashMode = false;
+					// (The next prompt may have been typed while the command ran.)
+					this.isBashMode = this.editor.getText().trimStart().startsWith("!");
 					this.updateEditorBorderColor();
 					return;
 				}
