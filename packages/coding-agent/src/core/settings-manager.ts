@@ -554,6 +554,7 @@ export class SettingsManager {
 		initialErrors: SettingsError[] = [],
 		projectTrusted = true,
 		settingsPaths: SettingsPaths = {},
+		revisions?: { global: string | undefined; project: string | undefined },
 	) {
 		this.storage = storage;
 		this.globalSettings = initialGlobal;
@@ -564,11 +565,7 @@ export class SettingsManager {
 		this.errors = [...initialErrors];
 		this.settingsPaths = settingsPaths;
 		this.settings = this.mergeSettings();
-		if (typeof storage.getRevision === "function" && !globalLoadError && !projectLoadError) {
-			this.lastLoadedGlobalRev = storage.getRevision("global");
-			this.lastLoadedProjectRev = projectTrusted ? storage.getRevision("project") : undefined;
-			this.lastLoadedRevisionsValid = true;
-		}
+		if (revisions && !globalLoadError && !projectLoadError) this.setLoadedRevisions(revisions);
 	}
 
 	/** Create a SettingsManager that loads from files */
@@ -598,6 +595,7 @@ export class SettingsManager {
 		settingsPaths: SettingsPaths = {},
 	): SettingsManager {
 		const projectTrusted = options.projectTrusted ?? true;
+		const revisions = SettingsManager.getRevisions(storage, projectTrusted);
 		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global", settingsPaths);
 		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", settingsPaths, projectTrusted);
 		const initialErrors: SettingsError[] = [];
@@ -617,7 +615,23 @@ export class SettingsManager {
 			initialErrors,
 			projectTrusted,
 			settingsPaths,
+			revisions,
 		);
+	}
+
+	/** The revisions of the files, taken before they are read: a file written meanwhile then has another one at reload(). */
+	private static getRevisions(storage: SettingsStorage, projectTrusted: boolean) {
+		if (typeof storage.getRevision !== "function") return undefined;
+		return {
+			global: storage.getRevision("global"),
+			project: projectTrusted ? storage.getRevision("project") : undefined,
+		};
+	}
+
+	private setLoadedRevisions(revisions: { global: string | undefined; project: string | undefined }): void {
+		this.lastLoadedGlobalRev = revisions.global;
+		this.lastLoadedProjectRev = revisions.project;
+		this.lastLoadedRevisionsValid = true;
 	}
 
 	/** Create an in-memory SettingsManager (no file I/O) */
@@ -851,21 +865,20 @@ export class SettingsManager {
 
 	async reload(): Promise<void> {
 		await this.writeQueue;
+		const revisions = SettingsManager.getRevisions(this.storage, this.projectTrusted);
 		if (
-			typeof this.storage.getRevision === "function" &&
+			revisions &&
 			this.lastLoadedRevisionsValid &&
 			!this.globalSettingsLoadError &&
 			!this.projectSettingsLoadError &&
 			this.modifiedFields.size === 0 &&
 			this.modifiedNestedFields.size === 0 &&
 			this.modifiedProjectFields.size === 0 &&
-			this.modifiedProjectNestedFields.size === 0
+			this.modifiedProjectNestedFields.size === 0 &&
+			revisions.global === this.lastLoadedGlobalRev &&
+			revisions.project === this.lastLoadedProjectRev
 		) {
-			const globalRev = this.storage.getRevision("global");
-			const projectRev = this.projectTrusted ? this.storage.getRevision("project") : undefined;
-			if (globalRev === this.lastLoadedGlobalRev && projectRev === this.lastLoadedProjectRev) {
-				return;
-			}
+			return;
 		}
 		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global", this.settingsPaths);
 		if (!globalLoad.error) {
@@ -895,10 +908,8 @@ export class SettingsManager {
 			this.recordError("project", projectLoad.error);
 		}
 
-		if (typeof this.storage.getRevision === "function" && !globalLoad.error && !projectLoad.error) {
-			this.lastLoadedGlobalRev = this.storage.getRevision("global");
-			this.lastLoadedProjectRev = this.projectTrusted ? this.storage.getRevision("project") : undefined;
-			this.lastLoadedRevisionsValid = true;
+		if (revisions && !globalLoad.error && !projectLoad.error) {
+			this.setLoadedRevisions(revisions);
 		} else {
 			this.lastLoadedRevisionsValid = false;
 		}

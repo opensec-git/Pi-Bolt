@@ -51,3 +51,34 @@ it("reads only the globally configured HTTP proxy even in a trusted project", ()
 	writeFileSync(join(root, "settings.json"), '{"httpProxy":"http://global.invalid"}');
 	expect(SettingsManager.create(project, root).getGlobalHttpProxy()).toBe("http://global.invalid");
 });
+
+it("reload() finds what another process wrote while the files were read", async () => {
+	const root = mkdtempSync(join(tmpdir(), "pi-settings-reload-"));
+	roots.push(root);
+	const project = join(root, "work");
+	mkdirSync(join(project, ".pi"), { recursive: true });
+	const projectFile = join(project, ".pi/settings.json");
+	writeFileSync(projectFile, "{}");
+	const file = join(root, "settings.json");
+	writeFileSync(file, '{"theme":"dark"}');
+	const storage = new FileSettingsStorage(project, root);
+	const read = storage.read.bind(storage);
+	let theme: string | undefined = "light";
+	// (Written after the global file is read, before the project's is.)
+	vi.spyOn(storage, "read").mockImplementation((scope) => {
+		if (scope === "project" && theme) writeFileSync(file, JSON.stringify({ theme, padding: theme }));
+		if (scope === "project") theme = undefined;
+		return read(scope);
+	});
+	const manager = SettingsManager.fromStorage(storage);
+	expect(manager.getTheme()).toBe("dark");
+	await manager.reload();
+	expect(manager.getTheme()).toBe("light");
+	theme = "solarized";
+	writeFileSync(file, '{"theme":"dark"}');
+	writeFileSync(projectFile, '{"quietStartup":true}');
+	await manager.reload();
+	expect(manager.getTheme()).toBe("dark");
+	await manager.reload();
+	expect(manager.getTheme()).toBe("solarized");
+});
