@@ -1166,6 +1166,8 @@ interface CachedWebSocketContinuationState {
 
 interface CachedWebSocketConnection {
 	socket: WebSocketLike;
+	/** The URL and headers it was opened with (webSocketTarget()). */
+	target: string;
 	busy: boolean;
 	createdAt: number;
 	cancelIdle?: () => void;
@@ -1500,6 +1502,20 @@ async function connectWebSocket(
 	});
 }
 
+/**
+ * What a connection is bound to: its URL and headers. Headers that name one request, and the token of the same account,
+ * may change on an open connection.
+ */
+function webSocketTarget(url: string, headers: Headers): string {
+	let target = url;
+	for (const [name, value] of headers.entries()) {
+		if (name === "authorization" || /^(?:traceparent|tracestate|baggage)$|(?:request|trace|span)-id$/.test(name))
+			continue;
+		target += `\n${name}: ${value}`;
+	}
+	return target;
+}
+
 async function acquireWebSocket(
 	url: string,
 	headers: Headers,
@@ -1514,10 +1530,11 @@ async function acquireWebSocket(
 	reused: boolean;
 	release: (options?: { keep?: boolean }) => void;
 }> {
+	const target = webSocketTarget(url, headers);
 	const cached = sessionId ? websocketSessionCache.get(sessionId)?.get(accountId) : undefined;
 	if (sessionId && cached && !cached.busy) {
 		const expired = isWebSocketSessionExpired(cached);
-		if (!expired && isWebSocketReusable(cached.socket))
+		if (!expired && cached.target === target && isWebSocketReusable(cached.socket))
 			return leaseCachedWebSocket(sessionId, accountId, cached, true);
 		forgetWebSocket(sessionId, accountId, cached);
 		closeWebSocketSilently(cached.socket, 1000, expired ? "connection_age_limit" : "done");
@@ -1533,7 +1550,7 @@ async function acquireWebSocket(
 		entries = new Map();
 		websocketSessionCache.set(sessionId, entries);
 	}
-	const entry: CachedWebSocketConnection = { socket, busy: true, createdAt: Date.now() };
+	const entry: CachedWebSocketConnection = { socket, target, busy: true, createdAt: Date.now() };
 	entries.set(accountId, entry);
 	return leaseCachedWebSocket(sessionId, accountId, entry, false);
 }

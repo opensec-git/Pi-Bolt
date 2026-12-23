@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	closeOpenAICodexWebSocketSessions,
 	getOpenAICodexWebSocketDebugStats,
@@ -1818,6 +1818,89 @@ describe("openai-codex streaming", () => {
 		expect(getOpenAICodexWebSocketDebugStats("shared-session")).toMatchObject({
 			connectionsCreated: 2,
 			connectionsReused: 1,
+		});
+	});
+
+	describe("cached connections", () => {
+		const frames: { url: string; headers: Record<string, string>; previous: unknown }[] = [];
+		const sockets: { readyState: number }[] = [];
+
+		class MockWebSocket extends EventTarget {
+			static OPEN = 1;
+			readyState = 0;
+			private readonly url: string;
+			private readonly headers: Record<string, string>;
+
+			constructor(url: string, options?: { headers?: Record<string, string> }) {
+				super();
+				this.url = url;
+				this.headers = options?.headers ?? {};
+				sockets.push(this);
+				queueMicrotask(() => {
+					this.readyState = 1;
+					this.dispatchEvent(new Event("open"));
+				});
+			}
+
+			send(data: string): void {
+				const previous = (JSON.parse(data) as { previous_response_id?: string }).previous_response_id;
+				frames.push({ url: this.url, headers: this.headers, previous });
+				const response = {
+					id: `resp_${frames.length}`,
+					status: "completed",
+					usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+				};
+				queueMicrotask(() => {
+					const data = JSON.stringify({ type: "response.completed", response });
+					this.dispatchEvent(new MessageEvent("message", { data }));
+				});
+			}
+
+			close(): void {
+				this.readyState = 3;
+			}
+		}
+
+		const send = async (
+			options: { host?: string; headers?: Record<string, string>; apiKey?: string; signal?: AbortSignal } = {},
+		): Promise<AssistantMessage> => {
+			const { host = "a", ...rest } = options;
+			const model = { ...buildCodexModel("gpt-5.1-codex"), baseUrl: `https://${host}.invalid/backend-api` };
+			return streamOpenAICodexResponses(
+				model,
+				normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+				{ apiKey: mockToken(), sessionId: "bound", transport: "auto", maxRetries: 0, ...rest },
+			).result();
+		};
+
+		beforeEach(() => {
+			frames.length = 0;
+			sockets.length = 0;
+			vi.stubGlobal("WebSocket", MockWebSocket);
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response("unexpected fetch", { status: 500 })),
+			);
+		});
+
+		it("are used only for the URL and headers they were opened with", async () => {
+			await send({ headers: { "x-route": "one" } });
+			await send({ headers: { "x-route": "one" } });
+			expect(sockets).toHaveLength(1);
+			await send({ headers: { "x-route": "two" } });
+			expect(frames[2]?.headers["x-route"]).toBe("two");
+			expect(sockets[0]?.readyState).toBe(3);
+			await send({ headers: { "x-route": "two" }, host: "b" });
+			expect(new URL(frames[3]?.url ?? "").host).toBe("b.invalid");
+			expect(frames.map((frame) => frame.previous !== undefined)).toEqual([false, true, false, false]);
+			expect(sockets).toHaveLength(3);
+		});
+
+		it("stay open when only the token or a request's own headers change", async () => {
+			await send({ headers: { traceparent: "00-1", "x-request-id": "1" } });
+			await send({ headers: { traceparent: "00-2", "x-request-id": "2" }, apiKey: `${mockToken()}2` });
+			expect(sockets).toHaveLength(1);
+			expect(frames[1]?.previous).toBe("resp_1");
 		});
 	});
 
