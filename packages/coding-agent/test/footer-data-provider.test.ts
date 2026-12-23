@@ -32,13 +32,8 @@ async function mockFs(importOriginal: () => Promise<typeof FsModule>): Promise<t
 	const watchFile = ((...args: Parameters<typeof actual.watchFile>) => {
 		if (nativeWatchers) return actual.watchFile(...args);
 	}) as typeof actual.watchFile;
-	return {
-		...actual,
-		default: actual,
-		watch,
-		watchFile,
-		statfsSync: vi.fn(actual.statfsSync) as typeof actual.statfsSync,
-	};
+	const statfsSync = vi.fn(actual.statfsSync) as typeof actual.statfsSync;
+	return { ...actual, default: actual, watch, watchFile, statfsSync } as typeof actual;
 }
 
 vi.mock("fs", mockFs);
