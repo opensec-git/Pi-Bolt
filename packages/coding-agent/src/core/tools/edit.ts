@@ -8,6 +8,7 @@ import {
 	accessErrorText,
 	applyEditsToNormalizedContent,
 	applyReplacementsToOriginal,
+	decodeFileForEdit,
 	type Edit,
 	generateEditDiff,
 	normalizeToLF,
@@ -210,7 +211,7 @@ export function createEditToolDefinition(
 							}
 						}
 					}
-					const rawContent = buffer.toString("utf-8");
+					const rawContent = decodeFileForEdit(buffer, shown);
 					throwIfAborted();
 
 					// Strip BOM before matching. The model will not include an invisible BOM in oldText.

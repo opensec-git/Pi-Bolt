@@ -2,9 +2,25 @@
  * Shared diff computation utilities for the edit and similar tools.
  */
 
+import { isUtf8 } from "buffer";
 import { access, constants, readFile } from "fs/promises";
 import { detachString, splitBom } from "../../utils/text.ts";
 import { findFile, readCandidates } from "./path-utils.ts";
+
+/**
+ * Decode a file for editing. Edits are written back as UTF-8, so a file that is not valid UTF-8 (UTF-16, or a
+ * legacy encoding such as Windows-1252 or GBK) is refused instead of having its other bytes replaced with U+FFFD.
+ * Only text with U+FFFD in it can come from such a file, so only then are the bytes checked.
+ */
+export function decodeFileForEdit(buffer: Buffer, path: string): string {
+	const text = buffer.toString("utf-8");
+	if (text.includes("\ufffd") && !isUtf8(buffer)) {
+		throw new Error(
+			`Could not edit file: ${path}. It is not valid UTF-8 (for example UTF-16, or a legacy encoding such as Windows-1252 or GBK). The edit tool only writes UTF-8, so editing it would corrupt it. The file was left unchanged. To change it, use a shell command that keeps its encoding.`,
+		);
+	}
+	return text;
+}
 
 export function normalizeToLF(text: string): string {
 	return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
@@ -1357,7 +1373,7 @@ export async function computeEditsDiff(
 		const { spelling: shown, absolutePath } = lookup.candidate;
 		if (lookup.kind === "failed")
 			return { error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
-		const rawContent = await readFile(absolutePath, "utf-8");
+		const rawContent = decodeFileForEdit(await readFile(absolutePath), shown);
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);
