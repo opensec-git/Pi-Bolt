@@ -2350,7 +2350,7 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 			.join("");
 		return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
 	});
-	if (!/[[\\({]/.test(source)) return { source, ignoreCase };
+	if (!/[[\\({\n]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
 
@@ -2378,6 +2378,10 @@ const isWordChar = (c: string | undefined) => c !== undefined && /^[0-9A-Za-z_]$
 /** Letters that after a backslash mean nothing to ripgrep, which refuses them. (`\c` and `\k` have a meaning in JavaScript.) */
 const NO_ESCAPE = /[CEFGHIJKLMNOQRTVXYZeghijlmoqy]/;
 
+/** As ripgrep, which refuses a pattern with a line break too: it would find nothing, or only its other alternatives. */
+const LINE_BREAK_ERROR =
+	"the pattern has a line break, and grep matches within one line: search for the text of one line";
+
 /** A character past U+FFFF: itself, or as translatePattern writes its code point. */
 const SURROGATE_PAIR = /^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|\(\?:\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}\))/;
 
@@ -2403,6 +2407,7 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			i = after - 1;
 			continue;
 		}
+		if (classFrom === -1 && (c === "\n" || (c === "\\" && next === "n"))) throw new Error(LINE_BREAK_ERROR);
 		if (c === "\\") {
 			if (next === "p" || next === "P") ripgrepOnly ??= `\\${next}`;
 			else if (classFrom === -1 && (next === "A" || next === "z")) ripgrepOnly ??= `\\${next}`;
@@ -3376,6 +3381,7 @@ function createMatcher(spec: GrepPattern): Matcher {
 	if (cached !== undefined) return cached;
 	let matcher: Matcher;
 	if (spec.literal) {
+		if (/\n[\s\S]/.test(spec.pattern)) throw new Error(LINE_BREAK_ERROR);
 		matcher =
 			spec.ignoreCase && !isAscii(spec.pattern)
 				? regexMatcher(spec.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)

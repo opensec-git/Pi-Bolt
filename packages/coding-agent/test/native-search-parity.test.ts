@@ -233,6 +233,18 @@ describe("grep", () => {
 		}
 	});
 
+	test("a pattern with a line break is refused, as a match is within one line", async () => {
+		write("ws/a.txt", "foo\nbar\nfoo bar\n");
+		for (const pattern of ["foo\\nbar", "foo\nbar", "foo|bar\\r?\\n"]) {
+			await expect(grep(pattern), pattern).rejects.toThrow("within one line");
+		}
+		await expect(grep("foo\nbar", { literal: true })).rejects.toThrow("within one line");
+		expect(await grep("foo\n", { literal: true })).toEqual(["a.txt:1:foo"]);
+		expect(await grep("foo[^\\n]bar")).toEqual(["a.txt:3:foo bar"]);
+		expect(await grep("foo[ \\n]bar")).toEqual(["a.txt:3:foo bar"]);
+		expect(await grep("\\\\n")).toEqual([]);
+	});
+
 	test("characters past U+FFFF in a class", async () => {
 		write("ws/a.txt", "\u{1F600}\n\u{1F603}\n?:()\nab\n]\n");
 		expect(await grep("[\u{1F600}]")).toEqual(["a.txt:1:\u{1F600}"]);
