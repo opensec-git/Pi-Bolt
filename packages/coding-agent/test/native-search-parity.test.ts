@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
-import { NAMED_FILE_NULS, nativeFind, nativeGrep } from "../src/core/tools/native-search.ts";
+import { NAMED_FILE_NULS, nativeFind, nativeGrep, ripgrepOnlySyntax } from "../src/core/tools/native-search.ts";
 import { requiredLiterals } from "../src/core/tools/regex-literals.ts";
 
 let root: string;
@@ -230,6 +230,21 @@ describe("grep", () => {
 			for (let k = 0; k < 2; k++) {
 				expect(await grep("needle", { glob }), glob).toEqual(files.map((file) => `${file}:1:needle`));
 			}
+		}
+	});
+
+	test("characters past U+FFFF in a class", async () => {
+		write("ws/a.txt", "\u{1F600}\n\u{1F603}\n?:()\nab\n]\n");
+		expect(await grep("[\u{1F600}]")).toEqual(["a.txt:1:\u{1F600}"]);
+		expect(await grep("[\\x{1F600}]")).toEqual(["a.txt:1:\u{1F600}"]);
+		expect(await grep("^[\\u{1F600}a\u{1F603}]b?$")).toEqual([
+			"a.txt:1:\u{1F600}",
+			"a.txt:2:\u{1F603}",
+			"a.txt:4:ab",
+		]);
+		expect(await grep("[]\u{1F603}-]")).toEqual(["a.txt:2:\u{1F603}", "a.txt:5:]"]);
+		for (const pattern of ["[\u{1F600}-\u{1F603}]", "[\\x{1F600}-\\x{1F603}]", "[^\u{1F600}]", "[a-\u{1F600}]"]) {
+			expect(ripgrepOnlySyntax(pattern), pattern).toBeDefined();
 		}
 	});
 

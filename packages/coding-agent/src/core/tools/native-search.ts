@@ -2378,15 +2378,31 @@ const isWordChar = (c: string | undefined) => c !== undefined && /^[0-9A-Za-z_]$
 /** Letters that after a backslash mean nothing to ripgrep, which refuses them. (`\c` and `\k` have a meaning in JavaScript.) */
 const NO_ESCAPE = /[CEFGHIJKLMNOQRTVXYZeghijlmoqy]/;
 
+/** A character past U+FFFF: itself, or as translatePattern writes its code point. */
+const SURROGATE_PAIR = /^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|\(\?:\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}\))/;
+
 /** `translatePattern`'s pass over classes, escapes and groups. */
 function translateForms(source: string): { source: string; ripgrepOnly?: string } {
 	let out = "";
 	let ripgrepOnly: string | undefined;
 	// Where the class being read starts its members (after `[` and a `^`); -1 outside a class.
 	let classFrom = -1;
+	// Where that class starts in `out`, and its members past U+FFFF: two units each in JavaScript, so alternatives beside it.
+	let classOut = 0;
+	let pairs: string[] = [];
 	for (let i = 0; i < source.length; i++) {
 		const c = source[i];
 		const next = source[i + 1];
+		const pair = classFrom === -1 ? null : SURROGATE_PAIR.exec(source.slice(i, i + 16));
+		if (pair) {
+			const after = i + pair[0].length;
+			const range =
+				(source[i - 1] === "-" && i - 1 > classFrom) || (source[after] === "-" && source[after + 1] !== "]");
+			if (range || source[classFrom - 1] === "^") ripgrepOnly ??= "a range or negated class past U+FFFF";
+			pairs.push(pair[0]);
+			i = after - 1;
+			continue;
+		}
 		if (c === "\\") {
 			if (next === "p" || next === "P") ripgrepOnly ??= `\\${next}`;
 			else if (classFrom === -1 && (next === "A" || next === "z")) ripgrepOnly ??= `\\${next}`;
@@ -2410,6 +2426,12 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 		if (classFrom !== -1) {
 			if (c === "]" && i > classFrom) {
 				classFrom = -1;
+				if (pairs.length > 0) {
+					const others = out.slice(classOut);
+					out = `${out.slice(0, classOut)}(?:${others === "[" ? "" : `${others}]|`}${pairs.join("|")})`;
+					pairs = [];
+					continue;
+				}
 			} else if (c === "]") {
 				// (First in a class it is a member, as in ripgrep: in JavaScript `[]` would end the class.)
 				out += "\\]";
@@ -2431,6 +2453,7 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 		}
 		if (c === "[") {
 			classFrom = next === "^" ? i + 2 : i + 1;
+			classOut = out.length;
 			out += next === "^" ? "[^" : "[";
 			if (next === "^") i++;
 			continue;
