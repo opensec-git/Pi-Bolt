@@ -679,6 +679,87 @@ describe("Agent", () => {
 		expect(agent.state.errorMessage).toBe("listener failed");
 	});
 
+	it.each([
+		["a synchronous listener", false, false],
+		["an async listener", true, false],
+		["a listener after the user's cancel", false, true],
+	])("cancels the other parallel tools at once when %s fails", async (_name, isAsync, userCancels) => {
+		const endless: AgentTool = {
+			...createTool("endless"),
+			execute: (_id, _args, signal) =>
+				new Promise((_resolve, reject) => {
+					const stop = () => reject(new Error("tool cancelled"));
+					if (signal?.aborted) stop();
+					else signal?.addEventListener("abort", stop, { once: true });
+				}),
+		};
+		const agent = new Agent({
+			initialState: { tools: [createTool("fast"), endless] },
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					const message = createAssistantToolUseMessage([
+						{ type: "toolCall", id: "call-fast", name: "fast", arguments: {} },
+						{ type: "toolCall", id: "call-endless", name: "endless", arguments: {} },
+					]);
+					stream.push({ type: "done", reason: "toolUse", message });
+				});
+				return stream;
+			},
+		});
+		const ended: string[] = [];
+		agent.subscribe((event) => {
+			if (event.type !== "tool_execution_end") return;
+			ended.push(event.toolCallId);
+			if (event.toolCallId !== "call-fast") return;
+			if (userCancels) agent.abort();
+			if (isAsync) return Promise.resolve().then(() => Promise.reject(new Error("listener failed")));
+			throw new Error("listener failed");
+		});
+
+		await agent.prompt("hello");
+		expect(ended).toEqual(["call-fast", "call-endless"]);
+		expect(agent.state.messages.at(-1)).toMatchObject({
+			stopReason: userCancels ? "aborted" : "error",
+			errorMessage: "listener failed",
+		});
+	});
+
+	it("goes on when a listener fails on a tool's progress update", async () => {
+		const tool: AgentTool = {
+			...createTool("progress"),
+			execute: async (_id, _args, signal, onUpdate) => {
+				onUpdate?.({ content: [{ type: "text", text: "half" }], details: {} });
+				return { content: [{ type: "text", text: String(signal?.aborted) }], details: {} };
+			},
+		};
+		let requests = 0;
+		const agent = new Agent({
+			initialState: { tools: [tool] },
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				const first = requests++ === 0;
+				queueMicrotask(() => {
+					const message = first
+						? createAssistantToolUseMessage([{ type: "toolCall", id: "call", name: "progress", arguments: {} }])
+						: createAssistantMessage("done");
+					stream.push({ type: "done", reason: first ? "toolUse" : "stop", message });
+				});
+				return stream;
+			},
+		});
+		agent.subscribe((event) => {
+			if (event.type === "tool_execution_update") throw new Error("listener failed");
+		});
+
+		await agent.prompt("hello");
+		expect(requests).toBe(2);
+		expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+		expect(agent.state.messages.find((message) => message.role === "toolResult")).toMatchObject({
+			content: [{ type: "text", text: "false" }],
+		});
+	});
+
 	it("cancels the request of a run that ends because a listener failed", async () => {
 		let requestSignal: AbortSignal | undefined;
 		const agent = new Agent({
@@ -704,8 +785,9 @@ describe("Agent", () => {
 		await agent.prompt("hello");
 		expect(agent.state.errorMessage).toBe("listener failed");
 		expect(requestSignal?.aborted).toBe(true);
+		expect(signals).toEqual([false, true]);
 		// The run failed, it was not cancelled by the user.
-		expect(signals).toEqual([false, false]);
+		expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: "listener failed" });
 	});
 
 	it("should pass the active abort signal to subscribers", async () => {
