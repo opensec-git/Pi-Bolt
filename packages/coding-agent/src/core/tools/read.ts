@@ -678,11 +678,12 @@ export function createReadToolDefinition(
 					}
 					let aborted = false;
 					let finished = false;
+					const baseCwd = ctx?.cwd || cwd;
 					const onAbort = () => {
 						aborted = true;
 						reject(new Error("Operation aborted"));
 						if (ops === defaultReadOperations) {
-							void releasePipe(readCandidates(path, ctx?.cwd || cwd)[0].absolutePath, () => finished);
+							void releasePipe(readCandidates(path, baseCwd)[0].absolutePath, () => finished);
 						}
 					};
 					signal?.addEventListener("abort", onAbort, { once: true });
@@ -690,7 +691,6 @@ export function createReadToolDefinition(
 					(async () => {
 						let localHandle: FileHandle | undefined;
 						try {
-							const baseCwd = ctx?.cwd || cwd;
 							const candidates = readCandidates(path, baseCwd);
 							let found = candidates[0];
 							let absolutePath = found.absolutePath;
