@@ -596,6 +596,8 @@ describe("createProvider", () => {
 				expect(await stream.result()).toMatchObject({ stopReason: "error", errorMessage: "No API key" });
 			}
 		}
+		const aborted = api.streamSimple(model, context, { signal: AbortSignal.abort() });
+		expect(await aborted.result()).toMatchObject({ stopReason: "aborted" });
 	});
 
 	it("dispatches on model.api for mixed-API providers", async () => {
