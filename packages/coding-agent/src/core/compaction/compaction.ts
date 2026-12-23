@@ -699,7 +699,12 @@ export function getSummarizationFailure(response: AssistantMessage, label: strin
 	if (response.stopReason === "aborted") {
 		return `${label} failed: the summary was cut off`;
 	}
-	if (response.stopReason === "stop" && contentText(response.content).trim() === "") {
+	// (An answer with a tool call has its own message, from the callers.)
+	if (
+		response.stopReason === "stop" &&
+		contentText(response.content).trim() === "" &&
+		!response.content.some((block) => block.type === "toolCall")
+	) {
 		return `${label} failed: the summary is empty`;
 	}
 	return undefined;
