@@ -19,7 +19,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
-import { combineAbortSignals } from "../utils/abort-signals.ts";
+import { withHeaderTimeout } from "../utils/abort-signals.ts";
 import {
 	appendAssistantMessageDiagnostic,
 	createAssistantMessageDiagnostic,
@@ -550,25 +550,25 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					throw new Error("Request was aborted");
 				}
 
+				const headerTimeoutSignal =
+					httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
+				// The caller's signal still cancels an error body that stops arriving.
+				const requestSignal = withHeaderTimeout(options?.signal, headerTimeoutSignal);
 				try {
-					const headerTimeoutSignal =
-						httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
-					const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
 					try {
 						response = await (options?.fetch ?? globalThis.fetch)(resolveCodexUrl(model.baseUrl), {
 							method: "POST",
 							headers: sseHeaders,
 							body: sseBody,
-							signal: combinedSignal.signal,
+							signal: requestSignal.signal,
 						});
 					} catch (error) {
 						if (headerTimeoutSignal?.aborted && !options?.signal?.aborted) {
 							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
 						}
 						throw error;
-					} finally {
-						combinedSignal.cleanup();
 					}
+					requestSignal.headersReceived();
 					await options?.onResponse?.(
 						{ status: response.status, headers: headersToRecord(response.headers) },
 						model,
@@ -627,6 +627,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						continue;
 					}
 					throw lastError;
+				} finally {
+					requestSignal.cleanup();
 				}
 			}
 
