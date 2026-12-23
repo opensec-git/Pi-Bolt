@@ -184,6 +184,14 @@ describe("matchesKey", () => {
 			setKittyProtocolActive(false);
 		});
 
+		it("should prefer codepoint for digits even when base layout differs", () => {
+			setKittyProtocolActive(true);
+			const remappedCtrl1 = "\x1b[49::117;5u";
+			assert.strictEqual(matchesKey(remappedCtrl1, "ctrl+1"), true);
+			assert.strictEqual(matchesKey(remappedCtrl1, "ctrl+u"), false);
+			setKittyProtocolActive(false);
+		});
+
 		it("should prefer codepoint for symbol keys even when base layout differs", () => {
 			setKittyProtocolActive(true);
 			// Dvorak Ctrl+/ reports codepoint '/' (47) and base layout '[' (91)
