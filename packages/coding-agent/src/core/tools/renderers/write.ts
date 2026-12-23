@@ -12,7 +12,9 @@ import {
 	markSharedRender,
 	reportRenderChange,
 	sanitizeTerminalText,
+	sliceByColumn,
 	startsWithText,
+	stripTerminalSequences,
 	Text,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -161,6 +163,21 @@ markReportsChanges(WriteCallRenderComponent);
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 20;
 /** The lines of a collapsed call that are shown. */
 const WRITE_COLLAPSED_LINES = 10;
+/** The columns of a line that a collapsed call shows: a minified file is one line that would fill hundreds of rows. */
+const WRITE_COLLAPSED_LINE_COLUMNS = 2000;
+/** The lines a collapsed call shows, with the end of a very long one left out. */
+function shortenCollapsedLines(lines: readonly string[], theme: Theme): readonly string[] {
+	// (With its colors a line is longer than its text, never shorter.)
+	if (!lines.some((line) => line.length > WRITE_COLLAPSED_LINE_COLUMNS)) return lines;
+	return lines.map((line) => {
+		if (line.length <= WRITE_COLLAPSED_LINE_COLUMNS) return line;
+		const shown = sliceByColumn(line, 0, WRITE_COLLAPSED_LINE_COLUMNS);
+		const hidden = stripTerminalSequences(line).length - stripTerminalSequences(shown).length;
+		if (hidden <= 0) return line;
+		// (The cut may be inside a highlighted part: the hint sets its color, and has no other style.)
+		return `${shown}\x1b[22m\x1b[23m\x1b[24m${theme.fg("muted", ` ... (${hidden} more characters,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+	});
+}
 function highlightSingleLine(line: string, lang: string): string {
 	const highlighted = highlightCode(line, lang);
 	return highlighted[0] ?? "";
@@ -510,7 +527,8 @@ function formatWriteCall(
 		}
 		const maxLines = options.expanded ? totalLines : WRITE_COLLAPSED_LINES;
 		const remaining = totalLines - maxLines;
-		text += `\n\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
+		const styledLines = displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line))));
+		text += `\n\n${(options.expanded ? styledLines : shortenCollapsedLines(styledLines, theme)).join("\n")}`;
 		if (remaining > 0) {
 			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 		}
@@ -619,7 +637,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 			}
 			const pathDisplay = renderToolPath(rawPath, theme, context.cwd);
 			const displayCount = Math.min(WRITE_COLLAPSED_LINES, totalLines);
-			const headerAndPreview = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}\n\n${cache.highlightedLines.slice(0, displayCount).join("\n")}`;
+			const headerAndPreview = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}\n\n${shortenCollapsedLines(cache.highlightedLines.slice(0, displayCount), theme).join("\n")}`;
 			const remaining = totalLines - WRITE_COLLAPSED_LINES;
 			if (remaining > 0) {
 				const footerLine = `${theme.fg("muted", `... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
