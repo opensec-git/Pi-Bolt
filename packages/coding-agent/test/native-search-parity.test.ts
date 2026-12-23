@@ -411,6 +411,11 @@ describe("expressions", () => {
 		expect(await found("\\bмир\\b")).toEqual(["привет мир"]);
 		expect(await found("при\\w+ \\w")).toEqual(["привет мир"]);
 		expect(await found("foo\\W\\{\\w}")).toEqual(["foo {ü}"]);
+		// (Without a text every match contains, a window of lines is searched at once.)
+		expect(await found("^\\w+$")).toEqual(["éfoo", "мирный"]);
+		expect(await found("\\{\\w\\}")).toEqual(["foo {ü}"]);
+		expect(await found("^\\w+ \\w+$")).toEqual(["foo é", "привет мир"]);
+		expect(await found("\\w\\W$")).toEqual(["foo {ü}"]);
 	});
 
 	test("an empty text in either case matches each line once", async () => {

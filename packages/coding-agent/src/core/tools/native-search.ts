@@ -2923,6 +2923,8 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	// (ripgrep's rule); only lookbehind and lookahead do not see past a window's first and last lines. A window the
 	// expression could take too long on is halved, down to a line, and a line it could take too long on is passed to `slow`.
 	const all = new RegExp(one.source, `${flags}gm`);
+	// For a window with characters outside ASCII, with words of any script; compiled at its first use.
+	let unicodeAll: RegExp | undefined;
 	return {
 		search(buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) {
 			let found = 0;
@@ -2934,6 +2936,9 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 			let windowBytes = WINDOW_BYTES;
 			// Where the search of the window goes on (-1: the next window).
 			let lastIndex = -1;
+			// What the window is searched with, and its lines one at a time.
+			let expression = all;
+			let lineTest = test;
 			// Line numbers, counted only up to the matches: `line` is that of `counted` in the window (-1: not counted yet),
 			// `knownLine` that of the byte `knownAt`.
 			let line = -1;
@@ -2988,9 +2993,20 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 						}
 						windowBytes = Math.min(WINDOW_BYTES, windowBytes * 2);
 						lastIndex = 0;
+						if (unicodeTest !== undefined && text.length !== to - from) {
+							if (unicodeAll === undefined) {
+								const words = unicodeOne() ?? one;
+								unicodeAll = new RegExp(words.source, `${words.flags}gm`);
+							}
+							expression = unicodeAll;
+							lineTest = unicodeTest();
+						} else {
+							expression = all;
+							lineTest = test;
+						}
 					}
-					all.lastIndex = lastIndex;
-					const match = all.lastIndex <= text.length ? all.exec(text) : null;
+					expression.lastIndex = lastIndex;
+					const match = expression.lastIndex <= text.length ? expression.exec(text) : null;
 					// (An empty match after the window's last line break: that is the next window's first line.)
 					if (!match || (match.index === text.length && match.index > 0 && text[match.index - 1] === "\n")) {
 						lastIndex = -1;
@@ -3003,7 +3019,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 						// does one of an expression with `^` or `$`, which the m flag the window is searched with lets match at a
 						// CR too. A line that has none is passed over whole: each place in it tried again would test it again.
 						const pastLine = at + match[0].length > end || (at === end && end < text.length);
-						if ((pastLine || anchored) && !test(text.slice(start, end))) {
+						if ((pastLine || anchored) && !lineTest(text.slice(start, end))) {
 							lastIndex = end + 1;
 						} else {
 							if (line === -1) {
