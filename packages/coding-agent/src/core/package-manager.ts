@@ -53,6 +53,7 @@ import {
 	markPathIgnoredByCloudSync,
 	normalizePath,
 	pathsEqual,
+	readDirentsByName,
 	resolvePath,
 } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
@@ -417,7 +418,7 @@ function listWithIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): D
 	if (!existsSync(dir)) return undefined;
 	let entries: Dirent[];
 	try {
-		entries = readdirSync(dir, { withFileTypes: true });
+		entries = readDirentsByName(dir);
 	} catch {
 		return undefined;
 	}

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import { COMMAND_NAME, CONFIG_DIR_NAME } from "../config.ts";
@@ -9,7 +9,14 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
 import { PIBOLT } from "../pi-bolt.ts";
-import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
+import {
+	canonicalizePath,
+	isLocalPath,
+	isPathWithin,
+	pathsEqual,
+	readDirentsByName,
+	resolvePath,
+} from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus } from "./event-bus.ts";
 import {
@@ -1393,7 +1400,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		try {
-			const entries = readdirSync(dir, { withFileTypes: true });
+			const entries = readDirentsByName(dir);
 			for (const entry of entries) {
 				let isFile = entry.isFile();
 				if (entry.isSymbolicLink()) {

@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { existsSync, readFileSync, statSync } from "fs";
 import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { parseFrontmatter } from "../utils/frontmatter.ts";
-import { getFileRevision, isPathWithin, resolvePath } from "../utils/paths.ts";
+import { getFileRevision, isPathWithin, readDirentsByName, resolvePath } from "../utils/paths.ts";
 import type { ResourceDiagnostic } from "./diagnostics.ts";
 import { ResourcePathKeys } from "./resource-path-keys.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
@@ -190,7 +190,7 @@ function loadSkillsFromDirInternal(
 	addIgnoreRules(ig, dir, root);
 
 	try {
-		const entries = readdirSync(dir, { withFileTypes: true });
+		const entries = readDirentsByName(dir);
 
 		for (const entry of entries) {
 			if (entry.name !== "SKILL.md") {

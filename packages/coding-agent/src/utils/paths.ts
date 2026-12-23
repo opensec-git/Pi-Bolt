@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve as nodeResolvePath, posix, relative, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -194,6 +194,14 @@ export function resolveLinkUrl(href: string, cwd: string): string | undefined {
 	if (/^[\\/]{2}/.test(filePath)) return undefined;
 	const absolutePath = resolvePath(filePath, cwd);
 	return existsSync(absolutePath) ? pathToFileURL(absolutePath).href : undefined;
+}
+
+/**
+ * The entries of `dir` by name. Node lists a folder in this order; Bun gives the file system's own order, and what is
+ * discovered first loads first and wins a name conflict.
+ */
+export function readDirentsByName(dir: string): Dirent[] {
+	return readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 export function markPathIgnoredByCloudSync(path: string): void {
