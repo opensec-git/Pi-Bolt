@@ -2149,6 +2149,11 @@ export abstract class TuiBase extends Container implements TUI {
 		return this.overlayStack.some((o) => this.isOverlayVisible(o));
 	}
 
+	/** Whether the last frame drew `component` as an overlay. */
+	protected isOverlayDrawn(component: Component): boolean {
+		return this.renderedOverlayLayouts.some((layout) => layout.entry.component === component);
+	}
+
 	/** Check if the focused component is a visible overlay */
 	protected isOverlayFocused(): boolean {
 		return this.overlayStack.some(
@@ -2168,7 +2173,12 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Dispatch to the visually topmost overlay under the pointer. */
-	protected dispatchMouseToOverlay(event: TuiMouseEvent): { hit: boolean; result?: TuiMouseDispatchResult } {
+	protected dispatchMouseToOverlay(event: TuiMouseEvent): {
+		hit: boolean;
+		/** The overlay that was hit. */
+		overlay?: Component;
+		result?: TuiMouseDispatchResult;
+	} {
 		for (let index = this.renderedOverlayLayouts.length - 1; index >= 0; index--) {
 			const layout = this.renderedOverlayLayouts[index]!;
 			if (
@@ -2189,9 +2199,10 @@ export abstract class TuiBase extends Container implements TUI {
 			return result
 				? {
 						hit: true,
+						overlay: layout.entry.component,
 						result: result.focus ? { ...result, focusTarget: layout.entry.component } : result,
 					}
-				: { hit: true };
+				: { hit: true, overlay: layout.entry.component };
 		}
 		return { hit: false };
 	}

@@ -1691,6 +1691,46 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
+	it("keeps the selected text beside an overlay while its view scrolls, and ends a selection with its overlay", async () => {
+		const terminal = new RecordingTerminal(20, 8);
+		const copied: string[] = [];
+		const tui = new TuiAltScreen(terminal, undefined, undefined, {
+			copyOnSelect: false,
+			copySelection: async (text) => {
+				copied.push(text);
+				return true;
+			},
+		});
+		tui.addChild(new Text(Array.from({ length: 20 }, (_, i) => `Line-${100 + i}`).join("\n"), 0, 0));
+		tui.start();
+		const overlay = tui.showOverlay(new Text("PROMPT", 0, 0), { nonCapturing: true, row: 5, col: 0, width: 10 });
+		await terminal.waitForRender();
+		const select = async (row: number, columns: number) => {
+			terminal.sendInput(`\x1b[<0;1;${row}M`);
+			terminal.sendInput(`\x1b[<32;${columns};${row}M`);
+			terminal.sendInput(`\x1b[<0;${columns};${row}m`);
+			await terminal.waitForRender();
+		};
+
+		await select(2, 8);
+		const selected = terminal.getViewport()[1].trim();
+		terminal.sendInput("\x1b[<64;2;3M");
+		await terminal.waitForRender();
+		assert.notStrictEqual(terminal.getViewport()[1].trim(), selected);
+		await tui.copyActiveSelectionToClipboard();
+		assert.deepStrictEqual(copied, [selected]);
+
+		await select(6, 6);
+		await tui.copyActiveSelectionToClipboard();
+		assert.deepStrictEqual(copied, [selected, "PROMPT"]);
+		overlay.hide();
+		await terminal.waitForRender();
+		assert.strictEqual(tui.hasActiveSelection(), false);
+		assert.strictEqual(await tui.copyActiveSelectionToClipboard(), false);
+
+		tui.stop();
+	});
+
 	it("copies an active selection programmatically", async () => {
 		const terminal = new RecordingTerminal(20, 4);
 		const copied: string[] = [];
