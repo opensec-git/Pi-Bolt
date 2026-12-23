@@ -827,6 +827,22 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await expect(client.callTool("deploy", { region: "eu" })).rejects.toThrow("Header mismatch");
 		await client.close();
 	});
+
+	it("does not start a call over when a later round of it has mismatching headers", async () => {
+		const { client, server } = await connectStateless();
+		server.setHandler("tools/list", () => ({ tools: [] }));
+		server.setHandler("tools/call", (request) => {
+			if ((request.params as { requestState?: string }).requestState === undefined) {
+				return { resultType: "upload_required", uploads: [] };
+			}
+			throw new McpError(-32020, "Header mismatch");
+		});
+		const upload = vi.fn(async () => ({ requestState: "uploaded" }));
+		await expect(client.callTool("save", {}, { onExtensionResult: upload })).rejects.toThrow("Header mismatch");
+		expect(upload).toHaveBeenCalledTimes(1);
+		expect(requestsOf(server).filter((request) => request.method === "tools/call")).toHaveLength(2);
+		await client.close();
+	});
 });
 
 describe("McpClient subscriptions (2026-07-28)", () => {

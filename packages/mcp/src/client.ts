@@ -595,7 +595,7 @@ export class McpClient {
 	/**
 	 * Call a tool. On the stateless revision, arguments the tool marks with `x-mcp-header` go into
 	 * `Mcp-Param-*` headers too; when the server reports that they do not match, the tools are listed
-	 * again for their current annotations and the call is sent once more.
+	 * again for their current annotations and the call is sent once more (not after a round of it was answered).
 	 */
 	async callTool(
 		name: string,
@@ -603,15 +603,21 @@ export class McpClient {
 		options: McpRequestOptions = {},
 	): Promise<CallToolResult> {
 		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		// Once a result that asked for more was answered (a file uploaded, the user asked), starting over would do it twice.
+		let answering = false;
+		const onAnswer = () => {
+			answering = true;
+		};
 		const call = async () => {
 			const bindings = this.toolHeaders.get(name);
 			const headers = bindings ? toolParamHeaders(bindings, args) : undefined;
-			return validateCallToolResult(await this.requestConnected("tools/call", params, options, headers));
+			return validateCallToolResult(await this.requestConnected("tools/call", params, options, headers, onAnswer));
 		};
 		try {
 			return await call();
 		} catch (error) {
-			if (!(this.stateless && error instanceof McpError && error.code === HEADER_MISMATCH_ERROR_CODE)) throw error;
+			const mismatch = error instanceof McpError && error.code === HEADER_MISMATCH_ERROR_CODE;
+			if (!this.stateless || !mismatch || answering) throw error;
 			await this.listTools(options.signal ? { signal: options.signal } : {});
 			return await call();
 		}
@@ -689,6 +695,7 @@ export class McpClient {
 		params: Record<string, unknown> | undefined,
 		options: McpRequestOptions,
 		headers?: Record<string, string>,
+		onAnswer?: () => void,
 	): Promise<unknown> {
 		if (!this.stateless) return this.requestInternal(method, params, options, false, { headers });
 		let input: Record<string, unknown> = {};
@@ -701,6 +708,7 @@ export class McpClient {
 			if (round + 1 >= MAX_INPUT_ROUNDS) {
 				throw new Error(`MCP ${method} still asks for input after ${MAX_INPUT_ROUNDS} rounds`);
 			}
+			onAnswer?.();
 			input = await this.answerResult(method, result, options);
 		}
 	}
