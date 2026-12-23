@@ -131,11 +131,23 @@ describe("mdCodeBlockBg", () => {
 
 	it("shares transcript styles until indentation changes and keeps old rows responsive to shading", () => {
 		let indent = "  ";
+		let showLinkUrls = false;
+		let cwd = "/one";
 		const mode: {
-			runtimeHost: { session: { settingsManager: { getCodeBlockIndent(): string } } };
+			runtimeHost: {
+				session: {
+					settingsManager: { getCodeBlockIndent(): string; getShowLinkUrls(): boolean };
+					sessionManager: { getCwd(): string };
+				};
+			};
 			getMarkdownThemeWithSettings(): ReturnType<typeof getMarkdownTheme>;
 		} = Object.create(InteractiveMode.prototype);
-		mode.runtimeHost = { session: { settingsManager: { getCodeBlockIndent: () => indent } } };
+		mode.runtimeHost = {
+			session: {
+				settingsManager: { getCodeBlockIndent: () => indent, getShowLinkUrls: () => showLinkUrls },
+				sessionManager: { getCwd: () => cwd },
+			},
+		};
 		const original = mode.getMarkdownThemeWithSettings();
 		expect(mode.getMarkdownThemeWithSettings()).toBe(original);
 		indent = "";
@@ -147,6 +159,17 @@ describe("mdCodeBlockBg", () => {
 		expect(updated.codeBlockBg).toBe(original.codeBlockBg);
 		setShadedCodeBlocks(false);
 		expect(original.codeBlockBg).toBeUndefined();
+
+		// Rows already shown (a streaming answer's too) follow the link setting; new ones get a theme of their own.
+		showLinkUrls = true;
+		expect(updated.showLinkUrls).toBe(true);
+		const withUrls = mode.getMarkdownThemeWithSettings();
+		expect(withUrls).not.toBe(updated);
+		expect(mode.getMarkdownThemeWithSettings()).toBe(withUrls);
+
+		// Rendered blocks are kept by theme object: another directory's links need another one.
+		cwd = "/two";
+		expect(mode.getMarkdownThemeWithSettings()).not.toBe(withUrls);
 	});
 
 	it("only shades code blocks in the markdown theme when enabled", () => {

@@ -43,9 +43,134 @@ import type { EncodedItem, RequestCacheRun, SentValues } from "./request-cache.t
 
 const { isRawJSON } = JSON as unknown as { isRawJSON?: (value: unknown) => boolean };
 
-/** UTF-8 bytes: an immutable Blob, so Pi-Bolt's composite Blob keeps them as zero-copy parts. */
-type Bytes = Blob;
+/**
+ * Set at compile time by scripts/build-pi.sh when compiling with a runtime that implements
+ * zero-copy composite `Blob::Parts` and early request-body release (#47790).
+ */
+declare const PIBOLT_BLOB_PARTS: boolean | undefined;
+
+/**
+ * Detect unpatched Bun 1.5+ where `Blob` flattens composite parts into a single native buffer and retains
+ * it behind the JS wrapper until full GC. Using `Uint8Array` parts streamed via a coalesced ReadableStream
+ * avoids 60-110 MB RSS spikes when running on stock Bun 1.5+. Patched Pi-Bolt runtimes set `PIBOLT_BLOB_PARTS`
+ * and use zero-copy composite `Blob::Parts` instead.
+ */
+function isBun15OrNewer(): boolean {
+	const g = globalThis as { Bun?: { version?: unknown } };
+	const ver = g.Bun?.version;
+	if (typeof ver !== "string") return false;
+	const parts = ver.split(".");
+	const major = Number.parseInt(parts[0] ?? "", 10);
+	const minor = Number.parseInt(parts[1] ?? "", 10);
+	return major > 1 || (major === 1 && minor >= 5);
+}
+
+const HAS_BLOB_PARTS = typeof PIBOLT_BLOB_PARTS !== "undefined" && PIBOLT_BLOB_PARTS;
+const USE_UINT8_BODY = !HAS_BLOB_PARTS && isBun15OrNewer();
+/** Above this payload size on Bun 1.5+, stream coalesced Uint8Array chunks with explicit Content-Length instead of copying. */
+const STREAM_BODY_MIN_BYTES = 256 * 1024;
+const STREAM_COALESCE_BYTES = 512 * 1024;
+/** Target bytes enqueued per ReadableStream pull() turn: bounds peak stream buffer to ~1 MiB while cutting pull() hops. */
+const STREAM_PULL_BATCH_BYTES = 1024 * 1024;
+
+/** UTF-8 bytes: an immutable Blob (for composite Blob runtimes) or Uint8Array (for Bun 1.5+). */
+type Bytes = Blob | Uint8Array;
 type EncodedBytesItem = Bytes | [Bytes, ...Bytes[]];
+
+function byteSize(b: Bytes): number {
+	return b instanceof Uint8Array ? b.byteLength : b.size;
+}
+
+function sliceBytes(b: Bytes, start: number, end?: number): Bytes {
+	return b instanceof Uint8Array ? b.subarray(start, end) : b.slice(start, end);
+}
+
+function fromBuffer(buf: Uint8Array): Bytes {
+	if (USE_UINT8_BODY) return buf;
+	return new Blob([buf as Uint8Array<ArrayBuffer>]);
+}
+
+function assembleSmallUint8Body(parts: Bytes[], total: number): Uint8Array {
+	if (parts.length === 1 && parts[0] instanceof Uint8Array) return parts[0];
+	const target = new Uint8Array(total);
+	let offset = 0;
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i]! as Uint8Array;
+		target.set(part, offset);
+		offset += part.byteLength;
+	}
+	return target;
+}
+
+/**
+ * Stream cached Uint8Array parts to Bun 1.5+ fetch() with zero full-body copy. Each `pull()` batches up to ~1 MiB
+ * of zero-copy >= 128 KiB chunks (merging smaller adjacent parts into ~256 KiB buffers), bounding peak stream memory
+ * to ~1 MiB (flat ~24 MB own RAM at 75 prompts / 4.2M tokens) while cutting async pull() round-trips ~8x.
+ */
+function buildCoalescedStream(parts: Bytes[]): ReadableStream<Uint8Array> {
+	const snapshot = parts.slice() as Uint8Array[];
+	let index = 0;
+	return new ReadableStream<Uint8Array>({
+		pull(controller) {
+			let queued = 0;
+			while (index < snapshot.length && queued < STREAM_PULL_BATCH_BYTES) {
+				const first = snapshot[index]!;
+				if (first.byteLength === 0) {
+					index++;
+					continue;
+				}
+				if (first.byteLength >= COALESCE_TARGET_BYTES) {
+					index++;
+					controller.enqueue(first);
+					queued += first.byteLength;
+					continue;
+				}
+				let end = index + 1;
+				let sum = first.byteLength;
+				while (end < snapshot.length) {
+					const nextLen = snapshot[end]!.byteLength;
+					if (nextLen >= COALESCE_TARGET_BYTES || sum + nextLen > STREAM_COALESCE_BYTES) break;
+					sum += nextLen;
+					end++;
+				}
+				if (end === index + 1) {
+					index = end;
+					controller.enqueue(first);
+					queued += first.byteLength;
+					continue;
+				}
+				const merged = new Uint8Array(sum);
+				let offset = 0;
+				for (let j = index; j < end; j++) {
+					const p = snapshot[j]!;
+					merged.set(p, offset);
+					offset += p.byteLength;
+				}
+				index = end;
+				controller.enqueue(merged);
+				queued += sum;
+			}
+			if (index >= snapshot.length) controller.close();
+		},
+	});
+}
+
+function mergeContentLengthHeader(bodyHeaders: unknown, contentLength: number): Record<string, string> {
+	const merged: Record<string, string> = {};
+	if (bodyHeaders && typeof bodyHeaders === "object") {
+		if (typeof (bodyHeaders as Headers).forEach === "function") {
+			(bodyHeaders as Headers).forEach((value, key) => {
+				merged[key] = value;
+			});
+		} else {
+			for (const [k, v] of Object.entries(bodyHeaders as Record<string, unknown>)) {
+				if (typeof v === "string") merged[k] = v;
+			}
+		}
+	}
+	merged["content-length"] = String(contentLength);
+	return merged;
+}
 
 /** The structure of an object serialized before; strings are shared with it. */
 class ObjectSnapshot {
@@ -153,7 +278,8 @@ interface CoalescedChunk {
 interface PendingChunkItem {
 	text: string;
 	byteLength: number;
-	replaceSent?: (nextBytes: EncodedItem) => void;
+	deferred?: boolean;
+	replaceSent?: (nextBytes: EncodedItem | undefined) => void;
 	toolContentKey?: string;
 	toolContentBlobs?: Bytes[];
 	toolContentByteLength?: number;
@@ -195,10 +321,10 @@ const MAX_CONVERSATIONS = 128;
 const MAX_IDLE_REQUESTS = 1024;
 /** Drop cached conversation UTF-8 blobs after 10 minutes idle so quiet sessions don't pin multi-MB Blobs forever. */
 const MAX_IDLE_MS = 10 * 60 * 1000;
-/** Target contiguous chunk size (128 KiB) so stable prefixes coalesce into >= 64 KiB direct-write Blob parts. */
-const COALESCE_TARGET_BYTES = 128 * 1024;
+/** Target contiguous chunk size: 512 KiB on Bun 1.5+ (fewer ReadableStream enqueues), 128 KiB on composite-Blob runtimes. */
+const COALESCE_TARGET_BYTES = USE_UINT8_BODY ? 512 * 1024 : 128 * 1024;
 const COALESCE_MIN_FLUSH_BYTES = 64 * 1024;
-const COALESCE_MAX_ITEM_BYTES = 128 * 1024;
+const COALESCE_MAX_ITEM_BYTES = USE_UINT8_BODY ? 512 * 1024 : 128 * 1024;
 
 const conversations = new Map<string, Conversation>();
 let idleSweepTimer: ReturnType<typeof setTimeout> | undefined;
@@ -236,14 +362,19 @@ registerSessionResourceCleanup((sessionId) => {
 
 let requests = 0;
 /** The UTF-8 bytes of `text`. */
-const utf8 = (text: string): Bytes => new Blob([text]);
-const EMPTY: Bytes = new Blob([]);
+const utf8 = (text: string): Bytes =>
+	USE_UINT8_BODY && typeof Buffer !== "undefined" ? Buffer.from(text, "utf8") : new Blob([text]);
+const EMPTY: Bytes = USE_UINT8_BODY ? new Uint8Array(0) : new Blob([]);
+
+function isBytes(v: unknown): v is Bytes {
+	return USE_UINT8_BODY ? v instanceof Uint8Array : v instanceof Blob;
+}
 
 function asEncodedBytes(item: EncodedItem): EncodedBytesItem | undefined {
-	if (item instanceof Blob) return item;
+	if (isBytes(item)) return item;
 	if (Array.isArray(item)) {
 		for (let i = 0; i < item.length; i++) {
-			if (!(item[i] instanceof Blob)) return undefined;
+			if (!isBytes(item[i])) return undefined;
 		}
 		return item as [Bytes, ...Bytes[]];
 	}
@@ -296,16 +427,45 @@ function conversationFor(key: string): Conversation {
 	return state;
 }
 
+function materializePendingBlobs(state: Conversation, from = 0): void {
+	const pending = state.pending;
+	for (let j = from; j < pending.length; j++) {
+		const entry = pending[j]!;
+		if (!entry.deferred) continue;
+		const blob = utf8(entry.text);
+		const itemIndex = state.pendingStartItem + j;
+		state.bytes[itemIndex] = blob;
+		const partIndex = state.ends[itemIndex - 1];
+		if (partIndex !== undefined && state.ends[itemIndex] === partIndex + 1) {
+			state.parts[partIndex] = blob;
+		}
+		entry.replaceSent?.(blob);
+		entry.deferred = false;
+	}
+}
+
 function flushPendingChunk(state: Conversation): void {
 	const pending = state.pending;
 	if (pending.length === 0) return;
-	let joined = "";
-	for (let j = 0; j < pending.length; j++) joined += pending[j]!.text;
-	const chunkBytes = utf8(joined);
+	let chunkBytes: Bytes;
+	if (typeof Buffer !== "undefined") {
+		const buf = Buffer.allocUnsafe(state.pendingByteLength);
+		let writeOffset = 0;
+		for (let j = 0; j < pending.length; j++) {
+			const entry = pending[j]!;
+			writeOffset += buf.write(entry.text, writeOffset, entry.byteLength, "utf8");
+		}
+		const finalBuf = writeOffset === buf.length ? buf : buf.subarray(0, writeOffset);
+		chunkBytes = USE_UINT8_BODY ? finalBuf : new Blob([finalBuf as Uint8Array<ArrayBuffer>]);
+	} else {
+		let joined = "";
+		for (let j = 0; j < pending.length; j++) joined += pending[j]!.text;
+		chunkBytes = utf8(joined);
+	}
 	let offset = 0;
 	for (let j = 0; j < pending.length; j++) {
 		const entry = pending[j]!;
-		const slice = chunkBytes.slice(offset, offset + entry.byteLength);
+		const slice = sliceBytes(chunkBytes, offset, offset + entry.byteLength);
 		const itemIndex = state.pendingStartItem + j;
 		state.bytes[itemIndex] = slice;
 		const partIndex = state.ends[itemIndex - 1];
@@ -318,9 +478,9 @@ function flushPendingChunk(state: Conversation): void {
 			entry.toolContentByteLength !== undefined &&
 			state.toolText?.get(entry.toolContentKey) === entry.toolContentBlobs
 		) {
-			const contentStart = offset + TOOL_PREFIX.size;
+			const contentStart = offset + byteSize(TOOL_PREFIX);
 			state.toolText.set(entry.toolContentKey, [
-				chunkBytes.slice(contentStart, contentStart + entry.toolContentByteLength),
+				sliceBytes(chunkBytes, contentStart, contentStart + entry.toolContentByteLength),
 			]);
 		}
 		entry.replaceSent?.(slice);
@@ -353,9 +513,9 @@ const BLOCK_BYTES = 4096;
 const HEADER_CHARS = 256;
 
 function encodedByteLength(encoded: EncodedBytesItem): number {
-	if (encoded instanceof Blob) return encoded.size;
+	if (!Array.isArray(encoded)) return byteSize(encoded);
 	let total = 0;
-	for (let i = 0; i < encoded.length; i++) total += encoded[i]!.size;
+	for (let i = 0; i < encoded.length; i++) total += byteSize(encoded[i]!);
 	return total;
 }
 
@@ -385,7 +545,8 @@ function encodeToolText(content: string, state: Conversation): { blobs: Bytes[];
 			(next < 0xdc00 || next > 0xdfff) &&
 			content.endsWith(version.content.slice(HEADER_CHARS))
 		) {
-			version.jsonSuffix ??= version.bytes.slice(
+			version.jsonSuffix ??= sliceBytes(
+				version.bytes,
 				Buffer.byteLength(JSON.stringify(version.content.slice(0, HEADER_CHARS))) - 1,
 			);
 			return {
@@ -414,17 +575,17 @@ function encodeToolText(content: string, state: Conversation): { blobs: Bytes[];
 		}
 		if (head + tail < data.length / 2) continue;
 		const parts: Bytes[] = [];
-		if (head > 0) parts.push(version.bytes.slice(0, head));
-		if (head + tail < data.length) parts.push(new Blob([data.subarray(head, data.length - tail)]));
-		if (tail > 0) parts.push(version.bytes.slice(prior.length - tail));
+		if (head > 0) parts.push(sliceBytes(version.bytes, 0, head));
+		if (head + tail < data.length) parts.push(fromBuffer(data.subarray(head, data.length - tail)));
+		if (tail > 0) parts.push(sliceBytes(version.bytes, prior.length - tail));
 		return { blobs: parts, reused: true };
 	}
 	if (contentJson === undefined) contentJson = JSON.stringify(content);
-	const bytes = data ? new Blob([data]) : utf8(contentJson);
+	const bytes = data ? fromBuffer(data) : utf8(contentJson);
 	// Bound the comparison buffers even for text that expands several times over when JSON-escaped.
-	if (bytes.size <= 128 * 1024) {
+	if (byteSize(bytes) <= 128 * 1024) {
 		if (versions.length === MAX_TOOL_VERSIONS) versions.shift();
-		versions.push({ content, data, bytes });
+		versions.push({ content, bytes });
 	}
 	return { blobs: [bytes], reused: false, jsonText: contentJson };
 }
@@ -432,13 +593,15 @@ function encodeToolText(content: string, state: Conversation): { blobs: Bytes[];
 interface EncodeItemResult {
 	encoded: EncodedBytesItem;
 	rawText?: string;
+	byteLength?: number;
+	deferred?: boolean;
 	toolContentKey?: string;
 	toolContentBlobs?: Bytes[];
 	toolContentByteLength?: number;
 }
 
 // Most OpenAI-compatible read results have this exact wire shape. Other shapes use the general serializer.
-function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
+function encodeItem(item: unknown, state: Conversation, deferBlob: boolean): EncodeItemResult {
 	if (item && typeof item === "object" && Object.hasOwn(item, "tool_call_id") && isPlainRecord(item)) {
 		const keys = Object.keys(item);
 		if (keys.length === 3 && keys[0] === "role" && keys[1] === "content" && keys[2] === "tool_call_id") {
@@ -458,6 +621,16 @@ function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
 				if (cachedBytes !== undefined) {
 					return { encoded: [TOOL_PREFIX, ...cachedBytes, utf8(`,"tool_call_id":${JSON.stringify(id)}}`)] };
 				}
+				if (deferBlob && content.length <= 16 * 1024 && typeof Buffer !== "undefined") {
+					const jsonText = JSON.stringify(content);
+					const suffixText = `,"tool_call_id":${JSON.stringify(id)}}`;
+					const rawText = `,{"role":"tool","content":${jsonText}${suffixText}`;
+					const byteLength = Buffer.byteLength(rawText, "utf8");
+					if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
+						return { encoded: EMPTY, rawText, byteLength, deferred: true };
+					}
+					return { encoded: utf8(rawText), rawText, byteLength };
+				}
 				const toolResult = encodeToolText(content, state);
 				const bytes = toolResult.blobs;
 				// At most eight recent file-sized payloads per live conversation.
@@ -471,7 +644,7 @@ function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
 						rawText: `,{"role":"tool","content":${toolResult.jsonText}${suffixText}`,
 						toolContentKey: content,
 						toolContentBlobs: bytes,
-						toolContentByteLength: bytes[0]!.size,
+						toolContentByteLength: byteSize(bytes[0]!),
 					};
 				}
 				return { encoded };
@@ -479,6 +652,13 @@ function encodeItem(item: unknown, state: Conversation): EncodeItemResult {
 		}
 	}
 	const rawText = `,${JSON.stringify(item) ?? "null"}`;
+	if (deferBlob && rawText.length < COALESCE_MAX_ITEM_BYTES && typeof Buffer !== "undefined") {
+		const byteLength = Buffer.byteLength(rawText, "utf8");
+		if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
+			return { encoded: EMPTY, rawText, byteLength, deferred: true };
+		}
+		return { encoded: utf8(rawText), rawText, byteLength };
+	}
 	return { encoded: utf8(rawText), rawText };
 }
 
@@ -493,7 +673,10 @@ export function jsonBodyParts(
 	allowedToJSON?: unknown,
 	sent?: SentValues,
 ): Blob[] | undefined {
-	return jsonBodyPartsInternal(body, key, conversation, allowedToJSON, sent, true);
+	const parts = jsonBodyPartsInternal(body, key, conversation, allowedToJSON, sent, true);
+	if (!parts) return undefined;
+	if (!USE_UINT8_BODY) return parts as Blob[];
+	return parts.map((p) => (p instanceof Blob ? p : new Blob([p as Uint8Array<ArrayBuffer>])));
 }
 
 function matchesBodyHeader(state: Conversation, body: Record<string, unknown>, key: string): boolean {
@@ -622,6 +805,8 @@ function jsonBodyPartsInternal(
 			const cachedBytes = cached ? asEncodedBytes(cached) : undefined;
 			let encoded: EncodedBytesItem;
 			let rawText: string | undefined;
+			let rawByteLength: number | undefined;
+			let deferredBlob = false;
 			let toolContentKey: string | undefined;
 			let toolContentBlobs: Bytes[] | undefined;
 			let toolContentByteLength: number | undefined;
@@ -638,19 +823,22 @@ function jsonBodyPartsInternal(
 				kept = previous;
 			} else {
 				// An item that serializes to nothing (undefined, a function) is null in an array.
-				// Keep the comma with the item. A long request then sends one native Blob part per
-				// message, including when a previously encoded item moves to a different position.
-				const result = encodeItem(item, state);
+				// Keep the comma with the item. When the item will enter the pending coalescing buffer and
+				// more items follow, defer individual Blob creation so flushPendingChunk UTF-8 encodes once.
+				const deferBlob = i >= 1 && i === state.pendingStartItem + state.pending.length && items.length - i >= 2;
+				const result = encodeItem(item, state, deferBlob);
 				encoded = result.encoded;
 				rawText = result.rawText;
+				rawByteLength = result.byteLength;
+				deferredBlob = result.deferred === true;
 				toolContentKey = result.toolContentKey;
 				toolContentBlobs = result.toolContentBlobs;
 				toolContentByteLength = result.toolContentByteLength;
-				// On a first send, the request cache owns these bytes and validates the item on later requests.
-				// A separate structural snapshot would be discarded immediately.
-				kept = cached === null ? TRUSTED : snapshot(item);
+				// On a first send, the request cache owns these bytes and validates the item on later requests
+				// (or captured it into an immutable checkpoint). A separate structural snapshot would be discarded immediately.
+				kept = cached === null || sent?.continued(item, i) ? TRUSTED : snapshot(item);
 			}
-			const sameBytes = i < previousLength && encoded === bytes[i];
+			const sameBytes = i < previousLength && !deferredBlob && encoded === bytes[i];
 			if (i >= 1 && i < previousLength && !sameBytes) {
 				if (i < firstChangedFrom1) firstChangedFrom1 = i;
 				// Pop any previously coalesced chunk that covers this changed item before new chunks are flushed.
@@ -659,7 +847,9 @@ function jsonBodyPartsInternal(
 				}
 			}
 			// A value handed out for the first time: request-cache.ts owns its bytes from now on.
-			const replaceSent = cached === null ? sent?.keep(encoded) : undefined;
+			// When deferredBlob is true, pass undefined until materializePendingBlobs/flushPendingChunk
+			// creates the real Blob so a throw later in the loop cannot leave EMPTY cached in request-cache.
+			const replaceSent = cached === null ? sent?.keep(deferredBlob ? undefined : encoded) : undefined;
 			if (cached === null || sent?.continued(item, i)) kept = TRUSTED;
 			pushParts(parts, encoded, i);
 			const endPos = parts.length;
@@ -690,11 +880,12 @@ function jsonBodyPartsInternal(
 				}
 				if (i === state.pendingStartItem + state.pending.length) {
 					if (rawText !== undefined) {
-						const byteLength = encodedByteLength(encoded);
+						const byteLength = rawByteLength ?? encodedByteLength(encoded);
 						if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
 							state.pending.push({
 								text: rawText,
 								byteLength,
+								deferred: deferredBlob,
 								replaceSent,
 								toolContentKey,
 								toolContentBlobs,
@@ -707,6 +898,7 @@ function jsonBodyPartsInternal(
 						} else {
 							if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 							else {
+								materializePendingBlobs(state);
 								state.pending = [];
 								state.pendingByteLength = 0;
 							}
@@ -715,6 +907,7 @@ function jsonBodyPartsInternal(
 					} else {
 						if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 						else {
+							materializePendingBlobs(state);
 							state.pending = [];
 							state.pendingByteLength = 0;
 						}
@@ -723,16 +916,18 @@ function jsonBodyPartsInternal(
 				} else if (i > state.pendingStartItem + state.pending.length) {
 					if (state.pendingByteLength >= COALESCE_MIN_FLUSH_BYTES) flushPendingChunk(state);
 					else {
+						materializePendingBlobs(state);
 						state.pending = [];
 						state.pendingByteLength = 0;
 					}
 					if (rawText !== undefined) {
-						const byteLength = encodedByteLength(encoded);
+						const byteLength = rawByteLength ?? encodedByteLength(encoded);
 						if (byteLength > 0 && byteLength < COALESCE_MAX_ITEM_BYTES) {
 							state.pendingStartItem = i;
 							state.pending.push({
 								text: rawText,
 								byteLength,
+								deferred: deferredBlob,
 								replaceSent,
 								toolContentKey,
 								toolContentBlobs,
@@ -747,6 +942,9 @@ function jsonBodyPartsInternal(
 					}
 				}
 			}
+		}
+		if (state.pending.length > 0) {
+			materializePendingBlobs(state);
 		}
 		while (chunks.length > 0 && chunks[chunks.length - 1]!.endItem > items.length) {
 			chunks.pop();
@@ -789,6 +987,10 @@ function jsonBodyPartsInternal(
 		for (let p = cursorPart; p < parts.length; p++) out.push(parts[p]!);
 		return out;
 	} catch (error) {
+		for (let j = 0; j < state.pending.length; j++) {
+			const entry = state.pending[j]!;
+			if (entry.deferred) entry.replaceSent?.(undefined);
+		}
 		conversations.delete(conversation);
 		if (conversations.size === 0 && idleSweepTimer !== undefined) {
 			clearTimeout(idleSweepTimer);
@@ -801,9 +1003,9 @@ function jsonBodyPartsInternal(
 /** The body parts of an item's bytes; the first item has no comma before it. */
 function pushParts(parts: Bytes[], encoded: EncodedBytesItem, index: number): void {
 	if (Array.isArray(encoded)) {
-		parts.push(index === 0 ? encoded[0].slice(1) : encoded[0]);
+		parts.push(index === 0 ? sliceBytes(encoded[0], 1) : encoded[0]);
 		for (let j = 1; j < encoded.length; j++) parts.push(encoded[j]);
-	} else parts.push(index === 0 ? encoded.slice(1) : encoded);
+	} else parts.push(index === 0 ? sliceBytes(encoded, 1) : encoded);
 }
 
 interface Registration {
@@ -906,7 +1108,19 @@ export function sendJsonBodyAsBytes(
 								false,
 							);
 							if (parts) {
-								return { ...probe, body: new Blob(parts) };
+								if (USE_UINT8_BODY) {
+									let total = 0;
+									for (let i = 0; i < parts.length; i++) total += byteSize(parts[i]!);
+									if (total >= STREAM_BODY_MIN_BYTES && typeof ReadableStream === "function") {
+										return {
+											...probe,
+											bodyHeaders: mergeContentLengthHeader(probe.bodyHeaders, total),
+											body: buildCoalescedStream(parts),
+										};
+									}
+									return { ...probe, body: assembleSmallUint8Body(parts, total) };
+								}
+								return { ...probe, body: new Blob(parts as Blob[]) };
 							}
 						}
 					} catch {
@@ -937,6 +1151,14 @@ export function cacheRequestBody(
 	conversation: string | undefined,
 	cache?: RequestCacheRun,
 ): void {
-	cacheJsonSerialization(items, conversation);
-	sendJsonBodyAsBytes(client, items, key, conversation, cachedArrayToJSON, cache);
+	const canSendAsBytes =
+		typeof client === "object" &&
+		client !== null &&
+		typeof (client as { buildBody?: unknown }).buildBody === "function" &&
+		typeof Blob === "function" &&
+		isRuntimeFetch((client as { fetch?: unknown }).fetch);
+	if (!canSendAsBytes) {
+		cacheJsonSerialization(items, conversation);
+	}
+	sendJsonBodyAsBytes(client, items, key, conversation, canSendAsBytes ? undefined : cachedArrayToJSON, cache);
 }

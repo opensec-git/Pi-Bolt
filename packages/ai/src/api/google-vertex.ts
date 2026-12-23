@@ -41,6 +41,7 @@ import {
 	getGoogleBudget,
 	isThinkingPart,
 	mapStopReason,
+	requiresToolCallId,
 	resolveGoogleFunctionCallingMode,
 	resolveGoogleThinkingLevel,
 	retainThoughtSignature,
@@ -112,7 +113,13 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 						options?.identity,
 						options?.fetch,
 					);
-			cache = beginRequestCache("google-vertex", options, [model.id, model.provider, model.api, model.input]);
+			cache = beginRequestCache("google-vertex", options, [
+				model.id,
+				model.provider,
+				model.api,
+				model.input,
+				requiresToolCallId(model),
+			]);
 			let params = buildParams(model, normalizedContext, options, cache);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {

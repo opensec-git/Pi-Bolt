@@ -1,3 +1,4 @@
+// vitest: isolated (checks the order grammars are registered in)
 import hljs from "highlight.js/lib/core.js";
 import { expect, it } from "vitest";
 import { highlight, loadAllHighlightLanguages, supportsLanguage } from "../src/utils/syntax-highlight.ts";

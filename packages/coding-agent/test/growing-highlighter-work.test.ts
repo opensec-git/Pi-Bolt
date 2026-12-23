@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { INCREMENTAL_HIGHLIGHT_LANGUAGES } from "../src/utils/syntax-highlight.ts";

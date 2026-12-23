@@ -1,0 +1,89 @@
+/* The onboarding app's own part (onboarding-app.tsx): the screen where it can't go, centred in the app's area; the
+ * anywhere step's phone, the card filling it, coming in once it shrank into place. Elanor's tokens. */
+
+.away {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: safe center;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-block-size: 100%;
+	padding: var(--semantic-dimension-space-padding-xx-large);
+	text-align: center;
+}
+
+/* The anywhere step: the phone in the middle of the screen. */
+.phoneStep {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--semantic-dimension-space-gap-x-large);
+	min-block-size: 100%;
+}
+
+/* A phone: upright, 70% of the window's height in a phone's proportions (60% and slimmer in a window over 1400px high),
+ * at most the tour's room (the frame's size container, `100cqb`) so the tour's bar under it stands where it stands on
+ * the other steps; squircle corners, the card on its whole screen (`.sheet`), inside its edge (`.chrome`). The width is
+ * set, not taken from `aspect-ratio`: its content is all out of flow, and WebKit (Safari, the Mac app) sizes such a box
+ * in a shrink-to-fit column to nothing, a bare line. */
+.phone {
+	--phone-height: min(70vh, 100cqb);
+	position: relative;
+	display: flex;
+	block-size: var(--phone-height);
+	inline-size: calc(var(--phone-height) * 10 / 18);
+	max-inline-size: 100%;
+	padding: 3px;
+	overflow: hidden;
+	border-radius: 3rem;
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is new (Chrome 139); Biome does not know it yet. */
+	corner-shape: squircle;
+	background: var(--semantic-color-background-canvas);
+}
+
+/* The phone's edge, over all of it, the sheet's sides too: an element of its own, no ground. The step change draws the
+ * same ground and edge on its shrinking box (frame.module.css). */
+.chrome {
+	position: absolute;
+	inset: 0;
+	border: 3px solid var(--semantic-color-border-primary);
+	border-radius: inherit;
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is new (Chrome 139); Biome does not know it yet. */
+	corner-shape: squircle;
+	pointer-events: none;
+}
+
+@media (height > 1400px) {
+	.phone {
+		--phone-height: min(60vh, 100cqb);
+		inline-size: calc(var(--phone-height) * 9 / 18);
+	}
+}
+
+/* The sheet: the phone's whole screen, the card in its middle (scrolling should it outgrow the phone). No edge or ground
+ * of its own: the phone is the surface, its edge (`.chrome`) drawn over it. It comes in with the phone, once the window
+ * shrank into it (frame.module.css). */
+.sheet {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: safe center;
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding: var(--semantic-dimension-space-padding-xx-large) var(--semantic-dimension-space-padding-x-large);
+	overflow: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.sheet {
+		animation: sheet-faded var(--semantic-transition-fade-duration) linear backwards;
+	}
+
+	@keyframes sheet-faded {
+		from {
+			opacity: 0;
+		}
+	}
+}

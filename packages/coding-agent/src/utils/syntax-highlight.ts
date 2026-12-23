@@ -473,6 +473,16 @@ function installFastHtmlEmitter(): void {
 }
 
 const scopesOfClasses = new Map<string, string | undefined>();
+const kindFormattersByTheme = new WeakMap<HighlightTheme, Map<string, HighlightFormatter | null>>();
+
+function getKindFormatterCache(theme: HighlightTheme): Map<string, HighlightFormatter | null> {
+	let cache = kindFormattersByTheme.get(theme);
+	if (cache === undefined) {
+		cache = new Map();
+		kindFormattersByTheme.set(theme, cache);
+	}
+	return cache;
+}
 
 /**
  * renderHighlightedHtml() of the HTML tokenTreeHtml() makes of `root`, from the tree: the same texts with the same scopes
@@ -482,6 +492,7 @@ function renderHighlightedTree(root: TokenNode, classPrefix: string, theme: High
 	let output = "";
 	let textBuffer = "";
 	const scopeCache = getScopeCacheForTheme(theme);
+	const kindCache = classPrefix === "hljs-" ? getKindFormatterCache(theme) : undefined;
 	const defaultFormatter = theme.default;
 	let currentFormatter: HighlightFormatter | undefined = defaultFormatter;
 	const formatterStack: Array<HighlightFormatter | undefined> = [];
@@ -511,34 +522,66 @@ function renderHighlightedTree(root: TokenNode, classPrefix: string, theme: High
 			continue;
 		}
 		if (!node.children) continue;
-		const className = spanClass(node, classPrefix);
-		if (className !== undefined) {
-			if (className.includes(">")) return undefined;
-			let scope = scopesOfClasses.get(className);
-			if (scope === undefined && !scopesOfClasses.has(className)) {
-				scope = getScopeFromSpanTag(`<span class="${className}">`);
-				scopesOfClasses.set(className, scope);
+		let wrapped = false;
+		if (kindCache !== undefined && node.kind && !node.sublanguage) {
+			let cachedFmt = kindCache.get(node.kind);
+			if (cachedFmt === undefined) {
+				const className = spanClass(node, classPrefix);
+				if (className === undefined) {
+					cachedFmt = null;
+				} else {
+					if (className.includes(">")) return undefined;
+					let scope = scopesOfClasses.get(className);
+					if (scope === undefined && !scopesOfClasses.has(className)) {
+						scope = getScopeFromSpanTag(`<span class="${className}">`);
+						scopesOfClasses.set(className, scope);
+					}
+					cachedFmt = scope !== undefined ? (getCachedScopeFormatter(scope, theme, scopeCache) ?? null) : null;
+				}
+				kindCache.set(node.kind, cachedFmt);
 			}
+			wrapped = true;
 			if (textBuffer.length > 0) {
 				output +=
 					currentFormatter === undefined ? textBuffer : formatTextPreservingNewlines(textBuffer, currentFormatter);
 				textBuffer = "";
 			}
-			const nextFmt =
-				scope !== undefined
-					? (getCachedScopeFormatter(scope, theme, scopeCache) ?? currentFormatter)
-					: currentFormatter;
+			const nextFmt = cachedFmt ?? currentFormatter;
 			formatterStack.push(nextFmt);
 			currentFormatter = nextFmt;
+		} else {
+			const className = spanClass(node, classPrefix);
+			if (className !== undefined) {
+				if (className.includes(">")) return undefined;
+				let scope = scopesOfClasses.get(className);
+				if (scope === undefined && !scopesOfClasses.has(className)) {
+					scope = getScopeFromSpanTag(`<span class="${className}">`);
+					scopesOfClasses.set(className, scope);
+				}
+				if (textBuffer.length > 0) {
+					output +=
+						currentFormatter === undefined
+							? textBuffer
+							: formatTextPreservingNewlines(textBuffer, currentFormatter);
+					textBuffer = "";
+				}
+				const nextFmt =
+					scope !== undefined
+						? (getCachedScopeFormatter(scope, theme, scopeCache) ?? currentFormatter)
+						: currentFormatter;
+				formatterStack.push(nextFmt);
+				currentFormatter = nextFmt;
+				wrapped = true;
+			}
 		}
 		depth++;
 		const next = frames[depth];
 		if (next !== undefined) {
 			next.children = node.children;
 			next.next = 0;
-			next.wrapped = className !== undefined;
+			next.wrapped = wrapped;
 		} else {
-			frames.push(new TreeFrame(node.children, className !== undefined));
+			frames.push(new TreeFrame(node.children, wrapped));
 		}
 	}
 	if (textBuffer.length > 0) {
@@ -565,6 +608,8 @@ export function highlight(code: string, options: HighlightOptions = {}): string 
 	} finally {
 		skipHtmlSerialization = prevSkip;
 	}
+	// (Compiled by its first use.)
+	if (options.language) useRuleUnions(hljs.getLanguage(options.language));
 	return renderResult(result, options.theme);
 }
 
@@ -609,15 +654,60 @@ interface CompiledMode {
 	__beforeBegin?: ModeCallback | null;
 }
 
+/** A MultiRegex: the expressions of a mode's rules as the alternatives of one, each a group of its own. */
+interface RuleUnion {
+	matcherRe: RegExp;
+	/** What to add to a match, by the group of the rule that matched. */
+	matchIndexes: Record<number, { rule?: unknown; type: string; position: number }>;
+	lastIndex: number;
+	/** The groups of the rules (the keys of matchIndexes), in order. */
+	ruleGroups?: number[];
+	exec(text: string): MatcherMatch | null;
+}
+
+/** MultiRegex.exec(): the same match, found without a callback for each group and with its three fields set directly. */
+function execRuleUnion(this: RuleUnion, text: string): MatcherMatch | null {
+	const expression = this.matcherRe;
+	expression.lastIndex = this.lastIndex;
+	const match = expression.exec(text) as MatcherMatch | null;
+	if (match === null) return null;
+	// (The first group that took part is that of the rule: the groups in a rule come after its own.)
+	this.ruleGroups ??= Object.keys(this.matchIndexes).map(Number);
+	const groups = this.ruleGroups;
+	let rule = 0;
+	while (match[groups[rule]!] === undefined) rule++;
+	const group = groups[rule]!;
+	const found = this.matchIndexes[group]!;
+	match.splice(0, group);
+	if (found.rule !== undefined) match.rule = found.rule;
+	match.type = found.type;
+	match.position = found.position;
+	return match;
+}
+
+/** The compiled grammars whose matches are found with execRuleUnion(). */
+const grammarsWithRuleUnions = new WeakSet<object>();
+
+/** Has a grammar that highlight.js has compiled (each has matcher classes of its own) find its matches with execRuleUnion(). */
+function useRuleUnions(grammar: object | undefined): void {
+	if (grammar === undefined || grammarsWithRuleUnions.has(grammar)) return;
+	const matcher = (grammar as CompiledMode).matcher;
+	if (matcher === undefined) return;
+	grammarsWithRuleUnions.add(grammar);
+	const prototype = Object.getPrototypeOf(matcher.getMatcher(0)) as RuleUnion;
+	prototype.exec = execRuleUnion;
+}
+
 /** A mode's ResumableMultiRegex: the union of the expressions the mode looks for, from `lastIndex`. */
 interface ModeMatcher {
+	getMatcher(firstRule: number): RuleUnion;
 	rules: Array<[RegExp | string, { type: string }]>;
 	lastIndex: number;
 	regexIndex: number;
 	exec(text: string): MatcherMatch | null;
 }
 
-type MatcherMatch = RegExpExecArray & { rule?: unknown; type?: string };
+type MatcherMatch = RegExpExecArray & { rule?: unknown; type?: string; position?: number };
 
 interface CallbackResponse {
 	data: unknown;
@@ -873,6 +963,25 @@ function isPrecedingCharacterCheck(key: (typeof CALLBACK_KEYS)[number], callback
 }
 
 function traceCallback(callback: ModeCallback, final: boolean): ModeCallback {
+	if (final) {
+		return (match, response) => {
+			const trace = activeTrace;
+			if (trace === undefined || match.input !== trace.tail || trace.offset === 0) {
+				callback(match, response);
+				return;
+			}
+			const index = match.index;
+			const input = match.input;
+			match.input = trace.text;
+			match.index = index + trace.offset;
+			try {
+				callback(match, response);
+			} finally {
+				match.input = input;
+				match.index = index;
+			}
+		};
+	}
 	return (match, response) => {
 		const trace = activeTrace;
 		if (trace === undefined || match.input !== trace.tail) {
@@ -908,7 +1017,7 @@ function traceCallback(callback: ModeCallback, final: boolean): ModeCallback {
 			Object.defineProperty(response, "data", { configurable: true, enumerable: true, writable: true, value: data });
 			match.index = index;
 		}
-		if (!readInput || final) return;
+		if (!readInput) return;
 		if (readData) {
 			// (What it decides depends on state kept in the mode: not called again on its own.)
 			if (index < trace.barrier) trace.barrier = index;

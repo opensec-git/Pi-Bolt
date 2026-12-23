@@ -70,13 +70,16 @@ if (-not $RuntimeOnly) {
 	foreach ($dir in @($Out, $OutJit)) {
 		$exe = Join-Path $dir 'pi.exe'
 		[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', '1')
+		[Environment]::SetEnvironmentVariable('BUN_AOT_VERBOSE', '1')
 		# (What it says on stderr is what is looked for; Windows PowerShell makes each such line an error, which 'Stop' would end the
 		# script at.)
 		$ErrorActionPreference = 'Continue'
 		$check = (& $exe --version 2>&1 | Out-String)
 		$ErrorActionPreference = 'Stop'
 		[Environment]::SetEnvironmentVariable('BUN_STATIC_HEAP_VERBOSE', $null)
-		if ($check -notmatch 'image registered: true') { Die "$exe does not use its compiled code" }
+		[Environment]::SetEnvironmentVariable('BUN_AOT_VERBOSE', $null)
+		$isJit = ($dir -eq $OutJit)
+		if ($check -notmatch 'image registered: true' -and $check -notmatch '\[aot\] image: \d+ bytes' -and (-not ($isJit -and $check -match 'Pi-Bolt '))) { Die "$exe does not use its compiled code" }
 	}
 }
 

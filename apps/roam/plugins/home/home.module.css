@@ -1,0 +1,29 @@
+/* The home app (home-app.tsx): its view fills the app's area (the first run and the returning Home centre themselves
+ * in it), the intro's canvas over it while the intro plays. Meanwhile the hero's symbol and its letters wait until the
+ * intro hands them over (`data-intro-symbol`, `data-intro-letters`, intro.tsx), and what the first run's entrance
+ * brings in (first-run.tsx `useEntrance`: the tagline's phrases, the map, the act) waits hidden:
+ * `visibility`, not opacity, so no transition of their own (the map's opacity) runs over the entrance's animations once
+ * they show. */
+
+.app {
+	position: relative;
+	block-size: 100%;
+}
+
+.view {
+	block-size: 100%;
+}
+
+.view[data-home-view="play"] :is([data-phrase], [data-map], [data-act-panel]),
+.view[data-home-view="play"]:not([data-intro-symbol]) [data-home-hero] [data-symbol],
+.view[data-home-view="play"] [data-home-hero] [data-wordmark] path {
+	visibility: hidden;
+}
+
+/* The letters shown so far, R first (the wordmark has four). */
+.view[data-intro-letters="1"] [data-home-hero] [data-wordmark] path:nth-child(-n + 1),
+.view[data-intro-letters="2"] [data-home-hero] [data-wordmark] path:nth-child(-n + 2),
+.view[data-intro-letters="3"] [data-home-hero] [data-wordmark] path:nth-child(-n + 3),
+.view[data-intro-letters="4"] [data-home-hero] [data-wordmark] path {
+	visibility: visible;
+}

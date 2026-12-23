@@ -36,6 +36,12 @@ export const checkModelsConfig: (value: unknown) => boolean = (() => {
 		new RegExp("^.*$", "u"),
 		new RegExp("^.*$", "u"),
 		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
+		new RegExp("^.*$", "u"),
 	];
 	const check_0 = (value) =>
 		typeof value === "object" &&
@@ -472,6 +478,14 @@ export const checkModelsConfig: (value: unknown) => boolean = (() => {
 							(var_1.compat.supportsReasoningReplay === undefined ||
 								!("supportsReasoningReplay" in var_1.compat) ||
 								typeof var_1.compat.supportsReasoningReplay === "boolean") &&
+							(var_1.compat.thinkingConfig === undefined ||
+								!("thinkingConfig" in var_1.compat) ||
+								(typeof var_1.compat.thinkingConfig === "string" && var_1.compat.thinkingConfig === "level") ||
+								(typeof var_1.compat.thinkingConfig === "string" &&
+									var_1.compat.thinkingConfig === "budget")) &&
+							(var_1.compat.requiresToolCallId === undefined ||
+								!("requiresToolCallId" in var_1.compat) ||
+								typeof var_1.compat.requiresToolCallId === "boolean") &&
 							(var_1.compat.imageInput === undefined ||
 								!("imageInput" in var_1.compat) ||
 								(typeof var_1.compat.imageInput === "string" && var_1.compat.imageInput === "assets") ||
@@ -487,868 +501,125 @@ export const checkModelsConfig: (value: unknown) => boolean = (() => {
 						(Array.isArray(var_1.models) &&
 							var_1.models.every(
 								(element, index) =>
-									typeof element === "object" &&
-									element !== null &&
-									!Array.isArray(element) &&
-									"id" in element &&
-									typeof element.id === "string" &&
-									Guard.IsMinLength(element.id, 1) &&
-									(element.name === undefined ||
-										!("name" in element) ||
-										(typeof element.name === "string" && Guard.IsMinLength(element.name, 1))) &&
-									(element.api === undefined ||
-										!("api" in element) ||
-										(typeof element.api === "string" && Guard.IsMinLength(element.api, 1))) &&
-									(element.baseUrl === undefined ||
-										!("baseUrl" in element) ||
-										(typeof element.baseUrl === "string" && Guard.IsMinLength(element.baseUrl, 1))) &&
-									(element.reasoning === undefined ||
-										!("reasoning" in element) ||
-										typeof element.reasoning === "boolean") &&
-									(element.thinkingLevelMap === undefined ||
-										!("thinkingLevelMap" in element) ||
-										(typeof element.thinkingLevelMap === "object" &&
-											element.thinkingLevelMap !== null &&
-											!Array.isArray(element.thinkingLevelMap) &&
-											(element.thinkingLevelMap.off === undefined ||
-												!("off" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.off === "string" ||
-												element.thinkingLevelMap.off === null) &&
-											(element.thinkingLevelMap.minimal === undefined ||
-												!("minimal" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.minimal === "string" ||
-												element.thinkingLevelMap.minimal === null) &&
-											(element.thinkingLevelMap.low === undefined ||
-												!("low" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.low === "string" ||
-												element.thinkingLevelMap.low === null) &&
-											(element.thinkingLevelMap.medium === undefined ||
-												!("medium" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.medium === "string" ||
-												element.thinkingLevelMap.medium === null) &&
-											(element.thinkingLevelMap.high === undefined ||
-												!("high" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.high === "string" ||
-												element.thinkingLevelMap.high === null) &&
-											(element.thinkingLevelMap.xhigh === undefined ||
-												!("xhigh" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.xhigh === "string" ||
-												element.thinkingLevelMap.xhigh === null) &&
-											(element.thinkingLevelMap.max === undefined ||
-												!("max" in element.thinkingLevelMap) ||
-												typeof element.thinkingLevelMap.max === "string" ||
-												element.thinkingLevelMap.max === null))) &&
-									(element.input === undefined ||
-										!("input" in element) ||
-										(Array.isArray(element.input) &&
-											element.input.every((element, index) => element === "text" || element === "image"))) &&
-									(element.inputLimits === undefined ||
-										!("inputLimits" in element) ||
-										(typeof element.inputLimits === "object" &&
-											element.inputLimits !== null &&
-											!Array.isArray(element.inputLimits) &&
-											(element.inputLimits.maxRequestBytes === undefined ||
-												!("maxRequestBytes" in element.inputLimits) ||
-												(Number.isInteger(element.inputLimits.maxRequestBytes) &&
-													(!(
-														Number.isFinite(element.inputLimits.maxRequestBytes) ||
-														typeof element.inputLimits.maxRequestBytes === "bigint"
-													) ||
-														element.inputLimits.maxRequestBytes >= 1))) &&
-											(element.inputLimits.images === undefined ||
-												!("images" in element.inputLimits) ||
-												(typeof element.inputLimits.images === "object" &&
-													element.inputLimits.images !== null &&
-													!Array.isArray(element.inputLimits.images) &&
-													(element.inputLimits.images.resize === undefined ||
-														!("resize" in element.inputLimits.images) ||
-														(typeof element.inputLimits.images.resize === "object" &&
-															element.inputLimits.images.resize !== null &&
-															!Array.isArray(element.inputLimits.images.resize) &&
-															(element.inputLimits.images.resize.maxWidth === undefined ||
-																!("maxWidth" in element.inputLimits.images.resize) ||
-																(Number.isInteger(element.inputLimits.images.resize.maxWidth) &&
-																	(!(
-																		Number.isFinite(element.inputLimits.images.resize.maxWidth) ||
-																		typeof element.inputLimits.images.resize.maxWidth === "bigint"
-																	) ||
-																		element.inputLimits.images.resize.maxWidth >= 1))) &&
-															(element.inputLimits.images.resize.maxHeight === undefined ||
-																!("maxHeight" in element.inputLimits.images.resize) ||
-																(Number.isInteger(element.inputLimits.images.resize.maxHeight) &&
-																	(!(
-																		Number.isFinite(element.inputLimits.images.resize.maxHeight) ||
-																		typeof element.inputLimits.images.resize.maxHeight === "bigint"
-																	) ||
-																		element.inputLimits.images.resize.maxHeight >= 1))) &&
-															(element.inputLimits.images.resize.maxBytes === undefined ||
-																!("maxBytes" in element.inputLimits.images.resize) ||
-																(Number.isInteger(element.inputLimits.images.resize.maxBytes) &&
-																	(!(
-																		Number.isFinite(element.inputLimits.images.resize.maxBytes) ||
-																		typeof element.inputLimits.images.resize.maxBytes === "bigint"
-																	) ||
-																		element.inputLimits.images.resize.maxBytes >= 1))) &&
-															(element.inputLimits.images.resize.jpegQuality === undefined ||
-																!("jpegQuality" in element.inputLimits.images.resize) ||
-																(Number.isInteger(element.inputLimits.images.resize.jpegQuality) &&
-																	(!(
-																		Number.isFinite(element.inputLimits.images.resize.jpegQuality) ||
-																		typeof element.inputLimits.images.resize.jpegQuality === "bigint"
-																	) ||
-																		(element.inputLimits.images.resize.jpegQuality <= 100 &&
-																			element.inputLimits.images.resize.jpegQuality >= 1)))))) &&
-													(element.inputLimits.images.maxPerMessage === undefined ||
-														!("maxPerMessage" in element.inputLimits.images) ||
-														(Number.isInteger(element.inputLimits.images.maxPerMessage) &&
-															(!(
-																Number.isFinite(element.inputLimits.images.maxPerMessage) ||
-																typeof element.inputLimits.images.maxPerMessage === "bigint"
-															) ||
-																element.inputLimits.images.maxPerMessage >= 1))) &&
-													(element.inputLimits.images.maxPerRequest === undefined ||
-														!("maxPerRequest" in element.inputLimits.images) ||
-														(Number.isInteger(element.inputLimits.images.maxPerRequest) &&
-															(!(
-																Number.isFinite(element.inputLimits.images.maxPerRequest) ||
-																typeof element.inputLimits.images.maxPerRequest === "bigint"
-															) ||
-																element.inputLimits.images.maxPerRequest >= 1))))))) &&
-									(element.cost === undefined ||
-										!("cost" in element) ||
-										(typeof element.cost === "object" &&
-											element.cost !== null &&
-											!Array.isArray(element.cost) &&
-											"input" in element.cost &&
-											"output" in element.cost &&
-											"cacheRead" in element.cost &&
-											"cacheWrite" in element.cost &&
-											Number.isFinite(element.cost.input) &&
-											Number.isFinite(element.cost.output) &&
-											Number.isFinite(element.cost.cacheRead) &&
-											Number.isFinite(element.cost.cacheWrite) &&
-											(element.cost.imageOutput === undefined ||
-												!("imageOutput" in element.cost) ||
-												Number.isFinite(element.cost.imageOutput)) &&
-											(element.cost.tiers === undefined ||
-												!("tiers" in element.cost) ||
-												(Array.isArray(element.cost.tiers) &&
-													element.cost.tiers.every(
-														(element, index) =>
-															typeof element === "object" &&
-															element !== null &&
-															!Array.isArray(element) &&
-															"inputTokensAbove" in element &&
-															"input" in element &&
-															"output" in element &&
-															"cacheRead" in element &&
-															"cacheWrite" in element &&
-															Number.isFinite(element.inputTokensAbove) &&
-															Number.isFinite(element.input) &&
-															Number.isFinite(element.output) &&
-															Number.isFinite(element.cacheRead) &&
-															Number.isFinite(element.cacheWrite),
-													))))) &&
-									(element.promptCache === undefined ||
-										!("promptCache" in element) ||
-										(typeof element.promptCache === "object" &&
-											element.promptCache !== null &&
-											!Array.isArray(element.promptCache) &&
-											(element.promptCache.short === undefined ||
-												!("short" in element.promptCache) ||
-												(Number.isFinite(element.promptCache.short) && element.promptCache.short > 0)) &&
-											(element.promptCache.long === undefined ||
-												!("long" in element.promptCache) ||
-												(Number.isFinite(element.promptCache.long) && element.promptCache.long > 0)))) &&
-									(element.contextWindow === undefined ||
-										!("contextWindow" in element) ||
-										(Number.isFinite(element.contextWindow) && element.contextWindow > 0)) &&
-									(element.maxTokens === undefined ||
-										!("maxTokens" in element) ||
-										(Number.isFinite(element.maxTokens) && element.maxTokens > 0)) &&
-									(element.samplingParams === undefined ||
-										!("samplingParams" in element) ||
-										(typeof element.samplingParams === "object" &&
-											element.samplingParams !== null &&
-											!Array.isArray(element.samplingParams) &&
-											Object.entries(element.samplingParams).every(
-												([var_8, var_9], _) => !External[4].test(var_8) || true,
-											))) &&
-									(element.samplingParamsByThinkingLevel === undefined ||
-										!("samplingParamsByThinkingLevel" in element) ||
-										(typeof element.samplingParamsByThinkingLevel === "object" &&
-											element.samplingParamsByThinkingLevel !== null &&
-											!Array.isArray(element.samplingParamsByThinkingLevel) &&
-											(element.samplingParamsByThinkingLevel.off === undefined ||
-												!("off" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.off === "object" &&
-													element.samplingParamsByThinkingLevel.off !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.off) &&
-													Object.entries(element.samplingParamsByThinkingLevel.off).every(
-														([var_10, var_11], _) => !External[5].test(var_10) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.minimal === undefined ||
-												!("minimal" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.minimal === "object" &&
-													element.samplingParamsByThinkingLevel.minimal !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.minimal) &&
-													Object.entries(element.samplingParamsByThinkingLevel.minimal).every(
-														([var_12, var_13], _) => !External[6].test(var_12) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.low === undefined ||
-												!("low" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.low === "object" &&
-													element.samplingParamsByThinkingLevel.low !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.low) &&
-													Object.entries(element.samplingParamsByThinkingLevel.low).every(
-														([var_14, var_15], _) => !External[7].test(var_14) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.medium === undefined ||
-												!("medium" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.medium === "object" &&
-													element.samplingParamsByThinkingLevel.medium !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.medium) &&
-													Object.entries(element.samplingParamsByThinkingLevel.medium).every(
-														([var_16, var_17], _) => !External[8].test(var_16) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.high === undefined ||
-												!("high" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.high === "object" &&
-													element.samplingParamsByThinkingLevel.high !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.high) &&
-													Object.entries(element.samplingParamsByThinkingLevel.high).every(
-														([var_18, var_19], _) => !External[9].test(var_18) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.xhigh === undefined ||
-												!("xhigh" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.xhigh === "object" &&
-													element.samplingParamsByThinkingLevel.xhigh !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.xhigh) &&
-													Object.entries(element.samplingParamsByThinkingLevel.xhigh).every(
-														([var_20, var_21], _) => !External[10].test(var_20) || true,
-													))) &&
-											(element.samplingParamsByThinkingLevel.max === undefined ||
-												!("max" in element.samplingParamsByThinkingLevel) ||
-												(typeof element.samplingParamsByThinkingLevel.max === "object" &&
-													element.samplingParamsByThinkingLevel.max !== null &&
-													!Array.isArray(element.samplingParamsByThinkingLevel.max) &&
-													Object.entries(element.samplingParamsByThinkingLevel.max).every(
-														([var_22, var_23], _) => !External[11].test(var_22) || true,
-													))))) &&
-									(element.headers === undefined ||
-										!("headers" in element) ||
-										(typeof element.headers === "object" &&
-											element.headers !== null &&
-											!Array.isArray(element.headers) &&
-											Object.entries(element.headers).every(
-												([var_24, var_25], _) => !External[12].test(var_24) || typeof var_25 === "string",
-											))) &&
-									(element.compat === undefined ||
-										!("compat" in element) ||
-										(typeof element.compat === "object" &&
-											element.compat !== null &&
-											!Array.isArray(element.compat) &&
-											true &&
-											(element.compat.supportsStore === undefined ||
-												!("supportsStore" in element.compat) ||
-												typeof element.compat.supportsStore === "boolean") &&
-											(element.compat.supportsDeveloperRole === undefined ||
-												!("supportsDeveloperRole" in element.compat) ||
-												typeof element.compat.supportsDeveloperRole === "boolean") &&
-											(element.compat.supportsReasoningEffort === undefined ||
-												!("supportsReasoningEffort" in element.compat) ||
-												typeof element.compat.supportsReasoningEffort === "boolean") &&
-											(element.compat.supportsUsageInStreaming === undefined ||
-												!("supportsUsageInStreaming" in element.compat) ||
-												typeof element.compat.supportsUsageInStreaming === "boolean") &&
-											(element.compat.supportsFinishReason === undefined ||
-												!("supportsFinishReason" in element.compat) ||
-												typeof element.compat.supportsFinishReason === "boolean") &&
-											(element.compat.maxTokensField === undefined ||
-												!("maxTokensField" in element.compat) ||
-												(typeof element.compat.maxTokensField === "string" &&
-													element.compat.maxTokensField === "max_completion_tokens") ||
-												(typeof element.compat.maxTokensField === "string" &&
-													element.compat.maxTokensField === "max_tokens")) &&
-											(element.compat.requiresToolResultName === undefined ||
-												!("requiresToolResultName" in element.compat) ||
-												typeof element.compat.requiresToolResultName === "boolean") &&
-											(element.compat.requiresAssistantAfterToolResult === undefined ||
-												!("requiresAssistantAfterToolResult" in element.compat) ||
-												typeof element.compat.requiresAssistantAfterToolResult === "boolean") &&
-											(element.compat.requiresNonNullAssistantContent === undefined ||
-												!("requiresNonNullAssistantContent" in element.compat) ||
-												typeof element.compat.requiresNonNullAssistantContent === "boolean") &&
-											(element.compat.requiresToolsWithToolHistory === undefined ||
-												!("requiresToolsWithToolHistory" in element.compat) ||
-												typeof element.compat.requiresToolsWithToolHistory === "boolean") &&
-											(element.compat.requiresThinkingAsText === undefined ||
-												!("requiresThinkingAsText" in element.compat) ||
-												typeof element.compat.requiresThinkingAsText === "boolean") &&
-											(element.compat.requiresReasoningContentOnAssistantMessages === undefined ||
-												!("requiresReasoningContentOnAssistantMessages" in element.compat) ||
-												typeof element.compat.requiresReasoningContentOnAssistantMessages === "boolean") &&
-											(element.compat.thinkingFormat === undefined ||
-												!("thinkingFormat" in element.compat) ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "openai") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "openrouter") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "deepseek") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "ant-ling") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "together") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "baseten") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "zai") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "qwen") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "chat-template") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "qwen-chat-template") ||
-												(typeof element.compat.thinkingFormat === "string" &&
-													element.compat.thinkingFormat === "string-thinking")) &&
-											(element.compat.chatTemplateKwargs === undefined ||
-												!("chatTemplateKwargs" in element.compat) ||
-												(typeof element.compat.chatTemplateKwargs === "object" &&
-													element.compat.chatTemplateKwargs !== null &&
-													!Array.isArray(element.compat.chatTemplateKwargs) &&
-													Object.entries(element.compat.chatTemplateKwargs).every(
-														([var_26, var_27], _) =>
-															!External[13].test(var_26) ||
-															typeof var_27 === "string" ||
-															Number.isFinite(var_27) ||
-															typeof var_27 === "boolean" ||
-															var_27 === null ||
-															(typeof var_27 === "object" &&
-																var_27 !== null &&
-																!Array.isArray(var_27) &&
-																"$var" in var_27 &&
-																((typeof var_27.$var === "string" &&
-																	var_27.$var === "thinking.enabled") ||
-																	(typeof var_27.$var === "string" &&
-																		var_27.$var === "thinking.effort") ||
-																	(typeof var_27.$var === "string" &&
-																		var_27.$var === "thinking.budget")) &&
-																(var_27.omitWhenOff === undefined ||
-																	!("omitWhenOff" in var_27) ||
-																	typeof var_27.omitWhenOff === "boolean")),
-													))) &&
-											(element.compat.chatTemplateArgs === undefined ||
-												!("chatTemplateArgs" in element.compat) ||
-												(typeof element.compat.chatTemplateArgs === "object" &&
-													element.compat.chatTemplateArgs !== null &&
-													!Array.isArray(element.compat.chatTemplateArgs) &&
-													Object.entries(element.compat.chatTemplateArgs).every(
-														([var_28, var_29], _) =>
-															!External[14].test(var_28) ||
-															typeof var_29 === "string" ||
-															Number.isFinite(var_29) ||
-															typeof var_29 === "boolean" ||
-															var_29 === null ||
-															(typeof var_29 === "object" &&
-																var_29 !== null &&
-																!Array.isArray(var_29) &&
-																"$var" in var_29 &&
-																((typeof var_29.$var === "string" &&
-																	var_29.$var === "thinking.enabled") ||
-																	(typeof var_29.$var === "string" &&
-																		var_29.$var === "thinking.effort") ||
-																	(typeof var_29.$var === "string" &&
-																		var_29.$var === "thinking.budget")) &&
-																(var_29.omitWhenOff === undefined ||
-																	!("omitWhenOff" in var_29) ||
-																	typeof var_29.omitWhenOff === "boolean")),
-													))) &&
-											(element.compat.openRouterRouting === undefined ||
-												!("openRouterRouting" in element.compat) ||
-												(typeof element.compat.openRouterRouting === "object" &&
-													element.compat.openRouterRouting !== null &&
-													!Array.isArray(element.compat.openRouterRouting) &&
-													(element.compat.openRouterRouting.allow_fallbacks === undefined ||
-														!("allow_fallbacks" in element.compat.openRouterRouting) ||
-														typeof element.compat.openRouterRouting.allow_fallbacks === "boolean") &&
-													(element.compat.openRouterRouting.require_parameters === undefined ||
-														!("require_parameters" in element.compat.openRouterRouting) ||
-														typeof element.compat.openRouterRouting.require_parameters === "boolean") &&
-													(element.compat.openRouterRouting.data_collection === undefined ||
-														!("data_collection" in element.compat.openRouterRouting) ||
-														(typeof element.compat.openRouterRouting.data_collection === "string" &&
-															element.compat.openRouterRouting.data_collection === "deny") ||
-														(typeof element.compat.openRouterRouting.data_collection === "string" &&
-															element.compat.openRouterRouting.data_collection === "allow")) &&
-													(element.compat.openRouterRouting.zdr === undefined ||
-														!("zdr" in element.compat.openRouterRouting) ||
-														typeof element.compat.openRouterRouting.zdr === "boolean") &&
-													(element.compat.openRouterRouting.enforce_distillable_text === undefined ||
-														!("enforce_distillable_text" in element.compat.openRouterRouting) ||
-														typeof element.compat.openRouterRouting.enforce_distillable_text ===
-															"boolean") &&
-													(element.compat.openRouterRouting.order === undefined ||
-														!("order" in element.compat.openRouterRouting) ||
-														(Array.isArray(element.compat.openRouterRouting.order) &&
-															element.compat.openRouterRouting.order.every(
-																(element, index) => typeof element === "string",
-															))) &&
-													(element.compat.openRouterRouting.only === undefined ||
-														!("only" in element.compat.openRouterRouting) ||
-														(Array.isArray(element.compat.openRouterRouting.only) &&
-															element.compat.openRouterRouting.only.every(
-																(element, index) => typeof element === "string",
-															))) &&
-													(element.compat.openRouterRouting.ignore === undefined ||
-														!("ignore" in element.compat.openRouterRouting) ||
-														(Array.isArray(element.compat.openRouterRouting.ignore) &&
-															element.compat.openRouterRouting.ignore.every(
-																(element, index) => typeof element === "string",
-															))) &&
-													(element.compat.openRouterRouting.quantizations === undefined ||
-														!("quantizations" in element.compat.openRouterRouting) ||
-														(Array.isArray(element.compat.openRouterRouting.quantizations) &&
-															element.compat.openRouterRouting.quantizations.every(
-																(element, index) => typeof element === "string",
-															))) &&
-													(element.compat.openRouterRouting.sort === undefined ||
-														!("sort" in element.compat.openRouterRouting) ||
-														typeof element.compat.openRouterRouting.sort === "string" ||
-														(typeof element.compat.openRouterRouting.sort === "object" &&
-															element.compat.openRouterRouting.sort !== null &&
-															!Array.isArray(element.compat.openRouterRouting.sort) &&
-															(element.compat.openRouterRouting.sort.by === undefined ||
-																!("by" in element.compat.openRouterRouting.sort) ||
-																typeof element.compat.openRouterRouting.sort.by === "string") &&
-															(element.compat.openRouterRouting.sort.partition === undefined ||
-																!("partition" in element.compat.openRouterRouting.sort) ||
-																typeof element.compat.openRouterRouting.sort.partition === "string" ||
-																element.compat.openRouterRouting.sort.partition === null))) &&
-													(element.compat.openRouterRouting.max_price === undefined ||
-														!("max_price" in element.compat.openRouterRouting) ||
-														(typeof element.compat.openRouterRouting.max_price === "object" &&
-															element.compat.openRouterRouting.max_price !== null &&
-															!Array.isArray(element.compat.openRouterRouting.max_price) &&
-															(element.compat.openRouterRouting.max_price.prompt === undefined ||
-																!("prompt" in element.compat.openRouterRouting.max_price) ||
-																Number.isFinite(element.compat.openRouterRouting.max_price.prompt) ||
-																typeof element.compat.openRouterRouting.max_price.prompt ===
-																	"string") &&
-															(element.compat.openRouterRouting.max_price.completion === undefined ||
-																!("completion" in element.compat.openRouterRouting.max_price) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.max_price.completion,
-																) ||
-																typeof element.compat.openRouterRouting.max_price.completion ===
-																	"string") &&
-															(element.compat.openRouterRouting.max_price.image === undefined ||
-																!("image" in element.compat.openRouterRouting.max_price) ||
-																Number.isFinite(element.compat.openRouterRouting.max_price.image) ||
-																typeof element.compat.openRouterRouting.max_price.image === "string") &&
-															(element.compat.openRouterRouting.max_price.audio === undefined ||
-																!("audio" in element.compat.openRouterRouting.max_price) ||
-																Number.isFinite(element.compat.openRouterRouting.max_price.audio) ||
-																typeof element.compat.openRouterRouting.max_price.audio === "string") &&
-															(element.compat.openRouterRouting.max_price.request === undefined ||
-																!("request" in element.compat.openRouterRouting.max_price) ||
-																Number.isFinite(element.compat.openRouterRouting.max_price.request) ||
-																typeof element.compat.openRouterRouting.max_price.request ===
-																	"string"))) &&
-													(element.compat.openRouterRouting.preferred_min_throughput === undefined ||
-														!("preferred_min_throughput" in element.compat.openRouterRouting) ||
-														Number.isFinite(element.compat.openRouterRouting.preferred_min_throughput) ||
-														(typeof element.compat.openRouterRouting.preferred_min_throughput ===
-															"object" &&
-															element.compat.openRouterRouting.preferred_min_throughput !== null &&
-															!Array.isArray(
-																element.compat.openRouterRouting.preferred_min_throughput,
-															) &&
-															(element.compat.openRouterRouting.preferred_min_throughput.p50 ===
-																undefined ||
-																!("p50" in element.compat.openRouterRouting.preferred_min_throughput) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_min_throughput.p50,
-																)) &&
-															(element.compat.openRouterRouting.preferred_min_throughput.p75 ===
-																undefined ||
-																!("p75" in element.compat.openRouterRouting.preferred_min_throughput) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_min_throughput.p75,
-																)) &&
-															(element.compat.openRouterRouting.preferred_min_throughput.p90 ===
-																undefined ||
-																!("p90" in element.compat.openRouterRouting.preferred_min_throughput) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_min_throughput.p90,
-																)) &&
-															(element.compat.openRouterRouting.preferred_min_throughput.p99 ===
-																undefined ||
-																!("p99" in element.compat.openRouterRouting.preferred_min_throughput) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_min_throughput.p99,
-																)))) &&
-													(element.compat.openRouterRouting.preferred_max_latency === undefined ||
-														!("preferred_max_latency" in element.compat.openRouterRouting) ||
-														Number.isFinite(element.compat.openRouterRouting.preferred_max_latency) ||
-														(typeof element.compat.openRouterRouting.preferred_max_latency === "object" &&
-															element.compat.openRouterRouting.preferred_max_latency !== null &&
-															!Array.isArray(element.compat.openRouterRouting.preferred_max_latency) &&
-															(element.compat.openRouterRouting.preferred_max_latency.p50 ===
-																undefined ||
-																!("p50" in element.compat.openRouterRouting.preferred_max_latency) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_max_latency.p50,
-																)) &&
-															(element.compat.openRouterRouting.preferred_max_latency.p75 ===
-																undefined ||
-																!("p75" in element.compat.openRouterRouting.preferred_max_latency) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_max_latency.p75,
-																)) &&
-															(element.compat.openRouterRouting.preferred_max_latency.p90 ===
-																undefined ||
-																!("p90" in element.compat.openRouterRouting.preferred_max_latency) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_max_latency.p90,
-																)) &&
-															(element.compat.openRouterRouting.preferred_max_latency.p99 ===
-																undefined ||
-																!("p99" in element.compat.openRouterRouting.preferred_max_latency) ||
-																Number.isFinite(
-																	element.compat.openRouterRouting.preferred_max_latency.p99,
-																)))))) &&
-											(element.compat.vercelGatewayRouting === undefined ||
-												!("vercelGatewayRouting" in element.compat) ||
-												(typeof element.compat.vercelGatewayRouting === "object" &&
-													element.compat.vercelGatewayRouting !== null &&
-													!Array.isArray(element.compat.vercelGatewayRouting) &&
-													(element.compat.vercelGatewayRouting.only === undefined ||
-														!("only" in element.compat.vercelGatewayRouting) ||
-														(Array.isArray(element.compat.vercelGatewayRouting.only) &&
-															element.compat.vercelGatewayRouting.only.every(
-																(element, index) => typeof element === "string",
-															))) &&
-													(element.compat.vercelGatewayRouting.order === undefined ||
-														!("order" in element.compat.vercelGatewayRouting) ||
-														(Array.isArray(element.compat.vercelGatewayRouting.order) &&
-															element.compat.vercelGatewayRouting.order.every(
-																(element, index) => typeof element === "string",
-															))))) &&
-											(element.compat.zaiToolStream === undefined ||
-												!("zaiToolStream" in element.compat) ||
-												typeof element.compat.zaiToolStream === "boolean") &&
-											(element.compat.thinkingTokenBudgetField === undefined ||
-												!("thinkingTokenBudgetField" in element.compat) ||
-												(typeof element.compat.thinkingTokenBudgetField === "string" &&
-													element.compat.thinkingTokenBudgetField === "thinking_token_budget") ||
-												(typeof element.compat.thinkingTokenBudgetField === "string" &&
-													element.compat.thinkingTokenBudgetField === "thinking_budget") ||
-												(typeof element.compat.thinkingTokenBudgetField === "string" &&
-													element.compat.thinkingTokenBudgetField === "thinking_budget_tokens")) &&
-											(element.compat.supportsThinkingTokenBudget === undefined ||
-												!("supportsThinkingTokenBudget" in element.compat) ||
-												typeof element.compat.supportsThinkingTokenBudget === "boolean") &&
-											(element.compat.supportsOpenAIGrammarTools === undefined ||
-												!("supportsOpenAIGrammarTools" in element.compat) ||
-												typeof element.compat.supportsOpenAIGrammarTools === "boolean") &&
-											(element.compat.supportsMidConvoSystemMessages === undefined ||
-												!("supportsMidConvoSystemMessages" in element.compat) ||
-												typeof element.compat.supportsMidConvoSystemMessages === "boolean") &&
-											(element.compat.supportsMidConvoToolAdditions === undefined ||
-												!("supportsMidConvoToolAdditions" in element.compat) ||
-												typeof element.compat.supportsMidConvoToolAdditions === "boolean") &&
-											(element.compat.supportsStrictMode === undefined ||
-												!("supportsStrictMode" in element.compat) ||
-												typeof element.compat.supportsStrictMode === "boolean") &&
-											(element.compat.cacheControlFormat === undefined ||
-												!("cacheControlFormat" in element.compat) ||
-												(typeof element.compat.cacheControlFormat === "string" &&
-													element.compat.cacheControlFormat === "anthropic")) &&
-											(element.compat.sendSessionAffinityHeaders === undefined ||
-												!("sendSessionAffinityHeaders" in element.compat) ||
-												typeof element.compat.sendSessionAffinityHeaders === "boolean") &&
-											(element.compat.sessionAffinityFormat === undefined ||
-												!("sessionAffinityFormat" in element.compat) ||
-												(typeof element.compat.sessionAffinityFormat === "string" &&
-													element.compat.sessionAffinityFormat === "openai") ||
-												(typeof element.compat.sessionAffinityFormat === "string" &&
-													element.compat.sessionAffinityFormat === "openai-nosession") ||
-												(typeof element.compat.sessionAffinityFormat === "string" &&
-													element.compat.sessionAffinityFormat === "openrouter")) &&
-											(element.compat.promptCacheKeyMode === undefined ||
-												!("promptCacheKeyMode" in element.compat) ||
-												(typeof element.compat.promptCacheKeyMode === "string" &&
-													element.compat.promptCacheKeyMode === "auto") ||
-												(typeof element.compat.promptCacheKeyMode === "string" &&
-													element.compat.promptCacheKeyMode === "enabled") ||
-												(typeof element.compat.promptCacheKeyMode === "string" &&
-													element.compat.promptCacheKeyMode === "disabled")) &&
-											(element.compat.supportsLongCacheRetention === undefined ||
-												!("supportsLongCacheRetention" in element.compat) ||
-												typeof element.compat.supportsLongCacheRetention === "boolean") &&
-											(element.compat.vllmPriority === undefined ||
-												!("vllmPriority" in element.compat) ||
-												Number.isFinite(element.compat.vllmPriority)) &&
-											(element.compat.supportsAdditionalTools === undefined ||
-												!("supportsAdditionalTools" in element.compat) ||
-												typeof element.compat.supportsAdditionalTools === "boolean") &&
-											(element.compat.supportsToolSearch === undefined ||
-												!("supportsToolSearch" in element.compat) ||
-												typeof element.compat.supportsToolSearch === "boolean") &&
-											(element.compat.supportsExplicitPromptCacheMode === undefined ||
-												!("supportsExplicitPromptCacheMode" in element.compat) ||
-												typeof element.compat.supportsExplicitPromptCacheMode === "boolean") &&
-											(element.compat.supportsMidConvoEffort === undefined ||
-												!("supportsMidConvoEffort" in element.compat) ||
-												typeof element.compat.supportsMidConvoEffort === "boolean") &&
-											(element.compat.supportsMaxOutputTokens === undefined ||
-												!("supportsMaxOutputTokens" in element.compat) ||
-												typeof element.compat.supportsMaxOutputTokens === "boolean") &&
-											(element.compat.supportsEagerToolInputStreaming === undefined ||
-												!("supportsEagerToolInputStreaming" in element.compat) ||
-												typeof element.compat.supportsEagerToolInputStreaming === "boolean") &&
-											(element.compat.supportsCacheControlOnTools === undefined ||
-												!("supportsCacheControlOnTools" in element.compat) ||
-												typeof element.compat.supportsCacheControlOnTools === "boolean") &&
-											(element.compat.supportsTemperature === undefined ||
-												!("supportsTemperature" in element.compat) ||
-												typeof element.compat.supportsTemperature === "boolean") &&
-											(element.compat.forceAdaptiveThinking === undefined ||
-												!("forceAdaptiveThinking" in element.compat) ||
-												typeof element.compat.forceAdaptiveThinking === "boolean") &&
-											(element.compat.allowEmptySignature === undefined ||
-												!("allowEmptySignature" in element.compat) ||
-												typeof element.compat.allowEmptySignature === "boolean") &&
-											(element.compat.supportsStrictTools === undefined ||
-												!("supportsStrictTools" in element.compat) ||
-												typeof element.compat.supportsStrictTools === "boolean") &&
-											(element.compat.supportsMidConvoToolChanges === undefined ||
-												!("supportsMidConvoToolChanges" in element.compat) ||
-												typeof element.compat.supportsMidConvoToolChanges === "boolean") &&
-											(element.compat.supportsMessageThreads === undefined ||
-												!("supportsMessageThreads" in element.compat) ||
-												typeof element.compat.supportsMessageThreads === "boolean") &&
-											(element.compat.allowedFallbackModels === undefined ||
-												!("allowedFallbackModels" in element.compat) ||
-												(Array.isArray(element.compat.allowedFallbackModels) &&
-													element.compat.allowedFallbackModels.every(
-														(element, index) =>
-															typeof element === "object" &&
-															element !== null &&
-															!Array.isArray(element) &&
-															"provider" in element &&
-															"model" in element &&
-															"cost" in element &&
-															typeof element.provider === "string" &&
-															Guard.IsMinLength(element.provider, 1) &&
-															typeof element.model === "string" &&
-															Guard.IsMinLength(element.model, 1) &&
-															typeof element.cost === "object" &&
-															element.cost !== null &&
-															!Array.isArray(element.cost) &&
-															"input" in element.cost &&
-															"output" in element.cost &&
-															"cacheRead" in element.cost &&
-															"cacheWrite" in element.cost &&
-															Number.isFinite(element.cost.input) &&
-															Number.isFinite(element.cost.output) &&
-															Number.isFinite(element.cost.cacheRead) &&
-															Number.isFinite(element.cost.cacheWrite) &&
-															(element.cost.imageOutput === undefined ||
-																!("imageOutput" in element.cost) ||
-																Number.isFinite(element.cost.imageOutput)) &&
-															(element.cost.tiers === undefined ||
-																!("tiers" in element.cost) ||
-																(Array.isArray(element.cost.tiers) &&
-																	element.cost.tiers.every(
-																		(element, index) =>
-																			typeof element === "object" &&
-																			element !== null &&
-																			!Array.isArray(element) &&
-																			"inputTokensAbove" in element &&
-																			"input" in element &&
-																			"output" in element &&
-																			"cacheRead" in element &&
-																			"cacheWrite" in element &&
-																			Number.isFinite(element.inputTokensAbove) &&
-																			Number.isFinite(element.input) &&
-																			Number.isFinite(element.output) &&
-																			Number.isFinite(element.cacheRead) &&
-																			Number.isFinite(element.cacheWrite),
-																	))),
-													) &&
-													element.compat.allowedFallbackModels.length <= 3)) &&
-											(element.compat.supportsReasoningReplay === undefined ||
-												!("supportsReasoningReplay" in element.compat) ||
-												typeof element.compat.supportsReasoningReplay === "boolean") &&
-											(element.compat.imageInput === undefined ||
-												!("imageInput" in element.compat) ||
-												(typeof element.compat.imageInput === "string" &&
-													element.compat.imageInput === "assets") ||
-												(typeof element.compat.imageInput === "string" &&
-													element.compat.imageInput === "images") ||
-												(typeof element.compat.imageInput === "string" &&
-													element.compat.imageInput === "state-image-urls")) &&
-											(element.compat.sendImageOptInHeader === undefined ||
-												!("sendImageOptInHeader" in element.compat) ||
-												typeof element.compat.sendImageOptInHeader === "boolean"))),
-							))) &&
-					(var_1.modelOverrides === undefined ||
-						!("modelOverrides" in var_1) ||
-						(typeof var_1.modelOverrides === "object" &&
-							var_1.modelOverrides !== null &&
-							!Array.isArray(var_1.modelOverrides) &&
-							Object.entries(var_1.modelOverrides).every(
-								([var_30, var_31], _) =>
-									!External[15].test(var_30) ||
-									(typeof var_31 === "object" &&
-										var_31 !== null &&
-										!Array.isArray(var_31) &&
-										(var_31.name === undefined ||
-											!("name" in var_31) ||
-											(typeof var_31.name === "string" && Guard.IsMinLength(var_31.name, 1))) &&
-										(var_31.reasoning === undefined ||
-											!("reasoning" in var_31) ||
-											typeof var_31.reasoning === "boolean") &&
-										(var_31.thinkingLevelMap === undefined ||
-											!("thinkingLevelMap" in var_31) ||
-											(typeof var_31.thinkingLevelMap === "object" &&
-												var_31.thinkingLevelMap !== null &&
-												!Array.isArray(var_31.thinkingLevelMap) &&
-												(var_31.thinkingLevelMap.off === undefined ||
-													!("off" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.off === "string" ||
-													var_31.thinkingLevelMap.off === null) &&
-												(var_31.thinkingLevelMap.minimal === undefined ||
-													!("minimal" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.minimal === "string" ||
-													var_31.thinkingLevelMap.minimal === null) &&
-												(var_31.thinkingLevelMap.low === undefined ||
-													!("low" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.low === "string" ||
-													var_31.thinkingLevelMap.low === null) &&
-												(var_31.thinkingLevelMap.medium === undefined ||
-													!("medium" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.medium === "string" ||
-													var_31.thinkingLevelMap.medium === null) &&
-												(var_31.thinkingLevelMap.high === undefined ||
-													!("high" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.high === "string" ||
-													var_31.thinkingLevelMap.high === null) &&
-												(var_31.thinkingLevelMap.xhigh === undefined ||
-													!("xhigh" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.xhigh === "string" ||
-													var_31.thinkingLevelMap.xhigh === null) &&
-												(var_31.thinkingLevelMap.max === undefined ||
-													!("max" in var_31.thinkingLevelMap) ||
-													typeof var_31.thinkingLevelMap.max === "string" ||
-													var_31.thinkingLevelMap.max === null))) &&
-										(var_31.input === undefined ||
-											!("input" in var_31) ||
-											(Array.isArray(var_31.input) &&
-												var_31.input.every(
+									(typeof element === "object" &&
+										element !== null &&
+										!Array.isArray(element) &&
+										"id" in element &&
+										(element.type === undefined ||
+											!("type" in element) ||
+											(typeof element.type === "string" && element.type === "chat")) &&
+										typeof element.id === "string" &&
+										Guard.IsMinLength(element.id, 1) &&
+										(element.name === undefined ||
+											!("name" in element) ||
+											(typeof element.name === "string" && Guard.IsMinLength(element.name, 1))) &&
+										(element.api === undefined ||
+											!("api" in element) ||
+											(typeof element.api === "string" && Guard.IsMinLength(element.api, 1))) &&
+										(element.baseUrl === undefined ||
+											!("baseUrl" in element) ||
+											(typeof element.baseUrl === "string" && Guard.IsMinLength(element.baseUrl, 1))) &&
+										(element.input === undefined ||
+											!("input" in element) ||
+											(Array.isArray(element.input) &&
+												element.input.every(
 													(element, index) => element === "text" || element === "image",
 												))) &&
-										(var_31.inputLimits === undefined ||
-											!("inputLimits" in var_31) ||
-											(typeof var_31.inputLimits === "object" &&
-												var_31.inputLimits !== null &&
-												!Array.isArray(var_31.inputLimits) &&
-												(var_31.inputLimits.maxRequestBytes === undefined ||
-													!("maxRequestBytes" in var_31.inputLimits) ||
-													(Number.isInteger(var_31.inputLimits.maxRequestBytes) &&
+										(element.inputLimits === undefined ||
+											!("inputLimits" in element) ||
+											(typeof element.inputLimits === "object" &&
+												element.inputLimits !== null &&
+												!Array.isArray(element.inputLimits) &&
+												(element.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in element.inputLimits) ||
+													(Number.isInteger(element.inputLimits.maxRequestBytes) &&
 														(!(
-															Number.isFinite(var_31.inputLimits.maxRequestBytes) ||
-															typeof var_31.inputLimits.maxRequestBytes === "bigint"
+															Number.isFinite(element.inputLimits.maxRequestBytes) ||
+															typeof element.inputLimits.maxRequestBytes === "bigint"
 														) ||
-															var_31.inputLimits.maxRequestBytes >= 1))) &&
-												(var_31.inputLimits.images === undefined ||
-													!("images" in var_31.inputLimits) ||
-													(typeof var_31.inputLimits.images === "object" &&
-														var_31.inputLimits.images !== null &&
-														!Array.isArray(var_31.inputLimits.images) &&
-														(var_31.inputLimits.images.resize === undefined ||
-															!("resize" in var_31.inputLimits.images) ||
-															(typeof var_31.inputLimits.images.resize === "object" &&
-																var_31.inputLimits.images.resize !== null &&
-																!Array.isArray(var_31.inputLimits.images.resize) &&
-																(var_31.inputLimits.images.resize.maxWidth === undefined ||
-																	!("maxWidth" in var_31.inputLimits.images.resize) ||
-																	(Number.isInteger(var_31.inputLimits.images.resize.maxWidth) &&
+															element.inputLimits.maxRequestBytes >= 1))) &&
+												(element.inputLimits.images === undefined ||
+													!("images" in element.inputLimits) ||
+													(typeof element.inputLimits.images === "object" &&
+														element.inputLimits.images !== null &&
+														!Array.isArray(element.inputLimits.images) &&
+														(element.inputLimits.images.resize === undefined ||
+															!("resize" in element.inputLimits.images) ||
+															(typeof element.inputLimits.images.resize === "object" &&
+																element.inputLimits.images.resize !== null &&
+																!Array.isArray(element.inputLimits.images.resize) &&
+																(element.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxWidth) &&
 																		(!(
-																			Number.isFinite(var_31.inputLimits.images.resize.maxWidth) ||
-																			typeof var_31.inputLimits.images.resize.maxWidth === "bigint"
+																			Number.isFinite(element.inputLimits.images.resize.maxWidth) ||
+																			typeof element.inputLimits.images.resize.maxWidth === "bigint"
 																		) ||
-																			var_31.inputLimits.images.resize.maxWidth >= 1))) &&
-																(var_31.inputLimits.images.resize.maxHeight === undefined ||
-																	!("maxHeight" in var_31.inputLimits.images.resize) ||
-																	(Number.isInteger(var_31.inputLimits.images.resize.maxHeight) &&
+																			element.inputLimits.images.resize.maxWidth >= 1))) &&
+																(element.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxHeight) &&
 																		(!(
-																			Number.isFinite(var_31.inputLimits.images.resize.maxHeight) ||
-																			typeof var_31.inputLimits.images.resize.maxHeight === "bigint"
+																			Number.isFinite(element.inputLimits.images.resize.maxHeight) ||
+																			typeof element.inputLimits.images.resize.maxHeight === "bigint"
 																		) ||
-																			var_31.inputLimits.images.resize.maxHeight >= 1))) &&
-																(var_31.inputLimits.images.resize.maxBytes === undefined ||
-																	!("maxBytes" in var_31.inputLimits.images.resize) ||
-																	(Number.isInteger(var_31.inputLimits.images.resize.maxBytes) &&
+																			element.inputLimits.images.resize.maxHeight >= 1))) &&
+																(element.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxBytes) &&
 																		(!(
-																			Number.isFinite(var_31.inputLimits.images.resize.maxBytes) ||
-																			typeof var_31.inputLimits.images.resize.maxBytes === "bigint"
+																			Number.isFinite(element.inputLimits.images.resize.maxBytes) ||
+																			typeof element.inputLimits.images.resize.maxBytes === "bigint"
 																		) ||
-																			var_31.inputLimits.images.resize.maxBytes >= 1))) &&
-																(var_31.inputLimits.images.resize.jpegQuality === undefined ||
-																	!("jpegQuality" in var_31.inputLimits.images.resize) ||
-																	(Number.isInteger(var_31.inputLimits.images.resize.jpegQuality) &&
+																			element.inputLimits.images.resize.maxBytes >= 1))) &&
+																(element.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.jpegQuality) &&
 																		(!(
 																			Number.isFinite(
-																				var_31.inputLimits.images.resize.jpegQuality,
+																				element.inputLimits.images.resize.jpegQuality,
 																			) ||
-																			typeof var_31.inputLimits.images.resize.jpegQuality ===
+																			typeof element.inputLimits.images.resize.jpegQuality ===
 																				"bigint"
 																		) ||
-																			(var_31.inputLimits.images.resize.jpegQuality <= 100 &&
-																				var_31.inputLimits.images.resize.jpegQuality >= 1)))))) &&
-														(var_31.inputLimits.images.maxPerMessage === undefined ||
-															!("maxPerMessage" in var_31.inputLimits.images) ||
-															(Number.isInteger(var_31.inputLimits.images.maxPerMessage) &&
+																			(element.inputLimits.images.resize.jpegQuality <= 100 &&
+																				element.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(element.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerMessage) &&
 																(!(
-																	Number.isFinite(var_31.inputLimits.images.maxPerMessage) ||
-																	typeof var_31.inputLimits.images.maxPerMessage === "bigint"
+																	Number.isFinite(element.inputLimits.images.maxPerMessage) ||
+																	typeof element.inputLimits.images.maxPerMessage === "bigint"
 																) ||
-																	var_31.inputLimits.images.maxPerMessage >= 1))) &&
-														(var_31.inputLimits.images.maxPerRequest === undefined ||
-															!("maxPerRequest" in var_31.inputLimits.images) ||
-															(Number.isInteger(var_31.inputLimits.images.maxPerRequest) &&
+																	element.inputLimits.images.maxPerMessage >= 1))) &&
+														(element.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerRequest) &&
 																(!(
-																	Number.isFinite(var_31.inputLimits.images.maxPerRequest) ||
-																	typeof var_31.inputLimits.images.maxPerRequest === "bigint"
+																	Number.isFinite(element.inputLimits.images.maxPerRequest) ||
+																	typeof element.inputLimits.images.maxPerRequest === "bigint"
 																) ||
-																	var_31.inputLimits.images.maxPerRequest >= 1))))))) &&
-										(var_31.cost === undefined ||
-											!("cost" in var_31) ||
-											(typeof var_31.cost === "object" &&
-												var_31.cost !== null &&
-												!Array.isArray(var_31.cost) &&
-												(var_31.cost.input === undefined ||
-													!("input" in var_31.cost) ||
-													Number.isFinite(var_31.cost.input)) &&
-												(var_31.cost.output === undefined ||
-													!("output" in var_31.cost) ||
-													Number.isFinite(var_31.cost.output)) &&
-												(var_31.cost.cacheRead === undefined ||
-													!("cacheRead" in var_31.cost) ||
-													Number.isFinite(var_31.cost.cacheRead)) &&
-												(var_31.cost.cacheWrite === undefined ||
-													!("cacheWrite" in var_31.cost) ||
-													Number.isFinite(var_31.cost.cacheWrite)) &&
-												(var_31.cost.imageOutput === undefined ||
-													!("imageOutput" in var_31.cost) ||
-													Number.isFinite(var_31.cost.imageOutput)) &&
-												(var_31.cost.tiers === undefined ||
-													!("tiers" in var_31.cost) ||
-													(Array.isArray(var_31.cost.tiers) &&
-														var_31.cost.tiers.every(
+																	element.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(element.cost === undefined ||
+											!("cost" in element) ||
+											(typeof element.cost === "object" &&
+												element.cost !== null &&
+												!Array.isArray(element.cost) &&
+												"input" in element.cost &&
+												"output" in element.cost &&
+												"cacheRead" in element.cost &&
+												"cacheWrite" in element.cost &&
+												Number.isFinite(element.cost.input) &&
+												Number.isFinite(element.cost.output) &&
+												Number.isFinite(element.cost.cacheRead) &&
+												Number.isFinite(element.cost.cacheWrite) &&
+												(element.cost.imageOutput === undefined ||
+													!("imageOutput" in element.cost) ||
+													Number.isFinite(element.cost.imageOutput)) &&
+												(element.cost.tiers === undefined ||
+													!("tiers" in element.cost) ||
+													(Array.isArray(element.cost.tiers) &&
+														element.cost.tiers.every(
 															(element, index) =>
 																typeof element === "object" &&
 																element !== null &&
@@ -1364,505 +635,546 @@ export const checkModelsConfig: (value: unknown) => boolean = (() => {
 																Number.isFinite(element.cacheRead) &&
 																Number.isFinite(element.cacheWrite),
 														))))) &&
-										(var_31.promptCache === undefined ||
-											!("promptCache" in var_31) ||
-											(typeof var_31.promptCache === "object" &&
-												var_31.promptCache !== null &&
-												!Array.isArray(var_31.promptCache) &&
-												(var_31.promptCache.short === undefined ||
-													!("short" in var_31.promptCache) ||
-													(Number.isFinite(var_31.promptCache.short) && var_31.promptCache.short > 0)) &&
-												(var_31.promptCache.long === undefined ||
-													!("long" in var_31.promptCache) ||
-													(Number.isFinite(var_31.promptCache.long) && var_31.promptCache.long > 0)))) &&
-										(var_31.contextWindow === undefined ||
-											!("contextWindow" in var_31) ||
-											(Number.isFinite(var_31.contextWindow) && var_31.contextWindow > 0)) &&
-										(var_31.maxTokens === undefined ||
-											!("maxTokens" in var_31) ||
-											(Number.isFinite(var_31.maxTokens) && var_31.maxTokens > 0)) &&
-										(var_31.samplingParams === undefined ||
-											!("samplingParams" in var_31) ||
-											(typeof var_31.samplingParams === "object" &&
-												var_31.samplingParams !== null &&
-												!Array.isArray(var_31.samplingParams) &&
-												Object.entries(var_31.samplingParams).every(
-													([var_32, var_33], _) => !External[16].test(var_32) || true,
+										(element.headers === undefined ||
+											!("headers" in element) ||
+											(typeof element.headers === "object" &&
+												element.headers !== null &&
+												!Array.isArray(element.headers) &&
+												Object.entries(element.headers).every(
+													([var_8, var_9], _) => !External[4].test(var_8) || typeof var_9 === "string",
 												))) &&
-										(var_31.samplingParamsByThinkingLevel === undefined ||
-											!("samplingParamsByThinkingLevel" in var_31) ||
-											(typeof var_31.samplingParamsByThinkingLevel === "object" &&
-												var_31.samplingParamsByThinkingLevel !== null &&
-												!Array.isArray(var_31.samplingParamsByThinkingLevel) &&
-												(var_31.samplingParamsByThinkingLevel.off === undefined ||
-													!("off" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.off === "object" &&
-														var_31.samplingParamsByThinkingLevel.off !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.off) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.off).every(
-															([var_34, var_35], _) => !External[17].test(var_34) || true,
+										(element.reasoning === undefined ||
+											!("reasoning" in element) ||
+											typeof element.reasoning === "boolean") &&
+										(element.thinkingLevelMap === undefined ||
+											!("thinkingLevelMap" in element) ||
+											(typeof element.thinkingLevelMap === "object" &&
+												element.thinkingLevelMap !== null &&
+												!Array.isArray(element.thinkingLevelMap) &&
+												(element.thinkingLevelMap.off === undefined ||
+													!("off" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.off === "string" ||
+													element.thinkingLevelMap.off === null) &&
+												(element.thinkingLevelMap.minimal === undefined ||
+													!("minimal" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.minimal === "string" ||
+													element.thinkingLevelMap.minimal === null) &&
+												(element.thinkingLevelMap.low === undefined ||
+													!("low" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.low === "string" ||
+													element.thinkingLevelMap.low === null) &&
+												(element.thinkingLevelMap.medium === undefined ||
+													!("medium" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.medium === "string" ||
+													element.thinkingLevelMap.medium === null) &&
+												(element.thinkingLevelMap.high === undefined ||
+													!("high" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.high === "string" ||
+													element.thinkingLevelMap.high === null) &&
+												(element.thinkingLevelMap.xhigh === undefined ||
+													!("xhigh" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.xhigh === "string" ||
+													element.thinkingLevelMap.xhigh === null) &&
+												(element.thinkingLevelMap.max === undefined ||
+													!("max" in element.thinkingLevelMap) ||
+													typeof element.thinkingLevelMap.max === "string" ||
+													element.thinkingLevelMap.max === null))) &&
+										(element.promptCache === undefined ||
+											!("promptCache" in element) ||
+											(typeof element.promptCache === "object" &&
+												element.promptCache !== null &&
+												!Array.isArray(element.promptCache) &&
+												(element.promptCache.short === undefined ||
+													!("short" in element.promptCache) ||
+													(Number.isFinite(element.promptCache.short) && element.promptCache.short > 0)) &&
+												(element.promptCache.long === undefined ||
+													!("long" in element.promptCache) ||
+													(Number.isFinite(element.promptCache.long) && element.promptCache.long > 0)))) &&
+										(element.contextWindow === undefined ||
+											!("contextWindow" in element) ||
+											(Number.isFinite(element.contextWindow) && element.contextWindow > 0)) &&
+										(element.maxTokens === undefined ||
+											!("maxTokens" in element) ||
+											(Number.isFinite(element.maxTokens) && element.maxTokens > 0)) &&
+										(element.samplingParams === undefined ||
+											!("samplingParams" in element) ||
+											(typeof element.samplingParams === "object" &&
+												element.samplingParams !== null &&
+												!Array.isArray(element.samplingParams) &&
+												Object.entries(element.samplingParams).every(
+													([var_10, var_11], _) => !External[5].test(var_10) || true,
+												))) &&
+										(element.samplingParamsByThinkingLevel === undefined ||
+											!("samplingParamsByThinkingLevel" in element) ||
+											(typeof element.samplingParamsByThinkingLevel === "object" &&
+												element.samplingParamsByThinkingLevel !== null &&
+												!Array.isArray(element.samplingParamsByThinkingLevel) &&
+												(element.samplingParamsByThinkingLevel.off === undefined ||
+													!("off" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.off === "object" &&
+														element.samplingParamsByThinkingLevel.off !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.off) &&
+														Object.entries(element.samplingParamsByThinkingLevel.off).every(
+															([var_12, var_13], _) => !External[6].test(var_12) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.minimal === undefined ||
-													!("minimal" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.minimal === "object" &&
-														var_31.samplingParamsByThinkingLevel.minimal !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.minimal) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.minimal).every(
-															([var_36, var_37], _) => !External[18].test(var_36) || true,
+												(element.samplingParamsByThinkingLevel.minimal === undefined ||
+													!("minimal" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.minimal === "object" &&
+														element.samplingParamsByThinkingLevel.minimal !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.minimal) &&
+														Object.entries(element.samplingParamsByThinkingLevel.minimal).every(
+															([var_14, var_15], _) => !External[7].test(var_14) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.low === undefined ||
-													!("low" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.low === "object" &&
-														var_31.samplingParamsByThinkingLevel.low !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.low) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.low).every(
-															([var_38, var_39], _) => !External[19].test(var_38) || true,
+												(element.samplingParamsByThinkingLevel.low === undefined ||
+													!("low" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.low === "object" &&
+														element.samplingParamsByThinkingLevel.low !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.low) &&
+														Object.entries(element.samplingParamsByThinkingLevel.low).every(
+															([var_16, var_17], _) => !External[8].test(var_16) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.medium === undefined ||
-													!("medium" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.medium === "object" &&
-														var_31.samplingParamsByThinkingLevel.medium !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.medium) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.medium).every(
-															([var_40, var_41], _) => !External[20].test(var_40) || true,
+												(element.samplingParamsByThinkingLevel.medium === undefined ||
+													!("medium" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.medium === "object" &&
+														element.samplingParamsByThinkingLevel.medium !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.medium) &&
+														Object.entries(element.samplingParamsByThinkingLevel.medium).every(
+															([var_18, var_19], _) => !External[9].test(var_18) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.high === undefined ||
-													!("high" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.high === "object" &&
-														var_31.samplingParamsByThinkingLevel.high !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.high) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.high).every(
-															([var_42, var_43], _) => !External[21].test(var_42) || true,
+												(element.samplingParamsByThinkingLevel.high === undefined ||
+													!("high" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.high === "object" &&
+														element.samplingParamsByThinkingLevel.high !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.high) &&
+														Object.entries(element.samplingParamsByThinkingLevel.high).every(
+															([var_20, var_21], _) => !External[10].test(var_20) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.xhigh === undefined ||
-													!("xhigh" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.xhigh === "object" &&
-														var_31.samplingParamsByThinkingLevel.xhigh !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.xhigh) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.xhigh).every(
-															([var_44, var_45], _) => !External[22].test(var_44) || true,
+												(element.samplingParamsByThinkingLevel.xhigh === undefined ||
+													!("xhigh" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.xhigh === "object" &&
+														element.samplingParamsByThinkingLevel.xhigh !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.xhigh) &&
+														Object.entries(element.samplingParamsByThinkingLevel.xhigh).every(
+															([var_22, var_23], _) => !External[11].test(var_22) || true,
 														))) &&
-												(var_31.samplingParamsByThinkingLevel.max === undefined ||
-													!("max" in var_31.samplingParamsByThinkingLevel) ||
-													(typeof var_31.samplingParamsByThinkingLevel.max === "object" &&
-														var_31.samplingParamsByThinkingLevel.max !== null &&
-														!Array.isArray(var_31.samplingParamsByThinkingLevel.max) &&
-														Object.entries(var_31.samplingParamsByThinkingLevel.max).every(
-															([var_46, var_47], _) => !External[23].test(var_46) || true,
+												(element.samplingParamsByThinkingLevel.max === undefined ||
+													!("max" in element.samplingParamsByThinkingLevel) ||
+													(typeof element.samplingParamsByThinkingLevel.max === "object" &&
+														element.samplingParamsByThinkingLevel.max !== null &&
+														!Array.isArray(element.samplingParamsByThinkingLevel.max) &&
+														Object.entries(element.samplingParamsByThinkingLevel.max).every(
+															([var_24, var_25], _) => !External[12].test(var_24) || true,
 														))))) &&
-										(var_31.headers === undefined ||
-											!("headers" in var_31) ||
-											(typeof var_31.headers === "object" &&
-												var_31.headers !== null &&
-												!Array.isArray(var_31.headers) &&
-												Object.entries(var_31.headers).every(
-													([var_48, var_49], _) =>
-														!External[24].test(var_48) || typeof var_49 === "string",
-												))) &&
-										(var_31.compat === undefined ||
-											!("compat" in var_31) ||
-											(typeof var_31.compat === "object" &&
-												var_31.compat !== null &&
-												!Array.isArray(var_31.compat) &&
+										(element.compat === undefined ||
+											!("compat" in element) ||
+											(typeof element.compat === "object" &&
+												element.compat !== null &&
+												!Array.isArray(element.compat) &&
 												true &&
-												(var_31.compat.supportsStore === undefined ||
-													!("supportsStore" in var_31.compat) ||
-													typeof var_31.compat.supportsStore === "boolean") &&
-												(var_31.compat.supportsDeveloperRole === undefined ||
-													!("supportsDeveloperRole" in var_31.compat) ||
-													typeof var_31.compat.supportsDeveloperRole === "boolean") &&
-												(var_31.compat.supportsReasoningEffort === undefined ||
-													!("supportsReasoningEffort" in var_31.compat) ||
-													typeof var_31.compat.supportsReasoningEffort === "boolean") &&
-												(var_31.compat.supportsUsageInStreaming === undefined ||
-													!("supportsUsageInStreaming" in var_31.compat) ||
-													typeof var_31.compat.supportsUsageInStreaming === "boolean") &&
-												(var_31.compat.supportsFinishReason === undefined ||
-													!("supportsFinishReason" in var_31.compat) ||
-													typeof var_31.compat.supportsFinishReason === "boolean") &&
-												(var_31.compat.maxTokensField === undefined ||
-													!("maxTokensField" in var_31.compat) ||
-													(typeof var_31.compat.maxTokensField === "string" &&
-														var_31.compat.maxTokensField === "max_completion_tokens") ||
-													(typeof var_31.compat.maxTokensField === "string" &&
-														var_31.compat.maxTokensField === "max_tokens")) &&
-												(var_31.compat.requiresToolResultName === undefined ||
-													!("requiresToolResultName" in var_31.compat) ||
-													typeof var_31.compat.requiresToolResultName === "boolean") &&
-												(var_31.compat.requiresAssistantAfterToolResult === undefined ||
-													!("requiresAssistantAfterToolResult" in var_31.compat) ||
-													typeof var_31.compat.requiresAssistantAfterToolResult === "boolean") &&
-												(var_31.compat.requiresNonNullAssistantContent === undefined ||
-													!("requiresNonNullAssistantContent" in var_31.compat) ||
-													typeof var_31.compat.requiresNonNullAssistantContent === "boolean") &&
-												(var_31.compat.requiresToolsWithToolHistory === undefined ||
-													!("requiresToolsWithToolHistory" in var_31.compat) ||
-													typeof var_31.compat.requiresToolsWithToolHistory === "boolean") &&
-												(var_31.compat.requiresThinkingAsText === undefined ||
-													!("requiresThinkingAsText" in var_31.compat) ||
-													typeof var_31.compat.requiresThinkingAsText === "boolean") &&
-												(var_31.compat.requiresReasoningContentOnAssistantMessages === undefined ||
-													!("requiresReasoningContentOnAssistantMessages" in var_31.compat) ||
-													typeof var_31.compat.requiresReasoningContentOnAssistantMessages ===
+												(element.compat.supportsStore === undefined ||
+													!("supportsStore" in element.compat) ||
+													typeof element.compat.supportsStore === "boolean") &&
+												(element.compat.supportsDeveloperRole === undefined ||
+													!("supportsDeveloperRole" in element.compat) ||
+													typeof element.compat.supportsDeveloperRole === "boolean") &&
+												(element.compat.supportsReasoningEffort === undefined ||
+													!("supportsReasoningEffort" in element.compat) ||
+													typeof element.compat.supportsReasoningEffort === "boolean") &&
+												(element.compat.supportsUsageInStreaming === undefined ||
+													!("supportsUsageInStreaming" in element.compat) ||
+													typeof element.compat.supportsUsageInStreaming === "boolean") &&
+												(element.compat.supportsFinishReason === undefined ||
+													!("supportsFinishReason" in element.compat) ||
+													typeof element.compat.supportsFinishReason === "boolean") &&
+												(element.compat.maxTokensField === undefined ||
+													!("maxTokensField" in element.compat) ||
+													(typeof element.compat.maxTokensField === "string" &&
+														element.compat.maxTokensField === "max_completion_tokens") ||
+													(typeof element.compat.maxTokensField === "string" &&
+														element.compat.maxTokensField === "max_tokens")) &&
+												(element.compat.requiresToolResultName === undefined ||
+													!("requiresToolResultName" in element.compat) ||
+													typeof element.compat.requiresToolResultName === "boolean") &&
+												(element.compat.requiresAssistantAfterToolResult === undefined ||
+													!("requiresAssistantAfterToolResult" in element.compat) ||
+													typeof element.compat.requiresAssistantAfterToolResult === "boolean") &&
+												(element.compat.requiresNonNullAssistantContent === undefined ||
+													!("requiresNonNullAssistantContent" in element.compat) ||
+													typeof element.compat.requiresNonNullAssistantContent === "boolean") &&
+												(element.compat.requiresToolsWithToolHistory === undefined ||
+													!("requiresToolsWithToolHistory" in element.compat) ||
+													typeof element.compat.requiresToolsWithToolHistory === "boolean") &&
+												(element.compat.requiresThinkingAsText === undefined ||
+													!("requiresThinkingAsText" in element.compat) ||
+													typeof element.compat.requiresThinkingAsText === "boolean") &&
+												(element.compat.requiresReasoningContentOnAssistantMessages === undefined ||
+													!("requiresReasoningContentOnAssistantMessages" in element.compat) ||
+													typeof element.compat.requiresReasoningContentOnAssistantMessages ===
 														"boolean") &&
-												(var_31.compat.thinkingFormat === undefined ||
-													!("thinkingFormat" in var_31.compat) ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "openai") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "openrouter") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "deepseek") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "ant-ling") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "together") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "baseten") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "zai") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "qwen") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "chat-template") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "qwen-chat-template") ||
-													(typeof var_31.compat.thinkingFormat === "string" &&
-														var_31.compat.thinkingFormat === "string-thinking")) &&
-												(var_31.compat.chatTemplateKwargs === undefined ||
-													!("chatTemplateKwargs" in var_31.compat) ||
-													(typeof var_31.compat.chatTemplateKwargs === "object" &&
-														var_31.compat.chatTemplateKwargs !== null &&
-														!Array.isArray(var_31.compat.chatTemplateKwargs) &&
-														Object.entries(var_31.compat.chatTemplateKwargs).every(
-															([var_50, var_51], _) =>
-																!External[25].test(var_50) ||
-																typeof var_51 === "string" ||
-																Number.isFinite(var_51) ||
-																typeof var_51 === "boolean" ||
-																var_51 === null ||
-																(typeof var_51 === "object" &&
-																	var_51 !== null &&
-																	!Array.isArray(var_51) &&
-																	"$var" in var_51 &&
-																	((typeof var_51.$var === "string" &&
-																		var_51.$var === "thinking.enabled") ||
-																		(typeof var_51.$var === "string" &&
-																			var_51.$var === "thinking.effort") ||
-																		(typeof var_51.$var === "string" &&
-																			var_51.$var === "thinking.budget")) &&
-																	(var_51.omitWhenOff === undefined ||
-																		!("omitWhenOff" in var_51) ||
-																		typeof var_51.omitWhenOff === "boolean")),
+												(element.compat.thinkingFormat === undefined ||
+													!("thinkingFormat" in element.compat) ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "openai") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "openrouter") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "deepseek") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "ant-ling") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "together") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "baseten") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "zai") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "qwen") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "chat-template") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "qwen-chat-template") ||
+													(typeof element.compat.thinkingFormat === "string" &&
+														element.compat.thinkingFormat === "string-thinking")) &&
+												(element.compat.chatTemplateKwargs === undefined ||
+													!("chatTemplateKwargs" in element.compat) ||
+													(typeof element.compat.chatTemplateKwargs === "object" &&
+														element.compat.chatTemplateKwargs !== null &&
+														!Array.isArray(element.compat.chatTemplateKwargs) &&
+														Object.entries(element.compat.chatTemplateKwargs).every(
+															([var_26, var_27], _) =>
+																!External[13].test(var_26) ||
+																typeof var_27 === "string" ||
+																Number.isFinite(var_27) ||
+																typeof var_27 === "boolean" ||
+																var_27 === null ||
+																(typeof var_27 === "object" &&
+																	var_27 !== null &&
+																	!Array.isArray(var_27) &&
+																	"$var" in var_27 &&
+																	((typeof var_27.$var === "string" &&
+																		var_27.$var === "thinking.enabled") ||
+																		(typeof var_27.$var === "string" &&
+																			var_27.$var === "thinking.effort") ||
+																		(typeof var_27.$var === "string" &&
+																			var_27.$var === "thinking.budget")) &&
+																	(var_27.omitWhenOff === undefined ||
+																		!("omitWhenOff" in var_27) ||
+																		typeof var_27.omitWhenOff === "boolean")),
 														))) &&
-												(var_31.compat.chatTemplateArgs === undefined ||
-													!("chatTemplateArgs" in var_31.compat) ||
-													(typeof var_31.compat.chatTemplateArgs === "object" &&
-														var_31.compat.chatTemplateArgs !== null &&
-														!Array.isArray(var_31.compat.chatTemplateArgs) &&
-														Object.entries(var_31.compat.chatTemplateArgs).every(
-															([var_52, var_53], _) =>
-																!External[26].test(var_52) ||
-																typeof var_53 === "string" ||
-																Number.isFinite(var_53) ||
-																typeof var_53 === "boolean" ||
-																var_53 === null ||
-																(typeof var_53 === "object" &&
-																	var_53 !== null &&
-																	!Array.isArray(var_53) &&
-																	"$var" in var_53 &&
-																	((typeof var_53.$var === "string" &&
-																		var_53.$var === "thinking.enabled") ||
-																		(typeof var_53.$var === "string" &&
-																			var_53.$var === "thinking.effort") ||
-																		(typeof var_53.$var === "string" &&
-																			var_53.$var === "thinking.budget")) &&
-																	(var_53.omitWhenOff === undefined ||
-																		!("omitWhenOff" in var_53) ||
-																		typeof var_53.omitWhenOff === "boolean")),
+												(element.compat.chatTemplateArgs === undefined ||
+													!("chatTemplateArgs" in element.compat) ||
+													(typeof element.compat.chatTemplateArgs === "object" &&
+														element.compat.chatTemplateArgs !== null &&
+														!Array.isArray(element.compat.chatTemplateArgs) &&
+														Object.entries(element.compat.chatTemplateArgs).every(
+															([var_28, var_29], _) =>
+																!External[14].test(var_28) ||
+																typeof var_29 === "string" ||
+																Number.isFinite(var_29) ||
+																typeof var_29 === "boolean" ||
+																var_29 === null ||
+																(typeof var_29 === "object" &&
+																	var_29 !== null &&
+																	!Array.isArray(var_29) &&
+																	"$var" in var_29 &&
+																	((typeof var_29.$var === "string" &&
+																		var_29.$var === "thinking.enabled") ||
+																		(typeof var_29.$var === "string" &&
+																			var_29.$var === "thinking.effort") ||
+																		(typeof var_29.$var === "string" &&
+																			var_29.$var === "thinking.budget")) &&
+																	(var_29.omitWhenOff === undefined ||
+																		!("omitWhenOff" in var_29) ||
+																		typeof var_29.omitWhenOff === "boolean")),
 														))) &&
-												(var_31.compat.openRouterRouting === undefined ||
-													!("openRouterRouting" in var_31.compat) ||
-													(typeof var_31.compat.openRouterRouting === "object" &&
-														var_31.compat.openRouterRouting !== null &&
-														!Array.isArray(var_31.compat.openRouterRouting) &&
-														(var_31.compat.openRouterRouting.allow_fallbacks === undefined ||
-															!("allow_fallbacks" in var_31.compat.openRouterRouting) ||
-															typeof var_31.compat.openRouterRouting.allow_fallbacks === "boolean") &&
-														(var_31.compat.openRouterRouting.require_parameters === undefined ||
-															!("require_parameters" in var_31.compat.openRouterRouting) ||
-															typeof var_31.compat.openRouterRouting.require_parameters === "boolean") &&
-														(var_31.compat.openRouterRouting.data_collection === undefined ||
-															!("data_collection" in var_31.compat.openRouterRouting) ||
-															(typeof var_31.compat.openRouterRouting.data_collection === "string" &&
-																var_31.compat.openRouterRouting.data_collection === "deny") ||
-															(typeof var_31.compat.openRouterRouting.data_collection === "string" &&
-																var_31.compat.openRouterRouting.data_collection === "allow")) &&
-														(var_31.compat.openRouterRouting.zdr === undefined ||
-															!("zdr" in var_31.compat.openRouterRouting) ||
-															typeof var_31.compat.openRouterRouting.zdr === "boolean") &&
-														(var_31.compat.openRouterRouting.enforce_distillable_text === undefined ||
-															!("enforce_distillable_text" in var_31.compat.openRouterRouting) ||
-															typeof var_31.compat.openRouterRouting.enforce_distillable_text ===
+												(element.compat.openRouterRouting === undefined ||
+													!("openRouterRouting" in element.compat) ||
+													(typeof element.compat.openRouterRouting === "object" &&
+														element.compat.openRouterRouting !== null &&
+														!Array.isArray(element.compat.openRouterRouting) &&
+														(element.compat.openRouterRouting.allow_fallbacks === undefined ||
+															!("allow_fallbacks" in element.compat.openRouterRouting) ||
+															typeof element.compat.openRouterRouting.allow_fallbacks === "boolean") &&
+														(element.compat.openRouterRouting.require_parameters === undefined ||
+															!("require_parameters" in element.compat.openRouterRouting) ||
+															typeof element.compat.openRouterRouting.require_parameters ===
 																"boolean") &&
-														(var_31.compat.openRouterRouting.order === undefined ||
-															!("order" in var_31.compat.openRouterRouting) ||
-															(Array.isArray(var_31.compat.openRouterRouting.order) &&
-																var_31.compat.openRouterRouting.order.every(
+														(element.compat.openRouterRouting.data_collection === undefined ||
+															!("data_collection" in element.compat.openRouterRouting) ||
+															(typeof element.compat.openRouterRouting.data_collection === "string" &&
+																element.compat.openRouterRouting.data_collection === "deny") ||
+															(typeof element.compat.openRouterRouting.data_collection === "string" &&
+																element.compat.openRouterRouting.data_collection === "allow")) &&
+														(element.compat.openRouterRouting.zdr === undefined ||
+															!("zdr" in element.compat.openRouterRouting) ||
+															typeof element.compat.openRouterRouting.zdr === "boolean") &&
+														(element.compat.openRouterRouting.enforce_distillable_text === undefined ||
+															!("enforce_distillable_text" in element.compat.openRouterRouting) ||
+															typeof element.compat.openRouterRouting.enforce_distillable_text ===
+																"boolean") &&
+														(element.compat.openRouterRouting.order === undefined ||
+															!("order" in element.compat.openRouterRouting) ||
+															(Array.isArray(element.compat.openRouterRouting.order) &&
+																element.compat.openRouterRouting.order.every(
 																	(element, index) => typeof element === "string",
 																))) &&
-														(var_31.compat.openRouterRouting.only === undefined ||
-															!("only" in var_31.compat.openRouterRouting) ||
-															(Array.isArray(var_31.compat.openRouterRouting.only) &&
-																var_31.compat.openRouterRouting.only.every(
+														(element.compat.openRouterRouting.only === undefined ||
+															!("only" in element.compat.openRouterRouting) ||
+															(Array.isArray(element.compat.openRouterRouting.only) &&
+																element.compat.openRouterRouting.only.every(
 																	(element, index) => typeof element === "string",
 																))) &&
-														(var_31.compat.openRouterRouting.ignore === undefined ||
-															!("ignore" in var_31.compat.openRouterRouting) ||
-															(Array.isArray(var_31.compat.openRouterRouting.ignore) &&
-																var_31.compat.openRouterRouting.ignore.every(
+														(element.compat.openRouterRouting.ignore === undefined ||
+															!("ignore" in element.compat.openRouterRouting) ||
+															(Array.isArray(element.compat.openRouterRouting.ignore) &&
+																element.compat.openRouterRouting.ignore.every(
 																	(element, index) => typeof element === "string",
 																))) &&
-														(var_31.compat.openRouterRouting.quantizations === undefined ||
-															!("quantizations" in var_31.compat.openRouterRouting) ||
-															(Array.isArray(var_31.compat.openRouterRouting.quantizations) &&
-																var_31.compat.openRouterRouting.quantizations.every(
+														(element.compat.openRouterRouting.quantizations === undefined ||
+															!("quantizations" in element.compat.openRouterRouting) ||
+															(Array.isArray(element.compat.openRouterRouting.quantizations) &&
+																element.compat.openRouterRouting.quantizations.every(
 																	(element, index) => typeof element === "string",
 																))) &&
-														(var_31.compat.openRouterRouting.sort === undefined ||
-															!("sort" in var_31.compat.openRouterRouting) ||
-															typeof var_31.compat.openRouterRouting.sort === "string" ||
-															(typeof var_31.compat.openRouterRouting.sort === "object" &&
-																var_31.compat.openRouterRouting.sort !== null &&
-																!Array.isArray(var_31.compat.openRouterRouting.sort) &&
-																(var_31.compat.openRouterRouting.sort.by === undefined ||
-																	!("by" in var_31.compat.openRouterRouting.sort) ||
-																	typeof var_31.compat.openRouterRouting.sort.by === "string") &&
-																(var_31.compat.openRouterRouting.sort.partition === undefined ||
-																	!("partition" in var_31.compat.openRouterRouting.sort) ||
-																	typeof var_31.compat.openRouterRouting.sort.partition === "string" ||
-																	var_31.compat.openRouterRouting.sort.partition === null))) &&
-														(var_31.compat.openRouterRouting.max_price === undefined ||
-															!("max_price" in var_31.compat.openRouterRouting) ||
-															(typeof var_31.compat.openRouterRouting.max_price === "object" &&
-																var_31.compat.openRouterRouting.max_price !== null &&
-																!Array.isArray(var_31.compat.openRouterRouting.max_price) &&
-																(var_31.compat.openRouterRouting.max_price.prompt === undefined ||
-																	!("prompt" in var_31.compat.openRouterRouting.max_price) ||
-																	Number.isFinite(var_31.compat.openRouterRouting.max_price.prompt) ||
-																	typeof var_31.compat.openRouterRouting.max_price.prompt ===
+														(element.compat.openRouterRouting.sort === undefined ||
+															!("sort" in element.compat.openRouterRouting) ||
+															typeof element.compat.openRouterRouting.sort === "string" ||
+															(typeof element.compat.openRouterRouting.sort === "object" &&
+																element.compat.openRouterRouting.sort !== null &&
+																!Array.isArray(element.compat.openRouterRouting.sort) &&
+																(element.compat.openRouterRouting.sort.by === undefined ||
+																	!("by" in element.compat.openRouterRouting.sort) ||
+																	typeof element.compat.openRouterRouting.sort.by === "string") &&
+																(element.compat.openRouterRouting.sort.partition === undefined ||
+																	!("partition" in element.compat.openRouterRouting.sort) ||
+																	typeof element.compat.openRouterRouting.sort.partition ===
+																		"string" ||
+																	element.compat.openRouterRouting.sort.partition === null))) &&
+														(element.compat.openRouterRouting.max_price === undefined ||
+															!("max_price" in element.compat.openRouterRouting) ||
+															(typeof element.compat.openRouterRouting.max_price === "object" &&
+																element.compat.openRouterRouting.max_price !== null &&
+																!Array.isArray(element.compat.openRouterRouting.max_price) &&
+																(element.compat.openRouterRouting.max_price.prompt === undefined ||
+																	!("prompt" in element.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(element.compat.openRouterRouting.max_price.prompt) ||
+																	typeof element.compat.openRouterRouting.max_price.prompt ===
 																		"string") &&
-																(var_31.compat.openRouterRouting.max_price.completion === undefined ||
-																	!("completion" in var_31.compat.openRouterRouting.max_price) ||
+																(element.compat.openRouterRouting.max_price.completion === undefined ||
+																	!("completion" in element.compat.openRouterRouting.max_price) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.max_price.completion,
+																		element.compat.openRouterRouting.max_price.completion,
 																	) ||
-																	typeof var_31.compat.openRouterRouting.max_price.completion ===
+																	typeof element.compat.openRouterRouting.max_price.completion ===
 																		"string") &&
-																(var_31.compat.openRouterRouting.max_price.image === undefined ||
-																	!("image" in var_31.compat.openRouterRouting.max_price) ||
-																	Number.isFinite(var_31.compat.openRouterRouting.max_price.image) ||
-																	typeof var_31.compat.openRouterRouting.max_price.image ===
+																(element.compat.openRouterRouting.max_price.image === undefined ||
+																	!("image" in element.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(element.compat.openRouterRouting.max_price.image) ||
+																	typeof element.compat.openRouterRouting.max_price.image ===
 																		"string") &&
-																(var_31.compat.openRouterRouting.max_price.audio === undefined ||
-																	!("audio" in var_31.compat.openRouterRouting.max_price) ||
-																	Number.isFinite(var_31.compat.openRouterRouting.max_price.audio) ||
-																	typeof var_31.compat.openRouterRouting.max_price.audio ===
+																(element.compat.openRouterRouting.max_price.audio === undefined ||
+																	!("audio" in element.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(element.compat.openRouterRouting.max_price.audio) ||
+																	typeof element.compat.openRouterRouting.max_price.audio ===
 																		"string") &&
-																(var_31.compat.openRouterRouting.max_price.request === undefined ||
-																	!("request" in var_31.compat.openRouterRouting.max_price) ||
-																	Number.isFinite(var_31.compat.openRouterRouting.max_price.request) ||
-																	typeof var_31.compat.openRouterRouting.max_price.request ===
+																(element.compat.openRouterRouting.max_price.request === undefined ||
+																	!("request" in element.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(
+																		element.compat.openRouterRouting.max_price.request,
+																	) ||
+																	typeof element.compat.openRouterRouting.max_price.request ===
 																		"string"))) &&
-														(var_31.compat.openRouterRouting.preferred_min_throughput === undefined ||
-															!("preferred_min_throughput" in var_31.compat.openRouterRouting) ||
+														(element.compat.openRouterRouting.preferred_min_throughput === undefined ||
+															!("preferred_min_throughput" in element.compat.openRouterRouting) ||
 															Number.isFinite(
-																var_31.compat.openRouterRouting.preferred_min_throughput,
+																element.compat.openRouterRouting.preferred_min_throughput,
 															) ||
-															(typeof var_31.compat.openRouterRouting.preferred_min_throughput ===
+															(typeof element.compat.openRouterRouting.preferred_min_throughput ===
 																"object" &&
-																var_31.compat.openRouterRouting.preferred_min_throughput !== null &&
+																element.compat.openRouterRouting.preferred_min_throughput !== null &&
 																!Array.isArray(
-																	var_31.compat.openRouterRouting.preferred_min_throughput,
+																	element.compat.openRouterRouting.preferred_min_throughput,
 																) &&
-																(var_31.compat.openRouterRouting.preferred_min_throughput.p50 ===
+																(element.compat.openRouterRouting.preferred_min_throughput.p50 ===
 																	undefined ||
 																	!(
-																		"p50" in var_31.compat.openRouterRouting.preferred_min_throughput
+																		"p50" in element.compat.openRouterRouting.preferred_min_throughput
 																	) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_min_throughput.p50,
+																		element.compat.openRouterRouting.preferred_min_throughput.p50,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_min_throughput.p75 ===
+																(element.compat.openRouterRouting.preferred_min_throughput.p75 ===
 																	undefined ||
 																	!(
-																		"p75" in var_31.compat.openRouterRouting.preferred_min_throughput
+																		"p75" in element.compat.openRouterRouting.preferred_min_throughput
 																	) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_min_throughput.p75,
+																		element.compat.openRouterRouting.preferred_min_throughput.p75,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_min_throughput.p90 ===
+																(element.compat.openRouterRouting.preferred_min_throughput.p90 ===
 																	undefined ||
 																	!(
-																		"p90" in var_31.compat.openRouterRouting.preferred_min_throughput
+																		"p90" in element.compat.openRouterRouting.preferred_min_throughput
 																	) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_min_throughput.p90,
+																		element.compat.openRouterRouting.preferred_min_throughput.p90,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_min_throughput.p99 ===
+																(element.compat.openRouterRouting.preferred_min_throughput.p99 ===
 																	undefined ||
 																	!(
-																		"p99" in var_31.compat.openRouterRouting.preferred_min_throughput
+																		"p99" in element.compat.openRouterRouting.preferred_min_throughput
 																	) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_min_throughput.p99,
+																		element.compat.openRouterRouting.preferred_min_throughput.p99,
 																	)))) &&
-														(var_31.compat.openRouterRouting.preferred_max_latency === undefined ||
-															!("preferred_max_latency" in var_31.compat.openRouterRouting) ||
-															Number.isFinite(var_31.compat.openRouterRouting.preferred_max_latency) ||
-															(typeof var_31.compat.openRouterRouting.preferred_max_latency ===
+														(element.compat.openRouterRouting.preferred_max_latency === undefined ||
+															!("preferred_max_latency" in element.compat.openRouterRouting) ||
+															Number.isFinite(element.compat.openRouterRouting.preferred_max_latency) ||
+															(typeof element.compat.openRouterRouting.preferred_max_latency ===
 																"object" &&
-																var_31.compat.openRouterRouting.preferred_max_latency !== null &&
-																!Array.isArray(var_31.compat.openRouterRouting.preferred_max_latency) &&
-																(var_31.compat.openRouterRouting.preferred_max_latency.p50 ===
+																element.compat.openRouterRouting.preferred_max_latency !== null &&
+																!Array.isArray(
+																	element.compat.openRouterRouting.preferred_max_latency,
+																) &&
+																(element.compat.openRouterRouting.preferred_max_latency.p50 ===
 																	undefined ||
-																	!("p50" in var_31.compat.openRouterRouting.preferred_max_latency) ||
+																	!("p50" in element.compat.openRouterRouting.preferred_max_latency) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_max_latency.p50,
+																		element.compat.openRouterRouting.preferred_max_latency.p50,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_max_latency.p75 ===
+																(element.compat.openRouterRouting.preferred_max_latency.p75 ===
 																	undefined ||
-																	!("p75" in var_31.compat.openRouterRouting.preferred_max_latency) ||
+																	!("p75" in element.compat.openRouterRouting.preferred_max_latency) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_max_latency.p75,
+																		element.compat.openRouterRouting.preferred_max_latency.p75,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_max_latency.p90 ===
+																(element.compat.openRouterRouting.preferred_max_latency.p90 ===
 																	undefined ||
-																	!("p90" in var_31.compat.openRouterRouting.preferred_max_latency) ||
+																	!("p90" in element.compat.openRouterRouting.preferred_max_latency) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_max_latency.p90,
+																		element.compat.openRouterRouting.preferred_max_latency.p90,
 																	)) &&
-																(var_31.compat.openRouterRouting.preferred_max_latency.p99 ===
+																(element.compat.openRouterRouting.preferred_max_latency.p99 ===
 																	undefined ||
-																	!("p99" in var_31.compat.openRouterRouting.preferred_max_latency) ||
+																	!("p99" in element.compat.openRouterRouting.preferred_max_latency) ||
 																	Number.isFinite(
-																		var_31.compat.openRouterRouting.preferred_max_latency.p99,
+																		element.compat.openRouterRouting.preferred_max_latency.p99,
 																	)))))) &&
-												(var_31.compat.vercelGatewayRouting === undefined ||
-													!("vercelGatewayRouting" in var_31.compat) ||
-													(typeof var_31.compat.vercelGatewayRouting === "object" &&
-														var_31.compat.vercelGatewayRouting !== null &&
-														!Array.isArray(var_31.compat.vercelGatewayRouting) &&
-														(var_31.compat.vercelGatewayRouting.only === undefined ||
-															!("only" in var_31.compat.vercelGatewayRouting) ||
-															(Array.isArray(var_31.compat.vercelGatewayRouting.only) &&
-																var_31.compat.vercelGatewayRouting.only.every(
+												(element.compat.vercelGatewayRouting === undefined ||
+													!("vercelGatewayRouting" in element.compat) ||
+													(typeof element.compat.vercelGatewayRouting === "object" &&
+														element.compat.vercelGatewayRouting !== null &&
+														!Array.isArray(element.compat.vercelGatewayRouting) &&
+														(element.compat.vercelGatewayRouting.only === undefined ||
+															!("only" in element.compat.vercelGatewayRouting) ||
+															(Array.isArray(element.compat.vercelGatewayRouting.only) &&
+																element.compat.vercelGatewayRouting.only.every(
 																	(element, index) => typeof element === "string",
 																))) &&
-														(var_31.compat.vercelGatewayRouting.order === undefined ||
-															!("order" in var_31.compat.vercelGatewayRouting) ||
-															(Array.isArray(var_31.compat.vercelGatewayRouting.order) &&
-																var_31.compat.vercelGatewayRouting.order.every(
+														(element.compat.vercelGatewayRouting.order === undefined ||
+															!("order" in element.compat.vercelGatewayRouting) ||
+															(Array.isArray(element.compat.vercelGatewayRouting.order) &&
+																element.compat.vercelGatewayRouting.order.every(
 																	(element, index) => typeof element === "string",
 																))))) &&
-												(var_31.compat.zaiToolStream === undefined ||
-													!("zaiToolStream" in var_31.compat) ||
-													typeof var_31.compat.zaiToolStream === "boolean") &&
-												(var_31.compat.thinkingTokenBudgetField === undefined ||
-													!("thinkingTokenBudgetField" in var_31.compat) ||
-													(typeof var_31.compat.thinkingTokenBudgetField === "string" &&
-														var_31.compat.thinkingTokenBudgetField === "thinking_token_budget") ||
-													(typeof var_31.compat.thinkingTokenBudgetField === "string" &&
-														var_31.compat.thinkingTokenBudgetField === "thinking_budget") ||
-													(typeof var_31.compat.thinkingTokenBudgetField === "string" &&
-														var_31.compat.thinkingTokenBudgetField === "thinking_budget_tokens")) &&
-												(var_31.compat.supportsThinkingTokenBudget === undefined ||
-													!("supportsThinkingTokenBudget" in var_31.compat) ||
-													typeof var_31.compat.supportsThinkingTokenBudget === "boolean") &&
-												(var_31.compat.supportsOpenAIGrammarTools === undefined ||
-													!("supportsOpenAIGrammarTools" in var_31.compat) ||
-													typeof var_31.compat.supportsOpenAIGrammarTools === "boolean") &&
-												(var_31.compat.supportsMidConvoSystemMessages === undefined ||
-													!("supportsMidConvoSystemMessages" in var_31.compat) ||
-													typeof var_31.compat.supportsMidConvoSystemMessages === "boolean") &&
-												(var_31.compat.supportsMidConvoToolAdditions === undefined ||
-													!("supportsMidConvoToolAdditions" in var_31.compat) ||
-													typeof var_31.compat.supportsMidConvoToolAdditions === "boolean") &&
-												(var_31.compat.supportsStrictMode === undefined ||
-													!("supportsStrictMode" in var_31.compat) ||
-													typeof var_31.compat.supportsStrictMode === "boolean") &&
-												(var_31.compat.cacheControlFormat === undefined ||
-													!("cacheControlFormat" in var_31.compat) ||
-													(typeof var_31.compat.cacheControlFormat === "string" &&
-														var_31.compat.cacheControlFormat === "anthropic")) &&
-												(var_31.compat.sendSessionAffinityHeaders === undefined ||
-													!("sendSessionAffinityHeaders" in var_31.compat) ||
-													typeof var_31.compat.sendSessionAffinityHeaders === "boolean") &&
-												(var_31.compat.sessionAffinityFormat === undefined ||
-													!("sessionAffinityFormat" in var_31.compat) ||
-													(typeof var_31.compat.sessionAffinityFormat === "string" &&
-														var_31.compat.sessionAffinityFormat === "openai") ||
-													(typeof var_31.compat.sessionAffinityFormat === "string" &&
-														var_31.compat.sessionAffinityFormat === "openai-nosession") ||
-													(typeof var_31.compat.sessionAffinityFormat === "string" &&
-														var_31.compat.sessionAffinityFormat === "openrouter")) &&
-												(var_31.compat.promptCacheKeyMode === undefined ||
-													!("promptCacheKeyMode" in var_31.compat) ||
-													(typeof var_31.compat.promptCacheKeyMode === "string" &&
-														var_31.compat.promptCacheKeyMode === "auto") ||
-													(typeof var_31.compat.promptCacheKeyMode === "string" &&
-														var_31.compat.promptCacheKeyMode === "enabled") ||
-													(typeof var_31.compat.promptCacheKeyMode === "string" &&
-														var_31.compat.promptCacheKeyMode === "disabled")) &&
-												(var_31.compat.supportsLongCacheRetention === undefined ||
-													!("supportsLongCacheRetention" in var_31.compat) ||
-													typeof var_31.compat.supportsLongCacheRetention === "boolean") &&
-												(var_31.compat.vllmPriority === undefined ||
-													!("vllmPriority" in var_31.compat) ||
-													Number.isFinite(var_31.compat.vllmPriority)) &&
-												(var_31.compat.supportsAdditionalTools === undefined ||
-													!("supportsAdditionalTools" in var_31.compat) ||
-													typeof var_31.compat.supportsAdditionalTools === "boolean") &&
-												(var_31.compat.supportsToolSearch === undefined ||
-													!("supportsToolSearch" in var_31.compat) ||
-													typeof var_31.compat.supportsToolSearch === "boolean") &&
-												(var_31.compat.supportsExplicitPromptCacheMode === undefined ||
-													!("supportsExplicitPromptCacheMode" in var_31.compat) ||
-													typeof var_31.compat.supportsExplicitPromptCacheMode === "boolean") &&
-												(var_31.compat.supportsMidConvoEffort === undefined ||
-													!("supportsMidConvoEffort" in var_31.compat) ||
-													typeof var_31.compat.supportsMidConvoEffort === "boolean") &&
-												(var_31.compat.supportsMaxOutputTokens === undefined ||
-													!("supportsMaxOutputTokens" in var_31.compat) ||
-													typeof var_31.compat.supportsMaxOutputTokens === "boolean") &&
-												(var_31.compat.supportsEagerToolInputStreaming === undefined ||
-													!("supportsEagerToolInputStreaming" in var_31.compat) ||
-													typeof var_31.compat.supportsEagerToolInputStreaming === "boolean") &&
-												(var_31.compat.supportsCacheControlOnTools === undefined ||
-													!("supportsCacheControlOnTools" in var_31.compat) ||
-													typeof var_31.compat.supportsCacheControlOnTools === "boolean") &&
-												(var_31.compat.supportsTemperature === undefined ||
-													!("supportsTemperature" in var_31.compat) ||
-													typeof var_31.compat.supportsTemperature === "boolean") &&
-												(var_31.compat.forceAdaptiveThinking === undefined ||
-													!("forceAdaptiveThinking" in var_31.compat) ||
-													typeof var_31.compat.forceAdaptiveThinking === "boolean") &&
-												(var_31.compat.allowEmptySignature === undefined ||
-													!("allowEmptySignature" in var_31.compat) ||
-													typeof var_31.compat.allowEmptySignature === "boolean") &&
-												(var_31.compat.supportsStrictTools === undefined ||
-													!("supportsStrictTools" in var_31.compat) ||
-													typeof var_31.compat.supportsStrictTools === "boolean") &&
-												(var_31.compat.supportsMidConvoToolChanges === undefined ||
-													!("supportsMidConvoToolChanges" in var_31.compat) ||
-													typeof var_31.compat.supportsMidConvoToolChanges === "boolean") &&
-												(var_31.compat.supportsMessageThreads === undefined ||
-													!("supportsMessageThreads" in var_31.compat) ||
-													typeof var_31.compat.supportsMessageThreads === "boolean") &&
-												(var_31.compat.allowedFallbackModels === undefined ||
-													!("allowedFallbackModels" in var_31.compat) ||
-													(Array.isArray(var_31.compat.allowedFallbackModels) &&
-														var_31.compat.allowedFallbackModels.every(
+												(element.compat.zaiToolStream === undefined ||
+													!("zaiToolStream" in element.compat) ||
+													typeof element.compat.zaiToolStream === "boolean") &&
+												(element.compat.thinkingTokenBudgetField === undefined ||
+													!("thinkingTokenBudgetField" in element.compat) ||
+													(typeof element.compat.thinkingTokenBudgetField === "string" &&
+														element.compat.thinkingTokenBudgetField === "thinking_token_budget") ||
+													(typeof element.compat.thinkingTokenBudgetField === "string" &&
+														element.compat.thinkingTokenBudgetField === "thinking_budget") ||
+													(typeof element.compat.thinkingTokenBudgetField === "string" &&
+														element.compat.thinkingTokenBudgetField === "thinking_budget_tokens")) &&
+												(element.compat.supportsThinkingTokenBudget === undefined ||
+													!("supportsThinkingTokenBudget" in element.compat) ||
+													typeof element.compat.supportsThinkingTokenBudget === "boolean") &&
+												(element.compat.supportsOpenAIGrammarTools === undefined ||
+													!("supportsOpenAIGrammarTools" in element.compat) ||
+													typeof element.compat.supportsOpenAIGrammarTools === "boolean") &&
+												(element.compat.supportsMidConvoSystemMessages === undefined ||
+													!("supportsMidConvoSystemMessages" in element.compat) ||
+													typeof element.compat.supportsMidConvoSystemMessages === "boolean") &&
+												(element.compat.supportsMidConvoToolAdditions === undefined ||
+													!("supportsMidConvoToolAdditions" in element.compat) ||
+													typeof element.compat.supportsMidConvoToolAdditions === "boolean") &&
+												(element.compat.supportsStrictMode === undefined ||
+													!("supportsStrictMode" in element.compat) ||
+													typeof element.compat.supportsStrictMode === "boolean") &&
+												(element.compat.cacheControlFormat === undefined ||
+													!("cacheControlFormat" in element.compat) ||
+													(typeof element.compat.cacheControlFormat === "string" &&
+														element.compat.cacheControlFormat === "anthropic")) &&
+												(element.compat.sendSessionAffinityHeaders === undefined ||
+													!("sendSessionAffinityHeaders" in element.compat) ||
+													typeof element.compat.sendSessionAffinityHeaders === "boolean") &&
+												(element.compat.sessionAffinityFormat === undefined ||
+													!("sessionAffinityFormat" in element.compat) ||
+													(typeof element.compat.sessionAffinityFormat === "string" &&
+														element.compat.sessionAffinityFormat === "openai") ||
+													(typeof element.compat.sessionAffinityFormat === "string" &&
+														element.compat.sessionAffinityFormat === "openai-nosession") ||
+													(typeof element.compat.sessionAffinityFormat === "string" &&
+														element.compat.sessionAffinityFormat === "openrouter")) &&
+												(element.compat.promptCacheKeyMode === undefined ||
+													!("promptCacheKeyMode" in element.compat) ||
+													(typeof element.compat.promptCacheKeyMode === "string" &&
+														element.compat.promptCacheKeyMode === "auto") ||
+													(typeof element.compat.promptCacheKeyMode === "string" &&
+														element.compat.promptCacheKeyMode === "enabled") ||
+													(typeof element.compat.promptCacheKeyMode === "string" &&
+														element.compat.promptCacheKeyMode === "disabled")) &&
+												(element.compat.supportsLongCacheRetention === undefined ||
+													!("supportsLongCacheRetention" in element.compat) ||
+													typeof element.compat.supportsLongCacheRetention === "boolean") &&
+												(element.compat.vllmPriority === undefined ||
+													!("vllmPriority" in element.compat) ||
+													Number.isFinite(element.compat.vllmPriority)) &&
+												(element.compat.supportsAdditionalTools === undefined ||
+													!("supportsAdditionalTools" in element.compat) ||
+													typeof element.compat.supportsAdditionalTools === "boolean") &&
+												(element.compat.supportsToolSearch === undefined ||
+													!("supportsToolSearch" in element.compat) ||
+													typeof element.compat.supportsToolSearch === "boolean") &&
+												(element.compat.supportsExplicitPromptCacheMode === undefined ||
+													!("supportsExplicitPromptCacheMode" in element.compat) ||
+													typeof element.compat.supportsExplicitPromptCacheMode === "boolean") &&
+												(element.compat.supportsMidConvoEffort === undefined ||
+													!("supportsMidConvoEffort" in element.compat) ||
+													typeof element.compat.supportsMidConvoEffort === "boolean") &&
+												(element.compat.supportsMaxOutputTokens === undefined ||
+													!("supportsMaxOutputTokens" in element.compat) ||
+													typeof element.compat.supportsMaxOutputTokens === "boolean") &&
+												(element.compat.supportsEagerToolInputStreaming === undefined ||
+													!("supportsEagerToolInputStreaming" in element.compat) ||
+													typeof element.compat.supportsEagerToolInputStreaming === "boolean") &&
+												(element.compat.supportsCacheControlOnTools === undefined ||
+													!("supportsCacheControlOnTools" in element.compat) ||
+													typeof element.compat.supportsCacheControlOnTools === "boolean") &&
+												(element.compat.supportsTemperature === undefined ||
+													!("supportsTemperature" in element.compat) ||
+													typeof element.compat.supportsTemperature === "boolean") &&
+												(element.compat.forceAdaptiveThinking === undefined ||
+													!("forceAdaptiveThinking" in element.compat) ||
+													typeof element.compat.forceAdaptiveThinking === "boolean") &&
+												(element.compat.allowEmptySignature === undefined ||
+													!("allowEmptySignature" in element.compat) ||
+													typeof element.compat.allowEmptySignature === "boolean") &&
+												(element.compat.supportsStrictTools === undefined ||
+													!("supportsStrictTools" in element.compat) ||
+													typeof element.compat.supportsStrictTools === "boolean") &&
+												(element.compat.supportsMidConvoToolChanges === undefined ||
+													!("supportsMidConvoToolChanges" in element.compat) ||
+													typeof element.compat.supportsMidConvoToolChanges === "boolean") &&
+												(element.compat.supportsMessageThreads === undefined ||
+													!("supportsMessageThreads" in element.compat) ||
+													typeof element.compat.supportsMessageThreads === "boolean") &&
+												(element.compat.allowedFallbackModels === undefined ||
+													!("allowedFallbackModels" in element.compat) ||
+													(Array.isArray(element.compat.allowedFallbackModels) &&
+														element.compat.allowedFallbackModels.every(
 															(element, index) =>
 																typeof element === "object" &&
 																element !== null &&
@@ -1908,21 +1220,1407 @@ export const checkModelsConfig: (value: unknown) => boolean = (() => {
 																				Number.isFinite(element.cacheWrite),
 																		))),
 														) &&
-														var_31.compat.allowedFallbackModels.length <= 3)) &&
-												(var_31.compat.supportsReasoningReplay === undefined ||
-													!("supportsReasoningReplay" in var_31.compat) ||
-													typeof var_31.compat.supportsReasoningReplay === "boolean") &&
-												(var_31.compat.imageInput === undefined ||
-													!("imageInput" in var_31.compat) ||
-													(typeof var_31.compat.imageInput === "string" &&
-														var_31.compat.imageInput === "assets") ||
-													(typeof var_31.compat.imageInput === "string" &&
-														var_31.compat.imageInput === "images") ||
-													(typeof var_31.compat.imageInput === "string" &&
-														var_31.compat.imageInput === "state-image-urls")) &&
-												(var_31.compat.sendImageOptInHeader === undefined ||
-													!("sendImageOptInHeader" in var_31.compat) ||
-													typeof var_31.compat.sendImageOptInHeader === "boolean")))),
+														element.compat.allowedFallbackModels.length <= 3)) &&
+												(element.compat.supportsReasoningReplay === undefined ||
+													!("supportsReasoningReplay" in element.compat) ||
+													typeof element.compat.supportsReasoningReplay === "boolean") &&
+												(element.compat.thinkingConfig === undefined ||
+													!("thinkingConfig" in element.compat) ||
+													(typeof element.compat.thinkingConfig === "string" &&
+														element.compat.thinkingConfig === "level") ||
+													(typeof element.compat.thinkingConfig === "string" &&
+														element.compat.thinkingConfig === "budget")) &&
+												(element.compat.requiresToolCallId === undefined ||
+													!("requiresToolCallId" in element.compat) ||
+													typeof element.compat.requiresToolCallId === "boolean") &&
+												(element.compat.imageInput === undefined ||
+													!("imageInput" in element.compat) ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "assets") ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "images") ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "state-image-urls")) &&
+												(element.compat.sendImageOptInHeader === undefined ||
+													!("sendImageOptInHeader" in element.compat) ||
+													typeof element.compat.sendImageOptInHeader === "boolean")))) ||
+									(typeof element === "object" &&
+										element !== null &&
+										!Array.isArray(element) &&
+										"type" in element &&
+										"id" in element &&
+										typeof element.type === "string" &&
+										element.type === "image" &&
+										typeof element.id === "string" &&
+										Guard.IsMinLength(element.id, 1) &&
+										(element.name === undefined ||
+											!("name" in element) ||
+											(typeof element.name === "string" && Guard.IsMinLength(element.name, 1))) &&
+										(element.api === undefined ||
+											!("api" in element) ||
+											(typeof element.api === "string" && Guard.IsMinLength(element.api, 1))) &&
+										(element.baseUrl === undefined ||
+											!("baseUrl" in element) ||
+											(typeof element.baseUrl === "string" && Guard.IsMinLength(element.baseUrl, 1))) &&
+										(element.input === undefined ||
+											!("input" in element) ||
+											(Array.isArray(element.input) &&
+												element.input.every(
+													(element, index) => element === "text" || element === "image",
+												))) &&
+										(element.inputLimits === undefined ||
+											!("inputLimits" in element) ||
+											(typeof element.inputLimits === "object" &&
+												element.inputLimits !== null &&
+												!Array.isArray(element.inputLimits) &&
+												(element.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in element.inputLimits) ||
+													(Number.isInteger(element.inputLimits.maxRequestBytes) &&
+														(!(
+															Number.isFinite(element.inputLimits.maxRequestBytes) ||
+															typeof element.inputLimits.maxRequestBytes === "bigint"
+														) ||
+															element.inputLimits.maxRequestBytes >= 1))) &&
+												(element.inputLimits.images === undefined ||
+													!("images" in element.inputLimits) ||
+													(typeof element.inputLimits.images === "object" &&
+														element.inputLimits.images !== null &&
+														!Array.isArray(element.inputLimits.images) &&
+														(element.inputLimits.images.resize === undefined ||
+															!("resize" in element.inputLimits.images) ||
+															(typeof element.inputLimits.images.resize === "object" &&
+																element.inputLimits.images.resize !== null &&
+																!Array.isArray(element.inputLimits.images.resize) &&
+																(element.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxWidth) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxWidth) ||
+																			typeof element.inputLimits.images.resize.maxWidth === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxWidth >= 1))) &&
+																(element.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxHeight) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxHeight) ||
+																			typeof element.inputLimits.images.resize.maxHeight === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxHeight >= 1))) &&
+																(element.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxBytes) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxBytes) ||
+																			typeof element.inputLimits.images.resize.maxBytes === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxBytes >= 1))) &&
+																(element.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.jpegQuality) &&
+																		(!(
+																			Number.isFinite(
+																				element.inputLimits.images.resize.jpegQuality,
+																			) ||
+																			typeof element.inputLimits.images.resize.jpegQuality ===
+																				"bigint"
+																		) ||
+																			(element.inputLimits.images.resize.jpegQuality <= 100 &&
+																				element.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(element.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerMessage) &&
+																(!(
+																	Number.isFinite(element.inputLimits.images.maxPerMessage) ||
+																	typeof element.inputLimits.images.maxPerMessage === "bigint"
+																) ||
+																	element.inputLimits.images.maxPerMessage >= 1))) &&
+														(element.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerRequest) &&
+																(!(
+																	Number.isFinite(element.inputLimits.images.maxPerRequest) ||
+																	typeof element.inputLimits.images.maxPerRequest === "bigint"
+																) ||
+																	element.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(element.cost === undefined ||
+											!("cost" in element) ||
+											(typeof element.cost === "object" &&
+												element.cost !== null &&
+												!Array.isArray(element.cost) &&
+												"input" in element.cost &&
+												"output" in element.cost &&
+												"cacheRead" in element.cost &&
+												"cacheWrite" in element.cost &&
+												Number.isFinite(element.cost.input) &&
+												Number.isFinite(element.cost.output) &&
+												Number.isFinite(element.cost.cacheRead) &&
+												Number.isFinite(element.cost.cacheWrite) &&
+												(element.cost.imageOutput === undefined ||
+													!("imageOutput" in element.cost) ||
+													Number.isFinite(element.cost.imageOutput)) &&
+												(element.cost.tiers === undefined ||
+													!("tiers" in element.cost) ||
+													(Array.isArray(element.cost.tiers) &&
+														element.cost.tiers.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"inputTokensAbove" in element &&
+																"input" in element &&
+																"output" in element &&
+																"cacheRead" in element &&
+																"cacheWrite" in element &&
+																Number.isFinite(element.inputTokensAbove) &&
+																Number.isFinite(element.input) &&
+																Number.isFinite(element.output) &&
+																Number.isFinite(element.cacheRead) &&
+																Number.isFinite(element.cacheWrite),
+														))))) &&
+										(element.headers === undefined ||
+											!("headers" in element) ||
+											(typeof element.headers === "object" &&
+												element.headers !== null &&
+												!Array.isArray(element.headers) &&
+												Object.entries(element.headers).every(
+													([var_30, var_31], _) =>
+														!External[15].test(var_30) || typeof var_31 === "string",
+												))) &&
+										(element.output === undefined ||
+											!("output" in element) ||
+											(Array.isArray(element.output) &&
+												!(element.output.length === 0) &&
+												element.output.some(
+													(var_32, _) => typeof var_32 === "string" && var_32 === "image",
+												) &&
+												element.output.every(
+													(element, index) =>
+														(typeof element === "string" && element === "text") ||
+														(typeof element === "string" && element === "image"),
+												)))) ||
+									(typeof element === "object" &&
+										element !== null &&
+										!Array.isArray(element) &&
+										"type" in element &&
+										"id" in element &&
+										"contextWindow" in element &&
+										typeof element.type === "string" &&
+										element.type === "classifier" &&
+										typeof element.id === "string" &&
+										Guard.IsMinLength(element.id, 1) &&
+										(element.name === undefined ||
+											!("name" in element) ||
+											(typeof element.name === "string" && Guard.IsMinLength(element.name, 1))) &&
+										(element.api === undefined ||
+											!("api" in element) ||
+											(typeof element.api === "string" && Guard.IsMinLength(element.api, 1))) &&
+										(element.baseUrl === undefined ||
+											!("baseUrl" in element) ||
+											(typeof element.baseUrl === "string" && Guard.IsMinLength(element.baseUrl, 1))) &&
+										(element.input === undefined ||
+											!("input" in element) ||
+											(Array.isArray(element.input) &&
+												element.input.every(
+													(element, index) => element === "text" || element === "image",
+												))) &&
+										(element.inputLimits === undefined ||
+											!("inputLimits" in element) ||
+											(typeof element.inputLimits === "object" &&
+												element.inputLimits !== null &&
+												!Array.isArray(element.inputLimits) &&
+												(element.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in element.inputLimits) ||
+													(Number.isInteger(element.inputLimits.maxRequestBytes) &&
+														(!(
+															Number.isFinite(element.inputLimits.maxRequestBytes) ||
+															typeof element.inputLimits.maxRequestBytes === "bigint"
+														) ||
+															element.inputLimits.maxRequestBytes >= 1))) &&
+												(element.inputLimits.images === undefined ||
+													!("images" in element.inputLimits) ||
+													(typeof element.inputLimits.images === "object" &&
+														element.inputLimits.images !== null &&
+														!Array.isArray(element.inputLimits.images) &&
+														(element.inputLimits.images.resize === undefined ||
+															!("resize" in element.inputLimits.images) ||
+															(typeof element.inputLimits.images.resize === "object" &&
+																element.inputLimits.images.resize !== null &&
+																!Array.isArray(element.inputLimits.images.resize) &&
+																(element.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxWidth) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxWidth) ||
+																			typeof element.inputLimits.images.resize.maxWidth === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxWidth >= 1))) &&
+																(element.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxHeight) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxHeight) ||
+																			typeof element.inputLimits.images.resize.maxHeight === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxHeight >= 1))) &&
+																(element.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.maxBytes) &&
+																		(!(
+																			Number.isFinite(element.inputLimits.images.resize.maxBytes) ||
+																			typeof element.inputLimits.images.resize.maxBytes === "bigint"
+																		) ||
+																			element.inputLimits.images.resize.maxBytes >= 1))) &&
+																(element.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in element.inputLimits.images.resize) ||
+																	(Number.isInteger(element.inputLimits.images.resize.jpegQuality) &&
+																		(!(
+																			Number.isFinite(
+																				element.inputLimits.images.resize.jpegQuality,
+																			) ||
+																			typeof element.inputLimits.images.resize.jpegQuality ===
+																				"bigint"
+																		) ||
+																			(element.inputLimits.images.resize.jpegQuality <= 100 &&
+																				element.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(element.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerMessage) &&
+																(!(
+																	Number.isFinite(element.inputLimits.images.maxPerMessage) ||
+																	typeof element.inputLimits.images.maxPerMessage === "bigint"
+																) ||
+																	element.inputLimits.images.maxPerMessage >= 1))) &&
+														(element.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in element.inputLimits.images) ||
+															(Number.isInteger(element.inputLimits.images.maxPerRequest) &&
+																(!(
+																	Number.isFinite(element.inputLimits.images.maxPerRequest) ||
+																	typeof element.inputLimits.images.maxPerRequest === "bigint"
+																) ||
+																	element.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(element.cost === undefined ||
+											!("cost" in element) ||
+											(typeof element.cost === "object" &&
+												element.cost !== null &&
+												!Array.isArray(element.cost) &&
+												"input" in element.cost &&
+												"output" in element.cost &&
+												"cacheRead" in element.cost &&
+												"cacheWrite" in element.cost &&
+												Number.isFinite(element.cost.input) &&
+												Number.isFinite(element.cost.output) &&
+												Number.isFinite(element.cost.cacheRead) &&
+												Number.isFinite(element.cost.cacheWrite) &&
+												(element.cost.imageOutput === undefined ||
+													!("imageOutput" in element.cost) ||
+													Number.isFinite(element.cost.imageOutput)) &&
+												(element.cost.tiers === undefined ||
+													!("tiers" in element.cost) ||
+													(Array.isArray(element.cost.tiers) &&
+														element.cost.tiers.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"inputTokensAbove" in element &&
+																"input" in element &&
+																"output" in element &&
+																"cacheRead" in element &&
+																"cacheWrite" in element &&
+																Number.isFinite(element.inputTokensAbove) &&
+																Number.isFinite(element.input) &&
+																Number.isFinite(element.output) &&
+																Number.isFinite(element.cacheRead) &&
+																Number.isFinite(element.cacheWrite),
+														))))) &&
+										(element.headers === undefined ||
+											!("headers" in element) ||
+											(typeof element.headers === "object" &&
+												element.headers !== null &&
+												!Array.isArray(element.headers) &&
+												Object.entries(element.headers).every(
+													([var_33, var_34], _) =>
+														!External[16].test(var_33) || typeof var_34 === "string",
+												))) &&
+										Number.isFinite(element.contextWindow) &&
+										element.contextWindow > 0 &&
+										(element.compat === undefined ||
+											!("compat" in element) ||
+											(typeof element.compat === "object" &&
+												element.compat !== null &&
+												!Array.isArray(element.compat) &&
+												true &&
+												(element.compat.imageInput === undefined ||
+													!("imageInput" in element.compat) ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "assets") ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "images") ||
+													(typeof element.compat.imageInput === "string" &&
+														element.compat.imageInput === "state-image-urls")) &&
+												(element.compat.sendImageOptInHeader === undefined ||
+													!("sendImageOptInHeader" in element.compat) ||
+													typeof element.compat.sendImageOptInHeader === "boolean")))),
+							))) &&
+					(var_1.modelOverrides === undefined ||
+						!("modelOverrides" in var_1) ||
+						(typeof var_1.modelOverrides === "object" &&
+							var_1.modelOverrides !== null &&
+							!Array.isArray(var_1.modelOverrides) &&
+							Object.entries(var_1.modelOverrides).every(
+								([var_35, var_36], _) =>
+									!External[17].test(var_35) ||
+									(typeof var_36 === "object" &&
+										var_36 !== null &&
+										!Array.isArray(var_36) &&
+										(var_36.name === undefined ||
+											!("name" in var_36) ||
+											(typeof var_36.name === "string" && Guard.IsMinLength(var_36.name, 1))) &&
+										(var_36.reasoning === undefined ||
+											!("reasoning" in var_36) ||
+											typeof var_36.reasoning === "boolean") &&
+										(var_36.thinkingLevelMap === undefined ||
+											!("thinkingLevelMap" in var_36) ||
+											(typeof var_36.thinkingLevelMap === "object" &&
+												var_36.thinkingLevelMap !== null &&
+												!Array.isArray(var_36.thinkingLevelMap) &&
+												(var_36.thinkingLevelMap.off === undefined ||
+													!("off" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.off === "string" ||
+													var_36.thinkingLevelMap.off === null) &&
+												(var_36.thinkingLevelMap.minimal === undefined ||
+													!("minimal" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.minimal === "string" ||
+													var_36.thinkingLevelMap.minimal === null) &&
+												(var_36.thinkingLevelMap.low === undefined ||
+													!("low" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.low === "string" ||
+													var_36.thinkingLevelMap.low === null) &&
+												(var_36.thinkingLevelMap.medium === undefined ||
+													!("medium" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.medium === "string" ||
+													var_36.thinkingLevelMap.medium === null) &&
+												(var_36.thinkingLevelMap.high === undefined ||
+													!("high" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.high === "string" ||
+													var_36.thinkingLevelMap.high === null) &&
+												(var_36.thinkingLevelMap.xhigh === undefined ||
+													!("xhigh" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.xhigh === "string" ||
+													var_36.thinkingLevelMap.xhigh === null) &&
+												(var_36.thinkingLevelMap.max === undefined ||
+													!("max" in var_36.thinkingLevelMap) ||
+													typeof var_36.thinkingLevelMap.max === "string" ||
+													var_36.thinkingLevelMap.max === null))) &&
+										(var_36.input === undefined ||
+											!("input" in var_36) ||
+											(Array.isArray(var_36.input) &&
+												var_36.input.every(
+													(element, index) => element === "text" || element === "image",
+												))) &&
+										(var_36.inputLimits === undefined ||
+											!("inputLimits" in var_36) ||
+											(typeof var_36.inputLimits === "object" &&
+												var_36.inputLimits !== null &&
+												!Array.isArray(var_36.inputLimits) &&
+												(var_36.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in var_36.inputLimits) ||
+													(Number.isInteger(var_36.inputLimits.maxRequestBytes) &&
+														(!(
+															Number.isFinite(var_36.inputLimits.maxRequestBytes) ||
+															typeof var_36.inputLimits.maxRequestBytes === "bigint"
+														) ||
+															var_36.inputLimits.maxRequestBytes >= 1))) &&
+												(var_36.inputLimits.images === undefined ||
+													!("images" in var_36.inputLimits) ||
+													(typeof var_36.inputLimits.images === "object" &&
+														var_36.inputLimits.images !== null &&
+														!Array.isArray(var_36.inputLimits.images) &&
+														(var_36.inputLimits.images.resize === undefined ||
+															!("resize" in var_36.inputLimits.images) ||
+															(typeof var_36.inputLimits.images.resize === "object" &&
+																var_36.inputLimits.images.resize !== null &&
+																!Array.isArray(var_36.inputLimits.images.resize) &&
+																(var_36.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in var_36.inputLimits.images.resize) ||
+																	(Number.isInteger(var_36.inputLimits.images.resize.maxWidth) &&
+																		(!(
+																			Number.isFinite(var_36.inputLimits.images.resize.maxWidth) ||
+																			typeof var_36.inputLimits.images.resize.maxWidth === "bigint"
+																		) ||
+																			var_36.inputLimits.images.resize.maxWidth >= 1))) &&
+																(var_36.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in var_36.inputLimits.images.resize) ||
+																	(Number.isInteger(var_36.inputLimits.images.resize.maxHeight) &&
+																		(!(
+																			Number.isFinite(var_36.inputLimits.images.resize.maxHeight) ||
+																			typeof var_36.inputLimits.images.resize.maxHeight === "bigint"
+																		) ||
+																			var_36.inputLimits.images.resize.maxHeight >= 1))) &&
+																(var_36.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in var_36.inputLimits.images.resize) ||
+																	(Number.isInteger(var_36.inputLimits.images.resize.maxBytes) &&
+																		(!(
+																			Number.isFinite(var_36.inputLimits.images.resize.maxBytes) ||
+																			typeof var_36.inputLimits.images.resize.maxBytes === "bigint"
+																		) ||
+																			var_36.inputLimits.images.resize.maxBytes >= 1))) &&
+																(var_36.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in var_36.inputLimits.images.resize) ||
+																	(Number.isInteger(var_36.inputLimits.images.resize.jpegQuality) &&
+																		(!(
+																			Number.isFinite(
+																				var_36.inputLimits.images.resize.jpegQuality,
+																			) ||
+																			typeof var_36.inputLimits.images.resize.jpegQuality ===
+																				"bigint"
+																		) ||
+																			(var_36.inputLimits.images.resize.jpegQuality <= 100 &&
+																				var_36.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(var_36.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in var_36.inputLimits.images) ||
+															(Number.isInteger(var_36.inputLimits.images.maxPerMessage) &&
+																(!(
+																	Number.isFinite(var_36.inputLimits.images.maxPerMessage) ||
+																	typeof var_36.inputLimits.images.maxPerMessage === "bigint"
+																) ||
+																	var_36.inputLimits.images.maxPerMessage >= 1))) &&
+														(var_36.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in var_36.inputLimits.images) ||
+															(Number.isInteger(var_36.inputLimits.images.maxPerRequest) &&
+																(!(
+																	Number.isFinite(var_36.inputLimits.images.maxPerRequest) ||
+																	typeof var_36.inputLimits.images.maxPerRequest === "bigint"
+																) ||
+																	var_36.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(var_36.cost === undefined ||
+											!("cost" in var_36) ||
+											(typeof var_36.cost === "object" &&
+												var_36.cost !== null &&
+												!Array.isArray(var_36.cost) &&
+												(var_36.cost.input === undefined ||
+													!("input" in var_36.cost) ||
+													Number.isFinite(var_36.cost.input)) &&
+												(var_36.cost.output === undefined ||
+													!("output" in var_36.cost) ||
+													Number.isFinite(var_36.cost.output)) &&
+												(var_36.cost.cacheRead === undefined ||
+													!("cacheRead" in var_36.cost) ||
+													Number.isFinite(var_36.cost.cacheRead)) &&
+												(var_36.cost.cacheWrite === undefined ||
+													!("cacheWrite" in var_36.cost) ||
+													Number.isFinite(var_36.cost.cacheWrite)) &&
+												(var_36.cost.imageOutput === undefined ||
+													!("imageOutput" in var_36.cost) ||
+													Number.isFinite(var_36.cost.imageOutput)) &&
+												(var_36.cost.tiers === undefined ||
+													!("tiers" in var_36.cost) ||
+													(Array.isArray(var_36.cost.tiers) &&
+														var_36.cost.tiers.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"inputTokensAbove" in element &&
+																"input" in element &&
+																"output" in element &&
+																"cacheRead" in element &&
+																"cacheWrite" in element &&
+																Number.isFinite(element.inputTokensAbove) &&
+																Number.isFinite(element.input) &&
+																Number.isFinite(element.output) &&
+																Number.isFinite(element.cacheRead) &&
+																Number.isFinite(element.cacheWrite),
+														))))) &&
+										(var_36.promptCache === undefined ||
+											!("promptCache" in var_36) ||
+											(typeof var_36.promptCache === "object" &&
+												var_36.promptCache !== null &&
+												!Array.isArray(var_36.promptCache) &&
+												(var_36.promptCache.short === undefined ||
+													!("short" in var_36.promptCache) ||
+													(Number.isFinite(var_36.promptCache.short) && var_36.promptCache.short > 0)) &&
+												(var_36.promptCache.long === undefined ||
+													!("long" in var_36.promptCache) ||
+													(Number.isFinite(var_36.promptCache.long) && var_36.promptCache.long > 0)))) &&
+										(var_36.contextWindow === undefined ||
+											!("contextWindow" in var_36) ||
+											(Number.isFinite(var_36.contextWindow) && var_36.contextWindow > 0)) &&
+										(var_36.maxTokens === undefined ||
+											!("maxTokens" in var_36) ||
+											(Number.isFinite(var_36.maxTokens) && var_36.maxTokens > 0)) &&
+										(var_36.samplingParams === undefined ||
+											!("samplingParams" in var_36) ||
+											(typeof var_36.samplingParams === "object" &&
+												var_36.samplingParams !== null &&
+												!Array.isArray(var_36.samplingParams) &&
+												Object.entries(var_36.samplingParams).every(
+													([var_37, var_38], _) => !External[18].test(var_37) || true,
+												))) &&
+										(var_36.samplingParamsByThinkingLevel === undefined ||
+											!("samplingParamsByThinkingLevel" in var_36) ||
+											(typeof var_36.samplingParamsByThinkingLevel === "object" &&
+												var_36.samplingParamsByThinkingLevel !== null &&
+												!Array.isArray(var_36.samplingParamsByThinkingLevel) &&
+												(var_36.samplingParamsByThinkingLevel.off === undefined ||
+													!("off" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.off === "object" &&
+														var_36.samplingParamsByThinkingLevel.off !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.off) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.off).every(
+															([var_39, var_40], _) => !External[19].test(var_39) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.minimal === undefined ||
+													!("minimal" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.minimal === "object" &&
+														var_36.samplingParamsByThinkingLevel.minimal !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.minimal) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.minimal).every(
+															([var_41, var_42], _) => !External[20].test(var_41) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.low === undefined ||
+													!("low" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.low === "object" &&
+														var_36.samplingParamsByThinkingLevel.low !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.low) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.low).every(
+															([var_43, var_44], _) => !External[21].test(var_43) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.medium === undefined ||
+													!("medium" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.medium === "object" &&
+														var_36.samplingParamsByThinkingLevel.medium !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.medium) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.medium).every(
+															([var_45, var_46], _) => !External[22].test(var_45) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.high === undefined ||
+													!("high" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.high === "object" &&
+														var_36.samplingParamsByThinkingLevel.high !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.high) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.high).every(
+															([var_47, var_48], _) => !External[23].test(var_47) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.xhigh === undefined ||
+													!("xhigh" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.xhigh === "object" &&
+														var_36.samplingParamsByThinkingLevel.xhigh !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.xhigh) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.xhigh).every(
+															([var_49, var_50], _) => !External[24].test(var_49) || true,
+														))) &&
+												(var_36.samplingParamsByThinkingLevel.max === undefined ||
+													!("max" in var_36.samplingParamsByThinkingLevel) ||
+													(typeof var_36.samplingParamsByThinkingLevel.max === "object" &&
+														var_36.samplingParamsByThinkingLevel.max !== null &&
+														!Array.isArray(var_36.samplingParamsByThinkingLevel.max) &&
+														Object.entries(var_36.samplingParamsByThinkingLevel.max).every(
+															([var_51, var_52], _) => !External[25].test(var_51) || true,
+														))))) &&
+										(var_36.headers === undefined ||
+											!("headers" in var_36) ||
+											(typeof var_36.headers === "object" &&
+												var_36.headers !== null &&
+												!Array.isArray(var_36.headers) &&
+												Object.entries(var_36.headers).every(
+													([var_53, var_54], _) =>
+														!External[26].test(var_53) || typeof var_54 === "string",
+												))) &&
+										(var_36.compat === undefined ||
+											!("compat" in var_36) ||
+											(typeof var_36.compat === "object" &&
+												var_36.compat !== null &&
+												!Array.isArray(var_36.compat) &&
+												true &&
+												(var_36.compat.supportsStore === undefined ||
+													!("supportsStore" in var_36.compat) ||
+													typeof var_36.compat.supportsStore === "boolean") &&
+												(var_36.compat.supportsDeveloperRole === undefined ||
+													!("supportsDeveloperRole" in var_36.compat) ||
+													typeof var_36.compat.supportsDeveloperRole === "boolean") &&
+												(var_36.compat.supportsReasoningEffort === undefined ||
+													!("supportsReasoningEffort" in var_36.compat) ||
+													typeof var_36.compat.supportsReasoningEffort === "boolean") &&
+												(var_36.compat.supportsUsageInStreaming === undefined ||
+													!("supportsUsageInStreaming" in var_36.compat) ||
+													typeof var_36.compat.supportsUsageInStreaming === "boolean") &&
+												(var_36.compat.supportsFinishReason === undefined ||
+													!("supportsFinishReason" in var_36.compat) ||
+													typeof var_36.compat.supportsFinishReason === "boolean") &&
+												(var_36.compat.maxTokensField === undefined ||
+													!("maxTokensField" in var_36.compat) ||
+													(typeof var_36.compat.maxTokensField === "string" &&
+														var_36.compat.maxTokensField === "max_completion_tokens") ||
+													(typeof var_36.compat.maxTokensField === "string" &&
+														var_36.compat.maxTokensField === "max_tokens")) &&
+												(var_36.compat.requiresToolResultName === undefined ||
+													!("requiresToolResultName" in var_36.compat) ||
+													typeof var_36.compat.requiresToolResultName === "boolean") &&
+												(var_36.compat.requiresAssistantAfterToolResult === undefined ||
+													!("requiresAssistantAfterToolResult" in var_36.compat) ||
+													typeof var_36.compat.requiresAssistantAfterToolResult === "boolean") &&
+												(var_36.compat.requiresNonNullAssistantContent === undefined ||
+													!("requiresNonNullAssistantContent" in var_36.compat) ||
+													typeof var_36.compat.requiresNonNullAssistantContent === "boolean") &&
+												(var_36.compat.requiresToolsWithToolHistory === undefined ||
+													!("requiresToolsWithToolHistory" in var_36.compat) ||
+													typeof var_36.compat.requiresToolsWithToolHistory === "boolean") &&
+												(var_36.compat.requiresThinkingAsText === undefined ||
+													!("requiresThinkingAsText" in var_36.compat) ||
+													typeof var_36.compat.requiresThinkingAsText === "boolean") &&
+												(var_36.compat.requiresReasoningContentOnAssistantMessages === undefined ||
+													!("requiresReasoningContentOnAssistantMessages" in var_36.compat) ||
+													typeof var_36.compat.requiresReasoningContentOnAssistantMessages ===
+														"boolean") &&
+												(var_36.compat.thinkingFormat === undefined ||
+													!("thinkingFormat" in var_36.compat) ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "openai") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "openrouter") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "deepseek") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "ant-ling") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "together") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "baseten") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "zai") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "qwen") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "chat-template") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "qwen-chat-template") ||
+													(typeof var_36.compat.thinkingFormat === "string" &&
+														var_36.compat.thinkingFormat === "string-thinking")) &&
+												(var_36.compat.chatTemplateKwargs === undefined ||
+													!("chatTemplateKwargs" in var_36.compat) ||
+													(typeof var_36.compat.chatTemplateKwargs === "object" &&
+														var_36.compat.chatTemplateKwargs !== null &&
+														!Array.isArray(var_36.compat.chatTemplateKwargs) &&
+														Object.entries(var_36.compat.chatTemplateKwargs).every(
+															([var_55, var_56], _) =>
+																!External[27].test(var_55) ||
+																typeof var_56 === "string" ||
+																Number.isFinite(var_56) ||
+																typeof var_56 === "boolean" ||
+																var_56 === null ||
+																(typeof var_56 === "object" &&
+																	var_56 !== null &&
+																	!Array.isArray(var_56) &&
+																	"$var" in var_56 &&
+																	((typeof var_56.$var === "string" &&
+																		var_56.$var === "thinking.enabled") ||
+																		(typeof var_56.$var === "string" &&
+																			var_56.$var === "thinking.effort") ||
+																		(typeof var_56.$var === "string" &&
+																			var_56.$var === "thinking.budget")) &&
+																	(var_56.omitWhenOff === undefined ||
+																		!("omitWhenOff" in var_56) ||
+																		typeof var_56.omitWhenOff === "boolean")),
+														))) &&
+												(var_36.compat.chatTemplateArgs === undefined ||
+													!("chatTemplateArgs" in var_36.compat) ||
+													(typeof var_36.compat.chatTemplateArgs === "object" &&
+														var_36.compat.chatTemplateArgs !== null &&
+														!Array.isArray(var_36.compat.chatTemplateArgs) &&
+														Object.entries(var_36.compat.chatTemplateArgs).every(
+															([var_57, var_58], _) =>
+																!External[28].test(var_57) ||
+																typeof var_58 === "string" ||
+																Number.isFinite(var_58) ||
+																typeof var_58 === "boolean" ||
+																var_58 === null ||
+																(typeof var_58 === "object" &&
+																	var_58 !== null &&
+																	!Array.isArray(var_58) &&
+																	"$var" in var_58 &&
+																	((typeof var_58.$var === "string" &&
+																		var_58.$var === "thinking.enabled") ||
+																		(typeof var_58.$var === "string" &&
+																			var_58.$var === "thinking.effort") ||
+																		(typeof var_58.$var === "string" &&
+																			var_58.$var === "thinking.budget")) &&
+																	(var_58.omitWhenOff === undefined ||
+																		!("omitWhenOff" in var_58) ||
+																		typeof var_58.omitWhenOff === "boolean")),
+														))) &&
+												(var_36.compat.openRouterRouting === undefined ||
+													!("openRouterRouting" in var_36.compat) ||
+													(typeof var_36.compat.openRouterRouting === "object" &&
+														var_36.compat.openRouterRouting !== null &&
+														!Array.isArray(var_36.compat.openRouterRouting) &&
+														(var_36.compat.openRouterRouting.allow_fallbacks === undefined ||
+															!("allow_fallbacks" in var_36.compat.openRouterRouting) ||
+															typeof var_36.compat.openRouterRouting.allow_fallbacks === "boolean") &&
+														(var_36.compat.openRouterRouting.require_parameters === undefined ||
+															!("require_parameters" in var_36.compat.openRouterRouting) ||
+															typeof var_36.compat.openRouterRouting.require_parameters === "boolean") &&
+														(var_36.compat.openRouterRouting.data_collection === undefined ||
+															!("data_collection" in var_36.compat.openRouterRouting) ||
+															(typeof var_36.compat.openRouterRouting.data_collection === "string" &&
+																var_36.compat.openRouterRouting.data_collection === "deny") ||
+															(typeof var_36.compat.openRouterRouting.data_collection === "string" &&
+																var_36.compat.openRouterRouting.data_collection === "allow")) &&
+														(var_36.compat.openRouterRouting.zdr === undefined ||
+															!("zdr" in var_36.compat.openRouterRouting) ||
+															typeof var_36.compat.openRouterRouting.zdr === "boolean") &&
+														(var_36.compat.openRouterRouting.enforce_distillable_text === undefined ||
+															!("enforce_distillable_text" in var_36.compat.openRouterRouting) ||
+															typeof var_36.compat.openRouterRouting.enforce_distillable_text ===
+																"boolean") &&
+														(var_36.compat.openRouterRouting.order === undefined ||
+															!("order" in var_36.compat.openRouterRouting) ||
+															(Array.isArray(var_36.compat.openRouterRouting.order) &&
+																var_36.compat.openRouterRouting.order.every(
+																	(element, index) => typeof element === "string",
+																))) &&
+														(var_36.compat.openRouterRouting.only === undefined ||
+															!("only" in var_36.compat.openRouterRouting) ||
+															(Array.isArray(var_36.compat.openRouterRouting.only) &&
+																var_36.compat.openRouterRouting.only.every(
+																	(element, index) => typeof element === "string",
+																))) &&
+														(var_36.compat.openRouterRouting.ignore === undefined ||
+															!("ignore" in var_36.compat.openRouterRouting) ||
+															(Array.isArray(var_36.compat.openRouterRouting.ignore) &&
+																var_36.compat.openRouterRouting.ignore.every(
+																	(element, index) => typeof element === "string",
+																))) &&
+														(var_36.compat.openRouterRouting.quantizations === undefined ||
+															!("quantizations" in var_36.compat.openRouterRouting) ||
+															(Array.isArray(var_36.compat.openRouterRouting.quantizations) &&
+																var_36.compat.openRouterRouting.quantizations.every(
+																	(element, index) => typeof element === "string",
+																))) &&
+														(var_36.compat.openRouterRouting.sort === undefined ||
+															!("sort" in var_36.compat.openRouterRouting) ||
+															typeof var_36.compat.openRouterRouting.sort === "string" ||
+															(typeof var_36.compat.openRouterRouting.sort === "object" &&
+																var_36.compat.openRouterRouting.sort !== null &&
+																!Array.isArray(var_36.compat.openRouterRouting.sort) &&
+																(var_36.compat.openRouterRouting.sort.by === undefined ||
+																	!("by" in var_36.compat.openRouterRouting.sort) ||
+																	typeof var_36.compat.openRouterRouting.sort.by === "string") &&
+																(var_36.compat.openRouterRouting.sort.partition === undefined ||
+																	!("partition" in var_36.compat.openRouterRouting.sort) ||
+																	typeof var_36.compat.openRouterRouting.sort.partition === "string" ||
+																	var_36.compat.openRouterRouting.sort.partition === null))) &&
+														(var_36.compat.openRouterRouting.max_price === undefined ||
+															!("max_price" in var_36.compat.openRouterRouting) ||
+															(typeof var_36.compat.openRouterRouting.max_price === "object" &&
+																var_36.compat.openRouterRouting.max_price !== null &&
+																!Array.isArray(var_36.compat.openRouterRouting.max_price) &&
+																(var_36.compat.openRouterRouting.max_price.prompt === undefined ||
+																	!("prompt" in var_36.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(var_36.compat.openRouterRouting.max_price.prompt) ||
+																	typeof var_36.compat.openRouterRouting.max_price.prompt ===
+																		"string") &&
+																(var_36.compat.openRouterRouting.max_price.completion === undefined ||
+																	!("completion" in var_36.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.max_price.completion,
+																	) ||
+																	typeof var_36.compat.openRouterRouting.max_price.completion ===
+																		"string") &&
+																(var_36.compat.openRouterRouting.max_price.image === undefined ||
+																	!("image" in var_36.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(var_36.compat.openRouterRouting.max_price.image) ||
+																	typeof var_36.compat.openRouterRouting.max_price.image ===
+																		"string") &&
+																(var_36.compat.openRouterRouting.max_price.audio === undefined ||
+																	!("audio" in var_36.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(var_36.compat.openRouterRouting.max_price.audio) ||
+																	typeof var_36.compat.openRouterRouting.max_price.audio ===
+																		"string") &&
+																(var_36.compat.openRouterRouting.max_price.request === undefined ||
+																	!("request" in var_36.compat.openRouterRouting.max_price) ||
+																	Number.isFinite(var_36.compat.openRouterRouting.max_price.request) ||
+																	typeof var_36.compat.openRouterRouting.max_price.request ===
+																		"string"))) &&
+														(var_36.compat.openRouterRouting.preferred_min_throughput === undefined ||
+															!("preferred_min_throughput" in var_36.compat.openRouterRouting) ||
+															Number.isFinite(
+																var_36.compat.openRouterRouting.preferred_min_throughput,
+															) ||
+															(typeof var_36.compat.openRouterRouting.preferred_min_throughput ===
+																"object" &&
+																var_36.compat.openRouterRouting.preferred_min_throughput !== null &&
+																!Array.isArray(
+																	var_36.compat.openRouterRouting.preferred_min_throughput,
+																) &&
+																(var_36.compat.openRouterRouting.preferred_min_throughput.p50 ===
+																	undefined ||
+																	!(
+																		"p50" in var_36.compat.openRouterRouting.preferred_min_throughput
+																	) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_min_throughput.p50,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_min_throughput.p75 ===
+																	undefined ||
+																	!(
+																		"p75" in var_36.compat.openRouterRouting.preferred_min_throughput
+																	) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_min_throughput.p75,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_min_throughput.p90 ===
+																	undefined ||
+																	!(
+																		"p90" in var_36.compat.openRouterRouting.preferred_min_throughput
+																	) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_min_throughput.p90,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_min_throughput.p99 ===
+																	undefined ||
+																	!(
+																		"p99" in var_36.compat.openRouterRouting.preferred_min_throughput
+																	) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_min_throughput.p99,
+																	)))) &&
+														(var_36.compat.openRouterRouting.preferred_max_latency === undefined ||
+															!("preferred_max_latency" in var_36.compat.openRouterRouting) ||
+															Number.isFinite(var_36.compat.openRouterRouting.preferred_max_latency) ||
+															(typeof var_36.compat.openRouterRouting.preferred_max_latency ===
+																"object" &&
+																var_36.compat.openRouterRouting.preferred_max_latency !== null &&
+																!Array.isArray(var_36.compat.openRouterRouting.preferred_max_latency) &&
+																(var_36.compat.openRouterRouting.preferred_max_latency.p50 ===
+																	undefined ||
+																	!("p50" in var_36.compat.openRouterRouting.preferred_max_latency) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_max_latency.p50,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_max_latency.p75 ===
+																	undefined ||
+																	!("p75" in var_36.compat.openRouterRouting.preferred_max_latency) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_max_latency.p75,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_max_latency.p90 ===
+																	undefined ||
+																	!("p90" in var_36.compat.openRouterRouting.preferred_max_latency) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_max_latency.p90,
+																	)) &&
+																(var_36.compat.openRouterRouting.preferred_max_latency.p99 ===
+																	undefined ||
+																	!("p99" in var_36.compat.openRouterRouting.preferred_max_latency) ||
+																	Number.isFinite(
+																		var_36.compat.openRouterRouting.preferred_max_latency.p99,
+																	)))))) &&
+												(var_36.compat.vercelGatewayRouting === undefined ||
+													!("vercelGatewayRouting" in var_36.compat) ||
+													(typeof var_36.compat.vercelGatewayRouting === "object" &&
+														var_36.compat.vercelGatewayRouting !== null &&
+														!Array.isArray(var_36.compat.vercelGatewayRouting) &&
+														(var_36.compat.vercelGatewayRouting.only === undefined ||
+															!("only" in var_36.compat.vercelGatewayRouting) ||
+															(Array.isArray(var_36.compat.vercelGatewayRouting.only) &&
+																var_36.compat.vercelGatewayRouting.only.every(
+																	(element, index) => typeof element === "string",
+																))) &&
+														(var_36.compat.vercelGatewayRouting.order === undefined ||
+															!("order" in var_36.compat.vercelGatewayRouting) ||
+															(Array.isArray(var_36.compat.vercelGatewayRouting.order) &&
+																var_36.compat.vercelGatewayRouting.order.every(
+																	(element, index) => typeof element === "string",
+																))))) &&
+												(var_36.compat.zaiToolStream === undefined ||
+													!("zaiToolStream" in var_36.compat) ||
+													typeof var_36.compat.zaiToolStream === "boolean") &&
+												(var_36.compat.thinkingTokenBudgetField === undefined ||
+													!("thinkingTokenBudgetField" in var_36.compat) ||
+													(typeof var_36.compat.thinkingTokenBudgetField === "string" &&
+														var_36.compat.thinkingTokenBudgetField === "thinking_token_budget") ||
+													(typeof var_36.compat.thinkingTokenBudgetField === "string" &&
+														var_36.compat.thinkingTokenBudgetField === "thinking_budget") ||
+													(typeof var_36.compat.thinkingTokenBudgetField === "string" &&
+														var_36.compat.thinkingTokenBudgetField === "thinking_budget_tokens")) &&
+												(var_36.compat.supportsThinkingTokenBudget === undefined ||
+													!("supportsThinkingTokenBudget" in var_36.compat) ||
+													typeof var_36.compat.supportsThinkingTokenBudget === "boolean") &&
+												(var_36.compat.supportsOpenAIGrammarTools === undefined ||
+													!("supportsOpenAIGrammarTools" in var_36.compat) ||
+													typeof var_36.compat.supportsOpenAIGrammarTools === "boolean") &&
+												(var_36.compat.supportsMidConvoSystemMessages === undefined ||
+													!("supportsMidConvoSystemMessages" in var_36.compat) ||
+													typeof var_36.compat.supportsMidConvoSystemMessages === "boolean") &&
+												(var_36.compat.supportsMidConvoToolAdditions === undefined ||
+													!("supportsMidConvoToolAdditions" in var_36.compat) ||
+													typeof var_36.compat.supportsMidConvoToolAdditions === "boolean") &&
+												(var_36.compat.supportsStrictMode === undefined ||
+													!("supportsStrictMode" in var_36.compat) ||
+													typeof var_36.compat.supportsStrictMode === "boolean") &&
+												(var_36.compat.cacheControlFormat === undefined ||
+													!("cacheControlFormat" in var_36.compat) ||
+													(typeof var_36.compat.cacheControlFormat === "string" &&
+														var_36.compat.cacheControlFormat === "anthropic")) &&
+												(var_36.compat.sendSessionAffinityHeaders === undefined ||
+													!("sendSessionAffinityHeaders" in var_36.compat) ||
+													typeof var_36.compat.sendSessionAffinityHeaders === "boolean") &&
+												(var_36.compat.sessionAffinityFormat === undefined ||
+													!("sessionAffinityFormat" in var_36.compat) ||
+													(typeof var_36.compat.sessionAffinityFormat === "string" &&
+														var_36.compat.sessionAffinityFormat === "openai") ||
+													(typeof var_36.compat.sessionAffinityFormat === "string" &&
+														var_36.compat.sessionAffinityFormat === "openai-nosession") ||
+													(typeof var_36.compat.sessionAffinityFormat === "string" &&
+														var_36.compat.sessionAffinityFormat === "openrouter")) &&
+												(var_36.compat.promptCacheKeyMode === undefined ||
+													!("promptCacheKeyMode" in var_36.compat) ||
+													(typeof var_36.compat.promptCacheKeyMode === "string" &&
+														var_36.compat.promptCacheKeyMode === "auto") ||
+													(typeof var_36.compat.promptCacheKeyMode === "string" &&
+														var_36.compat.promptCacheKeyMode === "enabled") ||
+													(typeof var_36.compat.promptCacheKeyMode === "string" &&
+														var_36.compat.promptCacheKeyMode === "disabled")) &&
+												(var_36.compat.supportsLongCacheRetention === undefined ||
+													!("supportsLongCacheRetention" in var_36.compat) ||
+													typeof var_36.compat.supportsLongCacheRetention === "boolean") &&
+												(var_36.compat.vllmPriority === undefined ||
+													!("vllmPriority" in var_36.compat) ||
+													Number.isFinite(var_36.compat.vllmPriority)) &&
+												(var_36.compat.supportsAdditionalTools === undefined ||
+													!("supportsAdditionalTools" in var_36.compat) ||
+													typeof var_36.compat.supportsAdditionalTools === "boolean") &&
+												(var_36.compat.supportsToolSearch === undefined ||
+													!("supportsToolSearch" in var_36.compat) ||
+													typeof var_36.compat.supportsToolSearch === "boolean") &&
+												(var_36.compat.supportsExplicitPromptCacheMode === undefined ||
+													!("supportsExplicitPromptCacheMode" in var_36.compat) ||
+													typeof var_36.compat.supportsExplicitPromptCacheMode === "boolean") &&
+												(var_36.compat.supportsMidConvoEffort === undefined ||
+													!("supportsMidConvoEffort" in var_36.compat) ||
+													typeof var_36.compat.supportsMidConvoEffort === "boolean") &&
+												(var_36.compat.supportsMaxOutputTokens === undefined ||
+													!("supportsMaxOutputTokens" in var_36.compat) ||
+													typeof var_36.compat.supportsMaxOutputTokens === "boolean") &&
+												(var_36.compat.supportsEagerToolInputStreaming === undefined ||
+													!("supportsEagerToolInputStreaming" in var_36.compat) ||
+													typeof var_36.compat.supportsEagerToolInputStreaming === "boolean") &&
+												(var_36.compat.supportsCacheControlOnTools === undefined ||
+													!("supportsCacheControlOnTools" in var_36.compat) ||
+													typeof var_36.compat.supportsCacheControlOnTools === "boolean") &&
+												(var_36.compat.supportsTemperature === undefined ||
+													!("supportsTemperature" in var_36.compat) ||
+													typeof var_36.compat.supportsTemperature === "boolean") &&
+												(var_36.compat.forceAdaptiveThinking === undefined ||
+													!("forceAdaptiveThinking" in var_36.compat) ||
+													typeof var_36.compat.forceAdaptiveThinking === "boolean") &&
+												(var_36.compat.allowEmptySignature === undefined ||
+													!("allowEmptySignature" in var_36.compat) ||
+													typeof var_36.compat.allowEmptySignature === "boolean") &&
+												(var_36.compat.supportsStrictTools === undefined ||
+													!("supportsStrictTools" in var_36.compat) ||
+													typeof var_36.compat.supportsStrictTools === "boolean") &&
+												(var_36.compat.supportsMidConvoToolChanges === undefined ||
+													!("supportsMidConvoToolChanges" in var_36.compat) ||
+													typeof var_36.compat.supportsMidConvoToolChanges === "boolean") &&
+												(var_36.compat.supportsMessageThreads === undefined ||
+													!("supportsMessageThreads" in var_36.compat) ||
+													typeof var_36.compat.supportsMessageThreads === "boolean") &&
+												(var_36.compat.allowedFallbackModels === undefined ||
+													!("allowedFallbackModels" in var_36.compat) ||
+													(Array.isArray(var_36.compat.allowedFallbackModels) &&
+														var_36.compat.allowedFallbackModels.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"provider" in element &&
+																"model" in element &&
+																"cost" in element &&
+																typeof element.provider === "string" &&
+																Guard.IsMinLength(element.provider, 1) &&
+																typeof element.model === "string" &&
+																Guard.IsMinLength(element.model, 1) &&
+																typeof element.cost === "object" &&
+																element.cost !== null &&
+																!Array.isArray(element.cost) &&
+																"input" in element.cost &&
+																"output" in element.cost &&
+																"cacheRead" in element.cost &&
+																"cacheWrite" in element.cost &&
+																Number.isFinite(element.cost.input) &&
+																Number.isFinite(element.cost.output) &&
+																Number.isFinite(element.cost.cacheRead) &&
+																Number.isFinite(element.cost.cacheWrite) &&
+																(element.cost.imageOutput === undefined ||
+																	!("imageOutput" in element.cost) ||
+																	Number.isFinite(element.cost.imageOutput)) &&
+																(element.cost.tiers === undefined ||
+																	!("tiers" in element.cost) ||
+																	(Array.isArray(element.cost.tiers) &&
+																		element.cost.tiers.every(
+																			(element, index) =>
+																				typeof element === "object" &&
+																				element !== null &&
+																				!Array.isArray(element) &&
+																				"inputTokensAbove" in element &&
+																				"input" in element &&
+																				"output" in element &&
+																				"cacheRead" in element &&
+																				"cacheWrite" in element &&
+																				Number.isFinite(element.inputTokensAbove) &&
+																				Number.isFinite(element.input) &&
+																				Number.isFinite(element.output) &&
+																				Number.isFinite(element.cacheRead) &&
+																				Number.isFinite(element.cacheWrite),
+																		))),
+														) &&
+														var_36.compat.allowedFallbackModels.length <= 3)) &&
+												(var_36.compat.supportsReasoningReplay === undefined ||
+													!("supportsReasoningReplay" in var_36.compat) ||
+													typeof var_36.compat.supportsReasoningReplay === "boolean") &&
+												(var_36.compat.thinkingConfig === undefined ||
+													!("thinkingConfig" in var_36.compat) ||
+													(typeof var_36.compat.thinkingConfig === "string" &&
+														var_36.compat.thinkingConfig === "level") ||
+													(typeof var_36.compat.thinkingConfig === "string" &&
+														var_36.compat.thinkingConfig === "budget")) &&
+												(var_36.compat.requiresToolCallId === undefined ||
+													!("requiresToolCallId" in var_36.compat) ||
+													typeof var_36.compat.requiresToolCallId === "boolean") &&
+												(var_36.compat.imageInput === undefined ||
+													!("imageInput" in var_36.compat) ||
+													(typeof var_36.compat.imageInput === "string" &&
+														var_36.compat.imageInput === "assets") ||
+													(typeof var_36.compat.imageInput === "string" &&
+														var_36.compat.imageInput === "images") ||
+													(typeof var_36.compat.imageInput === "string" &&
+														var_36.compat.imageInput === "state-image-urls")) &&
+												(var_36.compat.sendImageOptInHeader === undefined ||
+													!("sendImageOptInHeader" in var_36.compat) ||
+													typeof var_36.compat.sendImageOptInHeader === "boolean")))),
+							))) &&
+					(var_1.imageModelOverrides === undefined ||
+						!("imageModelOverrides" in var_1) ||
+						(typeof var_1.imageModelOverrides === "object" &&
+							var_1.imageModelOverrides !== null &&
+							!Array.isArray(var_1.imageModelOverrides) &&
+							Object.entries(var_1.imageModelOverrides).every(
+								([var_59, var_60], _) =>
+									!External[29].test(var_59) ||
+									(typeof var_60 === "object" &&
+										var_60 !== null &&
+										!Array.isArray(var_60) &&
+										(var_60.name === undefined ||
+											!("name" in var_60) ||
+											(typeof var_60.name === "string" && Guard.IsMinLength(var_60.name, 1))) &&
+										(var_60.input === undefined ||
+											!("input" in var_60) ||
+											(Array.isArray(var_60.input) &&
+												var_60.input.every(
+													(element, index) => element === "text" || element === "image",
+												))) &&
+										(var_60.inputLimits === undefined ||
+											!("inputLimits" in var_60) ||
+											(typeof var_60.inputLimits === "object" &&
+												var_60.inputLimits !== null &&
+												!Array.isArray(var_60.inputLimits) &&
+												(var_60.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in var_60.inputLimits) ||
+													(Number.isInteger(var_60.inputLimits.maxRequestBytes) &&
+														(!(
+															Number.isFinite(var_60.inputLimits.maxRequestBytes) ||
+															typeof var_60.inputLimits.maxRequestBytes === "bigint"
+														) ||
+															var_60.inputLimits.maxRequestBytes >= 1))) &&
+												(var_60.inputLimits.images === undefined ||
+													!("images" in var_60.inputLimits) ||
+													(typeof var_60.inputLimits.images === "object" &&
+														var_60.inputLimits.images !== null &&
+														!Array.isArray(var_60.inputLimits.images) &&
+														(var_60.inputLimits.images.resize === undefined ||
+															!("resize" in var_60.inputLimits.images) ||
+															(typeof var_60.inputLimits.images.resize === "object" &&
+																var_60.inputLimits.images.resize !== null &&
+																!Array.isArray(var_60.inputLimits.images.resize) &&
+																(var_60.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in var_60.inputLimits.images.resize) ||
+																	(Number.isInteger(var_60.inputLimits.images.resize.maxWidth) &&
+																		(!(
+																			Number.isFinite(var_60.inputLimits.images.resize.maxWidth) ||
+																			typeof var_60.inputLimits.images.resize.maxWidth === "bigint"
+																		) ||
+																			var_60.inputLimits.images.resize.maxWidth >= 1))) &&
+																(var_60.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in var_60.inputLimits.images.resize) ||
+																	(Number.isInteger(var_60.inputLimits.images.resize.maxHeight) &&
+																		(!(
+																			Number.isFinite(var_60.inputLimits.images.resize.maxHeight) ||
+																			typeof var_60.inputLimits.images.resize.maxHeight === "bigint"
+																		) ||
+																			var_60.inputLimits.images.resize.maxHeight >= 1))) &&
+																(var_60.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in var_60.inputLimits.images.resize) ||
+																	(Number.isInteger(var_60.inputLimits.images.resize.maxBytes) &&
+																		(!(
+																			Number.isFinite(var_60.inputLimits.images.resize.maxBytes) ||
+																			typeof var_60.inputLimits.images.resize.maxBytes === "bigint"
+																		) ||
+																			var_60.inputLimits.images.resize.maxBytes >= 1))) &&
+																(var_60.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in var_60.inputLimits.images.resize) ||
+																	(Number.isInteger(var_60.inputLimits.images.resize.jpegQuality) &&
+																		(!(
+																			Number.isFinite(
+																				var_60.inputLimits.images.resize.jpegQuality,
+																			) ||
+																			typeof var_60.inputLimits.images.resize.jpegQuality ===
+																				"bigint"
+																		) ||
+																			(var_60.inputLimits.images.resize.jpegQuality <= 100 &&
+																				var_60.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(var_60.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in var_60.inputLimits.images) ||
+															(Number.isInteger(var_60.inputLimits.images.maxPerMessage) &&
+																(!(
+																	Number.isFinite(var_60.inputLimits.images.maxPerMessage) ||
+																	typeof var_60.inputLimits.images.maxPerMessage === "bigint"
+																) ||
+																	var_60.inputLimits.images.maxPerMessage >= 1))) &&
+														(var_60.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in var_60.inputLimits.images) ||
+															(Number.isInteger(var_60.inputLimits.images.maxPerRequest) &&
+																(!(
+																	Number.isFinite(var_60.inputLimits.images.maxPerRequest) ||
+																	typeof var_60.inputLimits.images.maxPerRequest === "bigint"
+																) ||
+																	var_60.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(var_60.cost === undefined ||
+											!("cost" in var_60) ||
+											(typeof var_60.cost === "object" &&
+												var_60.cost !== null &&
+												!Array.isArray(var_60.cost) &&
+												(var_60.cost.input === undefined ||
+													!("input" in var_60.cost) ||
+													Number.isFinite(var_60.cost.input)) &&
+												(var_60.cost.output === undefined ||
+													!("output" in var_60.cost) ||
+													Number.isFinite(var_60.cost.output)) &&
+												(var_60.cost.cacheRead === undefined ||
+													!("cacheRead" in var_60.cost) ||
+													Number.isFinite(var_60.cost.cacheRead)) &&
+												(var_60.cost.cacheWrite === undefined ||
+													!("cacheWrite" in var_60.cost) ||
+													Number.isFinite(var_60.cost.cacheWrite)) &&
+												(var_60.cost.imageOutput === undefined ||
+													!("imageOutput" in var_60.cost) ||
+													Number.isFinite(var_60.cost.imageOutput)) &&
+												(var_60.cost.tiers === undefined ||
+													!("tiers" in var_60.cost) ||
+													(Array.isArray(var_60.cost.tiers) &&
+														var_60.cost.tiers.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"inputTokensAbove" in element &&
+																"input" in element &&
+																"output" in element &&
+																"cacheRead" in element &&
+																"cacheWrite" in element &&
+																Number.isFinite(element.inputTokensAbove) &&
+																Number.isFinite(element.input) &&
+																Number.isFinite(element.output) &&
+																Number.isFinite(element.cacheRead) &&
+																Number.isFinite(element.cacheWrite),
+														))))) &&
+										(var_60.headers === undefined ||
+											!("headers" in var_60) ||
+											(typeof var_60.headers === "object" &&
+												var_60.headers !== null &&
+												!Array.isArray(var_60.headers) &&
+												Object.entries(var_60.headers).every(
+													([var_61, var_62], _) =>
+														!External[30].test(var_61) || typeof var_62 === "string",
+												))) &&
+										(var_60.output === undefined ||
+											!("output" in var_60) ||
+											(Array.isArray(var_60.output) &&
+												!(var_60.output.length === 0) &&
+												var_60.output.some(
+													(var_63, _) => typeof var_63 === "string" && var_63 === "image",
+												) &&
+												var_60.output.every(
+													(element, index) =>
+														(typeof element === "string" && element === "text") ||
+														(typeof element === "string" && element === "image"),
+												)))),
+							))) &&
+					(var_1.classifierModelOverrides === undefined ||
+						!("classifierModelOverrides" in var_1) ||
+						(typeof var_1.classifierModelOverrides === "object" &&
+							var_1.classifierModelOverrides !== null &&
+							!Array.isArray(var_1.classifierModelOverrides) &&
+							Object.entries(var_1.classifierModelOverrides).every(
+								([var_64, var_65], _) =>
+									!External[31].test(var_64) ||
+									(typeof var_65 === "object" &&
+										var_65 !== null &&
+										!Array.isArray(var_65) &&
+										(var_65.name === undefined ||
+											!("name" in var_65) ||
+											(typeof var_65.name === "string" && Guard.IsMinLength(var_65.name, 1))) &&
+										(var_65.input === undefined ||
+											!("input" in var_65) ||
+											(Array.isArray(var_65.input) &&
+												var_65.input.every(
+													(element, index) => element === "text" || element === "image",
+												))) &&
+										(var_65.inputLimits === undefined ||
+											!("inputLimits" in var_65) ||
+											(typeof var_65.inputLimits === "object" &&
+												var_65.inputLimits !== null &&
+												!Array.isArray(var_65.inputLimits) &&
+												(var_65.inputLimits.maxRequestBytes === undefined ||
+													!("maxRequestBytes" in var_65.inputLimits) ||
+													(Number.isInteger(var_65.inputLimits.maxRequestBytes) &&
+														(!(
+															Number.isFinite(var_65.inputLimits.maxRequestBytes) ||
+															typeof var_65.inputLimits.maxRequestBytes === "bigint"
+														) ||
+															var_65.inputLimits.maxRequestBytes >= 1))) &&
+												(var_65.inputLimits.images === undefined ||
+													!("images" in var_65.inputLimits) ||
+													(typeof var_65.inputLimits.images === "object" &&
+														var_65.inputLimits.images !== null &&
+														!Array.isArray(var_65.inputLimits.images) &&
+														(var_65.inputLimits.images.resize === undefined ||
+															!("resize" in var_65.inputLimits.images) ||
+															(typeof var_65.inputLimits.images.resize === "object" &&
+																var_65.inputLimits.images.resize !== null &&
+																!Array.isArray(var_65.inputLimits.images.resize) &&
+																(var_65.inputLimits.images.resize.maxWidth === undefined ||
+																	!("maxWidth" in var_65.inputLimits.images.resize) ||
+																	(Number.isInteger(var_65.inputLimits.images.resize.maxWidth) &&
+																		(!(
+																			Number.isFinite(var_65.inputLimits.images.resize.maxWidth) ||
+																			typeof var_65.inputLimits.images.resize.maxWidth === "bigint"
+																		) ||
+																			var_65.inputLimits.images.resize.maxWidth >= 1))) &&
+																(var_65.inputLimits.images.resize.maxHeight === undefined ||
+																	!("maxHeight" in var_65.inputLimits.images.resize) ||
+																	(Number.isInteger(var_65.inputLimits.images.resize.maxHeight) &&
+																		(!(
+																			Number.isFinite(var_65.inputLimits.images.resize.maxHeight) ||
+																			typeof var_65.inputLimits.images.resize.maxHeight === "bigint"
+																		) ||
+																			var_65.inputLimits.images.resize.maxHeight >= 1))) &&
+																(var_65.inputLimits.images.resize.maxBytes === undefined ||
+																	!("maxBytes" in var_65.inputLimits.images.resize) ||
+																	(Number.isInteger(var_65.inputLimits.images.resize.maxBytes) &&
+																		(!(
+																			Number.isFinite(var_65.inputLimits.images.resize.maxBytes) ||
+																			typeof var_65.inputLimits.images.resize.maxBytes === "bigint"
+																		) ||
+																			var_65.inputLimits.images.resize.maxBytes >= 1))) &&
+																(var_65.inputLimits.images.resize.jpegQuality === undefined ||
+																	!("jpegQuality" in var_65.inputLimits.images.resize) ||
+																	(Number.isInteger(var_65.inputLimits.images.resize.jpegQuality) &&
+																		(!(
+																			Number.isFinite(
+																				var_65.inputLimits.images.resize.jpegQuality,
+																			) ||
+																			typeof var_65.inputLimits.images.resize.jpegQuality ===
+																				"bigint"
+																		) ||
+																			(var_65.inputLimits.images.resize.jpegQuality <= 100 &&
+																				var_65.inputLimits.images.resize.jpegQuality >= 1)))))) &&
+														(var_65.inputLimits.images.maxPerMessage === undefined ||
+															!("maxPerMessage" in var_65.inputLimits.images) ||
+															(Number.isInteger(var_65.inputLimits.images.maxPerMessage) &&
+																(!(
+																	Number.isFinite(var_65.inputLimits.images.maxPerMessage) ||
+																	typeof var_65.inputLimits.images.maxPerMessage === "bigint"
+																) ||
+																	var_65.inputLimits.images.maxPerMessage >= 1))) &&
+														(var_65.inputLimits.images.maxPerRequest === undefined ||
+															!("maxPerRequest" in var_65.inputLimits.images) ||
+															(Number.isInteger(var_65.inputLimits.images.maxPerRequest) &&
+																(!(
+																	Number.isFinite(var_65.inputLimits.images.maxPerRequest) ||
+																	typeof var_65.inputLimits.images.maxPerRequest === "bigint"
+																) ||
+																	var_65.inputLimits.images.maxPerRequest >= 1))))))) &&
+										(var_65.cost === undefined ||
+											!("cost" in var_65) ||
+											(typeof var_65.cost === "object" &&
+												var_65.cost !== null &&
+												!Array.isArray(var_65.cost) &&
+												(var_65.cost.input === undefined ||
+													!("input" in var_65.cost) ||
+													Number.isFinite(var_65.cost.input)) &&
+												(var_65.cost.output === undefined ||
+													!("output" in var_65.cost) ||
+													Number.isFinite(var_65.cost.output)) &&
+												(var_65.cost.cacheRead === undefined ||
+													!("cacheRead" in var_65.cost) ||
+													Number.isFinite(var_65.cost.cacheRead)) &&
+												(var_65.cost.cacheWrite === undefined ||
+													!("cacheWrite" in var_65.cost) ||
+													Number.isFinite(var_65.cost.cacheWrite)) &&
+												(var_65.cost.imageOutput === undefined ||
+													!("imageOutput" in var_65.cost) ||
+													Number.isFinite(var_65.cost.imageOutput)) &&
+												(var_65.cost.tiers === undefined ||
+													!("tiers" in var_65.cost) ||
+													(Array.isArray(var_65.cost.tiers) &&
+														var_65.cost.tiers.every(
+															(element, index) =>
+																typeof element === "object" &&
+																element !== null &&
+																!Array.isArray(element) &&
+																"inputTokensAbove" in element &&
+																"input" in element &&
+																"output" in element &&
+																"cacheRead" in element &&
+																"cacheWrite" in element &&
+																Number.isFinite(element.inputTokensAbove) &&
+																Number.isFinite(element.input) &&
+																Number.isFinite(element.output) &&
+																Number.isFinite(element.cacheRead) &&
+																Number.isFinite(element.cacheWrite),
+														))))) &&
+										(var_65.headers === undefined ||
+											!("headers" in var_65) ||
+											(typeof var_65.headers === "object" &&
+												var_65.headers !== null &&
+												!Array.isArray(var_65.headers) &&
+												Object.entries(var_65.headers).every(
+													([var_66, var_67], _) =>
+														!External[32].test(var_66) || typeof var_67 === "string",
+												))) &&
+										(var_65.contextWindow === undefined ||
+											!("contextWindow" in var_65) ||
+											(Number.isFinite(var_65.contextWindow) && var_65.contextWindow > 0)) &&
+										(var_65.compat === undefined ||
+											!("compat" in var_65) ||
+											(typeof var_65.compat === "object" &&
+												var_65.compat !== null &&
+												!Array.isArray(var_65.compat) &&
+												true &&
+												(var_65.compat.imageInput === undefined ||
+													!("imageInput" in var_65.compat) ||
+													(typeof var_65.compat.imageInput === "string" &&
+														var_65.compat.imageInput === "assets") ||
+													(typeof var_65.compat.imageInput === "string" &&
+														var_65.compat.imageInput === "images") ||
+													(typeof var_65.compat.imageInput === "string" &&
+														var_65.compat.imageInput === "state-image-urls")) &&
+												(var_65.compat.sendImageOptInHeader === undefined ||
+													!("sendImageOptInHeader" in var_65.compat) ||
+													typeof var_65.compat.sendImageOptInHeader === "boolean")))),
 							)))),
 		);
 	return (value) => check_0(value);
@@ -1963,7 +2661,7 @@ export const checkThemeDocument: (value: unknown) => boolean = (() => {
 		!Array.isArray(value) &&
 		"name" in value &&
 		"colors" in value &&
-		Object.getOwnPropertyNames(value).every((var_54, var_55) => External[0].test(var_54) || false) &&
+		Object.getOwnPropertyNames(value).every((var_68, var_69) => External[0].test(var_68) || false) &&
 		(value.$schema === undefined || !("$schema" in value) || typeof value.$schema === "string") &&
 		typeof value.name === "string" &&
 		External[1].test(value.name) &&
@@ -1977,11 +2675,11 @@ export const checkThemeDocument: (value: unknown) => boolean = (() => {
 				value.vars !== null &&
 				!Array.isArray(value.vars) &&
 				Object.entries(value.vars).every(
-					([var_56, var_57], _) =>
-						!External[2].test(var_56) ||
-						typeof var_57 === "string" ||
-						(Number.isInteger(var_57) &&
-							(!(Number.isFinite(var_57) || typeof var_57 === "bigint") || (var_57 <= 255 && var_57 >= 0))),
+					([var_70, var_71], _) =>
+						!External[2].test(var_70) ||
+						typeof var_71 === "string" ||
+						(Number.isInteger(var_71) &&
+							(!(Number.isFinite(var_71) || typeof var_71 === "bigint") || (var_71 <= 255 && var_71 >= 0))),
 				))) &&
 		typeof value.colors === "object" &&
 		value.colors !== null &&
@@ -2037,7 +2735,7 @@ export const checkThemeDocument: (value: unknown) => boolean = (() => {
 		"thinkingHigh" in value.colors &&
 		"thinkingXhigh" in value.colors &&
 		"bashMode" in value.colors &&
-		Object.getOwnPropertyNames(value.colors).every((var_58, var_59) => External[3].test(var_58) || false) &&
+		Object.getOwnPropertyNames(value.colors).every((var_72, var_73) => External[3].test(var_72) || false) &&
 		(typeof value.colors.accent === "string" ||
 			(Number.isInteger(value.colors.accent) &&
 				(!(Number.isFinite(value.colors.accent) || typeof value.colors.accent === "bigint") ||
@@ -2285,7 +2983,7 @@ export const checkThemeDocument: (value: unknown) => boolean = (() => {
 			(typeof value.export === "object" &&
 				value.export !== null &&
 				!Array.isArray(value.export) &&
-				Object.getOwnPropertyNames(value.export).every((var_60, var_61) => External[4].test(var_60) || false) &&
+				Object.getOwnPropertyNames(value.export).every((var_74, var_75) => External[4].test(var_74) || false) &&
 				(value.export.pageBg === undefined ||
 					!("pageBg" in value.export) ||
 					typeof value.export.pageBg === "string" ||

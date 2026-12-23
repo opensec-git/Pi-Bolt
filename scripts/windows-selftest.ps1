@@ -107,6 +107,7 @@ function Invoke-Pi([string[]]$arguments, [int]$timeoutSeconds = 120) {
 	$info.EnvironmentVariables['PI_CODING_AGENT_DIR'] = $agent
 	$info.EnvironmentVariables['PI_OFFLINE'] = '1'; $info.EnvironmentVariables['PI_SKIP_VERSION_CHECK'] = '1'; $info.EnvironmentVariables['PI_TELEMETRY'] = '0'
 	$info.EnvironmentVariables['BUN_STATIC_HEAP_VERBOSE'] = '1'
+	$info.EnvironmentVariables['BUN_AOT_VERBOSE'] = '1'
 	$watch = [Diagnostics.Stopwatch]::StartNew()
 	$p = [Diagnostics.Process]::Start($info)
 	$p.StandardInput.Close()
@@ -121,7 +122,7 @@ try {
 	$v = Invoke-Pi @('--version')
 	Result 'starts and says its version' ($v.Code -eq 0 -and $v.Out -match 'Pi-Bolt') "exit $(Hex $v.Code) $($v.Out.Trim()) $($v.Err.Trim())"
 	Say "  version: $($v.Out.Trim())"
-	$aot = if ($v.Err -match 'image of \d+ bytes mapped') { 'yes' } elseif ($v.Err -match 'not used \(([^)]*)\)') { "no ($($Matches[1]))" } else { 'not said' }
+	$aot = if ($v.Err -match 'image of \d+ bytes mapped' -or $v.Err -match '\[aot\] image: \d+ bytes') { 'yes' } elseif ($v.Err -match 'not used \(([^)]*)\)') { "no ($($Matches[1]))" } else { 'not said' }
 	Say "  compiled code used: $aot"
 	$times = @(); for ($i = 0; $i -lt 5; $i++) { $times += (Invoke-Pi @('--version')).Ms }
 	Say "  --version: $(($times | Sort-Object)[2]) ms (median of 5, with this script's overhead)"

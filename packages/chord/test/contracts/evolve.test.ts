@@ -164,13 +164,14 @@ describe("edits", () => {
 	});
 
 	it("checks every edit: closed arguments and the vocabulary", () => {
-		expect(() => evolve(NotesV1, (e) => e.args("add", { type: "object", properties: { text: str() } }))).toThrow(
-			"notes v2.methods.add.args: argument objects must be closed",
-		);
-		expect(() => evolve(InfoV1, (e) => e.addMethod("m", { type: "object", properties: {} }, nul()))).toThrow(
-			"info v2.members.m.args: argument objects must be closed",
-		);
-		expect(() => evolve(NotesV1, (e) => e.state("count", { not: {} } as never))).toThrow(
+		// Each checked at the first read of the version (its fingerprint), not at the edit.
+		expect(
+			() => evolve(NotesV1, (e) => e.args("add", { type: "object", properties: { text: str() } })).fingerprint,
+		).toThrow("notes v2.methods.add.args: argument objects must be closed");
+		expect(
+			() => evolve(InfoV1, (e) => e.addMethod("m", { type: "object", properties: {} }, nul())).fingerprint,
+		).toThrow("info v2.members.m.args: argument objects must be closed");
+		expect(() => evolve(NotesV1, (e) => e.state("count", { not: {} } as never)).fingerprint).toThrow(
 			'notes v2.state.count: unsupported keyword "not"',
 		);
 		expect(() => evolve(NotesV1, (e) => e.state("count", { type: "object", properties: {} }))).not.toThrow();
@@ -381,6 +382,68 @@ describe('event edits (decision "Events: fire-and-forget members")', () => {
 		expect(() => evolve(Match, (e) => e.addEvent("score", Sample))).toThrow("already declared");
 		expect(() => evolve(Match, (e) => e.removeEvent("missing" as "paddle"))).toThrow("no such event member");
 		expect(() => evolve(Match, (e) => e.addEvent("frame", obj({ data: bytes() })))).toThrow(
+			"an event's values are JSON only",
+		);
+	});
+});
+
+describe("adding a group of members", () => {
+	/** A member group as a plugin spreads it into a new kind: its members by side, and more it carries. */
+	const Text = {
+		name: "test.text",
+		state: { text: str() },
+		methods: { textEdit: method(obj({ seq: int() }), int()), textOpen: method(undefined, str()) },
+		events: { textCursors: obj({ client: int() }) },
+		reads: ["text", "textOpen", "textCursors"],
+		writes: ["textEdit"],
+	} as const;
+	const Doc = remote("doc", {
+		version: 1,
+		params: {},
+		hostAddress: () => Server(),
+		state: { title: str() },
+		methods: { rename: method(str()) },
+		ticks: { read: { gives: ["title"] }, write: { gives: ["read", "rename"] } },
+	});
+
+	it("adds each member as its single add would, typed, and a tick edit gives them", () => {
+		const V2 = evolve(Doc, (e) =>
+			e
+				.addMembers(Text)
+				.changeTick("read", { gives: ["title", ...Text.reads] })
+				.changeTick("write", { gives: ["read", "rename", ...Text.writes] }),
+		);
+		const One = evolve(Doc, (e) =>
+			e
+				.addState("text", Text.state.text)
+				.addMethod("textEdit", Text.methods.textEdit.args, Text.methods.textEdit.result)
+				.addMethod("textOpen", Text.methods.textOpen.args, Text.methods.textOpen.result)
+				.addEvent("textCursors", Text.events.textCursors)
+				.changeTick("read", { gives: ["title", ...Text.reads] })
+				.changeTick("write", { gives: ["read", "rename", ...Text.writes] }),
+		);
+		const [, added] = contractData(V2).versions;
+		const [, single] = contractData(One).versions;
+		expect(added!.fingerprint).toBe(single!.fingerprint);
+		expect(added!.changes).toEqual(single!.changes);
+		expectTypeOf<Members<typeof V2>>().toEqualTypeOf<Members<typeof One>>();
+		expectTypeOf<Members<typeof V2>["textCursors"]>().toEqualTypeOf<() => EventMember<{ client: number }>>();
+	});
+
+	it("are the same in a local contract", () => {
+		const Store = local("store", { version: 1, params: {}, members: { title: str() } });
+		const V2 = evolve(Store, (e) => e.addMembers(Text));
+		const [, version] = contractData(V2).versions;
+		expect([
+			...version!.members.state.keys(),
+			...version!.members.methods.keys(),
+			...version!.members.events.keys(),
+		]).toEqual(["title", "text", "textEdit", "textOpen", "textCursors"]);
+	});
+
+	it("refuses a member declared already, as its single add does", () => {
+		expect(() => evolve(Doc, (e) => e.addMembers({ state: { title: str() } }))).toThrow("already declared");
+		expect(() => evolve(Doc, (e) => e.addMembers({ events: { frame: obj({ data: bytes() }) } }))).toThrow(
 			"an event's values are JSON only",
 		);
 	});

@@ -74,7 +74,7 @@ describe("AgentSession read of images", () => {
 		const content = await readImage("small.png", png);
 
 		expect(content).toEqual([
-			{ type: "text", text: "Read image file [image/png]" },
+			{ type: "text", text: "Read image file small.png [image/png]" },
 			{ type: "image", data: png.toString("base64"), mimeType: "image/png" },
 		]);
 		// The read tool processes it; tool-result normalization recognizes the result and skips it.
@@ -90,7 +90,7 @@ describe("AgentSession read of images", () => {
 		const [note, image] = content;
 		expect(note).toEqual({
 			type: "text",
-			text: "Read image file [image/png]\n[Image: original 2442x1438, displayed at 2000x1178. Multiply coordinates by 1.22 to map to original image.]",
+			text: "Read image file shot.png [image/png]\n[Image: original 2442x1438, displayed at 2000x1178. Multiply coordinates by 1.22 to map to original image.]",
 		});
 		if (image.type !== "image") throw new Error("Expected an image");
 		expect(image.mimeType).toBe("image/png");

@@ -1,0 +1,98 @@
+/* The first run (first-run.tsx): one column up to 64rem, from the top of the app's area (the returning Home's column
+ * the same, returning-home.module.css: nothing they share moves from one to the other), its unit `--lock` (1.25rem; on
+ * a phone as large as the column allows: the lockup is 22.4 units wide). The stage holds the map and the act side by
+ * side (3rem apart), the map up to 22.344 units wide (the lockup's ink); on a phone the map alone, the act a sheet. The
+ * map's apps two across, the floor and its caption under them. The design's sizes where Elanor has none (in rem);
+ * Elanor's tokens. */
+
+.home {
+	--lock: 1.25rem;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-start;
+	gap: 2.25rem;
+	inline-size: min(64rem, 100%);
+	min-block-size: 100%;
+	margin-inline: auto;
+	padding: 2.5rem var(--semantic-dimension-space-padding-xx-large) 4rem;
+}
+
+.heroArea {
+	display: grid;
+}
+
+.heroArea > * {
+	grid-area: 1 / 1;
+}
+
+/* The returning Home's hero: unseen, keeping its room for the welcome. */
+.room {
+	visibility: hidden;
+}
+
+.welcome {
+	/* It takes no size of its own: the room is the hero's, whatever the welcome's words. */
+	contain: size;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.stage {
+	position: relative;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	gap: 3rem;
+}
+
+.map {
+	position: relative;
+	min-inline-size: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large);
+	inline-size: calc(22.344 * var(--lock));
+	margin: 0;
+	transition: opacity 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tiles {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--semantic-dimension-space-padding-large);
+}
+
+.tiles > :only-child {
+	grid-column: 1 / -1;
+}
+
+.quiet {
+	align-self: center;
+}
+
+@media (width < 48rem) {
+	.home {
+		--lock: min(1rem, calc((100vw - 2rem) / 22.4));
+		gap: 1.75rem;
+		padding: var(--semantic-dimension-space-padding-xx-large) var(--semantic-dimension-space-padding-x-large) 6rem;
+	}
+
+	.stage {
+		flex-direction: column;
+		align-items: center;
+		gap: var(--semantic-dimension-space-gap-large);
+	}
+
+	.quiet {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+
+	.trigger {
+		inline-size: calc(22.344 * var(--lock));
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}

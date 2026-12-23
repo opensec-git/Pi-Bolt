@@ -1,0 +1,93 @@
+/*
+ * A mention's chip: a sent chip that opens what it names is a link or a button with no look of its own (the chip
+ * inside draws it), one that opens nothing a drag source alike; tooltips keep their line breaks. Each is laid out as
+ * an inline block, as wide as its content: the chip's own bound in percent (Elanor's `Mention` takes at most 75% of
+ * its container) would cut it to 75% of itself, `@…`. So the wrapper takes the bound, against the message, and the
+ * chip fills it. It is inline content: Prose's flow spacing (a margin above every element after another in a list
+ * item, inline elements but buttons spared) would push a second chip of a tight list's item below the line. The
+ * generic chip's `@` is there for screen readers and the browser's own copy (`mention-copy.ts`), not to see; what a
+ * type's own chip is, for screen readers alone. Elanor's tokens only.
+ */
+
+.open,
+.drag {
+	display: inline-block;
+	max-inline-size: 75%;
+	margin-block: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	color: inherit;
+	text-decoration: none;
+	vertical-align: top;
+}
+
+/* The containing block of its hidden `::after` (below): else that box is placed against a positioned ancestor past
+ * the scroller around the chip (a wide table's), escapes its clip and makes the transcript scroll sideways. */
+.open {
+	position: relative;
+	cursor: pointer;
+}
+
+.open > *,
+.drag > * {
+	max-inline-size: 100%;
+}
+
+.tooltip {
+	white-space: pre-wrap;
+}
+
+.at,
+.open[data-mention-after]::after {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/*
+ * What a type's own chip that opens says after its words (what it is, its type's word), as generated text: a screen
+ * reader names the chip with it; it is never seen, and no part of the message's text. What the chip draws itself stays
+ * in that text (a file chip's unseen path and its `@<label>` for the browser's own copy).
+ */
+.open[data-mention-after]::after {
+	content: attr(data-mention-after);
+}
+
+/* A checked chip's popover (`CheckedChip`): the paths to choose from, each its own line, or why nothing was found. */
+.found {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	max-inline-size: min(36rem, calc(100vw - 2 * var(--semantic-dimension-space-padding-medium)));
+}
+
+.foundTitle {
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.foundList {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	max-block-size: 18rem;
+	overflow-y: auto;
+}
+
+.foundChoice {
+	justify-content: flex-start;
+	font: var(--semantic-typography-code-primary);
+	text-align: start;
+	overflow-wrap: anywhere;
+}
+
+.foundNote {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}

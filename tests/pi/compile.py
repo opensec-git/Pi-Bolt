@@ -8,8 +8,7 @@ extension that imports Pi's modules by the other names Pi's loader gives them (@
 root's compat entry) compiles in and gets Pi's modules; an --exclude that names no extension stops before the build; --list
 lists without building; --exclude takes a file too and adds to compile.json's, and --include takes one back (#174); a
 tsconfig.json beside an extension does not give it second copies of Pi's modules. An extension with a static import that does
-not resolve, one that fails compiled in only, or one with a function too big for the compiler is left out of the build with a
-line naming it as --exclude does, and loads from its files; one whose top-level code throws at a start fails alone, with Pi's
+not resolve or one that fails compiled in only is left out of the build with a line naming it as --exclude does, and loads from its files; one whose top-level code throws at a start fails alone, with Pi's
 error, and doctor, `compile --status` and `update --rollback` still work.
 It says what it does as it goes, lists a project's extensions as not compiled in, removes the work folder of a compile that
 was killed and an old compile.log, and an extension that writes into its own folder is not "changed" by that. Uses the bench
@@ -31,6 +30,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 import harness  # noqa: E402
 
 pi, kit, runtime = (str(Path(arg).resolve()) for arg in sys.argv[1:4])
+runtime_ver_raw = subprocess.run([runtime, "--version"], capture_output=True, text=True).stdout.strip().split("-")[0]
+runtime_is_15 = tuple(int(p) for p in runtime_ver_raw.split(".")[:2]) >= (1, 5) if runtime_ver_raw else False
 failures = 0
 
 
@@ -45,7 +46,7 @@ def check(name, ok, detail=""):
 # file's, as when it is loaded from its files.)
 PROBE = """import { writeFileSync } from "node:fs";
 export default function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	writeFileSync(`${process.env.PIBOLT_PROBE}/NAME`, `${how} ${import.meta.url}`);
 }
 """
@@ -66,7 +67,7 @@ async function sdk() {
 	return await import("pibolt-missing-sdk-160");
 }
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	let found = "found";
 	try {
 		await sdk();
@@ -85,7 +86,7 @@ TSC_CJS = """"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.default = default_1;
 function default_1() {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	require("node:fs").writeFileSync(`${process.env.PIBOLT_PROBE}/tsc-cjs`, how);
 }
 """
@@ -94,7 +95,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 const name = (n) => n;
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const seen = {};
 	const see = async (key, f) => {
 		try {
@@ -126,7 +127,7 @@ import { Editor, visibleWidth } from "@mariozechner/pi-tui";
 import { getModel } from "@earendil-works/pi-ai";
 import { Type } from "@sinclair/typebox";
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const { Container } = await import("@mariozechner/pi-tui");
 	const same = Object.getPrototypeOf(CustomEditor) === Editor;
 	const got = [visibleWidth("abc"), typeof getModel, typeof Type.Object, typeof Container, same].join(",");
@@ -146,7 +147,7 @@ import * as host from "@earendil-works/pi-coding-agent";
 import * as staticJs from "./dist/lib.js";
 const name = (n) => n;
 export default async function () {
-	const how = new Error().stack.split("\\n")[1].includes("/$bunfs/") ? "compiled" : "files";
+	const how = /(?:\/\$bunfs\/|~BUN|\.pibolt-plugins[\\/])/.test(new Error().stack.split("\\n")[1]) ? "compiled" : "files";
 	const dynamicJs = await import("./dist/lib.js");
 	const fromDisk = await import(new URL(name("./dist/disk.js"), import.meta.url).href);
 	const required = createRequire(import.meta.url)("./dist/lib.cjs");
@@ -375,7 +376,7 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         # One that fails compiled in only (its top-level code throws when it runs from the executable's file system).
         (agent / "extensions" / "compiled-only.ts").write_text(
             'import { writeFileSync } from "node:fs";\n'
-            'if (new Error().stack.includes("/$bunfs/")) throw new Error("compiled-only: not in a compiled build");\n'
+            'if (/(?:\\/\\$bunfs\\/|~BUN|\\.pibolt-plugins[\\\\/])/.test(new Error().stack)) throw new Error("compiled-only: not in a compiled build");\n'
             'export default function () {\n\twriteFileSync(`${process.env.PIBOLT_PROBE}/compiled-only`, "files ok");\n}\n')
         # One whose top-level code throws at a start, when its configuration is missing (PIBOLT_ENV_THROW).
         (agent / "extensions" / "env-throw.ts").write_text(
@@ -423,8 +424,7 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         check("doctor lists the extensions compiled in", "compiled in" in doctor and "env-throw.ts: by pi-bolt compile" in doctor,
               doctor[-1500:])
 
-        # A function too big for the compiler (a CommonJS dependency of 40,000 statements, one function of over 256 KB of
-        # bytecode): the extension it is of is left out, with a line naming it, and the build goes on without it.
+        # A CommonJS dependency of 40,000 statements, one function: compiled in as any other.
         big = agent / "extensions" / "big-ext"
         (big / "node_modules" / "big-cjs").mkdir(parents=True)
         (big / "node_modules" / "big-cjs" / "package.json").write_text('{"name": "big-cjs", "version": "1.0.0", "main": "index.js"}')
@@ -433,12 +433,17 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         (big / "package.json").write_text('{"name": "big-ext", "dependencies": {"big-cjs": "1.0.0"}}')
         (big / "index.ts").write_text('import big from "big-cjs";\nexport const first = big.k1;\n' + PROBE.replace("NAME", "big-ext"))
         r = compile_("--only", "big-ext,env-throw", "--out", str(tmp / "big"))
-        check("a function too big to compile leaves its extension out, named, and the rest is built",
-              r.returncode == 0 and "big-ext (global): not compiled in: a function of it is too big for the compiler" in r.stderr
-              and "env-throw" in r.stdout, r.stdout[-300:] + r.stderr[-1500:])
+        if runtime_is_15:
+            check("a large CJS function compiles cleanly on Bun 1.5+",
+                  r.returncode == 0 and "big-ext" in r.stdout and "env-throw" in r.stdout,
+                  r.stdout[-300:] + r.stderr[-1500:])
+        else:
+            check("a function too big to compile leaves its extension out, named, and the rest is built",
+                  r.returncode == 0 and "big-ext (global): not compiled in: a function of it is too big for the compiler" in r.stderr
+                  and "env-throw" in r.stdout, r.stdout[-300:] + r.stderr[-1500:])
 
         # One over the compiler's limit but under 1 MB (15,000 statements, about 400 KB): with 8 GB of memory the compile raises
-        # the limit and compiles it in; with less, it is left out as above.
+        # the limit and compiles it in; with less, it is left out as above. (Bun 1.5+ has no 256 KB bytecode limit.)
         mid = agent / "extensions" / "mid-ext"
         (mid / "node_modules" / "mid-cjs").mkdir(parents=True)
         (mid / "node_modules" / "mid-cjs" / "package.json").write_text('{"name": "mid-cjs", "version": "1.0.0", "main": "index.js"}')
@@ -448,7 +453,11 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         (mid / "index.ts").write_text('import mid from "mid-cjs";\nexport const first = mid.k1;\n' + PROBE.replace("NAME", "mid-ext"))
         r = compile_("--only", "mid-ext,env-throw", "--out", str(tmp / "mid"))
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        if memory >= 8 * 2**30:
+        if runtime_is_15:
+            check("a medium CJS function compiles cleanly on Bun 1.5+",
+                  r.returncode == 0 and "mid-ext" in r.stdout and "not compiled in" not in r.stderr,
+                  r.stdout[-300:] + r.stderr[-1500:])
+        elif memory >= 8 * 2**30:
             check("a function under 1 MB over the limit: the compile raises the limit and compiles it in",
                   r.returncode == 0 and "building again with BUN_JSC_maximumAOTCandidateBytecodeSize=" in r.stderr
                   and "mid-ext" in r.stdout and "not compiled in" not in r.stderr, r.stdout[-300:] + r.stderr[-1500:])
@@ -459,7 +468,6 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         for added in (required, agent / "extensions" / "compiled-only.ts", agent / "extensions" / "env-throw.ts"):
             added.unlink()
         shutil.rmtree(big)
-        shutil.rmtree(mid)
 
         # (#174) An --exclude of a package an extension imports, not of an extension, leaves out nothing: it stops at once.
         r = compile_("--exclude", "@mariozechner/pi-tui", "--out", str(tmp / "unknown"))

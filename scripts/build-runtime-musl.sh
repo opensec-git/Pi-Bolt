@@ -79,6 +79,9 @@ if [ "$PGO" = auto ] && [ "$LTO" = on ] && [ -f "$PROFILE" ]; then
 	BUILD_DIR="$BUILD_DIR-pgo"
 	log "profile-guided: $PROFILE"
 fi
+if [ "$LTO" = on ] && grep -q 'trimmable' "$BUN_SRC/scripts/build/config.ts" 2>/dev/null; then
+	EXTRA+=(--trimmable=on)
+fi
 log "building the runtime in $BUN_SRC/$BUILD_DIR (WebKit from $WEBKIT)"
 (cd "$BUN_SRC" && BUN_WEBKIT_PATH="$WEBKIT" bun scripts/build.ts --profile=release-local --lto="$LTO" --build-dir="$BUILD_DIR" "${EXTRA[@]}" "${JOBS[@]}")
 

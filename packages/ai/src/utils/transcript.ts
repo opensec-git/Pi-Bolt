@@ -54,9 +54,39 @@ export function withoutInitialSystemMessage(messages: Message[]): Message[] {
 	return getInitialSystemMessage(messages) ? messages.slice(1) : messages;
 }
 
+export interface TranscriptMeta {
+	readonly length: number;
+	readonly allStandardLlmRoles: boolean;
+	readonly systemIndices: readonly number[];
+	readonly hasDiagnostics: boolean;
+}
+
+const transcriptMetaMap = new WeakMap<readonly unknown[], TranscriptMeta>();
+
+/** Attach exact precomputed transcript metadata to an immutable/projected message array for O(1) scans. */
+export function setTranscriptMeta(messages: readonly unknown[], meta: TranscriptMeta): void {
+	transcriptMetaMap.set(messages, meta);
+}
+
+/** Return exact metadata when `messages` still has the recorded length; undefined otherwise. */
+export function getTranscriptMeta(messages: readonly unknown[]): TranscriptMeta | undefined {
+	const meta = transcriptMetaMap.get(messages);
+	return meta !== undefined && meta.length === messages.length ? meta : undefined;
+}
+
 /** Resolve the tools available after applying every transcript delta in order. */
 export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 	const tools = new Map<string, Tool>();
+	const meta = getTranscriptMeta(messages);
+	if (meta !== undefined) {
+		const idxs = meta.systemIndices;
+		for (let k = 0; k < idxs.length; k++) {
+			const message = messages[idxs[k]!] as SystemMessage;
+			for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+			for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+		}
+		return [...tools.values()];
+	}
 	for (const message of messages) {
 		if (!isSystemMessage(message)) continue;
 		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
@@ -68,6 +98,26 @@ export function getCurrentTools(messages: TranscriptMessages): Tool[] {
 /** Replay system message section patches without scanning tools or content. */
 export function getCurrentSystemSections(messages: TranscriptMessages): Record<string, string> {
 	let sections: Record<string, string> | undefined;
+	const meta = getTranscriptMeta(messages);
+	if (meta !== undefined) {
+		const idxs = meta.systemIndices;
+		for (let k = 0; k < idxs.length; k++) {
+			const message = messages[idxs[k]!] as SystemMessage;
+			if (!message.sections) continue;
+			const patch = message.sections;
+			for (const name in patch) {
+				if (!Object.hasOwn(patch, name)) continue;
+				const value = patch[name];
+				if (value === null) {
+					if (sections) delete sections[name];
+				} else if (value !== undefined) {
+					if (!sections) sections = {};
+					sections[name] = value;
+				}
+			}
+		}
+		return sections ?? {};
+	}
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
 		if (!isSystemMessage(message) || !message.sections) continue;
@@ -122,50 +172,106 @@ export function getCurrentSystemPrompt(messages: TranscriptMessages): string {
 	return message ? getSystemMessageText(message) : "";
 }
 
+/** The message a sole system message was last replayed into: given again while it is the same, for caches keyed by it. */
+const collapsedSingleSystem = new WeakMap<SystemMessage, SystemMessage>();
+
+/** Whether two replayed messages (getCurrentSystemMessage()) say the same, with the same tool objects. */
+function isSameReplay(a: SystemMessage, b: SystemMessage): boolean {
+	if (a.content !== b.content || a.timestamp !== b.timestamp) return false;
+	const toolsA = a.toolsAdded ?? [];
+	const toolsB = b.toolsAdded ?? [];
+	if (toolsA.length !== toolsB.length || toolsA.some((tool, index) => tool !== toolsB[index])) return false;
+	const sectionsA = Object.entries(a.sections ?? {});
+	const sectionsB = Object.entries(b.sections ?? {});
+	return (
+		sectionsA.length === sectionsB.length &&
+		sectionsA.every(([name, value], index) => name === sectionsB[index]![0] && value === sectionsB[index]![1])
+	);
+}
+
+function hasCleanSections(sections: Record<string, string | null> | undefined): boolean {
+	if (sections === undefined) return true;
+	let count = 0;
+	for (const key in sections) {
+		if (!Object.hasOwn(sections, key)) continue;
+		const value = sections[key];
+		if (value === null || value === undefined) return false;
+		count++;
+	}
+	return count > 0;
+}
+
+function hasUniqueTools(tools: readonly Tool[] | undefined): boolean {
+	if (!tools) return true;
+	if (tools.length === 0) return false;
+	for (let i = 0; i < tools.length; i++) {
+		const name = tools[i]!.name;
+		for (let j = 0; j < i; j++) {
+			if (tools[j]!.name === name) return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Rebuild the transcript for APIs without mid-conversation system messages: the replayed
  * system message leads, and every later system message is dropped.
  */
 export function collapseSystemMessages(context: TranscriptContext): TranscriptContext {
 	const input = context.messages;
+	const meta = getTranscriptMeta(input);
 	let systemCount = 0;
 	let firstSystemIndex = -1;
-	for (let i = 0; i < input.length; i++) {
-		if (input[i]!.role === "system") {
-			if (firstSystemIndex === -1) firstSystemIndex = i;
-			systemCount++;
+	if (meta !== undefined) {
+		systemCount = meta.systemIndices.length;
+		if (systemCount > 0) firstSystemIndex = meta.systemIndices[0]!;
+	} else {
+		for (let i = 0; i < input.length; i++) {
+			if (input[i]!.role === "system") {
+				if (firstSystemIndex === -1) firstSystemIndex = i;
+				systemCount++;
+			}
 		}
 	}
 	if (systemCount === 0) return context;
 	if (systemCount === 1 && firstSystemIndex === 0) {
 		const sole = input[0] as SystemMessage;
-		if (typeof sole.content === "string" && sole.timestamp !== undefined && !sole.sections && !sole.toolsRemoved) {
-			if (!sole.toolsAdded) return context;
-			if (sole.toolsAdded.length > 0) {
-				let unique = true;
-				for (let i = 0; i < sole.toolsAdded.length; i++) {
-					const name = sole.toolsAdded[i]!.name;
-					for (let j = 0; j < i; j++) {
-						if (sole.toolsAdded[j]!.name === name) {
-							unique = false;
-							break;
-						}
-					}
-					if (!unique) break;
-				}
-				if (unique) return context;
-			}
+		if (
+			typeof sole.content === "string" &&
+			sole.timestamp !== undefined &&
+			!sole.toolsRemoved &&
+			hasCleanSections(sole.sections) &&
+			hasUniqueTools(sole.toolsAdded)
+		) {
+			return context;
 		}
 	}
 	const system: SystemMessage[] = [];
-	const messages: TranscriptMessages[number][] = [];
+	const nonSystemCount = input.length - systemCount;
+	let head: SystemMessage | undefined;
+	if (systemCount === 1) {
+		const sole = input[firstSystemIndex] as SystemMessage;
+		head = getCurrentSystemMessage([sole]);
+		if (head) {
+			// (Replayed every time: a caller may have changed the message in place.)
+			const known = collapsedSingleSystem.get(sole);
+			if (known !== undefined && isSameReplay(known, head)) head = known;
+			else collapsedSingleSystem.set(sole, head);
+		}
+	} else {
+		for (let i = firstSystemIndex; i < input.length; i++) {
+			const message = input[i]!;
+			if (message.role === "system") system.push(message as SystemMessage);
+		}
+		head = getCurrentSystemMessage(system);
+	}
+	const messages: TranscriptMessages[number][] = new Array(nonSystemCount + (head ? 1 : 0));
+	let out = 0;
+	if (head) messages[out++] = head;
 	for (let i = 0; i < input.length; i++) {
 		const message = input[i]!;
-		if (message.role === "system") system.push(message);
-		else messages.push(message);
+		if (message.role !== "system") messages[out++] = message;
 	}
-	const head = getCurrentSystemMessage(system);
-	if (head) messages.unshift(head);
 	return { messages } as TranscriptContext;
 }
 

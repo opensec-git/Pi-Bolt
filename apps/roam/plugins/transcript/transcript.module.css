@@ -1,0 +1,53 @@
+/*
+ * The transcript's frame: it fills its pane as a column (the list scrolls inside it); its loading skeleton, the
+ * denial and a failure, each in the conversation's column (`column.module.css`). Elanor's tokens only.
+ */
+
+.transcript {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-block-size: 0;
+}
+
+.loading,
+.denied,
+.failed {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-flow-medium);
+	padding-block: var(--semantic-dimension-space-padding-large);
+}
+
+.denied {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A failure's Retry at the start of the column, not stretched across it. */
+.failed {
+	align-items: flex-start;
+}
+
+/* A subagent's sender line where the host opens conversations (message-sender.tsx): the line's own look, a button. */
+.senderOpen {
+	display: inline-flex;
+	align-items: center;
+	gap: inherit;
+	margin: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.senderOpen:hover {
+	text-decoration: underline;
+}
+
+.senderOpen:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-focus-ring);
+}

@@ -3,7 +3,7 @@
 // a rollout step's wait bounded by its context while the build goes on, a failed build answering 503 and failing its
 // step, and the close killing the build's child (ERNDL-1243 round 2, must 3). With a build memo (ERNDL-1586): a second
 // surface takes the first's base bundle; one under other conditions of its process (`NODE_OPTIONS`) builds its own; a
-// surface closed while it waits for another's base build fails.
+// surface closed while it waits for another's base build fails, also when that build settles in the same turn.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -99,7 +99,7 @@ describe("one shared first build", () => {
 			expect(building.built).toEqual(first);
 			await waitFor(() => expect(seen.map((state) => state.kind)).toEqual(["building", "built"]));
 			expect(seen[1]).toMatchObject({ set: { base } });
-			expect((await building.file(`${WEB_PREFIX}base.${base}.js`)).kind).not.toBe("error");
+			expect((await building.file(`${WEB_PREFIX}base.${base}.js`, null)).kind).not.toBe("error");
 			scripts.release();
 		} finally {
 			await close();
@@ -170,7 +170,7 @@ describe("a failed first build", () => {
 		const { entry } = await project({ "main.ts": "export const broken = ;\n" });
 		const { server, plugins, building, close } = await surface(entry);
 		try {
-			expect(await building.file(`${WEB_PREFIX}base.0.js`)).toEqual({ kind: "error", status: 503 });
+			expect(await building.file(`${WEB_PREFIX}base.0.js`, null)).toEqual({ kind: "error", status: 503 });
 			const outcome = await building.build();
 			expect(outcome.kind === "failed" ? String(outcome.error) : outcome).toMatch(/Unexpected ";"/);
 			const { hosts } = await step(building, plugins);
@@ -283,6 +283,40 @@ describe("a build memo", () => {
 			expect((await built).kind).toBe("failed");
 			finish.resolve();
 			expect((await owner).hash).toMatch(/^[0-9a-f]{16}$/);
+		} finally {
+			finish.resolve();
+			await close();
+		}
+	});
+
+	// Astra, worker bases round 3: the memo's admission ran after a turn of file system calls, so a lookup asked before
+	// the close found the owner's build already kept and answered it.
+	it("fails a surface closed while it waits for another's base build that settles in the same turn", async () => {
+		const { dir, entry } = await project({ "main.ts": "globalThis.started = true;\n" });
+		const memo = new BuildMemo({ under: [dir] });
+		const request = { entry, platform: "browser", prefix: WEB_PREFIX, resolution: { conditions: [] } } as const;
+		const base = await buildBase(entry, "browser", WEB_PREFIX, request.resolution, context);
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const owner = memo.base(
+			request,
+			async () => {
+				started.resolve();
+				await finish.promise;
+				return base;
+			},
+			context,
+		);
+		await started.promise;
+		const { building, close, plugins } = await surface(entry, memo);
+		// The kind's set made first: only the base's wait can fail the build at the close.
+		await plugins.scripts("web", context);
+		try {
+			const built = building.build();
+			building.close();
+			finish.resolve();
+			expect(await owner).toBe(base);
+			expect((await built).kind).toBe("failed");
 		} finally {
 			finish.resolve();
 			await close();

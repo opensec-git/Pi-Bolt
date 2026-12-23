@@ -44,34 +44,28 @@ pub struct Dirs {
 /// variable (`LOCALAPPDATA`, when it is an absolute path): it is the user's own, the same in every process.
 pub fn dirs(platform: Platform, home: &str, var: &dyn Fn(&str) -> Option<String>) -> Dirs {
     let home = trim(platform, home);
-    let (data, logs, env, tools) = match platform {
+    // Only the family folders differ by system: the names below them are lower case everywhere (docs/paths.md).
+    let (data, logs) = match platform {
         Platform::MacOs => (
             format!("{home}/Library/Application Support/Pi"),
             format!("{home}/Library/Logs/Pi"),
-            "Env",
-            "Tools",
         ),
         Platform::Windows => {
             let local = base(platform, var("LOCALAPPDATA"), || {
                 format!("{home}\\AppData\\Local")
             });
-            (
-                format!("{local}\\Pi"),
-                format!("{local}\\Pi\\Logs"),
-                "Env",
-                "Tools",
-            )
+            (format!("{local}\\Pi"), format!("{local}\\Pi\\logs"))
         }
         Platform::Posix => {
             let [(_, data), (_, state)] = defaults(home);
-            (format!("{data}/pi"), format!("{state}/pi"), "env", "tools")
+            (format!("{data}/pi"), format!("{state}/pi"))
         }
     };
     let separator = separator(platform);
     Dirs {
-        data: format!("{data}{separator}{env}"),
-        state: format!("{logs}{separator}{env}"),
-        tools: format!("{data}{separator}{tools}"),
+        data: format!("{data}{separator}env"),
+        state: format!("{logs}{separator}env"),
+        tools: format!("{data}{separator}tools"),
     }
 }
 
@@ -131,8 +125,8 @@ fn base(platform: Platform, value: Option<String>, default: impl FnOnce() -> Str
     }
 }
 
-/// Whether `path` is absolute, as Node's `path.posix.isAbsolute` and `path.win32.isAbsolute` decide (p4 uses them):
-/// on Windows a leading separator or a drive letter, a colon and a separator.
+/// Whether `path` is absolute, as Node's `path.posix.isAbsolute` and `path.win32.isAbsolute` decide (Pi Roam uses
+/// them): on Windows a leading separator or a drive letter, a colon and a separator.
 fn absolute(platform: Platform, path: &str) -> bool {
     let bytes = path.as_bytes();
     match platform {
@@ -168,7 +162,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// The layout's shared fixture, which p4's and pi-env's TypeScript tests check too.
+    /// The layout's shared fixture, which Pi Roam's and pi-env's TypeScript tests check too.
     const FIXTURE: &str = include_str!("../../docs/platform-paths.json");
 
     #[test]
@@ -209,7 +203,7 @@ mod tests {
             (
                 "Windows: LOCALAPPDATA",
                 dirs(Platform::Windows, "C:\\Users\\ada", &windows).data,
-                "D:\\Local\\Pi\\Env",
+                "D:\\Local\\Pi\\env",
             ),
             (
                 "Linux: the home",

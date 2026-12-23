@@ -7,6 +7,7 @@
 
 import type { Context } from "../context/index.ts";
 import { ChordError } from "../data/index.ts";
+import { keptError } from "../data/internal.ts";
 import type { Op } from "../delta/index.ts";
 import type { JsonValue } from "../json.ts";
 import { type Batch, Source, type Subscriber, type WatchStart } from "../state/internal.ts";
@@ -173,16 +174,32 @@ export class FollowSource extends Source {
 		this.endWatches();
 	}
 
+	/** Whether nothing reaches its watches any more: the runtime ended it (what it gave delivered), or it detached. */
+	override get ended(): boolean {
+		const { kind } = this.#state;
+		return (kind === "ended" && this.#ending === "none") || kind === "detached";
+	}
+
+	/**
+	 * A watch; before it attached it throws its `not_ready` at once (`openWatch`): a use before the attachment is an
+	 * activation-order error (an opener awaiting it would wait for its own activation), not a first failure to wait
+	 * through (ERNDL-1797).
+	 */
+	override async watch(context: Context): Promise<Watch<JsonValue>> {
+		if (this.#state.kind === "attaching") return this.openWatch(context);
+		return super.watch(context);
+	}
+
 	/** A watch of an ended source opens at its value and ends `ended` at once. */
 	override openWatch(context: Context): Watch<JsonValue> {
 		const watch = super.openWatch(context);
-		if (this.#over) watch.end(ENDED);
+		if (this.ended) watch.end(ENDED);
 		return watch;
 	}
 
 	/** A subscriber of an ended source (a reference's watch through its member) ends `ended` at once. */
 	override subscribe(subscriber: Subscriber): void {
-		if (this.#over) subscriber.end(ENDED);
+		if (this.ended) subscriber.end(ENDED);
 		else super.subscribe(subscriber);
 	}
 
@@ -201,12 +218,6 @@ export class FollowSource extends Source {
 		}
 	}
 
-	/** Whether nothing reaches its watches any more: ended by the runtime (what it gave delivered) or detached. */
-	get #over(): boolean {
-		const { kind } = this.#state;
-		return (kind === "ended" && this.#ending === "none") || kind === "detached";
-	}
-
 	/**
 	 * A call of the runtime: before the attachment, queued; inside a running batch, applied there (after what was
 	 * queued); outside one, queued for one batch on the next microtask.
@@ -221,9 +232,10 @@ export class FollowSource extends Source {
 			return;
 		}
 		if (kind === "attaching") {
-			// Before the attachment resolved only the last call counts (`attach`): one kept, the rest let go of.
+			// Before the attachment resolved only the last call counts (`attach`): one kept (a failure as an inert copy:
+			// the attachment may take long), the rest let go of.
 			this.#queued.length = 0;
-			this.#queued.push(call);
+			this.#queued.push(call.kind === "failed" ? { kind: "failed", error: keptError(call.error) } : call);
 			return;
 		}
 		if (!this.batch.running) {
@@ -292,7 +304,8 @@ export class FollowSource extends Source {
 	 */
 	#apply(call: WatchCall<JsonValue>): void {
 		if (call.kind !== "value") {
-			this.#failed = { error: call.error };
+			// Kept until its next value: its stack made text (its frames would keep the runtime's code).
+			this.#failed = { error: keptError(call.error) };
 			this.#ops = [];
 			this.#mark();
 			return;

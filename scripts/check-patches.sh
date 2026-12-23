@@ -18,7 +18,9 @@ for name in "${targets[@]}"; do
 	git -C "$dir" remote add origin "$repository"
 	git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$commit"
 	GIT_INDEX_FILE="$WORK/$name.index" git -C "$dir" read-tree "$commit"
-	if GIT_INDEX_FILE="$WORK/$name.index" git -C "$dir" apply --cached "$patch"; then
+	if [ ! -s "$patch" ]; then
+		log "$name: $(basename "$patch") is empty (no patches for ${commit:0:12})"
+	elif GIT_INDEX_FILE="$WORK/$name.index" git -C "$dir" apply --cached "$patch"; then
 		log "$name: $(basename "$patch") applies to ${commit:0:12}"
 	else
 		warn "$name: $(basename "$patch") does not apply to ${commit:0:12}"

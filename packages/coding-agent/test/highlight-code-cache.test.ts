@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import { beforeAll, describe, expect, it } from "vitest";
 import {
 	getMarkdownTheme,

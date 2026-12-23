@@ -101,6 +101,50 @@ Some text in between.
 
 After the definitions: [ref][one] again.
 `,
+	definitionsFirst: `[one]: https://example.com/one
+[constructor]: <https://example.com/two> 'Two'
+
+A [ref][one], a list and a table after them:
+
+- [one] in an item
+- [constructor], and [three] before its definition
+
+  [three]: https://example.com/three
+
+- [three] again
+
+| [one] | b |
+|---|---|
+| [three] | 2 |
+| 3 | [ref][one] |
+
+\`\`\`ts
+const [one] = [1];
+\`\`\`
+
+[one]: https://example.com/again
+A second definition of [one] is not one.
+
+> [four]: https://example.com/four
+> quoted, with [four]
+
+Last: [one], [three], [four] and [none].
+`,
+	definitionTitles: `See [a], [b] and [c].
+
+[a]: https://example.com/a
+"A title on the next line"
+
+[b]: https://example.com/b
+"A title that goes on
+
+past a blank line" and [b] after it.
+
+[c]: https://example.com/c
+(not a title
+
+[c] and [a] at the end.
+`,
 	fences: "start\n\n```\nunclosed code\nwith `` two ticks\n``",
 	fenceInList: "- item\n  ```sh\n  ls\n  ``",
 	blanks: "a\n\n\n\nb\n\n   \n\nc\n \n",
@@ -118,11 +162,11 @@ it("grows literal fence bodies and re-lexes closures and split line endings", ()
 		for (const indent of ["", "  "]) {
 			let text = "";
 			const chunks = [
-				indent + marker + "ts",
+				`${indent + marker}ts`,
 				"\n",
 				"let x",
 				" = '😀';",
-				" // internal " + marker + " stays in code",
+				` // internal ${marker} stays in code`,
 				"\nconst value = `inline`;",
 				"\n\n",
 				"  x",
@@ -160,10 +204,14 @@ function random(seed: number): () => number {
 	};
 }
 
-function streamAndCompare(name: string, text: string, sizes: () => number): void {
+function streamAndCompare(name: string, text: string, sizes: () => number, prefix = true): void {
 	// A prefix of its own, so that nothing kept from another test is taken up.
-	const document = `<!-- ${name} ${Math.random()} -->\n\n${text}`;
-	for (let length = Math.min(30, document.length); ; length = Math.min(document.length, length + sizes())) {
+	const document = prefix ? `<!-- ${name} ${Math.random()} -->\n\n${text}` : text;
+	for (
+		let length = Math.min(prefix ? 30 : 1, document.length);
+		;
+		length = Math.min(document.length, length + sizes())
+	) {
 		const source = document.slice(0, length);
 		const incremental = JSON.stringify(lexMarkdownForTest(source));
 		// As a message is rendered while it streams in: a new component each time, at the width of the terminal.
@@ -297,6 +345,110 @@ describe("Markdown lexing of a growing source", () => {
 		}
 	});
 
+	it("random documents with link definitions among the blocks", () => {
+		const labels = ["a", "b", "c d", "constructor"];
+		for (let seed = 1; seed <= 60; seed++) {
+			const next = random(seed * 6133);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			let text = "";
+			for (let i = 0; i < 14; i++) {
+				const label = pick(labels);
+				const definition = `[${label}]: https://example.com/${i}${pick(["", "", ' "t"', "\n'on a line of its own'"])}`;
+				text += pick([
+					definition,
+					definition,
+					`Text with [${label}] and [text][${label}].`,
+					`- item [${label}]\n- more\n  ${pick(["text", definition])}`,
+					`> ${pick([definition, `[${label}] quoted`])}`,
+					`| [${label}] | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |`,
+					'"quoted" at the start',
+					"(in brackets)",
+					"```\ncode\n```",
+				]);
+				text += pick(["\n", "\n\n", "\n\n", "\n\n\n"]);
+			}
+			streamAndCompare(`definitions#${seed}`, text, seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 30));
+		}
+	});
+
+	it("a label defined in several items of one list", () => {
+		const item = "- [r]\n\n  [r]: https://example.com\n";
+		streamAndCompare("items", `${item}- \n\n${item}- [r] and [s]\n${item}- [r]\n`, () => 1);
+		streamAndCompare("items", `${item}- \n\n${item}- [r] and [s]\n${item}- [r]\n`, () => 1, false);
+	});
+
+	it("random documents that begin with a list or a table", () => {
+		for (let seed = 1; seed <= 120; seed++) {
+			const next = random(seed * 4051);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			const table = next() < 0.4;
+			const marker = pick(["-", "*", "1.", "2)"]);
+			let text = pick(["", "", "\n", "  \n\n"]) + (table ? "| a | b |\n|---|:-:|\n" : "");
+			for (let i = 0; i < 10; i++) {
+				text += table
+					? pick([
+							`| ${i} | x |\n`,
+							`| \`${i}\` | **b** | more |\n`,
+							`| <a href="x"> | ${i} |\n`,
+							`${i} | y\n`,
+							`|\n`,
+							"| [r] |\n",
+						])
+					: `${marker} ${pick([`item ${i}`, `[ ] task ${i}`, "[x] done\n\n  [ ] second", "a\n  - nested\n  - [ ] two", "<a href=x> open", "```\n  code\n  ```", "# [ ] heading", "", "[r]\n\n  [r]: https://example.com"])}${pick(["\n", "\n", "\n\n", "\n\n\n"])}`;
+				if (next() < 0.08)
+					text += pick([
+						"---\n",
+						"===\n",
+						"text\n",
+						"\n+ other\n",
+						"\n$$\nx\n$$\n",
+						"\n[r]: https://example.com/2\n\n",
+					]);
+			}
+			for (const prefix of [false, true]) {
+				streamAndCompare(
+					`opening#${seed}`,
+					text,
+					seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 12),
+					prefix,
+				);
+			}
+		}
+	});
+
+	it("random documents with blocks right after a paragraph", () => {
+		for (let seed = 1; seed <= 150; seed++) {
+			const next = random(seed * 5227);
+			const pick = <T>(values: readonly T[]): T => values[Math.floor(next() * values.length)]!;
+			let text = "";
+			for (let i = 0; i < 6; i++) {
+				text += pick([`Changes ${i}:`, "a | b", "two lines\nof text", "a <a href=x> open", "text  "]);
+				text += pick(["\n", "\n", "\n", "\n\n"]);
+				const indent = pick(["", "", "", " ", "   "]);
+				const lines = pick([
+					[`- item ${i}`, "- more", "  lazy", "- last"],
+					["1. one", "2. two", "3. three"],
+					["-", "- after an empty one"],
+					["```ts", `const v${i} = 1;`, "---", "```"],
+					["~~~", "text", "~~~"],
+					["| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |"],
+					["a", "-|-", "1 | 2"],
+					["- | -", "1 | 2"],
+					["> quoted", "lazy"],
+				]);
+				text += `${lines.map((line) => indent + line).join("\n")}${pick(["\n", "\n", "\n\n", "\n---\n", "\n===\n"])}`;
+			}
+			for (const prefix of [false, true]) {
+				streamAndCompare(
+					`after a paragraph#${seed}`,
+					text,
+					seed % 3 === 0 ? () => 1 : () => 1 + Math.floor(next() * 12),
+					prefix,
+				);
+			}
+		}
+	});
+
 	it("every kind of block after every kind of block, one character at a time", () => {
 		const before = [
 			"- a\n- b",
@@ -384,12 +536,12 @@ describe("Markdown lexing of a growing source", () => {
 	it("reuses closed spans in a growing paragraph and lets marked resolve its unfinished suffix", () => {
 		const prefix = "A sentence with `code.value` and **two words**. ".repeat(15);
 		const texts = [
-			prefix + "The result is *pending",
-			prefix + "The result is *pending* and [docs][id]",
-			prefix + "The result is *pending* and [docs][id]\n\n[id]: /doc",
-			prefix.replace("A sentence", "An edit") + "An unmatched ` and *tail*",
-			prefix + "A tail with café, 世界, 😄, a lone \ud800, and \u0000.",
-			prefix + "A tail with café, 世界, 😄, a lone \ud800, and \u0000. " + "x".repeat(5000),
+			`${prefix}The result is *pending`,
+			`${prefix}The result is *pending* and [docs][id]`,
+			`${prefix}The result is *pending* and [docs][id]\n\n[id]: /doc`,
+			`${prefix.replace("A sentence", "An edit")}An unmatched \` and *tail*`,
+			`${prefix}A tail with café, 世界, 😄, a lone \ud800, and \u0000.`,
+			`${prefix}A tail with café, 世界, 😄, a lone \ud800, and \u0000. ${"x".repeat(5000)}`,
 		];
 		const streamed = texts.map((text) => lexMarkdownForTest(text));
 		const first = streamed[0]![0]!;
@@ -425,6 +577,46 @@ describe("Markdown lexing of a growing source", () => {
 			previous = tokens;
 		}
 		assert.ok(reused > 500, `only ${reused} tokens were reused`);
+	});
+
+	it("the settled items of a list, and rows of a table, that the text begins with are not lexed again", () => {
+		const label = Math.random();
+		for (const [head, part] of [
+			["", (i: number) => `- item ${i} of ${label}\n`],
+			["\n", (i: number) => `${i + 1}. step ${i} of ${label}\n`],
+			[`| a ${label} | b |\n|---|---|\n`, (i: number) => `| ${i} | row |\n`],
+		] as const) {
+			let source = head;
+			let previous: readonly unknown[] = [];
+			let reused = 0;
+			for (let i = 0; i < 30; i++) {
+				source += part(i);
+				const block = lexMarkdownForTest(source).find((token) => token.type === "list" || token.type === "table") as
+					| { type: string; items?: unknown[]; rows?: unknown[] }
+					| undefined;
+				const parts: readonly unknown[] = (block?.type === "list" ? block.items : block?.rows) ?? [];
+				for (let j = 0; j < previous.length - 2; j++) {
+					assert.strictEqual(parts[j], previous[j]);
+					reused++;
+				}
+				previous = parts;
+			}
+			assert.ok(reused > 300, `only ${reused} parts were reused`);
+		}
+	});
+
+	it("a paragraph right before a list, a fence or a table is not lexed again once that has begun", () => {
+		for (const lines of [
+			["- one", "- two"],
+			["1. one", "2. two"],
+			["```ts", "const a = 1;"],
+			["| a | b |", "|---|---|", "| 1 | 2 |"],
+		]) {
+			const intro = `Changes ${Math.random()}:\n`;
+			const paragraph = lexMarkdownForTest(`${intro}${lines.join("\n")}\nx`)[0];
+			assert.strictEqual(paragraph?.type, "paragraph");
+			assert.strictEqual(lexMarkdownForTest(`${intro}${lines.join("\n")}\nxy`)[0], paragraph);
+		}
 	});
 
 	it("a block that the last one settles, or that lexes to the same token again, is the token from before", () => {

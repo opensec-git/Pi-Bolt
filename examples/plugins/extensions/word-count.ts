@@ -7,7 +7,7 @@
  *   startup; `defineTool()` only helps type inference, and a typed object literal does the same.
  * - The hot loop makes no calls but `charCodeAt`, which the compiler turns into a load.
  */
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { readFile } from "node:fs/promises";
 

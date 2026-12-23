@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-env",
-	"version": "1.10.0",
+	"version": "1.11.0",
 	"description": "Remote execution environments for Pi Durable: a small daemon deployed over SSH and its ExecutionEnv client",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -19,12 +19,13 @@
 		"bin",
 		"docs",
 		"README.md",
-		"CHANGELOG.md"
+		"CHANGELOG.md",
+		"THIRD_PARTY_NOTICES.md"
 	],
 	"scripts": {
 		"clean": "node ../../scripts/package-files.mjs clean dist",
 		"build": "tsc -p tsconfig.build.json",
-		"build:daemon": "cargo build --manifest-path daemon/Cargo.toml --config daemon/.cargo/config.toml --locked",
+		"build:daemon": "node scripts/build-daemon.mjs",
 		"test": "vitest --run",
 		"prepublishOnly": "npm run clean && npm run build"
 	},
@@ -45,8 +46,8 @@
 		"node": ">=22.19.0"
 	},
 	"dependencies": {
-		"@earendil-works/chord": "1.10.0",
-		"@earendil-works/pi-durable": "1.10.0"
+		"@earendil-works/chord": "1.11.0",
+		"@earendil-works/pi-durable": "1.11.0"
 	},
 	"devDependencies": {
 		"vitest": "4.1.12"

@@ -520,15 +520,25 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// decodes Content-Encoding: zstd; the WebSocket transport above sends the
 			// uncompressed JSON frame, matching the official Codex client.
 			const compressionSessionId = options?.sessionId;
-			let compressedBody =
+			const materializeUncompressedBodyBytes = async (): Promise<Uint8Array<ArrayBuffer>> =>
+				new Uint8Array(await getBodyBytes().arrayBuffer());
+			let compressedBody: Uint8Array<ArrayBuffer> | null = null;
+			let sseBody: Uint8Array<ArrayBuffer>;
+			if (
 				canCompressRequestBodyZstd() &&
 				!(compressionSessionId !== undefined && uncompressedSseSessions.has(compressionSessionId))
-					? await compressRequestBodyZstd(new Uint8Array(await getBodyBytes().arrayBuffer()))
-					: null;
-			if (compressedBody) {
-				sseHeaders.set("content-encoding", "zstd");
+			) {
+				const rawBytes = await materializeUncompressedBodyBytes();
+				compressedBody = await compressRequestBodyZstd(rawBytes);
+				if (compressedBody) {
+					sseHeaders.set("content-encoding", "zstd");
+					sseBody = compressedBody;
+				} else {
+					sseBody = rawBytes;
+				}
+			} else {
+				sseBody = await materializeUncompressedBodyBytes();
 			}
-			let sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? JSON.stringify(body);
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -574,7 +584,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						// without using a retry, and keep the session's later SSE requests uncompressed.
 						compressedBody = null;
 						sseHeaders.delete("content-encoding");
-						sseBody = JSON.stringify(body);
+						sseBody = await materializeUncompressedBodyBytes();
 						if (compressionSessionId !== undefined) uncompressedSseSessions.add(compressionSessionId);
 						attempt--;
 						continue;
@@ -623,6 +633,10 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			if (!response?.ok) {
 				throw lastError ?? new Error("Failed after retries");
 			}
+
+			// Release request payload buffers before streaming the response body.
+			compressedBody = null;
+			sseBody = undefined!;
 
 			if (!response.body) {
 				throw new Error("No response body");

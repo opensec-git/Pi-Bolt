@@ -145,25 +145,47 @@ it.each([false, true])(
 	},
 );
 
-it("flushes a renderer's text burst before a boundary and when the provider pauses", () => {
-	vi.useFakeTimers();
+it("passes on together what arrived together, then a renderer's bursts after a pause", async () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+	const deliveryEnd = () => new Promise<void>((resolve) => process.nextTick(resolve));
 	try {
 		const stream = new AssistantMessageEventStream({ coalesceTextDeltas: true });
 		const events: string[] = [];
-		stream.forwardTo((e) => events.push(e.type === "text_delta" ? e.delta : e.type));
+		stream.forwardTo((e) => events.push(e.type === "text_delta" || e.type === "thinking_delta" ? e.delta : e.type));
 		const partial = message(Date.now());
 		const pushText = (delta: string) => stream.push({ type: "text_delta", contentIndex: 0, partial, delta });
-		pushText("first");
+		// One delivery read in several promise reactions: one event, without a timer.
+		pushText("one ");
+		await Promise.resolve();
+		pushText("two ");
+		await Promise.resolve();
+		pushText("three");
+		expect(events).toEqual([]);
+		await deliveryEnd();
+		expect(events).toEqual(["one two three"]);
+		expect(vi.getTimerCount()).toBe(0);
+		// The next one comes sooner than 4 ms after it, and waits for the rest of them with what comes meanwhile.
 		pushText("a");
+		await deliveryEnd();
+		expect(events.length).toBe(1);
 		pushText("b");
-		expect(events).toEqual(["first"]);
 		vi.advanceTimersByTime(5);
-		expect(events).toEqual(["first", "ab"]);
+		expect(events).toEqual(["one two three", "ab"]);
+		// An isolated one does not wait for a timer.
+		vi.advanceTimersByTime(30);
 		pushText("c");
-		stream.push({ type: "text_end", contentIndex: 0, partial, content: "firstabc" });
+		await deliveryEnd();
+		expect(events.at(-1)).toBe("c");
+		// Another kind of text, the end of a block and the end of the answer keep their order.
+		vi.advanceTimersByTime(30);
+		pushText("d");
+		stream.push({ type: "thinking_delta", contentIndex: 1, partial, delta: "e" });
+		stream.push({ type: "thinking_end", contentIndex: 1, partial, content: "e" });
+		pushText("f");
 		stream.push({ type: "done", reason: "stop", message: partial });
+		await deliveryEnd();
 		vi.runAllTimers();
-		expect(events).toEqual(["first", "ab", "c", "text_end", "done"]);
+		expect(events.slice(3)).toEqual(["d", "e", "thinking_end", "f", "done"]);
 	} finally {
 		vi.useRealTimers();
 	}

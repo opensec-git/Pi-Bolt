@@ -64,6 +64,9 @@ if ($PgoGenerate) {
 	if ($rtDirs.Count) { $env:LIB = (@($rtDirs) + @($env:LIB)) -join ';' }
 }
 if ($PgoUse) { $buildArgs += "--pgo-use=$($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PgoUse))" }
+if ($Lto -eq 'on' -and -not $PgoGenerate -and (Select-String -Quiet -SimpleMatch 'trimmable' (Join-Path $BunSrc 'scripts\build\config.ts'))) {
+	$buildArgs += '--trimmable=on'
+}
 if ($Jobs) { $buildArgs += "-j$Jobs" }
 Log "building the runtime in $BunSrc\$BuildDir (WebKit from $WebKit)"
 $env:BUN_WEBKIT_PATH = $WebKit
@@ -78,8 +81,8 @@ function Build-Runtime {
 }
 Build-Runtime
 # Control Flow Guard checks an indirect call to a SysV-convention function with its target in the wrong register (LLVM on x64):
-# each must go through WTF::callSysV(). An LTO build's objects are bitcode, where such a call can be found (docs\WINDOWS.md).
-if ($Lto -eq 'on') {
+# each must go through WTF::callSysV(). Only scan when the runtime is compiled with /guard:cf.
+if ($Lto -eq 'on' -and (Select-String -Quiet -SimpleMatch '/guard:cf' (Join-Path $BunSrc 'scripts\build\flags.ts'))) {
 	Log 'checking for indirect SysV calls that Control Flow Guard would check wrongly'
 	& py -3 (Join-Path $Root 'scripts\lib\check-cfg-sysv-calls.py') (Join-Path $BunSrc $BuildDir)
 	if ($LASTEXITCODE -ne 0) { Die 'an indirect call to a SysV function does not go through callSysV() (see above)' }
@@ -89,7 +92,7 @@ if ($Lto -eq 'on') {
 # scripts\train-runtime-hints.ps1), then what Bun's own workloads run. The order is made with the build just done, and the runtime
 # linked again with it when it changed. (As build-runtime.sh does on macOS.)
 $Hints = Join-Path $Root 'profiles\runtime-win32-x64.hints'
-if (Test-Path $Hints) {
+if (-not $PgoGenerate -and (Test-Path $Hints)) {
 	$Order = Join-Path $BunSrc "$BuildDir\linker.order"
 	$before = if (Test-Path $Order) { (Get-FileHash $Order).Hash } else { '' }
 	Log "a linker order file from $Hints"

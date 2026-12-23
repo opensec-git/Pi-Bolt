@@ -18,8 +18,40 @@ function loadMermaid(): typeof LovelyMermaid {
 
 // Made for the first text that names Mermaid: most sessions show none.
 let markdownParser: Marked | undefined;
-/** How many characters of a text a match of "mermaid" that goes on into text added after it can start in. */
-const MERMAID_TAIL = "mermaid".length - 1;
+/**
+ * A line that opens a code fence with the language Mermaid, as marked reads one (up to three spaces, the fence, the
+ * language as its first word). It also matches lines that open none, such as one inside another fence: the lexer decides.
+ */
+const MERMAID_FENCE = /(?:^|[\n\r]) {0,3}(?:`{3,}|~{3,})[^\S\n\r]*mermaid(?=\s|$)/i;
+/** The start of a line that MERMAID_FENCE can still match once more text is added to it. */
+const MERMAID_FENCE_START = /^ {0,3}(?:`*|~*)[^\S\n\r]*[a-z]{0,7}$/i;
+/** How many cells of diagrams are kept from one streamed frame to the next, and in texts of up to how many characters. */
+const MAX_KEPT_CELLS = 8192;
+const MAX_KEPT_TEXT = 64 * 1024;
+
+/** The text searched last for a line that opens a Mermaid fence. */
+interface FenceSearch {
+	text: string;
+	/** Such a line is in the text, and no text added after it changes that. */
+	found: boolean;
+	/** What the next search begins with, before the text added: the last line, if it can still become such a line. */
+	tail: string;
+}
+
+/** A top-level Mermaid code block. */
+interface MermaidBlock {
+	raw: string;
+	source: string;
+}
+
+/** A text streaming in, cut into its Mermaid blocks and the text between them. */
+interface StreamedBlocks {
+	text: string;
+	/** The blocks before the last two, which no text added changes. */
+	settled: (string | MermaidBlock)[];
+	/** The text from the last two blocks on: lexed again with what is added to it. */
+	rest: string;
+}
 
 type MermaidTheme = Pick<Theme, "fg" | "getFgAnsi">;
 
@@ -30,6 +62,24 @@ interface MermaidTransformerOptions {
 
 function isMermaid(token: Token): token is Token & { type: "code"; text: string; lang?: string } {
 	return token.type === "code" && token.lang?.trim().split(/\s+/, 1)[0]?.toLowerCase() === "mermaid";
+}
+
+/** The top-level blocks of `markdown`, as marked's lexer() cuts it, without lexing the text inside them. */
+function lexBlocks(markdown: string): Token[] {
+	markdownParser ??= new Marked();
+	return new markdownParser.Lexer(markdownParser.defaults).blockTokens(markdown.replace(/\r\n|\r/g, "\n"));
+}
+
+/** Adds `token` to `parts`: a Mermaid block as one, anything else to the text before it. */
+function addPart(parts: (string | MermaidBlock)[], token: Token): void {
+	if (isMermaid(token)) {
+		parts.push({ raw: token.raw, source: token.text });
+		return;
+	}
+	const last = parts.length - 1;
+	const before = parts[last];
+	if (typeof before === "string") parts[last] = before + token.raw;
+	else parts.push(token.raw);
 }
 
 function codeSpan(line: string): string {
@@ -78,33 +128,75 @@ function themedLines(art: MermaidArt, theme: MermaidTheme): string[] {
 
 /** Create a transformer that replaces top-level Mermaid code blocks with Unicode terminal diagrams. */
 export function createMermaidMarkdownTransformer(options: MermaidTransformerOptions): MarkdownTransformer {
-	// The last text found not to name Mermaid, and its last characters that a match could start in. A message that streams
-	// in is that text with text added: only those characters and the added text are searched. The text is compared with
-	// startsWithText(), and the added text taken from its end: a message streaming in is the text before with the added
-	// text joined to it, which the engine copies into one string when all of it is read (startsWith(), or a slice that
-	// crosses where the two meet), a copy of the whole message for each chunk.
-	// A completed diagram can be followed by hundreds of streamed text chunks. Keep just its
-	// geometry so a new width, theme, or hyperlink setting still takes effect on every frame.
-	let lastDiagram: { source: string; art: MermaidArt } | undefined;
-	let withoutMermaid: { text: string; tail: string } | undefined;
-	const namesMermaid = (markdown: string): boolean => {
-		const known = withoutMermaid;
-		let found: boolean;
-		let tail: string;
-		if (known !== undefined && startsWithText(markdown, known.text)) {
-			const searched = known.tail + markdown.slice(known.text.length);
-			found = /mermaid/i.test(searched);
-			tail = searched.slice(Math.max(0, searched.length - MERMAID_TAIL));
-		} else {
-			found = /mermaid/i.test(markdown);
-			tail = markdown.slice(Math.max(0, markdown.length - MERMAID_TAIL));
+	// A message that streams in is the text before with text added, and is transformed again for every frame. What it was
+	// searched for and lexed to before is kept, so that a frame costs what was added, not the length of the message. The
+	// text is compared with startsWithText(), and the added text taken from its end: the engine copies such a text into one
+	// string when all of it is read (startsWith(), or a slice that crosses where the two meet).
+	let searched: FenceSearch | undefined;
+	let streamed: StreamedBlocks | undefined;
+	// The diagrams drawn last, by source: just their geometry, so a new width, theme, or hyperlink setting still takes
+	// effect on every frame.
+	let diagrams = new Map<string, MermaidArt>();
+
+	const mayHaveMermaid = (markdown: string): boolean => {
+		const known = searched !== undefined && startsWithText(markdown, searched.text) ? searched : undefined;
+		if (known?.found) {
+			known.text = markdown;
+			return true;
 		}
-		withoutMermaid = found ? undefined : { text: markdown, tail };
-		return found;
+		const text = known === undefined ? markdown : known.tail + markdown.slice(known.text.length);
+		const match = MERMAID_FENCE.exec(text);
+		const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
+		const line = text.slice(lineStart);
+		searched = {
+			text: markdown,
+			// (At the end of the text, the language may go on: "mermaid" can become "mermaids".)
+			found: match !== null && match.index + match[0].length < text.length,
+			// ("-": the text added goes on in the middle of a line that opens no Mermaid fence.)
+			tail: !MERMAID_FENCE_START.test(line) ? "-" : lineStart > 0 ? `\n${line}` : line,
+		};
+		return match !== null;
 	};
+
+	/** `markdown` cut into its top-level Mermaid blocks and the text between them. */
+	const cut = (markdown: string, isStreaming: boolean): (string | MermaidBlock)[] => {
+		const known =
+			isStreaming && streamed !== undefined && startsWithText(markdown, streamed.text) ? streamed : undefined;
+		streamed = undefined;
+		const text = known === undefined ? markdown : known.rest + markdown.slice(known.text.length);
+		const tokens = lexBlocks(text);
+		const settled = known?.settled ?? [];
+		if (isStreaming) {
+			// Where a block ends depends on the line after it, and the last block may still be on its first line: the blocks
+			// before the last two are settled (as the Markdown component has it). The final text is lexed whole.
+			let last = tokens.length;
+			for (let blocks = 0; blocks < 2; blocks++) {
+				last--;
+				while (last >= 0 && tokens[last]!.type === "space") last--;
+			}
+			let length = 0;
+			for (const token of tokens) length += token.raw.length;
+			// (The lexer rewrites line endings: only when the blocks add up to the text is it known where each begins.)
+			if (length === text.length) {
+				const from = Math.max(0, last);
+				let start = 0;
+				for (let i = 0; i < from; i++) {
+					addPart(settled, tokens[i]!);
+					start += tokens[i]!.raw.length;
+				}
+				// (From the text, not the blocks: marked gives an unfinished list item "- " the raw text "-\n".)
+				streamed = { text: markdown, settled, rest: text.slice(start) };
+				const parts = settled.slice();
+				for (let i = from; i < tokens.length; i++) addPart(parts, tokens[i]!);
+				return parts;
+			}
+		}
+		const parts = settled.slice();
+		for (const token of tokens) addPart(parts, token);
+		return parts;
+	};
+
 	return (markdown, context) => {
-		const previous = lastDiagram;
-		lastDiagram = undefined;
 		const mode = options.getMode();
 		// Diagrams render in user and assistant text and in model-written summaries, not in thinking or other surfaces.
 		if (
@@ -114,21 +206,27 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 		) {
 			return markdown;
 		}
-		// A Mermaid block names its language: without the word there is none, and no need to lex the text (again for every
-		// chunk of a message that streams in) to find that out.
-		if (!namesMermaid(markdown)) {
+		// Most texts have no line that opens a Mermaid fence: no need to lex them to find that out.
+		if (!mayHaveMermaid(markdown)) {
 			return markdown;
 		}
 
-		markdownParser ??= new Marked();
-		return markdownParser
-			.lexer(markdown)
+		const previous = diagrams;
+		diagrams = new Map();
+		let keptCells = 0;
+		const parts = cut(markdown, context.isStreaming);
+		if (!parts.some((part) => typeof part !== "string")) return markdown;
+		return parts
 			.map((token) => {
-				if (!isMermaid(token)) return token.raw;
-				const art = previous?.source === token.text ? previous.art : loadMermaid().render(token.text);
+				if (typeof token === "string") return token;
+				const art = previous.get(token.source) ?? loadMermaid().render(token.source);
 				// Bound the backing Markdown string as well as the number of terminal cells retained.
-				if (context.isStreaming && markdown.length <= 64 * 1024 && art && art.width * art.plain.length <= 8192) {
-					lastDiagram = { source: token.text, art };
+				if (context.isStreaming && markdown.length <= MAX_KEPT_TEXT && art && !diagrams.has(token.source)) {
+					const cells = art.width * art.plain.length;
+					if (keptCells + cells <= MAX_KEPT_CELLS) {
+						keptCells += cells;
+						diagrams.set(token.source, art);
+					}
 				}
 				if (!art) return token.raw;
 				const withWarning = (warning: string) => {

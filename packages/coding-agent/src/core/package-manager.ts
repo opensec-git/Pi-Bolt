@@ -375,13 +375,23 @@ const matchersWithRules = new WeakSet<IgnoreMatcher>();
 
 /** Adds the rules of `dir`'s ignore files to `ig`, looking up only names that `entries` (dir's listing) has. */
 function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string, entries: Dirent[]): void {
+	let foundMask = 0;
+	for (let i = 0; i < entries.length; i++) {
+		const name = entries[i]!.name;
+		if (name.charCodeAt(0) !== 46 /* . */) continue;
+		const lower = name.toLowerCase();
+		if (lower === ".gitignore") foundMask |= 1;
+		else if (lower === ".ignore") foundMask |= 2;
+		else if (lower === ".fdignore") foundMask |= 4;
+	}
+	if (foundMask === 0) return;
+
 	const relativeDir = relative(rootDir, dir);
 	const prefix = relativeDir ? `${toPosixPath(relativeDir)}/` : "";
-	// In any case: existsSync finds a name in another case where the file system ignores case.
-	const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
 
-	for (const filename of IGNORE_FILE_NAMES) {
-		if (!names.has(filename)) continue;
+	for (let idx = 0; idx < IGNORE_FILE_NAMES.length; idx++) {
+		if ((foundMask & (1 << idx)) === 0) continue;
+		const filename = IGNORE_FILE_NAMES[idx]!;
 		const ignorePath = join(dir, filename);
 		if (!existsSync(ignorePath)) continue;
 		try {
@@ -1204,7 +1214,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		// Dedupe: project scope wins over global for same package identity
 		const packageSources = this.dedupePackages(allPackages);
-		const installFailures = await this.resolvePackageSources(packageSources, accumulator, onMissing);
+		const installFailures = await this.resolvePackageSources(packageSources, accumulator, onMissing, enabledTypes);
 
 		const globalBaseDir = this.agentDir;
 		const projectBaseDir = join(this.cwd, CONFIG_DIR_NAME);
@@ -1661,6 +1671,7 @@ export class DefaultPackageManager implements PackageManager {
 		sources: Array<{ pkg: PackageSource; scope: SourceScope }>,
 		accumulator: ResourceAccumulator,
 		onMissing?: (source: string) => Promise<MissingSourceAction>,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): Promise<PackageInstallFailure[]> {
 		const installFailures: PackageInstallFailure[] = [];
 		for (const { pkg, scope } of sources) {
@@ -1674,7 +1685,7 @@ export class DefaultPackageManager implements PackageManager {
 
 			if (parsed.type === "local") {
 				const baseDir = this.getBaseDirForScope(resolvedScope);
-				this.resolveLocalExtensionSource(parsed, accumulator, filter, metadata, baseDir);
+				this.resolveLocalExtensionSource(parsed, accumulator, filter, metadata, baseDir, enabledTypes);
 				continue;
 			}
 
@@ -1729,7 +1740,7 @@ export class DefaultPackageManager implements PackageManager {
 				}
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
-				this.collectPackageResources(installedPath, accumulator, filter, metadata);
+				this.collectPackageResources(installedPath, accumulator, filter, metadata, enabledTypes);
 				continue;
 			}
 
@@ -1743,7 +1754,7 @@ export class DefaultPackageManager implements PackageManager {
 				}
 				metadata.baseDir = installedPath;
 				metadata.packageRoot = installedPath;
-				this.collectPackageResources(installedPath, accumulator, filter, metadata);
+				this.collectPackageResources(installedPath, accumulator, filter, metadata, enabledTypes);
 			}
 		}
 		return installFailures;
@@ -1770,6 +1781,7 @@ export class DefaultPackageManager implements PackageManager {
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
 		baseDir: string,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): void {
 		const resolved = this.resolvePathFromBase(source.path, baseDir);
 		if (!existsSync(resolved)) {
@@ -1786,7 +1798,7 @@ export class DefaultPackageManager implements PackageManager {
 			if (stats.isDirectory()) {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
-				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata);
+				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata, enabledTypes);
 				if (!resources) {
 					this.addResource(accumulator.extensions, resolved, metadata, true);
 				}
@@ -2111,9 +2123,6 @@ export class DefaultPackageManager implements PackageManager {
 		return this.runCommandCapture("git", args, {
 			cwd: installedPath,
 			timeoutMs: NETWORK_TIMEOUT_MS,
-			env: {
-				GIT_TERMINAL_PROMPT: "0",
-			},
 		});
 	}
 
@@ -2840,6 +2849,7 @@ export class DefaultPackageManager implements PackageManager {
 		accumulator: ResourceAccumulator,
 		filter: PackageFilter | undefined,
 		metadata: PathMetadata,
+		enabledTypes?: ReadonlySet<ResourceType>,
 	): boolean {
 		const manifest = readPiManifest(join(packageRoot, "package.json"));
 		const changelogPath = resolvePackageChangelogPath(packageRoot, manifest);
@@ -2851,6 +2861,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		if (filter) {
 			for (const resourceType of RESOURCE_TYPES) {
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				const patterns = filter[resourceType];
 				const target = this.getTargetMap(accumulator, resourceType);
 				if (filter.autoload === false) {
@@ -2866,6 +2877,7 @@ export class DefaultPackageManager implements PackageManager {
 
 		if (manifest && hasManifestResourceFields(manifest)) {
 			for (const resourceType of RESOURCE_TYPES) {
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				const entries = manifest[resourceType];
 				this.addManifestEntries(
 					entries,
@@ -2882,12 +2894,13 @@ export class DefaultPackageManager implements PackageManager {
 		for (const resourceType of RESOURCE_TYPES) {
 			const dir = join(packageRoot, resourceType);
 			if (existsSync(dir)) {
+				hasAnyDir = true;
+				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
 				// Collect all files from the directory (all enabled by default)
 				const files = collectResourceFiles(dir, resourceType);
 				for (const f of files) {
 					this.addResource(this.getTargetMap(accumulator, resourceType), f, metadata, true);
 				}
-				hasAnyDir = true;
 			}
 		}
 		return hasAnyDir;
@@ -3333,24 +3346,26 @@ export class DefaultPackageManager implements PackageManager {
 		});
 	}
 
+	/**
+	 * Spawn a command whose output is read by pi. It cannot answer a prompt, so git and ssh must not
+	 * ask: ssh opens the terminal directly and would draw its passphrase prompt over the TUI (#8417).
+	 */
 	private spawnCaptureCommand(
 		command: string,
 		args: string[],
-		options?: { cwd?: string; env?: Record<string, string> },
+		options?: { cwd?: string },
 	): ChildProcessByStdio<null, Readable, Readable> {
-		const baseEnv = getEnv();
-		const env = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env,
+			env: getNonInteractiveGitEnv(getEnv()),
 		});
 	}
 
 	private runCommandCapture(
 		command: string,
 		args: string[],
-		options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
+		options?: { cwd?: string; timeoutMs?: number },
 	): Promise<string> {
 		return new Promise((resolvePromise, reject) => {
 			const child = this.spawnCaptureCommand(command, args, options);

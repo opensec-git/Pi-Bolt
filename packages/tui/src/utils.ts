@@ -55,8 +55,9 @@ const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
 // for each string width; this one costs about as much as the other property regexes.
 const singleCodePointEmojiRegex = /^(?![\u{1F1E6}-\u{1F1FF}])\p{Emoji_Presentation}$/u;
 
-// Cache for non-ASCII strings
-const WIDTH_CACHE_SIZE = 512;
+// Cache for non-ASCII strings. A long transcript has thousands of such lines; at 512 entries a frame that measured
+// them evicted every entry before it came round again. The keys are the measured strings, mostly display lines.
+const WIDTH_CACHE_SIZE = 4096;
 const WIDTH_CACHE_CODE_UNITS = 1024 * 1024;
 let widthCacheUnits = 0;
 const widthCache = new Map<string, number>();
@@ -1800,7 +1801,7 @@ function wrapPlainAscii(
 	// A short slice can keep a multi-megabyte input alive after wrapping drops
 	// its whitespace. Detach the small result in this case; plain rows contain no LF.
 	if (!previous && line.length >= 65536 && rows.length * width < line.length / 4) {
-		return new TextDecoder().decode(new TextEncoder().encode(rows.join("\n"))).split("\n");
+		return String(new TextDecoder().decode(new TextEncoder().encode(rows.join("\n")))).split("\n");
 	}
 	if (checkpoint) {
 		if (previous) checkpoint.shared = previous.rows;

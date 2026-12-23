@@ -1,0 +1,55 @@
+aot-order v1
+E ../ai/src/api/bedrock-converse-stream.ts
+M 0 node:fs
+F 0 0 b0 175301259 1:1 
+M 1 internal:validators
+F 1 0 b0 263669858 1:1 
+M 2 internal:shared
+F 2 0 b0 740531020 1:1 
+F 2 2 e0 - 30:1 hideFromStack
+F 2 2 b0 - 30:1 hideFromStack
+M 3 internal:fs/binding
+F 3 0 b0 - 1:1 
+F - 65 b0 - 0:0 
+M 4 internal:process/next_tick_queue
+F 4 0 b0 758633612 1:1 
+F 4 12 b0 - 170:1 install
+M 5 node:os
+F 5 0 b0 176711788 1:1 
+F 5 2 b0 - 133:1 bound
+M 6 node:path
+F 6 0 b0 998321114 1:1 
+M 7 node:url
+F 7 0 b0 265107448 1:1 
+M 8 internal:url
+F 8 0 b0 494114810 1:1 
+M 9 node:child_process
+F 9 0 b0 280689534 1:1 
+M 10 node:events
+F 10 0 b0 108342080 1:1 
+M 11 internal:abort_listener
+F 11 0 b0 549966195 1:1 
+F 2 17 b0 - 466:1 builtinChannel
+F 9 95 b0 - 1736:3 
+F 5 16 b0 - 171:5 tmpdir
+M 12 src/bun/sandbox-env-setup.ts
+F 12 0 b0 - 1:1 
+M 13 src/bun/restore-sandbox-env.ts
+F 13 0 b0 - 19:1 restoreSandboxEnv
+M 14 src/pi-bolt.ts
+F 14 0 b0 268944096 1:1 
+F 14 25 b0 - 147:1 parsePiBoltBuild
+M 15 src/utils/lazy-packages.ts
+F 15 0 b0 442826591 1:1 
+M 16 src/utils/child-process.ts
+F 16 0 b0 592150738 1:1 
+M 17 src/utils/paths.ts
+F 17 0 b0 998356225 1:1 
+M 18 src/utils/text.ts
+F 18 0 b0 117264204 1:1 
+M 19 src/config.ts
+F 19 0 b0 759006386 1:1 
+F 7 19 b0 - 1274:1 fileURLToPath
+M 20 src/bun/version-fast-path.ts
+F 20 0 b0 - 1:1 
+F 14 16 b0 - 31:1 piBoltVersionLine

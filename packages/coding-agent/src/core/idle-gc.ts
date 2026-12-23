@@ -11,6 +11,7 @@
  * is generational and has no such backlog (and no Bun.gc()).
  */
 
+import { clearSharedStrings } from "../utils/text.ts";
 import { nativeByteScans } from "./native-byte-scans.ts";
 
 /** Heap growth since the last idle collection that makes the next one worth it. */
@@ -33,10 +34,11 @@ export interface IdleCollectorOptions {
 
 declare const Bun: { gc?(force?: boolean): void } | undefined;
 
-/** The runtime's full collection: Bun.gc(true) + glibc malloc_trim(0) on Linux. Undefined on Node. */
+/** The runtime's full collection: Bun.gc(true) + glibc malloc_trim(0) / macOS malloc_zone_pressure_relief. Undefined on Node. */
 export function runtimeFullCollection(): (() => void) | undefined {
 	if (typeof Bun === "undefined" || typeof Bun.gc !== "function") return undefined;
 	return () => {
+		clearSharedStrings();
 		Bun.gc!(true);
 		nativeByteScans()?.trimMemory?.();
 	};

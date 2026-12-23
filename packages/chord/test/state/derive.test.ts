@@ -3,9 +3,10 @@ import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
 import { arr, int, local, method, obj, str } from "../../src/contracts/index.ts";
 import { applyImmutable, type Op } from "../../src/delta/index.ts";
 import { defineDocument, type SingletonHandle } from "../../src/documents/index.ts";
-import type { Self } from "../../src/host/index.ts";
+import { createHost, defineFacet, type Self } from "../../src/host/index.ts";
 import { ChordObject } from "../../src/host/object.ts";
 import type { JsonValue } from "../../src/json.ts";
+import { defineRegistry } from "../../src/registries/index.ts";
 import { mapShared } from "../../src/state/index.ts";
 import { Batch, Derive, type FramedOwner, FramedSource, Source, type Subscriber } from "../../src/state/internal.ts";
 import type { Watchable, WatchCall } from "../../src/watch.ts";
@@ -513,6 +514,177 @@ describe("GC of handed-out errors", () => {
 	});
 });
 
+describe("what a failed derive keeps (hot swap)", () => {
+	/** A maker of errors of a class of its own (a plugin's), whose getter keeps `code`: a weak reference to `code`. */
+	function thrower(message: string): { readonly make: () => Error; readonly code: WeakRef<object> } {
+		const code = { message };
+		class ComputeError extends Error {
+			get detail(): string {
+				return code.message;
+			}
+		}
+		return { make: () => new ComputeError(code.message), code: new WeakRef(code) };
+	}
+
+	it("keeps every failure of an episode as an inert copy: what made each is collected while it stays failed", async () => {
+		const reports: unknown[] = [];
+		const batch = new Batch(() => {}, undefined);
+		let make: (() => Error) | undefined;
+		const derived = new Derive(
+			[],
+			() => {
+				throw make!();
+			},
+			batch,
+		);
+		derived.attach(
+			(input) => input as Source,
+			(error) => void reports.push(error),
+		);
+		const fail = (message: string): WeakRef<object> => {
+			const made = thrower(message);
+			make = made.make;
+			derived.invalidate();
+			expect(derived.start().kind).toBe("failed");
+			make = undefined;
+			return made.code;
+		};
+		const first = fail("first");
+		const second = fail("second");
+		// Reported once (the episode's first, the error itself); the second is only kept.
+		expect(reports).toHaveLength(1);
+		reports.length = 0;
+		await expectCollected(first, second);
+		expect(() => derived.value).toThrow("second");
+	});
+
+	it("keeps a source's throw as an inert copy, and the source keeps its own", async () => {
+		const batch = new Batch(() => {}, undefined);
+		let make: (() => Error) | undefined;
+		const source = new Derive(
+			[],
+			() => {
+				throw make!();
+			},
+			batch,
+		);
+		const derived = new Derive([source], ([value]) => value as JsonValue, batch);
+		source.attach(
+			(input) => input as Source,
+			() => {},
+		);
+		derived.attach(
+			(input) => input as Source,
+			() => {},
+		);
+		const code = (() => {
+			const made = thrower("source");
+			make = made.make;
+			expect(derived.start().kind).toBe("failed");
+			make = undefined;
+			return made.code;
+		})();
+		await expectCollected(code);
+		expect(() => derived.value).toThrow("source");
+	});
+});
+
+describe("what a derive's watch is told of a failure (hot swap)", () => {
+	it("a watch busy with an earlier call is told the stored copy: the thrower's code is collected while it waits", async () => {
+		const batch = new Batch(() => {}, undefined);
+		let current: Error | undefined;
+		const source = new Derive(
+			[],
+			() => {
+				if (current !== undefined) throw current;
+				return 1;
+			},
+			batch,
+		);
+		source.attach(
+			(input) => input as Source,
+			() => {},
+		);
+		const watch = await source.watch(context);
+		const code = (() => {
+			const code = { generation: 0 };
+			class OwnError extends Error {
+				get generation(): number {
+					return code.generation;
+				}
+			}
+			current = new OwnError("bad");
+			batch.commit(() => source.invalidate(), context);
+			current = undefined;
+			return new WeakRef(code);
+		})();
+		// The failure call waits for the watch to start: what it holds meanwhile is the copy.
+		await expectCollected(code);
+		const told: unknown[] = [];
+		watch.start(async (call) => {
+			if (call.kind === "failed") told.push(call.error);
+		});
+		await delivered();
+		expect(told.map((error) => [(error as Error).constructor, (error as Error).name])).toEqual([[Error, "Error"]]);
+		await watch.stop();
+	});
+
+	it("a member derived through a registry entry: a listener still busy holds no retired provider's error", async () => {
+		const Command = defineRegistry<() => number, () => number>("gc.command", { version: 1 });
+		const Reader = local("gc.reader", { version: 1, params: {}, members: { n: int() } });
+		const reader = {
+			name: "@gc/reader",
+			facet: defineFacet((h) =>
+				h.serve(Reader, (_, self) => ({ n: self.derive([self.registry(Command)], ([call]) => call()) })),
+			),
+		};
+		const provider = (generation: number) => {
+			const code = { generation };
+			class OwnError extends Error {
+				get generation(): number {
+					return code.generation;
+				}
+			}
+			const run = (): number => {
+				if (code.generation >= 2) throw new OwnError("bad");
+				return code.generation;
+			};
+			const facet = defineFacet((h) => h.serve(Command, { compose: () => run }));
+			return { plugins: [{ name: "@gc/provider", facet }, reader], code: new WeakRef(code) };
+		};
+		const host = createHost({ onError: () => {} });
+		await host.load(provider(0).plugins, context);
+		const ref = await host.get(Reader, {}, context);
+		const watch = await ref.n.watch(context);
+		const busy = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<unknown>();
+		const told = Promise.withResolvers<unknown>();
+		watch.start(async (call) => {
+			if (call.kind === "value") {
+				started.resolve(call.value);
+				await busy.promise;
+			} else told.resolve(call.error);
+		});
+		const reload = async (generation: number): Promise<WeakRef<object>> => {
+			const { plugins, code } = provider(generation);
+			await host.reload(plugins, context);
+			await delivered();
+			return code;
+		};
+		await reload(1);
+		expect(await started.promise).toBe(1);
+		const second = await reload(2);
+		await reload(3);
+		expect(() => ref.n.value).toThrow("bad");
+		await expectCollected(second);
+		busy.resolve();
+		expect(((await told.promise) as Error).constructor).toBe(Error);
+		await watch.stop();
+		ref.release();
+		await host.close(context);
+	});
+});
+
 describe("mapShared", () => {
 	it("maps an object element once while it stays the same object; primitives every time", () => {
 		const f = vi.fn((x: { n: number } | number) => (typeof x === "number" ? x : x.n));
@@ -732,6 +904,71 @@ describe("a derive's availability (ERNDL-1242)", () => {
 		expect(calls).toHaveLength(1);
 		batch.commit(() => source.put(2), context);
 		expect(calls[1]).toMatchObject({ kind: "value", value: 2, ops: [["r", 2]] });
+	});
+
+	// Astra, ERNDL-1797 review round 1: read mid-batch, a derive gains a last good value though its frame is a failure
+	// its subscribers were told already.
+	it("opens a watch waiting through its failure when a read mid-batch gave it a last good value", async () => {
+		const { source, derive, batch, calls } = overLoading(([value]) => {
+			if (value === "bad") throw new Error("compute threw");
+			return value as JsonValue;
+		});
+		void derive.start();
+		batch.commit(() => source.fail(new Error("first run failed")), context);
+		let opened: unknown = "pending";
+		const watching = derive.watch(context).then((watch) => {
+			opened = watch.value;
+			return watch;
+		});
+		await delivered();
+		expect(opened).toBe("pending");
+		batch.commit(() => {
+			source.put("good");
+			// Computed now, in the batch: its last good value.
+			expect(derive.value).toBe("good");
+			source.put("bad");
+		}, context);
+		const watch = await watching;
+		expect(watch.value).toBe("good");
+		// The subscriber told the first failure gets no second one.
+		expect(calls.map((call) => (call as { kind: string }).kind)).toEqual(["failed"]);
+		await watch.stop();
+	});
+
+	// Astra, ERNDL-1797 review round 2: a repeated failure after a value tells no subscriber to check again.
+	it("walks none of 50 open watches for 20 repeated failures of its compute after a value", async () => {
+		const Counter = local("app.counter", { version: 1, params: {}, members: { value: int(), write: method(int()) } });
+		const { host } = await loaded((h) =>
+			h.serve(Counter, (_params, self) => {
+				const n = self.writable(0);
+				return {
+					value: self.derive([n], ([v]) => {
+						if (v !== 0) throw new Error("unavailable");
+						return 0;
+					}),
+					write: async (v) => {
+						n.set(v);
+						return null;
+					},
+				};
+			}),
+		);
+		const counter = await host.get(Counter, {}, context);
+		const watches = await Promise.all(Array.from({ length: 50 }, () => counter.value.watch(context)));
+		let probes = 0;
+		for (const watch of watches)
+			Object.defineProperty(watch, "recheck", {
+				get: () => {
+					probes++;
+					return undefined;
+				},
+			});
+		const calls = watches.map((watch) => changesOf(watch));
+		for (let v = 1; v <= 21; v++) await counter.write(v, context);
+		await delivered();
+		expect(calls.every((each) => each.length === 1 && each[0]?.kind === "failed")).toBe(true);
+		expect(probes).toBe(0);
+		await host.close(context);
 	});
 
 	it("tells a first failure of its own compute once its source has a value, and reports it", () => {

@@ -17,7 +17,6 @@ import { applyBackgroundAround, flattenLines, INTERNED_LINE_LENGTH, internLine, 
 type RenderCache = {
 	childLines: readonly string[];
 	width: number;
-	bgSample: string | undefined;
 	lines: string[];
 };
 
@@ -30,8 +29,6 @@ export class Box implements Component {
 	private paddingX: number;
 	private paddingY: number;
 	private bgFn?: (text: string) => string;
-	/** What bgFn draws changes only with setBgFn() or invalidate() (setBackgroundReported()). */
-	private backgroundReported = false;
 
 	// Cache for rendered output
 	private cache?: RenderCache;
@@ -55,6 +52,11 @@ export class Box implements Component {
 		this.childList = children;
 		this.childrenExposed = true;
 		reportRenderChange(this);
+	}
+
+	/** Read-only view of the children without disabling change reporting. */
+	childComponents(): readonly Component[] {
+		return this.ownChildren();
 	}
 
 	/**
@@ -86,21 +88,19 @@ export class Box implements Component {
 		this.invalidateCache();
 	}
 
+	/**
+	 * Set the background function and paint the lines again, like Text.setCustomBgFn(). A function whose output changes
+	 * without being set again, such as one reading the theme, needs invalidate().
+	 */
 	setBgFn(bgFn?: (text: string) => string): void {
 		this.bgFn = bgFn;
-		// Not invalidated: a change of the background's output is found by sampling it. Rendered again to sample it.
+		this.cache = undefined;
 		reportRenderChange(this);
 	}
 
-	/**
-	 * Declares that what the background function draws changes only when setBgFn() or invalidate() is called: for a
-	 * function that reads a theme, when every theme change invalidates the components. The box then reports all its
-	 * changes (markReportsChanges()) and is rendered again only when one is reported. Otherwise a box with a background
-	 * is rendered on every frame, sampling the function to find a change, as a box always was.
-	 */
-	setBackgroundReported(reported: boolean): void {
-		this.backgroundReported = reported;
-		reportRenderChange(this);
+	/** setBgFn() unless `bgFn` is the function in use, whose output has not changed (or invalidate() follows). */
+	replaceBgFn(bgFn?: (text: string) => string): void {
+		if (this.bgFn !== bgFn) this.setBgFn(bgFn);
 	}
 
 	setPaddingX(paddingX: number): void {
@@ -157,7 +157,6 @@ export class Box implements Component {
 		}
 
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
-		const leftPad = " ".repeat(this.paddingX);
 
 		// Render all children. Keep the child lines unpadded: children usually return the same string
 		// objects every frame, so the cache check below is a cheap identity comparison per line.
@@ -165,8 +164,7 @@ export class Box implements Component {
 		const rendered = renderChildren(children, contentWidth, this.rendered);
 		this.rendered = rendered;
 		// (Told of the children's changes; its own are reported only if theirs all are.)
-		let reports =
-			!this.childrenExposed && children === this.childList && (this.bgFn === undefined || this.backgroundReported);
+		let reports = !this.childrenExposed && children === this.childList;
 		for (const child of children) {
 			setRenderOwner(child, this);
 			if (!reportsChanges(child)) reports = false;
@@ -178,17 +176,16 @@ export class Box implements Component {
 			return this.emptyLines;
 		}
 
-		// Check if bgFn output changed by sampling
-		const bgSample = this.bgFn ? this.bgFn("test") : undefined;
-
-		// What was rendered at this width and background: still good for the child lines that are the same.
-		const cache =
-			this.cache && this.cache.width === width && this.cache.bgSample === bgSample ? this.cache : undefined;
+		// Calling bgFn here to detect a theme change cost a string per box per frame, which added up over the tool rows of
+		// a long transcript; theme changes invalidate() instead.
+		// What was rendered at this width: still good for the child lines that are the same.
+		const cache = this.cache?.width === width ? this.cache : undefined;
 		if (cache?.childLines === childLines) {
 			return cache.lines;
 		}
 
 		// Apply background and padding
+		const leftPad = " ".repeat(this.paddingX);
 		const result: string[] = [];
 		let reused = cache !== undefined && cache.childLines.length === childLines.length;
 
@@ -198,11 +195,13 @@ export class Box implements Component {
 		}
 
 		// Content
+		let firstChanged = -1;
 		for (let i = 0; i < childLines.length; i++) {
 			const line = childLines[i]!;
 			if (cache !== undefined && i < cache.childLines.length && cache.childLines[i] === line) {
 				result.push(cache.lines[this.paddingY + i]!);
 			} else {
+				if (firstChanged === -1) firstChanged = i;
 				reused = false;
 				result.push(this.applyBg(leftPad + line, width));
 			}
@@ -220,8 +219,8 @@ export class Box implements Component {
 		}
 
 		// Update cache
-		flattenLines(result);
-		this.cache = { childLines, width, bgSample, lines: result };
+		flattenLines(result, cache !== undefined && firstChanged >= 0 ? this.paddingY + firstChanged : 0);
+		this.cache = { childLines, width, lines: result };
 
 		return result;
 	}

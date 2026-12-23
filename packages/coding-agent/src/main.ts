@@ -30,7 +30,7 @@ import { formatNoModelsAvailableMessage } from "./core/auth-guidance.ts";
 import { exportFromFile } from "./core/export-html/index.ts";
 import { type CompiledExtension, setCompiledExtensions } from "./core/extensions/compiled.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
-import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+import { applyHttpProxySettings, configureHttpDispatcher, setStreamDeliveryInterval } from "./core/http-dispatcher.ts";
 import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
 import type { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
@@ -513,11 +513,23 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.exit(1);
 	}
 	const agentDir = getAgentDir();
-	const bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
-	applyHttpProxySettings(bootstrapSettingsManager.getGlobalHttpProxy());
-	configureHttpDispatcher();
+	let bootstrapSettingsManager: SettingsManager | undefined;
+	const getBootstrapSettings = (): SettingsManager => {
+		if (bootstrapSettingsManager === undefined) {
+			if (PIBOLT) {
+				// Keep API connections alive across multi-second tool calls even when invoked directly without a launcher.
+				process.env.BUN_CONFIG_HTTP_KEEPALIVE_TIMEOUT ??= "60";
+				process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ??= "512";
+			}
+			bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+			applyHttpProxySettings(bootstrapSettingsManager.getGlobalHttpProxy());
+			configureHttpDispatcher();
+		}
+		return bootstrapSettingsManager;
+	};
 
 	if (isPackageManagementCommand(args[0]) || (PIBOLT && args[0] === "compile")) {
+		getBootstrapSettings();
 		await (await loadPackageCommands()).handlePackageCommand(args, { extensionFactories });
 		const exitCode = process.exitCode ?? 0;
 		if (process.platform === "win32" && exitCode === 0 && args[0] === "update") {
@@ -532,28 +544,33 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 
 	if (args[0] === "config") {
+		getBootstrapSettings();
 		await (await loadPackageCommands()).handleConfigCommand(args, { extensionFactories });
 		return;
 	}
 
 	// `pi-bolt doctor` (Pi-Bolt only): a report for an issue. It exits: the extensions it loaded may keep timers running.
 	if (PIBOLT && args[0] === "doctor") {
+		getBootstrapSettings();
 		const { runDoctor } = await loadDoctor();
 		process.exit(await runDoctor(args.slice(1), { cwd, agentDir, extensionFactories }));
 	}
 
 	if (args[0] === "mobile-ui") {
+		getBootstrapSettings();
 		const { runMobileUiCommand } = await loadMobileUiCommand();
 		process.exit(await runMobileUiCommand(args.slice(1)));
 	}
 
 	if (args[0] === "mcp") {
+		getBootstrapSettings();
 		const { runMcpCommand } = await loadMcpCommand();
 		process.exitCode = await runMcpCommand(args.slice(1), { cwd, agentDir });
 		return;
 	}
 
 	if (args[0] === "remote-control") {
+		getBootstrapSettings();
 		const { runRemoteControlSettingCommand } = await loadRemoteControlSettingCommand();
 		process.exit(await runRemoteControlSettingCommand(args.slice(1), { agentDir, cwd }));
 	}
@@ -561,6 +578,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// `service run` is the background service itself (it needs the runtime factory below); the rest manage it.
 	const serviceHost = args[0] === "service" && args[1] === "run";
 	if (args[0] === "service" && !serviceHost) {
+		getBootstrapSettings();
 		const { runServiceCommand } = await loadRemoteControl();
 		process.exit(await runServiceCommand(args.slice(1), { agentDir }));
 	}
@@ -595,6 +613,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		console.log(PIBOLT ? piBoltVersionLine(PIBOLT, VERSION) : VERSION);
 		process.exit(0);
 	}
+
+	const bootstrapSettings = getBootstrapSettings();
 
 	if (parsed.export) {
 		let result: string;
@@ -661,17 +681,17 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	} else if (!startupCwdHasTrustRequiringResources || startupTrustDecision === true) {
 		startupProjectTrusted = true;
 	} else if (startupTrustDecision === null) {
-		untrustedSettingsManager = bootstrapSettingsManager;
+		untrustedSettingsManager = bootstrapSettings;
 		startupProjectTrusted = untrustedSettingsManager.getDefaultProjectTrust() === "always";
 	} else {
 		startupProjectTrusted = false;
 	}
 	let startupSettingsManager: SettingsManager;
 	if (!startupProjectTrusted) {
-		startupSettingsManager = untrustedSettingsManager ?? bootstrapSettingsManager;
+		startupSettingsManager = untrustedSettingsManager ?? bootstrapSettings;
 	} else {
-		bootstrapSettingsManager.setProjectTrusted(true);
-		startupSettingsManager = bootstrapSettingsManager;
+		bootstrapSettings.setProjectTrusted(true);
+		startupSettingsManager = bootstrapSettings;
 	}
 	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
 	ttiTrace("settings.loaded");
@@ -861,7 +881,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 				disabledBuiltinExtensions: parsed.noMcp ? ["mcp"] : undefined,
 				noSkills: parsed.noSkills,
 				noPromptTemplates: parsed.noPromptTemplates,
-				noThemes: parsed.noThemes,
+				// Headless print/json/rpc modes do not render themes (rpc-mode returns [] from getAllThemes()).
+				noThemes:
+					parsed.noThemes ||
+					(!resolvedThemePaths?.length && (appMode === "rpc" || appMode === "print" || appMode === "json")),
 				noContextFiles: parsed.noContextFiles,
 				systemPrompt: parsed.systemPrompt,
 				appendSystemPrompt: parsed.appendSystemPrompt,
@@ -918,6 +941,29 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
+		// Process-wide, so only for the runtime started here: ACP, MCP and the service create one per session, and a session
+		// opened later must not change the connections of those already open.
+		if (usesStartupCheck) {
+			setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
+			applyHttpProxySettings(settingsManager.getGlobalHttpProxy());
+			configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+		}
+
+		// These commands need extension flags or the catalog, not a session or its account default.
+		if (parsed.help || parsed.listModels !== undefined) {
+			writeDiagnosticsToStderr(deduplicateDiagnostics([...startupSettingsDiagnostics, ...diagnostics]));
+			if (parsed.help) {
+				const flags = resourceLoader
+					.getExtensions()
+					.extensions.flatMap((extension) => Array.from(extension.flags.values()));
+				printHelp(flags);
+			} else {
+				const pattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
+				await listModels(modelRuntime, pattern, AbortSignal.timeout(15_000));
+			}
+			process.exit(0);
+		}
+
 		const created = await createAgentSessionFromServices({
 			services,
 			sessionManager,
@@ -932,7 +978,8 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		});
 		const hasNonBuiltinInlineExtensions =
 			options?.extensionFactories?.some((ext) => typeof ext === "function" || ext.builtin !== true) ?? false;
-		if (!hasNonBuiltinInlineExtensions && !options?.compiledExtensions?.length) {
+		const hasLoadedCompiledExtensions = options?.compiledExtensions?.some((ext) => ext.loaded === true) ?? false;
+		if (!hasNonBuiltinInlineExtensions && !hasLoadedCompiledExtensions) {
 			const streamMode =
 				parsed.mode === "mcp" ? "mcp" : parsed.mode === "acp" ? "acp" : parsed.mode === "rpc" ? "rpc" : appMode;
 			enableCliStreamOptimization(created.session, streamMode);
@@ -982,10 +1029,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	});
 	time("createAgentSessionRuntime");
 	const { services, session, modelFallbackMessage } = runtime;
-	const { settingsManager, modelRuntime, resourceLoader } = services;
-	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
-	applyHttpProxySettings(settingsManager.getGlobalHttpProxy());
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	const { settingsManager, modelRuntime } = services;
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
@@ -993,22 +1037,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		...runtime.takeUnreportedDiagnostics(),
 	]);
 	const hasRuntimeErrors = runtime.diagnostics.some((diagnostic) => diagnostic.type === "error");
-
-	if (parsed.help) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const extensionFlags = resourceLoader
-			.getExtensions()
-			.extensions.flatMap((extension) => Array.from(extension.flags.values()));
-		printHelp(extensionFlags);
-		process.exit(0);
-	}
-
-	if (parsed.listModels !== undefined) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
-		await listModels(modelRuntime, searchPattern, AbortSignal.timeout(15_000));
-		process.exit(0);
-	}
 
 	// Read piped stdin content (if any) - skip for RPC mode which uses stdin for JSON-RPC
 	let stdinContent: string | undefined;
@@ -1052,7 +1080,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	time("createAgentSession");
 
 	if (appMode !== "interactive" && !session.model) {
-		console.error(chalk.red(formatNoModelsAvailableMessage()));
+		console.error(chalk.red(modelFallbackMessage ?? formatNoModelsAvailableMessage()));
 		process.exit(1);
 	}
 
@@ -1071,6 +1099,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			.catch(() => {})
 			.finally(() => clearTimeout(timeout));
 	}
+
+	// The terminal draws streamed text at most 30 times a second (TUI.capStreamedFrames()); an editor may draw at 60.
+	setStreamDeliveryInterval(appMode === "rpc" ? 16 : 34);
 
 	if (appMode === "rpc") {
 		printTimings();

@@ -6,7 +6,17 @@
  * definition, so the tool's public shape is unchanged.
  */
 
-import { Container, sanitizeTerminalText, Text } from "@earendil-works/pi-tui";
+import {
+	Container,
+	markReportsChanges,
+	markSharedRender,
+	reportRenderChange,
+	sanitizeTerminalText,
+	startsWithText,
+	Text,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
 import {
 	CodeHighlighter,
@@ -14,6 +24,7 @@ import {
 	highlightCode,
 	type Theme,
 } from "../../../modes/interactive/theme/theme.ts";
+import { detachString } from "../../../utils/text.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
 import { declarePathHighlightingRenderers } from "./highlighting.ts";
@@ -46,6 +57,8 @@ type WriteHighlightCache = {
 	omitted?: number;
 	/** With `omitted`: the empty lines at the end of the file, the last one included. */
 	trailingEmpty?: number;
+	/** Incremented whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed. */
+	prefixRev?: number;
 };
 class WriteCallRenderComponent extends Text {
 	// Line by line highlighting of a call whose content is still streaming, or the first lines of a complete call shown
@@ -57,12 +70,89 @@ class WriteCallRenderComponent extends Text {
 	// A complete call shown expanded highlights the whole file on every update and expand toggle, and reuses the last
 	// highlighting; it also holds the only copy of the displayed source. A call never expanded never highlights it all.
 	readonly highlighter = new CodeHighlighter();
+	/** Cached collapsed header + first-10-line preview so streaming line-count updates only reformat the footer. */
+	collapsedView?: {
+		theme: Theme;
+		rawPath: string | null;
+		cwd: string;
+		lang: string;
+		prefixRev: number;
+		headerAndPreview: string;
+		lastTotalLines: number;
+		footerLine: string;
+		wrappedPrefixWidth?: number;
+		wrappedPrefixLines?: readonly string[];
+		renderedWidth?: number;
+		renderedFooter?: string;
+		renderedLines?: readonly string[];
+	};
 
 	constructor() {
 		super("", 0, 0);
 	}
+
+	setCollapsedFooter(footerLine: string): void {
+		const cv = this.collapsedView;
+		if (!cv) return;
+		if (cv.footerLine === footerLine) return;
+		cv.footerLine = footerLine;
+		cv.renderedLines = undefined;
+		reportRenderChange(this);
+	}
+
+	override invalidate(): void {
+		if (this.collapsedView) {
+			this.collapsedView.wrappedPrefixLines = undefined;
+			this.collapsedView.renderedLines = undefined;
+		}
+		super.invalidate();
+	}
+
+	override render(width: number): string[] {
+		return this.renderShared(width).slice();
+	}
+
+	renderShared(width: number): readonly string[] {
+		const cv = this.collapsedView;
+		if (!cv) return super.render(width);
+		if (cv.renderedLines !== undefined && cv.renderedWidth === width && cv.renderedFooter === cv.footerLine) {
+			return cv.renderedLines;
+		}
+		const contentWidth = Math.max(1, width);
+		let prefixLines = cv.wrappedPrefixLines;
+		if (prefixLines === undefined || cv.wrappedPrefixWidth !== width) {
+			const normalized = cv.headerAndPreview.includes("\t")
+				? cv.headerAndPreview.replace(/\t/g, "   ")
+				: cv.headerAndPreview;
+			const wrapped = wrapTextWithAnsi(normalized, contentWidth);
+			const padded: string[] = new Array(wrapped.length);
+			for (let i = 0; i < wrapped.length; i++) {
+				const line = wrapped[i]!;
+				const pad = Math.max(0, width - visibleWidth(line));
+				padded[i] = pad > 0 ? line + " ".repeat(pad) : line;
+			}
+			prefixLines = padded;
+			cv.wrappedPrefixWidth = width;
+			cv.wrappedPrefixLines = prefixLines;
+		}
+		const footerNormalized = cv.footerLine.includes("\t") ? cv.footerLine.replace(/\t/g, "   ") : cv.footerLine;
+		const footerWrapped = wrapTextWithAnsi(footerNormalized, contentWidth);
+		const combined: string[] = new Array(prefixLines.length + footerWrapped.length);
+		for (let i = 0; i < prefixLines.length; i++) combined[i] = prefixLines[i]!;
+		for (let i = 0; i < footerWrapped.length; i++) {
+			const line = footerWrapped[i]!;
+			const pad = Math.max(0, width - visibleWidth(line));
+			combined[prefixLines.length + i] = pad > 0 ? line + " ".repeat(pad) : line;
+		}
+		cv.renderedWidth = width;
+		cv.renderedFooter = cv.footerLine;
+		cv.renderedLines = combined;
+		return combined;
+	}
 }
-const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
+markSharedRender(WriteCallRenderComponent, WriteCallRenderComponent.prototype.renderShared);
+markReportsChanges(WriteCallRenderComponent);
+const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 20;
 /** The lines of a collapsed call that are shown. */
 const WRITE_COLLAPSED_LINES = 10;
 function highlightSingleLine(line: string, lang: string): string {
@@ -78,6 +168,7 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: Co
 		cache.highlightedLines[i] =
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
+	cache.prefixRev = (cache.prefixRev ?? 0) + 1;
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -98,9 +189,78 @@ function rebuildWriteHighlightCacheCollapsed(
 	rawPath: string | null,
 	fileContent: string,
 	highlighter: CodeHighlighter,
+	keepAllLines = false,
 ): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 	if (!lang) return undefined;
+	if (!keepAllLines) {
+		// Fast path for collapsed files: extract only the first WRITE_PARTIAL_FULL_HIGHLIGHT_LINES lines via indexOf
+		// without splitting a 400 KB file into thousands of temporary strings, and count omitted/trailing empty lines.
+		const lines: string[] = [];
+		let pos = 0;
+		const len = fileContent.length;
+		while (lines.length < WRITE_PARTIAL_FULL_HIGHLIGHT_LINES) {
+			const nl = fileContent.indexOf("\n", pos);
+			if (nl === -1) {
+				const rawLine = fileContent.slice(pos);
+				const norm = replaceTabs(normalizeDisplayText(rawLine));
+				lines.push(norm.length > 0 && norm.length * 2 < len ? detachString(norm) : norm);
+				pos = len + 1;
+				break;
+			}
+			const rawLine = fileContent.slice(pos, nl);
+			const norm = replaceTabs(normalizeDisplayText(rawLine));
+			lines.push(norm.length > 0 && norm.length * 2 < len ? detachString(norm) : norm);
+			pos = nl + 1;
+		}
+		if (pos > len) {
+			const cache: WriteHighlightCache = {
+				rawPath,
+				lang,
+				rawContent: fileContent,
+				normalizedLines: lines,
+				highlightedLines: [],
+				all: true,
+			};
+			refreshWriteHighlightPrefix(cache, highlighter);
+			return cache;
+		}
+		// More than WRITE_PARTIAL_FULL_HIGHLIGHT_LINES lines: count remaining lines and trailing empty lines without splitting.
+		let remainingLines = 0;
+		let trailingEmpty = 0;
+		for (let i = lines.length - 1; i >= 0 && lines[i] === ""; i--) trailingEmpty++;
+		let cur = pos;
+		while (true) {
+			const nl = fileContent.indexOf("\n", cur);
+			const end = nl === -1 ? len : nl;
+			// A line is empty after normalizeDisplayText(replaceTabs) iff it contains only '\r' (or is empty).
+			let empty = true;
+			for (let j = cur; j < end; j++) {
+				if (fileContent.charCodeAt(j) !== 13) {
+					empty = false;
+					break;
+				}
+			}
+			trailingEmpty = empty ? trailingEmpty + 1 : 0;
+			remainingLines++;
+			if (nl === -1) break;
+			cur = nl + 1;
+		}
+		// Keep last line slot empty/non-empty marker for subsequent incremental appends.
+		lines.push(trailingEmpty === 0 ? "x" : "");
+		const cache: WriteHighlightCache = {
+			rawPath,
+			lang,
+			rawContent: fileContent,
+			normalizedLines: lines,
+			highlightedLines: [],
+			all: false,
+			omitted: remainingLines - 1,
+			trailingEmpty,
+		};
+		refreshWriteHighlightPrefix(cache, highlighter);
+		return cache;
+	}
 	const cache: WriteHighlightCache = {
 		rawPath,
 		lang,
@@ -112,6 +272,56 @@ function rebuildWriteHighlightCacheCollapsed(
 	refreshWriteHighlightPrefix(cache, highlighter);
 	cache.all = cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
 	return cache;
+}
+/** Append a delta to a collapsed cache that is already past WRITE_PARTIAL_FULL_HIGHLIGHT_LINES without splitting. */
+function appendCollapsedOmittedDelta(cache: WriteHighlightCache, deltaRaw: string): void {
+	const lines = cache.normalizedLines;
+	const lastIdx = lines.length - 1;
+	const len = deltaRaw.length;
+	let nl = deltaRaw.indexOf("\n");
+	if (nl === -1) {
+		for (let j = 0; j < len; j++) {
+			if (deltaRaw.charCodeAt(j) !== 13) {
+				if (lines[lastIdx] === "") lines[lastIdx] = "x";
+				cache.trailingEmpty = 0;
+				return;
+			}
+		}
+		return;
+	}
+	// First segment extends the current last line.
+	if (lines[lastIdx] === "") {
+		for (let j = 0; j < nl; j++) {
+			if (deltaRaw.charCodeAt(j) !== 13) {
+				lines[lastIdx] = "x";
+				cache.trailingEmpty = 0;
+				break;
+			}
+		}
+	}
+	let addedNewlines = 1;
+	let cur = nl + 1;
+	let trailing = cache.trailingEmpty ?? 0;
+	while (true) {
+		nl = deltaRaw.indexOf("\n", cur);
+		const end = nl === -1 ? len : nl;
+		let empty = true;
+		for (let j = cur; j < end; j++) {
+			if (deltaRaw.charCodeAt(j) !== 13) {
+				empty = false;
+				break;
+			}
+		}
+		trailing = empty ? trailing + 1 : 0;
+		if (nl === -1) {
+			lines[lastIdx] = empty ? "" : "x";
+			break;
+		}
+		addedNewlines++;
+		cur = nl + 1;
+	}
+	cache.omitted = (cache.omitted ?? 0) + addedNewlines;
+	cache.trailingEmpty = trailing;
 }
 /**
  * Adds the lines of a piece to a collapsed cache (the first extends the last line): keeps the first lines and the last one,
@@ -171,7 +381,7 @@ function updateWriteHighlightCacheIncremental(
 			? rebuildWriteHighlightCacheFull(rawPath, fileContent)
 			: rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, highlighter);
 	if (!cache) return rebuild();
-	if (cache.lang !== lang || cache.rawPath !== rawPath || !fileContent.startsWith(cache.rawContent)) {
+	if (cache.lang !== lang || cache.rawPath !== rawPath || !startsWithText(fileContent, cache.rawContent)) {
 		return rebuild();
 	}
 	if (cache.lineCount !== undefined && (expanded || fileContent.length !== cache.rawContent.length)) {
@@ -180,18 +390,23 @@ function updateWriteHighlightCacheIncremental(
 	// Expanded shows every line: made again from the file when only the first ones were kept, highlighted as they are
 	// while the file streams in expanded (the first lines together, the others each on its own).
 	if (cache.omitted !== undefined && expanded) {
-		const lines = rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, highlighter);
+		const lines = rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, highlighter, true);
 		if (lines) highlightRemainingLines(lines);
 		return lines;
 	}
 	if (expanded) highlightRemainingLines(cache);
 	if (fileContent.length === cache.rawContent.length) return cache;
 	if (!expanded) {
-		// Collapsed: the lines are kept, and the first of them highlighted.
-		const added = replaceTabs(normalizeDisplayText(fileContent.slice(cache.rawContent.length))).split("\n");
+		// Collapsed: once past the first 50 lines, count newlines directly without splitting/splicing arrays.
+		const deltaRaw = fileContent.slice(cache.rawContent.length);
 		cache.rawContent = fileContent;
 		cache.all = false;
 		cache.complete = false;
+		if (cache.omitted !== undefined) {
+			appendCollapsedOmittedDelta(cache, deltaRaw);
+			return cache;
+		}
+		const added = replaceTabs(normalizeDisplayText(deltaRaw)).split("\n");
 		if (appendCollapsedLines(cache, added)) refreshWriteHighlightPrefix(cache, highlighter);
 		// (While the first lines are all the lines, every line is highlighted.)
 		cache.all = cache.omitted === undefined && cache.normalizedLines.length <= WRITE_PARTIAL_FULL_HIGHLIGHT_LINES;
@@ -333,9 +548,22 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				component.cache = undefined;
 			} else {
 				const cache = component.cache;
-				if (cache && !cache.all && cache.rawPath === rawPath && cache.rawContent === fileContent) {
-					cache.complete = true;
-					refreshWriteHighlightPrefix(cache, component.prefixHighlighter);
+				if (cache && !cache.all && cache.rawPath === rawPath && startsWithText(fileContent, cache.rawContent)) {
+					if (fileContent.length > cache.rawContent.length) {
+						component.cache = updateWriteHighlightCacheIncremental(
+							cache,
+							rawPath,
+							fileContent,
+							false,
+							component.prefixHighlighter,
+						);
+					}
+					if (component.cache) {
+						component.cache.complete = true;
+						if (component.cache.omitted === undefined) {
+							refreshWriteHighlightPrefix(component.cache, component.prefixHighlighter);
+						}
+					}
 				} else {
 					component.cache = rebuildWriteHighlightCacheCollapsed(rawPath, fileContent, component.prefixHighlighter);
 					if (component.cache) component.cache.complete = true;
@@ -347,8 +575,61 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		const cache = component.cache;
 		if (cache && !cache.all && !context.expanded && !context.isPartial && cache.lineCount === undefined) {
 			cache.lineCount = countCollapsedLines(cache, theme);
-			cache.normalizedLines = cache.normalizedLines.slice(0, WRITE_PARTIAL_FULL_HIGHLIGHT_LINES);
+			const kept = cache.normalizedLines.slice(0, WRITE_PARTIAL_FULL_HIGHLIGHT_LINES);
+			for (let i = 0; i < kept.length; i++) {
+				if (kept[i]!.length > 0) kept[i] = detachString(kept[i]!);
+			}
+			cache.normalizedLines = kept;
 		}
+		// Fast path for collapsed streaming calls whose header + 10-line preview hasn't changed.
+		if (fileContent && cache && !cache.all && !context.expanded) {
+			const totalLines = countCollapsedLines(cache, theme);
+			const prefixRev = cache.prefixRev ?? 0;
+			const cv = component.collapsedView;
+			if (
+				cv !== undefined &&
+				cv.theme === theme &&
+				cv.rawPath === rawPath &&
+				cv.cwd === context.cwd &&
+				cv.lang === cache.lang &&
+				cv.prefixRev === prefixRev &&
+				totalLines > WRITE_COLLAPSED_LINES
+			) {
+				if (cv.lastTotalLines === totalLines) return component;
+				cv.lastTotalLines = totalLines;
+				const remaining = totalLines - WRITE_COLLAPSED_LINES;
+				component.setCollapsedFooter(
+					`${theme.fg("muted", `... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
+				);
+				return component;
+			}
+			const pathDisplay = renderToolPath(rawPath, theme, context.cwd);
+			const displayCount = Math.min(WRITE_COLLAPSED_LINES, totalLines);
+			const headerAndPreview = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}\n\n${cache.highlightedLines.slice(0, displayCount).join("\n")}`;
+			const remaining = totalLines - WRITE_COLLAPSED_LINES;
+			if (remaining > 0) {
+				const footerLine = `${theme.fg("muted", `... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+				component.collapsedView = {
+					theme,
+					rawPath,
+					cwd: context.cwd,
+					lang: cache.lang,
+					prefixRev,
+					headerAndPreview,
+					lastTotalLines: totalLines,
+					footerLine,
+				};
+				reportRenderChange(component);
+			} else {
+				const hadCollapsedView = component.collapsedView !== undefined;
+				component.collapsedView = undefined;
+				component.setText(headerAndPreview);
+				if (hadCollapsedView) reportRenderChange(component);
+			}
+			return component;
+		}
+		const hadCollapsedView = component.collapsedView !== undefined;
+		component.collapsedView = undefined;
 		component.setText(
 			formatWriteCall(
 				rawPath,
@@ -360,6 +641,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 				context.cwd,
 			),
 		);
+		if (hadCollapsedView) reportRenderChange(component);
 		return component;
 	},
 	renderResult(result, _options, theme, context) {

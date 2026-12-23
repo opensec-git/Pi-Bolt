@@ -360,6 +360,39 @@ describe("jsonBodyParts", () => {
 		expect(regrownParts.filter((part) => part.size >= 128 * 1024).length).toBeGreaterThanOrEqual(1);
 		expect(await new Blob(regrownParts).text()).toBe(JSON.stringify(regrown));
 	});
+
+	it("does not leave EMPTY Blobs in request-cache when encoding a later item throws", async () => {
+		const conversation = "deferred-throw-cache-cleanup";
+		const { beginRequestCache } = await import("../src/utils/request-cache.ts");
+		const m0 = { role: "user", content: "first" };
+		const m1 = { role: "assistant", content: "must not be dropped" };
+		const bad = { role: "user", content: 1n as unknown as string };
+		const run1 = beginRequestCache("test", { sessionId: conversation, immutableMessages: true }, ["ctx"])!;
+		const converted1: unknown[] = [];
+		for (const m of [m0, m1, bad]) {
+			run1.unit([m], undefined, converted1, (out) => {
+				out.push({ ...m });
+			});
+		}
+		run1.end();
+		expect(() =>
+			jsonBodyParts({ model: "m", messages: converted1 }, "messages", conversation, undefined, run1.sentValues()),
+		).toThrow();
+
+		// A subsequent turn reusing m0 and m1 from request-cache must serialize m1 intact.
+		const m2 = { role: "user", content: "third" };
+		const run2 = beginRequestCache("test", { sessionId: conversation, immutableMessages: true }, ["ctx"])!;
+		const converted2: unknown[] = [];
+		for (const m of [m0, m1, m2]) {
+			run2.unit([m], undefined, converted2, (out) => {
+				out.push({ ...m });
+			});
+		}
+		run2.end();
+		const body2 = { model: "m", messages: converted2 };
+		const parts2 = jsonBodyParts(body2, "messages", conversation, undefined, run2.sentValues())!;
+		expect(await new Blob(parts2).text()).toBe(JSON.stringify(body2));
+	});
 });
 
 function createModel<TApi extends Api>(api: TApi): Model<TApi> {

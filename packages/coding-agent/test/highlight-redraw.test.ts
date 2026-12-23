@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container, Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";

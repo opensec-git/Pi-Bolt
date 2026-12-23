@@ -124,6 +124,7 @@ export interface AgentOptions {
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+	missingToolError?: AgentLoopConfig["missingToolError"];
 	earlyToolExecution?: EarlyToolExecution;
 	finishTurn?: FinishTurn;
 	prepareRequest?: PrepareRequest;
@@ -143,7 +144,8 @@ export interface AgentOptions {
 	toolExecution?: ToolExecutionMode;
 	/**
 	 * How requests identify the app to providers, merged field by field over `DEFAULT_AGENT_IDENTITY`
-	 * (`{ attribution: PI_ATTRIBUTION }`). Pass `{ attribution: null }` to send no attribution headers.
+	 * (`{ attribution: PI_ATTRIBUTION, client: "pi-agent-core" }`). Pass `{ attribution: null }` to send no attribution
+	 * headers.
 	 */
 	identity?: ClientIdentity;
 }
@@ -216,6 +218,8 @@ export class Agent {
 		context: AfterToolCallContext,
 		signal?: AbortSignal,
 	) => Promise<AfterToolCallResult | undefined>;
+	/** The error text of a call naming a tool the agent does not have (`AgentLoopConfig.missingToolError`). */
+	public missingToolError?: AgentLoopConfig["missingToolError"];
 	/** Lets read-only tool calls start while the assistant message is still streaming. See {@link EarlyToolExecution}. */
 	public earlyToolExecution?: EarlyToolExecution;
 	public finishTurn?: FinishTurn;
@@ -254,6 +258,7 @@ export class Agent {
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
+		this.missingToolError = runtimeOptions.missingToolError;
 		this.earlyToolExecution = runtimeOptions.earlyToolExecution;
 		this.finishTurn = runtimeOptions.finishTurn;
 		this.prepareRequest = runtimeOptions.prepareRequest;
@@ -530,6 +535,7 @@ export class Agent {
 			toolExecution: this.toolExecution,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
+			missingToolError: this.missingToolError,
 			earlyToolExecution: this.earlyToolExecution,
 			finishTurn: this.finishTurn,
 			prepareRequest: this.prepareRequest,

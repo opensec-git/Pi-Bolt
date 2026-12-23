@@ -35,7 +35,7 @@ import {
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
-import { compiledExtensionFor, firstLineOf } from "./compiled.ts";
+import { clearCompiledExtensionStatCache, compiledExtensionFor, firstLineOf } from "./compiled.ts";
 import { PI_MODULE_NAMES, PI_PACKAGE_NAMES, provideModulesToFiles } from "./compiled-modules.ts";
 import { extensionDisplayName, withJitHint } from "./jit-hint.ts";
 import { loadJitiBunLoader } from "./jiti-bun-loader.lazy.ts";
@@ -103,10 +103,11 @@ function getVirtualModules(): Promise<Record<string, unknown>> {
 export const JIT_ONLY_PACKAGES = ["@ff-labs/fff-bun"];
 
 function withoutJitOnlyPackages(modules: Record<string, unknown>): Record<string, unknown> {
-	const result = { ...modules };
+	const result = Object.assign(Object.create(null) as Record<string, unknown>, modules);
 	for (const name of JIT_ONLY_PACKAGES) {
-		Object.defineProperty(result, name, {
+		Reflect.defineProperty(result, name, {
 			enumerable: false,
+			configurable: true,
 			get() {
 				throw new Error(
 					`${name} needs the JIT (bun:ffi), which this build of Pi-Bolt does not have: install the -jit build`,
@@ -201,6 +202,7 @@ export function clearExtensionCache(): void {
 	extensionCacheByCwd.clear();
 	inFlightExtensionLoads.clear();
 	packageMessagesDeclCache.clear();
+	clearCompiledExtensionStatCache();
 	extensionCacheGeneration++;
 	cachedJitiKey = undefined;
 	cachedJitiInstance = undefined;
@@ -272,11 +274,40 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		assertActive,
 		invalidate: (message) => {
 			if (state.staleMessage) return;
-			state.staleMessage =
+			const staleMessage =
 				message ??
 				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
+			state.staleMessage = staleMessage;
 			for (const unsubscribe of eventBusUnsubscribers) unsubscribe();
 			eventBusUnsubscribers.clear();
+			// Release closures bound to the disposed AgentSession so retained `pi` handles cannot pin session graphs.
+			const throwStale = () => {
+				throw new Error(staleMessage);
+			};
+			runtime.sendMessage = throwStale;
+			runtime.sendUserMessage = throwStale;
+			runtime.appendEntry = throwStale;
+			runtime.appendUsage = throwStale;
+			runtime.setSessionName = throwStale;
+			runtime.getSessionName = throwStale;
+			runtime.setLabel = throwStale;
+			runtime.getActiveTools = throwStale;
+			runtime.getAllTools = throwStale;
+			runtime.getSettings = throwStale;
+			runtime.setActiveTools = throwStale;
+			runtime.refreshTools = () => {};
+			runtime.getCommands = throwStale;
+			runtime.setModel = () => Promise.reject(new Error(staleMessage));
+			runtime.getThinkingLevel = throwStale;
+			runtime.setThinkingLevel = throwStale;
+			runtime.createContext = throwStale;
+			runtime.reportError = () => {};
+			runtime.registerProvider = throwStale;
+			runtime.registerNativeProvider = throwStale;
+			runtime.unregisterProvider = throwStale;
+			runtime.registerVirtualModel = throwStale;
+			runtime.unregisterVirtualModel = throwStale;
+			runtime.mcpServers.setChangeListener(undefined);
 		},
 		trackEventBusSubscription: (unsubscribe) => {
 			let active = true;
@@ -956,7 +987,7 @@ async function loadExtension(
 	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
 ): Promise<{ extension: Extension | null; error: string | null; warnings: string[] }> {
-	const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
+	const resolvedPath = resolvePath(extensionPath, cwd);
 	const warnings: string[] = [];
 	const manifest = packageMessagesDeclaration(resolvedPath);
 	if (manifest?.declaration?.kind === "invalid") {
@@ -1250,7 +1281,7 @@ export async function discoverAndLoadExtensions(
 
 	// 3. Explicitly configured paths
 	for (const p of configuredPaths) {
-		const resolved = resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true });
+		const resolved = resolvePath(p, resolvedCwd);
 		if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
 			// Check for package.json with pi manifest or index.ts
 			const entries = resolveExtensionEntries(resolved);

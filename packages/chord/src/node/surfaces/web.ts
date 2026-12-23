@@ -16,6 +16,7 @@ import type { Plugins, RolloutStep } from "../plugins/index.ts";
 import type { BuildMemo } from "./build-memo.ts";
 import type { BaseBundle } from "./bundle.ts";
 import { scriptsFacet } from "./current.ts";
+import type { PagePosition } from "./script-positions.ts";
 import { SurfaceBuild, type SurfaceBuilt } from "./surface-build.ts";
 
 /**
@@ -82,12 +83,22 @@ export type WebSurface<P extends Principal> = {
 	 * with does: at a server's close, before HTTP drains the requests waiting for the build.
 	 */
 	close(): void;
-	/** A file of the surface (`path` under `WEB_PREFIX`), served forever; 404 for none, 503 when the build failed. */
-	file(path: string): Promise<HttpResponse>;
+	/**
+	 * A file of the surface (`path` under `WEB_PREFIX`), served forever and encoded as `accepts` (the request's
+	 * `Accept-Encoding`) allows; 404 for none, 503 when the build failed.
+	 */
+	file(path: string, accepts: string | null): Promise<HttpResponse>;
 	/** What a page includes now (its bootstrap, scripts and stylesheets); `undefined` when the build failed. */
 	pageAssets(): Promise<PageAssets | undefined>;
 	/** The base bundle's hash now (what an outdated page compares); `undefined` when the build failed. */
 	base(): Promise<string | undefined>;
+	/**
+	 * Where position `line`:`column` (from 1, as a page's stack names them) of a plugin script or combined file of the
+	 * last few published sets (`url` as the page loaded it) is in its plugin's sources, through the script's source map;
+	 * `fn`, the frame's function as the stack names it (minified), is named by the map too. Read only; `undefined` for
+	 * any other file, a position the map covers with no source, and before the build published its first set.
+	 */
+	pagePosition(url: string, line: number, column: number, fn?: string): PagePosition | undefined;
 };
 
 /** Where the web surface's files live. */
@@ -124,12 +135,13 @@ export function webSurface<P extends Principal>(options: WebSurfaceOptions, cont
 			return building.built;
 		},
 		close: () => building.close(),
-		file: (path) => building.file(path),
+		file: (path, accepts) => building.file(path, accepts),
 		pageAssets: async () => {
 			const parts = await building.parts();
 			return parts === undefined ? undefined : pageAssets(parts.base, parts.published);
 		},
 		base: async () => (await building.parts())?.base.hash,
+		pagePosition: (url, line, column, fn) => building.pagePosition(url, line, column, fn),
 	};
 }
 
@@ -139,7 +151,8 @@ export function webSurface<P extends Principal>(options: WebSurfaceOptions, cont
  */
 function webRoutes(options: WebRoutesOptions, building: SurfaceBuild): Record<string, HttpRouteOptions> {
 	const access = options.public === true ? { public: true as const } : {};
-	const serve = async (request: HttpRequest): Promise<HttpResponse> => building.file(request.path);
+	const serve = async (request: HttpRequest): Promise<HttpResponse> =>
+		building.file(request.path, request.headers.get("accept-encoding"));
 	const routes: Record<string, HttpRouteOptions> = {
 		[`GET ${WEB_PREFIX}:file`]: { ...access, handler: serve },
 		[`GET ${WEB_PREFIX}plugin/:file`]: { ...access, handler: serve },

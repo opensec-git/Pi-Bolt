@@ -20,10 +20,67 @@ while [ $# -gt 0 ]; do
 	shift
 done
 BUN="$(runtime_bun)"
+BUN_VER="$("$BUN" --version 2>/dev/null || echo 0.0.0)"
+BUN_IS_150=""
+if [ "$(printf '%s\n1.5.0\n' "${BUN_VER%%-*}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = 1.5.0 ]; then
+	BUN_IS_150=1
+fi
 AGENT="$(pi_agent_dir "$PI_DIR")"
 VERSION="$(pi_version "$AGENT")"
 OUT="$(abspath "${OUT:-$PIBOLT_ROOT/profiles/pi-$VERSION}")"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP" "$AGENT/.pibolt-plugins"' EXIT
+
+if [ -n "$BUN_IS_150" ]; then
+	log "building Bun $BUN_VER --aot-record-order executable of Pi $VERSION"
+	mkdir -p "$OUT"
+	EXTRA_BUILD=()
+	[ -n "$PLUGINS" ] && EXTRA_BUILD+=(--plugins "$PLUGINS")
+	PIBOLT_AOT_RECORD_ORDER=1 PIBOLT_BUN="$BUN" "$PIBOLT_ROOT/scripts/build-pi.sh" --pi "$PI_DIR" --out "$TMP/aot-rec" "${EXTRA_BUILD[@]}"
+	EXE="$TMP/aot-rec/pi"
+	log "recording AOT startup order (--version, headless, TUI)"
+	# The regular expressions that those runs make and that have no code yet are added to the profile's list, if this runtime can
+	# say which (an unknown option stops it).
+	RECORD_REGEXPS=""
+	if BUN_JSC_aotRecordRegExpsPath="$TMP/probe" "$BUN" -e 0 >/dev/null 2>&1; then RECORD_REGEXPS="$TMP/regexps.txt"; fi
+	BUN_AOT_ORDER_OUT="$TMP/aot-version.order" "$EXE" --version </dev/null >/dev/null
+	python3 -c '
+import os, subprocess, sys, time
+sys.path.insert(0, os.path.abspath("bench"))
+from harness import DONE, MODEL_ARGS, PROMPT, Tty, fake_model, pi_env, pi_home, workdir
+exe, headless_out, tui_out, regexps = sys.argv[1:5]
+record = {"BUN_JSC_aotRecordRegExpsPath": regexps} if regexps else {}
+with fake_model() as port, pi_home(port) as home, workdir() as cwd:
+    env = pi_env(home, {"BUN_AOT_ORDER_OUT": headless_out, **record})
+    subprocess.run([exe, "-p", PROMPT, "--no-session", *MODEL_ARGS], env=env, cwd=cwd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+with fake_model() as port, pi_home(port) as home, workdir() as cwd:
+    env = pi_env(home, {"BUN_AOT_ORDER_OUT": tui_out, **record})
+    tty = Tty([exe, "--no-session", *MODEL_ARGS], env, cwd)
+    deadline = time.perf_counter() + 180
+    assert tty.wait_for("fake-model", 0, deadline), f"the TUI did not start: {tty.buf[-400:]!r}"
+    tty.settle(0.2, deadline)
+    for _ in range(3):
+        start = len(tty.buf)
+        tty.send(PROMPT.encode() + b"\r")
+        assert tty.wait_for(DONE, start, deadline), "no answer"
+        tty.settle(0.2, deadline)
+    for command in (b"/hotkeys\r", b"\x1b", b"/session\r", b"\x1b", b"/model\r", b"\x1b"):
+        tty.send(command)
+        tty.settle(0.3, deadline)
+    status, _ = tty.quit()
+    assert status == 0, f"the TUI exited with {status}"
+' "$EXE" "$TMP/aot-headless.order" "$TMP/aot-tui.order" "$RECORD_REGEXPS"
+	cp "$TMP/aot-version.order" "$OUT/aot-version.order"
+	cp "$TMP/aot-headless.order" "$OUT/aot-headless.order"
+	cp "$TMP/aot-tui.order" "$OUT/aot-tui.order"
+	if [ -s "$TMP/regexps.txt" ]; then
+		[ -f "$OUT/regexps.txt" ] && cat "$OUT/regexps.txt" >>"$TMP/regexps.txt"
+		LC_ALL=C sort -u "$TMP/regexps.txt" >"$TMP/regexps.sorted"
+		cp "$TMP/regexps.sorted" "$OUT/regexps.txt"
+	fi
+	log "AOT order profile written to $OUT (aot-version.order, aot-headless.order, aot-tui.order)"
+	exit 0
+fi
+
 ENTRY=""
 [ -n "$PLUGINS" ] && ENTRY="$(stage_plugins "$AGENT" "$PLUGINS")"
 mapfile -t ENTRIES < <(pi_entries "$AGENT" "$ENTRY")

@@ -68,6 +68,10 @@ EXTRA=()
 [ -n "$PGO_USE" ] && PGO_USE="$(abspath "$PGO_USE")"
 [ -n "$PGO_GEN" ] && EXTRA+=("--pgo-generate=$PGO_GEN")
 [ -n "$PGO_USE" ] && EXTRA+=("--pgo-use=$PGO_USE")
+# Bun 1.5.0+ supports --trimmable for compile-time feature trimming (`compile.trim`) on release LTO builds.
+if [ "$LTO" = on ] && [ -z "$PGO_GEN" ] && grep -q 'trimmable' "$BUN_SRC/scripts/build/config.ts" 2>/dev/null; then
+	EXTRA+=(--trimmable=on)
+fi
 build() { (cd "$BUN_SRC" && BUN_WEBKIT_PATH="$WEBKIT" bun scripts/build.ts --profile=release-local --lto="$LTO" --build-dir="$BUILD_DIR" "${EXTRA[@]}" "${JOBS[@]}"); }
 log "building the runtime in $BUN_SRC/$BUILD_DIR (WebKit from $WEBKIT)"
 build
@@ -79,7 +83,7 @@ build
 # file, 12.25 with hints traced on Linux (3 processes), 11.87 with the macOS ones (0.7.3, interleaved runs).
 HINTS="$PIBOLT_ROOT/profiles/runtime-$PIBOLT_PLATFORM.hints"
 [ -f "$HINTS" ] || HINTS="$PIBOLT_ROOT/profiles/runtime-darwin-arm64.hints"
-if [ -f "$HINTS" ]; then
+if [ -z "$PGO_GEN" ] && [ -f "$HINTS" ]; then
 	ORDER="$BUN_SRC/$BUILD_DIR/linker.order"
 	log "a linker order file from $HINTS"
 	cp -p "$ORDER" "$ORDER.before"
@@ -102,12 +106,9 @@ if [ -n "$PGO_GEN" ]; then
 	cp "$BUN_SRC/$BUILD_DIR/bun" "$PGO_GEN_OUT/bun"
 	cp "$BUN_SRC/$BUILD_DIR/bun-profile" "$PGO_GEN_OUT/bun-profile" 2>/dev/null || true
 	if [ "$PIBOLT_OS" = darwin ]; then
-		for executable in "$PGO_GEN_OUT/bun" "$PGO_GEN_OUT/bun-profile"; do
-			[ -f "$executable" ] || continue
-			install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
-				-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$executable"
-			codesign -s - -f -i bun "$executable"
-		done
+		install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
+			-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$PGO_GEN_OUT/bun"
+		codesign -s - -f -i bun "$PGO_GEN_OUT/bun"
 	fi
 	log "stage-1 instrumented runtime (not installed to $PIBOLT_WORK/runtime): $PGO_GEN_OUT/bun"
 	exit 0
@@ -120,12 +121,15 @@ cp "$BUN_SRC/$BUILD_DIR/bun-profile" "$PIBOLT_WORK/runtime/bun-profile" 2>/dev/n
 # the runtime's libSystem imports in a fifth of the time: scripts/lib/darwin_libsystem.py), then /usr/lib, where it is
 # otherwise loaded from as before.
 if [ "$PIBOLT_OS" = darwin ]; then
-	for executable in "$PIBOLT_WORK/runtime/bun" "$PIBOLT_WORK/runtime/bun-profile"; do
-		[ -f "$executable" ] || continue
-		install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
-			-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$executable"
-		codesign -s - -f -i bun "$executable"
-	done
+	install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
+		-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$PIBOLT_WORK/runtime/bun"
+	codesign -s - -f -i bun "$PIBOLT_WORK/runtime/bun"
+	if [ -f "$PIBOLT_WORK/runtime/bun-profile" ]; then
+		if install_name_tool -change /usr/lib/libSystem.B.dylib @rpath/libSystem.B.dylib \
+			-add_rpath @executable_path/libsystem -add_rpath /usr/lib "$PIBOLT_WORK/runtime/bun-profile" 2>/dev/null; then
+			codesign -s - -f -i bun "$PIBOLT_WORK/runtime/bun-profile"
+		fi
+	fi
 fi
 # Which engine it is (scripts/build-pi.sh records it in the executables it builds, for `pi-bolt doctor`).
 "$PIBOLT_ROOT/scripts/runtime-stamp.sh" >"$PIBOLT_WORK/runtime/RUNTIME_STAMP" 2>/dev/null || rm -f "$PIBOLT_WORK/runtime/RUNTIME_STAMP"

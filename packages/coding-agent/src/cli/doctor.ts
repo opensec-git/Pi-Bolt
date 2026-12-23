@@ -188,6 +188,8 @@ function buildSection(self: SelfInfo, report: DoctorReport): DoctorSection {
 	if (/image registered: true/.test(check.output) || /\[aot\] image: \d+ bytes/.test(check.output)) {
 		compiledCodeUsed = true;
 		rows.push(["compiled code", "used"]);
+	} else if (build?.jit && check.status === 0 && /Pi-Bolt /.test(check.output)) {
+		rows.push(["compiled code", "bytecode + JIT"]);
 	} else if (notUsed) {
 		rows.push(["compiled code", `not used: ${notUsed[1]}`]);
 		report.problems.push(

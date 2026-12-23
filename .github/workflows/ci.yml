@@ -111,7 +111,7 @@ jobs:
           test "$(python3 -c 'import json; print(json.load(open("npm/package.json"))["version"])')" = "$(cat VERSION)"
           grep -q "^VERSION=$(cat VERSION)\$" npm/bin/pi-bolt
           pi=$(python3 -c 'import json; print(json.load(open("sources.json"))["pi"]["tag"][1:])')
-          test -f "profiles/pi-$pi/bytecode.order" || { echo "no training profile for Pi $pi (scripts/train-profile.sh)"; exit 1; }
+          test -f "profiles/pi-$pi/aot-tui.order" || test -f "profiles/pi-$pi/bytecode.order" || { echo "no training profile for Pi $pi (scripts/train-profile.sh)"; exit 1; }
       - name: Dependencies and build
         run: |
           npm ci --no-audit --no-fund

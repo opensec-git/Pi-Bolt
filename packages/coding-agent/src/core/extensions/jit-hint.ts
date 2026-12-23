@@ -23,9 +23,15 @@ import { canonicalizePath } from "../../utils/paths.ts";
 export const JIT_REQUIRED_MESSAGE = "bun:ffi requires the JIT";
 const HINT_MARK = "needs Pi-Bolt's JIT build";
 
-/** Whether `message` is (or includes) the engine's "bun:ffi requires the JIT", on a build where it applies. */
+/** Whether `message` is (or includes) the engine's "bun:ffi requires the JIT" (or trimmed bun:ffi error), on a build where it applies. */
 export function isJitRequiredMessage(message: unknown): message is string {
-	return PIBOLT !== undefined && !PIBOLT.jit && typeof message === "string" && message.includes(JIT_REQUIRED_MESSAGE);
+	return (
+		PIBOLT !== undefined &&
+		!PIBOLT.jit &&
+		typeof message === "string" &&
+		(message.includes(JIT_REQUIRED_MESSAGE) ||
+			(message.includes("bun:ffi") && message.includes("isn't in this executable")))
+	);
 }
 
 /** The line that says `extension` needs the JIT build, and how to switch to it. */
@@ -40,7 +46,8 @@ export function jitHint(extension: string): string {
 export function withJitHint<T>(message: T, extension: () => string | undefined): T | string {
 	if (!isJitRequiredMessage(message) || message.includes(HINT_MARK)) return message;
 	const trimmed = message.trimEnd();
-	return `${trimmed}${/[.!?]$/.test(trimmed) ? "" : "."} ${jitHint(extension() ?? "An extension")}`;
+	const prefix = trimmed.includes(JIT_REQUIRED_MESSAGE) ? trimmed : `${JIT_REQUIRED_MESSAGE}.`;
+	return `${prefix}${/[.!?]$/.test(prefix) ? "" : "."} ${jitHint(extension() ?? "An extension")}`;
 }
 
 /**

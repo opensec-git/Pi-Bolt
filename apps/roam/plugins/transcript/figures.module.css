@@ -1,0 +1,276 @@
+/*
+ * The figures below the composer (`figures.tsx`) and their popovers. Elanor has no neutral ghost button (its tertiary
+ * button reads in the information colour): a figure is a plain button with the look of the footer's ghost picker
+ * triggers beside it (Elanor's ghost `Dropdown`: the ghost neutral fills, the focus ring and halo), until Elanor has
+ * one. Nor has it a bar of several parts: the popover's bar (its parts side by side in the data-viz colours, the room
+ * left as the track) waits for an Elanor component too. Elanor's tokens only.
+ */
+
+/*
+ * At the footer's end with the location (`composer-footer.module.css`): `flex: none` keeps the figures whole.
+ * Tertiary text with tabular figures, which hold still as they change, on the pickers' baseline. A figure's fill
+ * reaches `--figure-reach` past its text, so two texts are twice that apart (16px), and the last text ends on the
+ * column's edge: Elanor's footer box ends a small control's padding (8px) past it, the reach and the margin making
+ * that up. A narrow composer keeps all three, shorter (below).
+ */
+.figures {
+	--figure-reach: var(--semantic-dimension-space-control-padding-inline-small);
+
+	display: flex;
+	flex: none;
+	align-items: baseline;
+	gap: 0;
+	margin-inline-end: calc(var(--semantic-dimension-space-control-padding-inline-small) - var(--figure-reach));
+	overflow: visible;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
+	font-variant-numeric: tabular-nums;
+}
+
+/* The fill as tall as the spec's figure (a small control's padding above and below its line); a 1px edge for the ring. */
+.figure {
+	position: relative;
+	display: inline-flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-control-gap-large);
+	padding-block: calc(
+		var(--semantic-dimension-space-control-padding-block-small) -
+		var(--semantic-dimension-border-width-default)
+	);
+	padding-inline: calc(var(--figure-reach) - var(--semantic-dimension-border-width-default));
+	border: var(--semantic-dimension-border-width-default) solid transparent;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	color: inherit;
+	font: inherit;
+	letter-spacing: inherit;
+	font-variant-numeric: inherit;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+/* The target as tall as a control's, as Elanor's compact triggers have it. */
+.figure::after {
+	content: "";
+	position: absolute;
+	inset-block: calc(-1 * var(--semantic-dimension-space-control-padding-block-small));
+	inset-inline: 0;
+}
+
+@media (hover: hover) {
+	.figure:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.figure:active,
+.figure[data-popup-open] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.figure:focus-visible {
+	border-color: var(--semantic-color-focus-ring);
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+@media (forced-colors: active) {
+	.figure {
+		border-color: ButtonBorder;
+	}
+
+	.figure:focus-visible,
+	.figure[data-popup-open] {
+		outline-color: Highlight;
+	}
+}
+
+/* Elanor's inline meter: a thin, short track, centred on the line, its figure 8px after it on the baseline. */
+.meter {
+	display: inline-flex;
+	align-self: center;
+}
+
+.track {
+	display: block;
+	inline-size: var(--semantic-dimension-size-x-large);
+	block-size: var(--semantic-dimension-size-xxx-small);
+}
+
+.track > span {
+	display: block;
+	block-size: 100%;
+}
+
+/*
+ * A meter not near full in the brand's blue, as the send button's fill (Elanor's primary): seen at a glance. Elanor's
+ * neutral meter is a data-viz colour (its warning and negative ones are the spec's own, `border-warning` and
+ * `border-negative`, kept). Set only on a neutral meter (`figures.tsx`), as Elanor's meter documents a class on its
+ * indicator. Forced colours keep Elanor's system colour.
+ */
+@media not (forced-colors: active) {
+	.neutral {
+		background: var(--semantic-color-background-fill-primary);
+	}
+}
+
+/*
+ * A narrow composer (its panel up to 40rem, as Elanor's footer switches: a phone's, a narrow pane's). The panel is the
+ * figures' nearest container, Elanor's `composer`, which a CSS module can't name (its names are scoped to the file).
+ * The figures stand 8px apart; the context shows its meter only, no figure (the meter shows how full the window is;
+ * its name and its popover say the tokens used and the size; while loading the meter stands empty), and the cache hit
+ * rate goes (the context's popover shows the cache's detail then, `WhileHidden` in `figures.tsx`), so the model picker
+ * and the figures fit one line on a phone.
+ */
+@container (inline-size <= 40rem) {
+	.figures {
+		--figure-reach: calc(var(--semantic-dimension-space-gap-small) / 2);
+	}
+
+	/* Without a text it has no baseline: it stands as tall as the row, the meter centred on the cost's line. */
+	.figure[data-figure="context"] {
+		align-self: stretch;
+	}
+
+	.figure[data-figure="context"] :is([data-figure-value], [data-figure-loading]),
+	.figure[data-figure="cache"] {
+		display: none;
+	}
+}
+
+/*
+ * A figure in detail: its parts' colours, the same in its bar and its rows (and for the same kind in each). At least
+ * five 48 px targets wide, so a short title still gives its bar some length.
+ */
+.section {
+	--part-read: var(--semantic-color-background-fill-data-viz-100);
+	--part-written: var(--semantic-color-background-fill-data-viz-400);
+	--part-input: var(--semantic-color-background-fill-data-viz-200);
+	--part-output: var(--semantic-color-background-fill-data-viz-700);
+
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: calc(5 * var(--semantic-dimension-size-x-large));
+	font: var(--semantic-typography-ui-secondary);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+	font-variant-numeric: tabular-nums;
+}
+
+/* The context used in the brand's blue, as the footer's meter. */
+.section [data-part="used"] {
+	--part: var(--semantic-color-background-fill-primary);
+}
+
+.section [data-part="read"] {
+	--part: var(--part-read);
+}
+
+.section [data-part="written"] {
+	--part: var(--part-written);
+}
+
+.section [data-part="input"] {
+	--part: var(--part-input);
+}
+
+.section [data-part="output"] {
+	--part: var(--part-output);
+}
+
+/* A second figure's detail below the first (the cache's below the context's): a separate block. */
+.section + .section {
+	margin-block-start: var(--semantic-dimension-space-gap-large);
+}
+
+/* The heading of a second figure's detail, in the look of the popover's title (Elanor's). */
+.heading {
+	margin: 0;
+	font: var(--semantic-typography-heading-app-6);
+	letter-spacing: var(--semantic-typography-heading-app-6-letter-spacing);
+}
+
+/* The title, and the headline figure at the end in the title's look. */
+.head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.headline {
+	flex: none;
+	font: var(--semantic-typography-heading-app-6);
+	letter-spacing: var(--semantic-typography-heading-app-6-letter-spacing);
+	font-variant-numeric: tabular-nums;
+}
+
+/* The parts side by side in one rounded bar, each in its colour; the room left is the track (Elanor's meter's). */
+.bar {
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	block-size: var(--semantic-dimension-size-xxx-small);
+	overflow: hidden;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.bar > span {
+	flex-basis: 0;
+	min-inline-size: var(--semantic-dimension-space-gap-xx-small);
+	background: var(--part);
+}
+
+@media (forced-colors: active) {
+	.bar {
+		outline: var(--semantic-dimension-border-width-small) solid CanvasText;
+	}
+
+	.bar > span {
+		background: Highlight;
+		forced-color-adjust: none;
+	}
+}
+
+/* A row per part: its dot and name, its amount at the end; the row about the whole without a dot. */
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin: 0;
+}
+
+.rows > div {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.rows dt {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+}
+
+.rows dd {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+}
+
+.rows > [data-part] > dt::before {
+	content: "";
+	flex: none;
+	inline-size: var(--semantic-dimension-size-xx-small);
+	block-size: var(--semantic-dimension-size-xx-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--part);
+}
+
+/* The window's size after the room left: "of 128K". */
+.of {
+	color: var(--semantic-color-text-secondary);
+}

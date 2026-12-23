@@ -11,6 +11,7 @@ import {
 	configureHttpDispatcher,
 	createBunIdleTimeoutFetch,
 	createBunResendingFetch,
+	setStreamDeliveryInterval,
 } from "../src/core/http-dispatcher.ts";
 
 vi.mock("../src/config.ts", async (importOriginal) => ({
@@ -44,6 +45,49 @@ describe("http dispatcher on Bun", () => {
 	afterEach(() => {
 		configureHttpDispatcher();
 		runtimeFetch.inits.length = 0;
+	});
+
+	it("asks for a model's answer in parts at most every interval, and leaves other requests alone", async () => {
+		configureHttpDispatcher();
+		setStreamDeliveryInterval(34);
+		try {
+			await globalThis.fetch("https://upstream.test/v1/messages", { method: "POST", body: "{}" });
+			expect(runtimeFetch.inits.at(-1)).toMatchObject({ method: "POST", body: "{}", deliveryInterval: 34 });
+			await globalThis.fetch("https://upstream.test/v1/models");
+			expect(runtimeFetch.inits.at(-1)).toBeUndefined();
+		} finally {
+			setStreamDeliveryInterval(0);
+		}
+		const init = { method: "POST", body: "{}" };
+		await globalThis.fetch("https://upstream.test/v1/messages", init);
+		expect(runtimeFetch.inits.at(-1)).toBe(init);
+	});
+
+	it("passes a Request given as the options on as it is", async () => {
+		const request = new Request("https://caller.test/v1/messages", { method: "POST", body: "{}" });
+		configureHttpDispatcher();
+		setStreamDeliveryInterval(34);
+		try {
+			await globalThis.fetch("https://upstream.test/v1/messages", request);
+			expect(runtimeFetch.inits.at(-1)).toBe(request);
+		} finally {
+			setStreamDeliveryInterval(0);
+		}
+		const sent: Array<[unknown, RequestInit | undefined]> = [];
+		const fetch = createBunIdleTimeoutFetch(
+			(async (input: unknown, init?: RequestInit) => {
+				sent.push([input, init]);
+				return new Response("ok");
+			}) as typeof globalThis.fetch,
+			0,
+		);
+		await fetch("https://upstream.test/v1/messages", request);
+		const input = sent[0]![0] as Request;
+		expect([input.url, input.method, await input.text()]).toEqual([
+			"https://upstream.test/v1/messages",
+			"POST",
+			"{}",
+		]);
 	});
 
 	it("leaves the global dispatcher alone and Bun's own timer on with the default timeout", async () => {

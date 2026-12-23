@@ -159,6 +159,7 @@ export function withRemoteCatalog(
 		...provider,
 		getModels: () => mergeChat(provider.getModels(), dynamicChatModels()),
 		getAllModels: () => mergeAll(provider.getAllModels?.() ?? provider.getModels(), dynamicModels),
+		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		// pi.dev serves the catalog, so a stale provider login must not block or fail its refresh.
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
@@ -271,6 +272,7 @@ export function withPersonalizedCatalog(
 		...provider,
 		getModels: () => getAllModels().filter((model) => isModelType(model, "chat")),
 		getAllModels,
+		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		refreshModels: async (context) => {
 			const restored = migrateOpenRouterChatImageApi(
 				(context.stored?.models ?? []).filter((model) => model.provider === provider.id),

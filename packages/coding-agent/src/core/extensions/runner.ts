@@ -132,10 +132,10 @@ const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
 	"tui.editor.deleteToLineEnd",
 ] as const;
 
-type BuiltInKeyBindings = Partial<Record<KeyId, { keybinding: string; restrictOverride: boolean }>>;
+type BuiltInKeyBindings = Map<KeyId, { keybinding: string; restrictOverride: boolean }>;
 
 const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltInKeyBindings => {
-	const builtinKeybindings = {} as BuiltInKeyBindings;
+	const builtinKeybindings: BuiltInKeyBindings = new Map();
 	for (const [keybinding, keys] of Object.entries(resolvedKeybindings)) {
 		if (keys === undefined) continue;
 		const keyList = Array.isArray(keys) ? keys : [keys];
@@ -144,12 +144,12 @@ const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltI
 			const normalizedKey = key.toLowerCase() as KeyId;
 			// If multiple actions bind the same key, the reserved action wins so extensions
 			// remain blocked by reserved shortcuts regardless of iteration order.
-			const existing = builtinKeybindings[normalizedKey];
+			const existing = builtinKeybindings.get(normalizedKey);
 			if (existing?.restrictOverride && !restrictOverride) continue;
-			builtinKeybindings[normalizedKey] = {
+			builtinKeybindings.set(normalizedKey, {
 				keybinding,
 				restrictOverride,
-			};
+			});
 		}
 	}
 	return builtinKeybindings;
@@ -1088,7 +1088,7 @@ export class ExtensionRunner {
 			for (const [key, shortcut] of ext.shortcuts) {
 				const normalizedKey = key.toLowerCase() as KeyId;
 
-				const builtInKeybinding = builtinKeybindings[normalizedKey];
+				const builtInKeybinding = builtinKeybindings.get(normalizedKey);
 				if (builtInKeybinding?.restrictOverride === true) {
 					addDiagnostic(
 						`Extension shortcut '${key}' from ${shortcut.extensionPath} conflicts with built-in shortcut. Skipping.`,
@@ -1501,23 +1501,32 @@ export class ExtensionRunner {
 		buildContext: (entries: SessionBoundaryDraft[]) => BoundaryContextPreview | Promise<BoundaryContextPreview>,
 	): Promise<BoundaryDispatchResult> {
 		const snapshot = this.handlersOf(baseEvent.type);
-		const ctx = this.createContext();
 		let entries: SessionBoundaryDraft[] = [];
 		let shouldContinue = false;
 		let context = await buildContext(entries);
+		if (snapshot.length === 0) {
+			return { entries, continue: false, context, valid: true };
+		}
+		const ctx = this.getSharedContext();
 		let valid = true;
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
+				const prevEntries = entries;
+				const prevLength = entries.length;
 				const event = {
 					...baseEvent,
 					entries,
 					continue: shouldContinue,
 					context,
 				} as TurnEndEvent | AgentBeforeSettleEvent;
+				let entriesReplaced = false;
 				try {
 					const handlerResult = (await handler(event, ctx)) as BoundaryResult | undefined;
-					if (handlerResult?.entries !== undefined) entries = handlerResult.entries;
+					if (handlerResult?.entries !== undefined) {
+						entries = handlerResult.entries;
+						entriesReplaced = true;
+					}
 					if (handlerResult?.continue !== undefined) shouldContinue = handlerResult.continue;
 				} catch (err) {
 					this.emitError({
@@ -1528,17 +1537,19 @@ export class ExtensionRunner {
 					});
 				}
 
-				try {
-					context = await buildContext(entries);
-					valid = true;
-				} catch (err) {
-					valid = false;
-					this.emitError({
-						extensionPath: ext.path,
-						event: baseEvent.type,
-						error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
-						stack: err instanceof Error ? err.stack : undefined,
-					});
+				if (entriesReplaced || entries !== prevEntries || prevLength !== 0 || entries.length !== 0 || !valid) {
+					try {
+						context = await buildContext(entries);
+						valid = true;
+					} catch (err) {
+						valid = false;
+						this.emitError({
+							extensionPath: ext.path,
+							event: baseEvent.type,
+							error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
+							stack: err instanceof Error ? err.stack : undefined,
+						});
+					}
 				}
 			}
 		}
@@ -1658,10 +1669,12 @@ export class ExtensionRunner {
 
 	/** Returns the event's own action unless a handler overrides it; the last override wins. */
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf(event.type);
+		if (snapshot.length === 0) return event.action;
+		const ctx = this.getSharedContext();
 		let action = event.action;
 
-		for (const { ext, handlers } of this.handlersOf(event.type)) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const result = (await handler(event, ctx)) as CacheWarmingDecisionEventResult | undefined;
@@ -1681,11 +1694,13 @@ export class ExtensionRunner {
 	}
 
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("message_end");
+		if (snapshot.length === 0) return undefined;
+		const ctx = this.getSharedContext();
 		let currentMessage = event.message;
 		let modified = false;
 
-		for (const { ext, handlers } of this.handlersOf("message_end")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const currentEvent: MessageEndEvent = { ...event, message: currentMessage };
@@ -1720,11 +1735,13 @@ export class ExtensionRunner {
 	}
 
 	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("tool_result");
+		if (snapshot.length === 0) return undefined;
+		const ctx = this.getSharedContext();
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
-		for (const { ext, handlers } of this.handlersOf("tool_result")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const handlerResult = (await handler(currentEvent, ctx)) as ToolResultEventResult | undefined;
@@ -1998,10 +2015,12 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("before_provider_request");
+		if (snapshot.length === 0) return payload;
+		const ctx = this.getSharedContext();
 		let currentPayload = payload;
 
-		for (const { ext, handlers } of this.handlersOf("before_provider_request")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const event: BeforeProviderRequestEvent = {
@@ -2029,9 +2048,11 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("before_provider_headers");
+		if (snapshot.length === 0) return headers;
+		const ctx = this.getSharedContext();
 
-		for (const { ext, handlers } of this.handlersOf("before_provider_headers")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					// Handlers mutate `headers` in place; the return value is ignored.
@@ -2061,6 +2082,10 @@ export class ExtensionRunner {
 		systemPromptOptions: BuildSystemPromptOptions,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
+		const snapshot = this.handlersOf("before_agent_start");
+		if (snapshot.length === 0) {
+			return { messages: [], systemPromptOptions: currentOptions };
+		}
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
 		const ctx = Object.create(this.getSharedContext()) as ExtensionContext;
 		ctx.getSystemPrompt = () => {
@@ -2069,7 +2094,7 @@ export class ExtensionRunner {
 		};
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 
-		for (const { ext, handlers } of this.handlersOf("before_agent_start")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const event: BeforeAgentStartEvent = {
@@ -2113,12 +2138,16 @@ export class ExtensionRunner {
 		promptPaths: Array<{ path: string; extensionPath: string }>;
 		themePaths: Array<{ path: string; extensionPath: string }>;
 	}> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("resources_discover");
+		if (snapshot.length === 0) {
+			return { skillPaths: [], promptPaths: [], themePaths: [] };
+		}
+		const ctx = this.getSharedContext();
 		const skillPaths: Array<{ path: string; extensionPath: string }> = [];
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
 
-		for (const { ext, handlers } of this.handlersOf("resources_discover")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const event: ResourcesDiscoverEvent = { type: "resources_discover", cwd, reason };
@@ -2157,11 +2186,13 @@ export class ExtensionRunner {
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
 	): Promise<InputEventResult> {
-		const ctx = this.createContext();
+		const snapshot = this.handlersOf("input");
+		if (snapshot.length === 0) return { action: "continue" };
+		const ctx = this.getSharedContext();
 		let currentText = text;
 		let currentImages = images;
 
-		for (const { ext, handlers } of this.handlersOf("input")) {
+		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
 				try {
 					const event: InputEvent = {

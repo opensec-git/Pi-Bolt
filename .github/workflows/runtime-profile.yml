@@ -53,7 +53,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.wanted.outputs.yes
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Room and tools (Linux)
         if: steps.wanted.outputs.yes && runner.os == 'Linux'
         run: |
@@ -75,8 +75,10 @@ jobs:
         run: |
           brew update --quiet >/dev/null
           if brew info llvm@23 >/dev/null 2>&1; then llvm=llvm@23; else llvm=llvm; fi
-          brew install "$llvm" cmake ninja bash xz ripgrep fd tmux >/dev/null
+          if brew info lld@23 >/dev/null 2>&1; then lld=lld@23; else lld=lld; fi
+          brew install "$llvm" "$lld" cmake ninja bash xz ripgrep fd tmux >/dev/null
           echo "$(brew --prefix "$llvm")/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix "$lld")/bin" >>"$GITHUB_PATH"
           "$(brew --prefix "$llvm")/bin/clang" --version | head -1
           command -v rustup >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path && echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"; }
           df -h / && sysctl -n hw.memsize hw.ncpu
@@ -106,7 +108,15 @@ jobs:
           mkdir -p .work/out
           cp "profiles/runtime-${{ matrix.platform }}.profdata.xz" .work/out/
           cp .work/pgo-train/suite/summary.txt ".work/out/summary-${{ matrix.platform }}.txt"
-          { cat .work/pgo-train/suite/summary.txt; shasum -a 256 .work/out/*.xz; } | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+          # Also record linker order-file hints when this platform has no platform-specific hints file yet
+          # (e.g. linux-arm64) or when an updated PGO runtime was built.
+          if [ ! -f "profiles/runtime-${{ matrix.platform }}.hints" ]; then
+            scripts/build-runtime.sh "-j$jobs"
+            scripts/build-pi.sh --out .work/pgo-train/pi-hints
+            scripts/train-runtime-hints.sh --pi .work/pgo-train/pi-hints
+            cp "profiles/runtime-${{ matrix.platform }}.hints" .work/out/
+          fi
+          { cat .work/pgo-train/suite/summary.txt; shasum -a 256 .work/out/*.xz .work/out/*.hints 2>/dev/null || shasum -a 256 .work/out/*.xz; } | sed 's/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
           # (A workload that failed leaves its counts out: the profile is kept for a look, and the job fails.)
           if grep -q FAILED .work/pgo-train/suite/summary.txt; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,7 +149,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.wanted.outputs.yes
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Tools
         if: steps.wanted.outputs.yes
         env:
@@ -208,13 +218,30 @@ jobs:
           $exe = "$train\pi\pi.exe"
           New-Item -ItemType Directory -Force "$train\raw", .work\out | Out-Null
           $env:LLVM_PROFILE_FILE = "$train\raw\pi-%p-%m.profraw"
-          # Pi started, a headless prompt and a TUI session against the local fake model, three times; then Pi-Bolt's Windows
-          # tests (programs started as Pi starts them, workers, extensions). A failed workload leaves its counts out.
+          $env:PYTHONUTF8 = '1'
+          # Pi started, headless + TUI + streaming + tools + long session + ConPTY + Windows selftest.
+          # A failed workload leaves its counts out.
           $failed = @()
           foreach ($i in 1..3) {
             & py -3 bench\orderfile_session.py $exe
             if ($LASTEXITCODE -ne 0) { $failed += "sessions $i" }
           }
+          & py -3 bench\benchmark.py --home realistic --runs 3 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'benchmark' }
+          & py -3 bench\large_write.py --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'large_write' }
+          & py -3 bench\long_session.py --prompts 20 --every 10 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_session' }
+          & py -3 bench\long_answer.py --sizes 5000,20000 --pace-ms 5 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_answer' }
+          & py -3 bench\pauses.py --steps md:20000,write:50,write:200 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'pauses' }
+          & py -3 bench\long_transcript.py --entries 1000 --mode fullscreen,regular --size 4000 --pace-ms 5 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'long_transcript' }
+          & py -3 bench\editor_keys.py --lines 0,200 --keys 10 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'editor_keys' }
+          & py -3 bench\conpty_check.py --prompts 2 --rounds 1 --build "pi=$exe"
+          if ($LASTEXITCODE -ne 0) { $failed += 'conpty_check' }
           & tests\pi\run.ps1 $exe
           if ($LASTEXITCODE -ne 0) { $failed += 'tests\pi' }
           & scripts\windows-selftest.ps1 -Pi $exe

@@ -5,6 +5,7 @@ import { spawn } from "child_process";
 import type { Static } from "typebox";
 import { waitForChildProcess } from "../../utils/child-process.ts";
 import {
+	cacheShellConfig,
 	getDirectGitBash,
 	getMsysBash,
 	getShellConfig,
@@ -461,7 +462,10 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
  * standard local shell behavior while wrapping or rewriting commands.
  */
 export function createLocalBashOperations(options?: { shellPath?: string }): BashOperations {
-	return createLocalShellOperations("bash", () => getShellConfig(options?.shellPath));
+	return createLocalShellOperations(
+		"bash",
+		cacheShellConfig(() => getShellConfig(options?.shellPath)),
+	);
 }
 
 export interface BashSpawnContext {
@@ -595,13 +599,13 @@ export function createShellToolDefinition(
 			const scheduleOutputUpdate = () => {
 				if (!onUpdate) return;
 				updateDirty = true;
+				if (updateTimer !== undefined) return;
 				const delay = BASH_UPDATE_THROTTLE_MS - (Date.now() - lastUpdateAt);
 				if (delay <= 0) {
-					clearUpdateTimer();
 					emitOutputUpdate();
 					return;
 				}
-				updateTimer ??= setTimeout(() => {
+				updateTimer = setTimeout(() => {
 					updateTimer = undefined;
 					emitOutputUpdate();
 				}, delay);

@@ -1,7 +1,8 @@
 //! Windows, following libuv (`src/win/error.c`, `src/win/process.c`, `src/win/fs.c`) and Node's `child_process`.
 
 use super::{
-    CommandTransport, OpenMode, SHELL_COMMAND_ENV_VAR, ShellConfig, path_exists, synthetic,
+    CommandTransport, Input, Launch, OpenMode, SHELL_COMMAND_ENV_VAR, ShellConfig, path_exists,
+    synthetic,
 };
 use crate::errors::Failure;
 use serde_json::{Map, Value};
@@ -12,32 +13,58 @@ use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::FileExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, FALSE, HANDLE, INVALID_HANDLE_VALUE, TRUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, FALSE, FILETIME, GENERIC_READ,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CreateFileW, FILE_APPEND_DATA,
-    FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_DATA, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
-    OPEN_ALWAYS, OPEN_EXISTING, ReadFile, WriteFile,
+    FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING,
+    MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND, ReadFile,
+    WriteFile,
+};
+use windows_sys::Win32::System::Console::HPCON;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CreateEventW, WaitForSingleObject};
+use windows_sys::Win32::System::Pipes::{
+    CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW, DETACHED_PROCESS,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessId, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
 use windows_sys::core::BOOL;
 
 /// libuv's `uv_translate_sys_error` for the errors file and process operations produce.
@@ -127,17 +154,16 @@ pub fn home() -> String {
 
 /// A NUL-terminated wide path; an embedded NUL fails like the standard library's path conversion (Node rejects such
 /// paths before any system call, which the client reports with the same code).
-fn wide(text: &str) -> io::Result<Vec<u16>> {
-    if text.contains('\0') {
+pub fn wide(text: impl AsRef<OsStr>) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.as_ref().encode_wide().collect();
+    if wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "path contains a NUL byte",
         ));
     }
-    Ok(OsStr::new(text)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect())
+    wide.push(0);
+    Ok(wide)
 }
 
 /// libuv's `fs__mkdtemp`: `prefix` plus six characters from `[a-zA-Z0-9]`, retried while the name exists.
@@ -279,38 +305,33 @@ pub fn remove_file(path: &str) -> io::Result<()> {
 pub trait Pipe: AsRawHandle {}
 impl<T: AsRawHandle> Pipe for T {}
 
-/// The writing end, as `Pipe`.
-pub trait WritePipe: AsRawHandle {}
-impl<T: AsRawHandle> WritePipe for T {}
-
 /// How long one wait for an overlapped operation lasts before `stop` is looked at again.
 const STOP_POLL_MS: u32 = 100;
 
-/// Overlapped operations on one pipe handle, each completed or cancelled by the thread that started it, so nothing is
-/// left pending on a buffer that goes away.
+/// The event of overlapped operations, one at a time, each completed or cancelled by the thread that started it, so
+/// nothing is left pending on a buffer that goes away.
 struct Overlapped {
-    handle: HANDLE,
     event: OwnedHandle,
 }
 
 impl Overlapped {
-    fn new(pipe: &impl AsRawHandle) -> io::Result<Overlapped> {
+    fn new() -> io::Result<Overlapped> {
         // SAFETY: a manual-reset, unnamed event; ReadFile and WriteFile reset it when they start.
         let event = unsafe { CreateEventW(std::ptr::null(), TRUE, FALSE, std::ptr::null()) };
         if event.is_null() {
             return Err(io::Error::last_os_error());
         }
         Ok(Overlapped {
-            handle: pipe.as_raw_handle() as HANDLE,
             // SAFETY: the event created above, owned from here on.
             event: unsafe { OwnedHandle::from_raw_handle(event as _) },
         })
     }
 
-    /// Run one operation `start` begins with the `OVERLAPPED` it is given; the bytes it transferred, or `None` once
-    /// `stop` was set while it waited, after cancelling it.
+    /// Run one operation on `handle` that `start` begins with the `OVERLAPPED` it is given; the bytes it transferred,
+    /// or `None` once `stop` was set while it waited, after cancelling it.
     fn run(
         &self,
+        handle: HANDLE,
         stop: &AtomicBool,
         start: impl FnOnce(*mut OVERLAPPED) -> BOOL,
     ) -> io::Result<Option<u32>> {
@@ -327,7 +348,7 @@ impl Overlapped {
             // SAFETY: the event outlives the wait.
             let waited = unsafe { WaitForSingleObject(overlapped.hEvent, STOP_POLL_MS) };
             if waited == WAIT_OBJECT_0 {
-                return self.result(&overlapped, FALSE).map(Some);
+                return result(handle, &overlapped, FALSE).map(Some);
             }
             if waited == WAIT_TIMEOUT && !stop.load(Ordering::SeqCst) {
                 continue;
@@ -335,36 +356,37 @@ impl Overlapped {
             let failure = (waited != WAIT_TIMEOUT).then(io::Error::last_os_error);
             // SAFETY: cancels only this operation, then waits for it to finish before `overlapped` and the caller's
             // buffer go away.
-            unsafe { CancelIoEx(self.handle, &overlapped) };
-            let _ = self.result(&overlapped, TRUE);
+            unsafe { CancelIoEx(handle, &overlapped) };
+            let _ = result(handle, &overlapped, TRUE);
             return failure.map_or(Ok(None), Err);
         }
     }
+}
 
-    fn result(&self, overlapped: &OVERLAPPED, wait: BOOL) -> io::Result<u32> {
-        let mut transferred = 0u32;
-        // SAFETY: the OVERLAPPED of an operation started on this handle.
-        if unsafe { GetOverlappedResult(self.handle, overlapped, &mut transferred, wait) } == FALSE
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(transferred)
+/// What the overlapped operation on `handle` transferred, waiting for its end with `wait`.
+fn result(handle: HANDLE, overlapped: &OVERLAPPED, wait: BOOL) -> io::Result<u32> {
+    let mut transferred = 0u32;
+    // SAFETY: the OVERLAPPED of an operation started on this handle.
+    if unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, wait) } == FALSE {
+        return Err(io::Error::last_os_error());
     }
+    Ok(transferred)
 }
 
 /// Read `pipe` until it ends, `on_data` returns false, or `stop` is set (looked at every 100 ms, also while no output
 /// arrives); the pipe closes when this returns.
 pub fn read_pipe(pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut(&[u8]) -> bool) {
-    let Ok(io) = Overlapped::new(&pipe) else {
+    let Ok(io) = Overlapped::new() else {
         return;
     };
+    let handle = pipe.as_raw_handle() as HANDLE;
     let mut buffer = vec![0u8; 64 * 1024];
     while !stop.load(Ordering::SeqCst) {
-        let read = io.run(stop, |overlapped| {
+        let read = io.run(handle, stop, |overlapped| {
             // SAFETY: the buffer outlives the operation, which `run` completes or cancels before returning.
             unsafe {
                 ReadFile(
-                    io.handle,
+                    handle,
                     buffer.as_mut_ptr(),
                     buffer.len() as u32,
                     std::ptr::null_mut(),
@@ -384,35 +406,50 @@ pub fn read_pipe(pipe: impl Pipe, stop: &AtomicBool, mut on_data: impl FnMut(&[u
     }
 }
 
-/// Write all of `bytes`, waiting while the program does not read; false once the pipe is closed or `stop` is set
-/// (looked at every 100 ms, also while the write waits).
-pub fn write_pipe(pipe: &mut impl WritePipe, mut bytes: &[u8], stop: &AtomicBool) -> bool {
-    let Ok(io) = Overlapped::new(pipe) else {
-        return false;
-    };
-    while !bytes.is_empty() {
-        if stop.load(Ordering::SeqCst) {
-            return false;
-        }
-        let length = bytes.len().min(u32::MAX as usize) as u32;
-        let written = io.run(stop, |overlapped| {
-            // SAFETY: `bytes` outlives the operation, which `run` completes or cancels before returning.
-            unsafe {
-                WriteFile(
-                    io.handle,
-                    bytes.as_ptr(),
-                    length,
-                    std::ptr::null_mut(),
-                    overlapped,
-                )
-            }
-        });
-        match written {
-            Ok(Some(written)) if written > 0 => bytes = &bytes[written as usize..],
-            _ => return false,
-        }
+/// The daemon's end of a pipe a writer thread writes, with the event of its overlapped writes made once, so a write can
+/// stop when the program settles.
+pub struct PipeWriter<P> {
+    pipe: P,
+    io: Overlapped,
+}
+
+impl<P: AsRawHandle> PipeWriter<P> {
+    /// Make the event `pipe`'s writes wait on.
+    pub fn new(pipe: P) -> io::Result<PipeWriter<P>> {
+        Ok(PipeWriter {
+            pipe,
+            io: Overlapped::new()?,
+        })
     }
-    true
+
+    /// Write all of `bytes`, waiting while the program does not read; false once the pipe is closed or `stop` is set
+    /// (looked at every 100 ms, also while the write waits).
+    pub fn write_all(&mut self, mut bytes: &[u8], stop: &AtomicBool) -> bool {
+        let handle = self.pipe.as_raw_handle() as HANDLE;
+        while !bytes.is_empty() {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            let length = bytes.len().min(u32::MAX as usize) as u32;
+            let written = self.io.run(handle, stop, |overlapped| {
+                // SAFETY: `bytes` outlives the operation, which `run` completes or cancels before returning.
+                unsafe {
+                    WriteFile(
+                        handle,
+                        bytes.as_ptr(),
+                        length,
+                        std::ptr::null_mut(),
+                        overlapped,
+                    )
+                }
+            });
+            match written {
+                Ok(Some(written)) if written > 0 => bytes = &bytes[written as usize..],
+                _ => return false,
+            }
+        }
+        true
+    }
 }
 
 /// libuv's `search_path` for an argv command: a name with a directory is tried as given, otherwise the working
@@ -443,14 +480,8 @@ pub fn resolve_program(
             .into_iter()
             .find(|path| path.is_file())
     } else {
-        let path_variable = env
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
-            .and_then(|(_, value)| value.as_str().map(str::to_string))
-            .or_else(|| std::env::var("PATH").ok())
-            .unwrap_or_default();
         std::iter::once(std::path::PathBuf::from(cwd))
-            .chain(std::env::split_paths(&path_variable))
+            .chain(path_directories(env))
             .flat_map(|directory| candidates(&directory.join(program)))
             .find(|path| path.is_file())
     };
@@ -463,6 +494,19 @@ pub fn resolve_program(
         ));
     }
     Ok(found.to_string_lossy().into_owned())
+}
+
+/// The directories of `PATH`: the request's (its name in any case), else the daemon's.
+pub fn path_directories(env: &Map<String, Value>) -> Vec<std::path::PathBuf> {
+    std::env::split_paths(&variable(env, "PATH").unwrap_or_default()).collect()
+}
+
+/// An environment variable as a command gets it: the request's (its name in any case), else the daemon's.
+pub fn variable(env: &Map<String, Value>, name: &str) -> Option<String> {
+    env.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| value.as_str().map(str::to_string))
+        .or_else(|| std::env::var(name).ok())
 }
 
 /// Node's `isLegacyWslBashPath`: `^[a-z]:\\windows\\(system32|sysnative)\\bash\.exe$`, case-insensitive.
@@ -658,123 +702,828 @@ fn child_environment(env: &Map<String, Value>, inherit_env: bool) -> Vec<(String
     entries
 }
 
-/// Arguments quoted as libuv quotes them, Node's environment, and a hidden console.
-pub fn configure(
-    command: &mut Command,
-    args: &[String],
-    env: &Map<String, Value>,
-    inherit_env: bool,
-) {
-    for argument in args {
-        command.raw_arg(quote_argument(argument));
-    }
-    command.env_clear();
-    for (key, value) in child_environment(env, inherit_env) {
-        command.env(key, value);
-    }
-    command.creation_flags(CREATE_NO_WINDOW);
+/// A started command: its process and the daemon's ends of its pipes, as the standard library's `Child` has them. The
+/// pipes are opened for overlapped I/O, which `read_pipe` and `PipeWriter` use.
+pub struct Child {
+    process: OwnedHandle,
+    pid: u32,
+    pub stdin: Option<File>,
+    pub stdout: Option<File>,
+    pub stderr: Option<File>,
 }
 
-/// libuv puts every child it starts into one job that ends its processes when the daemon exits.
-fn job() -> Option<isize> {
-    static JOB: OnceLock<Option<isize>> = OnceLock::new();
-    *JOB.get_or_init(|| {
-        // SAFETY: plain Win32 calls with a zeroed, correctly sized information struct.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return None;
-            }
-            let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK
-                | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
-                | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-                | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&information as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            Some(job as isize)
+impl Child {
+    /// The process id.
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// Wait until the process has exited; its exit status.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        // SAFETY: a valid process handle while `self` lives.
+        if unsafe { WaitForSingleObject(self.process.as_raw_handle() as HANDLE, INFINITE) }
+            != WAIT_OBJECT_0
+        {
+            return Err(io::Error::last_os_error());
         }
+        self.exit_status()
+    }
+
+    /// The exit status if the process has exited.
+    #[cfg(test)]
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // SAFETY: a valid process handle while `self` lives.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle() as HANDLE, 0) } {
+            WAIT_OBJECT_0 => self.exit_status().map(Some),
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn exit_status(&self) -> io::Result<ExitStatus> {
+        let mut code = 0;
+        // SAFETY: a valid process handle while `self` lives.
+        if unsafe { GetExitCodeProcess(self.process.as_raw_handle() as HANDLE, &mut code) } == FALSE
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ExitStatus::from_raw(code))
+    }
+}
+
+impl AsHandle for Child {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
+    }
+}
+
+/// Start `program` (absolute, or a name the system finds) with `args` as libuv starts commands: its quoting, Node's
+/// environment, a hidden console, piped stdout and stderr; with its group (`Group`). It starts suspended and runs once
+/// it is in its job, so nothing it starts misses the job. Done here rather than with the standard library's `Command`,
+/// which on stable Rust cannot pass process attributes:
+/// - Only its three standard handles reach it (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), not what else the daemon holds
+///   inheritable, such as its own connection to the client, which a background process would keep open.
+/// - A packaged app that starts other programs keeps them in the job (`keeps_children_in_package`).
+///
+/// Once `CommandExt::spawn_with_attributes` is stable (feature `windows_process_extensions_raw_attribute`,
+/// <https://github.com/rust-lang/rust/issues/114854>), the standard library's `Command` may replace this, `Child` and
+/// the pipes below: it passes the policy as is; the handle list must name the very handles it gives the child as
+/// stdio, which it creates (or duplicates) itself, so check that first.
+pub fn spawn(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    stdin: Input,
+) -> io::Result<(Child, Group)> {
+    let (our_stdin, their_stdin) = match stdin {
+        Input::Null => (None, null_device()?),
+        Input::Pipe => {
+            let (ours, theirs) = pipe(Flow::ToChild)?;
+            (Some(ours), theirs)
+        }
+    };
+    let (our_stdout, their_stdout) = pipe(Flow::FromChild)?;
+    let (our_stderr, their_stderr) = pipe(Flow::FromChild)?;
+    let handles =
+        [&their_stdin, &their_stdout, &their_stderr].map(|handle| handle.as_raw_handle() as HANDLE);
+    let (mut child, group) = start(program, args, launch, Streams::Handles(&handles))?;
+    child.stdin = our_stdin;
+    child.stdout = Some(our_stdout);
+    child.stderr = Some(our_stderr);
+    Ok((child, group))
+}
+
+/// Start `program` as `spawn` does, but attached to the pseudo-console `console` (`pty::windows`), which gives it its
+/// standard streams: it inherits no handle and has no pipes of the daemon's.
+pub fn spawn_in_console(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    console: HPCON,
+) -> io::Result<(Child, Group)> {
+    start(program, args, launch, Streams::Console(console))
+}
+
+/// Where a started program's standard streams go.
+enum Streams<'a> {
+    /// Its three standard handles, which are all it inherits; its window is hidden.
+    Handles(&'a [HANDLE; 3]),
+    /// A pseudo-console. Its standard handles are set, but null: otherwise a program started from a process with
+    /// redirected stdio, as the daemon is, writes to the daemon's stdout instead of the console.
+    Console(HPCON),
+}
+
+/// Create the process suspended, put it in its group, and let it run.
+fn start(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    streams: Streams,
+) -> io::Result<(Child, Group)> {
+    let (child, thread) = create(program, args, launch, streams, CREATE_SUSPENDED)?;
+    let fail = |child: Child, error: io::Error| {
+        // SAFETY: a valid process handle; the process never ran.
+        unsafe { TerminateProcess(child.process.as_raw_handle() as HANDLE, 1) };
+        Err(error)
+    };
+    let group = match group(&child) {
+        Ok(group) => group,
+        Err(error) => return fail(child, error),
+    };
+    // SAFETY: the main thread's handle, created suspended above.
+    if unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) } == u32::MAX {
+        return fail(child, io::Error::last_os_error());
+    }
+    Ok((child, group))
+}
+
+/// Start `program` outside every group of the daemon's, for a process that outlives it (a kept terminal's holder):
+/// without a console (`DETACHED_PROCESS`), out of a job the daemon runs in where that job allows it (Node's job for its
+/// children does, silently; one that forbids it keeps the program in it), and in no job of the daemon's. Its stdin and
+/// stdout are pipes (the daemon's ends overlapped, for `read_pipe` and `PipeWriter`), its stderr the null device, and
+/// those are all it inherits. It runs in the system folder, which is never removed while it runs there.
+pub fn spawn_detached(program: &str, args: &[String]) -> io::Result<Child> {
+    let (our_stdin, their_stdin) = pipe(Flow::ToChild)?;
+    let (our_stdout, their_stdout) = pipe(Flow::FromChild)?;
+    let their_stderr = open_inheritable(
+        &wide("NUL")?,
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )?;
+    let handles =
+        [&their_stdin, &their_stdout, &their_stderr].map(|handle| handle.as_raw_handle() as HANDLE);
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let launch = Launch {
+        cwd: &system,
+        env: &Map::new(),
+        inherit_env: true,
+    };
+    let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    let created = create(
+        program,
+        args,
+        &launch,
+        Streams::Handles(&handles),
+        detached | CREATE_BREAKAWAY_FROM_JOB,
+    );
+    // A job that forbids breaking away refuses the start; then the program stays in that job, as everything else does.
+    let created = match created {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            create(program, args, &launch, Streams::Handles(&handles), detached)
+        }
+        other => other,
+    };
+    let (mut child, _thread) = created?;
+    child.stdin = Some(our_stdin);
+    child.stdout = Some(our_stdout);
+    Ok(child)
+}
+
+/// `CreateProcessW` with `streams` and the creation flags `flags` adds; the process and its main thread.
+fn create(
+    program: &str,
+    args: &[String],
+    launch: &Launch,
+    streams: Streams,
+    flags: u32,
+) -> io::Result<(Child, OwnedHandle)> {
+    let mut line = wide(command_line(program, args))?;
+    let environment = environment_block(launch.env, launch.inherit_env)?;
+    let cwd = wide(launch.cwd)?;
+    let policy = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
+    let mut attributes = AttributeList::new(2)?;
+    // SAFETY: zeroed structs are valid; the fields set are what the call reads.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    let (inherit, window) = match streams {
+        Streams::Handles(handles) => {
+            attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
+            [
+                startup.StartupInfo.hStdInput,
+                startup.StartupInfo.hStdOutput,
+                startup.StartupInfo.hStdError,
+            ] = *handles;
+            // Ignored with `DETACHED_PROCESS`, which has no console at all.
+            (TRUE, CREATE_NO_WINDOW)
+        }
+        Streams::Console(console) => {
+            attributes.set_console(console)?;
+            (FALSE, 0)
+        }
+    };
+    if keeps_children_in_package(program) {
+        attributes.set(PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, &policy)?;
+    }
+    startup.lpAttributeList = attributes.pointer();
+    // SAFETY: as above.
+    let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: NUL-terminated wide strings, an environment block and an attribute list that outlive the call.
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            inherit,
+            flags | window | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
+            cwd.as_ptr(),
+            &startup.StartupInfo,
+            &mut information,
+        )
+    };
+    if created == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: handles the call created, owned from here.
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(information.hProcess as _),
+            OwnedHandle::from_raw_handle(information.hThread as _),
+        )
+    };
+    let child = Child {
+        process,
+        pid: information.dwProcessId,
+        stdin: None,
+        stdout: None,
+        stderr: None,
+    };
+    Ok((child, thread))
+}
+
+/// The packaged apps `keeps_children_in_package` starts so that their children stay in the job, by the file name of
+/// their App Execution Alias. Windows starts a packaged app's children outside its package, and so outside every job,
+/// unless the app is started with `DISABLE_PROCESS_TREE`; its children then run in its package. An app belongs here
+/// when it is a command-line program that starts others and its manifest disables both `FileSystemWriteVirtualization`
+/// and `RegistryWriteVirtualization`, so that its children's writes to `%APPDATA%` and the registry are not redirected
+/// into the package. Not here, for that reason: the Store's Python (file system virtualization on; its alias names are
+/// also those of App Installer's stub that offers to install it) and Windows Terminal.
+const CHILDREN_KEPT_IN_PACKAGE: [&str; 3] = [
+    // PowerShell and PowerShell Preview (Microsoft.PowerShell, Microsoft.PowerShellPreview).
+    "pwsh.exe",
+    "pwsh-preview.exe",
+    // WinGet, which runs installers (App Installer, Microsoft.DesktopAppInstaller).
+    "winget.exe",
+];
+
+/// Whether `program` is the App Execution Alias (under a `WindowsApps` directory) of an app in
+/// `CHILDREN_KEPT_IN_PACKAGE`.
+fn keeps_children_in_package(program: &str) -> bool {
+    let normalized = program.replace('/', "\\").to_lowercase();
+    let mut segments: Vec<&str> = normalized.split('\\').collect();
+    let name = segments.pop();
+    name.is_some_and(|name| CHILDREN_KEPT_IN_PACKAGE.contains(&name))
+        && segments.contains(&"windowsapps")
+}
+
+/// The command line libuv builds: the program in quotes (it cannot contain any), then each argument as `quote_argument`
+/// writes it.
+fn command_line(program: &str, args: &[String]) -> String {
+    let mut line = format!("\"{program}\"");
+    for argument in args {
+        line.push(' ');
+        line.push_str(&quote_argument(argument));
+    }
+    line
+}
+
+/// `child_environment` as a Unicode environment block: `NAME=value` strings, each NUL-terminated, then a NUL.
+fn environment_block(env: &Map<String, Value>, inherit_env: bool) -> io::Result<Vec<u16>> {
+    let mut block = Vec::new();
+    for (key, value) in child_environment(env, inherit_env) {
+        if key.contains('\0') || value.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "environment variable contains a NUL byte",
+            ));
+        }
+        block.extend(key.encode_utf16());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_utf16());
+        block.push(0);
+    }
+    // An empty block is two NULs.
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}
+
+/// A `PROC_THREAD_ATTRIBUTE_LIST`; the values set must live as long as it does, since it holds their addresses.
+struct AttributeList<'a> {
+    buffer: Vec<usize>,
+    values: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> AttributeList<'a> {
+    /// A list with room for `count` attributes.
+    fn new(count: u32) -> io::Result<AttributeList<'a>> {
+        let mut size = 0;
+        // SAFETY: asks for the size only; this first call fails by design.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut size) };
+        let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        // SAFETY: a buffer of at least the size asked for.
+        if unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), count, 0, &mut size)
+        } == FALSE
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(AttributeList {
+            buffer,
+            values: std::marker::PhantomData,
+        })
+    }
+
+    fn pointer(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buffer.as_mut_ptr().cast()
+    }
+
+    /// Set `attribute` to `value`.
+    fn set<T>(&mut self, attribute: u32, value: &'a T) -> io::Result<()> {
+        // SAFETY: `value` outlives the list (`'a`).
+        unsafe {
+            self.update(
+                attribute,
+                (value as *const T).cast(),
+                std::mem::size_of::<T>(),
+            )
+        }
+    }
+
+    /// Attach the process to the pseudo-console `console`. This attribute's value is the console's handle itself, not
+    /// a pointer to it.
+    fn set_console(&mut self, console: HPCON) -> io::Result<()> {
+        // SAFETY: the value is the handle, which the list holds as it is; nothing is pointed to.
+        unsafe {
+            self.update(
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                console as *const std::ffi::c_void,
+                std::mem::size_of::<HPCON>(),
+            )
+        }
+    }
+
+    /// `UpdateProcThreadAttribute` with `value` of `size` as the call takes it.
+    ///
+    /// # Safety
+    /// What `value` points to, if anything, must outlive the list.
+    unsafe fn update(
+        &mut self,
+        attribute: u32,
+        value: *const std::ffi::c_void,
+        size: usize,
+    ) -> io::Result<()> {
+        // SAFETY: an initialized list; the caller keeps a pointed-to value alive.
+        let set = unsafe {
+            UpdateProcThreadAttribute(
+                self.pointer(),
+                0,
+                attribute as usize,
+                value,
+                size,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if set == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AttributeList<'_> {
+    fn drop(&mut self) {
+        // SAFETY: a list `new` initialized.
+        unsafe { DeleteProcThreadAttributeList(self.pointer()) };
+    }
+}
+
+/// A security descriptor whose access list grants this process's user full access and nobody else any. A named pipe's
+/// default one lets every user read, while a Unix pipe or socket in a private folder is the user's alone.
+pub struct UserOnly(PSECURITY_DESCRIPTOR);
+
+// SAFETY: the descriptor is read-only memory, made once and kept for the process's life (`this_user`).
+unsafe impl Send for UserOnly {}
+// SAFETY: as above; nothing writes it after it was made.
+unsafe impl Sync for UserOnly {}
+
+impl UserOnly {
+    /// The descriptor admitting only the user `sid` (`S-1-5-21-…`).
+    fn admitting(sid: &str) -> io::Result<UserOnly> {
+        let sddl = wide(format!("D:P(A;;GA;;;{sid})"))?;
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated wide SDDL string; the call allocates the descriptor, freed on drop.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        } == FALSE
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(UserOnly(descriptor))
+    }
+
+    /// Security attributes with this descriptor, for a handle that is not inherited.
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: FALSE,
+        }
+    }
+}
+
+impl Drop for UserOnly {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor `admitting` allocated, freed once.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// This process's user: its SID, as bytes and as text, and the descriptor admitting only it.
+struct ThisUser {
+    sid: Vec<u8>,
+    text: String,
+    access: UserOnly,
+}
+
+/// This process's user, made on first use. A failure is not kept: the next call tries again.
+fn this_user() -> io::Result<&'static ThisUser> {
+    static USER: OnceLock<ThisUser> = OnceLock::new();
+    if let Some(user) = USER.get() {
+        return Ok(user);
+    }
+    // SAFETY: the pseudo-handle of this process, valid without closing.
+    let sid = process_user(unsafe { GetCurrentProcess() })?;
+    let text = sid_text(&sid)?;
+    let access = UserOnly::admitting(&text)?;
+    // A thread that made it at the same time keeps the first; this copy is dropped.
+    Ok(USER.get_or_init(|| ThisUser { sid, text, access }))
+}
+
+/// The `UserOnly` descriptor of this process's user.
+pub fn user_only() -> io::Result<&'static UserOnly> {
+    this_user().map(|user| &user.access)
+}
+
+/// This process's user, as a SID string (`S-1-5-21-…`).
+pub fn user_sid() -> io::Result<&'static str> {
+    this_user().map(|user| user.text.as_str())
+}
+
+/// Whether the process `pid` runs as this process's user.
+pub fn same_user(pid: u32) -> bool {
+    let Ok(user) = this_user() else {
+        return false;
+    };
+    // SAFETY: a plain query; the handle is owned from here.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: the handle opened above.
+    let process = unsafe { OwnedHandle::from_raw_handle(process as _) };
+    // Two SIDs are equal byte for byte exactly when `EqualSid` says so.
+    process_user(process.as_raw_handle() as HANDLE).is_ok_and(|sid| sid == user.sid)
+}
+
+/// The user of the process `process`, as a SID's bytes.
+fn process_user(process: HANDLE) -> io::Result<Vec<u8>> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: a process handle with query access; the token is owned from here.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the token opened above.
+    let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
+    // TOKEN_USER and the SID after it: a SID has at most 68 bytes.
+    let mut buffer = [0usize; 16];
+    let mut size = 0u32;
+    // SAFETY: a buffer of the given size, aligned for TOKEN_USER.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buffer) as u32,
+            &mut size,
+        )
+    } == FALSE
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call wrote a TOKEN_USER at the buffer's start, whose SID lies in the buffer and is valid.
+    unsafe {
+        let sid = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        Ok(std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec())
+    }
+}
+
+/// A SID's text (`S-1-5-21-…`).
+fn sid_text(sid: &[u8]) -> io::Result<String> {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: a valid SID, which the call only reads; it allocates the string, freed below.
+    if unsafe { ConvertSidToStringSidW(sid.as_ptr().cast_mut().cast(), &mut text) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a NUL-terminated string the call allocated, freed once read.
+    unsafe {
+        let length = (0..).take_while(|&index| *text.add(index) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Ok(sid)
+    }
+}
+
+/// Which way a standard stream's pipe carries data.
+pub enum Flow {
+    ToChild,
+    FromChild,
+}
+
+/// The size of a pipe's buffers, that of one read of `read_pipe`.
+const PIPE_BUFFER: u32 = 64 * 1024;
+
+/// A pipe for one standard stream: the daemon's end, opened for overlapped I/O, and the command's, inheritable. Its end
+/// is inheritable from its creation until `spawn` (or `pty::windows::spawn`, once the console has its copy) closes it,
+/// so a child the standard library starts meanwhile elsewhere in the daemon (`where bash.exe`) gets a copy too, until
+/// it exits; commands get only their own (the handle list).
+pub fn pipe(flow: Flow) -> io::Result<(File, OwnedHandle)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = wide(format!(
+        r"\\.\pipe\pi-env-{}-{}-{:x}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+        u128::from_le_bytes(super::random_bytes())
+    ))?;
+    // The command's access as libuv gives it.
+    let (ours, theirs) = match flow {
+        Flow::ToChild => (PIPE_ACCESS_OUTBOUND, GENERIC_READ | FILE_WRITE_ATTRIBUTES),
+        Flow::FromChild => (PIPE_ACCESS_INBOUND, GENERIC_WRITE | FILE_READ_ATTRIBUTES),
+    };
+    // Only this user may open it, as only the daemon may open a Unix pipe: another user can't even race the daemon's
+    // own open of the other end.
+    let attributes = user_only()?.attributes();
+    // SAFETY: a NUL-terminated wide name and security attributes that outlive the call; the handle is owned from here.
+    let ours = unsafe {
+        let handle = CreateNamedPipeW(
+            name.as_ptr(),
+            ours | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            &attributes,
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_handle(handle as _)
+    };
+    let theirs = open_inheritable(&name, theirs, 0)?;
+    Ok((ours, theirs))
+}
+
+/// The null device as a command's stdin, inheritable.
+fn null_device() -> io::Result<OwnedHandle> {
+    open_inheritable(
+        &wide("NUL")?,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+    )
+}
+
+/// Open the existing `name` (NUL-terminated) with `access` and `share`, as an inheritable handle.
+fn open_inheritable(name: &[u16], access: u32, share: u32) -> io::Result<OwnedHandle> {
+    let inheritable = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: TRUE,
+    };
+    // SAFETY: a NUL-terminated wide name and valid security attributes; the handle is owned from here.
+    unsafe {
+        let handle = CreateFileW(
+            name.as_ptr(),
+            access,
+            share,
+            &inheritable,
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedHandle::from_raw_handle(handle as _))
+    }
+}
+
+/// Set a job's limit flags, clearing its other limits; false if that failed.
+fn set_limits(job: HANDLE, flags: u32) -> bool {
+    // SAFETY: a zeroed, correctly sized information struct for a job handle the caller holds.
+    unsafe {
+        let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        information.BasicLimitInformation.LimitFlags = flags;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&information as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != FALSE
+    }
+}
+
+/// Nothing to do: the daemon cannot catch `TerminateProcess`. When it ends, the job objects it holds kill what its
+/// running commands started (see `Group`).
+pub fn on_exit_signal(_on_signal: impl FnOnce(i32) + Send + 'static) {}
+
+/// What ends a command: the program and, where one could be set up, its job object, which holds everything it starts,
+/// also processes whose parent exited, since none may break away. Until released the job is killed with the daemon
+/// (the job is closed with it).
+pub struct Group {
+    /// The program, held so that its pid, which its children name as their parent, names no other process meanwhile.
+    program: OwnedHandle,
+    /// `None` where no job could be set up (a parent job that forbids it, say): the program then runs without one,
+    /// ending the group reaches only what the walk from the program finds, and the daemon's end does not reach it.
+    job: Option<OwnedHandle>,
+}
+
+/// The group of a program just started, in a job of its own where one can be set up; `spawn` makes it before the
+/// program runs.
+pub fn group(program: &impl AsHandle) -> io::Result<Group> {
+    // Before the job: a job dropped on a later failure would kill the program.
+    let held = program.as_handle().try_clone_to_owned()?;
+    Ok(Group {
+        job: own_job(&held).ok(),
+        program: held,
     })
 }
 
-pub fn after_spawn(child: &Child) {
-    if let Some(job) = job() {
-        // SAFETY: both handles are valid for the duration of the call.
-        unsafe {
-            AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
-        }
-    }
-}
+/// The limits of a command's job besides `KILL_ON_JOB_CLOSE`, which it has until released. A crash ends the process
+/// instead of waiting for an error report nobody sees, as in libuv's job. No breakaway, not even on request: Git
+/// Bash's runtime starts every child with `CREATE_BREAKAWAY_FROM_JOB` where the job allows it, so nothing a bash command
+/// starts would stay in the job. A program that asks to break away fails to start that child (access denied).
+const JOB_LIMITS: u32 = JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
 
-/// Nothing to do: the daemon cannot catch `TerminateProcess`. When it ends, the job object kills each command's own
-/// process; processes those start leave the job (silent breakaway, as in libuv) and keep running.
-pub fn on_exit_signal(_on_signal: impl FnOnce(i32) + Send + 'static) {}
-
-/// Node's `killProcessTree` on Windows: `taskkill /F /T`, not waited for.
-pub fn kill_tree(pid: u32) {
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let _ = Command::new(format!("{system_root}\\System32\\taskkill.exe"))
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
-/// The job object of a `process` program: what is left in it is killed once the program exits, and when the daemon
-/// ends (the job is closed with it). It is nested in the daemon's job.
-pub struct Group {
-    job: OwnedHandle,
-}
-
-/// Put a program just started into a job object of its own. The program already runs: a child it starts before this
-/// assignment stays outside the job, as one started before `after_spawn` stays outside the daemon's job. Starting it
-/// suspended would close that gap.
-pub fn group(child: &Child) -> io::Result<Group> {
-    // SAFETY: plain Win32 calls with a zeroed, correctly sized information struct; the job handle is owned from here.
-    unsafe {
+/// A job object for `program` alone, which ends what is in it once its handle closes.
+fn own_job(program: &OwnedHandle) -> io::Result<OwnedHandle> {
+    // SAFETY: a plain Win32 call; the job handle is owned from here.
+    let job = unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let job = OwnedHandle::from_raw_handle(job as _);
-        let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        // No breakaway: a child started after the assignment stays in this job, even if the daemon's job allows
-        // breakaway.
-        information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if SetInformationJobObject(
-            job.as_raw_handle() as _,
-            JobObjectExtendedLimitInformation,
-            (&information as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) == FALSE
-            || AssignProcessToJobObject(job.as_raw_handle() as _, child.as_raw_handle() as _)
-                == FALSE
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Group { job })
+        OwnedHandle::from_raw_handle(job as _)
+    };
+    if !set_limits(
+        job.as_raw_handle() as _,
+        JOB_LIMITS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    )
+        // SAFETY: both handles are valid for the duration of the call.
+        || unsafe { AssignProcessToJobObject(job.as_raw_handle() as _, program.as_raw_handle() as _) }
+            == FALSE
+    {
+        return Err(io::Error::last_os_error());
     }
+    Ok(job)
 }
 
 impl Group {
-    /// Wait until the program has exited; the child's open handle keeps its pid from naming another process.
-    pub fn wait_for_exit(&self, child: &mut Child) -> io::Result<()> {
-        child.wait().map(drop)
-    }
-
-    /// Kill what is left in the job, the program too if it still runs.
+    /// Kill the program if it still runs, its descendants, and what is left in its job. The walk from the program
+    /// reaches descendants outside the job, which a packaged (MSIX) program's children are (they leave every job, unless
+    /// `keeps_children_in_package`), while their parent runs; only a job holds those whose parent exited.
     pub fn end(&self) {
-        // SAFETY: the job handle is valid while `self` lives.
-        unsafe {
-            TerminateJobObject(self.job.as_raw_handle() as _, 1);
+        // The program first, so that it starts no other child while the walk kills its children (a script's next
+        // step); its held handle keeps its pid and creation time for the walk.
+        // SAFETY: a valid process handle while `self` lives.
+        unsafe { TerminateProcess(self.program.as_raw_handle() as HANDLE, 1) };
+        // Before the job ends: the walk opens each process on its way, which fails for one the job killed.
+        kill_descendants(&self.program);
+        if let Some(job) = &self.job {
+            // SAFETY: a valid job handle while `self` lives.
+            unsafe { TerminateJobObject(job.as_raw_handle() as _, 1) };
         }
     }
+
+    /// Let go of the group, leaving what is left in its job running, also once the daemon ends.
+    pub fn release(self) {
+        if let Some(job) = &self.job {
+            // Without `KILL_ON_JOB_CLOSE`, closing the handle kills nothing.
+            set_limits(job.as_raw_handle() as _, JOB_LIMITS);
+        }
+    }
+}
+
+/// Wait until `child` has exited; its open handle keeps its pid from naming another process.
+pub fn wait_for_exit(child: &mut Child) -> io::Result<()> {
+    child.wait().map(drop)
+}
+
+/// Kill the descendants of `root`, walking by parent pid through one snapshot of the processes, as `taskkill /T` does.
+/// Pids are reused, so a process is skipped if it was created before the process its parent pid names (that pid named
+/// another, exited process) or after the snapshot (its own pid did).
+fn kill_descendants(root: &OwnedHandle) {
+    let Some(root_time) = creation_time(root) else {
+        return;
+    };
+    // SAFETY: a valid process handle.
+    let root_pid = unsafe { GetProcessId(root.as_raw_handle() as HANDLE) };
+    let snapshot_time = now();
+    let processes = processes();
+    // Held until the walk ends, so the pid of a killed process names no other process meanwhile.
+    let mut killed: Vec<(u32, OwnedHandle)> = Vec::new();
+    let mut parents = vec![(root_pid, root_time)];
+    while let Some((parent, parent_time)) = parents.pop() {
+        for &(pid, parent_pid) in &processes {
+            if parent_pid != parent
+                || pid == root_pid
+                || killed.iter().any(|(seen, _)| *seen == pid)
+            {
+                continue;
+            }
+            // SAFETY: a plain process query; the handle is owned from here.
+            let handle = unsafe {
+                let handle = OpenProcess(
+                    PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE,
+                    pid,
+                );
+                if handle.is_null() {
+                    continue;
+                }
+                OwnedHandle::from_raw_handle(handle as _)
+            };
+            let Some(time) =
+                creation_time(&handle).filter(|time| (parent_time..=snapshot_time).contains(time))
+            else {
+                continue;
+            };
+            // SAFETY: a valid process handle opened for termination.
+            unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 1) };
+            parents.push((pid, time));
+            killed.push((pid, handle));
+        }
+    }
+}
+
+/// The current time in the ticks of `creation_time`.
+fn now() -> u64 {
+    // FILETIME counts 100 ns ticks from 1601, 11,644,473,600 s before the Unix epoch.
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (since_epoch.as_nanos() / 100) as u64 + 116_444_736_000_000_000
+}
+
+/// When `process` was created, in 100 ns ticks since 1601 (FILETIME).
+fn creation_time(process: &OwnedHandle) -> Option<u64> {
+    // SAFETY: zeroed FILETIMEs for the call to fill, on a valid process handle.
+    unsafe {
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [creation, exit, kernel, user] = &mut times;
+        if GetProcessTimes(
+            process.as_raw_handle() as HANDLE,
+            creation,
+            exit,
+            kernel,
+            user,
+        ) == FALSE
+        {
+            return None;
+        }
+        Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+    }
+}
+
+/// The pid and parent pid of every process, from one Toolhelp snapshot.
+fn processes() -> Vec<(u32, u32)> {
+    let mut processes = Vec::new();
+    // SAFETY: a snapshot handle owned from here, and an entry with its size set, as the walk requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return processes;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot as _);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) != FALSE;
+        while more {
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(snapshot.as_raw_handle() as HANDLE, &mut entry) != FALSE;
+        }
+    }
+    processes
 }
 
 /// Exit codes are unsigned 32-bit values on Windows (an access violation is 3221225477).
@@ -862,7 +1611,179 @@ pub fn path_identity(path: &str, metadata: &Metadata, follow: bool) -> (u64, u64
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandTransport, bash_config, quote_argument};
+    use super::*;
+
+    #[test]
+    fn a_child_pipe_admits_only_this_user() {
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let (ours, _theirs) = pipe(Flow::FromChild).unwrap();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a valid pipe handle; the call allocates the descriptor, freed below.
+        unsafe {
+            assert_eq!(
+                GetSecurityInfo(
+                    ours.as_raw_handle() as HANDLE,
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut descriptor,
+                ),
+                0
+            );
+        }
+        let sddl = dacl_text(descriptor);
+        // SAFETY: the descriptor GetSecurityInfo allocated.
+        unsafe { LocalFree(descriptor) };
+        // Protected (no inherited entries), one entry: full access for this user, nobody else. Rendered the same way,
+        // as SDDL names some users by an alias (`LA` for the built-in Administrator a CI runner may run as).
+        let expected = wide(format!("D:P(A;;FA;;;{})", user_sid().unwrap())).unwrap();
+        let mut made: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: a NUL-terminated wide SDDL string; the descriptor is freed when `UserOnly` drops.
+        let made = unsafe {
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    expected.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut made,
+                    std::ptr::null_mut(),
+                ),
+                FALSE
+            );
+            UserOnly(made)
+        };
+        assert_eq!(sddl, dacl_text(made.0));
+    }
+
+    /// A descriptor's access list as SDDL.
+    fn dacl_text(descriptor: PSECURITY_DESCRIPTOR) -> String {
+        use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a valid descriptor; the call allocates the string, freed once read.
+        unsafe {
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                ),
+                FALSE
+            );
+            let length = (0..).take_while(|&index| *text.add(index) != 0).count();
+            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            sddl
+        }
+    }
+
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        QueryInformationJobObject,
+    };
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    /// Start a command that runs for half a minute, with its group.
+    fn long_running() -> (Child, Group) {
+        let tmpdir = tmpdir();
+        let launch = Launch {
+            cwd: &tmpdir,
+            env: &Map::new(),
+            inherit_env: true,
+        };
+        let args = ["/c".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()];
+        spawn("cmd.exe", &args, &launch, Input::Null).unwrap()
+    }
+
+    #[test]
+    fn a_command_inherits_only_its_own_standard_handles() {
+        // An inheritable handle of the daemon, as its own connection to the client is: the write end of a pipe.
+        let (mut read, write) = {
+            let inheritable = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: std::ptr::null_mut(),
+                bInheritHandle: TRUE,
+            };
+            let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
+            // SAFETY: valid out pointers and security attributes; the handles are owned from here.
+            unsafe {
+                assert_ne!(CreatePipe(&mut read, &mut write, &inheritable, 0), FALSE);
+                (
+                    File::from_raw_handle(read as _),
+                    OwnedHandle::from_raw_handle(write as _),
+                )
+            }
+        };
+        let (mut child, group) = long_running();
+        drop(write);
+        // The pipe ends at once, unless the running command holds a copy of its write end.
+        let (sender, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(read.read(&mut [0u8; 1]).map_err(|error| error.kind()));
+        });
+        let read = ended.recv_timeout(Duration::from_secs(5));
+        group.end();
+        child.wait().unwrap();
+        assert!(
+            matches!(read, Ok(Ok(0) | Err(io::ErrorKind::BrokenPipe))),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn a_commands_job_lets_no_child_break_away() {
+        // Checked on the job's flags: Git Bash, the reason for them (`JOB_LIMITS`), need not be where tests run.
+        let (mut child, group) = long_running();
+        // SAFETY: an all-zero information struct is valid.
+        let mut information: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the command's job handle and a correctly sized information struct for the call to fill.
+        let queried = unsafe {
+            QueryInformationJobObject(
+                group.job.as_ref().unwrap().as_raw_handle() as HANDLE,
+                JobObjectExtendedLimitInformation,
+                (&mut information as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        group.end();
+        child.wait().unwrap();
+        assert_ne!(queried, FALSE);
+        let flags = information.BasicLimitInformation.LimitFlags;
+        // With it, Git Bash would start every child out of the job.
+        assert_eq!(flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0);
+        // With it, every child would leave the job.
+        assert_eq!(flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, 0);
+    }
+
+    #[test]
+    fn keeps_the_children_of_listed_packaged_apps_in_their_package() {
+        for program in [
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe",
+            "C:/Users/me/AppData/Local/Microsoft/WindowsApps/PWSH.EXE",
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\Microsoft.PowerShellPreview_8wekyb3d8bbwe\\pwsh-preview.exe",
+            "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\\pwsh.exe",
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe",
+        ] {
+            assert!(keeps_children_in_package(program), "{program}");
+        }
+        for program in [
+            "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe",
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe",
+            "C:\\tools\\winget.exe",
+        ] {
+            assert!(!keeps_children_in_package(program), "{program}");
+        }
+    }
 
     // #12704: the Cygwin runtime of Windows bash cuts quoted arguments after about 8 KB.
     #[test]

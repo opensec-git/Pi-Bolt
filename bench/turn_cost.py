@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_model import FILES, WORDS
-from harness import MACOS, MODEL_ARGS, PROMPT, Tty, _rusage_macos, cpu_ms, done, fake_model, parse_builds, pi_env, pi_home, pinned, workdir
+from harness import MACOS, MODEL_ARGS, PROMPT, WINDOWS, Tty, _rusage_macos, cpu_ms, done, fake_model, parse_builds, pi_env, pi_home, pinned, workdir
 
 TURNS_PER_PROMPT = 5
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -113,6 +113,8 @@ def rpc_records(proc, timeout):
 
 def system_ms(pid):
     """System (kernel) CPU time so far, ms (Linux: in clock ticks of 10 ms)."""
+    if WINDOWS:
+        return None
     if not MACOS:
         with open(f"/proc/{pid}/stat") as f:
             fields = f.read().rsplit(")", 1)[1].split()
@@ -124,7 +126,7 @@ def system_ms(pid):
 
 def thread_ms(pid):
     """Linux: CPU time (user + system, ms) of each live thread, by thread name; {} elsewhere."""
-    if MACOS:
+    if MACOS or WINDOWS:
         return {}
     out = {}
     tick = 1000 / os.sysconf("SC_CLK_TCK")
@@ -359,7 +361,7 @@ def main():
                            "tool_kb": a.tool_kb, "round": rnd, "scenario": a.scenario, "extension": a.extension, "prompts": rows,
                            "cpu_ms_per_turn": round(med("cpu_ms") / per, 2),
                            "minstr_per_turn": round(med("minstr") / per, 2) if med("minstr") is not None else None,
-                           "sys_ms_per_turn": round(sum(r["sys_ms"] for r in rows) / len(rows) / per, 2)}
+                           "sys_ms_per_turn": round(sum(r["sys_ms"] for r in rows) / len(rows) / per, 2) if rows and "sys_ms" in rows[0] else None}
                     if rows and "threads" in rows[0]:
                         names = sorted({k for r in rows for k in r.get("threads", {})})
                         out["thread_ms_per_turn"] = {k: round(sum(r["threads"].get(k, 0) for r in rows) / len(rows) / per, 2)
@@ -369,7 +371,7 @@ def main():
                         out.update({k: round(v, 1) if isinstance(v, float) else v for k, v in QUIT.items()})
                     print(f"{build.name:8s} {mode:10s} {turns:5d} turns {size_mb:6.1f} MB: cpu {out['cpu_ms_per_turn']:7.2f} ms/turn"
                           + (f"  {out['minstr_per_turn']:8.2f} M instr/turn" if out["minstr_per_turn"] is not None else "")
-                          + f"  sys {out['sys_ms_per_turn']:6.2f} ms/turn"
+                          + (f"  sys {out['sys_ms_per_turn']:6.2f} ms/turn" if out["sys_ms_per_turn"] is not None else "")
                           + (f"  frames {out['frames_per_prompt']}  quit {out.get('quit_cpu_ms')} ms cpu" if mode != "rpc" else "")
                           + ("  threads " + " ".join(f"{k}={v}" for k, v in out.get("thread_ms_per_turn", {}).items()) if out.get("thread_ms_per_turn") else ""), flush=True)
                     if a.out:

@@ -92,8 +92,7 @@ import {
 	truncateContentForContext,
 } from "./compaction/index.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
-import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
-import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import type { ToolHtmlRenderer } from "./export-html/index.ts";
 import {
 	type AgentActivityOutcome,
 	type BoundaryContextPreview,
@@ -235,6 +234,16 @@ export function parseSkillBlock(text: string): ParsedSkillBlock | null {
 		}
 	}
 	return null;
+}
+
+const builtinToolSourceInfoCache = new Map<string, SourceInfo>();
+function getBuiltinToolSourceInfo(name: string): SourceInfo {
+	let info = builtinToolSourceInfoCache.get(name);
+	if (info === undefined) {
+		info = createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" });
+		builtinToolSourceInfoCache.set(name, info);
+	}
+	return info;
 }
 
 /**
@@ -873,6 +882,34 @@ export class AgentSession {
 		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
 		this.agent.afterToolCall = (context) => this._afterToolCall(context);
 		this.agent.earlyToolExecution = (_toolCall, tool) => this._earlyToolExecution(tool);
+		this.agent.missingToolError = (toolCall) => this._directCallError(toolCall.name);
+	}
+
+	/**
+	 * The error text of the model's call of `name`, a tool the turn does not have: the first answer of the active tools'
+	 * `directCallError`, with the loadout as it is now. Undefined: the loop's `Tool <name> not found`.
+	 */
+	private _directCallError(name: string): string | undefined {
+		// The registered tools: the agent's carry the descriptions `prepareLoadout` replaced.
+		const tools = this.getActiveToolNames().flatMap((active) => this._toolRegistry.get(active) ?? []);
+		let loadout: ToolLoadout | undefined;
+		for (const tool of tools) {
+			const entry = this._toolDefinitions.get(tool.name);
+			if (!entry?.definition.directCallError) continue;
+			loadout ??= this._toolLoadout(tools);
+			try {
+				const error = entry.definition.directCallError(name, loadout);
+				if (error !== undefined) return error;
+			} catch (error) {
+				this._extensionRunner.emitError({
+					extensionPath: entry.sourceInfo.path,
+					event: "direct_call_error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			}
+		}
+		return undefined;
 	}
 
 	/**
@@ -1078,14 +1115,17 @@ export class AgentSession {
 	}
 
 	private async _compactBeforeNextAssistantResponse(context: AgentContext): Promise<AgentContext> {
-		const messages = this.sessionManager.buildSessionProjection().messages;
 		// A virtual selection is checked in prepareRequest, against the model the request is routed to.
 		const model = this.model;
-		if (!model || isVirtualModel(model) || !this._exceedsCompactionThreshold(model)) {
+		const virtual = Boolean(model && isVirtualModel(model));
+		const messages = virtual
+			? this.sessionManager.buildSessionProjection().messages
+			: this.sessionManager.buildSessionMessages();
+		if (!model || virtual || !this._exceedsCompactionThreshold(model)) {
 			return { ...context, messages };
 		}
 		await this._runAutoCompaction("threshold", false, undefined, model.contextWindow);
-		return { ...context, messages: this.sessionManager.buildSessionProjection().messages };
+		return { ...context, messages: this.sessionManager.buildSessionMessages() };
 	}
 
 	private _installAgentRequestProjection(): void {
@@ -1093,9 +1133,12 @@ export class AgentSession {
 		this.agent.prepareRequest = async (request, signal) => {
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
+			const useProjection = Boolean(this.agent.state.model && isVirtualModel(this.agent.state.model));
 			const buildCanonical = () => ({
 				...request.context,
-				messages: this.sessionManager.buildSessionProjection().messages,
+				messages: useProjection
+					? this.sessionManager.buildSessionProjection().messages
+					: this.sessionManager.buildSessionMessages(),
 				// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 				tools: this.agent.state.tools.slice(),
 			});
@@ -2141,6 +2184,18 @@ export class AgentSession {
 		});
 	}
 
+	/** The session's tools as `prepareLoadout` and `directCallError` see them, with `declared` the active tools. */
+	private _toolLoadout(declared: AgentTool[]): ToolLoadout {
+		return {
+			declared,
+			callable: this._getCallableTools(new Set(declared.map((tool) => tool.name))),
+			registered: [...this._toolRegistry.values()],
+			getExposure: (name) => this._getToolExposure(name),
+			getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
+			getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
+		};
+	}
+
 	/**
 	 * Set the agent's tools for the given active tool names and return them. The active tools are
 	 * the registered, non-hidden ones; they are declared to the model. Active tools with a
@@ -2173,14 +2228,7 @@ export class AgentSession {
 		const hidden = new Set<string>();
 		let declared = tools;
 		if (hooks.length > 0) {
-			const loadout: ToolLoadout = {
-				declared: tools,
-				callable: this._getCallableTools(new Set(tools.map((tool) => tool.name))),
-				registered: [...this._toolRegistry.values()],
-				getExposure: (name) => this._getToolExposure(name),
-				getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
-				getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
-			};
+			const loadout = this._toolLoadout(tools);
 			const descriptions = new Map<string, string>();
 			for (const { definition, sourceInfo } of hooks) {
 				try {
@@ -2204,6 +2252,19 @@ export class AgentSession {
 			});
 		}
 		this._hiddenDeclarations = hidden;
+		const prevTools = this.agent.state.tools;
+		if (declared.length === prevTools.length) {
+			let same = true;
+			for (let i = 0; i < declared.length; i++) {
+				if (declared[i] !== prevTools[i]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) {
+				return prevTools;
+			}
+		}
 		this.agent.state.tools = declared;
 		return declared;
 	}
@@ -2401,9 +2462,7 @@ export class AgentSession {
 		this._restoredToolNames.clear();
 		// All system messages on the branch, including those before a compaction. Compaction snapshots
 		// are derived from these, so replaying them gives the current loadout.
-		const systemMessages = this.sessionManager
-			.getBranch()
-			.flatMap((entry) => (entry.type === "message" && entry.message.role === "system" ? [entry.message] : []));
+		const systemMessages = this.sessionManager.getBranchSystemMessages();
 		// No recorded loadout: keep the current tools.
 		if (systemMessages.length === 0) return;
 		// Tools the branch ever added or removed. Removed tools stay inactive.
@@ -4306,68 +4365,61 @@ export class AgentSession {
 	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
 		// Tools that were already activated on registration. A tool whose exposure changes to
 		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
-		const previousActivatedOnRegistration = new Set(
-			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
-		);
+		const previousActivatedOnRegistration = new Set<string>();
+		const previousDeclarable = new Set<string>();
+		if (this._toolRegistry.size > 0) {
+			for (const name of this._toolRegistry.keys()) {
+				if (this._isActivatedOnRegistration(name)) previousActivatedOnRegistration.add(name);
+				if (this._isDeclarable(name)) previousDeclarable.add(name);
+			}
+		}
 		const previousActiveToolNames = this.getActiveToolNames();
-		const previousDeclarable = new Set([...this._toolRegistry.keys()].filter((name) => this._isDeclarable(name)));
 		const allowedTools = this._allowedTools;
 
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();
-		const allCustomTools = [
-			...registeredTools,
-			...this._customTools.map((definition) => ({
-				definition,
-				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
-			})),
-		].filter((tool) => this._isAllowedTool(tool.definition.name));
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
-			Array.from(this._baseToolDefinitions.entries())
-				.filter(([name]) => this._isAllowedTool(name))
-				.map(([name, definition]) => [
-					name,
-					{
-						definition,
-						sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
-					},
-				]),
-		);
-		for (const tool of allCustomTools) {
+		const allCustomTools: Array<{ definition: ToolDefinition; sourceInfo: SourceInfo }> = [];
+		for (let i = 0; i < registeredTools.length; i++) {
+			const tool = registeredTools[i]!;
+			if (this._isAllowedTool(tool.definition.name)) allCustomTools.push(tool);
+		}
+		for (let i = 0; i < this._customTools.length; i++) {
+			const definition = this._customTools[i]!;
+			if (this._isAllowedTool(definition.name)) {
+				allCustomTools.push({
+					definition,
+					sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
+				});
+			}
+		}
+		const definitionRegistry = new Map<string, ToolDefinitionEntry>();
+		const allowedBuiltIns: Array<{ definition: ToolDefinition; sourceInfo: SourceInfo }> = [];
+		for (const [name, definition] of this._baseToolDefinitions) {
+			if (!this._isAllowedTool(name)) continue;
+			const sourceInfo = getBuiltinToolSourceInfo(name);
+			definitionRegistry.set(name, { definition, sourceInfo });
+			allowedBuiltIns.push({ definition, sourceInfo });
+		}
+		for (let i = 0; i < allCustomTools.length; i++) {
+			const tool = allCustomTools[i]!;
 			definitionRegistry.set(tool.definition.name, {
 				definition: tool.definition,
 				sourceInfo: tool.sourceInfo,
 			});
 		}
 		this._toolDefinitions = definitionRegistry;
-		this._toolPromptSnippets = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
-					return snippet ? ([definition.name, snippet] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string] => entry !== undefined),
-		);
-		this._toolPromptGuidelines = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
-					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
-		);
+		const snippets = new Map<string, string>();
+		const guidelinesMap = new Map<string, string[]>();
+		for (const { definition } of definitionRegistry.values()) {
+			const snippet = this._normalizePromptSnippet(definition.promptSnippet);
+			if (snippet) snippets.set(definition.name, snippet);
+			const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
+			if (guidelines.length > 0) guidelinesMap.set(definition.name, guidelines);
+		}
+		this._toolPromptSnippets = snippets;
+		this._toolPromptGuidelines = guidelinesMap;
 		const runner = this._extensionRunner;
-		const wrappedExtensionTools = wrapRegisteredTools(allCustomTools, runner);
-		const wrappedBuiltInTools = wrapRegisteredTools(
-			Array.from(this._baseToolDefinitions.values())
-				.filter((definition) => this._isAllowedTool(definition.name))
-				.map((definition) => ({
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${definition.name}`, {
-						source: "builtin",
-					}),
-				})),
-			runner,
-		);
+		const wrappedExtensionTools = allCustomTools.length > 0 ? wrapRegisteredTools(allCustomTools, runner) : [];
+		const wrappedBuiltInTools = wrapRegisteredTools(allowedBuiltIns, runner);
 
 		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
 		for (const tool of wrappedExtensionTools as AgentTool[]) {
@@ -5059,6 +5111,10 @@ export class AgentSession {
 		const themeName = [options.themeName, this.settingsManager.getTheme()].find(
 			(candidate) => candidate !== undefined && getThemeByName(candidate) !== undefined,
 		);
+		const [{ exportSessionToHtml }, { createToolHtmlRenderer }] = await Promise.all([
+			import("./export-html/index.ts"),
+			import("./export-html/tool-renderer.ts"),
+		]);
 
 		// Create tool renderer if we have an extension runner (for custom tool HTML rendering)
 		const toolRenderer: ToolHtmlRenderer = createToolHtmlRenderer({

@@ -60,7 +60,7 @@ import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { reusableClient } from "../utils/sdk-client.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
-import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
+import { getSystemMessageText, ownedSlice, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	getDeclaredTools,
 	getInitialSystemMessage,
@@ -212,6 +212,75 @@ function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEn
 		return "long";
 	}
 	return "short";
+}
+
+/**
+ * Decode the interior `[start, end)` of a JSON string literal without allocating wrapper objects.
+ * Returns `null` if the range contains an unescaped `"`, a raw control character (`< 0x20`), or an
+ * escape sequence outside the fast set (`\"`, `\\`, `\/`, `\n`, `\r`, `\t`, `\b`, `\f`) so the caller
+ * falls back to full `JSON.parse`.
+ */
+function decodeFastJsonStringSlice(raw: string, start: number, end: number): string | null {
+	let out = "";
+	let segStart = start;
+	for (let i = start; i < end; i++) {
+		const ch = raw.charCodeAt(i);
+		if (ch === 0x22 /* " */ || ch < 0x20) return null;
+		if (ch === 0x5c /* \ */) {
+			if (i + 1 >= end) return null;
+			if (i > segStart) out += raw.slice(segStart, i);
+			const esc = raw.charCodeAt(i + 1);
+			if (esc === 110 /* n */) out += "\n";
+			else if (esc === 34 /* " */) out += '"';
+			else if (esc === 92 /* \ */) out += "\\";
+			else if (esc === 116 /* t */) out += "\t";
+			else if (esc === 114 /* r */) out += "\r";
+			else if (esc === 47 /* / */) out += "/";
+			else if (esc === 98 /* b */) out += "\b";
+			else if (esc === 102 /* f */) out += "\f";
+			else return null;
+			i++;
+			segStart = i + 1;
+		}
+	}
+	if (segStart === start) {
+		const len = end - start;
+		if (raw.length >= 4096 && len > 0 && len * 4 < raw.length) return ownedSlice(raw, start, end);
+		return raw.slice(start, end);
+	}
+	return segStart < end ? out + raw.slice(segStart, end) : out;
+}
+
+/** Whether `idx` in `raw` is the value position immediately following `"<key>":` (with optional JSON whitespace). */
+function isJsonFieldValueAt(raw: string, idx: number, key: string): boolean {
+	let p = idx - 1;
+	while (p >= 0) {
+		const c = raw.charCodeAt(p);
+		if (c === 32 || c === 9 || c === 10 || c === 13) p--;
+		else break;
+	}
+	if (p < 0 || raw.charCodeAt(p) !== 58 /* : */) return false;
+	p--;
+	while (p >= 0) {
+		const c = raw.charCodeAt(p);
+		if (c === 32 || c === 9 || c === 10 || c === 13) p--;
+		else break;
+	}
+	const keyToken = `"${key}"`;
+	const start = p - keyToken.length + 1;
+	return start >= 0 && raw.startsWith(keyToken, start);
+}
+
+const STREAM_DELTA_KEYS = new Set(["content", "role"]);
+const TOOL_DELTA_KEYS = new Set(["tool_calls"]);
+const TOOL_ITEM_KEYS = new Set(["index", "function"]);
+const TOOL_FN_KEYS = new Set(["arguments"]);
+
+function hasOnlyKeys(obj: object, allowed: Set<string>): boolean {
+	for (const k in obj) {
+		if (!allowed.has(k)) return false;
+	}
+	return true;
 }
 
 export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptions> = (
@@ -497,6 +566,118 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			};
 
 			const onProviderStreamEvent = options?.onProviderStreamEvent;
+			const providerStreamEventActive = (onProviderStreamEvent as { isActive?: () => boolean } | undefined)
+				?.isActive;
+			const hasActiveStreamObserver = (): boolean =>
+				onProviderStreamEvent !== undefined &&
+				(providerStreamEventActive === undefined || providerStreamEventActive());
+			// Learned-template fast path for repetitive SSE text / tool-call argument chunks: skips JSON.parse and
+			// intermediate wrapper object allocations when no provider_stream_event observer is attached.
+			let fastTemplateKind: "text" | "toolcall" | null = null;
+			let fastPrefix = "";
+			let fastSuffix = "";
+			let fastToolState: ToolCallState | undefined;
+			let lastRawData: string | undefined;
+
+			const tryLearnFastTemplate = (
+				chunk: OpenAI.Chat.Completions.ChatCompletionChunk,
+				choice: OpenAI.Chat.Completions.ChatCompletionChunk.Choice,
+				choiceDelta: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta,
+				kind: "text" | "toolcall",
+				deltaText: string,
+				toolState?: ToolCallState,
+			): void => {
+				const raw = lastRawData;
+				if (
+					raw === undefined ||
+					isOpenRouter ||
+					hasActiveStreamObserver() ||
+					!output.responseId ||
+					(typeof chunk.model === "string" &&
+						chunk.model.length > 0 &&
+						chunk.model !== model.id &&
+						!output.responseModel) ||
+					chunk.usage ||
+					(choice as any).usage ||
+					choice.finish_reason ||
+					!Array.isArray(chunk.choices) ||
+					chunk.choices.length !== 1 ||
+					deltaText.length === 0
+				) {
+					return;
+				}
+				if (kind === "text") {
+					if (textBlock === null || !hasOnlyKeys(choiceDelta, STREAM_DELTA_KEYS)) return;
+				} else {
+					const tcArr = choiceDelta.tool_calls as StreamingToolCallDelta[] | undefined;
+					if (
+						!toolState ||
+						toolState.input.kind !== "json" ||
+						!hasOnlyKeys(choiceDelta, TOOL_DELTA_KEYS) ||
+						!tcArr ||
+						tcArr.length !== 1
+					) {
+						return;
+					}
+					const tc = tcArr[0]!;
+					if (
+						typeof tc.index !== "number" ||
+						!tc.function ||
+						!hasOnlyKeys(tc, TOOL_ITEM_KEYS) ||
+						!hasOnlyKeys(tc.function, TOOL_FN_KEYS)
+					) {
+						return;
+					}
+				}
+				const encoded = JSON.stringify(deltaText);
+				const idx = raw.indexOf(encoded);
+				if (idx <= 0 || raw.indexOf(encoded, idx + 1) !== -1) return;
+				if (!isJsonFieldValueAt(raw, idx, kind === "text" ? "content" : "arguments")) return;
+				fastTemplateKind = kind;
+				fastPrefix = ownedSlice(raw, 0, idx + 1);
+				fastSuffix = ownedSlice(raw, idx + encoded.length - 1, raw.length);
+				fastToolState = toolState;
+			};
+
+			const tryFastRawData = (rawData: string): boolean => {
+				lastRawData = rawData;
+				if (fastTemplateKind === null || isOpenRouter || hasActiveStreamObserver()) {
+					return false;
+				}
+				const minLen = fastPrefix.length + fastSuffix.length;
+				if (rawData.length < minLen || !rawData.startsWith(fastPrefix) || !rawData.endsWith(fastSuffix)) {
+					return false;
+				}
+				const decoded = decodeFastJsonStringSlice(rawData, fastPrefix.length, rawData.length - fastSuffix.length);
+				if (decoded === null || decoded.length === 0) return false;
+				if (fastTemplateKind === "text") {
+					const block = textBlock;
+					if (block === null) return false;
+					block.text += decoded;
+					if (!stream.skipsTextDeltas) {
+						stream.push({
+							type: "text_delta",
+							contentIndex: textBlockIndex,
+							delta: decoded,
+							partial: output,
+						});
+					}
+					return true;
+				}
+				const state = fastToolState;
+				if (state === undefined || state.input.kind !== "json") return false;
+				state.input.arguments.appendTo(state.block, decoded);
+				if (!stream.skipsToolcallDeltas) {
+					stream.push({
+						type: "toolcall_delta",
+						contentIndex: state.contentIndex,
+						delta: decoded,
+						partial: output,
+					});
+				}
+				return true;
+			};
+
 			const processChunk = (chunk: OpenAI.Chat.Completions.ChatCompletionChunk): void => {
 				if (!chunk || typeof chunk !== "object") return;
 
@@ -611,6 +792,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							delta: contentDelta,
 							partial: output,
 						});
+						if (lastRawData !== undefined) {
+							tryLearnFastTemplate(chunk, choice, choiceDelta, "text", contentDelta);
+						}
 					}
 
 					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | undefined;
@@ -646,6 +830,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 								delta,
 								partial: output,
 							});
+							if (
+								toolCallsDelta.length === 1 &&
+								delta.length > 0 &&
+								input.kind === "json" &&
+								lastRawData !== undefined
+							) {
+								tryLearnFastTemplate(chunk, choice, choiceDelta, "toolcall", delta, state);
+							}
 						}
 					}
 				}
@@ -663,7 +855,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						processChunk(chunk);
 					},
 					client,
+					tryFastRawData,
 				);
+				lastRawData = undefined;
+				fastToolState = undefined;
+				fastPrefix = "";
+				fastSuffix = "";
+				fastTemplateKind = null;
 			} else {
 				for await (const chunk of iterateOpenAIStream(openaiStream, response, client)) {
 					if (onProviderStreamEvent) {
@@ -1145,10 +1343,11 @@ function addCacheControlToLastConversationMessage(
 		const message = messages[i];
 		if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
 			// On a copy: the message may be reused by the next request (request-cache.ts), where it is not the last.
-			const copy = {
-				...message,
-				...(Array.isArray(message.content) ? { content: message.content.map((part) => ({ ...part })) } : {}),
-			} as ChatCompletionMessageParam;
+			const copy = (
+				Array.isArray(message.content)
+					? { ...message, content: message.content.map((part) => ({ ...part })) }
+					: { ...message }
+			) as ChatCompletionMessageParam;
 			if (addCacheControlToMessage(copy, cacheControl)) {
 				messages[i] = copy;
 				return;

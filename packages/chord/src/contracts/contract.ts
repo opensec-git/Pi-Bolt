@@ -381,6 +381,14 @@ export function memberNames(contract: Contract): MemberNames {
 	return { state: [...state.keys()], methods: [...methods.keys()], events: [...events.keys()] };
 }
 
+/**
+ * The followed state members of a contract's current version (`listOf`, `whileFollowed`): the names a holder may follow
+ * by name (a hold's `follow`, `followMembers`), for code that splits a set of members it reads into the ones it follows.
+ */
+export function followedNames(contract: Contract): ReadonlySet<string> {
+	return currentVersion(contract).followed;
+}
+
 /** Version `version` of a contract's history (an older consumer's binding, Q10). */
 export function versionAt(contract: Contract, version: number): VersionData {
 	const { versions } = contractData(contract);
@@ -599,7 +607,10 @@ export function createContract<C extends Contract>(data: ContractData): C {
 		kind: data.kind,
 		name: data.name,
 		version: current.version,
-		fingerprint: current.fingerprint,
+		// The current version's, computed at its first read (`materialize`).
+		get fingerprint() {
+			return current.fingerprint;
+		},
 	};
 	contracts.set(contract, data);
 	// The shape is type-level only; every caller states the shape it built.

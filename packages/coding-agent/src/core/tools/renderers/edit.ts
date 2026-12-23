@@ -64,7 +64,6 @@ class EditCallBox extends Box implements EditCallRenderComponent {
 
 	constructor() {
 		super(1, 1, (text: string) => text);
-		this.setBackgroundReported(true);
 	}
 }
 
@@ -140,21 +139,32 @@ function formatEditResult(
 
 	return undefined;
 }
+interface EditBgFns {
+	error: (text: string) => string;
+	success: (text: string) => string;
+	pending: (text: string) => string;
+}
+
+const editBgByTheme = new WeakMap<Theme, EditBgFns>();
+
 function getEditHeaderBg(
 	preview: EditPreview | undefined,
 	settledError: boolean | undefined,
 	theme: Theme,
 ): (text: string) => string {
+	let fns = editBgByTheme.get(theme);
+	if (!fns) {
+		fns = {
+			error: (text: string) => theme.bg("toolErrorBg", text),
+			success: (text: string) => theme.bg("toolSuccessBg", text),
+			pending: (text: string) => theme.bg("toolPendingBg", text),
+		};
+		editBgByTheme.set(theme, fns);
+	}
 	if (preview) {
-		if ("error" in preview) {
-			return (text: string) => theme.bg("toolErrorBg", text);
-		}
-		return (text: string) => theme.bg("toolSuccessBg", text);
+		return "error" in preview ? fns.error : fns.success;
 	}
-	if (settledError) {
-		return (text: string) => theme.bg("toolErrorBg", text);
-	}
-	return (text: string) => theme.bg("toolPendingBg", text);
+	return settledError ? fns.error : fns.pending;
 }
 function buildEditCallComponent(
 	component: EditCallRenderComponent,
@@ -163,7 +173,7 @@ function buildEditCallComponent(
 	cwd: string,
 	outputPad: number,
 ): EditCallRenderComponent {
-	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
+	component.replaceBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 	component.setPaddingX(outputPad);
 	const themeInstance = getThemeInstance();
 	const previous = component.built?.theme === themeInstance ? component.built : undefined;

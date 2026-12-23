@@ -242,6 +242,8 @@ export function createBunIdleTimeoutFetch(
 		input: Parameters<typeof globalThis.fetch>[0],
 		init?: RequestInit,
 	): Promise<Response> => {
+		// (A Request's fields are not its own properties: spread, it would lose them all.)
+		if (init instanceof Request) return idleTimeoutFetch(new Request(input, init));
 		// A caller's own `timeout` option wins.
 		const bunInit: BunRequestInit = { timeout: false, ...init };
 		if (timeoutMs === 0 || timeoutMs > MAX_TIMER_MS) return bunFetch(input, bunInit);
@@ -265,6 +267,25 @@ export function createBunIdleTimeoutFetch(
 	const preconnect = (bunFetch as { preconnect?: unknown }).preconnect;
 	if (typeof preconnect === "function") Object.assign(idleTimeoutFetch, { preconnect: preconnect.bind(bunFetch) });
 	return idleTimeoutFetch as typeof globalThis.fetch;
+}
+
+/**
+ * How often a model's answer reaches JavaScript while it streams, in milliseconds (0: with each packet). Each delivery wakes
+ * the main thread, which costs far more than reading the few words in it, and nothing shows them before the next frame.
+ * The runtime delivers the first parts of an answer, those that come slower than this, and its end as they arrive.
+ */
+let streamDeliveryIntervalMs = 0;
+
+export function setStreamDeliveryInterval(intervalMs: number): void {
+	streamDeliveryIntervalMs = intervalMs;
+}
+
+/** `init` with the delivery interval, for a request that sends something: a model's answer, not a download. */
+function withDeliveryInterval(init: RequestInit | undefined): RequestInit | undefined {
+	if (streamDeliveryIntervalMs === 0 || init?.method?.toUpperCase() !== "POST") return init;
+	// (A Request's fields are not its own properties: spread, it would lose them all.)
+	if (init instanceof Request) return init;
+	return { deliveryInterval: streamDeliveryIntervalMs, ...init } as RequestInit;
 }
 
 /** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
@@ -321,6 +342,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 		input: Parameters<typeof globalThis.fetch>[0],
 		init?: RequestInit,
 	): Promise<Response> => {
+		init = withDeliveryInterval(init);
 		const origin = originOf(input);
 		const mayReuse = answered.has(origin);
 		let retries = 0;

@@ -1,0 +1,41 @@
+/*
+ * The person's own modal route's own sections (me-profile.tsx, me-preferences.tsx, me-sign-ins.tsx): a column of
+ * groups of rows, as wide as a medium content column at most, a little room above it (the pane leaves a section's top
+ * to it); a group's small heading close over its rows, the groups set apart by the room the kit's heading keeps above
+ * it (none above the first: the section's own room is there), no line. Elanor's tokens only.
+ */
+.body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	max-inline-size: var(--semantic-dimension-size-max-width-content-medium);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+}
+
+.group {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+/* The kit's heading (an h3), of a group at the section's very top: one under a line (Sign-ins' hint) keeps its room. */
+.group:first-child > h3 {
+	padding-block-start: 0;
+}
+
+/* The profile's name field: the row's end, its whole width. */
+.nameField.nameField {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+/* A refusal under its row, where the row's text starts. */
+.failure {
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+}
+
+/* More sign-ins: under the rows, its text where theirs starts. */
+.more.more {
+	align-self: start;
+}

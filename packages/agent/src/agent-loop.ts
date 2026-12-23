@@ -8,6 +8,7 @@ import {
 	type AssistantMessageEvent,
 	type ClientIdentity,
 	EventStream,
+	getTranscriptMeta,
 	type JsonObject,
 	mergeClientIdentity,
 	normalizeContext,
@@ -39,10 +40,10 @@ import type {
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 /**
- * Request identity of agent loops: pi-ai's defaults with provider attribution to pi. `AgentLoopConfig.identity`
- * overrides it field by field.
+ * Request identity of agent loops: pi-ai's defaults with `client: "pi-agent-core"` and provider attribution to pi.
+ * `AgentLoopConfig.identity` overrides it field by field.
  */
-export const DEFAULT_AGENT_IDENTITY: ClientIdentity = { attribution: PI_ATTRIBUTION };
+export const DEFAULT_AGENT_IDENTITY: ClientIdentity = { attribution: PI_ATTRIBUTION, client: "pi-agent-core" };
 
 /**
  * Start an agent loop with a new prompt message.
@@ -404,40 +405,80 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 
 const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
-/** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
-function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
-	const tools = new Map<string, Tool>();
-	for (let i = 0; i < transcript.length; i++) {
-		const message = transcript[i]!;
-		if (message.role !== "system") continue;
-		const sys = message as SystemMessage;
-		const removed = sys.toolsRemoved;
-		if (removed !== undefined) {
-			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
-		}
-		const added = sys.toolsAdded;
-		if (added !== undefined) {
-			for (let j = 0; j < added.length; j++) {
-				const tool = added[j]!;
-				tools.set(tool.name, tool);
-			}
+interface DeclaredToolsCache {
+	len: number;
+	first: AgentMessage | undefined;
+	last: AgentMessage | undefined;
+	tools: Map<string, Tool>;
+}
+
+const declaredToolsCache = new WeakMap<readonly AgentMessage[], DeclaredToolsCache>();
+
+function applySystemToolDelta(tools: Map<string, Tool>, message: AgentMessage): void {
+	if (message.role !== "system") return;
+	const sys = message as SystemMessage;
+	const removed = sys.toolsRemoved;
+	if (removed !== undefined) {
+		for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
+	}
+	const added = sys.toolsAdded;
+	if (added !== undefined) {
+		for (let j = 0; j < added.length; j++) {
+			const tool = added[j]!;
+			tools.set(tool.name, tool);
 		}
 	}
-	for (let i = 0; i < pending.length; i++) {
-		const message = pending[i]!;
-		if (message.role !== "system") continue;
-		const sys = message as SystemMessage;
-		const removed = sys.toolsRemoved;
-		if (removed !== undefined) {
-			for (let j = 0; j < removed.length; j++) tools.delete(removed[j]!.name);
-		}
-		const added = sys.toolsAdded;
-		if (added !== undefined) {
-			for (let j = 0; j < added.length; j++) {
-				const tool = added[j]!;
-				tools.set(tool.name, tool);
+}
+
+/** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
+function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
+	const tLen = transcript.length;
+	const meta = getTranscriptMeta(transcript);
+	let cached = declaredToolsCache.get(transcript);
+	if (
+		cached === undefined ||
+		tLen < cached.len ||
+		(cached.len > 0 && (transcript[0] !== cached.first || transcript[cached.len - 1] !== cached.last))
+	) {
+		const tools = new Map<string, Tool>();
+		if (meta !== undefined) {
+			const idxs = meta.systemIndices;
+			for (let k = 0; k < idxs.length; k++) {
+				applySystemToolDelta(tools, transcript[idxs[k]!]!);
+			}
+		} else {
+			for (let i = 0; i < tLen; i++) {
+				applySystemToolDelta(tools, transcript[i]!);
 			}
 		}
+		cached = {
+			len: tLen,
+			first: tLen > 0 ? transcript[0] : undefined,
+			last: tLen > 0 ? transcript[tLen - 1] : undefined,
+			tools,
+		};
+		declaredToolsCache.set(transcript, cached);
+	} else if (tLen > cached.len) {
+		for (let i = cached.len; i < tLen; i++) {
+			applySystemToolDelta(cached.tools, transcript[i]!);
+		}
+		cached.len = tLen;
+		cached.first = transcript[0];
+		cached.last = transcript[tLen - 1];
+	}
+	let hasPendingSystem = false;
+	for (let i = 0; i < pending.length; i++) {
+		if (pending[i]!.role === "system") {
+			hasPendingSystem = true;
+			break;
+		}
+	}
+	if (!hasPendingSystem) {
+		return [...cached.tools.values()];
+	}
+	const tools = new Map(cached.tools);
+	for (let i = 0; i < pending.length; i++) {
+		applySystemToolDelta(tools, pending[i]!);
 	}
 	return [...tools.values()];
 }
@@ -630,6 +671,18 @@ async function streamAssistantResponse(
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
+	if (
+		config.skipTextDeltas &&
+		typeof (response as { suppressToolcallDeltas?: () => void }).suppressToolcallDeltas === "function"
+	) {
+		if (!earlyToolCalls) {
+			(response as { suppressToolcallDeltas: () => void }).suppressToolcallDeltas();
+		} else {
+			earlyToolCalls.setOnClose(() => {
+				(response as { suppressToolcallDeltas: () => void }).suppressToolcallDeltas();
+			});
+		}
+	}
 	// Record the requested level, whichever stream function answered.
 	const result = async () => {
 		const msg = await response.result();
@@ -1039,8 +1092,8 @@ type ExecutedToolCallOutcome = {
 
 type FinalizedToolCallOutcome = AgentToolCallOutcome;
 
-/** The `beforeToolCall` and `afterToolCall` hooks of {@link AgentLoopConfig}. */
-export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall">;
+/** The `beforeToolCall` and `afterToolCall` hooks of {@link AgentLoopConfig}, and its `missingToolError`. */
+export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall" | "missingToolError">;
 
 type ToolUpdateSink = (partialResult: AgentToolResult<any>) => Promise<void> | void;
 
@@ -1086,7 +1139,7 @@ async function prepareToolCall(
 	if (!tool) {
 		return {
 			kind: "immediate",
-			result: createErrorToolResult(`Tool ${toolCall.name} not found`),
+			result: createErrorToolResult(config.missingToolError?.(toolCall) ?? `Tool ${toolCall.name} not found`),
 			isError: true,
 		};
 	}
@@ -1390,6 +1443,7 @@ class EarlyToolCalls {
 	private readonly unsettled = new Set<AbortController>();
 	private closed = false;
 	private listening = false;
+	private onCloseCallback: (() => void) | undefined;
 	private readonly onAbort = () => {
 		for (const controller of this.unsettled) controller.abort();
 		this.discard();
@@ -1400,6 +1454,11 @@ class EarlyToolCalls {
 		this.toolMap = buildToolMap(tools);
 		this.decide = decide;
 		this.signal = signal;
+	}
+
+	setOnClose(cb: () => void): void {
+		if (this.closed) cb();
+		else this.onCloseCallback = cb;
 	}
 
 	/** Follow a tool call event of the streaming message. */
@@ -1541,9 +1600,11 @@ class EarlyToolCalls {
 	}
 
 	private close(): void {
+		if (this.closed) return;
 		this.closed = true;
 		this.streamedArguments.clear();
 		this.complete.clear();
+		this.onCloseCallback?.();
 	}
 
 	/** Start the calls with complete arguments whose earlier calls have all started, in message order. */

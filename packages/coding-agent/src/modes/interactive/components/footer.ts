@@ -1,6 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { type Component, markSharedRender, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
+import { getBillingLabel } from "../../../core/billing.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
@@ -60,7 +61,8 @@ interface FooterInputs {
 	contextPercentValue: number;
 	/** Whether the context usage's percentage is known (not null). */
 	contextPercentKnown: boolean;
-	usingSubscription: boolean;
+	/** How the model is billed, such as "(sub)" (getBillingLabel()). */
+	billingLabel: string | undefined;
 	autoCompactEnabled: boolean;
 	experimental: boolean;
 	hasModel: boolean;
@@ -90,7 +92,7 @@ const FOOTER_VALUE_INPUTS = [
 	"contextWindow",
 	"contextPercentValue",
 	"contextPercentKnown",
-	"usingSubscription",
+	"billingLabel",
 	"autoCompactEnabled",
 	"experimental",
 	"hasModel",
@@ -147,11 +149,9 @@ function renderFooterLines(inputs: FooterInputs): string[] {
 		statsParts.push(`CH${inputs.latestCacheHitRate.toFixed(1)}%`);
 	}
 
-	const usingSubscription = inputs.usingSubscription;
-	if (inputs.cost || usingSubscription) {
-		const costStr = `$${inputs.cost.toFixed(3)}${usingSubscription ? " (sub)" : ""}`;
-		statsParts.push(costStr);
-	}
+	const billingLabel = inputs.billingLabel;
+	if (inputs.cost || billingLabel) statsParts.push(`$${inputs.cost.toFixed(3)}`);
+	if (billingLabel) statsParts.push(billingLabel);
 
 	// Colorize context percentage based on usage
 	let contextPercentStr: string;
@@ -280,7 +280,21 @@ export class FooterComponent implements Component {
 	private sessionStats?: SessionStats;
 	private formattedCwd?: { cwd: string; home: string | undefined; text: string };
 	/** What render() drew last, and what it drew it from. */
-	private rendered?: { inputs: FooterInputs; lines: readonly string[] };
+	private rendered?: {
+		inputs: FooterInputs;
+		lines: readonly string[];
+		session: AgentSession;
+		sessionStats: SessionStats;
+		model: AgentSession["state"]["model"];
+		thinkingLevel: string;
+		routed: AgentSession["routedModel"];
+		branch: string | null;
+		sessionName: string | undefined;
+		cwd: string;
+		home: string | undefined;
+		providerCount: number;
+		statusesEmpty: boolean;
+	};
 
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
@@ -289,6 +303,8 @@ export class FooterComponent implements Component {
 
 	setSession(session: AgentSession): void {
 		this.session = session;
+		this.sessionStats = undefined;
+		this.rendered = undefined;
 	}
 
 	setAutoCompactEnabled(enabled: boolean): void {
@@ -309,6 +325,8 @@ export class FooterComponent implements Component {
 	 */
 	dispose(): void {
 		// Git watcher cleanup handled by provider
+		this.sessionStats = undefined;
+		this.rendered = undefined;
 	}
 
 	/**
@@ -404,10 +422,7 @@ export class FooterComponent implements Component {
 			contextWindow: contextUsage?.contextWindow ?? model?.contextWindow ?? 0,
 			contextPercentValue: contextUsage?.percent ?? 0,
 			contextPercentKnown: contextUsage?.percent !== null,
-			// Kimi Coding is subscription-backed despite using API-key authentication.
-			usingSubscription: model
-				? model.provider === "kimi-coding" || this.session.modelRuntime.isUsingSubscription(model.provider)
-				: false,
+			billingLabel: getBillingLabel(this.session),
 			autoCompactEnabled: this.autoCompactEnabled,
 			experimental: areExperimentalFeaturesEnabled(),
 			hasModel: Boolean(model),
@@ -428,13 +443,66 @@ export class FooterComponent implements Component {
 	}
 
 	renderShared(width: number): readonly string[] {
-		const inputs = this.renderInputs(width);
 		const known = this.rendered;
+		if (known !== undefined && known.inputs.width === width && known.inputs.theme === theme) {
+			const state = this.session.state;
+			const sessionStats = this.getSessionStats();
+			const branch = this.footerData.getGitBranch();
+			const sessionName = this.session.sessionManager.getSessionName();
+			const cwd = this.session.sessionManager.getCwd();
+			const home = process.env.HOME || process.env.USERPROFILE;
+			const statuses = this.footerData.getExtensionStatuses();
+			const billingLabel = getBillingLabel(this.session);
+			if (
+				known.session === this.session &&
+				known.sessionStats === sessionStats &&
+				known.model === state.model &&
+				known.thinkingLevel === (state.thinkingLevel || "off") &&
+				known.routed === this.session.routedModel &&
+				known.branch === branch &&
+				known.sessionName === sessionName &&
+				known.cwd === cwd &&
+				known.home === home &&
+				isAbsolute(cwd) &&
+				(home === undefined || isAbsolute(home)) &&
+				known.inputs.billingLabel === billingLabel &&
+				known.inputs.autoCompactEnabled === this.autoCompactEnabled &&
+				known.inputs.experimental === areExperimentalFeaturesEnabled() &&
+				known.providerCount === this.footerData.getAvailableProviderCount() &&
+				known.statusesEmpty &&
+				statuses.size === 0
+			) {
+				return known.lines;
+			}
+		}
+		const state = this.session.state;
+		const sessionStats = this.getSessionStats();
+		const branch = this.footerData.getGitBranch();
+		const sessionName = this.session.sessionManager.getSessionName();
+		const cwd = this.session.sessionManager.getCwd();
+		const home = process.env.HOME || process.env.USERPROFILE;
+		const statuses = this.footerData.getExtensionStatuses();
+		const providerCount = this.footerData.getAvailableProviderCount();
+		const inputs = this.renderInputs(width);
 		if (known && sameFooterInputs(known.inputs, inputs)) {
 			return known.lines;
 		}
 		const lines = renderFooterLines(inputs);
-		this.rendered = { inputs, lines };
+		this.rendered = {
+			inputs,
+			lines,
+			session: this.session,
+			sessionStats,
+			model: state.model,
+			thinkingLevel: state.thinkingLevel || "off",
+			routed: this.session.routedModel,
+			branch,
+			sessionName,
+			cwd,
+			home,
+			providerCount,
+			statusesEmpty: statuses.size === 0,
+		};
 		return lines;
 	}
 }

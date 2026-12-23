@@ -46,6 +46,7 @@ const COLOR_SCHEME_REPORT_PATTERN = /^(?:\x1b\[\?997;(1|2)n)+$/;
  * `rgb` is undefined when it is a reply with an unparseable color.
  */
 export function parseOscColorResponse(data: string): { target: OscColorTarget; rgb: RgbColor | undefined } | undefined {
+	if (data.charCodeAt(0) !== 0x1b) return undefined;
 	const match = data.match(OSC_COLOR_RESPONSE_PATTERN);
 	if (!match) {
 		return undefined;
@@ -83,6 +84,7 @@ function parseOscColorValue(rawValue: string): RgbColor | undefined {
 }
 
 export function parseTerminalColorSchemeReport(data: string): TerminalColorScheme | undefined {
+	if (data.charCodeAt(0) !== 0x1b) return undefined;
 	const match = data.match(COLOR_SCHEME_REPORT_PATTERN);
 	if (!match) {
 		return undefined;

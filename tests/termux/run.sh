@@ -109,8 +109,8 @@ if [ "$interp" = "$PREFIX/glibc/lib/ld-linux-aarch64.so.1" ]; then pass "its loa
 if [ -f "$PREFIX/glibc/etc/resolv.conf" ]; then pass "Termux's resolv.conf is where its glibc reads it"; else fail "Termux's resolv.conf is where its glibc reads it"; fi
 
 out=$(LD_PRELOAD="$PRELOAD" pi-bolt --version 2>&1) && pass "pi-bolt --version, with Termux's LD_PRELOAD set ($out)" || fail "pi-bolt --version, with Termux's LD_PRELOAD set" "$out"
-out=$(LD_PRELOAD="$PRELOAD" BUN_STATIC_HEAP_VERBOSE=1 pi-bolt --version 2>&1)
-if grep -q "image registered: true" <<<"$out"; then pass "it runs its compiled code"; else fail "it runs its compiled code" "$out"; fi
+out=$(LD_PRELOAD="$PRELOAD" BUN_STATIC_HEAP_VERBOSE=1 BUN_AOT_VERBOSE=1 pi-bolt --version 2>&1)
+if grep -Eq "image registered: true|\[aot\] image: [0-9]+ bytes" <<<"$out"; then pass "it runs its compiled code"; else fail "it runs its compiled code" "$out"; fi
 
 # Under Android's filter: a program without the runtime's SIGSYS handling is killed by it (stock Bun's event loop calls
 # epoll_pwait2); Pi-Bolt is not.

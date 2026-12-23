@@ -195,6 +195,12 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	}
 }
 
+/** Runs `callback` when all that arrived in one piece has been read: after the promise reactions that read it. */
+const afterDelivery: (callback: () => void) => void =
+	typeof process === "object" && typeof process.nextTick === "function"
+		? (callback) => process.nextTick(callback)
+		: (callback) => setTimeout(callback, 0);
+
 /**
  * Event stream of one assistant response. It also times the response: the final message (`done` or `error` event, or
  * the result passed to `end()`) gets `durationMs`, measured with a monotonic clock from the stream's creation, unless
@@ -207,15 +213,28 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 	#finalizers?: Set<() => void>;
 	/** @internal Whether streamed JSON arguments may wait until completion. */
 	readonly skipToolArgumentPreviews: boolean;
+	/** @internal Whether interactive bursts (text/thinking/toolcall deltas) may coalesce and throttle argument previews. */
+	readonly coalesceTextDeltas: boolean;
 
 	readonly #skipTextDeltas: boolean;
-	readonly #coalesceTextDeltas: boolean;
+	#suppressToolcallDeltas = false;
 	#lastTextAt = -Infinity;
-	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" }> | null = null;
+	#pendingText: Extract<AssistantMessageEvent, { type: "text_delta" | "thinking_delta" | "toolcall_delta" }> | null =
+		null;
 	#textTimer?: ReturnType<typeof setTimeout>;
 	readonly #onTextTimer = (): void => {
 		this.#textTimer = undefined;
 		this.#flushText();
+	};
+	#awaitsDeliveryEnd = false;
+	readonly #onDeliveryEnd = (): void => {
+		this.#awaitsDeliveryEnd = false;
+		const pending = this.#pendingText;
+		if (pending === null || this.#textTimer !== undefined) return;
+		// Isolated updates go out at once. A burst can share a notification within a fraction of a TUI frame.
+		const wait = (pending.type === "toolcall_delta" ? 12 : 4) - (performance.now() - this.#lastTextAt);
+		if (wait <= 0) this.#flushText();
+		else this.#textTimer = setTimeout(this.#onTextTimer, wait);
 	};
 
 	constructor(options?: Pick<StreamOptions, "skipToolArgumentPreviews" | "skipTextDeltas" | "coalesceTextDeltas">) {
@@ -232,46 +251,50 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		);
 		this.skipToolArgumentPreviews = options?.skipToolArgumentPreviews === true;
 		this.#skipTextDeltas = options?.skipTextDeltas === true;
-		this.#coalesceTextDeltas = options?.coalesceTextDeltas === true;
+		this.coalesceTextDeltas = options?.coalesceTextDeltas === true;
+	}
+
+	/** @internal True when text and thinking delta events are dropped before dispatch. */
+	get skipsTextDeltas(): boolean {
+		return this.#skipTextDeltas || this.done;
+	}
+
+	/** @internal True when toolcall_delta events are dropped before dispatch. */
+	get skipsToolcallDeltas(): boolean {
+		return this.#suppressToolcallDeltas || this.done;
+	}
+
+	/** @internal Drop subsequent toolcall_delta events when text deltas are skipped and early tool calls are closed. */
+	suppressToolcallDeltas(): void {
+		if (this.#skipTextDeltas) this.#suppressToolcallDeltas = true;
 	}
 
 	override push(event: AssistantMessageEvent): void {
-		if (event.type === "text_delta" || event.type === "thinking_delta") {
-			if (this.#skipTextDeltas || this.done) return;
-			if (this.#coalesceTextDeltas) {
-				const now = performance.now();
-				if (
-					this.#pendingText &&
-					(event.type !== this.#pendingText.type || event.contentIndex !== this.#pendingText.contentIndex)
-				)
-					this.#flushText();
-				// Deliver isolated updates immediately. A burst can share a notification within a fraction of a TUI frame.
-				const wait = 4 - (now - this.#lastTextAt);
-				if (wait > 0 || this.#pendingText !== null) {
-					const pending = this.#pendingText;
-					if (pending !== null) {
+		if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") {
+			if (
+				event.type === "toolcall_delta"
+					? this.#suppressToolcallDeltas || this.done
+					: this.#skipTextDeltas || this.done
+			)
+				return;
+			if (this.coalesceTextDeltas) {
+				const pending = this.#pendingText;
+				if (pending !== null) {
+					if (event.type === pending.type && event.contentIndex === pending.contentIndex) {
 						pending.delta += event.delta;
 						pending.partial = event.partial;
-					} else if (event.type === "text_delta") {
-						this.#pendingText = {
-							type: "text_delta",
-							contentIndex: event.contentIndex,
-							delta: event.delta,
-							partial: event.partial,
-						};
-					} else {
-						this.#pendingText = {
-							type: "thinking_delta",
-							contentIndex: event.contentIndex,
-							delta: event.delta,
-							partial: event.partial,
-						};
+						return;
 					}
-					if (wait <= 0) this.#flushText();
-					else this.#textTimer ??= setTimeout(this.#onTextTimer, wait);
-					return;
+					this.#flushText();
 				}
-				this.#lastTextAt = now;
+				const { type, contentIndex, delta, partial } = event;
+				this.#pendingText = { type, contentIndex, delta, partial };
+				// What arrived together is passed on together: one notification, and one frame that shows all of it.
+				if (!this.#awaitsDeliveryEnd) {
+					this.#awaitsDeliveryEnd = true;
+					afterDelivery(this.#onDeliveryEnd);
+				}
+				return;
 			}
 		} else if (this.#pendingText !== null) this.#flushText();
 		if (event.type === "done" || event.type === "error") {

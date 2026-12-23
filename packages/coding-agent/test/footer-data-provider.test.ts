@@ -1,4 +1,6 @@
 import { execFile, spawnSync } from "child_process";
+import { EventEmitter } from "events";
+import type * as FsModule from "fs";
 import fs, {
 	existsSync,
 	type FSWatcher,
@@ -13,12 +15,28 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("fs", async (importOriginal) => {
-	const actual = await importOriginal<typeof fs>();
-	return { ...actual, default: actual, statfsSync: vi.fn(actual.statfsSync) };
-});
-
 let resolvedBranch = "main";
+// Tests that drive watcher events by hand turn native watchers off: macOS FSEvents can deliver the fixture's own
+// writes after the watch starts, which schedules an extra refresh the test did not emit.
+let nativeWatchers = true;
+
+async function mockFs(importOriginal: () => Promise<typeof FsModule>): Promise<typeof FsModule> {
+	const actual = await importOriginal();
+	const watch = ((path: string, listener: (eventType: string, filename: string | null) => void) => {
+		if (nativeWatchers) return actual.watch(path, listener);
+		const watcher = new EventEmitter() as FSWatcher;
+		watcher.on("change", listener);
+		watcher.close = () => {};
+		return watcher;
+	}) as typeof actual.watch;
+	const watchFile = ((...args: Parameters<typeof actual.watchFile>) => {
+		if (nativeWatchers) return actual.watchFile(...args);
+	}) as typeof actual.watchFile;
+	const statfsSync = vi.fn(actual.statfsSync) as typeof actual.statfsSync;
+	return { ...actual, default: actual, watch, watchFile, statfsSync } as typeof actual;
+}
+
+vi.mock("fs", mockFs);
 
 vi.mock("child_process", () => ({
 	execFile: vi.fn(
@@ -115,6 +133,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 		originalCwd = process.cwd();
 		tempDir = mkdtempSync(join(tmpdir(), "footer-data-provider-"));
 		resolvedBranch = "main";
+		nativeWatchers = true;
 		vi.mocked(spawnSync).mockClear();
 		vi.mocked(execFile).mockClear();
 	});
@@ -190,6 +209,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 	// Drive debounce behavior explicitly; native fs.watch delivery can race watcher startup.
 	it("does not notify listeners when reftable updates keep the same branch", async () => {
 		vi.useFakeTimers();
+		nativeWatchers = false;
 		const { worktreeDir } = createReftableWorktree(tempDir);
 		process.chdir(worktreeDir);
 
@@ -215,6 +235,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 
 	it("debounces rapid reftable updates into a single async refresh", async () => {
 		vi.useFakeTimers();
+		nativeWatchers = false;
 		const { worktreeDir } = createReftableWorktree(tempDir);
 		process.chdir(worktreeDir);
 

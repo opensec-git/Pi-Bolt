@@ -251,6 +251,177 @@ function terminalPastesOnRightClick(): boolean {
 	return termProgram !== undefined && RIGHT_CLICK_PASTING_TERMINALS.has(termProgram);
 }
 
+function isPlainPrintableAscii(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c < 0x20 || c > 0x7e) return false;
+	}
+	return true;
+}
+
+/** Whether any cell-visible style (background, underline, inverse, strikethrough) is active at `end` of `line`. */
+function hasTrailingCellStyle(line: string, end: number): boolean {
+	let bg = false;
+	let ul = false;
+	let inv = false;
+	let strike = false;
+	let start = 0;
+	if (!line.includes("\x1b]")) {
+		if (
+			end >= 4 &&
+			line.charCodeAt(end - 1) === 109 &&
+			line.charCodeAt(end - 2) === 48 &&
+			line.charCodeAt(end - 3) === 91 &&
+			line.charCodeAt(end - 4) === 27
+		) {
+			return false;
+		}
+		if (
+			end >= 3 &&
+			line.charCodeAt(end - 1) === 109 &&
+			line.charCodeAt(end - 2) === 91 &&
+			line.charCodeAt(end - 3) === 27
+		) {
+			return false;
+		}
+		if (end >= 4) {
+			const lastReset = line.lastIndexOf("\x1b[0m", end - 4);
+			if (lastReset !== -1) start = lastReset + 4;
+		}
+	}
+	let i = line.indexOf("\x1b", start);
+	while (i !== -1 && i < end) {
+		if (i + 1 >= end) return true;
+		if (line.charCodeAt(i + 1) !== 91 /* [ */) return true;
+		let j = i + 2;
+		while (j < end) {
+			const ch = line.charCodeAt(j);
+			if (ch >= 0x40 && ch <= 0x7e) break;
+			j++;
+		}
+		if (j >= end || line.charCodeAt(j) !== 109 /* m */) return true;
+		if (j === i + 2) {
+			bg = false;
+			ul = false;
+			inv = false;
+			strike = false;
+		} else {
+			let k = i + 2;
+			while (k < j) {
+				let code = 0;
+				let hasDigit = false;
+				let sep = 0;
+				while (k < j) {
+					const d = line.charCodeAt(k);
+					if (d === 59 /* ; */ || d === 58 /* : */) {
+						sep = d;
+						k++;
+						break;
+					}
+					if (d >= 48 && d <= 57) {
+						code = code * 10 + (d - 48);
+						hasDigit = true;
+					}
+					k++;
+				}
+				if (!hasDigit || code === 0) {
+					bg = false;
+					ul = false;
+					inv = false;
+					strike = false;
+				} else if (code === 4) {
+					if (sep === 58 /* : */) {
+						let sub = 0;
+						let hasSub = false;
+						while (k < j) {
+							const d = line.charCodeAt(k);
+							if (d === 59 /* ; */) {
+								k++;
+								break;
+							}
+							if (d >= 48 && d <= 57) {
+								sub = sub * 10 + (d - 48);
+								hasSub = true;
+							}
+							k++;
+						}
+						ul = hasSub ? sub !== 0 : true;
+					} else {
+						ul = true;
+					}
+				} else if (code === 24) {
+					ul = false;
+				} else if (code === 7) {
+					inv = true;
+				} else if (code === 27) {
+					inv = false;
+				} else if (code === 9) {
+					strike = true;
+				} else if (code === 29) {
+					strike = false;
+				} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+					bg = true;
+				} else if (code === 49) {
+					bg = false;
+				} else if (code === 48 || code === 38 || code === 58) {
+					if (code === 48) bg = true;
+					// Skip extended color arguments (5;N or 2;R;G;B, or colon sub-parameters like 38:2:R:G:B)
+					// while continuing to parse subsequent SGR codes in the same sequence.
+					if (sep === 58 /* : */) {
+						const nextSep = line.indexOf(";", k);
+						k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+					} else if (sep === 59 /* ; */ && k < j) {
+						let mode = 0;
+						let modeSep = 0;
+						while (k < j) {
+							const d = line.charCodeAt(k);
+							if (d === 59 /* ; */ || d === 58 /* : */) {
+								modeSep = d;
+								k++;
+								break;
+							}
+							if (d >= 48 && d <= 57) mode = mode * 10 + (d - 48);
+							k++;
+						}
+						if (modeSep === 58 /* : */) {
+							const nextSep = line.indexOf(";", k);
+							k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+						} else if (modeSep === 59 /* ; */) {
+							const skipParams = mode === 5 ? 1 : mode === 2 ? 3 : 0;
+							for (let s = 0; s < skipParams && k < j; s++) {
+								const nextSep = line.indexOf(";", k);
+								k = nextSep === -1 || nextSep >= j ? j : nextSep + 1;
+							}
+						}
+					}
+				}
+			}
+		}
+		i = line.indexOf("\x1b", j + 1);
+	}
+	return bg || ul || inv || strike;
+}
+
+/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough is active. */
+function trimUnstyledTrailingSpaces(line: string): string {
+	const len = line.length;
+	if (len === 0) return line;
+	let suffixStart = len;
+	if (line.endsWith(ROW_RESET)) suffixStart = len - ROW_RESET.length;
+	else if (line.endsWith("\x1b[0m")) suffixStart = len - 4;
+	let trimEnd = suffixStart;
+	while (trimEnd > 0 && line.charCodeAt(trimEnd - 1) === 32) trimEnd--;
+	if (trimEnd === suffixStart) return line;
+	if (trimEnd === 0) return suffixStart === len ? "" : line.slice(suffixStart);
+	if (line.indexOf("\x1b") === -1) return line.slice(0, trimEnd);
+	if (hasTrailingCellStyle(line, trimEnd)) return line;
+	return suffixStart === len ? line.slice(0, trimEnd) : line.slice(0, trimEnd) + line.slice(suffixStart);
+}
+
+const SGR_SEQUENCE = /\x1b\[[0-9;:]*m/g;
+/** In finishInputs, for a row that overwriteDrawnText() changed: no row of a frame is this. */
+const OVERWRITTEN_ROW = "\0";
+
 /** Alternate-screen TUI with a scrollable, application-owned viewport. */
 export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
@@ -267,6 +438,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private frameScrollTop = 0;
 	private imageRows: ReadonlySet<string> = EMPTY_IMAGE_ROWS;
 	private readonly scrollRowsDisabled: boolean;
+	private readonly syncOutputDisabled: boolean;
 	private readonly requestViewRenderBound: () => void;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
@@ -359,6 +531,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.copyOnSelect = options.copyOnSelect ?? true;
 		this.copySelection = options.copySelection;
 		this.scrollRowsDisabled = process.env.PI_TUI_SCROLL_ROWS === "0";
+		const term = process.env.TERM?.toLowerCase() ?? "";
+		const inTmuxOrScreen =
+			process.env.TMUX !== undefined ||
+			process.env.STY !== undefined ||
+			term.startsWith("tmux") ||
+			term.startsWith("screen");
+		// Inside tmux/screen, CSI 2026 synchronized output buffers DECSTBM scroll regions and flushes the full
+		// 40+ row screen diff to the client instead of forwarding a 15-byte scroll. TuiAltScreen already writes
+		// the entire frame in a single terminal.write() syscall.
+		this.syncOutputDisabled =
+			process.env.PI_TUI_SYNC_OUTPUT === "0" || (process.env.PI_TUI_SYNC_OUTPUT !== "1" && inTmuxOrScreen);
 		this.requestViewRenderBound = () => this.requestViewRender();
 		this.addInputListener((data) => this.handleViewportInput(data));
 	}
@@ -400,6 +583,42 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.clearTextSelection();
 		this.lastClick = undefined;
 		if (this.trimHistoryAtEnd) this.requestRender();
+	}
+
+	protected override overwriteDrawnText(text: string, from: string, to: string): boolean {
+		const screen = this.previousScreen;
+		if (
+			!this.altScreenActive ||
+			// (Some terminals keep an image in the cells it covers.)
+			this.imageRows.size > 0 ||
+			this.previousScreenWidth !== this.terminal.columns ||
+			this.previousScreenHeight !== this.terminal.rows ||
+			!text.startsWith(from) ||
+			visibleWidth(from) !== visibleWidth(to)
+		) {
+			return false;
+		}
+		let row = -1;
+		for (let i = 0; i < screen.length; i++) {
+			if (!screen[i]!.includes(text)) continue;
+			// (Which of two spinners with the same text it is can't be told.)
+			if (row !== -1) return false;
+			row = i;
+		}
+		if (row === -1) return false;
+		const line = screen[row]!;
+		const start = line.indexOf(text);
+		if (line.indexOf(text, start + 1) !== -1) return false;
+		const before = line.slice(0, start);
+		// What the text before it leaves on: colors, which are set again here. A hyperlink is left to a frame.
+		if (before.includes("\x1b]")) return false;
+		const styles = before.match(SGR_SEQUENCE)?.join("") ?? "";
+		const cell = `\x1b[${row + 1};${visibleWidth(before) + 1}H${styles}${to}\x1b[0m${this.previousCursorState}`;
+		this.terminal.write(this.syncOutputDisabled ? cell : BEGIN_SYNCHRONIZED_OUTPUT + cell + END_SYNCHRONIZED_OUTPUT);
+		screen[row] = before + to + line.slice(start + from.length);
+		// The row no longer is what its input gives: the next frame finishes it again.
+		this.finishInputs[row] = OVERWRITTEN_ROW;
+		return true;
 	}
 
 	/** The lines of the last rendered frame, one per terminal row, as written to the terminal. */
@@ -444,8 +663,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			(!following || this.selectionAnchor || this.lastClick)
 		) {
 			let added = typeof completed === "number" ? completed : undefined;
-			if (added !== undefined) view.updateLayout(oldHeight + added, view.viewportHeight, () => this.requestRender());
-			else {
+			// A new width moves the rows: the view finds the text at its top again only from lines laid out at the old one.
+			const rewraps = this.previousScreenWidth > 0 && this.previousScreenWidth !== this.terminal.columns;
+			if (added !== undefined && !rewraps) {
+				view.updateLayout(oldHeight + added, view.viewportHeight, () => this.requestRender());
+			} else {
 				// Measure the prefix at the width of the current frame, even if a resize triggered this read.
 				const layout = renderLayoutFrame(
 					this.layoutRoot ?? this.implicitScrollView,
@@ -453,7 +675,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.previousScreenHeight,
 					() => this.requestRender(),
 				);
-				added = (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
+				added ??= (getScrollViewBox(layout, view)?.children[0]?.rect.height ?? oldHeight) - oldHeight;
 			}
 			this.shiftSelection(view, added);
 			if (!following) view.scrollTo(oldTop + added, { disableFollow: true });
@@ -1222,6 +1444,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private parseWheelEvent(data: string): WheelEvent | undefined {
+		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const sgr = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data);
 		if (sgr) {
 			const button = Number.parseInt(sgr[1], 10);
@@ -1267,6 +1490,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
+		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
 		if (!match) return undefined;
 		return {
@@ -2169,12 +2393,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					continue;
 				}
 				const prepared = this.prepareTextLine(line);
-				// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
-				finishedScreen.push(
-					visibleWidth(prepared) > width
-						? sliceByColumn(prepared, 0, width, true) + ROW_RESET
-						: prepared + ROW_RESET,
-				);
+				if (prepared.length <= width && isPlainPrintableAscii(prepared)) {
+					finishedScreen.push(prepared);
+				} else {
+					// Claim T3: the cut drops the row's closing reset; without it the color and hyperlink carry into the next row.
+					const clamped = visibleWidth(prepared) > width ? sliceByColumn(prepared, 0, width, true) : prepared;
+					if (!clamped.includes("\x1b")) {
+						finishedScreen.push(clamped);
+					} else if (clamped.includes("\x1b]8;")) {
+						finishedScreen.push(clamped + ROW_RESET);
+					} else {
+						finishedScreen.push(clamped.endsWith("\x1b[0m") ? clamped : `${clamped}\x1b[0m`);
+					}
+				}
 			} else {
 				single![0] = line;
 				const finished = this.applyLineResets(single!)[0]!;
@@ -2228,7 +2459,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			evictedImageDeletion = preparedKittyScreen.evictedImageDeletion;
 		}
 
-		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		let buffer = this.syncOutputDisabled ? "" : BEGIN_SYNCHRONIZED_OUTPUT;
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
 			if (this.imageProtocol === "kitty" && hadUploadedKittyImages) {
@@ -2303,7 +2534,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					if (screen[row] === shown) continue;
 				}
 				anyRowWritten = true;
-				buffer += `\x1b[${row + 1};1H\x1b[2K${drawLines[row] ?? ""}`;
+				const nextLine = drawLines[row] ?? "";
+				const emitLine = anyImages && imageRows.has(nextLine) ? nextLine : trimUnstyledTrailingSpaces(nextLine);
+				buffer += `\x1b[${row + 1};1H\x1b[2K${emitLine}`;
 			}
 		}
 
@@ -2319,7 +2552,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			cursorState !== this.previousCursorState
 		) {
 			buffer += cursorState;
-			buffer += END_SYNCHRONIZED_OUTPUT;
+			if (!this.syncOutputDisabled) buffer += END_SYNCHRONIZED_OUTPUT;
 			this.terminal.write(buffer);
 			this.previousCursorState = cursorState;
 		}

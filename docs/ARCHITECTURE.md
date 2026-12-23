@@ -53,7 +53,7 @@ declines the native image. Windows keeps its fallback data in the graph because 
 
 The steps are:
 
-1. **Bundle.** Bun resolves Pi's module graph from `dist/bun/cli.js` and its worker entries (image resizing, search, codemode), and transpiles and links it.
+1. **Bundle.** Bun resolves Pi's module graph from `src/bun/cli.ts` and its worker entries (image resizing, search, codemode), and transpiles and links it.
 2. **Bytecode.** Every module and function is compiled to JavaScriptCore bytecode, and the module graph is prelinked.
 3. **Evaluate into a heap.** Pi's modules are loaded and evaluated in a VM whose heap is laid out for snapshotting. The result is
    serialized, with every pointer relocatable to a fixed address: the static heap.

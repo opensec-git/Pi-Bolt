@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import { COMMAND_NAME, CONFIG_DIR_NAME } from "../config.ts";
@@ -83,6 +83,17 @@ const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
 	"typebox",
 ]);
 
+const extensionPackageWarningCache = new Map<
+	string,
+	{ mtimeMs: number; ctimeMs: number; size: number; ino: number; warning: string | null }
+>();
+
+export function clearResourceCaches(): void {
+	extensionPackageWarningCache.clear();
+	contextDirCache.clear();
+	contextDirCacheChars = 0;
+}
+
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
 	metadataByPath: Map<string, PathMetadata>,
@@ -95,23 +106,46 @@ function collectExtensionPackageWarnings(
 	);
 	for (const packageRoot of packageRoots) {
 		const packageJsonPath = join(packageRoot, "package.json");
-		if (!existsSync(packageJsonPath)) continue;
-		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
-		if (
-			typeof manifest.dependencies !== "object" ||
-			manifest.dependencies === null ||
-			Array.isArray(manifest.dependencies)
-		) {
+		let stats: ReturnType<typeof statSync>;
+		try {
+			stats = statSync(packageJsonPath);
+		} catch {
 			continue;
 		}
-		const hostDependencies = Object.keys(manifest.dependencies)
-			.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
-			.sort();
-		if (hostDependencies.length === 0) continue;
-		warnings.push({
-			path: packageJsonPath,
-			warning: `Host-provided extension packages must be declared in peerDependencies with a "*" range, not dependencies: ${hostDependencies.join(", ")}. Installed copies can bypass the extension loader and create duplicate runtime modules.`,
+		const cached = extensionPackageWarningCache.get(packageJsonPath);
+		if (
+			cached &&
+			cached.mtimeMs === Number(stats.mtimeMs) &&
+			cached.ctimeMs === Number(stats.ctimeMs) &&
+			cached.size === Number(stats.size) &&
+			cached.ino === Number(stats.ino)
+		) {
+			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
+			continue;
+		}
+		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		let warning: string | null = null;
+		if (
+			typeof manifest.dependencies === "object" &&
+			manifest.dependencies !== null &&
+			!Array.isArray(manifest.dependencies)
+		) {
+			const hostDependencies = Object.keys(manifest.dependencies)
+				.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
+				.sort();
+			if (hostDependencies.length > 0) {
+				warning = `Host-provided extension packages must be declared in peerDependencies with a "*" range, not dependencies: ${hostDependencies.join(", ")}. Installed copies can bypass the extension loader and create duplicate runtime modules.`;
+			}
+		}
+		if (extensionPackageWarningCache.size > 256) extensionPackageWarningCache.clear();
+		extensionPackageWarningCache.set(packageJsonPath, {
+			mtimeMs: Number(stats.mtimeMs),
+			ctimeMs: Number(stats.ctimeMs),
+			size: Number(stats.size),
+			ino: Number(stats.ino),
+			warning,
 		});
+		if (warning !== null) warnings.push({ path: packageJsonPath, warning });
 	}
 	return warnings;
 }
@@ -231,23 +265,127 @@ function resolvePromptInput(input: string | undefined, description: string): str
 
 const CONTEXT_FILE_CANDIDATES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 
+interface CachedContextDir {
+	dirMtimeMs: number;
+	dirCtimeMs: number;
+	dirIno: number;
+	file: {
+		path: string;
+		content: string;
+		mtimeMs: number;
+		ctimeMs: number;
+		size: number;
+		ino: number;
+	} | null;
+}
+
+const MAX_CONTEXT_DIR_CACHE = 64;
+const MAX_CONTEXT_DIR_CACHE_CHARS = 2 * 1024 * 1024;
+const CONTEXT_DIR_CACHE_SETTLE_MS = 1000;
+const contextDirCache = new Map<string, CachedContextDir>();
+let contextDirCacheChars = 0;
+
+function evictContextDirEntry(dir: string): void {
+	const existing = contextDirCache.get(dir);
+	if (!existing) return;
+	if (existing.file) contextDirCacheChars -= existing.file.content.length;
+	contextDirCache.delete(dir);
+}
+
 function loadContextFileFromDir(dir: string): { path: string; content: string } | null {
+	let dirStats: ReturnType<typeof statSync> | undefined;
+	try {
+		dirStats = statSync(dir, { throwIfNoEntry: false });
+	} catch {
+		return null;
+	}
+	if (!dirStats?.isDirectory()) return null;
+
+	const dirMtimeMs = Number(dirStats.mtimeMs);
+	const dirCtimeMs = Number(dirStats.ctimeMs);
+	const dirIno = Number(dirStats.ino);
+	const cached = contextDirCache.get(dir);
+	if (
+		cached !== undefined &&
+		cached.dirMtimeMs === dirMtimeMs &&
+		cached.dirCtimeMs === dirCtimeMs &&
+		cached.dirIno === dirIno
+	) {
+		if (cached.file === null) {
+			contextDirCache.delete(dir);
+			contextDirCache.set(dir, cached);
+			return null;
+		}
+		try {
+			const fstats = statSync(cached.file.path, { throwIfNoEntry: false });
+			if (
+				fstats?.isFile() &&
+				Number(fstats.mtimeMs) === cached.file.mtimeMs &&
+				Number(fstats.ctimeMs) === cached.file.ctimeMs &&
+				Number(fstats.size) === cached.file.size &&
+				Number(fstats.ino) === cached.file.ino
+			) {
+				contextDirCache.delete(dir);
+				contextDirCache.set(dir, cached);
+				return { path: cached.file.path, content: cached.file.content };
+			}
+		} catch {
+			// Fall through to full scan
+		}
+	}
+
+	let found: CachedContextDir["file"] = null;
+	let hadReadError = false;
+	let hadSymlink = false;
 	for (const filename of CONTEXT_FILE_CANDIDATES) {
 		const filePath = join(dir, filename);
 		try {
-			const stats = statSync(filePath, { throwIfNoEntry: false });
+			const lstats = lstatSync(filePath, { throwIfNoEntry: false });
+			if (!lstats) continue;
+			if (lstats.isSymbolicLink()) hadSymlink = true;
+			const stats = lstats.isSymbolicLink() ? statSync(filePath, { throwIfNoEntry: false }) : lstats;
 			if (!stats?.isFile()) {
 				continue;
 			}
-			return {
+			const content = stripBom(readFileSync(filePath, "utf-8"));
+			found = {
 				path: filePath,
-				content: stripBom(readFileSync(filePath, "utf-8")),
+				content,
+				mtimeMs: Number(stats.mtimeMs),
+				ctimeMs: Number(stats.ctimeMs),
+				size: Number(stats.size),
+				ino: Number(stats.ino),
 			};
+			break;
 		} catch (error) {
+			hadReadError = true;
 			console.error(chalk.yellow(`Warning: Could not read ${filePath}: ${error}`));
 		}
 	}
-	return null;
+	const now = Date.now();
+	const canCache =
+		!hadReadError &&
+		!hadSymlink &&
+		now - dirMtimeMs >= CONTEXT_DIR_CACHE_SETTLE_MS &&
+		(found === null ||
+			(now - found.mtimeMs >= CONTEXT_DIR_CACHE_SETTLE_MS && found.content.length <= MAX_CONTEXT_DIR_CACHE_CHARS));
+	if (canCache) {
+		evictContextDirEntry(dir);
+		const addChars = found ? found.content.length : 0;
+		while (
+			contextDirCache.size >= MAX_CONTEXT_DIR_CACHE ||
+			(contextDirCache.size > 0 && contextDirCacheChars + addChars > MAX_CONTEXT_DIR_CACHE_CHARS)
+		) {
+			const oldest = contextDirCache.keys().next().value;
+			if (oldest === undefined) break;
+			evictContextDirEntry(oldest);
+		}
+		contextDirCache.set(dir, { dirMtimeMs, dirCtimeMs, dirIno, file: found });
+		contextDirCacheChars += addChars;
+	} else {
+		evictContextDirEntry(dir);
+	}
+	return found ? { path: found.path, content: found.content } : null;
 }
 
 /**
@@ -610,6 +748,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		if (this.loaded) {
 			clearExtensionCache();
+			clearResourceCaches();
 		}
 
 		let preTrustExtensions: LoadExtensionsResult | undefined;
@@ -632,10 +771,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 			enabledResourceTypes.size === 0
 				? { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] }
 				: await this.packageManager.resolve(undefined, pathKeys, enabledResourceTypes);
-		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
-			temporary: true,
-			pathKeys,
-		});
+		const cliExtensionPaths =
+			this.additionalExtensionPaths.length === 0
+				? { extensions: [], skills: [], prompts: [], themes: [], installFailures: [] }
+				: await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
+						temporary: true,
+						pathKeys,
+					});
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
@@ -817,7 +959,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	private resolveExtensionLoadPath(path: string): string {
-		return isSyntheticPath(path) ? path : resolvePath(path, this.cwd, { normalizeUnicodeSpaces: true });
+		return isSyntheticPath(path) ? path : resolvePath(path, this.cwd);
 	}
 
 	private getExtensionPathKey(path: string): string {
@@ -861,6 +1003,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 		extensionPaths: string[],
 		preTrustExtensions: LoadExtensionsResult | undefined,
 	): Promise<LoadExtensionsResult> {
+		if (extensionPaths.length === 0 && this.extensionFactories.length === 0 && !preTrustExtensions) {
+			return { extensions: [], errors: [], runtime: createExtensionRuntime() };
+		}
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
 		const preloaded = preTrustExtensions?.extensions ?? [];
 		const preloadedByPath = new Map(

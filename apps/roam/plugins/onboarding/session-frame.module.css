@@ -1,0 +1,110 @@
+/* The session's frame in Global's box (session-frame.tsx), as the reference's: its label as Home's group labels,
+ * then one row, the copies of Global's things a run of squares Global's size on the left, what lives in the session
+ * (its widget, its agent) squares of the same size on the right, their names above them, as the reference's session blocks; a phone stacks them.
+ * A frame rises in as the reference's (opacity and a small rise, 600 ms, Home's ease-out); with reduced motion a
+ * 160 ms fade. Elanor's tokens, the frame's edge the box's information blue as the reference's session frame. */
+
+.session {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-large)
+		var(--semantic-dimension-space-padding-large);
+	border: 1.5px solid
+		color-mix(in oklch, var(--semantic-color-border-information) 55%, var(--semantic-color-border-secondary));
+	border-radius: var(--semantic-dimension-radius-large);
+	background: color-mix(in oklch, var(--semantic-color-text-primary) 3%, transparent);
+	animation: frame-in 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* Shown again this visit (Back, then Next): in place, no rise. */
+.session[data-settled] {
+	animation: none;
+}
+
+.label {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font-family: var(--semantic-font-family-ui);
+	font-size: 1rem;
+	font-weight: 600;
+	line-height: 1.5rem;
+}
+
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	/* The squares on one line, at its bottom: what lives there has its name above. */
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.copies,
+.own {
+	display: flex;
+	flex-wrap: wrap;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.copies {
+	gap: var(--semantic-dimension-space-padding-small);
+	min-inline-size: 0;
+}
+
+/* What lives in the session: Home's captioned squares, each as wide as its square or its name (up to 6rem), so the
+ * last square ends at the frame's padding as the first copy starts at it. */
+.own {
+	align-items: start;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-padding-small);
+	margin-inline-start: auto;
+}
+
+.own > li {
+	flex-direction: column-reverse;
+	inline-size: auto;
+	max-inline-size: 6rem;
+}
+
+/* The agent, last of what lives there (session-frame.tsx): its robot face draws small in its box, so larger. */
+.own > li:last-child [data-size] svg:not([data-provider-mark]) {
+	inline-size: 1.75rem;
+	block-size: 1.75rem;
+}
+
+@keyframes frame-in {
+	from {
+		opacity: 0;
+		transform: translateY(14px);
+	}
+}
+
+@media (max-width: 47.99rem) {
+	.session {
+		padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium)
+			var(--semantic-dimension-space-padding-medium);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.session {
+		animation: frame-in-faded var(--semantic-transition-fade-duration) linear backwards;
+	}
+
+	@keyframes frame-in-faded {
+		from {
+			opacity: 0;
+		}
+	}
+}
+
+@media (forced-colors: active) {
+	.session {
+		border-color: CanvasText;
+	}
+}

@@ -1,3 +1,4 @@
+// vitest: isolated (checks which grammars are registered at start)
 import { resetCapabilitiesCache, setCapabilities } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {

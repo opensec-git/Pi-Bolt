@@ -1,0 +1,766 @@
+/* The coding rail's default views (rail-view.tsx, rail-row-view.tsx, rail-sections.tsx, rail-menu.tsx,
+ * rail-dialogs.tsx, name-and-confirm.tsx): "+ New", the header actions, the sections, a row's one line on one grid at every
+ * depth (its lead, its name with the app it opens in, its end; a session's no lead, its status mark or time at its end),
+ * highlighted across the rail's whole width while hovered or selected, its content indented one icon and its gap per
+ * level (`--rail-depth`, rail-sections.tsx), so what opens below a place starts under its name, the menus and dialogs.
+ * No lines between tree rows: indentation alone says what is below what. Elanor's tokens only. */
+
+.rail {
+	/* The rows' inset from the sidebar's or the drawer's edges (coding.module.css `--rail-inset`), inside the scroller. */
+	padding-inline: var(--rail-inset, 0px);
+	/* A row's content starts its depth's indent in (the row's padding, not its block's: its fill spans the whole width),
+	 * one icon and its gap per level, so a child's lead or name starts under its parent's name. Resolved on each row
+	 * (`:is(.line, .quiet)` below): `--rail-depth` is its block's (rail-sections.tsx `Nested`). */
+	--rail-step: calc(var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-control-gap-large));
+	/* Space separating a labelled group (Pinned, Global) from the tree's rows. */
+	--rail-group-gap: calc(var(--semantic-dimension-space-gap-small) + var(--semantic-dimension-space-gap-x-small));
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+/* Header actions stack directly under New, like the rows in the tree. */
+.actions {
+	gap: 0;
+}
+
+.actions:empty {
+	display: none;
+}
+
+/* The rail's tertiary buttons (Search, New) fill neutral on hover and press, as the rows do, not with the brand's tint. */
+.controls {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* Match the Things toggle's selected square and the sidebar trigger. Only the hit target grows on a phone. */
+.controls > [data-icon-button]::before {
+	inline-size: var(--semantic-dimension-size-small);
+	block-size: var(--semantic-dimension-size-small);
+}
+
+/* Keep the selected state on the same square as the hover fill, including on larger touch targets.
+ * The edge signals selection when forced colours suppress backgrounds. */
+.controls > [data-icon-button][aria-pressed="true"]::before {
+	border: var(--semantic-dimension-border-width-default) solid var(--toggle-edge, transparent);
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* An inset outline keeps the selected action's icon and text in their columns. */
+.actions > [data-icon-start][aria-pressed="true"]:not(:focus-visible) {
+	outline: var(--semantic-dimension-border-width-default) solid var(--toggle-edge, transparent);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-default));
+}
+
+@media (prefers-contrast: more) {
+	.controls > [aria-pressed="true"] {
+		--toggle-edge: var(--semantic-color-border-primary);
+	}
+}
+
+/* Forced colours edge every button: the one left on takes the selection's colour, as a band's tab in use does. */
+@media (forced-colors: active) {
+	.controls > [aria-pressed="true"] {
+		--toggle-edge: Highlight;
+	}
+}
+
+@media (width < 48rem) {
+	.controls > [data-icon-button] {
+		block-size: var(--semantic-dimension-size-medium);
+		inline-size: var(--semantic-dimension-size-medium);
+	}
+}
+
+/* Rail names limit their own lines. Elanor's two-line label clamp hides the ellipsis in
+ * WebKit. Match the label by its content, regardless of wrappers around the name or icons beside the label. */
+.link > :has(.name) {
+	-webkit-line-clamp: unset;
+	line-clamp: none;
+}
+
+/* Rows stand one under the other, no gap between them: a level's sessions and places, its Archive and its things
+ * alike. */
+.rail :is(ul, .level) {
+	gap: 0;
+}
+
+/* New and its menu share a fill while hovered and a ring while New has the keyboard's focus. */
+.top {
+	gap: 0;
+	min-inline-size: 0;
+	padding-inline-end: var(--rail-row-end);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+/* At large text sizes, wrap the actions instead of pushing More outside the drawer. */
+@media (width < 48rem) {
+	.top {
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+}
+
+.top [data-icon-button],
+.actions :where([data-icon-start]) svg {
+	color: var(--semantic-color-icon-secondary);
+}
+
+@media (hover: hover) {
+	.top:hover,
+	.inboxRow:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.top:has(> .newAction:focus-visible) {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* A section drawing nothing (Pinned without pins) takes no room: no gap of the rail's around it. */
+.section:empty {
+	display: none;
+}
+
+.sectionTitle {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A row's line, the same grid at every depth: its lead (its icon, or its fold), its name, its end (one cell: its words,
+ * a time, where an inherited thing comes from, a count, or a session's status mark in their place; on a desktop ⋯ in
+ * the same cell). A row
+ * with no lead (a session's) starts with its name, where a lead would stand. A lead and a gap as Elanor's side
+ * navigation link has them; its padding `--rail-row-start` and `--rail-row-end`, so a name starts under
+ * "+ New"'s glyph. 32 px tall on a desktop, 40 px on a phone. */
+.line {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) fit-content(40%);
+	align-items: center;
+	column-gap: var(--semantic-dimension-space-control-gap-large);
+	min-inline-size: 0;
+	padding-inline-end: var(--rail-row-end);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.line {
+	min-block-size: var(--semantic-dimension-size-medium);
+}
+
+.line:has(> :is(.lead, .foldLead)) {
+	grid-template-columns: var(--semantic-dimension-size-icon) minmax(0, 1fr) fit-content(40%);
+}
+
+@media (width < 48rem) {
+	.line,
+	.actions [data-icon-start] {
+		min-block-size: var(--semantic-dimension-size-large);
+	}
+}
+
+@media (hover: hover) {
+	.line:not(.inert):hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+/* The whole line is the selected row's, not only its name. */
+.line:has([data-active]),
+.actions > [data-icon-start][aria-pressed="true"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* The keyboard's focus on a row's link rings the whole line, as its hover and selection fill it. */
+.line:has(> :is(.link, .restoreLine):focus-visible) {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+/* The name's link as wide as its name, the app it opens in after it. Its box is the line's (`position: static`): the
+ * whole line opens its row, not only its name, under the line's own controls (the fold, ⋯), which stay above it. */
+.line .link {
+	position: static;
+	justify-self: start;
+	inline-size: auto;
+	max-inline-size: 100%;
+	padding: 0;
+	background: transparent;
+}
+
+.line .link,
+.foldLine,
+.archivedText,
+.inert {
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.line .link[aria-current="page"] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.line :is(.link, .restoreLine):focus-visible {
+	outline: none;
+}
+
+.line :is(.link, .restoreLine)::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+}
+
+/* A desktop rename keeps the link mounted for focus, but gives its grid cell to the field. */
+.line .link[hidden] {
+	display: none;
+}
+
+.rename {
+	min-inline-size: 0;
+	margin-inline-start: calc(-1 * var(--semantic-dimension-space-padding-xx-small));
+}
+
+.renameField {
+	min-inline-size: 0;
+	padding-block: 0;
+	padding-inline: var(--semantic-dimension-space-padding-xx-small);
+	background: var(--semantic-color-background-canvas);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* The line's controls, a link in its end and the link's own parts above its click area: a hit on the fold or ⋯ finds
+ * them. Of the status marks only a failed one, whose reason is its tooltip; a click on any other mark opens the row.
+ * The access mark too, for its tooltip. */
+.line :is(button:not(.restoreLine), input, [role="button"], .status:has([data-session-mark="failed"]), .end a, .access),
+.line .link > * {
+	position: relative;
+	z-index: 1;
+}
+
+/* A row's lead: one icon's box, its icon centred in it (as Elanor's link draws its icon). */
+.lead {
+	display: inline-flex;
+	justify-self: center;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.lead > svg,
+.leadIcon > svg,
+.chevron > svg {
+	inline-size: 100%;
+	block-size: 100%;
+}
+
+/* A present place's lead is its fold: Elanor's compact icon button (24 px) centred on the lead's 20 px column, its icon
+ * at rest. On a phone its touch target is 48 px wide and the row's height, an unseen area around it. */
+.foldLead {
+	justify-self: center;
+	color: var(--semantic-color-icon-secondary);
+}
+
+@media (width < 48rem) {
+	.foldLead::after {
+		content: "";
+		position: absolute;
+		inset-block: calc((var(--semantic-dimension-size-small) - var(--semantic-dimension-size-large)) / 2);
+		inset-inline: calc((var(--semantic-dimension-size-small) - var(--semantic-dimension-size-x-large)) / 2);
+	}
+}
+
+.leadIcon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+/* A fold's chevron: › folded, ⌄ open, turning as Elanor's side navigation turns its own (a box around the icon, its
+ * disclosure transition, still under reduced motion: the token's duration is 0 then). In a fold's lead it takes the
+ * icon's place while the line is hovered or the fold has the keyboard's focus, and always on a device without hover,
+ * where nothing else would say a place is open or folded, nor that its lead folds it. */
+.chevron {
+	display: none;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	color: var(--semantic-color-icon-secondary);
+	transition: rotate var(--semantic-transition-movement-disclosure);
+}
+
+[aria-expanded="false"] > .chevron,
+[aria-expanded="false"] .foldEnd > .chevron {
+	rotate: -90deg;
+}
+
+.foldLead:focus-visible > .chevron {
+	display: inline-flex;
+}
+
+/* A session's fold has no icon to show at rest: its chevron shows while it is open. */
+.foldLead[aria-expanded="true"] > .chevron:only-child {
+	display: inline-flex;
+}
+
+.foldLead:focus-visible > .leadIcon {
+	display: none;
+}
+
+@media (hover: hover) {
+	.line:hover .foldLead > .leadIcon {
+		display: none;
+	}
+
+	.line:hover .foldLead > .chevron {
+		display: inline-flex;
+	}
+}
+
+@media (hover: none) {
+	.foldLead > .leadIcon {
+		display: none;
+	}
+
+	.foldLead > .chevron {
+		display: inline-flex;
+	}
+}
+
+/* A row's end: its cell (its words or its status mark; on a desktop ⋯ in it, and an archived row's Delete before ⋯),
+ * then on a phone ⋯. */
+.end {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+/* Center marks in the same icon column as ⋯ on desktop. On phones the column ends at the timestamps,
+ * before the always-visible menu. An empty slot leaves the full width for the name and time. */
+.status:not(:empty) {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	min-inline-size: var(--semantic-dimension-size-icon);
+}
+
+/* The end's one cell, its words or mark at its end, as wide as they are; on a desktop ⋯ shares it, laid out while
+ * hidden, so the cell is at least ⋯'s width there and ⋯ taking their place moves nothing. */
+.cell {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+}
+
+/* The end's words keep to at most 40 % of the line (the column's limit), ending in an ellipsis: the name keeps the
+ * rest. */
+.meta {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A phone's drawer reads at the transcript's size beside it: names in the primary type, their end in the secondary
+ * (the desktop's sidebar keeps the compact pair above). The current row's weight still wins (`aria-current`). */
+@media (width < 48rem) {
+	.line .link,
+	.foldLine,
+	.archivedText,
+	.inert {
+		font: var(--semantic-typography-ui-primary);
+	}
+
+	.meta {
+		font: var(--semantic-typography-ui-secondary);
+		font-variant-numeric: tabular-nums;
+	}
+}
+
+/* The words a mark shows in place of: out of the layout and out of sight, still read by assistive technology (the row
+ * says how long ago it was active). A sibling rule, not `.cell:has(> .status:not(:empty))`: WebKit doesn't match that
+ * again when the mark is drawn into a status already laid out (an idle row starting to work), so both showed. */
+.status:not(:empty) + .meta {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* Center each desktop ⋯ in the same column as Inbox, the Archive caret and Settings. */
+.more {
+	flex: none;
+	margin-inline-end: calc((var(--semantic-dimension-size-icon) - var(--semantic-dimension-size-small)) / 2);
+}
+
+.reveal {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* On a desktop each ⋯, including New's, shows on hover, on keyboard focus or while its menu is open.
+ * Only visible focus keeps the actions shown when the pointer leaves the row.
+ * The buttons stay laid out so the row never shifts and ⋯ stays reachable by Tab. A failed mark
+ * under ⋯ is out of a pointer's reach then: its row's link and menu say the failure (rail-menu.tsx). */
+@media (hover: hover) and (width >= 48rem) {
+	.cell {
+		display: grid;
+		grid-template-columns: minmax(0, auto);
+		justify-content: end;
+		justify-items: end;
+	}
+
+	.cell > :is(.meta, .status, .reveal) {
+		grid-area: 1 / 1;
+	}
+
+	.top > .more,
+	.reveal {
+		opacity: 0;
+	}
+
+	.top:is(:hover, :has(:focus-visible)) > .more,
+	.top > .more[data-popup-open],
+	.line:is(:hover, :has(:focus-visible), [data-popup-open]) .reveal,
+	.reveal:has([data-popup-open]) {
+		opacity: 1;
+	}
+
+	.cell:has(> .reveal [data-popup-open]) > :is(.meta, .status),
+	.line:is(:hover, :has(:focus-visible), [data-popup-open]) .cell:has(> .reveal) > :is(.meta, .status) {
+		opacity: 0;
+	}
+}
+
+/* A line that folds the rows below it (rail-sections.tsx `FoldLine`: a group of things, the inherited and disabled
+ * things, the Archive): one button over the whole line, its count and caret at its end. */
+.foldLine {
+	inline-size: 100%;
+	padding-block: 0;
+	color: var(--semantic-color-text-secondary);
+	text-align: start;
+}
+
+.foldEnd {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+@media (width < 48rem) {
+	/* Center the caret on the drawer's 48 px menu buttons. */
+	.foldEnd {
+		margin-inline-end: calc(
+			(var(--semantic-dimension-size-x-large) - var(--semantic-dimension-size-icon)) /
+			2 -
+			var(--rail-row-end)
+		);
+	}
+}
+
+.foldEnd > .chevron {
+	display: inline-flex;
+}
+
+/* Session times and inherited or disabled things use Elanor's secondary colour mixed 12% toward the canvas.
+ * Restore the full colour on hover, focus and selection for contrast against the row fill. */
+.muted {
+	--rail-icon-muted: color-mix(
+		in oklab,
+		var(--semantic-color-icon-secondary) 88%,
+		var(--semantic-color-background-canvas)
+	);
+}
+
+.sessionTime,
+.muted :is(.foldLine, .line .link:not([data-active]), .line .meta) {
+	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
+}
+
+.muted .line :is(.lead, .chevron, .more, .touch, .opensIn, .access) {
+	color: var(--rail-icon-muted);
+}
+
+.line:is(:focus-within, :has([data-active])) .sessionTime,
+.muted .line:is(:focus-within, :has([data-active])) :is(.link:not([data-active]), .meta),
+.muted .foldLine:is(:focus-visible, :active) {
+	color: var(--semantic-color-text-secondary);
+}
+
+.muted .line:is(:focus-within, :has([data-active])) :is(.lead, .chevron, .more, .touch, .opensIn, .access),
+.muted .foldLine:is(:focus-visible, :active) :is(.lead, .chevron) {
+	color: var(--semantic-color-icon-secondary);
+}
+
+@media (hover: hover) {
+	.line:hover .sessionTime,
+	.muted .foldLine:hover,
+	.muted .line:hover :is(.link:not([data-active]), .meta) {
+		color: var(--semantic-color-text-secondary);
+	}
+
+	.muted .line:hover :is(.lead, .chevron, .more, .touch, .opensIn, .access) {
+		color: var(--semantic-color-icon-secondary);
+	}
+}
+
+/* Rows follow their label at once. The rail supplies the spacing between groups, not Elanor's group padding. */
+.things,
+.pinned {
+	gap: 0;
+	padding-block-end: 0;
+}
+
+/* Only Global has a label, after Archive. Unlabelled things below the root follow the other rows flush. */
+.things:has(> .groupLabel) {
+	margin-block-start: var(--rail-group-gap);
+}
+
+/* Pinned and the tree are separate sections. Add only what the section gap doesn't already give them. */
+.pinned {
+	margin-block-end: calc(var(--rail-group-gap) - var(--semantic-dimension-space-gap-small));
+}
+
+/* Keep Elanor's type for Pinned and Global, but the rows' text colour (Elanor's label is the primary text's) and
+ * padding, so the labels read as the sidebar's text and start in the same column as a root session's name. */
+.groupLabel {
+	color: var(--semantic-color-text-secondary);
+	display: flex;
+	align-items: center;
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding-inline: var(--rail-row-start) var(--rail-row-end);
+}
+
+/* Align each header button's icon and text with the tree. */
+.actions [data-icon-start] {
+	justify-content: flex-start;
+	gap: var(--semantic-dimension-space-control-gap-large);
+	min-inline-size: 0;
+	padding-inline-start: var(--rail-row-start);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* New shares its hover fill and focus ring with its menu. */
+.newAction {
+	flex: 1;
+	background: transparent;
+}
+
+.newAction:focus-visible {
+	outline: none;
+}
+
+/* The shared phone menu keeps the count whole, wrapping it below Inbox if needed. */
+.menuInbox {
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+.inboxRow {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-medium);
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-x-large);
+	padding-block: var(--semantic-dimension-space-control-padding-block-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	text-align: start;
+	cursor: pointer;
+}
+
+.inboxRow:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.inboxRow[aria-current="page"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.inboxRow > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.inboxText {
+	display: flex;
+	flex: 1;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+/* One line, ending in an ellipsis when longer than its room; the row's menu and Settings name it whole. */
+.name {
+	display: block;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* An archived row's name and where it is ("Fix · in Mono"), greyed: each ends in an ellipsis when longer than its
+ * room, the place giving way first. Where it can be restored, a button restoring and opening it (`.restoreLine`). */
+.archivedText {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	color: var(--semantic-color-text-secondary);
+}
+
+/* An archived row's button (see `.archivedText`): no look of its own; as a live row's link, its click area is the line's
+ * (`.line .link` above), under the line's own controls. */
+.restoreLine {
+	position: static;
+	justify-self: stretch;
+	justify-content: flex-start;
+	padding: 0;
+	background: transparent;
+	text-align: start;
+}
+
+.archivedName,
+.archivedPlace {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.archivedName {
+	flex: 0 1 auto;
+}
+
+/* The place takes the room the name leaves: none of its own to give up first. */
+.archivedPlace {
+	flex: 1 1 0;
+}
+
+.archivedPlace::before {
+	content: "· ";
+}
+
+/* Delete in the danger colour only while pointed at: a column of red bins says nothing. */
+.reveal > .danger:not(:hover) svg {
+	color: var(--semantic-color-icon-secondary);
+}
+
+/* The other app a row opens in: its icon, small and muted, in the link after the name. */
+.opensIn {
+	display: inline-flex;
+	inline-size: var(--semantic-dimension-size-icon-small);
+	block-size: var(--semantic-dimension-size-icon-small);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.opensIn > svg {
+	inline-size: 100%;
+	block-size: 100%;
+}
+
+/* A place's own access (rail-access.tsx): a lock or a people icon, small and muted as "Opens in", at the line's end
+ * before its time. */
+.access {
+	display: inline-flex;
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon-small);
+	block-size: var(--semantic-dimension-size-icon-small);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.access > svg {
+	inline-size: 100%;
+	block-size: 100%;
+}
+
+/* A place the reader isn't present at: its name greyed, nothing to open. */
+.inert {
+	color: var(--semantic-color-text-secondary);
+}
+
+.foldButton {
+	justify-content: flex-start;
+	color: var(--semantic-color-text-secondary);
+}
+
+/* A note in rows' place (loading, nothing archived, not available): a row's height, its words where a row's lead or
+ * name starts. */
+.quiet {
+	display: flex;
+	align-items: center;
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding-inline-end: var(--rail-row-end);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* A row's and a note's content start at their depth's indent (`.rail`'s `--rail-step` per level of `--rail-depth`):
+ * their own padding, so their fills span the rail's whole width. */
+:is(.line, .quiet) {
+	padding-inline-start: calc(var(--rail-row-start) + var(--rail-depth, 0) * var(--rail-step, 0px));
+}
+
+/* An empty session's note: where a thing's name would start (past its icon), a step quieter than a row, so it never
+ * lines up with the session names around it. */
+.quiet.sessionNote {
+	padding-inline-start: calc(var(--rail-row-start) + (var(--rail-depth, 0) + 1) * var(--rail-step, 0px));
+	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+/* A label or a note in the tree is a row's height on a phone too. */
+@media (width < 48rem) {
+	:is(.groupLabel, .quiet) {
+		min-block-size: var(--semantic-dimension-size-large);
+	}
+}
+
+.dialog {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+/* A row's ⋯ on a phone: 48 px wide, the row's height, its target reaching the row's end. */
+.touch {
+	min-block-size: var(--semantic-dimension-size-large);
+	min-inline-size: var(--semantic-dimension-size-x-large);
+	margin-inline-end: calc(-1 * var(--rail-row-end));
+}
+
+/* A row menu's destructive item (Remove): the danger colour, its icon too. */
+.danger,
+.danger svg {
+	color: var(--semantic-color-text-negative);
+}

@@ -16,7 +16,7 @@ import {
 	ripgrepOnlySyntax,
 	withoutByteOrderMark,
 } from "./native-search.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { findExisting, isAbsence, localEntry, lookupFailure, readCandidates } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
 import { DEFAULT_SEARCH_WORKERS, searchPool } from "./search-pool.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -54,7 +54,10 @@ export interface GrepToolDetails {
  * The search itself always runs the local ripgrep; to search a remote system, override the tool's execute().
  */
 export interface GrepOperations {
-	/** Check if path is a directory. Throws if path does not exist. */
+	/**
+	 * Check if path is a directory. Throws if path does not exist, with an error whose `code` is `ENOENT`: only then
+	 * does the tool try the path's other spellings (Unicode spaces, macOS screenshot names).
+	 */
 	isDirectory: (absolutePath: string) => Promise<boolean> | boolean;
 	/**
 	 * @deprecated Ignored. Context lines come directly from ripgrep. Override the tool's execute() for remote search.
@@ -114,7 +117,7 @@ function grepResult(
 	let output: string;
 	let truncation: TruncationResult | undefined;
 	if (options.outputBytes <= DEFAULT_MAX_BYTES) {
-		output = joined;
+		output = outputLines.length === 1 ? detachString(joined) : joined;
 	} else {
 		// Apply byte truncation. There is no line limit here because the match limit already capped rows.
 		const res = truncateHead(joined, { maxLines: Number.MAX_SAFE_INTEGER });
@@ -249,7 +252,8 @@ async function readLineRanges(
 				const endNum = Math.min(to, text.length);
 				for (let number = from; number <= endNum; number++) {
 					const line = text[number - 1]!;
-					lines.set(number, (line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, keepChars));
+					const cut = (line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, keepChars);
+					lines.set(number, full.length >= 4096 ? detachString(cut) : cut);
 				}
 			}
 			return lines;
@@ -483,6 +487,12 @@ export function createGrepToolDefinition(
 						fn();
 					}
 				};
+				// Before each step that asks the file system: an abort since the last one rejects and ends the search.
+				const stoppedByAbort = (): boolean => {
+					if (!signal?.aborted) return false;
+					settle(() => reject(new Error("Operation aborted")));
+					return true;
+				};
 
 				(async () => {
 					try {
@@ -492,14 +502,43 @@ export function createGrepToolDefinition(
 							return;
 						}
 
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						if (stoppedByAbort()) return;
+
 						const ops = customOps ?? defaultGrepOperations;
-						let isDirectory: boolean;
-						try {
-							isDirectory = await ops.isDirectory(searchPath);
-						} catch {
+						// Custom `isDirectory` rejects with ENOENT for a path that names nothing; the lookup keeps its
+						// answer. Locally the entry is found by lstat and then asked.
+						const lookup = await findExisting<boolean | "entry">(
+							readCandidates(searchDir || ".", ctx?.cwd || cwd),
+							customOps ? (candidate) => ops.isDirectory(candidate) : localEntry,
+							signal,
+						);
+						if (stoppedByAbort()) return;
+						const searchPath = lookup.candidate.absolutePath;
+						if (lookup.kind === "missing") {
 							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
 							return;
+						}
+						if (lookup.kind === "failed") {
+							settle(() => reject(lookupFailure(lookup.candidate, lookup.error)));
+							return;
+						}
+						let isDirectory: boolean;
+						if (lookup.kind === "found" && lookup.answer !== "entry") {
+							isDirectory = lookup.answer;
+						} else {
+							try {
+								isDirectory = await ops.isDirectory(searchPath);
+							} catch (error) {
+								settle(() =>
+									reject(
+										isAbsence(error)
+											? new Error(`Path not found: ${searchPath}`)
+											: lookupFailure(lookup.candidate, error),
+									),
+								);
+								return;
+							}
+							if (stoppedByAbort()) return;
 						}
 
 						// Clamp so String() never yields exponent notation, which rg rejects.
@@ -595,6 +634,7 @@ export function createGrepToolDefinition(
 						const child = spawn(rgPath, args, {
 							cwd: isDirectory ? searchPath : undefined,
 							stdio: ["ignore", "pipe", "pipe"],
+							windowsHide: true,
 						});
 						const rl = createInterface({ input: child.stdout });
 						let stderr = "";

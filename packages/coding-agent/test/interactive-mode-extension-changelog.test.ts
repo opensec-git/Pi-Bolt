@@ -30,7 +30,10 @@ type StartupNoticesContext = {
 	chatContainer: Container;
 	settingsManager: SettingsManager;
 	mermaidMarkdownTransformer: MarkdownTransformer;
-	session: { extensionRunner: { getMarkdownTransformers(): MarkdownTransformer[] } };
+	session: {
+		extensionRunner: { getMarkdownTransformers(): MarkdownTransformer[] };
+		sessionManager: { getCwd(): string };
+	};
 };
 
 const prototype = InteractiveMode.prototype as unknown as {
@@ -205,6 +208,7 @@ describe("InteractiveMode startup notices", () => {
 			settingsManager: SettingsManager.fromStorage(new InMemorySettingsStorage()),
 			mermaidMarkdownTransformer: (markdown) => markdown,
 			session: {
+				sessionManager: { getCwd: () => process.cwd() },
 				extensionRunner: {
 					getMarkdownTransformers: () => ExtensionRunner.prototype.getMarkdownTransformers.call(runner),
 				},

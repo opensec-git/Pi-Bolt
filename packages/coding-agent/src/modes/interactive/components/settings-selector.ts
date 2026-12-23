@@ -42,11 +42,11 @@ const MODEL_PICKER_LAYOUT = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 
 
 const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	off: "No reasoning",
-	minimal: "Very brief reasoning (~1k tokens)",
-	low: "Light reasoning (~2k tokens)",
-	medium: "Moderate reasoning (~8k tokens)",
-	high: "Deep reasoning (~16k tokens)",
-	xhigh: "Extra-high reasoning (~32k tokens)",
+	minimal: "Very brief reasoning",
+	low: "Light reasoning",
+	medium: "Moderate reasoning",
+	high: "Deep reasoning",
+	xhigh: "Extra-high reasoning",
 	max: "Maximum reasoning",
 };
 
@@ -85,6 +85,7 @@ export interface SettingsConfig {
 	hideThinkingBlock: boolean;
 	mermaidRenderingMode: MermaidRenderingMode;
 	shadedCodeBlocks: boolean;
+	showLinkUrls: boolean;
 	collapseChangelog: boolean;
 	remoteControlEnabled: boolean;
 	/** Pi-Bolt's `piBolt.autoUpdate`; the setting is not listed without it (a build that is not Pi-Bolt). */
@@ -129,6 +130,7 @@ export interface SettingsCallbacks {
 	onHideThinkingBlockChange: (hidden: boolean) => void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
 	onShadedCodeBlocksChange: (shaded: boolean) => void;
+	onShowLinkUrlsChange: (show: boolean) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
 	onRemoteControlEnabledChange: (enabled: boolean) => void;
 	onPiBoltAutoUpdateChange?: (enabled: boolean) => void;
@@ -599,6 +601,13 @@ export class SettingsSelectorComponent extends Container {
 				values: ["true", "false"],
 			},
 			{
+				id: "show-link-urls",
+				label: "Show link URLs",
+				description: "Print link targets after link text, also when the terminal makes links clickable",
+				currentValue: config.showLinkUrls ? "true" : "false",
+				values: ["true", "false"],
+			},
+			{
 				id: "collapse-changelog",
 				label: "Collapse changelog",
 				description: "Show condensed changelog after updates",
@@ -1019,6 +1028,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "shaded-code-blocks":
 						callbacks.onShadedCodeBlocksChange(newValue === "true");
+						break;
+					case "show-link-urls":
+						callbacks.onShowLinkUrlsChange(newValue === "true");
 						break;
 					case "collapse-changelog":
 						callbacks.onCollapseChangelogChange(newValue === "true");

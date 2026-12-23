@@ -6,10 +6,10 @@
 # Rust. Not Alpine's ICU: build-runtime-musl.sh --icu builds its own.
 # Usage: scripts/alpine-tools.sh [--build]       (.github/workflows: runtime.yml, release.yml, ci.yml)
 set -eu
-BUN_VERSION=1.4.2
+BUN_VERSION=1.5.0
 # (Bun's own npm package of its musl build, @oven/bun-linux-x64-musl: the npm registry's CDN, which answers when GitHub's release
 # downloads do not.)
-BUN_SHA256=b1e11fb1f39e4cdaeb8d703304a68c6ca8a78eb6450f639973e83348b02fdbe4 # bun-linux-x64-musl-1.4.2.tgz
+BUN_SHA256=d31abd0a33be52c914e0017bf39b25c68449e2244b4fa382c4a917d190e3a87d # bun-linux-x64-musl-1.5.0.tgz
 [ "$(uname -m)" = x86_64 ] || { echo "x86-64 only" >&2; exit 1; }
 packages="bash ca-certificates coreutils curl findutils git gzip libgcc libstdc++ nodejs npm perl python3 rsync tar tmux xz"
 if [ "${1:-}" = --build ]; then

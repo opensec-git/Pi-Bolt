@@ -14,11 +14,21 @@ while [ $# -gt 0 ]; do
 	shift
 done
 need bun; need python3
-BUN_SRC="$PIBOLT_WORK/bun"; BUILD_DIR="build/pibolt-release"
+BUN_SRC="$PIBOLT_WORK/bun"
+BUILD_DIR="build/pibolt-release"
+if [ -x "$BUN_SRC/build/pibolt-pgo-use/bun-profile" ]; then
+	if [ "$PIBOLT_OS" = darwin ] || cmp -s "$BUN_SRC/build/pibolt-pgo-use/bun" "$(runtime_bun)"; then
+		BUILD_DIR="build/pibolt-pgo-use"
+	fi
+fi
 [ -x "$BUN_SRC/$BUILD_DIR/bun-profile" ] || die "no $BUN_SRC/$BUILD_DIR/bun-profile: run scripts/build-runtime.sh"
-EXE="$BUILD/pi"; [ "$PIBOLT_OS" = darwin ] && EXE="$BUILD/pi-bin" # (a macOS build's pi is a launcher)
+EXE="$BUILD/pi"; [ "$PIBOLT_OS" = darwin ] && [ -x "$BUILD/pi-bin" ] && EXE="$BUILD/pi-bin" # (legacy macOS launcher)
 [ -x "$EXE" ] || die "no Pi-Bolt build at $BUILD: run scripts/build-pi.sh"
-cmp -s "$BUN_SRC/$BUILD_DIR/bun" "$(runtime_bun)" || die "$BUILD's runtime is not the one in $BUN_SRC/$BUILD_DIR: build Pi again"
+# On macOS, build-runtime.sh patches .work/runtime/bun with install_name_tool + codesign, so byte-comparing it against
+# $BUN_SRC/$BUILD_DIR/bun would always fail.
+if [ "$PIBOLT_OS" != darwin ]; then
+	cmp -s "$BUN_SRC/$BUILD_DIR/bun" "$(runtime_bun)" || die "$BUILD's runtime is not the one in $BUN_SRC/$BUILD_DIR: build Pi again"
+fi
 OUT="$PIBOLT_ROOT/profiles/runtime-$PIBOLT_PLATFORM.hints"
 log "tracing sessions of $EXE -> $OUT"
 (cd "$BUN_SRC" && bun scripts/orderfile/hints.ts --build-dir="$BUILD_DIR" --exe="$EXE" --out="$OUT" \

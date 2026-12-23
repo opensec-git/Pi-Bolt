@@ -63,6 +63,13 @@ test("pins published and private dependencies without touching registry aliases,
 				"@earendil-works/pi-ai": "1.0.0",
 			},
 		});
+		await writeManifest(root, "apps/roam", {
+			name: "@earendil-works/pi-roam",
+			version: "1.0.0",
+			dependencies: {
+				"@earendil-works/pi-ai": "1.0.0",
+			},
+		});
 		await writeManifest(root, "packages/coding-agent/install-lock", {
 			name: "generated-install-lock",
 			version: "0.0.0",
@@ -85,6 +92,10 @@ test("pins published and private dependencies without touching registry aliases,
 		const appManifest = await readManifest(root, "apps/p2");
 		assert.equal(appManifest.dependencies["@earendil-works/pi-ai"], "2.0.0");
 		assert.equal(appManifest.version, "0.0.1");
+		// Pi Roam is published in lockstep: its version follows the packages'.
+		const piRoamManifest = await readManifest(root, "apps/roam");
+		assert.equal(piRoamManifest.version, "2.0.0");
+		assert.equal(piRoamManifest.dependencies["@earendil-works/pi-ai"], "2.0.0");
 		const generatedManifest = await readManifest(root, "packages/coding-agent/install-lock");
 		assert.equal(generatedManifest.dependencies["@earendil-works/pi-coding-agent"], "^1.0.0");
 

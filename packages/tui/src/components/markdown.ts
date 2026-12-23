@@ -1,4 +1,4 @@
-import type { Lexer, Marked, Token, Tokenizer, TokenizerExtension, Tokens } from "marked";
+import type { Lexer, Marked, MarkedOptions, Token, Tokenizer, TokenizerExtension, Tokens, TokensList } from "marked";
 import { renderLatex } from "../latex.ts";
 import { marked, markedCjkFriendly } from "../marked-module.ts";
 import { invalidateRenderedMarkdown, renderedMarkdownGeneration } from "../rendered-markdown.ts";
@@ -272,7 +272,9 @@ const LATEX_MARKDOWN_EXTENSIONS: readonly TokenizerExtension[] = [
 			// paragraph ends at a blank line, so a start after it changes nothing; searching only up to it keeps a lex
 			// linear instead of rescanning the rest of the text per paragraph.
 			const blankLine = /\n[ \t]*\n/.exec(source);
-			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(blankLine ? source.slice(0, blankLine.index) : source);
+			const paragraph = blankLine ? source.slice(0, blankLine.index) : source;
+			if (!paragraph.includes("$$") && !paragraph.includes("\\[")) return undefined;
+			const match = /(?:^|\n) {0,3}(?:\$\$|\\\[)/.exec(paragraph);
 			return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
 		},
 		tokenizer: tokenizeBlockLatex,
@@ -352,6 +354,8 @@ interface LexedInline {
  * but the one that grew (a list's items, a table's cells, a block lexed again unchanged) are texts lexed the time before.
  */
 let lexedInlines = new Map<number, Map<string, LexedInline>>();
+let lexedInlinesClearTimer: ReturnType<typeof setTimeout> | undefined;
+const EMPTY_PADDING_LINES: string[] = [];
 let nextLexedInlines = new Map<number, Map<string, LexedInline>>();
 
 interface InlineCheckpoint {
@@ -467,6 +471,8 @@ function inlineFlags(state: Lexer["state"]): number {
  * The tokens are shared by the token lists they are in: nothing changes inline tokens after lexing (trimPartialClosingFences()
  * changes code blocks only).
  */
+const EMPTY_DELIMITERS: number[] = [];
+
 function defineInlineMemoLexer(Base: typeof Lexer) {
 	return class InlineMemoLexer extends Base {
 		private inlineDepth = 0;
@@ -476,6 +482,10 @@ function defineInlineMemoLexer(Base: typeof Lexer) {
 		 * first asked, latexStart()) and the index of the first of those at or after the position asked about last.
 		 */
 		private readonly inlineSources: Array<{ src: string; delimiters?: number[]; next: number }> = [];
+
+		constructor(options?: MarkedOptions) {
+			super(options);
+		}
 
 		override lex(src: string): ReturnType<Lexer["lex"]> {
 			try {
@@ -497,12 +507,16 @@ function defineInlineMemoLexer(Base: typeof Lexer) {
 			const source = this.inlineSources[this.inlineSources.length - 1];
 			if (source === undefined || rest.length >= source.src.length) return null;
 			if (source.delimiters === undefined) {
-				const delimiters: number[] = [];
-				const delimiter = /\$|\\[([]/g;
-				for (let match = delimiter.exec(source.src); match !== null; match = delimiter.exec(source.src)) {
-					delimiters.push(match.index);
+				if (!source.src.includes("$") && !source.src.includes("\\(") && !source.src.includes("\\[")) {
+					source.delimiters = EMPTY_DELIMITERS;
+				} else {
+					const delimiters: number[] = [];
+					const delimiter = /\$|\\[([]/g;
+					for (let match = delimiter.exec(source.src); match !== null; match = delimiter.exec(source.src)) {
+						delimiters.push(match.index);
+					}
+					source.delimiters = delimiters;
 				}
-				source.delimiters = delimiters;
 			}
 			const offset = source.src.length - rest.length;
 			const delimiters = source.delimiters;
@@ -606,15 +620,22 @@ function inlineMemoLexer(): ReturnType<typeof defineInlineMemoLexer> {
 
 let memos = true;
 
-/** marked's lexer() for Pi's Markdown: InlineMemoLexer, or marked's own lexer with the memos off. */
-function lexTokens(source: string): Token[] {
-	return memos && markdownCaching
-		? new (inlineMemoLexer())(getMarkdownParser().defaults).lex(source)
-		: getMarkdownParser().lexer(source);
+/**
+ * marked's lexer() for Pi's Markdown: InlineMemoLexer, or marked's own lexer with the memos off. `links`: the link
+ * definitions of the text before `source`, which links in it can refer to.
+ */
+function lexTokens(source: string, links?: LinkDefinitions): Token[] {
+	const parser = getMarkdownParser();
+	if (links === undefined && !(memos && markdownCaching)) return parser.lexer(source);
+	const lexer = new (memos && markdownCaching ? inlineMemoLexer() : marked().Lexer)(parser.defaults);
+	if (links !== undefined) Object.assign(lexer.tokens.links, links);
+	return lexer.lex(source);
 }
 
 interface LexedMarkdown {
 	source: string;
+	/** Whether `source` ends with "\r" (tracked to avoid flattening streaming rope strings). */
+	endsWithCR: boolean;
 	/** For tokens lexed from those of a shorter source: the text lexed for them, and where in `source` it starts. */
 	end?: { start: number; text: string };
 	tokens: Token[];
@@ -622,6 +643,18 @@ interface LexedMarkdown {
 	resumable: boolean;
 	/** Whether the tokens were lexed from those of a shorter source (lexAddedMarkdown()), not from all of this one. */
 	pieced: boolean;
+	/** The link definitions the tokens were lexed with; undefined when the source has none. */
+	links?: LexedLinks;
+}
+
+/** Link definitions by label, as marked keeps them (Lexer.tokens.links): the first of a label counts. */
+type LinkDefinitions = TokensList["links"];
+
+/** The link definitions of a source: all of them, and those in its first `count` top-level tokens (linksBefore()). */
+interface LexedLinks {
+	all: LinkDefinitions;
+	count: number;
+	before: LinkDefinitions;
 }
 
 /** A source that is one lexed before (`from`) with `added` after it (replaceTabs()). */
@@ -634,6 +667,8 @@ interface ExtendedSource {
 let lastLexed: LexedMarkdown | undefined;
 /** The end of the source the last lexAddedMarkdown() lexed (LexedMarkdown.end). */
 let lastEnd: { start: number; text: string } | undefined;
+/** The link definitions of the last lexMarkdown() (LexedMarkdown.links). */
+let lastLinks: LexedLinks | undefined;
 
 /** The sources lexed last, most recent last: a message that is streaming in is lexed again each time it grows. */
 const lexedMarkdown: LexedMarkdown[] = [];
@@ -645,9 +680,55 @@ const LEXED_MARKDOWN_KEPT = 8;
  */
 const lexedFrom = new WeakMap<Token[], { tokens: WeakRef<Token[]>; shared: number }>();
 
-function hasLinkDefinitions(tokens: Token[]): boolean {
-	const links = (tokens as Partial<{ links: Record<string, unknown> }>).links;
-	return links !== undefined && Object.keys(links).length > 0;
+/** The link definitions tokens were lexed with (as lexTokens() returns them); undefined when there are none. */
+function linkDefinitions(tokens: Token[]): LinkDefinitions | undefined {
+	const links = (tokens as Partial<TokensList>).links;
+	return links !== undefined && Object.keys(links).length > 0 ? links : undefined;
+}
+
+function sameLinkDefinitions(a: LinkDefinitions | undefined, b: LinkDefinitions | undefined): boolean {
+	if (a === undefined || b === undefined) return a === b;
+	const labels = Object.keys(a);
+	if (labels.length !== Object.keys(b).length) return false;
+	for (let i = 0; i < labels.length; i++) {
+		const label = labels[i]!;
+		const other = b[label];
+		if (other === undefined || other.href !== a[label]!.href || other.title !== a[label]!.title) return false;
+	}
+	return true;
+}
+
+/** Adds the link definitions in `token`, or in the blocks in it, to `links`. */
+function addLinkDefinitions(token: Token, links: LinkDefinitions): void {
+	if (token.type === "def") {
+		if (!Object.hasOwn(links, token.tag)) links[token.tag] = { href: token.href, title: token.title };
+	} else if (token.type === "blockquote") {
+		for (const nested of token.tokens ?? []) addLinkDefinitions(nested, links);
+	} else if (token.type === "list") {
+		for (const item of (token as Tokens.List).items) {
+			for (const nested of item.tokens) addLinkDefinitions(nested, links);
+		}
+	}
+}
+
+/**
+ * The link definitions in the first `count` tokens of `lexed`, which has some; undefined when one of them may still take
+ * in text after it: a title can be on the line after the definition, and goes on to its closing quote.
+ */
+function linksBefore(lexed: LexedMarkdown, known: LexedLinks, count: number): LinkDefinitions | undefined {
+	const from = known.count <= count ? known.count : 0;
+	let links = from === 0 ? {} : known.before;
+	for (let i = from; i < count; i++) {
+		const token = lexed.tokens[i]!;
+		if (token.type === "def") {
+			const next = lexed.tokens[i + 1];
+			if (token.raw.endsWith("\n") && next !== undefined && /^[ \t]*["'(]/.test(next.raw)) return undefined;
+		} else if (token.type !== "blockquote" && token.type !== "list") continue;
+		const added = { ...links };
+		addLinkDefinitions(token, added);
+		links = added;
+	}
+	return links;
 }
 
 /**
@@ -687,27 +768,52 @@ const SELF_STARTING_BLOCKS = new Set(["code", "heading", "hr", "list", "blockquo
 /** A line that can open a display-math block (`$$` or `\[`), as the LaTeX block tokenizer looks for it. */
 const DISPLAY_MATH_LINE = /(?:^|\n) {0,3}(?:\$\$|\\\[)/;
 
+/** The starts of a list that can come right after a paragraph and of a fence, and a table's delimiter row, as marked has them. */
+const LIST_AFTER_PARAGRAPH = /^ {0,3}(?:[*+-]|1[.)]) +[^ \t\n]/;
+const FENCE_START = /^ {0,3}(?:`{3}|~{3})/;
+const TABLE_DELIMITER_START = /^ {0,3}\|?(?:[:\- ]*\|)+[:\- ]*$/;
+
+/**
+ * Whether `block`, which comes right after a paragraph, without a blank line, ends that paragraph whatever text is added:
+ * a setext heading made of the paragraph and lines after it cannot take in the line that starts a list item or a fence, nor
+ * a table's delimiter row. That line has to be complete.
+ */
+function endsParagraphBefore(block: Token): boolean {
+	// (A fence extendOpenFence() made has its first line. Its text is not read: see there.)
+	if (block.type === "code" && openFences.has(block as Tokens.Code)) return true;
+	if (block.type !== "list" && block.type !== "code" && block.type !== "table") return false;
+	const raw = block.raw;
+	const lineEnd = raw.indexOf("\n");
+	if (lineEnd < 0) return false;
+	// (A list whose text ends with a space has a newline there instead: only one with text after it ends a line.)
+	if (block.type === "list") return lineEnd < raw.length - 1 && LIST_AFTER_PARAGRAPH.test(raw);
+	if (block.type === "code") return FENCE_START.test(raw);
+	const delimiterEnd = raw.indexOf("\n", lineEnd + 1);
+	return delimiterEnd >= 0 && TABLE_DELIMITER_START.test(raw.slice(lineEnd + 1, delimiterEnd));
+}
+
+const settledParagraphs = new WeakMap<Token, boolean>();
+
 /**
  * Whether the block at `before` ends where it does whatever text is added after the block at `last` (the last of
  * `tokens`, with only blank lines between the two): when `last` is past its first line that is not blank, that line is
  * known, and a block that starts as SELF_STARTING_BLOCKS do ends at the first line it cannot take. Not a paragraph: a
  * setext underline lines later can make a heading of it and of the lines after it that an extension's block (`$$`) took.
  * But a paragraph followed by a blank line ends there whatever comes after it: neither it nor a setext heading goes on
- * past a blank line, and that line is known once a block follows it. Except a paragraph with a line that opens display
+ * past a blank line, and that line is known once a block follows it. So does one right before a list, a fence or a table
+ * (endsParagraphBefore()). Except a paragraph with a line that opens display
  * math (`$$`, `\[`): the math block can take it and the lines after it across blank lines once its closer arrives. And
  * except one that leaves an inline `<a>` or raw block open (inlineStateKept()), whose state the next blocks are lexed in.
  */
-const settledParagraphs = new WeakMap<Token, boolean>();
-
 function lastBlockSettlesOneBefore(tokens: readonly Token[], before: number, last: number): boolean {
 	if (!fastPaths || before < 0) return false;
 	const between = tokens[before + 1];
 	const block = tokens[before]!;
 	if (
 		block.type === "paragraph" &&
-		between?.type === "space" &&
-		before + 1 < last &&
-		between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n")
+		(before + 1 === last
+			? endsParagraphBefore(tokens[last]!)
+			: between?.type === "space" && between.raw.indexOf("\n") !== between.raw.lastIndexOf("\n"))
 	) {
 		let settled = settledParagraphs.get(block);
 		if (settled === undefined) {
@@ -977,10 +1083,11 @@ function lexAddedToBlock(
 	offset: number,
 	block: Token,
 	resume: BlockResume,
+	links: LinkDefinitions | undefined,
 ): Token[] | undefined {
 	const start = offset + resume.skip;
 	const end = sourceEnd(previous, source, added, start);
-	const lexed = lexTokens(resume.head + end);
+	const lexed = lexTokens(resume.head + end, links);
 	const rest = lexed[0];
 	let joined: Token | undefined;
 	if (block.type === "list" && rest?.type === "list") {
@@ -1077,7 +1184,8 @@ const openFences = new WeakMap<Tokens.Code, { marker: string; newline: number; t
  * makes it an item of the list before it), so the block before it is not settled either: the blocks before those two are
  * what they were, and the text from the last two on is lexed. Once the last block is past that line, the block before it
  * is settled too when lastBlockSettlesOneBefore() says so, and only the last block is lexed.
- * Undefined when that would not give what lexing all of it gives: link definitions change how links before them read.
+ * Undefined when that would not give what lexing all of it gives: a link definition that is new, or not what it was,
+ * changes how links before it read.
  */
 function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: string): Token[] | undefined {
 	let last = previous.tokens.length;
@@ -1097,37 +1205,57 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 		const block = previous.tokens[lastBlock];
 		if (block?.type === "code") {
 			const suffix = added ?? source.slice(previous.source.length);
-			if (suffix.startsWith("\n") && previous.source.endsWith("\r")) return undefined;
+			if (suffix.startsWith("\n") && previous.endsWithCR) return undefined;
 			const extended = extendOpenFence(block as Tokens.Code, suffix);
 			if (extended) {
 				const tokens = previous.tokens.slice(0, lastBlock);
 				tokens.push(extended);
 				lastEnd = { start: source.length - extended.raw.length, text: extended.raw };
 				lexedFrom.set(tokens, { tokens: new WeakRef(previous.tokens), shared: lastBlock });
+				lastLinks = previous.links;
 				return tokens;
 			}
 		}
 	}
-	if (last <= 0) {
-		return undefined;
-	}
+	// (With no block before the last two, only a list or a table can be lexed from anywhere but the start of the text: from its
+	// last items or rows. It has some that are settled then, so what it is does not change any more.)
+	const wholeText = last <= 0;
+	if (last < 0) last = lastBlock;
+	if (last < 0) return undefined;
 	// (The tokens of a resumable source add up to it: where the kept ones end is counted from the end, over the last few.)
 	let offset = previous.source.length;
 	for (let i = last; i < previous.tokens.length; i++) {
 		offset -= previous.tokens[i].raw.length;
 	}
+	const known = previous.links;
+	const links = known === undefined ? undefined : linksBefore(previous, known, last);
+	if (known !== undefined && links === undefined) return undefined;
 	// A list or table that grows is lexed again from its last items or rows (lexAddedToBlock()), when that gives what lexing
 	// all of it gives; otherwise from its start.
 	const block = previous.tokens[last]!;
 	const resume = fastPaths ? blockResume(block) : undefined;
-	let lexedEnd = resume === undefined ? undefined : lexAddedToBlock(previous, source, added, offset, block, resume);
+	let lexedEnd: Token[] | undefined;
+	if (resume !== undefined) {
+		// (The items kept are not lexed again: the ones after them are lexed with their definitions too.)
+		let linksToEnd = links;
+		if (links !== undefined && block.type === "list") {
+			linksToEnd = { ...links };
+			const items = (block as Tokens.List).items;
+			for (let i = 0; i < resume.shared; i++) {
+				const nested = items[i]!.tokens;
+				for (let j = 0; j < nested.length; j++) addLinkDefinitions(nested[j]!, linksToEnd);
+			}
+		}
+		lexedEnd = lexAddedToBlock(previous, source, added, offset, block, resume, linksToEnd);
+	}
 	const resumed = lexedEnd !== undefined;
 	if (lexedEnd === undefined) {
+		if (wholeText) return undefined;
 		const end = sourceEnd(previous, source, added, offset);
 		lastEnd = { start: offset, text: end };
-		lexedEnd = lexTokens(end);
+		lexedEnd = lexTokens(end, links);
 	}
-	if (hasLinkDefinitions(lexedEnd)) {
+	if (!sameLinkDefinitions(linkDefinitions(lexedEnd), known?.all)) {
 		return undefined;
 	}
 	const tokens = previous.tokens.slice(0, last);
@@ -1162,6 +1290,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 		return undefined;
 	}
 	lexedFrom.set(tokens, { tokens: new WeakRef(previous.tokens), shared });
+	if (known !== undefined && links !== undefined) lastLinks = { all: known.all, count: last, before: links };
 	return tokens;
 }
 
@@ -1175,6 +1304,7 @@ function lexAddedMarkdown(previous: LexedMarkdown, source: string, added?: strin
 function lexMarkdown(source: string, complete = false, extended?: ExtendedSource): Token[] {
 	lastLexed = undefined;
 	lastEnd = undefined;
+	lastLinks = undefined;
 	if (!markdownCaching) {
 		const tokens = getMarkdownParser().lexer(source);
 		trimPartialClosingFences(tokens);
@@ -1206,20 +1336,19 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		}
 	}
 
-	let tokens =
-		previous >= 0
-			? lexAddedMarkdown(
-					lexedMarkdown[previous],
-					source,
-					lexedMarkdown[previous] === known ? extended?.added : undefined,
-				)
-			: undefined;
+	const prevEntry = previous >= 0 ? lexedMarkdown[previous] : undefined;
+	const addedForPrev = prevEntry !== undefined && prevEntry === known ? extended?.added : undefined;
+	let tokens = prevEntry !== undefined ? lexAddedMarkdown(prevEntry, source, addedForPrev) : undefined;
 	const pieced = tokens !== undefined;
 	let resumable = pieced;
 	if (!tokens) {
 		tokens = lexTokens(source);
 		if (complete) {
 			// The text will not be lexed again: what its texts lexed to is not kept (up to ten times its size).
+			if (lexedInlinesClearTimer !== undefined) {
+				clearTimeout(lexedInlinesClearTimer);
+				lexedInlinesClearTimer = undefined;
+			}
 			lexedInlines = new Map();
 			lastInlineCheckpoint = undefined;
 		}
@@ -1228,7 +1357,9 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 			length += token.raw.length;
 		}
 		// (The lexer rewrites line endings: only when the tokens add up to the source is it known where each begins.)
-		resumable = !hasLinkDefinitions(tokens) && length === source.length;
+		resumable = length === source.length;
+		const all = linkDefinitions(tokens);
+		lastLinks = all === undefined ? undefined : { all, count: 0, before: {} };
 	}
 	trimPartialClosingFences(tokens);
 
@@ -1236,7 +1367,21 @@ function lexMarkdown(source: string, complete = false, extended?: ExtendedSource
 		// The shorter source is not coming back.
 		lexedMarkdown.splice(previous, 1);
 	}
-	lastLexed = { source, tokens, resumable, pieced, ...(pieced && lastEnd !== undefined ? { end: lastEnd } : {}) };
+	const endsWithCR =
+		addedForPrev !== undefined
+			? addedForPrev.length > 0
+				? addedForPrev.charCodeAt(addedForPrev.length - 1) === 13
+				: prevEntry!.endsWithCR
+			: source.length > 0 && source.charCodeAt(source.length - 1) === 13;
+	lastLexed = {
+		source,
+		endsWithCR,
+		tokens,
+		resumable,
+		pieced,
+		...(pieced && lastEnd !== undefined ? { end: lastEnd } : {}),
+		...(lastLinks !== undefined ? { links: lastLinks } : {}),
+	};
 	lexedMarkdown.push(lastLexed);
 	if (lexedMarkdown.length > LEXED_MARKDOWN_KEPT) {
 		lexedMarkdown.shift();
@@ -1296,9 +1441,10 @@ function replaceTabs(
 			} else {
 				// (The added text as a string of its own: a part of `text` keeps all of `text` in memory, and the result keeps
 				// the part, as the next result keeps this one: every chunk of a reply would keep the whole reply as it was.)
-				const added = ownString(
+				const ownedAdded = ownString(
 					grownFrom >= 0 && grown !== undefined ? grown.added : text.slice(entry.text.length),
-				).replace(/\t/g, "   ");
+				);
+				const added = ownedAdded.includes("\t") ? ownedAdded.replace(/\t/g, "   ") : ownedAdded;
 				replaced = entry.replaced + added;
 				// (What the last result was lexed to was kept with it: its source is that result.)
 				if (entry.lexed !== undefined) extended = { from: entry.lexed, added };
@@ -1306,7 +1452,7 @@ function replaceTabs(
 			textsWithoutTabs.splice(i, 1);
 		}
 	}
-	replaced ??= text.replace(/\t/g, "   ");
+	replaced ??= text.includes("\t") ? text.replace(/\t/g, "   ") : text;
 	const kept: { text: string; replaced: string; lexed?: LexedMarkdown } = { text, replaced };
 	textsWithoutTabs.push(kept);
 	if (textsWithoutTabs.length > TEXTS_WITHOUT_TABS_KEPT) {
@@ -1545,7 +1691,7 @@ function withoutCommentsInList(list: Tokens.List): Token {
 		const item = list.items[i];
 		const tokens = withoutHtmlCommentBlocks(item.tokens);
 		if (tokens === item.tokens) continue;
-		items ??= list.items.slice();
+		if (!items) items = list.items.slice();
 		items[i] = { ...item, tokens };
 	}
 	const result: Token = items ? { ...list, items } : list;
@@ -1611,6 +1757,13 @@ export interface MarkdownTheme {
 	 * the row keeps it.
 	 */
 	codeBlockBg?: (text: string) => string;
+	/**
+	 * URL a terminal can open for a link href, or undefined when the link points nowhere and renders as plain text
+	 * (default: keeps http, https, mailto and file URLs).
+	 */
+	resolveLink?: (href: string) => string | undefined;
+	/** Print link targets after the link text also when the terminal makes links clickable (default: false). */
+	showLinkUrls?: boolean;
 }
 
 export interface MarkdownOptions {
@@ -1653,6 +1806,11 @@ function applyStyledText(text: string, applyText: (segment: string) => string): 
 		nl = text.indexOf("\n", start);
 	}
 	return `${out}\n${applyText(text.slice(start))}`;
+}
+
+/** Keeps hrefs a terminal can open; relative paths and placeholders need a resolver that knows the base. */
+function defaultLinkUrl(href: string): string | undefined {
+	return /^(https?|mailto|file):/i.test(href) ? href : undefined;
 }
 
 export class Markdown implements Component {
@@ -1821,16 +1979,29 @@ export class Markdown implements Component {
 		this.grown = undefined;
 		this.sanitized = undefined;
 		this.lastHighlight = undefined;
-		lexedInlines = new Map();
 		lastInlineCheckpoint = undefined;
 		if (this.piecedTokens) {
+			// Preserve lexedInlines across the final full lex so unchanged paragraphs reuse inline tokens;
+			// lexMarkdown() rotates lexedInlines immediately after the final lex completes. If this
+			// component is scrolled off-screen or disposed before rendering again, clear on a short timer.
 			this.cachedText = undefined;
 			this.cachedLines = undefined;
 			this.cachedTokens = undefined;
 			this.live.tokens = undefined;
 			this.live.settings = undefined;
 			this.piecedTokens = false;
+			const kept = lexedInlines;
+			if (kept.size > 0) {
+				if (lexedInlinesClearTimer !== undefined) clearTimeout(lexedInlinesClearTimer);
+				lexedInlinesClearTimer = setTimeout(() => {
+					lexedInlinesClearTimer = undefined;
+					if (lexedInlines === kept) lexedInlines = new Map();
+				}, 2000);
+				lexedInlinesClearTimer.unref?.();
+			}
 			reportRenderChange(this);
+		} else {
+			lexedInlines = new Map();
 		}
 	}
 
@@ -1976,7 +2147,13 @@ export class Markdown implements Component {
 		if (parts === undefined && token.type === "code" && markdownCaching && memos) {
 			// (The lines before and of the code are flat: renderCodeBlock().)
 			const code = this.codeBlockParts(token as Tokens.Code, contentWidth, nextTokenType);
-			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered);
+			const addShadedLine =
+				code.shade && !bgFn
+					? (line: string) => {
+							lines.push(leftMargin + line + rightMargin);
+						}
+					: addRendered;
+			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered, addShadedLine);
 		} else if (nextTokenType === undefined && this.canResumeParagraph(token)) {
 			const paragraphText = this.renderInlineTokens(token.tokens || []);
 			const previous = this.paragraphWrap;
@@ -2229,6 +2406,7 @@ export class Markdown implements Component {
 
 	/** The empty lines above and below the content. */
 	private paddingLines(width: number): string[] {
+		if (this.paddingY <= 0) return EMPTY_PADDING_LINES;
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const emptyLine = " ".repeat(width);
 		const emptyLines: string[] = [];
@@ -2506,6 +2684,7 @@ export class Markdown implements Component {
 		settings: RenderSettings,
 		lines: string[],
 		addRendered: (line: string) => void,
+		addCodeLine: (line: string) => void = addRendered,
 	): number {
 		for (let b = 0; b < code.before.length; b++) addRendered(code.before[b]!);
 		flattenLines(lines);
@@ -2536,7 +2715,7 @@ export class Markdown implements Component {
 			} else {
 				const from = lines.length;
 				const drawn = code.draw(codeLine);
-				for (let d = 0; d < drawn.length; d++) addRendered(drawn[d]!);
+				for (let d = 0; d < drawn.length; d++) addCodeLine(drawn[d]!);
 				flattenLines(lines, from);
 			}
 			const end = lines.length - start;
@@ -2701,15 +2880,16 @@ export class Markdown implements Component {
 
 			case "latexBlock": {
 				const latexToken = token as LatexToken;
-				let rendered =
+				const rendered =
 					!latexToken.pending && this.options.renderLatex !== false
 						? renderLatex(latexToken.text, { display: true })
 						: undefined;
 				// A 2D layout cannot be wrapped row by row; fall back to the raw source when it does not fit.
-				if (rendered === undefined || rendered.split("\n").some((line) => visibleWidth(line) > width)) {
-					rendered = latexToken.raw.trim();
-				}
-				for (const line of rendered.split("\n")) {
+				const text =
+					rendered === undefined || rendered.split("\n").some((line) => visibleWidth(line) > width)
+						? latexToken.raw.trim()
+						: rendered;
+				for (const line of text.split("\n")) {
 					lines.push(this.applyBlockTextStyle(line, styleContext));
 				}
 				if (nextTokenType && nextTokenType !== "space") {
@@ -2912,28 +3092,32 @@ export class Markdown implements Component {
 
 				case "link": {
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
-					const styledLink = this.theme.link(this.theme.underline(linkText));
-					const hyperlinks = getCapabilities().hyperlinks;
-					if (hyperlinks && isWebLink(token.href)) {
-						// OSC 8: a web or mail link is drawn as its text only, a hyperlink that a browser or mail program opens.
-						result += hyperlink(styledLink, token.href) + stylePrefix;
+					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
+					const web = url !== undefined && isWebLink(url);
+					// OSC 8: a web or mail link is a hyperlink that a browser or mail program opens, a local file
+					// (localFileLinkTarget()) one that opens what a click on its printed URL opens.
+					const linked =
+						url !== undefined && getCapabilities().hyperlinks
+							? web
+								? url
+								: localFileLinkTarget(url)
+							: undefined;
+					// Only a clickable web or mail link is drawn as its text alone: every other link shows where it goes, unless
+					// its text does (autolinked emails use text "foo@bar.com" with href "mailto:foo@bar.com").
+					const showTarget =
+						(linked === undefined || !web || this.theme.showLinkUrls) &&
+						token.text !== token.href &&
+						`mailto:${token.text}` !== token.href;
+					const target = showTarget ? this.theme.linkUrl(` (${token.href})`) : "";
+					if (url === undefined) {
+						// Link styling would promise a click that leads nowhere.
+						result += linkText + target + stylePrefix;
 						break;
 					}
-					// Any other link, and every link without hyperlinks, shows its URL in parentheses after its text (unless
-					// the text is the URL), so where it goes is never hidden. Compare raw token.text (not styled) against href.
-					// For mailto: links strip the prefix (autolinked emails use text="foo@bar.com" but
-					// href="mailto:foo@bar.com").
-					const hrefForComparison = token.href.startsWith("mailto:") ? token.href.slice(7) : token.href;
-					const shown =
-						token.text === token.href || token.text === hrefForComparison
-							? styledLink
-							: styledLink + this.theme.linkUrl(` (${token.href})`);
-					// A local file (localFileLinkTarget()) is a hyperlink, text and URL together: a click opens what a click on
-					// the printed URL opens (in fullscreen mode, through TuiAltScreen's openUrl). Any other link is not: a click
-					// on a relative path or another scheme (an app's handler, a target `open` reads as an option) could run a
-					// program.
-					const target = hyperlinks ? localFileLinkTarget(token.href) : undefined;
-					result += (target === undefined ? shown : hyperlink(shown, target)) + stylePrefix;
+					const styledLink = this.theme.link(this.theme.underline(linkText));
+					if (linked === undefined) result += styledLink + target + stylePrefix;
+					else if (web) result += hyperlink(styledLink, linked) + target + stylePrefix;
+					else result += hyperlink(styledLink + target, linked) + stylePrefix;
 					break;
 				}
 

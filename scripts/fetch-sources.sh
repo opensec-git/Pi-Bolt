@@ -15,9 +15,14 @@ fetch() {
 		# Kept only as the pinned commit with the current patch applied: after an engine change, or a run that stopped halfway,
 		# it would be built as it is.
 		local index="$dir/.git/pibolt-check.index" tree=""
-		tree=$(GIT_INDEX_FILE="$index" git -C "$dir" read-tree "$commit" &&
-			GIT_INDEX_FILE="$index" git -C "$dir" apply --cached "$patches" &&
-			GIT_INDEX_FILE="$index" git -C "$dir" write-tree) || true
+		if [ ! -s "$patches" ]; then
+			tree=$(GIT_INDEX_FILE="$index" git -C "$dir" read-tree "$commit" &&
+				GIT_INDEX_FILE="$index" git -C "$dir" write-tree) || true
+		else
+			tree=$(GIT_INDEX_FILE="$index" git -C "$dir" read-tree "$commit" &&
+				GIT_INDEX_FILE="$index" git -C "$dir" apply --cached "$patches" &&
+				GIT_INDEX_FILE="$index" git -C "$dir" write-tree) || true
+		fi
 		rm -f "$index"
 		[ -n "$tree" ] && [ "$tree" = "$(git -C "$dir" rev-parse 'HEAD^{tree}')" ] ||
 			die "$name: $dir is not ${commit:0:12} with $(basename "$patches") applied: delete it and run this again"
@@ -34,8 +39,10 @@ fetch() {
 		git -C "$dir" fetch -q origin "$branch"
 	fi
 	git -C "$dir" checkout -q --detach "$commit"
-	log "$name: applying $(basename "$patches")"
-	git -C "$dir" -c user.name=pi-bolt -c user.email=pi-bolt@localhost am -q "$patches"
+	if [ -s "$patches" ]; then
+		log "$name: applying $(basename "$patches")"
+		git -C "$dir" -c user.name=pi-bolt -c user.email=pi-bolt@localhost am -q "$patches"
+	fi
 }
 
 fetch webkit

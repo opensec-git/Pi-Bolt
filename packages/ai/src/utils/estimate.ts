@@ -166,9 +166,16 @@ export function estimateContextTokens(
 		while (settled < messages.length && (messages[settled] as { stopReason?: unknown }).stopReason !== "pending")
 			settled++;
 		scanMessages(scan, messages, start, settled);
+		let storedMessages: Message[];
+		if (previous && start === previous.messages.length) {
+			storedMessages = previous.messages as Message[];
+			for (let i = start; i < settled; i++) storedMessages.push(messages[i]!);
+		} else {
+			storedMessages = messages.slice(0, settled);
+		}
 		scans.delete(session);
 		if (scans.size >= MAX_SCANS) scans.delete(scans.keys().next().value!);
-		scans.set(session, { ...scan, messages: messages.slice(0, settled) });
+		scans.set(session, { ...scan, messages: storedMessages });
 		start = settled;
 	}
 	scanMessages(scan, messages, start, messages.length);

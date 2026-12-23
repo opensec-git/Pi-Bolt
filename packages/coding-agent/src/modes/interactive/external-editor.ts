@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 import { stripBom } from "../../utils/text.ts";
 
 export interface ExternalEditorOptions {
@@ -10,6 +11,29 @@ export interface ExternalEditorOptions {
 }
 
 export type ExternalEditorResult = { status: "complete"; content: string } | { status: "failed"; message: string };
+
+/** Leave the transcript in terminal scrollback while the external editor owns the terminal. */
+export function stopForExternalEditor(tui: TUI): void {
+	if (tui.mode === "regular") {
+		tui.stop();
+		return;
+	}
+
+	// Without a viewport height the fullscreen layout gives the transcript just one row.
+	// Render the same children directly, clearing the previous dump on repeated launches.
+	const fullscreen = tui instanceof TuiAltScreen ? tui : undefined;
+	// The transcript holds back rows away from the viewport: all are built for the dump, first in a frame of their own
+	// when scrolled up, which keeps the position.
+	fullscreen?.prepareDocumentReflow();
+	tui.stop({ preserveScreen: true });
+	fullscreen?.beforeDocumentRead?.();
+	const transcript = new TuiMainScreen(tui.terminal, tui.getShowHardwareCursor());
+	for (const child of tui.children) transcript.addChild(child);
+	transcript.renderNow(true);
+	transcript.stop();
+	// At the end, older rows are held back again.
+	if (fullscreen?.isFollowingOutput) fullscreen.onViewportFollowEnd?.();
+}
 
 export async function editInExternalEditor(options: ExternalEditorOptions): Promise<ExternalEditorResult> {
 	let directory: string | undefined;

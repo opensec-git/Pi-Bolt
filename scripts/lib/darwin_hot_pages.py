@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The parts of pi-bin that a start of Pi reads, for the launcher to ask for at once (darwin-launcher.c, readAhead).
 
-Drops pi-bin's pages from memory (msync MS_INVALIDATE: no privileges needed), starts Pi the two usual ways against the fake
-model (the TUI with one prompt, then `pi -p`), and writes the runs of pi-bin's 16 KB pages that are then in memory, with runs
-less than 256 KB apart joined, after a first line with pi-bin's size.
-Usage: darwin_hot_pages.py DIR   (DIR holds pi, pi-bin; writes DIR/pi-bin.hot)"""
+Drops pi-bin's pages from memory (msync MS_INVALIDATE: no privileges needed), starts Pi headlessly (`pi -p`) to record
+pi-bin.headless.hot, then starts the TUI with one prompt to record pi-bin.hot (the union of both), writing the runs of
+pi-bin's 16 KB pages that are in memory, with runs less than 256 KB apart joined, after a first line with pi-bin's size.
+Usage: darwin_hot_pages.py DIR   (DIR holds pi, pi-bin; writes DIR/pi-bin.hot and DIR/pi-bin.headless.hot)"""
 import ctypes
 import mmap
 import os
@@ -69,16 +69,29 @@ def resident_runs(path):
     return size, runs
 
 
+def write_hot_file(path, size, runs):
+    with open(path, "w") as out:
+        out.write(f"{size}\n")
+        for offset, length in runs:
+            out.write(f"{offset} {length}\n")
+    print(f"{path.name}: {len(runs)} runs, {sum(r[1] for r in runs) / 1048576:.1f} MB of {size / 1048576:.1f} MB")
+
+
 directory = Path(sys.argv[1]).resolve()
-exe, binary, hot_file = directory / "pi", directory / "pi-bin", directory / "pi-bin.hot"
-# Remove any stale pi-bin.hot before measuring so the launcher does not read ahead pages from an earlier run.
-if hot_file.exists():
-    hot_file.unlink()
+exe, binary = directory / "pi", directory / "pi-bin"
+hot_file, headless_hot_file = directory / "pi-bin.hot", directory / "pi-bin.headless.hot"
+# Remove any stale hot-page lists before measuring so the launcher does not read ahead pages from an earlier run.
+for stale in (hot_file, headless_hot_file):
+    if stale.exists():
+        stale.unlink()
 drop(binary)
 if resident_runs(binary)[1]:
     print("darwin_hot_pages: pi-bin's pages could not be dropped from memory; no pi-bin.hot", file=sys.stderr)
     sys.exit(0)
 with fake_model() as port, pi_home(port) as home, workdir() as cwd:
+    subprocess.run([str(exe), "-p", "--no-session", *MODEL_ARGS, PROMPT], env=pi_env(home), cwd=cwd, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, check=True)
+    headless_size, headless_runs = resident_runs(binary)
     tty = Tty([str(exe), "--no-session", *MODEL_ARGS], pi_env(home), cwd)
     deadline = time.perf_counter() + 120
     assert tty.wait_for("fake-model", 0, deadline), "the TUI did not start"
@@ -87,11 +100,6 @@ with fake_model() as port, pi_home(port) as home, workdir() as cwd:
     assert tty.wait_for(DONE, start, deadline), "no answer"
     status, _ = tty.quit()
     assert status == 0, f"the TUI exited with {status}"
-    subprocess.run([str(exe), "-p", "--no-session", *MODEL_ARGS, PROMPT], env=pi_env(home), cwd=cwd, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, check=True)
 size, runs = resident_runs(binary)
-with open(directory / "pi-bin.hot", "w") as out:
-    out.write(f"{size}\n")
-    for offset, length in runs:
-        out.write(f"{offset} {length}\n")
-print(f"pi-bin.hot: {len(runs)} runs, {sum(r[1] for r in runs) / 1048576:.1f} MB of {size / 1048576:.1f} MB")
+write_hot_file(headless_hot_file, headless_size, headless_runs)
+write_hot_file(hot_file, size, runs)

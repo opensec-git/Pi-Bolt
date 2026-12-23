@@ -950,7 +950,7 @@ export function matchesKey(data: string, keyId: KeyId): boolean {
 	// result depends on the input, the key ID and the Kitty flag alone, and parsing it writes no state. A key press is
 	// matched against every keybinding: the results for the few distinct characters typed are remembered. (Raw 0x08 is
 	// also read against the environment: Windows Terminal sends it for ctrl+backspace.)
-	if (data.length > MAX_TYPED_INPUT_LENGTH || data === "\x08" || data.includes("\x1b")) {
+	if (data.length > MAX_CACHED_KEY_INPUT_LENGTH || data === "\x08") {
 		return matchesKeyUncached(data, keyId);
 	}
 	let byKey = typedInputMatches.get(data);
@@ -970,8 +970,8 @@ export function matchesKey(data: string, keyId: KeyId): boolean {
 /** The results of matchesKey for typed text, by input and then key ID (cleared when the Kitty flag changes). */
 const typedInputMatches = new Map<string, Map<string, boolean>>();
 const MAX_TYPED_INPUTS = 256;
-// (A character, a surrogate pair, or a few of them pasted without bracketed paste.)
-const MAX_TYPED_INPUT_LENGTH = 4;
+// (A character, a surrogate pair, short escape sequence like \x1b[A, or a few chars pasted without bracketed paste.)
+const MAX_CACHED_KEY_INPUT_LENGTH = 16;
 
 function matchesKeyUncached(data: string, keyId: KeyId): boolean {
 	const parsed = parseKeyId(keyId);
@@ -1520,6 +1520,7 @@ function isControlCodepoint(codepoint: number): boolean {
  * @returns The printable character, or undefined if not a printable CSI-u sequence
  */
 export function decodeKittyPrintable(data: string): string | undefined {
+	if (data.charCodeAt(0) !== 0x1b) return undefined;
 	const match = data.match(KITTY_CSI_U_REGEX);
 	if (!match) return undefined;
 
@@ -1559,6 +1560,7 @@ export function decodeKittyPrintable(data: string): string | undefined {
 }
 
 function decodeModifyOtherKeysPrintable(data: string): string | undefined {
+	if (data.charCodeAt(0) !== 0x1b) return undefined;
 	const parsed = parseModifyOtherKeysSequence(data);
 	if (!parsed) return undefined;
 	const modifier = parsed.modifier & ~LOCK_MASK;

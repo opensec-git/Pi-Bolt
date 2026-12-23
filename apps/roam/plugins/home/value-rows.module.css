@@ -1,0 +1,140 @@
+/* Home's value rows (radius-rows.tsx, models-act.tsx, provider-choice.tsx): a list under a rule, each at least 3rem,
+ * its mark in a 1.75rem square, its detail below the title or a short status at the end. Only a button takes the
+ * ghost fill: the whole row for navigation. */
+
+.rows {
+	display: flex;
+	flex-direction: column;
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-padding-large);
+	inline-size: 100%;
+	min-block-size: var(--semantic-dimension-size-x-large);
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+	border: 0;
+	background: none;
+	color: var(--semantic-color-text-primary);
+	font: inherit;
+	text-align: start;
+}
+
+/* Keep the rule straight across the rounded fill. Provider choice draws it under the whole item, fold included. */
+.rows > .row {
+	position: relative;
+}
+
+.rows > .row::after {
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: 0;
+	pointer-events: none;
+	border-block-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	content: "";
+}
+
+button.row {
+	border-radius: var(--semantic-dimension-radius-small);
+	-webkit-tap-highlight-color: transparent;
+}
+
+button.row:enabled {
+	cursor: pointer;
+}
+
+@media (hover: hover) {
+	button.row:enabled:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+button.row:enabled:active {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+/* Leave room for the name even when a translated status or action needs a second line. */
+.value {
+	flex: none;
+	max-inline-size: 45%;
+	overflow-wrap: anywhere;
+}
+
+/* Keyboard focus Elanor's halo, inside the row: the list's hairlines and the act's edge would cut one outside it. */
+button.row:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+.row > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	fill: var(--semantic-color-text-secondary);
+}
+
+.key {
+	flex: 1 1 auto;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	font-family: var(--semantic-font-family-ui);
+	font-size: 1rem;
+	line-height: 1.5rem;
+}
+
+/* A way to add something (Add provider), as the choice's All model providers. */
+.link {
+	color: var(--semantic-color-text-link);
+}
+
+.value,
+.detail {
+	color: var(--semantic-color-text-secondary);
+	font-family: var(--semantic-font-family-ui);
+	font-size: 0.875rem;
+	line-height: 1.25rem;
+}
+
+.detail {
+	display: block;
+	font-weight: 400;
+}
+
+.value {
+	text-align: end;
+	font-weight: 500;
+}
+
+/* A row's mark or icon at its start (a provider's mark, Session defaults', a Radius row's icon), in the choice's
+ * square. */
+.mark {
+	--provider-mark-size: 1.25rem;
+	flex: none;
+	display: grid;
+	place-items: center;
+	inline-size: 1.75rem;
+	block-size: 1.75rem;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.mark > svg:not([data-provider-mark]) {
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+	fill: currentColor;
+}
+
+@media (width < 48rem) {
+	.row > button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+		margin-block: calc(-1 * var(--semantic-dimension-space-padding-small));
+	}
+
+	/* Elanor extends compact buttons above and below their box. The box already takes the whole row. */
+	.row > button[data-density="compact"]::after {
+		inset-block: 0;
+	}
+}

@@ -1,6 +1,7 @@
 // Tests of the active language of a client (decision "Messages and languages in the app kit" (3)): a client follows
 // the `Translations` registry, its principal's `LocaleChoice` and the device's languages; the host keeps the language
-// as page state, set again only when the locale or the catalogs change; reports are passed on once each.
+// as page state, set again only when the locale, its formatting locale or the catalogs change; reports are passed on
+// once each.
 
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
@@ -24,6 +25,7 @@ import {
 	translationsFacet,
 } from "../../src/index.ts";
 import { openNodeSqliteDatabase } from "../../src/sqlite/node.ts";
+import { expectCollected } from "../support.ts";
 
 type TestPrincipal = { readonly kind: "server" } | { readonly kind: "user"; readonly id: string };
 
@@ -112,8 +114,12 @@ describe("following the active language", () => {
 		expect(seen.at(-1)?.locale).toBe("fr");
 		await choice.choose(null, context);
 		await until(() => seen.at(-1)?.locale === "en");
-		const count = seen.length;
 		follower.setDevice(["en-GB"]);
+		// The same texts, formatted in the device's own English.
+		expect(seen.at(-1)?.locale).toBe("en");
+		expect(seen.at(-1)?.formats).toBe("en-GB");
+		const count = seen.length;
+		follower.setDevice(["en-GB", "de"]);
 		expect(seen.length).toBe(count);
 		follower.stop();
 		choice.release();
@@ -256,5 +262,44 @@ describe("following the active language", () => {
 		expect(reports).toEqual([{ kind: "fallback", namespace: "notes", locale: "fr", key: "empty", used: undefined }]);
 		follower.stop();
 		await close();
+	});
+
+	// Hot swap: the follower keeps no index of its own, so a registry that lost its value (its provider went, or a
+	// reload retired its composition) leaves the language with no translations, and the retired catalogs collectable.
+	it("falls back to no translations when the registry loses its value, and follows its recovery", async () => {
+		const client = createHost<TestPrincipal>({ onError: () => {} });
+		const provider = { name: "chord.translations", facet: translationsFacet<TestPrincipal>() };
+		const catalog = (word: string) => {
+			const token = { word };
+			const facet = defineFacet<TestPrincipal>((_host, self) =>
+				self.contribute(Translations, [
+					{ namespace: "notes", locale: "de", messages: { newNote: () => token.word } },
+				]),
+			);
+			return { ref: new WeakRef(token), plugin: { name: "@test/catalog", facet } };
+		};
+		const ref = await (async () => {
+			const { ref, plugin } = catalog("Neu");
+			await client.load([provider, plugin], context);
+			return ref;
+		})();
+		const follower = await followActiveLanguage(
+			client,
+			["de"],
+			() => {},
+			() => {},
+			context,
+		);
+		const language = () => hostLanguage(client).read()!;
+		expect(notes.in(language())("newNote")).toBe("Neu");
+		await client.reload([catalog("Neuer").plugin], context);
+		await until(() => language().locale === "en");
+		expect(language().translations.catalogs.size).toBe(0);
+		await expectCollected(ref);
+		await client.reload([provider, catalog("Neueste").plugin], context);
+		await until(() => language().locale === "de");
+		expect(notes.in(language())("newNote")).toBe("Neueste");
+		follower.stop();
+		await client.close(context);
 	});
 });

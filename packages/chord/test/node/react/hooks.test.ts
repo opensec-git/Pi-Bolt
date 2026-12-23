@@ -4,11 +4,53 @@
 // value, and none for no registry), `usePageState` keeps a value across a remount by another
 // component function and starts a new key fresh, `useMessages` re-renders in a language chosen while the page runs,
 // half-typed inputs kept, `useEvents` calls the latest listener (also between a commit and its passive effects),
-// follows a member change and stops at unmount, `useLive` follows a reference's grant while mounted.
+// follows a member change and stops at unmount, `useLive` follows a reference's grant while mounted. `useRegistry` has
+// a usable value in its first render, one commit, and otherwise the value once usable, never another registry's or
+// host's, across a plugin reload (ERNDL-1744); the first render alone also in Node (server rendering, no browser).
+// After a client reload (hot swap; React DOM on jsdom, driven by `act`, so React's development build): a reader that committed a new
+// value during the apply, or first after it, renders twice more in commits of its own, so a retired generation's
+// component, removed child or language is collected (old and new children, deletion only, a hidden pane, back-to-back
+// applies, StrictMode, a render that never committed); nothing more outside an apply, nor for a stable `NaN`; `t` kept from a first render
+// renders the current language and keeps none.
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { JSDOM } from "jsdom";
+import {
+	act,
+	createElement as h,
+	type ReactNode,
+	StrictMode,
+	Suspense,
+	startTransition,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
-import { LocaleChoice, local, method, str } from "../../../src/index.ts";
+import {
+	createHost,
+	createLanguage,
+	defineFacet,
+	defineMessages,
+	defineRegistry,
+	type Host,
+	hostLanguage,
+	type Language,
+	LocaleChoice,
+	local,
+	method,
+	type PluginFacet,
+	str,
+} from "../../../src/index.ts";
+import { HostProvider, useMessages, usePageState, useRegistry } from "../../../src/react/index.ts";
+import { pageState } from "../../../src/surfaces/page-state.ts";
+import { applying } from "../../../src/surfaces/reloads.ts";
+import { NO_TRANSLATIONS } from "../../../src/surfaces/translations.ts";
+import { expectCollected } from "../../support.ts";
 import { Browser, CHROMIUM } from "../web/browser.ts";
 import { freePort, panelPlugin, signIn, versionedEntry, webApp } from "../web/support.ts";
 
@@ -37,6 +79,49 @@ const DESK_PLUGIN: Readonly<Record<string, string>> = {
 		"});",
 	].join("\n"),
 };
+
+/** The notes plugin's second version: `Notes v2` in `Panels`, and it serves `Late` with `late`. */
+const NOTES_SERVING_LATE = [
+	'import { defineFacet } from "@test/app/v1";',
+	'import { Late, Panels } from "@test/app/v1/web";',
+	"export default defineFacet((host, self) => {",
+	'	self.contribute(Panels, "Notes v2");',
+	"	host.serve(Late, { compose: (table) => table.map(({ value }) => value) });",
+	'	self.contribute(Late, "late");',
+	"});",
+].join("\n");
+
+describe("useRegistry's first render (server rendering, ERNDL-1744)", () => {
+	const Names = defineRegistry<string, readonly string[]>("test.names", { version: 1 });
+	const Absent = defineRegistry<string, readonly string[]>("test.absent", { version: 1 });
+
+	/** Renders a reader of `R` once, as a first render: its value, or `none`. */
+	function Reader(props: { readonly R: typeof Names }) {
+		return useRegistry(props.R)?.join("+") ?? "none";
+	}
+
+	it("has a usable value; none for a registry nobody serves, before load and after close", async () => {
+		const host = createHost({ onError: () => {} });
+		const render = (R: typeof Names) => renderToString(h(HostProvider, { host }, h(Reader, { R })));
+		expect(render(Names)).toBe("none");
+		await host.load(
+			[
+				{
+					name: "@test/names",
+					facet: defineFacet((h, self) => {
+						h.serve(Names, { compose: (table) => table.map(({ value }) => value) });
+						self.contribute(Names, "a");
+					}),
+				},
+			],
+			context,
+		);
+		expect(render(Names)).toBe("a");
+		expect(render(Absent)).toBe("none");
+		await host.close(context);
+		expect(render(Names)).toBe("none");
+	});
+});
 
 describe.skipIf(CHROMIUM === undefined)("React bindings", () => {
 	let browser: Browser;
@@ -80,6 +165,72 @@ describe.skipIf(CHROMIUM === undefined)("React bindings", () => {
 			// Mounted again: held again.
 			await browser.evaluate('document.getElementById("toggle").click()');
 			await browser.wait('document.getElementById("count")?.dataset.state === "live"');
+		} finally {
+			await app.close(context);
+		}
+	});
+
+	it("useRegistry: a usable value in the first render, else once usable; a reload; another registry or host (ERNDL-1744)", async () => {
+		const { app, root } = await webApp(await versionedEntry("1"), await freePort(), {
+			plugins: { notes: panelPlugin("Notes", "#123456") },
+		});
+		const log = () => browser.evaluate<string[]>("globalThis.readerLog");
+		const ofMount = async (mount: number) => (await log()).filter((each) => each.split(" ")[1] === String(mount));
+		const readers = (specs: readonly { mount: number; R: string; host: string }[]) =>
+			browser.evaluate(`globalThis.readers(${JSON.stringify(specs)})`);
+		const settled = () => new Promise((resolve) => setTimeout(resolve, 200));
+		try {
+			await signIn(browser, app.ownerLink());
+			await browser.wait('document.querySelector(".panel")?.textContent === "Notes"');
+			// Mounted after load: one render, with the value, and one commit.
+			await readers([{ mount: 1, R: "panels", host: "page" }]);
+			await settled();
+			expect(await ofMount(1)).toEqual(["r 1 panels page Notes", "c 1"]);
+			// A registry nobody serves yet: none.
+			await readers([
+				{ mount: 1, R: "panels", host: "page" },
+				{ mount: 2, R: "late", host: "page" },
+			]);
+			await settled();
+			expect(await ofMount(2)).toEqual(["r 2 late page none", "c 2"]);
+			// A reload recomposes `Panels` and serves `Late`: both mounted readers follow.
+			await writeFile(join(root, "notes", "web.ts"), NOTES_SERVING_LATE);
+			while (!app.plugins.state.value.dirty.includes("notes"))
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			await app.applyChanges(context);
+			await browser.wait(
+				'globalThis.readerLog.includes("r 1 panels page Notes v2") && globalThis.readerLog.includes("r 2 late page late")',
+			);
+			// A new mount reads the new value in its first render.
+			await readers([
+				{ mount: 1, R: "panels", host: "page" },
+				{ mount: 2, R: "late", host: "page" },
+				{ mount: 3, R: "panels", host: "page" },
+			]);
+			await settled();
+			expect(await ofMount(3)).toEqual(["r 3 panels page Notes v2", "c 3"]);
+			// The same mount moved to another host, then to another registry: each read at once, never the one before's.
+			const before = (await ofMount(1)).length;
+			await readers([{ mount: 1, R: "panels", host: "other" }]);
+			await settled();
+			await readers([{ mount: 1, R: "late", host: "page" }]);
+			await settled();
+			expect((await ofMount(1)).slice(before)).toEqual([
+				"r 1 panels other Other",
+				"c 1",
+				"r 1 late page late",
+				"c 1",
+			]);
+			// No render ever showed a value of another registry or host.
+			const allowed: Record<string, readonly string[]> = {
+				"panels page": ["Notes", "Notes v2"],
+				"late page": ["none", "late"],
+				"panels other": ["Other"],
+			};
+			for (const entry of await log()) {
+				const [kind, , R, host, ...value] = entry.split(" ");
+				if (kind === "r") expect(allowed[`${R} ${host}`]).toContain(value.join(" "));
+			}
 		} finally {
 			await app.close(context);
 		}
@@ -189,5 +340,268 @@ describe.skipIf(CHROMIUM === undefined)("React bindings", () => {
 		} finally {
 			await app.close(context);
 		}
+	});
+});
+
+/** A component a plugin contributes: the parts a reader below renders. */
+type Part = () => ReactNode;
+
+/** The parts plugins contribute, composed as a list in plugin order. */
+const Parts = defineRegistry<Part, readonly Part[]>("test.parts", { version: 1 });
+
+/** Serves `Parts`; the same object at every reload, so the provider never changes. */
+const PARTS_PROVIDER: PluginFacet = {
+	name: "@test/provider",
+	facet: defineFacet((host) => host.serve(Parts, { compose: (table) => table.map(({ value }) => value) })),
+};
+
+/** What the page under test shows and how often each component committed. */
+type Page = { readonly host: Host; readonly root: Root; readonly commits: Map<string, number> };
+
+/**
+ * Generation `n` of the parts plugin, as a script's evaluation makes it: its module state (`token`, weakly in
+ * `tokens`) and a component closing over it, contributed to `Parts`.
+ */
+function partsPlugin(n: number, tokens: Map<number, WeakRef<object>>): PluginFacet {
+	const token = { generation: n };
+	tokens.set(n, new WeakRef(token));
+	const Part = () => h("i", null, `part ${token.generation}`);
+	return { name: "@test/parts", facet: defineFacet((_host, self) => self.contribute(Parts, Part)) };
+}
+
+/** Reloads `page`'s host with `plugins` beside the provider, as the client applies a set: inside an apply. */
+async function apply(page: Page, plugins: readonly PluginFacet[]): Promise<void> {
+	await applying(page.host, () => page.host.reload([PARTS_PROVIDER, ...plugins], context));
+}
+
+/** Counts `name`'s commits on `page` (a layout effect runs once per commit of its component). */
+function useCommits(commits: Map<string, number>, name: string): void {
+	useLayoutEffect(() => {
+		commits.set(name, (commits.get(name) ?? 0) + 1);
+	});
+}
+
+/** Renders the parts, each at its place in the list: a part of another generation is another component there. */
+function PartsReader(props: { readonly commits: Map<string, number> }) {
+	const parts = useRegistry(Parts);
+	useCommits(props.commits, "reader");
+	return h(
+		"div",
+		null,
+		(parts ?? []).map((Part, index) => h(Part, { key: index })),
+	);
+}
+
+/** Runs `work`, then everything React and Chord's deliveries schedule from it, until nothing is left (`act`). */
+async function flushed(work: () => unknown = () => {}): Promise<void> {
+	await act(async () => {
+		await work();
+	});
+}
+
+/** The text the page shows. */
+const shownText = (): string | null => document.getElementById("root")!.textContent;
+
+describe("readers after a client reload (hot swap)", () => {
+	let dom: JSDOM;
+	let page: Page | undefined;
+
+	beforeEach(() => {
+		dom = new JSDOM('<div id="root"></div>');
+		Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+	});
+
+	afterEach(async () => {
+		if (page !== undefined) {
+			const { root, host } = page;
+			await flushed(() => root.unmount());
+			await host.close(context);
+			page = undefined;
+		}
+		dom.window.close();
+		for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) Reflect.deleteProperty(globalThis, name);
+	});
+
+	/**
+	 * A client host loaded with the provider and `plugins`, rendering `content` (wrapped by `wrap`), mounted and
+	 * settled; `prepare` runs on the host before.
+	 */
+	async function mount(
+		plugins: readonly PluginFacet[],
+		content: (commits: Map<string, number>) => ReactNode,
+		more: { readonly wrap?: (node: ReactNode) => ReactNode; readonly prepare?: (host: Host) => void } = {},
+	): Promise<Page> {
+		const host = createHost({ onError: () => {} });
+		more.prepare?.(host);
+		await host.load([PARTS_PROVIDER, ...plugins], context);
+		const wrap = more.wrap ?? ((node: ReactNode) => node);
+		const root = createRoot(document.getElementById("root")!);
+		const commits = new Map<string, number>();
+		page = { host, root, commits };
+		await flushed(() => root.render(wrap(h(HostProvider, { host }, content(commits)))));
+		return page;
+	}
+
+	/** `page`'s reader's commits now. */
+	const readerCommits = (page: Page): number => page.commits.get("reader") ?? 0;
+
+	/** An apply on `page`'s host held open until the returned end is called (and flushed). */
+	function openApply(page: Page): () => Promise<void> {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const applied = applying(page.host, () => promise);
+		return () =>
+			flushed(async () => {
+				resolve();
+				await applied;
+			});
+	}
+
+	it("renders a reader that changed during an apply twice more: the replaced generation is collected", async () => {
+		const tokens = new Map<number, WeakRef<object>>();
+		const shown = await mount([partsPlugin(0, tokens)], (commits) => h(PartsReader, { commits }));
+		const before = readerCommits(shown);
+		await flushed(() => apply(shown, [partsPlugin(1, tokens)]));
+		expect(shownText()).toBe("part 1");
+		// Its change, then two settling commits, then nothing more.
+		expect(readerCommits(shown) - before).toBe(3);
+		await expectCollected(tokens.get(0)!);
+		expect(tokens.get(1)!.deref()).toBeDefined();
+	});
+
+	it("settles a removal alone (the removed child is collected) and a reader in a hidden pane", async () => {
+		const tokens = new Map<number, WeakRef<object>>();
+		const shown = await mount([partsPlugin(0, tokens)], (commits) =>
+			h("section", { hidden: true }, h(PartsReader, { commits })),
+		);
+		await flushed(() => apply(shown, []));
+		expect(shownText()).toBe("");
+		await expectCollected(tokens.get(0)!);
+	});
+
+	it("settles back-to-back applies: only the newest generation stays", async () => {
+		const tokens = new Map<number, WeakRef<object>>();
+		const shown = await mount([partsPlugin(0, tokens)], (commits) => h(PartsReader, { commits }));
+		await flushed(async () => {
+			await apply(shown, [partsPlugin(1, tokens)]);
+			await apply(shown, [partsPlugin(2, tokens)]);
+			await apply(shown, [partsPlugin(3, tokens)]);
+		});
+		expect(shownText()).toBe("part 3");
+		await expectCollected(tokens.get(0)!, tokens.get(1)!, tokens.get(2)!);
+		expect(tokens.get(3)!.deref()).toBeDefined();
+	});
+
+	it("settles under StrictMode, without a render loop", async () => {
+		const tokens = new Map<number, WeakRef<object>>();
+		const shown = await mount([partsPlugin(0, tokens)], (commits) => h(PartsReader, { commits }), {
+			wrap: (node) => h(StrictMode, null, node),
+		});
+		const before = readerCommits(shown);
+		await flushed(() => apply(shown, [partsPlugin(1, tokens)]));
+		expect(shownText()).toBe("part 1");
+		expect(readerCommits(shown) - before).toBe(3);
+		await expectCollected(tokens.get(0)!);
+	});
+
+	it("settles after a render that never committed (a suspended transition) as after any", async () => {
+		const tokens = new Map<number, WeakRef<object>>();
+		let suspend: (() => void) | undefined;
+		let rendered = 0;
+		const never = new Promise<never>(() => {});
+		/** Suspends forever once asked: a transition rendering it never commits. */
+		function Suspender(props: { readonly suspended: boolean }): ReactNode {
+			if (props.suspended) throw never;
+			return null;
+		}
+		/** The reader beside a child a transition suspends. */
+		function Pane(props: { readonly commits: Map<string, number> }) {
+			const [suspended, setSuspended] = useState(false);
+			rendered++;
+			suspend = () => startTransition(() => setSuspended(true));
+			return h(Suspense, { fallback: "loading" }, h(PartsReader, props), h(Suspender, { suspended }));
+		}
+		const shown = await mount([partsPlugin(0, tokens)], (commits) => h(Pane, { commits }));
+		const before = { commits: readerCommits(shown), rendered };
+		await flushed(() => suspend!());
+		// The transition rendered and was thrown away: nothing committed.
+		expect([readerCommits(shown), rendered > before.rendered]).toEqual([before.commits, true]);
+		await flushed(() => apply(shown, [partsPlugin(1, tokens)]));
+		expect(shownText()).toBe("part 1");
+		await expectCollected(tokens.get(0)!);
+	});
+
+	it("settles nothing outside an apply, and only the first change after one", async () => {
+		/** Shows a page state the test sets. */
+		function Note(props: { readonly commits: Map<string, number> }) {
+			const [text] = usePageState("note", "");
+			useCommits(props.commits, "reader");
+			return h("p", null, text);
+		}
+		const shown = await mount([], (commits) => h(Note, { commits }));
+		const committed = async (text: string): Promise<number> => {
+			const before = readerCommits(shown);
+			await flushed(() => pageState(shown.host, "note", "").set(text));
+			expect(shownText()).toBe(text);
+			return readerCommits(shown) - before;
+		};
+		// No apply yet: one commit per change.
+		expect(await committed("a")).toBe(1);
+		await flushed(() => apply(shown, []));
+		// The first change after an apply ended settles (a restarted object's contributions may come then); the next
+		// does not.
+		expect(await committed("b")).toBe(3);
+		expect(await committed("c")).toBe(1);
+		// During an apply every change settles.
+		const end = openApply(shown);
+		expect(await committed("d")).toBe(3);
+		expect(await committed("e")).toBe(3);
+		await end();
+	});
+
+	it("takes a stable NaN as unchanged: no settle loop while an apply is under way", async () => {
+		let end: (() => Promise<void>) | undefined;
+		/** Reads a page state of `NaN`, legal page data. */
+		function Reader(props: { readonly commits: Map<string, number> }) {
+			usePageState("number", Number.NaN);
+			useCommits(props.commits, "reader");
+			// A guard for the test itself: a loop would end the apply here instead of running forever.
+			useLayoutEffect(() => {
+				if (readerCommits(page!) === 20) void end?.();
+			});
+			return null;
+		}
+		const shown = await mount([], (commits) => h(Reader, { commits }));
+		end = openApply(shown);
+		// The reader renders again during the apply, its value the same.
+		await flushed(() =>
+			shown.root.render(h(HostProvider, { host: shown.host }, h(Reader, { commits: shown.commits }))),
+		);
+		expect(readerCommits(shown)).toBe(2);
+		await end();
+	});
+
+	it("renders the current language with a t kept from the first render, and keeps no earlier language", async () => {
+		const messages = defineMessages("test.greeting", { en: { hello: "Hello" }, de: { hello: "Hallo" } });
+		const languages = new Map<string, WeakRef<Language>>();
+		const set = (host: Host, locale: string) => {
+			const language = createLanguage(locale, NO_TRANSLATIONS, () => {});
+			languages.set(locale, new WeakRef(language));
+			hostLanguage(host).set(language);
+		};
+		let kept: ((key: "hello") => string) | undefined;
+		/** Keeps the `t` of its first render. */
+		function Greeting(props: { readonly commits: Map<string, number> }) {
+			const { t, locale } = useMessages(messages);
+			const first = useRef(t);
+			kept = first.current;
+			useCommits(props.commits, "reader");
+			return h("p", { "data-locale": locale }, t("hello"));
+		}
+		const shown = await mount([], (commits) => h(Greeting, { commits }), { prepare: (host) => set(host, "en") });
+		expect(shownText()).toBe("Hello");
+		await flushed(() => applying(shown.host, async () => set(shown.host, "de")));
+		expect(shownText()).toBe("Hallo");
+		expect(kept!("hello")).toBe("Hallo");
+		await expectCollected(languages.get("en")!);
 	});
 });

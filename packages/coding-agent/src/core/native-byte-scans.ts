@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { isBunBinary } from "../config.ts";
 
 export interface NativeGrepBatchResult {
@@ -114,18 +115,25 @@ type ByteScans = ((data: Uint8Array) => number) & {
 	>;
 	/** Return unused glibc heap arenas to the OS on Linux (no-op on macOS/musl/Windows). */
 	trimMemory?: () => boolean;
+	/** Release any cached file contents held by the native search addon (macOS file-content cache). */
+	clearFileCache?: () => void;
 	/** Active SIMD dispatch level ("avx512bw", "avx2", "sse2", "neon", or "scalar"). */
 	simdLevel?: string;
 };
 
 let cached: ByteScans | null | undefined;
 
+/** The addon if nativeByteScans() has loaded it: for releasing what it holds, which is nothing before that. */
+export function loadedNativeByteScans(): ByteScans | undefined {
+	return cached ?? undefined;
+}
+
 /** Older packages export only the line counter. Source installs and packages without the addon use JS. */
 export function nativeByteScans(): ByteScans | undefined {
 	if (!isBunBinary) return undefined;
 	if (cached === undefined) {
 		try {
-			const helper = createRequire(process.execPath)("./native/count-lines.node");
+			const helper = createRequire(process.execPath)(join(dirname(process.execPath), "native", "count-lines.node"));
 			cached = typeof helper === "function" ? helper : null;
 		} catch {
 			cached = null;

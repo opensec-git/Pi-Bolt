@@ -39,12 +39,24 @@ export function renderSystemMessageUpdate(message: SystemMessage): string {
 	return parts.join("\n\n");
 }
 
+const HAS_BUFFER = typeof globalThis.Buffer === "function";
+
+function isLatin1(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		if (text.charCodeAt(i) > 0xff) return false;
+	}
+	return true;
+}
+
 /**
- * `text.slice(start, end)` as a string of its own. V8 represents a slice of 13 or more characters as a view that keeps
- * all of `text` alive, so a short excerpt kept from a large text (a 500-character error message cut from a megabyte
- * response body) would keep the whole text alive as long as the excerpt lives. Appending a character and slicing it off
- * again makes V8 copy just the slice.
+ * `text.slice(start, end)` as a string of its own that shares no memory with `text` in either JavaScriptCore or V8.
  */
 export function ownedSlice(text: string, start: number, end = text.length): string {
-	return `${text.slice(start, end)} `.slice(0, -1);
+	const slice = text.slice(start, end);
+	if (slice.length === 0) return "";
+	if (HAS_BUFFER) {
+		const enc = isLatin1(slice) ? "latin1" : "utf16le";
+		return globalThis.Buffer.from(slice, enc).toString(enc);
+	}
+	return `${slice} `.slice(0, -1);
 }

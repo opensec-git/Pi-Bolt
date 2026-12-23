@@ -1222,6 +1222,8 @@ const REWRITTEN = ["meta", "__dirname", "__filename", "require", "import"];
 /** The scripts Bun bundles, less type declarations (which hold no values). */
 const isScript = (name) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) && !/\.d\.[cm]?ts$/.test(name);
 
+const utf8StrictDecoder = new TextDecoder("utf-8", { fatal: true });
+
 /**
  * Rewrites every script of `staged`, a copy of `original`, as the build is to have it (rewriteCopy): `import.meta` pinned
  * to the file it was copied from, and Pi's other names for its modules replaced. Each file is pinned to its real path,
@@ -1240,9 +1242,13 @@ function rewriteCopies(staged, original) {
 		if (!REWRITTEN.some((word) => bytes.includes(word)) && !ALIASED_PREFIXES.some((prefix) => bytes.includes(prefix))) {
 			continue;
 		}
-		const source = bytes.toString("utf8");
-		// (A file that is not UTF-8 is left as it is rather than rewritten with replacement characters.)
-		if (!Buffer.from(source, "utf8").equals(bytes)) continue;
+		let source;
+		try {
+			// (A file that is not UTF-8 is left as it is rather than rewritten with replacement characters.)
+			source = utf8StrictDecoder.decode(bytes);
+		} catch {
+			continue;
+		}
 		const file = join(original, entry.name);
 		const rewritten = rewriteCopy(source, existsSync(file) ? realpathSync(file) : file);
 		if (rewritten === source) continue;
@@ -1308,7 +1314,7 @@ export function renderManifest(plan) {
 		"",
 		"/** The factory of the extension `module` imports, imported when it is first called: one with none fails as from its files. */",
 		'function lazy(module: () => Promise<{ default?: unknown }>): InlineExtension["factory"] {',
-		"\treturn async (pi) => {",
+		"\treturn async (pi: any) => {",
 		"\t\tconst factory = factoryOf(await module());",
 		'\t\tif (!factory) throw new Error("Extension does not export a valid factory function");',
 		"\t\treturn factory(pi);",
@@ -1416,13 +1422,20 @@ function importClosure(files, root) {
 	return [...found].map((file) => relative(realRoot, file));
 }
 
+function isSkippedStageFile(name) {
+	return name.endsWith(".map") || name.endsWith(".d.ts") || name.endsWith(".d.mts") || name.endsWith(".d.cts");
+}
+
 function copyRoot(from, to) {
 	const start = resolve(from);
 	cpSync(start, to, {
 		recursive: true,
 		// An extension may be a symbolic link to somewhere else on this machine, which the executable has no file for.
 		dereference: true,
-		filter: (source) => !NOT_COPIED.has(basename(source)) && !isPiCopy(source) && !notToFollow(source, start),
+		filter: (source) => {
+			const name = basename(source);
+			return !NOT_COPIED.has(name) && !isSkippedStageFile(name) && !isPiCopy(source) && !notToFollow(source, start);
+		},
 	});
 }
 
@@ -1524,6 +1537,38 @@ export function writePluginFolder(plan, out) {
 		rewriteCopies(staged, dependency.from);
 	}
 	writeFileSync(manifest, renderManifest(plan));
+	// Bun 1.5+ --aot typechecks staged .ts extensions against the nearest tsconfig.json. Inherit the
+	// Pi tree's tsconfig.json so @earendil-works/pi-* path aliases resolve to Pi's own modules, while
+	// disabling strict checks that third-party extensions (loaded without tsconfig at runtime) do not enable.
+	let ancestor = dirname(resolve(out));
+	while (true) {
+		const candidate = join(ancestor, "tsconfig.json");
+		if (existsSync(candidate)) {
+			const rel = relative(resolve(out), candidate).split(sep).join("/");
+			writeFileSync(
+				join(out, "tsconfig.json"),
+				`${JSON.stringify(
+					{
+						extends: rel.startsWith(".") ? rel : `./${rel}`,
+						compilerOptions: {
+							strict: false,
+							noImplicitAny: false,
+							strictNullChecks: false,
+							noImplicitThis: false,
+							useUnknownInCatchVariables: false,
+							alwaysStrict: false,
+						},
+					},
+					null,
+					"\t",
+				)}\n`,
+			);
+			break;
+		}
+		const parent = dirname(ancestor);
+		if (parent === ancestor) break;
+		ancestor = parent;
+	}
 	return manifest;
 }
 

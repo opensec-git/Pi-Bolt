@@ -360,20 +360,62 @@ type ThreadEncoding = ReturnType<typeof makeThreadEncoding>;
 const editableThreadEncoding = makeThreadEncoding(2048);
 const compactThreadEncoding = makeThreadEncoding(384);
 
+const converterOwnedMessageCache = new WeakMap<MessageParam, boolean>();
+
+function isPlainJsonValue(value: unknown, budget: { nodes: number }, depth = 0): boolean {
+	if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+	if (typeof value === "number") return Number.isFinite(value);
+	if (typeof value !== "object" || depth >= 16) return false;
+	if (--budget.nodes <= 0) return false;
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) {
+			if (!isPlainJsonValue(value[i], budget, depth + 1)) return false;
+		}
+		return true;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) return false;
+	if ("toJSON" in value) return false;
+	const obj = value as Record<string, unknown>;
+	for (const key in obj) {
+		if (!Object.hasOwn(obj, key)) continue;
+		const desc = Object.getOwnPropertyDescriptor(obj, key);
+		if (!desc || !("value" in desc)) return false;
+		if (!isPlainJsonValue(desc.value, budget, depth + 1)) return false;
+	}
+	return true;
+}
+
 function hasConverterOwnedContent(message: MessageParam): boolean {
-	// The converter builds these blocks from primitive values. Tool calls and definitions can
-	// retain application-owned objects with custom JSON serialization and must be read again.
-	return (
-		typeof message.content === "string" ||
-		message.content.every(
-			(block) =>
+	const cached = converterOwnedMessageCache.get(message);
+	if (cached !== undefined) return cached;
+	// The converter builds primitive blocks itself. Tool call inputs are safe to checkpoint when they
+	// contain only plain JSON values (no custom toJSON or accessor getters) under immutableMessages.
+	let ok: boolean;
+	if (typeof message.content === "string") {
+		ok = true;
+	} else {
+		ok = true;
+		for (let i = 0; i < message.content.length; i++) {
+			const block = message.content[i]!;
+			if (
 				block.type === "text" ||
 				block.type === "tool_result" ||
 				block.type === "image" ||
 				block.type === "thinking" ||
-				block.type === "redacted_thinking",
-		)
-	);
+				block.type === "redacted_thinking"
+			) {
+				continue;
+			}
+			if (block.type === "tool_use" && isPlainJsonValue(block.input, { nodes: 256 })) {
+				continue;
+			}
+			ok = false;
+			break;
+		}
+	}
+	converterOwnedMessageCache.set(message, ok);
+	return ok;
 }
 
 function threadFingerprint(
@@ -480,7 +522,7 @@ function threadFingerprint(
 						let part = convertedMessageJson.get(message);
 						if (part === undefined) {
 							part = JSON.stringify(message, normalize);
-							if (part.length <= 512 && hasConverterOwnedContent(message))
+							if (part.length <= 4096 && hasConverterOwnedContent(message))
 								convertedMessageJson.set(message, part);
 						}
 						parts[i - start] = part;
@@ -967,6 +1009,12 @@ async function consumeAnthropicEvents(
 	}
 }
 
+// Stop reason of Claude 5.6 and later when its output cannot match a strict tool schema or output format. The reply
+// holds only thinking, text before the failure, or nothing; Anthropic advises discarding it and sending the request
+// again.
+// https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -975,7 +1023,13 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	const stream = new AssistantMessageEventStream(options);
 	const compat = getAnthropicCompat(model);
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
-	const currentTools = getCurrentTools(normalizedContext.messages);
+	let currentToolsCache: Tool[] | undefined;
+	const getStreamCurrentTools = (): Tool[] => {
+		if (currentToolsCache === undefined) {
+			currentToolsCache = getCurrentTools(normalizedContext.messages);
+		}
+		return currentToolsCache;
+	};
 
 	(async () => {
 		const output: AssistantMessage = {
@@ -1227,7 +1281,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							type: "toolCall",
 							id: event.content_block.id,
 							name: claudeCodeToolNames
-								? fromClaudeCodeName(event.content_block.name, currentTools)
+								? fromClaudeCodeName(event.content_block.name, getStreamCurrentTools())
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
 						};
@@ -1822,6 +1876,7 @@ function buildParams(
 	// by value in a `tool_addition` block, which also expresses same-name redefinitions.
 	// Anthropic rejects a tool list where every tool is deferred, so there must be an initial
 	// active tool to anchor the placeholder. Otherwise the current tool list is sent.
+	const allowToolCache = options?.immutableMessages === true && options?.onPayload === undefined;
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] =>
 		convertTools(
 			tools,
@@ -1829,6 +1884,7 @@ function buildParams(
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
+			allowToolCache,
 		);
 	const activeEffort = options?.effort ?? "high";
 	const messages = convertMessages(
@@ -2313,7 +2369,7 @@ function shouldUseFineGrainedToolStreamingBeta(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
 ): boolean {
-	return getCurrentTools(context.messages).length > 0 && !getAnthropicCompat(model).supportsEagerToolInputStreaming;
+	return !getAnthropicCompat(model).supportsEagerToolInputStreaming && getCurrentTools(context.messages).length > 0;
 }
 
 // Keywords Anthropic strict tool use rejects with a 400 for the whole request.
@@ -2351,16 +2407,46 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 	return false;
 };
 
+const convertedAnthropicToolsCache = new WeakMap<
+	Tool[],
+	{
+		length: number;
+		claudeCodeToolNames: boolean;
+		supportsEagerToolInputStreaming: boolean;
+		supportsStrictTools: boolean;
+		cacheControlType: string | undefined;
+		cacheControlTtl: string | undefined;
+		result: BetaTool[];
+	}
+>();
+
 function convertTools(
 	tools: Tool[],
 	claudeCodeToolNames: boolean,
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
+	allowCache = false,
 ): BetaTool[] {
 	if (!tools) return [];
+	const cacheControlType = cacheControl?.type;
+	const cacheControlTtl = cacheControl?.ttl;
+	if (allowCache) {
+		const cached = convertedAnthropicToolsCache.get(tools);
+		if (
+			cached &&
+			cached.length === tools.length &&
+			cached.claudeCodeToolNames === claudeCodeToolNames &&
+			cached.supportsEagerToolInputStreaming === supportsEagerToolInputStreaming &&
+			cached.supportsStrictTools === supportsStrictTools &&
+			cached.cacheControlType === cacheControlType &&
+			cached.cacheControlTtl === cacheControlTtl
+		) {
+			return cached.result;
+		}
+	}
 
-	return tools.map((tool, index) => {
+	const result = tools.map((tool, index) => {
 		// Anthropic's strict grammar breaks `\uXXXX` escapes in string arguments: `—` arrives as
 		// `\b2014`, `\f2014` or `\ndash`, so edits with non-ASCII text fail or corrupt files
 		// (earendil-works/pi#10074). Only "require" tools, which cannot work without it, use strict.
@@ -2410,6 +2496,18 @@ function convertTools(
 			...(cacheControl && index === tools.length - 1 ? { cache_control: cacheControl } : {}),
 		};
 	});
+	if (allowCache) {
+		convertedAnthropicToolsCache.set(tools, {
+			length: tools.length,
+			claudeCodeToolNames,
+			supportsEagerToolInputStreaming,
+			supportsStrictTools,
+			cacheControlType,
+			cacheControlTtl,
+			result,
+		});
+	}
+	return result;
 }
 
 function mapStopReason(
@@ -2434,6 +2532,11 @@ function mapStopReason(
 			return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
 		case "sensitive": // Content flagged by safety filters (not yet in SDK types)
 			return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
+		case SCHEMA_ENFORCEMENT_FAILED:
+			return {
+				stopReason: "error",
+				errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again`,
+			};
 		default:
 			// Handle unknown stop reasons gracefully (API may add new values)
 			throw new Error(`Unhandled stop reason: ${reason}`);

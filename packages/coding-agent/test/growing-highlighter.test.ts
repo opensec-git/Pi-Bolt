@@ -1,3 +1,4 @@
+// vitest: isolated (relies on which grammars are registered)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import hljs from "highlight.js/lib/core.js";

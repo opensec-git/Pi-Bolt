@@ -7,6 +7,7 @@ import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession, markRuntimeStreamFunction } from "./agent-session.ts";
 import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
+import { handleBillingResponse } from "./billing.ts";
 import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
@@ -132,7 +133,7 @@ export interface CreateAgentSessionResult {
 	session: AgentSession;
 	/** Extensions result (for UI context setup in interactive mode) */
 	extensionsResult: LoadExtensionsResult;
-	/** Warning if session was restored with a different model than saved */
+	/** Model discovery or restoration warning, or login guidance if no model is available. */
 	modelFallbackMessage?: string;
 }
 
@@ -227,8 +228,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		time("resourceLoader.reload");
 	}
 
-	// Check if session has existing data to restore
-	const existingSession = sessionManager.buildSessionContext();
+	// Check if session has existing data to restore (skip full context & selection scans on brand-new sessions).
+	const isEmptySession = sessionManager.getLeafId() === null;
+	const existingSession = isEmptySession
+		? { messages: [] as AgentMessage[], thinkingLevel: "off", model: null }
+		: sessionManager.buildSessionContext();
 	const hasExistingSession = existingSession.messages.length > 0;
 
 	let model = options.model;
@@ -236,29 +240,18 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	// Assistant messages name the physical model that answered, so a virtual selection is only in
 	// model_change entries.
-	const recorded = sessionManager.getRecordedSelection((provider, modelId) =>
-		modelRuntime.getModel(provider, modelId),
-	);
+	const recorded = isEmptySession
+		? { model: undefined, thinkingLevel: undefined }
+		: sessionManager.getRecordedSelection((provider, modelId) => modelRuntime.getModel(provider, modelId));
 
 	const sessionModel = recorded.model;
 	const hasThinkingEntry = recorded.thinkingLevel !== undefined;
 
-	// If session has data, try to restore model from it
-	if (!model && hasExistingSession && sessionModel) {
-		const restoredModel = modelRuntime.getModel(sessionModel.provider, sessionModel.modelId);
-		if (restoredModel && modelRuntime.hasConfiguredAuth(restoredModel.provider)) {
-			model = restoredModel;
-		}
-		if (!model) {
-			modelFallbackMessage = `Could not restore model ${sessionModel.provider}/${sessionModel.modelId}`;
-		}
-	}
-
-	// If still no model, use findInitialModel (checks settings default, then provider defaults)
 	if (!model) {
 		const result = await findInitialModel({
 			scopedModels: [],
 			isContinuing: hasExistingSession,
+			sessionModel: hasExistingSession ? sessionModel : undefined,
 			defaultProvider: settingsManager.getDefaultProvider(),
 			defaultModelId: settingsManager.getDefaultModel(),
 			defaultThinkingLevel: settingsManager.getDefaultThinkingLevel(),
@@ -266,10 +259,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			modelRuntime,
 		});
 		model = result.model;
+		modelFallbackMessage = result.fallbackMessage;
 		if (!model) {
-			modelFallbackMessage = formatNoModelsAvailableMessage();
+			modelFallbackMessage = [modelFallbackMessage, formatNoModelsAvailableMessage()].filter(Boolean).join(" ");
 		} else if (modelFallbackMessage) {
-			modelFallbackMessage += `. Using ${model.provider}/${model.id}`;
+			modelFallbackMessage += ` Using ${model.provider}/${model.id}`;
 		}
 	}
 
@@ -410,9 +404,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	// Each request's start, response and first event in the startup trace (PI_TTI_TRACE), numbered: what the first answer costs.
 	let tracedRequests = 0;
 	let firstEventPending = false;
-	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response) => {
+	const handleProviderResponse: NonNullable<ModelsSimpleStreamOptions["onResponse"]> = async (response, model) => {
 		if (tracedRequests > 0) ttiTrace("response.headers", `${tracedRequests} ${response.status}`);
+		const billingWarning = handleBillingResponse(session, model, response);
 		const runner = extensionRunnerRef.current;
+		if (billingWarning) runner?.getUIContext().notify(billingWarning, "warning");
 		if (!runner?.hasHandlers("after_provider_response")) return;
 		await runner.emit({
 			type: "after_provider_response",
@@ -420,7 +416,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			headers: response.headers,
 		});
 	};
-	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> = (data, model) => {
+	const handleProviderStreamEvent: NonNullable<ModelsSimpleStreamOptions["onProviderStreamEvent"]> & {
+		isActive?: () => boolean;
+	} = (data, model) => {
 		if (firstEventPending) {
 			firstEventPending = false;
 			ttiTrace("response.first-event", String(tracedRequests));
@@ -436,6 +434,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			model: model.id,
 		});
 	};
+	handleProviderStreamEvent.isActive = () =>
+		firstEventPending || Boolean(extensionRunnerRef.current?.hasProviderStreamEventHandlers());
 
 	const agent = new Agent({
 		initialState: {
@@ -502,10 +502,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
-				cacheWarmer.start(
-					{ model, context: { ...context, messages: context.messages.slice() }, options: requestOptions },
-					cacheContextIsCurrent(model),
-				);
+				// cacheWarmer.start() copies messages itself once mode !== "off"; avoid an unconditional O(N) slice here.
+				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
 			}
 			if (isTtiTraceEnabled()) {
 				firstEventPending = true;

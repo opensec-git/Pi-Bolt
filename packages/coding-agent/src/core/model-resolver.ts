@@ -22,7 +22,7 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-4-argon",
 	"google-vertex": "gemini-4-argon",
-	"google-ai-ultra": "gemini-4-hydrogen",
+	"google-ai-ultra": "gemini-helium",
 	"github-copilot": "gpt-6.1-sol",
 	openrouter: "moonshotai/kimi-k2.7-code",
 	"vercel-ai-gateway": "zai/glm-5.3",
@@ -562,15 +562,34 @@ export interface InitialModelResult {
 	fallbackMessage: string | undefined;
 }
 
+/** A recommendation may name a model the credential doesn't allow. Try the built-in default next. */
+export function findProviderDefault(
+	runtime: ModelRuntime,
+	provider: string,
+	models: readonly Model<Api>[],
+): Model<Api> | undefined {
+	let recommended: string | undefined;
+	try {
+		recommended = runtime.getProvider(provider)?.getDefaultModelId?.();
+	} catch {
+		// Treat a failed recommendation like an absent one.
+	}
+	return (
+		models.find((model) => model.id === recommended) ??
+		models.find((model) => model.id === defaultModelPerProvider[provider as KnownProvider])
+	);
+}
+
 /**
  * Find the initial model to use based on priority:
  * 1. First model from scoped models (if not continuing/resuming)
- * 2. Saved default from settings
- * 3. First available model with valid API key
+ * 2. Resumed session, then saved default from settings
+ * 3. Provider recommendation or built-in default, then first available model
  */
 export async function findInitialModel(options: {
 	scopedModels: ScopedModel[];
 	isContinuing: boolean;
+	sessionModel?: { provider: string; modelId: string };
 	defaultProvider?: string;
 	defaultModelId?: string;
 	defaultThinkingLevel?: ThinkingLevel;
@@ -588,7 +607,6 @@ export async function findInitialModel(options: {
 	} = options;
 
 	let model: Model<Api> | undefined;
-	let thinkingLevel: ThinkingLevel = DEFAULT_THINKING_LEVEL;
 
 	// 1. Use first model from scoped models (skip if continuing/resuming)
 	if (scopedModels.length > 0 && !isContinuing) {
@@ -601,38 +619,63 @@ export async function findInitialModel(options: {
 		};
 	}
 
-	// 2. Try saved default from settings if auth is configured.
-	if (defaultProvider && defaultModelId) {
-		const found = modelRuntime.getModel(defaultProvider, defaultModelId);
-		if (found && modelRuntime.hasConfiguredAuth(found.provider)) {
-			model = found;
-			const perModel = modelThinkingLevels?.[`${defaultProvider}/${defaultModelId}`];
-			if (perModel) {
-				thinkingLevel = perModel;
-			} else if (defaultThinkingLevel) {
-				thinkingLevel = defaultThinkingLevel;
-			}
-			return { model, thinkingLevel, fallbackMessage: undefined };
-		}
-	}
-
-	// 3. Try first available model with valid API key
-	const availableModels = [...modelRuntime.getAvailableSnapshot()];
-
-	if (availableModels.length > 0) {
-		// Try to find a default model from known providers
-		for (const provider of Object.keys(defaultModelPerProvider) as KnownProvider[]) {
-			const defaultId = defaultModelPerProvider[provider];
-			const match = availableModels.find((m) => m.provider === provider && m.id === defaultId);
-			if (match) {
-				return { model: match, thinkingLevel: DEFAULT_THINKING_LEVEL, fallbackMessage: undefined };
+	// Only dynamic recommendations need an authenticated catalog, possibly before the
+	// provider has any cached models. Share one deadline and one attempt per provider
+	// across restoration, saved preferences and automatic selection.
+	const pending = new Map<string, string>();
+	if (process.env.PI_OFFLINE === undefined) {
+		for (const provider of modelRuntime.getProviders()) {
+			if (provider.getDefaultModelId && provider.refreshModels && modelRuntime.hasConfiguredAuth(provider.id)) {
+				pending.set(provider.id, provider.name);
 			}
 		}
-
-		// If no default found, use first available
-		return { model: availableModels[0], thinkingLevel: DEFAULT_THINKING_LEVEL, fallbackMessage: undefined };
+	}
+	const warnings: string[] = [];
+	let signal: AbortSignal | undefined;
+	async function discover(id: string) {
+		const name = pending.get(id);
+		if (name === undefined || signal?.aborted) return;
+		pending.delete(id);
+		signal ??= AbortSignal.timeout(5000);
+		const { aborted, errors } = await modelRuntime.refresh({ providers: [id], signal });
+		if (aborted) warnings.push(`The ${name} model catalog refresh timed out.`);
+		else if (errors.has(id)) warnings.push(`Could not refresh the ${name} model catalog.`);
 	}
 
-	// 4. No model found
-	return { model: undefined, thinkingLevel: DEFAULT_THINKING_LEVEL, fallbackMessage: undefined };
+	async function restore(provider: string, id: string) {
+		if (!modelRuntime.hasConfiguredAuth(provider)) return undefined;
+		const cached = modelRuntime.getModel(provider, id);
+		if (cached || !pending.has(provider)) return cached;
+		await discover(provider);
+		return modelRuntime.getAvailableSnapshot().find((entry) => entry.provider === provider && entry.id === id);
+	}
+
+	const previous = options.sessionModel;
+	if (previous) {
+		model = await restore(previous.provider, previous.modelId);
+		if (!model) warnings.push(`Could not restore model ${previous.provider}/${previous.modelId}.`);
+	}
+	if (!model && defaultProvider && defaultModelId) model = await restore(defaultProvider, defaultModelId);
+
+	if (!model) {
+		const byProvider = Map.groupBy(modelRuntime.getAvailableSnapshot(), (entry) => entry.provider);
+		const providers = new Set([...Object.keys(defaultModelPerProvider), ...byProvider.keys(), ...pending.keys()]);
+		for (const id of providers) {
+			let models = byProvider.get(id);
+			if (pending.has(id)) {
+				await discover(id);
+				models = modelRuntime.getAvailableSnapshot().filter((entry) => entry.provider === id);
+			}
+			if (!models?.length) continue;
+			model = findProviderDefault(modelRuntime, id, models);
+			if (model) break;
+		}
+		model ??= modelRuntime.getAvailableSnapshot()[0];
+	}
+	const perModel = model && modelThinkingLevels?.[`${model.provider}/${model.id}`];
+	return {
+		model,
+		thinkingLevel: perModel ?? defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL,
+		fallbackMessage: warnings.join(" ") || undefined,
+	};
 }
