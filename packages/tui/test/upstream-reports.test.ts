@@ -15,4 +15,14 @@ describe("faults reported to upstream", () => {
 		const rowsObject = { render: () => ["ok"] } as unknown as Component;
 		assert.doesNotThrow(() => new MouseRegion(rowsObject, () => undefined).invalidate());
 	});
+
+	it("an autocomplete item without a label (earendil-works/pi#13362)", () => {
+		const provider = new CombinedAutocompleteProvider([], "/tmp");
+		const item = { value: "on" } as { value: string; label: string };
+		assert.deepStrictEqual(provider.applyCompletion(["/cmd o"], 0, 6, item, "o"), {
+			lines: ["/cmd on"],
+			cursorLine: 0,
+			cursorCol: 7,
+		});
+	});
 });
