@@ -40,8 +40,10 @@ export interface OpenRouterModel {
  * depends on the model they pick.
  */
 function perMillion(value: string | undefined, fallback: number): number {
-	const perToken = Number.parseFloat(value ?? "");
-	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : fallback;
+	// (The whole text has to be a number: parseFloat() reads "1 unit" as 1.)
+	const text = String(value ?? "").trim();
+	const price = text === "" ? Number.NaN : Number((Number(text) * 1_000_000).toFixed(6));
+	return price >= 0 && Number.isFinite(price) ? price : fallback;
 }
 
 /**
