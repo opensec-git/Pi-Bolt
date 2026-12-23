@@ -288,6 +288,17 @@ function withDeliveryInterval(init: RequestInit | undefined): RequestInit | unde
 	return { deliveryInterval: streamDeliveryIntervalMs, ...init } as RequestInit;
 }
 
+/**
+ * The proxy for https requests when the environment names one only for http; undefined otherwise. Node's fetch (undici's
+ * EnvHttpProxyAgent) sends https requests through HTTP_PROXY when HTTPS_PROXY is not set; Bun's connects directly.
+ */
+let httpsProxyFallback: string | undefined;
+
+function readHttpsProxyFallback(env: NodeJS.ProcessEnv): string | undefined {
+	if ((env.https_proxy ?? env.HTTPS_PROXY) || env.all_proxy || env.ALL_PROXY) return undefined;
+	return (env.http_proxy ?? env.HTTP_PROXY) || undefined;
+}
+
 /** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
 const CONNECTION_CLOSED_CODES: ReadonlySet<unknown> = new Set([
 	"ECONNRESET",
@@ -344,6 +355,15 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	): Promise<Response> => {
 		init = withDeliveryInterval(init);
 		const origin = originOf(input);
+		if (httpsProxyFallback !== undefined && origin.startsWith("https:")) {
+			// (A Request's fields are not its own properties: spread, it would lose them all.)
+			if (init instanceof Request) {
+				input = new Request(input, init);
+				init = undefined;
+			}
+			// Bun leaves the hosts of NO_PROXY out itself. A caller's own `proxy` option wins.
+			init = { proxy: httpsProxyFallback, ...init } as RequestInit;
+		}
 		const mayReuse = answered.has(origin);
 		let retries = 0;
 		for (;;) {
@@ -383,6 +403,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 function configureBunFetch(timeoutMs: number): void {
 	const current = globalThis.fetch;
 	if (current !== originalGlobalFetch && current !== installedGlobalFetch) return;
+	httpsProxyFallback = readHttpsProxyFallback(process.env);
 	const timed =
 		timeoutMs === DEFAULT_HTTP_IDLE_TIMEOUT_MS
 			? originalGlobalFetch

@@ -63,6 +63,30 @@ describe("http dispatcher on Bun", () => {
 		expect(runtimeFetch.inits.at(-1)).toBe(init);
 	});
 
+	it("sends https requests through HTTP_PROXY when no other proxy is set, as on Node", async () => {
+		const names = ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
+		const send = async (url: string, init?: RequestInit) => {
+			configureHttpDispatcher();
+			await globalThis.fetch(url, init);
+			return runtimeFetch.inits.at(-1);
+		};
+		const url = "https://upstream.test/v1/messages";
+		const init = { method: "POST", body: "{}" };
+		try {
+			for (const name of names) vi.stubEnv(name, undefined);
+			expect(await send(url, init)).toBe(init);
+			vi.stubEnv("HTTP_PROXY", "http://proxy.test:8080");
+			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
+			const request = new Request("https://caller.test/", init);
+			expect(await send(url, request)).toEqual({ proxy: "http://proxy.test:8080" });
+			// Bun reads these itself.
+			vi.stubEnv("HTTPS_PROXY", "http://secure-proxy.test:8080");
+			expect(await send(url, init)).toBe(init);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("passes a Request given as the options on as it is", async () => {
 		const request = new Request("https://caller.test/v1/messages", { method: "POST", body: "{}" });
 		configureHttpDispatcher();
