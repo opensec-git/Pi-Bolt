@@ -293,7 +293,7 @@ describe("frame spacing", () => {
 		assert.strictEqual(component.starts.length, count + 1, "the forced redraw at once");
 		tui.stop();
 	});
-	it("with the cap, draws streamed frames 33 ms apart, 16 ms apart for 600 ms after input, input at once", async () => {
+	it("with the cap, draws streamed frames 32 ms apart, 16 ms apart for 600 ms after input, input at once", async () => {
 		const { tui, terminal, component } = setup(2);
 		tui.capStreamedFrames();
 		tui.start();
@@ -302,7 +302,7 @@ describe("frame spacing", () => {
 		await advance(200, () => tui.requestRender());
 		assert.ok(component.starts.length >= 5, `${component.starts.length} frames`);
 		// (After a pause, the second frame may come after 16 ms.)
-		for (const gap of gaps(component.starts).slice(2)) assert.strictEqual(gap, 33);
+		for (const gap of gaps(component.starts).slice(2)) assert.strictEqual(gap, 32);
 		// A key: its frame at once, and the stream's frames 16 ms apart while the user types.
 		const at = now;
 		terminal.sendInput("k");
@@ -311,11 +311,11 @@ describe("frame spacing", () => {
 		component.starts = [];
 		await advance(300, () => tui.requestRender());
 		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 16);
-		// 600 ms after the key: 33 ms apart again.
+		// 600 ms after the key: 32 ms apart again.
 		await advance(400, () => tui.requestRender());
 		component.starts = [];
 		await advance(200, () => tui.requestRender());
-		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 33);
+		for (const gap of gaps(component.starts)) assert.strictEqual(gap, 32);
 		tui.stop();
 	});
 

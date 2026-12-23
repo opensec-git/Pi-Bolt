@@ -35,6 +35,24 @@ def chunk(delta=None, finish=None, usage=None):
     return f"data: {json.dumps(body)}\n\n".encode()
 
 
+def progress(body: bytes) -> tuple[int, int]:
+    """The tool results since the latest user prompt, and the user prompts, of a request.
+
+    Counted in the bytes: parsing a request of many megabytes took most of a long session's time, and hid the client's own.
+    (Compact JSON as JSON.stringify writes it; the same words inside a message have escaped quotes.)"""
+    prompts = body.count(b'"role":"user"')
+    if prompts:
+        return body.count(b'"role":"tool"', body.rfind(b'"role":"user"')), prompts
+    turn = 0
+    for m in json.loads(body or b"{}").get("messages", []):
+        if m.get("role") == "user":
+            turn = 0
+            prompts += 1
+        elif m.get("role") == "tool":
+            turn += 1
+    return turn, prompts
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -60,16 +78,8 @@ class Handler(BaseHTTPRequestHandler):
         if LOG:
             with open(LOG, "a") as f:
                 f.write(f"{len(body)}\n")
-        req = json.loads(body or b"{}")
-        # Count tool results since the latest user prompt, so every prompt in a
-        # multi-prompt session runs the same 5-turn loop.
-        turn = prompts = 0
-        for m in req.get("messages", []):
-            if m.get("role") == "user":
-                turn = 0
-                prompts += 1
-            elif m.get("role") == "tool":
-                turn += 1
+        # Count tool results since the latest user prompt, so every prompt in a multi-prompt session runs the same 5-turn loop.
+        turn, prompts = progress(body)
 
         out = [chunk({"role": "assistant", "content": ""})]
         # ~120 words of prose per turn, streamed a word at a time.

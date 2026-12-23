@@ -165,6 +165,34 @@ describe("a kept walk, after its first use", () => {
 	});
 });
 
+// A small tree's folders are checked on the main thread, a large one's on the thread pool (SYNC_CHECKED_FOLDERS).
+describe.each([20, 200])("a kept walk of %i folders", (count) => {
+	beforeEach(clockAhead);
+
+	test("answers while nothing changed, and not after a change in any folder", async () => {
+		const names = Array.from({ length: count }, (_, k) => `src/m${String(k).padStart(3, "0")}/f.ts`);
+		for (const name of names) write(`ws/${name}`);
+		const files = [...ALL, ...names].sort();
+		const search = async () => (await grep()).sort();
+		const replays = keptWalkStats().replays;
+		await warm(search, files);
+		expect(keptWalkStats().replays).toBe(replays + 2);
+
+		const last = names[count - 1]!;
+		write(`ws/${last.replace("f.ts", "g.ts")}`);
+		files.push(last.replace("f.ts", "g.ts"));
+		await warm(search, files.sort());
+
+		rmSync(join(ws(), dirname(names[0]!)), { recursive: true });
+		files.splice(files.indexOf(names[0]!), 1);
+		await warm(search, files);
+
+		write(`ws/${dirname(names[1]!)}/.gitignore`, "f.ts\n");
+		files.splice(files.indexOf(names[1]!), 1);
+		await warm(search, files);
+	});
+});
+
 describe("a kept walk, before its first use", () => {
 	test("is not used when a folder changed just before the walk started", async () => {
 		// (The tree was made just now, on the real clock: its folders may have changed after a coarse timestamp says.)

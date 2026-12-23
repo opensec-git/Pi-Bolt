@@ -1747,6 +1747,9 @@ async function keptWalkAsync(key: string): Promise<KeptWalk | undefined> {
 
 const STAT_NO_THROW = { throwIfNoEntry: false } as const;
 
+/** Below this many folders a kept walk is checked on the main thread. */
+const SYNC_CHECKED_FOLDERS = 64;
+
 /** Whether no ignore file or folder of `walk` changed since it was read, off the main thread when available, coalescing concurrent callers. */
 function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
 	if (walk.checkingStamps !== undefined) return walk.checkingStamps;
@@ -1755,12 +1758,11 @@ function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
 			return Promise.resolve(false);
 		}
 	}
-	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
 	const { folders } = walk;
+	// A few folders take less time to check here (about 2 us each) than a trip to the thread pool does.
+	if (folders.length < SYNC_CHECKED_FOLDERS) return Promise.resolve(foldersUnchanged(walk));
+	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
 	if (nativeCheckStampsAsync === undefined) {
-		if (folders.length < 32) {
-			return Promise.resolve(foldersUnchanged(walk));
-		}
 		const first = walk.folderStamps === undefined;
 		const stamps = walk.folderStamps ?? new Float64Array(4 * folders.length);
 		const changedBefore = walk.startedAt - FOLDER_TIME_SLACK_MS;
