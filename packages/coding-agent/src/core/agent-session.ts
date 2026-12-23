@@ -32,13 +32,7 @@ import {
 	type StreamFn,
 	type ThinkingLevel,
 } from "@earendil-works/pi-agent-core";
-import {
-	contentText,
-	getCurrentSystemMessage,
-	getCurrentSystemSections,
-	getCurrentTools,
-	retryDelayMs,
-} from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemSections, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
 import type {
 	Api,
 	AssistantMessage,
@@ -559,6 +553,32 @@ function getCachedBuiltinToolDefinitions(
 	}
 	builtinToolDefsCache.set(key, created);
 	return created;
+}
+
+/**
+ * The messages with the first system message in front of what extensions added before the first prompt: providers take
+ * the prompt and the initial tools from the leading message only (#11157). A transcript whose first system message
+ * comes after a response keeps its order.
+ */
+function withSystemMessageFirst(messages: AgentMessage[]): AgentMessage[] {
+	if (messages.length === 0 || messages[0].role === "system") return messages;
+	const index = messages.findIndex((message) => message.role === "system" || message.role === "assistant");
+	if (index < 0 || messages[index].role !== "system") return messages;
+	return [messages[index], ...messages.slice(0, index), ...messages.slice(index + 1)];
+}
+
+/** Each system message's tool changes without its text, one object per message so that requests can reuse conversions. */
+const toolChangesByMessage = new WeakMap<SystemMessage, SystemMessage>();
+
+function toolChangesOf(message: SystemMessage): SystemMessage | undefined {
+	if (!message.toolsAdded?.length && !message.toolsRemoved?.length) return undefined;
+	let changes = toolChangesByMessage.get(message);
+	if (!changes) {
+		const { sections: _sections, ...rest } = message;
+		changes = { ...rest, content: "" };
+		toolChangesByMessage.set(message, changes);
+	}
+	return changes;
 }
 
 export class AgentSession {
@@ -2461,15 +2481,28 @@ export class AgentSession {
 		this.agent.transformContext = async (messages, signal) => {
 			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
 			const forced = this._runSystemPromptOptions?.forceSystemPrompt;
-			if (forced === undefined) return transformed;
-			const current = getCurrentSystemMessage(transformed);
+			if (forced === undefined) return withSystemMessageFirst(transformed);
+			// The forced text replaces the prompt; tool changes stay where they were made, so that the initial tool
+			// list, and the cached prefix with it, stays the same (#10489).
+			let initial: SystemMessage | undefined;
+			const rest: AgentMessage[] = [];
+			for (const message of transformed) {
+				if (message.role !== "system") {
+					rest.push(message);
+				} else if (!initial) {
+					initial = message;
+				} else {
+					const changes = toolChangesOf(message);
+					if (changes) rest.push(changes);
+				}
+			}
 			const head: SystemMessage = {
 				role: "system",
 				content: forced,
-				...(current?.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),
-				timestamp: current?.timestamp ?? Date.now(),
+				...(initial?.toolsAdded ? { toolsAdded: initial.toolsAdded } : {}),
+				timestamp: initial?.timestamp ?? Date.now(),
 			};
-			return [head, ...transformed.filter((message) => message.role !== "system")];
+			return [head, ...rest];
 		};
 	}
 
