@@ -103,6 +103,12 @@ export class Box implements Component {
 		if (this.bgFn !== bgFn) this.setBgFn(bgFn);
 	}
 
+	/** For components that call it: every box takes its background as reported (setBgFn()). Paints the lines again. */
+	setBackgroundReported(_reported: boolean): void {
+		this.cache = undefined;
+		reportRenderChange(this);
+	}
+
 	setPaddingX(paddingX: number): void {
 		if (this.paddingX === paddingX) return;
 		this.paddingX = paddingX;

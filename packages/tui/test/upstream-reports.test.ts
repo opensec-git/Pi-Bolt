@@ -28,6 +28,17 @@ describe("faults reported to upstream", () => {
 		});
 	});
 
+	it("a box still has setBackgroundReported() for components that call it", () => {
+		let mark = "a";
+		const box = new Box(0, 0, (text) => `${mark}${text}`);
+		box.addChild(new Text("x", 0, 0));
+		box.setBackgroundReported(true);
+		assert.match(box.render(5)[0]!, /^ax/);
+		mark = "b";
+		box.setBackgroundReported(true);
+		assert.match(box.render(5)[0]!, /^bx/);
+	});
+
 	it("no component is wider than a terminal too narrow for its padding (earendil-works/pi#13144)", () => {
 		const box = new Box(2, 1);
 		box.addChild(new Text("hello", 0, 0));
