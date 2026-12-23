@@ -318,3 +318,15 @@ describe("ignore files", () => {
 		expect(await find("*.js")).toEqual(["keep/c.js"]);
 	});
 });
+
+describe("globs", () => {
+	test("braces with one alternative, and braces in a class", async () => {
+		write("ws/a.ts");
+		write("ws/b.js");
+		write("ws/{q}.md");
+		expect(await find("*.{ts}")).toEqual(["a.ts"]);
+		expect(await grep("needle", { glob: "*.{ts}" })).toEqual(["a.ts:1:needle"]);
+		expect(await grep("needle", { glob: "!*.{ts}" })).toEqual(["b.js:1:needle", "{q}.md:1:needle"]);
+		expect(await find("[{]q[}].md")).toEqual(["{q}.md"]);
+	});
+});

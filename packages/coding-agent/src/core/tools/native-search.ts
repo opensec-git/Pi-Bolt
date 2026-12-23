@@ -47,9 +47,20 @@ import type { SearchPool } from "./search-pool.ts";
  */
 const MAX_BRACE_EXPANSIONS = 1024;
 
+/** Where the class that starts at `p[start]` (`[`) ends, just past its `]`; -1 when it has none. */
+function classEnd(p: string, start: number): number {
+	let i = start + 1;
+	if (p[i] === "!" || p[i] === "^") i++;
+	for (let first = true; i < p.length; i++, first = false) {
+		if (p[i] === "]" && !first) return i + 1;
+		if (p[i] === "\\") i++;
+	}
+	return -1;
+}
+
 /**
- * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too); a pattern without braces as it is. Throws when that is more than
- * `limit` patterns.
+ * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too), and `*.{ts}` -> `*.ts`; a pattern without braces as it is. A brace in
+ * a class (`[{]`) is a plain character. Throws when that is more than `limit` patterns.
  */
 export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): string[] {
 	if (limit < 1) throw new Error(`The glob's braces expand to too many patterns (at most ${MAX_BRACE_EXPANSIONS})`);
@@ -59,6 +70,8 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 		const c = pattern[i];
 		if (c === "\\") {
 			i++;
+		} else if (c === "[") {
+			i = Math.max(i, classEnd(pattern, i) - 1);
 		} else if (c === "{") {
 			if (depth === 0) open = i;
 			depth++;
@@ -71,6 +84,7 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 				for (let j = open + 1; j < i; j++) {
 					const d = pattern[j];
 					if (d === "\\") j++;
+					else if (d === "[") j = Math.max(j, classEnd(pattern, j) - 1);
 					else if (d === "{") inner++;
 					else if (d === "}") inner--;
 					else if (d === "," && inner === 0) {
@@ -79,7 +93,6 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 					}
 				}
 				parts.push(pattern.slice(start, i));
-				if (parts.length < 2) continue;
 				const head = pattern.slice(0, open);
 				const tail = pattern.slice(i + 1);
 				const expanded: string[] = [];
