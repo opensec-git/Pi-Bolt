@@ -4575,3 +4575,140 @@ index ba8b01fa7..5b6587569 100644
              None,
          );
          Break(NextStep::Finish)
+
+
+From 2a881a64cdbc46abfd255a2bcd92e28cd85967cb Mon Sep 17 00:00:00 2001
+From: OpenSec <323596076+opensec-intelligence@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:36:17 +0530
+Subject: [PATCH] runtime: terminal keys from /dev/tty on macOS, queued file
+ writes in one call, a transpiler cache folder of its own
+
+---
+ src/js/internal/fs/streams.ts        |  8 +++++---
+ src/jsc/RuntimeTranspilerCache.rs    |  7 ++++---
+ src/jsc/bindings/ZigGlobalObject.cpp |  8 ++++++++
+ src/jsc/bindings/c-bindings.cpp      | 22 ++++++++++++++++++++++
+ 4 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/src/js/internal/fs/streams.ts b/src/js/internal/fs/streams.ts
+index 9b46302a8..c392ca8c0 100644
+--- a/src/js/internal/fs/streams.ts
++++ b/src/js/internal/fs/streams.ts
+@@ -482,7 +482,8 @@ function WriteStream(this: FSStream, path: string | null | undefined, options?:
+     if (!write) this._write = null;
+     if (!writev) this._writev = null;
+   } else {
+-    this._writev = undefined;
++    // The prototype's _writev stays: writes queued while one is in flight go out in one writev, as in Node, not in one round
++    // trip to the thread pool each.
+     $assert(this[kFs].write, "assuming user does not delete fs.write!");
+   }
+ 
+@@ -582,7 +583,8 @@ function writeAll(data, size, pos, cb, retries = 0) {
+ }
+ 
+ function writevAll(chunks, size, pos, cb, retries = 0) {
+-  this[kFs].writev(this.fd, chunks, this.pos, (er, bytesWritten, buffers) => {
++  // At `pos`, as writeAll() writes: this.pos is already past the whole batch, and a retry writes after what was written.
++  this[kFs].writev(this.fd, chunks, pos, (er, bytesWritten, buffers) => {
+     // No data currently available and operation should be retried later.
+     if (er?.code === "EAGAIN") {
+       er = null;
+@@ -597,7 +599,7 @@ function writevAll(chunks, size, pos, cb, retries = 0) {
+ 
+     retries = bytesWritten ? 0 : retries + 1;
+     size -= bytesWritten;
+-    pos += bytesWritten;
++    if (pos !== undefined) pos += bytesWritten;
+ 
+     // Try writing non-zero number of bytes up to 5 times.
+     if (retries > 5) {
+diff --git a/src/jsc/RuntimeTranspilerCache.rs b/src/jsc/RuntimeTranspilerCache.rs
+index a7e91bd96..2b05f57a6 100644
+--- a/src/jsc/RuntimeTranspilerCache.rs
++++ b/src/jsc/RuntimeTranspilerCache.rs
+@@ -641,15 +641,16 @@ impl RuntimeTranspilerCache {
+             Path::resolve(&[top, &bun_paths::portable::from_portable_rooted(dir), subdir])
+         };
+ 
++        // Beside stock Bun's `@t@`: the entries of two versions of Bun have the same names, and each would replace the other's.
+         if let Some(dir) = env_var::XDG_CACHE_HOME.get() {
+-            return Some(below(dir, b"bun/@t@"));
++            return Some(below(dir, b"bun/@t@pi-bolt"));
+         }
+ 
+         // macOS uses ~/Library/Caches, not the install cache.
+         let cache_subdir: &[u8] = if cfg!(target_os = "macos") {
+-            b"Library/Caches/bun/@t@"
++            b"Library/Caches/bun/@t@pi-bolt"
+         } else {
+-            b".bun/install/cache/@t@"
++            b".bun/install/cache/@t@pi-bolt"
+         };
+         Some(below(env_var::HOME.get()?, cache_subdir))
+     }
+diff --git a/src/jsc/bindings/ZigGlobalObject.cpp b/src/jsc/bindings/ZigGlobalObject.cpp
+index b87797483..5b5055b34 100644
+--- a/src/jsc/bindings/ZigGlobalObject.cpp
++++ b/src/jsc/bindings/ZigGlobalObject.cpp
+@@ -476,6 +476,14 @@ extern "C" void JSCInitialize(const char* envp[], size_t envc, void (*onCrash)(F
+                 s_samplingProfilerDirectory = directory;
+                 JSC::Options::samplingProfilerPath() = nullptr;
+             }
++            // A program compiled ahead of time has its code from the executable, whatever BUN_JSC_* says.
++            if (runsCompiledCode) {
++                JSC::Options::useDollarVM() = false;
++                JSC::Options::functionOverrides() = nullptr;
++                JSC::Options::jitMemoryReservationAddress() = 0;
++                JSC::Options::dumpJITMemoryPath() = nullptr;
++                JSC::Options::diskCachePath() = nullptr;
++            }
+             // After the loop: the environment does not change the code a release build of Bun compiles ahead of time.
+             if (isCompiler)
+                 Bun::discardBackEndOptionsOfEnvironment();
+diff --git a/src/jsc/bindings/c-bindings.cpp b/src/jsc/bindings/c-bindings.cpp
+index b26a4eeca..7f8180476 100644
+--- a/src/jsc/bindings/c-bindings.cpp
++++ b/src/jsc/bindings/c-bindings.cpp
+@@ -24,6 +24,7 @@
+ #include <sys/ioctl.h>
+ #if OS(DARWIN)
+ #include <mach-o/loader.h>
++#include <libproc.h>
+ #endif
+ #if OS(DARWIN) || OS(FREEBSD)
+ #include <cxxabi.h>
+@@ -1080,9 +1081,30 @@ extern "C" int32_t open_as_nonblocking_tty(int32_t fd, int32_t mode)
+     }
+ 
+     char pathbuf[PATH_MAX + 1];
++#if OS(DARWIN)
++    // The path of the terminal, from the kernel: ttyname_r() lists /dev and stats each entry until it finds it (some 370 of
++    // them). Only of a terminal, as ttyname_r() answers (/dev/null, say, has a path in /dev too).
++    if (!isatty(fd))
++        return -1;
++    if (fcntl(fd, F_GETPATH, pathbuf) != 0 || strncmp(pathbuf, "/dev/", 5) != 0) {
++        if (ttyname_r(fd, pathbuf, sizeof(pathbuf)) != 0)
++            return -1;
++    }
++    // A terminal opened as /dev/tty (`program </dev/tty`, as a script piped to sh starts one) has that path, and ttyname_r()
++    // says the same; kqueue cannot watch a file opened from it (EINVAL). The device behind it is the controlling terminal's.
++    if (!strcmp(pathbuf, "/dev/tty")) {
++        struct proc_bsdinfo info;
++        if (proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info)) && info.e_tdev != static_cast<uint32_t>(NODEV)) {
++            char name[64];
++            if (devname_r(info.e_tdev, S_IFCHR, name, sizeof(name)))
++                snprintf(pathbuf, sizeof(pathbuf), "/dev/%s", name);
++        }
++    }
++#else
+     if (ttyname_r(fd, pathbuf, sizeof(pathbuf)) != 0) {
+         return -1;
+     }
++#endif
+ 
+     return open(pathbuf, mode | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+ }
+-- 
+2.54.0 (Apple Git-157)
+

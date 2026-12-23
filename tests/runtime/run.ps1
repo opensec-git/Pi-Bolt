@@ -60,6 +60,8 @@ try {
 	# The connection is dead after 5 idle seconds and nothing says so: the request after 7 must not wait on it.
 	Test-Same 'keepalive: a connection that went dead while idle' '1 2' ((& $bun keepalive.mjs "http://127.0.0.1:$silent/" 7000 | Out-String).Trim())
 
+	Test-Same 'write-stream: queued writes' 'together same same same same' ((& $bun write-stream.mjs | Out-String).Trim())
+
 	$bunVerRaw = (& $bun --version 2>$null | Select-Object -First 1)
 	$bunVerBase = if ($bunVerRaw) { ($bunVerRaw -split '-')[0] } else { '0.0.0' }
 	$bunIs150 = try { [version]$bunVerBase -ge [version]'1.5.0' } catch { $false }
