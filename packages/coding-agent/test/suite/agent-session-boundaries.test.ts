@@ -861,7 +861,10 @@ describe("durable length recovery", () => {
 					entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "length",
 			);
 		expect(lengthResponses).toHaveLength(2);
-		expect(omittedIds).toEqual(expect.arrayContaining(lengthResponses.map((entry) => entry.id)));
+		// The second one is no repeated failure. Nothing is left to compact for it, so it stays (#12076).
+		expect(omittedIds).toEqual([lengthResponses[0]?.id]);
+		expect(harness.eventsOfType("compaction_end").some((event) => event.errorMessage)).toBe(false);
+		expect(harness.session.getLastAssistantText()).toBe("second partial");
 		expect(harness.faux.state.callCount).toBe(3);
 	});
 

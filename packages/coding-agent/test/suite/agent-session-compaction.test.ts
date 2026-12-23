@@ -509,6 +509,31 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.session.getLastAssistantText()).toBe("completed response");
 	});
 
+	// Upstream #12076: with nothing to compact, the answer was taken out of the context and the run ended unsaid.
+	it.each(["partial answer", "x".repeat(120_000)])(
+		"keeps a cut-off answer when there is nothing to compact",
+		async (text) => {
+			const harness = await createHarness({
+				models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 64_000 }],
+			});
+			harnesses.push(harness);
+			harness.setResponses([fauxAssistantMessage(text, { stopReason: "length" }), fauxAssistantMessage("more")]);
+
+			await harness.session.prompt("hi");
+			expect(harness.session.getLastAssistantText()).toBe(text);
+			expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
+
+			await harness.session.prompt("continue");
+			expect(harness.session.messages.map((message) => message.role)).toEqual([
+				"system",
+				"user",
+				"assistant",
+				"user",
+				"assistant",
+			]);
+		},
+	);
+
 	// Upstream #9051: the retry ran without what a session_compact handler put back into the context.
 	it("gives the overflow retry the context a session_compact handler restores", async () => {
 		const harness = await createHarness({

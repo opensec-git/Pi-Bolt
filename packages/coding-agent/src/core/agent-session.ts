@@ -1768,11 +1768,11 @@ export class AgentSession {
 	}
 
 	/**
-	 * Persistently omit a failed attempt and its tool results from model context. Results are
-	 * found in the projected context, so the pair stays together whether the attempt comes from
-	 * the current run or a resumed session. An unpaired result fails the next request (#11227).
+	 * The entries of a failed attempt and its tool results. Results are found in the projected
+	 * context, so the pair stays together whether the attempt comes from the current run or a
+	 * resumed session. An unpaired result fails the next request (#11227).
 	 */
-	private _omitRecoveryAttempt(message: AssistantMessage): void {
+	private _recoveryAttemptEntryIds(message: AssistantMessage): string[] {
 		const toolCallIds = new Set(message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])));
 		// A context edit replaces the projected copy, so match it by source entry as well.
 		const entryId = this._findPersistedMessageEntryId(message);
@@ -1793,8 +1793,25 @@ export class AgentSession {
 		if (unresolvedProjectedTarget) {
 			throw new Error("Cannot persist recovery omission because a projected message has no source entry");
 		}
-		for (const targetId of targetIds) {
-			if (!targetId) continue;
+		return targetIds.filter((targetId) => targetId !== undefined);
+	}
+
+	/** The current branch as it is once the context edits of _omitRecoveryAttempt() are appended. */
+	private _branchWithout(entryIds: readonly string[]): SessionEntry[] {
+		const branch = this.sessionManager.getBranch();
+		const timestamp = new Date().toISOString();
+		let parentId = this.sessionManager.getLeafId();
+		for (const targetId of entryIds) {
+			const id = `omit-${targetId}`;
+			branch.push({ type: "context_edit", id, parentId, timestamp, targetId, replacement: null });
+			parentId = id;
+		}
+		return branch;
+	}
+
+	/** Persistently omit a failed attempt, the entries _recoveryAttemptEntryIds() gives, from model context. */
+	private _omitRecoveryAttempt(entryIds: readonly string[]): void {
+		for (const targetId of entryIds) {
 			const editId = this.sessionManager.appendContextEdit(targetId, null);
 			const entry = this.sessionManager.getEntry(editId);
 			if (entry) this._emit({ type: "entry_appended", entry });
@@ -3936,9 +3953,20 @@ export class AgentSession {
 				return false;
 			}
 
+			const attemptIds = this._recoveryAttemptEntryIds(assistantMessage);
+			// Without the truncated response there may be nothing to compact, and so nothing to retry with: keep the
+			// answer, for the user to read and to continue from (#12076). A cut-off tool call is of no use to either.
+			if (
+				!contextOverflow &&
+				!assistantMessage.content.some((block) => block.type === "toolCall") &&
+				!prepareCompaction(this._branchWithout(attemptIds), settings)
+			) {
+				return false;
+			}
+
 			// Persistently omit the selected final attempt before post-run recovery compaction.
 			this._overflowRecoveryAttempts++;
-			this._omitRecoveryAttempt(assistantMessage);
+			this._omitRecoveryAttempt(attemptIds);
 			const retry = await this._runAutoCompaction(
 				"overflow",
 				willRetry,
@@ -4818,7 +4846,7 @@ export class AgentSession {
 		});
 
 		// Keep the failed attempt in raw history while durably omitting it from model projection.
-		this._omitRecoveryAttempt(message);
+		this._omitRecoveryAttempt(this._recoveryAttemptEntryIds(message));
 
 		// Wait with exponential backoff (abortable)
 		this._retryAbortController = new AbortController();
