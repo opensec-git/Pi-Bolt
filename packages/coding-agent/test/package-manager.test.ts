@@ -597,6 +597,21 @@ Content`,
 			expect(result.skills.some((r) => r.path.includes("venv") && r.enabled)).toBe(false);
 		});
 
+		it("keeps a skill that .gitignore lists after ignoring everything else at its root", async () => {
+			const skillsDir = join(agentDir, "skills");
+			for (const name of ["kept", "linked"]) {
+				mkdirSync(join(skillsDir, name), { recursive: true });
+				writeFileSync(join(skillsDir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Test\n---\n`);
+			}
+			writeFileSync(join(skillsDir, ".gitignore"), "/*\n!/kept/\n");
+
+			const result = await packageManager.resolve();
+			const isEnabled = (name: string) =>
+				result.skills.some((r) => r.path.includes(`${name}/SKILL.md`) && r.enabled);
+			expect(isEnabled("kept")).toBe(true);
+			expect(isEnabled("linked")).toBe(false);
+		});
+
 		it("should not apply parent .gitignore to .pi auto-discovery", async () => {
 			writeFileSync(join(tempDir, ".gitignore"), ".pi\n");
 

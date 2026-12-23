@@ -37,7 +37,8 @@ function prefixIgnorePattern(line: string, prefix: string): string | null {
 		pattern = pattern.slice(1);
 	}
 
-	if (pattern.startsWith("/")) {
+	// The slash keeps the pattern to its file's folder; below the root, the prefix does.
+	if (prefix && pattern.startsWith("/")) {
 		pattern = pattern.slice(1);
 	}
 
