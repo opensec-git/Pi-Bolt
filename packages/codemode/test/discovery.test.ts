@@ -155,6 +155,30 @@ describe("discover", () => {
 		);
 	});
 
+	it("shows tuples with the type of each item", () => {
+		const items = (schema: Record<string, unknown>) =>
+			/pair: (.*) }\)/.exec(
+				discover(
+					{
+						namespaces: [],
+						tools: [
+							{ name: "set", inputSchema: { type: "object", properties: { pair: schema }, required: ["pair"] } },
+						],
+					},
+					"api",
+					["set"],
+				) as string,
+			)?.[1];
+		const pair = [{ type: "string" }, { type: "number" }];
+		expect(items({ type: "array", prefixItems: pair, items: false, minItems: 2 })).toBe("[string, number]");
+		expect(items({ prefixItems: pair })).toBe("[string, number]");
+		expect(items({ type: "array", prefixItems: pair, items: { type: ["string", "null"] } })).toBe(
+			"[string, number, ...(string | null)[]]",
+		);
+		expect(items({ type: "array", items: pair })).toBe("[string, number]");
+		expect(items({ type: "array", items: { type: "string" } })).toBe("string[]");
+	});
+
 	it("finds a tool by its name within its namespace, and every tool a spelling fits", () => {
 		const tool = (name: string) => ({ name, namespace: "notes", description: `${name}.` });
 		const notes: DiscoveryCatalog = {

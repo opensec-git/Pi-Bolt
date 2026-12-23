@@ -657,15 +657,23 @@ class TypeWriter {
 			case "null":
 				return "null";
 			case "array": {
-				const item = this.type(Array.isArray(schema.items) ? undefined : schema.items, depth, context);
-				return isCompound(item) ? `(${item})[]` : `${item}[]`;
+				// A tuple: `prefixItems`, or `items` as an array in older schemas. Beside `prefixItems`, `items` is the
+				// type of the items after them; `false` allows none.
+				const tuple = [schema.prefixItems, schema.items].find((items) => Array.isArray(items) && items.length > 0);
+				const rest = Array.isArray(schema.items) ? undefined : schema.items;
+				const item = this.type(rest, depth, context);
+				const list = isCompound(item) ? `(${item})[]` : `${item}[]`;
+				if (!Array.isArray(tuple)) return list;
+				const types = tuple.map((entry) => this.type(entry, depth, context));
+				return `[${[...types, ...(rest === undefined || rest === false ? [] : [`...${list}`])].join(", ")}]`;
 			}
 			case "object":
 				return this.object(schema, depth, context);
 			case undefined:
 				if (isObject(schema.properties) || "additionalProperties" in schema)
 					return this.object(schema, depth, context);
-				if ("items" in schema) return this.type({ ...schema, type: "array" }, depth, context);
+				if ("items" in schema || "prefixItems" in schema)
+					return this.type({ ...schema, type: "array" }, depth, context);
 				return "unknown";
 			default:
 				return "unknown";
