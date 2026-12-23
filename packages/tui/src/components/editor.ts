@@ -1368,11 +1368,12 @@ export class Editor implements Component, Focusable {
 		// New line
 		if (
 			kb.matches(data, "tui.input.newLine") ||
-			(data.charCodeAt(0) === 10 && data.length > 1) ||
-			data === "\x1b\r" ||
-			data === "\x1b[13;2~" ||
-			(data.length > 1 && data.includes("\x1b") && data.includes("\r")) ||
-			(data === "\n" && data.length === 1)
+			(((data.charCodeAt(0) === 10 && data.length > 1) ||
+				data === "\x1b\r" ||
+				data === "\x1b[13;2~" ||
+				(data.length > 1 && data.includes("\x1b") && data.includes("\r")) ||
+				(data === "\n" && data.length === 1)) &&
+				!this.isConfiguredSubmitKey(data, kb))
 		) {
 			if (this.shouldSubmitOnBackslashEnter(data, kb)) {
 				this.handleBackspace();
@@ -1958,6 +1959,14 @@ export class Editor implements Component, Focusable {
 		this.setCursorCol(0);
 
 		this.notifyChange();
+	}
+
+	/**
+	 * Whether submit is bound to the key of `data` by name, as Ctrl+J or Alt+Enter. Plain Enter does not count: without
+	 * the Kitty protocol "\n" matches it too, and terminals are set up to send that for a new line.
+	 */
+	private isConfiguredSubmitKey(data: string, kb: ReturnType<typeof getKeybindings>): boolean {
+		return kb.getKeys("tui.input.submit").some((key) => key !== "enter" && key !== "return" && matchesKey(data, key));
 	}
 
 	private shouldSubmitOnBackslashEnter(data: string, kb: ReturnType<typeof getKeybindings>): boolean {
