@@ -580,7 +580,11 @@ export class RpcClient {
 				this.eventListeners[0]!(data as JsonAgentSessionEvent);
 			} else if (this.eventListeners.length > 1) {
 				for (const listener of [...this.eventListeners]) {
-					listener(data as JsonAgentSessionEvent);
+					try {
+						listener(data as JsonAgentSessionEvent);
+					} catch {
+						// The other listeners, such as waitForIdle()'s, get the event all the same.
+					}
 				}
 			}
 		} catch {

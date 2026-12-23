@@ -71,3 +71,18 @@ describe("promptAndWait", () => {
 		await unfinished;
 	});
 });
+
+describe("event listeners", () => {
+	it("each get an event, also after one that throws", async () => {
+		const client = new RpcClient();
+		const seen = vi.fn();
+		client.onEvent(() => {
+			throw new Error("listener failed");
+		});
+		client.onEvent(seen);
+		const idle = client.waitForIdle();
+		receive(client, { type: "agent_settled" });
+		await idle;
+		expect(seen).toHaveBeenCalledTimes(1);
+	});
+});
