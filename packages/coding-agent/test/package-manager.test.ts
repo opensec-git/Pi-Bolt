@@ -2122,6 +2122,23 @@ Content`,
 			expect(result.extensions.some((r) => isDisabled(r, "baz.ts"))).toBe(true);
 		});
 
+		// earendil-works/pi#13140
+		it("should accept a leading ./ in package filters", async () => {
+			const pkgDir = join(tempDir, "dot-slash-pkg");
+			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
+			for (const name of ["foo.ts", "bar.ts", "baz.ts"]) {
+				writeFileSync(join(pkgDir, "extensions", name), "export default function() {}");
+			}
+			const filtered = { source: pkgDir, skills: [], prompts: [], themes: [] };
+
+			settingsManager.setPackages([{ ...filtered, extensions: ["./extensions/ba*.ts", "!./extensions/baz.ts"] }]);
+
+			const result = await packageManager.resolve();
+			expect(result.extensions.some((r) => isEnabled(r, "foo.ts"))).toBe(false);
+			expect(result.extensions.some((r) => isEnabled(r, "bar.ts"))).toBe(true);
+			expect(result.extensions.some((r) => isEnabled(r, "baz.ts"))).toBe(false);
+		});
+
 		it("should filter themes from package", async () => {
 			const pkgDir = join(tempDir, "theme-pkg");
 			mkdirSync(join(pkgDir, "themes"), { recursive: true });
