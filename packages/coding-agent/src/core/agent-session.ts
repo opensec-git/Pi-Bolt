@@ -653,6 +653,10 @@ export class AgentSession {
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
 	private readonly _extensionSends = new Set<Promise<void>>();
+	/** Runs asked for while compaction or branch summarization ran; they start when it ends. */
+	private readonly _deferredCompactionActions: Array<() => Promise<void>> = [];
+	/** `abort()` calls still waiting for the session to settle. Meanwhile no run is deferred. */
+	private _pendingAborts = 0;
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -1532,6 +1536,18 @@ export class AgentSession {
 	}
 
 	private _resolveIdleWaitIfIdle(): void {
+		// Before the idle waiters are released, so waitForIdle() covers these runs.
+		if (this._deferredCompactionActions.length > 0 && this.isIdle) {
+			for (const action of this._deferredCompactionActions.splice(0)) {
+				action().catch((error) => {
+					this._extensionRunner.emitError({
+						extensionPath: "<runtime>",
+						event: "send_message",
+						error: error instanceof Error ? error.message : String(error),
+					});
+				});
+			}
+		}
 		if (!this.isIdle || !this._resolveIdleWait) {
 			return;
 		}
@@ -1936,6 +1952,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._deferredCompactionActions.length = 0;
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -3114,9 +3131,10 @@ export class AgentSession {
 	/**
 	 * Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
-	 * Handles four cases:
+	 * Handles five cases:
 	 * - Streaming: queues message, processed when loop pulls from queue
 	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
+	 * - Compacting + triggerTurn: sent when compaction or branch summarization ends; abort() and dispose() drop it
 	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
 	 * - Not streaming + no trigger: appends to state/session, no turn
 	 *
@@ -3146,6 +3164,13 @@ export class AgentSession {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
+			// A run started now would build on the branch that compaction is replacing (earendil-works/pi#10982).
+			if (this.isCompacting) {
+				if (this._pendingAborts === 0) {
+					this._deferredCompactionActions.push(async () => await this.sendCustomMessage(message, options));
+				}
+				return;
+			}
 			if (this._isEmittingAgentSettled) {
 				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
 				return;
@@ -3271,12 +3296,18 @@ export class AgentSession {
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 		}
-		this.abortRetry();
-		this.abortCompaction();
-		this.abortBranchSummary();
-		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
-		this.agent.abort();
-		await this.waitForIdle();
+		this._deferredCompactionActions.length = 0;
+		this._pendingAborts++;
+		try {
+			this.abortRetry();
+			this.abortCompaction();
+			this.abortBranchSummary();
+			if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
+			this.agent.abort();
+			await this.waitForIdle();
+		} finally {
+			this._pendingAborts--;
+		}
 	}
 
 	async waitForIdle(): Promise<void> {
