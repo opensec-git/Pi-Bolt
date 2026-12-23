@@ -4816,6 +4816,32 @@ describe("Editor component", () => {
 			}
 		});
 
+		it("does not put the cursor inside a marker with a click or a jump to a character", () => {
+			const text = Array.from({ length: 11 }, () => "alpha").join("\n");
+			for (const width of [80, 21, 20, 16]) {
+				for (const y of [1, 2]) {
+					const editor = new Editor(createTestTUI(width), defaultEditorTheme);
+					editor.handleInput(`\x1b[200~${text}\x1b[201~`);
+					const height = editor.render(width).length;
+					editor.handleMouse({ type: "click", button: "left", x: 3, y, width, height } as TuiMouseEvent);
+					editor.handleInput("X");
+					assert.ok(editor.getExpandedText().includes(text), `width ${width}, row ${y}`);
+				}
+			}
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.handleInput(`\x1b[200~${text}\x1b[201~`);
+			for (const key of " p") editor.handleInput(key);
+			for (const [key, jump] of [
+				["\x01", "\x1d"],
+				["\x05", "\x1b\x1d"],
+			] as const) {
+				editor.handleInput(key);
+				editor.handleInput(jump);
+				editor.handleInput("p");
+				assert.strictEqual(editor.getCursor().col, editor.getText().length - 1);
+			}
+		});
+
 		it("moves up from the cursor that undo restored", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			editor.setText(`\u{1f642}\n${"ABCDEFGHIJ".repeat(8)}`);

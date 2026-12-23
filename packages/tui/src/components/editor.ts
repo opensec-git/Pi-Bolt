@@ -1186,7 +1186,9 @@ export class Editor implements Component, Focusable {
 		if (!isLastSegment && targetIndex === chunk.length && chunk.length > 0) targetIndex = lastGraphemeIndex;
 
 		this.state.cursorLine = visualLine.logicalLine;
-		this.setCursorCol(visualLine.startCol + targetIndex);
+		// (The rows of a wrapped marker are parts of it.)
+		const clickedCol = visualLine.startCol + targetIndex;
+		this.setCursorCol(this.pasteMarkerAround(logicalLine, clickedCol)?.start ?? clickedCol);
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		if (this.autocompleteState) this.updateAutocomplete();
@@ -1685,6 +1687,17 @@ export class Editor implements Component, Focusable {
 			}
 			return false;
 		});
+	}
+
+	/** The marker of a paste that `col` is inside of (not at its start or end). */
+	private pasteMarkerAround(line: string, col: number): { start: number; end: number } | undefined {
+		if (this.pastes.size === 0 || !line.includes("[paste #")) return undefined;
+		for (const match of line.matchAll(PASTE_MARKER_REGEX)) {
+			if (match.index >= col) return undefined;
+			const end = match.index + match[0].length;
+			if (col < end && this.pastes.has(Number(match[1]))) return { start: match.index, end };
+		}
+		return undefined;
 	}
 
 	private expandPasteMarkers(text: string): string {
@@ -2844,7 +2857,12 @@ export class Editor implements Component, Focusable {
 					: this.state.cursorCol - 1
 				: undefined;
 
-			const idx = isForward ? line.indexOf(char, searchFrom) : line.lastIndexOf(char, searchFrom);
+			let idx = isForward ? line.indexOf(char, searchFrom) : line.lastIndexOf(char, searchFrom);
+			let marker = idx === -1 ? undefined : this.pasteMarkerAround(line, idx);
+			while (marker) {
+				idx = isForward ? line.indexOf(char, marker.end) : line.lastIndexOf(char, marker.start);
+				marker = idx === -1 ? undefined : this.pasteMarkerAround(line, idx);
+			}
 
 			if (idx !== -1) {
 				this.state.cursorLine = lineIdx;
