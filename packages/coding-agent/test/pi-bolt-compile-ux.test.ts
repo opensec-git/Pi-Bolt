@@ -20,6 +20,7 @@ import { extensionFingerprint } from "../src/core/extensions/compiled.ts";
 import { forBuildWithoutJit, planPlugins, writePluginFolder } from "../src/gen-plugin-manifest.mjs";
 import {
 	bundledFiles,
+	cacheUnpackedRuntime,
 	checkOutFolder,
 	compileLogPath,
 	download,
@@ -110,6 +111,36 @@ describe("pi-bolt compile works offline once the release's files are cached (#6,
 		await releaseArchives(base, "0.9.0", "linux-x64", cache, key);
 		expect(requested).toEqual([`${base}/SHA256SUMS`, `${base}/SHA256SUMS.sig`]);
 		expect(readFileSync(join(cache, "SHA256SUMS"))).toEqual(sums);
+	});
+
+	test("what another compile is still writing into the cache stays, and what one that ended left goes", async () => {
+		const cache = join(dir, "cache");
+		const first = await releaseArchives(base, "0.9.0", "linux-x64", cache, key);
+		const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+		const active = `${first.runtime}.unpacked.tmp-${process.ppid}`;
+		const partial = `${first.kit}.part-${process.ppid}`;
+		const left = `${first.runtime}.unpacked.tmp-${ended}`;
+		mkdirSync(active);
+		mkdirSync(left);
+		writeFileSync(partial, "half");
+		await releaseArchives(base, "0.9.0", "linux-x64", cache, key);
+		expect([active, partial, left].map((path) => existsSync(path))).toEqual([true, true, false]);
+	});
+
+	test("the runtime another compile unpacked first is the one that stays", () => {
+		const unpacked = (name: string, ready: boolean) => {
+			mkdirSync(join(dir, name));
+			writeFileSync(join(dir, name, "bun"), name);
+			if (ready) writeFileSync(join(dir, name, ".ready"), "1\n");
+			return join(dir, name);
+		};
+		const cached = join(dir, "cached");
+		unpacked("cached", false);
+		cacheUnpackedRuntime(unpacked("one", true), cached);
+		expect(readFileSync(join(cached, "bun"), "utf8")).toBe("one");
+		cacheUnpackedRuntime(unpacked("two", true), cached);
+		expect(readFileSync(join(cached, "bun"), "utf8")).toBe("one");
+		expect(readdirSync(dir)).toEqual(["cached"]);
 	});
 
 	test("another version's cached checksums are not this one's", async () => {

@@ -436,7 +436,7 @@ async function releaseFile(base: string, name: string, sha: Map<string, string>,
 		throw new CompileError(`checksum mismatch: the download of ${name} is corrupt or incomplete`);
 	}
 	mkdirSync(cacheDir, { recursive: true });
-	const partial = `${cached}.part`;
+	const partial = `${cached}.part-${process.pid}`;
 	writeFileSync(partial, data);
 	renameSync(partial, cached);
 	return cached;
@@ -502,9 +502,33 @@ export async function releaseArchives(
 	const unpackedRuntime = `${runtime}.unpacked`;
 	const keep = [runtime, unpackedRuntime, kit, join(cacheDir, CACHED_SUMS), join(cacheDir, CACHED_SIGNATURE)];
 	for (const name of readdirSync(cacheDir)) {
-		if (!keep.includes(join(cacheDir, name))) rmSync(join(cacheDir, name), { recursive: true, force: true });
+		if (keep.includes(join(cacheDir, name))) continue;
+		// (Another compile's, still being written.)
+		const writer = /\.(?:tmp|part)-(\d+)$/.exec(name);
+		if (writer && Number(writer[1]) !== process.pid && processRunning(Number(writer[1]))) continue;
+		rmSync(join(cacheDir, name), { recursive: true, force: true });
 	}
 	return { runtime, kit };
+}
+
+/**
+ * Puts the runtime this compile unpacked, `unpacked`, in the cache as `cached`. When another compile put one there first, that
+ * one stays, as its build may be running from it, and is the one to use.
+ */
+export function cacheUnpackedRuntime(unpacked: string, cached: string): void {
+	try {
+		renameSync(unpacked, cached);
+		return;
+	} catch {
+		// (There already.)
+	}
+	if (!existsSync(join(cached, ".ready"))) {
+		// (Without .ready it is not whole.)
+		rmSync(cached, { recursive: true, force: true });
+		renameSync(unpacked, cached);
+		return;
+	}
+	rmSync(unpacked, { recursive: true, force: true });
 }
 
 /** A kit or runtime given on the command line: an unpacked folder as it is, an archive unpacked into `work`. */
@@ -2127,9 +2151,8 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 					rmSync(tmpRuntime, { recursive: true, force: true });
 					untar(archives.runtime, tmpRuntime);
 					writeFileSync(join(tmpRuntime, ".ready"), "1\n");
-					rmSync(cachedRuntimeDir, { recursive: true, force: true });
 					try {
-						renameSync(tmpRuntime, cachedRuntimeDir);
+						cacheUnpackedRuntime(tmpRuntime, cachedRuntimeDir);
 						bun = runtimeBun(cachedRuntimeRoot);
 					} catch {
 						rmSync(tmpRuntime, { recursive: true, force: true });
