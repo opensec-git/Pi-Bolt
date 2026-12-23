@@ -1254,7 +1254,10 @@ export function extensionFiles(
 	try {
 		const inputs = JSON.parse(result.stdout ?? "") as Record<string, string[]>;
 		// (Through its links, as the bundler names the files: /var is /private/var on macOS.)
-		return bundledFiles(inputs, realpathSync(cwd), realpathSync(dirname(plan.manifest)), plan);
+		const files = bundledFiles(inputs, realpathSync(cwd), realpathSync(dirname(plan.manifest)), plan);
+		// (A module only the generator's folder has, such as its stand-in for a package that needs the JIT, is no installed file:
+		// the package.json beside it is, and changes with the package.)
+		return new Map([...files].map(([name, paths]) => [name, paths.filter((path) => existsSync(path))]));
 	} catch {
 		return new Map();
 	}

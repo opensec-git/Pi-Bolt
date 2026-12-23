@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { extensionFingerprint } from "../src/core/extensions/compiled.ts";
+import { forBuildWithoutJit, planPlugins, writePluginFolder } from "../src/gen-plugin-manifest.mjs";
 import {
 	bundledFiles,
 	compileLogPath,
@@ -415,6 +417,38 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 			);
 		} finally {
 			rmSync(work, { recursive: true, force: true });
+		}
+	});
+
+	test("with the bundler: a module only the copies have, as the stand-in for a package that needs the JIT, is not one of its files", (context) => {
+		if (spawnSync("bun", ["--version"]).status !== 0) return context.skip();
+		const agentDir = join(dir, "agent-dir");
+		const extension = join(agentDir, "extensions", "search");
+		const dep = join(extension, "node_modules", "@ff-labs", "fff-bun");
+		at(
+			join(extension, "index.ts"),
+			'export default async () => { try { await import("@ff-labs/fff-bun"); } catch {} };\n',
+			1,
+		);
+		at(join(dep, "package.json"), '{"name":"@ff-labs/fff-bun","type":"module","main":"dist/index.js"}\n', 1);
+		at(join(dep, "dist", "index.js"), "export default 1;\n", 1);
+		// (An entry the bundler cannot name is imported through a copy under another name.)
+		if (process.platform !== "win32") {
+			at(join(agentDir, "extensions", 'quo"ted.ts'), "export default () => {};\n", 1);
+		}
+		const agent = join(dir, "kit-agent");
+		const out = join(agent, ".pibolt-plugins", "src");
+		const plan = planPlugins({ agentDir });
+		const manifest = writePluginFolder(plan, out);
+		forBuildWithoutJit(out);
+		const files = extensionFiles("bun", { ...plan, manifest }, agent, dir);
+		expect(files.size).toBe(plan.plugins.length);
+		for (const plugin of plan.plugins) {
+			const entry = realpathSync(plugin.entry);
+			const paths = files.get(plugin.name)!;
+			expect(extensionFingerprint({ entry, scope: "file", root: extension, files: [entry, ...paths] })).toBeDefined();
+			// The package's own package.json is one: an update of the package is a change.
+			if (plugin.name === "search") expect(paths).toContain(realpathSync(join(dep, "package.json")));
 		}
 	});
 });
