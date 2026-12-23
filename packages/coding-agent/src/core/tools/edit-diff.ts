@@ -373,7 +373,8 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	// Try fuzzy match - work entirely in normalized space
 	const fuzzyContent = getFuzzyContent();
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	const fuzzyIndex = fuzzyContent.indexOf(fuzzyOldText);
+	// Text of only trailing whitespace normalizes to nothing, which is "found" at the start of every file.
+	const fuzzyIndex = fuzzyOldText.length === 0 ? -1 : fuzzyContent.indexOf(fuzzyOldText);
 
 	if (fuzzyIndex === -1) {
 		return {
@@ -397,12 +398,20 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	};
 }
 
-/** Occurrences of `oldText` in `fuzzyContent`, which is already fuzzy-normalized. */
-function countOccurrences(fuzzyContent: string, oldText: string, exactIndex: number | undefined): number {
+/** Occurrences of `oldText` in `fuzzyContent`, which is `content` fuzzy-normalized. */
+function countOccurrences(
+	content: string,
+	fuzzyContent: string,
+	oldText: string,
+	exactIndex: number | undefined,
+): number {
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	// An all-whitespace needle can normalize to the empty split separator (one part per UTF-16 code unit).
-	if (fuzzyOldText.length === 0) return fuzzyContent.length - 1;
 	let count = 0;
+	// Text of only trailing whitespace normalizes to nothing: its exact occurrences count.
+	if (fuzzyOldText.length === 0) {
+		for (let at = content.indexOf(oldText); at !== -1; at = content.indexOf(oldText, at + oldText.length)) count++;
+		return count;
+	}
 	let index = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : fuzzyContent.indexOf(fuzzyOldText);
 	while (index !== -1) {
 		count++;
@@ -501,7 +510,7 @@ export function applyEditsToNormalizedContent(
 
 		// normalizeForFuzzyMatch is idempotent, so this is the normalized replacement base either way.
 		const exactIndex = sameSearchText && !matchResult.usedFuzzyMatch ? matchResult.index : undefined;
-		const occurrences = countOccurrences(fuzzyContent, edit.oldText, exactIndex);
+		const occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, exactIndex);
 		if (occurrences > 1) {
 			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
 		}
