@@ -119,6 +119,7 @@ export function systemdUserUnit(spec: ServiceSpec): string {
 	const env = Object.entries(spec.env)
 		.map(([key, value]) => `Environment=${systemdQuote(`${key}=${value}`, false)}`)
 		.join("\n");
+	// (WorkingDirectory takes the rest of the line as the path: quotes would be part of it. Only `%` is special there.)
 	return `[Unit]
 Description=Pi-Bolt remote control (serves paired phones)
 After=network-online.target
@@ -126,7 +127,7 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=${spec.program.map((arg) => systemdQuote(arg, true)).join(" ")}
-WorkingDirectory=${systemdQuote(spec.home, false)}
+WorkingDirectory=${spec.home.replace(/%/g, "%%")}
 ${env}
 Restart=on-failure
 RestartSec=5

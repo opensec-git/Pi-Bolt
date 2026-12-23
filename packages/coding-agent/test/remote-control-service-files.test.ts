@@ -81,9 +81,16 @@ describe("service files", () => {
 			});
 			expect(unit).toContain('ExecStart="/home/me/my \\"pi\\"/pi-bolt" "service" "run" "50%%$$HOME"');
 			expect(unit).toContain('Environment="PATH=/usr/bin:/home/me/100%%"');
-			expect(unit).toContain('WorkingDirectory="/home/me"');
 			expect(unit).toContain("Restart=on-failure");
 			expect(unit).toContain("[Install]\nWantedBy=default.target");
+		});
+
+		// #447: systemd reads WorkingDirectory to the end of the line and strips no quotes ("path is not absolute").
+		it("writes the working directory without quotes, spaces and all, with % doubled", () => {
+			expect(systemdUserUnit(spec)).toContain("\nWorkingDirectory=/Users/me\n");
+			expect(systemdUserUnit({ ...spec, home: "/home/me and 100%" })).toContain(
+				"\nWorkingDirectory=/home/me and 100%%\n",
+			);
 		});
 	});
 
