@@ -57,19 +57,25 @@ const ASIDE = /\.pibolt-(old|new)$/;
  * running executable may be renamed but not replaced or deleted, and its folder not renamed at all. Each file of `current`
  * is renamed aside (as install.ps1 does, <file>.<stamp>.pibolt-old; the next install deletes what is left of those), and the
  * file of `previous` renamed into its place; the executable last. `current`'s files were copied first, to become `previous`.
+ * When a file cannot be moved, what was moved goes back and the error is thrown: both folders are as they were.
  */
 export function swapFolderContents(current: string, previous: string): void {
 	const stamp = Date.now();
 	const keep = `${current}.rollback-${stamp}`;
-	cpSync(current, keep, { recursive: true, filter: (source) => !ASIDE.test(source) });
+	const undo: (() => void)[] = [];
+	const move = (from: string, to: string): void => {
+		renameSync(from, to);
+		undo.push(() => renameSync(to, from));
+	};
 	try {
+		cpSync(current, keep, { recursive: true, filter: (source) => !ASIDE.test(source) });
 		const incoming = filesIn(previous).sort(
 			(a, b) => Number(/pi-bolt\.exe$/i.test(a)) - Number(/pi-bolt\.exe$/i.test(b)),
 		);
 		const wanted = new Set(incoming);
 		const aside = (file: string): void => {
 			const target = join(current, file);
-			if (existsSync(target)) renameSync(target, `${target}.${stamp}.pibolt-old`);
+			if (existsSync(target)) move(target, `${target}.${stamp}.pibolt-old`);
 		};
 		for (const file of filesIn(current)) {
 			if (!wanted.has(file) && !ASIDE.test(file)) aside(file);
@@ -77,9 +83,16 @@ export function swapFolderContents(current: string, previous: string): void {
 		for (const file of incoming) {
 			aside(file);
 			mkdirSync(dirname(join(current, file)), { recursive: true });
-			renameSync(join(previous, file), join(current, file));
+			move(join(previous, file), join(current, file));
 		}
 	} catch (error) {
+		try {
+			for (const back of undo.reverse()) back();
+		} catch (failure) {
+			throw new Error(
+				`${(error as Error).message}, and what was moved could not be put back (${(failure as Error).message}): the build that was in ${current} is in ${keep}`,
+			);
+		}
 		rmSync(keep, { recursive: true, force: true });
 		throw error;
 	}

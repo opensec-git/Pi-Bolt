@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -107,6 +116,34 @@ describe.skipIf(process.platform === "win32")("pi-bolt update --rollback", () =>
 		expect(versionOf(`${current}.previous`)).toBe("0.9.0");
 		expect(existsSync(join(`${current}.previous`, "only-in-new.txt"))).toBe(true);
 		expect(existsSync(join(`${current}.previous`, "pi.123.pibolt-old"))).toBe(false);
+	});
+
+	// #361: a file that could not be moved left both folders with files of both builds, and deleted the copy. (A folder nothing
+	// may be moved out of stands in for Windows' lock on an open file.)
+	test.skipIf(process.getuid?.() === 0)("a file that cannot be moved leaves both builds as they were (#361)", () => {
+		const current = join(dir, "pi-bolt-win32-x64");
+		const previous = `${current}.previous`;
+		build(current, "0.9.0");
+		writeFileSync(join(current, "only-in-new.txt"), "new");
+		build(previous, "0.8.8");
+		writeFileSync(join(previous, "only-in-old.txt"), "old");
+		chmodSync(join(previous, "theme"), 0o555);
+		try {
+			expect(() => swapFolderContents(current, previous)).toThrow(/EACCES|EPERM/);
+		} finally {
+			chmodSync(join(previous, "theme"), 0o755);
+		}
+		expect(readdirSync(dir).sort()).toEqual(["pi-bolt-win32-x64", "pi-bolt-win32-x64.previous"]);
+		expect(readdirSync(current).sort()).toEqual(["only-in-new.txt", "pi", "pi-bolt.txt", "theme"]);
+		expect(readdirSync(previous).sort()).toEqual(["only-in-old.txt", "pi", "pi-bolt.txt", "theme"]);
+		for (const [folder, version] of [
+			[current, "0.9.0"],
+			[previous, "0.8.8"],
+		]) {
+			expect(versionOf(folder)).toBe(version);
+			expect(readFileSync(join(folder, "pi"), "utf8")).toContain(version);
+			expect(readFileSync(join(folder, "theme", "dark.json"), "utf8")).toContain(version);
+		}
 	});
 });
 
