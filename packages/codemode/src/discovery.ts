@@ -353,7 +353,7 @@ function findTools(catalog: DiscoveryCatalog, name: string): DiscoveryTool[] {
 const API_SEARCH_LIMIT = 6;
 /** Search results after this many are one line each. */
 const FULL_SEARCH_HITS = 2;
-/** A namespace whose signatures are longer than this many characters is shown as an index of its tool names. */
+/** A namespace whose signatures and types are longer than this many characters is shown as an index of its tool names. */
 const NAMESPACE_BUDGET = 6000;
 /** Namespace instructions longer than this are not shown in answers. */
 const INSTRUCTIONS_CHARS = 400;
@@ -451,7 +451,7 @@ class Answer {
 		const shown = this.headers.has(namespace.name);
 		const tools = toolsOf(this.catalog, namespace).map((tool) => signature(tool, detail, types));
 		const text = [this.header(namespace.name), ...tools].filter(Boolean).join("\n");
-		if (text.length > NAMESPACE_BUDGET) {
+		if (text.length + types.size() - this.types.size() > NAMESPACE_BUDGET) {
 			if (!shown) this.headers.delete(namespace.name);
 			return false;
 		}
@@ -601,6 +601,13 @@ class TypeWriter {
 
 	adopt(other: TypeWriter): void {
 		this.named = other.named;
+	}
+
+	/** Characters of the declared types. */
+	size(): number {
+		let size = 0;
+		for (const { text } of this.named.values()) size += text.length;
+		return size;
 	}
 
 	declarations(): string[] {

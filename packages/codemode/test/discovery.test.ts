@@ -108,6 +108,32 @@ describe("discover", () => {
 		expect(discover(many, "api", ["tool_7"])).toContain("tools.big__tool_7(");
 	});
 
+	it("counts the types a namespace declares to its size", () => {
+		const properties = Object.fromEntries(
+			Array.from({ length: 150 }, (_, index) => [
+				`field_${index}`,
+				{ type: "string", description: "x".repeat(100) },
+			]),
+		);
+		const index = (record: Record<string, unknown>) =>
+			discover(
+				{
+					namespaces: [{ name: "stock" }],
+					tools: [
+						{
+							name: "stock__add",
+							namespace: "stock",
+							inputSchema: { type: "object", properties: { record: { type: "object", properties, ...record } } },
+						},
+					],
+				},
+				"api",
+				["stock"],
+			) as string;
+		expect(index({}).length).toBeLessThan(400);
+		expect(index({ title: "StockRecord" })).toBe(index({}));
+	});
+
 	it("shows tools by name with their whole description and field notes", () => {
 		const text = api("billing.list_invoices");
 		expect(text).toBe(api("list_invoices"));
