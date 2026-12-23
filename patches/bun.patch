@@ -4148,14 +4148,14 @@ Subject: [PATCH] gc timer: collect only what was allocated, the first idle
  full collection at 30 s
 
 ---
- src/jsc/GarbageCollectionController.rs       | 22 ++++++++++++---
- src/jsc/VM.rs                                |  6 +++++
- src/jsc/bindings/bindings.cpp                |  6 +++++
- test/js/bun/gc/gc-controller-cadence.test.ts | 28 ++++++++++++++++++++
- 4 files changed, 59 insertions(+), 3 deletions(-)
+ src/jsc/GarbageCollectionController.rs       | 26 ++++++++--
+ src/jsc/VM.rs                                |  6 +++
+ src/jsc/bindings/bindings.cpp                |  6 +++
+ test/js/bun/gc/gc-controller-cadence.test.ts | 52 ++++++++++++++++++++
+ 4 files changed, 87 insertions(+), 3 deletions(-)
 
 diff --git a/src/jsc/GarbageCollectionController.rs b/src/jsc/GarbageCollectionController.rs
-index fd7af8137..91eb6e62e 100644
+index fd7af8137..89dab1e8e 100644
 --- a/src/jsc/GarbageCollectionController.rs
 +++ b/src/jsc/GarbageCollectionController.rs
 @@ -1,4 +1,4 @@
@@ -4201,7 +4201,7 @@ index fd7af8137..91eb6e62e 100644
      }
  
      /// `Tag::GcRepeating` fire body: `BUN_GC_TIMER_INTERVAL` (default 1 s) in fast mode, 30 s in slow mode; drops to slow after 30 fires without heap growth beyond the chatter slack, back to fast when it grows.
-@@ -167,7 +173,17 @@ impl GarbageCollectionController {
+@@ -167,7 +173,21 @@ impl GarbageCollectionController {
          let prev_heap_size = self.gc_last_heap_size.get();
          let grew = vm.jsc_vm().block_bytes_allocated() > prev_heap_size + idle_growth_slack;
          let (full, idle_gc_due_in) = self.idle_tick(vm, grew, interval);
@@ -4216,6 +4216,10 @@ index fd7af8137..91eb6e62e 100644
 +            .saturating_sub(self.allocated_at_last_gc.get());
 +        if full || allocated >= EDEN_WORTH_COLLECTING {
 +            self.perform_gc(full);
++        } else {
++            // Also without a collection: what grew counts as growth for one tick, or the heap would never be quiet.
++            self.gc_last_heap_size
++                .set(vm.jsc_vm().block_bytes_allocated());
 +        }
          // Growth is activity; a shrinking heap is a collection (possibly the one requested above) doing its job.
          if !grew {
@@ -4262,10 +4266,10 @@ index 603e3e0b4..5ffccb910 100644
  {
  #if ENABLE(RESOURCE_USAGE)
 diff --git a/test/js/bun/gc/gc-controller-cadence.test.ts b/test/js/bun/gc/gc-controller-cadence.test.ts
-index 00ce03d1a..4e3e18625 100644
+index 00ce03d1a..4484d9ca8 100644
 --- a/test/js/bun/gc/gc-controller-cadence.test.ts
 +++ b/test/js/bun/gc/gc-controller-cadence.test.ts
-@@ -162,6 +162,34 @@ describe.skipIf(isDebug)("GarbageCollectionController eden cadence", () => {
+@@ -162,6 +162,58 @@ describe.skipIf(isDebug)("GarbageCollectionController eden cadence", () => {
    });
  });
  
@@ -4295,6 +4299,30 @@ index 00ce03d1a..4e3e18625 100644
 +  ]);
 +  expect(idle).toBeLessThanOrEqual(3);
 +  expect(working).toBeGreaterThanOrEqual(6);
++});
++
++// The heap grows by the string once. After that it is quiet, also when no tick collects: the idle full collection comes.
++test("a large string that stays does not keep the heap from being quiet", async () => {
++  await using proc = Bun.spawn({
++    cmd: [
++      bunExe(),
++      "-e",
++      `setInterval(() => {}, 1000); setTimeout(() => { globalThis.kept = Buffer.alloc(5e6, "x").toString("latin1"); console.error("made"); }, 300);
++       setTimeout(() => process.exit(0), 4000);`,
++    ],
++    env: {
++      ...bunEnv,
++      BUN_GC_TIMER_DISABLE: undefined,
++      BUN_GC_TIMER_INTERVAL: "100",
++      BUN_IDLE_GC_SECONDS: "1",
++      BUN_JSC_logGC: "true",
++    },
++    stdout: "pipe",
++    stderr: "pipe",
++  });
++  const [stderr, exitCode] = await Promise.all([proc.stderr.text(), proc.exited]);
++  expect(stderr.slice(stderr.indexOf("made"))).toContain("=> FullCollection");
++  expect(exitCode).toBe(0);
 +});
 +
  // After BUN_IDLE_GC_SECONDS of timer ticks in which the JS heap did not grow,
