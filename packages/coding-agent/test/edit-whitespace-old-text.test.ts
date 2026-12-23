@@ -40,3 +40,12 @@ describe("edit with an oldText that overlaps itself in the file", () => {
 		expect(replace(`${"=".repeat(5000)}\n`, "=".repeat(4000), "=".repeat(3000))).toBe(`${"=".repeat(4000)}\n`);
 	});
 });
+
+it("adjacent edits that cancel each other are no change", () => {
+	const edits = [
+		{ oldText: "ab", newText: "a" },
+		{ oldText: "c", newText: "bc" },
+	];
+	expect(() => applyEditsToNormalizedContent("abc\n", edits, "file.txt")).toThrow("No changes made");
+	expect(applyEditsToNormalizedContent("abc\n", edits.slice(0, 1), "file.txt").newContent).toBe("ac\n");
+});

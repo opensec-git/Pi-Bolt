@@ -632,6 +632,8 @@ export function applyEditsToNormalizedContent(
 	}
 
 	const newContent = applyReplacements(baseContent, replacements);
+	// (Adjacent edits can cancel each other: `ab` to `a`, and the `c` after it to `bc`.)
+	if (replacements.length > 1 && newContent === baseContent) throw getNoChangeError(path, normalizedEdits.length);
 	return { baseContent, newContent, replacements };
 }
 
