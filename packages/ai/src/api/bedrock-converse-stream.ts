@@ -82,7 +82,7 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
-import { splitErrorToolResultImages, transformMessages } from "./transform-messages.ts";
+import { splitErrorToolResultImages, splitToolResultImages, transformMessages } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -927,6 +927,10 @@ function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolea
 	);
 }
 
+function isAmazonNovaModel(model: Model<"bedrock-converse-stream">): boolean {
+	return getModelMatchCandidates(model.id, model.name).some((value) => value.includes("nova-"));
+}
+
 /**
  * Check if the model supports prompt caching.
  * Supported: Claude 3.5 Haiku, Claude 3.7 Sonnet, Claude 4.x models, Claude 5 models
@@ -1162,12 +1166,18 @@ function convertMessages(
 				// Bedrock requires all tool results to be in one message
 				const toolResults: ContentBlock[] = [];
 				// Claude rejects error tool results that contain anything but text, so for Claude their
-				// images follow all tool results of the turn (#10794). Other models keep them in place.
-				const errorImages: ContentBlock[] = [];
+				// images follow all tool results of the turn (#10794). Converse takes images in tool results from
+				// Claude and Nova only; for the other models (GPT, Kimi) the images of all results follow (#8643).
+				const splitImages = isAnthropicClaudeModel(model)
+					? splitErrorToolResultImages
+					: isAmazonNovaModel(model)
+						? undefined
+						: splitToolResultImages;
+				const hoistedImages: ContentBlock[] = [];
 				let j = i;
 				while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {
 					const toolMsg = transformedMessages[j] as ToolResultMessage;
-					const split = isAnthropicClaudeModel(model) ? splitErrorToolResultImages(toolMsg) : undefined;
+					const split = splitImages?.(toolMsg);
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
@@ -1176,7 +1186,7 @@ function convertMessages(
 						},
 					});
 					if (split) {
-						errorImages.push(
+						hoistedImages.push(
 							{ text: split.caption },
 							...split.images.map((image) => ({ image: createImageBlock(image.mimeType, image.data) })),
 						);
@@ -1187,7 +1197,7 @@ function convertMessages(
 				// Skip the messages we've already processed
 				i = j - 1;
 
-				result.push({ role: ConversationRole.USER, content: [...toolResults, ...errorImages] });
+				result.push({ role: ConversationRole.USER, content: [...toolResults, ...hoistedImages] });
 				break;
 			}
 			default:
