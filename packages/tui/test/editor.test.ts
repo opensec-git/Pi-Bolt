@@ -4688,6 +4688,17 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getExpandedText(), pastedText);
 		});
 
+		it("moves up from the cursor that undo restored", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText(`\u{1f642}\n${"ABCDEFGHIJ".repeat(8)}`);
+			editor.render(80);
+			for (const key of ["x", "\x01", "\x1b[C", "\x1b[A", "\x1f", "\x1b[A", "!"]) {
+				editor.handleInput(key);
+				editor.render(80);
+			}
+			assert.strictEqual(editor.getText().split("\n")[0], "\u{1f642}");
+		});
+
 		it("snaps to the paste marker start when navigating down into it", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 

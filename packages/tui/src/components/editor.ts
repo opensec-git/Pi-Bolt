@@ -2806,6 +2806,7 @@ export class Editor implements Component, Focusable {
 		this.pasteCounter = snapshot.pasteCounter;
 		this.lastAction = null;
 		this.preferredVisualCol = null;
+		this.snappedFromCursorCol = null;
 		this.notifyChange();
 	}
 
