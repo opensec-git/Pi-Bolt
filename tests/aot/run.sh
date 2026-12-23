@@ -36,6 +36,7 @@ if [ "${bun_maj:-0}" -gt 1 ] || { [ "${bun_maj:-0}" -eq 1 ] && [ "${bun_min:-0}"
 		extra=()
 		[ "$name" = workers ] && extra=(workers-entry.mjs)
 		"$STABLE" "$t" >"$OUT/$name.expected" 2>&1
+		expected_code=$?
 		for mode in aot jit; do
 			if [ "$mode" = aot ] && { [ "$name" = typed-array-length ] || [ "$name" = regexp-strings ] || [ "$name" = string-index ]; }; then
 				echo "SKIP $name (aot): mutates frozen builtin prototype (disallowed under Bun 1.5+ --aot)"
@@ -47,19 +48,21 @@ if [ "${bun_maj:-0}" -gt 1 ] || { [ "${bun_maj:-0}" -eq 1 ] && [ "${bun_min:-0}"
 			else
 				build_flags+=(--bytecode)
 			fi
+			rm -f "$OUT/$name-$mode"
 			"$BUN" build "${build_flags[@]}" "$t" "${extra[@]}" --outfile "$OUT/$name-$mode" >"$OUT/$name-$mode.build" 2>&1
 			built=$?
 			BUN_AOT_VERBOSE=1 "$OUT/$name-$mode" >"$OUT/$name.$mode" 2>"$OUT/$name.$mode.err"
+			code=$?
 			expected=$(cat "$OUT/$name.expected")
 			actual=$(cat "$OUT/$name.$mode")
 			used=1
 			if [ "$mode" = aot ] && ! grep -q '^\[aot\] image:' "$OUT/$name.$mode.err"; then
 				used=0
 			fi
-			if [ "$used" = 1 ] && [ "$expected" = "$actual" ]; then
+			if [ "$built" = 0 ] && [ "$code" = "$expected_code" ] && [ "$used" = 1 ] && [ "$expected" = "$actual" ]; then
 				echo "PASS $name ($mode)"
 			else
-				echo "FAIL $name ($mode): build exit $built, compiled code used: $([ "$used" = 1 ] && echo yes || echo no)"
+				echo "FAIL $name ($mode): build exit $built, exit $code (expected $expected_code), compiled code used: $([ "$used" = 1 ] && echo yes || echo no)"
 				diff <(echo "$expected") <(echo "$actual") | head -5
 				tail -5 "$OUT/$name-$mode.build" | cut -c1-300
 				tail -3 "$OUT/$name.$mode.err" | cut -c1-300
@@ -91,6 +94,7 @@ for t in "${tests[@]}"; do
 	[ "$name" = workers ] && extra=(workers-entry.mjs)
 	[ "$name" = workers-many ] && extra=(workers-many-entry.mjs)
 	"$STABLE" "$t" >"$OUT/$name.expected" 2>&1
+	expected_code=$?
 	# A plain bytecode build, run once, records the order functions are first called in: the AOT build lays code out by it.
 	"$BUN" build --compile --bytecode --format=esm --target="bun-$PIBOLT_PLATFORM" "$t" "${extra[@]}" --outfile "$OUT/$name-bytecode" >/dev/null 2>&1
 	rm -f "$OUT/$name.order"
@@ -117,6 +121,7 @@ for t in "${tests[@]}"; do
 		[ "$mode" != jit-on ] && mode_env+=(BUN_AOT_JIT=0)
 		[ "$mode" = compact ] && mode_env+=(BUN_JSC_useAOTInlineFastPathsInLoops=0)
 		[ "$mode" = hot-loops ] && mode_env+=(BUN_JSC_useAOTInlineFastPathsInLoops=1 BUN_JSC_useAOTInlineFastPathsInHotLoops=1 BUN_JSC_aotColdLoopSplittingPolicy=3)
+		rm -f "$OUT/$name-$mode"
 		# shellcheck disable=SC2086 # AOT_BUILD_ENV and own are lists of words
 		env BUN_JSC_useAOTLoopSplitting=1 BUN_JSC_aotLoopSplittingPolicy=5 BUN_JSC_useImmutableIntrinsics=1 $own ${AOT_BUILD_ENV:-} "${mode_env[@]}" BUN_JSC_useJIT=0 BUN_STATIC_HEAP=1 BUN_AOT=1 \
 			BUN_JSC_omitBytecodeFromStaticHeap=1 \
@@ -124,6 +129,7 @@ for t in "${tests[@]}"; do
 			"$t" "${extra[@]}" --outfile "$OUT/$name-$mode" >"$OUT/$name-$mode.build" 2>&1
 		built=$?
 		BUN_STATIC_HEAP_VERBOSE=1 "$OUT/$name-$mode" >"$OUT/$name.$mode" 2>"$OUT/$name.$mode.err"
+		code=$?
 		used=$(grep -c "image registered: true" "$OUT/$name.$mode.err")
 		expected=$(cat "$OUT/$name.expected")
 		actual=$(cat "$OUT/$name.$mode")
@@ -132,10 +138,10 @@ for t in "${tests[@]}"; do
 			expected=$(cut -d' ' -f1 <<<"$expected")
 			actual=$(cut -d' ' -f1 <<<"$actual")
 		fi
-		if [ "$used" = 1 ] && [ "$expected" = "$actual" ]; then
+		if [ "$built" = 0 ] && [ "$code" = "$expected_code" ] && [ "$used" = 1 ] && [ "$expected" = "$actual" ]; then
 			echo "PASS $name ($mode)"
 		else
-			echo "FAIL $name ($mode): compiled code used: $([ "$used" = 1 ] && echo yes || echo no)"
+			echo "FAIL $name ($mode): exit $code (expected $expected_code), compiled code used: $([ "$used" = 1 ] && echo yes || echo no)"
 			diff <(echo "$expected") <(echo "$actual") | head -5
 			# (What the build said, and the program's errors: the reason is usually there.)
 			echo "  build exit $built; its last lines:"

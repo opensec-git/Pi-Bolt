@@ -31,13 +31,18 @@ def run(build, port, root):
         p = subprocess.run([*build.argv, "-p", "--no-session", *MODEL_ARGS, "--tools", TOOLS, "Exercise the tools"], cwd=work, env=pi_env(home, {"TERM": "dumb"}),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     (root / build.name / "transcript.txt").write_bytes(p.stdout + f"\nexit {p.returncode}\n".encode())
+    if p.returncode:
+        print(f"{build.name}: exit {p.returncode}")
     return root / build.name
 
 
 def same_tree(a: Path, b: Path) -> list[str]:
-    cmp = filecmp.dircmp(a, b)
+    cmp = filecmp.dircmp(a, b, ignore=[])
     diffs = [f"{a.name}: only in {a}: {x}" for x in cmp.left_only] + [f"only in {b}: {x}" for x in cmp.right_only]
-    diffs += [f"differs: {x}" for x in cmp.diff_files if not filecmp.cmp(a / x, b / x, shallow=False)]
+    # (Every file by its content: dircmp's own comparison takes files of the same size and time as equal.)
+    _, differ, unreadable = filecmp.cmpfiles(a, b, cmp.common_files, shallow=False)
+    diffs += [f"differs: {b / x}" for x in differ] + [f"cannot be compared: {b / x}" for x in unreadable]
+    diffs += [f"another kind of file: {b / x}" for x in cmp.common_funny]
     for sub in cmp.common_dirs:
         diffs += same_tree(a / sub, b / sub)
     return diffs
@@ -62,6 +67,8 @@ def main():
             sys.exit(2)
         for build in parse_builds(a.build):
             diffs = same_tree(ref, run(build, port, root))
+            if not (root / build.name / "transcript.txt").read_bytes().endswith(b"\nexit 0\n"):
+                diffs.append("it did not exit with 0")
             print(("PASS " if not diffs else "FAIL ") + build.name)
             for d in diffs:
                 print("   " + d)

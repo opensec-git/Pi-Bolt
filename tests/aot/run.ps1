@@ -59,7 +59,7 @@ if ($isBun15Plus) {
 		}
 		$extra = @()
 		if ($name -eq 'workers') { $extra = @('workers-entry.mjs') }
-		Invoke-With @{} $Stable @($t) "$Out\$name.expected" "$Out\$name.expected.err" | Out-Null
+		$expectedCode = Invoke-With @{} $Stable @($t) "$Out\$name.expected" "$Out\$name.expected.err"
 		foreach ($mode in 'aot', 'jit') {
 			if ($mode -eq 'aot' -and ($name -eq 'typed-array-length' -or $name -eq 'regexp-strings' -or $name -eq 'string-index')) {
 				Write-Host "SKIP $name (aot): mutates frozen builtin prototype (disallowed under Bun 1.5+ --aot)"
@@ -67,20 +67,20 @@ if ($isBun15Plus) {
 			}
 			$flag = if ($mode -eq 'aot') { '--aot' } else { '--bytecode' }
 			Remove-Item "$Out\$name-$mode.exe", "$Out\$name.$mode", "$Out\$name.$mode.err" -ErrorAction SilentlyContinue
-			Invoke-With @{} $Bun (@('build', '--compile', $flag, '--format=esm', $Target, $t) + $extra + @('--outfile', "$Out\$name-$mode.exe")) "$Out\$name-$mode.build.out" "$Out\$name-$mode.build.err" | Out-Null
+			$built = Invoke-With @{} $Bun (@('build', '--compile', $flag, '--format=esm', $Target, $t) + $extra + @('--outfile', "$Out\$name-$mode.exe")) "$Out\$name-$mode.build.out" "$Out\$name-$mode.build.err"
 			if (-not (Test-Path "$Out\$name-$mode.exe")) {
 				Write-Host "FAIL $name ($mode): the build made no executable"
 				$status = 1
 				continue
 			}
-			Invoke-With @{ BUN_AOT_VERBOSE = '1' } "$Out\$name-$mode.exe" @() "$Out\$name.$mode" "$Out\$name.$mode.err" | Out-Null
+			$code = Invoke-With @{ BUN_AOT_VERBOSE = '1' } "$Out\$name-$mode.exe" @() "$Out\$name.$mode" "$Out\$name.$mode.err"
 			$expected = Read-Text "$Out\$name.expected"
 			$actual = Read-Text "$Out\$name.$mode"
 			$used = if ($mode -eq 'aot') { (Read-Text "$Out\$name.$mode.err") -match '(?m)^\[aot\] image:' } else { $true }
-			if ($used -and $expected -ceq $actual) {
+			if ($built -eq 0 -and $code -eq $expectedCode -and $used -and $expected -ceq $actual) {
 				Write-Host "PASS $name ($mode)"
 			} else {
-				Write-Host "FAIL $name ($mode): compiled code used: $used"
+				Write-Host "FAIL $name ($mode): build exit $built, exit $code (expected $expectedCode), compiled code used: $used"
 				$status = 1
 			}
 			Clear-CachedImage "$Out\$name-$mode.exe"

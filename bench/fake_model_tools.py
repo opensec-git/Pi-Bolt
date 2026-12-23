@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake OpenAI-compatible model that drives Pi through every core tool, for end-to-end correctness checks (e2e-tools.sh).
 
-One scripted step per model turn: ls, find, grep, write, edit, bash, read, codemode, then a final answer that quotes what the last tool
+One scripted step per model turn: ls, find, grep, write, edit, bash, read, codemode, then a final answer that quotes what every tool
 returned, so a wrong tool result changes the transcript. Usage: fake_model_tools.py PORT."""
 
 import json
@@ -42,14 +42,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-        turn, last = 0, ""
+        turn, results = 0, []
         for m in req.get("messages", []):
             if m.get("role") == "user":
-                turn = 0
+                turn, results = 0, []
             elif m.get("role") == "tool":
                 turn += 1
                 content = m.get("content")
-                last = content if isinstance(content, str) else json.dumps(content)
+                results.append(content if isinstance(content, str) else json.dumps(content))
         out = [chunk({"role": "assistant", "content": ""}), chunk({"content": f"Step {turn + 1}. "})]
         if turn < len(STEPS):
             name, args = STEPS[turn]
@@ -58,8 +58,9 @@ class Handler(BaseHTTPRequestHandler):
             out.append(chunk(finish="tool_calls"))
         else:
             # (Codemode says how long its script ran: how fast a build is, not what it does.)
-            quoted = re.sub(r"Wall time [\d.]+ seconds", "Wall time (some) seconds", last)
-            out.append(chunk({"content": "Final file:\n" + quoted + "\nDone: tools exercised."}))
+            quoted = re.sub(r"Wall time [\d.]+ seconds", "Wall time (some) seconds",
+                            "\n".join(f"{name}:\n{result}" for (name, _), result in zip(STEPS, results)))
+            out.append(chunk({"content": "The tools returned:\n" + quoted + "\nDone: tools exercised."}))
             out.append(chunk(finish="stop"))
         out.append(b"data: [DONE]\n\n")
         self.send_response(200)

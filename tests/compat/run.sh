@@ -63,15 +63,15 @@ print(next((x["digest"] for x in m.get("manifests", []) if x["platform"]["archit
 	[ -e "$dir/bin/sh" ]
 }
 
-report() { # report NAME: stress.py's verdict from stdin
+report() { # report NAME: stress.py's verdict from stdin. (It runs in a pipe, a shell of its own: its exit code tells of a failure.)
 	local name=$1 out
 	out=$(cat)
-	if grep -q "^PASS" <<<"$out"; then
+	if grep -q "^PASS" <<<"$out" && ! grep -q "^FAIL" <<<"$out"; then
 		echo "PASS $name"
 	else
 		echo "FAIL $name"
 		grep "FAIL\|did not finish" <<<"$out" | head -4 | cut -c1-220 | sed 's/^/   /'
-		status=1
+		return 1
 	fi
 }
 
@@ -94,7 +94,7 @@ if [ "$ONLY" != cpus ]; then
 			fi
 			glibc=$($enter /bin/sh -c 'ldd --version 2>&1 | head -1' | grep -o '[0-9.]*$')
 			python3 "$STRESS" --reference "stable=$enter /pi/stable/pi" "${builds[@]}" \
-				--only concurrent,faults,signals --concurrency 6 2>&1 | report "$image $tag (glibc $glibc): every build"
+				--only concurrent,faults,signals --concurrency 6 2>&1 | report "$image $tag (glibc $glibc): every build" || status=1
 		done
 		rm -rf "$home"
 	fi
@@ -125,10 +125,10 @@ if [ "$ONLY" != userlands ]; then
 			fi
 			if [ -n "$BASELINE" ]; then
 				python3 "$STRESS" --reference "here=$MAIN/pi" --build "main=$qemu -cpu $cpu $MAIN/pi" --build "baseline=$qemu -cpu $cpu $BASELINE/pi" --only concurrent --concurrency 2 2>&1 |
-					report "$cpu: the main and baseline builds"
+					report "$cpu: the main and baseline builds" || status=1
 			else
 				python3 "$STRESS" --reference "here=$MAIN/pi" --build "main=$qemu -cpu $cpu $MAIN/pi" --only concurrent --concurrency 2 2>&1 |
-					report "$cpu: the build"
+					report "$cpu: the build" || status=1
 			fi
 		done
 	fi
