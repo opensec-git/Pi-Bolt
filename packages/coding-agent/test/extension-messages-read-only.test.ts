@@ -373,6 +373,24 @@ describe("ExtensionRunner.emitContext", () => {
 		expect(result[1]).toBe(messages[2]);
 		expect(messages).toHaveLength(3);
 	});
+
+	it("takes messages: null as no new list", async () => {
+		const messages = conversation();
+		const noList = { messages: null } as unknown as { messages: AgentMessage[] };
+		const runner = await runnerWith([
+			[
+				"<inline:1>",
+				declared((pi) => {
+					pi.on("context", (event) => {
+						event.messages.splice(0, 1);
+						return noList;
+					});
+					pi.on("context_with_system", () => noList);
+				}),
+			],
+		]);
+		expect(await runner.emitContext(messages)).toEqual(messages.slice(1));
+	});
 });
 
 describe("PI_CHECK_MESSAGES=1", () => {

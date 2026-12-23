@@ -1933,7 +1933,7 @@ export class ExtensionRunner {
 
 					// Handlers may return a new list or edit event.messages in place.
 					let returned: AgentMessage[] | undefined;
-					if (handlerResult?.messages !== undefined) {
+					if (handlerResult?.messages) {
 						returned = handlerResult.messages;
 					} else if (totalContextHandlers === 1) {
 						let vIdx = 0;
@@ -1980,7 +1980,7 @@ export class ExtensionRunner {
 					const hadLeadingSystemMessage = currentMessages[0]?.role === "system";
 					const event: ContextWithSystemEvent = { type: "context_with_system", messages: currentMessages };
 					const handlerResult = (await handler(event, ctx)) as ContextEventResult | undefined;
-					if (handlerResult?.messages !== undefined && handlerResult.messages !== currentMessages) {
+					if (handlerResult?.messages && handlerResult.messages !== currentMessages) {
 						currentMessages = handlerResult.messages;
 						modified = true;
 					} else if (!sameMessages(currentMessages, messages)) {
