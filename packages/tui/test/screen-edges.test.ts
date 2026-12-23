@@ -79,4 +79,25 @@ describe("fullscreen", () => {
 		await terminal.flush();
 		assert.match(terminal.getViewport().join(""), /3\/4/);
 	});
+
+	it("shows the cursor again after an overlay that is not visible came and went", () => {
+		const editor: Component & Focusable = {
+			focused: false,
+			render: () => [`text${CURSOR_MARKER}`],
+			invalidate() {},
+		};
+		start(80, 5, editor);
+		tui.setFocus(editor);
+		tui.renderNow();
+		assert.strictEqual(terminal.cursor, true);
+		const overlay = tui.showOverlay(new Text("wide", 0, 0), {
+			nonCapturing: true,
+			visible: (columns) => columns > 100,
+		});
+		tui.renderNow();
+		assert.strictEqual(terminal.cursor, true);
+		overlay.hide();
+		tui.renderNow();
+		assert.strictEqual(terminal.cursor, true);
+	});
 });

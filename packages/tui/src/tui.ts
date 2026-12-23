@@ -2140,7 +2140,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Hide the cursor while running. After stop(), the shell owns the cursor and it must stay visible. */
-	private hideTerminalCursor(): void {
+	protected hideTerminalCursor(): void {
 		if (!this.stopped) this.terminal.hideCursor();
 	}
 

@@ -635,6 +635,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return true;
 	}
 
+	/** The next frame sets the cursor again, also when it is where it was. */
+	protected override hideTerminalCursor(): void {
+		super.hideTerminalCursor();
+		this.previousCursorState = "";
+	}
+
 	protected override overwriteDrawnText(text: string, from: string, to: string, owner?: Component): boolean {
 		const screen = this.previousScreen;
 		if (
@@ -643,6 +649,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.imageRows.size > 0 ||
 			this.previousScreenWidth !== this.terminal.columns ||
 			this.previousScreenHeight !== this.terminal.rows ||
+			this.previousCursorState === "" ||
 			!text.startsWith(from) ||
 			visibleWidth(from) !== visibleWidth(to) ||
 			// (The text after it would change its style.)
