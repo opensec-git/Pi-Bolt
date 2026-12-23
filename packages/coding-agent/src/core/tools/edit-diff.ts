@@ -241,6 +241,9 @@ interface MatchedEdit {
 	matchIndex: number;
 	matchLength: number;
 	newText: string;
+	/** Where the content before fuzzy normalization has the text exactly, if it does. */
+	exactIndex?: number;
+	exactLength?: number;
 }
 
 /** Replacement of `matchLength` characters at `matchIndex` with `newText`. */
@@ -263,19 +266,68 @@ function lineEndAfter(text: string, offset: number): number {
 }
 
 /**
+ * The place in `line` of `column` of its normalized form `base`: where all before it, or all after it, is the same but for
+ * signs normalized one for one. Undefined inside or between others (`ﬁ`).
+ */
+function originalColumn(line: string, base: string, column: number): number | undefined {
+	const same = (text: string, normalized: string) =>
+		text === normalized || text.replace(FUZZY_UNICODE_RE, replaceFuzzyUnicode) === normalized;
+	if (same(line.slice(0, column), base.slice(0, column))) return column;
+	const fromEnd = line.trimEnd().length - (base.length - column);
+	return fromEnd >= 0 && same(line.slice(fromEnd).trimEnd(), base.slice(column)) ? fromEnd : undefined;
+}
+
+/** `replacements` of `base`, a block of normalized lines, as replacements of `block`, the lines before; undefined if unclear. */
+function replacementsOfBlock(block: string, base: string, replacements: MatchedEdit[]): TextReplacement[] | undefined {
+	const toOriginal = (offset: number, matchStart: number | undefined): number | undefined => {
+		let from = 0;
+		let baseFrom = 0;
+		for (let next = lineEndAfter(base, 0); next <= offset && next < base.length; next = lineEndAfter(base, next)) {
+			baseFrom = next;
+			from = lineEndAfter(block, from);
+		}
+		const line = block.slice(from, lineEndAfter(block, from)).replace(/\n$/, "");
+		const baseLine = base.slice(baseFrom, lineEndAfter(base, baseFrom)).replace(/\n$/, "");
+		if (offset - baseFrom > baseLine.length) return block.length; // (After the last line's break.)
+		// (Text matched up to the line's end goes with the whitespace the line ends in.)
+		if (
+			offset === baseFrom + baseLine.length &&
+			matchStart !== undefined &&
+			matchStart < offset &&
+			offset > baseFrom
+		) {
+			return from + line.length;
+		}
+		const column = originalColumn(line, baseLine, offset - baseFrom);
+		return column === undefined ? undefined : from + column;
+	};
+	const mapped: TextReplacement[] = [];
+	let end = 0;
+	for (const { matchIndex, matchLength, newText, exactIndex, exactLength } of replacements) {
+		const from = exactIndex ?? toOriginal(matchIndex, undefined);
+		const to =
+			exactIndex === undefined ? toOriginal(matchIndex + matchLength, matchIndex) : exactIndex + exactLength!;
+		if (from === undefined || to === undefined || from < end || to < from || to > block.length) return undefined;
+		mapped.push({ matchIndex: from, matchLength: to - from, newText });
+		end = to;
+	}
+	return mapped;
+}
+
+/**
  * Turn replacements matched against `baseContent` into replacements of
  * `originalContent` that keep unchanged line blocks from the original.
  *
- * This is useful when `baseContent` is a normalized view of the original. Each
- * replacement is widened to the lines it actually touches, and those touched
- * lines are rewritten from the normalized base; all other lines keep their
- * original text. The actual replacement ranges drive preservation so
+ * This is useful when `baseContent` is a normalized view of the original. The
+ * replacements are mapped to the original's text; where that is not clear, the
+ * lines they touch are rewritten from the normalized base. All other lines keep
+ * their original text. The actual replacement ranges drive preservation so
  * duplicate normalized lines cannot be aligned to the wrong occurrence.
  */
 function widenReplacementsToLines(
 	originalContent: string,
 	baseContent: string,
-	replacements: TextReplacement[],
+	replacements: MatchedEdit[],
 ): TextReplacement[] {
 	// A final whitespace-only line can disappear during normalization.
 	if (countLines(originalContent, 0, originalContent.length) !== countLines(baseContent, 0, baseContent.length)) {
@@ -309,6 +361,19 @@ function widenReplacementsToLines(
 		} while (i < replacements.length && replacements[i].matchIndex < baseEnd);
 		const originalStart = originalBoundary(baseStart);
 		const originalEnd = originalBoundary(baseEnd);
+		const mapped = replacementsOfBlock(
+			originalContent.slice(originalStart, originalEnd),
+			baseContent.slice(baseStart, baseEnd),
+			replacements.slice(first, i).map((edit) => ({
+				...edit,
+				matchIndex: edit.matchIndex - baseStart,
+				exactIndex: edit.exactIndex === undefined ? undefined : edit.exactIndex - originalStart,
+			})),
+		);
+		if (mapped) {
+			for (const one of mapped) widened.push({ ...one, matchIndex: one.matchIndex + originalStart });
+			continue;
+		}
 		widened.push({
 			matchIndex: originalStart,
 			matchLength: originalEnd - originalStart,
@@ -531,6 +596,10 @@ export function applyEditsToNormalizedContent(
 			matchIndex: matchResult.index,
 			matchLength: matchResult.matchLength,
 			newText: edit.newText,
+			...(!initialMatches[i].usedFuzzyMatch && {
+				exactIndex: initialMatches[i].index,
+				exactLength: edit.oldText.length,
+			}),
 		});
 	}
 

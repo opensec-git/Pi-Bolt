@@ -291,6 +291,8 @@ function randomEdits(random: Random, content: string): Edit[] {
 }
 
 describe("applyEditsToNormalizedContent with shared normalization", () => {
+	// Two differences are meant: text that overlaps itself is refused (edit-whitespace-old-text.test.ts), and an edit that
+	// matches loosely leaves the rest of its lines as it was, where the original implementation normalized it.
 	it("matches the original implementation, including errors", () => {
 		const random = createRandom(5);
 		for (let i = 0; i < 4000; i++) {
@@ -312,18 +314,45 @@ describe("applyEditsToNormalizedContent with shared normalization", () => {
 				expect(replaced + baseContent.slice(at), label).toBe(newContent);
 				return { baseContent, newContent };
 			};
-			expect(
-				captureResult(() => applied(content)),
-				label,
-			).toEqual(expected);
+			const result = captureResult(() => applied(content));
+			const exact = edits.every((edit) => content.includes(normalizeToLF(edit.oldText)));
+			const overlapping = "error" in result && !("error" in expected) && /Found 2 occ/.test(String(result.error));
+			if (exact && !overlapping) expect(result, label).toEqual(expected);
+			else if ("value" in result && "value" in expected) {
+				// (But for whitespace: an exact edit beside a loose one takes what its oldText ends in, too.)
+				const normalized = (value: unknown) =>
+					normalizeForFuzzyMatch((value as { newContent: string }).newContent).replace(/\s+/g, "");
+				expect(normalized(result.value), label).toBe(normalized(expected.value));
+			} else if ("error" in expected) expect(result, label).toEqual(expected);
 			// Same content again, as the edit preview and the edit itself do.
 			expect(
 				captureResult(() => applied(content.slice(0))),
 				label,
-			).toEqual(expected);
+			).toEqual(result);
 			for (const edit of edits) {
 				expect(fuzzyFindText(content, edit.oldText), label).toEqual(reference.fuzzyFindText(content, edit.oldText));
 			}
 		}
+	});
+
+	it("leaves the text beside a loosely matched edit as it was", () => {
+		const edit = (content: string, ...edits: Array<[string, string]>) =>
+			applyEditsToNormalizedContent(
+				content,
+				edits.map(([oldText, newText]) => ({ oldText, newText })),
+				"f.ts",
+			).newContent;
+		// An exact edit on one line, a loose one on another.
+		expect(
+			edit("const a = '\u2014';\nconst b = '\u2013';\n", ["const a", "let a"], ["const b = '-';", "let b;"]),
+		).toBe("let a = '\u2014';\nlet b;\n");
+		// The rest of the loose edit's own line, before and after it.
+		expect(edit("const t = '\u2014'; const v = \u201cold\u201d; // \u2026  \n", ['"old"', '"new"'])).toBe(
+			"const t = '\u2014'; const v = \"new\"; // \u2026  \n",
+		);
+		// Over several lines, up to the end of one: the whitespace it ends in goes too.
+		expect(edit("x\u2014\u201ca\u201d  \nb\t\nc \u2014  \n", ['"a"\nb', "A\nB"])).toBe("x\u2014A\nB\nc \u2014  \n");
+		// From inside a sign that stands for two letters: the line is normalized, as there is no place to cut.
+		expect(edit("\ufb01x \u2014 \u201ca\u201d\n", ["ix", "un"])).toBe('fun - "a"\n');
 	});
 });
