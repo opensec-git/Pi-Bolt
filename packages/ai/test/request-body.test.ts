@@ -320,6 +320,24 @@ describe("jsonBodyParts", () => {
 		expect(await encode({ messages: items }, "messages", "c", toJSON)).toBe(JSON.stringify({ messages: items }));
 	});
 
+	it("joins a conversation past its first megabyte into fewer, larger chunks, byte-identical across appends and edits", async () => {
+		const messages: Record<string, unknown>[] = [{ role: "system", content: "System prompt" }];
+		let parts: Blob[] = [];
+		for (let i = 0; i < 400; i++) {
+			messages.push({ role: i % 2 === 0 ? "user" : "assistant", content: long(`msg-${i} café 漢 `, 12 * 1024) });
+			if (i % 40 !== 39) continue;
+			const body = { model: "m", messages: [...messages], stream: true };
+			parts = jsonBodyParts(body, "messages", "coalesce-long")! as Blob[];
+			expect(await new Blob(parts).text()).toBe(JSON.stringify(body));
+		}
+		const large = parts.filter((part) => part.size >= 128 * 1024);
+		expect(large.slice(0, 8).every((part) => part.size < 256 * 1024)).toBe(true);
+		expect(large.length).toBeGreaterThan(12);
+		expect(large.slice(8).every((part) => part.size >= 512 * 1024)).toBe(true);
+		messages[300] = { role: "user", content: "edited inside a large chunk" };
+		await expectSame({ model: "m", messages: [...messages], stream: true }, "messages", "coalesce-long");
+	});
+
 	it("coalesces long stable prefixes into >= 128 KiB contiguous Blobs while staying byte-identical across edits and compaction", async () => {
 		const messages: Record<string, unknown>[] = [{ role: "system", content: "System prompt" }];
 		const conversation = "coalesce-prefix";
