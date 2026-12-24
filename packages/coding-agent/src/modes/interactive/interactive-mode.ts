@@ -121,7 +121,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
-import type { PromptTemplateFile } from "../../core/prompt-templates.ts";
+import { type PromptTemplateFile, splitSlashCommand } from "../../core/prompt-templates.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
@@ -601,6 +601,8 @@ export interface InteractiveModeOptions {
 	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
+	/** Text of files to put before the initial message, once its command is expanded */
+	initialAttachedText?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
 	/** Additional messages to send after the initial message */
@@ -1688,6 +1690,7 @@ export class InteractiveMode {
 			startupDiagnostics,
 			modelFallbackMessage,
 			initialMessage,
+			initialAttachedText,
 			initialImages,
 			initialMessages,
 		} = this.options;
@@ -1722,7 +1725,7 @@ export class InteractiveMode {
 		// Process initial messages
 		if (initialMessage) {
 			try {
-				await this.session.prompt(initialMessage, { images: initialImages });
+				await this.session.prompt(initialMessage, { images: initialImages, attachedText: initialAttachedText });
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -6065,9 +6068,7 @@ export class InteractiveMode {
 
 		const extensionRunner = this.session.extensionRunner;
 
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-		return !!extensionRunner.getCommand(commandName);
+		return !!extensionRunner.getCommand(splitSlashCommand(text).name);
 	}
 
 	private async flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {

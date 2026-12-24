@@ -130,7 +130,7 @@ import type { ViewChannel } from "./mobile-ui/host.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
-import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
+import { expandPromptTemplate, type PromptTemplate, splitSlashCommand } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
@@ -409,6 +409,8 @@ export interface PromptOptions {
 	expandPromptTemplates?: boolean;
 	/** Image attachments */
 	images?: ImageContent[];
+	/** Text of attached files and piped input. It goes before the prompt, once a skill command or template is expanded. */
+	attachedText?: string;
 	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
 	streamingBehavior?: "steer" | "followUp";
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
@@ -2745,10 +2747,14 @@ export class AgentSession {
 			base = this._baseSystemPromptOptions;
 			if (base === previous) return;
 			for (const [name, snippet] of Object.entries(base.toolSnippets)) {
-				if (!(name in previous.toolSnippets)) options.toolSnippets[name] ??= snippet;
+				if (!Object.hasOwn(previous.toolSnippets, name) && !Object.hasOwn(options.toolSnippets, name)) {
+					options.toolSnippets[name] = snippet;
+				}
 			}
 			for (const [name, guidelines] of Object.entries(base.toolGuidelines)) {
-				if (!(name in previous.toolGuidelines)) options.toolGuidelines[name] ??= [...guidelines];
+				if (!Object.hasOwn(previous.toolGuidelines, name) && !Object.hasOwn(options.toolGuidelines, name)) {
+					options.toolGuidelines[name] = [...guidelines];
+				}
 			}
 		};
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, base, followSession);
@@ -2922,6 +2928,11 @@ export class AgentSession {
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
+		if (options?.attachedText) {
+			text = expandPromptTemplates
+				? this._expandWithAttachedText(text, options.attachedText)
+				: options.attachedText + text;
+		}
 		// Handle extension commands first (execute immediately, even during streaming)
 		// Extension commands manage their own LLM interaction via pi.sendMessage()
 		if (expandPromptTemplates && text.startsWith("/")) {
@@ -3077,11 +3088,7 @@ export class AgentSession {
 	 * Try to execute an extension command. Returns true if command was found and executed.
 	 */
 	private async _tryExecuteExtensionCommand(text: string): Promise<boolean> {
-		// Parse command name and args
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
-
+		const { name: commandName, args } = splitSlashCommand(text);
 		const command = this._extensionRunner.getCommand(commandName);
 		if (!command) return false;
 
@@ -3110,9 +3117,9 @@ export class AgentSession {
 	private _expandSkillCommand(text: string): string {
 		if (!text.startsWith("/skill:")) return text;
 
-		const spaceIndex = text.indexOf(" ");
-		const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
-		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
+		const { name, args: rawArgs } = splitSlashCommand(text);
+		const skillName = name.slice("skill:".length);
+		const args = rawArgs.trim();
 
 		const skill = this.resourceLoader.getSkills().skills.find((s) => s.name === skillName);
 		if (!skill) return text; // Unknown skill, pass through
@@ -3131,6 +3138,23 @@ export class AgentSession {
 			});
 			return text; // Return original on error
 		}
+	}
+
+	/**
+	 * Put attached text before a prompt and expand the prompt's skill command or template. A skill's instructions stay
+	 * first, as without attachments: the attached text goes before its arguments. The name of an extension command, whose
+	 * handler takes no attachments, stays as typed.
+	 */
+	private _expandWithAttachedText(text: string, attachedText: string): string {
+		if (!text.startsWith("/")) return attachedText + text;
+		const { name, args } = splitSlashCommand(text);
+		if (this._extensionRunner.getCommand(name)) return attachedText + text;
+		if (name.startsWith("skill:")) {
+			const expanded = this._expandSkillCommand(`/${name} ${attachedText}${args}`);
+			// (Unchanged when there is no such skill.)
+			return expanded.startsWith("/") ? attachedText + text : expanded;
+		}
+		return attachedText + expandPromptTemplate(text, [...this.promptTemplates]);
 	}
 
 	private async _queueUserInput(
@@ -3247,8 +3271,7 @@ export class AgentSession {
 	 * Throw an error if the text is an extension command.
 	 */
 	private _throwIfExtensionCommand(text: string): void {
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
+		const { name: commandName } = splitSlashCommand(text);
 		const command = this._extensionRunner.getCommand(commandName);
 
 		if (command) {

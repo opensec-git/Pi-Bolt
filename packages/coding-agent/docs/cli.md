@@ -34,7 +34,7 @@ With terminal stdin and stdout, Pi opens the terminal UI unless `--print`, `--mo
 | Input | Behavior |
 |---|---|
 | `message` | Provide an initial prompt |
-| `@path` | Include a text file or image in the first prompt |
+| `@path` | Include a text file or image in the first prompt. Text goes before the prompt; a [prompt template](prompt-templates.md) or skill command in the prompt is still expanded |
 | Piped stdin | Prepend its contents to the first prompt. With a prompt argument, stdin that sends nothing within 2 seconds is not read, with a warning on stderr; set [`PI_STDIN_TIMEOUT_MS`](environment-variables.md) to change the wait |
 | `--` | Stop option parsing so a prompt can begin with `-` |
 

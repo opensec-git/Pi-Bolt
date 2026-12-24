@@ -10,21 +10,23 @@ type ParsedFrontmatter<T extends Record<string, unknown>> = {
 
 const normalizeNewlines = (value: string): string => value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-const extractFrontmatter = (content: string): { yamlString: string | null; body: string } => {
-	const normalized = normalizeNewlines(stripBom(content));
+/** A line of exactly three dashes, which spaces may follow: `----` is a Markdown rule. */
+const DELIMITER_LINE = /^---[ \t]*$/gm;
 
+const extractFrontmatter = (normalized: string): { yamlString: string | null; body: string } => {
 	if (!normalized.startsWith("---")) {
 		return { yamlString: null, body: normalized };
 	}
-
-	const endIndex = normalized.indexOf("\n---", 3);
-	if (endIndex === -1) {
+	DELIMITER_LINE.lastIndex = 0;
+	const opening = DELIMITER_LINE.exec(normalized);
+	const closing = opening?.index === 0 ? DELIMITER_LINE.exec(normalized) : null;
+	if (!opening || !closing) {
 		return { yamlString: null, body: normalized };
 	}
 
 	return {
-		yamlString: normalized.slice(4, endIndex),
-		body: normalized.slice(endIndex + 4).trim(),
+		yamlString: normalized.slice(opening[0].length + 1, closing.index - 1),
+		body: normalized.slice(closing.index + closing[0].length).trim(),
 	};
 };
 
@@ -45,11 +47,14 @@ function yaml(): typeof Yaml {
 export const parseFrontmatter = <T extends Record<string, unknown> = Record<string, unknown>>(
 	content: string,
 ): ParsedFrontmatter<T> => {
-	const { yamlString, body } = extractFrontmatter(content);
+	const normalized = normalizeNewlines(stripBom(content));
+	const { yamlString, body } = extractFrontmatter(normalized);
 	if (!yamlString) {
 		return { frontmatter: {} as T, body };
 	}
 	const parsed = parseSimpleFrontmatter(yamlString) ?? yaml().parse(yamlString);
+	// Text or a list between two rules is no frontmatter: it stays in the body.
+	if (typeof (parsed ?? {}) !== "object" || Array.isArray(parsed)) return { frontmatter: {} as T, body: normalized };
 	return { frontmatter: (parsed ?? {}) as T, body };
 };
 

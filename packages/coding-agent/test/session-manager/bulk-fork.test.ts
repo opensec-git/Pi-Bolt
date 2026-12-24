@@ -65,7 +65,8 @@ describe("bulk session forks", () => {
 		const source = join(dir, "source.jsonl");
 		const model = SessionManager.inMemory(dir);
 		model.appendCustomEntry("unicode", "𐍈".repeat(50000));
-		writeFileSync(source, [model.getHeader(), ...model.getEntries()].map((e) => JSON.stringify(e)).join("\n"));
+		const original = [model.getHeader(), ...model.getEntries()].map((e) => JSON.stringify(e)).join("\n");
+		writeFileSync(source, original);
 		vi.mocked(fs.linkSync).mockImplementationOnce((temp, dest) => {
 			expect(existsSync(dest)).toBe(false);
 			expect(readFileSync(temp, "utf8").endsWith("\n")).toBe(true);
@@ -73,8 +74,20 @@ describe("bulk session forks", () => {
 		});
 		const fork = SessionManager.forkFrom(source, dir, dir);
 		expect(SessionManager.open(fork.getSessionFile()!).getEntries()).toEqual(model.getEntries());
-		expect(readFileSync(source, "utf8").endsWith("\n")).toBe(true);
+		expect(readFileSync(source, "utf8")).toBe(original);
 		expect(readdirSync(dir).some((path) => path.endsWith(".tmp"))).toBe(false);
+	});
+
+	it("forks a read-only source without a final line end, and leaves it as it is", () => {
+		const source = join(dir, "source.jsonl");
+		const model = SessionManager.inMemory(dir);
+		model.appendMessage({ role: "user", content: "A", timestamp: 1 });
+		const original = [model.getHeader(), ...model.getEntries()].map((e) => JSON.stringify(e)).join("\n");
+		writeFileSync(source, original, { mode: 0o444 });
+		const fork = SessionManager.forkFrom(source, dir, dir);
+		expect(readFileSync(source, "utf8")).toBe(original);
+		expect(readFileSync(fork.getSessionFile()!, "utf8").endsWith("}\n")).toBe(true);
+		expect(SessionManager.open(fork.getSessionFile()!).getEntries()).toEqual(model.getEntries());
 	});
 
 	it("discards an incomplete copy when writing a bulk record fails", () => {

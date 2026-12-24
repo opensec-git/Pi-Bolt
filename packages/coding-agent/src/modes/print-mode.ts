@@ -25,6 +25,8 @@ export interface PrintModeOptions {
 	messages?: string[];
 	/** First message to send (may contain @file content) */
 	initialMessage?: string;
+	/** Text of files and stdin to put before the initial message, once its command is expanded */
+	initialAttachedText?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
 }
@@ -41,7 +43,7 @@ const DISPOSE_TIMEOUT_MS = 5_000;
  * Sends prompts to the agent and outputs the result.
  */
 export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: PrintModeOptions): Promise<number> {
-	const { mode, messages = [], initialMessage, initialImages } = options;
+	const { mode, messages = [], initialMessage, initialAttachedText, initialImages } = options;
 	let exitCode = 0;
 	let session = runtimeHost.session;
 	// Why the current prompt's overflow recovery gave up, if it did. Recovery removes the failed reply before it
@@ -170,7 +172,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			overflowRecoveryFailure = undefined;
 			promptReply = undefined;
 			beforePrompt = session.state.messages.at(-1);
-			await session.prompt(initialMessage, { images: initialImages });
+			await session.prompt(initialMessage, { images: initialImages, attachedText: initialAttachedText });
 			// An extension command's own prompt runs after the command returns.
 			await session.waitForExtensionMessages();
 		}

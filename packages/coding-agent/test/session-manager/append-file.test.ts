@@ -1,4 +1,14 @@
-import { fstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import {
+	chmodSync,
+	fstatSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -58,13 +68,51 @@ describe("SessionManager appends", () => {
 		expect(readFileSync(file, "utf8").endsWith(`${JSON.stringify(session.getEntries().at(-1))}\n`)).toBe(true);
 	});
 
-	it("appends to a new file at the path when the file was deleted", () => {
-		const { session, file } = startSession();
-		session.appendMessage(assistantMsg("answer"));
-		rmSync(file);
-		session.appendMessage(userMsg("after delete"));
-		expect(readFileSync(file, "utf8")).toBe(jsonl([session.getEntries().at(-1)]));
-	});
+	it.each(["deleted", "emptied", "deleted with its folder"])(
+		"writes the whole session again when the file was %s",
+		(how) => {
+			const folder = join(dir, "sessions");
+			const session = SessionManager.create(dir, folder);
+			const first = session.appendMessage(userMsg("first"));
+			const file = session.getSessionFile()!;
+			const remove = () => {
+				if (how === "emptied") writeFileSync(file, "");
+				else rmSync(how === "deleted" ? file : folder, { recursive: true });
+			};
+			// Once with the file kept open from the append before, once closed.
+			for (const close of [false, true]) {
+				session.appendMessage(assistantMsg("answer"));
+				if (close) session.close();
+				remove();
+				session.branch(first);
+				session.appendMessage(userMsg("after"));
+				session.appendMessage(assistantMsg("last"));
+				expect(readFileSync(file, "utf8")).toBe(jsonl([session.getHeader(), ...session.getEntries()]));
+			}
+			session.close();
+			expect(SessionManager.open(file, folder).getEntries()).toEqual(session.getEntries());
+		},
+	);
+
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"leaves no file when a deleted one cannot be written again",
+		() => {
+			const { session, file } = startSession();
+			session.appendMessage(assistantMsg("answer"));
+			rmSync(file);
+			const count = session.getEntries().length;
+			chmodSync(dir, 0o500);
+			try {
+				expect(() => session.appendMessage(userMsg("lost"))).toThrow("EACCES");
+				expect(readdirSync(dir)).toEqual([]);
+				expect(session.getEntries()).toHaveLength(count);
+			} finally {
+				chmodSync(dir, 0o700);
+			}
+			session.appendMessage(userMsg("kept"));
+			expect(readFileSync(file, "utf8")).toBe(jsonl([session.getHeader(), ...session.getEntries()]));
+		},
+	);
 
 	it("appends to the file that replaced the session file", () => {
 		const { session, file } = startSession();
