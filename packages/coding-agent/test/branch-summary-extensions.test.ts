@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, type Harness } from "./suite/harness.ts";
@@ -54,6 +55,34 @@ describe("Branch summary extensions", () => {
 		const stats = harness.session.getSessionStats();
 		expect(stats.tokens).toEqual({ input: 12, output: 22, cacheRead: 30, cacheWrite: 40, total: 104 });
 		expect(stats.cost).toBe(1);
+	});
+
+	it("does not apply replaceInstructions of one handler to the instructions of another", async () => {
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_tree", () => ({ customInstructions: "Only names", replaceInstructions: true }));
+				},
+				(pi) => {
+					pi.on("session_before_tree", () => ({ customInstructions: "Also mention tests" }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		const targetId = harness.sessionManager.appendMessage(userMsg("first branch"));
+		harness.sessionManager.appendMessage(assistantMsg("first reply"));
+		let request = "";
+		harness.setResponses([
+			(context) => {
+				request = JSON.stringify(context.messages);
+				return fauxAssistantMessage("Summary");
+			},
+		]);
+
+		await harness.session.navigateTree(targetId, { summarize: true });
+
+		// Added to the default prompt, not in its place.
+		expect(request).toContain("Additional focus: Also mention tests");
 	});
 
 	it("combines the fields that several session_before_tree handlers return", async () => {
