@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -286,6 +295,25 @@ describe("remote control background service", () => {
 		expect(sessions.map((session) => session.preview)).toEqual(["a new one", "newer question"]);
 		expect(sessions[1].path).toBe(newerSession);
 		expect(readdirSync(sessionDir).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
+	});
+
+	it("opens the most recent session that still has its folder when the last one's was renamed", async () => {
+		const { agentDir, older, newer, host } = await setup({ host: { idleDisposeMs: 0, idleCheckMs: 20 } });
+		const { phone, key, uri } = await pairPhone(agentDir);
+		expect(helloOf(phone)?.host.cwd).toBe(newer);
+		phone.close();
+		await phone.closed;
+		await until(
+			() =>
+				readFileSync(join(agentDir, "remote-control", "service.log"), "utf8").includes("Closed the idle session"),
+			"the idle session to close",
+		);
+		const renamed = `${newer}-renamed`;
+		renameSync(newer, renamed);
+		cleanups.push(() => rmSync(renamed, { recursive: true, force: true }));
+		expect(host.status().session?.cwd).toBeUndefined();
+		const again = track(await connectTestClient(uri, key, { pair: false }));
+		expect(helloOf(again)?.host.cwd).toBe(older);
 	});
 
 	it.each([false, true])(

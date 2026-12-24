@@ -20,7 +20,7 @@
  *   the setting off. The service manager does not start it again after a clean exit (service-files.ts).
  */
 
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { COMMAND_NAME, VERSION } from "../config.ts";
@@ -655,8 +655,12 @@ export class ServiceHost {
 		this.opening ??= this.change(async () => {
 			if (this.runtime) return;
 			const last = this.lastSessionFile;
+			// (Its file or its folder can be gone since: deleted, or renamed.)
+			const lastCwd = last === undefined ? undefined : readSessionCwd(last);
 			const recent =
-				last && existsSync(last) ? last : (await this.allSessions()).find((info) => isDirectory(info.cwd))?.path;
+				lastCwd !== undefined && isDirectory(lastCwd)
+					? last
+					: (await this.allSessions()).find((info) => isDirectory(info.cwd))?.path;
 			const open = recent ? this.openRuntimeOf(recent) : undefined;
 			if (open) {
 				this.show(open);
