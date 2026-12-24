@@ -134,7 +134,10 @@ export function applyReplacementsPreservingUnchangedLines(
 ): string {
 	const originalLines = splitLinesWithEndings(originalContent);
 	const baseLines = getLineSpans(baseContent);
-	if (originalLines.length !== baseLines.length) {
+	// A final whitespace-only line without a line break disappears during normalization.
+	const lastLine = originalContent.slice(originalContent.lastIndexOf("\n") + 1);
+	const dropped = lastLine.length > 0 && (baseContent === "" || baseContent.endsWith("\n")) ? 1 : 0;
+	if (originalLines.length - dropped !== baseLines.length) {
 		throw new Error("Cannot preserve unchanged lines because the base content has a different line count.");
 	}
 

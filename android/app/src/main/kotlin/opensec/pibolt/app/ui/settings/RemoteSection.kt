@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import opensec.pibolt.app.PiBoltApp
 import opensec.pibolt.app.data.DeviceKeyException
 import opensec.pibolt.app.data.Host
@@ -148,13 +149,16 @@ internal fun RemoteSection(
             confirmLabel = "Reset key",
             onConfirm = {
                 confirmReset = false
-                resetError = try {
-                    app.resetDeviceKey()
-                    oldKeyId = keyId
-                    keyId = app.deviceKeyId()
-                    null
-                } catch (e: DeviceKeyException) {
-                    e.message
+                // Not the screen's scope: leaving it must not stop a reset half way.
+                app.appScope.launch {
+                    resetError = try {
+                        app.resetDeviceKey()
+                        oldKeyId = keyId
+                        keyId = app.deviceKeyId()
+                        null
+                    } catch (e: DeviceKeyException) {
+                        e.message
+                    }
                 }
             },
             onDismiss = { confirmReset = false },

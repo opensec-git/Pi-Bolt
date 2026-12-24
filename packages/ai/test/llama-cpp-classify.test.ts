@@ -303,6 +303,72 @@ describe("llama.cpp classifier", () => {
 		expect(server.requests.filter((request) => request.url.endsWith("/tokenize"))).toHaveLength(firstTokenizations);
 	});
 
+	it("looks the labels up again when the model's vocabulary changed", async () => {
+		const classifierModel = model();
+		const questions: ClassifierContext["questions"] = {
+			pick: { type: "choice", instructions: "Pick", criteria: { a: "", b: "" } },
+		};
+		const before = fakeServer();
+		const first = await classify(classifierModel, { state: {}, questions }, { fetch: before.fetch });
+		expect(first.answers.pick).toMatchObject({ choice: "a" });
+
+		// The same server and model ID, with the token IDs of A and B swapped; A is still the most likely.
+		const swapped: Record<string, number> = { "\n": 10, A: 66, B: 65 };
+		const requests: string[] = [];
+		const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const path = new URL(String(input)).pathname;
+			requests.push(path);
+			if (path === "/tokenize") {
+				const { content } = JSON.parse(String(init?.body)) as { content: string };
+				return Response.json({ tokens: [...content].map((char) => swapped[char]) });
+			}
+			if (path === "/apply-template") return Response.json({ prompt: "test\n" });
+			const top_logprobs = [
+				{ id: 66, token: "A", logprob: -0.1 },
+				{ id: 65, token: "B", logprob: -5 },
+			];
+			return Response.json({ completion_probabilities: [{ top_logprobs }] });
+		};
+		const second = await classify(classifierModel, { state: {}, questions }, { fetch });
+		expect(second.answers.pick).toMatchObject({ choice: "a" });
+		expect(requests.filter((path) => path === "/completion")).toHaveLength(1);
+
+		requests.length = 0;
+		const third = await classify(classifierModel, { state: {}, questions }, { fetch });
+		expect(third.answers.pick).toMatchObject({ choice: "a" });
+		expect(requests).toEqual(["/apply-template", "/completion"]);
+	});
+
+	it("keeps a request running when another one with the same labels is cancelled", async () => {
+		const classifierModel = model();
+		const questions: ClassifierContext["questions"] = {
+			pick: { type: "choice", instructions: "Pick", criteria: { a: "", b: "" } },
+		};
+		const server = fakeServer();
+		const controller = new AbortController();
+		const waiting = Promise.withResolvers<void>();
+		const cancelled = classify(
+			classifierModel,
+			{ state: {}, questions },
+			{
+				signal: controller.signal,
+				maxRetries: 0,
+				fetch: (_input, init) => {
+					waiting.resolve();
+					return new Promise((_resolve, reject) => {
+						init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+					});
+				},
+			},
+		);
+		await waiting.promise;
+		const other = classify(classifierModel, { state: {}, questions }, { fetch: server.fetch, maxRetries: 0 });
+		controller.abort();
+
+		expect((await cancelled).stopReason).toBe("aborted");
+		expect(await other).toMatchObject({ stopReason: "stop", answers: { pick: { choice: "a" } } });
+	});
+
 	it("validates option counts before sending requests", async () => {
 		const server = fakeServer();
 		const criteria = Object.fromEntries(Array.from({ length: 63 }, (_value, index) => [`option${index}`, ""]));

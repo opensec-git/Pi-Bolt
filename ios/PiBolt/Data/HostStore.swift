@@ -38,10 +38,16 @@ struct PairedHost: Codable, Equatable, Identifiable {
 }
 
 /// Paired computers in a small JSON file, most recently used first.
+///
+/// A change is saved first and shown after, so what the user sees is what the next launch reads. Each one says whether
+/// it was saved; one that was not leaves everything as it was.
 @MainActor
 final class HostStore: ObservableObject {
     @Published private(set) var hosts: [PairedHost] = []
-    private let file: URL
+    let file: URL
+
+    /// Why a change was not made, for the user.
+    static let notSaved = "the phone could not save it. Its storage may be full."
 
     init(file: URL = HostStore.defaultFile) {
         self.file = file
@@ -58,36 +64,41 @@ final class HostStore: ObservableObject {
     func get(_ id: String) -> PairedHost? { hosts.first { $0.id == id } }
 
     /// Insert or replace, and move to the front.
-    func upsert(_ host: PairedHost) {
-        hosts.removeAll { $0.id == host.id }
-        hosts.insert(host, at: 0)
-        save()
+    @discardableResult
+    func upsert(_ host: PairedHost) -> Bool {
+        save([host] + hosts.filter { $0.id != host.id })
     }
 
-    func update(_ id: String, _ change: (inout PairedHost) -> Void) {
-        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
-        change(&hosts[index])
-        save()
+    @discardableResult
+    func update(_ id: String, _ change: (inout PairedHost) -> Void) -> Bool {
+        guard let index = hosts.firstIndex(where: { $0.id == id }) else { return true }
+        var next = hosts
+        change(&next[index])
+        return save(next)
     }
 
-    func remove(_ id: String) {
-        hosts.removeAll { $0.id == id }
-        save()
+    @discardableResult
+    func remove(_ id: String) -> Bool {
+        save(hosts.filter { $0.id != id })
     }
 
-    func removeAll() {
-        hosts = []
-        save()
+    /// Every computer at once: none (a new device key), or the ones before when that key could not be made.
+    @discardableResult
+    func replaceAll(_ next: [PairedHost]) -> Bool {
+        save(next)
     }
 
-    private func save() {
+    private func save(_ next: [PairedHost]) -> Bool {
+        guard next != hosts else { return true }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder.iso.encode(hosts)
+            let data = try JSONEncoder.iso.encode(next)
             try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
-            // The list is rebuilt by the next pairing; nothing to tell the user here.
+            return false
         }
+        hosts = next
+        return true
     }
 }
 

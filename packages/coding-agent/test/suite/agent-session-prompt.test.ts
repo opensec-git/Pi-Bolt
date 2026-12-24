@@ -297,6 +297,71 @@ describe("AgentSession prompt characterization", () => {
 		expect(getPrompts).toHaveBeenCalled();
 	});
 
+	describe("command names and attached text", () => {
+		async function createCommandHarness() {
+			const dir = join(tmpdir(), `pi-commands-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+			mkdirSync(dir, { recursive: true });
+			tempDirs.push(dir);
+			const filePath = join(dir, "SKILL.md");
+			writeFileSync(filePath, "---\nname: demo\ndescription: Demo\n---\nApply procedure X");
+			const sourceInfo = createSyntheticSourceInfo(filePath, { source: "local" });
+			const commandRuns: string[] = [];
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.registerCommand("check", {
+							description: "Check",
+							handler: async (args) => {
+								commandRuns.push(args);
+							},
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const { resourceLoader } = harness.session;
+			const prompt = (name: string, content: string) => ({ name, content, description: name, filePath, sourceInfo });
+			vi.spyOn(resourceLoader, "getPrompts").mockReturnValue({
+				prompts: [prompt("review", "Look for regressions in $1"), prompt("check", "Template: $1")],
+				diagnostics: [],
+			});
+			vi.spyOn(resourceLoader, "getSkills").mockReturnValue({
+				skills: [
+					{ name: "demo", description: "Demo", filePath, baseDir: dir, disableModelInvocation: true, sourceInfo },
+				],
+				diagnostics: [],
+			});
+			const sent = async (text: string, attachedText?: string) => {
+				harness.setResponses([fauxAssistantMessage("ok")]);
+				await harness.session.prompt(text, { attachedText });
+				const user = harness.session.messages.findLast((message) => message.role === "user");
+				return user && getMessageText(user);
+			};
+			const skill = `<skill name="demo" location="${filePath}">\nReferences are relative to ${dir}.\n\nApply procedure X\n</skill>`;
+			return { sent, skill, commandRuns };
+		}
+
+		it.each([" ", "\n", "\t"])("ends the name of a command at %j", async (separator) => {
+			const { sent, skill, commandRuns } = await createCommandHarness();
+			expect(await sent(`/check${separator}parser`)).toBeUndefined();
+			expect(commandRuns).toEqual(["parser"]);
+			expect(await sent(`/review${separator}parser`)).toBe("Look for regressions in parser");
+			expect(await sent(`/skill:demo${separator}inspect\nparser`)).toBe(`${skill}\n\ninspect\nparser`);
+		});
+
+		it("expands the command of a prompt with attached text and keeps both", async () => {
+			const { sent, skill, commandRuns } = await createCommandHarness();
+			const file = '<file name="a.txt">\n/check $1\n</file>\n';
+			expect(await sent("/review parser", file)).toBe(`${file}Look for regressions in parser`);
+			expect(await sent("/skill:demo inspect", file)).toBe(`${skill}\n\n${file}inspect`);
+			expect(await sent("/skill:demo", file)).toBe(`${skill}\n\n${file.trim()}`);
+			for (const text of ["explain", "/usr/bin is empty", "/skill:none x", "/check parser"]) {
+				expect(await sent(text, file)).toBe(file + text);
+			}
+			expect(commandRuns).toEqual([]);
+		});
+	});
+
 	it("sendUserMessage can opt into prompt template expansion", async () => {
 		const template: PromptTemplate = {
 			name: "review",
@@ -829,5 +894,41 @@ describe("AgentSession prompt characterization", () => {
 			expect(last?.role === "assistant" && last.stopReason).toBe("aborted");
 			expect(harness.session.isIdle).toBe(true);
 		});
+	});
+
+	it("refuses a prompt sent in the same instant as compact()", async () => {
+		const summaryStarted = Promise.withResolvers<void>();
+		const releaseSummary = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => {
+						summaryStarted.resolve();
+						await releaseSummary.promise;
+						return {
+							compaction: {
+								summary: "summary",
+								firstKeptEntryId: event.preparation.firstKeptEntryId,
+								tokensBefore: event.preparation.tokensBefore,
+							},
+						};
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("three")]);
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+
+		const compaction = harness.session.compact();
+		const prompt = harness.session.prompt("third");
+		await expect(prompt).rejects.toThrow("Cannot submit a prompt while compaction is in progress");
+		await summaryStarted.promise;
+		releaseSummary.resolve();
+		await compaction;
+
+		expect(harness.faux.state.callCount).toBe(2);
 	});
 });

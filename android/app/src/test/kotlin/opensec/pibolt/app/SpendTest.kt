@@ -232,6 +232,16 @@ class SpendTest {
         assertEquals(ledger, SpendStore(dir, { utc }, { now }).ledger.value)
     }
 
+    @Test
+    fun aChargeIsInTheFileWhenItIsRecorded() {
+        val dir = Files.createTempDirectory("spend").toFile()
+        val store = SpendStore(dir, { utc }, { now })
+        store.record(listOf(Charge("a", 1.0, "anthropic/a", now), Charge("b", 0.5, "anthropic/a", now)))
+        val back = SpendStore(dir, { utc }, { now }).ledger.value
+        assertEquals(store.ledger.value, back)
+        assertEquals(1.5, back.day(now, utc).usd, 1e-9)
+    }
+
     // Limits
 
     @Test

@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { createEditToolDefinition } from "../src/core/tools/edit.ts";
@@ -100,6 +101,29 @@ describe("edit tool stringified edits", () => {
 			path: "file.txt",
 			edits: [{ oldText: "a", newText: "b" }],
 		});
+	});
+
+	it("keeps top-level oldText/newText next to edits that hold nothing", () => {
+		const definition = createEditToolDefinition(process.cwd());
+		for (const edits of [undefined, null, "", " ", "[]", []]) {
+			const prepared = definition.prepareArguments!({ path: "file.txt", edits, oldText: "a", newText: "b" });
+			expect(prepared, JSON.stringify(edits)).toEqual({ path: "file.txt", edits: [{ oldText: "a", newText: "b" }] });
+		}
+	});
+
+	it("rejects the whole call when edits next to top-level oldText/newText cannot be read", () => {
+		const definition = createEditToolDefinition(process.cwd());
+		for (const edits of [
+			'[{"oldText":"green","newText":"teal"}',
+			'[{"oldText":"green"}]',
+			{ oldText: "green" },
+			[{ oldText: "green" }],
+			"not json",
+		]) {
+			const prepared = definition.prepareArguments!({ path: "colors.txt", oldText: "red", newText: "pink", edits });
+			const call = { type: "toolCall" as const, id: "edit", name: "edit", arguments: { ...prepared } };
+			expect(() => validateToolArguments(definition, call), JSON.stringify(edits)).toThrow("Validation failed");
+		}
 	});
 
 	it("leaves edits alone when the string is not valid JSON", () => {

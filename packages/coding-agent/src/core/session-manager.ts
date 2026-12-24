@@ -948,16 +948,28 @@ function countLineFeeds(bytes: Buffer): number {
 	return count;
 }
 
-/** Exported for testing */
+/** Reads a session file to continue it: a last line without its line end gets it. Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
+	const { entries, unterminated } = readEntriesFromFile(filePath);
+	if (unterminated) appendFileSync(normalizePath(filePath), "\n");
+	return entries;
+}
+
+/** The records of a session file, which stays as it is. `unterminated`: it is a session and its last line has no line end. */
+interface SessionFileContents {
+	entries: FileEntry[];
+	unterminated: boolean;
+}
+
+function readEntriesFromFile(filePath: string): SessionFileContents {
 	const bunJsonl = getBunJsonl();
 	if (bunJsonl !== undefined) {
 		const fast = tryLoadEntriesWithBunJsonl(filePath, bunJsonl);
 		if (fast !== undefined) return fast;
 	}
 	const entries: FileEntry[] = [];
-	visitSessionEntries(filePath, (entry) => entries.push(entry));
-	return entries;
+	const unterminated = visitSessionEntries(filePath, (entry) => entries.push(entry));
+	return { entries, unterminated };
 }
 
 /**
@@ -965,10 +977,10 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
  * of lines on large sessions. Falls back to `visitSessionEntries` on BOM or any malformed line so edge-case semantics
  * remain identical.
  */
-function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser): FileEntry[] | undefined {
+function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser): SessionFileContents | undefined {
 	const resolvedFilePath = normalizePath(filePath);
-	if (!existsSync(resolvedFilePath)) return [];
 	const entries: FileEntry[] = [];
+	if (!existsSync(resolvedFilePath)) return { entries, unterminated: false };
 	let validHeader: boolean | undefined;
 	let entriesHaveIds = false;
 	let endedWithNewline = true;
@@ -976,7 +988,7 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 	const fd = openSync(resolvedFilePath, "r");
 	try {
 		const fileSize = fstatSync(fd).size;
-		if (fileSize === 0) return entries;
+		if (fileSize === 0) return { entries, unterminated: false };
 		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
 		const buffer = Buffer.allocUnsafe(bufferSize);
 		// The pieces of a line no read has ended yet, joined once it ends.
@@ -1036,14 +1048,16 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 	} finally {
 		closeSync(fd);
 	}
-	if (validHeader && !endedWithNewline && hadAnyNonEmptyLine) appendFileSync(resolvedFilePath, "\n");
-	return entries;
+	return { entries, unterminated: validHeader === true && !endedWithNewline && hadAnyNonEmptyLine };
 }
 
-/** Visit records from a valid session, with their original JSON text available until the callback returns. */
-function visitSessionEntries(filePath: string, visit: (entry: FileEntry, line: string) => void): void {
+/**
+ * Visit records from a valid session, with their original JSON text available until the callback returns. Returns whether
+ * its last line has no line end.
+ */
+function visitSessionEntries(filePath: string, visit: (entry: FileEntry, line: string) => void): boolean {
 	const resolvedFilePath = normalizePath(filePath);
-	if (!existsSync(resolvedFilePath)) return;
+	if (!existsSync(resolvedFilePath)) return false;
 
 	let validHeader: boolean | undefined;
 	let entriesHaveIds = false;
@@ -1108,7 +1122,7 @@ function visitSessionEntries(filePath: string, visit: (entry: FileEntry, line: s
 		closeSync(fd);
 	}
 
-	if (validHeader && finalLine) appendFileSync(resolvedFilePath, "\n");
+	return validHeader === true && finalLine !== "";
 }
 
 /**
@@ -1184,6 +1198,11 @@ export function readSessionCwd(filePath: string): string | undefined {
 	return header ? getSessionHeaderCwd(header) : undefined;
 }
 
+/** The session id a session file's header names; undefined when there is no such file or it holds no session. */
+export function readSessionId(filePath: string): string | undefined {
+	return readSessionHeaderForDiscovery(filePath)?.id;
+}
+
 function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 	const cwd = (header as { cwd?: unknown }).cwd;
 	return typeof cwd === "string" ? cwd : undefined;
@@ -1247,8 +1266,10 @@ function extractTextContent(message: Message): string {
 	if (typeof content === "string") {
 		return content;
 	}
+	// (A file from elsewhere can have other values, which opening it passes over too.)
+	if (!Array.isArray(content)) return "";
 	return content
-		.filter((block): block is TextContent => block.type === "text")
+		.filter((block): block is TextContent => block?.type === "text")
 		.map((block) => block.text)
 		.join(" ");
 }
@@ -1413,7 +1434,7 @@ async function scanSessionInfo(
 
 		// Extract session name (use latest, including explicit clears)
 		if (entry.type === "session_info") {
-			name = entry.name?.trim() || undefined;
+			name = typeof entry.name === "string" ? entry.name.trim() || undefined : undefined;
 		}
 
 		if (entry.type !== "message") return true;
@@ -1799,6 +1820,31 @@ function endPartialLine(fd: number, size: number): void {
 	if (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) writeSync(fd, "\n");
 }
 
+/** Opens an existing session file for appends; undefined when it is missing or empty: an append would leave it without a header. */
+function openForAppend(path: string): number | undefined {
+	let fd: number;
+	try {
+		// "a+" without creating the file. On Windows it stays the named mode, after a check that the file is there.
+		if (process.platform === "win32") {
+			statSync(path);
+			fd = openSync(path, "a+", SESSION_FILE_MODE);
+		} else {
+			fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_APPEND);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	try {
+		if (fstatSync(fd).size > 0) return fd;
+	} catch (error) {
+		closeSync(fd);
+		throw error;
+	}
+	closeSync(fd);
+	return undefined;
+}
+
 /**
  * Appends `line`. A short write (a full disk) is continued like appendFileSync would. When a later write fails, the part
  * already written is cut off again, so the file holds no entry that the session rolled back (_appendEntry()).
@@ -1851,8 +1897,9 @@ function cutPartialLine(fd: number, part: Buffer): void {
  * result. Each append still writes its whole line with write() before it returns, as before, so a crash loses no more.
  *
  * The file is checked by path before each append (a stat, 3-4 µs): when the path no longer names the open file (deleted,
- * renamed, replaced), the open file is closed and the path is opened again, so the line goes where appending by path
- * puts it. The file is closed after APPEND_FILE_IDLE_MS without appends, and when the session changes. Each time it is
+ * renamed, replaced), or the file was emptied, the open file is closed and the path is opened again, so the line goes where
+ * appending by path puts it. A missing or empty file is not opened (openForAppend()): the session writes it whole.
+ * The file is closed after APPEND_FILE_IDLE_MS without appends, and when the session changes. Each time it is
  * opened (also after a failed append), a line left unfinished at its end is ended first, so entries never fuse.
  */
 class SessionAppendFile {
@@ -1884,24 +1931,30 @@ class SessionAppendFile {
 		}
 	}
 
-	private static open(path: string): number {
+	private static openFd(path: string): number | undefined {
 		try {
-			return openSync(path, "a+", SESSION_FILE_MODE);
+			return openForAppend(path);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EMFILE" || SessionAppendFile.openFiles.size === 0) throw error;
 			for (const file of [...SessionAppendFile.openFiles]) file.close();
-			return openSync(path, "a+", SESSION_FILE_MODE);
+			return openForAppend(path);
 		}
 	}
 
-	constructor(path: string) {
-		this.path = path;
+	/** Opens the session file `path`; undefined when it is missing or empty. */
+	static open(path: string): SessionAppendFile | undefined {
 		while (SessionAppendFile.openFiles.size >= MAX_OPEN_APPEND_FILES) {
 			const oldest = SessionAppendFile.openFiles.values().next().value;
 			if (!oldest) break;
 			oldest.close();
 		}
-		this.fd = SessionAppendFile.open(path);
+		const fd = SessionAppendFile.openFd(path);
+		return fd === undefined ? undefined : new SessionAppendFile(path, fd);
+	}
+
+	private constructor(path: string, fd: number) {
+		this.path = path;
+		this.fd = fd;
 		try {
 			const stats = fstatSync(this.fd);
 			restrictSessionFile(this.fd, stats.mode);
@@ -1917,11 +1970,11 @@ class SessionAppendFile {
 		SessionAppendFile.ensureReaper();
 	}
 
-	/** Whether `path` still names this open file. */
+	/** Whether `path` still names this open file, with something in it. */
 	isFor(path: string): boolean {
 		if (this.closed || path !== this.path) return false;
 		const stats = statSync(path, { throwIfNoEntry: false });
-		return stats !== undefined && stats.ino === this.ino && stats.dev === this.dev;
+		return stats !== undefined && stats.ino === this.ino && stats.dev === this.dev && stats.size > 0;
 	}
 
 	append(line: string): void {
@@ -2057,14 +2110,7 @@ export class SessionManager {
 			if (migrateToCurrentVersion(entries)) this._writeFile(path, entries);
 			this.sessionFile = path;
 
-			// (Only a file with a parent missing, or after its child, is walked again: a healthy file is not.)
-			const relinked = this._loadEntries(entries) ? relinkOrphanedEntries(this.fileEntries, this.byId) : 0;
-			if (relinked > 0) {
-				// (Changed in place: the index holds the same entries, and nothing was derived from the links yet.)
-				console.warn(
-					`Warning: session file ${this.sessionFile} has damaged lines; relinked ${relinked} ${relinked === 1 ? "entry" : "entries"} whose parent was lost.`,
-				);
-			}
+			this._loadFileEntries(path, entries);
 			this.flushed = true;
 		} else {
 			this.newSession();
@@ -2114,6 +2160,18 @@ export class SessionManager {
 		this.leafId = null;
 		this.linksMayCycle = false;
 		this.flushed = false;
+	}
+
+	/** Loads the entries read from the session file `path`, and gives those whose parent was lost another one. */
+	private _loadFileEntries(path: string, entries: FileEntry[]): void {
+		// (Only a file with a parent missing, or after its child, is walked again: a healthy file is not.)
+		const relinked = this._loadEntries(entries) ? relinkOrphanedEntries(this.fileEntries, this.byId) : 0;
+		if (relinked > 0) {
+			// (Changed in place: the index holds the same entries, and nothing was derived from the links yet.)
+			console.warn(
+				`Warning: session file ${path} has damaged lines; relinked ${relinked} ${relinked === 1 ? "entry" : "entries"} whose parent was lost.`,
+			);
+		}
 	}
 
 	/** Returns whether an entry names a parent that is not before it in the file (_buildIndex()). */
@@ -2269,26 +2327,30 @@ export class SessionManager {
 				if (!written) rmSync(this.sessionFile, { force: true });
 			}
 			this.flushed = true;
-		} else {
-			this._appendLine(this.sessionFile, `${JSON.stringify(entry)}\n`);
+		} else if (!this._appendLine(this.sessionFile, `${JSON.stringify(entry)}\n`)) {
+			// The file was deleted or emptied since the last append: it is written again with its header and every entry.
+			this._writeFile(this.sessionFile, this.fileEntries);
 		}
 	}
 
-	private _appendLine(path: string, line: string): void {
+	/** Returns whether the line was appended: not to a file that is missing or empty. */
+	private _appendLine(path: string, line: string): boolean {
 		// An open file can keep others from deleting or renaming it on Windows.
 		if (process.platform === "win32") {
-			const fd = openSync(path, "a+", SESSION_FILE_MODE);
+			const fd = openForAppend(path);
+			if (fd === undefined) return false;
 			try {
 				endPartialLine(fd, fstatSync(fd).size);
 				writeWholeLine(fd, line);
 			} finally {
 				closeSync(fd);
 			}
-			return;
+			return true;
 		}
 		if (!this.appendFile?.isFor(path)) {
 			this._closeAppendFile();
-			this.appendFile = new SessionAppendFile(path);
+			this.appendFile = SessionAppendFile.open(path);
+			if (!this.appendFile) return false;
 		}
 		try {
 			this.appendFile.append(line);
@@ -2296,6 +2358,7 @@ export class SessionManager {
 			this._closeAppendFile();
 			throw error;
 		}
+		return true;
 	}
 
 	/** Close any open append file handle immediately (e.g. on session disposal). */
@@ -3142,6 +3205,22 @@ export class SessionManager {
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
 		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
+	}
+
+	/**
+	 * Read a session file into an in-memory session. The file stays as it is: an older version is migrated in memory only.
+	 * @param path Path to session file
+	 */
+	static read(path: string): SessionManager {
+		const resolvedPath = resolvePath(path);
+		const { entries } = readEntriesFromFile(resolvedPath);
+		if (entries.length === 0 && statSync(resolvedPath).size > 0) {
+			throw new Error(`Session file is not a valid ${APP_NAME} session: ${resolvedPath}`);
+		}
+		const header = entries[0]?.type === "session" ? entries[0] : undefined;
+		const session = SessionManager.inMemory(header && getSessionHeaderCwd(header));
+		if (header) session._loadFileEntries(resolvedPath, entries);
+		return session;
 	}
 
 	/**

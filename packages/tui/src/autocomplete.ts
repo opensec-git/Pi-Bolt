@@ -358,7 +358,7 @@ interface FdMatchList {
 
 /**
  * Whether fd's pattern for `query` is plain text the in-process filter matches exactly as fd does: no regex syntax but
- * `.` (any character), no leading `-` (fd would read it as an option), no path separator (`--full-path`), and no
+ * `.` (which is escaped for fd too), no leading `-` (fd would read it as an option), no path separator (`--full-path`), and no
  * surrogate code units (the pattern goes to fd as UTF-8).
  */
 export function isPlainFdQuery(query: string): boolean {
@@ -366,13 +366,13 @@ export function isPlainFdQuery(query: string): boolean {
 }
 
 /**
- * A test of an entry's name against a plain query (isPlainFdQuery()), with fd's semantics: the pattern is a regex
- * searched in the file name, `.` matches any character (fd sets dot_matches_new_line), and the search ignores case
- * (Unicode simple case folding) unless the pattern has an uppercase character (fd's smart case).
+ * A test of an entry's name against a plain query (isPlainFdQuery()), as fd tests it with buildFdPathQuery()'s pattern:
+ * the query's text is searched in the file name, ignoring case (Unicode simple case folding) unless it has an uppercase
+ * character (fd's smart case).
  */
 export function createFdNameMatcher(query: string): (entry: { name: string }) => boolean {
 	if (query === "") return () => true;
-	const regex = new RegExp(query, /\p{Uppercase}/u.test(query) ? "su" : "isu");
+	const regex = new RegExp(escapeRegex(query), /\p{Uppercase}/u.test(query) ? "u" : "iu");
 	return (entry) => regex.test(entry.name);
 }
 

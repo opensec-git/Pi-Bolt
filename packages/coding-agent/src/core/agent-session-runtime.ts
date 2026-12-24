@@ -447,7 +447,9 @@ export class AgentSessionRuntime {
 			throw new SessionImportError(error);
 		}
 
-		let destinationPath = join(sessionDir, basename(resolvedPath));
+		// (Sessions are looked for by the extension, which a download can have lost: `session.jsonl.txt`.)
+		const fileName = basename(resolvedPath);
+		let destinationPath = join(sessionDir, fileName.endsWith(".jsonl") ? fileName : `${fileName}.jsonl`);
 		const sourceAlreadyStored = pathsEqual(destinationPath, resolvedPath);
 		if (!sourceAlreadyStored) {
 			const { name, ext } = parse(destinationPath);

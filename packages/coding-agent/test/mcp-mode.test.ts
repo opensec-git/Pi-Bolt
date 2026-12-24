@@ -1,5 +1,14 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,7 +28,12 @@ const executable = process.env.PI_MCP_TEST_EXECUTABLE;
 // A fake OpenAI-compatible model: the last user message picks a script, one step per model turn.
 // ============================================================================
 
-type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean };
+type Step = {
+	text?: string;
+	tool?: { name: string; args: Record<string, unknown> };
+	hang?: boolean;
+	together?: number;
+};
 
 const SCRIPTS: Record<string, Step[]> = {
 	tools: [
@@ -33,6 +47,7 @@ const SCRIPTS: Record<string, Step[]> = {
 		{ text: "Ran it." },
 	],
 	slow: [{ hang: true }],
+	together: [{ text: "Together.", together: 12 }],
 };
 
 /** The model and user messages of the requests the fake model got. */
@@ -46,6 +61,9 @@ function sse(delta: Record<string, unknown>, finish: string | null = null): stri
 		choices: [{ index: 0, delta, finish_reason: finish }],
 	})}\n\n`;
 }
+
+/** Answers of `together` steps, sent once that many requests wait for one. */
+const waiting: (() => void)[] = [];
 
 function startFakeModel(): Promise<Server> {
 	const server = createServer((req, res) => {
@@ -84,6 +102,11 @@ function startFakeModel(): Promise<Server> {
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(sse({ role: "assistant", content: "" }));
 			if (step.hang) return; // Never answers: the client cancels.
+			if (step.together) {
+				waiting.push(() => res.end(`${sse({ content: step.text })}${sse({}, "stop")}data: [DONE]\n\n`));
+				if (waiting.length === step.together) for (const answer of waiting.splice(0)) answer();
+				return;
+			}
 			if (step.text) res.write(sse({ content: step.text }));
 			if (step.tool) {
 				res.write(
@@ -176,6 +199,11 @@ class McpTestClient {
 			this.pending.get(message.id)?.resolve(message);
 			this.pending.delete(message.id);
 		}
+	}
+
+	/** Answers a request of the server that `onRequest` left unanswered. */
+	answer(request: Message, result: unknown): void {
+		this.write({ jsonrpc: "2.0", id: request.id, result });
 	}
 
 	private write(message: Message): void {
@@ -648,4 +676,109 @@ export default function (pi) {
 		]);
 		expect(after?.structuredContent.text).toBe("Hello from the fake model.");
 	}, 20_000);
+
+	it("runs a queued prompt in the session it names when the prompt before it moved to a new one", async () => {
+		const extensionPath = join(root, "ask-fresh-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.registerCommand("ask-fresh", {
+		description: "Ask, then start a new session",
+		handler: async (_args, ctx) => {
+			await ctx.ui.confirm("New session?", "");
+			await ctx.newSession();
+		},
+	});
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], { elicitation: { form: {} } });
+		client.onRequest = () => undefined;
+		const sessionId = (await client.call({ prompt: "[hello] old one" })).structuredContent.sessionId;
+		const fresh = client.call({ prompt: "/ask-fresh", sessionId });
+		await client.waitFor(() => client.serverRequests.length === 1);
+		const queued = client.call({ prompt: "[hello] queued", sessionId });
+		// (Answered in order: the server has the queued prompt when it gets the form's answer.)
+		await client.request("ping", {});
+		client.answer(client.serverRequests[0], { action: "accept", content: { confirm: true } });
+		expect((await fresh).structuredContent.sessionId).not.toBe(sessionId);
+		expect((await queued).structuredContent.sessionId).toBe(sessionId);
+		expect(requests.at(-1)?.users).toEqual(["[hello] old one", "[hello] queued"]);
+	});
+
+	it("refuses another directory for a session alike when it is open and when it is opened again", async () => {
+		const otherDir = join(root, "not-its-project");
+		mkdirSync(otherDir, { recursive: true });
+		const { client } = await startClient();
+		const { sessionId } = (await client.call({ prompt: "[hello] here" })).structuredContent;
+		const open = await client.call({ prompt: "[hello] there", sessionId, cwd: otherDir });
+		expect(open).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("works in") }] });
+		await client.stop();
+
+		const other = await startClient();
+		const reopened = await other.client.call({ prompt: "[hello] there", sessionId, cwd: otherDir });
+		expect(reopened).toEqual(open);
+		const again = await other.client.call({ prompt: "[hello] again", sessionId, cwd: projectDir });
+		expect(again.structuredContent.sessionId).toBe(sessionId);
+	});
+
+	it("continues a session whose directory was moved in the directory the call names", async () => {
+		const [before, after] = [join(root, "before-move"), join(root, "after-move")];
+		mkdirSync(before);
+		const sessionDir = join(root, "move-sessions");
+		const first = await startClient(["--session-dir", sessionDir]);
+		const { sessionId } = (await first.client.call({ prompt: "[hello] before", cwd: before })).structuredContent;
+		await first.client.stop();
+		renameSync(before, after);
+
+		const { client } = await startClient(["--session-dir", sessionDir]);
+		const moved = await client.call({ prompt: "[hello] after", sessionId, cwd: after });
+		expect(moved.structuredContent.sessionId).toBe(sessionId);
+		expect(requests.at(-1)?.users).toEqual(["[hello] before", "[hello] after"]);
+	});
+
+	it("opens other sessions after a call is cancelled while its session's startup asks the user", async () => {
+		const extensionPath = join(root, "startup-ask-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.on("session_start", async (_event, ctx) => {
+		if (globalThis.startupAsked) return;
+		globalThis.startupAsked = true;
+		await ctx.ui.confirm("Set up?", "");
+	});
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], { elicitation: { form: {} } });
+		client.onRequest = () => undefined;
+		const call = client.send("tools/call", { name: "prompt", arguments: { prompt: "[hello] first" } });
+		await client.waitFor(() => client.serverRequests.length === 1);
+		client.notify("notifications/cancelled", { requestId: call.id });
+		const next = await client.call({ prompt: "[hello] next" });
+		expect(next.structuredContent.text).toBe("Hello from the fake model.");
+		expect(client.notifications).toContainEqual(
+			expect.objectContaining({
+				method: "notifications/cancelled",
+				params: { requestId: client.serverRequests[0].id },
+			}),
+		);
+		expect(client.responses.some((response) => response.id === call.id)).toBe(false);
+	});
+
+	it("answers more calls at once than it keeps sessions open", async () => {
+		const { client } = await startClient();
+		const calls = Array.from({ length: 12 }, () => client.call({ prompt: "[together] go" }));
+		const texts = (await Promise.all(calls)).map((result) => result.structuredContent?.text);
+		expect(texts).toEqual(Array.from({ length: 12 }, () => "Together."));
+	});
+
+	it("keeps the session's model when a call names another one with a thinking level it lacks", async () => {
+		const { client } = await startClient();
+		const { sessionId } = (await client.call({ prompt: "[hello] first" })).structuredContent;
+		const refused = await client.call({ prompt: "hi", sessionId, model: "fake/other-model", thinking: "high" });
+		expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("thinking level") }] });
+		await client.call({ prompt: "[hello] still", sessionId });
+		expect(requests.at(-1)?.model).toBe("fake-model");
+	});
 });

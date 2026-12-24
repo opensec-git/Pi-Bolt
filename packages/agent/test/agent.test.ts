@@ -90,6 +90,75 @@ function createDeferred(): {
 }
 
 describe("Agent", () => {
+	it("keeps the messages it was given when the caller uses its array again", async () => {
+		const requests: unknown[][] = [];
+		const agent = new Agent({
+			streamFn: (_model, context) => {
+				requests.push(context.messages.map((message) => message.content));
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				return stream;
+			},
+		});
+		const batch = [createUserMessage("submitted")];
+
+		const run = agent.prompt(batch);
+		batch[0] = createUserMessage("next draft");
+		await run;
+
+		expect(requests).toEqual([["submitted"]]);
+		expect(agent.state.messages[0]).toMatchObject({ content: "submitted" });
+	});
+
+	it("names the model a failed request went to", async () => {
+		const selected = getModel("openai", "gpt-4o");
+		const routed = getModel("anthropic", "claude-sonnet-4-6");
+		let redirect = true;
+		const agent = new Agent({
+			initialState: { model: selected },
+			prepareRequest: () => {
+				if (!redirect) throw new Error("not prepared");
+				return { model: routed };
+			},
+			streamFn: () => {
+				throw new Error("connection failed");
+			},
+		});
+
+		await agent.prompt("one");
+		expect(agent.state.messages.at(-1)).toMatchObject({
+			errorMessage: "connection failed",
+			api: routed.api,
+			provider: routed.provider,
+			model: routed.id,
+		});
+
+		// No request was made: the selected model.
+		redirect = false;
+		await agent.prompt("two");
+		expect(agent.state.messages.at(-1)).toMatchObject({ errorMessage: "not prepared", model: selected.id });
+	});
+
+	it("runs queued messages after a transcript that ends with a user message", async () => {
+		const requests: unknown[][] = [];
+		const agent = new Agent({
+			initialState: { messages: [createUserMessage("unanswered")] },
+			streamFn: (_model, context) => {
+				requests.push(context.messages.filter((m) => m.role === "user").map((message) => message.content));
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				return stream;
+			},
+		});
+
+		expect(await agent.runQueuedMessages()).toBe(false);
+		agent.followUp(createUserMessage("queued"));
+		expect(await agent.runQueuedMessages()).toBe(true);
+
+		expect(requests).toEqual([["unanswered", "queued"]]);
+		expect(agent.hasQueuedMessages()).toBe(false);
+	});
+
 	it("uses the configured default when a legacy caller omits streamFn", async () => {
 		let calls = 0;
 		setDefaultStreamFn(() => {

@@ -587,6 +587,18 @@ describe("Mistral HTTP transport", () => {
 		expect(passedOn).toBe(true);
 	});
 
+	it("passes on how long the server asks to wait", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+		const fetch: FetchFunction = async () =>
+			new Response('{"message":"rate limited"}', { status: 429, headers: { "retry-after": "30" } });
+
+		const message = await streamMistral(model, context, { apiKey: "test", fetch }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.retryAfterMs).toBe(30_000);
+	});
+
 	it("preserves HTTP status and response bodies in errors", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({

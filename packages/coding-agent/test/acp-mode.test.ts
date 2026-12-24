@@ -6,13 +6,14 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENV_AGENT_DIR } from "../src/config.ts";
@@ -39,7 +40,14 @@ const executable = process.env.PI_ACP_TEST_EXECUTABLE;
 // A fake OpenAI-compatible model: the last user message picks a script, one step per model turn.
 // ============================================================================
 
-type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean; pauseMs?: number };
+type Step = {
+	text?: string;
+	tool?: { name: string; args: Record<string, unknown> };
+	hang?: boolean;
+	pauseMs?: number;
+	status?: number;
+	tokens?: number;
+};
 
 const SCRIPTS: Record<string, Step[]> = {
 	tools: [
@@ -62,6 +70,9 @@ const SCRIPTS: Record<string, Step[]> = {
 	timeout: [{ tool: { name: "bash", args: { command: "echo started; sleep 5", timeout: 1 } } }, { text: "Ran it." }],
 	touch: [{ tool: { name: "touch", args: {} } }, { text: "Touched." }],
 	slow: [{ hang: true }],
+	fail: [{ status: 400 }],
+	// (Nearly the context window: Pi compacts before the next request.)
+	full: [{ tool: { name: "bash", args: { command: "echo hi" } }, tokens: 199_000 }, { text: "Not compacted." }],
 	pause: [{ pauseMs: 3000, text: "After a pause." }],
 };
 
@@ -106,6 +117,11 @@ function startFakeModel(): Promise<Server> {
 			}
 			const script = SCRIPTS[Object.keys(SCRIPTS).find((name) => prompt.includes(`[${name}]`)) ?? "hello"];
 			const step = script[Math.min(turn, script.length - 1)];
+			if (step.status) {
+				res.writeHead(step.status, { "content-type": "application/json" });
+				res.end(JSON.stringify({ error: { message: "the fake model refused" } }));
+				return;
+			}
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(sse({ role: "assistant", content: "" }));
 			if (step.hang) return; // Never answers: the client cancels.
@@ -129,7 +145,7 @@ function startFakeModel(): Promise<Server> {
 				res.write(sse({}, "stop"));
 			}
 			res.write(
-				`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: "fake-model", choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } })}\n\n`,
+				`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: "fake-model", choices: [], usage: { prompt_tokens: (step.tokens ?? 15) - 3, completion_tokens: 3, total_tokens: step.tokens ?? 15 } })}\n\n`,
 			);
 			res.end("data: [DONE]\n\n");
 		});
@@ -901,6 +917,12 @@ export default function (pi) {
 		// The next prompt does not offer it.
 		await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] tools?" }] });
 		expect(offeredTools.sort()).toEqual(["find", "grep", "ls", "read"]);
+
+		// The default mode does.
+		await client.request("session/set_mode", { sessionId, modeId: "default" });
+		await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] tools?" }] });
+		expect(offeredTools).toContain("touch");
+		expect(offeredTools).toContain("bash");
 	});
 
 	it("decides project trust for each new session, not once when the process started", async () => {
@@ -1122,5 +1144,127 @@ export default function (pi) {
 		// Deleting it again, or a session that never was, succeeds.
 		expect(await client.request("session/delete", { sessionId })).toEqual({});
 		expect(await client.request("session/delete", { sessionId: "never-was" })).toEqual({});
+	});
+
+	it("deletes only the file of the session it names after an extension opened another one in its place", async () => {
+		const extensionPath = join(root, "move-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.registerCommand("move-to", {
+		description: "Open another session here",
+		handler: async (path, ctx) => {
+			await ctx.switchSession(path);
+		},
+	});
+}
+`,
+		);
+		const sessionDir = join(root, "moved-sessions");
+		const { client } = await startClient(["-e", extensionPath, "--session-dir", sessionDir], CLIENT_CAPABILITIES, {
+			PATH: dirname(process.execPath),
+		});
+		const start = async () => {
+			const { sessionId } = await client.request<SessionResponse>("session/new", {
+				cwd: projectDir,
+				mcpServers: [],
+			});
+			await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] hi" }] });
+			const file = readdirSync(sessionDir).find((name) => name.includes(sessionId)) as string;
+			return { sessionId, path: join(sessionDir, file) };
+		};
+		const moveTo = (sessionId: string, path: string) =>
+			client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: `/move-to ${path}` }] });
+		const [a, b, c] = [await start(), await start(), await start()];
+		await client.request("session/close", { sessionId: b.sessionId });
+
+		await moveTo(a.sessionId, b.path);
+		expect(await client.request("session/delete", { sessionId: a.sessionId })).toEqual({});
+		expect([existsSync(a.path), existsSync(b.path)]).toEqual([false, true]);
+
+		// Deleting the other one closes the session that has it open, which would write to the file again.
+		await moveTo(c.sessionId, b.path);
+		expect(await client.request("session/delete", { sessionId: b.sessionId })).toEqual({});
+		expect([existsSync(b.path), existsSync(c.path)]).toEqual([false, true]);
+		const prompt = await client.call("session/prompt", {
+			sessionId: c.sessionId,
+			prompt: [{ type: "text", text: "[hello] still there?" }],
+		});
+		expect(prompt.error?.code).toBe(-32002);
+	});
+
+	it("loads a listed session from where its file is now, and fails when it is gone", async () => {
+		const sessionDir = join(root, "renamed-sessions");
+		const first = await startClient(["--session-dir", sessionDir]);
+		const { sessionId } = await first.client.request<SessionResponse>("session/new", {
+			cwd: projectDir,
+			mcpServers: [],
+		});
+		await first.client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] moved" }] });
+		await first.client.stop();
+
+		const { client } = await startClient(["--session-dir", sessionDir]);
+		const load = () => client.call("session/load", { sessionId, cwd: projectDir, mcpServers: [] });
+		expect((await client.request<{ sessions: SessionInfo[] }>("session/list", {})).sessions).toHaveLength(1);
+		const path = join(sessionDir, readdirSync(sessionDir).find((name) => name.endsWith(".jsonl")) as string);
+		renameSync(path, `${path}.moved`);
+		expect((await load()).error?.code).toBe(-32002);
+		// Nothing was opened in its place.
+		expect(existsSync(path)).toBe(false);
+
+		renameSync(`${path}.moved`, join(sessionDir, "renamed.jsonl"));
+		expect((await load()).error).toBeUndefined();
+		expect(client.updatesOf("user_message_chunk").map((u) => blockText(u.content))).toEqual(["[hello] moved"]);
+	});
+
+	it("lists the sessions of the settings' session directory with and without a directory filter", async () => {
+		const settingsAgentDir = join(root, "agent-session-dir");
+		mkdirSync(settingsAgentDir, { recursive: true });
+		for (const file of ["models.json", "auth.json"]) {
+			writeFileSync(join(settingsAgentDir, file), readFileSync(join(agentDir, file)));
+		}
+		const settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"));
+		writeFileSync(
+			join(settingsAgentDir, "settings.json"),
+			JSON.stringify({ ...settings, sessionDir: join(root, "settings-sessions") }),
+		);
+		const client = new AcpTestClient(projectDir, settingsAgentDir);
+		clients.push(client);
+		await client.request("initialize", { protocolVersion: 1, clientCapabilities: CLIENT_CAPABILITIES });
+		const { sessionId } = await client.request<SessionResponse>("session/new", { cwd: projectDir, mcpServers: [] });
+		await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] listed" }] });
+		for (const params of [{}, { cwd: projectDir }]) {
+			const listed = await client.request<{ sessions: SessionInfo[] }>("session/list", params);
+			expect(listed.sessions.map((session) => session.sessionId)).toEqual([sessionId]);
+		}
+	});
+
+	it("reports the model's error when the conversation was compacted during the prompt", async () => {
+		const extensionPath = join(root, "compact-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.on("session_before_compact", ({ preparation }) => ({
+		// The fake model answers the last user message, which is the summary now: it refuses.
+		compaction: {
+			summary: "[fail]",
+			firstKeptEntryId: preparation.firstKeptEntryId,
+			tokensBefore: preparation.tokensBefore,
+		},
+	}));
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], {
+			...CLIENT_CAPABILITIES,
+			session: { notices: {}, compaction: {} },
+		});
+		const { sessionId } = await client.request<SessionResponse>("session/new", { cwd: projectDir, mcpServers: [] });
+		const prompt = (text: string) => client.call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+		for (const text of ["[hello] one", "[hello] two", "[hello] three"]) await prompt(text);
+		const plain = await prompt("[fail]");
+		expect(plain.error).toMatchObject({ code: -32603, message: expect.stringContaining("the fake model refused") });
+		expect((await prompt("[full]")).error).toEqual(plain.error);
+		expect(client.updatesOf("compaction_update").at(-1)?.status).toBe("completed");
 	});
 });

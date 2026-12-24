@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -271,6 +280,68 @@ describe("remote control background service", () => {
 		expect(String(elsewhere.error)).toContain("is not a project Pi-Bolt has worked in");
 		const unknownFile = await phone.request({ type: "switch_session", sessionPath: "/etc/passwd" });
 		expect(unknownFile).toMatchObject({ success: false, error: "No such session on this computer" });
+	});
+
+	it("keeps a session started from a resumed one in the service's session directory", async () => {
+		const { agentDir, sessionDir, newer, newerSession, faux } = await setup();
+		const { phone } = await pairPhone(agentDir);
+		faux.setResponses([fauxAssistantMessage("saved")]);
+		await phone.request({ type: "new_session" });
+		await until(() => helloOf(phone, 1) !== undefined, "the second remote_hello");
+		await phone.request({ type: "prompt", message: "a new one" });
+		await phone.waitFor((message) => message.type === "agent_settled");
+		const response = await phone.request({ type: "list_sessions", cwd: newer });
+		const { sessions } = response.data as { sessions: Array<{ path: string; preview: string }> };
+		expect(sessions.map((session) => session.preview)).toEqual(["a new one", "newer question"]);
+		expect(sessions[1].path).toBe(newerSession);
+		expect(readdirSync(sessionDir).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
+	});
+
+	it("opens the most recent session that still has its folder when the last one's was renamed", async () => {
+		const { agentDir, older, newer, host } = await setup({ host: { idleDisposeMs: 0, idleCheckMs: 20 } });
+		const { phone, key, uri } = await pairPhone(agentDir);
+		expect(helloOf(phone)?.host.cwd).toBe(newer);
+		phone.close();
+		await phone.closed;
+		await until(
+			() =>
+				readFileSync(join(agentDir, "remote-control", "service.log"), "utf8").includes("Closed the idle session"),
+			"the idle session to close",
+		);
+		const renamed = `${newer}-renamed`;
+		renameSync(newer, renamed);
+		cleanups.push(() => rmSync(renamed, { recursive: true, force: true }));
+		expect(host.status().session?.cwd).toBeUndefined();
+		const again = track(await connectTestClient(uri, key, { pair: false }));
+		expect(helloOf(again)?.host.cwd).toBe(older);
+	});
+
+	it("shows a dialog of the opening session to a phone that connects after the first one left", async () => {
+		const { createRuntime } = await runtimeFactory(tempDir("pi-svc-runtime-"));
+		const { agentDir } = await setup({
+			host: {
+				createRuntime: async (options) => {
+					await options.projectTrustContext?.ui.select("Trust this project?", ["Yes", "No"]);
+					return createRuntime(options);
+				},
+			},
+		});
+		const uri = await pairingUri(agentDir);
+		const key = generateKeyPair();
+		const isDialog = (message: Record<string, unknown>) =>
+			message.type === "extension_ui_request" && message.method === "select";
+		const first = track(await connectTestClient(uri, key, { ready: false }));
+		first.send({ type: "remote_ready" });
+		const asked = await first.waitFor(isDialog);
+		first.close();
+		await first.closed;
+
+		const second = track(await connectTestClient(uri, key, { pair: false, ready: false }));
+		second.send({ type: "remote_ready" });
+		expect(await second.waitFor(isDialog)).toEqual(asked);
+		second.send({ type: "extension_ui_response", id: asked.id, value: "Yes" });
+		await second.waitFor((message) => message.type === "remote_hello");
+		expect(second.received.filter(isDialog)).toHaveLength(1);
 	});
 
 	it.each([false, true])(

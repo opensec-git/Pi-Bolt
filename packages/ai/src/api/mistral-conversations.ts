@@ -20,6 +20,7 @@ import { shortHash } from "../utils/hash.ts";
 import { reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { cacheJsonSerialization } from "../utils/json-body.ts";
+import { parseRetryAfterMs } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -172,6 +173,9 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatMistralError(error);
+			if (error instanceof MistralHttpError && error.retryAfterMs !== undefined) {
+				output.retryAfterMs = error.retryAfterMs;
+			}
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
 		}
@@ -325,7 +329,7 @@ async function requestMistralStream(
 
 		if (!response.ok) {
 			const body = await response.text();
-			throw new MistralHttpError(response.status, body, response.statusText);
+			throw new MistralHttpError(response.status, body, response.statusText, parseRetryAfterMs(response.headers));
 		}
 		if (!response.body) {
 			throw new Error("Mistral response has no body");
@@ -340,12 +344,14 @@ async function requestMistralStream(
 class MistralHttpError extends Error {
 	statusCode: number;
 	body: string;
+	retryAfterMs: number | undefined;
 
-	constructor(statusCode: number, body: string, statusText: string) {
+	constructor(statusCode: number, body: string, statusText: string, retryAfterMs: number | undefined) {
 		super(statusText || `Request failed with status ${statusCode}`);
 		this.name = "MistralHttpError";
 		this.statusCode = statusCode;
 		this.body = body;
+		this.retryAfterMs = retryAfterMs;
 	}
 }
 

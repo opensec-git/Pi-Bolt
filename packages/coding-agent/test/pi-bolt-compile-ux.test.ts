@@ -26,6 +26,7 @@ import {
 	compileLogPath,
 	download,
 	extensionFiles,
+	install,
 	projectExtensionLines,
 	publishTo,
 	releaseArchives,
@@ -275,6 +276,21 @@ describe("pi-bolt compile cleans up after itself (#11)", () => {
 		expect(compileLogPath("/work", "/work/two/")).toBe("/work/two.compile.log");
 	});
 
+	test("with --out, a file that is no log of this command keeps its name, and the log gets a number", () => {
+		const out = join(dir, "one");
+		const log = join(dir, "one.compile.log");
+		writeFileSync(log, "another program's log\n");
+		expect(compileLogPath(dir, out)).toBe(join(dir, "one.compile.2.log"));
+		mkdirSync(join(dir, "one.compile.2.log"));
+		expect(compileLogPath(dir, out)).toBe(join(dir, "one.compile.3.log"));
+		// (Its own from before is written again, and removed once a compile succeeds.)
+		const own = "# pi-bolt compile: all of what the compiler printed, 2026-10-27T00:00:00.000Z\nerror\n";
+		writeFileSync(join(dir, "one.compile.3.log"), own);
+		expect(compileLogPath(dir, out)).toBe(join(dir, "one.compile.3.log"));
+		writeFileSync(log, own);
+		expect(compileLogPath(dir, out)).toBe(log);
+	});
+
 	test("the installer's uninstall removes compile.log and the work folders too", () => {
 		const install = join(dir, "install");
 		mkdirSync(join(install, "pi-bolt-linux-x64"), { recursive: true });
@@ -343,6 +359,30 @@ describe("pi-bolt compile --out replaces only an earlier build", () => {
 		expect(() => publishTo(join(dir, "no-stage"), out)).toThrow();
 		expect(readFileSync(join(out, "pi"), "utf8")).toBe("1.0.0");
 		expect(readdirSync(dir)).toEqual(["out"]);
+	});
+});
+
+describe("pi-bolt compile in place", () => {
+	const build = (folder: string, version: string) => {
+		mkdirSync(folder);
+		writeFileSync(join(folder, "pi"), version);
+		return folder;
+	};
+
+	test("keeps the build it replaces as .previous", () => {
+		const current = build(join(dir, "pi-bolt"), "1.0.0");
+		build(`${current}.previous`, "0.9.0");
+		install(build(join(dir, "stage"), "1.0.1"), current);
+		expect(readFileSync(join(current, "pi"), "utf8")).toBe("1.0.1");
+		expect(readFileSync(join(`${current}.previous`, "pi"), "utf8")).toBe("1.0.0");
+		expect(readdirSync(dir).sort()).toEqual(["pi-bolt", "pi-bolt.previous"]);
+	});
+
+	test("the build stays in place when the new one cannot be put there", () => {
+		const current = build(join(dir, "pi-bolt"), "1.0.0");
+		expect(() => install(join(dir, "no-stage"), current)).toThrow(/ENOENT.*no-stage/);
+		expect(readFileSync(join(current, "pi"), "utf8")).toBe("1.0.0");
+		expect(readdirSync(dir)).toEqual(["pi-bolt"]);
 	});
 });
 

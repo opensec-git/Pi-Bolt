@@ -2412,6 +2412,16 @@ describe("edit tool fuzzy matching", () => {
 		rmSync(testDir, { recursive: true, force: true });
 	});
 
+	it("edits by a near match in a file whose last line is only spaces", async () => {
+		const testFile = join(testDir, "spaces-at-end.txt");
+		writeFileSync(testFile, "const a = \u2018x\u2019;\nfoo();\n  ");
+		await editTool.execute("test-fuzzy-end", {
+			path: testFile,
+			edits: [{ oldText: "const a = 'x';", newText: "const a = 'y';" }],
+		});
+		expect(readFileSync(testFile, "utf-8")).toBe("const a = 'y';\nfoo();\n  ");
+	});
+
 	it("should match text with trailing whitespace stripped", async () => {
 		const testFile = join(testDir, "trailing-ws.txt");
 		// File has trailing spaces on lines

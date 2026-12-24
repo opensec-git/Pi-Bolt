@@ -89,6 +89,31 @@ describe("isContextOverflow", () => {
 		expect(isContextOverflow({ ...message, stopReason: "stop" })).toBe(false);
 	});
 
+	it.each([
+		"prompt token count of 218345 exceeds the limit of 128000",
+		'400 {"error":{"message":"prompt token count of 218345 exceeds the limit of 128000","code":"model_max_prompt_tokens_exceeded"}}',
+		"Input tokens (40000) exceeds the limit of 32768",
+		"Token count exceeds the limit of 32768",
+		"Number of tokens in the prompt exceeds the limit of 32768",
+		"The prompt exceeds the limit of 32768 tokens",
+		"Input length 40000 exceeds the limit of 32768",
+		"Request size of 12345678 bytes exceeds the limit of 10485760",
+	])("detects an input size over a limit: %s", (errorMessage) => {
+		expect(isContextOverflow(createErrorMessage(errorMessage, "github-copilot"), 128000)).toBe(true);
+	});
+
+	it.each([
+		"Number of tools exceeds the limit of 128",
+		"Number of images in the request exceeds the limit of 20",
+		"Number of input images exceeds the limit of 20",
+		"The number of tool calls per request exceeds the limit of 64",
+		"Tool name length exceeds the limit of 64",
+		"max_tokens exceeds the limit of 8192",
+		"max_completion_tokens: 100000 exceeds the limit of 64000",
+	])("does not mistake another limit for an input overflow: %s", (errorMessage) => {
+		expect(isContextOverflow(createErrorMessage(errorMessage), 200000)).toBe(false);
+	});
+
 	it("detects explicit Ollama prompt-too-long errors", () => {
 		const message = createErrorMessage("400 `prompt too long; exceeded max context length by 100918 tokens`");
 		expect(isContextOverflow(message, 32768)).toBe(true);

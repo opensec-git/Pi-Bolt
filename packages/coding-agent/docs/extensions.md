@@ -422,6 +422,7 @@ Handlers run in extension load order, then registration order. Some events notif
 | Gate | A handled input, blocked tool call, cancelled session operation, or handled `user_bash` command stops that operation's normal fallback path. |
 | Actionable boundary | Each `turn_end` or `agent_before_settle` handler sees the entries and continuation decision proposed so far. |
 | Last override | The last `cache_warming_decision` handler that returns an action wins. |
+| Field override | `session_before_compact` and `session_before_tree` handlers each set the fields they return. A field that several handlers return has the last value; `replaceInstructions` applies only to the `customInstructions` of the same handler. |
 
 Notification handlers should not perform slow work on a streaming event. Transform handlers should preserve fields they do not intentionally own, and gate handlers should fail closed when their safety decision cannot be made.
 
@@ -764,7 +765,8 @@ Host integrations that construct `TurnEndEvent` values must provide `messageEntr
 
 Fired for message lifecycle updates.
 
-- `message_start` and `message_end` fire for every message, including user, assistant, tool-result, and custom messages.
+- `message_start` and `message_end` fire for every message of a run, including user, assistant, tool-result, and custom messages.
+- A custom message that is stored without a turn (sent while idle without `triggerTurn: true`, or with `triggerTurn: false`) is saved as it was sent. These events do not fire for it.
 - `message_update` fires for assistant streaming updates.
 - `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.
 

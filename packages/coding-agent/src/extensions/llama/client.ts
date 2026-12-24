@@ -360,16 +360,23 @@ export class LlamaClient {
 			onProgress({ message: "Downloading model" });
 			while (true) {
 				if (signal?.aborted) throw signal.reason ?? new Error("Cancelled");
-				if (failure) throw new Error(failure);
 				const models = await this.list({ signal });
 				polls++;
 				const entry = models.find((candidate) => candidate.id === model);
+				// Checked after the request: the event may arrive while it runs.
+				if (failure || (sawDownloading && !finished && entry?.status.failed)) {
+					throw new Error(failure ?? "Download failed");
+				}
 				if (entry?.status.value === "downloading") {
 					sawDownloading = true;
 					const progress = parseDownloadProgress(entry.status.progress);
 					if (progress) onProgress(progress);
 				} else if (finished || (entry && (sawDownloading || polls >= 2))) {
-					return this.list({ reload: true, signal });
+					const catalog = await this.list({ reload: true, signal });
+					// The server may list a repository under the tag it chose (`owner/name:Q4_K_M`).
+					const listed = catalog.some(({ id }) => id === model || id.startsWith(`${model}:`));
+					if (failure || (!finished && !listed)) throw new Error(failure ?? "Download failed");
+					return catalog;
 				}
 				await sleep(500, signal);
 			}

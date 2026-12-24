@@ -1,4 +1,5 @@
-import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
+import { statSync } from "fs";
+import { mkdir as fsMkdir, readFile as fsReadFile, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import type { Static } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -34,6 +35,20 @@ const defaultWriteOperations: WriteOperations = {
 export interface WriteToolOptions {
 	/** Custom operations for file writing. Default: local filesystem */
 	operations?: WriteOperations;
+}
+
+/** Files over this size are overwritten without keeping their contents for a write that fails. */
+const MAX_KEPT_BYTES = 64 * 1024 * 1024;
+
+/** The contents of the regular file at `path`, or undefined where there is none to keep (or to read: a pipe would block). */
+async function readForRestore(path: string): Promise<Buffer | undefined> {
+	try {
+		const stats = statSync(path, { throwIfNoEntry: false });
+		if (!stats?.isFile() || stats.size === 0 || stats.size > MAX_KEPT_BYTES) return undefined;
+		return await fsReadFile(path);
+	} catch {
+		return undefined;
+	}
 }
 
 export function createWriteToolDefinition(
@@ -72,10 +87,15 @@ export function createWriteToolDefinition(
 
 				throwIfAborted();
 				if (ops === defaultWriteOperations) {
+					const before = await readForRestore(absolutePath);
+					throwIfAborted();
 					// Fast path: write directly; only create parent directories on ENOENT/ENOTDIR.
 					try {
 						await fsWriteFile(absolutePath, content, "utf-8");
 					} catch (error: unknown) {
+						// (A full disk, a file size limit: the file is cut off by then. Its old contents fit before, and written in
+						// place they keep its links, permissions and owner.)
+						if (before) await fsWriteFile(absolutePath, before).catch(() => {});
 						const code = error instanceof Error && "code" in error ? error.code : undefined;
 						if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
 						throwIfAborted();

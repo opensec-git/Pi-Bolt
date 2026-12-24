@@ -127,10 +127,8 @@ class SessionSpending(
     private fun charged(charges: List<Charge>): Reaction {
         if (charges.isEmpty()) return Reaction.NONE
         var changed = false
-        for (charge in charges) {
-            if (tally.add(charge)) changed = true
-            if (recorded.add(charge.key)) store.record(charge)
-        }
+        for (charge in charges) if (tally.add(charge)) changed = true
+        store.record(charges.filter { recorded.add(it.key) })
         if (changed) _cost.value = tally.total
         val s = status()
         val warning = (s as? CapStatus.Near)?.takeIf { store.warnOnce(it.kind, store.period(it.kind, sessionId)) }?.let { SpendCaps.near(it.kind, it.limit, it.spent) }

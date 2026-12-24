@@ -66,6 +66,26 @@ describe.each([false, true])("openai-completions deltas of parallel calls (direc
 		expect((await receive(events, direct)).paths).toEqual(["AB", "A"]);
 	});
 
+	it("keeps calls apart that all have index 0", async () => {
+		const call = (id: string, text: string) =>
+			chunk({ tool_calls: [{ index: 0, id, type: "function", function: { name: "read", arguments: text } }] });
+		const whole = [{ data: call("a", '{"path":"A"}') }, { data: call("b", '{"path":"B"}') }];
+		expect((await receive(whole, direct)).paths).toEqual(["A", "B"]);
+		const pieces = [
+			{ data: call("a", '{"path":"') },
+			{ data: args(0, "A") },
+			{ data: args(0, '"}') },
+			{ data: call("b", '{"path":"') },
+			{ data: args(0, "B") },
+			{ data: args(0, '"}') },
+		];
+		expect((await receive(pieces, direct)).paths).toEqual(["A", "B"]);
+		// The same call again, by its id.
+		expect((await receive([{ data: call("a", '{"path":"') }, { data: call("a", 'A"}') }], direct)).paths).toEqual([
+			"A",
+		]);
+	});
+
 	it("takes the arguments, not another field of that name", async () => {
 		// The delta is escaped in another way than JSON.stringify() does, the other field is not.
 		const odd = (text: string, other: string) =>

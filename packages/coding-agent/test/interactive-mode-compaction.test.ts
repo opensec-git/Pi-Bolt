@@ -206,6 +206,50 @@ describe("InteractiveMode compaction events", () => {
 		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
 	});
 
+	test("keeps the row of a ! command that still runs", async () => {
+		const chatContainer = new Container();
+		const running = new Text("$ sleep 5");
+		const compaction = { type: "compaction", id: "c", parentId: null, timestamp: "2025-01-02T00:00:00Z" };
+		const fakeThis = {
+			isInitialized: true,
+			footer: { invalidate: vi.fn() },
+			programStatus: { handleEvent: vi.fn() },
+			defaultEditor: {},
+			chatContainer,
+			bashComponent: running,
+			pendingBashComponents: [] as unknown[],
+			sessionManager: { buildContextEntries: () => [compaction] },
+			renderKeptEntriesBelowNotice: vi.fn(),
+			addMessageToChat: () => chatContainer.addChild(new Text("summary")),
+			clearStatusIndicator: vi.fn(),
+			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
+			settingsManager: { getShowTerminalProgress: () => false },
+			ui: { requestRender: vi.fn() },
+			addRunningBashRow: Reflect.get(InteractiveMode.prototype, "addRunningBashRow"),
+		};
+		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+			this: typeof fakeThis,
+			event: unknown,
+		) => Promise<void>;
+		const event = {
+			type: "compaction_end",
+			reason: "manual",
+			result: { tokensBefore: 1, summary: "summary" },
+			aborted: false,
+			willRetry: false,
+		};
+
+		chatContainer.addChild(running);
+		await handleEvent.call(fakeThis, event);
+		expect(chatContainer.children).toHaveLength(2);
+		expect(chatContainer.children[1]).toBe(running);
+
+		// One that waits below the chat for the reply's end stays there only.
+		fakeThis.pendingBashComponents = [running];
+		await handleEvent.call(fakeThis, event);
+		expect(chatContainer.children).not.toContain(running);
+	});
+
 	test("puts a notice above the kept messages only when some are drawn", () => {
 		const kept: SessionEntry = {
 			type: "message",

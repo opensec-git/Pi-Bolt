@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import type { RemoteControlSettings } from "../../src/core/settings-schema.ts";
@@ -406,6 +406,47 @@ describe("remote control", () => {
 		release?.();
 	});
 
+	it("sends the queued messages in the snapshot, so a phone that reconnects shows and clears them", async () => {
+		let release: () => void = () => {};
+		const waitTool: AgentTool = {
+			name: "wait",
+			label: "Wait",
+			description: "Wait",
+			parameters: Type.Object({}),
+			execute: async () => {
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				return { content: [{ type: "text", text: "waited" }], details: {} };
+			},
+		};
+		const { harness, uri } = await setup({ tools: [waitTool] });
+		cleanups.push(() => release());
+		const key = generateKeyPair();
+		const phone = track(await connectTestClient(uri(), key));
+		harness.setResponses([fauxAssistantMessage([fauxToolCall("wait", {})], { stopReason: "toolUse" })]);
+		await phone.request({ type: "prompt", message: "start" });
+		await phone.waitFor((message) => message.type === "tool_execution_start");
+		await phone.request({ type: "steer", message: "also lint" });
+		await phone.request({ type: "follow_up", message: "then commit" });
+		phone.close();
+		await phone.closed;
+
+		const again = track(await connectTestClient(uri(), key, { pair: false }));
+		const hello = await again.waitFor((message) => message.type === "remote_hello");
+		const queued = { pendingMessageCount: 2, steering: ["also lint"], followUp: ["then commit"] };
+		expect(hello.state).toMatchObject(queued);
+		expect((await again.request({ type: "get_state" })).data).toMatchObject(queued);
+		await again.request({ type: "clear_queue" });
+		expect((await again.request({ type: "get_state" })).data).toMatchObject({
+			pendingMessageCount: 0,
+			steering: [],
+			followUp: [],
+		});
+		release();
+		await harness.session.abort();
+	});
+
 	it("refuses commands that are not available remotely", async () => {
 		const { uri } = await setup();
 		const phone = track(await connectTestClient(uri(), generateKeyPair()));
@@ -577,6 +618,23 @@ describe("remote control", () => {
 				start: async () => ({ endpoint, stop: () => stopped.push(endpoint) }),
 			};
 		};
+
+		it("disconnects a phone that another terminal revoked", async () => {
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			try {
+				const { controller, uri } = await controllerSetup();
+				const key = generateKeyPair();
+				const phone = await connectTestClient(uri, key);
+				await phone.waitFor((message) => message.type === "remote_hello");
+				// `/remote-control devices` there edits the same store.
+				const { store } = controller as unknown as { store: RemoteControlStore };
+				store.removeDevice(key.publicKey.toString("base64url"));
+				vi.advanceTimersByTime(20_000);
+				expect(await phone.closed).toBe(CloseCode.NotAuthorized);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
 
 		it("starts the Cloudflare tunnel by default and puts both addresses in the QR code", async () => {
 			const tunnel = fakeTunnel();

@@ -648,6 +648,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 					autoCompactionEnabled: session.autoCompactionEnabled,
 					messageCount: session.messages.length,
 					pendingMessageCount: session.pendingMessageCount,
+					steering: session.getSteeringMessages(),
+					followUp: session.getFollowUpMessages(),
 				};
 				return success(id, "get_state", state);
 			}

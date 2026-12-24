@@ -51,6 +51,16 @@ describe("buildInitialMessage", () => {
 		expect(parsed.messages).toEqual([]);
 	});
 
+	test("keeps stdin and file text apart from a first message that is a command", () => {
+		const parsed = createArgs(["/review parser", "Second message"]);
+		const result = buildInitialMessage({ parsed, stdinContent: "stdin", fileText: "file\n" });
+
+		expect(result.initialMessage).toBe("/review parser");
+		expect(result.initialAttachedText).toBe("stdin\nfile\n");
+		expect(parsed.messages).toEqual(["Second message"]);
+		expect(buildInitialMessage({ parsed: createArgs(["/review"]) })).toEqual({ initialMessage: "/review" });
+	});
+
 	test("combines stdin, file text, and first CLI message in one prompt", () => {
 		const parsed = createArgs(["Explain it", "Second message"]);
 		const result = buildInitialMessage({

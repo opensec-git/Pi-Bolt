@@ -763,7 +763,8 @@ export function createGrepToolDefinition(
 								settle(() => reject(new Error("Operation aborted")));
 								return;
 							}
-							if (!killedDueToLimit && code !== 0 && code !== 1) {
+							// (With matches, an error is of files it could not read: as the in-process search, which passes over them.)
+							if (!killedDueToLimit && code !== 0 && code !== 1 && !(code === 2 && matchCount > 0)) {
 								const errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;
 								settle(() => reject(new Error(errorMsg)));
 								return;

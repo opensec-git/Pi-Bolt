@@ -123,21 +123,30 @@ final class AppModel {
     /// Forget a computer on this phone. The computer still lists the phone until revoked in /remote-control devices.
     func forget(_ host: PairedHost) {
         if live?.hostId == host.id { closeSession() }
-        hosts.remove(host.id)
+        guard hosts.remove(host.id) else {
+            toast = Toast(text: "The computer is still paired: \(HostStore.notSaved)", kind: .error)
+            return
+        }
         recents.removeHost(host.id)
     }
 
     /// A new device key: no paired computer knows it, so every computer is forgotten and has to be paired again. When
-    /// the new key cannot be saved, nothing changes.
+    /// either cannot be saved, nothing changes.
     func resetDeviceKey() {
+        // The computers first: with the new key and the old list, the phone would show pairings that no longer work.
+        let paired = hosts.hosts
+        guard hosts.replaceAll([]) else {
+            toast = Toast(text: "The device key was not reset: \(HostStore.notSaved)", kind: .error)
+            return
+        }
         do {
             try identity.reset()
         } catch {
+            hosts.replaceAll(paired)
             toast = Toast(text: error.localizedDescription, kind: .error)
             return
         }
         closeSession()
-        hosts.removeAll()
         recents.removeAll()
     }
 

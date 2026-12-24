@@ -1,10 +1,10 @@
-// pibolt-bg v1: written by the Pi-Bolt Android app; do not edit (it is rewritten).
+// pibolt-bg v2: written by the Pi-Bolt Android app; do not edit (it is rewritten).
 // Background shell jobs for the agent: bash_background, bash_output, bash_kill, bash_jobs. Each job runs in the shell
 // Pi's bash tool uses, with the engine's environment, in its own process group (stop kills its children too). Output
 // goes to a log file and a 1 MB ring buffer; the job list is mirrored to jobs.json beside the logs for the app, under
 // $TMPDIR/pibolt-bg/<engine pid>/. Jobs end with the session (session_shutdown) and with the engine (exit).
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -45,7 +45,23 @@ function sweep() {
 	} catch {}
 }
 
+/** When process `pid` started (field 22 of its stat line, whose name may hold spaces and brackets); undefined when there is none. */
+function startOf(pid) {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[19];
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Signals a job's process group. A job can still count as running after its shell ended (something else holds its output
+ * open), and the shell's pid can belong to another process by then: that one is left alone.
+ */
 function killGroup(job, signal) {
+	const start = startOf(job.pid);
+	if (start !== undefined && start !== job.pidStart) return;
 	try {
 		process.kill(-job.pid, signal);
 	} catch {
@@ -62,6 +78,7 @@ function publicJob(j) {
 		command: j.command,
 		cwd: j.cwd,
 		pid: j.pid,
+		pidStart: j.pidStart,
 		status: j.status,
 		exitCode: j.exitCode,
 		signal: j.signal,
@@ -269,6 +286,7 @@ export default function (pi) {
 				command: params.command,
 				cwd,
 				pid: child.pid ?? -1,
+				pidStart: child.pid === undefined ? undefined : startOf(child.pid),
 				status: "running",
 				exitCode: null,
 				signal: null,

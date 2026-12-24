@@ -208,6 +208,7 @@ fun HomeScreen(
     val type = Pi.type
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(app) { app.failures.collect { snackbar.show(it, SnackKind.Error) } }
 
     val status by engine.status.collectAsStateWithLifecycle()
     // Providers with a working model: a key, a custom endpoint, or a provider a Pi package registers (ProviderDirectory).
@@ -935,7 +936,7 @@ fun HomeScreen(
             ManageComputerSheet(
                 host = host,
                 status = status,
-                onRename = { name -> app.hosts.update(host.id) { it.copy(alias = if (name == it.name) "" else name) } },
+                onRename = { name -> app.rename(host.id, name) },
                 onForget = { forgetting = host },
                 onDismiss = { managing = null },
             )

@@ -59,7 +59,8 @@ function validateServerRetryDelayMs(
 	return delayMs;
 }
 
-function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
+/** Delay in ms that response `headers` ask for (`retry-after-ms`, or `retry-after` in seconds or as an HTTP date). */
+export function parseRetryAfterMs(headers: Headers | undefined): number | undefined {
 	const retryAfterMs = headers?.get("retry-after-ms");
 	if (retryAfterMs) {
 		const value = Number.parseFloat(retryAfterMs);

@@ -14,6 +14,8 @@ export interface FileOperations {
 	read: Set<string>;
 	written: Set<string>;
 	edited: Set<string>;
+	/** Paths of `written` and `edited` in the order they were last touched. Paths missing here are older than these. */
+	modified?: Set<string>;
 }
 
 export function createFileOps(): FileOperations {
@@ -21,6 +23,7 @@ export function createFileOps(): FileOperations {
 		read: new Set(),
 		written: new Set(),
 		edited: new Set(),
+		modified: new Set(),
 	};
 }
 
@@ -54,9 +57,11 @@ function addFileOp(toolName: string, args: Record<string, unknown> | undefined, 
 			break;
 		case "write":
 			touchFile(fileOps.written, path);
+			if (fileOps.modified) touchFile(fileOps.modified, path);
 			break;
 		case "edit":
 			touchFile(fileOps.edited, path);
+			if (fileOps.modified) touchFile(fileOps.modified, path);
 			break;
 	}
 }
@@ -86,9 +91,14 @@ export interface FileLists {
 
 /**
  * Keep the most recently touched paths. Each set is ordered from least to most recently touched,
- * so a path is ranked by its distance from the end of the sets that contain it.
+ * so a path is ranked by its distance from the end of the sets that contain it. The paths in `newest`
+ * rank before all others.
  */
-function keepMostRecent(paths: string[], sets: Set<string>[]): { kept: string[]; omitted: number } {
+function keepMostRecent(
+	paths: string[],
+	sets: Set<string>[],
+	newest?: Set<string>,
+): { kept: string[]; omitted: number } {
 	if (paths.length <= MAX_FILE_LIST_ENTRIES) return { kept: paths, omitted: 0 };
 	const age = new Map<string, number>();
 	for (const set of sets) {
@@ -98,8 +108,12 @@ function keepMostRecent(paths: string[], sets: Set<string>[]): { kept: string[];
 			age.set(path, Math.min(age.get(path) ?? index, index));
 		}
 	}
-	const newest = [...paths].sort((a, b) => (age.get(a) ?? 0) - (age.get(b) ?? 0)).slice(0, MAX_FILE_LIST_ENTRIES);
-	return { kept: newest.sort(), omitted: paths.length - newest.length };
+	if (newest) {
+		let index = 0;
+		for (const path of newest) age.set(path, --index);
+	}
+	const kept = [...paths].sort((a, b) => (age.get(a) ?? 0) - (age.get(b) ?? 0)).slice(0, MAX_FILE_LIST_ENTRIES);
+	return { kept: kept.sort(), omitted: paths.length - kept.length };
 }
 
 /**
@@ -110,7 +124,7 @@ export function computeFileLists(fileOps: FileOperations): FileLists {
 	const modified = new Set([...fileOps.edited, ...fileOps.written]);
 	const readOnly = [...fileOps.read].filter((f) => !modified.has(f)).sort();
 	const read = keepMostRecent(readOnly, [fileOps.read]);
-	const written = keepMostRecent([...modified].sort(), [fileOps.edited, fileOps.written]);
+	const written = keepMostRecent([...modified].sort(), [fileOps.edited, fileOps.written], fileOps.modified);
 	return {
 		readFiles: read.kept,
 		modifiedFiles: written.kept,

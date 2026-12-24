@@ -38,7 +38,8 @@ struct SessionsSheet: View {
                 list
             }
         }
-        .task { await load() }
+        // Opened before the computer's first snapshot, or while it reconnects: loads once it can answer.
+        .task(id: Self.canLoad(controller.state, connected: controller.link.isConnected)) { await load() }
     }
 
     private var list: some View {
@@ -119,18 +120,27 @@ struct SessionsSheet: View {
         return parts.joined(separator: " · ")
     }
 
+    /// The computer's service lists its projects: it said it runs one, and it is connected.
+    static func canLoad(_ state: SessionState, connected: Bool) -> Bool { connected && state.host?.service == true }
+
     private func load() async {
-        guard controller.state.host?.service == true else { return }
-        loading = true
-        defer { loading = false }
-        switch await controller.listProjects() {
+        guard Self.canLoad(controller.state, connected: controller.link.isConnected) else { return }
+        error = nil
+        loading = projects.isEmpty
+        let result = await controller.listProjects()
+        // The connection dropped meanwhile: the next one loads again.
+        guard !Task.isCancelled else { return }
+        loading = false
+        switch result {
         case let .success(list):
             projects = list
             // The open session's project starts open (the newest one when the computer's folder is not listed).
             let cwd = controller.state.host?.cwd
-            if let first = list.first(where: { $0.cwd == cwd }) ?? list.first { toggle(first) }
+            if expanded.isEmpty, sessions.isEmpty, let first = list.first(where: { $0.cwd == cwd }) ?? list.first { expanded.insert(first.cwd) }
+            for project in list where expanded.contains(project.cwd) { fetch(project) }
         case let .failure(failure):
-            error = failure.message
+            // A list already shown stays.
+            if projects.isEmpty { error = failure.message }
         }
     }
 
@@ -141,6 +151,10 @@ struct SessionsSheet: View {
             return
         }
         expanded.insert(project.cwd)
+        fetch(project)
+    }
+
+    private func fetch(_ project: RemoteProject) {
         guard sessions[project.cwd] == nil, !fetching.contains(project.cwd) else { return }
         fetching.insert(project.cwd)
         Task {
@@ -209,6 +223,8 @@ struct DialogSheet: View {
     var dialog: DialogRequest
     var controller: SessionController
     @State private var value = ""
+    /// The last answer was not sent: the computer is not connected.
+    @State private var unsent = false
 
     var body: some View {
         ScrollView {
@@ -221,15 +237,15 @@ struct DialogSheet: View {
                 switch dialog.kind {
                 case .confirm:
                     HStack(spacing: 12) {
-                        Button("No") { controller.answer(dialog, confirmed: false) }.buttonStyle(SecondaryButtonStyle())
-                        Button("Yes") { controller.answer(dialog, confirmed: true) }.buttonStyle(PrimaryButtonStyle())
+                        Button("No") { unsent = !controller.answer(dialog, confirmed: false) }.buttonStyle(SecondaryButtonStyle())
+                        Button("Yes") { unsent = !controller.answer(dialog, confirmed: true) }.buttonStyle(PrimaryButtonStyle())
                     }
                 case .select:
                     VStack(spacing: 8) {
                         ForEach(dialog.options, id: \.self) { option in
-                            Button(option) { controller.answer(dialog, value: option) }.buttonStyle(SecondaryButtonStyle())
+                            Button(option) { unsent = !controller.answer(dialog, value: option) }.buttonStyle(SecondaryButtonStyle())
                         }
-                        Button("Cancel") { controller.cancel(dialog) }.foregroundStyle(Pi.ink3).padding(.top, 4)
+                        Button("Cancel") { unsent = !controller.cancel(dialog) }.foregroundStyle(Pi.ink3).padding(.top, 4)
                     }
                 case .input, .editor:
                     TextField(dialog.placeholder ?? "", text: $value, axis: .vertical)
@@ -240,14 +256,20 @@ struct DialogSheet: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(Pi.surface2))
                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Pi.lineStrong, lineWidth: 1))
                     HStack(spacing: 12) {
-                        Button("Cancel") { controller.cancel(dialog) }.buttonStyle(SecondaryButtonStyle())
-                        Button("Submit") { controller.answer(dialog, value: value) }.buttonStyle(PrimaryButtonStyle())
+                        Button("Cancel") { unsent = !controller.cancel(dialog) }.buttonStyle(SecondaryButtonStyle())
+                        Button("Submit") { unsent = !controller.answer(dialog, value: value) }.buttonStyle(PrimaryButtonStyle())
                     }
+                }
+                if unsent {
+                    Text("Not connected. Try again when the computer is back, or close this for now.")
+                        .font(.system(size: 14)).foregroundStyle(Pi.warning)
+                    Button("Close") { controller.close(dialog) }.foregroundStyle(Pi.ink3)
                 }
             }
             .padding(Pi.gutter)
         }
         .onAppear { value = dialog.prefill ?? "" }
+        .onChange(of: controller.link.isConnected) { _, connected in if connected { unsent = false } }
     }
 }
 

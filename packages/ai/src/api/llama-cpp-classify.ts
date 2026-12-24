@@ -292,12 +292,29 @@ async function tokenize(request: RequestContext, content: string): Promise<numbe
 	);
 }
 
+/** The token of an answer label in a model's vocabulary. */
+interface LabelToken {
+	readonly id: number;
+	/** The token's text, once a readout has shown it. */
+	text?: string;
+}
+
 /**
- * Label token IDs per server, model and label. A label is `undefined` when the
- * model's vocabulary splits it into several tokens. Failed lookups are evicted
- * so a later call retries them.
+ * Label tokens per server, model and label. A model ID can stand for another
+ * vocabulary later (a preset changed on the server), so every readout, which
+ * gives each token's text, is checked against them (`labelsMoved`). Only
+ * finished lookups are kept: a lookup runs with the options of its own request,
+ * whose cancellation or timeout concerns no other request.
  */
-const labelTokenCache = new Map<string, Promise<number | undefined>>();
+const labelTokenCache = new Map<string, LabelToken>();
+
+function labelTokenKey(request: RequestContext, label: string): string {
+	return `${request.root}\u0000${request.model.id}\u0000${label}`;
+}
+
+function forgetLabelTokens(request: RequestContext, labels: readonly string[]): void {
+	for (const label of labels) labelTokenCache.delete(labelTokenKey(request, label));
+}
 
 /**
  * The token the model emits for `label` at the start of its reply. The reply
@@ -314,26 +331,47 @@ async function resolveLabelToken(request: RequestContext, label: string): Promis
 	return alone.length === 1 ? alone[0] : undefined;
 }
 
-async function labelTokens(request: RequestContext, labels: readonly string[]): Promise<number[]> {
-	const ids = await Promise.all(
-		labels.map((label) => {
-			const key = `${request.root}\u0000${request.model.id}\u0000${label}`;
-			let pending = labelTokenCache.get(key);
-			if (!pending) {
-				pending = resolveLabelToken(request, label);
-				labelTokenCache.set(key, pending);
-				pending.catch(() => labelTokenCache.delete(key));
-			}
-			return pending;
+async function labelTokens(request: RequestContext, labels: readonly string[]): Promise<LabelToken[]> {
+	const found = await Promise.all(
+		labels.map(async (label): Promise<LabelToken | undefined> => {
+			const key = labelTokenKey(request, label);
+			const cached = labelTokenCache.get(key);
+			if (cached) return cached;
+			const id = await resolveLabelToken(request, label);
+			if (id === undefined) return undefined;
+			const token: LabelToken = { id };
+			labelTokenCache.set(key, token);
+			return token;
 		}),
 	);
-	const tokens: number[] = [];
-	for (const [index, id] of ids.entries()) {
-		if (id === undefined) throw new Error(`Label "${labels[index]}" is not a single token for ${request.model.id}`);
-		if (tokens.includes(id)) throw new Error(`Labels share a token for ${request.model.id}: ${labels.join(", ")}`);
-		tokens.push(id);
+	const tokens: LabelToken[] = [];
+	for (const [index, token] of found.entries()) {
+		if (!token) throw new Error(`Label "${labels[index]}" is not a single token for ${request.model.id}`);
+		if (tokens.some((other) => other.id === token.id)) {
+			// Tokens looked up at different times can be from different vocabularies.
+			forgetLabelTokens(request, labels);
+			throw new Error(`Labels share a token for ${request.model.id}: ${labels.join(", ")}`);
+		}
+		tokens.push(token);
 	}
 	return tokens;
+}
+
+/**
+ * Whether a readout shows another text for a label's token than the label had
+ * (or than the label itself, before its text is known; a vocabulary may write it
+ * with a leading space): the model's vocabulary changed since the lookup.
+ */
+function labelsMoved(
+	labels: readonly string[],
+	tokens: readonly LabelToken[],
+	readout: ReadonlyMap<number, NextToken>,
+): boolean {
+	return tokens.some((token, index) => {
+		const text = readout.get(token.id)?.text;
+		if (text === undefined) return false;
+		return token.text === undefined ? text.trim() !== labels[index] : text !== token.text;
+	});
 }
 
 async function renderPrompt(request: RequestContext, content: string): Promise<string> {
@@ -357,13 +395,17 @@ async function renderPrompt(request: RequestContext, content: string): Promise<s
 	return body.prompt.endsWith("<think>") ? `${body.prompt}</think>` : body.prompt;
 }
 
-/** Log-probabilities of `tokens` at the next position, or `undefined` for tokens outside the top `depth`. */
-async function nextTokenLogprobs(
+interface NextToken {
+	logprob: number;
+	text: string | undefined;
+}
+
+/** The top `depth` tokens at the next position, by token ID. */
+async function readNextToken(
 	request: RequestContext,
 	prompt: string,
-	tokens: readonly number[],
 	depth: number,
-): Promise<Array<number | undefined>> {
+): Promise<ReadonlyMap<number, NextToken>> {
 	const body = await post(
 		request,
 		"/completion",
@@ -383,13 +425,16 @@ async function nextTokenLogprobs(
 	if (!isRecord(first) || !Array.isArray(first.top_logprobs)) {
 		throw new Error(`${LABEL} did not return token probabilities`);
 	}
-	const byToken = new Map<number, number>();
+	const byToken = new Map<number, NextToken>();
 	for (const entry of first.top_logprobs) {
 		if (isRecord(entry) && typeof entry.id === "number" && typeof entry.logprob === "number") {
-			byToken.set(entry.id, entry.logprob);
+			byToken.set(entry.id, {
+				logprob: entry.logprob,
+				text: typeof entry.token === "string" ? entry.token : undefined,
+			});
 		}
 	}
-	return tokens.map((token) => byToken.get(token));
+	return byToken;
 }
 
 async function classifyQuestion(
@@ -400,18 +445,31 @@ async function classifyQuestion(
 	temperature: number,
 ): Promise<ClassifierAnswer> {
 	const rendered = renderQuestion(context, id);
-	const [tokens, prompt] = await Promise.all([
+	const [firstTokens, prompt] = await Promise.all([
 		labelTokens(request, rendered.labels),
 		renderPrompt(request, rendered.content),
 	]);
+	let tokens = firstTokens;
 	const depths = [Math.max(MIN_READOUT_DEPTH, READOUT_DEPTH_PER_LABEL * tokens.length), ...READOUT_ESCALATION];
 	let logprobs: Array<number | undefined> = [];
+	let lookedUpAgain = false;
 	for (const depth of depths) {
-		logprobs = await nextTokenLogprobs(request, prompt, tokens, depth);
+		const readout = await readNextToken(request, prompt, depth);
+		if (!lookedUpAgain && labelsMoved(rendered.labels, tokens, readout)) {
+			forgetLabelTokens(request, rendered.labels);
+			tokens = await labelTokens(request, rendered.labels);
+			lookedUpAgain = true;
+		}
+		logprobs = tokens.map((token) => {
+			const next = readout.get(token.id);
+			token.text ??= next?.text;
+			return next?.logprob;
+		});
 		if (logprobs.every((logprob) => logprob !== undefined)) break;
 	}
 	const missing = rendered.labels.filter((_label, index) => logprobs[index] === undefined);
 	if (missing.length > 0) {
+		forgetLabelTokens(request, rendered.labels);
 		throw new Error(
 			`${LABEL} did not rank labels ${missing.join(", ")} for ${id} within the top ${depths.at(-1)} tokens`,
 		);

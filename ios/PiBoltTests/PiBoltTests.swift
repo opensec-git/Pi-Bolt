@@ -24,6 +24,35 @@ struct HostStoreTests {
         #expect(HostStore(file: file).hosts.map(\.id) == ["b"])
     }
 
+    /// A list the phone cannot write: its folder takes no new files.
+    @Test func aChangeThatIsNotSavedIsNotMade() throws {
+        let identity = DeviceIdentity(service: "test", keychain: FakeKeychain().calls)
+        let app = testModel(identity: identity)
+        let host = PairedHost(id: "a", name: "studio", endpoints: ["ws://192.168.1.2:48123/rc"])
+        #expect(app.hosts.upsert(host))
+        let key = try identity.keyPair()
+        let folder = app.hosts.file.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        app.forget(host)
+        #expect(app.hosts.hosts == [host])
+        #expect(app.toast?.kind == .error)
+        app.toast = nil
+        app.resetDeviceKey()
+        #expect(app.hosts.hosts == [host])
+        #expect(app.toast?.kind == .error)
+        #expect(try identity.keyPair() == key)
+        #expect(!app.hosts.upsert(PairedHost(id: "b", name: "laptop", endpoints: [])))
+        #expect(!app.hosts.update("a") { $0.service = true })
+        #expect(app.hosts.hosts == [host])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        app.forget(host)
+        #expect(app.hosts.hosts.isEmpty)
+        #expect(HostStore(file: app.hosts.file).hosts.isEmpty)
+    }
+
     @Test func connectionsNameHowThePhoneReachesTheComputer() {
         let host = PairedHost(id: "a", name: "m", endpoints: ["wss://t.trycloudflare.com/rc", "ws://100.101.1.2:48123/rc", "ws://192.168.1.2:48123/rc", "ws://10.0.0.2:48123/rc"])
         #expect(host.connections == ["LAN", "Tailscale", "Tunnel"])
@@ -289,6 +318,75 @@ func testModel(identity: DeviceIdentity? = nil) -> AppModel {
         notifier: Notifier(center: nil),
         watchFile: dir.appendingPathComponent("watch.json")
     )
+}
+
+@MainActor
+struct SessionControllerTests {
+    private func hello(_ session: String, dialogs: String = "") -> SessionState {
+        SessionReducer.fromHello(SessionReducer.parse(#"{"type":"remote_hello","host":{"name":"mac","service":true},"state":{"isStreaming":false,"sessionId":"\#(session)"},"messages":[],"dialogs":[\#(dialogs)],"commands":[]}"#))
+    }
+
+    private func controller(_ app: AppModel) -> SessionController {
+        SessionController(app: app, hostId: "h", hostName: "mac", endpoints: [], pairSecret: nil)
+    }
+
+    @Test func theComposerStaysWithItsSession() {
+        let app = testModel()
+        let c = controller(app)
+        // Typed before the first snapshot: it belongs to the session that shows.
+        c.composers.current.text = "for a"
+        c.mutate { _ in hello("a") }
+        let a = c.composers.current
+        #expect(a.text == "for a")
+        a.attachments.restore([ImageAttachment(base64: "AAAA", mimeType: "image/png")])
+        c.mutate { _ in hello("b") }
+        #expect(c.composers.current.text == "")
+        #expect(c.composers.current.attachments.images.isEmpty)
+        c.composers.current.text = "for b"
+        // A prompt of a that did not go out comes back while b shows: to a.
+        a.giveBack("lost", images: [ImageAttachment(base64: "BBBB", mimeType: "image/png")])
+        #expect(c.composers.current.text == "for b")
+        #expect(c.composers.current.attachments.images.isEmpty)
+        c.mutate { _ in hello("a") }
+        #expect(c.composers.current.text == "lost\n\nfor a")
+        #expect(c.composers.current.attachments.ready.map(\.base64) == ["AAAA", "BBBB"])
+    }
+
+    @Test func anImageStillLoadingLandsInTheSessionItWasPickedFor() async throws {
+        let app = testModel()
+        let c = controller(app)
+        c.mutate { _ in hello("a") }
+        let picked = c.composers.current.attachments
+        // Not an image: its encoding fails after the switch, and only the composer it was added to says so.
+        picked.add(Data([1, 2, 3]))
+        #expect(picked.encoding)
+        c.mutate { _ in hello("b") }
+        let deadline = Date().addingTimeInterval(10)
+        while picked.encoding, Date() < deadline { await Task.yield() }
+        #expect(picked.error != nil)
+        #expect(c.composers.current.attachments.error == nil)
+        #expect(c.composers.current.attachments.images.isEmpty)
+    }
+
+    @Test func anAnswerThatIsNotSentKeepsTheDialog() throws {
+        let app = testModel()
+        let c = controller(app)
+        c.mutate { _ in hello("a", dialogs: #"{"type":"extension_ui_request","id":"d1","method":"input","title":"Name?"}"#) }
+        let dialog = try #require(c.state.dialogs.first)
+        #expect(!c.answer(dialog, value: "typed"))
+        #expect(!c.answer(dialog, confirmed: true))
+        #expect(!c.cancel(dialog))
+        #expect(c.state.dialogs == [dialog])
+        c.close(dialog)
+        #expect(c.state.dialogs.isEmpty)
+    }
+
+    @Test func theSessionsListLoadsOnceTheComputerCanAnswer() {
+        // Opened before the first snapshot, then the snapshot; a dropped connection asks again when it is back.
+        #expect(!SessionsSheet.canLoad(SessionState(), connected: true))
+        #expect(SessionsSheet.canLoad(hello("a"), connected: true))
+        #expect(!SessionsSheet.canLoad(hello("a"), connected: false))
+    }
 }
 
 @MainActor

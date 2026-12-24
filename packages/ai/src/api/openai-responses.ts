@@ -12,6 +12,7 @@ import type {
 	SimpleStreamOptions,
 	StreamFunction,
 	StreamOptions,
+	ToolCall,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
@@ -32,6 +33,7 @@ import {
 	convertResolvedResponsesInput,
 	convertResponsesTools,
 	createResponsesStreamProcessor,
+	getRedefinedGrammarToolInputs,
 } from "./openai-responses-shared.ts";
 import { consumeOpenAIStream, iterateOpenAIStream } from "./openai-sse.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -196,6 +198,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				compat.supportsOpenAIGrammarTools ? getDeclaredTools(normalizedContext.messages) : undefined,
 				compat.supportsOpenAIGrammarTools,
 			);
+			const redefinedGrammarToolInputs = getRedefinedGrammarToolInputs(context.messages, grammarToolInputProperties);
 			const client = createClient(
 				model,
 				normalizedContext,
@@ -205,23 +208,26 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				options?.fetch,
 			);
 			const sessionHeaders = buildResponsesSessionAffinityHeaders(cacheSessionId, compat, options?.headers);
-			cache = beginRequestCache("openai-responses", options, [
-				model.id,
-				model.provider,
-				model.api,
-				model.input,
-				model.reasoning,
-				model.compat,
-				compat,
-				grammarToolInputProperties,
-				configurationUpdateEffort !== undefined,
-			]);
+			cache = redefinedGrammarToolInputs
+				? undefined
+				: beginRequestCache("openai-responses", options, [
+						model.id,
+						model.provider,
+						model.api,
+						model.input,
+						model.reasoning,
+						model.compat,
+						compat,
+						grammarToolInputProperties,
+						configurationUpdateEffort !== undefined,
+					]);
 			let params = buildParams(
 				model,
 				normalizedContext,
 				options,
 				compat,
 				grammarToolInputProperties,
+				redefinedGrammarToolInputs,
 				configurationUpdateEffort,
 				cache,
 			);
@@ -409,11 +415,13 @@ function buildParams(
 	options: OpenAIResponsesOptions | undefined,
 	compat: Required<OpenAIResponsesCompat>,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
+	redefinedGrammarToolInputs: ReadonlyMap<ToolCall, string | undefined> | undefined,
 	configurationUpdateEffort: string | undefined,
 	cache?: RequestCacheRun,
 ) {
 	const { input: messages, requestTools } = convertResolvedResponsesInput(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
+		redefinedGrammarToolInputs,
 		supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
 		supportsAdditionalTools: compat.supportsAdditionalTools,
 		supportsToolSearch: compat.supportsToolSearch,

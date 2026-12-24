@@ -82,7 +82,12 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
-import { splitErrorToolResultImages, splitToolResultImages, transformMessages } from "./transform-messages.ts";
+import {
+	limitToolCallId,
+	splitErrorToolResultImages,
+	splitToolResultImages,
+	transformMessages,
+} from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -1029,7 +1034,7 @@ function buildSystemPrompt(
 
 function normalizeToolCallId(id: string): string {
 	const sanitized = id.replace(/[^a-zA-Z0-9_-]/g, "_");
-	return sanitized.length > 64 ? sanitized.slice(0, 64) : sanitized;
+	return limitToolCallId(id, sanitized, 64);
 }
 
 function createNonBlankTextBlock(text: string): ContentBlock.TextMember | undefined {

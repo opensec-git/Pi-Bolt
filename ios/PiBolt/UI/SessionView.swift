@@ -24,17 +24,20 @@ enum SessionSheet: Identifiable, Equatable {
 struct SessionView: View {
     @Bindable var controller: SessionController
     var close: () -> Void
-    @State private var draft = ""
     @State private var sheet: SessionSheet?
     @State private var reviewing = false
     @State private var atBottom = true
-    @State private var attachments = Attachments()
     @State private var dictation = Dictation()
     @State private var pickingPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var camera = false
+    /// The composer the photo library or the camera was opened for: another session may show when the photo comes.
+    @State private var picking: ComposerDraft?
+
+    private var composer: ComposerDraft { controller.composers.current }
 
     var body: some View {
+        @Bindable var composer = composer
         VStack(spacing: 0) {
             header
             LinkBanner(controller: controller)
@@ -43,38 +46,29 @@ struct SessionView: View {
             if !controller.state.queue.isEmpty { queueBar }
             if !controller.state.todos.visible.isEmpty { TodoPanel(todos: controller.state.todos) }
             Composer(
-                text: $draft,
-                attachments: attachments,
+                text: $composer.text,
+                attachments: composer.attachments,
                 dictation: dictation,
                 running: controller.state.isRunning,
                 connected: controller.link.isConnected,
                 placeholder: placeholder,
-                suggestions: attachments.images.isEmpty ? CommandPalette.filter(draft, palette) : [],
-                hint: CommandPalette.hintFor(draft, palette),
+                suggestions: composer.attachments.images.isEmpty ? CommandPalette.filter(composer.text, palette) : [],
+                hint: CommandPalette.hintFor(composer.text, palette),
                 send: submit,
                 stop: { controller.abort() },
-                pick: { draft = $0.insert },
+                pick: { composer.text = $0.insert },
                 attachMenu: { AnyView(attachMenuItems) }
             )
         }
         .background(Pi.canvas.ignoresSafeArea())
-        .onChange(of: draft) { _, text in
+        .onChange(of: ObjectIdentifier(composer)) { dictation.stop() }
+        .onChange(of: composer.text) { _, text in
             if text.hasPrefix("/") { controller.refreshCommands() }
         }
-        .onChange(of: controller.composerRestore) { _, restored in
-            guard let restored else { return }
-            draft = draft.isEmpty ? restored : restored + "\n\n" + draft
-            controller.composerRestore = nil
-        }
-        .onChange(of: controller.composerRestoreImages) { _, restored in
-            guard !restored.isEmpty else { return }
-            attachments.restore(restored)
-            controller.composerRestoreImages = []
-        }
-        .onChange(of: attachments.error) { _, error in
+        .onChange(of: composer.attachments.error, initial: true) { _, error in
             guard let error else { return }
             controller.toast = Toast(text: error, kind: .error)
-            attachments.error = nil
+            composer.attachments.error = nil
         }
         .onChange(of: controller.requestedSheet, initial: true) { _, requested in
             guard let requested else { return }
@@ -88,12 +82,12 @@ struct SessionView: View {
         }
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
-            attachments.load(items)
+            (picking ?? composer).attachments.load(items)
             photoItems = []
         }
-        .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: max(attachments.slotsLeft, 1), matching: .images)
+        .photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: max((picking ?? composer).attachments.slotsLeft, 1), matching: .images)
         .fullScreenCover(isPresented: $camera) {
-            CameraPicker { attachments.add($0) }.ignoresSafeArea()
+            CameraPicker { (picking ?? composer).attachments.add($0) }.ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $reviewing) {
             ReviewView(controller: controller)
@@ -149,11 +143,12 @@ struct SessionView: View {
 
     /// Send what the composer holds: one of the app's own commands runs here; anything else goes to Pi.
     private func submit(_ behavior: StreamingBehavior) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let images = attachments.ready
-        guard !text.isEmpty || !images.isEmpty, !attachments.encoding else { return }
+        let composer = composer
+        let text = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = composer.attachments.ready
+        guard !text.isEmpty || !images.isEmpty, !composer.attachments.encoding else { return }
         if images.isEmpty, let call = CommandPalette.parse(text, controller.state.commands) {
-            draft = ""
+            composer.text = ""
             run(call)
             return
         }
@@ -161,8 +156,8 @@ struct SessionView: View {
             controller.toast = Toast(text: "\(controller.state.model?.label ?? "This model") does not read images. Choose another model or remove them.", kind: .warning)
             return
         }
-        draft = ""
-        attachments.clear()
+        composer.text = ""
+        composer.attachments.clear()
         controller.send(text, images: images, behavior: behavior)
     }
 
@@ -211,14 +206,14 @@ struct SessionView: View {
 
     @ViewBuilder private var attachMenuItems: some View {
         Section {
-            Button { pickingPhotos = true } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
-                .disabled(attachments.slotsLeft == 0)
+            Button { picking = composer; pickingPhotos = true } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
+                .disabled(composer.attachments.slotsLeft == 0)
             if CameraPicker.available {
-                Button { camera = true } label: { Label("Take photo", systemImage: "camera") }
-                    .disabled(attachments.slotsLeft == 0)
+                Button { picking = composer; camera = true } label: { Label("Take photo", systemImage: "camera") }
+                    .disabled(composer.attachments.slotsLeft == 0)
             }
-            Button { attachments.paste() } label: { Label("Paste image", systemImage: "doc.on.clipboard") }
-                .disabled(attachments.slotsLeft == 0)
+            Button { composer.attachments.paste() } label: { Label("Paste image", systemImage: "doc.on.clipboard") }
+                .disabled(composer.attachments.slotsLeft == 0)
         }
         Section { moreMenuItems }
     }

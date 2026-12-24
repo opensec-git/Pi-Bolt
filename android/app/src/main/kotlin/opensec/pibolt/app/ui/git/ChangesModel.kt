@@ -139,7 +139,7 @@ object PiDraft {
         if (link is LinkState.Failed) throw IllegalStateException(link.message)
         withTimeout(10 * 60_000L) { c.state.first { !it.isRunning } }
         val before = c.state.value.items.size
-        c.send(prompt, StreamingBehavior.FollowUp)
+        c.send(prompt, StreamingBehavior.FollowUp, typedIn = null)
         return withTimeoutOrNull(timeoutMs) {
             // A short turn can start and end between two looks at the state: its answer counts as the start too.
             c.state.first { st -> st.isRunning || st.items.size > before + 1 }

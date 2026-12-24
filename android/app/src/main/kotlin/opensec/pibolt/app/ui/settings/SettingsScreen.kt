@@ -58,6 +58,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -99,6 +100,7 @@ import opensec.pibolt.app.ui.components.PiSnackHost
 import opensec.pibolt.app.ui.components.PillSearchField
 import opensec.pibolt.app.ui.components.SegmentedSlots
 import opensec.pibolt.app.ui.components.SheetHeader
+import opensec.pibolt.app.ui.components.SnackKind
 import opensec.pibolt.app.ui.components.pressable
 import opensec.pibolt.app.ui.components.rememberSheetCloser
 import opensec.pibolt.app.ui.components.show
@@ -168,6 +170,7 @@ fun SettingsScreen(
     val show: (String) -> Boolean = { id -> visible == null || id in visible }
     val snackbar = remember { SnackbarHostState() }
     val message: (String) -> Unit = { text -> scope.launch { snackbar.show(text) } }
+    LaunchedEffect(app) { app.failures.collect { snackbar.show(it, SnackKind.Error) } }
     fun update(change: (AppSettings) -> AppSettings) = app.settings.update(change)
     val prefs = rememberAgentPrefs(app)
     // Providers with a working model: keys, custom endpoints and the providers Pi packages register.

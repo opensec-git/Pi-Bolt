@@ -109,6 +109,25 @@ describe("computeCacheWaste", () => {
 		expect(totals.missCount).toBe(1);
 	});
 
+	it("skips messages without usage", () => {
+		const { usage: _usage, ...unmeasured } = assistant({});
+		const missTurn = assistant({ cacheWrite: 110_000, cost: { cacheWrite: 0.4125 } });
+		const entries = [turn1, unmeasured as AssistantMessage, missTurn].map(entry);
+		expect(computeCacheWaste(entries, models)).toEqual(computeCacheWaste([entry(turn1), entry(missTurn)], models));
+		expect(collectCacheMisses(entries, models).size).toBe(1);
+	});
+
+	it("prices a full miss at the cache rate of its pricing tier", () => {
+		const tiered: ModelPriceSource = {
+			getModel: () => ({ cost: { cacheRead: 0.25, tiers: [{ inputTokensAbove: 200_000, cacheRead: 0.5 }] } }),
+		};
+		const hit = (tokens: number) => entry(assistant({ cacheRead: tokens }));
+		const miss = (tokens: number, input: number) => entry(assistant({ input: tokens, cost: { input } }));
+		// $5/M input above 200k tokens, $2.50/M below.
+		expect(computeCacheWaste([hit(300_000), miss(300_000, 1.5)], tiered).missedCost).toBeCloseTo(1.35, 5);
+		expect(computeCacheWaste([hit(100_000), miss(100_000, 0.25)], tiered).missedCost).toBeCloseTo(0.225, 5);
+	});
+
 	it("skips providers that report no cache activity", () => {
 		const a = assistant({ input: 100_000 });
 		const b = assistant({ input: 110_000 });

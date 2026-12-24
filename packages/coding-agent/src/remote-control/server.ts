@@ -481,6 +481,8 @@ export class RemoteControlServer {
 		this.wss = wss;
 		this.subscribe();
 		this.pingTimer = setInterval(() => {
+			// `/remote-control devices` in another terminal edits the store.
+			if (this.connections.size > 0) this.dropRevoked();
 			for (const connection of this.connections) if (connection.isOpen) connection.heartbeat();
 			for (const address of [...this.failures.keys()]) this.tooManyFailures(address);
 		}, PING_INTERVAL_MS);
@@ -616,6 +618,8 @@ export class RemoteControlServer {
 		const client = connection.info();
 		if (client) this.options.onEvent?.({ type: "client_connected", client, paired });
 		if (!session && this.options.openSession) {
+			// A session that is opening may wait for a dialog's answer, and `remote_hello` only follows once it is open.
+			for (const dialog of this.dialogs.values()) connection.send(dialog.request);
 			try {
 				await this.options.openSession();
 			} catch (error) {
@@ -690,6 +694,8 @@ export class RemoteControlServer {
 			autoCompactionEnabled: session.autoCompactionEnabled,
 			messageCount: session.messages.length,
 			pendingMessageCount: session.pendingMessageCount,
+			steering: session.getSteeringMessages(),
+			followUp: session.getFollowUpMessages(),
 		};
 	}
 

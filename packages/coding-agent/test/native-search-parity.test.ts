@@ -481,6 +481,21 @@ describe("expressions", () => {
 		expect(await found("\\w\\W$")).toEqual(["foo {ü}"]);
 	});
 
+	test("an emoji is one character", async () => {
+		const lines = ["icon: 🚀 go", "icon: x go", "'😀'", "'é'", "中文😀", "😀"];
+		write("ws/a.txt", `${lines.join("\n")}\n`);
+		write("ws/b.txt", "'z'\n");
+		const found = async (pattern: string) => (await grep(pattern)).map((line) => line.split(":").slice(2).join(":"));
+		for (const one of [".", "\\S", "\\D", "[^ ]"]) {
+			expect(await found(`icon: ${one} go`), one).toEqual(["icon: 🚀 go", "icon: x go"]);
+			expect(await found(`'${one}'`), one).toEqual(["'😀'", "'é'", "'z'"]);
+		}
+		expect(await found("^.$")).toEqual(["😀"]);
+		expect(await found("^[^\\x00-\\x7f]{3}$")).toEqual(["中文😀"]);
+		expect(await found("[^\\x00-\\x7f]{4}")).toEqual([]);
+		expect(await found("'[😀🚀]'")).toEqual(["'😀'"]);
+	});
+
 	test("an empty text in either case matches each line once", async () => {
 		write("ws/a.txt", "one\ntwo\n");
 		expect(await grep("", { literal: true, ignoreCase: true })).toEqual(["a.txt:1:one", "a.txt:2:two"]);

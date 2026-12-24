@@ -300,6 +300,77 @@ struct SessionReducerTests {
         // The computer switched to session s2 (/resume in the terminal): no run of s1 "finished".
         #expect(SessionReducer.missedWhileAway(running, back).isEmpty)
     }
+
+    private func snapshot(running: Bool = false, state: String = "", messages: [String] = []) -> String {
+        #"{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":\#(running),"sessionId":"s1"\#(state)},"messages":[\#(messages.joined(separator: ","))],"dialogs":[],"commands":[]}"#
+    }
+
+    @Test func aStoppedRunSeenOnReconnectIsReportedAsStopped() {
+        let running = run(SessionState(), snapshot(running: true))
+        let before = [#"{"role":"user","content":"one"}"#, #"{"role":"assistant","content":[{"type":"text","text":"First answer"}],"stopReason":"stop"}"#, #"{"role":"user","content":"two"}"#]
+        let stopped = SessionReducer.parse(snapshot(messages: before + [#"{"role":"assistant","content":[],"stopReason":"aborted"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, stopped).map { $0.bool("aborted") } == [true])
+        // The preview never shows the answer of the turn before.
+        #expect(SessionReducer.lastReply(SessionReducer.reduce(running, stopped)) == "")
+        let finished = SessionReducer.parse(snapshot(messages: before + [#"{"role":"assistant","content":[{"type":"text","text":"Second answer"}],"stopReason":"stop"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, finished).map { $0.bool("aborted") } == [false])
+        #expect(SessionReducer.lastReply(SessionReducer.reduce(running, finished)) == "Second answer")
+        // An earlier turn was stopped, the latest one wrote nothing yet.
+        let earlier = SessionReducer.parse(snapshot(messages: [#"{"role":"assistant","content":[],"stopReason":"aborted"}"#, #"{"role":"user","content":"two"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, earlier).map { $0.bool("aborted") } == [false])
+    }
+
+    private func toolTurn(_ id: String, _ command: String, _ ms: Int) -> [String] {
+        let message = #"{"role":"assistant","content":[{"type":"toolCall","id":"\#(id)","name":"bash","arguments":{"command":"\#(command)"}}],"stopReason":"toolUse"}"#
+        let result = #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(command) done"}],"isError":false,"durationMs":\#(ms)}"#
+        return [
+            #"{"type":"message_start","message":{"role":"assistant","content":[]}}"#,
+            #"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"\#(id)","toolName":"bash"}}"#,
+            #"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"id":"\#(id)","name":"bash","arguments":{"command":"\#(command)"}}}}"#,
+            #"{"type":"message_end","message":\#(message)}"#,
+            #"{"type":"tool_execution_start","toolCallId":"\#(id)","toolName":"bash","args":{"command":"\#(command)"}}"#,
+            #"{"type":"tool_execution_end","toolCallId":"\#(id)","toolName":"bash","result":{"content":[{"type":"text","text":"\#(command) done"}]},"isError":false}"#,
+            #"{"type":"message_end","message":\#(result)}"#,
+        ]
+    }
+
+    private func run(_ state: SessionState, all lines: [String]) -> SessionState {
+        lines.reduce(state) { SessionReducer.reduce($0, SessionReducer.parse($1)) }
+    }
+
+    @Test func aRepeatedToolCallIdKeepsARowPerCall() {
+        // The provider counts its ids from the start in every reply: also twice in one turn.
+        let prompt = #"{"type":"message_end","message":{"role":"user","content":"again"}}"#
+        let lines = toolTurn("call_0", "ls", 111) + toolTurn("call_0", "pwd", 222) + [prompt] + toolTurn("call_0", "ls", 333)
+        let live = run(run(SessionState(), snapshot(running: true)), all: lines)
+        let rows = live.items.compactMap(\.tool)
+        #expect(rows.map(\.key) == ["tool:call_0", "tool:call_0~2", "tool:call_0~3"])
+        #expect(rows.map(\.result) == ["ls done", "pwd done", "ls done"])
+        #expect(rows.allSatisfy { $0.status == .done })
+        // While a call streams its row is already its own: the one before stays as it was.
+        let streaming = run(live, all: Array(toolTurn("call_0", "date", 1).prefix(2)))
+        #expect(streaming.streaming.compactMap(\.tool).map(\.key) == ["tool:call_0~4"])
+        #expect(streaming.items.compactMap(\.tool) == rows)
+        // The snapshot of the same history has the same rows.
+        let prefix = #"{"type":"message_end","message":"#
+        let messages = lines.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count).dropLast()) }
+        let restored = run(SessionState(), snapshot(messages: messages)).items.compactMap(\.tool)
+        #expect(restored.map(\.key) == rows.map(\.key))
+        #expect(restored.map(\.result) == rows.map(\.result))
+        #expect(restored.map(\.durationMs) == [111, 222, 333])
+    }
+
+    @Test func reconnectShowsTheHostsQueue() {
+        let back = run(SessionState(), snapshot(running: true, state: #","steering":["stop at tests"],"followUp":["then docs","then push"]"#))
+        #expect(back.queue == QueueState(steering: ["stop at tests"], followUp: ["then docs", "then push"]))
+        // get_state of an older host says nothing about the queue: it stays; a newer host's empty lists clear it.
+        #expect(SessionReducer.applyRpcState(back, ["isStreaming": true]).queue == back.queue)
+        #expect(SessionReducer.applyRpcState(back, SessionReducer.parse(#"{"isStreaming":true,"steering":[],"followUp":[]}"#)).queue.isEmpty)
+        // Cleared before delivery.
+        #expect(run(back, #"{"type":"queue_update","steering":[],"followUp":[]}"#).queue.isEmpty)
+        // An older host's snapshot: an empty queue until the next queue_update.
+        #expect(run(back, snapshot(running: true)).queue.isEmpty)
+    }
 }
 
 struct DeltaMergeTests {

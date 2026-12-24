@@ -1,4 +1,4 @@
-import type { Tool } from "../types.ts";
+import type { Tool, ToolCall } from "../types.ts";
 
 interface JsonSchemaObject {
 	[key: string]: unknown;
@@ -166,16 +166,13 @@ export interface GrammarToolInputJsonBuffer {
 	closed: boolean;
 }
 
-export function getGrammarToolInput(
-	toolName: string,
-	arguments_: Record<string, unknown>,
-	inputProperty: string,
-): string {
-	const input = arguments_[inputProperty];
-	if (typeof input !== "string") {
-		throw new Error(`Grammar tool call "${toolName}" requires argument "${inputProperty}" to be a string.`);
-	}
-	return input;
+/**
+ * The input to replay a call of a grammar tool with. A call can lack it: a model that got the tool with JSON arguments
+ * sent others, and the tool refused them. Such a call is replayed with the arguments' text, as its result refers to it.
+ */
+export function getGrammarToolInput(call: ToolCall, inputProperty: string): string {
+	const input = call.arguments[inputProperty];
+	return typeof input === "string" ? input : (call.rawArguments ?? JSON.stringify(call.arguments));
 }
 
 /**

@@ -2,15 +2,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { exportFromFile } from "../src/core/export-html/index.ts";
-import { CURRENT_SESSION_VERSION, type SessionHeader } from "../src/core/session-manager.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { exportFromFile, exportSessionToHtml, type ToolHtmlRenderer } from "../src/core/export-html/index.ts";
+import { createToolHtmlRenderer } from "../src/core/export-html/tool-renderer.ts";
+import { CURRENT_SESSION_VERSION, type SessionHeader, SessionManager } from "../src/core/session-manager.ts";
+import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
 interface Viewer {
 	renderEntry(entry: unknown): string;
 	getTreeNodeDisplayHtml(entry: unknown, label?: string): string;
 	safeMarkedParse(text: string): string;
+	buildTree(): Array<{ label?: string }>;
+	getScrollTargetElementId(entryId: string): string;
 }
 
 // Runs the exported page's own scripts (marked, highlight.js and the viewer) up to where it starts drawing.
@@ -30,7 +34,7 @@ function loadViewer(html: string): Viewer {
 	return runInContext(
 		viewer.replace(
 			"function safeMarkedParse(",
-			"return { renderEntry, getTreeNodeDisplayHtml, safeMarkedParse }; function safeMarkedParse(",
+			"return { renderEntry, getTreeNodeDisplayHtml, safeMarkedParse, buildTree, getScrollTargetElementId }; function safeMarkedParse(",
 		),
 		context,
 	);
@@ -149,5 +153,130 @@ describe("HTML export of a session file", () => {
 		}
 		// Before anything that loads.
 		expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<style>"));
+	});
+});
+
+describe("HTML export of a session with branches", () => {
+	let dir: string;
+	let session: SessionManager;
+
+	beforeEach(() => {
+		initTheme("dark");
+		dir = mkdtempSync(join(tmpdir(), "pi-export-branches-"));
+		session = SessionManager.create(dir, dir);
+	});
+
+	afterEach(() => {
+		session.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const call = (name: string, path: string) =>
+		session.appendMessage({
+			...fauxAssistantMessage([{ type: "toolCall", id: "call_0", name, arguments: { path } }]),
+			stopReason: "toolUse",
+		});
+	const result = (toolName: string, text: string, isError: boolean) =>
+		session.appendMessage({
+			role: "toolResult",
+			toolCallId: "call_0",
+			toolName,
+			content: [{ type: "text", text }],
+			isError,
+			timestamp: 0,
+		});
+	const view = async (toolRenderer?: ToolHtmlRenderer) => {
+		const viewer = loadViewer(
+			readFileSync(
+				await exportSessionToHtml(session, undefined, { outputPath: join(dir, "out.html"), toolRenderer }),
+				"utf8",
+			),
+		);
+		return {
+			viewer,
+			message: (id: string) => viewer.renderEntry(session.getEntry(id)),
+			sidebar: (id: string) => viewer.getTreeNodeDisplayHtml(session.getEntry(id)),
+		};
+	};
+
+	it("shows each call with the result of its own branch when tool call IDs repeat", async () => {
+		const root = session.appendMessage({ role: "user", content: "hello", timestamp: 0 });
+		const a = call("read", "a.txt");
+		const resultA = result("read", "A-OK", false);
+		// The same ID again later on the branch, and on another branch.
+		const later = call("read", "later.txt");
+		const resultLater = result("read", "LATER-OK", false);
+		session.branch(root);
+		const b = call("read", "b.txt");
+		const resultB = result("read", "B-FAILED", true);
+		session.branch(root);
+		const pending = call("read", "pending.txt");
+
+		const { viewer, message, sidebar } = await view();
+		for (const [callId, resultId, path, text, status] of [
+			[a, resultA, "a.txt", "A-OK", "success"],
+			[later, resultLater, "later.txt", "LATER-OK", "success"],
+			[b, resultB, "b.txt", "B-FAILED", "error"],
+		] as const) {
+			const html = message(callId);
+			expect(html).toContain(`tool-execution ${status}`);
+			expect(html).toContain(path);
+			for (const other of ["A-OK", "LATER-OK", "B-FAILED"]) expect(html.includes(other)).toBe(other === text);
+			expect(sidebar(resultId)).toContain(path);
+			expect(html).toContain(`id="${viewer.getScrollTargetElementId(resultId)}"`);
+		}
+		expect(message(pending)).toContain("tool-execution pending");
+	});
+
+	it("shows the result on the open branch when a call has several", async () => {
+		const only = call("read", "a.txt");
+		result("read", "FIRST", false);
+		session.branch(only);
+		result("read", "SECOND", true);
+		const { message } = await view();
+		expect(message(only)).toContain("SECOND");
+		expect(message(only)).not.toContain("FIRST");
+	});
+
+	it("shows a custom tool's own rendering of each call and result", async () => {
+		const root = session.appendMessage({ role: "user", content: "hello", timestamp: 0 });
+		const a = call("custom", "a.txt");
+		result("custom", "A-OK", false);
+		session.branch(root);
+		const b = call("custom", "b.txt");
+		result("custom", "B-FAILED", true);
+		session.branch(root);
+		const pending = call("custom", "pending.txt");
+		const text = (value: string) => ({ render: () => [value], invalidate: () => {} });
+		const { message } = await view(
+			createToolHtmlRenderer({
+				getToolRenderers: () => ({
+					renderCall: (args, _theme, context) => {
+						context.state.calls = (context.state.calls ?? 0) + 1;
+						return text(`CALL ${(args as { path: string }).path} ${context.state.calls}`);
+					},
+					renderResult: (value) => text(`RESULT ${value.content[0]?.type === "text" && value.content[0].text}`),
+				}),
+				theme,
+				cwd: dir,
+			}),
+		);
+		expect(message(a)).toContain("CALL a.txt 1");
+		expect(message(a)).toContain("RESULT A-OK");
+		expect(message(b)).toContain("CALL b.txt 1");
+		expect(message(b)).toContain("RESULT B-FAILED");
+		expect(message(b)).not.toContain("A-OK");
+		expect(message(pending)).toContain("CALL pending.txt 1");
+		expect(message(pending)).not.toContain("RESULT");
+	});
+
+	it("leaves out a label that was removed", async () => {
+		const id = session.appendMessage({ role: "user", content: "hello", timestamp: 0 });
+		session.appendLabelChange(id, "old");
+		expect((await view()).viewer.buildTree()[0]?.label).toBe("old");
+		session.appendLabelChange(id, undefined);
+		expect((await view()).viewer.buildTree()[0]?.label).toBeUndefined();
+		session.appendLabelChange(id, "new");
+		expect((await view()).viewer.buildTree()[0]?.label).toBe("new");
 	});
 });

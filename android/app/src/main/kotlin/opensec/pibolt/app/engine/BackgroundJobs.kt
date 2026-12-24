@@ -42,6 +42,8 @@ object BackgroundJobs {
         val endedAt: Long?,
         val bytes: Long,
         val logFile: String,
+        /** When process [pid] started ([startOf]), noted by the extension: another process can get the number later. */
+        val pidStart: String? = null,
     ) {
         val running: Boolean get() = status == "running"
 
@@ -88,6 +90,7 @@ object BackgroundJobs {
                 endedAt = l("endedAt"),
                 bytes = l("bytes") ?: 0L,
                 logFile = s("logFile").orEmpty(),
+                pidStart = s("pidStart"),
             )
         }
     }.getOrDefault(emptyList())
@@ -124,15 +127,27 @@ object BackgroundJobs {
         }
     }.getOrDefault("")
 
-    /** Stops [job]'s process group: SIGTERM, SIGKILL after 5 s if the shell is still there. Blocking. */
-    fun stop(job: Job) {
+    /** When process [pid] started, in clock ticks since boot; null when there is no such process. */
+    fun startOf(pid: Int): String? = parseStart(runCatching { File("/proc/$pid/stat").readText() }.getOrDefault(""))
+
+    /** `starttime` of a `/proc/<pid>/stat` line: its 22nd field, 20th after the name, which may hold spaces and brackets. */
+    fun parseStart(stat: String): String? = stat.substringAfterLast(") ", "").split(' ').getOrNull(19)
+
+    /**
+     * Stops [job]'s process group: SIGTERM, SIGKILL after 5 s if the shell is still there. Blocking. Before each signal
+     * the shell must be the process the job started, or gone: a group's number is not given away while any of the group
+     * is left. When its number belongs to another process, the job has ended and nothing is signalled.
+     */
+    fun stop(job: Job, start: (Int) -> String? = ::startOf, signal: (Int, Int) -> Unit = Os::kill, pause: () -> Unit = { Thread.sleep(100) }) {
         if (job.pid <= 1) return
-        runCatching { Os.kill(-job.pid, OsConstants.SIGTERM) }
+        fun reused(): Boolean = start(job.pid).let { it != null && it != job.pidStart }
+        if (reused()) return
+        runCatching { signal(-job.pid, OsConstants.SIGTERM) }
         for (i in 0 until 50) {
-            Thread.sleep(100)
-            if (!File("/proc/${job.pid}").exists()) break
+            pause()
+            if (start(job.pid) == null || reused()) break
         }
         // Whatever of the group ignored SIGTERM (the shell may have ended before its children).
-        runCatching { Os.kill(-job.pid, OsConstants.SIGKILL) }
+        if (!reused()) runCatching { signal(-job.pid, OsConstants.SIGKILL) }
     }
 }

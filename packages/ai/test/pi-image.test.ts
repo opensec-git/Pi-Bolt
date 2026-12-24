@@ -173,6 +173,23 @@ describe("Pi Image", () => {
 		expect(onResponse.mock.calls[0][0]).toMatchObject({ status: 503, headers: { "retry-after": "7" } });
 	});
 
+	it("sends one request when the reply's body does not arrive", async () => {
+		const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+			const body = new ReadableStream({
+				start(stream) {
+					init?.signal?.addEventListener("abort", () => stream.error(init.signal?.reason), { once: true });
+				},
+			});
+			return new Response(body, { status: 200 });
+		});
+
+		const result = await generateImages(model, context, { apiKey: "radius-key", timeoutMs: 5, fetch: fetchMock });
+
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("timed out");
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	it("rejects malformed output blocks", async () => {
 		const badFetch = vi.fn<typeof fetch>().mockResolvedValue(
 			new Response(

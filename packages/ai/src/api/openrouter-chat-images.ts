@@ -12,6 +12,7 @@ import { readOpenRouterNativeFinishReason } from "../utils/openrouter-finish-rea
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { isRecord, postJsonRequest } from "./json-request.ts";
 import {
+	assertImageInputSupported,
 	failImageResult,
 	parseDataUrl,
 	parseOpenRouterError,
@@ -35,6 +36,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 
 	try {
 		const url = new URL("chat/completions", `${model.baseUrl.replace(/\/+$/u, "")}/`);
+		assertImageInputSupported(model, context);
 		const params = buildChatParams(model, context, options);
 		// Image generation is billed per completed image, so default to no automatic retries.
 		const body = await postJsonRequest("OpenRouter Images", url, model, params, {
@@ -116,6 +118,10 @@ function parseChatResponse(body: unknown, model: ImageModel<ImageApi>, output: A
 			const parsed = parseDataUrl(imageUrl);
 			if (parsed) output.output.push(parsed);
 		}
+	}
+	// A model that also writes text may answer with text alone.
+	if (!model.output.includes("text") && !output.output.some((item) => item.type === "image")) {
+		return failImageResult(output, "Provider returned no inline image data");
 	}
 
 	return output;

@@ -121,7 +121,7 @@ import {
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import { compareProviders } from "../../core/preferred-providers.ts";
-import type { PromptTemplateFile } from "../../core/prompt-templates.ts";
+import { type PromptTemplateFile, splitSlashCommand } from "../../core/prompt-templates.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
@@ -601,6 +601,8 @@ export interface InteractiveModeOptions {
 	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
+	/** Text of files to put before the initial message, once its command is expanded */
+	initialAttachedText?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
 	/** Additional messages to send after the initial message */
@@ -777,7 +779,8 @@ export class InteractiveMode {
 	// Status line tracking (for mutating immediately-sequential status updates)
 	private lastStatusSpacer: Spacer | undefined = undefined;
 	private lastStatusText: ThemedText | undefined = undefined;
-	private lastStatusMessage = "";
+	/** What the status line `lastStatusText` says; each line keeps its own, for when it is drawn again. */
+	private lastStatus = { message: "" };
 	private managedToolStatusStarted = false;
 
 	// Streaming message tracking
@@ -1620,6 +1623,8 @@ export class InteractiveMode {
 	 * Update terminal title with session name and cwd.
 	 */
 	private updateTerminalTitle(): void {
+		// (An extension that sets its title again puts it over this one.)
+		this.lastTerminalTitle = undefined;
 		const cwdBasename = path.basename(this.sessionManager.getCwd());
 		const sessionName = this.sessionManager.getSessionName();
 		if (sessionName) {
@@ -1688,6 +1693,7 @@ export class InteractiveMode {
 			startupDiagnostics,
 			modelFallbackMessage,
 			initialMessage,
+			initialAttachedText,
 			initialImages,
 			initialMessages,
 		} = this.options;
@@ -1722,7 +1728,7 @@ export class InteractiveMode {
 		// Process initial messages
 		if (initialMessage) {
 			try {
-				await this.session.prompt(initialMessage, { images: initialImages });
+				await this.session.prompt(initialMessage, { images: initialImages, attachedText: initialAttachedText });
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -3903,7 +3909,8 @@ export class InteractiveMode {
 			blocked?: BlockedStatus;
 		},
 	): Promise<T> {
-		const savedText = this.editor.getExpandedText?.() ?? this.editor.getText();
+		// The editor's text when the component takes its place; the user can type until then.
+		let savedText: string | undefined;
 		const isOverlay = options?.overlay ?? false;
 
 		return new Promise((resolve, reject) => {
@@ -3916,7 +3923,7 @@ export class InteractiveMode {
 
 			const restoreEditor = () => {
 				if (component) this.removeExtensionDialog(component);
-				this.editor.setText(savedText);
+				if (savedText !== undefined) this.editor.setText(savedText);
 				this.ui.requestRender();
 			};
 
@@ -3974,6 +3981,7 @@ export class InteractiveMode {
 						// Expose handle to caller for visibility control
 						options?.onHandle?.(overlayHandle);
 					} else {
+						savedText = this.editor.getExpandedText?.() ?? this.editor.getText();
 						this.pushExtensionDialog(c, options?.blocked);
 					}
 				})
@@ -4774,6 +4782,7 @@ export class InteractiveMode {
 							usage: event.result.usage,
 						});
 					}
+					if (this.bashComponent) this.addRunningBashRow(this.bashComponent);
 					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
@@ -4887,15 +4896,16 @@ export class InteractiveMode {
 		const secondLast = this.chatContainer.childFromEnd(1);
 
 		if (last && secondLast && last === this.lastStatusText && secondLast === this.lastStatusSpacer) {
-			this.lastStatusMessage = message;
+			this.lastStatus.message = message;
 			this.lastStatusText.invalidate();
 			this.ui.requestRender();
 			return;
 		}
 
 		const spacer = new Spacer(1);
-		this.lastStatusMessage = message;
-		const text = new ThemedText(() => theme.fg("dim", this.lastStatusMessage), 1, 0);
+		const status = { message };
+		this.lastStatus = status;
+		const text = new ThemedText(() => theme.fg("dim", status.message), 1, 0);
 		this.chatContainer.addChild(spacer);
 		this.chatContainer.addChild(text);
 		this.lastStatusSpacer = spacer;
@@ -5462,6 +5472,12 @@ export class InteractiveMode {
 	private rebuildChatFromMessages(): void {
 		clearTranscriptForRebuild(this.renderer, this.chatContainer);
 		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		if (this.bashComponent) this.addRunningBashRow(this.bashComponent);
+	}
+
+	/** Put the ! command that still runs back into a chat drawn again from the session, which gets it at its end. */
+	private addRunningBashRow(running: BashExecutionComponent): void {
+		if (!this.pendingBashComponents.includes(running)) this.chatContainer.addChild(running);
 	}
 
 	// =========================================================================
@@ -6065,9 +6081,7 @@ export class InteractiveMode {
 
 		const extensionRunner = this.session.extensionRunner;
 
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-		return !!extensionRunner.getCommand(commandName);
+		return !!extensionRunner.getCommand(splitSlashCommand(text).name);
 	}
 
 	private async flushCompactionQueue(options?: { willRetry?: boolean }): Promise<void> {

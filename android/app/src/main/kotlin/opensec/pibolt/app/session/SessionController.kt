@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -53,13 +54,13 @@ import opensec.pibolt.protocol.rpc.RpcResponse
 import opensec.pibolt.protocol.rpc.StreamingBehavior
 import opensec.pibolt.protocol.rpc.clearedQueue
 import opensec.pibolt.protocol.rpc.thinkingLevels
-import opensec.pibolt.protocol.session.AssistantTextItem
 import opensec.pibolt.protocol.session.SUBAGENT_STREAM_FEATURE
 import opensec.pibolt.protocol.session.SessionReducer
 import opensec.pibolt.protocol.session.VIEWS_FEATURE
 import opensec.pibolt.protocol.session.MobileViews
 import opensec.pibolt.protocol.session.PageInfo
 import opensec.pibolt.protocol.session.SubagentReducer
+import opensec.pibolt.app.ui.session.ComposerReturn
 import opensec.pibolt.app.ui.session.ask.AskReply
 import opensec.pibolt.app.ui.session.ask.AskResponder
 import opensec.pibolt.app.ui.session.ask.AskSubmission
@@ -84,9 +85,15 @@ sealed interface SessionEffect {
 
     /**
      * Put text into the composer: an extension's `set_editor_text` replaces the draft; a failed send or a cleared queue
-     * ([restore]) gives text back without losing what was typed since, as the terminal does: [into].
+     * ([restore]) gives text back without losing what was typed since, as the terminal does: [into]. Text given back
+     * belongs to the composer of [sessionId] (null: the one shown), with the prompt's [images].
      */
-    data class EditorText(val text: String, val restore: Boolean = false) : SessionEffect {
+    data class EditorText(
+        val text: String,
+        val restore: Boolean = false,
+        val sessionId: String? = null,
+        val images: List<ImageAttachment> = emptyList(),
+    ) : SessionEffect {
         /** The composer's text after this effect, from [draft]. */
         fun into(draft: String): String =
             if (!restore || draft.isBlank() || draft.trim() == text.trim()) text else listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -216,6 +223,9 @@ class SessionController private constructor(
      */
     private val _actions = MutableStateFlow(0)
     val actions: StateFlow<Int> = _actions.asStateFlow()
+
+    /** Commands on their way that move this connection to another session ([moving]). */
+    private val _moving = MutableStateFlow(0)
 
     private sealed interface Input {
         class Event(val json: JsonObject) : Input
@@ -497,15 +507,17 @@ class SessionController private constructor(
         val name = connected.host.name.ifBlank { _hostName.value }
         _hostName.value = name
         val now = System.currentTimeMillis()
-        val existing = app.hosts.get(hostId)
-        app.hosts.upsert(
-            (existing ?: Host(id = hostId, name = name, endpoints = remote.config.endpoints, pairedAt = now)).copy(
+        val endpoints = remote.config.endpoints
+        val known = app.hosts.get(hostId) != null
+        val saved = app.hosts.upsert(hostId) { existing ->
+            (existing ?: Host(id = hostId, name = name, endpoints = endpoints, pairedAt = now)).copy(
                 name = name,
-                endpoints = remote.config.endpoints,
+                endpoints = endpoints,
                 version = connected.host.version.ifBlank { existing?.version.orEmpty() },
                 lastConnectedAt = now,
-            ),
-        )
+            )
+        }
+        if (!known) scope.launch { if (!saved.await()) _effects.tryEmit(SessionEffect.Error("This computer has to be paired again next time: ${PiBoltApp.NOT_SAVED}")) }
     }
 
     // State
@@ -591,7 +603,7 @@ class SessionController private constructor(
             }
             "agent_settled" -> {
                 if (!app.isForeground && before.isRunning) {
-                    val last = (before.allItems.lastOrNull { it is AssistantTextItem } as? AssistantTextItem)?.text.orEmpty()
+                    val last = SessionReducer.lastReply(before)
                     val capped = spending.card.value?.takeIf { it.stopped }?.let { SpendCaps.reached(it.kind, it.limit) }
                     Notifications.settled(app, hostId, Notifications.projectOf(project, isChat), _hostName.value, last, aborted = event.bool("aborted") == true, chat = isChat, sessionId = before.sessionId, capped = capped)
                 }
@@ -728,22 +740,35 @@ class SessionController private constructor(
 
     /**
      * Send a prompt. While the agent runs, [behavior] says whether it steers or waits as a follow-up. False when a
-     * spending limit held it back ([spendAllows]).
+     * spending limit held it back ([spendAllows]). [typedIn]: the session it belongs to, the only one it is sent to
+     * ([LivePolicy.promptStep]); null for a prompt that starts whichever session opens (a new session's first one).
      */
-    fun send(text: String, behavior: StreamingBehavior, images: List<ImageAttachment> = emptyList()): Boolean {
+    fun send(
+        text: String,
+        behavior: StreamingBehavior,
+        images: List<ImageAttachment> = emptyList(),
+        typedIn: String? = _state.value.sessionId,
+    ): Boolean {
         if (!spendAllows()) return false
         sentAt = SystemClock.elapsedRealtime()
         launchHeld {
             // Pi refuses a prompt while a manual compaction runs ("Wait for compaction to finish and retry"); the terminal
-            // holds it until the compaction ends, and so does this.
-            if (holdsForCompaction(_state.value)) withTimeoutOrNull(COMPACTION_HOLD_MS) { _state.first { !holdsForCompaction(it) } }
+            // holds it until the compaction ends, and so does this. Another session opened meanwhile: it stays with its own.
+            val step = withTimeoutOrNull(COMPACTION_HOLD_MS) {
+                combine(_state, _moving) { now, moving -> LivePolicy.promptStep(typedIn, now, moving > 0) }.first { it != LivePolicy.PromptStep.Wait }
+            }
+            if (step == LivePolicy.PromptStep.GiveBack) {
+                giveBack(text, images, typedIn)
+                _effects.tryEmit(SessionEffect.Notify(KEPT_AS_DRAFT, "warning"))
+                return@launchHeld
+            }
             val running = _state.value.isRunning
             // The turn's start state is recorded before the agent can edit (a steer joins a running turn instead).
             if (!running) checkpoints?.prepareStart()
             // An extension command answers only when it finishes, after its dialogs: nothing waits on this.
             val response = rpc.prompt(text, images, streamingBehavior = if (running) behavior else null)
             if (!response.success && !stopped) {
-                _effects.tryEmit(SessionEffect.EditorText(text, restore = true))
+                giveBack(text, images, typedIn)
                 _effects.tryEmit(SessionEffect.Error(response.error ?: "Not sent"))
             }
             // The turn's agent_start may still be on its way behind the response: the hold ends once the turn shows.
@@ -752,6 +777,15 @@ class SessionController private constructor(
             }
         }
         return true
+    }
+
+    /**
+     * Gives a prompt that did not go out, or a cleared queue, back to the composer of [sessionId]. The session's screen
+     * takes it; without a screen it joins the session's saved draft, where it waits for the next one.
+     */
+    private fun giveBack(text: String, images: List<ImageAttachment>, sessionId: String?) {
+        val effect = SessionEffect.EditorText(text, restore = true, sessionId = sessionId, images = images)
+        if (_effects.subscriptionCount.value > 0) _effects.tryEmit(effect) else app.appScope.launch { ComposerReturn.keep(app, memoryKey, sessionId, effect) }
     }
 
     /**
@@ -783,12 +817,13 @@ class SessionController private constructor(
     }
 
     fun clearQueue() {
+        val sessionId = _state.value.sessionId
         scope.launch {
             val response = rpc.clearQueue()
             if (response.success) {
                 val (steering, followUp) = response.clearedQueue()
                 val text = (steering + followUp).joinToString("\n\n")
-                if (text.isNotBlank()) _effects.tryEmit(SessionEffect.EditorText(text, restore = true))
+                if (text.isNotBlank()) giveBack(text, emptyList(), sessionId)
             } else {
                 _effects.tryEmit(SessionEffect.Error(response.error ?: "Could not clear the queue"))
             }
@@ -898,7 +933,7 @@ class SessionController private constructor(
      */
     suspend fun fork(entryId: String): Result<String> {
         switchRefusal()?.let { return Result.failure(IllegalStateException(it)) }
-        val response = rpc.fork(entryId)
+        val response = moving { rpc.fork(entryId) }
         if (!response.success) return Result.failure(IllegalStateException(response.error ?: "Fork failed"))
         val data = response.dataObject
         if ((data?.get("cancelled") as? JsonPrimitive)?.content == "true") return Result.failure(IllegalStateException("An extension cancelled the fork"))
@@ -1059,12 +1094,29 @@ class SessionController private constructor(
             return
         }
         scope.launch {
-            val response = run()
+            val response = moving(run)
             when {
                 !response.success -> _effects.tryEmit(SessionEffect.Error(response.error ?: failure))
                 (response.dataObject?.get("cancelled") as? JsonPrimitive)?.content == "true" ->
                     _effects.tryEmit(SessionEffect.Notify("Cancelled by an extension", "info"))
             }
+        }
+    }
+
+    /**
+     * Runs a command that shows another session on this connection, until that session is shown. Its reply and the new
+     * session's snapshot come in either order; a prompt sent meanwhile waits to see where it would go ([send]).
+     */
+    private suspend fun moving(run: suspend () -> RpcResponse): RpcResponse {
+        val from = _state.value.sessionId
+        _moving.update { it + 1 }
+        try {
+            val response = run()
+            val cancelled = (response.dataObject?.get("cancelled") as? JsonPrimitive)?.content == "true"
+            if (response.success && !cancelled) withTimeoutOrNull(SWITCH_SHOWN_MS) { _state.first { it.sessionId != from } }
+            return response
+        } finally {
+            _moving.update { it - 1 }
         }
     }
 
@@ -1111,14 +1163,14 @@ class SessionController private constructor(
         /** Close code 1012: the background service gave the port to `/remote-control` in a terminal on the computer. */
         const val HANDOFF_NOTICE = "The computer's terminal took over. Reconnecting…"
 
-        /** The longest a prompt waits for a manual compaction ([holdsForCompaction]): the compact request's own timeout. */
+        /** The longest a prompt waits for a manual compaction ([LivePolicy.promptStep]): the compact request's own timeout. */
         private const val COMPACTION_HOLD_MS = 600_000L
 
-        /**
-         * A prompt sent now waits for the compaction to end: a manual one (or one whose reason a resync lost). Pi takes a
-         * prompt during an automatic compaction (it queues it), but refuses one during `compact`.
-         */
-        fun holdsForCompaction(state: SessionState): Boolean = state.isCompacting && state.compactionReason != "threshold" && state.compactionReason != "overflow"
+        /** The longest a session switch Pi accepted counts as on its way ([moving]) while its snapshot does not come. */
+        private const val SWITCH_SHOWN_MS = 3_000L
+
+        /** A prompt whose session is no longer shown went back to that session's composer. */
+        const val KEPT_AS_DRAFT = "Another session opened before your message was sent. It is kept as a draft in its own session."
 
         /** Why a chat refuses a shell command. */
         const val NO_COMMANDS = "Chats can't run commands"
@@ -1132,8 +1184,9 @@ class SessionController private constructor(
 
         /**
          * [hostId] of a local session: per project and [slot] (several sessions of one project may run at once), so
-         * notifications reach the right one. The first slot's id is the project's.
+         * notifications reach the right one. The first slot's id is the project's; the others end in `//slot`, which no
+         * absolute path has, so a project whose folder is named like another one's slot ("demo#1") has its own ids.
          */
-        fun localId(project: File, slot: Int = 0): String = "local:${project.absolutePath}" + if (slot > 0) "#$slot" else ""
+        fun localId(project: File, slot: Int = 0): String = "local:${project.absolutePath}" + if (slot > 0) "//$slot" else ""
     }
 }

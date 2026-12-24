@@ -360,8 +360,13 @@ function widenReplacementsToLines(
 	baseContent: string,
 	replacements: MatchedEdit[],
 ): TextReplacement[] {
-	// A final whitespace-only line can disappear during normalization.
-	if (countLines(originalContent, 0, originalContent.length) !== countLines(baseContent, 0, baseContent.length)) {
+	// A final whitespace-only line without a line break disappears during normalization: no replacement is in it.
+	const lastLine = originalContent.slice(originalContent.lastIndexOf("\n") + 1);
+	const dropped = lastLine.length > 0 && (baseContent === "" || baseContent.endsWith("\n")) ? 1 : 0;
+	if (
+		countLines(originalContent, 0, originalContent.length) - dropped !==
+		countLines(baseContent, 0, baseContent.length)
+	) {
 		throw new Error("Cannot preserve unchanged lines because the base content has a different line count.");
 	}
 
@@ -666,6 +671,34 @@ export function applyEditsToNormalizedContent(
 	// (Adjacent edits can cancel each other: `ab` to `a`, and the `c` after it to `bc`.)
 	if (replacements.length > 1 && newContent === baseContent) throw getNoChangeError(path, normalizedEdits.length);
 	return { baseContent, newContent, replacements };
+}
+
+/**
+ * `applyEditsToNormalizedContent` for the text after a file's byte order mark `bom` (empty when it has none). `read` shows
+ * the mark as part of the first line, so an oldText copied from there starts with it: the edits are then matched in the
+ * text with the mark, where it is found at the start of the file and not at a later mark. The result is that of the text
+ * without the mark, which the file keeps.
+ */
+export function applyEditsAfterBom(
+	bom: string,
+	normalizedContent: string,
+	edits: Edit[],
+	path: string,
+): AppliedEditsResult {
+	if (!bom || !edits.some((edit) => edit.oldText.startsWith(bom))) {
+		return applyEditsToNormalizedContent(normalizedContent, edits, path);
+	}
+	const marked = bom + normalizedContent;
+	const applied = applyEditsToNormalizedContent(marked, edits, path);
+	releaseFuzzyMatchCache(marked);
+	const replacements = applied.replacements.map(({ matchIndex, matchLength, newText }) =>
+		matchIndex === 0
+			? { matchIndex, matchLength: matchLength - bom.length, newText: splitBom(newText).text }
+			: { matchIndex: matchIndex - bom.length, matchLength, newText },
+	);
+	const newContent = applyReplacements(normalizedContent, replacements);
+	if (newContent === normalizedContent) throw getNoChangeError(path, edits.length);
+	return { baseContent: normalizedContent, newContent, replacements };
 }
 
 /*
@@ -1507,10 +1540,9 @@ export async function computeEditsDiff(
 			return { error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
 		const rawContent = decodeFileForEdit(await readFile(absolutePath), shown);
 
-		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
-		const { text: content } = splitBom(rawContent);
+		const { bom, text: content } = splitBom(rawContent);
 		const normalizedContent = normalizeToLF(content);
-		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, shown);
+		const { baseContent, newContent, replacements } = applyEditsAfterBom(bom, normalizedContent, edits, shown);
 
 		// Generate the display diff only (preview does not use the unified patch).
 		const { diff, firstChangedLine } = generateEditDiff(shown, baseContent, newContent, replacements, 4, false);

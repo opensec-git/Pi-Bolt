@@ -75,6 +75,30 @@ describe("context token estimation", () => {
 		expect(buildBaseOptions(model, context).maxTokens).toBe(12_904);
 	});
 
+	it("limits output by the prompt a model without mid-conversation system messages gets", () => {
+		const section = (text: string, timestamp: number): Message => ({
+			role: "system",
+			content: "",
+			sections: { project: text.repeat(14_000) },
+			timestamp,
+		});
+		const context = normalizeContext({
+			messages: [
+				section("a", 1),
+				createAssistant(2, 5_000),
+				section("b", 3),
+				{ role: "user", content: "x".repeat(350), timestamp: 4 },
+			],
+		});
+		const large = { ...model, contextWindow: 200_000, maxTokens: 200_000 };
+		const maxTokens = (compat: Model<"openai-responses">["compat"]) =>
+			buildBaseOptions({ ...large, compat }, context).maxTokens;
+
+		// The replaced section takes the room of the one it replaces; in place, it is added to the prompt.
+		expect(maxTokens({})).toBe(200_000 - 5_100 - 4_096);
+		expect(maxTokens({ supportsMidConvoSystemMessages: true })).toBe(200_000 - 9_100 - 4_096);
+	});
+
 	it("ignores stale assistant usage after a newer message is inserted before it", () => {
 		const context = normalizeContext({
 			systemPrompt: "system",

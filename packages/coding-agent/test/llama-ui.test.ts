@@ -2,7 +2,9 @@ import { type Component, setKeybindings, type TUI } from "@earendil-works/pi-tui
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionCommandContext } from "../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { runLlamaCommand } from "../src/extensions/llama/command.ts";
 import type { HuggingFaceModel } from "../src/extensions/llama/huggingface.ts";
+import { createLlamaProvider } from "../src/extensions/llama/provider.ts";
 import { type LlamaUi, showLlamaUi } from "../src/extensions/llama/ui.ts";
 import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -178,5 +180,67 @@ describe("llama.cpp model list", () => {
 			"unsloth/Qwen3.8-27B-GGUF:Q4_K_M | hf cache · same repo as qwen3.8-27b",
 			"z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M | hf cache · draft for qwen3.8-27b",
 		]);
+	});
+});
+
+describe("llama.cpp model switch", () => {
+	it("loads the unloaded models again when another one cannot be unloaded", async () => {
+		const loaded = new Set(["a", "b"]);
+		const calls: string[] = [];
+		vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			const { pathname } = new URL(String(input));
+			if (pathname === "/models/sse") return new Response("");
+			if (pathname === "/models") {
+				return Response.json({
+					data: ["a", "b", "c"].map((id) => ({ id, status: { value: loaded.has(id) ? "loaded" : "unloaded" } })),
+				});
+			}
+			const { model } = JSON.parse(String(init?.body)) as { model: string };
+			calls.push(`${pathname} ${model}`);
+			if (pathname === "/models/unload") {
+				if (model === "b") return Response.json({ error: { message: "b busy" } }, { status: 409 });
+				loaded.delete(model);
+			} else {
+				loaded.add(model);
+			}
+			return Response.json({ success: true });
+		});
+		const notifications: string[] = [];
+		let view: Component | undefined;
+		const ctx = {
+			modelRegistry: {
+				getProviderAuth: async () => ({ auth: { baseUrl: "http://llama.test" } }),
+				refresh: async () => ({ errors: new Map() }),
+			},
+			ui: {
+				notify: (message: string) => notifications.push(message),
+				custom: (factory: (tui: TUI, th: typeof theme, kb: KeybindingsManager, done: () => void) => Component) =>
+					new Promise<void>((resolve) => {
+						view = factory(
+							{ requestRender: () => {} } as unknown as TUI,
+							theme,
+							new KeybindingsManager(),
+							resolve,
+						);
+					}),
+			},
+		} as unknown as ExtensionCommandContext;
+
+		const command = runLlamaCommand(ctx, createLlamaProvider());
+		const shows = (text: string) =>
+			vi.waitFor(() => expect(stripAnsi(view?.render(120).join("\n") ?? "")).toContain(text));
+		await shows("→ a");
+		view?.handleInput?.(DOWN);
+		view?.handleInput?.(DOWN);
+		await shows("→ c");
+		view?.handleInput?.(ENTER);
+		await shows("Unload all and load");
+		view?.handleInput?.(ENTER);
+		await vi.waitFor(() => expect(notifications).toContain("b busy"));
+		view?.handleInput?.("\x1b");
+		await command;
+
+		expect(calls).toEqual(["/models/unload a", "/models/unload b", "/models/load a"]);
+		expect([...loaded].sort()).toEqual(["a", "b"]);
 	});
 });

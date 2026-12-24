@@ -165,13 +165,15 @@ export function applyToolModifiers(base: readonly string[], entries: readonly st
 
 /**
  * Merge `defaultTools` of two settings layers. A list with plain tool names replaces the inherited
- * one; a list of only `+name`/`-name` entries is appended, so it modifies the inherited selection.
+ * one, and so does an empty list; a list of only `+name`/`-name` entries modifies the inherited selection.
  */
 function mergeDefaultTools(base: string[] | undefined, overrides: string[] | undefined): string[] | undefined {
 	if (overrides === undefined) return base;
 	// Settings files are not validated; a malformed value replaces instead of throwing here.
-	if (!Array.isArray(base) || !Array.isArray(overrides) || !overrides.every(isToolModifier)) return overrides;
-	return [...base, ...overrides];
+	if (!Array.isArray(base) || !Array.isArray(overrides)) return overrides;
+	if (overrides.length === 0 || !overrides.every(isToolModifier)) return overrides;
+	// An empty selection has no entry that would mark it in a longer list: its modifiers are applied here.
+	return base.length === 0 ? applyToolModifiers(base, overrides) : [...base, ...overrides];
 }
 
 /**

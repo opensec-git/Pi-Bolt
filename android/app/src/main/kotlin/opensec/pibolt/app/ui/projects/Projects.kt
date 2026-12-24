@@ -99,13 +99,13 @@ object ProjectClone {
 /**
  * The on-device sessions the UI opened (several run at once): Home's "Running" section and the project list read them,
  * each session screen its own controller. Keyed by [Live.key], the session screen's route: a project's name for its
- * front session (the one opened last), `name#2`, `name#3`... for others of the same project still live beside it (one
- * was busy when another opened: LivePolicy.planOpen). [current] is the one opened or shown last. A process-wide holder
+ * front session (the one opened last), `name/2`, `name/3`... for others of the same project still live beside it (one
+ * was busy when another opened: LivePolicy.planOpen; no folder name has a slash, so no project has such a key). [current] is the one opened or shown last. A process-wide holder
  * kept in step with [PiBoltApp.sessions] ([follow]).
  */
 object LocalSessions {
     class Live(val project: File, val controller: SessionController, val sessionFile: String?, key: String = project.name) {
-        /** Where [all] holds it and the route of its screen: the project's name for its front session, else `name#n`. */
+        /** Where [all] holds it and the route of its screen: the project's name for its front session, else `name/n`. */
         @Volatile
         var key: String = key
             internal set
@@ -139,7 +139,7 @@ object LocalSessions {
                         else -> null
                     }
                 }.filterNotNull().first()
-                if (send) takeFirstPrompt()?.let { controller.send(it, StreamingBehavior.Steer) }
+                if (send) takeFirstPrompt()?.let { controller.send(it, StreamingBehavior.Steer, typedIn = null) }
             }
         }
 
@@ -201,7 +201,7 @@ object LocalSessions {
     /**
      * Opens (or resumes) a session through the engine, off the main thread, and makes it the current one. A session
      * already live keeps its key; a new one becomes its project's front session, and the one there before moves aside
-     * (to `name#n`) when it still runs ([place]). Show the result's [Live.key].
+     * (to `name/n`) when it still runs ([place]). Show the result's [Live.key].
      */
     suspend fun open(engine: EngineApi, store: ProjectStore, project: File, sessionFile: String? = null, fresh: Boolean = false, firstPrompt: String? = null): Result<Live> {
         val result = withContext(Dispatchers.IO) { runCatching { engine.open(project, sessionFile, fresh) } }
@@ -231,14 +231,14 @@ object LocalSessions {
 
     /**
      * Where an opened session goes in [all] ([keys]: what is there now): its [existing] key if it is already live, else
-     * the [project]'s name, and the live session there moves to the first free `name#n` (the second value) unless it
+     * the [project]'s name, and the live session there moves to the first free `name/n` (the second value) unless it
      * has stopped (it was replaced). Pure.
      */
     fun place(keys: Map<String, Placed>, project: String, existing: String?): Pair<String, String?> {
         if (existing != null) return existing to null
         val front = keys[project]
         if (front == null || front.stopped) return project to null
-        val free = generateSequence(2) { it + 1 }.map { "$project#$it" }.first { k -> keys[k]?.stopped != false }
+        val free = generateSequence(2) { it + 1 }.map { "$project/$it" }.first { k -> keys[k]?.stopped != false }
         return project to free
     }
 

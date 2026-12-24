@@ -1,6 +1,6 @@
 package opensec.pibolt.app
 
-import opensec.pibolt.app.session.SessionController
+import opensec.pibolt.app.engine.LivePolicy
 import opensec.pibolt.app.session.SessionEffect
 import kotlinx.coroutines.runBlocking
 import opensec.pibolt.app.ui.chats.ChatModel
@@ -45,13 +45,29 @@ class ChatBugsTest {
     @Test
     fun promptSentDuringManualCompactionWaitsInsteadOfFailing() {
         // Compact tapped, then a message sent while it runs: Pi refuses `prompt` during `compact`, so it is held.
-        assertTrue(SessionController.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "manual")))
+        assertTrue(LivePolicy.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "manual")))
         // A resync mid-compaction loses the reason: still held.
-        assertTrue(SessionController.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = null)))
+        assertTrue(LivePolicy.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = null)))
         // Pi queues a prompt during an automatic compaction itself.
-        assertFalse(SessionController.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "threshold")))
-        assertFalse(SessionController.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "overflow")))
-        assertFalse(SessionController.holdsForCompaction(SessionState(hello = true)))
+        assertFalse(LivePolicy.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "threshold")))
+        assertFalse(LivePolicy.holdsForCompaction(SessionState(hello = true, isCompacting = true, compactionReason = "overflow")))
+        assertFalse(LivePolicy.holdsForCompaction(SessionState(hello = true)))
+    }
+
+    @Test
+    fun aHeldPromptReachesOnlyTheSessionItWasTypedIn() {
+        val compacting = SessionState(hello = true, sessionId = "a", isCompacting = true, compactionReason = "manual")
+        fun step(now: SessionState, moving: Boolean = false, typedIn: String? = "a") = LivePolicy.promptStep(typedIn, now, moving)
+        assertEquals(LivePolicy.PromptStep.Wait, step(compacting))
+        assertEquals(LivePolicy.PromptStep.Send, step(compacting.copy(isCompacting = false)))
+        // The user opened session b meanwhile: idle, busy or compacting itself, it never gets the prompt.
+        assertEquals(LivePolicy.PromptStep.GiveBack, step(SessionState(hello = true, sessionId = "b")))
+        assertEquals(LivePolicy.PromptStep.GiveBack, step(compacting.copy(sessionId = "b")))
+        // On its way to another session, which this connection does not show yet.
+        assertEquals(LivePolicy.PromptStep.Wait, step(SessionState(hello = true, sessionId = "a"), moving = true))
+        // The first prompt of a session that is opening belongs to whichever shows.
+        assertEquals(LivePolicy.PromptStep.Send, step(SessionState(hello = true, sessionId = "b"), typedIn = null))
+        assertEquals(LivePolicy.PromptStep.Wait, step(compacting, typedIn = null))
     }
 
     @Test

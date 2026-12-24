@@ -201,6 +201,21 @@ describe("buildSystemPrompt", () => {
 			expect(prompt).toContain("- Use dynamic_tool for project summaries.");
 		});
 
+		test("reads only the tools' own guidelines and snippets", () => {
+			const names = ["read", "toString", "constructor", "hasOwnProperty"];
+			const options = { selectedTools: names, contextFiles: [], skills: [], cwd: process.cwd() };
+			const prompt = buildSystemPrompt(options);
+			for (const name of names) expect(prompt).not.toContain(`- ${name}:`);
+
+			const own = buildSystemPrompt({
+				...options,
+				toolSnippets: { toString: "Format text" },
+				toolGuidelines: { toString: ["Use toString for text."] },
+			});
+			expect(own).toContain("- toString: Format text");
+			expect(own).toContain("- Use toString for text.");
+		});
+
 		test("deduplicates and trims promptGuidelines", () => {
 			const prompt = buildSystemPrompt({
 				selectedTools: ["read", "dynamic_tool"],

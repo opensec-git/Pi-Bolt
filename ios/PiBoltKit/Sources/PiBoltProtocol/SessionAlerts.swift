@@ -25,7 +25,7 @@ public enum SessionAlerts {
         switch event.type {
         case "agent_settled":
             guard before.isRunning else { return [] }
-            let last = before.allItems.last(where: { $0.assistantText != nil })?.assistantText?.text ?? ""
+            let last = SessionReducer.lastReply(before)
             return [settled(hostId: hostId, hostName: hostName, lastText: last, aborted: event.bool("aborted") == true, sessionId: before.sessionId)]
         case "extension_ui_request":
             guard let dialog = SessionReducer.dialogFrom(event) else { return [] }

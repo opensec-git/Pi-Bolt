@@ -11,7 +11,8 @@ import type {
 	ThinkingLevel,
 	TranscriptContext,
 } from "../types.ts";
-import { estimateContextTokens, forgetContextEstimates } from "../utils/estimate.ts";
+import { CHARS_PER_TOKEN, estimateContextTokens, forgetContextEstimates } from "../utils/estimate.ts";
+import { countReplacedSystemChars, keepsLaterSystemMessages } from "../utils/transcript.ts";
 
 registerSessionResourceCleanup(forgetContextEstimates, "request-cache");
 
@@ -46,7 +47,12 @@ export function clampMaxTokensToContext(
 	const usableWindow = model.contextWindow > CONTEXT_SAFETY_TOKENS + MIN_USABLE_OUTPUT_TOKENS;
 	const fixedMargin = usableWindow ? CONTEXT_SAFETY_TOKENS : Math.ceil(model.contextWindow * CONTEXT_SAFETY_RATIO);
 	const session = options?.immutableMessages === true ? options.sessionId : undefined;
-	const input = estimateContextTokens(context, session).tokens;
+	const estimate = estimateContextTokens(context, session);
+	let input = estimate.tokens;
+	if (!keepsLaterSystemMessages(model)) {
+		const replaced = countReplacedSystemChars(context.messages, (estimate.lastUsageIndex ?? -1) + 1);
+		input = Math.max(0, input - Math.floor(replaced / CHARS_PER_TOKEN));
+	}
 	const margin = Math.max(fixedMargin, Math.ceil(input * CONTEXT_SAFETY_RATIO));
 	let room = model.contextWindow - input - margin;
 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {

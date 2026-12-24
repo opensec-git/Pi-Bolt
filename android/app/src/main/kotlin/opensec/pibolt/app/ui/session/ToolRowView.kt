@@ -749,7 +749,7 @@ private fun ToolImages(images: List<ImageAttachment>, onOpen: ((List<ImageAttach
 private val THUMB = 120.dp
 
 /** A thumbnail of at most about 480px on the long side. */
-private suspend fun decodeThumb(image: ImageAttachment): ImageBitmap? = withContext(Dispatchers.Default) {
+internal suspend fun decodeThumb(image: ImageAttachment): ImageBitmap? = withContext(Dispatchers.Default) {
     runCatching {
         val bytes = Base64.decode(image.base64, Base64.DEFAULT)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

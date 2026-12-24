@@ -55,6 +55,7 @@ import {
 	isContextOverflow,
 	isRecoverableLength,
 	isRetryableAssistantError,
+	keepsLaterSystemMessages,
 	modelsAreEqual,
 	type RetryCallbacks,
 	resetApiProviders,
@@ -129,7 +130,7 @@ import type { ViewChannel } from "./mobile-ui/host.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
-import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
+import { expandPromptTemplate, type PromptTemplate, splitSlashCommand } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
@@ -408,6 +409,8 @@ export interface PromptOptions {
 	expandPromptTemplates?: boolean;
 	/** Image attachments */
 	images?: ImageContent[];
+	/** Text of attached files and piped input. It goes before the prompt, once a skill command or template is expanded. */
+	attachedText?: string;
 	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
 	streamingBehavior?: "steer" | "followUp";
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
@@ -605,6 +608,8 @@ export class AgentSession {
 	private _promptPreflightCount = 0;
 	/** Calls of abort(), so a prompt can tell that an abort came while it was checked. */
 	private _abortCount = 0;
+	/** Runs started, so input can tell that the run it was meant for has ended. */
+	private _runCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
@@ -644,8 +649,18 @@ export class AgentSession {
 	 * retry is routed with it as `failed`, since the context no longer contains it.
 	 */
 	private _failedResponse: AssistantMessage | undefined;
+	/** The model that was selected when the latest request was prepared. */
+	private _requestSelection: Model<any> | undefined;
+	/** A retry was cancelled: what is queued starts the next run, without sending the failed request again. */
+	private _retryCancelled = false;
 	private _contextEstimate:
-		| { sessionManager: SessionManager; revision: number; tokens: number; knownAfterCompaction: boolean }
+		| {
+				sessionManager: SessionManager;
+				revision: number;
+				keepsSystemMessages: boolean;
+				tokens: number;
+				knownAfterCompaction: boolean;
+		  }
 		| undefined;
 
 	// Bash execution state
@@ -1122,7 +1137,7 @@ export class AgentSession {
 	private _exceedsCompactionThreshold(model: Model<any>): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			this._contextTokenEstimate().tokens,
+			this._contextTokenEstimate(model).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model, model.contextWindow),
 		);
@@ -1132,17 +1147,29 @@ export class AgentSession {
 	 * The context size estimate of the current projection, kept until the projection changes: the compaction check
 	 * runs before every request and the footer asks after every entry, and both can use the same estimate.
 	 * `knownAfterCompaction` is false when the latest compaction has no projected assistant response with usage after it
-	 * (the size is unknown until the next response).
+	 * (the size is unknown until the next response). `model` is the one whose requests hold the projection.
 	 */
-	private _contextTokenEstimate(): { tokens: number; knownAfterCompaction: boolean } {
+	private _contextTokenEstimate(model: Model<Api> | undefined): { tokens: number; knownAfterCompaction: boolean } {
 		const sessionManager = this.sessionManager;
 		const revision = sessionManager.getProjectionRevision();
+		const keepsSystemMessages = model !== undefined && keepsLaterSystemMessages(model);
 		const cached = this._contextEstimate;
-		if (cached && cached.sessionManager === sessionManager && cached.revision === revision) return cached;
+		if (
+			cached &&
+			cached.sessionManager === sessionManager &&
+			cached.revision === revision &&
+			cached.keepsSystemMessages === keepsSystemMessages
+		) {
+			return cached;
+		}
 
 		const projection = sessionManager.peekSessionProjection();
-		const usage = estimateSessionContextUsage(projection.messages, sessionManager.getProjectionUsageBoundaries());
-		this._contextEstimate = { sessionManager, revision, ...usage };
+		const usage = estimateSessionContextUsage(
+			projection.messages,
+			sessionManager.getProjectionUsageBoundaries(),
+			keepsSystemMessages,
+		);
+		this._contextEstimate = { sessionManager, revision, keepsSystemMessages, ...usage };
 		return this._contextEstimate;
 	}
 
@@ -1198,6 +1225,7 @@ export class AgentSession {
 			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
+			this._requestSelection = this.agent.state.model;
 			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
 
 			// The selection stays in agent state; only this request uses the routed model. A routing
@@ -1419,6 +1447,7 @@ export class AgentSession {
 					const tokensBefore = estimateProjectedContextTokens(
 						manager.buildSessionProjection(),
 						manager.getBranch(),
+						this.model && keepsLaterSystemMessages(this.model),
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -1708,6 +1737,13 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
+				// A model selected while this response was on its way stays the branch's selection.
+				const requestSelection = this._requestSelection;
+				this._requestSelection = undefined;
+				const model = this.model;
+				if (requestSelection && model && !modelsAreEqual(requestSelection, model)) {
+					this.sessionManager.appendModelChange(model.provider, model.id);
+				}
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempts = 0;
 				}
@@ -2616,7 +2652,9 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		this._isAgentRunActive = true;
+		this._runCount++;
 		this._agentRunAbortRequested = false;
+		this._retryCancelled = false;
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger);
@@ -2648,12 +2686,12 @@ export class AgentSession {
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
+					await this._continueRun();
 					continue;
 				}
 				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				await this._continueRun();
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
@@ -2666,6 +2704,13 @@ export class AgentSession {
 				await this._emitAgentSettled();
 			}
 		}
+	}
+
+	private async _continueRun(): Promise<void> {
+		const retryCancelled = this._retryCancelled;
+		this._retryCancelled = false;
+		if (retryCancelled && (await this.agent.runQueuedMessages())) return;
+		await this.agent.continue();
 	}
 
 	/**
@@ -2703,10 +2748,14 @@ export class AgentSession {
 			base = this._baseSystemPromptOptions;
 			if (base === previous) return;
 			for (const [name, snippet] of Object.entries(base.toolSnippets)) {
-				if (!(name in previous.toolSnippets)) options.toolSnippets[name] ??= snippet;
+				if (!Object.hasOwn(previous.toolSnippets, name) && !Object.hasOwn(options.toolSnippets, name)) {
+					options.toolSnippets[name] = snippet;
+				}
 			}
 			for (const [name, guidelines] of Object.entries(base.toolGuidelines)) {
-				if (!(name in previous.toolGuidelines)) options.toolGuidelines[name] ??= [...guidelines];
+				if (!Object.hasOwn(previous.toolGuidelines, name) && !Object.hasOwn(options.toolGuidelines, name)) {
+					options.toolGuidelines[name] = [...guidelines];
+				}
 			}
 		};
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, base, followSession);
@@ -2880,6 +2929,11 @@ export class AgentSession {
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
+		if (options?.attachedText) {
+			text = expandPromptTemplates
+				? this._expandWithAttachedText(text, options.attachedText)
+				: options.attachedText + text;
+		}
 		// Handle extension commands first (execute immediately, even during streaming)
 		// Extension commands manage their own LLM interaction via pi.sendMessage()
 		if (expandPromptTemplates && text.startsWith("/")) {
@@ -2891,20 +2945,21 @@ export class AgentSession {
 			}
 		}
 
-		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
-			throw new Error(
-				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
-			);
-		}
+		this._throwIfCompacting();
 
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
 		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
+			if (this._isInputCancelled(abortsBefore, runsBefore)) {
+				preflightResult?.("handled");
+				return;
+			}
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 			if (this.isStreaming) {
 				await this._queuePrompt(prepared.text, prepared.images, options);
@@ -2931,9 +2986,27 @@ export class AgentSession {
 			await this._queuePrompt(prepared.text, prepared.images, options);
 			return;
 		}
+		// A compaction, too, can have started while the prompt was checked.
+		this._throwIfCompacting();
 		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
 			preflightResult?.("started"),
 		);
+	}
+
+	private _throwIfCompacting(): void {
+		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
+			throw new Error(
+				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
+			);
+		}
+	}
+
+	/**
+	 * Whether an abort cancelled input whose handlers were still running. Input for a run that is still ending is
+	 * queued, as input that was queued before the abort stays queued; it does not go to a later run.
+	 */
+	private _isInputCancelled(abortsBefore: number, runsBefore: number): boolean {
+		return this._abortCount !== abortsBefore && (!this.isStreaming || this._runCount !== runsBefore);
 	}
 
 	/**
@@ -3016,11 +3089,7 @@ export class AgentSession {
 	 * Try to execute an extension command. Returns true if command was found and executed.
 	 */
 	private async _tryExecuteExtensionCommand(text: string): Promise<boolean> {
-		// Parse command name and args
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
-
+		const { name: commandName, args } = splitSlashCommand(text);
 		const command = this._extensionRunner.getCommand(commandName);
 		if (!command) return false;
 
@@ -3049,9 +3118,9 @@ export class AgentSession {
 	private _expandSkillCommand(text: string): string {
 		if (!text.startsWith("/skill:")) return text;
 
-		const spaceIndex = text.indexOf(" ");
-		const skillName = spaceIndex === -1 ? text.slice(7) : text.slice(7, spaceIndex);
-		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
+		const { name, args: rawArgs } = splitSlashCommand(text);
+		const skillName = name.slice("skill:".length);
+		const args = rawArgs.trim();
 
 		const skill = this.resourceLoader.getSkills().skills.find((s) => s.name === skillName);
 		if (!skill) return text; // Unknown skill, pass through
@@ -3072,6 +3141,23 @@ export class AgentSession {
 		}
 	}
 
+	/**
+	 * Put attached text before a prompt and expand the prompt's skill command or template. A skill's instructions stay
+	 * first, as without attachments: the attached text goes before its arguments. The name of an extension command, whose
+	 * handler takes no attachments, stays as typed.
+	 */
+	private _expandWithAttachedText(text: string, attachedText: string): string {
+		if (!text.startsWith("/")) return attachedText + text;
+		const { name, args } = splitSlashCommand(text);
+		if (this._extensionRunner.getCommand(name)) return attachedText + text;
+		if (name.startsWith("skill:")) {
+			const expanded = this._expandSkillCommand(`/${name} ${attachedText}${args}`);
+			// (Unchanged when there is no such skill.)
+			return expanded.startsWith("/") ? attachedText + text : expanded;
+		}
+		return attachedText + expandPromptTemplate(text, [...this.promptTemplates]);
+	}
+
 	private async _queueUserInput(
 		text: string,
 		images: ImageContent[] | undefined,
@@ -3082,13 +3168,15 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
+		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
 			source,
 			this.isStreaming ? behavior : undefined,
 		);
-		if (!processedInput) return "handled";
+		if (!processedInput || this._isInputCancelled(abortsBefore, runsBefore)) return "handled";
 
 		let expandedText = this._expandSkillCommand(processedInput.text);
 		if (expandedText.startsWith("/")) expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
@@ -3184,8 +3272,7 @@ export class AgentSession {
 	 * Throw an error if the text is an extension command.
 	 */
 	private _throwIfExtensionCommand(text: string): void {
-		const spaceIndex = text.indexOf(" ");
-		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
+		const { name: commandName } = splitSlashCommand(text);
 		const command = this._extensionRunner.getCommand(commandName);
 
 		if (command) {
@@ -3376,6 +3463,11 @@ export class AgentSession {
 	 */
 	async abort(): Promise<void> {
 		this._abortCount++;
+		await this._stopAndWaitForIdle();
+	}
+
+	/** Abort for a compaction that takes the run's place: input still being checked is not cancelled by it. */
+	private async _stopAndWaitForIdle(): Promise<void> {
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 		}
@@ -3442,6 +3534,8 @@ export class AgentSession {
 		// Per-model thinking level overrides take priority over the global default.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -3507,6 +3601,8 @@ export class AgentSession {
 		// setThinkingLevel clamps to model capabilities.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(next.model, currentModel, "cycle");
 
@@ -3535,6 +3631,8 @@ export class AgentSession {
 		// Apply thinking level for the new model.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(nextModel, currentModel, "cycle");
 
@@ -3707,7 +3805,7 @@ export class AgentSession {
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		// Another compaction, or a tree navigation, can have started in the meantime.
-		do await this.abort();
+		do await this._stopAndWaitForIdle();
 		while (this.isCompacting);
 		const abortController = new AbortController();
 		this._compactionAbortController = abortController;
@@ -3724,7 +3822,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model, this._limitsModel()?.contextWindow);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, keepsLaterSystemMessages(model));
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -3960,7 +4058,8 @@ export class AgentSession {
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
 		const messageModel = this._modelForMessage(assistantMessage);
-		const contextWindow = (messageModel ?? this._limitsModel())?.contextWindow ?? 0;
+		const limitsModel = messageModel ?? this._limitsModel();
+		const contextWindow = limitsModel?.contextWindow ?? 0;
 		const settings = this.settingsManager.getCompactionSettings(this.model, contextWindow);
 
 		// Skip compaction checks if this assistant message is older than the latest
@@ -4031,10 +4130,10 @@ export class AgentSession {
 		let contextTokens: number;
 		const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 		if (this.sessionManager.hasProjectedContextEdits()) {
-			contextTokens = this._contextTokenEstimate().tokens;
+			contextTokens = this._contextTokenEstimate(limitsModel).tokens;
 		} else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
 			const messages = this.agent.state.messages;
-			const estimate = estimateContextTokens(messages);
+			const estimate = estimateContextTokens(messages, limitsModel && keepsLaterSystemMessages(limitsModel));
 			// Without provider usage, estimate.tokens is the pure message-size estimate.
 			// Only usage-backed estimates need the stale pre-compaction check.
 			if (estimate.lastUsageIndex !== null) {
@@ -4162,7 +4261,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, keepsLaterSystemMessages(model));
 			if (!preparation) {
 				return recoveryStep === undefined ? false : await this._shortenForOverflowRetry(baseSettings, recoveryStep);
 			}
@@ -4938,6 +5037,7 @@ export class AgentSession {
 				await sleep(delayMs, abortController.signal);
 			} catch {
 				// Aborted during sleep - emit end event so UI can clean up
+				this._retryCancelled = true;
 				this._finishCancelledRetry();
 				return false;
 			}
@@ -5361,7 +5461,7 @@ export class AgentSession {
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.
-		const estimate = this._contextTokenEstimate();
+		const estimate = this._contextTokenEstimate(model);
 		if (!estimate.knownAfterCompaction) return { tokens: null, contextWindow, percent: null };
 
 		const percent = (estimate.tokens / contextWindow) * 100;
