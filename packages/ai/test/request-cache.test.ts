@@ -1423,6 +1423,47 @@ describe("request cache: what a checkpoint depends on besides its messages", () 
 		await check(adapter, m, steps);
 	});
 
+	it("a call after the boundary keeps an id that an earlier call was renamed from (openai-completions)", async () => {
+		const adapter = ADAPTERS[0];
+		const m = adapter.models[0];
+		const id = "call_0|fc_0";
+		const turn = (from: Model<Api>, text: string): Message[] => [
+			{
+				...(reply(from) as AssistantMessage),
+				content: [{ type: "toolCall", id, name: "read", arguments: { path: "a" } }],
+				stopReason: "toolUse",
+			},
+			{
+				role: "toolResult",
+				toolCallId: id,
+				toolName: "read",
+				content: [{ type: "text", text }],
+				isError: false,
+				timestamp: n++,
+			},
+		];
+		const other = model("openai-responses", "other", "p2");
+		const steps = grow(
+			m,
+			system({ toolsAdded: [tool("read")] }),
+			(messages, head) => ({ messages: [...messages, user(), ...turn(m, "own result")], head }),
+			[user(), ...turn(other, "other result")],
+		);
+		await check(adapter, m, steps);
+
+		const bodies: string[] = [];
+		await streamCompletions(
+			m as Model<"openai-completions">,
+			{ messages: [steps.at(-1)!.head, ...steps.at(-1)!.messages] } as TranscriptContext,
+			{ apiKey: "k", maxRetries: 0, fetch: recordingFetch(bodies) },
+		).result();
+		const sent = (JSON.parse(bodies[0]) as { messages: { role: string; content: string }[] }).messages;
+		expect(sent.filter(({ role }) => role === "tool").map(({ content }) => content)).toEqual([
+			"other result",
+			"own result",
+		]);
+	});
+
 	it("does not continue when the first message is another message that is not a system message", () => {
 		const start = () => beginRequestCache("first", { sessionId: "first-message", immutableMessages: true }, [])!;
 		const a = { role: "user" };
