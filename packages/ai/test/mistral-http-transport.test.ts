@@ -239,6 +239,36 @@ describe("Mistral HTTP transport", () => {
 		]);
 	});
 
+	it.each([
+		["    return 42\n", false, "    return 42\n"],
+		["\tat line 3\n", true, "[tool error] \tat line 3\n"],
+		["  \n", false, "(no tool output)"],
+	])("sends tool output %j with its whitespace", async (text, isError, expected) => {
+		const model = getModel("mistral", "mistral-large-latest");
+		let requestInit: RequestInit | undefined;
+		const fetch: FetchFunction = async (_input, init) => {
+			requestInit = init;
+			return createSseResponse([createTerminalEvent()]);
+		};
+		const context = normalizeContext({
+			messages: [
+				{
+					role: "toolResult",
+					toolCallId: "abc123456",
+					toolName: "read",
+					content: [{ type: "text", text }],
+					isError,
+					timestamp: 1,
+				},
+			],
+		});
+
+		await streamMistral(model, context, { apiKey: "test", fetch }).result();
+
+		const wirePayload = JSON.parse(String(requestInit?.body)) as { messages: { content: unknown }[] };
+		expect(wirePayload.messages[0].content).toEqual([{ type: "text", text: expected }]);
+	});
+
 	it("parses native thinking, text, fragmented tool calls, and cached-token usage", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({
