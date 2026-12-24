@@ -1423,16 +1423,24 @@ export function hasApi<TApi extends Api>(model: AnyModel, api: TApi): model is M
 	return isModelType(model, "chat") && model.api === api;
 }
 
-export function calculateCost(model: AnyModel, usage: Usage): Usage["cost"] {
-	const inputTokens = usage.input + usage.cacheRead + usage.cacheWrite;
-	let rates: ModelCostRates = model.cost;
+/** The rates of a request with `inputTokens` prompt tokens: those of the highest tier it is above, else the base rates. */
+export function getCostRates<T>(
+	cost: T & { tiers?: readonly (T & { inputTokensAbove: number })[] },
+	inputTokens: number,
+): T {
+	let rates: T = cost;
 	let matchedThreshold = -1;
-	for (const tier of model.cost.tiers ?? []) {
+	for (const tier of cost.tiers ?? []) {
 		if (inputTokens > tier.inputTokensAbove && tier.inputTokensAbove > matchedThreshold) {
 			rates = tier;
 			matchedThreshold = tier.inputTokensAbove;
 		}
 	}
+	return rates;
+}
+
+export function calculateCost(model: AnyModel, usage: Usage): Usage["cost"] {
+	const rates = getCostRates<ModelCostRates>(model.cost, usage.input + usage.cacheRead + usage.cacheWrite);
 
 	// Anthropic charges 2x base input for 1h cache writes.
 	const longWrite = usage.cacheWrite1h ?? 0;

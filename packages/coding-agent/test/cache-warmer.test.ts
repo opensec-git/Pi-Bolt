@@ -318,6 +318,37 @@ describe("cache warming", () => {
 		failed.warmer.cancel();
 	});
 
+	it.each<[string, (model: Model<Api>) => Promise<AssistantMessage>]>([
+		["reports an error", async (model) => response(model, "error")],
+		["throws", async () => Promise.reject(new Error("offline"))],
+	])("sends nothing after a refresh that %s, until the next request", async (_label, result) => {
+		vi.useFakeTimers();
+		const { warmer, calls } = fakeRuntime({ result });
+		warmer.start(request(), current);
+		await vi.advanceTimersByTimeAsync(270_000);
+		expect(calls).toHaveLength(1);
+		expect(warmer.status).toMatchObject({ state: "inactive", reason: "cache refresh failed" });
+
+		// The entry expires at 300 s: a refresh at 540 s would write the whole prompt to the cache again.
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(calls).toHaveLength(1);
+
+		warmer.start(request(), current);
+		await vi.advanceTimersByTimeAsync(270_000);
+		expect(calls).toHaveLength(2);
+	});
+
+	it("takes the prompt size from the latest reply with usage", () => {
+		const [measured] = branchWithPrompt(100_000);
+		const { usage: _usage, ...unmeasured } = response(adaptiveModel);
+		const imported = { ...measured, id: "b", parentId: "a", message: unmeasured } as SessionEntry;
+		const { warmer } = fakeRuntime({ branch: [measured, imported] });
+		vi.useFakeTimers();
+		warmer.start(request(), current);
+		expect(warmer.status).toMatchObject({ state: "scheduled", decision: { action: "warm" } });
+		warmer.cancel();
+	});
+
 	it("formats status and usage entries", () => {
 		const decision: CacheWarmingDecision = {
 			phase: "idle",

@@ -9,6 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import {
 	clearSessionRequestCaches,
 	contentText,
+	countReplacedSystemChars,
 	getCurrentSystemMessage,
 	type Message,
 	normalizeContext,
@@ -215,15 +216,19 @@ function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; in
 /**
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
+ *
+ * `keepsLaterSystemMessages` says whether the model's requests keep later system messages in place. If not, a later
+ * section or tool declaration takes the place of the earlier one, and only the difference counts: `trailingTokens` is
+ * negative when the messages after the last usage make the prompt shorter.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	keepsLaterSystemMessages = false,
+): ContextUsageEstimate {
 	const usageInfo = getLastAssistantUsageInfo(messages);
 
 	if (!usageInfo) {
-		let estimated = 0;
-		for (const message of messages) {
-			estimated += estimateTokens(message);
-		}
+		const estimated = estimateMessagesFrom(messages, 0, keepsLaterSystemMessages);
 		return {
 			tokens: estimated,
 			usageTokens: 0,
@@ -232,18 +237,27 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 		};
 	}
 
-	return estimateFromAssistantUsage(messages, usageInfo);
+	return estimateFromAssistantUsage(messages, usageInfo, keepsLaterSystemMessages);
+}
+
+/** Estimated tokens that the messages from `start` on add to the context. */
+function estimateMessagesFrom(messages: AgentMessage[], start: number, keepsLaterSystemMessages: boolean): number {
+	let tokens = 0;
+	for (let i = start; i < messages.length; i++) tokens += estimateTokens(messages[i]);
+	if (keepsLaterSystemMessages) return tokens;
+	return tokens - Math.floor(countReplacedSystemChars(messages, start) / 4);
 }
 
 function estimateFromAssistantUsage(
 	messages: AgentMessage[],
 	usageInfo: { usage: Usage; index: number },
+	keepsLaterSystemMessages: boolean,
 ): ContextUsageEstimate {
 	const usageTokens = calculateContextTokens(usageInfo.usage);
-	let trailingTokens = 0;
-	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		trailingTokens += estimateTokens(messages[i]);
-	}
+	const trailingTokens = Math.max(
+		-usageTokens,
+		estimateMessagesFrom(messages, usageInfo.index + 1, keepsLaterSystemMessages),
+	);
 
 	return {
 		tokens: usageTokens + trailingTokens,
@@ -306,6 +320,7 @@ export function estimateProjectedContextTokens(
 export function estimateSessionContextUsage(
 	messages: AgentMessage[],
 	boundaries: ProjectionUsageBoundaries,
+	keepsLaterSystemMessages = false,
 ): {
 	tokens: number;
 	knownAfterCompaction: boolean;
@@ -313,7 +328,7 @@ export function estimateSessionContextUsage(
 	const info = getLastAssistantUsageInfo(messages);
 	const tokens =
 		info && info.index >= boundaries.afterInvalidation
-			? estimateFromAssistantUsage(messages, info).tokens
+			? estimateFromAssistantUsage(messages, info, keepsLaterSystemMessages).tokens
 			: estimateEffectiveMessageTokens(messages);
 	return {
 		tokens,
@@ -431,7 +446,7 @@ export function estimateTokens(message: AgentMessage): number {
 }
 
 /** Keep the start and end of `text` within `maxChars`, with a marker for the omitted middle. */
-function truncateMiddle(text: string, maxChars: number): string {
+export function truncateMiddle(text: string, maxChars: number): string {
 	const half = Math.floor(maxChars / 2);
 	const head = splitIndex(text, half);
 	const tail = tailStart(text, half);
@@ -585,6 +600,9 @@ export function findCutPoint(
 		}
 	}
 
+	// Whether the first kept message starts a turn (the metadata included below does not decide it)
+	const startsTurn = isTurnStartEntry(entries[cutIndex]);
+
 	// Scan backwards from cutIndex to include adjacent metadata entries that do not affect context.
 	while (cutIndex > startIndex) {
 		const prevEntry = entries[cutIndex - 1];
@@ -595,9 +613,6 @@ export function findCutPoint(
 		cutIndex--;
 	}
 
-	// Determine if this is a split turn
-	const cutEntry = entries[cutIndex];
-	const startsTurn = isTurnStartEntry(cutEntry);
 	const turnStartIndex = startsTurn ? -1 : findTurnStartIndex(entries, cutIndex, startIndex);
 
 	return {
@@ -760,7 +775,7 @@ function createSummarizationOptions(
  * single LLM call in {@link retryAssistantCall} so transient stream drops (e.g.
  * `terminated`, socket close) honor the configured retry policy instead of failing
  * the whole compaction on the first attempt. Deterministic errors and aborts return
- * immediately (see {@link retryAssistantCall}).
+ * immediately (see {@link retryAssistantCall}). The returned usage covers every attempt.
  */
 export async function completeSummarization(
 	model: Model<any>,
@@ -774,10 +789,15 @@ export async function completeSummarization(
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
 	const sessionId = options.sessionId ?? uuidv7();
 	const requestOptions: SimpleStreamOptions = { ...options, cacheRetention: "none", sessionId };
-	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
-		streamFn
+	let usage: Usage | undefined;
+	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> => {
+		const response = await (streamFn
 			? (await streamFn(model, context, attemptOptions)).result()
-			: completeSimple(model, context, attemptOptions);
+			: completeSimple(model, context, attemptOptions));
+		// (A failed attempt that reports no tokens has nothing to add.)
+		usage = usage && calculateContextTokens(usage) > 0 ? combineUsage(usage, response.usage) : response.usage;
+		return response;
+	};
 	const send = (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
 		retryAssistantCall(() => produce(attemptOptions), retry, requestOptions.signal, callbacks);
 	const { reasoning, ...withoutReasoning } = requestOptions;
@@ -786,17 +806,13 @@ export async function completeSummarization(
 		let response = await send(requestOptions);
 		// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
 		// Summarize once more without reasoning instead of failing the compaction.
-		if (response.stopReason === "length" && reasoning) {
-			const retried = await send(withoutReasoning);
-			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
-		}
+		if (response.stopReason === "length" && reasoning) response = await send(withoutReasoning);
 		// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
 		// which upstream asks for from the start, leaves room for the summary.
 		if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
-			const retried = await send(uncapped);
-			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+			response = await send(uncapped);
 		}
-		return response;
+		return usage && usage !== response.usage ? { ...response, usage } : response;
 	} finally {
 		// No later request has the ID made here: what the request caches keep for it, the whole prompt, would only take room.
 		if (options.sessionId === undefined) clearSessionRequestCaches(sessionId);
@@ -1231,12 +1247,13 @@ function findProjectedCutPoint(
 		);
 	if (isRecoveryOmissionSuffix) cutIndex++;
 
+	// Decided by the first kept message, not by the metadata before it that the cut includes next.
+	const startsTurn = isProjectedTurnStart(entries[cutIndex]);
 	while (cutIndex > startIndex) {
 		const previous = entries[cutIndex - 1];
 		if (previous.sourceEntry.type === "compaction" || previous.messages.length > 0) break;
 		cutIndex--;
 	}
-	const startsTurn = isProjectedTurnStart(entries[cutIndex]);
 	const turnStartIndex = startsTurn ? -1 : findProjectedTurnStartIndex(entries, cutIndex, startIndex);
 	return {
 		firstKeptEntryIndex: cutIndex,

@@ -54,7 +54,8 @@ const OVERFLOW_PATTERNS = [
 	/maximum context length is \d+ tokens/i, // OpenRouter (most backends)
 	/exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i, // OpenRouter/Poolside
 	/input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i, // Together AI
-	/exceeds the limit of \d+/i, // GitHub Copilot
+	// GitHub Copilot. The size of the input must be what is over the limit, not a count of tools or images or the output cap.
+	/(?<!(?:in|per) (?:the |this |your |a )?|(?:max|new|output|completion)[_ ])(?:tokens?(?: count)?(?: in (?:the |this |your )?(?:prompt|input|request|messages))?|(?:prompt|input|context|request|payload|body)(?: (?:length|size))?)(?:(?: of|:)? \(?[\d,]+\)?(?: (?:tokens|bytes))?)? exceeds the limit of \d+/i,
 	/exceeds the available context size/i, // llama.cpp server
 	/context size has been exceeded/i, // llama.cpp server, KV cache full during decode (#10885)
 	/body exceeds [\d,]+ bytes/i, // opencode-go request byte-size limit, sent as HTTP 400 (#12625)

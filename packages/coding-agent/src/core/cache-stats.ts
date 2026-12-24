@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getCostRates } from "@earendil-works/pi-ai";
 import type { FileEntry, SessionEntry } from "./session-manager.ts";
 
 /**
@@ -29,9 +29,16 @@ export interface CacheWasteTotals {
 	missCount: number;
 }
 
+interface CacheReadRate {
+	cacheRead: number;
+}
+
 /** Minimal pricing lookup, satisfied by ModelRuntime. Cost is $/million tokens. */
 export interface ModelPriceSource {
-	getModel(provider: string, modelId: string): { cost: { cacheRead: number } } | undefined;
+	getModel(
+		provider: string,
+		modelId: string,
+	): { cost: CacheReadRate & { tiers?: readonly (CacheReadRate & { inputTokensAbove: number })[] } } | undefined;
 }
 
 /** The last request seen by the scan; everything in its prompt should be cached. */
@@ -51,8 +58,9 @@ interface PreviousRequest {
 /**
  * Compute the cache miss for one assistant message relative to the previous
  * request. Returns undefined when nothing is counted: first turn, after a
- * reset, no cache activity ever reported (provider without cache support), or
- * miss below the noise floor.
+ * reset, no cache activity ever reported (provider without cache support), a
+ * message without usage (imported sessions can have them), or miss below the
+ * noise floor.
  */
 function detectMiss(
 	prev: PreviousRequest | undefined,
@@ -60,6 +68,7 @@ function detectMiss(
 	models: ModelPriceSource,
 ): CacheMiss | undefined {
 	const usage = message.usage;
+	if (!usage) return undefined;
 	const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
 	// A zero-cache turn only counts when cache activity was reported before:
 	// on cache-read-only providers that is a total miss, while on providers
@@ -77,10 +86,13 @@ function detectMiss(
 	// from this message's own cost breakdown.
 	const paidTokens = usage.input + usage.cacheWrite;
 	const paidPerToken = paidTokens > 0 ? (usage.cost.input + usage.cost.cacheWrite) / paidTokens : 0;
-	const readPerToken =
-		usage.cacheRead > 0
-			? usage.cost.cacheRead / usage.cacheRead
-			: (models.getModel(message.provider, message.model)?.cost.cacheRead ?? 0) / 1_000_000;
+	let readPerToken: number;
+	if (usage.cacheRead > 0) {
+		readPerToken = usage.cost.cacheRead / usage.cacheRead;
+	} else {
+		const cost = models.getModel(message.provider, message.model)?.cost;
+		readPerToken = cost ? getCostRates<CacheReadRate>(cost, promptTokens).cacheRead / 1_000_000 : 0;
+	}
 
 	return {
 		missedTokens,
@@ -101,6 +113,7 @@ function servedModelKey(message: AssistantMessage): string {
 
 function asPreviousRequest(message: AssistantMessage, prev: PreviousRequest | undefined): PreviousRequest | undefined {
 	const usage = message.usage;
+	if (!usage) return undefined;
 	const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
 	if (promptTokens <= 0) return undefined;
 	return {

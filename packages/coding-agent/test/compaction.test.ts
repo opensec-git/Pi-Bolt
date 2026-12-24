@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, SystemMessage, Tool, Usage } from "@earendil-works/pi-ai/compat";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -270,6 +270,33 @@ describe("estimateContextTokens", () => {
 		expect(estimate.tokens).toBe(150 + estimate.trailingTokens);
 	});
 
+	it("counts the net change of later system messages, or all of it where they stay in place", () => {
+		const patch = (sections: Record<string, string | null>, extra: Partial<SystemMessage> = {}): SystemMessage => ({
+			role: "system",
+			content: "",
+			sections,
+			timestamp: 1,
+			...extra,
+		});
+		const tool = (description: string): Tool => ({ name: "t", description, parameters: { type: "object" } });
+		const history: AgentMessage[] = [
+			patch({ project: "a".repeat(20_000), other: "o" }, { toolsAdded: [tool("d".repeat(4_000))] }),
+			createAssistantMessage("done", createMockUsage(9_000, 1_000)),
+		];
+		const tokens = (later: AgentMessage[], keepsLaterSystemMessages?: boolean) =>
+			estimateContextTokens([...history, ...later], keepsLaterSystemMessages).tokens;
+
+		const replaced = patch({ project: "b".repeat(20_000) });
+		expect(tokens([replaced])).toBe(10_000);
+		expect(tokens([replaced], true)).toBe(15_000);
+		expect(tokens([replaced, patch({ project: "a".repeat(20_000) })])).toBe(10_000);
+		expect(tokens([patch({ project: "c".repeat(24_000) })])).toBe(11_000);
+		expect(tokens([patch({ added: "n".repeat(400) })])).toBe(10_100);
+		expect(tokens([patch({ project: null }), createUserMessage("x".repeat(40))])).toBe(5_010);
+		const redefined = { toolsRemoved: [{ name: "t" }], toolsAdded: [tool("e".repeat(4_000))] };
+		expect(Math.abs(tokens([patch({}, redefined)]) - 10_000)).toBeLessThanOrEqual(1);
+	});
+
 	it("does not count !! bash output that is excluded from the LLM context", () => {
 		const bash = (excludeFromContext: boolean): AgentMessage => ({
 			role: "bashExecution",
@@ -534,6 +561,30 @@ describe("prepareCompaction", () => {
 		expect(preparation?.isSplitTurn).toBe(true);
 		expect(preparation?.messagesToSummarize).toEqual([]);
 		expect(preparation?.turnPrefixMessages).toEqual([user.message]);
+	});
+});
+
+describe("prepareCompaction with metadata before the kept messages", () => {
+	it.each([false, true])("does not split a turn at a user message (thinking level changed: %s)", (changed) => {
+		const history = [
+			createMessageEntry(createUserMessage("first job")),
+			createMessageEntry(createAssistantMessage("done")),
+			createMessageEntry(createUserMessage("second job")),
+			createMessageEntry(createAssistantMessage("done again")),
+		];
+		const metadata = changed ? [createThinkingLevelEntry("high")] : [];
+		const entries = [...history, ...metadata, createMessageEntry(createUserMessage("x".repeat(80_000)))];
+
+		const preparation = prepareCompaction(entries, DEFAULT_COMPACTION_SETTINGS);
+		expect(preparation?.firstKeptEntryId).toBe(entries[4].id);
+		expect(preparation?.isSplitTurn).toBe(false);
+		expect(preparation?.turnPrefixMessages).toEqual([]);
+		expect(preparation?.messagesToSummarize).toEqual(history.map((entry) => entry.message));
+		expect(findCutPoint(entries, 0, entries.length, 20_000)).toEqual({
+			firstKeptEntryIndex: 4,
+			turnStartIndex: -1,
+			isSplitTurn: false,
+		});
 	});
 });
 
