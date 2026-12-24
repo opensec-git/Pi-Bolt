@@ -2698,6 +2698,8 @@ export class AgentSession {
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			// (A run that failed while it retried: its attempts do not count for the next one.)
+			this._retryAttempt = 0;
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
 			try {
