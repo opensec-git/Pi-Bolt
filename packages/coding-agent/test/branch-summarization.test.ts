@@ -7,7 +7,7 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import { generateBranchSummary, prepareBranchEntries } from "../src/core/compaction/index.ts";
+import { computeFileLists, generateBranchSummary, prepareBranchEntries } from "../src/core/compaction/index.ts";
 import type { SessionEntry } from "../src/core/session-manager.ts";
 
 const model: Model<"anthropic-messages"> = {
@@ -182,6 +182,70 @@ describe("branch summarization", () => {
 		expect(result.error).toBe(
 			"Branch summarization failed: generation hit the token cap and the summary is incomplete",
 		);
+	});
+
+	it("budgets the serialized text, without thinking", async () => {
+		let prompt = "";
+		const streamFn: StreamFn = (_model, context) => {
+			prompt = JSON.stringify(context);
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() =>
+				stream.push({ type: "done", reason: "stop", message: response([{ type: "text", text: "summary" }]) }),
+			);
+			return stream;
+		};
+		const reply = (content: AssistantMessage["content"]): SessionEntry => ({
+			type: "message",
+			id: "branch-reply",
+			parentId: "branch-user",
+			timestamp: new Date(2).toISOString(),
+			message: response(content),
+		});
+		const options = {
+			model: { ...model, contextWindow: 32_768 },
+			signal: new AbortController().signal,
+			streamFn,
+		};
+
+		const thinking = { type: "thinking" as const, thinking: "x".repeat(65_536) };
+		await generateBranchSummary([...entries, reply([thinking, { type: "text", text: "Tests passed." }])], options);
+		expect(prompt).toContain("Abandoned request");
+		expect(prompt).toContain("Tests passed.");
+		expect(prompt).not.toContain("xxx");
+
+		// A newest message over the budget keeps its start and end.
+		const long = `Report start ${"y".repeat(200_000)} report end`;
+		await generateBranchSummary([...entries, reply([{ type: "text", text: long }])], options);
+		expect(prompt).toContain("[Assistant]: Report start");
+		expect(prompt).toContain("report end");
+		expect(prompt.length / 4).toBeLessThan(32_768 - 4096);
+	});
+
+	it("lists files changed by calls nested in tool results", () => {
+		const result: SessionEntry = {
+			type: "message",
+			id: "script-result",
+			parentId: "branch-user",
+			timestamp: new Date(2).toISOString(),
+			message: {
+				role: "toolResult",
+				toolCallId: "codemode-1",
+				toolName: "codemode",
+				content: [{ type: "text", text: "script output" }],
+				isError: false,
+				timestamp: 2,
+				nestedCalls: {
+					calls: [
+						{ id: "codemode-1/1", name: "read", arguments: { path: "src/a.ts" }, status: "ok" },
+						{ id: "codemode-1/2", name: "edit", arguments: { path: "src/main.ts", edits: [] }, status: "ok" },
+					],
+					complete: true,
+				},
+			},
+		};
+		const { fileOps, messages } = prepareBranchEntries([...entries, result]);
+		expect(computeFileLists(fileOps)).toMatchObject({ readFiles: ["src/a.ts"], modifiedFiles: ["src/main.ts"] });
+		expect(messages.map((message) => message.role)).toEqual(["user"]);
 	});
 
 	it("counts the tokens of a transiently failed attempt once", async () => {

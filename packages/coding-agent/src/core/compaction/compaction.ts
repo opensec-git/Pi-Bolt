@@ -446,7 +446,7 @@ export function estimateTokens(message: AgentMessage): number {
 }
 
 /** Keep the start and end of `text` within `maxChars`, with a marker for the omitted middle. */
-function truncateMiddle(text: string, maxChars: number): string {
+export function truncateMiddle(text: string, maxChars: number): string {
 	const half = Math.floor(maxChars / 2);
 	const head = splitIndex(text, half);
 	const tail = tailStart(text, half);

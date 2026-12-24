@@ -7,7 +7,7 @@
 
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { RetryCallbacks, RetryPolicy } from "@earendil-works/pi-ai";
-import { contentText, normalizeContext } from "@earendil-works/pi-ai";
+import { contentText, type Message, normalizeContext } from "@earendil-works/pi-ai";
 import type { Model, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai/compat";
 import {
 	convertToLlm,
@@ -21,7 +21,7 @@ import {
 	type ReadonlySessionManager,
 	type SessionEntry,
 } from "../session-manager.ts";
-import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
+import { completeSummarization, getSummarizationFailure, truncateMiddle } from "./compaction.ts";
 import {
 	computeFileLists,
 	createFileOps,
@@ -58,7 +58,7 @@ export interface BranchPreparation {
 	messages: AgentMessage[];
 	/** File operations extracted from tool calls */
 	fileOps: FileOperations;
-	/** Total estimated tokens in messages */
+	/** Total estimated tokens of the messages as serialized for the summary */
 	totalTokens: number;
 }
 
@@ -156,8 +156,6 @@ export function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			// Skip tool results - context is in assistant's tool call
-			if (entry.message.role === "toolResult") return undefined;
 			return edit ? projectContextEntry(entry, edit)[0] : entry.message;
 
 		case "custom_message":
@@ -180,14 +178,30 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
 	}
 }
 
+/** Estimated tokens of a message in the summary request: its serialized text, chars/4. */
+function estimateSerializedTokens(message: AgentMessage): number {
+	return Math.ceil(serializeConversation(convertToLlm([message])).length / 4);
+}
+
+/** Shorten the text of a message to its start and end within `maxChars`. Tool calls stay (serialization caps them). */
+function shortenMessage(message: Message, maxChars: number): Message {
+	const text = contentText(message.content);
+	if (text.length <= maxChars) return message;
+	const shortened = { type: "text" as const, text: truncateMiddle(text, maxChars) };
+	if (message.role !== "assistant") return { ...message, content: [shortened] };
+	return { ...message, content: [shortened, ...message.content.filter((block) => block.type === "toolCall")] };
+}
+
 /**
  * Prepare entries for summarization with token budget.
  *
  * Walks entries from NEWEST to OLDEST, adding messages until we hit the token budget.
- * This ensures we keep the most recent context when the branch is too long.
+ * This ensures we keep the most recent context when the branch is too long. Messages count with the
+ * text the summary request holds of them (thinking is not part of it), and a newest message that
+ * exceeds the budget by itself is shortened to it.
  *
  * Also collects file operations from:
- * - Tool calls in assistant messages
+ * - Tool calls in assistant messages, and the calls nested in tool results
  * - Existing branch_summary entries' details (for cumulative tracking)
  *
  * @param entries - Entries in chronological order
@@ -231,8 +245,10 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		if (!message) continue;
 
 		visited.push(message);
+		// Skip tool results - context is in assistant's tool call
+		if (message.role === "toolResult") continue;
 
-		const tokens = estimateTokens(message);
+		const tokens = estimateSerializedTokens(message);
 
 		// Check budget before adding
 		if (tokenBudget > 0 && totalTokens + tokens > tokenBudget) {
@@ -242,6 +258,9 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 					messages.push(message);
 					totalTokens += tokens;
 				}
+			} else if (totalTokens === 0) {
+				messages.push(...convertToLlm([message]).map((newest) => shortenMessage(newest, tokenBudget * 4)));
+				totalTokens = tokenBudget;
 			}
 			// Stop - we've hit the budget
 			break;
