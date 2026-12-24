@@ -1775,12 +1775,26 @@ async function buildExecutable(
 	}
 }
 
+/** Moves the build at `current` to `aside` and `stage` into its place. When `stage` cannot be moved, `current` is put back. */
+function replaceBuild(stage: string, current: string, aside: string): void {
+	renameSync(current, aside);
+	try {
+		renameSync(stage, current);
+	} catch (error) {
+		try {
+			renameSync(aside, current);
+		} catch {
+			throw new Error(`${(error as Error).message} (the build that was in ${current} is in ${aside})`);
+		}
+		throw error;
+	}
+}
+
 /** Puts `stage` in place of `current`; the build there is kept as <current>.previous. */
-function install(stage: string, current: string): void {
+export function install(stage: string, current: string): void {
 	const previous = `${current}.previous`;
 	rmSync(previous, { recursive: true, force: true });
-	renameSync(current, previous);
-	renameSync(stage, current);
+	replaceBuild(stage, current, previous);
 }
 
 /** Refuses an --out that holds anything but an earlier build, which the new one replaces. */
@@ -1810,13 +1824,7 @@ export function publishTo(stage: string, out: string): void {
 		return;
 	}
 	const previous = `${out}.previous-${process.pid}`;
-	renameSync(out, previous);
-	try {
-		renameSync(stage, out);
-	} catch (error) {
-		renameSync(previous, out);
-		throw error;
-	}
+	replaceBuild(stage, out, previous);
 	try {
 		rmSync(previous, { recursive: true, force: true });
 	} catch {
@@ -1953,7 +1961,12 @@ export function removeStaleWorkFolders(parent: string, unnamed: boolean, now = D
 			}
 		}
 		if (!stale) continue;
-		rmSync(path, { recursive: true, force: true });
+		try {
+			rmSync(path, { recursive: true, force: true });
+		} catch {
+			// (It cannot be removed: left there, as this compile does not need its place.)
+			continue;
+		}
 		removed.push(path);
 	}
 	return removed;
@@ -1961,10 +1974,24 @@ export function removeStaleWorkFolders(parent: string, unnamed: boolean, now = D
 
 /**
  * Where a failed build leaves all the compiler printed: compile.log in the installation's folder; beside an --out folder, a
- * log named after it, so that two builds into one folder each have their own.
+ * log named after it, so that two builds into one folder each have their own, and numbered when a file that is no log of this
+ * command has that name.
  */
 export function compileLogPath(workParent: string, out: string | undefined): string {
-	return join(workParent, out ? `${basename(resolve(out))}.compile.log` : "compile.log");
+	if (!out) return join(workParent, "compile.log");
+	const path = join(workParent, `${basename(resolve(out))}.compile`);
+	let log = `${path}.log`;
+	for (let number = 2; existsSync(log) && !isCompileLog(log); number++) log = `${path}.${number}.log`;
+	return log;
+}
+
+/** Whether the file `log` is one this command wrote. */
+function isCompileLog(log: string): boolean {
+	try {
+		return readFileSync(log, "utf8").startsWith(LOG_HEADER);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -1973,7 +2000,7 @@ export function compileLogPath(workParent: string, out: string | undefined): str
  */
 export function removeOldLog(log: string, ours: boolean): void {
 	try {
-		if (ours || readFileSync(log, "utf8").startsWith(LOG_HEADER)) rmSync(log, { force: true });
+		if (ours || isCompileLog(log)) rmSync(log, { force: true });
 	} catch {
 		// (None there.)
 	}
@@ -2262,7 +2289,12 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		console.log(chalk.green(`Compiled into Pi-Bolt ${build.version} in ${took}: ${names.join(", ")}${leftNote}`));
 		console.log(chalk.dim(`The build before is kept: pi-bolt update --rollback puts it back.`));
 	} finally {
-		rmSync(work, { recursive: true, force: true });
+		// (How the compile ended is what is reported, not that its work folder could not be removed.)
+		try {
+			rmSync(work, { recursive: true, force: true });
+		} catch {
+			process.stderr.write(chalk.yellow(`could not remove the work folder: ${work}\n`));
+		}
 	}
 }
 
