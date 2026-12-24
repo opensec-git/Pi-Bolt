@@ -28,7 +28,12 @@ const executable = process.env.PI_MCP_TEST_EXECUTABLE;
 // A fake OpenAI-compatible model: the last user message picks a script, one step per model turn.
 // ============================================================================
 
-type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean };
+type Step = {
+	text?: string;
+	tool?: { name: string; args: Record<string, unknown> };
+	hang?: boolean;
+	together?: number;
+};
 
 const SCRIPTS: Record<string, Step[]> = {
 	tools: [
@@ -42,6 +47,7 @@ const SCRIPTS: Record<string, Step[]> = {
 		{ text: "Ran it." },
 	],
 	slow: [{ hang: true }],
+	together: [{ text: "Together.", together: 12 }],
 };
 
 /** The model and user messages of the requests the fake model got. */
@@ -55,6 +61,9 @@ function sse(delta: Record<string, unknown>, finish: string | null = null): stri
 		choices: [{ index: 0, delta, finish_reason: finish }],
 	})}\n\n`;
 }
+
+/** Answers of `together` steps, sent once that many requests wait for one. */
+const waiting: (() => void)[] = [];
 
 function startFakeModel(): Promise<Server> {
 	const server = createServer((req, res) => {
@@ -93,6 +102,11 @@ function startFakeModel(): Promise<Server> {
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(sse({ role: "assistant", content: "" }));
 			if (step.hang) return; // Never answers: the client cancels.
+			if (step.together) {
+				waiting.push(() => res.end(`${sse({ content: step.text })}${sse({}, "stop")}data: [DONE]\n\n`));
+				if (waiting.length === step.together) for (const answer of waiting.splice(0)) answer();
+				return;
+			}
 			if (step.text) res.write(sse({ content: step.text }));
 			if (step.tool) {
 				res.write(
@@ -750,6 +764,13 @@ export default function (pi) {
 			}),
 		);
 		expect(client.responses.some((response) => response.id === call.id)).toBe(false);
+	});
+
+	it("answers more calls at once than it keeps sessions open", async () => {
+		const { client } = await startClient();
+		const calls = Array.from({ length: 12 }, () => client.call({ prompt: "[together] go" }));
+		const texts = (await Promise.all(calls)).map((result) => result.structuredContent?.text);
+		expect(texts).toEqual(Array.from({ length: 12 }, () => "Together."));
 	});
 
 	it("keeps the session's model when a call names another one with a thinking level it lacks", async () => {
