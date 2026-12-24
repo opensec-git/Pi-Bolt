@@ -304,6 +304,22 @@ function editorLineWidth(line: string): number {
 	return width >= 0 ? width : visibleWidth(line);
 }
 
+/**
+ * The offset in the visual row `row` of the grapheme drawn at `column` (the row's end when it is shorter), and how many
+ * columns into that grapheme `column` is: 1 for the second half of a wide character, else 0.
+ */
+function positionAtColumn(row: string, column: number): { offset: number; inside: number } {
+	// (Standalone characters of width 1 only.)
+	if (standaloneTextWidth(row) === row.length) return { offset: Math.min(column, row.length), inside: 0 };
+	let start = 0;
+	for (const { segment, index } of getGraphemeSegmenter().segment(row)) {
+		const end = start + visibleWidth(segment);
+		if (column < end) return { offset: index, inside: column - start };
+		start = end;
+	}
+	return { offset: row.length, inside: 0 };
+}
+
 /** isWhitespaceChar() for a standalone character, by its code. */
 function isStandaloneWhitespace(line: string, i: number, code: number): boolean {
 	return code === 0x20 || (code > 0x7e && isWhitespaceChar(line[i]!));
@@ -600,6 +616,10 @@ export class Editor implements Component, Focusable {
 	// to.
 	private snappedFromCursorCol: number | null = null;
 
+	// How many columns into the wide character at the cursor the last vertical move was, so that the next one goes on
+	// from the same column.
+	private columnsIntoCharacter = 0;
+
 	// Undo support
 	private undoStack = new UndoStack<EditorSnapshot>(cloneEditorSnapshot);
 
@@ -855,6 +875,7 @@ export class Editor implements Component, Focusable {
 				this.state = draft;
 				this.preferredVisualCol = null;
 				this.snappedFromCursorCol = null;
+				this.columnsIntoCharacter = 0;
 				this.scrollOffset = 0;
 				this.notifyChange();
 			} else {
@@ -2044,11 +2065,12 @@ export class Editor implements Component, Focusable {
 					this.pastes.delete(id);
 				}
 
-				// Renumber markers with ids greater than the removed one. (A lower number can be a character shorter.)
+				// Renumber the markers of those pastes. (A lower number can be a character shorter.) Text that only looks like
+				// a marker stays as it is.
 				const renumbered = (text: string) =>
 					text.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
 						const x = Number(idGroup);
-						if (x <= targetId) return fullMatch;
+						if (!higherIds.includes(x)) return fullMatch;
 						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
 					});
 				this.state.lines = this.state.lines.map(renumbered);
@@ -2120,6 +2142,7 @@ export class Editor implements Component, Focusable {
 		this.state.cursorCol = col;
 		this.preferredVisualCol = null;
 		this.snappedFromCursorCol = null;
+		this.columnsIntoCharacter = 0;
 	}
 
 	/**
@@ -2136,6 +2159,8 @@ export class Editor implements Component, Focusable {
 		const targetVL = visualLines[targetVisualLine];
 		if (!(currentVL && targetVL)) return;
 
+		const currentLine = this.state.lines[currentVL.logicalLine] || "";
+
 		// When the cursor was snapped to a segment start, resolve the pre-snap
 		// position against the VL it belongs to. This gives the correct visual
 		// column even after a resize reshuffles VLs.
@@ -2144,30 +2169,37 @@ export class Editor implements Component, Focusable {
 			currentVisualCol = sourceVisualCol;
 		} else if (this.snappedFromCursorCol !== null) {
 			const vlIndex = this.findVisualLineAt(visualLines, currentVL.logicalLine, this.snappedFromCursorCol);
-			currentVisualCol = this.snappedFromCursorCol - visualLines[vlIndex].startCol;
+			const startCol = visualLines[vlIndex].startCol;
+			currentVisualCol =
+				editorLineWidth(currentLine.slice(startCol, this.snappedFromCursorCol)) + this.columnsIntoCharacter;
 		} else {
-			currentVisualCol = this.state.cursorCol - currentVL.startCol;
+			currentVisualCol =
+				editorLineWidth(currentLine.slice(currentVL.startCol, this.state.cursorCol)) + this.columnsIntoCharacter;
 		}
 
-		// For non-last segments, clamp to length-1 to stay within the segment
+		// For non-last segments, clamp to the last column to stay within the segment
 		const isLastSourceSegment =
 			currentVisualLine === visualLines.length - 1 ||
 			visualLines[currentVisualLine + 1]?.logicalLine !== currentVL.logicalLine;
-		const sourceMaxVisualCol = isLastSourceSegment ? currentVL.length : Math.max(0, currentVL.length - 1);
+		const sourceWidth = editorLineWidth(currentLine.slice(currentVL.startCol, currentVL.startCol + currentVL.length));
+		const sourceMaxVisualCol = isLastSourceSegment ? sourceWidth : Math.max(0, sourceWidth - 1);
 
 		const isLastTargetSegment =
 			targetVisualLine === visualLines.length - 1 ||
 			visualLines[targetVisualLine + 1]?.logicalLine !== targetVL.logicalLine;
-		const targetMaxVisualCol = isLastTargetSegment ? targetVL.length : Math.max(0, targetVL.length - 1);
+		const logicalLine = this.state.lines[targetVL.logicalLine] || "";
+		const targetRow = logicalLine.slice(targetVL.startCol, targetVL.startCol + targetVL.length);
+		const targetWidth = editorLineWidth(targetRow);
+		const targetMaxVisualCol = isLastTargetSegment ? targetWidth : Math.max(0, targetWidth - 1);
 
 		const { preferredVisualCol } = this;
 		const moveToVisualCol = this.computeVerticalMoveColumn(currentVisualCol, sourceMaxVisualCol, targetMaxVisualCol);
 
 		// Set cursor position
 		this.state.cursorLine = targetVL.logicalLine;
-		const targetCol = targetVL.startCol + moveToVisualCol;
-		const logicalLine = this.state.lines[targetVL.logicalLine] || "";
-		this.state.cursorCol = Math.min(targetCol, logicalLine.length);
+		const { offset, inside } = positionAtColumn(targetRow, moveToVisualCol);
+		this.state.cursorCol = targetVL.startCol + offset;
+		this.columnsIntoCharacter = inside;
 
 		// Snap cursor to atomic segment boundary (e.g. paste markers)
 		// so the cursor never lands in the middle of a multi-grapheme unit.
@@ -2563,8 +2595,9 @@ export class Editor implements Component, Focusable {
 			curLen = ch.endIndex - ch.startIndex;
 			curIsLast = curChunkIdx === curChunks.length - 1;
 		}
-		const sourceVisualCol = curCol - curStartCol;
-		const sourceMaxVisualCol = curIsLast ? curLen : Math.max(0, curLen - 1);
+		const sourceVisualCol = editorLineWidth(curLineText.slice(curStartCol, curCol)) + this.columnsIntoCharacter;
+		const curWidth = editorLineWidth(curLineText.slice(curStartCol, curStartCol + curLen));
+		const sourceMaxVisualCol = curIsLast ? curWidth : Math.max(0, curWidth - 1);
 
 		// Step |deltaLine| visual chunks from (curLineIdx, curChunkIdx).
 		let targetLineIdx = curLineIdx;
@@ -2603,12 +2636,14 @@ export class Editor implements Component, Focusable {
 		const targetLineText = lines[targetLineIdx] || "";
 		const targetCh = targetChunks ? targetChunks[targetChunkIdx]! : null;
 		const targetStartCol = targetCh ? targetCh.startIndex : 0;
-		const targetLen = targetCh ? targetCh.endIndex - targetCh.startIndex : targetLineText.length;
+		const targetRow = targetCh ? targetLineText.slice(targetStartCol, targetCh.endIndex) : targetLineText;
+		const targetWidth = editorLineWidth(targetRow);
 		const targetIsLast = targetChunks ? targetChunkIdx === targetChunks.length - 1 : true;
-		const targetMaxVisualCol = targetIsLast ? targetLen : Math.max(0, targetLen - 1);
+		const targetMaxVisualCol = targetIsLast ? targetWidth : Math.max(0, targetWidth - 1);
 
 		const moveToVisualCol = this.computeVerticalMoveColumn(sourceVisualCol, sourceMaxVisualCol, targetMaxVisualCol);
-		const targetCol = Math.min(targetStartCol + moveToVisualCol, targetLineText.length);
+		const { offset, inside } = positionAtColumn(targetRow, moveToVisualCol);
+		const targetCol = targetStartCol + offset;
 
 		// If landing inside an atomic multi-grapheme paste marker that started on an earlier visual line while moving down,
 		// delegate to the existing buildVisualLineMap path to skip continuation visual lines identically.
@@ -2618,12 +2653,14 @@ export class Editor implements Component, Focusable {
 				return false;
 			}
 			this.state.cursorLine = targetLineIdx;
+			this.columnsIntoCharacter = inside;
 			this.snappedFromCursorCol = targetCol;
 			this.state.cursorCol = seg.index;
 			return true;
 		}
 		this.state.cursorLine = targetLineIdx;
 		this.state.cursorCol = targetCol;
+		this.columnsIntoCharacter = inside;
 		this.snappedFromCursorCol = null;
 		return true;
 	}
@@ -2660,7 +2697,7 @@ export class Editor implements Component, Focusable {
 					const wrapCache = this.wrapCacheFor(this.lastWidth);
 					const chunks = this.lineChunks(wrapCache, this.state.cursorLine, currentLine, this.lastWidth);
 					const startCol = chunks && chunks.length > 0 ? chunks[chunks.length - 1]!.startIndex : 0;
-					this.preferredVisualCol = this.state.cursorCol - startCol;
+					this.preferredVisualCol = editorLineWidth(currentLine.slice(startCol, this.state.cursorCol));
 				}
 			} else {
 				// Moving left - move by one grapheme (handles emojis, combining characters, etc.)
@@ -2859,6 +2896,7 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 		this.preferredVisualCol = null;
 		this.snappedFromCursorCol = null;
+		this.columnsIntoCharacter = 0;
 		this.notifyChange();
 	}
 
@@ -2877,6 +2915,8 @@ export class Editor implements Component, Focusable {
 		for (let lineIdx = this.state.cursorLine; lineIdx !== end; lineIdx += step) {
 			const line = lines[lineIdx] || "";
 			const isCurrentLine = lineIdx === this.state.cursorLine;
+			// Nothing is before the line's start (lastIndexOf() would take a position below 0 as 0).
+			if (isCurrentLine && !isForward && this.state.cursorCol === 0) continue;
 
 			// Current line: start after/before cursor; other lines: search full line
 			const searchFrom = isCurrentLine
@@ -3160,7 +3200,14 @@ export class Editor implements Component, Focusable {
 		if (!this.autocompleteProvider) return;
 		const view = this.completionView();
 		const cursorLine = this.state.cursorLine;
-		const result = this.autocompleteProvider.applyCompletion(view.lines, cursorLine, view.cursorCol, item, prefix);
+		// (A copy: a provider may change the lines it is given in place, and the undo step holds the text before that.)
+		const result = this.autocompleteProvider.applyCompletion(
+			[...view.lines],
+			cursorLine,
+			view.cursorCol,
+			item,
+			prefix,
+		);
 		this.pushUndoSnapshot();
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
@@ -3372,17 +3419,25 @@ export class Editor implements Component, Focusable {
 	}
 
 	/**
-	 * Whether the text typed since the list was made rules out its selected item: the item matched the token before and does
-	 * not now, or the token now is another item of the list.
+	 * The item to insert for the token as it is now, `typed`, when `selected` is the list's selected one. Undefined when the
+	 * text typed since the list was made rules it out: it matched the token before and does not now, or the token now is
+	 * another item of the list. A token that is another item with its symbol (`@readme`) is still a search: it takes that
+	 * item, the one the refreshed list selects.
 	 */
-	private typedPastSelected(selected: AutocompleteItem, typed: string): boolean {
+	private itemForTyped(selected: AutocompleteItem, typed: string): AutocompleteItem | undefined {
 		const { text: before, prefix, items } = this.autocompleteToken!;
-		if (typed === before || typed === prefix) return false;
+		if (typed === before || typed === prefix) return selected;
 		const name = (text: string) => text.replace(/^[^\p{L}\p{N}]+/u, "");
+		const typedName = name(typed);
+		if (typedName !== typed) {
+			// (The value of a quoted path also has the closing quote.)
+			const exact = items.find((item) => item.value === typed || item.value === `${typed}"`);
+			if (exact) return exact;
+		}
 		const matches = (text: string) =>
-			fuzzyMatch(name(text), selected.value).matches || fuzzyMatch(name(text), selected.label ?? "").matches;
-		if (matches(before) && !matches(typed)) return true;
-		return selected.value !== name(typed) && items.some((item) => item.value === name(typed));
+			fuzzyMatch(text, selected.value).matches || fuzzyMatch(text, selected.label ?? "").matches;
+		if (matches(name(before)) && !matches(typedName)) return undefined;
+		return selected.value !== typedName && items.some((item) => item.value === typedName) ? undefined : selected;
 	}
 
 	/**
@@ -3400,10 +3455,11 @@ export class Editor implements Component, Focusable {
 		}
 
 		const prefix = this.currentAutocompletePrefix();
-		const outdated = prefix !== undefined && this.typedPastSelected(selected, prefix);
-		const applied = prefix !== undefined && !outdated && this.insertSelected(selected, prefix);
+		const item = prefix === undefined ? undefined : this.itemForTyped(selected, prefix);
+		const applied = prefix !== undefined && item !== undefined && this.insertSelected(item, prefix);
 		this.cancelAutocomplete();
-		return outdated ? "none" : applied ? "applied" : "stale";
+		if (applied) return "applied";
+		return prefix !== undefined && item === undefined ? "none" : "stale";
 	}
 
 	public isShowingAutocomplete(): boolean {
