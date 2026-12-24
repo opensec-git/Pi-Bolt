@@ -54,7 +54,6 @@ import opensec.pibolt.protocol.rpc.RpcResponse
 import opensec.pibolt.protocol.rpc.StreamingBehavior
 import opensec.pibolt.protocol.rpc.clearedQueue
 import opensec.pibolt.protocol.rpc.thinkingLevels
-import opensec.pibolt.protocol.session.AssistantTextItem
 import opensec.pibolt.protocol.session.SUBAGENT_STREAM_FEATURE
 import opensec.pibolt.protocol.session.SessionReducer
 import opensec.pibolt.protocol.session.VIEWS_FEATURE
@@ -602,7 +601,7 @@ class SessionController private constructor(
             }
             "agent_settled" -> {
                 if (!app.isForeground && before.isRunning) {
-                    val last = (before.allItems.lastOrNull { it is AssistantTextItem } as? AssistantTextItem)?.text.orEmpty()
+                    val last = SessionReducer.lastReply(before)
                     val capped = spending.card.value?.takeIf { it.stopped }?.let { SpendCaps.reached(it.kind, it.limit) }
                     Notifications.settled(app, hostId, Notifications.projectOf(project, isChat), _hostName.value, last, aborted = event.bool("aborted") == true, chat = isChat, sessionId = before.sessionId, capped = capped)
                 }

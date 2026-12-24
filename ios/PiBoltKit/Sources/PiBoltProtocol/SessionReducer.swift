@@ -140,20 +140,46 @@ public enum SessionReducer {
 
     /// What happened while the link was down, as the events that would have announced it: a reconnect's
     /// `remote_hello` shows the result but sends none of them. An `agent_settled` when the run `before` showed has
-    /// ended in the same session, and each dialog the snapshot opens that `before` did not have. Empty for the first
-    /// snapshot or another session's.
+    /// ended in the same session (`aborted` when its last reply was), and each dialog the snapshot opens that `before`
+    /// did not have. Empty for the first snapshot or another session's.
     public static func missedWhileAway(_ before: SessionState, _ hello: JSON) -> [JSON] {
         guard before.hello else { return [] }
         let state = hello.obj("state")
         guard let sessionId = state?.str("sessionId"), sessionId == before.sessionId else { return [] }
         var missed: [JSON] = []
-        if before.isRunning, state?.bool("isStreaming") == false { missed.append(["type": "agent_settled"]) }
+        if before.isRunning, state?.bool("isStreaming") == false {
+            missed.append(["type": "agent_settled", "aborted": .bool(endedAborted(hello))])
+        }
         let known = Set(before.dialogs.map(\.id))
         for d in hello.arr("dialogs") ?? [] {
             guard let id = d.str("id"), !known.contains(id), dialogFrom(d) != nil else { continue }
             missed.append(d.with("type", "extension_ui_request"))
         }
         return missed
+    }
+
+    /// The latest turn of a snapshot was stopped: its last assistant message says so.
+    private static func endedAborted(_ hello: JSON) -> Bool {
+        for message in (hello.arr("messages") ?? []).reversed() {
+            switch message.str("role") {
+            case "assistant": return message.str("stopReason") == "aborted"
+            case "user": return false
+            default: continue
+            }
+        }
+        return false
+    }
+
+    /// The last reply of the latest turn, for the alert that it ended; empty when that turn wrote no text.
+    static func lastReply(_ state: SessionState) -> String {
+        for item in state.allItems.reversed() {
+            switch item {
+            case let .assistant(reply): return reply.text
+            case .user: return ""
+            default: continue
+            }
+        }
+        return ""
     }
 
     /// Two consecutive `message_update` deltas of the same block as one (text, thinking or tool-call arguments), or

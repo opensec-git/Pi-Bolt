@@ -300,6 +300,25 @@ struct SessionReducerTests {
         // The computer switched to session s2 (/resume in the terminal): no run of s1 "finished".
         #expect(SessionReducer.missedWhileAway(running, back).isEmpty)
     }
+
+    private func snapshot(running: Bool = false, state: String = "", messages: [String] = []) -> String {
+        #"{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":\#(running),"sessionId":"s1"\#(state)},"messages":[\#(messages.joined(separator: ","))],"dialogs":[],"commands":[]}"#
+    }
+
+    @Test func aStoppedRunSeenOnReconnectIsReportedAsStopped() {
+        let running = run(SessionState(), snapshot(running: true))
+        let before = [#"{"role":"user","content":"one"}"#, #"{"role":"assistant","content":[{"type":"text","text":"First answer"}],"stopReason":"stop"}"#, #"{"role":"user","content":"two"}"#]
+        let stopped = SessionReducer.parse(snapshot(messages: before + [#"{"role":"assistant","content":[],"stopReason":"aborted"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, stopped).map { $0.bool("aborted") } == [true])
+        // The preview never shows the answer of the turn before.
+        #expect(SessionReducer.lastReply(SessionReducer.reduce(running, stopped)) == "")
+        let finished = SessionReducer.parse(snapshot(messages: before + [#"{"role":"assistant","content":[{"type":"text","text":"Second answer"}],"stopReason":"stop"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, finished).map { $0.bool("aborted") } == [false])
+        #expect(SessionReducer.lastReply(SessionReducer.reduce(running, finished)) == "Second answer")
+        // An earlier turn was stopped, the latest one wrote nothing yet.
+        let earlier = SessionReducer.parse(snapshot(messages: [#"{"role":"assistant","content":[],"stopReason":"aborted"}"#, #"{"role":"user","content":"two"}"#]))
+        #expect(SessionReducer.missedWhileAway(running, earlier).map { $0.bool("aborted") } == [false])
+    }
 }
 
 struct DeltaMergeTests {

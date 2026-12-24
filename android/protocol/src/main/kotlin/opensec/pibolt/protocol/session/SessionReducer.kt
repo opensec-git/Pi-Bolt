@@ -118,8 +118,8 @@ object SessionReducer {
     /**
      * What happened while the link was down, as the events that would have announced it: a reconnect's `remote_hello`
      * shows the result but sends none of them. An `agent_settled` when the run [before] showed has ended in the same
-     * session, and each dialog the snapshot opens that [before] did not have. Empty for the first snapshot or another
-     * session's (a session switch is no run ending).
+     * session (`aborted` when its last reply was), and each dialog the snapshot opens that [before] did not have. Empty
+     * for the first snapshot or another session's (a session switch is no run ending).
      */
     fun missedWhileAway(before: SessionState, hello: JsonObject): List<JsonObject> {
         if (!before.hello) return emptyList()
@@ -128,7 +128,7 @@ object SessionReducer {
         if (sessionId == null || sessionId != before.sessionId) return emptyList()
         val missed = ArrayList<JsonObject>()
         if (before.isRunning && state?.bool("isStreaming") == false) {
-            missed += JsonObject(mapOf("type" to JsonPrimitive("agent_settled")))
+            missed += JsonObject(mapOf("type" to JsonPrimitive("agent_settled"), "aborted" to JsonPrimitive(endedAborted(hello))))
         }
         val known = before.dialogs.mapTo(HashSet()) { it.id }
         for (dialog in hello.arr("dialogs").orEmpty()) {
@@ -137,6 +137,32 @@ object SessionReducer {
             if (id !in known && dialogFrom(d) != null) missed += JsonObject(d + ("type" to JsonPrimitive("extension_ui_request")))
         }
         return missed
+    }
+
+    /** The latest turn of a snapshot was stopped: its last assistant message says so. */
+    private fun endedAborted(hello: JsonObject): Boolean {
+        val messages = hello.arr("messages").orEmpty()
+        for (i in messages.indices.reversed()) {
+            val message = messages[i] as? JsonObject ?: continue
+            when (message.str("role")) {
+                "assistant" -> return message.str("stopReason") == "aborted"
+                "user" -> return false
+            }
+        }
+        return false
+    }
+
+    /** The last reply of the latest turn, for the alert that it ended; empty when that turn wrote no text. */
+    fun lastReply(state: SessionState): String {
+        val items = state.allItems
+        for (i in items.indices.reversed()) {
+            when (val item = items[i]) {
+                is AssistantTextItem -> return item.text
+                is UserItem -> return ""
+                else -> Unit
+            }
+        }
+        return ""
     }
 
     /**

@@ -315,4 +315,22 @@ class SessionReducerTest {
         // The computer switched to session s2 (/resume in the terminal): no run of s1 "finished".
         assertTrue(SessionReducer.missedWhileAway(running, back).isEmpty())
     }
+
+    @Test
+    fun aStoppedRunSeenOnReconnectIsReportedAsStopped() {
+        val running = run(SessionState(), """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"},"messages":[],"dialogs":[],"commands":[]}""")
+        fun back(vararg messages: String) =
+            SessionReducer.parse("""{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":false,"sessionId":"s1"},"messages":[${messages.joinToString(",")}],"dialogs":[],"commands":[]}""")
+        val before = arrayOf("""{"role":"user","content":"one"}""", """{"role":"assistant","content":[{"type":"text","text":"First answer"}],"stopReason":"stop"}""", """{"role":"user","content":"two"}""")
+        val stopped = back(*before, """{"role":"assistant","content":[],"stopReason":"aborted"}""")
+        assertEquals(true, SessionReducer.missedWhileAway(running, stopped).single().bool("aborted"))
+        // The preview never shows the answer of the turn before.
+        assertEquals("", SessionReducer.lastReply(SessionReducer.reduce(running, stopped)))
+        val finished = back(*before, """{"role":"assistant","content":[{"type":"text","text":"Second answer"}],"stopReason":"stop"}""")
+        assertEquals(false, SessionReducer.missedWhileAway(running, finished).single().bool("aborted"))
+        assertEquals("Second answer", SessionReducer.lastReply(SessionReducer.reduce(running, finished)))
+        // An earlier turn was stopped, the latest one wrote nothing yet.
+        val earlier = back("""{"role":"assistant","content":[],"stopReason":"aborted"}""", """{"role":"user","content":"two"}""")
+        assertEquals(false, SessionReducer.missedWhileAway(running, earlier).single().bool("aborted"))
+    }
 }
