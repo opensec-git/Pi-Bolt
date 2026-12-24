@@ -509,6 +509,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					state = toolCallStatesById.get(toolCall.id);
 				}
 				const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";
+				// Some hosts send every parallel call with index 0: a name with another id starts the next call.
+				if (state?.block.id && toolCall.id && name && toolCall.id !== state.block.id) {
+					state = toolCallStatesById.get(toolCall.id);
+					if (state && streamIndex !== undefined) toolCallStatesByIndex.set(streamIndex, state);
+					// The learned chunk names the call by its index.
+					fastTemplateKind = null;
+				}
 				if (state === undefined) {
 					// Note: the "input" fallback here should/must not be taken.  in case the LLM makes up
 					// a tool we don't knwo about, we at least have a place to stash our stuff.
@@ -1733,7 +1740,7 @@ function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversi
 					type: "custom",
 					custom: {
 						name: tc.name,
-						input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
+						input: sanitizeSurrogates(getGrammarToolInput(tc, customInputProperty)),
 					},
 				});
 				continue;
