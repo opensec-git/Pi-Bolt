@@ -3757,6 +3757,22 @@ describe("Editor component", () => {
 			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 11 }); // Cursor unchanged
 		});
 
+		it("jumps backward from the start of a line to the line before", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+
+			editor.setText("abca\nabc");
+			editor.handleInput("\x01"); // Ctrl+A - go to start of line
+			editor.handleInput("\x1b\x1d"); // Ctrl+Alt+]
+			editor.handleInput("a");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 3 });
+
+			// Nothing is before the start of the text.
+			editor.handleInput("\x1b[H"); // Home
+			editor.handleInput("\x1b\x1d"); // Ctrl+Alt+]
+			editor.handleInput("a");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 0 });
+		});
+
 		it("is case-sensitive", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 
@@ -4167,6 +4183,56 @@ describe("Editor component", () => {
 			editor.handleInput("\x1b[A"); // Up - line 1, col 0
 			editor.handleInput("\x1b[A"); // Up - line 0, col 8 (new sticky from restored position)
 			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 8 });
+		});
+
+		it("keeps the display column across wide characters", () => {
+			const up = "\x1b[A";
+			const down = "\x1b[B";
+			for (const paste of [false, true]) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				// (With a paste in the text, vertical moves go through the map of all visual lines.)
+				if (paste) {
+					editor.handleInput(`\x1b[200~${"x".repeat(1001)}\x1b[201~`);
+					editor.handleInput("\n");
+				}
+				const first = paste ? 1 : 0;
+				const at = () => ({ line: editor.getCursor().line - first, col: editor.getCursor().col });
+				editor.insertTextAtCursor("漢字abcdef\n👍👍abcd\n12345");
+				editor.render(60);
+
+				editor.handleInput("\x1b[D"); // Column 4: after two wide characters
+				editor.handleInput(up);
+				assert.deepStrictEqual(at(), { line: 1, col: 4 });
+				editor.handleInput(up);
+				assert.deepStrictEqual(at(), { line: 0, col: 2 });
+
+				editor.handleInput(down);
+				editor.handleInput(down);
+				assert.deepStrictEqual(at(), { line: 2, col: 4 });
+
+				// Column 3 is the second half of the second wide character.
+				editor.handleInput("\x1b[D");
+				editor.handleInput(up);
+				assert.deepStrictEqual(at(), { line: 1, col: 2 });
+				editor.handleInput(up);
+				assert.deepStrictEqual(at(), { line: 0, col: 1 });
+				editor.handleInput(down);
+				editor.handleInput(down);
+				assert.deepStrictEqual(at(), { line: 2, col: 3 });
+			}
+		});
+
+		it("keeps the display column between the rows of a wrapped line of wide characters", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText(`${"漢".repeat(8)}\n1234567`);
+			editor.render(11); // Rows of five wide characters: columns 0-9, then 0-5
+			editor.handleInput("\x1b[A");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 8 });
+			editor.handleInput("\x1b[A");
+			assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 3 });
+			editor.handleInput("\x1b[B");
+			editor.handleInput("\x1b[B");
+			assert.deepStrictEqual(editor.getCursor(), { line: 1, col: 7 });
 		});
 
 		it("handles multiple consecutive up/down movements", () => {
