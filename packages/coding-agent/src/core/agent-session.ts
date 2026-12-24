@@ -4452,10 +4452,10 @@ export class AgentSession {
 			return;
 		}
 
-		const { skillPaths, promptPaths, themePaths } = await this._extensionRunner.emitResourcesDiscover(
-			this._cwd,
-			reason,
-		);
+		const runner = this._extensionRunner;
+		const { skillPaths, promptPaths, themePaths } = await runner.emitResourcesDiscover(this._cwd, reason);
+		// The extensions were reloaded meanwhile: the new ones are asked for their own resources.
+		if (this._isReloading || this._extensionRunner !== runner) return;
 
 		if (skillPaths.length === 0 && promptPaths.length === 0 && themePaths.length === 0) {
 			return;
@@ -4897,6 +4897,8 @@ export class AgentSession {
 	private async _reloadExtensions(): Promise<boolean> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		const previousFlags = oldRunner.getFlags();
+		const previousExplicitFlags = this._resourceLoader.getExtensions().runtime.explicitFlags;
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
 		this._modelRuntime.releaseVirtualModels(oldRunner);
@@ -4927,13 +4929,30 @@ export class AgentSession {
 		// Tools the new extensions register later, such as MCP tools, are pending until then.
 		for (const name of this.getActiveToolNames()) this._pendingToolNames.add(name);
 		this._restoredToolNames = new Set(this.getActiveToolNames());
+		const { extensions, errors, runtime } = this._resourceLoader.getExtensions();
+		// The values set for flags are kept, but not the defaults of the extensions as they were, nor a value of another type
+		// than the flag has now.
+		const flagTypes = new Map(
+			extensions.flatMap((extension) => [...extension.flags.values()].map((flag) => [flag.name, flag.type])),
+		);
+		for (const [name, value] of previousFlagValues) {
+			const explicit = previousExplicitFlags?.has(name) === true;
+			const type = flagTypes.get(name);
+			if (
+				(!explicit && value === previousFlags.get(name)?.default) ||
+				(type !== undefined && type !== typeof value)
+			) {
+				previousFlagValues.delete(name);
+			} else if (explicit) {
+				runtime.explicitFlags?.add(name);
+			}
+		}
 		this._buildRuntime({
 			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools],
 			flagValues: previousFlagValues,
 			includeAllExtensionTools: true,
 		});
 		// (One that only failed to load keeps its providers: the session may be using one while it is edited.)
-		const { extensions, errors } = this._resourceLoader.getExtensions();
 		for (const { path } of [...extensions, ...errors]) removed.delete(path);
 		if (this._modelRuntime.releaseProviders(removed)) this._refreshCurrentModelFromRegistry();
 		return true;

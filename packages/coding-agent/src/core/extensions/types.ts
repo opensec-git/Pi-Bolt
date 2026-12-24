@@ -2288,6 +2288,8 @@ export type SetLabelHandler = (entryId: string, label: string | undefined) => vo
  */
 export interface ExtensionRuntimeState {
 	flagValues: Map<string, boolean | string>;
+	/** The flags whose value was given on the command line: it stays on a reload, also when it is the default. */
+	explicitFlags?: Set<string>;
 	/** Incremented whenever any extension adds or removes an event handler, invalidating runner handler caches. */
 	handlersVersion: number;
 	/** Legacy provider-config registrations queued during extension loading, processed when runner binds. */
