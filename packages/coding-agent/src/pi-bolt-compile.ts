@@ -1345,24 +1345,27 @@ export function leaveUnresolvedImportsToRunTime(
 		const fresh = (found as UnresolvedImport[])
 			.filter((at) => !done.has(`${at.file}:${at.line}:${at.column}:${at.specifier}`))
 			.sort((a, b) => a.file.localeCompare(b.file) || b.line - a.line || b.column - a.column);
-		let changed = false;
+		// The new text of each file changed in this pass, written once.
+		const changed = new Map<string, string>();
 		for (const at of fresh) {
 			done.add(`${at.file}:${at.line}:${at.column}:${at.specifier}`);
 			const original = originalOfCopy(at.file, src, plan);
 			if (!original) continue;
 			const changedSource = importAtRunTime(
-				readFileSync(at.file, "utf8"),
+				changed.get(at.file) ?? readFileSync(at.file, "utf8"),
 				at,
 				dirname(existsSync(original) ? realpathSync(original) : original),
 			);
 			if (changedSource === undefined) continue;
-			// (A copy keeps its file's mode, and an installed file may be read-only.)
-			chmodSync(at.file, statSync(at.file).mode | 0o200);
-			writeFileSync(at.file, changedSource);
-			changed = true;
+			changed.set(at.file, changedSource);
 			left.push({ ...at, module: `${PLUGIN_SOURCES}${relative(src, at.file).split(sep).join("/")}` });
 		}
-		if (!changed) break;
+		if (changed.size === 0) break;
+		for (const [file, source] of changed) {
+			// (A copy keeps its file's mode, and an installed file may be read-only.)
+			chmodSync(file, statSync(file).mode | 0o200);
+			writeFileSync(file, source);
+		}
 	}
 	return left
 		.sort((a, b) => a.module.localeCompare(b.module) || a.line - b.line || a.column - b.column)
