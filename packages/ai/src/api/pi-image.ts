@@ -95,7 +95,11 @@ export const generateImages: ImagesFunction<PiImageOptions> = async (model, cont
 			context: { input: context.input },
 			...(Object.keys(wireOptions).length > 0 ? { options: wireOptions } : {}),
 		};
-		const body = await postJsonRequest(LABEL, url, model, requestBody, options);
+		// A repeated request may generate and bill a second image, so default to no automatic retries.
+		const body = await postJsonRequest(LABEL, url, model, requestBody, {
+			...options,
+			maxRetries: options?.maxRetries ?? 0,
+		});
 		if (!isRecord(body)) throw new Error(`${LABEL} returned an unexpected response`);
 		if (typeof body.responseId === "string" && body.responseId) output.responseId = body.responseId;
 		const usage = parsePiUsage(body.usage, model);
