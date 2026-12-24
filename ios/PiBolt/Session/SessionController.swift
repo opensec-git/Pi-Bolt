@@ -54,7 +54,7 @@ final class SessionController {
     @ObservationIgnored private var pump: Task<Void, Never>?
     @ObservationIgnored private var pending: [JSON] = []
     @ObservationIgnored private var flushScheduled = false
-    @ObservationIgnored private var retryWaiter: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private let retryWait = RetryWait()
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private(set) var stopped = false
     /// Runs whose screen is open: the computer streams their conversation while they are watched
@@ -86,7 +86,7 @@ final class SessionController {
         RemoteBackend(config: RemoteConfig(
             hostKey: Base64Url.decode(hostId) ?? Data(),
             endpoints: endpoints,
-            identity: app.identity.keyPair(),
+            identity: { [identity = app.identity] in try identity.keyPair() },
             deviceName: app.deviceName,
             appVersion: app.appVersion,
             pairSecret: secret
@@ -121,9 +121,7 @@ final class SessionController {
     }
 
     func retryNow() {
-        let waiter = retryWaiter
-        retryWaiter = nil
-        waiter?.resume()
+        retryWait.resume()
     }
 
     /// The app came back to the foreground: a link that died while it was suspended is noticed now, not at the next
@@ -208,20 +206,8 @@ final class SessionController {
 
     /// Sleeps `seconds` (nil: until `retryNow`), or less when `retryNow` runs.
     private func waitForRetry(seconds: Int?) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            retryWaiter?.resume()
-            retryWaiter = continuation
-            if stopped {
-                retryNow()
-                return
-            }
-            if let seconds {
-                Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000)
-                    self?.retryNow()
-                }
-            }
-        }
+        guard !stopped else { return }
+        await retryWait.wait(seconds: seconds)
     }
 
     /// A known computer that refused this phone without a secret: pair again with the scanned code's secret.
@@ -250,6 +236,7 @@ final class SessionController {
         case .handshakeTimeout: return "The computer took too long to answer."
         case .lost: return "The connection dropped."
         case .closed: return "Disconnected."
+        case .noIdentity: return detail ?? "This phone's key could not be read."
         }
     }
 

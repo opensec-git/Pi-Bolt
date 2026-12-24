@@ -25,6 +25,8 @@ public enum DisconnectReason: String, Equatable, Sendable {
     case handshakeTimeout
     /// 4429: too many failed handshakes from this address.
     case rateLimited
+    /// This install's key pair could not be read or saved, so nothing was sent. The detail says why.
+    case noIdentity
 
     /// Worth retrying automatically.
     public var retryable: Bool { self == .unreachable || self == .lost || self == .handshakeTimeout || self == .handoff }
@@ -60,8 +62,8 @@ public struct RemoteConfig: Sendable {
     public var hostKey: Data
     /// WebSocket endpoints in preference order: LAN first, then the tunnel.
     public var endpoints: [String]
-    /// This install's static key pair.
-    public var identity: KeyPair
+    /// This install's static key pair, asked for at each connect. What it throws ends that connect (`noIdentity`).
+    public var identity: @Sendable () throws -> KeyPair
     public var deviceName: String
     public var appVersion: String
     /// The pairing secret, only while this phone is not yet paired with the host.
@@ -71,7 +73,7 @@ public struct RemoteConfig: Sendable {
     /// Connect plus handshake budget for a tunnel (`wss://`) endpoint, seconds.
     public var tunnelTimeout: TimeInterval = 15
 
-    public init(hostKey: Data, endpoints: [String], identity: KeyPair, deviceName: String, appVersion: String, pairSecret: Data? = nil, lanTimeout: TimeInterval = 3, tunnelTimeout: TimeInterval = 15) {
+    public init(hostKey: Data, endpoints: [String], identity: @escaping @Sendable () throws -> KeyPair, deviceName: String, appVersion: String, pairSecret: Data? = nil, lanTimeout: TimeInterval = 3, tunnelTimeout: TimeInterval = 15) {
         self.hostKey = hostKey
         self.endpoints = endpoints
         self.identity = identity
@@ -266,6 +268,13 @@ public final class RemoteBackend: NSObject, URLSessionWebSocketDelegate, @unchec
             attempt += 1
             return generation
         }
+        let identity: KeyPair
+        do {
+            identity = try cfg.identity()
+        } catch {
+            stateBox.value = .disconnected(reason: .noIdentity, detail: error.localizedDescription)
+            return false
+        }
         var lastFailure = ConnectionState.disconnected(reason: .unreachable, detail: "No address to try")
         for endpoint in cfg.endpoints {
             if Task.isCancelled { break }
@@ -277,7 +286,7 @@ public final class RemoteBackend: NSObject, URLSessionWebSocketDelegate, @unchec
             // Created under the lock: a task from a session that `shutdown()` invalidated would raise.
             let created = lock.withLock { () -> Connection? in
                 guard !isShutDown else { return nil }
-                let connection = Connection(backend: self, endpoint: endpoint, url: url, config: cfg)
+                let connection = Connection(backend: self, endpoint: endpoint, url: url, config: cfg, identity: identity)
                 pending = connection
                 connections[connection.task.taskIdentifier] = connection
                 return connection
@@ -426,10 +435,10 @@ private final class Connection: @unchecked Sendable {
     private var receiver: Task<Void, Never>?
     private var pinger: Task<Void, Never>?
 
-    init(backend: RemoteBackend, endpoint: String, url: URL, config: RemoteConfig) {
+    init(backend: RemoteBackend, endpoint: String, url: URL, config: RemoteConfig, identity: KeyPair) {
         self.backend = backend
         self.endpoint = endpoint
-        noise = IkHandshake.initiator(localStatic: config.identity, remoteStatic: config.hostKey, prologue: noisePrologue)
+        noise = IkHandshake.initiator(localStatic: identity, remoteStatic: config.hostKey, prologue: noisePrologue)
         var hello: [String: JSON] = ["device": .string(config.deviceName), "app": .string(config.appVersion)]
         if let secret = config.pairSecret { hello["pair"] = .string(Base64Url.encode(secret)) }
         clientHello = .object(hello)
