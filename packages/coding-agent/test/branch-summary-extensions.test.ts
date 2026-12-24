@@ -55,4 +55,26 @@ describe("Branch summary extensions", () => {
 		expect(stats.tokens).toEqual({ input: 12, output: 22, cacheRead: 30, cacheWrite: 40, total: 104 });
 		expect(stats.cost).toBe(1);
 	});
+
+	it("combines the fields that several session_before_tree handlers return", async () => {
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_tree", () => ({ summary: { summary: "Custom summary" }, label: "first" }));
+				},
+				(pi) => {
+					pi.on("session_before_tree", () => ({ label: "Milestone", summary: undefined }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		const targetId = harness.sessionManager.appendMessage(userMsg("first branch"));
+		harness.sessionManager.appendMessage(assistantMsg("first reply"));
+
+		const { summaryEntry } = await harness.session.navigateTree(targetId, { summarize: true });
+
+		expect(summaryEntry?.summary).toBe("Custom summary");
+		expect(harness.sessionManager.getLabel(summaryEntry!.id)).toBe("Milestone");
+		expect(harness.faux.state.callCount).toBe(0);
+	});
 });

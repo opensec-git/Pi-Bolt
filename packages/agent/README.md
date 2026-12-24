@@ -182,6 +182,8 @@ agent.steer({ role: "user", content: "Continue from here", timestamp: Date.now()
 await agent.continue(); // Uses the queued message only because the tail is assistant.
 ```
 
+`runQueuedMessages()` selects a batch the same way whatever the tail is, so its first request includes it. It returns `false` without starting a run when nothing is queued.
+
 ### Event Types
 
 | Event | Description |

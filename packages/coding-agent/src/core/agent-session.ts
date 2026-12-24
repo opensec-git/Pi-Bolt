@@ -605,6 +605,8 @@ export class AgentSession {
 	private _promptPreflightCount = 0;
 	/** Calls of abort(), so a prompt can tell that an abort came while it was checked. */
 	private _abortCount = 0;
+	/** Runs started, so input can tell that the run it was meant for has ended. */
+	private _runCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
@@ -644,6 +646,10 @@ export class AgentSession {
 	 * retry is routed with it as `failed`, since the context no longer contains it.
 	 */
 	private _failedResponse: AssistantMessage | undefined;
+	/** The model that was selected when the latest request was prepared. */
+	private _requestSelection: Model<any> | undefined;
+	/** A retry was cancelled: what is queued starts the next run, without sending the failed request again. */
+	private _retryCancelled = false;
 	private _contextEstimate:
 		| { sessionManager: SessionManager; revision: number; tokens: number; knownAfterCompaction: boolean }
 		| undefined;
@@ -1198,6 +1204,7 @@ export class AgentSession {
 			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
+			this._requestSelection = this.agent.state.model;
 			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
 
 			// The selection stays in agent state; only this request uses the routed model. A routing
@@ -1708,6 +1715,13 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
+				// A model selected while this response was on its way stays the branch's selection.
+				const requestSelection = this._requestSelection;
+				this._requestSelection = undefined;
+				const model = this.model;
+				if (requestSelection && model && !modelsAreEqual(requestSelection, model)) {
+					this.sessionManager.appendModelChange(model.provider, model.id);
+				}
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempts = 0;
 				}
@@ -2616,7 +2630,9 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		this._isAgentRunActive = true;
+		this._runCount++;
 		this._agentRunAbortRequested = false;
+		this._retryCancelled = false;
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger);
@@ -2648,12 +2664,12 @@ export class AgentSession {
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
+					await this._continueRun();
 					continue;
 				}
 				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				await this._continueRun();
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
@@ -2666,6 +2682,13 @@ export class AgentSession {
 				await this._emitAgentSettled();
 			}
 		}
+	}
+
+	private async _continueRun(): Promise<void> {
+		const retryCancelled = this._retryCancelled;
+		this._retryCancelled = false;
+		if (retryCancelled && (await this.agent.runQueuedMessages())) return;
+		await this.agent.continue();
 	}
 
 	/**
@@ -2891,20 +2914,21 @@ export class AgentSession {
 			}
 		}
 
-		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
-			throw new Error(
-				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
-			);
-		}
+		this._throwIfCompacting();
 
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
 		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
+			if (this._isInputCancelled(abortsBefore, runsBefore)) {
+				preflightResult?.("handled");
+				return;
+			}
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 			if (this.isStreaming) {
 				await this._queuePrompt(prepared.text, prepared.images, options);
@@ -2931,9 +2955,27 @@ export class AgentSession {
 			await this._queuePrompt(prepared.text, prepared.images, options);
 			return;
 		}
+		// A compaction, too, can have started while the prompt was checked.
+		this._throwIfCompacting();
 		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
 			preflightResult?.("started"),
 		);
+	}
+
+	private _throwIfCompacting(): void {
+		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
+			throw new Error(
+				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
+			);
+		}
+	}
+
+	/**
+	 * Whether an abort cancelled input whose handlers were still running. Input for a run that is still ending is
+	 * queued, as input that was queued before the abort stays queued; it does not go to a later run.
+	 */
+	private _isInputCancelled(abortsBefore: number, runsBefore: number): boolean {
+		return this._abortCount !== abortsBefore && (!this.isStreaming || this._runCount !== runsBefore);
 	}
 
 	/**
@@ -3082,13 +3124,15 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
+		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
 			source,
 			this.isStreaming ? behavior : undefined,
 		);
-		if (!processedInput) return "handled";
+		if (!processedInput || this._isInputCancelled(abortsBefore, runsBefore)) return "handled";
 
 		let expandedText = this._expandSkillCommand(processedInput.text);
 		if (expandedText.startsWith("/")) expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
@@ -3442,6 +3486,8 @@ export class AgentSession {
 		// Per-model thinking level overrides take priority over the global default.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -3507,6 +3553,8 @@ export class AgentSession {
 		// setThinkingLevel clamps to model capabilities.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(next.model, currentModel, "cycle");
 
@@ -3535,6 +3583,8 @@ export class AgentSession {
 		// Apply thinking level for the new model.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(nextModel, currentModel, "cycle");
 
@@ -4938,6 +4988,7 @@ export class AgentSession {
 				await sleep(delayMs, abortController.signal);
 			} catch {
 				// Aborted during sleep - emit end event so UI can clean up
+				this._retryCancelled = true;
 				this._finishCancelledRetry();
 				return false;
 			}

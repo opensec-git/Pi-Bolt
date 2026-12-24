@@ -251,6 +251,30 @@ describe("agentLoop with AgentMessage", () => {
 		await stream.result();
 	});
 
+	it("names the model a failed request went to", async () => {
+		const routed = { ...createModel(), id: "routed", provider: "other" };
+		const config: AgentLoopConfig = {
+			model: createModel(),
+			convertToLlm: identityConverter,
+			prepareRequest: () => ({ model: routed }),
+		};
+		const failing = () => {
+			throw new Error("connection failed");
+		};
+		const prompt = createUserMessage("test");
+
+		for (const stream of [
+			agentLoop([prompt], { messages: [] }, config, undefined, failing),
+			agentLoopContinue({ messages: [prompt] }, config, undefined, failing),
+		]) {
+			expect((await stream.result()).at(-1)).toMatchObject({
+				stopReason: "error",
+				provider: "other",
+				model: "routed",
+			});
+		}
+	});
+
 	it("declares the tools prepareRequest put in place of others", async () => {
 		const tool = (name: string): AgentTool => ({
 			name,
@@ -2625,6 +2649,23 @@ describe("runToolCall", () => {
 			result: { content: [{ type: "text", text: "Tool missing not found" }] },
 			isError: true,
 		});
+	});
+
+	it("reports the error flag afterToolCall decided in the result too", async () => {
+		const tool = (isError?: boolean): AgentTool => ({
+			...echo,
+			execute: async () => ({ content: [{ type: "text", text: "raw" }], details: {}, isError }),
+		});
+		const run = (isError: boolean | undefined, decided: boolean) =>
+			runToolCall(call("flag", "echo", { value: "x" }), {
+				tools: [tool(isError)],
+				assistantMessage: createAssistantMessage([]),
+				context: { messages: [], tools: [] },
+				afterToolCall: async () => ({ isError: decided }),
+			});
+
+		expect(await run(true, false)).toMatchObject({ isError: false, result: { isError: false } });
+		expect(await run(undefined, true)).toMatchObject({ isError: true, result: { isError: true } });
 	});
 
 	it("lets afterToolCall take details and structured content out with null", async () => {

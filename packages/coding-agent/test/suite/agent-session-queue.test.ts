@@ -623,4 +623,68 @@ describe("AgentSession queue characterization", () => {
 
 		expect(getUserTexts(harness)).toEqual(["hello", "conflict report"]);
 	});
+
+	it.each(["prompt", "followUp"] as const)(
+		"does not give input that was cancelled while its handlers ran to a later run (%s)",
+		async (method) => {
+			const inputStarted = Promise.withResolvers<void>();
+			const releaseInput = Promise.withResolvers<void>();
+			const runStarted = Promise.withResolvers<void>();
+			const releaseRun = Promise.withResolvers<void>();
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("input", async (event) => {
+							if (event.text !== "cancelled") return;
+							inputStarted.resolve();
+							await releaseInput.promise;
+						});
+						pi.on("before_agent_start", async () => {
+							runStarted.resolve();
+							await releaseRun.promise;
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.setResponses([fauxAssistantMessage("answer")]);
+			const { session } = harness;
+
+			const dispositions: string[] = [];
+			const cancelled =
+				method === "prompt"
+					? session.prompt("cancelled", {
+							streamingBehavior: "followUp",
+							preflightResult: (disposition) => dispositions.push(disposition),
+						})
+					: session.followUp("cancelled").then((disposition) => dispositions.push(disposition));
+			await inputStarted.promise;
+			await session.abort();
+			const next = session.prompt("new");
+			await runStarted.promise;
+			releaseInput.resolve();
+			await cancelled;
+			releaseRun.resolve();
+			await next;
+
+			expect(dispositions).toEqual(["handled"]);
+			expect(getUserTexts(harness)).toEqual(["new"]);
+			expect(session.pendingMessageCount).toBe(0);
+		},
+	);
+
+	it("queues input that was sent just before an abort, while the run ends", async () => {
+		const { harness, promptPromise, releaseToolExecution, waitForToolStart } = await createWaitingHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" })]);
+		await waitForToolStart;
+
+		const queued = harness.session.followUp("later");
+		const aborted = harness.session.abort();
+		expect(await queued).toBe("queued");
+		releaseToolExecution();
+		await Promise.all([aborted, promptPromise]);
+
+		expect(harness.session.getFollowUpMessages()).toEqual(["later"]);
+	});
 });

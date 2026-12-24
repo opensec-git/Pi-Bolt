@@ -1586,10 +1586,15 @@ export class ExtensionRunner {
 					const handlerResult = await handler(event, ctx);
 
 					if (this.isSessionBeforeEvent(event) && handlerResult) {
-						result = handlerResult as SessionBeforeEventResult;
-						if (result.cancel) {
-							return result as RunnerEmitResult<TEvent>;
-						}
+						const next = handlerResult as SessionBeforeEventResult;
+						if (next.cancel) return next as RunnerEmitResult<TEvent>;
+						// Each handler sets its own fields: one that is left out keeps the value of a handler before it.
+						result = result
+							? {
+									...result,
+									...Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined)),
+								}
+							: next;
 					}
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);

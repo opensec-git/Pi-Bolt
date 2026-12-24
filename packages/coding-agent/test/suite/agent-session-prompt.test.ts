@@ -830,4 +830,40 @@ describe("AgentSession prompt characterization", () => {
 			expect(harness.session.isIdle).toBe(true);
 		});
 	});
+
+	it("refuses a prompt sent in the same instant as compact()", async () => {
+		const summaryStarted = Promise.withResolvers<void>();
+		const releaseSummary = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => {
+						summaryStarted.resolve();
+						await releaseSummary.promise;
+						return {
+							compaction: {
+								summary: "summary",
+								firstKeptEntryId: event.preparation.firstKeptEntryId,
+								tokensBefore: event.preparation.tokensBefore,
+							},
+						};
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("three")]);
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+
+		const compaction = harness.session.compact();
+		const prompt = harness.session.prompt("third");
+		await expect(prompt).rejects.toThrow("Cannot submit a prompt while compaction is in progress");
+		await summaryStarted.promise;
+		releaseSummary.resolve();
+		await compaction;
+
+		expect(harness.faux.state.callCount).toBe(2);
+	});
 });
