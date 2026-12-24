@@ -775,7 +775,7 @@ function createSummarizationOptions(
  * single LLM call in {@link retryAssistantCall} so transient stream drops (e.g.
  * `terminated`, socket close) honor the configured retry policy instead of failing
  * the whole compaction on the first attempt. Deterministic errors and aborts return
- * immediately (see {@link retryAssistantCall}).
+ * immediately (see {@link retryAssistantCall}). The returned usage covers every attempt.
  */
 export async function completeSummarization(
 	model: Model<any>,
@@ -789,10 +789,15 @@ export async function completeSummarization(
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
 	const sessionId = options.sessionId ?? uuidv7();
 	const requestOptions: SimpleStreamOptions = { ...options, cacheRetention: "none", sessionId };
-	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
-		streamFn
+	let usage: Usage | undefined;
+	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> => {
+		const response = await (streamFn
 			? (await streamFn(model, context, attemptOptions)).result()
-			: completeSimple(model, context, attemptOptions);
+			: completeSimple(model, context, attemptOptions));
+		// (A failed attempt that reports no tokens has nothing to add.)
+		usage = usage && calculateContextTokens(usage) > 0 ? combineUsage(usage, response.usage) : response.usage;
+		return response;
+	};
 	const send = (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
 		retryAssistantCall(() => produce(attemptOptions), retry, requestOptions.signal, callbacks);
 	const { reasoning, ...withoutReasoning } = requestOptions;
@@ -801,17 +806,13 @@ export async function completeSummarization(
 		let response = await send(requestOptions);
 		// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
 		// Summarize once more without reasoning instead of failing the compaction.
-		if (response.stopReason === "length" && reasoning) {
-			const retried = await send(withoutReasoning);
-			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
-		}
+		if (response.stopReason === "length" && reasoning) response = await send(withoutReasoning);
 		// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
 		// which upstream asks for from the start, leaves room for the summary.
 		if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
-			const retried = await send(uncapped);
-			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+			response = await send(uncapped);
 		}
-		return response;
+		return usage && usage !== response.usage ? { ...response, usage } : response;
 	} finally {
 		// No later request has the ID made here: what the request caches keep for it, the whole prompt, would only take room.
 		if (options.sessionId === undefined) clearSessionRequestCaches(sessionId);

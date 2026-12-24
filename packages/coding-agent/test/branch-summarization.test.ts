@@ -184,6 +184,42 @@ describe("branch summarization", () => {
 		);
 	});
 
+	it("counts the tokens of a transiently failed attempt once", async () => {
+		const spent = (input: number) => ({
+			input,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: input,
+			cost: { input: input / 1e6, output: 0, cacheRead: 0, cacheWrite: 0, total: input / 1e6 },
+		});
+		const attempts: AssistantMessage[] = [
+			{ ...response([]), stopReason: "error", errorMessage: "terminated", usage: spent(0) },
+			{ ...response([]), stopReason: "error", errorMessage: "terminated", usage: spent(20_000) },
+			{ ...response([{ type: "text", text: "summary" }]), usage: spent(21_000) },
+		];
+		const streamFn: StreamFn = () => {
+			const stream = createAssistantMessageEventStream();
+			const message = attempts.shift();
+			if (!message) throw new Error("unexpected attempt");
+			queueMicrotask(() =>
+				message.stopReason === "error"
+					? stream.push({ type: "error", reason: "error", error: message })
+					: stream.push({ type: "done", reason: "stop", message }),
+			);
+			return stream;
+		};
+		const result = await generateBranchSummary(entries, {
+			model,
+			signal: new AbortController().signal,
+			streamFn,
+			retry: { enabled: true, maxRetries: 2, baseDelayMs: 0 },
+		});
+		expect(attempts).toEqual([]);
+		expect(result.usage).toMatchObject({ input: 41_000, totalTokens: 41_000 });
+		expect(result.usage?.cost.total).toBeCloseTo(0.041);
+	});
+
 	it("applies context edits to branch entries", () => {
 		const ts = (n: number) => new Date(n).toISOString();
 		const branch: SessionEntry[] = [
