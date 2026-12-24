@@ -765,7 +765,8 @@ Host integrations that construct `TurnEndEvent` values must provide `messageEntr
 
 Fired for message lifecycle updates.
 
-- `message_start` and `message_end` fire for every message, including user, assistant, tool-result, and custom messages.
+- `message_start` and `message_end` fire for every message of a run, including user, assistant, tool-result, and custom messages.
+- A custom message that is stored without a turn (sent while idle without `triggerTurn: true`, or with `triggerTurn: false`) is saved as it was sent. These events do not fire for it.
 - `message_update` fires for assistant streaming updates.
 - `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.
 
