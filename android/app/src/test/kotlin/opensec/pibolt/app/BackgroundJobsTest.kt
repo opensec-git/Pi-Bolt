@@ -77,4 +77,30 @@ class BackgroundJobsTest {
         assertEquals("Read output" to "#2", read.past to read.detail)
         assertEquals("#3", toolLabel(item("bash_kill", null, "{\"id\": 3")).detail)
     }
+
+    @Test
+    fun readsWhenAProcessStarted() {
+        val stat = "4242 (my (odd) name) S 1 4242 4242 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 50"
+        assertEquals("987654", BackgroundJobs.parseStart(stat))
+        assertEquals(null, BackgroundJobs.parseStart(""))
+    }
+
+    /** Stops a job while its pid gives [starts] in turn (the last one stays); the process groups that got a signal. */
+    private fun stop(pidStart: String?, vararg starts: String?): List<Int> {
+        val job = BackgroundJobs.parse(json)[0].copy(pidStart = pidStart)
+        val signalled = ArrayList<Int>()
+        var asked = 0
+        BackgroundJobs.stop(job, start = { starts[minOf(asked++, starts.size - 1)] }, signal = { pid, _ -> signalled += pid }, pause = {})
+        return signalled
+    }
+
+    @Test
+    fun stopsOnlyTheProcessTheJobStarted() {
+        assertEquals("ends on its own, then the rest of its group", listOf(-100, -100), stop("5", "5", null))
+        assertEquals("does not end", listOf(-100, -100), stop("5", "5"))
+        assertEquals("another process has the number", emptyList<Int>(), stop("5", "9"))
+        assertEquals("another process gets the number meanwhile", listOf(-100), stop("5", "5", "9"))
+        assertEquals("the shell is gone, its children are not", listOf(-100, -100), stop("5", null))
+        assertEquals("not known what the job started", emptyList<Int>(), stop(null, "5"))
+    }
 }
