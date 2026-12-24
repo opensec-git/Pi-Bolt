@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -917,6 +918,32 @@ function isEnabledByOverrides(filePath: string, patterns: string[], baseDir: str
 		enabled = false;
 	}
 	return enabled;
+}
+
+/** A git source's host without its port. */
+function getHostname(host: string): string {
+	return host.replace(/:\d+$/, "");
+}
+
+/** The folder name of a git source's host: "host", or "host+port" (Windows does not allow ":" in names). */
+function getHostFolder(host: string): string {
+	return host.replace(/:(\d+)$/, "+$1");
+}
+
+/** What a checkout's "origin" remote points to; undefined without a checkout there or for a remote that is no git URL. */
+function readCheckoutSource(checkoutDir: string): GitSource | undefined {
+	let config: string;
+	try {
+		config = readFileSync(join(checkoutDir, ".git", "config"), "utf-8");
+	} catch {
+		return undefined;
+	}
+	const url = config.match(/^\[remote "origin"\][^[]*?^\s*url\s*=\s*"?(.+?)"?\s*$/m)?.[1];
+	return url === undefined ? undefined : (parseGitUrl(`git:${url}`) ?? undefined);
+}
+
+function isSameRepository(left: GitSource, right: GitSource): boolean {
+	return left.host === right.host && left.path === right.path;
 }
 
 /** A repository or ref that git would read as an option. (Not --end-of-options for that: git 2.24 and later only.) */
@@ -2531,6 +2558,7 @@ export class DefaultPackageManager implements PackageManager {
 	private async installGit(source: GitSource, scope: SourceScope): Promise<void> {
 		assertGitSourceIsNotAnOption(source);
 		const targetDir = this.getGitInstallPath(source, scope);
+		this.moveCheckoutOfOtherPort(targetDir, source, scope);
 		if (existsSync(targetDir)) {
 			if (source.ref) {
 				await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
@@ -2566,6 +2594,7 @@ export class DefaultPackageManager implements PackageManager {
 	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
 		assertGitSourceIsNotAnOption(source);
 		const targetDir = this.getGitInstallPath(source, scope);
+		this.moveCheckoutOfOtherPort(targetDir, source, scope);
 		if (!existsSync(targetDir)) {
 			await this.installGit(source, scope);
 			return;
@@ -2696,6 +2725,16 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async removeGit(source: GitSource, scope: SourceScope): Promise<void> {
 		const targetDir = this.getGitInstallPath(source, scope);
+		const checkout = readCheckoutSource(targetDir);
+		if (checkout && !isSameRepository(checkout, source)) {
+			this.emitProgress({
+				type: "progress",
+				action: "remove",
+				source: targetDir,
+				message: `Kept ${targetDir}: it is a checkout of ${checkout.host}/${checkout.path}`,
+			});
+			return;
+		}
 		rmSync(targetDir, { recursive: true, force: true });
 		rmSync(this.getGitUpdateMarkerPath(targetDir), { force: true });
 		this.pruneEmptyGitParents(targetDir, this.getGitInstallRoot(scope));
@@ -2818,15 +2857,44 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private getGitInstallPath(source: GitSource, scope: SourceScope): string {
+		const path = this.getGitCheckoutPath(source, getHostFolder(source.host), scope);
+		const hostname = getHostname(source.host);
+		if (hostname === source.host || existsSync(path)) return path;
+		// Checkouts made before the port was part of the folder name stay where they are: in the folder of the host, which
+		// all its ports shared, or, for a shorthand source, in "host:port".
+		for (const folder of [hostname, source.host]) {
+			const earlier = this.getGitCheckoutPath(source, folder, scope);
+			const checkout = readCheckoutSource(earlier);
+			if (checkout && isSameRepository(checkout, source)) return earlier;
+		}
+		return path;
+	}
+
+	private getGitCheckoutPath(source: GitSource, hostFolder: string, scope: SourceScope): string {
 		if (scope === "temporary") {
 			// Include the ref in the hash so each pinned ref gets its own checkout.
-			return this.getTemporaryDir(`git-${source.host}`, source.path, source.ref);
+			return this.getTemporaryDir(`git-${hostFolder}`, source.path, source.ref);
 		}
 		const installRoot = this.getGitInstallRoot(scope);
 		if (!installRoot) {
 			throw new Error("Missing git install root");
 		}
-		return this.resolveManagedPath(installRoot, source.host, source.path);
+		return this.resolveManagedPath(installRoot, hostFolder, source.path);
+	}
+
+	/**
+	 * Moves the checkout at `targetDir` to its own folder if it is of the same path on another port of the source's host
+	 * (made before the port was part of the folder name), so that the source gets a checkout of its own.
+	 */
+	private moveCheckoutOfOtherPort(targetDir: string, source: GitSource, scope: SourceScope): void {
+		const checkout = readCheckoutSource(targetDir);
+		if (!checkout || checkout.host === source.host || checkout.path !== source.path) return;
+		if (getHostname(checkout.host) !== getHostname(source.host)) return;
+		const ownDir = this.getGitCheckoutPath({ ...source, host: checkout.host }, getHostFolder(checkout.host), scope);
+		mkdirSync(dirname(ownDir), { recursive: true });
+		renameSync(targetDir, ownDir);
+		const markerPath = this.getGitUpdateMarkerPath(targetDir);
+		if (existsSync(markerPath)) renameSync(markerPath, this.getGitUpdateMarkerPath(ownDir));
 	}
 
 	private getGitInstallRoot(scope: SourceScope): string | undefined {

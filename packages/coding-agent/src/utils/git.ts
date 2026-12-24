@@ -8,7 +8,7 @@ export type GitSource = {
 	type: "git";
 	/** Clone URL (always valid for git clone, without ref suffix) */
 	repo: string;
-	/** Git host domain (e.g., "github.com") */
+	/** Git host domain, with the port if it is not the protocol's own (e.g., "github.com", "git.example.com:8443") */
 	host: string;
 	/** Repository path (e.g., "user/repo") */
 	path: string;
@@ -101,6 +101,16 @@ function hasUnsafeGitInstallPart(value: string, allowSlash: boolean): boolean {
 	return false;
 }
 
+const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443, ssh: 22, git: 9418 };
+
+/** ":port" of a clone URL whose port is not its protocol's own, else "". */
+function getPortSuffix(repo: string): string {
+	const match = repo.match(/^(https?|ssh|git):\/\/[^/]*:(\d+)\//i);
+	if (!match) return "";
+	const port = Number(match[2]);
+	return port === DEFAULT_PORTS[match[1].toLowerCase()] ? "" : `:${port}`;
+}
+
 function buildGitSource(args: { repo: string; host: string; path: string; ref?: string }): GitSource | null {
 	if (args.path.startsWith("/")) {
 		return null;
@@ -116,7 +126,8 @@ function buildGitSource(args: { repo: string; host: string; path: string; ref?: 
 	return {
 		type: "git",
 		repo: args.repo,
-		host: args.host,
+		// (A shorthand's host still has the port it was written with.)
+		host: args.host.replace(/:\d+$/, "") + getPortSuffix(args.repo),
 		path: normalizedPath,
 		ref: args.ref,
 		pinned: Boolean(args.ref),
