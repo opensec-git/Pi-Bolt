@@ -4614,6 +4614,17 @@ describe("Editor component", () => {
 			assert.strictEqual(submitted, pasteB);
 		});
 
+		it("keeps text that only looks like a marker when a paste is deleted", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setText("keep [paste #82] here ");
+			editor.handleInput(`\x1b[200~${bigPaste("alpha")}\x1b[201~`); // #1
+			editor.handleInput(`\x1b[200~${bigPaste("beta")}\x1b[201~`); // #2
+			editor.handleInput("\x1b[D"); // left over marker #2
+			editor.handleInput("\x7f"); // delete marker #1, renumber #2 -> #1
+			assert.match(editor.getText(), /^keep \[paste #82\] here \[paste #1 \+\d+ lines\]$/);
+			assert.strictEqual(editor.getExpandedText(), `keep [paste #82] here ${bigPaste("beta")}`);
+		});
+
 		// Regression tests for upstream #10351
 		it("keeps the paste content when one of two markers for the same paste is deleted", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);

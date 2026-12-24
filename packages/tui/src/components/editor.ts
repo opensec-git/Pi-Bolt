@@ -2044,11 +2044,12 @@ export class Editor implements Component, Focusable {
 					this.pastes.delete(id);
 				}
 
-				// Renumber markers with ids greater than the removed one. (A lower number can be a character shorter.)
+				// Renumber the markers of those pastes. (A lower number can be a character shorter.) Text that only looks like
+				// a marker stays as it is.
 				const renumbered = (text: string) =>
 					text.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
 						const x = Number(idGroup);
-						if (x <= targetId) return fullMatch;
+						if (!higherIds.includes(x)) return fullMatch;
 						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
 					});
 				this.state.lines = this.state.lines.map(renumbered);
