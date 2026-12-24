@@ -1184,6 +1184,11 @@ export function readSessionCwd(filePath: string): string | undefined {
 	return header ? getSessionHeaderCwd(header) : undefined;
 }
 
+/** The session id a session file's header names; undefined when there is no such file or it holds no session. */
+export function readSessionId(filePath: string): string | undefined {
+	return readSessionHeaderForDiscovery(filePath)?.id;
+}
+
 function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 	const cwd = (header as { cwd?: unknown }).cwd;
 	return typeof cwd === "string" ? cwd : undefined;
