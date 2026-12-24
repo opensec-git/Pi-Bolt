@@ -181,7 +181,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: needs.changes.outputs.code != 'false'
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Tools (Linux)
         if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: |
@@ -301,7 +301,7 @@ jobs:
       # (Stock Bun: the reference tests\aot compares the compiled programs' output with.)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
       - name: Tools
         run: |
           # The scripts run Python 3 as `py -3`.
