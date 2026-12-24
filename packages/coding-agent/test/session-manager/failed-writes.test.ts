@@ -117,4 +117,20 @@ describe("a session file that cannot be read or written", () => {
 		manager.appendMessage(assistantMsg("two"));
 		expect(readSessionFileRoles(manager.getSessionFile()!)).toEqual(["session", "user", "assistant"]);
 	});
+
+	it("a branch that cannot be written keeps the session before", () => {
+		const manager = SessionManager.create(dir, dir);
+		const first = manager.appendMessage(userMsg("one"));
+		manager.appendMessage(assistantMsg("two"));
+		const file = manager.getSessionFile()!;
+		const id = manager.getSessionId();
+		disk.full = true;
+		expect(() => manager.createBranchedSession(first)).toThrow("ENOSPC");
+		disk.full = false;
+		expect(manager.getSessionFile()).toBe(file);
+		expect(manager.getSessionId()).toBe(id);
+		manager.appendMessage(userMsg("three"));
+		expect(readSessionFileRoles(file)).toEqual(["session", "user", "assistant", "user"]);
+		expect(manager.buildSessionContext().messages).toHaveLength(3);
+	});
 });

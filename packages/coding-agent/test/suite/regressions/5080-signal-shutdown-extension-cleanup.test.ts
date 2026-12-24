@@ -56,7 +56,7 @@ function createSessionManager(options: { sessionFile?: string } = {}): SessionMa
 function createTempFile(): string {
 	const dir = mkdtempSync(join(tmpdir(), "pi-shutdown-resume-hint-"));
 	tempDirs.push(dir);
-	const file = join(dir, "session.jsonl");
+	const file = join(dir, "2026-01-01T00-00-00-000Z_test-session.jsonl");
 	writeFileSync(file, "\n");
 	return file;
 }

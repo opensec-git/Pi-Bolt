@@ -426,7 +426,8 @@ export class AgentSessionRuntime {
 	}
 
 	/**
-	 * Import a session JSONL file and switch runtime state to the imported session.
+	 * Import a session JSONL file and switch runtime state to the imported session. The session continues in a copy in
+	 * the session directory, or in memory when the current session is not saved (`--no-session`).
 	 *
 	 * @returns `{ cancelled: true }` when cancelled by `session_before_switch`, otherwise `{ cancelled: false }`.
 	 * @throws {SessionImportFileNotFoundError} When the input path does not exist.
@@ -439,23 +440,26 @@ export class AgentSessionRuntime {
 			throw new SessionImportFileNotFoundError(resolvedPath);
 		}
 
-		let sessionDir: string;
-		try {
-			sessionDir = this.importDir(resolvedPath, cwdOverride);
-			if (!existsSync(sessionDir)) mkdirSync(sessionDir, { recursive: true });
-		} catch (error) {
-			throw new SessionImportError(error);
-		}
+		const persisted = this.session.sessionManager.isPersisted();
+		let destinationPath = resolvedPath;
+		if (persisted) {
+			let sessionDir: string;
+			try {
+				sessionDir = this.importDir(resolvedPath, cwdOverride);
+				if (!existsSync(sessionDir)) mkdirSync(sessionDir, { recursive: true });
+			} catch (error) {
+				throw new SessionImportError(error);
+			}
 
-		// (Sessions are looked for by the extension, which a download can have lost: `session.jsonl.txt`.)
-		const fileName = basename(resolvedPath);
-		let destinationPath = join(sessionDir, fileName.endsWith(".jsonl") ? fileName : `${fileName}.jsonl`);
-		const sourceAlreadyStored = pathsEqual(destinationPath, resolvedPath);
-		if (!sourceAlreadyStored) {
-			const { name, ext } = parse(destinationPath);
-			let suffix = 1;
-			while (existsSync(destinationPath)) {
-				destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
+			// (Sessions are looked for by the extension, which a download can have lost: `session.jsonl.txt`.)
+			const fileName = basename(resolvedPath);
+			destinationPath = join(sessionDir, fileName.endsWith(".jsonl") ? fileName : `${fileName}.jsonl`);
+			if (!pathsEqual(destinationPath, resolvedPath)) {
+				const { name, ext } = parse(destinationPath);
+				let suffix = 1;
+				while (existsSync(destinationPath)) {
+					destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
+				}
 			}
 		}
 		const beforeResult = await this.emitBeforeSwitch("resume", destinationPath);
@@ -464,25 +468,29 @@ export class AgentSessionRuntime {
 		}
 
 		const previousSessionFile = this.session.sessionFile;
+		const customSessionDir = this.session.sessionManager.getCustomSessionDir();
 		let sessionManager: SessionManager;
 		let copied = false;
 		try {
-			if (!sourceAlreadyStored) {
+			if (!pathsEqual(destinationPath, resolvedPath)) {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
 				copied = true;
 			}
-			sessionManager = SessionManager.open(
-				destinationPath,
-				this.session.sessionManager.getCustomSessionDir(),
-				cwdOverride,
-			);
-			assertSessionCwdExists(sessionManager, this.cwd);
+			const imported = persisted
+				? SessionManager.open(destinationPath, customSessionDir, cwdOverride)
+				: SessionManager.read(destinationPath, cwdOverride);
+			assertSessionCwdExists({ getCwd: () => imported.getCwd(), getSessionFile: () => destinationPath }, this.cwd);
+			sessionManager = imported;
 		} catch (error) {
 			// The import did not happen; drop the copy so a retry with a cwd override or a fork leaves no stray file.
 			if (copied) rmSync(destinationPath, { force: true });
 			throw error instanceof MissingSessionCwdError ? error : new SessionImportError(error);
 		}
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
+		// The session in use, imported: what it wrote while it ended belongs to it, as in switchSession().
+		if (previousSessionFile && pathsEqual(destinationPath, previousSessionFile)) {
+			sessionManager = SessionManager.open(destinationPath, customSessionDir, cwdOverride);
+		}
 		this.apply(
 			await this.createRuntime({
 				cwd: sessionManager.getCwd(),

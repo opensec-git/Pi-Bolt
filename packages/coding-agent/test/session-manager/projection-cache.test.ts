@@ -236,4 +236,36 @@ describe("SessionManager projection cache", () => {
 		copy.push(userMsg("other"));
 		expect(getTranscriptMeta(copy)).toBeUndefined();
 	});
+
+	it("keeps the entries of sessions restored from one list apart", () => {
+		const source = SessionManager.inMemory();
+		source.appendMessage(userMsg("shared"));
+		const entries: FileEntry[] = [source.getHeader()!, ...source.getEntries()];
+		const first = SessionManager.inMemory(undefined, undefined, entries);
+		const second = SessionManager.inMemory(undefined, undefined, entries);
+		first.appendMessage(assistantMsg("only first"));
+		expect(first.getEntries()).toHaveLength(2);
+		expect(second.getEntries()).toHaveLength(1);
+		expect(entries).toHaveLength(2);
+	});
+
+	it("moves between entries on a cycle of parent links without repeating them", () => {
+		const entries = [
+			{ id: "a", parentId: "b" },
+			{ id: "b", parentId: "a" },
+		].map(
+			(link): SessionEntry => ({
+				type: "message",
+				...link,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				message: userMsg(link.id),
+			}),
+		);
+		const session = SessionManager.inMemory(undefined, undefined, entries);
+		for (const leaf of ["b", "a", "b", "a"]) {
+			session.branch(leaf);
+			expect(session.buildSessionContext().messages).toEqual(buildSessionProjection(entries, leaf).messages);
+			expect(session.getBranch()).toHaveLength(2);
+		}
+	});
 });
