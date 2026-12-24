@@ -2917,7 +2917,12 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		if (this._isEmittingAgentSettled) {
+			const abortsBefore = this._abortCount;
 			this._deferredSettledActions.push(async () => {
+				if (this._abortCount !== abortsBefore) {
+					options?.preflightResult?.("handled");
+					return;
+				}
 				try {
 					await this.prompt(text, options);
 				} catch (error) {
@@ -2929,6 +2934,8 @@ export class AgentSession {
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
+		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		if (options?.attachedText) {
 			text = expandPromptTemplates
 				? this._expandWithAttachedText(text, options.attachedText)
@@ -2950,8 +2957,6 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		const abortsBefore = this._abortCount;
-		const runsBefore = this._runCount;
 		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
@@ -3285,10 +3290,11 @@ export class AgentSession {
 	/**
 	 * Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
-	 * Handles five cases:
+	 * Handles six cases:
 	 * - Streaming: queues message, processed when loop pulls from queue
 	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
 	 * - Compacting + triggerTurn: sent when compaction or branch summarization ends; abort() and dispose() drop it
+	 * - agent_settled handlers running + triggerTurn: sent when they are done; abort() and dispose() drop it
 	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
 	 * - Not streaming + no trigger: appends to state/session, no turn
 	 *
@@ -3326,7 +3332,10 @@ export class AgentSession {
 				return;
 			}
 			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
+				const abortsBefore = this._abortCount;
+				this._deferredSettledActions.push(async () => {
+					if (this._abortCount === abortsBefore) await this.sendCustomMessage(message, options);
+				});
 				return;
 			}
 			await this._startRun({ messageType: "custom", message: appMessage });
@@ -3804,9 +3813,11 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
+		const abortsBefore = this._abortCount;
 		// Another compaction, or a tree navigation, can have started in the meantime.
 		do await this._stopAndWaitForIdle();
 		while (this.isCompacting);
+		if (this._disposed || this._abortCount !== abortsBefore) throw new Error("Compaction cancelled");
 		const abortController = new AbortController();
 		this._compactionAbortController = abortController;
 		let fromExtension = false;
