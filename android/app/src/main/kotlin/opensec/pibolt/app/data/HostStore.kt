@@ -1,6 +1,8 @@
 package opensec.pibolt.app.data
 
 import android.content.Context
+import java.io.File
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,39 +76,49 @@ data class Host(
 /**
  * Paired computers, in a small JSON file, most recently used first. The file is read on a background thread:
  * [hosts] is empty for the first few ms after launch; lookups and changes wait for that read.
+ *
+ * A change is saved first and shown in [hosts] after, so what the user sees is what the next launch reads. Each one
+ * says whether it was saved; one that was not leaves everything as it was.
  */
-class HostStore(context: Context) {
+class HostStore(open: () -> File) {
+    constructor(context: Context) : this({ File(context.applicationContext.filesDir, "hosts.json") })
+
     private val _hosts = MutableStateFlow<List<Host>>(emptyList())
     val hosts: StateFlow<List<Host>> = _hosts.asStateFlow()
-    private val file = BackgroundFile(context, "hosts.json") { text -> _hosts.value = parse(text) }
+    private val file = BackgroundFile("hosts.json", open) { text -> _hosts.value = parse(text) }
 
     fun get(id: String): Host? {
         file.awaitLoaded()
         return _hosts.value.firstOrNull { it.id == id }
     }
 
-    @Synchronized
-    fun upsert(host: Host) {
-        file.awaitLoaded()
-        val others = _hosts.value.filterNot { it.id == host.id }
-        save((listOf(host) + others).sortedByDescending { it.lastConnectedAt })
+    /** Adds or changes computer [id]: [host] makes its new entry from the one stored now (null: a new computer). */
+    fun upsert(id: String, host: (Host?) -> Host): Deferred<Boolean> = change { hosts ->
+        (listOf(host(hosts.firstOrNull { it.id == id })) + hosts.filterNot { it.id == id }).sortedByDescending { it.lastConnectedAt }
     }
 
-    @Synchronized
-    fun update(id: String, change: (Host) -> Host) {
-        val current = get(id) ?: return
-        upsert(change(current))
+    /** Changes computer [id] if it is paired. */
+    fun update(id: String, edit: (Host) -> Host): Deferred<Boolean> = change { hosts ->
+        hosts.map { if (it.id == id) edit(it) else it }.sortedByDescending { it.lastConnectedAt }
     }
 
-    @Synchronized
-    fun remove(id: String) {
-        file.awaitLoaded()
-        save(_hosts.value.filterNot { it.id == id })
+    fun remove(id: String): Deferred<Boolean> = change { hosts -> hosts.filterNot { it.id == id } }
+
+    /** Forgets every computer. The ones there were (for [restore]), or null when that could not be saved. */
+    fun clear(): Deferred<List<Host>?> = file.change { save ->
+        val before = _hosts.value
+        if (store(emptyList(), save)) before else null
     }
 
-    private fun save(hosts: List<Host>) {
-        _hosts.value = hosts
-        file.write(JsonArray(hosts.map { it.toJson() }).toString())
+    fun restore(hosts: List<Host>): Deferred<Boolean> = change { now -> now + hosts.filter { host -> now.none { it.id == host.id } } }
+
+    private fun change(edit: (List<Host>) -> List<Host>): Deferred<Boolean> = file.change { save -> store(edit(_hosts.value), save) }
+
+    private fun store(next: List<Host>, save: (String) -> Boolean): Boolean {
+        if (next == _hosts.value) return true
+        if (!save(JsonArray(next.map { it.toJson() }).toString())) return false
+        _hosts.value = next
+        return true
     }
 
     private fun parse(text: String?): List<Host> = runCatching {

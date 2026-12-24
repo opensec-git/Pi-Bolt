@@ -507,15 +507,17 @@ class SessionController private constructor(
         val name = connected.host.name.ifBlank { _hostName.value }
         _hostName.value = name
         val now = System.currentTimeMillis()
-        val existing = app.hosts.get(hostId)
-        app.hosts.upsert(
-            (existing ?: Host(id = hostId, name = name, endpoints = remote.config.endpoints, pairedAt = now)).copy(
+        val endpoints = remote.config.endpoints
+        val known = app.hosts.get(hostId) != null
+        val saved = app.hosts.upsert(hostId) { existing ->
+            (existing ?: Host(id = hostId, name = name, endpoints = endpoints, pairedAt = now)).copy(
                 name = name,
-                endpoints = remote.config.endpoints,
+                endpoints = endpoints,
                 version = connected.host.version.ifBlank { existing?.version.orEmpty() },
                 lastConnectedAt = now,
-            ),
-        )
+            )
+        }
+        if (!known) scope.launch { if (!saved.await()) _effects.tryEmit(SessionEffect.Error("This computer has to be paired again next time: ${PiBoltApp.NOT_SAVED}")) }
     }
 
     // State
