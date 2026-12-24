@@ -27,14 +27,41 @@ export function createFileOps(): FileOperations {
 	};
 }
 
+/** Extract the file operations of messages in chronological order, without those whose tool result is an error. */
+export function extractFileOpsFromMessages(messages: readonly AgentMessage[], fileOps: FileOperations): void {
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i]!;
+		let failedCalls: Set<string> | undefined;
+		if (message.role === "assistant") {
+			// Only the results up to the next reply: some providers use the IDs of calls again.
+			for (let j = i + 1; j < messages.length; j++) {
+				const result = messages[j]!;
+				if (result.role === "assistant") break;
+				if (result.role === "toolResult" && result.isError) {
+					failedCalls ??= new Set();
+					failedCalls.add(result.toolCallId);
+				}
+			}
+		}
+		extractFileOpsFromMessage(message, fileOps, failedCalls);
+	}
+}
+
 /**
  * Extract file operations from tool calls in an assistant message, or from the nested calls
  * recorded on a tool result.
+ * @param failedCalls IDs of the message's calls that failed, which are left out
  */
-export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
+export function extractFileOpsFromMessage(
+	message: AgentMessage,
+	fileOps: FileOperations,
+	failedCalls?: ReadonlySet<string>,
+): void {
 	if (message.role === "toolResult") {
 		// Calls made from codemode scripts are recorded on the script's result.
-		for (const call of message.nestedCalls?.calls ?? []) addFileOp(call.name, call.arguments, fileOps);
+		for (const call of message.nestedCalls?.calls ?? []) {
+			if (call.status !== "error") addFileOp(call.name, call.arguments, fileOps);
+		}
 		return;
 	}
 	if (message.role !== "assistant") return;
@@ -44,6 +71,7 @@ export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOp
 		if (typeof block !== "object" || block === null) continue;
 		if (!("type" in block) || block.type !== "toolCall") continue;
 		if (!("arguments" in block) || !("name" in block)) continue;
+		if (failedCalls?.has(block.id)) continue;
 		addFileOp(block.name, block.arguments as Record<string, unknown> | undefined, fileOps);
 	}
 }
