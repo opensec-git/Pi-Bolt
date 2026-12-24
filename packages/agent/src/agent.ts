@@ -189,6 +189,8 @@ type ActiveRun = {
 	abortController: AbortController;
 	/** The first failure of a listener, and whether the run had been cancelled before it. */
 	listenerFailure?: { error: unknown; aborted: boolean };
+	/** The model of the current turn's request, which hooks may have changed from the selected one. */
+	requestModel?: Model<any>;
 };
 
 /**
@@ -498,6 +500,7 @@ export class Agent {
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
+				(model) => this.recordRequestModel(model),
 			);
 		});
 	}
@@ -510,8 +513,13 @@ export class Agent {
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
+				(model) => this.recordRequestModel(model),
 			);
 		});
+	}
+
+	private recordRequestModel(model: Model<any>): void {
+		if (this.activeRun) this.activeRun.requestModel = model;
 	}
 
 	private createContextSnapshot(): AgentContext {
@@ -597,12 +605,13 @@ export class Agent {
 	}
 
 	private async handleRunFailure(error: unknown, aborted: boolean): Promise<void> {
+		const model = this.activeRun?.requestModel ?? this._state.model;
 		const failureMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "" }],
-			api: this._state.model.api,
-			provider: this._state.model.provider,
-			model: this._state.model.id,
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
 			usage: EMPTY_USAGE,
 			stopReason: aborted ? "aborted" : "error",
 			errorMessage: error instanceof Error ? error.message : String(error),
@@ -683,6 +692,7 @@ export class Agent {
 			}
 
 			case "turn_end":
+				if (this.activeRun) this.activeRun.requestModel = undefined;
 				if (event.message.role === "assistant" && event.message.errorMessage) {
 					this._state.errorMessage = event.message.errorMessage;
 				}

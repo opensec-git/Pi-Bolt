@@ -110,6 +110,35 @@ describe("Agent", () => {
 		expect(agent.state.messages[0]).toMatchObject({ content: "submitted" });
 	});
 
+	it("names the model a failed request went to", async () => {
+		const selected = getModel("openai", "gpt-4o");
+		const routed = getModel("anthropic", "claude-sonnet-4-6");
+		let redirect = true;
+		const agent = new Agent({
+			initialState: { model: selected },
+			prepareRequest: () => {
+				if (!redirect) throw new Error("not prepared");
+				return { model: routed };
+			},
+			streamFn: () => {
+				throw new Error("connection failed");
+			},
+		});
+
+		await agent.prompt("one");
+		expect(agent.state.messages.at(-1)).toMatchObject({
+			errorMessage: "connection failed",
+			api: routed.api,
+			provider: routed.provider,
+			model: routed.id,
+		});
+
+		// No request was made: the selected model.
+		redirect = false;
+		await agent.prompt("two");
+		expect(agent.state.messages.at(-1)).toMatchObject({ errorMessage: "not prepared", model: selected.id });
+	});
+
 	it("uses the configured default when a legacy caller omits streamFn", async () => {
 		let calls = 0;
 		setDefaultStreamFn(() => {

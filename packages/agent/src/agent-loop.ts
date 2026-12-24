@@ -10,6 +10,7 @@ import {
 	EventStream,
 	getTranscriptMeta,
 	type JsonObject,
+	type Model,
 	mergeClientIdentity,
 	normalizeContext,
 	PI_ATTRIBUTION,
@@ -58,7 +59,9 @@ export function agentLoop(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
-	return streamRun(config, signal, (emit) => runAgentLoop(prompts, context, config, emit, signal, streamFn));
+	return streamRun(config, signal, (emit, onRequest) =>
+		runAgentLoop(prompts, context, config, emit, signal, streamFn, onRequest),
+	);
 }
 
 /**
@@ -83,9 +86,12 @@ export function agentLoopContinue(
 		throw new Error("Cannot continue from message role: assistant");
 	}
 
-	return streamRun(config, signal, (emit) => runAgentLoopContinue(context, config, emit, signal, streamFn));
+	return streamRun(config, signal, (emit, onRequest) =>
+		runAgentLoopContinue(context, config, emit, signal, streamFn, onRequest),
+	);
 }
 
+/** @param onRequest Called before each request with the model it goes to, after `prepareNextTurn` and `prepareRequest`. */
 export async function runAgentLoop(
 	prompts: AgentMessage[],
 	context: AgentContext,
@@ -93,6 +99,7 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	onRequest?: (model: Model<any>) => void,
 ): Promise<AgentMessage[]> {
 	// (A copy: the caller may use its array again while the run goes on.)
 	const initialMessages = declareToolChanges(context, prompts.slice());
@@ -109,16 +116,18 @@ export async function runAgentLoop(
 		await emit({ type: "message_end", message });
 	}
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), onRequest);
 	return newMessages;
 }
 
+/** @param onRequest As for {@link runAgentLoop}. */
 export async function runAgentLoopContinue(
 	context: AgentContext,
 	config: AgentLoopConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	onRequest?: (model: Model<any>) => void,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -134,7 +143,7 @@ export async function runAgentLoopContinue(
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), onRequest);
 	return newMessages;
 }
 
@@ -142,17 +151,25 @@ export async function runAgentLoopContinue(
 function streamRun(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
-	run: (emit: AgentEventSink) => Promise<AgentMessage[]>,
+	run: (emit: AgentEventSink, onRequest: (model: Model<any>) => void) => Promise<AgentMessage[]>,
 ): EventStream<AgentEvent, AgentMessage[]> {
 	const stream = createAgentStream();
 	const messages: AgentMessage[] = [];
-	run((event) => {
-		if (event.type === "message_end") messages.push(event.message);
-		stream.push(event);
-	}).then(
+	// Hooks may send a request to another model than the configured one: a failure names the one it went to.
+	let model = config.model;
+	run(
+		(event) => {
+			if (event.type === "message_end") messages.push(event.message);
+			else if (event.type === "turn_end") model = config.model;
+			stream.push(event);
+		},
+		(requestModel) => {
+			model = requestModel;
+		},
+	).then(
 		(result) => stream.end(result),
 		(error: unknown) => {
-			const { api, provider, id } = config.model;
+			const { api, provider, id } = model;
 			const message: AssistantMessage = {
 				role: "assistant",
 				content: [{ type: "text", text: "" }],
@@ -197,6 +214,7 @@ async function runLoop(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
+	onRequest: ((model: Model<any>) => void) | undefined,
 ): Promise<void> {
 	let currentContext = initialContext;
 	let config = initialConfig;
@@ -287,6 +305,8 @@ async function runLoop(
 								: requestUpdate.thinkingLevel,
 				};
 			}
+
+			onRequest?.(config.model);
 
 			// Stream assistant response
 			const earlyToolCalls =

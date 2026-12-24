@@ -251,6 +251,30 @@ describe("agentLoop with AgentMessage", () => {
 		await stream.result();
 	});
 
+	it("names the model a failed request went to", async () => {
+		const routed = { ...createModel(), id: "routed", provider: "other" };
+		const config: AgentLoopConfig = {
+			model: createModel(),
+			convertToLlm: identityConverter,
+			prepareRequest: () => ({ model: routed }),
+		};
+		const failing = () => {
+			throw new Error("connection failed");
+		};
+		const prompt = createUserMessage("test");
+
+		for (const stream of [
+			agentLoop([prompt], { messages: [] }, config, undefined, failing),
+			agentLoopContinue({ messages: [prompt] }, config, undefined, failing),
+		]) {
+			expect((await stream.result()).at(-1)).toMatchObject({
+				stopReason: "error",
+				provider: "other",
+				model: "routed",
+			});
+		}
+	});
+
 	it("declares the tools prepareRequest put in place of others", async () => {
 		const tool = (name: string): AgentTool => ({
 			name,
