@@ -91,4 +91,39 @@ describe("OpenAI completions with null fields", () => {
 		expect(message.stopReason).toBe("toolUse");
 		expect(message.content).toEqual([{ type: "toolCall", id: "call_1", name: "bash", arguments: { command: "ls" } }]);
 	});
+
+	it("shows a refusal, which comes in place of content", async () => {
+		const message = await run([
+			chunk({ role: "assistant", content: null, refusal: "" }),
+			chunk({ refusal: "Unable " }),
+			chunk({ refusal: "to respond." }),
+			chunk({}, "stop"),
+		]);
+
+		expect(message.errorMessage).toBeUndefined();
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "Unable to respond." }]);
+	});
+
+	it("reports a legacy function_call instead of ending the turn without a call", async () => {
+		const message = await run([
+			chunk({ function_call: { name: "bash", arguments: "" } }),
+			chunk({ function_call: { arguments: '{"command":"ls"}' } }),
+			chunk({}, "function_call"),
+		]);
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("legacy function_call");
+	});
+
+	it("takes tool calls whose finish reason is function_call", async () => {
+		const message = await run([
+			toolCall({ id: "call_1", function: { name: "bash", arguments: '{"command":"ls"}' } }),
+			chunk(nothing, "function_call"),
+		]);
+
+		expect(message.errorMessage).toBeUndefined();
+		expect(message.stopReason).toBe("toolUse");
+		expect(message.content).toEqual([{ type: "toolCall", id: "call_1", name: "bash", arguments: { command: "ls" } }]);
+	});
 });

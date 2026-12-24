@@ -805,6 +805,19 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						}
 					}
 
+					// A refusal comes in place of content and is shown as the answer, as in the Responses API.
+					const refusalDelta = choiceDelta.refusal;
+					if (typeof refusalDelta === "string" && refusalDelta.length > 0) {
+						const block = ensureTextBlock();
+						block.text += refusalDelta;
+						stream.push({
+							type: "text_delta",
+							contentIndex: textBlockIndex,
+							delta: refusalDelta,
+							partial: output,
+						});
+					}
+
 					// (null in every chunk without a tool call from SGLang and others.)
 					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | null | undefined;
 					if (toolCallsDelta && toolCallsDelta.length > 0) {
@@ -895,6 +908,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 			if (nativeFinishReason) {
 				flagOpenRouterEmptyStop(output, nativeFinishReason);
+			}
+			// Tools are sent as `tools`; the `function_call` that preceded `tool_calls` has no call id to answer.
+			if (output.rawStopReason === "function_call" && !output.content.some((block) => block.type === "toolCall")) {
+				throw new Error(
+					"Provider answered with a legacy function_call, which is not supported (expected tool_calls)",
+				);
 			}
 			if (output.stopReason === "error") {
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
