@@ -451,22 +451,35 @@ export class Agent {
 		}
 
 		if (lastMessage.role === "assistant") {
-			const queuedSteering = this.steeringQueue.drain();
-			if (queuedSteering.length > 0) {
-				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
-				return;
-			}
-
-			const queuedFollowUps = this.followUpQueue.drain();
-			if (queuedFollowUps.length > 0) {
-				await this.runPromptMessages(queuedFollowUps);
-				return;
-			}
-
+			if (await this.runQueuedMessages()) return;
 			throw new Error("Cannot continue from message role: assistant");
 		}
 
 		await this.runContinuation();
+	}
+
+	/**
+	 * Start a run with the next queued messages, steering before follow-ups. Unlike {@link continue}, its first request
+	 * has them also when the transcript ends with a user or tool-result message.
+	 * @returns false, without a run, when nothing is queued
+	 */
+	async runQueuedMessages(): Promise<boolean> {
+		if (this.activeRun) {
+			throw new Error("Agent is already processing. Wait for completion before continuing.");
+		}
+
+		const queuedSteering = this.steeringQueue.drain();
+		if (queuedSteering.length > 0) {
+			await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+			return true;
+		}
+
+		const queuedFollowUps = this.followUpQueue.drain();
+		if (queuedFollowUps.length > 0) {
+			await this.runPromptMessages(queuedFollowUps);
+			return true;
+		}
+		return false;
 	}
 
 	private normalizePromptInput(

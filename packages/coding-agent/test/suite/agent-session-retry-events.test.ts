@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function normalizeEventOrder(events: Harness["events"]): string[] {
 	const normalized: string[] = [];
@@ -488,5 +488,31 @@ describe("AgentSession retry and event characterization", () => {
 		if (lastMessage?.role === "assistant") {
 			expect(lastMessage.stopReason).toBe("aborted");
 		}
+	});
+
+	it("starts with the queued follow-up after a retry is cancelled", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 0 } } });
+		harnesses.push(harness);
+		const requests: string[][] = [];
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			(context) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("answer");
+			},
+		]);
+		const queued: Promise<unknown>[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type !== "auto_retry_start") return;
+			queued.push(harness.session.followUp("second").then(() => harness.session.abortRetry()));
+		});
+		harness.settingsManager.applyOverrides({ retry: { baseDelayMs: 60_000, maxAgentDelayMs: 60_000 } });
+
+		await harness.session.prompt("first");
+		await Promise.all(queued);
+
+		expect(requests).toEqual([["first", "second"]]);
+		expect(harness.faux.state.callCount).toBe(2);
+		expect(harness.session.pendingMessageCount).toBe(0);
 	});
 });

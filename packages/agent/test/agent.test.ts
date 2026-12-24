@@ -139,6 +139,26 @@ describe("Agent", () => {
 		expect(agent.state.messages.at(-1)).toMatchObject({ errorMessage: "not prepared", model: selected.id });
 	});
 
+	it("runs queued messages after a transcript that ends with a user message", async () => {
+		const requests: unknown[][] = [];
+		const agent = new Agent({
+			initialState: { messages: [createUserMessage("unanswered")] },
+			streamFn: (_model, context) => {
+				requests.push(context.messages.filter((m) => m.role === "user").map((message) => message.content));
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				return stream;
+			},
+		});
+
+		expect(await agent.runQueuedMessages()).toBe(false);
+		agent.followUp(createUserMessage("queued"));
+		expect(await agent.runQueuedMessages()).toBe(true);
+
+		expect(requests).toEqual([["unanswered", "queued"]]);
+		expect(agent.hasQueuedMessages()).toBe(false);
+	});
+
 	it("uses the configured default when a legacy caller omits streamFn", async () => {
 		let calls = 0;
 		setDefaultStreamFn(() => {

@@ -644,6 +644,8 @@ export class AgentSession {
 	 * retry is routed with it as `failed`, since the context no longer contains it.
 	 */
 	private _failedResponse: AssistantMessage | undefined;
+	/** A retry was cancelled: what is queued starts the next run, without sending the failed request again. */
+	private _retryCancelled = false;
 	private _contextEstimate:
 		| { sessionManager: SessionManager; revision: number; tokens: number; knownAfterCompaction: boolean }
 		| undefined;
@@ -2617,6 +2619,7 @@ export class AgentSession {
 		}
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
+		this._retryCancelled = false;
 		let messages: AgentMessage[];
 		try {
 			messages = await this._prepareRun(trigger);
@@ -2648,12 +2651,12 @@ export class AgentSession {
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
+					await this._continueRun();
 					continue;
 				}
 				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				await this._continueRun();
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
@@ -2666,6 +2669,13 @@ export class AgentSession {
 				await this._emitAgentSettled();
 			}
 		}
+	}
+
+	private async _continueRun(): Promise<void> {
+		const retryCancelled = this._retryCancelled;
+		this._retryCancelled = false;
+		if (retryCancelled && (await this.agent.runQueuedMessages())) return;
+		await this.agent.continue();
 	}
 
 	/**
@@ -4938,6 +4948,7 @@ export class AgentSession {
 				await sleep(delayMs, abortController.signal);
 			} catch {
 				// Aborted during sleep - emit end event so UI can clean up
+				this._retryCancelled = true;
 				this._finishCancelledRetry();
 				return false;
 			}
