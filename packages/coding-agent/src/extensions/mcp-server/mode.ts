@@ -201,7 +201,6 @@ export class McpServer {
 		try {
 			const prompt = promptArgs(args);
 			if (typeof prompt === "string") return toolError(prompt);
-			const session = await this.sessionFor(prompt);
 			const progress =
 				progressToken === undefined
 					? undefined
@@ -214,7 +213,12 @@ export class McpServer {
 									message,
 								});
 						})();
-			return await session.prompt(prompt, controller.signal, progress);
+			for (;;) {
+				const session = await this.sessionFor(prompt);
+				const result = await session.prompt(prompt, controller.signal, progress);
+				// Without one, a prompt before it moved the session to another id: the call's id names a file again.
+				if (result) return result;
+			}
 		} catch (error) {
 			return toolError(errorText(error));
 		} finally {
@@ -536,9 +540,15 @@ class PiSession {
 		await this.runtime.dispose();
 	}
 
-	prompt(args: PromptArgs, signal: AbortSignal, progress?: (message: string) => void): Promise<McpToolResult> {
+	/** Runs a prompt after those before it; undefined when one of them left the session `args` names for another. */
+	prompt(
+		args: PromptArgs,
+		signal: AbortSignal,
+		progress?: (message: string) => void,
+	): Promise<McpToolResult | undefined> {
 		this.pending++;
 		const run = this.queue.then(async () => {
+			if (args.sessionId !== undefined && args.sessionId !== this.id && !signal.aborted) return undefined;
 			this.promptSignal = signal;
 			try {
 				return await this.runPrompt(args, signal, progress);

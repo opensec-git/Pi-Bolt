@@ -187,6 +187,11 @@ class McpTestClient {
 		}
 	}
 
+	/** Answers a request of the server that `onRequest` left unanswered. */
+	answer(request: Message, result: unknown): void {
+		this.write({ jsonrpc: "2.0", id: request.id, result });
+	}
+
 	private write(message: Message): void {
 		this.child.stdin.write(`${JSON.stringify(message)}\n`);
 	}
@@ -657,6 +662,35 @@ export default function (pi) {
 		]);
 		expect(after?.structuredContent.text).toBe("Hello from the fake model.");
 	}, 20_000);
+
+	it("runs a queued prompt in the session it names when the prompt before it moved to a new one", async () => {
+		const extensionPath = join(root, "ask-fresh-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.registerCommand("ask-fresh", {
+		description: "Ask, then start a new session",
+		handler: async (_args, ctx) => {
+			await ctx.ui.confirm("New session?", "");
+			await ctx.newSession();
+		},
+	});
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], { elicitation: { form: {} } });
+		client.onRequest = () => undefined;
+		const sessionId = (await client.call({ prompt: "[hello] old one" })).structuredContent.sessionId;
+		const fresh = client.call({ prompt: "/ask-fresh", sessionId });
+		await client.waitFor(() => client.serverRequests.length === 1);
+		const queued = client.call({ prompt: "[hello] queued", sessionId });
+		// (Answered in order: the server has the queued prompt when it gets the form's answer.)
+		await client.request("ping", {});
+		client.answer(client.serverRequests[0], { action: "accept", content: { confirm: true } });
+		expect((await fresh).structuredContent.sessionId).not.toBe(sessionId);
+		expect((await queued).structuredContent.sessionId).toBe(sessionId);
+		expect(requests.at(-1)?.users).toEqual(["[hello] old one", "[hello] queued"]);
+	});
 
 	it("refuses another directory for a session alike when it is open and when it is opened again", async () => {
 		const otherDir = join(root, "not-its-project");
