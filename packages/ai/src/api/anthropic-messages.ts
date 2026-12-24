@@ -2447,7 +2447,8 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 const convertedAnthropicToolsCache = new WeakMap<
 	Tool[],
 	{
-		length: number;
+		/** The tools `result` was made of: a caller may use its array again with other tools in it. */
+		snapshot: Tool[];
 		claudeCodeToolNames: boolean;
 		supportsEagerToolInputStreaming: boolean;
 		supportsStrictTools: boolean;
@@ -2472,12 +2473,13 @@ function convertTools(
 		const cached = convertedAnthropicToolsCache.get(tools);
 		if (
 			cached &&
-			cached.length === tools.length &&
+			cached.snapshot.length === tools.length &&
 			cached.claudeCodeToolNames === claudeCodeToolNames &&
 			cached.supportsEagerToolInputStreaming === supportsEagerToolInputStreaming &&
 			cached.supportsStrictTools === supportsStrictTools &&
 			cached.cacheControlType === cacheControlType &&
-			cached.cacheControlTtl === cacheControlTtl
+			cached.cacheControlTtl === cacheControlTtl &&
+			cached.snapshot.every((tool, index) => tool === tools[index])
 		) {
 			return cached.result;
 		}
@@ -2535,7 +2537,7 @@ function convertTools(
 	});
 	if (allowCache) {
 		convertedAnthropicToolsCache.set(tools, {
-			length: tools.length,
+			snapshot: tools.slice(),
 			claudeCodeToolNames,
 			supportsEagerToolInputStreaming,
 			supportsStrictTools,

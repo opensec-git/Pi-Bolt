@@ -1604,4 +1604,67 @@ describe("request cache: off unless the caller says its messages are never chang
 		}
 		expect(requestCacheStats().units).toBeGreaterThan(before);
 	});
+
+	const nativeToolChanges = { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true };
+
+	it("sends the tools of the request when the caller's array holds others (anthropic-messages)", async () => {
+		const m = model("anthropic-messages", "claude", "p1", { compat: nativeToolChanges });
+		const tool = (name: string): Tool => ({
+			name,
+			description: name,
+			parameters: { type: "object", properties: {} },
+		});
+		const tools = [tool("list_files")];
+		const send = async () => {
+			const bodies: string[] = [];
+			await streamAnthropic(
+				m,
+				normalizeContext({ tools, messages: [{ role: "user", content: "hi", timestamp: 0 }] }),
+				{
+					apiKey: "k",
+					maxRetries: 0,
+					sessionId: "tools-array",
+					immutableMessages: true,
+					fetch: recordingFetch(bodies),
+				},
+			).result();
+			return (JSON.parse(bodies[0]) as { tools: { name: string }[] }).tools.map(({ name }) => name);
+		};
+
+		expect((await send())[0]).toBe("list_files");
+		tools[0] = tool("inspect_files");
+		expect((await send())[0]).toBe("inspect_files");
+	});
+
+	it("converts the tools of an unchanged array once (anthropic-messages)", async () => {
+		const m = model("anthropic-messages", "claude", "p1", { compat: nativeToolChanges });
+		let reads = 0;
+		const tools: Tool[] = [
+			{
+				name: "read",
+				get description() {
+					reads++;
+					return "Read a file";
+				},
+				parameters: { type: "object", properties: {} },
+			},
+		];
+		const send = async (messages: Message[]) => {
+			const bodies: string[] = [];
+			await streamAnthropic(m, normalizeContext({ tools, messages }), {
+				apiKey: "k",
+				maxRetries: 0,
+				sessionId: "tools-once",
+				immutableMessages: true,
+				fetch: recordingFetch(bodies),
+			}).result();
+		};
+
+		const question: Message = { role: "user", content: "hi", timestamp: 0 };
+		await send([question]);
+		const first = reads;
+		expect(first).toBeGreaterThan(0);
+		await send([question, { role: "user", content: "again", timestamp: 1 }]);
+		expect(reads).toBe(first);
+	});
 });
