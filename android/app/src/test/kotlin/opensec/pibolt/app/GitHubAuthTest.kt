@@ -206,8 +206,14 @@ class GitHubAuthTest {
         GitCredentialBroker.answer(ByteArrayInputStream("GET /github HTTP/1.1\r\nHost: pibolt\r\n\r\n".toByteArray()), out, answered)
         assertTrue(out.toString(Charsets.UTF_8.name()).endsWith("\r\n\r\nusername=${account.login}\npassword=$token\n"))
 
-        // Another key cannot open it (a reset Keystore): signed out, no crash.
-        assertNull(TokenStore(kv, box()).token())
+        // Another key cannot open it (a reset Keystore): signed out, no crash, and what is stored stays.
+        val stored = HashMap(kv.map)
+        val other = TokenStore(kv, box())
+        assertNull(other.token())
+        assertNull(other.account())
+        assertIs<GitHubState.SignedOut>(GitHub(other, http, clientId = "").state.value)
+        assertEquals(stored, kv.map)
+        assertEquals(account, assertIs<GitHubState.SignedIn>(GitHub(store, http, clientId = "").state.value).account)
 
         gh.signOut()
         assertIs<GitHubState.SignedOut>(gh.state.value)

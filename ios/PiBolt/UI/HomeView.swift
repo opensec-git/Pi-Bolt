@@ -320,8 +320,14 @@ private struct DeviceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("This phone").font(.system(size: 22, weight: .semibold)).foregroundStyle(Pi.ink1)
-            Text("Computers list it as \(model.deviceName), key \(model.identity.keyId). Revoke it there with /remote-control devices.")
-                .font(.system(size: 15)).foregroundStyle(Pi.ink2)
+            Group {
+                if let keyId = model.identity.keyId {
+                    Text("Computers list it as \(model.deviceName), key \(keyId). Revoke it there with /remote-control devices.")
+                } else {
+                    Text("This phone's key can't be read right now. Try again later, or make a new device key and pair each computer again.")
+                }
+            }
+            .font(.system(size: 15)).foregroundStyle(Pi.ink2)
             Text("Pi-Bolt for iOS \(model.appVersion)").font(.system(size: 14)).foregroundStyle(Pi.ink3)
             Spacer()
             Button("New device key") { confirmReset = true }

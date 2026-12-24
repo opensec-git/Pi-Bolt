@@ -38,8 +38,8 @@ data class RemoteConfig(
     val hostKey: ByteArray,
     /** WebSocket endpoints in preference order: LAN first, then the tunnel. */
     val endpoints: List<String>,
-    /** This install's static key pair. */
-    val identity: KeyPair,
+    /** This install's static key pair, asked for at each connect. What it throws ends that connect ([DisconnectReason.NoIdentity]). */
+    val identity: () -> KeyPair,
     val deviceName: String,
     val appVersion: String,
     /** The pairing secret, only while this phone is not yet paired with the host. */
@@ -104,12 +104,19 @@ class RemoteBackend(
         val cfg = config
         val startGeneration = generation
         attempt++
+        val identity = try {
+            cfg.identity()
+        } catch (e: Exception) {
+            _state.value = ConnectionState.Disconnected(DisconnectReason.NoIdentity, e.message)
+            return false
+        }
+        if (generation != startGeneration) return false
         var lastFailure: ConnectionState.Disconnected = ConnectionState.Disconnected(DisconnectReason.Unreachable, "No address to try")
         for (endpoint in cfg.endpoints) {
             _state.value = ConnectionState.Connecting(endpoint, attempt)
             // A stored or pasted address OkHttp cannot parse is unreachable, not a crash.
             val connection = try {
-                Connection(endpoint, cfg)
+                Connection(endpoint, cfg, identity)
             } catch (e: IllegalArgumentException) {
                 lastFailure = ConnectionState.Disconnected(DisconnectReason.Unreachable, "$endpoint is not a valid address")
                 continue
@@ -177,9 +184,9 @@ class RemoteBackend(
         data class Failed(val reason: DisconnectReason, val detail: String?) : AttemptResult
     }
 
-    private inner class Connection(val endpoint: String, cfg: RemoteConfig) : WebSocketListener() {
+    private inner class Connection(val endpoint: String, cfg: RemoteConfig, identity: KeyPair) : WebSocketListener() {
         val handshake = CompletableDeferred<AttemptResult>()
-        private val noise = IkHandshake.initiator(cfg.identity, cfg.hostKey, NOISE_PROLOGUE)
+        private val noise = IkHandshake.initiator(identity, cfg.hostKey, NOISE_PROLOGUE)
         private val clientHello = buildJsonObject {
             put("device", cfg.deviceName)
             put("app", cfg.appVersion)

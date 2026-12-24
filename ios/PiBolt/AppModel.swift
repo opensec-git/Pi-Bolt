@@ -127,10 +127,16 @@ final class AppModel {
         recents.removeHost(host.id)
     }
 
-    /// A new device key: no paired computer knows it, so every computer is forgotten and has to be paired again.
+    /// A new device key: no paired computer knows it, so every computer is forgotten and has to be paired again. When
+    /// the new key cannot be saved, nothing changes.
     func resetDeviceKey() {
+        do {
+            try identity.reset()
+        } catch {
+            toast = Toast(text: error.localizedDescription, kind: .error)
+            return
+        }
         closeSession()
-        identity.reset()
         hosts.removeAll()
         recents.removeAll()
     }
@@ -201,7 +207,7 @@ final class AppModel {
             await live.checkInBackground(timeout: 20)
             next = live.alertWatch
         } else if let host = hosts.get(watch.hostId) {
-            let config = RemoteConfig(hostKey: Base64Url.decode(host.id) ?? Data(), endpoints: host.endpoints, identity: identity.keyPair(), deviceName: deviceName, appVersion: appVersion)
+            let config = RemoteConfig(hostKey: Base64Url.decode(host.id) ?? Data(), endpoints: host.endpoints, identity: { [identity] in try identity.keyPair() }, deviceName: deviceName, appVersion: appVersion)
             let result = await BackgroundCheck.run(watch: watch, config: config, timeout: 20)
             notifier.post(result.alerts)
             next = result.next

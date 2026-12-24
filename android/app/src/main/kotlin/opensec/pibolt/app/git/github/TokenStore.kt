@@ -105,8 +105,9 @@ class TokenStore(private val kv: KeyValue, private val box: SecretBox) {
         return runCatching { String(box.open(Base64.getDecoder().decode(stored)), Charsets.UTF_8) }.getOrNull()
     }
 
+    /** The signed-in account, or null when there is no token this phone can open. */
     fun account(): GitHubAccount? {
-        if (kv.get(KEY_TOKEN) == null) return null
+        if (token().isNullOrEmpty()) return null
         val login = kv.get(KEY_LOGIN) ?: return null
         return GitHubAccount(
             login = login,

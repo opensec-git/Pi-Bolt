@@ -67,7 +67,7 @@ fun main(args: Array<String>) {
         RemoteConfig(
             hostKey = payload.hostKey,
             endpoints = payload.endpoints,
-            identity = identity,
+            identity = { identity },
             deviceName = "pibolt-rc-cli on ${System.getProperty("os.name")}",
             appVersion = "cli",
             pairSecret = if (alreadyPaired) null else payload.secret,

@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import opensec.pibolt.app.PiBoltApp
+import opensec.pibolt.app.data.DeviceKeyException
 import opensec.pibolt.app.data.Host
 import opensec.pibolt.app.session.LinkState
 import opensec.pibolt.app.session.SessionController
@@ -68,6 +69,7 @@ internal fun RemoteSection(
     var keyId by remember { mutableStateOf(app.deviceKeyId()) }
     var oldKeyId by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
+    var resetError by remember { mutableStateOf<String?>(null) }
     val now = remember(hosts) { System.currentTimeMillis() }
 
     val computerRows = buildList<SettingsRow> {
@@ -102,13 +104,18 @@ internal fun RemoteSection(
 
     val keyRows = buildList<SettingsRow> {
         if (!show("device-key")) return@buildList
-        add { d -> GroupRow("Device key", icon = Icons.Rounded.Key, iconTint = colors.tint1, divider = d, trailing = { KeyId(keyId, current = true) }) }
+        val id = keyId
+        if (id != null) {
+            add { d -> GroupRow("Device key", icon = Icons.Rounded.Key, iconTint = colors.tint1, divider = d, trailing = { KeyId(id, current = true) }) }
+        } else {
+            add { d -> GroupRow("Device key", icon = Icons.Rounded.Key, iconTint = colors.tint1, divider = d, value = "Can't be read") }
+        }
         oldKeyId?.let { old -> add { d -> GroupRow("Old key", divider = d, trailing = { KeyId(old, current = false) }) } }
         add { d -> GroupRow("Reset device key", icon = Icons.Rounded.Refresh, iconTint = colors.danger, onClick = { confirmReset = true }, end = GroupEnd.None, divider = d) }
     }
     SettingsBlock(
         keyRows,
-        footer = oldKeyId?.let { "New key made. Pair each computer again, then revoke the old key there with /\u2060remote-control devices." },
+        footer = resetError ?: oldKeyId?.let { "New key made. Pair each computer again, then revoke the old key there with /\u2060remote-control devices." },
     )
 
     if (pasting) {
@@ -141,8 +148,14 @@ internal fun RemoteSection(
             confirmLabel = "Reset key",
             onConfirm = {
                 confirmReset = false
-                oldKeyId = keyId
-                keyId = app.resetDeviceKey()
+                resetError = try {
+                    app.resetDeviceKey()
+                    oldKeyId = keyId
+                    keyId = app.deviceKeyId()
+                    null
+                } catch (e: DeviceKeyException) {
+                    e.message
+                }
             },
             onDismiss = { confirmReset = false },
         )

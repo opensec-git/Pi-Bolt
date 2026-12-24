@@ -1,6 +1,7 @@
 import Foundation
 @testable import PiBolt
 import PiBoltProtocol
+import Security
 import Testing
 
 @MainActor
@@ -54,13 +55,153 @@ struct PairingLinkTests {
         #expect(app.toast?.text == "Not a Pi-Bolt pairing code")
     }
 
-    @Test func theDeviceKeyIsStableUntilReset() {
-        let identity = DeviceIdentity(service: "in.opensec.pibolt.ios.tests.\(UUID().uuidString)")
-        let first = identity.keyPair()
-        #expect(identity.keyPair() == first)
-        identity.reset()
-        #expect(identity.keyPair() != first)
-        identity.reset()
+    @Test func theDeviceKeyIsStableUntilReset() throws {
+        // The real Keychain: a second instance reads what the first one saved.
+        let service = "in.opensec.pibolt.ios.tests.\(UUID().uuidString)"
+        defer { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary) }
+        let identity = DeviceIdentity(service: service)
+        let first = try identity.keyPair()
+        #expect(try identity.keyPair() == first)
+        #expect(try DeviceIdentity(service: service).keyPair() == first)
+        try identity.reset()
+        let second = try identity.keyPair()
+        #expect(second != first)
+        #expect(try DeviceIdentity(service: service).keyPair() == second)
+    }
+}
+
+/// A Keychain with one item, in memory, whose calls can be made to fail.
+private final class FakeKeychain: @unchecked Sendable {
+    var item: Data?
+    var copyStatus = errSecSuccess
+    var addStatus = errSecSuccess
+    var updateStatus = errSecSuccess
+
+    var calls: KeychainCalls {
+        KeychainCalls(
+            copy: { [self] _, result in
+                guard copyStatus == errSecSuccess else { return copyStatus }
+                guard let item else { return errSecItemNotFound }
+                result?.pointee = item as CFData
+                return errSecSuccess
+            },
+            add: { [self] in
+                guard addStatus == errSecSuccess else { return addStatus }
+                guard item == nil else { return errSecDuplicateItem }
+                item = ($0 as NSDictionary)[kSecValueData] as? Data
+                return errSecSuccess
+            },
+            update: { [self] _, values in
+                guard updateStatus == errSecSuccess else { return updateStatus }
+                guard item != nil else { return errSecItemNotFound }
+                item = (values as NSDictionary)[kSecValueData] as? Data
+                return errSecSuccess
+            }
+        )
+    }
+}
+
+struct DeviceIdentityTests {
+    private let keychain = FakeKeychain()
+
+    private func identity() -> DeviceIdentity { DeviceIdentity(service: "test", keychain: keychain.calls) }
+
+    @Test func aKeyThatIsNotSavedIsNotUsed() throws {
+        keychain.addStatus = errSecNotAvailable
+        let identity = identity()
+        #expect(throws: DeviceKeyError.notSaved(errSecNotAvailable)) { try identity.keyPair() }
+        #expect(identity.keyId == nil)
+        #expect(keychain.item == nil)
+        keychain.addStatus = errSecSuccess
+        let saved = try identity.keyPair()
+        #expect(keychain.item == saved.privateKey)
+    }
+
+    @Test func aKeyThatCannotBeReadStays() throws {
+        let first = try identity().keyPair()
+        keychain.copyStatus = errSecInteractionNotAllowed
+        let locked = identity()
+        #expect(throws: DeviceKeyError.unreadable(errSecInteractionNotAllowed)) { try locked.keyPair() }
+        #expect(keychain.item == first.privateKey)
+        // Unlocked: the same instance reads it.
+        keychain.copyStatus = errSecSuccess
+        #expect(try locked.keyPair() == first)
+
+        keychain.item = Data([1, 2, 3])
+        #expect(throws: DeviceKeyError.unreadable(errSecDecode)) { try identity().keyPair() }
+        #expect(keychain.item == Data([1, 2, 3]))
+        let reset = identity()
+        try reset.reset()
+        #expect(try identity().keyPair() == reset.keyPair())
+    }
+
+    @Test func aResetThatFailsKeepsTheKeyBefore() throws {
+        let identity = identity()
+        let first = try identity.keyPair()
+        keychain.updateStatus = errSecNotAvailable
+        #expect(throws: DeviceKeyError.notSaved(errSecNotAvailable)) { try identity.reset() }
+        #expect(try identity.keyPair() == first)
+        #expect(keychain.item == first.privateKey)
+        keychain.updateStatus = errSecSuccess
+        try identity.reset()
+        #expect(try identity.keyPair() != first)
+    }
+
+    @MainActor
+    @Test func aResetThatFailsKeepsThePairedComputers() throws {
+        let app = testModel(identity: identity())
+        _ = try app.identity.keyPair()
+        app.hosts.upsert(PairedHost(id: "a", name: "studio", endpoints: ["ws://192.168.1.2:48123/rc"]))
+        keychain.updateStatus = errSecNotAvailable
+        app.resetDeviceKey()
+        #expect(app.hosts.get("a") != nil)
+        #expect(app.toast?.kind == .error)
+        keychain.updateStatus = errSecSuccess
+        app.resetDeviceKey()
+        #expect(app.hosts.hosts.isEmpty)
+    }
+}
+
+/// Timers the test ends by hand, also after they were cancelled (as one that was just about to fire).
+private actor ManualTimers {
+    private var sleeping: [CheckedContinuation<Void, Never>] = []
+    var count: Int { sleeping.count }
+
+    func sleep() async { await withCheckedContinuation { sleeping.append($0) } }
+    func fire(_ index: Int) { sleeping[index].resume() }
+}
+
+@MainActor
+struct RetryWaitTests {
+    private func until(_ condition: () async -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return await condition()
+    }
+
+    @Test func anEarlierTimerDoesNotEndALaterWait() async {
+        let timers = ManualTimers()
+        let wait = RetryWait(sleep: { _ in await timers.sleep() })
+        var ended = 0
+        let first = Task { await wait.wait(seconds: 30); ended += 1 }
+        #expect(await until { await timers.count == 1 })
+        wait.resume()
+        await first.value
+        #expect(ended == 1)
+
+        let second = Task { await wait.wait(seconds: 30); ended += 1 }
+        #expect(await until { await timers.count == 2 })
+        await timers.fire(0)
+        // Time for the first timer's task to run to its end.
+        for _ in 0..<50 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(ended == 1)
+        await timers.fire(1)
+        await second.value
+        #expect(ended == 2)
     }
 }
 
@@ -139,10 +280,10 @@ struct LiveSessionTests {
 
 /// An app model on temporary files, posting no notifications.
 @MainActor
-func testModel() -> AppModel {
+func testModel(identity: DeviceIdentity? = nil) -> AppModel {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pibolt-tests-\(UUID().uuidString)")
     return AppModel(
-        identity: DeviceIdentity(service: "in.opensec.pibolt.ios.tests.\(UUID().uuidString)"),
+        identity: identity ?? DeviceIdentity(service: "in.opensec.pibolt.ios.tests.\(UUID().uuidString)"),
         hosts: HostStore(file: dir.appendingPathComponent("hosts.json")),
         recents: RecentStore(file: dir.appendingPathComponent("recents.json")),
         notifier: Notifier(center: nil),

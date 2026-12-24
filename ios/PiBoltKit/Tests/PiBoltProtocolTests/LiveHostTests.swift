@@ -136,7 +136,7 @@ actor SharedFixture {
 @Suite(.serialized, .enabled(if: FixtureHost.available))
 struct LiveHostTests {
     private func config(_ host: FixtureHost, identity: KeyPair, pair: Data?, endpoints: [String], hostKey: Data? = nil) -> RemoteConfig {
-        RemoteConfig(hostKey: hostKey ?? host.hostKey, endpoints: endpoints, identity: identity, deviceName: "iPhone Test", appVersion: "0.1.0", pairSecret: pair)
+        RemoteConfig(hostKey: hostKey ?? host.hostKey, endpoints: endpoints, identity: { identity }, deviceName: "iPhone Test", appVersion: "0.1.0", pairSecret: pair)
     }
 
     /// A paired, connected client and its event log.
@@ -514,14 +514,23 @@ final class Counter: @unchecked Sendable {
 
 struct BackendLifecycleTests {
     @Test func aShutDownBackendRefusesToConnect() async {
-        let backend = RemoteBackend(config: RemoteConfig(hostKey: KeyPair.generate().publicKey, endpoints: ["ws://127.0.0.1:1/rc"], identity: .generate(), deviceName: "t", appVersion: "0"))
+        let backend = RemoteBackend(config: RemoteConfig(hostKey: KeyPair.generate().publicKey, endpoints: ["ws://127.0.0.1:1/rc"], identity: { .generate() }, deviceName: "t", appVersion: "0"))
         backend.shutdown()
         #expect(!(await backend.connect()))
         #expect(backend.state == .disconnected(reason: .closed, detail: nil))
     }
 
+    @Test func aKeyThatCannotBeReadIsNotRetriedByItself() async {
+        struct Locked: LocalizedError { var errorDescription: String? { "locked" } }
+        let backend = RemoteBackend(config: RemoteConfig(hostKey: KeyPair.generate().publicKey, endpoints: ["ws://127.0.0.1:1/rc"], identity: { throw Locked() }, deviceName: "t", appVersion: "0"))
+        #expect(!(await backend.connect()))
+        #expect(backend.state == .disconnected(reason: .noIdentity, detail: "locked"))
+        #expect(!DisconnectReason.noIdentity.retryable)
+        backend.shutdown()
+    }
+
     @Test func aRefusedPortIsUnreachableAndRetryable() async {
-        let backend = RemoteBackend(config: RemoteConfig(hostKey: KeyPair.generate().publicKey, endpoints: ["ws://127.0.0.1:1/rc", "not a url"], identity: .generate(), deviceName: "t", appVersion: "0"))
+        let backend = RemoteBackend(config: RemoteConfig(hostKey: KeyPair.generate().publicKey, endpoints: ["ws://127.0.0.1:1/rc", "not a url"], identity: { .generate() }, deviceName: "t", appVersion: "0"))
         #expect(!(await backend.connect()))
         guard case let .disconnected(reason, _) = backend.state else {
             Issue.record("expected disconnected")
