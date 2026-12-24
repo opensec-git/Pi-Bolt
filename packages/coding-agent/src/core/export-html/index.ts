@@ -26,9 +26,11 @@ export interface ToolHtmlRenderer {
 	): { collapsed?: string; expanded?: string } | undefined;
 }
 
-/** Pre-rendered HTML for a custom tool call and result */
-interface RenderedToolHtml {
+interface RenderedToolCall {
 	callHtml?: string;
+}
+
+interface RenderedToolResult {
 	resultHtmlCollapsed?: string;
 	resultHtmlExpanded?: string;
 }
@@ -134,8 +136,13 @@ interface SessionData {
 	leafId: string | null;
 	systemPrompt?: string;
 	tools?: Array<Pick<ToolDefinition, "name" | "description" | "parameters">>;
-	/** Pre-rendered HTML for custom tool calls/results, keyed by tool call ID */
-	renderedTools?: Record<string, RenderedToolHtml>;
+	/**
+	 * Pre-rendered HTML for custom tool calls, keyed by tool call ID; for a call whose ID an earlier one has, by
+	 * `<entry ID>/<tool call ID>`
+	 */
+	renderedTools?: Record<string, RenderedToolCall>;
+	/** Pre-rendered HTML for custom tool results, keyed by the ID of the result's entry */
+	renderedToolResults?: Record<string, RenderedToolResult>;
 }
 
 /**
@@ -189,8 +196,10 @@ const TEMPLATE_RENDERED_TOOLS = new Set(["bash", "read", "write", "edit", "ls"])
 function preRenderCustomTools(
 	entries: SessionEntry[],
 	toolRenderer: ToolHtmlRenderer,
-): Record<string, RenderedToolHtml> {
-	const renderedTools: Record<string, RenderedToolHtml> = {};
+): Pick<SessionData, "renderedTools" | "renderedToolResults"> {
+	const renderedTools: Record<string, RenderedToolCall> = {};
+	const renderedToolResults: Record<string, RenderedToolResult> = {};
+	const callIds = new Set<string>();
 
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
@@ -199,21 +208,22 @@ function preRenderCustomTools(
 		// Find tool calls in assistant messages
 		if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const block of msg.content) {
-				if (block.type === "toolCall" && !TEMPLATE_RENDERED_TOOLS.has(block.name)) {
-					const callHtml = toolRenderer.renderCall(block.id, block.name, block.arguments);
-					if (callHtml) {
-						renderedTools[block.id] = { callHtml };
-					}
-				}
+				if (block.type !== "toolCall") continue;
+				// A provider can give calls of different messages the same ID.
+				const repeated = callIds.has(block.id);
+				callIds.add(block.id);
+				const callHtml = TEMPLATE_RENDERED_TOOLS.has(block.name)
+					? undefined
+					: toolRenderer.renderCall(block.id, block.name, block.arguments);
+				if (repeated) renderedTools[`${entry.id}/${block.id}`] = { callHtml };
+				else if (callHtml) renderedTools[block.id] = { callHtml };
 			}
 		}
 
 		// Find tool results
 		if (msg.role === "toolResult" && msg.toolCallId) {
 			const toolName = msg.toolName || "";
-			// Only render if we have a pre-rendered call OR it's not template-rendered
-			const existing = renderedTools[msg.toolCallId];
-			if (existing || !TEMPLATE_RENDERED_TOOLS.has(toolName)) {
+			if (!TEMPLATE_RENDERED_TOOLS.has(toolName)) {
 				const rendered = toolRenderer.renderResult(
 					msg.toolCallId,
 					toolName,
@@ -222,8 +232,7 @@ function preRenderCustomTools(
 					msg.isError || false,
 				);
 				if (rendered) {
-					renderedTools[msg.toolCallId] = {
-						...existing,
+					renderedToolResults[entry.id] = {
 						resultHtmlCollapsed: rendered.collapsed,
 						resultHtmlExpanded: rendered.expanded,
 					};
@@ -232,7 +241,11 @@ function preRenderCustomTools(
 		}
 	}
 
-	return renderedTools;
+	// Only include what was rendered
+	return {
+		...(Object.keys(renderedTools).length > 0 && { renderedTools }),
+		...(Object.keys(renderedToolResults).length > 0 && { renderedToolResults }),
+	};
 }
 
 /**
@@ -256,23 +269,14 @@ export async function exportSessionToHtml(
 
 	const entries = sm.getEntries();
 
-	// Pre-render custom tools if a tool renderer is provided
-	let renderedTools: Record<string, RenderedToolHtml> | undefined;
-	if (opts.toolRenderer) {
-		renderedTools = preRenderCustomTools(entries, opts.toolRenderer);
-		// Only include if we actually rendered something
-		if (Object.keys(renderedTools).length === 0) {
-			renderedTools = undefined;
-		}
-	}
-
 	const sessionData: SessionData = {
 		header: sm.getHeader(),
 		entries,
 		leafId: sm.getLeafId(),
 		systemPrompt: state?.systemPrompt,
 		tools: state?.tools?.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
-		renderedTools,
+		// Pre-render custom tools if a tool renderer is provided
+		...(opts.toolRenderer && preRenderCustomTools(entries, opts.toolRenderer)),
 	};
 
 	const html = generateHtml(sessionData, opts.themeName);
@@ -283,11 +287,11 @@ export async function exportSessionToHtml(
 		outputPath = `${APP_NAME}-session-${sessionBasename}.html`;
 	}
 
+	assertExportKeepsSession(outputPath, sessionFile);
 	writeFileSync(outputPath, html, "utf8");
 	return outputPath;
 }
 
-	assertExportKeepsSession(outputPath, sessionFile);
 /**
  * Export session file to HTML (standalone, without AgentState).
  * Used by CLI for exporting arbitrary session files.
@@ -318,7 +322,7 @@ export async function exportFromFile(inputPath: string, options?: ExportOptions 
 		outputPath = `${APP_NAME}-session-${inputBasename}.html`;
 	}
 
+	assertExportKeepsSession(outputPath, resolvedInputPath);
 	writeFileSync(outputPath, html, "utf8");
 	return outputPath;
 }
-	assertExportKeepsSession(outputPath, resolvedInputPath);

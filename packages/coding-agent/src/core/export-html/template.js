@@ -12,7 +12,7 @@
         bytes[i] = binary.charCodeAt(i);
       }
       const data = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-      const { header, entries, leafId: defaultLeafId, systemPrompt, tools, renderedTools } = data;
+      const { header, entries, leafId: defaultLeafId, systemPrompt, tools, renderedTools, renderedToolResults } = data;
 
       // ============================================================
       // URL PARAMETER HANDLING
@@ -58,18 +58,32 @@
         for (const id of onPath) cycleDone.add(id);
       }
 
-      // Tool call lookup (toolCallId -> {name, arguments})
-      const toolCallMap = new Map();
+      // Tool results and their calls. A tool call ID can repeat in a session (on another branch, or in a later message), so
+      // a result belongs to the nearest message above it that made a call with its ID.
+      const toolCallByResult = new Map(); // result entry ID -> { call: tool call block, messageId: assistant entry ID }
+      const toolResultsByMessage = new Map(); // assistant entry ID -> Map(tool call ID -> result entries)
+      const messagesWithSeveralResults = new Set(); // assistant entry IDs with several results for one call
       for (const entry of entries) {
-        if (entry.type === 'message' && entry.message.role === 'assistant') {
-          const content = entry.message.content;
-          if (Array.isArray(content)) {
-            for (const block of content) {
-              if (block.type === 'toolCall') {
-                toolCallMap.set(block.id, { name: block.name, arguments: block.arguments });
-              }
-            }
+        if (entry.type !== 'message' || entry.message.role !== 'toolResult') continue;
+        const toolCallId = entry.message.toolCallId;
+        let current = entry.parentId ? byId.get(entry.parentId) : undefined;
+        let call;
+        while (current) {
+          if (current.type === 'message' && current.message.role === 'assistant' && Array.isArray(current.message.content)) {
+            call = current.message.content.find(block => block.type === 'toolCall' && block.id === toolCallId);
+            if (call) break;
           }
+          current = current.parentId ? byId.get(current.parentId) : undefined;
+        }
+        if (!call) continue;
+        toolCallByResult.set(entry.id, { call, messageId: current.id });
+        let results = toolResultsByMessage.get(current.id);
+        if (!results) toolResultsByMessage.set(current.id, results = new Map());
+        if (results.has(toolCallId)) {
+          results.get(toolCallId).push(entry);
+          messagesWithSeveralResults.add(current.id);
+        } else {
+          results.set(toolCallId, [entry]);
         }
       }
 
@@ -77,9 +91,10 @@
       // Labels are stored in 'label' entries that reference their target via targetId
       const labelMap = new Map();
       for (const entry of entries) {
-        if (entry.type === 'label' && entry.targetId && entry.label) {
-          labelMap.set(entry.targetId, entry.label);
-        }
+        if (entry.type !== 'label' || !entry.targetId) continue;
+        // An empty label removes the one before.
+        if (entry.label) labelMap.set(entry.targetId, entry.label);
+        else labelMap.delete(entry.targetId);
       }
 
       // ============================================================
@@ -776,7 +791,7 @@
               return labelHtml + `<span class="tree-role-assistant">assistant:</span> <span class="tree-muted">(no text)</span>`;
             }
             if (msg.role === 'toolResult') {
-              const toolCall = msg.toolCallId ? toolCallMap.get(msg.toolCallId) : null;
+              const toolCall = toolCallByResult.get(entry.id)?.call;
               if (toolCall) {
                 return labelHtml + `<span class="tree-role-tool">${escapeHtml(formatToolCall(toolCall.name, toolCall.arguments))}</span>`;
               }
@@ -966,15 +981,12 @@
         return extToLang[ext];
       }
 
-      function findToolResult(toolCallId) {
-        for (const entry of entries) {
-          if (entry.type === 'message' && entry.message.role === 'toolResult') {
-            if (entry.message.toolCallId === toolCallId) {
-              return entry.message;
-            }
-          }
-        }
-        return null;
+      // The entry with the result of a call of an assistant message: of several, the one on the branch shown.
+      function findToolResultEntry(messageEntry, toolCallId) {
+        const results = toolResultsByMessage.get(messageEntry.id)?.get(toolCallId) ?? [];
+        if (results.length < 2) return results[0];
+        const activePathIds = buildActivePathIds(currentLeafId);
+        return results.find(result => activePathIds.has(result.id)) ?? results[0];
       }
 
       function formatExpandableOutput(text, maxLines, lang) {
@@ -1033,8 +1045,9 @@
         return out;
       }
 
-      function renderToolCall(call) {
-        const result = findToolResult(call.id);
+      function renderToolCall(call, messageEntry) {
+        const resultEntry = findToolResultEntry(messageEntry, call.id);
+        const result = resultEntry?.message;
         const isError = result?.isError || false;
         const statusClass = result ? (isError ? 'error' : 'success') : 'pending';
 
@@ -1072,7 +1085,7 @@
           return formatExpandableOutput([title, ...lines].join('\n'), 1);
         };
 
-        const toolDomId = `tool-call-${escapeHtml(call.id)}`;
+        const toolDomId = escapeHtml(getToolCallElementId(messageEntry.id, call.id));
         let html = `<div class="tool-execution ${statusClass}" id="${toolDomId}">`;
         const args = call.arguments || {};
         const name = call.name;
@@ -1166,8 +1179,11 @@
           }
           default: {
             // Check for pre-rendered custom tool HTML
-            const rendered = renderedTools?.[call.id];
-            if (rendered?.callHtml || rendered?.resultHtmlCollapsed || rendered?.resultHtmlExpanded) {
+            const rendered = {
+              ...(renderedTools?.[`${messageEntry.id}/${call.id}`] ?? renderedTools?.[call.id]),
+              ...(resultEntry && renderedToolResults?.[resultEntry.id])
+            };
+            if (rendered.callHtml || rendered.resultHtmlCollapsed || rendered.resultHtmlExpanded) {
               // Custom tool with pre-rendered HTML from TUI renderer
               if (rendered.callHtml) {
                 html += `<div class="tool-header ansi-rendered">${rendered.callHtml}</div>`;
@@ -1400,7 +1416,7 @@
 
             for (const block of msg.content) {
               if (block.type === 'toolCall') {
-                html += renderToolCall(block);
+                html += renderToolCall(block, entry);
               }
             }
 
@@ -1651,14 +1667,15 @@
       // Cache for rendered entry DOM nodes
       const entryCache = new Map();
 
+      function getToolCallElementId(messageId, toolCallId) {
+        return `tool-call-${messageId}-${toolCallId}`;
+      }
+
       function getScrollTargetElementId(entryId) {
-        const entry = byId.get(entryId);
-        if (entry?.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolCallId) {
-          // getElementById() matches the parsed DOM id attribute, whose HTML entities
-          // were already resolved from the escaped id rendered by renderToolCall().
-          return `tool-call-${entry.message.toolCallId}`;
-        }
-        return `entry-${entryId}`;
+        const toolCall = toolCallByResult.get(entryId);
+        // getElementById() matches the parsed DOM id attribute, whose HTML entities
+        // were already resolved from the escaped id rendered by renderToolCall().
+        return toolCall ? getToolCallElementId(toolCall.messageId, toolCall.call.id) : `entry-${entryId}`;
       }
 
       function renderEntryToNode(entry) {
@@ -1675,8 +1692,8 @@
         template.innerHTML = html;
         const node = template.content.firstElementChild;
 
-        // Cache the node
-        if (node) {
+        // Cache the node, unless it depends on the branch shown
+        if (node && !messagesWithSeveralResults.has(entry.id)) {
           entryCache.set(entry.id, node.cloneNode(true));
         }
         return node;

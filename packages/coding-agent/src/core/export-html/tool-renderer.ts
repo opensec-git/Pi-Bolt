@@ -101,6 +101,10 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 	return {
 		renderCall(toolCallId: string, toolName: string, args: unknown): string | undefined {
 			try {
+				// An earlier message's call can have the same ID: it shares nothing with this one.
+				renderedStates.delete(toolCallId);
+				renderedCallComponents.delete(toolCallId);
+				renderedResultComponents.delete(toolCallId);
 				renderedArgs.set(toolCallId, args);
 				const toolDef = getToolRenderers(toolName);
 				if (!toolDef?.renderCall) {
