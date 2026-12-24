@@ -2,9 +2,9 @@ name: ios
 
 # The iOS app (ios/): a remote-control client for Pi-Bolt on a computer. On GitHub-hosted macOS runners only (no Xcode
 # is needed locally):
-# - kit: the Swift package's tests (ios/PiBoltKit: Noise, pairing, framing, reducer, markdown), including the live
-#   tests against Pi-Bolt's own remote control server (ios/fixtures/rc-host.ts, run with Node from this checkout).
-# - app: generates the Xcode project with XcodeGen, runs the app's unit tests in the iOS Simulator (with that same host
+# - app: the Swift package's tests (ios/PiBoltKit: Noise, pairing, framing, reducer, markdown), including the live
+#   tests against Pi-Bolt's own remote control server (ios/fixtures/rc-host.ts, run with Node from this checkout). Then it
+#   generates the Xcode project with XcodeGen, runs the app's unit tests in the iOS Simulator (with that same host
 #   running on the runner, so the app pairs, prompts, follows a subagent's stream, reviews the host's working tree and
 #   reconnects for real), takes screenshots of the debug build driving that host (dark and light), then builds an
 #   unsigned IPA.
@@ -34,35 +34,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  kit:
-    name: Swift package tests
-    runs-on: macos-15
-    timeout-minutes: 30
+  tested:
+    name: Whether its pull request tested it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # (To find the pull request's run: scripts/tested-in-pr.sh.)
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-      - name: Dependencies for the fixture host
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run generate:catalog-modules
-      - name: Toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-      - name: swift test
-        working-directory: ios/PiBoltKit
+      - id: tested
+        run: echo "tested=$(scripts/tested-in-pr.sh ios.yml)" >>"$GITHUB_OUTPUT"
         env:
-          # The live host tests must run here, not be skipped.
-          PIBOLT_LIVE_HOST: "1"
-        run: swift test
+          GH_TOKEN: ${{ github.token }}
 
   app:
-    name: App (Simulator tests, unsigned IPA)
+    name: App (Swift package and Simulator tests, unsigned IPA)
+    needs: tested
+    # (A merge whose pull request passed with the same files is not built again; a tag always is.)
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -78,6 +73,16 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run generate:catalog-modules
           brew install xcodegen
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: swift test
+        working-directory: ios/PiBoltKit
+        env:
+          # The live host tests must run here, not be skipped.
+          PIBOLT_LIVE_HOST: "1"
+        run: swift test
       - name: Generate the Xcode project
         working-directory: ios
         run: xcodegen generate
@@ -225,7 +230,7 @@ jobs:
 
   release:
     name: Publish the unsigned IPA
-    needs: [kit, app]
+    needs: app
     if: ${{ startsWith(github.ref, 'refs/tags/ios-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15

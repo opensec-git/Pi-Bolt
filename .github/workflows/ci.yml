@@ -48,13 +48,17 @@ jobs:
     name: What changed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # (To find the pull request's run: scripts/tested-in-pr.sh.)
     outputs:
       code: ${{ steps.files.outputs.code }}
+      macos: ${{ steps.macos.outputs.needed }}
       runtime_older: ${{ steps.engine.outputs.older }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: 2
           persist-credentials: false
       - id: files
         run: |
@@ -71,6 +75,19 @@ jobs:
             fi
           fi
           echo "code=$code" >>"$GITHUB_OUTPUT"
+      - id: macos
+        name: Whether macOS has this code still to test
+        # (Not when only documentation changed, and not again for a merge whose pull request passed with the same files.)
+        run: |
+          needed=$CODE
+          if [ "$(scripts/tested-in-pr.sh ci.yml)" = true ]; then
+            needed=false
+            echo "::notice title=Tested on macOS::The pull request's run tested these files on macOS: not again."
+          fi
+          echo "needed=$needed" >>"$GITHUB_OUTPUT"
+        env:
+          CODE: ${{ steps.files.outputs.code }}
+          GH_TOKEN: ${{ github.token }}
       - id: engine
         name: Whether the latest release's runtime is this engine
         # (For the Windows job, which has no bash to compute it: scripts/runtime-stamp.sh.)
@@ -173,10 +190,8 @@ jobs:
         include:
           - name: Linux x86-64
             runner: ubuntu-24.04
-            part: all
           - name: Linux ARM64
             runner: ubuntu-24.04-arm
-            part: all
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps: &pi-bolt-steps
@@ -221,10 +236,10 @@ jobs:
           scripts/build-pi.sh --jit on --out out/pi-bolt-jit
           out/pi-bolt/pi --version | tee /dev/stderr | grep -q "Pi-Bolt $(cat VERSION)"
       - name: macOS 13 and later
-        if: steps.runtime.outputs.available == 'true' && matrix.part != 'stock' && runner.os == 'macOS'
+        if: steps.runtime.outputs.available == 'true' && runner.os == 'macOS'
         run: scripts/check-macos-floor.sh out/pi-bolt out/pi-bolt-jit
       - name: Pi-Bolt's tests
-        if: steps.runtime.outputs.available == 'true' && matrix.part != 'stock'
+        if: steps.runtime.outputs.available == 'true'
         run: |
           tests/pi/run.sh "$PWD/out/pi-bolt/pi"
           tests/pi/run.sh "$PWD/out/pi-bolt-jit/pi"
@@ -236,10 +251,10 @@ jobs:
             sudo env PATH="$PATH" PIBOLT_TERMUX_TEST=1 tests/termux/run.sh --build "$PWD/out/pi-bolt"
           fi
       - name: Engine tests
-        if: steps.runtime.outputs.available == 'true' && matrix.part != 'stock'
+        if: steps.runtime.outputs.available == 'true'
         run: tests/aot/run.sh
       - name: Runtime tests
-        if: steps.runtime.outputs.available == 'true' && matrix.part != 'stock'
+        if: steps.runtime.outputs.available == 'true'
         # A test of what the engine in this commit does is skipped while the released runtime is an older engine; the
         # release workflow runs it on the runtime built from this engine (docs/RELEASING.md).
         run: |
@@ -247,45 +262,61 @@ jobs:
           [ "$(scripts/runtime-stamp.sh)" = "$released" ] || export PIBOLT_RUNTIME_OLDER=1
           tests/runtime/run.sh
       - name: The same as stock Pi
-        if: steps.runtime.outputs.available == 'true' && matrix.part != 'tests'
+        if: steps.runtime.outputs.available == 'true'
         run: |
           scripts/build-pi.sh --stable --out out/pi-stable
           python3 bench/e2e_tools.py --reference bun=out/pi-stable/pi --build pi-bolt=out/pi-bolt/pi --build jit=out/pi-bolt-jit/pi
           python3 bench/e2e_screen.py --reference bun=out/pi-stable/pi --build pi-bolt=out/pi-bolt/pi
           python3 bench/e2e_fullscreen.py --build pi-bolt=out/pi-bolt/pi
+      - name: All of them passed
+        id: passed
+        if: steps.runtime.outputs.available == 'true'
+        run: echo "pi_bolt=success" >>"$GITHUB_OUTPUT"
+      - name: Installer (macOS)
+        id: installer
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: tests/installer/run.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
 
-  # macOS, the slowest runner, does the same in two jobs side by side: Pi-Bolt's, engine and runtime tests in one, the comparison
-  # with stock Pi in the other (about 14 minutes one after the other, 7 of them the comparison). Pi-Bolt on macOS Apple silicon
-  # passes when both have.
-  pi-bolt-macos-part:
-    name: Pi-Bolt on macOS Apple silicon (${{ matrix.label }})
+  # macOS does the same, and the installer's checks, in one job: GitHub has few macOS machines, and waiting for each takes longer
+  # than the tests. The two jobs after it report its two checks, on Linux.
+  pi-bolt-macos-run:
+    name: Pi-Bolt on macOS Apple silicon (the tests)
     needs: changes
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: tests
-            label: tests
-          - part: stock
-            label: the same as stock Pi
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-15
     timeout-minutes: 60
+    outputs:
+      pi_bolt: ${{ steps.passed.outputs.pi_bolt }}
+      installer: ${{ steps.installer.outcome }}
     steps: *pi-bolt-steps
 
   pi-bolt-macos:
     name: Pi-Bolt on macOS Apple silicon
-    needs: pi-bolt-macos-part
+    needs: [changes, pi-bolt-macos-run]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    steps:
-      - name: Its tests and the comparison with stock Pi passed
+    steps: &macos-result
+      - name: It passed on macOS, or macOS had nothing to test
         run: |
-          echo "Pi-Bolt on macOS Apple silicon (tests, the same as stock Pi): $RESULT"
-          [ "$RESULT" = success ]
+          echo "needed: ${NEEDED:-not known}; the macOS job: $JOB; Pi-Bolt: ${PI_BOLT:-not passed}; the installer: ${INSTALLER:-not run}"
+          if [ "$NEEDED" = false ] && [ "$JOB" = skipped ]; then exit 0; fi
+          if [ "$GITHUB_JOB" = installer-macos ]; then [ "$INSTALLER" = success ]; else [ "$PI_BOLT" = success ]; fi
         env:
-          RESULT: ${{ needs.pi-bolt-macos-part.result }}
+          NEEDED: ${{ needs.changes.outputs.macos }}
+          JOB: ${{ needs.pi-bolt-macos-run.result }}
+          PI_BOLT: ${{ needs.pi-bolt-macos-run.outputs.pi_bolt }}
+          INSTALLER: ${{ needs.pi-bolt-macos-run.outputs.installer }}
+
+  installer-macos:
+    name: Installer on macOS
+    needs: [changes, pi-bolt-macos-run]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps: *macos-result
 
   # Windows, as the release builds and tests it (release.yml) but once, without the determinism check: Pi-Bolt's tests and
   # Windows' self-test on the build with the JIT off and on, the engine and the runtime tests.
@@ -497,6 +528,7 @@ jobs:
               rm -rf /root/t
             done'
 
+  # (On macOS: a step of pi-bolt-macos-run.)
   installer:
     name: Installer on ${{ matrix.name }}
     strategy:
@@ -505,8 +537,6 @@ jobs:
         include:
           - name: Linux
             runner: ubuntu-24.04
-          - name: macOS
-            runner: macos-15
           - name: Windows
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
