@@ -118,6 +118,31 @@ describe("InteractiveMode.showStatus", () => {
 		// adds spacer + text
 		expect(fakeThis.chatContainer.children).toHaveLength(5);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
+
+		// Drawn again, as after a theme change, each line still says what it said.
+		fakeThis.chatContainer.invalidate();
+		const drawn = normalizeRenderedOutput(fakeThis.chatContainer);
+		expect(drawn).toContain("STATUS_ONE");
+		expect(drawn.match(/STATUS_TWO/g)).toHaveLength(1);
+	});
+});
+
+describe("InteractiveMode terminal title", () => {
+	test("an extension that sets its title again puts it over Pi's", () => {
+		const setTitle = vi.fn();
+		const fakeThis: any = {
+			sessionManager: { getCwd: () => "/work/proj", getSessionName: () => undefined },
+			ui: { terminal: { setTitle } },
+		};
+		const { updateTerminalTitle, createExtensionUIContext } = (InteractiveMode as any).prototype;
+		const ui = createExtensionUIContext.call(fakeThis);
+		ui.setTitle("mine");
+		ui.setTitle("mine");
+		expect(setTitle.mock.calls).toEqual([["mine"]]);
+		updateTerminalTitle.call(fakeThis);
+		ui.setTitle("mine");
+		expect(setTitle).toHaveBeenCalledTimes(3);
+		expect(setTitle).toHaveBeenLastCalledWith("mine");
 	});
 });
 

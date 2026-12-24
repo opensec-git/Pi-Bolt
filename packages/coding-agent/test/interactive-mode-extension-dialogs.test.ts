@@ -185,6 +185,31 @@ describe("InteractiveMode extension dialogs", () => {
 		expect(context.focused).toBe(context.editor);
 	});
 
+	it("keeps what is typed while an inline custom component loads", async () => {
+		const context = createContext();
+		context.editor.setText("before");
+		let load: ((component: Component) => void) | undefined;
+		let done: ((result: string) => void) | undefined;
+		const custom = context.showExtensionCustom<string>(((
+			_tui: unknown,
+			_theme: unknown,
+			_keybindings: unknown,
+			finish: (result: string) => void,
+		) => {
+			done = finish;
+			return new Promise<Component>((resolve) => {
+				load = resolve;
+			});
+		}) as never);
+		context.editor.setText("typed while loading");
+		load?.(new Text("custom form"));
+		await vi.waitFor(() => expect(visible(context)).toContain("custom form"));
+
+		done?.("ok");
+		await expect(custom).resolves.toBe("ok");
+		expect(context.editor.getText()).toBe("typed while loading");
+	});
+
 	it("shows a confirm opened from an inline custom component and then restores the component", async () => {
 		const context = createContext();
 		let confirmed: Promise<boolean> | undefined;
