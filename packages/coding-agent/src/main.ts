@@ -5,7 +5,7 @@
  * createAgentSession() options. The SDK does the heavy lifting.
  */
 
-import { type ImageContent, modelsAreEqual } from "@earendil-works/pi-ai";
+import { modelsAreEqual } from "@earendil-works/pi-ai";
 import { setCapabilityOverrides, takeProgramResumeToken, ttiTrace } from "@earendil-works/pi-tui";
 import { applyAgentDirArg } from "./cli/agent-dir-arg.ts";
 import {
@@ -21,7 +21,7 @@ import { loadAuthCommand, loadRpcMode, loadSessionPicker, loadStartupUi } from "
 import { loadDoctor } from "./cli/doctor.lazy.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
 import { shouldRunFirstTimeSetup } from "./cli/first-time-setup.ts";
-import { buildInitialMessage } from "./cli/initial-message.ts";
+import { buildInitialMessage, type InitialMessageResult } from "./cli/initial-message.ts";
 import { listModels } from "./cli/list-models.ts";
 import { loadMobileUiCommand } from "./cli/mobile-ui.lazy.ts";
 import { getPiBoltPackageFlagError, isPackageManagementCommand, loadPackageCommands } from "./cli/package-commands.ts";
@@ -111,13 +111,7 @@ function isPlainRuntimeMetadataCommand(parsed: Args): boolean {
 	return !parsed.print && parsed.mode === undefined && (parsed.help === true || parsed.listModels !== undefined);
 }
 
-async function prepareInitialMessage(
-	parsed: Args,
-	stdinContent?: string,
-): Promise<{
-	initialMessage?: string;
-	initialImages?: ImageContent[];
-}> {
+async function prepareInitialMessage(parsed: Args, stdinContent?: string): Promise<InitialMessageResult> {
 	if (parsed.fileArgs.length === 0) {
 		return buildInitialMessage({ parsed, stdinContent });
 	}
@@ -1071,7 +1065,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	}
 	time("readPipedStdin");
 
-	const { initialMessage, initialImages } = await prepareInitialMessage(parsed, stdinContent);
+	const { initialMessage, initialAttachedText, initialImages } = await prepareInitialMessage(parsed, stdinContent);
 	time("prepareInitialMessage");
 	// InteractiveMode constructs InteractiveThemeController which initializes the theme and watcher once;
 	// other modes resolve the theme only on first use.
@@ -1137,6 +1131,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			modelFallbackMessage: session.model ? undefined : modelFallbackMessage,
 			autoTrustOnReloadCwd,
 			initialMessage,
+			initialAttachedText,
 			initialImages,
 			initialMessages: parsed.messages,
 			verbose: parsed.verbose,
@@ -1173,6 +1168,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			mode: toPrintOutputMode(appMode),
 			messages: parsed.messages,
 			initialMessage,
+			initialAttachedText,
 			initialImages,
 		});
 		stopThemeWatcher();
