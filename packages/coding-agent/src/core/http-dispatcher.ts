@@ -402,7 +402,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	): Promise<Response> => {
 		init = withDeliveryInterval(init);
 		const origin = originOf(input);
-		if (httpsProxyFallback !== undefined && origin.startsWith("https:")) {
+		if (httpsProxyFallback !== undefined && /^https:/i.test(origin)) {
 			// (A Request's fields are not its own properties: spread, it would lose them all.)
 			if (init instanceof Request) {
 				input = new Request(input, init);
