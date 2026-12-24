@@ -15,9 +15,9 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { extensionFingerprint } from "../src/core/extensions/compiled.ts";
+import { compiledExtensionFor, extensionFingerprint, setCompiledExtensions } from "../src/core/extensions/compiled.ts";
 import { forBuildWithoutJit, planPlugins, writePluginFolder } from "../src/gen-plugin-manifest.mjs";
 import {
 	bundledFiles,
@@ -33,6 +33,7 @@ import {
 	removeOldLog,
 	removeStaleWorkFolders,
 	runBuild,
+	sourceOf,
 } from "../src/pi-bolt-compile.ts";
 
 let dir: string;
@@ -586,6 +587,32 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 			).toBeDefined();
 			// The package's own package.json is one: an update of the package is a change.
 			if (plugin.name === "search") expect(paths).toContain(realpathSync(join(dep, "package.json")));
+		}
+	});
+
+	test("with the bundler: an extension with a module removed while it was compiled loads from its files, once it is back too", (context) => {
+		if (spawnSync("bun", ["--version"]).status !== 0) return context.skip();
+		const agentDir = join(dir, "agent-dir");
+		const extension = join(agentDir, "extensions", "work");
+		const entry = at(
+			join(extension, "index.ts"),
+			'import value from "./helper.ts";\nexport default () => value;\n',
+			1,
+		);
+		const helper = at(join(extension, "helper.ts"), "export default 1;\n", 1);
+		const agent = join(dir, "kit-agent");
+		const plan = planPlugins({ agentDir });
+		const manifest = writePluginFolder(plan, join(agent, ".pibolt-plugins", "src"));
+		rmSync(helper);
+		const files = extensionFiles("bun", { ...plan, manifest }, agent, dir).get("work")!;
+		expect(files.map((file) => basename(file)).sort()).toEqual(["helper.ts", "index.ts"]);
+		const source = sourceOf(plan.plugins[0], plan.roots, new Map(), files, Number.POSITIVE_INFINITY);
+		at(helper, "export default 2;\n", 1);
+		try {
+			setCompiledExtensions([{ ...source, factory: () => {} }]);
+			expect(compiledExtensionFor(entry)).toHaveProperty("changed");
+		} finally {
+			setCompiledExtensions([]);
 		}
 	});
 

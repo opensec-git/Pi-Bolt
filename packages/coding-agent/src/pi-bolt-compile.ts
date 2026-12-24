@@ -43,7 +43,13 @@ import {
 import { collectAutoExtensionEntries, DefaultPackageManager } from "./core/package-manager.ts";
 import { getPackageIdentity } from "./core/package-source.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
-import { namesPlugin, type PluginPlan, planPlugins, selectionProblem } from "./gen-plugin-manifest.mjs";
+import {
+	isJitOnlyStandIn,
+	namesPlugin,
+	type PluginPlan,
+	planPlugins,
+	selectionProblem,
+} from "./gen-plugin-manifest.mjs";
 import {
 	PIBOLT,
 	PIBOLT_RELEASE_KEY,
@@ -280,10 +286,12 @@ export function piBoltCompileUsage(): string {
 
 function parseList(value: string | undefined, flag: string): string[] {
 	if (!value || value.startsWith("--")) throw new CompileError(`${flag} needs a list of names`);
-	return value
+	const names = value
 		.split(",")
 		.map((name) => name.trim())
 		.filter(Boolean);
+	if (names.length === 0) throw new CompileError(`${flag} needs a list of names`);
+	return names;
 }
 
 /** The platform as release files name it: linux-x64, linux-x64-musl, darwin-arm64. */
@@ -528,7 +536,8 @@ function runtimeBun(path: string): string {
 /**
  * How each extension is fingerprinted (core/extensions/compiled.ts), from where the generator found it. `kinds`: each
  * package's kind by its folder. `copiedAt`: when the generator began to copy the files. One changed since (its ctime: a
- * package's files keep the times of their archive) may not be as it was copied, so the extension counts as changed.
+ * package's files keep the times of their archive) may not be as it was copied, and one of `files` removed since is not, so
+ * the extension counts as changed.
  */
 export function sourceOf(
 	plugin: ManifestPlan["plugins"][number],
@@ -558,6 +567,7 @@ export function sourceOf(
 		}
 	}
 	if (files) source = { ...source, files: files.includes(entry) ? files : [entry, ...files] };
+	if (source.files?.some((file) => !existsSync(file))) return { ...source, fingerprint: "changed:removed" };
 	const fingerprint = extensionFingerprint(source);
 	if (!fingerprint) throw new CompileError(`${plugin.entry}: could not read it`);
 	const changed = (source.files ?? [entry]).some((file) => statSync(file).ctimeMs >= copiedAt);
@@ -1249,10 +1259,22 @@ export function extensionFiles(
 	try {
 		const inputs = JSON.parse(result.stdout ?? "") as Record<string, string[]>;
 		// (Through its links, as the bundler names the files: /var is /private/var on macOS.)
-		const files = bundledFiles(inputs, realpathSync(cwd), realpathSync(dirname(plan.manifest)), plan);
-		// (A module only the generator's folder has, such as its stand-in for a package that needs the JIT, is no installed file:
-		// the package.json beside it is, and changes with the package.)
-		return new Map([...files].map(([name, paths]) => [name, paths.filter((path) => existsSync(path))]));
+		const src = realpathSync(dirname(plan.manifest));
+		const files = bundledFiles(inputs, realpathSync(cwd), src, plan);
+		// (A module only the generator's folder has is no installed file: its stand-in for a package that needs the JIT, whose
+		// package.json is one and changes with the package, and an entry's copy under another name. Any other that is not there
+		// was removed since it was copied, and stays listed: sourceOf then takes the extension as changed.)
+		const generated = new Set(
+			[
+				...Object.keys(inputs)
+					.map((path) => resolve(realpathSync(cwd), path))
+					.filter((path) => isInside(src, path) && isJitOnlyStandIn(path)),
+				...plan.plugins.filter((plugin) => plugin.entryCopy).map((plugin) => resolve(src, plugin.importPath)),
+			].map((copy) => originalOfCopy(copy, src, plan)),
+		);
+		return new Map(
+			[...files].map(([name, paths]) => [name, paths.filter((path) => existsSync(path) || !generated.has(path))]),
+		);
 	} catch {
 		return new Map();
 	}
@@ -2195,17 +2217,22 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		const generated = run(bun, generatorArgs, { env: generatorEnv });
 		if (generated.status !== 0) throw new CompileError(generated.stderr.trim().replace(/^error: /, ""));
 		let plan = JSON.parse(generated.stdout) as ManifestPlan;
+		// Each extension it cannot compile in is left out, named as --exclude takes it, and loads from its files. (First those
+		// the generator left out: one that needs a package in another folder than the one compiled in.)
+		const leftOut: LeftOut[] = plan.skipped.flatMap(({ plugin, reason }) => (plugin ? [{ ...plugin, reason }] : []));
 		// (The kit's generator is this release's, as planPlugins is: it finds the same.)
 		if (
 			plan.plugins.map((plugin) => plugin.name).join("\n") !==
-			planned.plugins.map((plugin) => plugin.name).join("\n")
+			planned.plugins
+				.map((plugin) => plugin.name)
+				.filter((name) => !leftOut.some((left) => left.name === name))
+				.join("\n")
 		) {
 			throw new CompileError(
 				`the kit's generator found other extensions to compile in: ${plan.plugins.map((plugin) => plugin.name).join(", ")}`,
 			);
 		}
-		// Each extension it cannot compile in is left out, named as --exclude takes it, and loads from its files.
-		const leftOut: LeftOut[] = [];
+		for (const one of leftOut) process.stderr.write(`  ${chalk.yellow(leftOutLine(one))}\n`);
 		const leave = (left: LeftOut[]) => {
 			for (const one of left) process.stderr.write(`  ${chalk.yellow(leftOutLine(one))}\n`);
 			leftOut.push(...left);
@@ -2364,13 +2391,13 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 					console.log(USAGE);
 					return 0;
 				case "--only":
-					options.only = parseList(args[++index], arg);
+					options.only = [...(options.only ?? []), ...parseList(args[++index], arg)];
 					break;
 				case "--exclude":
-					options.exclude = parseList(args[++index], arg);
+					options.exclude = [...(options.exclude ?? []), ...parseList(args[++index], arg)];
 					break;
 				case "--include":
-					options.include = parseList(args[++index], arg);
+					options.include = [...(options.include ?? []), ...parseList(args[++index], arg)];
 					break;
 				case "--list":
 					options.list = true;

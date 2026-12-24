@@ -1059,6 +1059,61 @@ describe("packages imported from above the extension's folder", () => {
 		const ran = spawnSync("bun", [main], { encoding: "utf8" });
 		assert.equal(ran.stdout.trim(), "installed,installed,of Pi,of Pi", ran.stderr);
 	});
+
+	it("leaves out an extension that finds a package elsewhere than the one compiled in, which loads from its files", (context) => {
+		const bun = spawnSync("bun", ["--version"], { encoding: "utf8" });
+		if (bun.status !== 0) return context.skip("no bun on PATH");
+		const agentDir = agent();
+		const out = join(scratch(), "build");
+		const workspaces = scratch();
+		const install = (root, name, version, code = `module.exports = ${JSON.stringify(version)};\n`) => {
+			write(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
+			write(join(root, "node_modules", name, "index.js"), code);
+		};
+		const uses = (name) => `import value from ${JSON.stringify(name)};\nexport default () => value;\n`;
+		// (Each a file of its own, whose packages are beside it: `through` needs lib by way of a package of its own.)
+		const files = ["first", "other", "through"].map((name) => join(workspaces, name, `${name}.ts`));
+		write(files[0], uses("lib"));
+		install(join(workspaces, "first"), "lib", "1.0.0");
+		write(files[1], uses("lib"));
+		install(join(workspaces, "other"), "lib", "2.0.0");
+		write(files[2], uses("middle"));
+		install(join(workspaces, "through"), "middle", "1.0.0", 'module.exports = require("lib");\n');
+		install(join(workspaces, "through"), "lib", "3.0.0");
+		write(join(agentDir, "settings.json"), JSON.stringify({ extensions: files }));
+		// (One with a package in its own folder, which is copied with it, has that one.)
+		write(join(agentDir, "extensions", "own", "index.ts"), uses("lib"));
+		install(join(agentDir, "extensions", "own"), "lib", "4.0.0");
+
+		const script = join(out, "run.mjs");
+		write(
+			script,
+			[
+				`import { copyDependenciesFound, planPlugins, writePluginFolder } from ${JSON.stringify(GENERATOR_URL)};`,
+				`const plan = planPlugins({ agentDir: ${JSON.stringify(agentDir)} });`,
+				`writePluginFolder(plan, ${JSON.stringify(join(out, "src"))});`,
+				`await copyDependenciesFound(plan, ${JSON.stringify(join(out, "src"))});`,
+				"const left = plan.skipped.filter((entry) => entry.plugin);",
+				"console.log(JSON.stringify({ names: plan.plugins.map((plugin) => plugin.name), left }));",
+			].join("\n"),
+		);
+		const generated = spawnSync("bun", [script], { encoding: "utf8" });
+		assert.equal(generated.status, 0, generated.stderr);
+		const { names, left } = JSON.parse(generated.stdout);
+		const main = join(out, "main.ts");
+		writeFileSync(
+			main,
+			'import plugins from "./src/plugins.ts";\nconst values = {};\nfor (const plugin of plugins) values[plugin.name] = await plugin.factory();\nconsole.log(JSON.stringify(values));\n',
+		);
+		const ran = spawnSync("bun", [main], { encoding: "utf8" });
+		assert.equal(ran.status, 0, ran.stderr);
+		const values = JSON.parse(ran.stdout);
+		assert.deepEqual(names, ["own", "first"]);
+		assert.deepEqual(values, { own: "4.0.0", first: "1.0.0" });
+		assert.deepEqual(left.map((entry) => entry.plugin.name), ["other", "through"]);
+		assert.match(left[0].reason, /^its lib@2\.0\.0 \(.*\) differs from the lib@1\.0\.0 compiled in \(/);
+		assert.match(left[1].reason, /^its lib@3\.0\.0 \(.*\) differs from the lib@1\.0\.0 compiled in \(/);
+	});
 });
 
 // Loader-parity review #11 (cases a18, b14): from its files, Pi gives a package's `node` export, and without the JIT refuses
@@ -1616,29 +1671,6 @@ describe("import.meta in the copies", () => {
 		]) {
 			assert.equal(rewriteCopy(source, FILE), expected);
 		}
-	});
-
-	it("leaves __dirname, __filename and require alone in a module that declares its own", () => {
-		for (const source of [
-			"const __dirname = dirname(fileURLToPath(import.meta.url));\nexport const d = __dirname;",
-			"var __filename = x;\nexport const f = __filename;",
-			"(function (exports, require, module, __filename, __dirname) { use(__dirname, __filename); })();",
-			'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire(name);',
-			"const f = ({ __dirname, __filename }) => [__dirname, __filename];",
-			"function f({ __dirname }) { return { __dirname }; }",
-			"const { __dirname } = paths, { a: { __filename } } = paths;\nuse({ __dirname });\nuse({ __filename });",
-			"let a = { __dirname } = paths;\nuse(__dirname);",
-			"for (const { __dirname } of list) use({ __dirname });",
-			'import { __dirname } from "./paths.js";\nexport default { __dirname };',
-			"try { x(); } catch (__dirname) { use(__dirname); }\nconst __filename = 1;",
-			"class A { __dirname = 1; m() { return this.__dirname; } }\nlet __filename;",
-		]) {
-			const pinned = rewriteCopy(source, FILE);
-			for (const name of ["__dirname", "__filename"]) {
-				assert.equal(pinned.split(name).length, source.split(name).length, `${name} in ${source}`);
-			}
-			assert.doesNotMatch(pinned, /getBuiltinModule/);
-		}
 		// (After a call whose specifier is resolved as it runs, whose brackets are the module's too.)
 		const calls = rewriteCopy("const o = { a: require(name), __dirname, b: import(name), __filename };", FILE);
 		assert.ok(calls.includes(`(name), __dirname: ${DIR}, b: `), calls);
@@ -1666,6 +1698,29 @@ describe("import.meta in the copies", () => {
 			"const a = b ? use(c, [d, __dirname]) : {};",
 		]) {
 			assert.equal(rewriteCopy(source, FILE), source.replaceAll("__dirname", DIR));
+		}
+	});
+
+	it("leaves __dirname, __filename and require alone in a module that declares its own", () => {
+		for (const source of [
+			"const __dirname = dirname(fileURLToPath(import.meta.url));\nexport const d = __dirname;",
+			"var __filename = x;\nexport const f = __filename;",
+			"(function (exports, require, module, __filename, __dirname) { use(__dirname, __filename); })();",
+			'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire(name);',
+			"const f = ({ __dirname, __filename }) => [__dirname, __filename];",
+			"function f({ __dirname }) { return { __dirname }; }",
+			"const { __dirname } = paths, { a: { __filename } } = paths;\nuse({ __dirname });\nuse({ __filename });",
+			"let a = { __dirname } = paths;\nuse(__dirname);",
+			"for (const { __dirname } of list) use({ __dirname });",
+			'import { __dirname } from "./paths.js";\nexport default { __dirname };',
+			"try { x(); } catch (__dirname) { use(__dirname); }\nconst __filename = 1;",
+			"class A { __dirname = 1; m() { return this.__dirname; } }\nlet __filename;",
+		]) {
+			const pinned = rewriteCopy(source, FILE);
+			for (const name of ["__dirname", "__filename"]) {
+				assert.equal(pinned.split(name).length, source.split(name).length, `${name} in ${source}`);
+			}
+			assert.doesNotMatch(pinned, /getBuiltinModule/);
 		}
 	});
 
@@ -1975,6 +2030,21 @@ describe("the command", () => {
 		);
 		assert.equal(result.status, 1);
 		assert.match(result.stderr, /^error: no extension is named @mariozechner\/pi-tui\. The extensions here are hello /);
+	});
+
+	it("stops at an --only or --exclude without a name", () => {
+		const agentDir = agent();
+		write(join(agentDir, "extensions", "hello.ts"));
+		const generator = fileURLToPath(new URL("./gen-plugin-manifest.mjs", import.meta.url));
+		for (const option of ["--only", "--exclude"]) {
+			const result = spawnSync(
+				process.execPath,
+				[generator, "--out", join(scratch(), "out"), "--agent-dir", agentDir, option, " , "],
+				{ encoding: "utf8" },
+			);
+			assert.equal(result.status, 1);
+			assert.equal(result.stderr, `error: ${option} needs a list of names\n`);
+		}
 	});
 
 	it("runs when started through a link to it, as /var is to /private/var on macOS: in a checkout and in a kit", () => {

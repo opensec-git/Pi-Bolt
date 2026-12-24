@@ -30,7 +30,8 @@ export interface PluginPlan {
 	 * found by, if there is one.
 	 */
 	dependencies: Array<{ name: string; from: string; via?: string }>;
-	skipped: Array<{ path: string; reason: string }>;
+	/** What was passed over, and why; `plugin`: an extension copyDependenciesFound took out of `plugins`. */
+	skipped: Array<{ path: string; reason: string; plugin?: Pick<PlannedPlugin, "name" | "origin"> }>;
 	excluded: ExcludedPlugin[];
 	/** Every extension found, compiled in or not, with the other names --only and --exclude take for it. */
 	found: Array<Pick<PlannedPlugin, "name" | "aliases">>;
@@ -69,5 +70,6 @@ export function writePluginFolder(plan: PluginPlan, out: string): string;
 export function copyDependenciesFound(plan: PluginPlan, out: string): Promise<Array<{ name: string; from: string }>>;
 export function withoutBunCondition(value: unknown): unknown;
 export function forBuildWithoutJit(dir: string): void;
+export function isJitOnlyStandIn(file: string): boolean;
 export function defaultAgentDir(env?: Record<string, string | undefined>): string;
 export function main(argv: string[]): Promise<void>;
