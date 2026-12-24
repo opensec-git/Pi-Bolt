@@ -556,4 +556,42 @@ describe("AgentSession model and extension characterization", () => {
 
 		expect(lifecycleEvents).toEqual(["start:startup", "shutdown:reload", "start:reload"]);
 	});
+
+	it("keeps a model selected while a response of the previous one is on its way", async () => {
+		const harness = await createHarness({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		harness.setResponses([
+			async () => {
+				await session.setModel(harness.getModel("faux-2")!);
+				return fauxAssistantMessage("answer");
+			},
+		]);
+
+		await session.prompt("test");
+
+		const recorded = sessionManager.getRecordedSelection((_provider, modelId) => harness.getModel(modelId));
+		expect(session.model?.id).toBe("faux-2");
+		expect(recorded.model?.modelId).toBe("faux-2");
+	});
+
+	it("records the thinking level of a new model when the branch implies another one", async () => {
+		const harness = await createHarness({
+			models: [
+				{ id: "basic", reasoning: false },
+				{ id: "thinking", reasoning: true },
+			],
+		});
+		harnesses.push(harness);
+		const { session, sessionManager, settingsManager } = harness;
+		const model = harness.getModel("thinking")!;
+		settingsManager.setModelThinkingLevel(model.provider, model.id, "off");
+		// As after resuming a session that ran at high with a model that does not think.
+		sessionManager.appendThinkingLevelChange("high");
+
+		await session.setModel(model);
+
+		expect(session.thinkingLevel).toBe("off");
+		expect(sessionManager.buildSessionContext().thinkingLevel).toBe("off");
+	});
 });

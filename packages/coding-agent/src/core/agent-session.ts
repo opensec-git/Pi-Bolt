@@ -646,6 +646,8 @@ export class AgentSession {
 	 * retry is routed with it as `failed`, since the context no longer contains it.
 	 */
 	private _failedResponse: AssistantMessage | undefined;
+	/** The model that was selected when the latest request was prepared. */
+	private _requestSelection: Model<any> | undefined;
 	/** A retry was cancelled: what is queued starts the next run, without sending the failed request again. */
 	private _retryCancelled = false;
 	private _contextEstimate:
@@ -1202,6 +1204,7 @@ export class AgentSession {
 			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
+			this._requestSelection = this.agent.state.model;
 			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
 
 			// The selection stays in agent state; only this request uses the routed model. A routing
@@ -1712,6 +1715,13 @@ export class AgentSession {
 			if (event.message.role === "assistant") {
 				const assistantMsg = event.message as AssistantMessage;
 				this._lastAssistantMessage = assistantMsg;
+				// A model selected while this response was on its way stays the branch's selection.
+				const requestSelection = this._requestSelection;
+				this._requestSelection = undefined;
+				const model = this.model;
+				if (requestSelection && model && !modelsAreEqual(requestSelection, model)) {
+					this.sessionManager.appendModelChange(model.provider, model.id);
+				}
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempts = 0;
 				}
@@ -3476,6 +3486,8 @@ export class AgentSession {
 		// Per-model thinking level overrides take priority over the global default.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -3541,6 +3553,8 @@ export class AgentSession {
 		// setThinkingLevel clamps to model capabilities.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(next.model, currentModel, "cycle");
 
@@ -3569,6 +3583,8 @@ export class AgentSession {
 		// Apply thinking level for the new model.
 		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
+		// The branch may imply another level than the live one, which a model without it had clamped.
+		this._recordSelection();
 
 		await this._emitModelSelect(nextModel, currentModel, "cycle");
 
