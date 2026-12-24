@@ -34,10 +34,8 @@ final class SessionController {
     /// The thinking levels the session's model offers (`get_available_thinking_levels`); empty until asked.
     private(set) var thinkingLevels: [String] = []
     var toast: Toast?
-    /// Text the composer should take back (a failed send, a cleared queue).
-    var composerRestore: String?
-    /// Images the composer should take back with a failed send.
-    var composerRestoreImages: [ImageAttachment] = []
+    /// What the composer holds, per session.
+    let composers = ComposerDrafts()
     /// A sheet or the review screen to open, asked for from outside the screen (the debug autopilot of CI's
     /// screenshots).
     var requestedSheet: SessionSheet?
@@ -265,8 +263,9 @@ final class SessionController {
         }
     }
 
-    private func mutate(_ change: (SessionState) -> SessionState) {
+    func mutate(_ change: (SessionState) -> SessionState) {
         state = change(state)
+        composers.show(state.sessionId)
     }
 
     /// Apply a frame's events, with consecutive token deltas of one block merged into one event first.
@@ -286,6 +285,7 @@ final class SessionController {
         }
         if let h = held { s = apply(s, h) }
         state = s
+        composers.show(s.sessionId)
         afterPublish()
     }
 
@@ -389,14 +389,14 @@ final class SessionController {
     /// Send a prompt. While the agent runs, `behavior` says whether it steers or waits as a follow-up.
     func send(_ text: String, images: [ImageAttachment] = [], behavior: StreamingBehavior = .steer) {
         let running = state.isRunning
+        let composer = composers.current
         app?.notifier.requestPermissionOnce()
         Task { [weak self] in
             guard let self else { return }
             // An extension command answers only when it finishes, after its dialogs: nothing waits on this.
             let response = await self.rpc.prompt(text, images: images, streamingBehavior: running ? behavior : nil)
             if !response.success, !self.stopped {
-                self.composerRestore = text
-                self.composerRestoreImages = images
+                composer.giveBack(text, images: images)
                 self.toast = Toast(text: response.error ?? "Not sent", kind: .error)
             }
         }
@@ -411,12 +411,13 @@ final class SessionController {
     }
 
     func clearQueue() {
+        let composer = composers.current
         Task { [weak self] in
             guard let self else { return }
             let response = await self.rpc.clearQueue()
             if response.success {
                 let text = (response.data?.strings("steering") ?? []) + (response.data?.strings("followUp") ?? [])
-                if !text.isEmpty { self.composerRestore = text.joined(separator: "\n\n") }
+                if !text.isEmpty { composer.giveBack(text.joined(separator: "\n\n")) }
             } else {
                 self.toast = Toast(text: response.error ?? "Could not clear the queue", kind: .error)
             }
