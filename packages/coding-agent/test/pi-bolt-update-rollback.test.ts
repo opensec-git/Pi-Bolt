@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -77,6 +78,23 @@ describe.skipIf(process.platform === "win32")("pi-bolt update --rollback", () =>
 		rollBackInstallation(current, "linux");
 		expect(existsSync(join(dir, "auto-update.skip"))).toBe(false);
 		expect(skipsRelease(dir, "0.9.0")).toBe(false);
+	});
+
+	test("undoing a compile keeps the release that automatic updates leave alone", () => {
+		const current = join(dir, "pi-bolt-linux-x64");
+		build(current, "0.9.0");
+		build(`${current}.previous`, "0.8.8");
+		rollBackInstallation(current, "linux");
+		// `pi-bolt compile`: the same release with an extension compiled in, the one before kept.
+		rmSync(`${current}.previous`, { recursive: true });
+		renameSync(current, `${current}.previous`);
+		build(current, "0.8.8");
+		writeFileSync(join(current, "pi-bolt.txt"), "Pi-Bolt 0.8.8 (Pi 1.2.0)\nExtensions compiled in: word-count\n");
+		expect(rollBackInstallation(current, "linux")).toEqual({
+			from: "Pi-Bolt 0.8.8 with word-count compiled in",
+			to: "Pi-Bolt 0.8.8",
+		});
+		expect(skipsRelease(dir, "0.9.0")).toBe(true);
 	});
 
 	test("a rollback whose release to skip cannot be kept is done all the same, and says why", () => {

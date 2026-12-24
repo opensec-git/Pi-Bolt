@@ -5,7 +5,7 @@
  * install.ps1 copies it there first, since Windows does not let a running executable's folder be renamed). A rollback swaps
  * the two, so running it again goes forward again. It downloads nothing: both builds were checked when they were installed.
  * A rollback to an older release keeps automatic updates from installing the one it went back from again (only a newer one);
- * going forward again, or `pi-bolt update`, ends that.
+ * going forward again, or `pi-bolt update`, ends that. Undoing a compile, which stays on the release, does not.
  */
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -148,7 +148,9 @@ export function rollBackInstallation(
 		}
 		renameSync(swap, previous);
 	}
-	// (Back to an older release: automatic updates leave the newer one alone. Forward, or the same release: nothing is skipped.)
+	// (The same release, compiled or not: what automatic updates leave alone stays so.)
+	if (fromRelease && fromRelease === toRelease) return { from, to };
+	// (Back to an older release: automatic updates leave the newer one alone. Forward: nothing is skipped.)
 	const back = fromRelease && toRelease && isNewerPackageVersion(fromRelease, toRelease);
 	try {
 		setSkippedRelease(dirname(current), back ? fromRelease : undefined);
