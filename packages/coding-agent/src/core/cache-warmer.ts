@@ -24,7 +24,8 @@ export type { CacheWarmingAction, CacheWarmingDecision };
 function lastPromptTokens(entries: SessionEntry[]): number {
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index];
-		if (entry.type === "message" && entry.message.role === "assistant") {
+		// (An imported reply may lack usage.)
+		if (entry.type === "message" && entry.message.role === "assistant" && entry.message.usage) {
 			const usage = entry.message.usage;
 			return usage.input + usage.cacheRead + usage.cacheWrite;
 		}
@@ -84,7 +85,7 @@ interface ActiveRun extends CacheWarmRequest {
 /**
  * Keeps one prompt cache entry alive by re-sending its request with a
  * one-token output cap before the entry expires. `start` replaces any
- * previous run; warm requests never extend the fixed safety windows.
+ * previous run; a failed refresh ends the run. Warm requests never extend the fixed safety windows.
  */
 export class CacheWarmer {
 	private run?: ActiveRun;
@@ -257,12 +258,14 @@ export class CacheWarmer {
 		}
 
 		run.extensionOverride = extensionOverride;
+		let warmed = false;
 		try {
 			const message = await this.models
 				.streamSimple(run.model, run.context, getCacheWarmingRequestOptions(run.options, run.controller.signal))
 				.result();
 			if (!this.validateRun(run)) return;
 			if (message.stopReason !== "error" && message.stopReason !== "aborted") {
+				warmed = true;
 				const entry = this.sessionManager.appendUsage(
 					"cache_warm",
 					message.provider,
@@ -275,7 +278,10 @@ export class CacheWarmer {
 		} catch {
 			// Cache warming is best-effort and must not affect the active agent run.
 		}
-		if (this.run === run) this.schedule(run);
+		if (this.run !== run) return;
+		// Without a refresh the cache entry expires before the next one is due, which would then pay for a full cache write.
+		if (warmed) this.schedule(run);
+		else this.stop("cache refresh failed");
 	}
 
 	private refreshDeadlineMissed(run: ActiveRun): boolean {
