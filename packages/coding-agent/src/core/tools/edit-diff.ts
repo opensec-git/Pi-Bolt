@@ -360,8 +360,13 @@ function widenReplacementsToLines(
 	baseContent: string,
 	replacements: MatchedEdit[],
 ): TextReplacement[] {
-	// A final whitespace-only line can disappear during normalization.
-	if (countLines(originalContent, 0, originalContent.length) !== countLines(baseContent, 0, baseContent.length)) {
+	// A final whitespace-only line without a line break disappears during normalization: no replacement is in it.
+	const lastLine = originalContent.slice(originalContent.lastIndexOf("\n") + 1);
+	const dropped = lastLine.length > 0 && (baseContent === "" || baseContent.endsWith("\n")) ? 1 : 0;
+	if (
+		countLines(originalContent, 0, originalContent.length) - dropped !==
+		countLines(baseContent, 0, baseContent.length)
+	) {
 		throw new Error("Cannot preserve unchanged lines because the base content has a different line count.");
 	}
 
