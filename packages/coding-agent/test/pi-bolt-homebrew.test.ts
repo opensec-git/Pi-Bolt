@@ -157,6 +157,14 @@ describe.skipIf(process.platform === "win32")("a Pi-Bolt installed with Homebrew
 		expect(filesIn(keg)).toEqual(before);
 	});
 
+	it("update --models refuses a channel, which only an update of Pi-Bolt sets", async () => {
+		runningFrom(join(brewInstall(join(dir, "homebrew")), "pi-bin"));
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		expect(await handlePackageCommand(["update", "--models", "--channel", "beta"])).toBe(true);
+		expect(process.exitCode).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain("--models cannot be combined with --channel");
+	});
+
 	it("compile refuses, naming brew", async () => {
 		const libexec = brewInstall(join(dir, "homebrew"));
 		runningFrom(join(libexec, "pi-bin"));

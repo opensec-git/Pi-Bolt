@@ -25,6 +25,7 @@ import { isJitRequiredMessage, JIT_REQUIRED_MESSAGE, jitHint } from "../core/ext
 import { createExtensionRuntime, JIT_ONLY_PACKAGES, loadExtensions } from "../core/extensions/loader.ts";
 import type { InlineExtension } from "../core/extensions/types.ts";
 import { DefaultPackageManager, type ResolvedResource } from "../core/package-manager.ts";
+import { resolvePackageOverlay } from "../core/package-source.ts";
 import { isBuiltinExtension } from "../core/resource-loader.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { BUILTIN_PATH_PREFIX } from "../core/source-info.ts";
@@ -595,8 +596,11 @@ export function packageListsOf(settings: unknown): PackageLists {
 	return { pi: sourcesOf(object.packages) ?? [], piBolt: sourcesOf(object.piBolt?.packages) };
 }
 
-/** Rows comparing Pi's and Pi-Bolt's package lists. */
-export function packageListRows(lists: PackageLists): DoctorSection["rows"] {
+/**
+ * Rows comparing what Pi and Pi-Bolt load. Pi-Bolt's list changes Pi's: it adds and replaces packages, and leaves out
+ * those with a `-` before them. Local paths are relative to `baseDir`, the folder of the settings.
+ */
+export function packageListRows(lists: PackageLists, baseDir: string): DoctorSection["rows"] {
 	const list = (sources: readonly string[]) => (sources.length > 0 ? sources.join("\n") : "none");
 	const rows: DoctorSection["rows"] = [["Pi (packages)", list(lists.pi)]];
 	if (lists.piBolt === undefined) {
@@ -604,10 +608,9 @@ export function packageListRows(lists: PackageLists): DoctorSection["rows"] {
 		return rows;
 	}
 	rows.push(["Pi-Bolt (piBolt.packages)", list(lists.piBolt)]);
-	const piBolt = new Set(lists.piBolt);
-	const pi = new Set(lists.pi);
-	const onlyPi = lists.pi.filter((source) => !piBolt.has(source));
-	const onlyPiBolt = lists.piBolt.filter((source) => !pi.has(source));
+	const loaded = sourcesOf(resolvePackageOverlay(lists.pi, lists.piBolt, baseDir)) ?? [];
+	const onlyPi = lists.pi.filter((source) => !loaded.includes(source));
+	const onlyPiBolt = loaded.filter((source) => !lists.pi.includes(source));
 	if (onlyPi.length === 0 && onlyPiBolt.length === 0) rows.push(["difference", "none: both load the same packages"]);
 	if (onlyPi.length > 0) rows.push(["only Pi loads", onlyPi.join("\n")]);
 	if (onlyPiBolt.length > 0) rows.push(["only Pi-Bolt loads", onlyPiBolt.join("\n")]);
@@ -872,7 +875,7 @@ async function extensionSections(
 	}
 
 	const lists = packageListsOf(readJson(join(agentDir, "settings.json")));
-	const packageRows = packageListRows(lists);
+	const packageRows = packageListRows(lists, agentDir);
 	if (projectTrusted) {
 		const project = sourcesOf(
 			(readJson(join(cwd, CONFIG_DIR_NAME, "settings.json")) as { packages?: unknown })?.packages,

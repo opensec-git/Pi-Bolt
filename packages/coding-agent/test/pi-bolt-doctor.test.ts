@@ -130,20 +130,24 @@ describe("package lists", () => {
 			piBolt: { packages: ["npm:a", "npm:opensec-pi-todo"] },
 		});
 		expect(lists).toEqual({ pi: ["npm:a", "npm:b"], piBolt: ["npm:a", "npm:opensec-pi-todo"] });
-		expect(packageListRows(lists)).toEqual([
+		expect(packageListRows(lists, "/agent")).toEqual([
 			["Pi (packages)", "npm:a\nnpm:b"],
 			["Pi-Bolt (piBolt.packages)", "npm:a\nnpm:opensec-pi-todo"],
-			["only Pi loads", "npm:b"],
 			["only Pi-Bolt loads", "npm:opensec-pi-todo"],
+		]);
+		const excluded = packageListsOf({ packages: ["npm:a", "npm:b@1"], piBolt: { packages: ["-npm:a", "npm:b@2"] } });
+		expect(packageListRows(excluded, "/agent").slice(2)).toEqual([
+			["only Pi loads", "npm:a\nnpm:b@1"],
+			["only Pi-Bolt loads", "npm:b@2"],
 		]);
 	});
 
 	it("says when Pi-Bolt has no list of its own, or both are the same", () => {
-		expect(packageListRows(packageListsOf({ packages: ["npm:a"] }))).toEqual([
+		expect(packageListRows(packageListsOf({ packages: ["npm:a"] }), "/agent")).toEqual([
 			["Pi (packages)", "npm:a"],
 			["Pi-Bolt", "loads Pi's list (there is no piBolt.packages)"],
 		]);
-		expect(packageListRows(packageListsOf({ packages: [], piBolt: { packages: [] } }))).toContainEqual([
+		expect(packageListRows(packageListsOf({ packages: [], piBolt: { packages: [] } }), "/agent")).toContainEqual([
 			"difference",
 			"none: both load the same packages",
 		]);

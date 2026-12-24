@@ -1,7 +1,9 @@
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { processFileArguments } from "../src/cli/file-processor.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createReadTool } from "../src/core/tools/read.ts";
@@ -143,6 +145,26 @@ describe("blockImages setting", () => {
 
 			expect(result.images).toHaveLength(0);
 			expect(result.text).toContain("Hello, world!");
+		});
+
+		it.skipIf(process.platform === "win32")("reads a pipe, whose size is 0", async () => {
+			const pipe = join(testDir, "pipe");
+			execFileSync("mkfifo", [pipe]);
+			const writer = spawn("sh", ["-c", 'printf "from a pipe" > "$0"', pipe]);
+			const result = await processFileArguments([pipe]);
+			expect(result.text).toBe(`<file name="${pipe}">\nfrom a pipe\n</file>\n`);
+			if (writer.exitCode === null) await once(writer, "exit");
+		});
+
+		it("says that it cannot read a folder", async () => {
+			const exit = vi.spyOn(process, "exit").mockImplementation(() => {
+				throw new Error("exit");
+			});
+			const error = vi.spyOn(console, "error").mockImplementation(() => {});
+			await expect(processFileArguments([testDir])).rejects.toThrow("exit");
+			expect(exit).toHaveBeenCalledWith(1);
+			expect(String(error.mock.calls[0]?.[0])).toContain(`Could not read file ${testDir}`);
+			vi.restoreAllMocks();
 		});
 	});
 });
