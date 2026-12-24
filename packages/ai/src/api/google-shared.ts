@@ -5,6 +5,7 @@
 import {
 	type Content,
 	FinishReason,
+	type FunctionCall,
 	FunctionCallingConfigMode,
 	type GenerateContentResponsePromptFeedback,
 	ThinkingLevel as GoogleSdkThinkingLevel,
@@ -22,8 +23,10 @@ import type {
 	StreamOptions,
 	TextContent,
 	ThinkingBudgets,
+	ThinkingContent,
 	ThinkingLevel,
 	Tool,
+	ToolCall,
 	ToolResultMessage,
 	TranscriptContext,
 	UserMessage,
@@ -192,6 +195,30 @@ export function retainThoughtSignature(existing: string | undefined, incoming: s
 	return existing;
 }
 
+/**
+ * Whether streamed text (`part`) belongs to the block being streamed. A text block and a thinking block never mix, and a
+ * signature covers one part: text with another signature than the block already has is the next part.
+ */
+export function continuesTextBlock(
+	block: TextContent | ThinkingContent,
+	part: Pick<Part, "thought" | "thoughtSignature">,
+): boolean {
+	if (block.type !== (isThinkingPart(part) ? "thinking" : "text")) return false;
+	const signature = block.type === "thinking" ? block.thinkingSignature : block.textSignature;
+	return !signature || !part.thoughtSignature || part.thoughtSignature === signature;
+}
+
+/**
+ * Throws for a function call whose arguments arrive in pieces (`partialArgs`, sent when a payload hook turns on Vertex's
+ * `streamFunctionCallArguments`): the adapters take each function call part as a whole call.
+ */
+export function assertWholeFunctionCall(call: FunctionCall): void {
+	if (!call.partialArgs && !call.willContinue) return;
+	throw new Error(
+		`Streamed function call arguments are not supported${call.name ? ` (tool call "${call.name}")` : ""}. Turn off streamFunctionCallArguments.`,
+	);
+}
+
 // Thought signatures must be base64 for Google APIs (TYPE_BYTES). The proto3 JSON mapping of bytes accepts standard
 // and URL-safe base64, padded or not, and some Gemini hosts return the URL-safe form (#12637).
 const base64SignaturePattern = /^[A-Za-z0-9+/_-]+={0,2}$/;
@@ -230,6 +257,23 @@ function supportsMultimodalFunctionResponse(modelId: string): boolean {
 }
 
 const NO_EXTRAS: readonly unknown[] = [];
+
+/**
+ * A run of tool results in the order of the calls they answer; results that answer none of them come last. Without ids
+ * in the request, Gemini matches a turn's responses to its calls by their order.
+ */
+function inCallOrder(results: ToolResultMessage[], reply: Message | undefined): ToolResultMessage[] {
+	if (reply?.role !== "assistant") return results;
+	const calls = reply.content.filter((block): block is ToolCall => block.type === "toolCall");
+	if (results.every((result, index) => result.toolCallId === calls[index]?.id)) return results;
+	const rest = [...results];
+	const ordered: ToolResultMessage[] = [];
+	for (const call of calls) {
+		const index = rest.findIndex((result) => result.toolCallId === call.id);
+		if (index !== -1) ordered.push(...rest.splice(index, 1));
+	}
+	return [...ordered, ...rest];
+}
 
 /**
  * Convert internal messages to Gemini Content[] format.
@@ -435,7 +479,8 @@ export function convertMessages<T extends GoogleApiType>(
 		} else if (msg.role === "toolResult") {
 			let end = index;
 			while (end < transformedMessages.length && transformedMessages[end].role === "toolResult") end++;
-			const results = transformedMessages.slice(index, end) as ToolResultMessage[];
+			const run = transformedMessages.slice(index, end) as ToolResultMessage[];
+			const results = requiresToolCallId(model) ? run : inCallOrder(run, transformedMessages[index - 1]);
 			const convertResults = (out: Content[]): void => {
 				for (const result of results) convertToolResult(result, out);
 			};
@@ -447,7 +492,7 @@ export function convertMessages<T extends GoogleApiType>(
 				contents[contents.length - 1] = { ...last, parts: [...last.parts] };
 				convertResults(contents);
 			} else {
-				// A tool result's conversion also reads its (possibly renamed) tool call id.
+				// The conversion also reads the results' (possibly renamed) tool call ids and their order.
 				unit(index, end, cache ? toolCallIds(results) : undefined, convertResults);
 			}
 			index = end - 1;
