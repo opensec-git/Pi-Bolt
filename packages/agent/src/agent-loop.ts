@@ -235,7 +235,9 @@ async function runLoop(
 				try {
 					nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
 				} catch (error) {
-					// The run ends here. The messages already taken from the queue stay in the transcript.
+					// The run ends here, with the error as a turn of its own. The messages already taken from the queue
+					// stay in the transcript.
+					await emit({ type: "turn_start" });
 					for (const message of pendingMessages) {
 						await emit({ type: "message_start", message });
 						await emit({ type: "message_end", message });
@@ -1169,9 +1171,15 @@ async function prepareToolCall(
 	}
 	const tool = findTool(tools, toolCall.name, toolMap);
 	if (!tool) {
+		let message: string | undefined;
+		try {
+			message = config.missingToolError?.(toolCall);
+		} catch {
+			// The call still gets its result, and the other calls of the message run.
+		}
 		return {
 			kind: "immediate",
-			result: createErrorToolResult(config.missingToolError?.(toolCall) ?? `Tool ${toolCall.name} not found`),
+			result: createErrorToolResult(message ?? `Tool ${toolCall.name} not found`),
 			isError: true,
 		};
 	}

@@ -774,6 +774,42 @@ describe("Agent", () => {
 		expect(agent.state.errorMessage).toBe("listener failed");
 	});
 
+	it("lists a tool call as pending until the last call of its ID has ended", async () => {
+		const gate = createDeferred();
+		const slow: AgentTool = {
+			...createTool("slow"),
+			execute: async () => {
+				await gate.promise;
+				return { content: [{ type: "text", text: "slow" }], details: {} };
+			},
+		};
+		const agent = new Agent({
+			initialState: { tools: [createTool("fast"), slow] },
+			finishTurn: () => ({ action: "end" }),
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				const message = createAssistantToolUseMessage([
+					{ type: "toolCall", id: "call-1", name: "fast", arguments: {} },
+					{ type: "toolCall", id: "call-1", name: "slow", arguments: {} },
+				]);
+				stream.push({ type: "done", reason: "toolUse", message });
+				return stream;
+			},
+		});
+		const pending: [string, boolean][] = [];
+		agent.subscribe((event) => {
+			if (event.type !== "tool_execution_end") return;
+			pending.push([event.toolName, agent.state.pendingToolCalls.has("call-1")]);
+			gate.resolve();
+		});
+
+		await agent.prompt("hello");
+		expect(pending).toEqual([
+			["fast", true],
+			["slow", false],
+		]);
+	});
+
 	it.each([
 		["a synchronous listener", false, false],
 		["an async listener", true, false],
@@ -1329,8 +1365,13 @@ describe("Agent", () => {
 				return stream;
 			},
 		});
+		const turns: string[] = [];
+		agent.subscribe((event) => {
+			if (event.type === "turn_start" || event.type === "turn_end") turns.push(event.type);
+		});
 		await agent.prompt("go");
 		expect(requests).toBe(1);
+		expect(turns).toEqual(["turn_start", "turn_end", "turn_start", "turn_end"]);
 		expect(agent.state.errorMessage).toBe("no space left");
 		const texts = agent.state.messages.flatMap((message) => (message.role === "user" ? [message.content] : []));
 		expect(texts).toEqual([[{ type: "text", text: "go" }], "first"]);
