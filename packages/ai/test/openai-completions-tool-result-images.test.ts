@@ -149,6 +149,48 @@ describe("openai-completions convertMessages", () => {
 		expect(imageParts.length).toBe(2);
 	});
 
+	it("names the call of each image when the order does not tell it", () => {
+		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
+		const model: Model<"openai-completions"> = {
+			...baseModel,
+			api: "openai-completions",
+			input: ["text", "image"],
+		};
+		const image = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" });
+		const part = (data: string) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${data}` } });
+		const label = (text: string) => ({ type: "text", text });
+		/** The user message with the images of the results of `a` and `b`. */
+		const attached = (a: string[], b: string[]) => {
+			const call: AssistantMessage = {
+				role: "assistant",
+				content: ["a", "b"].map((id) => ({ type: "toolCall", id, name: "read", arguments: {} })),
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				usage: emptyUsage,
+				stopReason: "toolUse",
+				timestamp: 1,
+			};
+			const results = [a, b].map(
+				(images, index): ToolResultMessage => ({
+					...buildEmptyToolResult(index === 0 ? "a" : "b", 2),
+					toolName: "read",
+					content: images.map(image),
+				}),
+			);
+			return convertMessages(model, normalizeContext({ messages: [call, ...results] }), compat).at(-1)?.content;
+		};
+
+		const heading = label("Attached image(s) from tool result:");
+		const fromA = label("Images from the result of tool call a (read):");
+		const fromB = label("Images from the result of tool call b (read):");
+		expect(attached(["1"], ["2", "3"])).toEqual([heading, fromA, part("1"), fromB, part("2"), part("3")]);
+		expect(attached(["1", "2"], ["3"])).toEqual([heading, fromA, part("1"), part("2"), fromB, part("3")]);
+		// One image for each result, or one result with images: sent without labels.
+		expect(attached(["1"], ["2"])).toEqual([heading, part("1"), part("2")]);
+		expect(attached([], ["1", "2"])).toEqual([heading, part("1"), part("2")]);
+	});
+
 	// Extension tools are not type checked, and such a result stays in the session.
 	it.each([
 		["a number", [7], "7"],
