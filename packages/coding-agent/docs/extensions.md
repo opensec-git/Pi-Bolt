@@ -422,6 +422,7 @@ Handlers run in extension load order, then registration order. Some events notif
 | Gate | A handled input, blocked tool call, cancelled session operation, or handled `user_bash` command stops that operation's normal fallback path. |
 | Actionable boundary | Each `turn_end` or `agent_before_settle` handler sees the entries and continuation decision proposed so far. |
 | Last override | The last `cache_warming_decision` handler that returns an action wins. |
+| Field override | `session_before_compact` and `session_before_tree` handlers each set the fields they return. A field that several handlers return has the last value. |
 
 Notification handlers should not perform slow work on a streaming event. Transform handlers should preserve fields they do not intentionally own, and gate handlers should fail closed when their safety decision cannot be made.
 
