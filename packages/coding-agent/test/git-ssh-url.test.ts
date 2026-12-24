@@ -33,6 +33,22 @@ describe("Git URL Parsing", () => {
 			expect(parseGitUrl(url)).toMatchObject({ path: "user/repo", repo, ref, pinned: true });
 		});
 
+		it.each([
+			["https://git.example.org:8443/team/tools.git", "git.example.org:8443"],
+			["ssh://git@git.example.org:2222/team/tools@v1", "git.example.org:2222"],
+			["git:git.example.org:8443/team/tools", "git.example.org:8443"],
+			["https://user:123@git.example.org/team/tools", "git.example.org"],
+			["https://[::1]:8443/team/tools", "[::1]:8443"],
+			["https://[::1]/team/tools", "[::1]"],
+			["https://github.com:8443/team/tools", "github.com:8443"],
+			// A port that is the protocol's own is the same host.
+			["https://git.example.org:443/team/tools", "git.example.org"],
+			["git:git.example.org:443/team/tools", "git.example.org"],
+			["ssh://git@git.example.org:22/team/tools", "git.example.org"],
+		])("should name the host of %s with its port", (url, host) => {
+			expect(parseGitUrl(url)).toMatchObject({ host, path: "team/tools" });
+		});
+
 		it("should parse protocol URL with ref", () => {
 			const result = parseGitUrl("https://github.com/user/repo@v1.0.0");
 			expect(result).toMatchObject({

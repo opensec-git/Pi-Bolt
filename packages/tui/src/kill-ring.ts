@@ -45,6 +45,11 @@ export class KillRing {
 		return this.ring.some(predicate);
 	}
 
+	/** Replace every entry with what `change` makes of it. */
+	update(change: (entry: string) => string): void {
+		this.ring = this.ring.map(change);
+	}
+
 	get length(): number {
 		return this.ring.length;
 	}

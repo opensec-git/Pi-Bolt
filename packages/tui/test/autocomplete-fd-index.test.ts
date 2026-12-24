@@ -179,7 +179,8 @@ describe("@ completion from an fd listing", { skip: !fdPath }, () => {
 		for (const query of queries) {
 			assert.ok(isPlainFdQuery(query), query);
 			const matches = createFdNameMatcher(query);
-			const expected = query === "" ? fdPaths(root) : fdPaths(root, query);
+			// (The pattern fd gets has the query's dots escaped.)
+			const expected = query === "" ? fdPaths(root) : fdPaths(root, query.replaceAll(".", "\\."));
 			const actual = listing.filter((entry) => matches(entry)).map((entry) => entry.path);
 			assert.deepStrictEqual(actual, expected, JSON.stringify(query));
 		}
@@ -216,6 +217,22 @@ describe("@ completion from an fd listing", { skip: !fdPath }, () => {
 				if (keyIndex === 0) await settle();
 			}
 		}
+	});
+
+	test("finds a name with a dot among more names than the cap that differ in that character", async () => {
+		const provider = new CombinedAutocompleteProvider([], root, fdPath);
+		writeFiles(
+			root,
+			Array.from({ length: 1000 }, (_, i) => `photoXjpg-${i}`),
+		);
+		writeFiles(root, ["photo.jpg"]);
+		await suggest(provider, "@");
+		await settle();
+		const items = await suggest(provider, "@photo.jpg");
+		assert.deepStrictEqual(
+			items.map((item) => item.label),
+			["photo.jpg"],
+		);
 	});
 
 	test("suggests what fd gives for quoted @ paths", async () => {

@@ -1671,23 +1671,35 @@ export class Editor implements Component, Focusable {
 		return this.state.lines.join("\n");
 	}
 
-	/** Replaces the registry, but for the pastes the kill ring has markers of: yanked, those stand for what was killed. */
+	/**
+	 * Replaces the registry, but for the pastes the kill ring has markers of: yanked, those stand for what was killed. A
+	 * marker whose number is another paste's in `pastes` gets the number its own paste has there, or a new one.
+	 */
 	private setPastes(pastes: Map<number, string>, counter: number): void {
 		const previous = this.pastes;
 		this.pastes = pastes;
 		this.pasteCounter = counter;
 		this.pastesVersion++;
 		if (previous.size === 0) return;
-		this.killRing.some((entry) => {
-			if (!entry.includes("[paste #")) return false;
-			for (const match of entry.matchAll(PASTE_MARKER_REGEX)) {
-				const id = Number(match[1]);
+		const newIds = new Map<number, number>();
+		this.killRing.update((entry) => {
+			if (!entry.includes("[paste #")) return entry;
+			return entry.replace(PASTE_MARKER_REGEX, (marker, idGroup, suffixGroup) => {
+				const id = Number(idGroup);
 				const content = previous.get(id);
-				if (content === undefined) continue;
-				if (!pastes.has(id)) pastes.set(id, content);
-				if (id > this.pasteCounter) this.pasteCounter = id;
-			}
-			return false;
+				if (content === undefined) return marker;
+				let newId = newIds.get(id);
+				if (newId === undefined) {
+					newId = id;
+					if (pastes.has(id) && pastes.get(id) !== content) {
+						newId = [...pastes].find(([, text]) => text === content)?.[0] ?? this.pasteCounter + 1;
+					}
+					pastes.set(newId, content);
+					this.pasteCounter = Math.max(this.pasteCounter, newId);
+					newIds.set(id, newId);
+				}
+				return newId === id ? marker : `[paste #${newId}${suffixGroup ?? ""}]`;
+			});
 		});
 	}
 
@@ -3151,6 +3163,7 @@ export class Editor implements Component, Focusable {
 		const result = this.autocompleteProvider.applyCompletion(view.lines, cursorLine, view.cursorCol, item, prefix);
 		this.pushUndoSnapshot();
 		this.lastAction = null;
+		this.exitHistoryBrowsing();
 		this.state.lines = result.lines;
 		this.state.cursorLine = result.cursorLine;
 		this.setCursorCol(result.cursorCol);

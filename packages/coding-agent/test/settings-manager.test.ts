@@ -850,6 +850,19 @@ describe("SettingsManager", () => {
 			expect(SettingsManager.inMemory().getDefaultTools()).toBeUndefined();
 		});
 
+		it.each([
+			{ global: ["read", "ls"], project: [], expected: [] },
+			{ global: [], project: ["+ls"], expected: ["ls"] },
+			{ global: [], project: ["-ls"], expected: [] },
+			{ global: ["read"], project: ["+ls"], expected: ["read", "ls"] },
+			{ global: ["+ls"], project: [], expected: [] },
+		])("layers project $project on global $global", ({ global, project, expected }) => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: global }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: project }));
+
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual(expected);
+		});
+
 		it("applies +name and -name to the default selection", () => {
 			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-write"] }).getDefaultTools()).toEqual([
 				"read",
