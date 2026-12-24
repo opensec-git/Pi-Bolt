@@ -112,7 +112,7 @@ describe("compaction bounds", () => {
 
 	// Normal compactions must send exactly the requests they sent before the bounds were added.
 	// The fixture was captured from pi-bolt before this change; update it only when the summary
-	// prompts change on purpose.
+	// prompts change on purpose. (The file lists of `details` are in the order of the last touch.)
 	it("sends unchanged summary requests for normal compactions", async () => {
 		const captured: unknown[] = [];
 		const record = (harness: Harness, scenario: string) => {
@@ -227,7 +227,9 @@ describe("compaction bounds", () => {
 		expect(firstDetails.readFiles).toEqual(expect.arrayContaining(["src/new-read.ts", "src/last.ts", oldRead[0]]));
 		expect(firstDetails.readFiles).not.toContain(oldRead[1]);
 		expect(firstDetails.modifiedFiles).toContain("src/new-edit.ts");
-		expect(firstDetails.readFiles).toEqual([...firstDetails.readFiles].sort());
+		// The lists keep the order of the last touch for the next compaction; the summary shows them sorted.
+		expect(firstDetails.readFiles.slice(-3)).toEqual(["src/new-read.ts", oldRead[0], "src/last.ts"]);
+		expect(first.summary).toContain(`<read-files>\n${[...firstDetails.readFiles].sort().join("\n")}\n[`);
 		// 300 old + 2 new read-only files, 100 kept; 250 old + 1 new modified files, 100 kept.
 		expect(first.summary).toContain("[202 older files omitted]\n</read-files>");
 		expect(first.summary).toContain("[151 older files omitted]\n</modified-files>");
@@ -237,7 +239,7 @@ describe("compaction bounds", () => {
 		const second = await harness.session.compact();
 		const secondDetails = second.details as CompactionDetails;
 		expect(secondDetails.readFiles).toHaveLength(MAX_FILE_LIST_ENTRIES);
-		expect(secondDetails.readFiles).toContain("src/after.ts");
+		expect(secondDetails.readFiles).toEqual([...firstDetails.readFiles.slice(1), "src/after.ts"]);
 		expect(second.summary.length).toBeLessThanOrEqual(first.summary.length + 100);
 	});
 

@@ -992,6 +992,23 @@ describe("AgentSession compaction characterization", () => {
 		await compactExpectation;
 	});
 
+	it.each(["abort", "dispose"] as const)("does not compact after %s() in the same instant", async (stop) => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		const requests = useSummaryStreamFn(harness, "summary");
+
+		const cancelled = expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+		if (stop === "abort") await harness.session.abort();
+		else harness.session.dispose();
+		await cancelled;
+		expect(requests()).toBe(0);
+		expect(harness.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+		if (stop === "dispose") return;
+
+		await expect(harness.session.compact()).resolves.toMatchObject({ summary: expect.stringContaining("summary") });
+	});
+
 	// Regression test for #8920.
 	it("aborts an in-progress manual compaction and waits until the session is idle", async () => {
 		const { harness, compactionStarted } = await createAbortableCompactionHarness();

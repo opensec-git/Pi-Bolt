@@ -673,6 +673,46 @@ describe("AgentSession queue characterization", () => {
 		},
 	);
 
+	it("lists a queued message until it is delivered when it repeats the prompt", async () => {
+		const requested = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([
+			async () => {
+				requested.resolve();
+				await answer.promise;
+				return fauxAssistantMessage("one");
+			},
+			fauxAssistantMessage("two"),
+		]);
+
+		// Queued after the run began, before the prompt itself is delivered.
+		const run = session.prompt("review", { preflightResult: () => void session.followUp("review") });
+		await requested.promise;
+		expect(session.getFollowUpMessages()).toEqual(["review"]);
+		answer.resolve();
+		await run;
+
+		expect(session.pendingMessageCount).toBe(0);
+		expect(getUserTexts(harness)).toEqual(["review", "review"]);
+	});
+
+	it("gives an image back with its own message when others have the same text", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const { session } = harness;
+		await session.steer("look");
+		await session.followUp("look");
+		await session.followUp("look", [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }]);
+
+		expect(session.clearQueue({ describeImage: () => "image.png" })).toEqual({
+			steering: ["look"],
+			followUp: ["look", "look\nimage.png"],
+		});
+	});
+
 	it("keeps a message whose handlers were running when a compaction began", async () => {
 		const inputStarted = Promise.withResolvers<void>();
 		const releaseInput = Promise.withResolvers<void>();

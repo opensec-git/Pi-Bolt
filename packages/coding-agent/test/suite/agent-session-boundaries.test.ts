@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, getUserTexts, type Harness } from "./harness.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve = () => {};
@@ -473,6 +473,44 @@ describe("AgentSession actionable boundaries", () => {
 			"settled-first:true",
 			"settled-second:true",
 		]);
+	});
+
+	it("drops runs that wait for the agent_settled handlers when they are aborted", async () => {
+		const settling = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", async () => {
+						settling.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		const preflight: string[] = [];
+		const sendWaiting = async (text: string) => {
+			await session.prompt(text, { preflightResult: (result) => preflight.push(`${text}: ${result}`) });
+		};
+
+		const run = session.prompt("start");
+		await settling.promise;
+		await sendWaiting("cancelled");
+		await session.sendCustomMessage(
+			{ customType: "cancelled", content: "cancelled", display: false },
+			{ triggerTurn: true },
+		);
+		await session.abort();
+		await sendWaiting("later");
+		release.resolve();
+		await run;
+
+		expect(preflight).toEqual(["cancelled: handled", "later: started"]);
+		expect(getUserTexts(harness)).toEqual(["start", "later"]);
+		expect(harness.faux.state.callCount).toBe(2);
 	});
 
 	it("does not let an invalid explicit continuation suppress natural tool continuation", async () => {

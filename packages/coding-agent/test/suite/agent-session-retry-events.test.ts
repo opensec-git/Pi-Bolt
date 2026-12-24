@@ -159,6 +159,24 @@ describe("AgentSession retry and event characterization", () => {
 		]);
 	});
 
+	it("gives the next prompt all its retries after a listener of auto_retry_start fails", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } } });
+		harnesses.push(harness);
+		const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+		harness.setResponses([overloaded, overloaded, fauxAssistantMessage("answer")]);
+		const unsubscribe = harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") throw new Error("listener failed");
+		});
+
+		await expect(harness.session.prompt("first")).rejects.toThrow("listener failed");
+		unsubscribe();
+		expect(harness.session.retryAttempt).toBe(0);
+
+		await harness.session.prompt("second");
+		expect(harness.faux.state.callCount).toBe(3);
+		expect(harness.session.getLastAssistantText()).toBe("answer");
+	});
+
 	it("is idle again when a listener of compaction_start fails", async () => {
 		const harness = await createHarness({ settings: { compaction: { keepRecentTokens: 1 } } });
 		harnesses.push(harness);
