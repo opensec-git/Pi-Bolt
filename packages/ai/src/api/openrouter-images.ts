@@ -3,6 +3,7 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { isRecord, postJsonRequest } from "./json-request.ts";
 import {
+	assertImageInputSupported,
 	failImageResult,
 	parseDataUrl,
 	parseOpenRouterError,
@@ -26,6 +27,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 
 	try {
 		const url = new URL("images", `${model.baseUrl.replace(/\/+$/u, "")}/`);
+		assertImageInputSupported(model, context);
 		const params = buildParams(model, context, options);
 		// Image generation is billed per completed image, so default to no automatic retries.
 		const body = await postJsonRequest("OpenRouter Images", url, model, params, {

@@ -1,7 +1,13 @@
 import { calculateCost } from "../models.ts";
-import type { AssistantImages, ImageApi, ImageContent, ImageModel, Usage } from "../types.ts";
+import type { AssistantImages, ImageApi, ImageContent, ImageModel, ImagesContext, Usage } from "../types.ts";
 import { applyOpenRouterReportedCost, type OpenRouterUsageAccounting } from "../utils/openrouter-cost.ts";
 import { isRecord } from "./json-request.ts";
+
+/** Throws when the request holds a reference image and the model takes only text. */
+export function assertImageInputSupported(model: ImageModel<ImageApi>, context: ImagesContext): void {
+	if (model.input.includes("image") || !context.input.some((item) => item.type === "image")) return;
+	throw new Error(`Image model ${model.id} does not support image input`);
+}
 
 export function failImageResult(output: AssistantImages, message: string): AssistantImages {
 	output.stopReason = "error";
