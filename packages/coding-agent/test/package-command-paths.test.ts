@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR, PACKAGE_NAME, VERSION } from "../src/config.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { DefaultPackageManager, type ResolvedPaths } from "../src/core/package-manager.ts";
-import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
+import { FileSettingsStorage, InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
 import { ProjectTrustStore } from "../src/core/trust-manager.ts";
 import { main } from "../src/main.ts";
 import { ConfigSelectorComponent } from "../src/modes/interactive/components/config-selector.ts";
@@ -218,6 +218,56 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 		const removedSettings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { packages?: string[] };
 		expect(removedSettings.packages ?? []).toHaveLength(0);
+	});
+
+	it.each([
+		{ command: "install", settings: { packages: [] as string[] }, scope: "global" },
+		{ command: "remove", settings: { packages: ["../local-package"] }, scope: "global" },
+		{ command: "install", settings: { packages: [] as string[] }, scope: "project" },
+	])("reports $command as failed when the $scope settings cannot be written", async ({ command, settings, scope }) => {
+		const settingsPath = join(scope === "project" ? join(projectDir, ".pi") : agentDir, "settings.json");
+		mkdirSync(join(settingsPath, ".."), { recursive: true });
+		const content = JSON.stringify(settings);
+		writeFileSync(settingsPath, content);
+		const persist = vi.spyOn(FileSettingsStorage.prototype, "withLock").mockImplementation((_scope, fn) => {
+			if (fn(readFileSync(settingsPath, "utf-8")) !== undefined) throw new Error("EACCES: permission denied");
+		});
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await main([command, packageDir, ...(scope === "project" ? ["-l", "--approve"] : [])]);
+
+			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
+			expect(stderr).toContain("EACCES: permission denied");
+			expect(stderr).toContain(command === "install" ? "was not added to" : "was not removed from");
+			expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).not.toMatch(/Installed|Removed/);
+			expect(process.exitCode).toBe(1);
+			expect(readFileSync(settingsPath, "utf-8")).toBe(content);
+		} finally {
+			persist.mockRestore();
+			logSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
+	});
+
+	it("reports install as failed when the settings file is not valid JSON", async () => {
+		const settingsPath = join(agentDir, "settings.json");
+		writeFileSync(settingsPath, "{ not json");
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await main(["install", packageDir]);
+
+			expect(errorSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("was not added to");
+			expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).not.toContain("Installed");
+			expect(process.exitCode).toBe(1);
+			expect(readFileSync(settingsPath, "utf-8")).toBe("{ not json");
+		} finally {
+			logSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
 	});
 
 	it("skips untrusted project package settings", async () => {
