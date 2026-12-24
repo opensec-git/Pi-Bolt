@@ -898,13 +898,16 @@ const BEFORE_OBJECT = new Set("( [ , = ? : ! & | + - * % ^ ~ < >".split(" "));
  */
 const NO_PATTERN =
 	/(?:(?<![=!<>])=|\breturn|\bdefault)\s*\{[^{}]*\}(?!\s*=(?![=>]))|[\w$]\(\s*\{[^{}]*\}\s*\)(?=\s*(?:[;,.)\]}]|$))|\([^(){}]*\)|\[[^[\]{}]*\]/g;
-/** What ends a destructuring declaration's pattern: a bracket before its `=` (after a type, too), or before `of` or `in`. */
-const PATTERN_END = "[\\]}]\\s*(?:(?::[^=;]*)?=(?![=>])|(?:of|in)\\b)";
+/**
+ * What ends a destructuring declaration's pattern: a bracket before its `=` (after a type, too), or before `of` or `in`. (The
+ * lengths are limited, here and below, so that text that only looks like a declaration takes no long search.)
+ */
+const PATTERN_END = "[\\]}]\\s*(?:(?::[^=;]{0,200})?=(?![=>])|(?:of|in)\\b)";
 /** Whether an array pattern in `source` declares `name`: `const [a, name] = ...`, `for (const [name] of ...)`, `([a, name]) => ...`. */
 const declaresInArray = (source, name) =>
 	new RegExp(
 		[
-			`(?<![.\\w$])(?:const|let|var)\\s*[[{](?:(?!${PATTERN_END})[^;])*?(?<=[[,]\\s*(?:\\.\\.\\.)?)${name}\\s*[,\\]]`,
+			`(?<![.\\w$])(?:const|let|var)\\s*[[{](?:(?!${PATTERN_END})[^;]){0,2000}?(?<=[[,]\\s*(?:\\.\\.\\.)?)${name}\\s*[,\\]]`,
 			`[(,]\\s*\\[(?:[^()[\\]]*,)?\\s*(?:\\.\\.\\.)?${name}\\s*(?:,[^()[\\]]*)?\\](?:\\s*[:=,][^()]*)?\\)\\s*(?::\\s*[\\w$][\\w$.<>[\\]| ]*)?(?:=>|\\{)`,
 		].join("|"),
 	).test(source);
