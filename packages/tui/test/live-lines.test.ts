@@ -249,6 +249,28 @@ describe("live lines", () => {
 	}
 });
 
+describe("Markdown rendered both ways", () => {
+	it("shows a new theme and a completed text in its live lines after render()", () => {
+		let color = "31";
+		const theme = { ...defaultMarkdownTheme, code: (text: string) => `\x1b[${color}m${text}\x1b[39m` };
+		const markdown = new Markdown("", 0, 0, theme);
+		// (Lexed in pieces, "2. b" becomes a list of its own; lexed in full, it goes on with the paragraph.)
+		for (const text of ["`a`\n2", "`a`\n2. ", "`a`\n2. b\n\nc"]) {
+			markdown.setText(text);
+			renderLiveLines(markdown, 40);
+		}
+		color = "32";
+		markdown.invalidate();
+		const themed = [...markdown.render(40)];
+		assert.ok(themed[0]!.includes("\x1b[32m"));
+		assert.deepStrictEqual(renderLiveLines(markdown, 40)!.lines, themed);
+
+		markdown.markComplete();
+		const complete = [...markdown.render(40)];
+		assert.deepStrictEqual(renderLiveLines(markdown, 40)!.lines, complete);
+	});
+});
+
 describe("in-place transcript updates", () => {
 	it("reports a single revision for fixed-height edits combined with growth, shrinkage and append", () => {
 		const container = new Container();

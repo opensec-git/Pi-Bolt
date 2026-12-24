@@ -59,19 +59,32 @@ export interface TranscriptMeta {
 	readonly allStandardLlmRoles: boolean;
 	readonly systemIndices: readonly number[];
 	readonly hasDiagnostics: boolean;
+	/**
+	 * The list the metadata was computed from, which its owner only appends to. Copies of it can be edited by whoever
+	 * holds them, so the metadata is used for a copy only while its messages are still the same objects in the same
+	 * order. Without it, the caller promises that the array itself does not change.
+	 */
+	readonly source?: readonly unknown[];
 }
 
 const transcriptMetaMap = new WeakMap<readonly unknown[], TranscriptMeta>();
 
-/** Attach exact precomputed transcript metadata to an immutable/projected message array for O(1) scans. */
+/** Attach exact precomputed transcript metadata to a message array. A copy that can be edited needs `meta.source`. */
 export function setTranscriptMeta(messages: readonly unknown[], meta: TranscriptMeta): void {
 	transcriptMetaMap.set(messages, meta);
 }
 
-/** Return exact metadata when `messages` still has the recorded length; undefined otherwise. */
+/** Return exact metadata when `messages` still holds the recorded messages; undefined otherwise. */
 export function getTranscriptMeta(messages: readonly unknown[]): TranscriptMeta | undefined {
 	const meta = transcriptMetaMap.get(messages);
-	return meta !== undefined && meta.length === messages.length ? meta : undefined;
+	if (meta === undefined || meta.length !== messages.length) return undefined;
+	const source = meta.source;
+	if (source !== undefined && source !== messages) {
+		for (let i = 0; i < messages.length; i++) {
+			if (messages[i] !== source[i]) return undefined;
+		}
+	}
+	return meta;
 }
 
 /** Resolve the tools available after applying every transcript delta in order. */

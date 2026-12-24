@@ -25,7 +25,9 @@ export function buildInitialMessage({
 }: InitialMessageInput): InitialMessageResult {
 	const parts: string[] = [];
 	if (stdinContent !== undefined) {
-		parts.push(stdinContent);
+		// Its last line ends here: readPipedStdin() has trimmed the text.
+		const isLast = !fileText && parsed.messages.length === 0;
+		parts.push(isLast || stdinContent.endsWith("\n") ? stdinContent : `${stdinContent}\n`);
 	}
 	if (fileText) {
 		parts.push(fileText);

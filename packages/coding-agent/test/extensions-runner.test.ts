@@ -924,6 +924,31 @@ describe("ExtensionRunner", () => {
 		});
 	});
 
+	it("gives before_agent_start handlers a ctx with the properties the other events' ctx has", async () => {
+		const runtime = createExtensionRuntime();
+		const copies: Record<string, object> = {};
+		const extension = await loadExtensionFromFactory(
+			(pi) => {
+				pi.on("before_agent_start", (_event, ctx) => {
+					copies.before_agent_start = { ...ctx };
+				});
+				pi.on("agent_start", (_event, ctx) => {
+					copies.agent_start = { ...ctx };
+				});
+			},
+			tempDir,
+			createEventBus(),
+			runtime,
+		);
+		const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, modelRegistry);
+		runner.bindCore(extensionActions, extensionContextActions);
+		await runner.emitBeforeAgentStart({ messageType: "user", prompt: "hello" }, { cwd: tempDir });
+		await runner.emit({ type: "agent_start" });
+
+		expect(Object.keys(copies.before_agent_start!).sort()).toEqual(Object.keys(copies.agent_start!).sort());
+		expect(copies.before_agent_start).toMatchObject({ cwd: tempDir, sessionManager });
+	});
+
 	// Issue #10285: the MCP extension renders calls to tools that are not registered.
 	it("resolves tool renderers in extension load order, each able to defer to the next", async () => {
 		const runtime = createExtensionRuntime();

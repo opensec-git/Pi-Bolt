@@ -39,3 +39,36 @@ export function combineAbortSignals(signals: readonly (AbortSignal | undefined)[
 		},
 	};
 }
+
+export interface HeaderTimeoutSignal extends CombinedAbortSignal {
+	/** Ends the timeout: from here on only the caller's signal cancels the request. */
+	headersReceived: () => void;
+}
+
+/**
+ * The signal of a request that `timeout` cancels only while its response headers are awaited, and the caller's `signal`
+ * until `cleanup`. Without a timeout it is the caller's signal itself.
+ */
+export function withHeaderTimeout(
+	signal: AbortSignal | undefined,
+	timeout: AbortSignal | undefined,
+): HeaderTimeoutSignal {
+	if (!timeout) return { signal, headersReceived: () => {}, cleanup: () => {} };
+	const controller = new AbortController();
+	const link = (source: AbortSignal | undefined): (() => void) => {
+		const abort = () => controller.abort(source?.reason);
+		if (source?.aborted) abort();
+		else source?.addEventListener("abort", abort, { once: true });
+		return () => source?.removeEventListener("abort", abort);
+	};
+	const unlinkSignal = link(signal);
+	const unlinkTimeout = link(timeout);
+	return {
+		signal: controller.signal,
+		headersReceived: unlinkTimeout,
+		cleanup: () => {
+			unlinkTimeout();
+			unlinkSignal();
+		},
+	};
+}

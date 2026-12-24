@@ -4,7 +4,7 @@ import { clampThinkingLevel } from "../models.ts";
 import type { Api, AssistantMessage, Model, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { getServerRetryDelayMs, retryProviderRequest } from "../utils/provider-retry.ts";
 import { cacheRequestBody } from "../utils/request-body.ts";
@@ -113,19 +113,25 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				},
 			);
 			cache?.end();
-			if (options?.onResponse) {
-				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			}
+			if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 			stream.push({ type: "start", partial: output });
 
 			const processor = createResponsesStreamProcessor(output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
+				close: () => openaiStream.controller?.abort(),
 				grammarToolInputProperties,
 			});
 			if (stream.hasDirectConsumer()) {
-				await consumeOpenAIStream(openaiStream, response, processor.processEvent, client);
+				await consumeOpenAIStream(
+					openaiStream,
+					response,
+					processor.processEvent,
+					client,
+					undefined,
+					processor.ended,
+				);
 			} else {
-				for await (const event of iterateOpenAIStream(openaiStream, response, client)) {
+				for await (const event of iterateOpenAIStream(openaiStream, response, client, processor.ended)) {
 					const pending = processor.processEvent(event);
 					if (pending !== undefined) await pending;
 				}

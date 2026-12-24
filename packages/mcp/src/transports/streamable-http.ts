@@ -38,7 +38,10 @@ export interface SseEvent {
 export interface ConsumeSseOptions {
 	maxEventBytes?: number;
 	onEvent(event: SseEvent): void;
-	/** Called for every `id` field, including events without data (for example resumption priming events). */
+	/**
+	 * Called with the ID of every complete event, before `onEvent`, including events without data (for example resumption
+	 * priming events). Not for an event the stream ends in: resuming after its ID would skip it.
+	 */
 	onId?(id: string): void;
 	/** Called for every valid `retry` field, in milliseconds. */
 	onRetry?(delayMs: number): void;
@@ -79,6 +82,7 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 			pendingLineBytes = 0;
 		}
 		if (line === "") {
+			if (eventId !== undefined) options.onId?.(eventId);
 			dispatch();
 			return;
 		}
@@ -94,7 +98,6 @@ export async function consumeSseStream(stream: ReadableStream<Uint8Array>, optio
 		} else if (field === "event") eventName = value;
 		else if (field === "id" && !value.includes("\0")) {
 			eventId = value;
-			options.onId?.(value);
 		} else if (field === "retry" && /^\d+$/.test(value)) options.onRetry?.(Number(value));
 	};
 
@@ -512,13 +515,15 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 			// An aborted `signal`: the request settled without this stream (timed out, cancelled).
 			if (answered || this.closed || signal?.aborted) return;
 			if (failure !== undefined && !this.isRetryable(failure)) break;
-			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
+			// Only attempts without any event count towards the limit.
 			if (cursor.received) attempt = 0;
 			cursor.received = false;
-			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs)))) return;
+			if (this.stateless || cursor.lastEventId === undefined || attempt >= this.maxRetries()) break;
+			if (!(await this.sleep(this.reconnectDelay(attempt++, cursor.retryMs), signal))) return;
 			try {
-				stream = await this.openSseStream(cursor.lastEventId);
+				stream = await this.openSseStream(cursor.lastEventId, signal);
 			} catch (error) {
+				if (signal?.aborted) return;
 				failure = error;
 				if (!this.isRetryable(error)) break;
 				stream = undefined;
@@ -550,7 +555,7 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 				const openedAt = Date.now();
 				await this.consumeSse(stream, cursor);
 				// A stream that stayed up for a while counts as healthy, even if it was idle.
-				if (cursor.received || Date.now() - openedAt > this.maxDelay()) attempt = 0;
+				if (Date.now() - openedAt > this.maxDelay()) attempt = 0;
 			} catch (error) {
 				if (this.closed) return;
 				if (!this.isRetryable(error)) {
@@ -558,6 +563,8 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 					return;
 				}
 			}
+			// Also when the connection broke after an event.
+			if (cursor.received) attempt = 0;
 			cursor.received = false;
 			if (attempt >= this.maxRetries()) {
 				this.emitError(new Error("MCP server-to-client stream dropped and could not be reopened"));
@@ -567,14 +574,19 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		}
 	}
 
-	/** Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). */
-	private async openSseStream(lastEventId: string | undefined): Promise<ReadableStream<Uint8Array> | undefined> {
-		const response = await this.authorizedFetch("GET", {
-			headers: {
-				accept: "text/event-stream",
-				...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
-			},
-		});
+	/**
+	 * Open a GET SSE stream. Resolves to undefined when the server answers 405 (no GET stream). Fails without asking the
+	 * server when `signal` is aborted by then.
+	 */
+	private async openSseStream(
+		lastEventId: string | undefined,
+		signal?: AbortSignal,
+	): Promise<ReadableStream<Uint8Array> | undefined> {
+		const headers = {
+			accept: "text/event-stream",
+			...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+		};
+		const response = await this.authorizedFetch("GET", { headers }, signal);
 		if (response.status === 405) {
 			await discard(response);
 			return undefined;
@@ -614,9 +626,9 @@ export class StreamableHttpTransport extends TransportEvents implements McpTrans
 		return this.options.reconnect?.maxRetries ?? DEFAULT_RECONNECT_MAX_RETRIES;
 	}
 
-	/** Resolves false when the transport closed while waiting. */
-	private sleep(ms: number): Promise<boolean> {
-		const signal = this.controller.signal;
+	/** Resolves false when the transport closed, or `stop` was aborted, while waiting. */
+	private sleep(ms: number, stop?: AbortSignal): Promise<boolean> {
+		const signal = stop ? AbortSignal.any([this.controller.signal, stop]) : this.controller.signal;
 		if (signal.aborted) return Promise.resolve(false);
 		return new Promise((resolve) => {
 			const onAbort = () => {

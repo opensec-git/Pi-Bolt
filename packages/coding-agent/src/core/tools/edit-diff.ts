@@ -2,9 +2,25 @@
  * Shared diff computation utilities for the edit and similar tools.
  */
 
+import { isUtf8 } from "buffer";
 import { access, constants, readFile } from "fs/promises";
 import { detachString, splitBom } from "../../utils/text.ts";
 import { findFile, readCandidates } from "./path-utils.ts";
+
+/**
+ * Decode a file for editing. Edits are written back as UTF-8, so a file that is not valid UTF-8 (UTF-16, or a
+ * legacy encoding such as Windows-1252 or GBK) is refused instead of having its other bytes replaced with U+FFFD.
+ * Only text with U+FFFD in it can come from such a file, so only then are the bytes checked.
+ */
+export function decodeFileForEdit(buffer: Buffer, path: string): string {
+	const text = buffer.toString("utf-8");
+	if (text.includes("\ufffd") && !isUtf8(buffer)) {
+		throw new Error(
+			`Could not edit file: ${path}. It is not valid UTF-8 (for example UTF-16, or a legacy encoding such as Windows-1252 or GBK). The edit tool only writes UTF-8, so editing it would corrupt it. The file was left unchanged. To change it, use a shell command that keeps its encoding.`,
+		);
+	}
+	return text;
+}
 
 export function normalizeToLF(text: string): string {
 	return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
@@ -225,6 +241,9 @@ interface MatchedEdit {
 	matchIndex: number;
 	matchLength: number;
 	newText: string;
+	/** Where the content before fuzzy normalization has the text exactly, if it does. */
+	exactIndex?: number;
+	exactLength?: number;
 }
 
 /** Replacement of `matchLength` characters at `matchIndex` with `newText`. */
@@ -246,20 +265,100 @@ function lineEndAfter(text: string, offset: number): number {
 	return newline === -1 ? text.length : newline + 1;
 }
 
+/** Whether two characters are the same once signs are normalized one for one. */
+function sameSign(char: string, normalized: string): boolean {
+	return char === normalized || char.replace(FUZZY_UNICODE_RE, replaceFuzzyUnicode) === normalized;
+}
+
+/**
+ * Gives the place in `line` of a column of its normalized form `base`: where all before it, or all after it, is the same but
+ * for signs normalized one for one. Undefined inside or between others (`ﬁ`). The line is compared once for all columns.
+ */
+function originalColumns(line: string, base: string): (column: number) => number | undefined {
+	const end = line.trimEnd().length;
+	const shorter = Math.min(line.length, base.length);
+	let sameStart = 0;
+	while (sameStart < shorter && sameSign(line[sameStart]!, base[sameStart]!)) sameStart++;
+	let sameEnd = 0;
+	if (sameStart < base.length) {
+		while (
+			sameEnd < Math.min(end, base.length) &&
+			sameSign(line[end - 1 - sameEnd]!, base[base.length - 1 - sameEnd]!)
+		) {
+			sameEnd++;
+		}
+	}
+	return (column) => {
+		if (column <= sameStart) return column;
+		const after = base.length - column;
+		return after <= sameEnd ? end - after : undefined;
+	};
+}
+
+/** `replacements` of `base`, a block of normalized lines, as replacements of `block`, the lines before; undefined if unclear. */
+function replacementsOfBlock(block: string, base: string, replacements: MatchedEdit[]): TextReplacement[] | undefined {
+	// (The replacements are in order: the cursors only go on, and each line is compared once.)
+	let from = 0;
+	let baseFrom = 0;
+	let line: string | undefined;
+	let baseLine = "";
+	let columnOf: ((column: number) => number | undefined) | undefined;
+	const toOriginal = (offset: number, matchStart: number | undefined): number | undefined => {
+		for (
+			let next = lineEndAfter(base, baseFrom);
+			next <= offset && next < base.length;
+			next = lineEndAfter(base, next)
+		) {
+			baseFrom = next;
+			from = lineEndAfter(block, from);
+			line = undefined;
+		}
+		if (line === undefined) {
+			line = block.slice(from, lineEndAfter(block, from)).replace(/\n$/, "");
+			baseLine = base.slice(baseFrom, lineEndAfter(base, baseFrom)).replace(/\n$/, "");
+			columnOf = undefined;
+		}
+		if (offset - baseFrom > baseLine.length) return block.length; // (After the last line's break.)
+		// (Text matched up to the line's end goes with the whitespace the line ends in.)
+		if (
+			offset === baseFrom + baseLine.length &&
+			matchStart !== undefined &&
+			matchStart < offset &&
+			offset > baseFrom
+		) {
+			return from + line.length;
+		}
+		columnOf ??= originalColumns(line, baseLine);
+		const column = columnOf(offset - baseFrom);
+		return column === undefined ? undefined : from + column;
+	};
+	const mapped: TextReplacement[] = [];
+	let end = 0;
+	for (const { matchIndex, matchLength, newText, exactIndex, exactLength } of replacements) {
+		const from = exactIndex ?? toOriginal(matchIndex, undefined);
+		const to =
+			exactIndex === undefined ? toOriginal(matchIndex + matchLength, matchIndex) : exactIndex + exactLength!;
+		if (from === undefined || to === undefined || from < end || to < from || to > block.length) return undefined;
+		mapped.push({ matchIndex: from, matchLength: to - from, newText });
+		end = to;
+	}
+	return mapped;
+}
+
 /**
  * Turn replacements matched against `baseContent` into replacements of
  * `originalContent` that keep unchanged line blocks from the original.
  *
- * This is useful when `baseContent` is a normalized view of the original. Each
- * replacement is widened to the lines it actually touches, and those touched
- * lines are rewritten from the normalized base; all other lines keep their
- * original text. The actual replacement ranges drive preservation so
+ * This is useful when `baseContent` is a normalized view of the original. The
+ * replacements are mapped to the original's text; where that is not clear, the
+ * lines they touch are rewritten from the normalized base. All other lines keep
+ * their original text. The actual replacement ranges drive preservation so
  * duplicate normalized lines cannot be aligned to the wrong occurrence.
  */
 function widenReplacementsToLines(
 	originalContent: string,
 	baseContent: string,
-	replacements: TextReplacement[],
+	replacements: MatchedEdit[],
 ): TextReplacement[] {
 	// A final whitespace-only line can disappear during normalization.
 	if (countLines(originalContent, 0, originalContent.length) !== countLines(baseContent, 0, baseContent.length)) {
@@ -293,6 +392,19 @@ function widenReplacementsToLines(
 		} while (i < replacements.length && replacements[i].matchIndex < baseEnd);
 		const originalStart = originalBoundary(baseStart);
 		const originalEnd = originalBoundary(baseEnd);
+		const mapped = replacementsOfBlock(
+			originalContent.slice(originalStart, originalEnd),
+			baseContent.slice(baseStart, baseEnd),
+			replacements.slice(first, i).map((edit) => ({
+				...edit,
+				matchIndex: edit.matchIndex - baseStart,
+				exactIndex: edit.exactIndex === undefined ? undefined : edit.exactIndex - originalStart,
+			})),
+		);
+		if (mapped) {
+			for (const one of mapped) widened.push({ ...one, matchIndex: one.matchIndex + originalStart });
+			continue;
+		}
 		widened.push({
 			matchIndex: originalStart,
 			matchLength: originalEnd - originalStart,
@@ -357,7 +469,8 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	// Try fuzzy match - work entirely in normalized space
 	const fuzzyContent = getFuzzyContent();
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	const fuzzyIndex = fuzzyContent.indexOf(fuzzyOldText);
+	// Text of only trailing whitespace normalizes to nothing, which is "found" at the start of every file.
+	const fuzzyIndex = fuzzyOldText.length === 0 ? -1 : fuzzyContent.indexOf(fuzzyOldText);
 
 	if (fuzzyIndex === -1) {
 		return {
@@ -381,18 +494,37 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	};
 }
 
-/** Occurrences of `oldText` in `fuzzyContent`, which is already fuzzy-normalized. */
-function countOccurrences(fuzzyContent: string, oldText: string, exactIndex: number | undefined): number {
-	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	// An all-whitespace needle can normalize to the empty split separator (one part per UTF-16 code unit).
-	if (fuzzyOldText.length === 0) return fuzzyContent.length - 1;
-	let count = 0;
-	let index = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : fuzzyContent.indexOf(fuzzyOldText);
-	while (index !== -1) {
-		count++;
-		index = fuzzyContent.indexOf(fuzzyOldText, index + fuzzyOldText.length);
+/**
+ * Whether `content` has `oldText` again within its only occurrence at `index` (`to/to` in `to/to/to`), where the replacement
+ * would give another text. (One of three equal lines can go: which one makes no difference.)
+ */
+function overlapsAnother(content: string, oldText: string, newText: string, index: number): boolean {
+	const end = index + oldText.length;
+	let at = index;
+	// (A few are enough: text that overlaps itself more often repeats one short piece.)
+	for (let tried = 0; tried < 8; tried++) {
+		at = content.indexOf(oldText, at + 1);
+		if (at === -1 || at >= end) return false;
+		if (newText + content.slice(end, at + oldText.length) !== content.slice(index, at) + newText) return true;
 	}
-	return count;
+	return false;
+}
+
+/** Occurrences of `oldText` in `fuzzyContent`, which is `content` fuzzy-normalized. */
+function countOccurrences(
+	content: string,
+	fuzzyContent: string,
+	oldText: string,
+	newText: string,
+	exactIndex: number | undefined,
+): number {
+	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
+	let count = 0;
+	// Text of only trailing whitespace normalizes to nothing: its exact occurrences count.
+	const [text, searched] = fuzzyOldText.length === 0 ? [content, oldText] : [fuzzyContent, fuzzyOldText];
+	const first = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : text.indexOf(searched);
+	for (let at = first; at !== -1; at = text.indexOf(searched, at + searched.length)) count++;
+	return count === 1 && overlapsAnother(text, searched, newText, first) ? 2 : count;
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
@@ -485,7 +617,7 @@ export function applyEditsToNormalizedContent(
 
 		// normalizeForFuzzyMatch is idempotent, so this is the normalized replacement base either way.
 		const exactIndex = sameSearchText && !matchResult.usedFuzzyMatch ? matchResult.index : undefined;
-		const occurrences = countOccurrences(fuzzyContent, edit.oldText, exactIndex);
+		const occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, edit.newText, exactIndex);
 		if (occurrences > 1) {
 			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
 		}
@@ -495,6 +627,10 @@ export function applyEditsToNormalizedContent(
 			matchIndex: matchResult.index,
 			matchLength: matchResult.matchLength,
 			newText: edit.newText,
+			...(!initialMatches[i].usedFuzzyMatch && {
+				exactIndex: initialMatches[i].index,
+				exactLength: edit.oldText.length,
+			}),
 		});
 	}
 
@@ -527,6 +663,8 @@ export function applyEditsToNormalizedContent(
 	}
 
 	const newContent = applyReplacements(baseContent, replacements);
+	// (Adjacent edits can cancel each other: `ab` to `a`, and the `c` after it to `bc`.)
+	if (replacements.length > 1 && newContent === baseContent) throw getNoChangeError(path, normalizedEdits.length);
 	return { baseContent, newContent, replacements };
 }
 
@@ -738,6 +876,12 @@ function buildRuns(lastComponent: LineComponent | undefined): LineRun[] {
 	return runs.reverse();
 }
 
+/**
+ * The most removed and added lines the search looks for: its work grows with their square, on the main thread (8,000 lines all
+ * replaced took 6 s). With more, everything between the common start and end is one removed and one added part.
+ */
+const MAX_SEARCHED_EDIT_LINES = 4000;
+
 /** jsdiff's Myers search (`Diff.diffWithOptionsObj`, default options) over lazily split lines. */
 function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: number, suffixLines: number): LineRun[] {
 	const oldLen = oldLines.count;
@@ -791,7 +935,7 @@ function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: num
 
 	let minDiagonalToConsider = -Infinity;
 	let maxDiagonalToConsider = Infinity;
-	const maxEditLength = newLen + oldLen;
+	const maxEditLength = Math.min(newLen + oldLen, MAX_SEARCHED_EDIT_LINES);
 	for (let editLength = 1; editLength <= maxEditLength; editLength++) {
 		for (
 			let diagonalPath = Math.max(minDiagonalToConsider, -editLength);
@@ -828,8 +972,12 @@ function diffLineRuns(oldLines: LazyLines, newLines: LazyLines, prefixLines: num
 			}
 		}
 	}
-	// Unreachable: an edit script of length oldLen + newLen always exists.
-	throw new Error("Line diff did not terminate.");
+	return [
+		{ count: prefixLines, added: false, removed: false },
+		{ count: oldLen - prefixLines - suffixLines, added: false, removed: true },
+		{ count: newLen - prefixLines - suffixLines, added: true, removed: false },
+		{ count: suffixLines, added: false, removed: false },
+	].filter((run) => run.count > 0);
 }
 
 function computeLineDiff(oldText: string, newText: string): LineDiff {
@@ -1357,7 +1505,7 @@ export async function computeEditsDiff(
 		const { spelling: shown, absolutePath } = lookup.candidate;
 		if (lookup.kind === "failed")
 			return { error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
-		const rawContent = await readFile(absolutePath, "utf-8");
+		const rawContent = decodeFileForEdit(await readFile(absolutePath), shown);
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);

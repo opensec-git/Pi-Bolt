@@ -41,15 +41,17 @@ export function clampMaxTokensToContext(
 	options?: Pick<StreamOptions, "sessionId" | "immutableMessages">,
 ): number {
 	if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
+	// A window smaller than the fixed margin plus the least usable output keeps a share of itself free instead, and the
+	// old floor of 1.
+	const usableWindow = model.contextWindow > CONTEXT_SAFETY_TOKENS + MIN_USABLE_OUTPUT_TOKENS;
+	const fixedMargin = usableWindow ? CONTEXT_SAFETY_TOKENS : Math.ceil(model.contextWindow * CONTEXT_SAFETY_RATIO);
 	const session = options?.immutableMessages === true ? options.sessionId : undefined;
 	const input = estimateContextTokens(context, session).tokens;
-	const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
+	const margin = Math.max(fixedMargin, Math.ceil(input * CONTEXT_SAFETY_RATIO));
 	let room = model.contextWindow - input - margin;
 	if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
-		room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - CONTEXT_SAFETY_TOKENS);
+		room = Math.min(MIN_OUTPUT_WITH_RATIO_MARGIN, model.contextWindow - input - fixedMargin);
 	}
-	// A window smaller than the margin plus the least usable output (test and toy models) keeps the old floor of 1.
-	const usableWindow = model.contextWindow > CONTEXT_SAFETY_TOKENS + MIN_USABLE_OUTPUT_TOKENS;
 	if (usableWindow && room < Math.max(MIN_MAX_TOKENS, Math.min(maxTokens, MIN_USABLE_OUTPUT_TOKENS))) {
 		throw new Error(
 			`Context window exceeded: the input (about ${input} tokens) leaves ${Math.max(0, room)} tokens for output in the ${model.contextWindow}-token context window`,

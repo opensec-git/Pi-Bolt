@@ -1498,3 +1498,8 @@ export function supportsLanguage(name: string): boolean {
 export function getHighlightLanguageCount(): number {
 	return hljs.listLanguages().length + pendingEagerCount;
 }
+
+/** Whether the grammars outside the eager set are there: what was highlighted before may be highlighted differently now. */
+export function areAllHighlightLanguagesLoaded(): boolean {
+	return allLanguagesLoaded;
+}

@@ -178,8 +178,8 @@ class PendingMessageQueue {
 		return drained;
 	}
 
-	clear(): void {
-		this.messages = [];
+	clear(keep?: (message: AgentMessage) => boolean): void {
+		this.messages = keep ? this.messages.filter(keep) : [];
 	}
 }
 
@@ -187,6 +187,8 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	/** The first failure of a listener, and whether the run had been cancelled before it. */
+	listenerFailure?: { error: unknown; aborted: boolean };
 };
 
 /**
@@ -370,10 +372,10 @@ export class Agent {
 		this.followUpQueue.clear();
 	}
 
-	/** Remove all queued steering and follow-up messages. */
-	clearAllQueues(): void {
-		this.clearSteeringQueue();
-		this.clearFollowUpQueue();
+	/** Remove all queued steering and follow-up messages, except those `keep` returns true for. */
+	clearAllQueues(keep?: (message: AgentMessage) => boolean): void {
+		this.steeringQueue.clear(keep);
+		this.followUpQueue.clear(keep);
 	}
 
 	/** Returns true when either queue still contains pending messages. */
@@ -572,7 +574,8 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		const run: ActiveRun = { promise, resolve: resolvePromise, abortController };
+		this.activeRun = run;
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
@@ -581,7 +584,13 @@ export class Agent {
 		try {
 			await executor(abortController.signal);
 		} catch (error) {
-			await this.handleRunFailure(error, abortController.signal.aborted);
+			const failure = run.listenerFailure ?? { error, aborted: abortController.signal.aborted };
+			try {
+				await this.handleRunFailure(failure.error, failure.aborted);
+			} finally {
+				// A reply that was still arriving has nobody left to read it.
+				abortController.abort();
+			}
 		} finally {
 			this.finishRun();
 		}
@@ -627,8 +636,21 @@ export class Agent {
 		try {
 			return this.processEventsSync(event);
 		} catch (error) {
+			this.failRun(event, error);
 			return Promise.reject(error);
 		}
+	}
+
+	/**
+	 * A listener failed, which ends the run: cancel what still runs in it (the reply, other tools) right away. The run
+	 * ends with this error, not with those the cancel causes. (The loop goes on when a progress update fails.)
+	 */
+	private failRun(event: AgentEvent, error: unknown): void {
+		const run = this.activeRun;
+		if (!run || run.listenerFailure || event.type === "tool_execution_update") return;
+		run.listenerFailure = { error, aborted: run.abortController.signal.aborted };
+		// (Not within the event being delivered: a provider that answers the abort with an event would send it from inside.)
+		queueMicrotask(() => run.abortController.abort());
 	}
 
 	private processEventsSync(event: AgentEvent): Promise<void> | undefined {
@@ -728,13 +750,18 @@ export class Agent {
 		event: AgentEvent,
 		signal: AbortSignal,
 	): Promise<void> {
-		await secondResult;
-		if (this.singleListener === first && this.secondListener === second) return;
-		if (this.listeners.size === 0) return;
-		for (const listener of this.listeners) {
-			if (listener === first || listener === second) continue;
-			const nextResult = listener(event, signal);
-			if (isPromiseLike(nextResult)) await nextResult;
+		try {
+			await secondResult;
+			if (this.singleListener === first && this.secondListener === second) return;
+			if (this.listeners.size === 0) return;
+			for (const listener of this.listeners) {
+				if (listener === first || listener === second) continue;
+				const nextResult = listener(event, signal);
+				if (isPromiseLike(nextResult)) await nextResult;
+			}
+		} catch (error) {
+			this.failRun(event, error);
+			throw error;
 		}
 	}
 
@@ -744,12 +771,17 @@ export class Agent {
 		event: AgentEvent,
 		signal: AbortSignal,
 	): Promise<void> {
-		await pending;
-		if ((this.singleListener === single && this.secondListener === null) || this.listeners.size === 0) return;
-		const listeners = this.listeners.values();
-		for (let next = listeners.next(); !next.done; next = listeners.next()) {
-			if (next.value === single) continue;
-			await next.value(event, signal);
+		try {
+			await pending;
+			if ((this.singleListener === single && this.secondListener === null) || this.listeners.size === 0) return;
+			const listeners = this.listeners.values();
+			for (let next = listeners.next(); !next.done; next = listeners.next()) {
+				if (next.value === single) continue;
+				await next.value(event, signal);
+			}
+		} catch (error) {
+			this.failRun(event, error);
+			throw error;
 		}
 	}
 
@@ -759,9 +791,14 @@ export class Agent {
 		event: AgentEvent,
 		signal: AbortSignal,
 	): Promise<void> {
-		await pending;
-		for (let next = listeners.next(); !next.done; next = listeners.next()) {
-			await next.value(event, signal);
+		try {
+			await pending;
+			for (let next = listeners.next(); !next.done; next = listeners.next()) {
+				await next.value(event, signal);
+			}
+		} catch (error) {
+			this.failRun(event, error);
+			throw error;
 		}
 	}
 }

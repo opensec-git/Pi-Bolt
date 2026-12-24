@@ -7,6 +7,7 @@
 
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
+	clearSessionRequestCaches,
 	contentText,
 	getCurrentSystemMessage,
 	type Message,
@@ -252,6 +253,18 @@ function estimateFromAssistantUsage(
 	};
 }
 
+/**
+ * Whether no response follows the target of the context edit `editId` up to the edit, nor is the target: it was a failed
+ * attempt omitted before its retry, or a message not sent yet, so the usage of an earlier response still holds.
+ */
+function editsAfterLastResponse(projection: SessionProjection, editId: string, targetId: string): boolean {
+	let i = projection.entries.findIndex((entry) => entry.sourceEntry.id === editId);
+	for (; i >= 0 && projection.entries[i].messages[0]?.role !== "assistant"; i--) {
+		if (projection.entries[i].sourceEntry.id === targetId) return true;
+	}
+	return false;
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
@@ -274,7 +287,10 @@ export function estimateProjectedContextTokens(
 		let latestInvalidatingEntryIndex = -1;
 		for (let i = branchEntries.length - 1; i >= 0; i--) {
 			const entry = branchEntries[i];
-			if (entry.type === "context_edit" || entry.type === "compaction") {
+			if (
+				entry.type === "compaction" ||
+				(entry.type === "context_edit" && !editsAfterLastResponse(projection, entry.id, entry.targetId))
+			) {
 				latestInvalidatingEntryIndex = i;
 				break;
 			}
@@ -680,6 +696,17 @@ export function getSummarizationFailure(response: AssistantMessage, label: strin
 	if (response.stopReason === "length") {
 		return `${label} failed: generation hit the token cap and the summary is incomplete`;
 	}
+	if (response.stopReason === "aborted") {
+		return `${label} failed: the summary was cut off`;
+	}
+	// (An answer with a tool call has its own message, from the callers.)
+	if (
+		response.stopReason === "stop" &&
+		contentText(response.content).trim() === "" &&
+		!response.content.some((block) => block.type === "toolCall")
+	) {
+		return `${label} failed: the summary is empty`;
+	}
 	return undefined;
 }
 
@@ -745,24 +772,35 @@ export async function completeSummarization(
 ): Promise<AssistantMessage> {
 	// Avoid cache writes for one-off summaries. Reuse caller-supplied routing when available;
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
-	const requestOptions: SimpleStreamOptions = {
-		...options,
-		cacheRetention: "none",
-		sessionId: options.sessionId ?? uuidv7(),
-	};
+	const sessionId = options.sessionId ?? uuidv7();
+	const requestOptions: SimpleStreamOptions = { ...options, cacheRetention: "none", sessionId };
 	const produce = async (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
 		streamFn
 			? (await streamFn(model, context, attemptOptions)).result()
 			: completeSimple(model, context, attemptOptions);
-	const response = await retryAssistantCall(() => produce(requestOptions), retry, requestOptions.signal, callbacks);
-	// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
-	// Summarize once more without reasoning instead of failing the compaction.
-	if (response.stopReason !== "length" || !requestOptions.reasoning) {
+	const send = (attemptOptions: SimpleStreamOptions): Promise<AssistantMessage> =>
+		retryAssistantCall(() => produce(attemptOptions), retry, requestOptions.signal, callbacks);
+	const { reasoning, ...withoutReasoning } = requestOptions;
+	const { maxTokens, ...uncapped } = withoutReasoning;
+	try {
+		let response = await send(requestOptions);
+		// Reasoning shares the summary's output cap on some providers and can use all of it (#9512).
+		// Summarize once more without reasoning instead of failing the compaction.
+		if (response.stopReason === "length" && reasoning) {
+			const retried = await send(withoutReasoning);
+			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+		}
+		// Some models reason whatever they are asked, or without being declared to: then only the model's own output limit,
+		// which upstream asks for from the start, leaves room for the summary.
+		if (response.stopReason === "length" && maxTokens !== undefined && maxTokens < model.maxTokens) {
+			const retried = await send(uncapped);
+			response = { ...retried, usage: combineUsage(response.usage, retried.usage) };
+		}
 		return response;
+	} finally {
+		// No later request has the ID made here: what the request caches keep for it, the whole prompt, would only take room.
+		if (options.sessionId === undefined) clearSessionRequestCaches(sessionId);
 	}
-	const { reasoning: _reasoning, ...withoutReasoning } = requestOptions;
-	const retried = await retryAssistantCall(() => produce(withoutReasoning), retry, requestOptions.signal, callbacks);
-	return { ...retried, usage: combineUsage(response.usage, retried.usage) };
 }
 
 /**
@@ -933,6 +971,8 @@ const MIN_SUMMARY_CHUNK_TOKENS = 1024;
 const MIN_SUMMARY_SPLIT_TOKENS = 8192;
 /** Most requests a split summary makes. Older history beyond them is omitted with a marker. */
 const MAX_SUMMARY_CHUNKS = 12;
+/** Room each request of a split summary has for the markers of omitted and continued text. */
+const SUMMARY_MARKER_CHARS = 200;
 /** Most times a split summary halves its budget because the provider still reports an overflow. */
 const MAX_SUMMARY_BUDGET_HALVINGS = 6;
 
@@ -1035,7 +1075,7 @@ async function foldSummary(
 		const roomChars = roomTokens * 4;
 
 		// Omit the oldest messages that the remaining requests cannot cover.
-		const allowedChars = (MAX_SUMMARY_CHUNKS - requests) * roomChars;
+		const allowedChars = (MAX_SUMMARY_CHUNKS - requests) * (roomChars - SUMMARY_MARKER_CHARS);
 		let keptChars = 0;
 		let keepFrom = pieces.length;
 		while (keepFrom > 0 && keptChars + pieces[keepFrom - 1].length + 2 <= allowedChars) {

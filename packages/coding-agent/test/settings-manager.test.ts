@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+	chmodSync,
+	existsSync,
+	linkSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -27,6 +37,26 @@ describe("SettingsManager", () => {
 	});
 
 	describe("preserves externally added settings", () => {
+		it("keeps the thinking levels another process set for other models", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			const levels = () => JSON.parse(readFileSync(settingsPath, "utf-8")).modelThinkingLevels;
+			const [first, second] = [
+				SettingsManager.create(projectDir, agentDir),
+				SettingsManager.create(projectDir, agentDir),
+			];
+			first.setModelThinkingLevel("p", "a", "high");
+			await first.flush();
+			second.setModelThinkingLevel("p", "b", "low");
+			await second.flush();
+			expect(levels()).toEqual({ "p/a": "high", "p/b": "low" });
+			second.removeModelThinkingLevel("p", "b");
+			await second.flush();
+			expect(levels()).toEqual({ "p/a": "high" });
+			first.removeModelThinkingLevel("p", "a");
+			await first.flush();
+			expect(levels()).toBeUndefined();
+		});
+
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file
 			const settingsPath = join(agentDir, "settings.json");
@@ -344,6 +374,40 @@ describe("SettingsManager", () => {
 				{ scope: "project", path: projectSettingsPath },
 			]);
 			expect(manager.drainErrors()).toEqual([]);
+		});
+	});
+
+	describe.skipIf(process.platform === "win32")("the settings file as the user set it up", () => {
+		const save = async () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.setTheme("new");
+			await manager.flush();
+			return manager.drainErrors();
+		};
+
+		it.skipIf(process.getuid?.() === 0)("reports a read-only file and leaves it alone", async () => {
+			const file = join(agentDir, "settings.json");
+			writeFileSync(file, '{"theme":"old"}');
+			chmodSync(file, 0o444);
+			expect(await save()).toHaveLength(1);
+			expect(readFileSync(file, "utf-8")).toBe('{"theme":"old"}');
+		});
+
+		it("writes through a link whose target does not exist yet", async () => {
+			const file = join(agentDir, "settings.json");
+			const shared = join(agentDir, "shared.json");
+			symlinkSync(shared, file);
+			expect(await save()).toEqual([]);
+			expect(lstatSync(file).isSymbolicLink()).toBe(true);
+			expect(JSON.parse(readFileSync(shared, "utf-8"))).toMatchObject({ theme: "new" });
+		});
+
+		it("keeps the other names of the file", async () => {
+			const file = join(agentDir, "settings.json");
+			writeFileSync(file, "{}");
+			linkSync(file, join(agentDir, "other.json"));
+			expect(await save()).toEqual([]);
+			expect(JSON.parse(readFileSync(join(agentDir, "other.json"), "utf-8"))).toMatchObject({ theme: "new" });
 		});
 	});
 

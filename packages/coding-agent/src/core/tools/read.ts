@@ -1,7 +1,14 @@
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import { isUtf8 } from "buffer";
 import { type BigIntStats, constants } from "fs";
-import { type FileHandle, access as fsAccess, open as fsOpen, readFile as fsReadFile } from "fs/promises";
+import {
+	type FileHandle,
+	access as fsAccess,
+	open as fsOpen,
+	readFile as fsReadFile,
+	stat as fsStat,
+} from "fs/promises";
+import { setTimeout as sleep } from "timers/promises";
 import type { Static } from "typebox";
 import { TextDecoder } from "util";
 import { markProcessedImageBlock, processImage } from "../../utils/image-process.ts";
@@ -90,6 +97,29 @@ async function* readLocalFileChunks(path: string): AsyncIterable<Uint8Array> {
 		yield* handle.createReadStream({ end, autoClose: false });
 	} finally {
 		await handle.close();
+	}
+}
+
+/**
+ * Ends the opening of a named pipe that no program writes to, for a read that was cancelled. It would hold one of the few
+ * threads for file access for good: after some such reads, other file tools wait forever. Opening the pipe for writing
+ * gives it its other side.
+ */
+async function releasePipe(path: string, isReleased: () => boolean): Promise<void> {
+	try {
+		if (!(await fsStat(path)).isFIFO()) return;
+	} catch {
+		return;
+	}
+	// (The read's own opening may still wait for a thread: then nothing has the pipe open yet.)
+	for (let tries = 0; tries < 100 && !isReleased(); tries++) {
+		try {
+			await (await fsOpen(path, constants.O_WRONLY | constants.O_NONBLOCK)).close();
+			return;
+		} catch (error) {
+			if (!(error instanceof Error && "code" in error && error.code === "ENXIO")) return;
+			await sleep(20);
+		}
 	}
 }
 
@@ -502,8 +532,7 @@ interface SelectedLines {
 }
 
 /**
- * Whether a range can be streamed. Other values (fractional, negative limit) keep the whole-file path,
- * whose array slicing defines what they select, for example limit -1 as all lines but the last.
+ * Whether a range is of whole lines. The tool makes one of any other (fractional, negative limit) before it reads.
  */
 function isStreamableRange(offset: number | undefined, limit: number | undefined): boolean {
 	return (
@@ -636,6 +665,11 @@ export function createReadToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			// Whole lines, and at least one, as for grep, find and ls: the notice tells where to continue from.
+			if (!isStreamableRange(offset, limit)) {
+				if (offset !== undefined) offset = Math.floor(offset);
+				if (limit !== undefined) limit = Math.max(1, Math.floor(limit));
+			}
 			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
 				(resolve, reject) => {
 					if (signal?.aborted) {
@@ -643,16 +677,20 @@ export function createReadToolDefinition(
 						return;
 					}
 					let aborted = false;
+					let finished = false;
+					const baseCwd = ctx?.cwd || cwd;
 					const onAbort = () => {
 						aborted = true;
 						reject(new Error("Operation aborted"));
+						if (ops === defaultReadOperations) {
+							void releasePipe(readCandidates(path, baseCwd)[0].absolutePath, () => finished);
+						}
 					};
 					signal?.addEventListener("abort", onAbort, { once: true });
 
 					(async () => {
 						let localHandle: FileHandle | undefined;
 						try {
-							const baseCwd = ctx?.cwd || cwd;
 							const candidates = readCandidates(path, baseCwd);
 							let found = candidates[0];
 							let absolutePath = found.absolutePath;
@@ -768,8 +806,9 @@ export function createReadToolDefinition(
 							let details: ReadToolDetails | undefined;
 							if (mimeType) {
 								// Read image as binary (reusing open handle if we already opened a >= 1 MiB image).
+								// (The native read may have stopped after the first text a read shows: it does not know BMP.)
 								const buffer =
-									smallFile ??
+									(nativeHeadMeta ? await ops.readFile(absolutePath) : smallFile) ??
 									(localHandle && stat?.isFile()
 										? await readSizedFromHandle(localHandle, fileSize)
 										: await ops.readFile(absolutePath));
@@ -940,6 +979,7 @@ export function createReadToolDefinition(
 							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(error);
 						} finally {
+							finished = true;
 							if (localHandle) await localHandle.close().catch(() => {});
 						}
 					})();

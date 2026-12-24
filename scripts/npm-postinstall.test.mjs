@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -481,6 +481,26 @@ test("Windows: installing again replaces the files that are there", async (t) =>
 	assert.deepEqual(leftovers, []);
 });
 
+test("Windows: a file that cannot be put in place leaves the build that was there whole", async (t) => {
+	const signer = newKey();
+	const { fetch } = fakeFetch(githubRoutes(makeRelease({ signer })));
+	const pkgDir = makePackage(t);
+	const bin = join(pkgDir, "bin");
+	mkdirSync(join(bin, "theme"));
+	for (const name of ["pi-bolt.exe", "pi-bolt.txt", join("theme", "dark.json")]) writeFileSync(join(bin, name), "the build before");
+	const files = () => Object.fromEntries(readdirSync(bin, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+		.map((entry) => [join(entry.parentPath, entry.name), readFileSync(join(entry.parentPath, entry.name), "utf8")]));
+	const before = files();
+	const rename = fs.renameSync;
+	t.mock.method(fs, "renameSync", (from, to) => {
+		// (An antivirus that has the new executable open.)
+		if (to === join(bin, "pi-bolt.exe") && !String(from).endsWith(".pibolt-old")) throw new Error("EPERM: operation not permitted");
+		rename(from, to);
+	});
+	await assert.rejects(run(pkgDir, { fetch, key: signer.key }).promise, /EPERM/);
+	assert.deepEqual(files(), before);
+});
+
 test("the npm package's tar: the file asked for, also under a pax name; false when it is not there", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-bolt-npm-test-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -638,7 +658,7 @@ test("the placeholder, run without the install script: on Linux it starts the la
 	assert.equal(linux.status, 0);
 });
 
-test("the launcher's first run of a version removes the versions installed before it", { skip: (!findSh() || process.platform === "win32") && "no sh" }, (t) => {
+test("the launcher's first run of a version removes the versions older than it", { skip: (!findSh() || process.platform === "win32") && "no sh" }, (t) => {
 	const pkgDir = makePackage(t);
 	// (Linux: no macOS folder, and uname says Linux.)
 	launcherSeesMacosAt(pkgDir, join(pkgDir, "no-such-folder"));
@@ -650,6 +670,9 @@ test("the launcher's first run of a version removes the versions installed befor
 	);
 	mkdirSync(join(home, "npm", "0.7.4", "pi-bolt-linux-x64"), { recursive: true });
 	mkdirSync(join(home, "npm", "notes"), { recursive: true });
+	// A newer version, installed globally beside a project's pinned one, say, is not downloaded again at its next run.
+	const newer = `${major}.${minor + 10}.0`;
+	mkdirSync(join(home, "npm", newer, "pi-bolt-linux-x64"), { recursive: true });
 	// A session of 0.7.3 that is still running keeps its folder.
 	const running = join(home, "npm", "0.7.3", "pi-bolt-linux-x64");
 	mkdirSync(running, { recursive: true });
@@ -662,7 +685,7 @@ test("the launcher's first run of a version removes the versions installed befor
 	});
 	assert.equal(result.stdout, "the build: --version\n", result.stderr);
 	assert.equal(result.status, 0);
-	assert.deepEqual(readdirSync(join(home, "npm")).sort(), ["0.7.3", VERSION, "notes"]);
+	assert.deepEqual(readdirSync(join(home, "npm")).sort(), ["0.7.3", VERSION, newer, "notes"].sort());
 });
 
 // #280: on a musl system (Alpine) the launcher runs the musl build, which install.sh names so.

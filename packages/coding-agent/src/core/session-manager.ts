@@ -16,6 +16,7 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-ai";
 import {
+	accessSync,
 	appendFileSync,
 	closeSync,
 	copyFileSync,
@@ -30,6 +31,9 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	realpathSync,
+	renameSync,
+	rmSync,
 	type Stats,
 	statSync,
 	unlinkSync,
@@ -273,12 +277,13 @@ function buildTranscriptMeta(messages: readonly AgentMessage[]): MutableTranscri
 	return meta;
 }
 
-function snapshotTranscriptMeta(meta: MutableTranscriptMeta): TranscriptMeta {
+function snapshotTranscriptMeta(meta: MutableTranscriptMeta, source: readonly AgentMessage[]): TranscriptMeta {
 	return {
 		length: meta.length,
 		allStandardLlmRoles: meta.allStandardLlmRoles,
 		systemIndices: meta.systemIndices.slice(),
 		hasDiagnostics: meta.hasDiagnostics,
+		source,
 	};
 }
 
@@ -704,7 +709,10 @@ function projectSessionPathWithBoundaries(
 	const messages: AgentMessage[] = [];
 	let afterCompaction: number | null = null;
 	let foundAfterCompaction = false;
-	let afterEdit: number | undefined;
+	let afterEdit = 0;
+	let lastResponse = -1;
+	let hasContextEdits = false;
+	let editedOffsets: Map<string, number> | undefined;
 	for (let i = 0; i < len; i++) {
 		const sourceEntry = contextEntries[i]!;
 		if (sameAsPath) applySessionContextSetting(settings, sourceEntry);
@@ -716,23 +724,34 @@ function projectSessionPathWithBoundaries(
 		// buildContextEntries() may retain an older compaction entry because its
 		// raw ID lies inside the newest retained range. Only the newest compaction
 		// at index zero contributes a checkpoint and summary.
-		const entryMessages =
-			sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edits?.get(sourceEntry.id));
+		const edit = edits?.get(sourceEntry.id);
+		if (edit) {
+			editedOffsets ??= new Map<string, number>();
+			editedOffsets.set(sourceEntry.id, messages.length);
+		}
+		const entryMessages = sourceEntry.type === "compaction" && i > 0 ? [] : projectContextEntry(sourceEntry, edit);
 		projectedEntries[i] = { sourceEntry, messages: entryMessages };
 		if (entryMessages.length === 1) {
 			messages.push(entryMessages[0]!);
 		} else if (entryMessages.length > 1) {
 			for (let j = 0; j < entryMessages.length; j++) messages.push(entryMessages[j]!);
 		}
-		if (sourceEntry.type === "context_edit") afterEdit = messages.length;
+		if (edits && entryMessages[0]?.role === "assistant") lastResponse = messages.length - 1;
+		if (sourceEntry.type === "context_edit") {
+			hasContextEdits = true;
+			// An edit of a message that no response follows, such as a failed attempt omitted before its retry or a
+			// message not sent yet, changes nothing that the usage of an earlier response covers (#10287).
+			const editedOffset = editedOffsets?.get(sourceEntry.targetId);
+			if (editedOffset === undefined || lastResponse >= editedOffset) afterEdit = messages.length;
+		}
 	}
 	if (checkpoint && !foundAfterCompaction) afterCompaction = messages.length;
 	return {
 		projection: { entries: projectedEntries, messages, thinkingLevel: settings.thinkingLevel, model: settings.model },
 		usageBoundaries: {
 			afterCompaction,
-			afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit ?? 0),
-			hasContextEdits: afterEdit !== undefined,
+			afterInvalidation: Math.max(afterCompaction ?? 0, afterEdit),
+			hasContextEdits,
 		},
 	};
 }
@@ -830,15 +849,45 @@ function writeSessionEntries(fd: number, entries: readonly FileEntry[]): void {
 	writer.flush();
 }
 
+/** Writes `entries` as the session file `path`, first into a file beside it: a write that fails leaves `path` as it was. */
+function replaceSessionFile(path: string, entries: readonly FileEntry[]): void {
+	const write = (file: string, flags: "w" | "wx") => {
+		const fd = openSessionFile(file, flags);
+		try {
+			writeSessionEntries(fd, entries);
+		} finally {
+			closeSync(fd);
+		}
+	};
+	let target = path;
+	if (existsSync(path)) {
+		target = realpathSync(path);
+		// (A file that may not be written is not replaced either.)
+		accessSync(target, fsConstants.W_OK);
+	}
+	const temp = join(dirname(target), `.fork-${createSessionId()}.tmp`);
+	try {
+		write(temp, "wx");
+		renameSync(temp, target);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		// In a folder that takes no new files, or while another program on Windows has the file open, only it can be written.
+		if (!["EACCES", "EPERM", "EROFS", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		write(target, "w");
+	}
+}
+
 /**
  * Compute the default session directory for a cwd.
  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
  */
 function getDefaultSessionDirPath(cwd: string, agentDir: string = getDefaultAgentDir()): string {
-	const resolvedCwd = resolvePath(cwd);
-	const resolvedAgentDir = resolvePath(agentDir);
-	const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-	return join(resolvedAgentDir, "sessions", safePath);
+	return join(resolvePath(agentDir), "sessions", defaultSessionDirName(resolvePath(cwd)));
+}
+
+/** Different directories can have the same name: demo/api and demo-api. */
+function defaultSessionDirName(resolvedCwd: string): string {
+	return `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
 }
 
 export function getDefaultSessionDir(cwd: string, agentDir: string = getDefaultAgentDir()): string {
@@ -893,6 +942,12 @@ function getBunJsonl(): BunJsonlParser | undefined {
 	return typeof j?.parseChunk === "function" ? j : undefined;
 }
 
+function countLineFeeds(bytes: Buffer): number {
+	let count = 0;
+	for (let at = bytes.indexOf(0x0a); at !== -1; at = bytes.indexOf(0x0a, at + 1)) count++;
+	return count;
+}
+
 /** Exported for testing */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	const bunJsonl = getBunJsonl();
@@ -924,7 +979,8 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 		if (fileSize === 0) return entries;
 		const bufferSize = Math.min(SESSION_READ_BUFFER_SIZE, Math.max(4096, fileSize));
 		const buffer = Buffer.allocUnsafe(bufferSize);
-		let carry: Buffer | undefined;
+		// The pieces of a line no read has ended yet, joined once it ends.
+		let carry: Buffer[] = [];
 		let firstChunk = true;
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
@@ -938,17 +994,19 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 			}
 			const raw = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
 			endedWithNewline = raw[raw.length - 1] === 0x0a;
-			const combined = carry !== undefined && carry.length > 0 ? Buffer.concat([carry, raw]) : raw;
-			const lastNl = combined.lastIndexOf(0x0a);
+			const lastNl = raw.lastIndexOf(0x0a);
 			if (lastNl === -1) {
-				carry = Buffer.from(combined);
+				carry.push(Buffer.from(raw));
 				continue;
 			}
-			const completeSlice = combined.subarray(0, lastNl + 1);
-			carry = lastNl + 1 < combined.length ? Buffer.from(combined.subarray(lastNl + 1)) : undefined;
+			const lines = raw.subarray(0, lastNl + 1);
+			const completeSlice = carry.length > 0 ? Buffer.concat([...carry, lines]) : lines;
+			carry = lastNl + 1 < raw.length ? [Buffer.from(raw.subarray(lastNl + 1))] : [];
 			const res = bunJsonl.parseChunk(completeSlice);
 			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
+			// The parser also takes a record that spans lines, as a damaged file can seem to have.
+			if (values.length !== countLineFeeds(completeSlice)) return undefined;
 			for (let i = 0; i < values.length; i++) {
 				const entry = values[i] as FileEntry;
 				if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
@@ -960,8 +1018,8 @@ function tryLoadEntriesWithBunJsonl(filePath: string, bunJsonl: BunJsonlParser):
 				if (validHeader && isSessionRecord(entry, entriesHaveIds)) entries.push(entry);
 			}
 		}
-		if (carry !== undefined && carry.length > 0) {
-			const res = bunJsonl.parseChunk(carry);
+		if (carry.length > 0) {
+			const res = bunJsonl.parseChunk(carry.length === 1 ? carry[0]! : Buffer.concat(carry));
 			if (res.error !== null || !res.done) return undefined;
 			const values = res.values;
 			for (let i = 0; i < values.length; i++) {
@@ -1120,6 +1178,12 @@ function readSessionHeaderForDiscovery(filePath: string): SessionHeader | null {
 	}
 }
 
+/** The cwd a session file's header names. */
+export function readSessionCwd(filePath: string): string | undefined {
+	const header = readSessionHeaderForDiscovery(filePath);
+	return header ? getSessionHeaderCwd(header) : undefined;
+}
+
 function getSessionHeaderCwd(header: SessionHeader): string | undefined {
 	const cwd = (header as { cwd?: unknown }).cwd;
 	return typeof cwd === "string" ? cwd : undefined;
@@ -1129,8 +1193,22 @@ function sessionCwdMatches(cwd: string | undefined, resolvedCwd: string): boolea
 	return cwd !== undefined && cwd !== "" && pathsEqual(resolvePath(cwd), resolvedCwd);
 }
 
-/** Exported for testing */
-export function findMostRecentSession(sessionDir: string, cwd?: string): string | null {
+/**
+ * Whether a session in the default directory of `resolvedCwd` is of another project whose default directory is the same one.
+ * A session that names no cwd, or one with another default directory (its project was moved), counts as this project's.
+ */
+function isOtherProjectsSession(cwd: string | undefined, resolvedCwd: string): boolean {
+	if (!cwd || cwd === resolvedCwd || sessionCwdMatches(cwd, resolvedCwd)) return false;
+	return defaultSessionDirName(resolvePath(cwd)) === defaultSessionDirName(resolvedCwd);
+}
+
+/** Whether a session with the header cwd `cwd` is listed for the project `resolvedCwd`; `defaultDir`: from its default directory. */
+function isProjectSession(cwd: string | undefined, resolvedCwd: string, defaultDir: boolean): boolean {
+	return defaultDir ? !isOtherProjectsSession(cwd, resolvedCwd) : sessionCwdMatches(cwd, resolvedCwd);
+}
+
+/** `defaultDir`: `sessionDir` is the default directory of `cwd`. Exported for testing */
+export function findMostRecentSession(sessionDir: string, cwd?: string, defaultDir = false): string | null {
 	const resolvedSessionDir = normalizePath(sessionDir);
 	const resolvedCwd = cwd ? resolvePath(cwd) : undefined;
 	try {
@@ -1149,7 +1227,9 @@ export function findMostRecentSession(sessionDir: string, cwd?: string): string 
 
 		for (const { path } of files) {
 			const header = readSessionHeaderForDiscovery(path);
-			if (header && (!resolvedCwd || sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd))) return path;
+			if (header && (!resolvedCwd || isProjectSession(getSessionHeaderCwd(header), resolvedCwd, defaultDir))) {
+				return path;
+			}
 		}
 		return null;
 	} catch {
@@ -1273,7 +1353,9 @@ async function forEachLineOfFile(
 				}
 			}
 			if (pos < bytesRead) carry.push(Buffer.from(buffer.subarray(pos)));
-			if (chunk.length !== SESSION_READ_BUFFER_SIZE) chunk = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+			if (bytesRead === chunk.length && chunk.length !== SESSION_READ_BUFFER_SIZE) {
+				chunk = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+			}
 		}
 		if (carry.length > 0) {
 			const line = Buffer.concat(carry);
@@ -1304,7 +1386,9 @@ async function scanSessionInfo(
 	let name: string | undefined;
 	let lastActivityTime: number | undefined;
 
-	const firstReadSize = idPrefix === undefined ? SESSION_READ_BUFFER_SIZE : SESSION_HEADER_READ_BUFFER_SIZE;
+	// (One byte more than the file has: the first read then shows that it was all.)
+	const firstReadSize =
+		idPrefix === undefined ? Math.min(SESSION_READ_BUFFER_SIZE, stats.size + 1) : SESSION_HEADER_READ_BUFFER_SIZE;
 	const bytesRead = await forEachLineOfFile(filePath, signal, firstReadSize, (buffer, start, end) => {
 		if (header) {
 			const kind = classifySessionLine(buffer, start, end);
@@ -1952,23 +2036,26 @@ export class SessionManager {
 
 	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
 		this._closeAppendFile();
-		this.sessionFile = resolvePath(sessionFile);
-		if (existsSync(this.sessionFile)) {
-			const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+		const path = resolvePath(sessionFile);
+		// (Nothing of the session before changes until the file is read, and written where it has to be: either can fail.)
+		if (existsSync(path)) {
+			const entries = preloadedFileEntries ?? loadEntriesFromFile(path);
 
 			// If file was empty, initialize it with a valid session header. If it was
 			// non-empty but did not parse as a pi session, fail without modifying it.
 			if (entries.length === 0) {
-				const explicitPath = this.sessionFile;
-				if (statSync(explicitPath).size > 0) {
-					throw new Error(`Session file is not a valid ${APP_NAME} session: ${explicitPath}`);
+				if (statSync(path).size > 0) {
+					throw new Error(`Session file is not a valid ${APP_NAME} session: ${path}`);
 				}
-				this.newSession();
-				this.sessionFile = explicitPath;
-				this._rewriteFile();
+				const header = this._newHeader();
+				this._writeFile(path, [header]);
+				this._startSession(header);
+				this.sessionFile = path;
 				this.flushed = true;
 				return;
 			}
+			if (migrateToCurrentVersion(entries)) this._writeFile(path, entries);
+			this.sessionFile = path;
 
 			// (Only a file with a parent missing, or after its child, is walked again: a healthy file is not.)
 			const relinked = this._loadEntries(entries) ? relinkOrphanedEntries(this.fileEntries, this.byId) : 0;
@@ -1980,9 +2067,8 @@ export class SessionManager {
 			}
 			this.flushed = true;
 		} else {
-			const explicitPath = this.sessionFile;
 			this.newSession();
-			this.sessionFile = explicitPath; // preserve explicit path from --session flag
+			this.sessionFile = path; // preserve explicit path from --session flag
 		}
 	}
 
@@ -1990,16 +2076,28 @@ export class SessionManager {
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
 		}
-		this.sessionId = options?.id ?? createSessionId();
-		const timestamp = new Date().toISOString();
-		const header: SessionHeader = {
+		const header = this._newHeader(options);
+		this._startSession(header);
+		if (this.persist) {
+			const fileTimestamp = header.timestamp.replace(/[:.]/g, "-");
+			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+		}
+		return this.sessionFile;
+	}
+
+	private _newHeader(options?: NewSessionOptions): SessionHeader {
+		return {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
-			id: this.sessionId,
-			timestamp,
+			id: options?.id ?? createSessionId(),
+			timestamp: new Date().toISOString(),
 			cwd: this.cwd,
 			parentSession: options?.parentSession,
 		};
+	}
+
+	private _startSession(header: SessionHeader): void {
+		this.sessionId = header.id;
 		this._closeAppendFile();
 		this.fileEntries = [header];
 		this.leafPath = undefined;
@@ -2016,12 +2114,6 @@ export class SessionManager {
 		this.leafId = null;
 		this.linksMayCycle = false;
 		this.flushed = false;
-
-		if (this.persist) {
-			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
-		}
-		return this.sessionFile;
 	}
 
 	/** Returns whether an entry names a parent that is not before it in the file (_buildIndex()). */
@@ -2032,9 +2124,7 @@ export class SessionManager {
 			this.fileEntries = entries;
 			this.sessionId = header.id;
 
-			if (migrateToCurrentVersion(this.fileEntries)) {
-				this._rewriteFile();
-			}
+			migrateToCurrentVersion(this.fileEntries);
 		} else {
 			this.newSession(options);
 			this.fileEntries = this.fileEntries.concat(entries);
@@ -2099,16 +2189,12 @@ export class SessionManager {
 		return unlinked;
 	}
 
-	private _rewriteFile(): void {
-		if (!this.persist || !this.sessionFile) return;
+	/** Writes a whole session file: `path` has what it had until all of it is written. */
+	private _writeFile(path: string, entries: readonly FileEntry[]): void {
+		if (!this.persist) return;
 		this._closeAppendFile();
-		mkdirSync(dirname(this.sessionFile), { recursive: true, mode: SESSION_DIR_MODE });
-		const fd = openSessionFile(this.sessionFile, "w");
-		try {
-			writeSessionEntries(fd, this.fileEntries);
-		} finally {
-			closeSync(fd);
-		}
+		mkdirSync(dirname(path), { recursive: true, mode: SESSION_DIR_MODE });
+		replaceSessionFile(path, entries);
 	}
 
 	isPersisted(): boolean {
@@ -2173,10 +2259,14 @@ export class SessionManager {
 					throw error;
 				}
 			}
+			let written = false;
 			try {
 				writeSessionEntries(fd, this.fileEntries);
+				written = true;
 			} finally {
 				closeSync(fd);
+				// (The next entry creates the file again, with all of them.)
+				if (!written) rmSync(this.sessionFile, { force: true });
 			}
 			this.flushed = true;
 		} else {
@@ -2624,7 +2714,7 @@ export class SessionManager {
 			usageBoundaries = built.usageBoundaries;
 			meta = buildTranscriptMeta(projection.messages);
 		}
-		const metaSnapshot = snapshotTranscriptMeta(meta);
+		const metaSnapshot = snapshotTranscriptMeta(meta, projection.messages);
 		setTranscriptMeta(projection.messages, metaSnapshot);
 		this.projection = {
 			leafId,
@@ -2912,7 +3002,8 @@ export class SessionManager {
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
-		const fromId = this.leafId ?? "root";
+		const previousLeafId = this.leafId;
+		const fromId = previousLeafId ?? "root";
 		this.leafId = branchFromId;
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
@@ -2925,7 +3016,12 @@ export class SessionManager {
 			usage,
 			fromHook,
 		};
-		this._appendEntry(entry);
+		try {
+			this._appendEntry(entry);
+		} catch (error) {
+			this.leafId = previousLeafId;
+			throw error;
+		}
 		return entry.id;
 	}
 
@@ -3011,11 +3107,10 @@ export class SessionManager {
 		if (!this.persist) return undefined;
 
 		// Match _persist(): setup-only branches create their file when the first conversation message arrives.
+		this.flushed = false;
 		if (this._hasConversation()) {
-			this._rewriteFile();
+			this._writeFile(newSessionFile, this.fileEntries);
 			this.flushed = true;
-		} else {
-			this.flushed = false;
 		}
 		return newSessionFile;
 	}
@@ -3056,8 +3151,8 @@ export class SessionManager {
 	 */
 	static continueRecent(cwd: string, sessionDir?: string): SessionManager {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
-		const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const mostRecent = findMostRecentSession(dir, cwd, defaultDir);
 		if (mostRecent) {
 			return new SessionManager(cwd, sessionDir, mostRecent, true);
 		}
@@ -3173,7 +3268,7 @@ export class SessionManager {
 		match: "exact" | "unique-prefix" = "exact",
 	): string | undefined {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const resolvedCwd = resolvePath(cwd);
 
 		let prefixMatch: string | undefined;
@@ -3190,7 +3285,7 @@ export class SessionManager {
 				}
 				const exact = header.id === id;
 				if (!exact && (match === "exact" || !id || !header.id.startsWith(id))) continue;
-				if (filterCwd && !sessionCwdMatches(getSessionHeaderCwd(header), resolvedCwd)) continue;
+				if (!isProjectSession(getSessionHeaderCwd(header), resolvedCwd, defaultDir)) continue;
 				if (exact) return path;
 				if (prefixMatch) needsListing = true;
 				prefixMatch = path;
@@ -3215,9 +3310,9 @@ export class SessionManager {
 		idPrefix?: string,
 	): Promise<SessionInfo[]> {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
-		const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
+		const defaultDir = sessionDir === undefined || pathsEqual(dir, getDefaultSessionDirPath(cwd));
 		const resolvedCwd = resolvePath(cwd);
-		const includeSession = (session: SessionInfo) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+		const includeSession = (session: SessionInfo) => isProjectSession(session.cwd, resolvedCwd, defaultDir);
 		const progress: SessionListProgress | undefined = onProgress
 			? (loaded, total, partialSessions) => onProgress(loaded, total, partialSessions?.filter(includeSession))
 			: undefined;

@@ -57,6 +57,19 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 		}
 	});
 
+	it("says that the start of the output is hidden when wrapping hides it", () => {
+		const { stub } = createTuiStub(80);
+		const show = (output: string) => {
+			const component = new BashExecutionComponent("cat", stub);
+			component.appendOutput(output);
+			component.setComplete(0, false);
+			return component.render(80).join("\n");
+		};
+		expect(show(`START${"x".repeat(80 * 30)}`)).toContain("start of the output hidden");
+		expect(show("line\n".repeat(19).concat("line"))).not.toContain("hidden");
+		expect(show("short")).not.toContain("hidden");
+	});
+
 	it("re-computes lines when width changes between renders", () => {
 		const { stub } = createTuiStub(200);
 		const component = new BashExecutionComponent("echo hello", stub);
@@ -76,6 +89,25 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 		for (let i = 0; i < lines60.length; i++) {
 			const w = visibleWidth(lines60[i]);
 			expect(w, `Line ${i} visibleWidth=${w} > 60`).toBeLessThanOrEqual(60);
+		}
+	});
+});
+
+describe("BashExecutionComponent output while the command runs", () => {
+	beforeAll(() => {
+		initTheme(undefined, false);
+	});
+
+	it("shows the rows it shows once the command completes", () => {
+		for (const output of ["\nfirst\nlast\n", "\n", "one", `${"line\n".repeat(30)}`, "\n\nx"]) {
+			const { stub } = createTuiStub(80);
+			const component = new BashExecutionComponent("cmd", stub);
+			component.appendOutput(output);
+			// (All but the border above the command; the running row ends with the loader and the border below.)
+			const running = component.render(80).slice(0, -3);
+			component.setComplete(0, false);
+			expect(component.render(80).slice(0, running.length), JSON.stringify(output)).toEqual(running);
+			expect(running.length).toBe(3 + Math.min(20, output.split("\n").length + 1));
 		}
 	});
 });

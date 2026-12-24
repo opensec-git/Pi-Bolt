@@ -4,7 +4,13 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { keptWalkStats, nativeFind, nativeGrep, releaseKeptWalks } from "../src/core/tools/native-search.ts";
+import {
+	keptWalkStats,
+	nativeFind,
+	nativeGrep,
+	releaseKeptWalks,
+	walkInParts,
+} from "../src/core/tools/native-search.ts";
 
 let root: string;
 
@@ -58,6 +64,40 @@ const FOUND = [".gitignore", "a.ts", "src/", "src/b.ts", "src/deep/", "src/deep/
 async function warm(search: () => Promise<string[]>, expected: string[]): Promise<void> {
 	for (let k = 0; k < 3; k++) expect(await search()).toEqual(expected);
 }
+
+describe("a walk under way", () => {
+	const names = Array.from({ length: 600 }, (_, i) => `d${String(i).padStart(3, "0")}/e/f/target.ts`);
+	const search = () => nativeFind({ root: ws(), pattern: "*.ts", limit: 2000 });
+	const others = ["a.ts", "src/b.ts", "src/deep/c.ts"];
+
+	/** Starts a walk in parts, and stops after its first part: the rest of the folders are still to be read. */
+	async function begin() {
+		const walk = walkInParts({ root: ws(), requireGit: false }, 1);
+		await walk.next();
+		return walk;
+	}
+
+	test.each(["file", "rule", "removed rule"])(
+		"is not used by a search that starts after a change: a %s",
+		async (change) => {
+			for (const name of names) write(`ws/${name}`);
+			if (change === "removed rule") write("ws/.gitignore", "d000/\n");
+			const walk = await begin();
+			if (change === "file") write("ws/new.ts");
+			if (change === "rule") write("ws/.gitignore", "d000/\n");
+			if (change === "removed rule") write("ws/.gitignore", "# none\n");
+			const expected = [
+				...(change === "rule" ? names.slice(1) : names),
+				...others,
+				...(change === "file" ? ["new.ts"] : []),
+			];
+			// (Two at once: they share one new walk.)
+			const found = await Promise.all([search(), search()]);
+			await walk.return(undefined);
+			for (const one of found) expect([...one].sort()).toEqual(expected.sort());
+		},
+	);
+});
 
 describe("a kept walk", () => {
 	test("the same results when nothing changed, and a file's new contents", async () => {
@@ -123,6 +163,68 @@ describe("a kept walk, after its first use", () => {
 		expect(await find()).toEqual([".gitignore", "a.ts", "src/", "src/deep/", "src/deep/d.ts", "src/deep/e.ts"]);
 	});
 
+	test("a search that starts after an edit finds it while an earlier one still runs", async () => {
+		const names = Array.from({ length: 80 }, (_, i) => `gen${String(i).padStart(2, "0")}/target.ts`);
+		for (const name of names) write(`ws/${name}`);
+		write("ws/.gitignore", "*.log\n");
+		clockAhead();
+		const search = () => nativeFind({ root: ws(), pattern: "target.ts", limit: 1000 });
+		await search();
+		expect(await search()).toEqual(names);
+		const { replays } = keptWalkStats();
+		// Searches that start together share one check, and all use the kept walk.
+		expect(await Promise.all([search(), search(), search()])).toEqual([names, names, names]);
+		expect(keptWalkStats().replays).toBe(replays + 3);
+		const beforeRule = search();
+		await Promise.resolve();
+		write("ws/.gitignore", "gen00/\n");
+		const afterRule = search();
+		await beforeRule;
+		expect(await afterRule).toEqual(names.slice(1));
+	});
+
+	test("rules of the repository's exclude file and a .gitignore above the search folder, one of them removed", async () => {
+		write("ws/.git/info/exclude", "# none\n");
+		write("ws/.gitignore", "b.ts\n");
+		const search = () => nativeFind({ root: join(ws(), "src"), pattern: "*.ts", limit: 1000 });
+		expect(await search()).toEqual(["deep/c.ts"]);
+		write("ws/.gitignore", "# no rule now\n");
+		expect((await search()).sort()).toEqual(["b.ts", "deep/c.ts"]);
+	});
+
+	test("another exclude file, once a linked worktree's files name another common folder", async () => {
+		for (const [name, rule] of [
+			["one", "# none\n"],
+			["two", "src/\n"],
+			["three", "deep/\n"],
+		]) {
+			write(`${name}/info/exclude`, rule);
+			write(`${name}/worktrees/ws/commondir`, "../..\n");
+		}
+		rmSync(join(root, "ws", ".git"), { recursive: true });
+		write("ws/.git", `gitdir: ${join(root, "one", "worktrees", "ws")}\n`);
+		clockAhead();
+		const globbed = async () =>
+			(
+				await nativeGrep({
+					root: ws(),
+					isDirectory: true,
+					pattern: "needle",
+					glob: "*.ts",
+					limit: 1000,
+					keepChars: 100,
+				})
+			).matches.map((m) => m.filePath.slice(ws().length + 1));
+		await warm(globbed, ALL);
+		await warm(grep, ALL);
+		write("one/worktrees/ws/commondir", join(root, "two"));
+		expect(await globbed()).toEqual(["a.ts"]);
+		expect(await grep()).toEqual(["a.ts"]);
+		write("ws/.git", `gitdir: ${join(root, "three", "worktrees", "ws")}\n`);
+		expect(await globbed()).toEqual(["a.ts", "src/b.ts"]);
+		expect(await grep()).toEqual(["a.ts", "src/b.ts"]);
+	});
+
 	test("an ignore file edited, or a folder replaced by a file", async () => {
 		await warm(grep, ALL);
 		write("ws/.gitignore", "*.log\na.ts\n");
@@ -168,6 +270,18 @@ describe("a kept walk, after its first use", () => {
 // A small tree's folders are checked on the main thread, a large one's on the thread pool (SYNC_CHECKED_FOLDERS).
 describe.each([20, 200])("a kept walk of %i folders", (count) => {
 	beforeEach(clockAhead);
+
+	test("the walk without a glob stays when four globs are searched for after it", async () => {
+		await find();
+		await find();
+		const { replays } = keptWalkStats();
+		for (const glob of ["*.a", "*.b", "*.c", "*.d"]) {
+			await nativeGrep({ root: ws(), isDirectory: true, pattern: "needle", glob, limit: 10, keepChars: 100 });
+		}
+		expect(keptWalkStats()).toMatchObject({ walks: 4, replays });
+		expect(await find()).toEqual(FOUND);
+		expect(keptWalkStats().replays).toBe(replays + 1);
+	});
 
 	test("answers while nothing changed, and not after a change in any folder", async () => {
 		const names = Array.from({ length: count }, (_, k) => `src/m${String(k).padStart(3, "0")}/f.ts`);

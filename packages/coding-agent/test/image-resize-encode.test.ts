@@ -43,6 +43,17 @@ describe("encodeWithinLimits", () => {
 		expect(result).toMatchObject({ mimeType: "image/jpeg", width: 100, height: 50 });
 	});
 
+	it("keeps at least one pixel of the short side", async () => {
+		for (const [width, height, size] of [
+			[1, 4001, "1x100"],
+			[4001, 1, "100x1"],
+		] as const) {
+			const log: string[] = [];
+			await encodeWithinLimits(width, height, opts, fakeFrames({ png: 10, jpeg: {} }, log));
+			expect(log[0]).toBe(`resize ${size}`);
+		}
+	});
+
 	it("shrinks by 75% when no encoding fits, and gives up at 1x1", async () => {
 		const log: string[] = [];
 		expect(await encodeWithinLimits(2, 2, opts, fakeFrames({ png: 5000, jpeg: {} }, log))).toBeNull();

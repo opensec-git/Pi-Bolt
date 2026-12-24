@@ -404,6 +404,17 @@ describe("runDoctor", () => {
 		expect(output).not.toContain("ghp_");
 	});
 
+	// The engine has no BUN_AOT switch: the variable changes nothing, so it is no problem to report.
+	it("does not say that BUN_AOT=0 turns the compiled code off", async () => {
+		vi.stubEnv("BUN_AOT", "0");
+		vi.stubEnv("HOME", tempDir);
+		const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		expect(await runDoctor(["--offline"], { cwd: tempDir, agentDir: tempDir, extensionFactories: [] })).toBe(0);
+		const output = write.mock.calls.map(([text]) => String(text)).join("");
+		expect(output).toContain("\nProblems\n");
+		expect(output.slice(output.indexOf("\nProblems\n"))).not.toContain("BUN_AOT");
+	});
+
 	it("refuses unknown arguments", async () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		expect(await runDoctor(["--fix"], { cwd: tempDir, agentDir: tempDir, extensionFactories: [] })).toBe(1);

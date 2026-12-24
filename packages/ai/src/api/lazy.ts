@@ -106,6 +106,23 @@ export function lazyStream(
 }
 
 /**
+ * Starts a stream of an API module that is loaded already. What it throws while starting (no API key, no room left in the
+ * context window) ends the stream with an error event, as on the call that loaded the module.
+ */
+function startLoaded(
+	api: ProviderStreams,
+	model: Model<Api>,
+	signal: AbortSignal | undefined,
+	start: (api: ProviderStreams) => AssistantMessageEventStream,
+): AssistantMessageEventStream {
+	try {
+		return start(api);
+	} catch (error) {
+		return lazyStream(model, () => Promise.reject(error), undefined, signal);
+	}
+}
+
+/**
  * Wraps a dynamically imported API implementation module as `ProviderStreams`.
  * The module loads on first stream call; the host's import cache deduplicates
  * loads. Load failures terminate the returned stream with an error event.
@@ -139,7 +156,7 @@ export function lazyApi(load: () => Promise<ProviderStreams>, capabilities?: Laz
 	const api: ProviderStreams = {
 		stream: (model, context, options) =>
 			loaded !== undefined
-				? loaded.stream(model, context, options)
+				? startLoaded(loaded, model, options?.signal, (api) => api.stream(model, context, options))
 				: lazyStream(
 						model,
 						async () => (await loadOnce()).stream(model, context, options),
@@ -148,7 +165,7 @@ export function lazyApi(load: () => Promise<ProviderStreams>, capabilities?: Laz
 					),
 		streamSimple: (model, context, options) =>
 			loaded !== undefined
-				? loaded.streamSimple(model, context, options)
+				? startLoaded(loaded, model, options?.signal, (api) => api.streamSimple(model, context, options))
 				: lazyStream(
 						model,
 						async () => (await loadOnce()).streamSimple(model, context, options),
@@ -160,15 +177,10 @@ export function lazyApi(load: () => Promise<ProviderStreams>, capabilities?: Laz
 	if (capabilities?.fetchDeferred) {
 		api.fetchDeferred = (model, handle, options) => {
 			if (loaded !== undefined) {
-				if (!loaded.fetchDeferred) {
-					return lazyStream(
-						model,
-						() => Promise.reject(new Error("API does not support deferred responses")),
-						undefined,
-						options?.signal,
-					);
-				}
-				return loaded.fetchDeferred(model, handle, options);
+				return startLoaded(loaded, model, options?.signal, (api) => {
+					if (!api.fetchDeferred) throw new Error("API does not support deferred responses");
+					return api.fetchDeferred(model, handle, options);
+				});
 			}
 			return lazyStream(
 				model,

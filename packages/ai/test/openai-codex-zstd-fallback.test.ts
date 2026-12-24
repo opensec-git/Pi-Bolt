@@ -8,6 +8,7 @@ import {
 import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+import { collectUntilReleased } from "./memory-helpers.ts";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -89,6 +90,114 @@ function stubFetch(answer: (request: SentRequest, index: number) => Response): S
 	);
 	return sent;
 }
+
+describe("openai-codex: the timeout of the response headers", () => {
+	const context = () => normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 1 }] });
+
+	it("ends at the headers also when the caller gave no signal", async () => {
+		const timeout = new AbortController();
+		const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+		vi.stubGlobal("fetch", async (_url: string | URL, init?: RequestInit) => {
+			const reply = await textReply().text();
+			return new Response(
+				new ReadableStream<Uint8Array>(
+					{
+						pull(controller) {
+							timeout.abort(new DOMException("too long", "TimeoutError"));
+							if (init?.signal?.aborted) {
+								controller.error(init.signal.reason);
+								return;
+							}
+							controller.enqueue(new TextEncoder().encode(reply));
+							controller.close();
+						},
+					},
+					{ highWaterMark: 0 },
+				),
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			);
+		});
+		const result = await streamOpenAICodexResponses(model, context(), {
+			apiKey: token,
+			transport: "sse",
+			maxRetries: 0,
+			timeoutMs: 1000,
+		}).result();
+		spy.mockRestore();
+		expect(result.stopReason).toBe("stop");
+	});
+
+	it("leaves the caller's cancel in place while an error body is read", async () => {
+		const caller = new AbortController();
+		let passedOn = false;
+		vi.stubGlobal(
+			"fetch",
+			async (_url: string | URL, init?: RequestInit) =>
+				new Response(
+					new ReadableStream<Uint8Array>(
+						{
+							pull(controller) {
+								caller.abort();
+								passedOn = init?.signal?.aborted === true;
+								controller.error(new DOMException("ended", "AbortError"));
+							},
+						},
+						{ highWaterMark: 0 },
+					),
+					{ status: 400 },
+				),
+		);
+		const result = await streamOpenAICodexResponses(model, context(), {
+			apiKey: token,
+			transport: "sse",
+			maxRetries: 0,
+			timeoutMs: 60_000,
+			signal: caller.signal,
+		}).result();
+		expect(result.stopReason).toBe("aborted");
+		expect(passedOn).toBe(true);
+	});
+});
+
+describe("openai-codex: the bytes of a compressed request", () => {
+	it("lets go of the uncompressed bytes before the reply is read", async () => {
+		const buffers: WeakRef<ArrayBuffer>[] = [];
+		const arrayBuffer = Blob.prototype.arrayBuffer;
+		const spy = vi.spyOn(Blob.prototype, "arrayBuffer").mockImplementation(async function (this: Blob) {
+			const buffer = await arrayBuffer.call(this);
+			buffers.push(new WeakRef(buffer));
+			return buffer;
+		});
+		let held: number | undefined;
+		vi.stubGlobal("fetch", async () => {
+			const reply = await textReply().text();
+			return new Response(
+				new ReadableStream<Uint8Array>(
+					{
+						async pull(controller) {
+							spy.mockReset();
+							await collectUntilReleased(buffers);
+							held = buffers.filter((buffer) => buffer.deref() !== undefined).length;
+							controller.enqueue(new TextEncoder().encode(reply));
+							controller.close();
+						},
+					},
+					{ highWaterMark: 0 },
+				),
+				{ status: 200, headers: { "content-type": "text/event-stream" } },
+			);
+		});
+		const result = await streamOpenAICodexResponses(
+			model,
+			normalizeContext({ messages: [{ role: "user", content: "x".repeat(1024 * 1024), timestamp: 1 }] }),
+			{ apiKey: token, sessionId: "release-session", transport: "sse", maxRetries: 0 },
+		).result();
+		spy.mockRestore();
+		expect(result.stopReason).toBe("stop");
+		expect(buffers).toHaveLength(1);
+		expect(held).toBe(0);
+	});
+});
 
 describe("openai-codex: zstd request body rejected (#12060)", () => {
 	const rejected = () =>

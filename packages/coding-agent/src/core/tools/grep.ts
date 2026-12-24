@@ -3,7 +3,6 @@ import { spawn } from "child_process";
 import path from "path";
 import type { Static } from "typebox";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { createInterface } from "../../utils/readline.ts";
 import { detachString } from "../../utils/text.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -402,12 +401,16 @@ async function formatNativeMatches(
 					fallbackDone++;
 				}
 				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				const lastMatch = fileMatches[fileMatches.length - 1]!.lineNumber;
 				for (let r = 0; r < ranges.length; r++) {
 					const [from, to] = ranges[r]!;
 					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
 						const matchText = matchLines.get(lineNumber);
 						const text = lines?.get(lineNumber) ?? matchText;
-						if (text === undefined) continue;
+						if (text === undefined) {
+							if (lineNumber > lastMatch) break; // (Past the file's end: a context of millions goes on past it.)
+							continue;
+						}
 						pushLine(relativePath, lineNumber, text, matchText !== undefined);
 					}
 				}
@@ -418,12 +421,16 @@ async function formatNativeMatches(
 				const { filePath, relativePath, fileMatches, ranges } = groups[g]!;
 				const lines = contextLines!.get(filePath);
 				const matchLines = new Map(fileMatches.map((match) => [match.lineNumber, match.lineText]));
+				const lastMatch = fileMatches[fileMatches.length - 1]!.lineNumber;
 				for (let r = 0; r < ranges.length; r++) {
 					const [from, to] = ranges[r]!;
 					for (let lineNumber = from; lineNumber <= to; lineNumber++) {
 						const matchText = matchLines.get(lineNumber);
 						const text = lines?.get(lineNumber) ?? matchText;
-						if (text === undefined) continue;
+						if (text === undefined) {
+							if (lineNumber > lastMatch) break; // (Past the file's end: a context of millions goes on past it.)
+							continue;
+						}
 						pushLine(relativePath, lineNumber, text, matchText !== undefined);
 					}
 				}
@@ -624,6 +631,8 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (effectiveGlob) args.push("--glob", effectiveGlob);
+						// (What the in-process search leaves to ripgrep has no results in .git either.)
+						if (native && isDirectory) args.push("--glob", "!.git");
 						// rg emits the surrounding lines as `context` events, so no matched file is ever read here (#9276).
 						if (contextValue > 0) args.push("--context", String(contextValue));
 						// rg roots --glob at its own cwd, so a directory search runs inside searchPath (#11807).
@@ -636,7 +645,10 @@ export function createGrepToolDefinition(
 							stdio: ["ignore", "pipe", "pipe"],
 							windowsHide: true,
 						});
-						const rl = createInterface({ input: child.stdout });
+						// A child that did not start can also fail its pipes (on Windows, with ENOTCONN). Without a listener
+						// that ends Pi; the child's own events say what went wrong.
+						child.stdout.on("error", () => {});
+						child.stderr.on("error", () => {});
 						let stderr = "";
 						let matchCount = 0;
 						let matchLimitReached = false;
@@ -646,7 +658,6 @@ export function createGrepToolDefinition(
 						const outputLines: string[] = [];
 
 						const cleanup = () => {
-							rl.close();
 							signal?.removeEventListener("abort", onAbort);
 						};
 						const stopChild = (dueToLimit = false) => {
@@ -695,7 +706,20 @@ export function createGrepToolDefinition(
 							outputLineCount++;
 						};
 
-						rl.on("line", (line) => {
+						// (Not node:readline, which also ends a line at U+2028 and U+2029: rg writes them as they are in an event.)
+						let openLine: string[] = [];
+						child.stdout.setEncoding("utf8");
+						child.stdout.on("data", (chunk: string) => {
+							let start = 0;
+							for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+								openLine.push(chunk.slice(start, end));
+								readEvent(openLine.length === 1 ? openLine[0] : openLine.join(""));
+								openLine = [];
+								start = end + 1;
+							}
+							if (start < chunk.length) openLine.push(chunk.slice(start));
+						});
+						const readEvent = (line: string) => {
 							if (done || line.length === 0) return;
 							// Skip JSON.parse for non-match/context ripgrep events (begin, end, summary).
 							if (!line.includes('"type":"match"') && !line.includes('"type":"context"')) return;
@@ -727,7 +751,7 @@ export function createGrepToolDefinition(
 							// Only another match proves that the limit cut results off.
 							if (isMatch) matchLimitReached = true;
 							if (matchLimitReached && !(inWindow && lineNumber < trailingContextEnd)) finish();
-						});
+						};
 
 						child.on("error", (error) => {
 							cleanup();

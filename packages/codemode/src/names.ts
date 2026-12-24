@@ -10,15 +10,15 @@ export function toCodemodeIdentifier(name: string): string {
 	if (name.length === 0) return "_";
 	if (VALID_CODEMODE_ID.test(name)) return name;
 	let identifier = "";
-	for (let i = 0; i < name.length; i++) {
-		const c = name.charCodeAt(i);
+	for (const char of name) {
+		const c = char.charCodeAt(0);
 		const valid =
 			(c >= 65 && c <= 90) || // A-Z
 			(c >= 97 && c <= 122) || // a-z
 			c === 95 || // _
 			c === 36 || // $
-			(i > 0 && c >= 48 && c <= 57); // 0-9
-		identifier += valid ? name[i]! : "_";
+			(identifier !== "" && c >= 48 && c <= 57); // 0-9
+		identifier += valid ? char : "_";
 	}
 	return identifier;
 }

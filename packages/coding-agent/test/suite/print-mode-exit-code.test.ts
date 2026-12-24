@@ -78,6 +78,34 @@ describe("print mode exit code", () => {
 	}
 
 	for (const mode of ["text", "json"] as const) {
+		// Upstream #11238: print mode disposed the session before the prompt had started.
+		it(`runs the prompt an extension command sends in ${mode} mode`, async () => {
+			const harness = await setup({
+				extensionFactories: [
+					(pi) => {
+						pi.registerCommand("sayhi", { handler: async () => pi.sendUserMessage("say hi") });
+						pi.registerCommand("notice", {
+							handler: async () =>
+								pi.sendMessage(
+									{ customType: "notice", content: "say bye", display: true },
+									{ triggerTurn: true },
+								),
+						});
+						pi.on("input", async () => {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+						});
+					},
+				],
+			});
+			harness.setResponses([fauxAssistantMessage("hi"), fauxAssistantMessage("bye")]);
+
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "/sayhi" })).toBe(0);
+			expect(stdout.lines.join("")).toContain("hi");
+			expect(await runPrintMode(runtimeFor(harness), { mode, initialMessage: "/notice" })).toBe(0);
+			expect(stdout.lines.join("")).toContain("bye");
+			expect(harness.getPendingResponseCount()).toBe(0);
+		});
+
 		it(`exits 0 in ${mode} mode when the final turn succeeds`, async () => {
 			const harness = await setup();
 			harness.setResponses([fauxAssistantMessage("done")]);
@@ -178,6 +206,55 @@ describe("print mode exit code", () => {
 			if (mode === "text") expect(stdout.lines).toEqual(["completed response\n"]);
 		});
 	}
+
+	it("prints nothing for a command that runs no turn in a session with an older reply", async () => {
+		const harness = await setup({
+			extensionFactories: [(pi) => pi.registerCommand("noop", { description: "No turn", handler: async () => {} })],
+		});
+		harness.setResponses([fauxAssistantMessage("older reply")]);
+		expect(await runPrintMode(runtimeFor(harness), { mode: "text", initialMessage: "hi" })).toBe(0);
+		expect(stdout.lines).toEqual(["older reply\n"]);
+		stdout.lines = [];
+
+		expect(await runPrintMode(runtimeFor(harness), { mode: "text", initialMessage: "/noop" })).toBe(0);
+		expect(stdout.lines).toEqual([]);
+
+		// The answer of an earlier prompt of the same run is still its output.
+		harness.setResponses([fauxAssistantMessage("new reply")]);
+		const options = { mode: "text" as const, initialMessage: "again", messages: ["/noop"] };
+		expect(await runPrintMode(runtimeFor(harness), options)).toBe(0);
+		expect(stdout.lines).toEqual(["new reply\n"]);
+	});
+
+	it("prints nothing for a command that opens another session with a reply", async () => {
+		const other = await setup();
+		other.setResponses([fauxAssistantMessage("reply of the other session")]);
+		await other.session.prompt("hi");
+		const runtime = {
+			...runtimeFor(other),
+			session: other.session,
+			rebind: async () => {},
+			setRebindSession(rebind: () => Promise<void>) {
+				this.rebind = rebind;
+			},
+		};
+		const harness = await setup({
+			extensionFactories: [
+				(pi) =>
+					pi.registerCommand("open", {
+						description: "Open the other session",
+						handler: async () => {
+							runtime.session = other.session;
+							await runtime.rebind();
+						},
+					}),
+			],
+		});
+		runtime.session = harness.session;
+		const host = runtime as unknown as AgentSessionRuntime;
+		expect(await runPrintMode(host, { mode: "text", initialMessage: "/open" })).toBe(0);
+		expect(stdout.lines).toEqual([]);
+	});
 
 	it("exits 0 when a successful reply that overflowed could not be compacted afterwards", async () => {
 		const harness = await setup({

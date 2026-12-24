@@ -40,6 +40,7 @@
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import { cachedArrayToJSON, cacheJsonSerialization } from "./json-body.ts";
 import type { EncodedItem, RequestCacheRun, SentValues } from "./request-cache.ts";
+import { mayStreamBodies } from "./streamed-body.ts";
 
 const { isRawJSON } = JSON as unknown as { isRawJSON?: (value: unknown) => boolean };
 
@@ -1119,7 +1120,11 @@ export function sendJsonBodyAsBytes(
 								if (USE_UINT8_BODY) {
 									let total = 0;
 									for (let i = 0; i < parts.length; i++) total += byteSize(parts[i]!);
-									if (total >= STREAM_BODY_MIN_BYTES && typeof ReadableStream === "function") {
+									if (
+										mayStreamBodies() &&
+										total >= STREAM_BODY_MIN_BYTES &&
+										typeof ReadableStream === "function"
+									) {
 										return {
 											...probe,
 											bodyHeaders: mergeContentLengthHeader(probe.bodyHeaders, total),

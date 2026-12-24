@@ -200,6 +200,25 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("README.md");
 	});
 
+	test("a tool row names the path the tool uses, also when file_path is another", () => {
+		const renderers = createAllToolRenderers();
+		for (const name of ["read", "edit", "write"] as const) {
+			const args = { path: "used.txt", file_path: "other.txt", content: "text", edits: [] };
+			const component = new ToolExecutionComponent(
+				name,
+				"id",
+				args,
+				{},
+				renderers[name],
+				createFakeTui(),
+				process.cwd(),
+			);
+			const rendered = stripAnsi(component.render(120).join("\n"));
+			expect(rendered).toContain("used.txt");
+			expect(rendered).not.toContain("other.txt");
+		}
+	});
+
 	test("bash execute emits an initial empty partial update before output arrives", async () => {
 		const updates: Array<{ content: Array<{ type: string; text?: string }>; details?: unknown }> = [];
 		const operations: BashOperations = {
@@ -667,6 +686,29 @@ describe("ToolExecutionComponent parity", () => {
 		expect(shown()).toContain("call ONE 200000");
 		vi.advanceTimersByTime(600);
 		expect(shown()).toContain("call TWO 200001");
+	});
+
+	test("measures arguments that change several times between two frames once", () => {
+		const component = new ToolExecutionComponent(
+			"measured",
+			"tool-13",
+			{},
+			{},
+			createBaseToolDefinition("measured"),
+			createFakeTui(),
+			".",
+		);
+		component.render(120);
+		let reads = 0;
+		const update = (text: string) =>
+			component.updateArgs({
+				get text() {
+					reads++;
+					return text;
+				},
+			});
+		for (const text of ["a", "ab", "abc"]) expect(update(text)).toBe(true);
+		expect(reads).toBe(1);
 	});
 
 	// Measuring arguments to decide how often to draw them looks at a bounded number of values, however wide or deep.

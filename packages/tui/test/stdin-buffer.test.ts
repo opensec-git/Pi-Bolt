@@ -7,7 +7,7 @@
 
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { matchesKey } from "../src/keys.ts";
+import { matchesKey, parseKey } from "../src/keys.ts";
 import { StdinBuffer } from "../src/stdin-buffer.ts";
 
 describe("StdinBuffer", () => {
@@ -78,6 +78,29 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, [metaA]);
 		});
 
+		it("reads the function keys of the Linux console and the Shift keys of rxvt in one piece", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const keys = ["[[A", "[[B", "[[C", "[[D", "[[E", "[[5~", "[[6~", "[2$", "[3$", "[5$", "[6$", "[7$", "[8$"];
+			for (const key of keys.map((rest) => `\x1b${rest}`)) {
+				assert.notStrictEqual(parseKey(key), undefined, JSON.stringify(key));
+				for (let split = 1; split <= key.length; split++) {
+					emittedSequences = [];
+					processInput(key.slice(0, split));
+					processInput(`${key.slice(split)}X`);
+					assert.deepStrictEqual(emittedSequences, [key, "X"], `${JSON.stringify(key)} at ${split}`);
+				}
+			}
+			// What only starts like one of them is read as before.
+			for (const rest of ["x", "5x"]) {
+				emittedSequences = [];
+				processInput(`\x1b[[${rest}`);
+				assert.deepStrictEqual(emittedSequences, ["\x1b[[", ...rest]);
+			}
+			emittedSequences = [];
+			processInput("\x1b[2;1$y");
+			assert.deepStrictEqual(emittedSequences, ["\x1b[2;1$y"]);
+		});
+
 		it("should pass through SS3 sequences", () => {
 			const ss3 = "\x1bOA";
 			processInput(ss3);
@@ -128,13 +151,13 @@ describe("StdinBuffer", () => {
 		});
 
 		it("should flush incomplete sequence after timeout", async () => {
-			processInput("\x1b[<35");
+			processInput("\x1b[1;");
 			assert.deepStrictEqual(emittedSequences, []);
 
 			// Wait for timeout
 			await wait(15);
 
-			assert.deepStrictEqual(emittedSequences, ["\x1b[<35"]);
+			assert.deepStrictEqual(emittedSequences, ["\x1b[1;"]);
 		});
 
 		it("should flush a lone ESC as Escape when CR arrives after the timeout", async () => {
@@ -301,6 +324,45 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, []);
 			processInput("rgb:ffff/ffff/ffff\x1b\\");
 			assert.deepStrictEqual(emittedSequences, [replies[1].reply]);
+		});
+
+		// earendil-works/pi#11172, earendil-works/pi#10657
+		it("keeps a mouse report or a CSI reply whose rest comes late in one piece", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const report of [
+				"\x1b[<35;48;27M",
+				"\x1b[?61;6;7;22;23;24;28;32;42c",
+				"\x1b[?2026;2$y",
+				"\x1b[6;20;8t",
+			]) {
+				for (let split = 4; split < report.length; split++) {
+					emittedSequences = [];
+					processInput(report.slice(0, split));
+					t.mock.timers.tick(900);
+					assert.deepStrictEqual(emittedSequences, [], `${JSON.stringify(report)} at ${split}`);
+					processInput(`${report.slice(split)}x`);
+					assert.deepStrictEqual(emittedSequences, [report, "x"], `${JSON.stringify(report)} at ${split}`);
+				}
+			}
+		});
+
+		it("drops the start of a report whose rest never comes, and reads what comes instead", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const start of ["\x1b[<35;4", "\x1b[?61;6;"]) {
+				emittedSequences = [];
+				processInput(start);
+				t.mock.timers.tick(1000);
+				processInput("ab");
+				processInput(start);
+				processInput("\x1b[A");
+				processInput(start);
+				processInput("\x03");
+				assert.deepStrictEqual(emittedSequences, ["a", "b", "\x1b[A", "\x03"], JSON.stringify(start));
+			}
+			emittedSequences = [];
+			processInput("\x1b[<35;4");
+			processInput("hi");
+			assert.deepStrictEqual(emittedSequences, ["h", "i"]);
 		});
 
 		it("recovers from an unterminated reply when a new escape sequence arrives", (t) => {
@@ -569,13 +631,13 @@ describe("StdinBuffer", () => {
 		});
 
 		it("should emit flushed data via timeout", async () => {
-			processInput("\x1b[<35");
+			processInput("\x1b[1;");
 			assert.deepStrictEqual(emittedSequences, []);
 
 			// Wait for timeout to flush
 			await wait(15);
 
-			assert.deepStrictEqual(emittedSequences, ["\x1b[<35"]);
+			assert.deepStrictEqual(emittedSequences, ["\x1b[1;"]);
 		});
 	});
 
@@ -697,6 +759,69 @@ describe("StdinBuffer", () => {
 			processInput("a");
 			processInput("\r");
 			assert.deepStrictEqual(emittedSequences, ["a", "\r"]);
+		});
+
+		it("takes the rest of a paste that stalled for over 1 s as a paste, not as keys", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first\r");
+			t.mock.timers.tick(1000);
+			const middle = "a line of the paste that came late\r";
+			processInput(middle);
+			processInput("last\r\x1b[201~x");
+			assert.deepStrictEqual(emittedPaste, ["first\r", `${middle}last\r`]);
+			assert.deepStrictEqual(emittedSequences, ["x"]);
+
+			emittedPaste = [];
+			emittedSequences = [];
+			processInput("\x1b[200~all of it");
+			t.mock.timers.tick(1000);
+			processInput("\x1b[201~");
+			processInput("\r");
+			assert.deepStrictEqual(emittedPaste, ["all of it"]);
+			assert.deepStrictEqual(emittedSequences, ["\r"]);
+		});
+
+		it("never reads a line break in the rest of a stalled paste as Enter, wherever the reads are cut", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const rest = "two\rthree\x1b[201~";
+			for (let cut = 1; cut < rest.length; cut++) {
+				emittedPaste = [];
+				emittedSequences = [];
+				processInput("\x1b[200~one\r");
+				t.mock.timers.tick(1500);
+				processInput(rest.slice(0, cut));
+				processInput(rest.slice(cut));
+				assert.ok(!emittedSequences.includes("\r"), `cut at ${cut}`);
+				processInput("\r");
+				assert.strictEqual(emittedSequences.at(-1), "\r", `cut at ${cut}`);
+			}
+		});
+
+		it("reads typed text and Enter after a paste whose end sequence was lost", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			for (const key of ["a", "b", "\x1b[D", "\r", "c\r"]) processInput(key);
+			assert.deepStrictEqual(emittedSequences, ["a", "b", "\x1b[D", "\r", "c", "\r"]);
+
+			// Also without a line break alone in between, once the rest of the paste is not waited for any more.
+			emittedSequences = [];
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			processInput("a");
+			t.mock.timers.tick(5000);
+			processInput("b\r");
+			assert.deepStrictEqual(emittedSequences, ["a", "b", "\r"]);
+		});
+
+		it("reads keys and another paste after a paste whose end sequence never came", (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			processInput("\x1b[200~first");
+			t.mock.timers.tick(1000);
+			processInput("\x1b[200~second\x1b[201~");
+			assert.deepStrictEqual(emittedPaste, ["first", "second"]);
+			processInput("\r");
+			assert.deepStrictEqual(emittedSequences, ["\r"]);
 		});
 
 		it("passes Ctrl+C on during a paste whose end sequence has not come", () => {

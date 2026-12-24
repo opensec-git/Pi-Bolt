@@ -529,6 +529,138 @@ describe("MCP connections", () => {
 		await connection.close();
 	});
 
+	it("closes an expired session after its last request, and asks it for nothing more", async () => {
+		const answer = Promise.withResolvers<void>();
+		const methods: string[] = [];
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport({ methods });
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					if (!("method" in message) || message.method !== "tools/call") return send(message);
+					// The server forgets the session while a call runs, which still gets its answer.
+					if ((message.params as { name: string }).name !== "slow") throw new McpSessionExpiredError("gone");
+					await answer.promise;
+					return send(message);
+				};
+				return transport;
+			},
+			() => createTransport(),
+		]);
+		const slow = connection.callTool("slow", {}, {});
+		await connection.getClient();
+		const expired = servers.at(-1);
+		const closed = vi.fn();
+		expired?.onClose(closed);
+		await connection.callTool("echo", {}, {});
+		expect(closed).not.toHaveBeenCalled();
+		await expired?.send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+		answer.resolve();
+		expect(await slow).toEqual({ content: [{ type: "text", text: "ok" }] });
+		await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+		expect(methods).toEqual(["initialize", "tools/list", "tools/call"]);
+		await connection.close();
+	});
+
+	it("closes an expired session with the connection though a request still runs on it", async () => {
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport();
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					if (!("method" in message) || message.method !== "tools/call") return send(message);
+					if ((message.params as { name: string }).name !== "slow") throw new McpSessionExpiredError("gone");
+				};
+				return transport;
+			},
+			() => createTransport(),
+		]);
+		const slow = expect(connection.callTool("slow", {}, {})).rejects.toThrow("MCP connection closed");
+		await connection.getClient();
+		const closed = vi.fn();
+		servers.at(-1)?.onClose(closed);
+		await connection.callTool("echo", {}, {});
+		await connection.close();
+		expect(closed).toHaveBeenCalledTimes(1);
+		await slow;
+	});
+
+	/** A connection whose server answers `tools/list` when the test says so, and what the connection published. */
+	function connectListing() {
+		const pair = createInMemoryTransportPair();
+		const listings: ((names: string[] | Error) => void)[] = [];
+		pair.server.onMessage((message) => {
+			if (!("id" in message) || !("method" in message)) return;
+			const reply = (payload: object) =>
+				void pair.server.send({ jsonrpc: "2.0", id: message.id, ...payload } as JsonRpcMessage);
+			if (message.method === "initialize") {
+				const serverInfo = { name: "fake", version: "1.0.0" };
+				reply({ result: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo } });
+			} else if (message.method === "tools/list") {
+				listings.push((names) => {
+					if (names instanceof Error) reply({ error: { code: -32603, message: names.message } });
+					else reply({ result: { tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) } });
+				});
+			}
+		});
+		void pair.server.start();
+		const states: string[] = [];
+		const connection = new McpServerConnection({
+			entry: { name: "fake", config: { command: "unused" }, source: "test" },
+			cwd: process.cwd(),
+			createTransport: () => pair.client,
+			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+			onTools: () => {},
+			onChange: ({ state, tools, error }) =>
+				states.push([state, ...tools.map((tool) => tool.name), error ?? ""].join(" ").trim()),
+		});
+		const change = () => pair.server.send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+		const listed = (count: number) => vi.waitFor(() => expect(listings).toHaveLength(count));
+		return { connection, listings, states, change, listed };
+	}
+
+	it("lists changed tools one listing at a time, and ends with the newest", async () => {
+		const { connection, listings, states, change, listed } = connectListing();
+		const connected = connection.getClient();
+		await listed(1);
+		// Changed while the connection is set up: its first list is already old.
+		await change();
+		listings[0]?.(["v0"]);
+		await connected;
+		await listed(2);
+		for (let i = 0; i < 24; i++) await change();
+		listings[1]?.(["v1"]);
+		await listed(3);
+		listings[2]?.(["v24"]);
+		await vi.waitFor(() => expect(connection.tools.map((tool) => tool.name)).toEqual(["v24"]));
+		expect(states).toEqual(["connecting", "connected v0", "connected v1", "connected v24"]);
+		expect(listings).toHaveLength(3);
+		await connection.close();
+	});
+
+	it("drops the error of a tool listing after one that works, and reports none once closed", async () => {
+		const { connection, listings, change, listed } = connectListing();
+		const connected = connection.getClient();
+		await listed(1);
+		listings[0]?.(["a"]);
+		await connected;
+		await change();
+		await listed(2);
+		listings[1]?.(new Error("busy"));
+		await vi.waitFor(() => expect(connection.error).toBe("Failed to refresh tools: busy"));
+		await change();
+		await listed(3);
+		listings[2]?.(["b"]);
+		await vi.waitFor(() => expect(connection.tools.map((tool) => tool.name)).toEqual(["b"]));
+		expect(connection.error).toBeUndefined();
+
+		await change();
+		await listed(4);
+		await connection.close();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect([connection.state, connection.error]).toEqual(["closed", undefined]);
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"expands ~ in the command, arguments, and cwd of stdio servers",
 		async () => {

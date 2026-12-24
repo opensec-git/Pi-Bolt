@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { createEventBus } from "../src/core/event-bus.ts";
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import { DefaultResourceLoader, loadProjectContextFiles } from "../src/core/resource-loader.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -888,6 +889,36 @@ Extra prompt content`,
 			expect(loadedPrompt?.sourceInfo?.path).toBe(promptPath);
 		});
 
+		it("should not go through every extension path for each prompt", async () => {
+			const promptsDir = join(tempDir, "many-prompts");
+			mkdirSync(promptsDir, { recursive: true });
+			const metadata = (index: number) => ({
+				source: `extension:${index}`,
+				scope: "temporary" as const,
+				origin: "top-level" as const,
+			});
+			const promptPaths = Array.from({ length: 40 }, (_, index) => {
+				const path = join(promptsDir, `prompt-${index}.md`);
+				writeFileSync(path, `Prompt ${index}`);
+				return { path, metadata: metadata(index) };
+			});
+			const loader = new DefaultResourceLoader({ cwd, agentDir });
+			await loader.reload();
+			loader.extendResources({ promptPaths: promptPaths.slice(0, 20) });
+			expect(loader.getPrompts().prompts).toHaveLength(20);
+			loader.extendResources({ promptPaths: promptPaths.slice(20) });
+
+			const entries = vi.spyOn(Map.prototype, "entries");
+			const { prompts } = loader.getPrompts();
+			const passes = entries.mock.calls.length;
+			entries.mockRestore();
+
+			expect(prompts.map((prompt) => [prompt.name, prompt.sourceInfo?.source])).toEqual(
+				promptPaths.map((_, index) => [`prompt-${index}`, `extension:${index}`]),
+			);
+			expect(passes).toBeLessThan(10);
+		});
+
 		it("should load extension resources returned as file URLs", async () => {
 			const extraSkillDir = join(tempDir, "extra skills", "file-url-skill");
 			mkdirSync(extraSkillDir, { recursive: true });
@@ -1356,6 +1387,41 @@ export default function(pi: ExtensionAPI) {
 				{ path: "builtin:missing", error: "Unknown built-in extension: builtin:missing" },
 			]);
 			expect(loaded).toEqual(["mcp"]);
+		});
+
+		it("should leave nothing of a user extension that project settings turn off once trust resolves", async () => {
+			const extensionsDir = join(agentDir, "extensions");
+			mkdirSync(extensionsDir, { recursive: true });
+			const extension = (name: string, enabled: boolean) => `export default function (pi) {
+				pi.registerFlag("shared", { type: "boolean", default: ${enabled} });
+				pi.registerFlag("of-${name}", { type: "string", default: "${name}" });
+				pi.registerMcpServer("${name}", { command: "unused" });
+				pi.registerPendingNamespace({ name: "${name}" }, new Promise(() => {}));
+				pi.events.on("probe", (seen) => seen.push("${name}"));
+			}`;
+			writeFileSync(join(extensionsDir, "a-off.ts"), extension("off", true));
+			writeFileSync(join(extensionsDir, "b-on.ts"), extension("on", false));
+			mkdirSync(join(cwd, ".pi"), { recursive: true });
+			const offPath = join(extensionsDir, "a-off.ts");
+			writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ extensions: [offPath, `-${offPath}`] }));
+			const eventBus = createEventBus();
+			const loader = new DefaultResourceLoader({ cwd, agentDir, eventBus });
+			await loader.reload({
+				resolveProjectTrust: async ({ extensionsResult }) => {
+					expect(extensionsResult.extensions).toHaveLength(2);
+					return true;
+				},
+			});
+
+			const { extensions, errors, runtime } = loader.getExtensions();
+			expect(errors).toEqual([]);
+			expect(extensions.map((loaded) => loaded.path)).toEqual([join(extensionsDir, "b-on.ts")]);
+			expect(runtime.mcpServers.list().map((server) => server.name)).toEqual(["on"]);
+			expect([...runtime.pendingNamespaces.keys()]).toEqual(["on"]);
+			expect(Object.fromEntries(runtime.flagValues)).toEqual({ shared: false, "of-on": "on" });
+			const seen: string[] = [];
+			eventBus.emit("probe", seen);
+			expect(seen).toEqual(["on"]);
 		});
 
 		it("should apply project built-in extension overrides after trust resolves", async () => {

@@ -528,6 +528,25 @@ describe("TreeSelectorComponent", () => {
 			selector.handleInput("\x04"); // Ctrl+D
 			expect(list.getSelectedNode()?.entry.id).toBe("asst-1");
 		});
+
+		test("selects an entry when a list that opened empty gets one, after moving in it", () => {
+			for (const key of ["\x1b[A", "\x1b[5~", "\x1b[6~"]) {
+				const selector = new TreeSelectorComponent(
+					buildTree([userMessage("user-1", null, "hello"), assistantMessage("asst-1", "user-1", "hi")]),
+					"asst-1",
+					24,
+					() => {},
+					() => {},
+					undefined,
+					undefined,
+					"labeled-only",
+				);
+				selector.handleInput(key);
+				selector.handleInput("\x04"); // Ctrl+D -> default
+				expect(selector.render(80).join("\n")).toContain("hello");
+				expect(selector.getTreeList().getSelectedNode()?.entry.id).toBe("user-1");
+			}
+		});
 	});
 
 	describe("branch navigation and folding with ctrl+arrow keys", () => {

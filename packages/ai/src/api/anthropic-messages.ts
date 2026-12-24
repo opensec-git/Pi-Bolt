@@ -37,6 +37,7 @@ import type {
 	StreamOptions,
 	TextContent,
 	Tool,
+	ToolCall,
 	ToolResultMessage,
 	UserMessage,
 } from "../types.ts";
@@ -45,7 +46,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { withCauseDetail } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { ShortHash, shortHash } from "../utils/hash.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { hostMatches, hostOf } from "../utils/host.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import { parseJsonWithRepair } from "../utils/json-parse.ts";
@@ -368,8 +369,12 @@ function isPlainJsonValue(value: unknown, budget: { nodes: number }, depth = 0):
 	if (typeof value !== "object" || depth >= 16) return false;
 	if (--budget.nodes <= 0) return false;
 	if (Array.isArray(value)) {
+		if ("toJSON" in value) return false;
 		for (let i = 0; i < value.length; i++) {
-			if (!isPlainJsonValue(value[i], budget, depth + 1)) return false;
+			// A getter can give another value each time. (A hole is sent as null.)
+			const desc = Object.getOwnPropertyDescriptor(value, i);
+			if (!desc || !("value" in desc)) return false;
+			if (!isPlainJsonValue(desc.value, budget, depth + 1)) return false;
 		}
 		return true;
 	}
@@ -838,6 +843,9 @@ const ANTHROPIC_MESSAGE_EVENTS: ReadonlySet<string> = new Set([
 // api.anthropic.com finishes the prompt before it sends the response headers, so message_start follows them at once.
 const ANTHROPIC_FIRST_EVENT_TIMEOUT_MS = 60_000;
 
+/** How long to wait for the end of the response after message_stop: some proxies keep the connection open. */
+const ANTHROPIC_END_TIMEOUT_MS = 1_000;
+
 /**
  * Fails a request whose response sends no message event within a deadline after its headers. Subscription requests
  * can get a 200 followed only by `ping` events, for minutes (#10019). Pings are bytes, so the HTTP idle timeout never
@@ -895,6 +903,7 @@ async function consumeAnthropicEvents(
 	let sawMessageStart = false;
 	let sawMessageEnd = false;
 	let finished = false;
+	let endTimer: ReturnType<typeof setTimeout> | undefined;
 	let cancellation: Promise<void> | undefined;
 	const cancel = (): Promise<void> | undefined => {
 		if (finished || cancellation) return cancellation;
@@ -980,7 +989,16 @@ async function consumeAnthropicEvents(
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
-			const { done, value } = await reader.read();
+			let result: Awaited<ReturnType<typeof reader.read>>;
+			try {
+				result = await reader.read();
+			} catch (error) {
+				// A connection that breaks off after the reply is no error: there is nothing left to read.
+				if (!sawMessageEnd || signal?.aborted) throw error;
+				finished = true;
+				return;
+			}
+			const { done, value } = result;
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
@@ -990,12 +1008,15 @@ async function consumeAnthropicEvents(
 			}
 			forEachSseEventFields(state, decoder.decode(value, { stream: true }), false, handleFields);
 			if (pendingPromise !== undefined) await drainDeferred();
+			// The reply is complete; the cancelled reader reports its end.
+			if (sawMessageEnd) endTimer ??= setTimeout(() => void cancel(), ANTHROPIC_END_TIMEOUT_MS);
 		}
 		if (!signal?.aborted) {
 			forEachSseEventFields(state, decoder.decode(), true, handleFields);
 			if (pendingPromise !== undefined) await drainDeferred();
 		}
 	} finally {
+		clearTimeout(endTimer);
 		signal?.removeEventListener("abort", onAbort);
 		try {
 			await cancel();
@@ -1023,13 +1044,6 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	const stream = new AssistantMessageEventStream(options);
 	const compat = getAnthropicCompat(model);
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
-	let currentToolsCache: Tool[] | undefined;
-	const getStreamCurrentTools = (): Tool[] => {
-		if (currentToolsCache === undefined) {
-			currentToolsCache = getCurrentTools(normalizedContext.messages);
-		}
-		return currentToolsCache;
-	};
 
 	(async () => {
 		const output: AssistantMessage = {
@@ -1100,6 +1114,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			const requestSignal = combineAbortSignals([options?.signal, firstEvent.signal]);
 			releaseRequestSignal = requestSignal.cleanup;
 			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
+			// The tools as this request declares them: the caller may change the transcript before the reply names one.
+			const sentTools = claudeCodeToolNames ? getCurrentTools(normalizedContext.messages) : undefined;
 			const requestOptions = {
 				...(requestSignal.signal ? { signal: requestSignal.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -1116,6 +1132,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				claudeCodeToolNames,
 				compat.allowEmptySignature,
 				model.compat?.supportsMidConvoEffort === true,
+				compat.supportsEagerToolInputStreaming,
+				compat.supportsStrictTools,
 			]);
 			const built = buildParams(
 				model,
@@ -1199,9 +1217,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				? await sendThreadRequest(prepared, params, send, output, options?.signal)
 				: await send(params);
 			cache?.end();
-			if (options?.onResponse) {
-				await options.onResponse({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			}
+			if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 			stream.push({ type: "start", partial: output });
 
 			// Stream state per Anthropic block index, kept off the content blocks so it never reaches partials.
@@ -1211,8 +1227,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					contentIndex: number;
 					block: AssistantMessage["content"][number];
 					arguments?: ToolCallArgumentsStream;
+					/** The input a tool call's start event carried. */
+					input?: ToolCall["arguments"];
 				}
 			>();
+			const finishToolCall = (block: ToolCall, streamed: ToolCallArgumentsStream, input: ToolCall["arguments"]) => {
+				const finished = streamed.finish();
+				// Anthropic streams the input; some proxies send it whole with the start event instead.
+				block.arguments = streamed.text === "" ? input : finished.arguments;
+				if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
+			};
 
 			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			let sawFirstEvent = false;
@@ -1277,19 +1301,25 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						openBlocks.set(event.index, { contentIndex: output.content.length - 1, block });
 						stream.push({ type: "thinking_start", contentIndex: output.content.length - 1, partial: output });
 					} else if (event.content_block.type === "tool_use") {
+						const sent = event.content_block.input;
+						const input: ToolCall["arguments"] =
+							typeof sent === "object" && sent !== null && !Array.isArray(sent)
+								? (sent as Record<string, any>)
+								: {};
 						const block: AssistantMessage["content"][number] = {
 							type: "toolCall",
 							id: event.content_block.id,
-							name: claudeCodeToolNames
-								? fromClaudeCodeName(event.content_block.name, getStreamCurrentTools())
+							name: sentTools
+								? fromClaudeCodeName(event.content_block.name, sentTools)
 								: event.content_block.name,
-							arguments: (event.content_block.input as Record<string, any>) ?? {},
+							arguments: input,
 						};
 						output.content.push(block);
 						openBlocks.set(event.index, {
 							contentIndex: output.content.length - 1,
 							block,
 							arguments: new ToolCallArgumentsStream(stream),
+							input,
 						});
 						stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
 					}
@@ -1351,9 +1381,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								partial: output,
 							});
 						} else if (block.type === "toolCall" && open.arguments !== undefined) {
-							const finished = open.arguments.finish();
-							block.arguments = finished.arguments;
-							if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
+							finishToolCall(block, open.arguments, open.input ?? {});
 							stream.push({
 								type: "toolcall_end",
 								contentIndex: index,
@@ -1441,6 +1469,12 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
+			}
+			// A tool call without its content_block_stop: its complete text decides, not the preview of a cut-off one.
+			if (output.stopReason !== "length") {
+				for (const { block, arguments: streamed, input } of openBlocks.values()) {
+					if (block.type === "toolCall" && streamed) finishToolCall(block, streamed, input ?? {});
+				}
 			}
 			if (thread) recordThreadReply(model, thread, output, claudeCodeToolNames, compat.allowEmptySignature);
 			if (inputTransformations && inputTransformations.length > 0) {
@@ -1562,6 +1596,9 @@ function streamSimpleWith(
 	);
 
 	const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
+	// The API takes a budget of at least 1024 tokens that is smaller than max_tokens. Without room for that and an
+	// answer, near the end of the context window, this reply does without thinking.
+	if (maxTokens < 2048) return stream(model, context, { ...base, maxTokens, thinkingEnabled: false });
 
 	return stream(model, context, {
 		...base,

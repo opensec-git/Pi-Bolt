@@ -23,7 +23,7 @@ import type {
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
-import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
+import { providerHeadersToRecord, reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
@@ -146,7 +146,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 					} finally {
 						clearTimeout(timer);
 					}
-					await options?.onResponse?.({ status: res.status, headers: headersToRecord(res.headers) }, model);
+					if (options?.onResponse) await reportResponse(options.onResponse, res, model);
 					if (!res.ok) {
 						const { status, headers } = res;
 						const error = classifyGoogleInteractionsError({
@@ -184,6 +184,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			const reason = mapStatus(converter.status);
 			if (reason === "error") throw new Error(`Interaction ended with status ${converter.status}`);
 			output.stopReason = reason;
+			if (reason !== "length") converter.finishOpenToolCalls();
 
 			eventStream.push({ type: "done", reason, message: output });
 			eventStream.end();
@@ -423,6 +424,11 @@ class StepConverter {
 			if (finished.argumentsError !== undefined) block.argumentsError = finished.argumentsError;
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
+	}
+
+	/** Reads the whole input of the tool calls the stream did not stop: input that was cut off is then reported, not run. */
+	finishOpenToolCalls(): void {
+		for (const index of [...this.toolArguments.keys()]) this.stop(index);
 	}
 
 	private setUsage(usage: Interactions.Usage): void {

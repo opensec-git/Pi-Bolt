@@ -24,8 +24,9 @@ describe("pre-prompt compaction regression", () => {
 	});
 
 	it("compacts length-stop overflow before a new prompt without continuing from an assistant message", async () => {
+		// (The window has room for the answer to the next prompt: larger than it, that answer would be compacted as well.)
 		const harness = await createHarness({
-			models: [{ id: "faux-1", contextWindow: 100, maxTokens: 100 }],
+			models: [{ id: "faux-1", contextWindow: 100_000, maxTokens: 100_000 }],
 			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
 			extensionFactories: [
 				(pi) => {
@@ -54,7 +55,7 @@ describe("pre-prompt compaction regression", () => {
 			api: model.api,
 			provider: model.provider,
 			model: model.id,
-			usage: createUsage(100),
+			usage: createUsage(100_000),
 		};
 		harness.sessionManager.appendMessage(lengthStopAssistant);
 		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;

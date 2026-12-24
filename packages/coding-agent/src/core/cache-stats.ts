@@ -37,10 +37,11 @@ export interface ModelPriceSource {
 /** The last request seen by the scan; everything in its prompt should be cached. */
 interface PreviousRequest {
 	promptTokens: number;
+	provider: string;
 	modelKey: string;
 	timestamp: number;
 	/**
-	 * Sticky: some earlier request in this scan segment reported cache activity.
+	 * Sticky: some earlier request to this provider in this scan segment reported cache activity.
 	 * Distinguishes a total miss on a cache-read-only provider (OpenAI-style,
 	 * writes unreported) from a provider that never reports caching at all.
 	 */
@@ -98,15 +99,17 @@ function servedModelKey(message: AssistantMessage): string {
 	return `${message.provider}/${message.responseModel ?? message.model}`;
 }
 
-function asPreviousRequest(message: AssistantMessage, reportedCache: boolean): PreviousRequest | undefined {
+function asPreviousRequest(message: AssistantMessage, prev: PreviousRequest | undefined): PreviousRequest | undefined {
 	const usage = message.usage;
 	const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
 	if (promptTokens <= 0) return undefined;
 	return {
 		promptTokens,
+		provider: message.provider,
 		modelKey: servedModelKey(message),
 		timestamp: message.timestamp,
-		reportedCache: reportedCache || usage.cacheRead + usage.cacheWrite > 0,
+		reportedCache:
+			usage.cacheRead + usage.cacheWrite > 0 || (prev?.provider === message.provider && prev.reportedCache),
 	};
 }
 
@@ -114,13 +117,14 @@ function asPreviousRequest(message: AssistantMessage, reportedCache: boolean): P
 function nextRequest(prev: PreviousRequest | undefined, entry: FileEntry): PreviousRequest | undefined {
 	if (entry.type === "compaction" || entry.type === "branch_summary") return undefined;
 	if (entry.type === "message" && entry.message.role === "assistant") {
-		return asPreviousRequest(entry.message, prev?.reportedCache ?? false) ?? prev;
+		return asPreviousRequest(entry.message, prev) ?? prev;
 	}
 	if (entry.type === "usage" && entry.kind === "cache_warm") {
 		const promptTokens = entry.usage.input + entry.usage.cacheRead + entry.usage.cacheWrite;
 		if (promptTokens > 0) {
 			return {
 				promptTokens,
+				provider: entry.provider,
 				modelKey: `${entry.provider}/${entry.model}`,
 				timestamp: Date.parse(entry.timestamp),
 				reportedCache: true,

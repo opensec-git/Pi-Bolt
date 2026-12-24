@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 const normalizeToolResultImages = vi.hoisted(() => vi.fn(async (content: unknown[]) => content));
 vi.mock("../../src/utils/tool-result-images.ts", () => ({ normalizeToolResultImages }));
@@ -54,5 +54,33 @@ describe("AgentSession tool result images", () => {
 			autoResizeImages: false,
 			resizeOptions,
 		});
+	});
+
+	// Extension tools are not type checked. Stored as they are, such results made every later request of the session fail.
+	it.each([
+		["a list with a null block", [null]],
+		["a string", "text"],
+		["a single block", { type: "text", text: "text" }],
+	])("records an error result for a tool whose content is %s", async (_name, content) => {
+		const malformedTool: AgentTool = {
+			...screenshotTool,
+			name: "malformed",
+			execute: async () => ({ content, details: {} }) as unknown as Awaited<ReturnType<AgentTool["execute"]>>,
+		};
+		const harness = await createHarness({ tools: [malformedTool] });
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("malformed", {})], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("still works"),
+		]);
+
+		await harness.session.prompt("run it");
+		await harness.session.prompt("go on");
+
+		const result = getToolResult(harness, "malformed");
+		expect(result.isError).toBe(true);
+		expect(result.content).toEqual([{ type: "text", text: expect.any(String) }]);
+		expect(getMessageText(harness.session.messages.at(-1))).toBe("still works");
 	});
 });

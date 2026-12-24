@@ -14,6 +14,7 @@ describe("execCommand", () => {
 			stdout: "",
 		});
 		expect(result.stderr).toMatch(/ENOENT/);
+		expect(result.stderr).toBe("spawn pi-command-that-does-not-exist-11085 ENOENT");
 	});
 
 	it("keeps stderr empty when a command exits silently", async () => {

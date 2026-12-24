@@ -1658,9 +1658,10 @@ export interface TUI extends Component {
 	 * Writes `to` over `from`, which starts the styled text `text` on the screen, without drawing a frame: for a spinner's
 	 * step, for which a frame would lay out and compare the whole screen to change one character. The component must have
 	 * reported the change already, for the frames after it. False when it wrote nothing, and the change needs a frame: one is
-	 * due anyway, or `text` is not on the screen exactly once, as it is given.
+	 * due anyway, or `text` is not on the screen exactly once, as it is given and drawn by the component that changed.
+	 * `owner`: that component, which is then looked for once a frame and not at each call.
 	 */
-	replaceDrawnText?(text: string, from: string, to: string): boolean;
+	replaceDrawnText?(text: string, from: string, to: string, owner?: Component): boolean;
 	/**
 	 * A frame on the next tick, not held by MIN_RENDER_INTERVAL_MS or the spacing of slow frames, as for a key: for a change
 	 * someone waits to see, such as the end of a model's answer.
@@ -1982,6 +1983,19 @@ export abstract class TuiBase extends Container implements TUI {
 		return false;
 	}
 
+	/** What had the focus before `entry`, and before the overlays that had it and are not visible either. */
+	private focusBehindHiddenOverlays(entry: OverlayStackEntry): Component | null {
+		const visited = new Set<OverlayStackEntry>();
+		let current: OverlayStackEntry | undefined = entry;
+		let target = entry.preFocus;
+		while (current && !visited.has(current)) {
+			visited.add(current);
+			target = current.preFocus;
+			current = this.overlayStack.find((o) => o.component === target && !this.isOverlayVisible(o));
+		}
+		return target;
+	}
+
 	private retargetOverlayPreFocus(removed: OverlayStackEntry): void {
 		for (const overlay of this.overlayStack) {
 			if (overlay !== removed && overlay.preFocus === removed.component) {
@@ -2044,7 +2058,7 @@ export abstract class TuiBase extends Container implements TUI {
 				}
 			},
 			setHidden: (hidden: boolean) => {
-				if (entry.hidden === hidden) return;
+				if (entry.hidden === hidden || !this.overlayStack.includes(entry)) return;
 				entry.hidden = hidden;
 				// Update focus when hiding/showing
 				if (hidden) {
@@ -2126,13 +2140,18 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Hide the cursor while running. After stop(), the shell owns the cursor and it must stay visible. */
-	private hideTerminalCursor(): void {
+	protected hideTerminalCursor(): void {
 		if (!this.stopped) this.terminal.hideCursor();
 	}
 
 	/** Check if there are any visible overlays */
 	hasOverlay(): boolean {
 		return this.overlayStack.some((o) => this.isOverlayVisible(o));
+	}
+
+	/** Whether the last frame drew `component` as an overlay. */
+	protected isOverlayDrawn(component: Component): boolean {
+		return this.renderedOverlayLayouts.some((layout) => layout.entry.component === component);
 	}
 
 	/** Check if the focused component is a visible overlay */
@@ -2154,7 +2173,12 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Dispatch to the visually topmost overlay under the pointer. */
-	protected dispatchMouseToOverlay(event: TuiMouseEvent): { hit: boolean; result?: TuiMouseDispatchResult } {
+	protected dispatchMouseToOverlay(event: TuiMouseEvent): {
+		hit: boolean;
+		/** The overlay that was hit. */
+		overlay?: Component;
+		result?: TuiMouseDispatchResult;
+	} {
 		for (let index = this.renderedOverlayLayouts.length - 1; index >= 0; index--) {
 			const layout = this.renderedOverlayLayouts[index]!;
 			if (
@@ -2175,9 +2199,10 @@ export abstract class TuiBase extends Container implements TUI {
 			return result
 				? {
 						hit: true,
+						overlay: layout.entry.component,
 						result: result.focus ? { ...result, focusTarget: layout.entry.component } : result,
 					}
-				: { hit: true };
+				: { hit: true, overlay: layout.entry.component };
 		}
 		return { hit: false };
 	}
@@ -2207,7 +2232,7 @@ export abstract class TuiBase extends Container implements TUI {
 		// (Also when no Markdown component is mounted to be told: what was rendered before may be taken up by a later one.)
 		invalidateRenderedMarkdown();
 		for (const root of this.getMountedRoots()) root.invalidate();
-		for (const overlay of this.overlayStack) overlay.component.invalidate();
+		for (const overlay of this.overlayStack) overlay.component.invalidate?.();
 	}
 
 	start(): void {
@@ -2237,6 +2262,11 @@ export abstract class TuiBase extends Container implements TUI {
 			() => {
 				// (A resize is drawn as soon as before, however slow frames are.)
 				this.nextFrameUnspaced = true;
+				// (A frame asked for before may still wait for as long as those are spaced.)
+				if (this.renderTimer) {
+					this.cancelRenderTimer();
+					process.nextTick(() => this.scheduleRender());
+				}
 				this.requestRender();
 			},
 		);
@@ -2417,17 +2447,17 @@ export abstract class TuiBase extends Container implements TUI {
 		}, delayMs);
 	}
 
-	replaceDrawnText(text: string, from: string, to: string): boolean {
+	replaceDrawnText(text: string, from: string, to: string, owner?: Component): boolean {
 		if (this.stopped || this.renderRequested) return false;
 		// While frames are drawn for something else, one of them draws the change (requestRenderWithin()).
 		if (renderClock() - this.lastRenderAt <= STREAMED_FRAME_INTERVAL_MS + 2) return false;
-		if (!this.overwriteDrawnText(text, from, to)) return false;
+		if (!this.overwriteDrawnText(text, from, to, owner)) return false;
 		this.contentChanged = true;
 		return true;
 	}
 
 	/** replaceDrawnText() once no frame is due: a TUI that keeps what each row of the screen shows can do it. */
-	protected overwriteDrawnText(_text: string, _from: string, _to: string): boolean {
+	protected overwriteDrawnText(_text: string, _from: string, _to: string, _owner?: Component): boolean {
 		return false;
 	}
 
@@ -2555,7 +2585,10 @@ export abstract class TuiBase extends Container implements TUI {
 			if (topVisible) {
 				this.setFocus(topVisible.component);
 			} else {
-				this.setFocusInternal({ component: focusedOverlay.preFocus, overlayFocusRestore: "preserve" });
+				this.setFocusInternal({
+					component: this.focusBehindHiddenOverlays(focusedOverlay),
+					overlayFocusRestore: "preserve",
+				});
 			}
 		}
 

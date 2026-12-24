@@ -120,6 +120,8 @@ const referenceCatalog = [
 	referenceModel("gw-b", "claude-opus-4-8"),
 	referenceModel("gw-b", "gw-b/free"),
 	referenceModel("gw-b", "zz:free"),
+	referenceModel("gw-b", "cased"),
+	referenceModel("gw-b", "CASED"),
 	// URL-derived provider id containing "/" (#11394)
 	referenceModel("llama=http://host:10800", "unsloth/qwen-gguf:BF16"),
 	// llama.cpp's entries for one preset: the preset, its model file from the cache, and its draft.
@@ -318,6 +320,22 @@ const referenceCases: ReferenceCase[] = [
 		expected: { model: "openai/gpt-4o" },
 	},
 	{ name: "explicit provider never leaves the provider", text: "gpt-4o", provider: "gw-a", expected: "not-found" },
+	{ name: "a thinking suffix alone names no model", text: ":medium", usable: ["openai"], expected: "not-found" },
+	{ name: "a provider and a thinking suffix name no model", text: "anthropic/:medium", expected: "not-found" },
+	{
+		name: "an invalid suffix alone names no model",
+		text: ":bogus",
+		thinkingSuffix: "lenient",
+		expected: "not-found",
+	},
+	{ name: "a qualified ID in capitals is taken literally", text: "gw-b/CASED", expected: { model: "gw-b/CASED" } },
+	{
+		name: "a qualified ID in small letters is taken literally",
+		text: "gw-b/cased",
+		expected: { model: "gw-b/cased" },
+	},
+	{ name: "a bare ID in capitals is taken literally", text: "CASED", expected: { model: "gw-b/CASED" } },
+	{ name: "a bare ID in small letters is taken literally", text: "cased", expected: { model: "gw-b/cased" } },
 	// Reverse ID order alone would pick the draft (z-lab/...).
 	{ name: "fuzzy matches prefer the lowest rank", text: "qwen3.8", expected: { model: "llama.cpp/qwen3.8-27b" } },
 	{
@@ -394,6 +412,18 @@ describe("resolveModelScopeWithDiagnostics", () => {
 		} finally {
 			warn.mockRestore();
 		}
+	});
+
+	test("takes a bracketed ID that ends in a thinking level literally", async () => {
+		const models = [referenceModel("local", "model[1m]"), referenceModel("local", "model[1m]:high")];
+		const registry = {
+			getAvailable: () => models,
+		} as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
+
+		const { scopedModels } = await resolveModelScopeWithDiagnostics(["local/model[1m]:high"], registry);
+		expect(scopedModels).toEqual([{ model: models[1], thinkingLevel: undefined }]);
+		const other = await resolveModelScopeWithDiagnostics(["local/model[1m]:low"], registry);
+		expect(other.scopedModels).toEqual([{ model: models[0], thinkingLevel: "low" }]);
 	});
 
 	test("adds every provider for a pattern matching the same id on several providers, with a warning", async () => {
@@ -490,6 +520,33 @@ describe("resolveCliModel", () => {
 		const result = resolveCliModel({ cliModel: "anthropic/local-test", modelRuntime: registry });
 		expect(materialize.mock.calls).toEqual([[preferred]]);
 		expect(result.model).toEqual({ ...preferred, maxTokens: 2048, id: "local-test", name: "local-test" });
+	});
+
+	test("reports a model that is only a thinking suffix, with and without a provider", () => {
+		const registry = {
+			getModelChoices: () => modelChoices(allModels),
+			hasConfiguredAuth: () => true,
+		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
+		for (const cliProvider of [undefined, "anthropic"]) {
+			const result = resolveCliModel({ cliProvider, cliModel: ":medium", modelRuntime: registry });
+			expect(result.model).toBeUndefined();
+			expect(result.error).toContain('Model ":medium" not found');
+		}
+	});
+
+	// Issue #456: an extension written for stock Pi hands over an object with the methods stock's resolver calls.
+	test("resolves with a runtime that has only getModels() and hasConfiguredAuth()", () => {
+		const registry = {
+			getModels: () => allModels,
+			hasConfiguredAuth: () => true,
+		} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
+
+		expect(resolveCliModel({ cliModel: "openai/gpt-4o:high", modelRuntime: registry })).toMatchObject({
+			model: { provider: "openai", id: "gpt-4o" },
+			thinkingLevel: "high",
+			error: undefined,
+		});
+		expect(resolveCliModel({ cliModel: "openai/local-test", modelRuntime: registry }).model?.id).toBe("local-test");
 	});
 
 	test("does not strip invalid :suffix as thinking level in --model (treat as raw id)", () => {
@@ -871,6 +928,41 @@ describe("default model selection", () => {
 		const result = await findInitialModel({ modelRuntime, scopedModels: [], isContinuing: false });
 		expect(result.model).toBe(fallback);
 		expect(result.fallbackMessage).toBeUndefined();
+	});
+
+	// Upstream #10812, #10623: a saved default that is gone was replaced, possibly by a more expensive model, unsaid.
+	test.each([
+		{
+			defaultModelId: "gone",
+			signedIn: true,
+			model: "first",
+			message: "Could not use the default model openai/gone.",
+		},
+		{
+			defaultModelId: "saved",
+			signedIn: false,
+			model: "first",
+			message: "Could not use the default model openai/saved.",
+		},
+		{ defaultModelId: "saved", signedIn: true, model: "saved", message: undefined },
+	])("says when the saved default cannot be used: %o", async ({ defaultModelId, signedIn, model, message }) => {
+		const models = ["first", "saved"].map((id) => ({ ...mockModels[0], provider: "openai", id }));
+		const modelRuntime = {
+			getAvailableSnapshot: () => models,
+			getProviders: () => [],
+			getProvider: () => undefined,
+			hasConfiguredAuth: () => signedIn,
+			getModel: (_provider: string, id: string) => models.find((entry) => entry.id === id),
+		} as unknown as Parameters<typeof findInitialModel>[0]["modelRuntime"];
+		const result = await findInitialModel({
+			modelRuntime,
+			scopedModels: [],
+			isContinuing: false,
+			defaultProvider: "openai",
+			defaultModelId,
+		});
+		expect(result.model?.id).toBe(model);
+		expect(result.fallbackMessage).toBe(message);
 	});
 
 	test("uses a custom extension’s current recommendation without refreshing its catalog", async () => {

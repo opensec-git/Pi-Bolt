@@ -1080,7 +1080,8 @@ async function runSelfUpdate(command: SelfUpdateCommand): Promise<void> {
 
 /** Run the user-configured self-update command, then report the version installed on disk. */
 async function runConfiguredSelfUpdate(argv: string[], plan: SelfUpdatePlan): Promise<void> {
-	const command = makeConfiguredSelfUpdateCommand(argv, plan);
+	// (Pi-Bolt: the release is Pi-Bolt's, and so is the package of that version; Pi's package with it would be another Pi.)
+	const command = makeConfiguredSelfUpdateCommand(argv, PIBOLT ? { ...plan, packageName: "pi-bolt" } : plan);
 	if (plan.note) {
 		printSelfUpdateNote(plan.note);
 	}
@@ -1098,26 +1099,35 @@ async function runConfiguredSelfUpdate(argv: string[], plan: SelfUpdatePlan): Pr
 	const installedVersion =
 		change?.kind === "updated" && change.version === plan.version ? change.version : readVersionOnPath();
 	if (installedVersion === plan.version) {
-		console.log(chalk.green(`Updated ${APP_NAME} from ${VERSION} to ${plan.version}`));
+		console.log(
+			chalk.green(
+				PIBOLT
+					? `Updated Pi-Bolt from ${PIBOLT.version} to ${plan.version}`
+					: `Updated ${APP_NAME} from ${VERSION} to ${plan.version}`,
+			),
+		);
 		return;
 	}
 	console.log(
 		chalk.yellow(
-			`Ran ${command.display}, but \`${APP_NAME} --version\` reports ${installedVersion ?? "no version"}, not ${plan.version}.`,
+			`Ran ${command.display}, but \`${COMMAND_NAME} --version\` reports ${installedVersion ?? "no version"}, not ${plan.version}.`,
 		),
 	);
 }
 
-/** Version printed by `pi --version` as resolved from PATH, the pi the user runs next. */
+/** Version printed by `pi --version` (Pi-Bolt: its own in `pi-bolt --version`) as resolved from PATH, the one the user runs next. */
 function readVersionOnPath(): string | undefined {
 	// PI_PACKAGE_DIR points at this installation and would make the new pi report the old version.
 	const { PI_PACKAGE_DIR: _, ...env } = process.env;
-	const result = spawnProcessSync(APP_NAME, ["--version"], {
+	const result = spawnProcessSync(COMMAND_NAME, ["--version"], {
 		encoding: "utf-8",
 		stdio: ["ignore", "pipe", "pipe"],
 		env,
 	});
-	return result.status === 0 ? result.stdout.trim() || undefined : undefined;
+	if (result.status !== 0) return undefined;
+	// ("Pi-Bolt 1.5.0, Pi 1.10.0, linux-x64, JIT off")
+	if (PIBOLT) return /Pi-Bolt (\d+\.\d+\.\d+)/.exec(result.stdout)?.[1];
+	return result.stdout.trim() || undefined;
 }
 
 /**
@@ -1587,6 +1597,13 @@ export async function handlePackageCommand(
 						return true;
 					}
 					console.log(chalk.dim(`Release channel: ${options.channel}`));
+					if (options.channel === "beta" && piBoltInstallMethod() === "npm") {
+						console.log(
+							chalk.yellow(
+								`The npm package has stable releases only. For pre-releases, use the installer: ${PIBOLT_INSTALL_COMMAND}`,
+							),
+						);
+					}
 				}
 				if (updateTargetIncludesSelf(target)) {
 					const configuredSelfUpdateArgv = getConfiguredSelfUpdateArgv(

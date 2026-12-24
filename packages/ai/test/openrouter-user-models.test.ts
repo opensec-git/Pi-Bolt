@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RefreshModelsContext } from "../src/models.ts";
-import type { OpenRouterModel } from "../src/providers/openrouter-api.ts";
+import { type OpenRouterModel, openRouterCost } from "../src/providers/openrouter-api.ts";
 import { personalizeOpenRouterCatalog } from "../src/providers/openrouter-user-models.ts";
 import type { AnyModel, ClassifierModel, ImageModel, Model } from "../src/types.ts";
 
@@ -59,6 +59,15 @@ function stubUserModels(response: Response): void {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("openRouterCost", () => {
+	it("takes prices that are not a finite number as missing", () => {
+		for (const prompt of ["1 unit", "Infinity", "1e309", "1e305", "-1", "NaN", "", " "]) {
+			expect(openRouterCost({ prompt, completion: "0.000002" })).toEqual({ ...zeroCost, output: 2 });
+		}
+		expect(openRouterCost({ prompt: "3e-7", completion: "0" })).toEqual({ ...zeroCost, input: 0.3 });
+	});
+});
 
 describe("personalizeOpenRouterCatalog", () => {
 	it("keeps only the key's chat models, with the key's limits and prices", async () => {

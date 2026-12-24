@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve as nodeResolvePath, posix, relative, sep, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -61,6 +61,29 @@ export function isPathWithin(parent: string, child: string): boolean {
 	// Filesystem roots (`/`, `C:\`) already end with a separator.
 	const pathSep = getPlatformPathApi().sep;
 	return childKey.startsWith(parentKey.endsWith(pathSep) ? parentKey : `${parentKey}${pathSep}`);
+}
+
+/** For looking up many paths among the same `parents`: the first of them, in their order, that isPathWithin holds for. */
+export function createParentLookup(parents: Iterable<string>): (child: string) => string | undefined {
+	const firstByKey = new Map<string, { parent: string; order: number }>();
+	let order = 0;
+	for (const parent of parents) {
+		const key = getPathComparisonKey(parent);
+		if (!firstByKey.has(key)) firstByKey.set(key, { parent, order });
+		order++;
+	}
+	return (child) => {
+		const { dirname } = getPlatformPathApi();
+		let first: { parent: string; order: number } | undefined;
+		let key = getPathComparisonKey(child);
+		for (;;) {
+			const found = firstByKey.get(key);
+			if (found && (!first || found.order < first.order)) first = found;
+			const above = dirname(key);
+			if (above === key) return first?.parent;
+			key = above;
+		}
+	};
 }
 
 /** Replace a leading home directory with `~` for display. Relative paths are returned unchanged. */
@@ -194,6 +217,14 @@ export function resolveLinkUrl(href: string, cwd: string): string | undefined {
 	if (/^[\\/]{2}/.test(filePath)) return undefined;
 	const absolutePath = resolvePath(filePath, cwd);
 	return existsSync(absolutePath) ? pathToFileURL(absolutePath).href : undefined;
+}
+
+/**
+ * The entries of `dir` by name. Node lists a folder in this order; Bun gives the file system's own order, and what is
+ * discovered first loads first and wins a name conflict.
+ */
+export function readDirentsByName(dir: string): Dirent[] {
+	return readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 export function markPathIgnoredByCloudSync(path: string): void {

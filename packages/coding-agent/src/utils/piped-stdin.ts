@@ -46,7 +46,15 @@ export function readPipedStdin(
 			resolve(data.trim() || undefined);
 		};
 		stdin.setEncoding("utf8");
-		stdin.on("data", onData);
+		try {
+			stdin.on("data", onData);
+		} catch (error) {
+			// A folder as stdin (`pi -p "prompt" <.`): Bun throws as it opens it. It has nothing to read, as in Node.
+			if ((error as NodeJS.ErrnoException).code !== "EISDIR") throw error;
+			stdin.off("data", onData);
+			resolve(undefined);
+			return;
+		}
 		stdin.on("end", onEnd);
 		if (firstDataTimeoutMs > 0) {
 			timer = setTimeout(() => {

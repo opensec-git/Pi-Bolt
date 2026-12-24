@@ -324,8 +324,9 @@ class TreeList implements Component {
 		// Try to preserve cursor on the same node, or find nearest visible ancestor
 		if (this.lastSelected) {
 			this.selectedIndex = this.findNearestVisibleIndex(this.lastSelected);
-		} else if (this.selectedIndex >= this.filteredNodes.length) {
-			this.selectedIndex = Math.max(0, this.filteredNodes.length - 1);
+		} else {
+			// (Moving up in an empty list leaves -1.)
+			this.selectedIndex = Math.max(0, Math.min(this.selectedIndex, this.filteredNodes.length - 1));
 		}
 		this.lastSelected = this.filteredNodes[this.selectedIndex] ?? this.lastSelected;
 	}

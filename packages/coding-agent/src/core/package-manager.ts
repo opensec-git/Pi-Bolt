@@ -53,6 +53,7 @@ import {
 	markPathIgnoredByCloudSync,
 	normalizePath,
 	pathsEqual,
+	readDirentsByName,
 	resolvePath,
 } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
@@ -361,7 +362,8 @@ function prefixIgnorePattern(line: string, prefix: string): string | null {
 		pattern = pattern.slice(1);
 	}
 
-	if (pattern.startsWith("/")) {
+	// The slash keeps the pattern to its file's folder; below the root, the prefix does.
+	if (prefix && pattern.startsWith("/")) {
 		pattern = pattern.slice(1);
 	}
 
@@ -417,7 +419,7 @@ function listWithIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): D
 	if (!existsSync(dir)) return undefined;
 	let entries: Dirent[];
 	try {
-		entries = readdirSync(dir, { withFileTypes: true });
+		entries = readDirentsByName(dir);
 	} catch {
 		return undefined;
 	}
@@ -849,7 +851,7 @@ function matchesAnyPattern(filePath: string, patterns: string[], baseDir: string
 	const parentDirPosix = isSkillFile ? toPosixPath(parentDir!) : undefined;
 
 	return patterns.some((pattern) => {
-		const normalizedPattern = toPosixPath(normalizePath(pattern));
+		const normalizedPattern = normalizePattern(pattern);
 		if (
 			minimatch(rel, normalizedPattern) ||
 			minimatch(name, normalizedPattern) ||
@@ -866,7 +868,8 @@ function matchesAnyPattern(filePath: string, patterns: string[], baseDir: string
 	});
 }
 
-function normalizeExactPattern(pattern: string): string {
+/** A pattern as it is compared with paths relative to the package: without a leading ./ */
+function normalizePattern(pattern: string): string {
 	const normalized = pattern.startsWith("./") || pattern.startsWith(".\\") ? pattern.slice(2) : pattern;
 	return toPosixPath(normalizePath(normalized));
 }
@@ -882,7 +885,7 @@ function matchesAnyExactPattern(filePath: string, patterns: string[], baseDir: s
 	const parentDirPosix = isSkillFile ? toPosixPath(parentDir!) : undefined;
 
 	return patterns.some((pattern) => {
-		const normalized = normalizeExactPattern(pattern);
+		const normalized = normalizePattern(pattern);
 		if (normalized === rel || normalized === filePathPosix) {
 			return true;
 		}
@@ -1022,10 +1025,19 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	addSourceToSettings(source: string, options?: PackageMutationOptions): boolean {
+		const settings = options?.local
+			? this.settingsManager.getProjectSettings()
+			: this.settingsManager.getGlobalSettings();
+		return this.addSourceToPackageSettings(source, settings, options);
+	}
+
+	private addSourceToPackageSettings(
+		source: string,
+		currentSettings: Pick<Settings, "packages" | "piBolt">,
+		options?: PackageMutationOptions,
+	): boolean {
 		this.assertPackageMutationOptions(options);
 		const scope: SourceScope = options?.local ? "project" : "user";
-		const currentSettings =
-			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
 		const ownPackages = Array.isArray(currentSettings.piBolt?.packages) ? currentSettings.piBolt.packages : [];
 		const currentPackages = (options?.piBolt ? ownPackages : currentSettings.packages) ?? [];
 		let normalizedSource = this.normalizePackageSourceForSettings(source, scope);
@@ -1353,7 +1365,13 @@ export class DefaultPackageManager implements PackageManager {
 
 	async installAndPersist(source: string, options?: PackageMutationOptions): Promise<void> {
 		await this.install(source, options);
-		this.addSourceToSettings(source, options);
+		// Read again: an install takes a while, and another one may have added its package meanwhile. A file that cannot be
+		// read is reported as for every other setting.
+		const settings = await this.settingsManager
+			.getCurrentPackageSettings(options?.local ? "project" : "global")
+			.catch(() => undefined);
+		if (settings) this.addSourceToPackageSettings(source, settings, options);
+		else this.addSourceToSettings(source, options);
 	}
 
 	async remove(source: string, options?: PackageMutationOptions): Promise<void> {
@@ -1792,7 +1810,18 @@ export class DefaultPackageManager implements PackageManager {
 			const stats = statSync(resolved);
 			if (stats.isFile()) {
 				metadata.baseDir = dirname(resolved);
-				this.addResource(accumulator.extensions, resolved, metadata, true);
+				const patterns = filter?.extensions;
+				if (filter?.autoload === false) {
+					const chosen = applyAutoloadDisabledPatterns([resolved], patterns ?? [], metadata.baseDir);
+					for (const [file, enabled] of chosen) {
+						this.addResource(accumulator.extensions, file, metadata, enabled);
+					}
+					return;
+				}
+				const enabled =
+					patterns === undefined ||
+					(patterns.length > 0 && applyPatterns([resolved], patterns, metadata.baseDir).has(resolved));
+				this.addResource(accumulator.extensions, resolved, metadata, enabled);
 				return;
 			}
 			if (stats.isDirectory()) {
@@ -2486,7 +2515,14 @@ export class DefaultPackageManager implements PackageManager {
 			return;
 		}
 		const args = ["uninstall", source.name, "--prefix", installRoot];
-		if (packageManagerName !== "pnpm") {
+		if (packageManagerName === "pnpm") {
+			// As on install: pnpm otherwise resolves the lockfile again with its own defaults, peers included.
+			args.push(
+				"--config.auto-install-peers=false",
+				"--config.strict-peer-dependencies=false",
+				"--config.strict-dep-builds=false",
+			);
+		} else {
 			args.push("--legacy-peer-deps", "--no-audit", "--no-fund");
 		}
 		await this.runNpmCommandInRoot(installRoot, args, "remove", `npm:${source.name}`);
@@ -3289,7 +3325,16 @@ export class DefaultPackageManager implements PackageManager {
 		enabled: boolean,
 	): void {
 		if (!path) return;
-		if (!map.has(path)) {
+		const existing = map.get(path);
+		// Packages are added first. A setting that turns off a file of a package has the last word, unless the project
+		// asks for the package and the setting is the user's.
+		const turnsOffPackageFile =
+			existing?.enabled === true &&
+			!enabled &&
+			existing.metadata.origin === "package" &&
+			metadata.origin === "top-level" &&
+			(existing.metadata.scope !== "project" || metadata.scope === "project");
+		if (!existing || turnsOffPackageFile) {
 			map.set(path, { metadata, enabled });
 		}
 	}
@@ -3353,19 +3398,19 @@ export class DefaultPackageManager implements PackageManager {
 	private spawnCaptureCommand(
 		command: string,
 		args: string[],
-		options?: { cwd?: string },
+		options?: { cwd?: string; env?: Record<string, string> },
 	): ChildProcessByStdio<null, Readable, Readable> {
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env: getNonInteractiveGitEnv(getEnv()),
+			env: getNonInteractiveGitEnv(options?.env ? { ...getEnv(), ...options.env } : getEnv()),
 		});
 	}
 
 	private runCommandCapture(
 		command: string,
 		args: string[],
-		options?: { cwd?: string; timeoutMs?: number },
+		options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
 	): Promise<string> {
 		return new Promise((resolvePromise, reject) => {
 			const child = this.spawnCaptureCommand(command, args, options);

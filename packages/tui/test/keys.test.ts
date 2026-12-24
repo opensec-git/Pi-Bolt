@@ -184,6 +184,14 @@ describe("matchesKey", () => {
 			setKittyProtocolActive(false);
 		});
 
+		it("should prefer codepoint for digits even when base layout differs", () => {
+			setKittyProtocolActive(true);
+			const remappedCtrl1 = "\x1b[49::117;5u";
+			assert.strictEqual(matchesKey(remappedCtrl1, "ctrl+1"), true);
+			assert.strictEqual(matchesKey(remappedCtrl1, "ctrl+u"), false);
+			setKittyProtocolActive(false);
+		});
+
 		it("should prefer codepoint for symbol keys even when base layout differs", () => {
 			setKittyProtocolActive(true);
 			// Dvorak Ctrl+/ reports codepoint '/' (47) and base layout '[' (91)
@@ -321,6 +329,17 @@ describe("matchesKey", () => {
 			setKittyProtocolActive(false);
 			// Ctrl+d sends ASCII 4 (EOT)
 			assert.strictEqual(matchesKey("\x04", "ctrl+d"), true);
+		});
+
+		it("should match Escape with modifiers as parseKey() names it", () => {
+			for (const data of ["\x1b[27;5u", "\x1b[27;5;27~"]) {
+				assert.strictEqual(parseKey(data), "ctrl+escape");
+				assert.strictEqual(matchesKey(data, "ctrl+escape"), true);
+				assert.strictEqual(matchesKey(data, "escape"), false);
+				assert.strictEqual(matchesKey(data, "shift+escape"), false);
+			}
+			assert.strictEqual(matchesKey("\x1b", "ctrl+escape"), false);
+			assert.strictEqual(matchesKey("\x1b", "alt+escape"), false);
 		});
 
 		it("should match escape key", () => {

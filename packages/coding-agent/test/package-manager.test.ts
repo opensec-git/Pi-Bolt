@@ -597,6 +597,21 @@ Content`,
 			expect(result.skills.some((r) => r.path.includes("venv") && r.enabled)).toBe(false);
 		});
 
+		it("keeps a skill that .gitignore lists after ignoring everything else at its root", async () => {
+			const skillsDir = join(agentDir, "skills");
+			for (const name of ["kept", "linked"]) {
+				mkdirSync(join(skillsDir, name), { recursive: true });
+				writeFileSync(join(skillsDir, name, "SKILL.md"), `---\nname: ${name}\ndescription: Test\n---\n`);
+			}
+			writeFileSync(join(skillsDir, ".gitignore"), "/*\n!/kept/\n");
+
+			const result = await packageManager.resolve();
+			const isEnabled = (name: string) =>
+				result.skills.some((r) => r.path.includes(`${name}/SKILL.md`) && r.enabled);
+			expect(isEnabled("kept")).toBe(true);
+			expect(isEnabled("linked")).toBe(false);
+		});
+
 		it("should not apply parent .gitignore to .pi auto-discovery", async () => {
 			writeFileSync(join(tempDir, ".gitignore"), ".pi\n");
 
@@ -894,6 +909,20 @@ Content`,
 				],
 				undefined,
 			);
+		});
+
+		// earendil-works/pi#10202
+		it("should uninstall with the settings pnpm installs with", async () => {
+			settingsManager = SettingsManager.inMemory({ npmCommand: ["pnpm"] });
+			packageManager = new DefaultPackageManager({ cwd: tempDir, agentDir, settingsManager });
+			const runCommandSpy = vi.spyOn(packageManager as any, "runCommand").mockResolvedValue(undefined);
+
+			await packageManager.install("npm:@scope/pkg");
+			await packageManager.remove("npm:@scope/pkg");
+
+			const [install, uninstall] = runCommandSpy.mock.calls.map((call) => call[1] as string[]);
+			expect(uninstall).toEqual(["uninstall", ...install.slice(1)]);
+			expect(uninstall).toContain("--config.auto-install-peers=false");
 		});
 
 		// Regression test for #11358: npm writes nested package-lock.json entries for a symlinked --prefix
@@ -2107,6 +2136,39 @@ Content`,
 			expect(result.extensions.some((r) => isDisabled(r, "baz.ts"))).toBe(true);
 		});
 
+		// earendil-works/pi#13140
+		it("applies the filter of a package that is a single file", async () => {
+			const file = join(tempDir, "single.ts");
+			writeFileSync(file, "export default function() {}");
+			const enabled = async (filter: object) => {
+				settingsManager.setPackages([{ source: file, ...filter }]);
+				return (await packageManager.resolve()).extensions.some((r) => r.path === file && r.enabled);
+			};
+			expect(await enabled({})).toBe(true);
+			expect(await enabled({ skills: [] })).toBe(true);
+			expect(await enabled({ extensions: ["single.ts"] })).toBe(true);
+			expect(await enabled({ extensions: [] })).toBe(false);
+			expect(await enabled({ extensions: ["-single.ts"] })).toBe(false);
+			expect(await enabled({ autoload: false })).toBe(false);
+			expect(await enabled({ autoload: false, extensions: ["+single.ts"] })).toBe(true);
+		});
+
+		it("should accept a leading ./ in package filters", async () => {
+			const pkgDir = join(tempDir, "dot-slash-pkg");
+			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
+			for (const name of ["foo.ts", "bar.ts", "baz.ts"]) {
+				writeFileSync(join(pkgDir, "extensions", name), "export default function() {}");
+			}
+			const filtered = { source: pkgDir, skills: [], prompts: [], themes: [] };
+
+			settingsManager.setPackages([{ ...filtered, extensions: ["./extensions/ba*.ts", "!./extensions/baz.ts"] }]);
+
+			const result = await packageManager.resolve();
+			expect(result.extensions.some((r) => isEnabled(r, "foo.ts"))).toBe(false);
+			expect(result.extensions.some((r) => isEnabled(r, "bar.ts"))).toBe(true);
+			expect(result.extensions.some((r) => isEnabled(r, "baz.ts"))).toBe(false);
+		});
+
 		it("should filter themes from package", async () => {
 			const pkgDir = join(tempDir, "theme-pkg");
 			mkdirSync(join(pkgDir, "themes"), { recursive: true });
@@ -2346,6 +2408,42 @@ Content`,
 			expect(result.prompts.some((r) => isDisabled(r, "review.md"))).toBe(true);
 			expect(result.prompts.some((r) => isDisabled(r, "explain.md"))).toBe(true);
 			expect(result.prompts.some((r) => isEnabled(r, "debug.md"))).toBe(true);
+		});
+	});
+
+	describe("a package's file that the settings name too", () => {
+		const setup = () => {
+			const pkgDir = join(tempDir, "named-twice");
+			mkdirSync(join(pkgDir, "extensions"), { recursive: true });
+			const paths = ["kept.ts", "off.ts"].map((name) => join(pkgDir, "extensions", name));
+			for (const path of paths) writeFileSync(path, "export default function() {}");
+			return { pkgDir, paths, entries: [...paths, `-${paths[1]}`] };
+		};
+		const enabledNames = async (paths: string[]) => {
+			const { extensions } = await packageManager.resolve();
+			return extensions.filter((r) => r.enabled && paths.includes(r.path)).map((r) => relative(tempDir, r.path));
+		};
+
+		it("is off when the settings turn it off", async () => {
+			const { pkgDir, paths, entries } = setup();
+			settingsManager.setPackages([pkgDir]);
+			expect(await enabledNames(paths)).toHaveLength(2);
+			settingsManager.setExtensionPaths(entries);
+			expect(await enabledNames(paths)).toEqual([relative(tempDir, paths[0])]);
+		});
+
+		it("stays on when the project asks for the package and the user's settings turn it off", async () => {
+			const { pkgDir, paths, entries } = setup();
+			settingsManager.setProjectPackages([pkgDir]);
+			settingsManager.setExtensionPaths(entries);
+			expect(await enabledNames(paths)).toHaveLength(2);
+		});
+
+		it("stays off when the package's filter turns it off", async () => {
+			const { pkgDir, paths } = setup();
+			settingsManager.setPackages([{ source: pkgDir, extensions: ["!**/off.ts"] }]);
+			settingsManager.setExtensionPaths(paths);
+			expect(await enabledNames(paths)).toEqual([relative(tempDir, paths[0])]);
 		});
 	});
 

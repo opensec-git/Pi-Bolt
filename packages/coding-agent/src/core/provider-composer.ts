@@ -456,8 +456,13 @@ function extensionModelFromDefinition(
 	definition: ProviderModelConfig,
 ): AnyModel {
 	const type = definition.type ?? "chat";
-	const defaults = findModelDefaults(models, type, definition.id, definition.api);
-	const api = definition.api ?? (type === "chat" ? config.api : undefined) ?? defaults?.api;
+	const ownApi = definition.api ?? (type === "chat" ? config.api : undefined);
+	// As in modelFromJson(): with the api and base URL given, the catalog is not searched.
+	const defaults =
+		ownApi && (definition.baseUrl ?? config.baseUrl)
+			? undefined
+			: findModelDefaults(models, type, definition.id, definition.api);
+	const api = ownApi ?? defaults?.api;
 	if (!api) {
 		throw new Error(
 			`Provider ${providerId}, model ${definition.id}: no "api" specified. Set it at model level${type === "chat" ? " or provider level" : ""}.`,
@@ -742,18 +747,46 @@ export function validateExtensionProvider(
 	);
 }
 
-/** Compose built-in, models.json, and extension layers without reading credentials. */
+/** What an extension's latest successful refresh published. */
+interface RefreshedExtension {
+	extension: ProviderConfigInput;
+	/** The definitions refreshModels() returned. */
+	models: ProviderConfigInput["models"];
+	/** The credential its oauth.modifyModels() works with. */
+	oauthCredential: OAuthCredentials | undefined;
+}
+
+/** By the provider composed with the extension. */
+const refreshedExtensions = new WeakMap<Provider, RefreshedExtension>();
+
+/**
+ * The extension layer that `provider` was composed with, with the model definitions of its latest refresh. The registered
+ * ones stay before them: a session may still use a model that the refreshed list no longer has.
+ */
+export function withRefreshedModels(
+	extension: ProviderConfigInput | undefined,
+	provider: Provider | undefined,
+): ProviderConfigInput | undefined {
+	const refreshed = provider && refreshedExtensions.get(provider)?.models;
+	return extension && refreshed ? { ...extension, models: [...(extension.models ?? []), ...refreshed] } : extension;
+}
+
+/**
+ * Compose built-in, models.json, and extension layers without reading credentials. What the same extension published in
+ * `previous`, the provider this one replaces, stays until its next successful refresh.
+ */
 export function composeModelProvider(
 	providerId: string,
 	base: Provider | undefined,
 	modelConfig: ModelConfig,
 	extension: ProviderConfigInput | undefined,
+	previous?: Provider,
 ): Provider {
 	const config = modelConfig.getProvider(providerId);
-	let extensionOAuthCredential: OAuthCredentials | undefined;
-	let refreshedExtensionModels: ProviderConfigInput["models"];
+	const published = previous && refreshedExtensions.get(previous);
+	let refreshed = published && published.extension === extension ? published : undefined;
 	const currentExtension = (): ProviderConfigInput | undefined =>
-		extension && refreshedExtensionModels ? { ...extension, models: refreshedExtensionModels } : extension;
+		extension && refreshed?.models ? { ...extension, models: refreshed.models } : extension;
 	// models.json model overrides are the topmost user-config layer: they apply once,
 	// after custom-model upserts, extension model replacement, and legacy OAuth projection.
 	const getAllModels = (): AnyModel[] => {
@@ -762,12 +795,12 @@ export function composeModelProvider(
 			applyModelsJson(providerId, getAllProviderModels(base), config, extension),
 			currentExtension(),
 		);
-		if (extensionOAuthCredential && extension?.oauth?.modifyModels) {
+		if (refreshed?.oauthCredential && extension?.oauth?.modifyModels) {
 			// The extension hook is chat-only; other model types pass through untouched.
 			models = [
 				...extension.oauth.modifyModels(
 					models.filter((model) => isModelType(model, "chat")),
-					extensionOAuthCredential,
+					refreshed.oauthCredential,
 				),
 				...models.filter((model) => !isModelType(model, "chat")),
 			];
@@ -775,7 +808,14 @@ export function composeModelProvider(
 		return models.map((model) => applyModelOverrides(model, config));
 	};
 	// Validate eagerly so registration/reload reports structural errors immediately.
-	getAllModels();
+	try {
+		getAllModels();
+	} catch (error) {
+		if (!refreshed) throw error;
+		// The published models do not fit a changed models.json: the registered ones may.
+		refreshed = undefined;
+		getAllModels();
+	}
 	const apiKey = composeApiKeyAuth(providerId, base, config, extension);
 	const oauth = composeOAuthAuth(providerId, base, config, extension);
 	if (!apiKey && !oauth) throw new Error(`Provider ${providerId}: no authentication method configured.`);
@@ -843,25 +883,26 @@ export function composeModelProvider(
 			base?.refreshModels || extension?.refreshModels || extension?.oauth?.modifyModels
 				? async (context) => {
 						await base?.refreshModels?.(context);
-						let refreshed: NonNullable<ProviderConfigInput["models"]> | undefined;
-						if (extension?.refreshModels) refreshed = await extension.refreshModels(context);
+						let models: ProviderConfigInput["models"];
+						if (extension?.refreshModels) models = await extension.refreshModels(context);
 						if (context.signal.aborted) return;
 						const oauthCredential = context.credential?.type === "oauth" ? context.credential : undefined;
 						await context.publish({
 							update: () => {
-								if (refreshed) {
+								if (models) {
 									// Validate before publishing the new synchronous list.
 									applyExtension(
 										providerId,
 										applyModelsJson(providerId, getAllProviderModels(base), config, extension),
 										{
 											...extension,
-											models: refreshed,
+											models,
 										},
 									);
-									refreshedExtensionModels = refreshed;
 								}
-								extensionOAuthCredential = oauthCredential;
+								if (!extension) return;
+								refreshed = { extension, models: models ?? refreshed?.models, oauthCredential };
+								refreshedExtensions.set(provider, refreshed);
 							},
 						});
 					}
@@ -875,6 +916,7 @@ export function composeModelProvider(
 		stream: (model, context, options) => streamWith(model, context, options, false),
 		streamSimple: (model, context, options) => streamWith(model, context, options, true),
 	};
+	if (refreshed) refreshedExtensions.set(provider, refreshed);
 
 	const fetchDeferred = base?.fetchDeferred;
 	if (fetchDeferred) {

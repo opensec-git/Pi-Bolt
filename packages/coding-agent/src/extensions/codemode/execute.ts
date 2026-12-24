@@ -304,14 +304,15 @@ interface ModelCallResult {
 	usage?: Usage;
 }
 
-/** Runs at most `limit` calls at once, in call order. */
-function createLimiter(limit: number): <T>(run: () => Promise<T>) => Promise<T> {
+/** Runs at most `limit` calls at once, in call order. A call whose `signal` aborted before its turn fails without running. */
+function createLimiter(limit: number): <T>(signal: AbortSignal, run: () => Promise<T>) => Promise<T> {
 	let active = 0;
 	const waiting: (() => void)[] = [];
-	return async (run) => {
+	return async (signal, run) => {
 		if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
 		active++;
 		try {
+			signal.throwIfAborted();
 			return await run();
 		} finally {
 			active--;
@@ -562,9 +563,10 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
  * most `NESTED_CALL_LIMITS.maxCalls` rows; later calls are only counted, with their cost.
  */
 class CodemodeCallLog {
-	readonly calls: CodemodeNestedCall[] = [];
+	private calls: CodemodeNestedCall[] = [];
 	private omittedCalls = 0;
 	private omittedCost = 0;
+	private closed = false;
 	private readonly onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined;
 
 	constructor(onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined) {
@@ -585,11 +587,18 @@ class CodemodeCallLog {
 
 	/** Publish the finished row, or add the cost of an omitted call. */
 	finish(record: CodemodeNestedCall): void {
+		if (this.closed) return;
 		if (!this.calls.includes(record)) {
 			this.omittedCost += record.cost ?? 0;
 			return;
 		}
 		this.publish();
+	}
+
+	/** End the log when the script has: calls still running were cut off, and what they do later changes nothing. */
+	close(): void {
+		this.closed = true;
+		this.calls = this.calls.map((call) => (call.status === "running" ? { ...call, status: "cancelled" } : call));
 	}
 
 	snapshot(): CodemodeToolDetails {
@@ -602,6 +611,7 @@ class CodemodeCallLog {
 	}
 
 	publish(): void {
+		if (this.closed) return;
 		this.onUpdate?.({ content: [], details: this.snapshot() });
 	}
 }
@@ -745,10 +755,7 @@ export async function executeCodemode(
 			releaseCodemodeWorker();
 		}
 	}
-	// Calls still marked running were cut off by the script ending, a timeout, or an abort.
-	for (const call of log.calls) {
-		if (call.status === "running") call.status = "cancelled";
-	}
+	log.close();
 
 	const scriptOutput = [...result.output];
 	if (result.ok) {
@@ -973,6 +980,7 @@ function createModelGlobals(
 		name: string,
 		type: TType,
 		[model, context]: unknown[],
+		signal: AbortSignal,
 		checkContext: (context: unknown) => TContext,
 		run: (resolved: ModelTypeMap[TType], context: TContext) => Promise<TResult>,
 	): Promise<TResult> => {
@@ -1012,7 +1020,7 @@ function createModelGlobals(
 		};
 		log.start(record);
 		const startedAt = performance.now();
-		const result = await limit(() => run(resolved, checked));
+		const result = await limit(signal, () => run(resolved, checked));
 		record.durationMs = performance.now() - startedAt;
 		record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
 		if (result.errorMessage) record.error = truncateText(result.errorMessage, ERROR_PREVIEW_CHARS);
@@ -1044,8 +1052,13 @@ function createModelGlobals(
 			return model === undefined ? undefined : toModelInfo(model);
 		},
 		"models.classify": (args, { signal }) =>
-			runModelCall("models.classify", "classifier", args as unknown[], checkClassifierContext, (resolved, context) =>
-				models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
+			runModelCall(
+				"models.classify",
+				"classifier",
+				args as unknown[],
+				signal,
+				checkClassifierContext,
+				(resolved, context) => models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
 			),
 		"models.generateImages": (args, { signal }) => {
 			const [, , rawOptions] = args as unknown[];
@@ -1053,6 +1066,7 @@ function createModelGlobals(
 				"models.generateImages",
 				"image",
 				args as unknown[],
+				signal,
 				(context) => ({ context: checkImagesContext(context), options: checkImagesOptions(rawOptions) }),
 				async (resolved, { context, options }) => {
 					const result = await models.generateImages(resolved, context, {

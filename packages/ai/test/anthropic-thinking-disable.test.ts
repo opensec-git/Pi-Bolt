@@ -3,6 +3,7 @@ import { getModel, streamSimple } from "../src/compat.ts";
 import type { Context, Model, SimpleStreamOptions } from "../src/types.ts";
 
 interface AnthropicThinkingPayload {
+	max_tokens?: number;
 	thinking?: { type: string; budget_tokens?: number; display?: string };
 	output_config?: { effort?: string };
 }
@@ -115,6 +116,21 @@ describe("Anthropic thinking disable payload", () => {
 
 		expect(payload.thinking).toEqual({ type: "disabled" });
 		expect(payload.output_config).toBeUndefined();
+	});
+
+	it("sends a budget the API takes, or none where the context window has no room for one", async () => {
+		const base = getModel("anthropic", "claude-haiku-4-5");
+		// "Hello" is estimated at 2 tokens, and 4096 stay free.
+		const withRoom = (room: number) => ({ ...base, contextWindow: 2 + 4096 + room, maxTokens: 64_000 });
+
+		for (const room of [1025, 1536, 2047]) {
+			const payload = await capturePayload(withRoom(room), { reasoning: "high" });
+			expect(payload.max_tokens).toBe(room);
+			expect(payload.thinking).toEqual({ type: "disabled" });
+		}
+		const payload = await capturePayload(withRoom(2048), { reasoning: "high" });
+		expect(payload.max_tokens).toBe(2048);
+		expect(payload.thinking).toMatchObject({ type: "enabled", budget_tokens: 1024 });
 	});
 
 	it("sends thinking.type=disabled for adaptive reasoning models when thinking is off", async () => {

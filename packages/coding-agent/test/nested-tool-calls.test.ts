@@ -97,6 +97,73 @@ describe("NestedToolCallRunner", () => {
 		expect(runner.takeRecord("other")).toBeUndefined();
 	});
 
+	it.each(["sequential", "parallel"] as const)(
+		"runs the sequential calls of a %s nested call one at a time",
+		async (executionMode) => {
+			const running = { now: 0, most: 0 };
+			const tool = (name: string, mode: AgentTool["executionMode"], execute: AgentTool["execute"]): AgentTool => ({
+				name,
+				label: name,
+				description: name,
+				parameters: Type.Object({}),
+				executionMode: mode,
+				execute,
+			});
+			const tools: AgentTool[] = [
+				tool("leaf", "sequential", async () => {
+					running.most = Math.max(running.most, ++running.now);
+					await new Promise((resolve) => setImmediate(resolve));
+					running.now--;
+					return { content: [], details: {} };
+				}),
+			];
+			const { runner } = createRunner(tools);
+			// (One of its calls makes another call, which takes its turn too.)
+			tools.push(
+				tool("between", "parallel", async (id) => {
+					await runner.execute(id, "leaf", {});
+					return { content: [], details: {} };
+				}),
+				tool("parent", executionMode, async (id) => {
+					await Promise.all(["leaf", "between", "leaf"].map((name) => runner.execute(id, name, {})));
+					return { content: [], details: {} };
+				}),
+			);
+			expect((await runner.execute("call", "parent", {})).isError).toBe(false);
+			expect(running.most).toBe(1);
+		},
+	);
+
+	it("goes on when a progress listener fails, now or later", async () => {
+		const steps: AgentTool = {
+			name: "steps",
+			label: "Steps",
+			description: "Steps",
+			parameters: Type.Object({}),
+			async execute(_id, _params, _signal, onUpdate) {
+				onUpdate?.({ content: [], details: {} });
+				return { content: [{ type: "text", text: "ok" }], details: {} };
+			},
+		};
+		const { runner, events } = createRunner([steps]);
+		const unhandled: unknown[] = [];
+		const listener = (error: unknown) => unhandled.push(error);
+		process.on("unhandledRejection", listener);
+		try {
+			const fails = () => {
+				throw new Error("the listener failed");
+			};
+			for (const onUpdate of [fails, async () => fails()]) {
+				expect((await runner.execute("call", "steps", {}, { onUpdate })).isError).toBe(false);
+			}
+			await new Promise((resolve) => setImmediate(resolve));
+		} finally {
+			process.off("unhandledRejection", listener);
+		}
+		expect(unhandled).toEqual([]);
+		expect(events.filter((event) => event.type === "tool_execution_update")).toHaveLength(2);
+	});
+
 	it("records calls of nested tools on the model-issued call", async () => {
 		const leaf: AgentTool = {
 			name: "leaf",

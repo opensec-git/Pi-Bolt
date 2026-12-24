@@ -233,6 +233,24 @@ describe("frame spacing", () => {
 		tui.stop();
 	});
 
+	it("draws a resize at once while a frame waits for the spacing of slow ones", async () => {
+		const { tui, terminal, component } = setup(100);
+		tui.start();
+		for (let i = 0; i < 6; i++) {
+			tui.requestRender();
+			await advance(400);
+		}
+		tui.requestRender();
+		await advance(1);
+		tui.requestRender();
+		await advance(1);
+		const frames = component.starts.length;
+		terminal.resize(55, 10);
+		await advance(20);
+		assert.strictEqual(component.starts.length, frames + 1);
+		tui.stop();
+	});
+
 	// A frame that is never drawn leaves the screen stale until something else asks for one (a run of benchmark.py
 	// waiting for its "Done" line would wait for ever). Whatever the order of requests, keys, resizes and forced redraws,
 	// and however long frames take, the last frame drawn shows the last state, and nothing is left waiting.

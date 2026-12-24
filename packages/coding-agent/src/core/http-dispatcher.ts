@@ -97,6 +97,8 @@ function createUndiciOriginDispatcher(origin: string | URL, options: object): Un
 /** Bun's fetch options: `timeout: false` turns off its own idle timer for the request. */
 interface BunRequestInit extends RequestInit {
 	timeout?: boolean;
+	/** See setStreamDeliveryInterval(). */
+	deliveryInterval?: number;
 }
 
 // Statuses whose response cannot be constructed with a body.
@@ -111,7 +113,9 @@ function idleTimeoutError(timeoutMs: number): DOMException {
  * churn when 50-100 streaming subagents read thousands of SSE chunks per second.
  */
 interface ActiveBodyRead {
+	/** Infinity while nobody waits for the server. */
 	deadline: number;
+	registered: boolean;
 	onTimeout: () => void;
 }
 const activeBodyReads = new Set<ActiveBodyRead>();
@@ -120,19 +124,20 @@ const BODY_READ_SWEEP_MS = 500;
 const SHARED_SWEEP_MIN_TIMEOUT_MS = 2_000;
 
 function registerBodyRead(entry: ActiveBodyRead): void {
+	entry.registered = true;
 	activeBodyReads.add(entry);
 	if (bodyReadSweepTimer === undefined) {
 		bodyReadSweepTimer = setInterval(() => {
 			const now = performance.now();
 			for (const item of activeBodyReads) {
 				if (now >= item.deadline) {
-					activeBodyReads.delete(item);
+					unregisterBodyRead(item);
 					item.onTimeout();
+				} else if (item.deadline === Number.POSITIVE_INFINITY) {
+					// Between two reads, or a response nobody reads on: held here, its connection would never be freed. The
+					// next read registers it again.
+					unregisterBodyRead(item);
 				}
-			}
-			if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
-				clearInterval(bodyReadSweepTimer);
-				bodyReadSweepTimer = undefined;
 			}
 		}, BODY_READ_SWEEP_MS);
 		bodyReadSweepTimer.unref?.();
@@ -140,6 +145,8 @@ function registerBodyRead(entry: ActiveBodyRead): void {
 }
 
 function unregisterBodyRead(entry: ActiveBodyRead): void {
+	if (!entry.registered) return;
+	entry.registered = false;
 	activeBodyReads.delete(entry);
 	if (activeBodyReads.size === 0 && bodyReadSweepTimer !== undefined) {
 		clearInterval(bodyReadSweepTimer);
@@ -158,60 +165,58 @@ function withBodyIdleTimeout(response: Response, controller: AbortController, ti
 	const sharedEntry: ActiveBodyRead | undefined = useSharedSweep
 		? {
 				deadline: Number.POSITIVE_INFINITY,
+				registered: false,
 				onTimeout: () => {
 					timedOut = idleTimeoutError(timeoutMs);
 					controller.abort(timedOut);
 				},
 			}
 		: undefined;
-	let sharedRegistered = false;
 	const cleanupShared = () => {
-		if (sharedEntry !== undefined && sharedRegistered) {
-			sharedRegistered = false;
-			unregisterBodyRead(sharedEntry);
-		}
+		if (sharedEntry !== undefined) unregisterBodyRead(sharedEntry);
 	};
-	const body = new ReadableStream<Uint8Array>({
-		async pull(streamController) {
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			if (sharedEntry !== undefined) {
-				sharedEntry.deadline = performance.now() + timeoutMs;
-				if (!sharedRegistered) {
-					sharedRegistered = true;
-					registerBodyRead(sharedEntry);
+	// No read ahead (the queue size below): the server's time counts only while the consumer waits for it.
+	const body = new ReadableStream<Uint8Array>(
+		{
+			async pull(streamController) {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				if (sharedEntry !== undefined) {
+					sharedEntry.deadline = performance.now() + timeoutMs;
+					if (!sharedEntry.registered) registerBodyRead(sharedEntry);
+				} else {
+					timer = setTimeout(() => {
+						timedOut = idleTimeoutError(timeoutMs);
+						controller.abort(timedOut);
+					}, timeoutMs);
 				}
-			} else {
-				timer = setTimeout(() => {
-					timedOut = idleTimeoutError(timeoutMs);
-					controller.abort(timedOut);
-				}, timeoutMs);
-			}
-			let result: Awaited<ReturnType<typeof reader.read>>;
-			try {
-				result = await reader.read();
-			} catch (error) {
+				let result: Awaited<ReturnType<typeof reader.read>>;
+				try {
+					result = await reader.read();
+				} catch (error) {
+					cleanupShared();
+					throw timedOut ?? error;
+				} finally {
+					if (sharedEntry !== undefined) sharedEntry.deadline = Number.POSITIVE_INFINITY;
+					else clearTimeout(timer);
+				}
+				if (timedOut) {
+					cleanupShared();
+					throw timedOut;
+				}
+				if (result.done) {
+					cleanupShared();
+					streamController.close();
+				} else {
+					streamController.enqueue(result.value);
+				}
+			},
+			cancel(reason) {
 				cleanupShared();
-				throw timedOut ?? error;
-			} finally {
-				if (sharedEntry !== undefined) sharedEntry.deadline = Number.POSITIVE_INFINITY;
-				else clearTimeout(timer);
-			}
-			if (timedOut) {
-				cleanupShared();
-				throw timedOut;
-			}
-			if (result.done) {
-				cleanupShared();
-				streamController.close();
-			} else {
-				streamController.enqueue(result.value);
-			}
+				return reader.cancel(reason);
+			},
 		},
-		cancel(reason) {
-			cleanupShared();
-			return reader.cancel(reason);
-		},
-	});
+		{ highWaterMark: 0 },
+	);
 	const wrapped = new Response(body, {
 		status: response.status,
 		statusText: response.statusText,
@@ -226,6 +231,34 @@ function withBodyIdleTimeout(response: Response, controller: AbortController, ti
 
 /** The longest delay setTimeout() holds (about 24.8 days); a longer one fires after 1 ms. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** `init` for a copy with `...`, which leaves out what an object of a caller's class has from its class. */
+function ownFields(init: RequestInit | undefined): RequestInit | undefined {
+	const prototype: unknown = init && Object.getPrototypeOf(init);
+	if (init === undefined || prototype === Object.prototype || prototype === null) return init;
+	const fields: Record<string, unknown> = { ...init };
+	const given = init as unknown as Record<string, unknown>;
+	for (const name of REQUEST_FIELDS) {
+		if (given[name] !== undefined) fields[name] = given[name];
+	}
+	return fields as RequestInit;
+}
+
+// (By name: the types of Node and of Bun do not list the same ones.)
+const REQUEST_FIELDS: readonly string[] = [
+	"method",
+	"headers",
+	"body",
+	"signal",
+	"redirect",
+	"keepalive",
+	"cache",
+	"credentials",
+	"integrity",
+	"mode",
+	"referrer",
+	"referrerPolicy",
+];
 
 /**
  * Bun's fetch with the HTTP idle timeout applied as undici's headersTimeout and bodyTimeout apply it on Node: no
@@ -245,8 +278,12 @@ export function createBunIdleTimeoutFetch(
 		// (A Request's fields are not its own properties: spread, it would lose them all.)
 		if (init instanceof Request) return idleTimeoutFetch(new Request(input, init));
 		// A caller's own `timeout` option wins.
-		const bunInit: BunRequestInit = { timeout: false, ...init };
+		const bunInit: BunRequestInit = { timeout: false, ...ownFields(init) };
 		if (timeoutMs === 0 || timeoutMs > MAX_TIMER_MS) return bunFetch(input, bunInit);
+		// What the runtime holds back for the interval must not look like a silent server.
+		if (bunInit.deliveryInterval !== undefined && timeoutMs <= 2 * bunInit.deliveryInterval) {
+			delete bunInit.deliveryInterval;
+		}
 		const controller = new AbortController();
 		const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
 		bunInit.signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
@@ -283,9 +320,26 @@ export function setStreamDeliveryInterval(intervalMs: number): void {
 /** `init` with the delivery interval, for a request that sends something: a model's answer, not a download. */
 function withDeliveryInterval(init: RequestInit | undefined): RequestInit | undefined {
 	if (streamDeliveryIntervalMs === 0 || init?.method?.toUpperCase() !== "POST") return init;
-	// (A Request's fields are not its own properties: spread, it would lose them all.)
-	if (init instanceof Request) return init;
+	// (The fields of a Request, or of an object of a caller's class, are not its own: spread, it would lose them.)
+	const prototype: unknown = Object.getPrototypeOf(init);
+	if (prototype !== Object.prototype && prototype !== null) return init;
 	return { deliveryInterval: streamDeliveryIntervalMs, ...init } as RequestInit;
+}
+
+/**
+ * The proxy for https requests when the environment names one only for http; undefined otherwise. Node's fetch (undici's
+ * EnvHttpProxyAgent) sends https requests through HTTP_PROXY when HTTPS_PROXY is not set; Bun's connects directly.
+ */
+let httpsProxyFallback: string | undefined;
+
+function readHttpsProxyFallback(env: NodeJS.ProcessEnv): string | undefined {
+	if ((env.https_proxy ?? env.HTTPS_PROXY) || env.all_proxy || env.ALL_PROXY) return undefined;
+	const proxy = (env.http_proxy ?? env.HTTP_PROXY)?.trim();
+	if (!proxy) return undefined;
+	// (`proxy.corp:8080`: an http proxy, as Bun reads the variables itself. As an option it refuses one without a scheme.)
+	const url = proxy.includes("://") ? proxy : `http://${proxy}`;
+	// Bun has no other kind of proxy (`socks5://`): given one, every request would fail.
+	return /^https?:/i.test(url) && URL.canParse(url) ? url : undefined;
 }
 
 /** The error codes of a connection the server closed (pi-ai's utils/retry.ts retries a request that failed so). */
@@ -313,8 +367,12 @@ function originOf(input: Parameters<typeof globalThis.fetch>[0]): string {
 	return pathStart === -1 ? url : url.slice(0, pathStart);
 }
 
-/** Whether the request can be sent again as it is: its body is not a stream (a stream is read once). */
+/**
+ * Whether the request can be sent again as it is: its body is not a stream (a stream is read once), and it could go out on
+ * a kept connection.
+ */
 function canResend(input: Parameters<typeof globalThis.fetch>[0], init: RequestInit | undefined): boolean {
+	if (init?.keepalive === false) return false;
 	if (input instanceof Request && input.body !== null) return false;
 	return !(init?.body instanceof ReadableStream);
 }
@@ -344,12 +402,22 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	): Promise<Response> => {
 		init = withDeliveryInterval(init);
 		const origin = originOf(input);
+		if (httpsProxyFallback !== undefined && origin.startsWith("https:")) {
+			// (A Request's fields are not its own properties: spread, it would lose them all.)
+			if (init instanceof Request) {
+				input = new Request(input, init);
+				init = undefined;
+			}
+			// Bun leaves the hosts of NO_PROXY out itself. A caller's own `proxy` option wins.
+			init = { proxy: httpsProxyFallback, ...ownFields(init) } as RequestInit;
+		}
 		const mayReuse = answered.has(origin);
 		let retries = 0;
 		for (;;) {
 			try {
 				const response = await bunFetch(input, init);
-				if (!mayReuse) answered.add(origin);
+				// (A data: URL has no connection, and its "origin" is all of its data.)
+				if (!mayReuse && /^https?:/i.test(origin)) answered.add(origin);
 				return response;
 			} catch (error) {
 				const code = extractErrorCode(error);
@@ -370,7 +438,10 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 	// The request body reaches `bunFetch` unchanged (see createBunIdleTimeoutFetch).
 	Object.defineProperty(resendingFetch, RUNTIME_FETCH_WRAPPER, { value: bunFetch });
 	const preconnect = (bunFetch as { preconnect?: unknown }).preconnect;
-	if (typeof preconnect === "function") Object.assign(resendingFetch, { preconnect: preconnect.bind(bunFetch) });
+	// (Not beside `httpsProxyFallback`: it would connect to the provider directly, a connection no request takes.)
+	if (typeof preconnect === "function" && httpsProxyFallback === undefined) {
+		Object.assign(resendingFetch, { preconnect: preconnect.bind(bunFetch) });
+	}
 	return resendingFetch as typeof globalThis.fetch;
 }
 
@@ -383,6 +454,7 @@ export function createBunResendingFetch(bunFetch: typeof globalThis.fetch): type
 function configureBunFetch(timeoutMs: number): void {
 	const current = globalThis.fetch;
 	if (current !== originalGlobalFetch && current !== installedGlobalFetch) return;
+	httpsProxyFallback = readHttpsProxyFallback(process.env);
 	const timed =
 		timeoutMs === DEFAULT_HTTP_IDLE_TIMEOUT_MS
 			? originalGlobalFetch

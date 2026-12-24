@@ -72,6 +72,34 @@ describe("google-interactions stream", () => {
 		expect(message.usage).toMatchObject({ input: 104, cacheRead: 10, output: 70, reasoning: 44, totalTokens: 184 });
 	});
 
+	it.each([
+		["whole", '{"path":"a.py"}', { path: "a.py" }, false],
+		["cut off", '{"path":"a.p', undefined, true],
+	])("reads %s tool input when the step is not stopped", async (_name, text, args, failed) => {
+		const fetch: FetchFunction = async () =>
+			sseResponse([
+				frame({
+					event_type: "step.start",
+					index: 0,
+					step: { type: "function_call", id: "call_1", name: "read_file", arguments: {} },
+				}),
+				frame({ event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: text } }),
+				frame({ event_type: "interaction.completed", interaction: { status: "requires_action" } }),
+			]);
+
+		const events = stream(model, context, { headers, fetch });
+		const ended: unknown[] = [];
+		for await (const event of events) if (event.type === "toolcall_end") ended.push(event.toolCall);
+		const message = await events.result();
+
+		expect(message.stopReason).toBe("toolUse");
+		const call = message.content[0];
+		if (call?.type !== "toolCall") throw new Error("expected a tool call");
+		expect(ended).toEqual([call]);
+		if (args) expect(call.arguments).toEqual(args);
+		expect(call.argumentsError !== undefined).toBe(failed);
+	});
+
 	it("fails a stream that closes before interaction.completed", async () => {
 		const fetch: FetchFunction = async () =>
 			sseResponse([

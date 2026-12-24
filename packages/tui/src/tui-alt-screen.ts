@@ -39,6 +39,8 @@ import {
 	compositeTuiLine,
 	dispatchMouseEvent,
 	type OverlayHandle,
+	renderLiveLines,
+	renderSharedLines,
 	retargetMouseEvent,
 	TuiBase,
 	type TuiMouseButton,
@@ -50,12 +52,14 @@ import {
 	type ViewportTUI,
 } from "./tui.ts";
 import {
+	endInSameStyle,
 	extractAnsiCode,
 	getGraphemeCellRange,
 	getOsc8LinkAtColumn,
 	getWordSegmenter,
 	sliceByColumn,
 	stripTerminalSequences,
+	styleColumns,
 	truncateToWidth,
 	visibleWidth,
 } from "./utils.ts";
@@ -259,12 +263,13 @@ function isPlainPrintableAscii(text: string): boolean {
 	return true;
 }
 
-/** Whether any cell-visible style (background, underline, inverse, strikethrough) is active at `end` of `line`. */
+/** Whether any cell-visible style (background, underline, inverse, strikethrough, overline) is active at `end` of `line`. */
 function hasTrailingCellStyle(line: string, end: number): boolean {
 	let bg = false;
 	let ul = false;
 	let inv = false;
 	let strike = false;
+	let over = false;
 	let start = 0;
 	if (!line.includes("\x1b]")) {
 		if (
@@ -305,6 +310,7 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 			ul = false;
 			inv = false;
 			strike = false;
+			over = false;
 		} else {
 			let k = i + 2;
 			while (k < j) {
@@ -329,6 +335,7 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					ul = false;
 					inv = false;
 					strike = false;
+					over = false;
 				} else if (code === 4) {
 					if (sep === 58 /* : */) {
 						let sub = 0;
@@ -349,6 +356,8 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					} else {
 						ul = true;
 					}
+				} else if (code === 21) {
+					ul = true;
 				} else if (code === 24) {
 					ul = false;
 				} else if (code === 7) {
@@ -359,6 +368,10 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 					strike = true;
 				} else if (code === 29) {
 					strike = false;
+				} else if (code === 53) {
+					over = true;
+				} else if (code === 55) {
+					over = false;
 				} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
 					bg = true;
 				} else if (code === 49) {
@@ -399,10 +412,10 @@ function hasTrailingCellStyle(line: string, end: number): boolean {
 		}
 		i = line.indexOf("\x1b", j + 1);
 	}
-	return bg || ul || inv || strike;
+	return bg || ul || inv || strike || over;
 }
 
-/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough is active. */
+/** Strip trailing ASCII spaces after an EL2 clear when no background/underline/inverse/strikethrough/overline is active. */
 function trimUnstyledTrailingSpaces(line: string): string {
 	const len = line.length;
 	if (len === 0) return line;
@@ -442,6 +455,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly requestViewRenderBound: () => void;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
+	/** Where the last frame shows the text of components that overwriteDrawnText() was called for (isDrawnBy()). */
+	private overwriteOwners: Map<Component, { row: number; column: number }> | undefined;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
@@ -458,6 +473,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private selectionAutoScrollDirection: -1 | 0 | 1 = 0;
 	private selectionAutoScrollTimer?: NodeJS.Timeout;
 	private selectionPressActive = false;
+	/** The overlay the selection started on: it ends when that overlay is gone, and other text is in its place. */
+	private selectionOverlay?: Component;
 	private scrollbarDrag?: ScrollbarDrag;
 	private scrollbarHover?: ScrollView;
 	private scrollToEndIndicatorRect?: ScrollToEndIndicatorRect;
@@ -515,7 +532,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			render: (width) => super.renderShared(width),
 			handleMouse: (event) => super.handleMouse(event),
 			invalidate: () => {
-				for (const child of this.childView) child.invalidate();
+				for (const child of this.childView) child.invalidate?.();
 			},
 		};
 		this.implicitScrollView = new ScrollView(this.implicitDocument, { follow: "end", primary: true });
@@ -585,7 +602,48 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.trimHistoryAtEnd) this.requestRender();
 	}
 
-	protected override overwriteDrawnText(text: string, from: string, to: string): boolean {
+	/**
+	 * Whether the text at `row` and `column` is what `owner` drew, whose change from `from` to `to` is reported already: the
+	 * component laid out there gives the same lines now but for that. Rendered once after a frame, and not for each step.
+	 */
+	private isDrawnBy(
+		owner: Component | undefined,
+		row: number,
+		column: number,
+		text: string,
+		from: string,
+		to: string,
+	): boolean {
+		const known = owner && this.overwriteOwners?.get(owner);
+		if (known) return known.row === row && known.column === column;
+		if (!this.currentLayout) return false;
+		const box = getLayoutBoxesAt(this.currentLayout, column, row).find((candidate) => candidate.lines);
+		if (!box?.lines) return false;
+		const index = row - box.rect.y + (box.lineOffset ?? 0);
+		const height = box.lines.length;
+		// (Read before the component renders: its lines may be changed in place.)
+		const line = box.lines[index];
+		const start = line?.indexOf(text) ?? -1;
+		if (line === undefined || start === -1) return false;
+		const before = line.slice(0, start);
+		if (box.rect.x + visibleWidth(before) !== column) return false;
+		const lines =
+			renderLiveLines(box.component, box.rect.width)?.lines ?? renderSharedLines(box.component, box.rect.width);
+		if (lines.length !== height || lines[index] !== before + to + line.slice(start + from.length)) return false;
+		if (owner) {
+			this.overwriteOwners ??= new Map();
+			this.overwriteOwners.set(owner, { row, column });
+		}
+		return true;
+	}
+
+	/** The next frame sets the cursor again, also when it is where it was. */
+	protected override hideTerminalCursor(): void {
+		super.hideTerminalCursor();
+		this.previousCursorState = "";
+	}
+
+	protected override overwriteDrawnText(text: string, from: string, to: string, owner?: Component): boolean {
 		const screen = this.previousScreen;
 		if (
 			!this.altScreenActive ||
@@ -593,8 +651,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.imageRows.size > 0 ||
 			this.previousScreenWidth !== this.terminal.columns ||
 			this.previousScreenHeight !== this.terminal.rows ||
+			this.previousCursorState === "" ||
 			!text.startsWith(from) ||
-			visibleWidth(from) !== visibleWidth(to)
+			visibleWidth(from) !== visibleWidth(to) ||
+			// (The text after it would change its style.)
+			!endInSameStyle(from, to)
 		) {
 			return false;
 		}
@@ -612,8 +673,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const before = line.slice(0, start);
 		// What the text before it leaves on: colors, which are set again here. A hyperlink is left to a frame.
 		if (before.includes("\x1b]")) return false;
+		const column = visibleWidth(before);
+		if (!this.isDrawnBy(owner, row, column, text, from, to)) return false;
 		const styles = before.match(SGR_SEQUENCE)?.join("") ?? "";
-		const cell = `\x1b[${row + 1};${visibleWidth(before) + 1}H${styles}${to}\x1b[0m${this.previousCursorState}`;
+		const cell = `\x1b[${row + 1};${column + 1}H${styles}${to}\x1b[0m${this.previousCursorState}`;
 		this.terminal.write(this.syncOutputDisabled ? cell : BEGIN_SYNCHRONIZED_OUTPUT + cell + END_SYNCHRONIZED_OUTPUT);
 		screen[row] = before + to + line.slice(start + from.length);
 		// The row no longer is what its input gives: the next frame finishes it again.
@@ -1031,6 +1094,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private navigateSearch(direction: -1 | 1): void {
 		const search = this.activeSearch;
 		if (!search?.query) return;
+		// (A step before this one that no frame has taken yet: each key counts.)
+		if (search.selectionMode !== "retain" && this.currentLayout) this.refreshSearch(this.currentLayout);
 		search.selectionMode = direction < 0 ? "previous" : "next";
 		this.requestRender();
 	}
@@ -1428,6 +1493,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const result = overlay.result ?? (overlay.hit ? undefined : this.dispatchMouseToLayout(event));
 		if (result) {
+			if (raw.release && this.selectionPressActive) {
+				// The button is up, also when a component took its release: the selection ends here.
+				this.selectionPressActive = false;
+				this.stopSelectionAutoScroll();
+			}
 			const render = this.applyMouseDispatchResult(event, result);
 			if (type === "press") {
 				this.clearTextSelection();
@@ -1440,7 +1510,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 
 		if (this.handleRightClickPaste(raw)) return;
-		this.handleSelectionMouseEvent(raw);
+		this.handleSelectionMouseEvent(raw, overlay.overlay);
 	}
 
 	private parseWheelEvent(data: string): WheelEvent | undefined {
@@ -1448,7 +1518,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const sgr = /^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/.exec(data);
 		if (sgr) {
 			const button = Number.parseInt(sgr[1], 10);
-			if ((button & 64) === 0) return undefined;
+			// With the motion bit (32) it is no wheel notch: urxvt reports pointer motion after one that way.
+			if ((button & 96) !== 64) return undefined;
 			const direction = button & 3;
 			if (direction !== 0 && direction !== 1) return undefined;
 			return {
@@ -1460,7 +1531,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (data.length === 6 && data.startsWith("\x1b[M")) {
 			const button = data.charCodeAt(3) - 32;
-			if ((button & 64) === 0) return undefined;
+			if ((button & 96) !== 64) return undefined;
 			const direction = button & 3;
 			if (direction !== 0 && direction !== 1) return undefined;
 			return {
@@ -1479,7 +1550,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		for (const scrollView of this.currentLayout ? getScrollViewsAt(this.currentLayout, event.x, event.y) : []) {
 			seen.add(scrollView);
 			remaining = this.scrollViewBy(scrollView, remaining);
-			if (remaining === 0 || scrollView.overscroll === "contain") break;
+			if (scrollView.overscroll === "contain") remaining = 0;
+			if (remaining === 0) break;
 		}
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) this.scrollViewBy(primary, remaining);
@@ -1493,8 +1565,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (data.charCodeAt(0) !== 0x1b) return undefined;
 		const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
 		if (!match) return undefined;
+		const button = Number.parseInt(match[1], 10);
 		return {
-			button: Number.parseInt(match[1], 10),
+			// Motion with a wheel button (see parseWheelEvent) is motion without a button (3), not a drag.
+			button: (button & 96) === 96 ? (button & ~64) | 3 : button,
 			x: Number.parseInt(match[2], 10) - 1,
 			y: Number.parseInt(match[3], 10) - 1,
 			release: match[4] === "m",
@@ -1828,7 +1902,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.selectionDragPointer = undefined;
 	}
 
-	private handleSelectionMouseEvent(event: SgrMouseEvent): void {
+	private handleSelectionMouseEvent(event: SgrMouseEvent, pressedOverlay?: Component): void {
 		const button = event.button & 3;
 		if (button !== 0 && !(event.release && button === 3)) return;
 		const anchorScrollView = this.selectionAnchor?.scrollView;
@@ -1886,10 +1960,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		this.stopSelectionAutoScroll();
 		this.selectionPressActive = true;
+		this.selectionOverlay = pressedOverlay;
+		// (Beside an overlay, the text belongs to its view as without one, and stays selected while that scrolls.)
 		const scrollView =
-			!this.hasOverlay() && this.currentLayout
-				? getScrollViewsAt(this.currentLayout, event.x, event.y)[0]
-				: undefined;
+			!pressedOverlay && this.currentLayout ? getScrollViewsAt(this.currentLayout, event.x, event.y)[0] : undefined;
 		const anchor = this.getSelectionPoint(event, scrollView);
 		const word = this.getWordSelection(anchor);
 		const clickCount = this.getClickCount(anchor, word);
@@ -1950,13 +2024,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return { start: Math.max(minColumn, start), end: Math.min(maxColumn, end) };
 	}
 
-	private getActiveSelectionText(): string | undefined {
+	private getActiveSelectionText(layout = this.currentLayout): string | undefined {
 		const selection = this.getSelectionBounds();
 		if (!selection) return undefined;
 		let sourceLines: readonly string[] = this.previousScreen;
 		if (selection.start.scrollView) {
-			if (!this.currentLayout) return undefined;
-			const box = getScrollViewBox(this.currentLayout, selection.start.scrollView);
+			if (!layout) return undefined;
+			const box = getScrollViewBox(layout, selection.start.scrollView);
 			if (!box?.scrollContentLines) return undefined;
 			sourceLines = box.scrollContentLines;
 		}
@@ -2002,26 +2076,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
 		this.flash("Copied!");
 		return true;
-	}
-
-	private applySearchTextHighlight(text: string, current: boolean): string {
-		const style = current ? this.searchCurrentMatchStyle : this.searchMatchStyle;
-		let result = "";
-		let plainStart = 0;
-		let index = 0;
-		while (index < text.length) {
-			const ansi = extractAnsiCode(text, index);
-			if (!ansi) {
-				index += 1;
-				continue;
-			}
-			if (index > plainStart) result += style(text.slice(plainStart, index));
-			result += ansi.code;
-			index += ansi.length;
-			plainStart = index;
-		}
-		if (plainStart < text.length) result += style(text.slice(plainStart));
-		return result;
 	}
 
 	private applySearchHighlights(screen: string[], layout: LayoutFrame): string[] {
@@ -2070,19 +2124,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const result = [...screen];
 		for (const [row, ranges] of rangesByRow) {
-			let line = result[row] ?? "";
+			const line = result[row] ?? "";
 			if (isImageLine(line)) continue;
-			const lineWidth = visibleWidth(line);
-			for (const range of ranges.sort((a, b) => b.startCol - a.startCol)) {
-				const startCol = Math.min(range.startCol, lineWidth);
-				const endCol = Math.min(range.endCol, lineWidth);
-				if (endCol <= startCol) continue;
-				const before = sliceByColumn(line, 0, startCol, true);
-				const highlighted = sliceByColumn(line, startCol, endCol - startCol, true);
-				const after = sliceByColumn(line, endCol, Math.max(0, lineWidth - endCol), true);
-				line = `${before}${this.applySearchTextHighlight(highlighted, range.current)}${after}`;
-			}
-			result[row] = line;
+			ranges.sort((a, b) => a.startCol - b.startCol);
+			result[row] = styleColumns(line, ranges, (text, { current }) =>
+				current ? this.searchCurrentMatchStyle(text) : this.searchMatchStyle(text),
+			);
 		}
 		return result;
 	}
@@ -2271,6 +2318,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const wasFollowing = view.isFollowingEnd;
 		let heightBeforeTrim: number | undefined;
 		let documentChanged = false;
+		const rewraps = this.previousScreenWidth > 0 && width !== this.previousScreenWidth;
+		const selected = rewraps && this.getSelectionBounds() ? this.getActiveSelectionText() : undefined;
 		if (
 			this.currentLayout &&
 			this.beforeViewportScroll &&
@@ -2326,6 +2375,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (this.refreshSearch(nextLayout)) {
 			nextLayout = renderLayoutFrame(root, width, height, requestViewRender, nextLayout.renderCache);
 		}
+		// (Its rows and columns are other text at another width, or the same where nothing above or in it wraps.)
+		if (selected !== undefined && this.getActiveSelectionText(nextLayout) !== selected) this.clearTextSelection();
 		// Resolve fake cursors before highlighting and compositing, which only track SGR codes. A row that is a row of the frame
 		// before (most of the screen, while a reply streams in) is resolved as that one was, and is that same string.
 		const showHardwareCursor = this.getShowHardwareCursor();
@@ -2356,6 +2407,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeScrollToEndIndicator(screen, nextLayout, width);
 		screen = this.compositeOverlays(screen, width, height);
 		if (screen.length > height) screen = screen.slice(screen.length - height);
+		if (this.selectionOverlay && !this.isOverlayDrawn(this.selectionOverlay)) {
+			this.selectionOverlay = undefined;
+			this.clearTextSelection();
+		}
 		screen = this.applySelection(screen, nextLayout);
 		screen = this.compositeFlashes(screen, width, height);
 
@@ -2566,5 +2621,6 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
+		this.overwriteOwners = undefined;
 	}
 }

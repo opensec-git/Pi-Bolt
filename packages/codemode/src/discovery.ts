@@ -101,10 +101,15 @@ export function codemodeSection(
 	const ungrouped: SectionEntry[] = [];
 	const groups = new Map(namespaces.map((namespace) => [namespace.name, [] as SectionEntry[]]));
 	for (const tool of catalog.tools) {
+		const group = (tool.namespace === undefined ? undefined : groups.get(tool.namespace)) ?? ungrouped;
+		// Without a budget only the inline tools are shown, so only they are drawn.
+		if (budget <= 0 && !inline.has(tool.name)) {
+			group.push({ name: tool.name, text: "", cost: Number.POSITIVE_INFINITY });
+			continue;
+		}
 		const id = toCodemodeIdentifier(tool.name);
 		const heading = id === tool.name ? `### \`${id}\`` : `### \`${id}\` (\`${tool.name}\`)`;
 		const text = `${heading}\n${renderToolSample(tool).trim()}`;
-		const group = (tool.namespace === undefined ? undefined : groups.get(tool.namespace)) ?? ungrouped;
 		group.push({ name: tool.name, text, cost: Math.ceil(text.length / CHARS_PER_TOKEN) });
 	}
 	const budgeted = [ungrouped, ...groups.values()].map((entries) => entries.filter(({ name }) => !inline.has(name)));
@@ -353,7 +358,7 @@ function findTools(catalog: DiscoveryCatalog, name: string): DiscoveryTool[] {
 const API_SEARCH_LIMIT = 6;
 /** Search results after this many are one line each. */
 const FULL_SEARCH_HITS = 2;
-/** A namespace whose signatures are longer than this many characters is shown as an index of its tool names. */
+/** A namespace whose signatures and types are longer than this many characters is shown as an index of its tool names. */
 const NAMESPACE_BUDGET = 6000;
 /** Namespace instructions longer than this are not shown in answers. */
 const INSTRUCTIONS_CHARS = 400;
@@ -451,7 +456,7 @@ class Answer {
 		const shown = this.headers.has(namespace.name);
 		const tools = toolsOf(this.catalog, namespace).map((tool) => signature(tool, detail, types));
 		const text = [this.header(namespace.name), ...tools].filter(Boolean).join("\n");
-		if (text.length > NAMESPACE_BUDGET) {
+		if (text.length + types.size() - this.types.size() > NAMESPACE_BUDGET) {
 			if (!shown) this.headers.delete(namespace.name);
 			return false;
 		}
@@ -507,8 +512,8 @@ class Answer {
 
 	/** The connecting namespaces a search could not search, among `within` or all. */
 	private unsearched(within: readonly DiscoveryNamespace[] | undefined): void {
-		const connecting = (within ?? this.catalog.namespaces).filter((namespace) =>
-			isConnecting(namespace, toolsOf(this.catalog, namespace)),
+		const connecting = (within ?? this.catalog.namespaces).filter(
+			(namespace) => namespace.pending === true && isConnecting(namespace, toolsOf(this.catalog, namespace)),
 		);
 		if (connecting.length === 0) return;
 		const names = connecting.map((namespace) => namespace.name).join(", ");
@@ -523,7 +528,7 @@ class Answer {
 		if (name === undefined || this.headers.has(name)) return "";
 		this.headers.add(name);
 		const namespace = this.catalog.namespaces.find((candidate) => candidate.name === name);
-		const connecting = namespace !== undefined && isConnecting(namespace, toolsOf(this.catalog, namespace));
+		const connecting = namespace?.pending === true && isConnecting(namespace, toolsOf(this.catalog, namespace));
 		const title = connecting ? `// ${name} (${PENDING_NOTE})` : `// ${name}`;
 		const text = namespace?.instructions?.replace(/\s+/g, " ").trim();
 		if (!text) return title;
@@ -603,6 +608,13 @@ class TypeWriter {
 		this.named = other.named;
 	}
 
+	/** Characters of the declared types. */
+	size(): number {
+		let size = 0;
+		for (const { text } of this.named.values()) size += text.length;
+		return size;
+	}
+
 	declarations(): string[] {
 		return [...this.named].map(([name, { text }]) => `type ${name} = ${text};`);
 	}
@@ -631,12 +643,18 @@ class TypeWriter {
 			: Array.isArray(schema.oneOf)
 				? schema.oneOf
 				: undefined;
-		if (variants !== undefined) return union(variants.map((variant) => this.type(variant, depth, context)));
-		if (Array.isArray(schema.allOf)) {
-			const parts = schema.allOf.map((part) => this.type(part, depth, context)).filter((part) => part !== "unknown");
-			return parts.length === 0
-				? "unknown"
-				: parts.map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
+		if (variants !== undefined || Array.isArray(schema.allOf)) {
+			// The keywords beside a combinator apply together with it: often they are the type, and the combinator only
+			// says which fields go together. (Without its title: that names the whole.)
+			const { anyOf: _anyOf, oneOf: _oneOf, allOf, title: _title, ...own } = schema;
+			const parts = new Set([this.type(own, depth, context)]);
+			if (variants) parts.add(union(variants.map((variant) => this.type(variant, depth, context))));
+			if (Array.isArray(allOf)) for (const part of allOf) parts.add(this.type(part, depth, context));
+			parts.delete("unknown");
+			if (parts.size > 1) parts.delete("object");
+			if (parts.size === 0) return "unknown";
+			if (parts.size === 1) return [...parts][0]!;
+			return [...parts].map((part) => (part.includes(" | ") ? `(${part})` : part)).join(" & ");
 		}
 		const type = schema.type;
 		if (Array.isArray(type)) return union(type.map((entry) => this.type({ ...schema, type: entry }, depth, context)));
@@ -651,15 +669,23 @@ class TypeWriter {
 			case "null":
 				return "null";
 			case "array": {
-				const item = this.type(Array.isArray(schema.items) ? undefined : schema.items, depth, context);
-				return isCompound(item) ? `(${item})[]` : `${item}[]`;
+				// A tuple: `prefixItems`, or `items` as an array in older schemas. Beside `prefixItems`, `items` is the
+				// type of the items after them; `false` allows none.
+				const tuple = [schema.prefixItems, schema.items].find((items) => Array.isArray(items) && items.length > 0);
+				const rest = Array.isArray(schema.items) ? undefined : schema.items;
+				const item = this.type(rest, depth, context);
+				const list = isCompound(item) ? `(${item})[]` : `${item}[]`;
+				if (!Array.isArray(tuple)) return list;
+				const types = tuple.map((entry) => this.type(entry, depth, context));
+				return `[${[...types, ...(rest === undefined || rest === false ? [] : [`...${list}`])].join(", ")}]`;
 			}
 			case "object":
 				return this.object(schema, depth, context);
 			case undefined:
 				if (isObject(schema.properties) || "additionalProperties" in schema)
 					return this.object(schema, depth, context);
-				if ("items" in schema) return this.type({ ...schema, type: "array" }, depth, context);
+				if ("items" in schema || "prefixItems" in schema)
+					return this.type({ ...schema, type: "array" }, depth, context);
 				return "unknown";
 			default:
 				return "unknown";
@@ -705,7 +731,8 @@ class TypeWriter {
 			return `${key}${optional}: ${this.type(property, depth + 1, context)}${note(property, context)}`;
 		});
 		const text = `{ ${members.join("; ")} }`;
-		if (title === undefined || declared !== undefined) return text;
+		// (A field of it may have declared another type of the same title.)
+		if (title === undefined || this.named.has(title)) return text;
 		this.named.set(title, { schema, notes: context.notes, text });
 		return title;
 	}

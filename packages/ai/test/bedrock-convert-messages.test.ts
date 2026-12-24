@@ -390,7 +390,7 @@ describe("bedrock convertMessages skips unknown content types", () => {
 		expect(content[3]).toEqual({ image: expect.objectContaining({ format: "png" }) });
 	});
 
-	it("keeps images in error tool results for non-Claude models", async () => {
+	it("keeps images in tool results for Nova", async () => {
 		const messages: Message[] = [
 			{
 				role: "toolResult",
@@ -417,6 +417,50 @@ describe("bedrock convertMessages skips unknown content types", () => {
 			},
 		]);
 	});
+
+	// Regression for upstream #8643: GPT and Kimi on Bedrock reject images inside a tool result, on every later request.
+	it.each(["us.openai.gpt-6.1-sol", "global.moonshotai.kimi-k3"])(
+		"moves the images of all tool results after them for %s",
+		async (id) => {
+			const image = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" });
+			const messages: Message[] = [
+				{
+					role: "toolResult",
+					toolCallId: "call-1",
+					toolName: "read",
+					content: [{ type: "text", text: "Read image file" }, image("AAAA")],
+					isError: false,
+					timestamp: Date.now(),
+				},
+				{
+					role: "toolResult",
+					toolCallId: "call-2",
+					toolName: "codemode",
+					content: [image("BBBB")],
+					isError: true,
+					timestamp: Date.now(),
+				},
+			];
+			const payload = (await capturePayload({ messages }, { ...novaModel, id, name: id })) as {
+				messages: Array<{ role: string; content: Array<Record<string, any>> }>;
+			};
+			const placeholder = { text: "(image attached after the tool results)" };
+			expect(payload.messages[0].content).toEqual([
+				{
+					toolResult: {
+						toolUseId: "call-1",
+						content: [{ text: "Read image file" }, placeholder],
+						status: "success",
+					},
+				},
+				{ toolResult: { toolUseId: "call-2", content: [placeholder], status: "error" } },
+				{ text: "Images from the result of tool call call-1 (read):" },
+				{ image: expect.objectContaining({ format: "png" }) },
+				{ text: "Images from the error result of tool call call-2 (codemode):" },
+				{ image: expect.objectContaining({ format: "png" }) },
+			]);
+		},
+	);
 
 	it("skips assistant messages with only unknown content blocks", async () => {
 		const messages: Message[] = [

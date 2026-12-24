@@ -13,7 +13,10 @@ import {
 	TuiBase,
 	type TuiStopOptions,
 } from "./tui.ts";
-import { visibleWidth } from "./utils.ts";
+import { sliceByColumn, visibleWidth } from "./utils.ts";
+
+/** In a narrower terminal a two-column character with side padding does not fit: lines too long are cut, not an error. */
+const MIN_COMPONENT_WIDTH = 4;
 
 /** OSC 133 prompt markers at the start of a rendered line. Fullscreen uses them for prompt navigation. */
 const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
@@ -392,7 +395,10 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				if (i > 0) output.append("\r\n");
 				const rawLine = raw[i]!;
 				if (standardResets && (!rawLine.includes("\x1b") || !isImageLine(rawLine))) {
-					output.append(this.prepareTextLine(rawLine) + SEGMENT_RESET);
+					const text = this.prepareTextLine(rawLine);
+					output.append(
+						(width < MIN_COMPONENT_WIDTH ? sliceByColumn(text, 0, width, true) : text) + SEGMENT_RESET,
+					);
 					continue;
 				}
 				const line = frame.written(i);
@@ -640,6 +646,10 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 			output.append("\x1b[2K"); // Clear current line
 			if (!isImage && visibleWidth(line) > width) {
+				if (width < MIN_COMPONENT_WIDTH) {
+					output.append(sliceByColumn(line, 0, width, true) + SEGMENT_RESET);
+					continue;
+				}
 				// Log all lines to crash file for debugging
 				const crashLogPath = path.join(this.logDirectory ?? os.tmpdir(), "pi-tui-crash.log");
 				const crashData = [

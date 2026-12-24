@@ -455,4 +455,169 @@ describe("system prompt updates", () => {
 			harness.cleanup();
 		}
 	});
+
+	// Upstream #11157: with the prompt behind another message, Anthropic requests had no `system` field.
+	test("sends the prompt first when an extension added a message at session_start", async () => {
+		const contexts: TranscriptContext[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", () => pi.sendMessage({ customType: "memory", content: "notes", display: false }));
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({});
+			const reply = (context: TranscriptContext) => {
+				contexts.push(context);
+				return fauxAssistantMessage("ok");
+			};
+			harness.setResponses([reply, reply]);
+			await harness.session.prompt("one");
+			await harness.session.prompt("two");
+
+			expect(harness.session.messages[0]?.role).toBe("custom");
+			expect(contexts[0]?.messages.map((message) => message.role)).toEqual(["system", "user", "user"]);
+			expect(contexts[1]?.messages.slice(0, 3)).toEqual(contexts[0]?.messages);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	// Upstream #10489: a tool added during the run changed the request's initial tool list, and with it the cached prefix.
+	test("keeps later tool changes in place under a prompt an extension forces", async () => {
+		const contexts: TranscriptContext[] = [];
+		const late: AgentTool = {
+			name: "late",
+			label: "Late",
+			description: "Added during the run",
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: "late" }], details: {} }),
+		};
+		let activate = () => {};
+		const harness = await createHarness({
+			tools: [
+				{
+					...late,
+					name: "load",
+					execute: async () => {
+						activate();
+						return { content: [{ type: "text", text: "loaded" }], details: {} };
+					},
+				},
+				late,
+			],
+			extensionFactories: [
+				(pi) => {
+					activate = () => pi.setActiveTools(["load", "late"]);
+					pi.on("before_agent_start", (event) => ({ systemPrompt: `${event.systemPrompt}\n\nforced` }));
+				},
+			],
+		});
+		try {
+			harness.session.setActiveToolsByName(["load"]);
+			harness.setResponses([
+				(context) => {
+					contexts.push(context);
+					return fauxAssistantMessage(fauxToolCall("load", {}), { stopReason: "toolUse" });
+				},
+				(context) => {
+					contexts.push(context);
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			await harness.session.prompt("go");
+
+			const [first, second] = contexts.map((context) => context.messages);
+			expect(second?.slice(0, first?.length)).toEqual(first);
+			const changes = second?.slice(1).filter((message) => message.role === "system");
+			expect(changes).toHaveLength(1);
+			expect(changes?.[0]).toMatchObject({ content: "", toolsAdded: [{ name: "late" }] });
+			expect(changes?.[0]).not.toHaveProperty("sections");
+			expect(getCurrentSystemPrompt(second ?? [])).toMatch(/forced$/);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	// Upstream #11529: the first request lacked the tool's line and rules, and adding them to the second missed the cache.
+	test("describes a tool registered in before_agent_start in the first request already", async () => {
+		const prompts: string[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					let registered = false;
+					pi.on("before_agent_start", () => {
+						if (registered) return;
+						registered = true;
+						pi.registerTool({
+							name: "late",
+							label: "Late",
+							description: "Registered with the first prompt",
+							promptSnippet: "Late snippet",
+							promptGuidelines: ["Late rule."],
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [{ type: "text", text: "late" }], details: {} }),
+						});
+					});
+				},
+			],
+		});
+		try {
+			const reply = (context: TranscriptContext) => {
+				prompts.push(getCurrentSystemPrompt(context.messages));
+				return fauxAssistantMessage("ok");
+			};
+			harness.setResponses([reply, reply]);
+			await harness.session.prompt("one");
+			await harness.session.prompt("two");
+
+			expect(harness.session.getActiveToolNames()).toContain("late");
+			expect(prompts[0]).toContain("- late: Late snippet");
+			expect(prompts[0]).toContain("Late rule.");
+			expect(prompts[1]).toBe(prompts[0]);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	// Upstream #9932: the forced prompt went on advertising a tool that an earlier handler had taken away.
+	test("shows before_agent_start handlers the prompt for the tools earlier handlers activated", async () => {
+		const tool = (name: string): AgentTool => ({
+			name,
+			label: name,
+			description: name,
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [{ type: "text", text: name }], details: {} }),
+		});
+		const prompts: string[] = [];
+		const harness = await createHarness({
+			tools: [tool("kept")],
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({ ...tool("ghost"), promptSnippet: "Ghost snippet" });
+					pi.on("before_agent_start", () => pi.setActiveTools(["kept"]));
+				},
+				(pi) => {
+					pi.on("before_agent_start", (event) => ({ systemPrompt: `${event.systemPrompt}\n\nforced` }));
+				},
+			],
+		});
+		try {
+			harness.session.setActiveToolsByName(["kept", "ghost"]);
+			expect(harness.session.systemPrompt).toContain("Ghost snippet");
+			harness.setResponses([
+				(context) => {
+					prompts.push(getCurrentSystemPrompt(context.messages));
+					return fauxAssistantMessage("ok");
+				},
+			]);
+			await harness.session.prompt("go");
+
+			expect(prompts[0]).toMatch(/forced$/);
+			expect(prompts[0]).not.toContain("Ghost snippet");
+		} finally {
+			harness.cleanup();
+		}
+	});
 });

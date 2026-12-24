@@ -78,6 +78,37 @@ describe("EventStream", () => {
 		expect(events).toEqual([1, 2]);
 	});
 
+	it("lets go of its consumers with the last event, also when nothing ends the stream", async () => {
+		const create = () =>
+			new EventStream<number, number>(
+				(event) => event === 2,
+				(event) => event,
+			);
+		const settled = (promise: Promise<unknown>) =>
+			Promise.race([
+				promise.then(() => true),
+				new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+			]);
+
+		const consumed = create();
+		const events: number[] = [];
+		const consuming = consumed.consume((event) => {
+			events.push(event);
+			return undefined;
+		});
+		consumed.push(1);
+		consumed.push(2);
+		expect(await settled(consuming)).toBe(true);
+		expect(events).toEqual([1, 2]);
+
+		const iterated = create();
+		const last = iterated[Symbol.asyncIterator]().next();
+		const surplus = iterated[Symbol.asyncIterator]().next();
+		iterated.push(2);
+		expect(await settled(Promise.all([last, surplus]))).toBe(true);
+		expect(await surplus).toEqual({ value: undefined, done: true });
+	});
+
 	it("wakes all waiting consumers when ended without a result", async () => {
 		const stream = new EventStream<number, number>(
 			() => false,

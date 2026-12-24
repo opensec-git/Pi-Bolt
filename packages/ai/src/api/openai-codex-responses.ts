@@ -19,7 +19,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
-import { combineAbortSignals } from "../utils/abort-signals.ts";
+import { withHeaderTimeout } from "../utils/abort-signals.ts";
 import {
 	appendAssistantMessageDiagnostic,
 	createAssistantMessageDiagnostic,
@@ -27,7 +27,7 @@ import {
 } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream, FifoQueue } from "../utils/event-stream.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { headersToRecord, reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { cachedArrayToJSON, cacheJsonSerialization } from "../utils/json-body.ts";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
@@ -528,13 +528,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				canCompressRequestBodyZstd() &&
 				!(compressionSessionId !== undefined && uncompressedSseSessions.has(compressionSessionId))
 			) {
-				const rawBytes = await materializeUncompressedBodyBytes();
-				compressedBody = await compressRequestBodyZstd(rawBytes);
+				// (The uncompressed bytes get no name here: this function runs until the reply ends, and would keep them.)
+				compressedBody = await compressRequestBodyZstd(await materializeUncompressedBodyBytes());
 				if (compressedBody) {
 					sseHeaders.set("content-encoding", "zstd");
 					sseBody = compressedBody;
 				} else {
-					sseBody = rawBytes;
+					sseBody = await materializeUncompressedBodyBytes();
 				}
 			} else {
 				sseBody = await materializeUncompressedBodyBytes();
@@ -550,29 +550,32 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					throw new Error("Request was aborted");
 				}
 
+				const headerTimeoutSignal =
+					httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
+				// The caller's signal still cancels an error body that stops arriving.
+				let hookPending = false;
+				const requestSignal = withHeaderTimeout(options?.signal, headerTimeoutSignal);
 				try {
-					const headerTimeoutSignal =
-						httpTimeoutMs !== undefined && httpTimeoutMs > 0 ? AbortSignal.timeout(httpTimeoutMs) : undefined;
-					const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
 					try {
 						response = await (options?.fetch ?? globalThis.fetch)(resolveCodexUrl(model.baseUrl), {
 							method: "POST",
 							headers: sseHeaders,
 							body: sseBody,
-							signal: combinedSignal.signal,
+							signal: requestSignal.signal,
 						});
 					} catch (error) {
 						if (headerTimeoutSignal?.aborted && !options?.signal?.aborted) {
 							throw new Error(`Codex SSE response headers timed out after ${httpTimeoutMs}ms`);
 						}
 						throw error;
-					} finally {
-						combinedSignal.cleanup();
 					}
-					await options?.onResponse?.(
-						{ status: response.status, headers: headersToRecord(response.headers) },
-						model,
-					);
+					requestSignal.headersReceived();
+					// (The backend has the request: a hook that fails must not send it again.)
+					if (options?.onResponse) {
+						hookPending = true;
+						await reportResponse(options.onResponse, response, model);
+						hookPending = false;
+					}
 
 					if (response.ok) {
 						break;
@@ -619,6 +622,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					// Network errors are retryable
 					if (
 						attempt < maxRetries &&
+						!hookPending &&
 						!(lastError instanceof RetryDelayExceededError) &&
 						!lastError.message.includes("usage limit")
 					) {
@@ -627,6 +631,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						continue;
 					}
 					throw lastError;
+				} finally {
+					requestSignal.cleanup();
 				}
 			}
 
@@ -938,6 +944,8 @@ async function processStream(
 
 	const processCodexRaw = (rawData: string): boolean | undefined => {
 		if (stopped) return false;
+		// Cancelled by a listener of an event before this one.
+		if (signal?.aborted) throw new Error("Request was aborted");
 		const data = rawData.trim();
 		if (!data || data === "[DONE]") return undefined;
 		let parsed: Record<string, unknown>;
@@ -1166,8 +1174,12 @@ interface CachedWebSocketContinuationState {
 
 interface CachedWebSocketConnection {
 	socket: WebSocketLike;
+	/** The URL and headers it was opened with (webSocketTarget()). */
+	target: string;
 	busy: boolean;
 	createdAt: number;
+	/** When its last request ended. */
+	idleSince?: number;
 	cancelIdle?: () => void;
 	continuation?: CachedWebSocketContinuationState;
 }
@@ -1200,6 +1212,8 @@ const WEBSOCKET_SSE_FALLBACK_BASE_COOLDOWN_MS = 60 * 1000;
 const WEBSOCKET_SSE_FALLBACK_MAX_COOLDOWN_MS = 30 * 60 * 1000;
 
 const websocketSessionCache = new Map<string, Map<string, CachedWebSocketConnection>>();
+/** Connections being opened for a session; `ended` is set when the session is cleaned up before they open. */
+const openingWebSockets = new Set<{ sessionId: string; ended: boolean }>();
 const websocketDebugStats = new Map<string, OpenAICodexWebSocketDebugStats>();
 const websocketSseFallbackSessions = new Map<string, WebSocketSseFallbackState>();
 
@@ -1248,6 +1262,9 @@ export function closeOpenAICodexWebSocketSessions(sessionId?: string): void {
 		entry.continuation = undefined;
 		closeWebSocketSilently(entry.socket, 1000, "debug_close");
 	};
+	for (const opening of openingWebSockets) {
+		if (!sessionId || opening.sessionId === sessionId) opening.ended = true;
+	}
 	if (sessionId) {
 		for (const entry of websocketSessionCache.get(sessionId)?.values() ?? []) closeEntry(entry);
 		websocketSessionCache.delete(sessionId);
@@ -1370,7 +1387,10 @@ function isWebSocketReusable(socket: WebSocketLike): boolean {
 }
 
 function isWebSocketSessionExpired(entry: CachedWebSocketConnection): boolean {
-	return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS;
+	const now = Date.now();
+	if (now - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS) return true;
+	// The idle timer stands still while the computer sleeps; the other end may be gone without a close.
+	return entry.idleSince !== undefined && now - entry.idleSince >= SESSION_WEBSOCKET_CACHE_TTL_MS;
 }
 
 function closeWebSocketSilently(socket: WebSocketLike, code = 1000, reason = "done"): void {
@@ -1406,6 +1426,7 @@ function leaseCachedWebSocket(sessionId: string, accountId: string, entry: Cache
 				return;
 			}
 			entry.busy = false;
+			entry.idleSince = Date.now();
 			const onClose = () => forgetWebSocket(sessionId, accountId, entry);
 			const timer = setTimeout(() => {
 				onClose();
@@ -1500,6 +1521,20 @@ async function connectWebSocket(
 	});
 }
 
+/**
+ * What a connection is bound to: its URL and headers. Headers that name one request, and the token of the same account,
+ * may change on an open connection.
+ */
+function webSocketTarget(url: string, headers: Headers): string {
+	let target = url;
+	for (const [name, value] of headers.entries()) {
+		if (name === "authorization" || /^(?:traceparent|tracestate|baggage)$|(?:request|trace|span)-id$/.test(name))
+			continue;
+		target += `\n${name}: ${value}`;
+	}
+	return target;
+}
+
 async function acquireWebSocket(
 	url: string,
 	headers: Headers,
@@ -1512,18 +1547,32 @@ async function acquireWebSocket(
 	socket: WebSocketLike;
 	entry?: CachedWebSocketConnection;
 	reused: boolean;
+	/** The session was cleaned up while the connection opened: it is used for this request only. */
+	ended?: boolean;
 	release: (options?: { keep?: boolean }) => void;
 }> {
+	if (signal?.aborted) throw new Error("Request was aborted");
+	const target = webSocketTarget(url, headers);
 	const cached = sessionId ? websocketSessionCache.get(sessionId)?.get(accountId) : undefined;
 	if (sessionId && cached && !cached.busy) {
 		const expired = isWebSocketSessionExpired(cached);
-		if (!expired && isWebSocketReusable(cached.socket))
+		if (!expired && cached.target === target && isWebSocketReusable(cached.socket))
 			return leaseCachedWebSocket(sessionId, accountId, cached, true);
 		forgetWebSocket(sessionId, accountId, cached);
 		closeWebSocketSilently(cached.socket, 1000, expired ? "connection_age_limit" : "done");
 	}
 
-	const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	const opening = sessionId ? { sessionId, ended: false } : undefined;
+	if (opening) openingWebSockets.add(opening);
+	let socket: WebSocketLike;
+	try {
+		socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+	} finally {
+		if (opening) openingWebSockets.delete(opening);
+	}
+	if (opening?.ended) {
+		return { socket, reused: false, ended: true, release: () => closeWebSocketSilently(socket) };
+	}
 	// A concurrent connect may have filled the slot while this socket was opening.
 	let entries = sessionId ? websocketSessionCache.get(sessionId) : undefined;
 	if (!sessionId || cached?.busy || entries?.has(accountId)) {
@@ -1533,7 +1582,7 @@ async function acquireWebSocket(
 		entries = new Map();
 		websocketSessionCache.set(sessionId, entries);
 	}
-	const entry: CachedWebSocketConnection = { socket, busy: true, createdAt: Date.now() };
+	const entry: CachedWebSocketConnection = { socket, target, busy: true, createdAt: Date.now() };
 	entries.set(accountId, entry);
 	return leaseCachedWebSocket(sessionId, accountId, entry, false);
 }
@@ -1925,7 +1974,9 @@ function prepareWebSocketFrame(
 	let tailKey = tail;
 	if (Object.hasOwn(after, "max_output_tokens")) {
 		const { max_output_tokens: _limit, ...rest } = after;
-		tailKey = JSON.stringify(rest);
+		// Written as `tail` is: a turn without a limit continues a response that had one, and the other way round.
+		const settingsEnd = JSON.stringify(rest).slice(1);
+		tailKey = settingsEnd === "}" ? settingsEnd : `,${settingsEnd}`;
 	}
 	if (matched?.tailKey !== tailKey) matched = undefined;
 	const from = matched ? priorCount : 0;
@@ -1973,7 +2024,7 @@ async function processWebSocketStream(
 	grammarToolInputProperties: ReadonlyMap<string, string>,
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
-	const { socket, entry, reused, release } = await acquireWebSocket(
+	const { socket, entry, reused, ended, release } = await acquireWebSocket(
 		url,
 		headers,
 		cacheSessionId,
@@ -1983,13 +2034,16 @@ async function processWebSocketStream(
 		options?.env,
 	);
 	let keepConnection = true;
-	const useCachedContext = options?.transport === "websocket-cached" || options?.transport === "auto";
+	// (Without a transport it is "auto", as in stream().)
+	const transport = options?.transport || "auto";
+	const useCachedContext = transport === "websocket-cached" || transport === "auto";
 	// ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
 	// WebSocket continuation still works via connection-scoped previous_response_id state.
 	try {
+		if (options?.signal?.aborted) throw new Error("Request was aborted");
 		const prepared = prepareWebSocketFrame(body, useCachedContext ? entry : undefined, hooked);
 
-		const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
+		const stats = cacheSessionId && !ended ? getOrCreateWebSocketDebugStats(cacheSessionId) : undefined;
 		if (stats) {
 			stats.requests++;
 			if (reused) stats.connectionsReused++;

@@ -179,6 +179,12 @@ export function formatDimensionNote(result: ResizedImage): string | undefined {
 		return undefined;
 	}
 
-	const scale = result.originalWidth / result.width;
-	return `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`;
+	const scaleX = result.originalWidth / result.width;
+	const scaleY = result.originalHeight / result.height;
+	// (Whole pixels make the two differ a little; in a narrow image, where that moves a coordinate, both are given.)
+	const scale =
+		Math.abs(scaleX / scaleY - 1) < 0.01
+			? `coordinates by ${scaleX.toFixed(2)}`
+			: `x by ${scaleX.toFixed(2)} and y by ${scaleY.toFixed(2)}`;
+	return `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply ${scale} to map to original image.]`;
 }

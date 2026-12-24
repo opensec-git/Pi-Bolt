@@ -494,10 +494,10 @@ export class ExtensionRunner {
 		actions: ExtensionActions,
 		contextActions: ExtensionContextActions,
 		providerActions?: {
-			registerProvider?: (name: string, config: ProviderConfig) => void;
-			registerNativeProvider?: (provider: Provider) => void;
+			registerProvider?: (name: string, config: ProviderConfig, extensionPath?: string) => void;
+			registerNativeProvider?: (provider: Provider, extensionPath?: string) => void;
 			unregisterProvider?: (name: string) => void;
-			registerVirtualModel?: (definition: VirtualModelDefinition) => void;
+			registerVirtualModel?: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 			unregisterVirtualModel?: (provider: string, id: string) => void;
 		},
 	): void {
@@ -548,7 +548,7 @@ export class ExtensionRunner {
 		for (const { name, config, extensionPath } of this.runtime.pendingProviderRegistrations) {
 			try {
 				if (providerActions?.registerProvider) {
-					providerActions.registerProvider(name, config);
+					providerActions.registerProvider(name, config, extensionPath);
 				} else {
 					this.modelRegistry.registerProvider(name, config);
 				}
@@ -565,7 +565,7 @@ export class ExtensionRunner {
 		for (const { provider, extensionPath } of this.runtime.pendingNativeProviderRegistrations) {
 			try {
 				if (providerActions?.registerNativeProvider) {
-					providerActions.registerNativeProvider(provider);
+					providerActions.registerNativeProvider(provider, extensionPath);
 				} else {
 					this.modelRegistry.registerProvider(provider);
 				}
@@ -579,13 +579,13 @@ export class ExtensionRunner {
 			}
 		}
 		this.runtime.pendingNativeProviderRegistrations = [];
-		const registerVirtualModel = (definition: VirtualModelDefinition) => {
-			if (providerActions?.registerVirtualModel) providerActions.registerVirtualModel(definition);
+		const registerVirtualModel = (definition: VirtualModelDefinition, extensionPath?: string) => {
+			if (providerActions?.registerVirtualModel) providerActions.registerVirtualModel(definition, extensionPath);
 			else this.modelRegistry.registerVirtualModel(definition);
 		};
 		for (const { definition, extensionPath } of this.runtime.pendingVirtualModelRegistrations) {
 			try {
-				registerVirtualModel(definition);
+				registerVirtualModel(definition, extensionPath);
 			} catch (err) {
 				this.emitError({
 					extensionPath,
@@ -599,16 +599,16 @@ export class ExtensionRunner {
 
 		// From this point on, provider registration/unregistration takes effect immediately
 		// without requiring a /reload.
-		this.runtime.registerProvider = (name, config) => {
+		this.runtime.registerProvider = (name, config, extensionPath) => {
 			if (providerActions?.registerProvider) {
-				providerActions.registerProvider(name, config);
+				providerActions.registerProvider(name, config, extensionPath);
 				return;
 			}
 			this.modelRegistry.registerProvider(name, config);
 		};
-		this.runtime.registerNativeProvider = (provider) => {
+		this.runtime.registerNativeProvider = (provider, extensionPath) => {
 			if (providerActions?.registerNativeProvider) {
-				providerActions.registerNativeProvider(provider);
+				providerActions.registerNativeProvider(provider, extensionPath);
 				return;
 			}
 			this.modelRegistry.registerProvider(provider);
@@ -1143,9 +1143,6 @@ export class ExtensionRunner {
 			this.handlerIndex.clear();
 			this.handlerIndexVersion = -1;
 			this.uiContext = noOpUIContext;
-			if (this.openPages.size === 0 && this.pageQueues.size === 0) {
-				this.errorListeners.clear();
-			}
 		}
 	}
 
@@ -1331,8 +1328,8 @@ export class ExtensionRunner {
 	}
 
 	/**
-	 * Reusable ExtensionContext for internal event dispatch. Every property resolves live via `runner`,
-	 * avoiding 19 closure allocations per emitted event.
+	 * What every context is made from (createContext). Every property resolves live via `runner`, so one set of closures does
+	 * for all. Not handed to extensions: one may set properties of the context it gets.
 	 */
 	private getSharedContext(): ExtensionContext {
 		if (this.sharedContext !== undefined) return this.sharedContext;
@@ -1507,11 +1504,15 @@ export class ExtensionRunner {
 		if (snapshot.length === 0) {
 			return { entries, continue: false, context, valid: true };
 		}
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let valid = true;
+		let contextCurrent = true;
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
+				// The handler before this one may have queued messages or appended entries.
+				if (!contextCurrent) context = await buildContext(entries);
+				contextCurrent = false;
 				const prevEntries = entries;
 				const prevLength = entries.length;
 				const event = {
@@ -1538,6 +1539,7 @@ export class ExtensionRunner {
 				}
 
 				if (entriesReplaced || entries !== prevEntries || prevLength !== 0 || entries.length !== 0 || !valid) {
+					contextCurrent = true;
 					try {
 						context = await buildContext(entries);
 						valid = true;
@@ -1671,7 +1673,7 @@ export class ExtensionRunner {
 	async emitCacheWarmingDecision(event: CacheWarmingDecisionEvent): Promise<CacheWarmingAction> {
 		const snapshot = this.handlersOf(event.type);
 		if (snapshot.length === 0) return event.action;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let action = event.action;
 
 		for (const { ext, handlers } of snapshot) {
@@ -1696,7 +1698,7 @@ export class ExtensionRunner {
 	async emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
 		const snapshot = this.handlersOf("message_end");
 		if (snapshot.length === 0) return undefined;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentMessage = event.message;
 		let modified = false;
 
@@ -1737,7 +1739,7 @@ export class ExtensionRunner {
 	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
 		const snapshot = this.handlersOf("tool_result");
 		if (snapshot.length === 0) return undefined;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -1796,7 +1798,7 @@ export class ExtensionRunner {
 	}
 
 	emitToolCall(event: ToolCallEvent): ToolCallEventResult | undefined | Promise<ToolCallEventResult | undefined> {
-		const groups = this.getCachedHandlers("tool_call");
+		const groups = this.handlersOf("tool_call");
 		if (groups.length === 0) return undefined;
 		const ctx = this.createContext();
 		let result: ToolCallEventResult | undefined;
@@ -1936,7 +1938,7 @@ export class ExtensionRunner {
 
 					// Handlers may return a new list or edit event.messages in place.
 					let returned: AgentMessage[] | undefined;
-					if (handlerResult?.messages !== undefined) {
+					if (handlerResult?.messages) {
 						returned = handlerResult.messages;
 					} else if (totalContextHandlers === 1) {
 						let vIdx = 0;
@@ -1983,7 +1985,7 @@ export class ExtensionRunner {
 					const hadLeadingSystemMessage = currentMessages[0]?.role === "system";
 					const event: ContextWithSystemEvent = { type: "context_with_system", messages: currentMessages };
 					const handlerResult = (await handler(event, ctx)) as ContextEventResult | undefined;
-					if (handlerResult?.messages !== undefined && handlerResult.messages !== currentMessages) {
+					if (handlerResult?.messages && handlerResult.messages !== currentMessages) {
 						currentMessages = handlerResult.messages;
 						modified = true;
 					} else if (!sameMessages(currentMessages, messages)) {
@@ -2017,7 +2019,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderRequest(payload: unknown): Promise<unknown> {
 		const snapshot = this.handlersOf("before_provider_request");
 		if (snapshot.length === 0) return payload;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentPayload = payload;
 
 		for (const { ext, handlers } of snapshot) {
@@ -2050,7 +2052,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderHeaders(headers: ProviderHeaders): Promise<ProviderHeaders> {
 		const snapshot = this.handlersOf("before_provider_headers");
 		if (snapshot.length === 0) return headers;
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 
 		for (const { ext, handlers } of snapshot) {
 			for (const handler of handlers) {
@@ -2077,9 +2079,11 @@ export class ExtensionRunner {
 		return headers;
 	}
 
+	/** `afterHandler` brings the options up to date with what a handler changed in the session, for the handlers after it. */
 	async emitBeforeAgentStart(
 		trigger: BeforeAgentStartTrigger,
 		systemPromptOptions: BuildSystemPromptOptions,
+		afterHandler?: (options: NormalizedBuildSystemPromptOptions) => void,
 	): Promise<BeforeAgentStartCombinedResult> {
 		const currentOptions = normalizeBuildSystemPromptOptions(systemPromptOptions);
 		const snapshot = this.handlersOf("before_agent_start");
@@ -2087,7 +2091,7 @@ export class ExtensionRunner {
 			return { messages: [], systemPromptOptions: currentOptions };
 		}
 		const renderCurrentSystemPrompt = (): string => buildSystemPrompt(currentOptions);
-		const ctx = Object.create(this.getSharedContext()) as ExtensionContext;
+		const ctx = this.createContext();
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
 			return renderCurrentSystemPrompt();
@@ -2124,6 +2128,7 @@ export class ExtensionRunner {
 						stack,
 					});
 				}
+				afterHandler?.(currentOptions);
 			}
 		}
 
@@ -2142,7 +2147,7 @@ export class ExtensionRunner {
 		if (snapshot.length === 0) {
 			return { skillPaths: [], promptPaths: [], themePaths: [] };
 		}
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		const skillPaths: Array<{ path: string; extensionPath: string }> = [];
 		const promptPaths: Array<{ path: string; extensionPath: string }> = [];
 		const themePaths: Array<{ path: string; extensionPath: string }> = [];
@@ -2188,7 +2193,7 @@ export class ExtensionRunner {
 	): Promise<InputEventResult> {
 		const snapshot = this.handlersOf("input");
 		if (snapshot.length === 0) return { action: "continue" };
-		const ctx = this.getSharedContext();
+		const ctx = this.createContext();
 		let currentText = text;
 		let currentImages = images;
 

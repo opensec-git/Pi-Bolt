@@ -102,6 +102,24 @@ describe("a release download tries again after a failure that may pass", () => {
 		expect(requests.map((request) => request.range)).toEqual([undefined, `bytes=${FILE.length / 2}-`, undefined]);
 	});
 
+	test("a 206 that ends before the file does is followed by a request for the rest, also when no answer said a length", async () => {
+		const parts = [0, 60_000, 120_000, FILE.length];
+		await serve((_request, response, attempt) => {
+			const [start, end] = [parts[attempt - 1], parts[attempt]];
+			if (attempt === 1) {
+				// (No content-length: the size is not known when the connection drops.)
+				response.writeHead(200);
+				response.write(FILE.subarray(start, end), () => setTimeout(() => response.socket?.destroy(), 20));
+				return;
+			}
+			response.writeHead(206, { "content-range": `bytes ${start}-${end - 1}/${FILE.length}` });
+			response.end(FILE.subarray(start, end));
+		});
+		const data = await downloadWithRetry(`${base}/runtime.tar.gz`, { retryDelayMs: 0 });
+		expect(data.equals(FILE)).toBe(true);
+		expect(requests.map((request) => request.range)).toEqual([undefined, "bytes=60000-", "bytes=120000-"]);
+	});
+
 	test("a 503, then the file", async () => {
 		await serve((request, response, attempt) => {
 			if (attempt === 1) {
@@ -128,6 +146,44 @@ describe("a release download tries again after a failure that may pass", () => {
 		const failure = await downloadWithRetry(`${base}/missing`, { retryDelayMs: 0 }).catch((error: unknown) => error);
 		expect(failure).toBeInstanceOf(DownloadError);
 		expect((failure as DownloadError).status).toBe(404);
+		expect(requests).toHaveLength(1);
+	});
+
+	// #370: what comes is kept in memory until its checksum can be checked, so there is a limit to it.
+	test("a file larger than the limit fails at once, before its body is read when the server says its size", async () => {
+		await serve((_request, response) => sendRest(_request, response));
+		const received: number[] = [];
+		await expect(
+			downloadWithRetry(`${base}/big`, {
+				retryDelayMs: 0,
+				maxBytes: FILE.length - 1,
+				onProgress: (bytes) => received.push(bytes),
+			}),
+		).rejects.toThrow("the file is larger than 0.2 MB");
+		expect(received).toEqual([]);
+		expect(requests).toHaveLength(1);
+		await expect(downloadWithRetry(`${base}/fits`, { maxBytes: FILE.length })).resolves.toEqual(FILE);
+	});
+
+	test("a body of no given size that goes on past the limit is not read to its end", async () => {
+		let closed: () => void = () => {};
+		const gone = new Promise<void>((done) => {
+			closed = done;
+		});
+		await serve((_request, response) => {
+			response.on("close", () => closed());
+			response.writeHead(200);
+			const send = () => {
+				if (!response.destroyed && response.write(FILE)) setImmediate(send);
+				else response.once("drain", send);
+			};
+			send();
+		});
+		const failure = await downloadWithRetry(`${base}/endless`, { retryDelayMs: 0, maxBytes: 1_000_000 }).catch(
+			(error: unknown) => error,
+		);
+		expect(failure).toMatchObject({ message: "the file is larger than 1.0 MB", transient: false });
+		await gone;
 		expect(requests).toHaveLength(1);
 	});
 

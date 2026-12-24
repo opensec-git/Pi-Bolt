@@ -278,6 +278,80 @@ describe("OpenAI Responses terminal event handling", () => {
 		).rejects.toThrow("OpenAI Responses stream completed with an unfinished tool call: bash (call_a|fc_a)");
 	});
 
+	async function outputOf(events: Record<string, unknown>[]): Promise<AssistantMessage> {
+		const model = createModel();
+		const output = createOutput(model);
+		await processResponsesStream(
+			(async function* () {
+				for (const event of events) yield event as unknown as ResponseStreamEvent;
+			})(),
+			output,
+			new AssistantMessageEventStream(),
+			model,
+		);
+		return output;
+	}
+	const call = (id: string, args: string) => ({
+		type: "function_call",
+		id: `fc_${id}`,
+		call_id: `call_${id}`,
+		name: "bash",
+		arguments: args,
+	});
+	const added = (item: object, output_index = 0) => ({ type: "response.output_item.added", output_index, item });
+	const done = (item: object, output_index = 0) => ({ type: "response.output_item.done", output_index, item });
+	const completed = { type: "response.completed", response: { id: "resp_1", status: "completed" } };
+
+	it("takes a tool call whose output_item.done is repeated once", async () => {
+		const a = call("a", '{"command":"echo a"}');
+		const custom = { type: "custom_tool_call", id: "ct_1", call_id: "call_c", name: "patch", input: "text" };
+		const output = await outputOf([
+			added({ ...a, arguments: "" }),
+			done(a),
+			done(a),
+			done(custom, 1),
+			done(custom, 1),
+			// Another call, although a server gave it the same ids.
+			done(call("a", '{"command":"echo b"}'), 2),
+			completed,
+		]);
+		expect(output.content.map((block) => block.type === "toolCall" && block.arguments)).toEqual([
+			{ command: "echo a" },
+			{ input: "text" },
+			{ command: "echo b" },
+		]);
+		expect(output.stopReason).toBe("toolUse");
+	});
+
+	it("rejects a tool call that is opened after the terminal event and never ends", async () => {
+		await expect(
+			outputOf([
+				completed,
+				added(call("a", "")),
+				{ type: "response.function_call_arguments.delta", output_index: 0, delta: '{"command":"echo' },
+			]),
+		).rejects.toThrow("unfinished tool call: bash (call_a|fc_a)");
+	});
+
+	it("keeps the output limit as the stop reason when a final answer item follows it", async () => {
+		const output = await outputOf([
+			done(call("a", '{"command":"echo a"}')),
+			{
+				type: "response.incomplete",
+				response: { id: "resp_1", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+			},
+			done({ type: "message", id: "msg_1", role: "assistant", phase: "final_answer", content: [] }, 1),
+		]);
+		expect(output.stopReason).toBe("length");
+	});
+
+	it("still takes the end of a tool call that comes after the terminal event", async () => {
+		const a = call("a", '{"command":"echo a"}');
+		const output = await outputOf([added({ ...a, arguments: "" }), completed, done(a)]);
+		expect(output.stopReason).toBe("toolUse");
+		expect(output.content).toMatchObject([{ type: "toolCall", arguments: { command: "echo a" } }]);
+	});
+
 	it("forwards parsed provider stream events in order", async () => {
 		const model = createModel();
 		const context = normalizeContext({

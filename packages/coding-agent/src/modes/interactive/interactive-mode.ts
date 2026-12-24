@@ -77,7 +77,11 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	SessionImportError,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { CACHE_TTL_MS, type CacheMiss, collectCacheMisses, computeCacheWaste } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
@@ -692,6 +696,22 @@ function getDroppedReasoning(message: AssistantMessage): DroppedReasoning | unde
 	return undefined;
 }
 
+/** `text` as a terminal sends what is pasted. An end marker in the text itself would end the paste early. */
+function bracketedPaste(text: string): string {
+	return `\x1b[200~${text.replaceAll("\x1b[201~", "")}\x1b[201~`;
+}
+
+/** Inserts `text` at the cursor, apart from the words next to it. */
+function insertBetweenSpaces(editor: ActiveEditor, text: string): void {
+	const cursor = editor.getCursor?.();
+	const currentLine = cursor ? (editor.getText().split("\n")[cursor.line] ?? "") : "";
+	const characterBeforeCursor = cursor && cursor.col > 0 ? currentLine[cursor.col - 1] : "";
+	const characterAfterCursor = cursor ? currentLine[cursor.col] : "";
+	const leadingSpace = characterBeforeCursor && !/\s/.test(characterBeforeCursor) ? " " : "";
+	const trailingSpace = characterAfterCursor && !/\s/.test(characterAfterCursor) ? " " : "";
+	editor.insertTextAtCursor?.(`${leadingSpace}${text}${trailingSpace}`);
+}
+
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
 	private renderer: TuiMainScreen | TuiAltScreen;
@@ -797,9 +817,13 @@ export class InteractiveMode {
 
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
+	/** Counts the prompts sent: what was pasted for one is not put into the next (handleClipboardPaste()). */
+	private promptsSent = 0;
 
 	// Track current bash execution component
 	private bashComponent: BashExecutionComponent | undefined = undefined;
+	/** A notice was switched on or off while a reply, tool or ! command ran (refreshNotices()). */
+	private noticeRebuildPending = false;
 
 	// Track pending bash components (shown in pending area, moved to chat on submit)
 	private pendingBashComponents: BashExecutionComponent[] = [];
@@ -1615,8 +1639,12 @@ export class InteractiveMode {
 		if (!process.env.PI_OFFLINE) {
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 15_000);
+			const refreshed = this.session.followModelRefresh();
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then(() => this.updateAvailableProviderCount())
+				.then(() => {
+					refreshed();
+					this.updateAvailableProviderCount();
+				})
 				.catch(() => {})
 				.finally(() => clearTimeout(timeout));
 		}
@@ -2879,20 +2907,26 @@ export class InteractiveMode {
 	 * changed stays as it is. Each call starts the wait again.
 	 */
 	private compactedUpTo = 0;
+	/** Where compactSettledRowsIncremental() started the last time. */
+	private compactedFrom = 0;
 
 	/**
 	 * Incrementally compact already-rendered settled rows at agent_end so sustained multi-turn sessions
 	 * without 500 ms idle pauses (e.g. turn_cost --tui) still release Markdown/Box subtrees promptly.
+	 * Each row is tried at the end of two turns: the last rows of a turn may be drawn only after its end.
 	 */
 	private compactSettledRowsIncremental(): void {
 		const children = this.chatContainer.mountedRows;
 		if (children.length === 0) {
 			this.compactedUpTo = 0;
+			this.compactedFrom = 0;
 			return;
 		}
 		if (this.compactedUpTo > children.length) this.compactedUpTo = 0;
+		const from = Math.min(this.compactedFrom, this.compactedUpTo);
+		this.compactedFrom = this.compactedUpTo;
 		let advance = true;
-		for (let i = this.compactedUpTo; i < children.length; i++) {
+		for (let i = from; i < children.length; i++) {
 			const child = children[i]!;
 			if (child === this.streamingComponent) {
 				advance = false;
@@ -3607,7 +3641,7 @@ export class InteractiveMode {
 		const top = this.extensionDialogs.at(-1);
 		const component = top?.component ?? this.editor;
 		// A covered dialog or the editor missed invalidations while unmounted, such as a theme change.
-		component.invalidate();
+		component.invalidate?.();
 		this.editorContainer.clear();
 		this.editorContainer.addChild(component);
 		this.ui.setFocus(component);
@@ -3806,6 +3840,22 @@ export class InteractiveMode {
 			}
 
 			this.editor = newEditor;
+
+			// Follow the text as the default editor's is followed (shell mode). An editor based on Editor tells its first
+			// character without making a string of the whole text.
+			const based = newEditor as EditorComponent &
+				Partial<Pick<CustomEditor, "getFirstNonWhitespaceChar" | "onTextChange">>;
+			if (typeof based.getFirstNonWhitespaceChar === "function") {
+				const own = based.onTextChange;
+				based.onTextChange = () => {
+					own?.call(based);
+					if (this.editor === newEditor) this.onEditorText(based.getFirstNonWhitespaceChar!());
+				};
+			} else {
+				newEditor.onChange = (text) => {
+					if (this.editor === newEditor) this.onEditorText(text.trimStart().charAt(0));
+				};
+			}
 		} else {
 			// Restore default editor with text from custom editor
 			this.defaultEditor.setText(currentText);
@@ -4013,25 +4063,27 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
-		this.defaultEditor.onTextChange = () => {
-			const firstChar = this.defaultEditor.getFirstNonWhitespaceChar();
-			const wasBashMode = this.isBashMode;
-			this.isBashMode = firstChar === "!";
-			if (wasBashMode !== this.isBashMode) {
-				this.updateEditorBorderColor();
-			}
-			if (this.connectionWarmer && !this.session.isStreaming && !this.session.isCompacting) {
-				const model = this.session.model;
-				const baseUrl = model && this.session.modelRuntime.lastRequestBaseUrl(model);
-				this.connectionWarmer.onTypingFirstChar(firstChar, model, baseUrl);
-			}
-		};
+		this.defaultEditor.onTextChange = () => this.onEditorText(this.defaultEditor.getFirstNonWhitespaceChar());
 
 		// Handle clipboard paste (triggered on Ctrl+V). Copied files use their original paths,
 		// images are attached via temporary files, and plain text is the final fallback.
 		this.defaultEditor.onPasteImage = () => {
 			void this.handleClipboardPaste();
 		};
+	}
+
+	/** After a change of the prompt in any editor: `firstChar` is its first character that is not white space, or "". */
+	private onEditorText(firstChar: string): void {
+		const wasBashMode = this.isBashMode;
+		this.isBashMode = firstChar === "!";
+		if (wasBashMode !== this.isBashMode) {
+			this.updateEditorBorderColor();
+		}
+		if (this.connectionWarmer && !this.session.isStreaming && !this.session.isCompacting) {
+			const model = this.session.model;
+			const baseUrl = model && this.session.modelRuntime.lastRequestBaseUrl(model);
+			this.connectionWarmer.onTypingFirstChar(firstChar, model, baseUrl);
+		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
@@ -4041,7 +4093,7 @@ export class InteractiveMode {
 		try {
 			const text = await readClipboardText();
 			if (!text || this.renderer.getFocusedComponent() !== target) return;
-			handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
+			handleInput.call(target, bracketedPaste(text));
 			this.ui.requestRender();
 		} catch {
 			// Silently ignore clipboard errors (may not have permission, etc.)
@@ -4049,34 +4101,39 @@ export class InteractiveMode {
 	}
 
 	private async handleClipboardPaste(): Promise<void> {
+		const { promptsSent } = this;
+		// (Reading the clipboard takes time: the prompt may have been sent meanwhile.)
+		const isLate = () => {
+			if (this.promptsSent === promptsSent) return false;
+			this.showStatus("Nothing pasted: the prompt was sent before the clipboard was read");
+			return true;
+		};
 		try {
 			const filePaths = await readClipboardFilePaths();
 			if (filePaths) {
+				if (isLate()) return;
 				if (filePaths.some((filePath) => /\p{Cc}/u.test(filePath))) {
 					throw new Error("Clipboard file path contains control characters");
 				}
 				const paths = this.isBashMode ? filePaths.map(quoteIfNeeded).join(" ") : filePaths.join("\n");
-				const cursor = this.editor.getCursor?.();
-				const currentLine = cursor ? (this.editor.getText().split("\n")[cursor.line] ?? "") : "";
-				const characterBeforeCursor = cursor && cursor.col > 0 ? currentLine[cursor.col - 1] : "";
-				const characterAfterCursor = cursor ? currentLine[cursor.col] : "";
-				const leadingSpace = characterBeforeCursor && !/\s/.test(characterBeforeCursor) ? " " : "";
-				const trailingSpace = characterAfterCursor && !/\s/.test(characterAfterCursor) ? " " : "";
-				this.editor.insertTextAtCursor?.(`${leadingSpace}${paths}${trailingSpace}`);
+				insertBetweenSpaces(this.editor, paths);
 				this.ui.requestRender();
 				return;
 			}
 
 			const image = await readClipboardImage();
 			if (image) {
-				this.editor.insertTextAtCursor?.(writePastedImage(image));
+				if (isLate()) return;
+				insertBetweenSpaces(this.editor, writePastedImage(image));
 				this.ui.requestRender();
 				return;
 			}
 
 			const text = await readClipboardText();
 			if (text) {
-				this.editor.insertTextAtCursor?.(text);
+				if (isLate()) return;
+				// (As pasted by the terminal: without control sequences, and a long text as a marker.)
+				this.editor.handleInput(bracketedPaste(text));
 				this.ui.requestRender();
 			}
 		} catch (error) {
@@ -4093,6 +4150,7 @@ export class InteractiveMode {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			text = text.trim();
 			if (!text) return;
+			this.promptsSent++;
 
 			// Handle commands
 			if (text === "/settings") {
@@ -4124,18 +4182,18 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/export" || text.startsWith("/export ")) {
-				await this.handleExportCommand(text);
 				this.editor.setText("");
+				await this.handleExportCommand(text);
 				return;
 			}
 			if (text === "/import" || text.startsWith("/import ")) {
-				await this.handleImportCommand(text);
 				this.editor.setText("");
+				await this.handleImportCommand(text);
 				return;
 			}
 			if (text === "/share") {
-				await this.handleShareCommand();
 				this.editor.setText("");
+				await this.handleShareCommand();
 				return;
 			}
 			if (text === "/remote-control" || text.startsWith("/remote-control ")) {
@@ -4150,8 +4208,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/copy") {
-				await this.handleCopyCommand();
 				this.editor.setText("");
+				await this.handleCopyCommand();
 				return;
 			}
 			if (text === "/name" || text.startsWith("/name ")) {
@@ -4266,7 +4324,8 @@ export class InteractiveMode {
 					}
 					this.editor.addToHistory?.(text);
 					await this.handleBashCommand(command, isExcluded);
-					this.isBashMode = false;
+					// (The next prompt may have been typed while the command ran.)
+					this.isBashMode = this.editor.getText().trimStart().startsWith("!");
 					this.updateEditorBorderColor();
 					return;
 				}
@@ -4470,7 +4529,8 @@ export class InteractiveMode {
 							const existing = this.pendingTools.get(target.id);
 							if (existing) {
 								existing.updateArgs(target.arguments);
-							} else {
+							} else if (target.id && target.name) {
+								// (An ID or a name can come after the first arguments: the row is made once both are there.)
 								this.streamingComponent.updateContent(this.streamingMessage, true, deltaType);
 								const component = new ToolExecutionComponent(
 									target.name,
@@ -4499,7 +4559,7 @@ export class InteractiveMode {
 							const existing = this.pendingTools.get(content.id);
 							if (existing) {
 								existing.updateArgs(content.arguments);
-							} else {
+							} else if (content.id && content.name) {
 								const component = new ToolExecutionComponent(
 									content.name,
 									content.id,
@@ -4653,6 +4713,7 @@ export class InteractiveMode {
 			case "agent_settled":
 				// The session records deferred user bash results when the run settles; show them there too.
 				this.flushPendingBashComponents();
+				if (this.noticeRebuildPending) this.refreshNotices();
 				this.ui.requestRender();
 				return this.checkShutdownRequested();
 
@@ -5389,6 +5450,15 @@ export class InteractiveMode {
 		});
 	}
 
+	/**
+	 * Cache miss, cache warming and compaction notices are derived when the transcript is rendered from the session, which
+	 * does not have the reply, the tool rows and the ! command that still run: a rebuild waits for them.
+	 */
+	private refreshNotices(): void {
+		this.noticeRebuildPending = this.session.isStreaming || this.bashComponent !== undefined;
+		if (!this.noticeRebuildPending) this.rebuildChatFromMessages();
+	}
+
 	private rebuildChatFromMessages(): void {
 		clearTranscriptForRebuild(this.renderer, this.chatContainer);
 		this.renderSessionEntries(this.sessionManager.buildContextEntries());
@@ -5651,6 +5721,7 @@ export class InteractiveMode {
 	private async handleFollowUp(): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		if (!text) return;
+		this.promptsSent++;
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
@@ -5681,7 +5752,8 @@ export class InteractiveMode {
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
+		// The run goes on, and still delivers what extensions queued.
+		const restored = this.restoreQueuedMessagesToEditor({ keepCustomMessages: true });
 		if (restored === 0) {
 			this.showStatus("No queued messages to restore");
 		} else {
@@ -5906,8 +5978,19 @@ export class InteractiveMode {
 	 * Clear all queued messages and return their contents.
 	 * Clears both session queue and compaction queue.
 	 */
-	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue();
+	private clearAllQueues(options?: { keepCustomMessages?: boolean }): { steering: string[]; followUp: string[] } {
+		const { steering, followUp } = this.session.clearQueue({
+			...options,
+			// (The editor holds text: an image an extension sent along is given as a file, like a pasted one.)
+			describeImage: (image) => {
+				try {
+					return writePastedImage({ bytes: Buffer.from(image.data, "base64"), mimeType: image.mimeType });
+				} catch (error) {
+					this.showError(`Failed to keep an image: ${error instanceof Error ? error.message : String(error)}`);
+					return "";
+				}
+			},
+		});
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);
@@ -5944,8 +6027,12 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp } = this.clearAllQueues();
+	private restoreQueuedMessagesToEditor(options?: {
+		abort?: boolean;
+		currentText?: string;
+		keepCustomMessages?: boolean;
+	}): number {
+		const { steering, followUp } = this.clearAllQueues(options);
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
@@ -6375,8 +6462,7 @@ export class InteractiveMode {
 					},
 					onNoticeChange: (key, shown) => {
 						this.settingsManager.setNotice(key, shown);
-						// Cache miss, cache warming and compaction notices are derived when the transcript renders.
-						this.rebuildChatFromMessages();
+						this.refreshNotices();
 					},
 					onCancel: () => {
 						done();
@@ -6531,8 +6617,10 @@ export class InteractiveMode {
 			timedOut = true;
 			controller.abort();
 		}, 15_000);
+		const refreshed = this.session.followModelRefresh();
 		try {
 			const result = await refreshModelCatalogs(this.session.modelRuntime, controller.signal);
+			refreshed();
 			if (result.aborted && timedOut) {
 				this.showWarning("Model refresh timed out; searching cached models.");
 			} else if (result.errors.size > 0) {
@@ -6672,6 +6760,7 @@ export class InteractiveMode {
 				initialSearchInput,
 				(model) => selectModel(model, true),
 				defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
+				this.session.followModelRefresh(),
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
@@ -6752,8 +6841,10 @@ export class InteractiveMode {
 					},
 				},
 			);
+			const refreshed = this.session.followModelRefresh();
 			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
 				.then((result) => {
+					refreshed();
 					if (disposed) return;
 					availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
 					availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
@@ -7013,6 +7104,18 @@ export class InteractiveMode {
 		});
 	}
 
+	/** Rename from the session list. The open session is renamed as `/name` does it, so that it knows its new name. */
+	private renameSavedSession(sessionFilePath: string, nextName: string | undefined): void {
+		const next = (nextName ?? "").trim();
+		if (!next) return;
+		const current = this.sessionManager.getSessionFile();
+		if (current && pathsEqual(current, sessionFilePath)) {
+			this.session.setSessionName(next);
+			return;
+		}
+		SessionManager.open(sessionFilePath).appendSessionInfo(next);
+	}
+
 	private showSessionSelector(): void {
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
@@ -7038,12 +7141,8 @@ export class InteractiveMode {
 				},
 				() => this.ui.requestRender(),
 				{
-					renameSession: async (sessionFilePath: string, nextName: string | undefined) => {
-						const next = (nextName ?? "").trim();
-						if (!next) return;
-						const mgr = SessionManager.open(sessionFilePath);
-						mgr.appendSessionInfo(next);
-					},
+					renameSession: async (sessionFilePath: string, nextName: string | undefined) =>
+						this.renameSavedSession(sessionFilePath, nextName),
 					showRenameHint: true,
 					keybindings: this.keybindings,
 				},
@@ -7947,7 +8046,7 @@ export class InteractiveMode {
 						return;
 				}
 			}
-			if (error instanceof SessionImportFileNotFoundError) {
+			if (error instanceof SessionImportFileNotFoundError || error instanceof SessionImportError) {
 				this.showError(`Failed to import session: ${error.message}`);
 				return;
 			}
@@ -8380,7 +8479,9 @@ export class InteractiveMode {
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
-		const extensionRunner = this.session.extensionRunner;
+		// The command belongs to the session it was sent to, in that project's folder.
+		const session = this.session;
+		const extensionRunner = session.extensionRunner;
 
 		// Emit user_bash event to let extensions intercept
 		let eventResult: UserBashEventResult | undefined;
@@ -8401,20 +8502,21 @@ export class InteractiveMode {
 			const result = eventResult.result;
 
 			// Create UI component for display
-			this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad);
-			this.bashComponent.setExpanded(this.toolOutputExpanded);
+			const component = new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad);
+			this.bashComponent = component;
+			component.setExpanded(this.toolOutputExpanded);
 			if (this.session.isStreaming) {
-				this.pendingMessagesContainer.addChild(this.bashComponent);
-				this.pendingBashComponents.push(this.bashComponent);
+				this.pendingMessagesContainer.addChild(component);
+				this.pendingBashComponents.push(component);
 			} else {
-				this.chatContainer.addChild(this.bashComponent);
+				this.chatContainer.addChild(component);
 			}
 
 			// Show output and complete
 			if (result.output) {
-				this.bashComponent.appendOutput(result.output);
+				component.appendOutput(result.output);
 			}
-			this.bashComponent.setComplete(
+			component.setComplete(
 				result.exitCode,
 				result.cancelled,
 				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
@@ -8423,24 +8525,31 @@ export class InteractiveMode {
 			);
 
 			// Record the result in session
-			this.session.recordBashResult(command, result, { excludeFromContext });
-			this.bashComponent = undefined;
+			if (this.session === session) session.recordBashResult(command, result, { excludeFromContext });
+			if (this.bashComponent === component) this.bashComponent = undefined;
 			this.ui.requestRender();
 			return;
 		}
 
-		// Normal execution path (possibly with custom operations)
+		if (this.session !== session) {
+			this.showError(`The session was replaced before the command ran: ${command}`);
+			return;
+		}
+
+		// Normal execution path (possibly with custom operations). Another command may have been sent while a handler above
+		// worked on this one, so each writes to its own panel.
 		const isDeferred = this.session.isStreaming;
-		this.bashComponent = new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad);
-		this.bashComponent.setExpanded(this.toolOutputExpanded);
+		const component = new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad);
+		this.bashComponent = component;
+		component.setExpanded(this.toolOutputExpanded);
 
 		if (isDeferred) {
 			// Show in pending area when agent is streaming
-			this.pendingMessagesContainer.addChild(this.bashComponent);
-			this.pendingBashComponents.push(this.bashComponent);
+			this.pendingMessagesContainer.addChild(component);
+			this.pendingBashComponents.push(component);
 		} else {
 			// Show in chat immediately when agent is idle
-			this.chatContainer.addChild(this.bashComponent);
+			this.chatContainer.addChild(component);
 		}
 		this.ui.requestRender();
 
@@ -8448,31 +8557,30 @@ export class InteractiveMode {
 			const result = await this.session.executeBash(
 				command,
 				(chunk) => {
-					if (this.bashComponent) {
-						this.bashComponent.appendOutput(chunk);
-						this.ui.requestRender();
-					}
+					component.appendOutput(chunk);
+					this.ui.requestRender();
 				},
 				{ excludeFromContext, operations: eventResult?.operations },
 			);
 
-			if (this.bashComponent) {
-				this.bashComponent.setComplete(
-					result.exitCode,
-					result.cancelled,
-					result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-					result.fullOutputPath,
-					result.fullOutputError,
-				);
-			}
+			component.setComplete(
+				result.exitCode,
+				result.cancelled,
+				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
+				result.fullOutputPath,
+				result.fullOutputError,
+			);
 		} catch (error) {
-			if (this.bashComponent) {
-				this.bashComponent.setComplete(undefined, false);
-			}
+			component.setComplete(undefined, false);
 			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
+			// (The session has nothing of a command that failed to run: the next run's end rebuilds.)
+			if (this.bashComponent === component) this.bashComponent = undefined;
+			this.ui.requestRender();
+			return;
 		}
 
-		this.bashComponent = undefined;
+		if (this.bashComponent === component) this.bashComponent = undefined;
+		if (this.noticeRebuildPending) this.refreshNotices();
 		this.ui.requestRender();
 	}
 

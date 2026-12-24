@@ -24,7 +24,8 @@
 #   - uninstall uninstalls the remote control service of this installation, and leaves another Pi-Bolt's;
 #   - the npm package's first run keeps a build another first run, started at the same time, installed before it;
 #   - OpenSSL 3 installed as openssl3, beside an older openssl (AlmaLinux 8), checks the signature;
-#   - the Paseo step (tests/installer/paseo.py) with each of sh, dash and BusyBox's sh that is installed.
+#   - what the installer may replace and remove (tests/installer/ownership.py) and the Paseo step (tests/installer/paseo.py),
+#     with each of sh, dash and BusyBox's sh that is installed.
 # Needs curl, python3 and gh (or a GitHub token for gh), and OpenSSL 3 for the verified case.
 #
 # Usage: tests/installer/run.sh
@@ -373,6 +374,18 @@ uninstall_with "$svc/inst/$NAME/pi"
 if grep -qx "service uninstall" "$svc/calls" 2>/dev/null && [ ! -e "$svc/inst/$NAME" ]; then
 	pass "uninstall: this installation's remote control service is uninstalled"; else
 	fail "uninstall: this installation's remote control service is uninstalled"; cat "$svc/calls" 2>/dev/null; fi
+# (The start command of each Linux build that has one goes with it, and so does the installation's folder.)
+for build in pi-bolt-linux-x64 pi-bolt-linux-arm64; do
+	start="$WORK/start-$build" && mkdir -p "$start/home" "$start/inst/$build" "$start/bin"
+	{
+		sed '/^main "\$@"$/d' install.sh
+		printf '%s\n' 'set -eu' setup_style 'TERMUX=""' "INSTALL='$start/inst'" "BIN_DIR='$start/bin'" "NAME='$build'" PLATFORM=linux \
+			write_linux_start_command "ln -s '$start/inst/$build.start' '$start/bin/pi-bolt'" uninstall
+	} >"$start/uninstall.sh"
+	env -u XDG_CONFIG_HOME HOME="$start/home" sh "$start/uninstall.sh" </dev/null >/dev/null 2>&1 || true
+	if [ ! -e "$start/inst" ] && [ ! -L "$start/bin/pi-bolt" ]; then pass "uninstall: nothing of $build is left"; else
+		fail "uninstall: nothing of $build is left"; ls -A "$start/inst" "$start/bin"; fi
+done
 uninstall_with "$WORK/elsewhere/pi"
 if [ ! -e "$svc/calls" ] && [ ! -e "$svc/inst/$NAME" ]; then pass "uninstall: another Pi-Bolt's remote control service is left alone"; else
 	fail "uninstall: another Pi-Bolt's remote control service is left alone"; cat "$svc/calls" 2>/dev/null; fi
@@ -408,5 +421,8 @@ for shell in sh dash "busybox sh"; do
 	if out=$(PIBOLT_TEST_SHELL="$shell" PIBOLT_TEST_BINARY="$runtime" python3 tests/installer/paseo.py 2>&1); then
 		pass "the Paseo step ($shell)"; else
 		fail "the Paseo step ($shell)"; printf '%s\n' "$out" | tail -n 40; fi
+	if out=$(PIBOLT_TEST_SHELL="$shell" python3 tests/installer/ownership.py 2>&1); then
+		pass "only what is Pi-Bolt's is replaced and removed ($shell)"; else
+		fail "only what is Pi-Bolt's is replaced and removed ($shell)"; printf '%s\n' "$out" | tail -n 40; fi
 done
 exit $status

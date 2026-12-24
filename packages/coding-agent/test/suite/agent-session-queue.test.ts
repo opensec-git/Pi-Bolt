@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, InputEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { removePastedImages } from "../../src/utils/clipboard-image.ts";
 import { createHarness, getAssistantTexts, getMessageText, getUserTexts, type Harness } from "./harness.ts";
 
 // Image processing omits images it cannot decode, so the fixture must be a real PNG.
@@ -228,6 +231,33 @@ describe("AgentSession queue characterization", () => {
 		expect(getAssistantTexts(harness)).toEqual(["", "handled steer 1", "handled steer 2"]);
 	});
 
+	it.each(["steer", "followUp"] as const)(
+		"does not deliver a %s message a queue_update listener took back",
+		async (kind) => {
+			const waiting = await createWaitingHarness();
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+				fauxAssistantMessage("not asked for"),
+			]);
+
+			await waitForToolStart;
+			const unsubscribe = harness.session.subscribe((event) => {
+				if (event.type !== "queue_update" || event.steering.length + event.followUp.length === 0) return;
+				unsubscribe();
+				harness.session.clearQueue();
+			});
+			await harness.session[kind]("taken back");
+			expect(harness.session.agent.hasQueuedMessages()).toBe(false);
+			releaseToolExecution();
+			await promptPromise;
+
+			expect(getUserTexts(harness)).toEqual(["start"]);
+		},
+	);
+
 	it("delivers multiple follow-up messages in order in one-at-a-time mode", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
@@ -375,6 +405,71 @@ describe("AgentSession queue characterization", () => {
 		expect(
 			harness.session.messages.some((message) => message.role === "custom" && message.customType === "queue-test"),
 		).toBe(true);
+	});
+
+	it("keeps extension messages queued when the user takes queued messages back to edit them", async () => {
+		const { harness, releaseToolExecution, promptPromise, waitForToolStart } = await createWaitingHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("handled"),
+		]);
+		await waitForToolStart;
+		await harness.session.followUp("typed by the user");
+		await harness.session.sendCustomMessage(
+			{ customType: "notice", content: "child done", display: true },
+			{ deliverAs: "followUp", triggerTurn: true },
+		);
+
+		const editor = { getText: () => "", setText: vi.fn() };
+		const ui = Object.assign(Object.create(InteractiveMode.prototype), {
+			runtimeHost: { session: harness.session },
+			compactionQueuedMessages: [],
+			updatePendingMessagesDisplay: vi.fn(),
+			editor,
+			showStatus: vi.fn(),
+		});
+		Reflect.get(InteractiveMode.prototype, "handleDequeue").call(ui);
+		expect(editor.setText).toHaveBeenCalledWith("typed by the user");
+		releaseToolExecution();
+		await promptPromise;
+
+		expect(getUserTexts(harness)).toEqual(["start"]);
+		expect(harness.session.messages.filter((message) => message.role === "custom")).toHaveLength(1);
+		expect(getAssistantTexts(harness)).toContain("handled");
+	});
+
+	it("gives the images of queued messages back to the editor as files", async () => {
+		const waiting = await createWaitingHarness();
+		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await waitForToolStart;
+		const image = { type: "image" as const, data: TINY_PNG_BASE64, mimeType: "image/png" };
+		await harness.session.steer("caption", [image]);
+		await harness.session.followUp("", [image]);
+
+		const editor = { getText: () => "", setText: vi.fn<(text: string) => void>() };
+		const ui = Object.assign(Object.create(InteractiveMode.prototype), {
+			runtimeHost: { session: harness.session },
+			compactionQueuedMessages: [],
+			updatePendingMessagesDisplay: vi.fn(),
+			editor,
+			showStatus: vi.fn(),
+		});
+		Reflect.get(InteractiveMode.prototype, "handleDequeue").call(ui);
+		releaseToolExecution();
+		await promptPromise;
+
+		const [caption, ...paths] = editor.setText.mock.calls[0]![0].split(/\n+/);
+		expect(caption).toBe("caption");
+		expect(paths.map((path) => readFileSync(path).toString("base64"))).toEqual([TINY_PNG_BASE64, TINY_PNG_BASE64]);
+		removePastedImages();
+		expect(getUserTexts(harness)).toEqual(["start"]);
 	});
 
 	it("injects nextTurn custom messages into the next prompt", async () => {

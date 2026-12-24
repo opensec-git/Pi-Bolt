@@ -132,6 +132,18 @@ describe("buildSystemPrompt", () => {
 			expect(prompt).toContain(expected);
 		});
 
+		// #460: FFF's tools take the place of grep and find, so the shell is not offered for searching beside them.
+		test.each(["bash", "powershell"])("does not offer %s for searching when FFF's tools are active", (shell) => {
+			const prompt = buildSystemPrompt({
+				selectedTools: ["read", shell, "edit", "write", "ffgrep", "fffind"],
+				contextFiles: [],
+				skills: [],
+				cwd: process.cwd(),
+			});
+
+			expect(prompt).not.toContain("for file operations");
+		});
+
 		test("instructs models to resolve pi docs and examples under absolute base paths", () => {
 			const prompt = buildSystemPrompt({
 				contextFiles: [],

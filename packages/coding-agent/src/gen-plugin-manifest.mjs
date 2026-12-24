@@ -48,6 +48,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { isBuiltin } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -318,8 +319,14 @@ function resolvePackageFrom(dir, name) {
 	}
 }
 
+/** For a package found at `found` through a link of its own (npm link, a workspace, pnpm): `{ via }`, the link. */
+function linkTo(found, real) {
+	return join(realpathSync(dirname(found)), basename(found)) === real ? {} : { via: found };
+}
+
 /**
- * Every package a package in `dir` needs, transitively, that is not copied with it: `{ name, from }`, `from` a real path.
+ * Every package a package in `dir` needs, transitively, that is not copied with it: `{ name, from }`, `from` a real path,
+ * with `via`, the link it is found by, if there is one.
  *
  * Its dependencies are found as Node finds them, from the real folder of each requiring package up through the folders
  * above it: `pi install` hoists into one flat node_modules, so an npm package's dependencies are its siblings; a local
@@ -357,7 +364,7 @@ function dependencyClosure(dir) {
 			// (Listed by the name it is required by: two names may lead to one folder, and each is imported by its own.)
 			if (!travels && !listed.has(`${name}\0${real}`)) {
 				listed.add(`${name}\0${real}`);
-				needed.push({ name, from: real });
+				needed.push({ name, from: real, ...linkTo(found, real) });
 			}
 			const next = { real, copied: travels ? current.copied : real };
 			if (visited.has(`${next.real}\0${next.copied}`)) continue;
@@ -632,8 +639,8 @@ export function planPlugins(options) {
 	/** Those both --only and --exclude name. */
 	const contradicted = [];
 	for (const plugin of plugins) {
-		const inOnly = only.some((value) => namesPlugin(value, plugin));
-		const inExclude = exclude.some((value) => namesPlugin(value, plugin));
+		const inOnly = only.some((value) => namesPlugin(value, plugin, plugins));
+		const inExclude = exclude.some((value) => namesPlugin(value, plugin, plugins));
 		if (inOnly && inExclude) contradicted.push(plugin.name);
 		const by = only.length > 0 && !inOnly ? "only" : inExclude ? "exclude" : "";
 		if (by) excluded.push({ name: plugin.name, origin: plugin.origin, entry: plugin.entry, by });
@@ -653,7 +660,8 @@ export function planPlugins(options) {
 		const pkg = packageOf.get(root.stageDir);
 		const own = new Map();
 		let conflict;
-		for (const { name, from } of dependencyClosure(root.root)) {
+		for (const { name, ...dependency } of dependencyClosure(root.root)) {
+			const { from } = dependency;
 			const before = own.get(name) ?? dependencies.get(name);
 			if (before && before.from !== from) {
 				const its = `${name}@${readJson(join(from, "package.json"))?.version ?? "?"} (${from})`;
@@ -663,7 +671,7 @@ export function planPlugins(options) {
 						: `its ${its} differs from the one ${before.owner.name} is compiled in with (${before.from})`;
 				break;
 			}
-			if (!own.has(name)) own.set(name, { from, owner: pkg });
+			if (!own.has(name)) own.set(name, { ...dependency, owner: pkg });
 		}
 		if (conflict) {
 			conflicting.add(root.stageDir);
@@ -676,7 +684,7 @@ export function planPlugins(options) {
 	return {
 		plugins: chosen.filter((plugin) => !conflicting.has(plugin.stageDir)),
 		roots: roots.filter((root) => used.has(root.stageDir) && !conflicting.has(root.stageDir)),
-		dependencies: [...dependencies].map(([name, { from }]) => ({ name, from })),
+		dependencies: [...dependencies].map(([name, { owner: _owner, ...dependency }]) => ({ name, ...dependency })),
 		skipped,
 		excluded,
 		found: plugins.map((plugin) => ({ name: plugin.name, aliases: plugin.aliases })),
@@ -689,9 +697,12 @@ export function planPlugins(options) {
  * Whether `value`, given to --only or --exclude, names `plugin`: by the name this prints for it, or (#174) as the user knows
  * it: a package by its name (`@acme/pi-tools`, which this names acme-pi-tools), its source (`npm:pi-lens`, without its version
  * too) or its folder, and any extension by its file or its folder. A path is taken from the current folder, `~` for home.
+ * A name this prints for one of `found` is that one's alone, whatever else is known by it (a package of the same name).
  */
-export function namesPlugin(value, plugin) {
-	if (value === plugin.name || plugin.aliases.includes(value)) return true;
+export function namesPlugin(value, plugin, found = [plugin]) {
+	if (value === plugin.name) return true;
+	if (found.some((other) => other.name === value)) return false;
+	if (plugin.aliases.includes(value)) return true;
 	return plugin.aliases.includes(resolve(value.startsWith("~") ? join(homedir(), value.slice(1)) : value));
 }
 
@@ -880,6 +891,12 @@ const BEFORE_EXPRESSION = new Set(
 const BEFORE_CONDITION = new Set(["if", "while", "for", "with"]);
 /** Punctuators after which a `{` is an object literal rather than a block. */
 const BEFORE_OBJECT = new Set("( [ , = ? : ! & | + - * % ^ ~ < >".split(" "));
+/**
+ * What holds no destructuring pattern: a `{...}` without another in it that can only be an object (a value given or
+ * returned, or the only argument of a call), and a `(...)` or `[...]` without a `{`.
+ */
+const NO_PATTERN =
+	/(?:(?<![=!<>])=|\breturn|\bdefault)\s*\{[^{}]*\}(?!\s*=(?![=>]))|[\w$]\(\s*\{[^{}]*\}\s*\)(?=\s*(?:[;,.)\]}]|$))|\([^(){}]*\)|\[[^[\]{}]*\]/g;
 const isWordChar = (char) => /[\w$\u0080-￿]/.test(char);
 const isWordStart = (char) => char !== undefined && isWordChar(char) && !/[0-9]/.test(char);
 
@@ -950,10 +967,12 @@ export function rewriteCopy(source, file) {
 						`\\bimport\\s*(?:\\*\\s*as\\s+)?${name}\\b`,
 						`\\bimport\\s*\\{[^}]*\\b${name}\\b`,
 						`[(,]\\s*${name}\\s*(?:[,=][^()]*)?\\)\\s*(?::[^=;{]*)?(?:=>|\\{)`,
-						// (A shorthand property, which may be a destructuring pattern that declares it.)
-						`[{,]\\s*${name}\\s*[,}]`,
 					].join("|"),
-				).test(source),
+				).test(source) ||
+					// (A shorthand property, which may be of a destructuring pattern that declares it.)
+					new RegExp(`(?:(?<!\\$)\\{|,)\\s*${name}\\s*[,}]`).test(
+						name === "require" ? source : source.replace(NO_PATTERN, ""),
+					),
 			);
 		}
 		return declared.get(name);
@@ -968,6 +987,8 @@ export function rewriteCopy(source, file) {
 	const parens = [];
 	/** The open `{`, `${` and JSX `{`: "block", "object", "template", or the JSX element to go back to. */
 	const braces = [];
+	/** Every bracket open: "(", "[", "{", and "${" for that of a template literal or of JSX. */
+	const open = [];
 	const length = source.length;
 	let i = 0;
 
@@ -1066,6 +1087,7 @@ export function rewriteCopy(source, file) {
 		}
 		if (i < length && source[i] === "{") {
 			braces.push({ element, mode });
+			open.push("${");
 			previous = { kind: "punctuator", text: "{" };
 			i++;
 		} else {
@@ -1097,6 +1119,7 @@ export function rewriteCopy(source, file) {
 			i++;
 			if (skipTemplateText()) {
 				braces.push("template");
+				open.push("${");
 				previous = { kind: "punctuator", text: "{" };
 			} else {
 				previous = { kind: "value" };
@@ -1106,9 +1129,11 @@ export function rewriteCopy(source, file) {
 			const call =
 				previous.kind === "word" && !previous.property && (previous.text === "import" || previous.text === "require");
 			previous = { kind: "punctuator", text: "(", call };
+			open.push("(");
 			i++;
 		} else if (char === ")") {
 			previous = { kind: "punctuator", text: ")", expression: parens.pop() === true };
+			open.pop();
 			i++;
 		} else if (char === "{") {
 			const object =
@@ -1116,14 +1141,17 @@ export function rewriteCopy(source, file) {
 					? BEFORE_EXPRESSION.has(previous.text) && previous.text !== "else" && previous.text !== "do"
 					: previous.kind === "punctuator" && BEFORE_OBJECT.has(previous.text);
 			braces.push(object ? "object" : "block");
+			open.push("{");
 			previous = { kind: "punctuator", text: "{" };
 			i++;
 		} else if (char === "}") {
 			i++;
+			open.pop();
 			const brace = braces.pop();
 			if (brace === "template") {
 				if (skipTemplateText()) {
 					braces.push("template");
+					open.push("${");
 					previous = { kind: "punctuator", text: "{" };
 				} else {
 					previous = { kind: "value" };
@@ -1180,7 +1208,10 @@ export function rewriteCopy(source, file) {
 				const after = source.slice(i).match(/^\s*(.)/s)?.[1];
 				const key = previous.kind === "punctuator" && (previous.text === "{" || previous.text === ",");
 				if (!(key && (after === ":" || after === "("))) {
-					replace(i, JSON.stringify(word === "__dirname" ? dirname(file) : file));
+					// (A shorthand property, `{ __dirname }`, keeps its name.)
+					const shorthand = key && open[open.length - 1] === "{" && (after === "," || after === "}");
+					const value = JSON.stringify(word === "__dirname" ? dirname(file) : file);
+					replace(i, shorthand ? `${word}: ${value}` : value);
 					continue;
 				}
 			}
@@ -1202,6 +1233,8 @@ export function rewriteCopy(source, file) {
 			for (i++; i < length && /[\w.]/.test(source[i]); i++);
 			previous = { kind: "value" };
 		} else {
+			if (char === "[") open.push(char);
+			else if (char === "]") open.pop();
 			previous = { kind: "punctuator", text: char };
 			i++;
 		}
@@ -1422,8 +1455,9 @@ function importClosure(files, root) {
 	return [...found].map((file) => relative(realRoot, file));
 }
 
-function isSkippedStageFile(name) {
-	return name.endsWith(".map") || name.endsWith(".d.ts") || name.endsWith(".d.mts") || name.endsWith(".d.cts");
+/** A source map or type declarations, which nothing reads as an extension runs. (A folder can have such a name too.) */
+function isSkippedStageFile(source, name) {
+	return /\.(?:map|d\.[mc]?ts)$/.test(name) && !statSync(source, { throwIfNoEntry: false })?.isDirectory();
 }
 
 function copyRoot(from, to) {
@@ -1434,7 +1468,7 @@ function copyRoot(from, to) {
 		dereference: true,
 		filter: (source) => {
 			const name = basename(source);
-			return !NOT_COPIED.has(name) && !isSkippedStageFile(name) && !isPiCopy(source) && !notToFollow(source, start);
+			return !NOT_COPIED.has(name) && !isSkippedStageFile(source, name) && !isPiCopy(source) && !notToFollow(source, start);
 		},
 	});
 }
@@ -1589,7 +1623,8 @@ function originalOf(file, out, plan) {
 
 /**
  * Copies into the node_modules of the plugin folder `out` each package a copy imports that the build cannot resolve from
- * the copy but Pi finds from the file it was copied from (#7 of the loader-parity review): an extension in the agent
+ * the copy, or finds in another version above the plugin folder (a package Pi itself has, in its own version), but Pi finds
+ * from the file it was copied from (#7 of the loader-parity review): an extension in the agent
  * directory's extensions/ that imports a package installed in the agent directory's node_modules, a configured path in a
  * workspace whose packages are hoisted above it, a package that imports what it does not declare. Pi loads those from
  * their files and finds them, as Node resolution walks up from the file; the copy is elsewhere, and the build stopped.
@@ -1603,34 +1638,74 @@ export async function copyDependenciesFound(plan, out) {
 	const manifest = join(out, "plugins.ts");
 	const realOut = realpathSync(out);
 	const copied = [];
+	/** Copies a package and what it needs, but those there already; whether it copied any. */
+	const copy = (name, found) => {
+		const from = realpathSync(found);
+		const fresh = [{ name, from, ...linkTo(found, from) }, ...dependencyClosure(from)].filter(
+			(dependency, index, all) =>
+				all.findIndex((other) => other.name === dependency.name) === index &&
+				!plan.dependencies.some((known) => known.name === dependency.name),
+		);
+		for (const dependency of fresh) {
+			const staged = join(out, "node_modules", ...dependency.name.split("/"));
+			copyRoot(dependency.from, staged);
+			rewriteCopies(staged, dependency.from);
+			plan.dependencies.push(dependency);
+			copied.push(dependency);
+		}
+		return fresh.length > 0;
+	};
+	/** The package a specifier names, when it is one to copy. */
+	const packageToCopy = (specifier) => {
+		if (/^[./#]/.test(specifier) || /^[a-z]+:/.test(specifier) || isBuiltin(specifier)) return undefined;
+		const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+		return isProvidedByPi(name) || plan.dependencies.some((dependency) => dependency.name === name) ? undefined : name;
+	};
+	const versionOf = (folder) => readJson(join(folder, "package.json"))?.version;
 	for (let pass = 0; pass < 16; pass++) {
+		/** The folders of the copies that import a package, by the package. */
+		const importers = new Map();
 		const result = await globalThis.Bun.build({
 			entrypoints: [manifest],
 			target: "bun",
 			format: "esm",
 			splitting: true,
 			throw: false,
+			plugins: [
+				{
+					name: "imported packages",
+					setup(build) {
+						build.onResolve({ filter: /^[^./]/ }, ({ path, importer, kind }) => {
+							if (kind !== "import-statement" && kind !== "require-call" && kind !== "dynamic-import") return undefined;
+							const name = packageToCopy(path);
+							if (name && !importers.has(name)) importers.set(name, new Set());
+							if (name) importers.get(name).add(dirname(importer));
+							return undefined;
+						});
+					},
+				},
+			],
 		});
 		let more = false;
 		for (const log of result.logs) {
 			const specifier = log.specifier;
 			if (typeof specifier !== "string" || !log.position?.file) continue;
 			if (log.importKind !== "import-statement" && log.importKind !== "require-call") continue;
-			if (/^[./]/.test(specifier) || /^[a-z]+:/.test(specifier)) continue;
-			const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-			if (isProvidedByPi(name) || plan.dependencies.some((dependency) => dependency.name === name)) continue;
+			const name = packageToCopy(specifier);
+			if (!name) continue;
 			const original = originalOf(log.position.file, realOut, plan);
 			const found = original && resolvePackageFrom(dirname(original), name);
-			if (!found) continue;
-			const from = realpathSync(found);
-			for (const dependency of [{ name, from }, ...dependencyClosure(from)]) {
-				if (plan.dependencies.some((known) => known.name === dependency.name)) continue;
-				const staged = join(out, "node_modules", ...dependency.name.split("/"));
-				copyRoot(dependency.from, staged);
-				rewriteCopies(staged, dependency.from);
-				plan.dependencies.push(dependency);
-				copied.push(dependency);
-				more = true;
+			if (found && copy(name, found)) more = true;
+		}
+		for (const [name, folders] of importers) {
+			for (const folder of folders) {
+				const original = originalOf(folder, realOut, plan);
+				const inBuild = original && resolvePackageFrom(folder, name);
+				if (!inBuild || !relative(realOut, inBuild).startsWith("..")) continue;
+				const found = resolvePackageFrom(original, name);
+				if (!found || versionOf(found) === versionOf(inBuild)) continue;
+				if (copy(name, found)) more = true;
+				break;
 			}
 		}
 		if (!more) break;

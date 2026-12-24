@@ -93,22 +93,23 @@ function getRenderablePreviewInput(args: RenderableEditArgs | undefined): { path
 		return null;
 	}
 
+	// As the tool takes them: a replacement beside `edits` is applied after those.
+	const legacyEdits =
+		typeof args.oldText === "string" && typeof args.newText === "string"
+			? [{ oldText: args.oldText, newText: args.newText }]
+			: [];
 	if (
 		Array.isArray(args.edits) &&
 		args.edits.length > 0 &&
 		args.edits.every((edit) => typeof edit?.oldText === "string" && typeof edit?.newText === "string")
 	) {
-		return { path, edits: args.edits };
+		return { path, edits: legacyEdits.length > 0 ? [...args.edits, ...legacyEdits] : args.edits };
 	}
 
-	if (typeof args.oldText === "string" && typeof args.newText === "string") {
-		return { path, edits: [{ oldText: args.oldText, newText: args.newText }] };
-	}
-
-	return null;
+	return legacyEdits.length > 0 ? { path, edits: legacyEdits } : null;
 }
 function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string): string {
-	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
+	const pathDisplay = renderToolPath(str(args?.path ?? args?.file_path), theme, cwd);
 	return `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}`;
 }
 function formatEditResult(
@@ -118,7 +119,7 @@ function formatEditResult(
 	theme: Theme,
 	isError: boolean,
 ): string | undefined {
-	const rawPath = str(args?.file_path ?? args?.path);
+	const rawPath = str(args?.path ?? args?.file_path);
 	const previewDiff = preview && !("error" in preview) ? preview.diff : undefined;
 	const previewError = preview && "error" in preview ? preview.error : undefined;
 	if (isError) {

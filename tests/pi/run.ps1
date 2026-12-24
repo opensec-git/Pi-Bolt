@@ -66,6 +66,7 @@ Test-Extension 'capture-stack' 3
 if (Get-ChildItem (Join-Path $home_ 'agent\cache\jiti') -Filter '*capture-stack*' -ErrorAction SilentlyContinue) { Write-Host 'PASS the transformed extension is kept in the agent directory' }
 else { Write-Host "FAIL the transformed extension is not in $home_\agent\cache\jiti"; $script:status = 1 }
 Test-Extension 'builtin-modules' 2
+Test-Extension 'runtime-apis' 1
 
 # An extension package's own dependencies resolve as on Node, through their package.json ("exports" here, as sharp finds its
 # native module), with import and with require.
@@ -117,6 +118,7 @@ if ($r.Text -match "(?m)^jit-only: $want") { Write-Host "PASS a package that nee
 else { Write-Host "FAIL a package that needs bun:ffi: expected the $want backend"; $script:status = 1 }
 Test-Extension 'child-processes-windows' 3
 Test-Extension 'workers' 3
+Test-Extension 'own-workers' 1
 
 # The DLLs Pi delay-loads are Windows's (USERENV for the home folder, ...): from System32, not from the executable's folder. A copy
 # of Pi next to a USERENV.dll that is no DLL at all must start and run as the original does.

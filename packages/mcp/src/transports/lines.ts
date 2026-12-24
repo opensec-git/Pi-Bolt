@@ -21,6 +21,8 @@ export class JsonRpcLineReader {
 	/** The bytes of the incomplete message received so far. */
 	private stdoutChunks: Buffer[] = [];
 	private stdoutPendingBytes = 0;
+	/** The current message was reported as too large: its remaining bytes are dropped up to the newline. */
+	private skippingMessage = false;
 	private stderrChunks: Buffer[] = [];
 	private stderrBytes = 0;
 
@@ -50,6 +52,12 @@ export class JsonRpcLineReader {
 		let start = 0;
 		while (true) {
 			const newline = data.indexOf(0x0a, start);
+			if (this.skippingMessage) {
+				if (newline < 0) return;
+				this.skippingMessage = false;
+				start = newline + 1;
+				continue;
+			}
 			if (newline < 0) {
 				if (start < data.length) {
 					// Copied, since the caller may reuse the chunk's memory.
@@ -59,6 +67,7 @@ export class JsonRpcLineReader {
 				if (this.stdoutPendingBytes > maxMessageBytes) {
 					this.stdoutChunks = [];
 					this.stdoutPendingBytes = 0;
+					this.skippingMessage = true;
 					this.options.onError(new Error(`MCP stdio message exceeds ${maxMessageBytes} bytes`));
 				}
 				return;
@@ -111,5 +120,6 @@ export class JsonRpcLineReader {
 		}
 		this.stdoutChunks = [];
 		this.stdoutPendingBytes = 0;
+		this.skippingMessage = false;
 	}
 }

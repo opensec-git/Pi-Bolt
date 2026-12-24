@@ -309,4 +309,15 @@ describe("Shaded code blocks", () => {
 			` ${defaultMarkdownTheme.codeBlockBorder("```")}${" ".repeat(36)}`,
 		]);
 	});
+
+	it("fits a pane too narrow for the indent and a character", () => {
+		Object.assign(palette, PALETTES[0]);
+		for (const width of [4, 5, 6, 7]) {
+			for (const code of ["x", "\u55e8", "hello world"]) {
+				for (const line of new Markdown(`\`\`\`\n${code}\n\`\`\``, 1, 0, shadedTheme).render(width)) {
+					assert.ok(visibleWidth(line) <= width, `${width}: ${JSON.stringify(line)}`);
+				}
+			}
+		}
+	});
 });

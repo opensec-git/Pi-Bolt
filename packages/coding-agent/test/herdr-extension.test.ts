@@ -1022,6 +1022,28 @@ describe("Herdr's own Pi integration file", () => {
 		expect(await loadedCommands("0.7.5 arm64 jit-off", [herdrFile, other], dir)).toEqual(["other"]);
 	});
 
+	// Issue #425: --no-extensions also turns off the built-in Herdr extension, so nothing takes the file's place.
+	test("Pi-Bolt loads it from an explicit path with --no-extensions", async () => {
+		const { dir, herdrFile, other } = extensionsDir();
+		vi.resetModules();
+		(globalThis as { PIBOLT_BUILD?: string }).PIBOLT_BUILD = "0.7.5 arm64 jit-off";
+		const { DefaultResourceLoader } = await import("../src/core/resource-loader.ts");
+		const load = async (noExtensions: boolean) => {
+			const loader = new DefaultResourceLoader({
+				cwd: dir,
+				agentDir: tempDir(),
+				additionalExtensionPaths: [herdrFile, other],
+				noExtensions,
+			});
+			await loader.reload();
+			const { extensions, errors } = loader.getExtensions();
+			expect(errors).toEqual([]);
+			return extensions.flatMap((extension) => [...extension.commands.keys()]);
+		};
+		expect(await load(true)).toEqual(["herdr-file-loaded", "other"]);
+		expect(await load(false)).toEqual(["other"]);
+	});
+
 	test("only Pi-Bolt has the built-in Herdr extension, and only in a Herdr pane", async () => {
 		const names = (list: { builtInExtensions: unknown[] }) =>
 			list.builtInExtensions.map((e) => (typeof e === "function" ? "" : (e as { name: string }).name));

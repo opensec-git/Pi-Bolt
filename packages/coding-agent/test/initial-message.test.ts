@@ -1,6 +1,8 @@
+import { PassThrough } from "node:stream";
 import { describe, expect, test } from "vitest";
 import type { Args } from "../src/cli/args.ts";
 import { buildInitialMessage } from "../src/cli/initial-message.ts";
+import { readPipedStdin } from "../src/utils/piped-stdin.ts";
 
 function createArgs(messages: string[] = []): Args {
 	return {
@@ -22,6 +24,20 @@ describe("buildInitialMessage", () => {
 
 		expect(result.initialMessage).toBe("README contents\nSummarize the text given");
 		expect(parsed.messages).toEqual([]);
+	});
+
+	test("keeps the last word of the stdin that was read apart from the CLI message", async () => {
+		const stdin = new PassThrough();
+		const reading = readPipedStdin(stdin);
+		stdin.end("README contents\n");
+		const stdinContent = await reading;
+
+		expect(buildInitialMessage({ parsed: createArgs(["Summarize it"]), stdinContent }).initialMessage).toBe(
+			"README contents\nSummarize it",
+		);
+		expect(buildInitialMessage({ parsed: createArgs(), fileText: "<file>", stdinContent }).initialMessage).toBe(
+			"README contents\n<file>",
+		);
 	});
 
 	test("uses stdin as the initial prompt when no CLI message is present", () => {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
-import { NAMED_FILE_NULS, nativeFind, nativeGrep } from "../src/core/tools/native-search.ts";
+import { NAMED_FILE_NULS, nativeFind, nativeGrep, ripgrepOnlySyntax } from "../src/core/tools/native-search.ts";
 import { requiredLiterals } from "../src/core/tools/regex-literals.ts";
 
 let root: string;
@@ -217,6 +217,69 @@ describe("grep", () => {
 		expect(await grep("^start", { wholeFileBytes: 1024, pieceBytes: 4096 })).toEqual(["big.txt:1:start"]);
 	});
 
+	test("a glob with ! and a / at its end leaves out folders", async () => {
+		for (const name of ["dist/a.ts", "src/dist/b.ts", "src/c.ts", "x/dist"]) write(`ws/${name}`, "needle\n");
+		for (const [glob, files] of [
+			["!dist/", ["src/c.ts", "x/dist"]],
+			["!**/dist/", ["src/c.ts", "x/dist"]],
+			["!/dist/", ["src/c.ts", "src/dist/b.ts", "x/dist"]],
+			["!src/dist/", ["dist/a.ts", "src/c.ts", "x/dist"]],
+			["!dist", ["src/c.ts"]],
+		] as const) {
+			// (The second time, from the kept walk.)
+			for (let k = 0; k < 2; k++) {
+				expect(await grep("needle", { glob }), glob).toEqual(files.map((file) => `${file}:1:needle`));
+			}
+		}
+	});
+
+	test("a repeated character past U+FFFF is repeated as a whole", async () => {
+		write("ws/a.txt", "ab\na😀b\na😀😀b\n");
+		expect(await grep("a😀?b")).toEqual(["a.txt:1:ab", "a.txt:2:a😀b"]);
+		expect(await grep("a😀*b")).toEqual(["a.txt:1:ab", "a.txt:2:a😀b", "a.txt:3:a😀😀b"]);
+		expect(await grep("a😀{2}b")).toEqual(["a.txt:3:a😀😀b"]);
+		expect(await grep("a😀b")).toEqual(["a.txt:2:a😀b"]);
+	});
+
+	test("a pattern with a line break is refused, as a match is within one line", async () => {
+		write("ws/a.txt", "foo\nbar\nfoo bar\n");
+		for (const pattern of ["foo\\nbar", "foo\nbar", "foo|bar\\r?\\n"]) {
+			await expect(grep(pattern), pattern).rejects.toThrow("within one line");
+		}
+		await expect(grep("foo\nbar", { literal: true })).rejects.toThrow("within one line");
+		expect(await grep("foo\n", { literal: true })).toEqual(["a.txt:1:foo"]);
+		expect(await grep("foo[^\\n]bar")).toEqual(["a.txt:3:foo bar"]);
+		expect(await grep("foo[ \\n]bar")).toEqual(["a.txt:3:foo bar"]);
+		expect(await grep("\\\\n")).toEqual([]);
+	});
+
+	test("characters past U+FFFF in a class", async () => {
+		write("ws/a.txt", "\u{1F600}\n\u{1F603}\n?:()\nab\n]\n");
+		expect(await grep("[\u{1F600}]")).toEqual(["a.txt:1:\u{1F600}"]);
+		expect(await grep("[\\x{1F600}]")).toEqual(["a.txt:1:\u{1F600}"]);
+		expect(await grep("^[\\u{1F600}a\u{1F603}]b?$")).toEqual([
+			"a.txt:1:\u{1F600}",
+			"a.txt:2:\u{1F603}",
+			"a.txt:4:ab",
+		]);
+		expect(await grep("[]\u{1F603}-]")).toEqual(["a.txt:2:\u{1F603}", "a.txt:5:]"]);
+		for (const pattern of ["[\u{1F600}-\u{1F603}]", "[\\x{1F600}-\\x{1F603}]", "[^\u{1F600}]", "[a-\u{1F600}]"]) {
+			expect(ripgrepOnlySyntax(pattern), pattern).toBeDefined();
+		}
+	});
+
+	test.each(["utf16le", "utf16be"])("a %s file that is not read whole", async (encoding) => {
+		const lines = ["one target", ..."abc".repeat(20).split(""), "two target"];
+		const bytes = Buffer.from(`\ufeff${lines.join("\n")}\n`, "utf16le");
+		write("ws/large.txt", encoding === "utf16be" ? bytes.swap16() : bytes);
+		const expected = ["large.txt:1:one target", "large.txt:62:two target"];
+		const large = { wholeFileBytes: 64, pieceBytes: 32 };
+		expect(await grep("target", large)).toEqual(expected);
+		expect(await grep("t\\w+t$", large)).toEqual(expected);
+		const named = await grep("target", { ...large, root: join(root, "ws", "large.txt"), isDirectory: false });
+		expect(named).toEqual(expected);
+	});
+
 	// hunt-tools-9: ripgrep and fd stop at their limit; the walk of the whole tree came first, and took minutes in a home
 	// folder. A part of the walk that has the results is the last one walked: "0/0x" in the second part is not reached.
 	test("a search that has its results in the first part of the walk walks no further", async () => {
@@ -295,4 +358,146 @@ describe("grep", () => {
 			expect((withRg.content[0] as { text: string }).text).toBe(text);
 		}
 	});
+});
+
+// Compared with ripgrep 15.2.0 and fd 10.5.0, as Pi runs them.
+describe("ignore files", () => {
+	test("a byte order mark is not part of the first pattern", async () => {
+		mkdirSync(join(root, "ws", ".git"), { recursive: true });
+		write("ws/.gitignore", "\ufeffnode_modules\ndist\n");
+		write("ws/node_modules/a.js");
+		write("ws/dist/b.js");
+		write("ws/c.js");
+		expect(await grep("needle")).toEqual(["c.js:1:needle"]);
+		expect(await find("*.js")).toEqual(["c.js"]);
+	});
+
+	test("whitespace after a pattern is not part of it, but for an escaped space", async () => {
+		write("ws/.gitignore", "dist\t\nout \t \nkeep\\ \n");
+		write("ws/dist/a.js");
+		write("ws/out/b.js");
+		write("ws/keep/c.js");
+		write("ws/keep /d.js");
+		expect(await find("*.js")).toEqual(["keep/c.js"]);
+	});
+
+	test("braces are alternatives, and a pattern that does not parse is passed over", async () => {
+		write("ws/.gitignore", "*.{log,tmp}\n*.{js\n{gen,out}/\n");
+		for (const file of ["a.log", "b.tmp", "c.js", "gen/d.ts", "out/e.ts", "f.ts"]) write(`ws/${file}`);
+		expect(await find("*")).toEqual([".gitignore", "c.js", "f.ts"]);
+	});
+
+	test("the global excludes file that git's configuration in ~/.config names", async () => {
+		mkdirSync(join(root, "ws", ".git"), { recursive: true });
+		write("home/.config/git/config", "[core]\n\texcludesFile = ~/excludes\n");
+		write("home/excludes", "*.log\n");
+		write("home/.config/git/ignore", "*.txt\n");
+		write("ws/a.log");
+		write("ws/b.txt");
+		expect(await grep("needle")).toEqual(["b.txt:1:needle"]);
+		// ~/.gitconfig decides over it; a change of either is seen by the next search.
+		write("home/.gitconfig", `[core]\n\texcludesFile = "${join(root, "home", ".config", "git", "ignore")}"\n`);
+		expect(await grep("needle")).toEqual(["a.log:1:needle"]);
+	});
+});
+
+describe("globs", () => {
+	test("braces with one alternative, and braces in a class", async () => {
+		write("ws/a.ts");
+		write("ws/b.js");
+		write("ws/{q}.md");
+		expect(await find("*.{ts}")).toEqual(["a.ts"]);
+		expect(await grep("needle", { glob: "*.{ts}" })).toEqual(["a.ts:1:needle"]);
+		expect(await grep("needle", { glob: "!*.{ts}" })).toEqual(["b.js:1:needle", "{q}.md:1:needle"]);
+		expect(await find("[{]q[}].md")).toEqual(["{q}.md"]);
+	});
+
+	test("** within a name does not cross folders", async () => {
+		write("ws/src/a.ts");
+		write("ws/src/sub/b.ts");
+		expect(await find("src/**.ts")).toEqual(["src/a.ts"]);
+		expect(await grep("needle", { glob: "src/**.ts" })).toEqual(["src/a.ts:1:needle"]);
+		expect(await find("**.ts")).toEqual(["src/a.ts", "src/sub/b.ts"]);
+	});
+
+	test("one that does not parse is an error, not a search without results", async () => {
+		write("ws/a.ts");
+		for (const [glob, error] of [
+			["*.{ts,js", "unclosed alternate group"],
+			["*.ts}", "unopened alternate group"],
+			["app/[id/*.ts", "unclosed character class"],
+			["a\\", "dangling"],
+		] as const) {
+			await expect(find(glob)).rejects.toThrow(error);
+			await expect(grep("needle", { glob })).rejects.toThrow(error);
+		}
+	});
+
+	test("an empty pattern, or the search folder itself, finds everything", async () => {
+		write("ws/src/a.ts");
+		expect(await find("")).toEqual(["src/", "src/a.ts"]);
+		expect(await find("./")).toEqual(["src/", "src/a.ts"]);
+	});
+});
+
+describe("expressions", () => {
+	test("one that ripgrep refuses is an error, not a search for another text", async () => {
+		write("ws/a.ts", "*.ts Z h x{,3}\n");
+		await expect(grep("*.ts")).rejects.toThrow("Nothing to repeat");
+		await expect(grep("foo|*.ts")).rejects.toThrow("Nothing to repeat");
+		await expect(grep("needle\\Z")).rejects.toThrow("unrecognized escape sequence \\Z");
+		await expect(grep("\\h")).rejects.toThrow("unrecognized escape sequence \\h");
+		await expect(grep("x{,3}")).rejects.toThrow("lower bound");
+		// (A brace that starts no repetition is taken as text.)
+		write("ws/b.ts", "import { a }\n");
+		expect(await grep("import {")).toEqual(["b.ts:1:import { a }"]);
+	});
+
+	test("words of any script", async () => {
+		const lines = [
+			"name: Über",
+			"name: 日本",
+			"name: -",
+			"éfoo",
+			"foo é",
+			"привет мир",
+			"мирный",
+			"x.foo-é",
+			"foo {ü}",
+		];
+		write("ws/a.txt", `${lines.join("\n")}\n`);
+		const found = async (pattern: string) => (await grep(pattern)).map((line) => line.split(":").slice(2).join(":"));
+		expect(await found("name: \\w+")).toEqual(["name: Über", "name: 日本"]);
+		expect(await found("name: [\\w.-]+")).toEqual(["name: Über", "name: 日本", "name: -"]);
+		expect(await found("\\bfoo\\b")).toEqual(["foo é", "x.foo-é", "foo {ü}"]);
+		expect(await found("\\Bfoo")).toEqual(["éfoo"]);
+		expect(await found("\\bмир\\b")).toEqual(["привет мир"]);
+		expect(await found("при\\w+ \\w")).toEqual(["привет мир"]);
+		expect(await found("foo\\W\\{\\w}")).toEqual(["foo {ü}"]);
+		// (Without a text every match contains, a window of lines is searched at once.)
+		expect(await found("^\\w+$")).toEqual(["éfoo", "мирный"]);
+		expect(await found("\\{\\w\\}")).toEqual(["foo {ü}"]);
+		expect(await found("^\\w+ \\w+$")).toEqual(["foo é", "привет мир"]);
+		expect(await found("\\w\\W$")).toEqual(["foo {ü}"]);
+	});
+
+	test("an empty text in either case matches each line once", async () => {
+		write("ws/a.txt", "one\ntwo\n");
+		expect(await grep("", { literal: true, ignoreCase: true })).toEqual(["a.txt:1:one", "a.txt:2:two"]);
+	});
+});
+
+test("a context far larger than the files ends with them", async () => {
+	const expected: string[] = [];
+	for (let i = 10; i < 30; i++) {
+		write(`ws/${i}.txt`, "before\nneedle\nafter\n");
+		expected.push(`${i}.txt-1- before`, `${i}.txt:2: needle`, `${i}.txt-3- after`);
+	}
+	const start = performance.now();
+	const result = await createGrepTool(join(root, "ws"), { native: true }).execute("t", {
+		pattern: "needle",
+		context: 30_000_000,
+	});
+	expect((result.content[0] as { text: string }).text).toBe(expected.join("\n"));
+	expect(performance.now() - start).toBeLessThan(2000);
 });

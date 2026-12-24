@@ -180,8 +180,9 @@ export function streamProxy(
 			const toolArguments = new Map<number, ToolCallArgumentsStream>();
 
 			const processLine = (line: string): void => {
-				if (!line.startsWith("data: ")) return;
-				const data = line.slice(6).trim();
+				// (The space after the colon is optional in server-sent events.)
+				if (!line.startsWith("data:")) return;
+				const data = line.slice(5).trim();
 				if (!data) return;
 				const proxyEvent = JSON.parse(data) as ProxyAssistantMessageEvent;
 				const event = processProxyEvent(proxyEvent, partial, toolArguments);
@@ -207,6 +208,8 @@ export function streamProxy(
 				for (const line of lines) {
 					processLine(line);
 					if (sawTerminalEvent) break;
+					// A listener of the event may have cancelled the request.
+					if (options.signal?.aborted) throw new Error("Request aborted by user");
 				}
 				if (sawTerminalEvent) {
 					reader.cancel().catch(() => {});
@@ -246,6 +249,8 @@ export function streamProxy(
 				stream.end();
 				return;
 			}
+			// Nobody reads the rest of the response.
+			reader?.cancel().catch(() => {});
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
 			partial.stopReason = reason;
@@ -391,6 +396,12 @@ function processProxyEvent(
 		}
 
 		case "done":
+			// A call without its end event has only a preview: read its whole text, which reports input that broke off.
+			for (const [index, args] of toolArguments) {
+				const content = partial.content[index];
+				if (content?.type === "toolCall") Object.assign(content, args.finish());
+			}
+			toolArguments.clear();
 			partial.stopReason = proxyEvent.reason;
 			partial.usage = proxyEvent.usage;
 			if (proxyEvent.providerThinkingLevel !== undefined) {

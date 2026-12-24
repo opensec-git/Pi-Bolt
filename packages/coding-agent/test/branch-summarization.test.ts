@@ -105,6 +105,37 @@ describe("branch summarization", () => {
 		expect(requestOptions?.maxTokens).toBe(1024);
 	});
 
+	it("limits the history for a model whose window is smaller than the reserve", async () => {
+		let prompt = "";
+		const streamFn: StreamFn = (_model, context) => {
+			prompt = JSON.stringify(context);
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() =>
+				stream.push({ type: "done", reason: "stop", message: response([{ type: "text", text: "summary" }]) }),
+			);
+			return stream;
+		};
+		const history = [1, 2, 3, 4].map(
+			(number): SessionEntry => ({
+				type: "message",
+				id: `user-${number}`,
+				parentId: number === 1 ? null : `user-${number - 1}`,
+				timestamp: new Date(number).toISOString(),
+				message: { role: "user", content: `request ${number} ${"x".repeat(20_000)}`, timestamp: number },
+			}),
+		);
+
+		await generateBranchSummary(history, {
+			model: { ...model, contextWindow: 12_288, maxTokens: 4096 },
+			signal: new AbortController().signal,
+			streamFn,
+		});
+
+		expect(prompt).toContain("request 4");
+		expect(prompt).not.toContain("request 3");
+		expect(prompt.length / 4).toBeLessThan(12_288 - 4096);
+	});
+
 	it("rejects tool calls from branch summaries", async () => {
 		const streamFn: StreamFn = () => {
 			const stream = createAssistantMessageEventStream();

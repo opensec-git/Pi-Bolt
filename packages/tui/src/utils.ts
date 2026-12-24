@@ -1252,7 +1252,7 @@ class AnsiCodeTracker {
 
 	/**
 	 * Get reset codes for attributes that need to be turned off at line end.
-	 * Underline and strikethrough must be closed to prevent bleeding into padding.
+	 * Underline, inverse and strikethrough must be closed to prevent bleeding into padding.
 	 * Active OSC 8 hyperlinks must be closed and re-opened on the next line.
 	 * Returns empty string if no attributes need closing.
 	 */
@@ -1260,6 +1260,9 @@ class AnsiCodeTracker {
 		let result = "";
 		if (this.underline) {
 			result += "\x1b[24m"; // Underline off only
+		}
+		if (this.inverse) {
+			result += "\x1b[27m"; // Inverse off only, re-opened at line start via getActiveCodes()
 		}
 		if (this.strikethrough) {
 			result += "\x1b[29m"; // Strikethrough off only, re-opened at line start via getActiveCodes()
@@ -1293,6 +1296,16 @@ export function getActiveBackgroundAnsi(text: string): string {
 	bgAnsiTracker.clear();
 	updateTrackerFromText(text, bgAnsiTracker);
 	return bgAnsiTracker.getActiveBackgroundCode();
+}
+
+/** Whether text after `a` is drawn in the same style and hyperlink as after `b`. */
+export function endInSameStyle(a: string, b: string): boolean {
+	bgAnsiTracker.clear();
+	updateTrackerFromText(a, bgAnsiTracker);
+	const style = bgAnsiTracker.getActiveCodes();
+	bgAnsiTracker.clear();
+	updateTrackerFromText(b, bgAnsiTracker);
+	return bgAnsiTracker.getActiveCodes() === style;
 }
 
 /**
@@ -2356,6 +2369,67 @@ export function sliceWithWidth(
 		if (currentCol >= endCol) break;
 	}
 	return { text: result, width: resultWidth };
+}
+
+/**
+ * `line` with the text in `ranges` (columns; in order, not overlapping) given to `style`, piece by piece between its ANSI
+ * codes. After each range the styles of the line are set again: `style` may have ended one of them.
+ */
+export function styleColumns<T extends { startCol: number; endCol: number }>(
+	line: string,
+	ranges: readonly T[],
+	style: (text: string, range: T) => string,
+): string {
+	const tracker = new AnsiCodeTracker();
+	let result = "";
+	let index = 0;
+	let col = 0;
+	let next = 0;
+	let styled = false;
+	const add = (text: string, width: number): void => {
+		while (next < ranges.length && col >= ranges[next]!.endCol) {
+			if (styled) result += tracker.getActiveCodes();
+			styled = false;
+			next++;
+		}
+		const range = ranges[next];
+		if (range !== undefined && col >= range.startCol) {
+			result += style(text, range);
+			styled = true;
+		} else {
+			result += text;
+		}
+		col += width;
+	};
+	while (index < line.length) {
+		const ansiLength = ansiCodeLength(line, index);
+		if (ansiLength > 0) {
+			const code = line.slice(index, index + ansiLength);
+			tracker.process(code);
+			result += code;
+			index += ansiLength;
+			continue;
+		}
+		const end = textRunEnd(line, index);
+		const run = line.slice(index, end);
+		index = end;
+		if (!isPrintableAscii(run)) {
+			for (const segment of graphemesOf(run)) add(segment, graphemeWidth(segment));
+			continue;
+		}
+		for (let from = 0; from < run.length; ) {
+			let upTo = run.length;
+			for (let i = next; i < ranges.length; i++) {
+				const { startCol, endCol } = ranges[i]!;
+				if (col >= endCol) continue;
+				upTo = Math.min(upTo, from + (col < startCol ? startCol : endCol) - col);
+				break;
+			}
+			add(run.slice(from, upTo), upTo - from);
+			from = upTo;
+		}
+	}
+	return result;
 }
 
 // Pooled tracker instance for extractSegments (avoids allocation per call)

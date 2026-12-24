@@ -47,9 +47,45 @@ import type { SearchPool } from "./search-pool.ts";
  */
 const MAX_BRACE_EXPANSIONS = 1024;
 
+/** Where the class that starts at `p[start]` (`[`) ends, just past its `]`; -1 when it has none. */
+function classEnd(p: string, start: number): number {
+	let i = start + 1;
+	if (p[i] === "!" || p[i] === "^") i++;
+	for (let first = true; i < p.length; i++, first = false) {
+		if (p[i] === "]" && !first) return i + 1;
+		if (p[i] === "\\") i++;
+	}
+	return -1;
+}
+
+/** Why ripgrep and fd refuse `glob`, in their words; undefined for one they take. */
+function globError(glob: string): string | undefined {
+	let depth = 0;
+	for (let i = 0; i < glob.length; i++) {
+		const c = glob[i];
+		if (c === "\\") {
+			if (++i === glob.length) return "dangling '\\'";
+		} else if (c === "{") {
+			depth++;
+		} else if (c === "}") {
+			if (--depth < 0) return "unopened alternate group; missing '{' (maybe escape '}' with '[}]'?)";
+		} else if (c === "[") {
+			i = classEnd(glob, i) - 1;
+			if (i < 0) return "unclosed character class; missing ']'";
+		}
+	}
+	return depth > 0 ? "unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)" : undefined;
+}
+
+/** Throws ripgrep's and fd's error for a glob they refuse: with no match for it, the model would take the files as missing. */
+function checkGlob(glob: string): void {
+	const error = globError(glob);
+	if (error) throw new Error(`error parsing glob '${glob}': ${error}`);
+}
+
 /**
- * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too); a pattern without braces as it is. Throws when that is more than
- * `limit` patterns.
+ * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too), and `*.{ts}` -> `*.ts`; a pattern without braces as it is. A brace in
+ * a class (`[{]`) is a plain character. Throws when that is more than `limit` patterns.
  */
 export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): string[] {
 	if (limit < 1) throw new Error(`The glob's braces expand to too many patterns (at most ${MAX_BRACE_EXPANSIONS})`);
@@ -59,6 +95,8 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 		const c = pattern[i];
 		if (c === "\\") {
 			i++;
+		} else if (c === "[") {
+			i = Math.max(i, classEnd(pattern, i) - 1);
 		} else if (c === "{") {
 			if (depth === 0) open = i;
 			depth++;
@@ -71,6 +109,7 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 				for (let j = open + 1; j < i; j++) {
 					const d = pattern[j];
 					if (d === "\\") j++;
+					else if (d === "[") j = Math.max(j, classEnd(pattern, j) - 1);
 					else if (d === "{") inner++;
 					else if (d === "}") inner--;
 					else if (d === "," && inner === 0) {
@@ -79,7 +118,6 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 					}
 				}
 				parts.push(pattern.slice(start, i));
-				if (parts.length < 2) continue;
 				const head = pattern.slice(0, open);
 				const tail = pattern.slice(i + 1);
 				const expanded: string[] = [];
@@ -355,12 +393,23 @@ export function globMatch(pattern: string, text: string): boolean {
 
 const GLOB_META = /[*?[\\]/;
 
+/** `glob` with each `**` that is not a whole name of its path (`src/**.ts`) as the `*` that it is in ripgrep and fd. */
+function starsWithinNames(glob: string): string {
+	return glob
+		.split("/")
+		.map((name) =>
+			name === "**" ? name : name.replace(/(\\.)|\*{2,}/g, (_stars, escaped?: string) => escaped ?? "*"),
+		)
+		.join("/");
+}
+
 /**
  * `globMatch` for one pattern, as a function: the common shapes (a name, `*.ext`, `prefix*`, `**` then a name) without the general
  * matcher. Every entry of a walk is checked against every ignore rule, and on a build without the JIT this is most of its time.
  */
-export function compileGlob(pattern: string): (text: string) => boolean {
-	if (!GLOB_META.test(pattern)) return (text) => text === pattern;
+export function compileGlob(glob: string): (text: string) => boolean {
+	if (!GLOB_META.test(glob)) return (text) => text === glob;
+	const pattern = glob.includes("**") ? starsWithinNames(glob) : glob;
 	if (pattern.startsWith("*") && !GLOB_META.test(pattern.slice(1)) && !pattern.includes("/")) {
 		const suffix = pattern.slice(1);
 		return (text) => text.endsWith(suffix) && text.indexOf("/") === -1;
@@ -475,12 +524,24 @@ interface IgnoreRule {
 	anchored: boolean;
 }
 
+/** The patterns of an ignore file's glob: as in ripgrep and fd, its braces expanded (`*.{log,tmp}`), and none for one they refuse. */
+function ignorePatterns(glob: string): string[] {
+	if (!/[[{}\\]/.test(glob)) return [glob];
+	if (globError(glob)) return [];
+	try {
+		return expandBraces(glob);
+	} catch {
+		return []; // (Too many patterns.)
+	}
+}
+
 /** The rules of a .gitignore-style file (gitignore(5)). */
 export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 	const rules: IgnoreRule[] = [];
 	const baseSlash = base === "" ? "" : `${base}/`;
-	for (const raw of text.split(/\r?\n/)) {
-		let line = raw.replace(/(?<!\\) +$/, "");
+	// (A byte order mark, which Windows editors write, is not part of the first pattern.)
+	for (const raw of (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).split(/\r?\n/)) {
+		let line = raw.endsWith("\\ ") ? raw : raw.trimEnd();
 		if (!line || line.startsWith("#")) continue;
 		let negate = false;
 		if (line.startsWith("!")) {
@@ -494,7 +555,9 @@ export function parseIgnoreFile(text: string, base: string): IgnoreRule[] {
 		if (!line) continue;
 		const anchored = line.includes("/");
 		if (line.startsWith("/")) line = line.slice(1);
-		rules.push({ base, baseSlash, pattern: line, matches: compileGlob(line), negate, dirOnly, anchored });
+		for (const pattern of ignorePatterns(line)) {
+			rules.push({ base, baseSlash, pattern, matches: compileGlob(pattern), negate, dirOnly, anchored });
+		}
 	}
 	return rules;
 }
@@ -602,6 +665,7 @@ function readSmallFile(file: string): string {
 const PARSED_RULES_CACHE_MAX = 256;
 const parsedRulesCache = new Map<string, { stamp: string; rules: IgnoreRule[] }>();
 
+/** An ignore file's rules: the kept list itself while the file is unchanged, for the caller to copy before adding to it. */
 function readRules(file: string, base: string, knownStamp?: string): IgnoreRule[] {
 	const stamp = knownStamp ?? stampOf(file);
 	if (stamp === "-") return [];
@@ -626,35 +690,50 @@ function readRules(file: string, base: string, knownStamp?: string): IgnoreRule[
 	}
 }
 
+/** git's folder of configuration below the home folder: $XDG_CONFIG_HOME/git, or ~/.config/git. */
+function gitConfigFolder(): string {
+	return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git");
+}
+
+/** git's configuration files of the user, the one that decides first. */
+function gitConfigFiles(): string[] {
+	return [path.join(homedir(), ".gitconfig"), path.join(gitConfigFolder(), "config")];
+}
+
 /** git's global excludes file: core.excludesFile, or $XDG_CONFIG_HOME/git/ignore. */
 function globalExcludesFile(): string {
-	try {
-		const config = readSmallFile(path.join(homedir(), ".gitconfig"));
-		const match = /^\s*excludesfile\s*=\s*(.+?)\s*$/im.exec(config);
-		if (match) {
-			const value = match[1].replace(/^"(.*)"$/, "$1");
-			return value.startsWith("~") ? path.join(homedir(), value.slice(1)) : value;
+	for (const file of gitConfigFiles()) {
+		try {
+			const match = /^\s*excludesfile\s*=\s*(.+?)\s*$/im.exec(readSmallFile(file));
+			if (match) {
+				const value = match[1].replace(/^"(.*)"$/, "$1");
+				return value.startsWith("~") ? path.join(homedir(), value.slice(1)) : value;
+			}
+		} catch {
+			// (No such file: the next one, or git's default place.)
 		}
-	} catch {
-		// (No ~/.gitconfig: git's default place.)
 	}
-	return path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "git", "ignore");
+	return path.join(gitConfigFolder(), "ignore");
 }
 
 /**
  * The info/exclude file of the repository whose working folder is `dir`, as `git rev-parse --git-path info/exclude` finds it: in
  * `.git`, or, where `.git` is a file (a linked worktree, a submodule), in the folder it names, or in that one's common folder.
+ * `stamps` gets the files that say where, as they decide which rules count.
  */
-function excludeFileOf(dir: string): string {
+function excludeFileOf(dir: string, stamps: Map<string, string> | undefined): string {
 	const dotGit = path.join(dir, ".git");
 	try {
 		if (statSync(dotGit).isDirectory()) return path.join(dotGit, "info", "exclude");
+		stamps?.set(dotGit, stampOf(dotGit));
 		const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(readSmallFile(dotGit))?.[1];
 		if (!gitDir) return path.join(dotGit, "info", "exclude");
 		const resolved = path.resolve(dir, gitDir);
 		let common = resolved;
+		const commonDir = path.join(resolved, "commondir");
+		stamps?.set(commonDir, stampOf(commonDir));
 		try {
-			common = path.resolve(resolved, readSmallFile(path.join(resolved, "commondir")).trim());
+			common = path.resolve(resolved, readSmallFile(commonDir).trim());
 		} catch {
 			// (A submodule's folder, or an older layout: its own info/exclude.)
 		}
@@ -777,6 +856,9 @@ class SharedWalk {
 	cancelled = false;
 	error: unknown;
 	activeConsumers = 0;
+	readonly createdAt = performance.now();
+	/** What the walk has read so far; undefined once it is too large to keep. */
+	recording: KeptWalk | undefined;
 	private waiters: Array<() => void> = [];
 
 	constructor(root: string, key: string) {
@@ -845,6 +927,22 @@ class SharedWalk {
 }
 
 const inFlightWalks = new Map<string, SharedWalk>();
+
+/** A change this long before a walk started may have a later time than its start: Linux takes file times from a coarser clock. */
+const JOIN_SLACK_MS = process.platform === "linux" ? 10 : 1;
+
+/**
+ * Whether a search that started at `askedAt` can take the entries of `shared`: the walk began after it, or no folder or ignore
+ * file changed since the walk read it.
+ */
+async function canJoin(shared: SharedWalk, askedAt: number): Promise<boolean> {
+	const { recording } = shared;
+	if (shared.createdAt < askedAt && recording && recording.folders.length > 0) {
+		const startedAt = recording.startedAt + FOLDER_TIME_SLACK_MS - JOIN_SLACK_MS;
+		if (!(await foldersUnchangedAsync({ ...recording, folders: [...recording.folders], startedAt }))) return false;
+	}
+	return !shared.cancelled;
+}
 
 async function* consumeSharedWalk(
 	shared: SharedWalk,
@@ -918,6 +1016,7 @@ export async function* walkInParts(
 	options: WalkOptions,
 	partEntries: number = WALK_PART_ENTRIES,
 ): AsyncGenerator<WalkEntry[]> {
+	const askedAt = performance.now();
 	const root = path.resolve(options.root);
 	const repository = repositoryOf(root);
 	const git = repository !== undefined || !options.requireGit;
@@ -949,15 +1048,17 @@ export async function* walkInParts(
 	}
 	// Coalesce concurrent walks of the same folder tree (e.g. 20-100 parallel subagents searching the same repo).
 	if (!options.override && key !== undefined) {
-		const baseInFlight = options.skipDir ? inFlightWalks.get(baseKey) : undefined;
-		if (baseInFlight && !baseInFlight.cancelled) {
-			yield* consumeSharedWalk(baseInFlight, options, partEntries, true);
-			return;
-		}
-		const sameInFlight = inFlightWalks.get(key);
-		if (sameInFlight && !sameInFlight.cancelled) {
-			yield* consumeSharedWalk(sameInFlight, options, partEntries, false);
-			return;
+		for (const sharedKey of options.skipDir ? [baseKey, key] : [key]) {
+			for (let refused: SharedWalk | undefined; ; ) {
+				const inFlight = inFlightWalks.get(sharedKey);
+				if (!inFlight || inFlight === refused) break;
+				// (Its last consumer can leave in the tick between the check and here, which cancels it.)
+				if ((await canJoin(inFlight, askedAt)) && !inFlight.cancelled) {
+					yield* consumeSharedWalk(inFlight, options, partEntries, sharedKey !== key);
+					return;
+				}
+				refused = inFlight;
+			}
 		}
 		const shared = new SharedWalk(root, key);
 		inFlightWalks.set(key, shared);
@@ -978,6 +1079,7 @@ export async function* walkInParts(
 				bytes: 0,
 				usedAt: 0,
 			};
+			shared.recording = recording;
 			try {
 				const read = (file: string, base: string) => {
 					const stamp = stampOf(file);
@@ -986,11 +1088,11 @@ export async function* walkInParts(
 				};
 				let globalRules: IgnoreRule[] | undefined;
 				const globalExcludes = () => {
-					recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+					for (const file of gitConfigFiles()) recording?.stamps.set(file, stampOf(file));
 					globalRules ??= read(globalExcludesFile(), "");
 					return globalRules;
 				};
-				const gitRules = repository ? read(excludeFileOf(repository), "") : [];
+				const gitRules = repository ? [...read(excludeFileOf(repository, recording?.stamps), "")] : [];
 				const ignoreRules: IgnoreRule[] = [];
 				let dir = top;
 				for (const segment of rootRel ? rootRel.split("/") : []) {
@@ -1032,7 +1134,7 @@ export async function* walkInParts(
 					const base = topRel(task.rel);
 					if (task.rel !== "" && hasGit) {
 						const outer = nestedStartsAfresh ? [] : taskRules.git;
-						const exclude = read(excludeFileOf(task.abs), base);
+						const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 						taskRules = ruleSets(
 							taskGit ? taskRules.global : globalExcludes(),
 							[...outer, ...exclude],
@@ -1181,7 +1283,7 @@ export async function* walkInParts(
 								const base = topRel(task.rel);
 								if (task.rel !== "" && hasGit) {
 									const outer = nestedStartsAfresh ? [] : taskRules.git;
-									const exclude = read(excludeFileOf(task.abs), base);
+									const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 									taskRules = ruleSets(
 										taskGit ? taskRules.global : globalExcludes(),
 										[...outer, ...exclude],
@@ -1244,6 +1346,7 @@ export async function* walkInParts(
 							(firstWalk && recording.kinds.length > FIRST_WALK_KEPT_ENTRIES)
 						) {
 							recording = undefined;
+							shared.recording = undefined;
 						}
 					}
 					shared.pushBatch({ rels: batchRels, kinds: batchKinds, more: hasMore });
@@ -1286,13 +1389,13 @@ export async function* walkInParts(
 	// git's global excludes file counts in every repository, nested ones too, and anywhere where git's files do (find).
 	let globalRules: IgnoreRule[] | undefined;
 	const globalExcludes = () => {
-		// (git's config names the file.)
-		recording?.stamps.set(path.join(homedir(), ".gitconfig"), stampOf(path.join(homedir(), ".gitconfig")));
+		// (git's config files name it.)
+		for (const file of gitConfigFiles()) recording?.stamps.set(file, stampOf(file));
 		globalRules ??= read(globalExcludesFile(), "");
 		return globalRules;
 	};
 	const skipIgnore = options.overrideAll === true;
-	const gitRules = !skipIgnore && repository ? read(excludeFileOf(repository), "") : [];
+	const gitRules = !skipIgnore && repository ? [...read(excludeFileOf(repository, recording?.stamps), "")] : [];
 	const ignoreRules: IgnoreRule[] = [];
 	// The ignore files of the folders from the top folder down to the search folder's parent.
 	if (!skipIgnore) {
@@ -1339,7 +1442,7 @@ export async function* walkInParts(
 			if (task.rel !== "" && hasGit) {
 				// A repository of its own: the git rules of the one around it stop here (see nestedStartsAfresh).
 				const outer = nestedStartsAfresh ? [] : taskRules.git;
-				const exclude = read(excludeFileOf(task.abs), base);
+				const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 				taskRules = ruleSets(
 					taskGit ? taskRules.global : globalExcludes(),
 					[...outer, ...exclude],
@@ -1503,7 +1606,7 @@ export async function* walkInParts(
 						const base = rootRel ? (task.rel ? `${rootRel}/${task.rel}` : rootRel) : task.rel;
 						if (task.rel !== "" && hasGit) {
 							const outer = nestedStartsAfresh ? [] : taskRules.git;
-							const exclude = read(excludeFileOf(task.abs), base);
+							const exclude = read(excludeFileOf(task.abs, recording?.stamps), base);
 							taskRules = ruleSets(
 								taskGit ? taskRules.global : globalExcludes(),
 								[...outer, ...exclude],
@@ -1633,8 +1736,10 @@ interface KeptWalk {
 	foldersBuf: Buffer | undefined;
 	/** Each folder's mtime, ctime, size and inode, from the first use (see above); undefined before it. */
 	folderStamps: Float64Array | undefined;
-	/** In-flight async folder stamp check shared across concurrent subagents hitting the same walk. */
+	/** The check of the folders under way. */
 	checkingStamps?: Promise<boolean>;
+	/** The check after it, not begun yet: shared by the searches that ask for one until it begins. */
+	nextCheck?: Promise<boolean>;
 	/** True when `entries` was sorted once in place for single-batch replay fast paths. */
 	sorted?: boolean;
 	/** Lazily pre-sorted copy of `entries` for single-part replays (avoids sorting 50-100x across concurrent subagents). */
@@ -1750,17 +1855,35 @@ const STAT_NO_THROW = { throwIfNoEntry: false } as const;
 /** Below this many folders a kept walk is checked on the main thread. */
 const SYNC_CHECKED_FOLDERS = 64;
 
-/** Whether no ignore file or folder of `walk` changed since it was read, off the main thread when available, coalescing concurrent callers. */
-function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
-	if (walk.checkingStamps !== undefined) return walk.checkingStamps;
+function ignoreFilesUnchanged(walk: KeptWalk): boolean {
 	for (const [file, stamp] of walk.stamps) {
-		if (stampOf(file) !== stamp) {
-			return Promise.resolve(false);
-		}
+		if (stampOf(file) !== stamp) return false;
 	}
-	const { folders } = walk;
+	return true;
+}
+
+/**
+ * Whether no ignore file or folder of `walk` changed since it was read. Searches that start together share a check; one that
+ * starts while a check runs waits for the next, as a change made in between may be in a folder the first has passed.
+ */
+function foldersUnchangedAsync(walk: KeptWalk): Promise<boolean> {
 	// A few folders take less time to check here (about 2 us each) than a trip to the thread pool does.
-	if (folders.length < SYNC_CHECKED_FOLDERS) return Promise.resolve(foldersUnchanged(walk));
+	if (walk.folders.length < SYNC_CHECKED_FOLDERS) {
+		return Promise.resolve(ignoreFilesUnchanged(walk) && foldersUnchanged(walk));
+	}
+	if (walk.nextCheck === undefined) {
+		const begin = () => {
+			walk.nextCheck = undefined;
+			return ignoreFilesUnchanged(walk) && checkFolders(walk);
+		};
+		walk.nextCheck = (walk.checkingStamps ?? Promise.resolve(true)).then(begin, begin);
+	}
+	return walk.nextCheck;
+}
+
+/** `foldersUnchanged` off the main thread. */
+function checkFolders(walk: KeptWalk): Promise<boolean> {
+	const { folders } = walk;
 	const nativeCheckStampsAsync = nativeByteScans()?.checkFolderStampsAsync;
 	if (nativeCheckStampsAsync === undefined) {
 		const first = walk.folderStamps === undefined;
@@ -1905,11 +2028,16 @@ function keepWalk(key: string, walk: KeptWalk): void {
 	keptWalks.set(key, walk);
 	let total = 0;
 	for (const other of keptWalks.values()) total += other.bytes;
-	for (const [other, oldest] of keptWalks) {
+	// The walks of other globs go first, as every other search of a folder uses its walk without one; and where that one and
+	// this glob's do not fit together, this one is not kept.
+	const isGlob = (other: string) => other.includes("\0g:");
+	const others = [...keptWalks.keys()].filter((other) => other !== key);
+	const order = others.filter(isGlob);
+	if (isGlob(key) && total > MAX_KEPT_BYTES && keptWalks.has(key.slice(0, key.indexOf("\0g:")))) order.push(key);
+	for (const other of [...order, ...others]) {
 		if (keptWalks.size <= MAX_KEPT_WALKS && total <= MAX_KEPT_BYTES) break;
-		if (other === key) break;
+		total -= keptWalks.get(other)?.bytes ?? 0;
 		keptWalks.delete(other);
-		total -= oldest.bytes;
 	}
 	keptWalksTimer ??= scheduleKeptWalksRelease(KEPT_WALK_IDLE_MS);
 }
@@ -2096,11 +2224,12 @@ export interface NativeFindOptions {
  * to find `limit` (walkInParts). As fd's smart case, a pattern without capital letters matches names in any case.
  */
 export async function nativeFind(options: NativeFindOptions): Promise<string[]> {
-	// A leading "./" is the search folder itself (#12020).
-	const pattern = options.pattern.replace(/^(?:\.\/)+(?=.)/, "");
+	// A leading "./" is the search folder itself (#12020). An empty pattern matches every name, as for fd.
+	const pattern = options.pattern.replace(/^(?:\.\/)+/, "") || "*";
 	const fullPath = pattern.includes("/");
 	const rootPrefix =
 		fullPath && path.isAbsolute(pattern) ? `${options.root.split(path.sep).join("/").replace(/\/+$/, "")}/` : "";
+	checkGlob(pattern);
 	const expanded = expandBraces(pattern);
 	const patterns = expanded.map(compileGlob);
 	// (A pattern without letters is the same in either case: no subject is lowered for it.)
@@ -2254,7 +2383,7 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 			.join("");
 		return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
 	});
-	if (!/[[\\(]/.test(source)) return { source, ignoreCase };
+	if (!/[[\\({\n\ud800-\udbff]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
 
@@ -2279,15 +2408,45 @@ const POSIX_CLASSES: Record<string, string> = {
 /** A character that `\b` next to it makes `\<` or `\>`: a plain word character, not made optional. */
 const isWordChar = (c: string | undefined) => c !== undefined && /^[0-9A-Za-z_]$/.test(c);
 
+/** Letters that after a backslash mean nothing to ripgrep, which refuses them. (`\c` and `\k` have a meaning in JavaScript.) */
+const NO_ESCAPE = /[CEFGHIJKLMNOQRTVXYZeghijlmoqy]/;
+
+/** As ripgrep, which refuses a pattern with a line break too: it would find nothing, or only its other alternatives. */
+const LINE_BREAK_ERROR =
+	"the pattern has a line break, and grep matches within one line: search for the text of one line";
+
+/** A character past U+FFFF: itself, or as translatePattern writes its code point. */
+const SURROGATE_PAIR = /^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|\(\?:\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}\))/;
+
 /** `translatePattern`'s pass over classes, escapes and groups. */
 function translateForms(source: string): { source: string; ripgrepOnly?: string } {
 	let out = "";
 	let ripgrepOnly: string | undefined;
 	// Where the class being read starts its members (after `[` and a `^`); -1 outside a class.
 	let classFrom = -1;
+	// Where that class starts in `out`, and its members past U+FFFF: two units each in JavaScript, so alternatives beside it.
+	let classOut = 0;
+	let pairs: string[] = [];
 	for (let i = 0; i < source.length; i++) {
 		const c = source[i];
 		const next = source[i + 1];
+		const pair = classFrom === -1 ? null : SURROGATE_PAIR.exec(source.slice(i, i + 16));
+		if (pair) {
+			const after = i + pair[0].length;
+			const range =
+				(source[i - 1] === "-" && i - 1 > classFrom) || (source[after] === "-" && source[after + 1] !== "]");
+			if (range || source[classFrom - 1] === "^") ripgrepOnly ??= "a range or negated class past U+FFFF";
+			pairs.push(pair[0]);
+			i = after - 1;
+			continue;
+		}
+		if (classFrom === -1 && /^[\ud800-\udbff][\udc00-\udfff][*+?{]/.test(source.slice(i, i + 3))) {
+			// (Repeated: in JavaScript that would be its second unit only.)
+			out += `(?:${source.slice(i, i + 2)})`;
+			i++;
+			continue;
+		}
+		if (classFrom === -1 && (c === "\n" || (c === "\\" && next === "n"))) throw new Error(LINE_BREAK_ERROR);
 		if (c === "\\") {
 			if (next === "p" || next === "P") ripgrepOnly ??= `\\${next}`;
 			else if (classFrom === -1 && (next === "A" || next === "z")) ripgrepOnly ??= `\\${next}`;
@@ -2299,6 +2458,9 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			} else if (classFrom === -1 && next === ">") {
 				const plain = isWordChar(out[out.length - 1]) && out[out.length - 2] !== "\\";
 				out += plain ? "\\b" : "\\b(?<=\\w)";
+			} else if (next !== undefined && NO_ESCAPE.test(next)) {
+				// (`\Z`, `\h`: in JavaScript the letter itself, a search for another text.)
+				throw new Error(`regex parse error: unrecognized escape sequence \\${next}`);
 			} else {
 				out += c + (next ?? "");
 			}
@@ -2308,6 +2470,12 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 		if (classFrom !== -1) {
 			if (c === "]" && i > classFrom) {
 				classFrom = -1;
+				if (pairs.length > 0) {
+					const others = out.slice(classOut);
+					out = `${out.slice(0, classOut)}(?:${others === "[" ? "" : `${others}]|`}${pairs.join("|")})`;
+					pairs = [];
+					continue;
+				}
 			} else if (c === "]") {
 				// (First in a class it is a member, as in ripgrep: in JavaScript `[]` would end the class.)
 				out += "\\]";
@@ -2329,9 +2497,14 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 		}
 		if (c === "[") {
 			classFrom = next === "^" ? i + 2 : i + 1;
+			classOut = out.length;
 			out += next === "^" ? "[^" : "[";
 			if (next === "^") i++;
 			continue;
+		}
+		if (c === "{" && /^\{,\d+\}/.test(source.slice(i, i + 12))) {
+			// (`x{,3}`: in JavaScript the text "x{,3}".)
+			throw new Error("regex parse error: a repetition needs its lower bound: {0,n}");
 		}
 		if (c === "(" && next === "?" && !/^\(\?(?:[:=!]|<[=!]|<[A-Za-z_])/.test(source.slice(i))) {
 			ripgrepOnly ??= "an inline flag group";
@@ -2423,7 +2596,7 @@ function nonLetterPivot(needle: Buffer): number {
 /** Where `needle` (lower case, ASCII) is in `buffer` from `from` on, letters in either case; -1 if nowhere. */
 function indexOfIgnoringCase(buffer: Buffer, needle: Buffer, from: number, pivotIdx = -2): number {
 	const needleLen = needle.length;
-	if (needleLen === 0) return from <= buffer.length ? from : -1;
+	if (needleLen === 0) return from < buffer.length ? from : -1;
 	if (from + needleLen > buffer.length) return -1;
 	const pIdx = pivotIdx === -2 ? nonLetterPivot(needle) : pivotIdx;
 	if (pIdx >= 0) {
@@ -2504,9 +2677,64 @@ function firstOfAny(
 	};
 }
 
+/** A word's characters in ripgrep's `\w` and `\b`, as the inside of a class of an expression with the u flag. */
+const WORD_CHARS = "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\u200c\\u200d";
+const WORD_FORMS: Record<string, string> = {
+	w: `[${WORD_CHARS}]`,
+	W: `[^${WORD_CHARS}]`,
+	b: `(?:(?<=[${WORD_CHARS}])(?![${WORD_CHARS}])|(?<![${WORD_CHARS}])(?=[${WORD_CHARS}]))`,
+	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?![${WORD_CHARS}]))`,
+};
+
+/**
+ * `source` for the u flag, with `\w`, `\W`, `\b` and `\B` of words in any script, as ripgrep has them (JavaScript's know ASCII
+ * words only: `name: \w+` would not find "name: Über"). Undefined for an expression without them, or with a `\W` in a class.
+ */
+function unicodeWords(source: string): string | undefined {
+	if (!/\\[wWbB]/.test(source)) return undefined;
+	let out = "";
+	let inClass = false;
+	let words = false;
+	for (let i = 0; i < source.length; i++) {
+		const c = source[i];
+		if (c === "\\") {
+			const next = source[++i] ?? "";
+			if (inClass ? next === "w" : next in WORD_FORMS) {
+				words = true;
+				out += inClass ? WORD_CHARS : WORD_FORMS[next];
+				// (`[\w-.]`: with the u flag the `-` has to be escaped.)
+				if (inClass && source[i + 1] === "-" && source[i + 2] !== "]") {
+					out += "\\-";
+					i++;
+				}
+			} else if (inClass && next === "W") {
+				return undefined;
+			} else {
+				// (With the u flag only signs of the syntax may be escaped: `\"` is refused.)
+				out += /[0-9A-Za-z^$\\.*+?()[\]{}|/]/.test(next) || (inClass && next === "-") ? c + next : next;
+			}
+		} else if (inClass) {
+			if (c === "]") inClass = false;
+			out += c;
+		} else if (c === "[") {
+			inClass = true;
+			out += c;
+		} else if (c === "{") {
+			const count = /^\{\d+(?:,\d*)?\}/.exec(source.slice(i))?.[0];
+			out += count ?? "\\{";
+			if (count) i += count.length - 1;
+		} else {
+			out += c === "}" || c === "]" ? `\\${c}` : c;
+		}
+	}
+	return words ? out : undefined;
+}
+
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
 interface LineTest {
 	test: (line: string) => boolean;
+	/** The test of a line with characters outside ASCII, where it differs (`unicodeWords`); compiled at its first use. */
+	unicodeTest?: () => (line: string) => boolean;
 	work: RegexWork;
 	slow: SlowLine;
 }
@@ -2583,7 +2811,15 @@ function searchLines(
 			// (A long line is decoded whole only when an expression has to see all of it.)
 			const sliceEnd = test !== undefined ? end : end - start > maxKeepBytes ? start + maxKeepBytes : end;
 			const text = String(buffer.toString("utf8", start, sliceEnd));
-			const verdict = test === undefined ? "match" : lineVerdict(text, test.test, test.work);
+			let verdict: "match" | "none" | "slow" = "match";
+			if (test !== undefined) {
+				// (Fewer characters than bytes: some are outside ASCII. The bound holds for `unicodeTest` from the counts only.)
+				const run =
+					test.unicodeTest !== undefined && text.length !== end - start && test.work.fitsByCounts(text)
+						? test.unicodeTest()
+						: test.test;
+				verdict = lineVerdict(text, run, test.work);
+			}
 			if (verdict !== "none") {
 				line += countLines(buffer, counted, start);
 				counted = start;
@@ -2700,7 +2936,8 @@ function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
 }
 
 function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: Term[][] | undefined): Matcher {
-	const flags = ignoreCase ? "i" : "";
+	let flags = ignoreCase ? "i" : "";
+	const unicodeSource = unicodeWords(source);
 	// One line at a time, without the m flag: in it `^` and `$` also match after and before a CR (and U+2028, U+2029),
 	// where for ripgrep, as here, only "\n" ends a line. A line's CRLF ending counts as its end too (ripgrep's --crlf):
 	// `bar$` finds "bar\r\n", and `^$` the empty lines of a file with CRLF line endings, not all of them.
@@ -2710,10 +2947,33 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	} catch (error) {
 		throw new Error(`regex parse error: ${error instanceof Error ? error.message : String(error)}`);
 	}
+	const unicodeOne = () => {
+		try {
+			return unicodeSource === undefined ? undefined : new RegExp(unicodeSource, `${flags}u`);
+		} catch {
+			return undefined; // (A form the u flag does not take: ASCII words.)
+		}
+	};
 	const anchored = /[$^]/.test(source);
-	const test = anchored
-		? (line: string) => one.test(line) || (line.endsWith("\r") && one.test(line.slice(0, -1)))
-		: (line: string) => one.test(line);
+	const testOf = (expression: RegExp) =>
+		anchored
+			? (line: string) => expression.test(line) || (line.endsWith("\r") && expression.test(line.slice(0, -1)))
+			: (line: string) => expression.test(line);
+	// An expression with text outside ASCII of its own (`\bмир\b`) is run with words of any script everywhere.
+	const beyondAscii = /[^\x00-\x7f]/.test(source) ? unicodeOne() : undefined;
+	if (beyondAscii) {
+		one = beyondAscii;
+		flags += "u";
+	}
+	const test = testOf(one);
+	let unicode: ((line: string) => boolean) | undefined;
+	const unicodeTest =
+		unicodeSource === undefined || beyondAscii
+			? undefined
+			: () => {
+					unicode ??= testOf(unicodeOne() ?? one);
+					return unicode;
+				};
 	const work = regexWork(source, ignoreCase, parsedAlternatives);
 	// Texts every match contains one of: only the lines that have one are run through the expression.
 	const literals = requiredLiterals(source, ignoreCase, parsedAlternatives);
@@ -2736,7 +2996,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 									? indexOfIgnoringCase(buffer, needles[0]!, from, pivots[0]!)
 									: buffer.indexOf(needles[0]!, from)
 						: firstOfAny(buffer, needles, indexOf, ignoreCase ? pivots : undefined),
-					{ test, work, slow },
+					{ test, unicodeTest, work, slow },
 					filePath,
 					budget,
 					keepChars,
@@ -2750,7 +3010,9 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	// backtracking expression can make take minutes with no chance to stop it. A match is within one line as before
 	// (ripgrep's rule); only lookbehind and lookahead do not see past a window's first and last lines. A window the
 	// expression could take too long on is halved, down to a line, and a line it could take too long on is passed to `slow`.
-	const all = new RegExp(source, `${flags}gm`);
+	const all = new RegExp(one.source, `${flags}gm`);
+	// For a window with characters outside ASCII, with words of any script; compiled at its first use.
+	let unicodeAll: RegExp | undefined;
 	return {
 		search(buffer, filePath, budget, keepChars, out, firstLine, deadline, slow) {
 			let found = 0;
@@ -2762,6 +3024,9 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 			let windowBytes = WINDOW_BYTES;
 			// Where the search of the window goes on (-1: the next window).
 			let lastIndex = -1;
+			// What the window is searched with, and its lines one at a time.
+			let expression = all;
+			let lineTest = test;
 			// Line numbers, counted only up to the matches: `line` is that of `counted` in the window (-1: not counted yet),
 			// `knownLine` that of the byte `knownAt`.
 			let line = -1;
@@ -2816,9 +3081,20 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 						}
 						windowBytes = Math.min(WINDOW_BYTES, windowBytes * 2);
 						lastIndex = 0;
+						if (unicodeTest !== undefined && text.length !== to - from) {
+							if (unicodeAll === undefined) {
+								const words = unicodeOne() ?? one;
+								unicodeAll = new RegExp(words.source, `${words.flags}gm`);
+							}
+							expression = unicodeAll;
+							lineTest = unicodeTest();
+						} else {
+							expression = all;
+							lineTest = test;
+						}
 					}
-					all.lastIndex = lastIndex;
-					const match = all.lastIndex <= text.length ? all.exec(text) : null;
+					expression.lastIndex = lastIndex;
+					const match = expression.lastIndex <= text.length ? expression.exec(text) : null;
 					// (An empty match after the window's last line break: that is the next window's first line.)
 					if (!match || (match.index === text.length && match.index > 0 && text[match.index - 1] === "\n")) {
 						lastIndex = -1;
@@ -2831,7 +3107,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 						// does one of an expression with `^` or `$`, which the m flag the window is searched with lets match at a
 						// CR too. A line that has none is passed over whole: each place in it tried again would test it again.
 						const pastLine = at + match[0].length > end || (at === end && end < text.length);
-						if ((pastLine || anchored) && !test(text.slice(start, end))) {
+						if ((pastLine || anchored) && !lineTest(text.slice(start, end))) {
 							lastIndex = end + 1;
 						} else {
 							if (line === -1) {
@@ -2876,7 +3152,9 @@ function globFilter(glob: string | undefined): {
 } {
 	if (!glob) return { take: () => true };
 	const exclude = glob.startsWith("!");
-	const pattern = exclude ? glob.slice(1) : glob;
+	// (`!dist/`: folders only, which are not walked.)
+	const foldersOnly = exclude && glob.length > 2 && glob.endsWith("/");
+	const pattern = exclude ? glob.slice(1, foldersOnly ? -1 : undefined) : glob;
 	const fullPath = pattern.includes("/");
 	const normalized = pattern.startsWith("/") ? pattern.slice(1) : pattern;
 	if (!exclude && ((!fullPath && normalized === "*") || normalized === "**" || normalized === "**/*")) {
@@ -2888,6 +3166,7 @@ function globFilter(glob: string | undefined): {
 			cacheKey: `g:${glob}`,
 		};
 	}
+	checkGlob(pattern);
 	const expanded = expandBraces(normalized);
 	const patterns = expanded.map(compileGlob);
 	const matches = (rel: string) => {
@@ -2895,7 +3174,7 @@ function globFilter(glob: string | undefined): {
 		return patterns.some((matchesPattern) => matchesPattern(subject));
 	};
 	if (exclude) {
-		return { take: (rel) => !matches(rel), skipDir: matches, cacheKey: `g:${glob}` };
+		return { take: foldersOnly ? () => true : (rel) => !matches(rel), skipDir: matches, cacheKey: `g:${glob}` };
 	}
 	const prefixPruning = fullPath ? buildPrefixSkipDir(expanded, false) : undefined;
 	return {
@@ -2970,6 +3249,8 @@ class Turns {
  * read at the disk's speed. At most READ_AHEAD files of this size are in memory now (128 MB), and one piece of a larger one.
  */
 const WHOLE_FILE_BYTES = 2 * 1024 * 1024;
+/** The largest UTF-16 file searched: it is read whole, as it is searched decoded. */
+const UTF16_FILE_BYTES = 64 * 1024 * 1024;
 /** What a larger file is read in. */
 const PIECE_BYTES = 1024 * 1024;
 
@@ -2983,6 +3264,8 @@ const PIECE_BYTES = 1024 * 1024;
  * of is moved to its front); and line breaks are counted only up to the last piece that can have a match, as a file read
  * whole counts them only up to its matches: a piece without the matcher's prefilter is not counted, and when a later piece
  * has it, the pieces since are read again and counted then.
+ *
+ * "utf16" for a file that starts with a UTF-16 byte order mark: its bytes are not the text to search.
  */
 async function searchInPieces(
 	file: string,
@@ -2993,7 +3276,7 @@ async function searchInPieces(
 	turns: Turns,
 	slow: SlowLine,
 	binary: Binary,
-): Promise<NativeGrepMatch[] | undefined> {
+): Promise<NativeGrepMatch[] | "utf16" | undefined> {
 	let handle: FileHandle;
 	try {
 		// (Without blocking: what was a file when it was found may be a pipe by now.)
@@ -3036,6 +3319,10 @@ async function searchInPieces(
 				} catch {
 					return undefined;
 				}
+			}
+			if (readAt === 0 && bytesRead >= 2) {
+				const mark = buffer.readUInt16BE(0);
+				if (mark === 0xfffe || mark === 0xfeff) return "utf16";
 			}
 			readAt += bytesRead;
 			const filled = kept + bytesRead;
@@ -3100,7 +3387,8 @@ async function searchInPieces(
 					countedAt += upTo;
 				}
 			}
-			if (end) return found;
+			// (Where a NUL byte does not make a file binary, the rest of it changes nothing once there are enough matches.)
+			if (end || (binary !== "skip" && found.length >= budget)) return found;
 			bufferAt += upTo;
 			[buffer, spare] = [spare ?? buffer, buffer];
 		}
@@ -3133,6 +3421,7 @@ function createMatcher(spec: GrepPattern): Matcher {
 	if (cached !== undefined) return cached;
 	let matcher: Matcher;
 	if (spec.literal) {
+		if (/\n[\s\S]/.test(spec.pattern)) throw new Error(LINE_BREAK_ERROR);
 		matcher =
 			spec.ignoreCase && !isAscii(spec.pattern)
 				? regexMatcher(spec.pattern.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"), true)
@@ -3211,8 +3500,23 @@ interface PendingFilterQuery {
 	needles: Uint8Array[];
 	ignoreCase: boolean;
 	wholeFileBytes: number;
-	resolve: (candidates: string[] | null) => void;
+	/** After this many candidates the rest of the files may be left unread; 0: none may. */
+	enough: number;
+	resolve: (filtered: FilteredFiles | null) => void;
 }
+
+/** The files among the first `scanned` that may have a match. */
+interface FilteredFiles {
+	candidates: string[];
+	scanned: number;
+}
+
+/** The most files of one native pass while other searches run, whose passes read all their files. */
+const SHARED_CHUNK_FILES = 2048;
+/** The candidates after which a pass stops, at first; then as many as were searched without filling the limit. */
+const ENOUGH_CANDIDATES = 32;
+/** A pass over at most this many files reads them all: another pass would take longer than the files it could leave out. */
+const SMALL_BATCH_FILES = 1024;
 
 const DEFAULT_MAX_COALESCED_FILTER_QUERIES = 64;
 const pendingFilterQueries: PendingFilterQuery[] = [];
@@ -3341,13 +3645,13 @@ async function applyNativeGrepBatch(
 	return res.limitReached && numFb === 0;
 }
 
-function resolveSingleFilterFlags(files: readonly string[], flags: Uint8Array | null): string[] | null {
+function resolveSingleFilterFlags(files: readonly string[], flags: Uint8Array | null): FilteredFiles | null {
 	if (flags === null) return null;
 	const candidates: string[] = [];
 	for (let i = 0; i < flags.length; i++) {
 		if (flags[i] !== 0) candidates.push(files[i]!);
 	}
-	return candidates;
+	return { candidates, scanned: flags.length };
 }
 
 function drainFilterQueue(): void {
@@ -3383,7 +3687,7 @@ function drainFilterQueue(): void {
 
 	if (wave.length === 1 || !nativeFilterMultiAsync) {
 		const q = wave[0]!;
-		nativeFilterAsync(packPathsNul(q.files), q.needles, q.ignoreCase, q.wholeFileBytes)
+		nativeFilterAsync(packPathsNul(q.files), q.needles, q.ignoreCase, q.wholeFileBytes, q.enough)
 			.then(
 				(flags) => q.resolve(resolveSingleFilterFlags(q.files, flags)),
 				() => q.resolve(null),
@@ -3447,7 +3751,7 @@ function drainFilterQueue(): void {
 					candidates.push(files[i]!);
 				}
 			}
-			wave[q]!.resolve(candidates);
+			wave[q]!.resolve({ candidates, scanned: files.length });
 		}
 	};
 
@@ -3486,12 +3790,13 @@ function runNativeFilterCoalesced(
 	needles: Uint8Array[],
 	ignoreCase: boolean,
 	wholeFileBytes: number,
-): Promise<string[] | null> {
+	enough: number,
+): Promise<FilteredFiles | null> {
 	if (ignoreCase && hasNonAsciiNeedle(needles)) return Promise.resolve(null);
 	const nativeFilterAsync = nativeByteScans()?.filterFilesAsync;
 	if (!nativeFilterAsync) return Promise.resolve(null);
-	return new Promise<string[] | null>((resolve) => {
-		pendingFilterQueries.push({ files, needles, ignoreCase, wholeFileBytes, resolve });
+	return new Promise<FilteredFiles | null>((resolve) => {
+		pendingFilterQueries.push({ files, needles, ignoreCase, wholeFileBytes, enough, resolve });
 		if (!filterBatchInFlight && !filterDrainScheduled) {
 			filterDrainScheduled = true;
 			queueMicrotask(drainFilterQueue);
@@ -3641,24 +3946,37 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 			if (canNativeFilter && files.length >= 16) {
 				let pos = 0;
 				let chunkSize = options.limit <= 200 ? 64 : 256;
+				let searchedCandidates = 0;
 				let fallbackToJs = false;
 				while (pos < files.length) {
 					if (options.signal?.aborted) throw new Error("Operation aborted");
+					// The chunks end after 256, 768, 1792 and 3840 files, then every 2048, while other searches run.
+					if (activeNativeGreps > 1)
+						chunkSize = pos < 256 ? Math.min(chunkSize, 256 - pos) : Math.min(SHARED_CHUNK_FILES, pos + 256);
 					const end = Math.min(files.length, pos + chunkSize);
 					const batch = pos === 0 && end === files.length ? files : files.slice(pos, end);
-					let candidates: string[] | null;
+					let filtered: FilteredFiles | null;
 					if (nativeFilterAsync !== undefined) {
-						candidates = await runNativeFilterCoalesced(batch, nativeNeedles, nativeIgnoreCase, wholeFileBytes);
+						filtered = await runNativeFilterCoalesced(
+							batch,
+							nativeNeedles,
+							nativeIgnoreCase,
+							wholeFileBytes,
+							batch.length <= SMALL_BATCH_FILES
+								? 0
+								: Math.min(SHARED_CHUNK_FILES, Math.max(ENOUGH_CANDIDATES, searchedCandidates)),
+						);
 						if (options.signal?.aborted) throw new Error("Operation aborted");
 					} else {
 						const flags = nativeFilter!(packPathsNul(batch), nativeNeedles, nativeIgnoreCase, wholeFileBytes);
-						candidates = resolveSingleFilterFlags(batch, flags);
+						filtered = resolveSingleFilterFlags(batch, flags);
 					}
-					if (candidates === null) {
+					if (filtered === null) {
 						files = pos === 0 ? files : files.slice(pos);
 						fallbackToJs = true;
 						break;
 					}
+					const { candidates, scanned } = filtered;
 					if (candidates.length > 0) {
 						let handledCandidates = false;
 						if (canNativeGrep && candidates.length >= 4 && nativeGrepAsync !== undefined) {
@@ -3707,16 +4025,12 @@ export async function nativeGrep(options: NativeGrepOptions): Promise<NativeGrep
 							}
 						}
 					}
-					pos = end;
-					// Only ramp aggressively to large chunks when no matches have been found yet (rare/full-repo
-					// search). When matches are already accumulating, double conservatively so limit-bounded greps
-					// do not overshoot and scan thousands of unneeded files.
-					if (matches.length === 0) {
-						if (chunkSize < 2048) chunkSize = 2048;
-						else if (chunkSize < 16384) chunkSize = 16384;
-					} else if (chunkSize < 2048) {
-						chunkSize *= 2;
-					}
+					pos += scanned;
+					searchedCandidates += candidates.length;
+					// Large chunks only while nothing turns up; a pass that stopped early goes on in chunks no larger than 2048.
+					if (scanned < batch.length) chunkSize = Math.min(chunkSize, SHARED_CHUNK_FILES);
+					else if (chunkSize < 2048) chunkSize = matches.length === 0 ? 2048 : chunkSize * 2;
+					else if (matches.length === 0 && candidates.length < 4 * ENOUGH_CANDIDATES) chunkSize = 16384;
 				}
 				if (!fallbackToJs) continue;
 			}
@@ -4036,10 +4350,11 @@ async function searchFiles(
 			}
 			try {
 				if (typeof contents === "number") {
+					const file = files[index]!;
 					const budget = settings.limit - matches.length;
 					const pieceBytes = settings.pieceBytes ?? PIECE_BYTES;
 					const found = await searchInPieces(
-						files[index]!,
+						file,
 						matcher,
 						budget,
 						settings.keepChars,
@@ -4048,8 +4363,11 @@ async function searchFiles(
 						slow,
 						binary,
 					);
-					if (found) matches.push(...found);
-				} else {
+					if (found === "utf16")
+						contents = contents <= UTF16_FILE_BYTES ? await readFile(file).catch(skip) : undefined;
+					else if (found) for (const match of found) matches.push(match);
+				}
+				if (typeof contents !== "number") {
 					if (!contents || contents.length === 0) continue;
 					const b0 = contents[0];
 					if (b0 === 0xef || b0 === 0xff || b0 === 0xfe) {

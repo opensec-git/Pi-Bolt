@@ -31,7 +31,7 @@ function styledReadLineRange(args: ReadRenderArgs | undefined, theme: Theme): st
 	return range ? theme.fg("warning", range) : "";
 }
 function formatReadCall(args: ReadRenderArgs | undefined, theme: Theme, cwd: string): string {
-	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
+	const pathDisplay = renderToolPath(str(args?.path ?? args?.file_path), theme, cwd);
 	return `${theme.fg("toolTitle", theme.bold("read"))} ${pathDisplay}${styledReadLineRange(args, theme)}`;
 }
 function trimTrailingEmptyLines(lines: string[]): string[] {
@@ -64,7 +64,7 @@ function getCompactReadClassification(
 	args: ReadRenderArgs | undefined,
 	cwd: string,
 ): CompactReadClassification | undefined {
-	const rawPath = str(args?.file_path ?? args?.path);
+	const rawPath = str(args?.path ?? args?.file_path);
 	if (!rawPath) return undefined;
 
 	const absolutePath = resolveToCwd(rawPath, cwd);
@@ -122,7 +122,7 @@ function formatReadResult(
 		return imageWarning;
 	}
 
-	const rawPath = str(args?.file_path ?? args?.path);
+	const rawPath = str(args?.path ?? args?.file_path);
 	const output = getTextOutput(result, showImages);
 	const lang = !isError && rawPath ? getLanguageFromPath(rawPath) : undefined;
 	const renderedLines = lang ? highlightCode(replaceTabs(output), lang) : output.split("\n");

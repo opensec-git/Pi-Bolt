@@ -28,6 +28,8 @@ const BRACKETED_PASTE_END = "\x1b[201~";
 // Upstream #11383: the end of a bracketed paste can be lost (another reader on the same tty took it, or the paste
 // was cut short). A terminal writes a paste without pauses, so a paste that has had no input for this long has ended.
 const PASTE_IDLE_TIMEOUT_MS = 1000;
+// For this long after that, text with a line break in one read is still the rest of the paste, also after shorter pieces of it.
+const PASTE_REST_TIMEOUT_MS = 5000;
 // A recognized reply header waits for its terminator, also across network delays. If the terminator was lost, the
 // buffered string is dropped after this much time without input, so later keys are read again.
 const REPLY_TERMINATOR_TIMEOUT_MS = 10_000;
@@ -36,6 +38,15 @@ const MAX_KEY_SEQUENCE_LENGTH = 32;
 // Color and program-status OSC replies, XTVersion, and Kitty graphics replies.
 // Until their header is complete, the input may be batched legacy Alt keystrokes.
 const TERMINAL_REPLY_HEADER_PATTERN = /^\x1b(?:\](?:1[01];|4;\d{1,3};|7501;\?)|P>\||_G(?:[a-z]=\d+,)*[a-z]=\d+;)/;
+
+// The start of an SGR mouse report, of a private CSI reply (device attributes, modes, keyboard flags) or of the reply with
+// the size of a character cell, which no key press begins with (`6;` starts Page Down with a modifier, too, which comes in
+// one piece). A slow connection or a busy process can bring its rest much later than DEFAULT_SEQUENCE_TIMEOUT_MS; read on
+// its own, the rest would be typed into the prompt.
+const REPORT_START_PATTERN = /^\x1b\[(?:[<?]\d|6;)[\d;$]*$/;
+// A report comes in one write: one whose rest has not come for this long is dropped.
+const REPORT_TIMEOUT_MS = 1000;
+const BROKEN_SGR_MOUSE = /\x1b\[<\d[\d;]*(?=[^\d;Mm])/y;
 
 function isControlString(data: string): boolean {
 	return data.startsWith(`${ESC}]`) || data.startsWith(`${ESC}P`) || data.startsWith(`${ESC}_`);
@@ -78,13 +89,35 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 				end = pos + 6; // X10 mouse embeds three raw bytes, even when they look like a key.
 			} else if (buffer[end] === "<") {
 				SGR_MOUSE.lastIndex = pos;
-				if (!SGR_MOUSE.test(buffer)) break;
+				if (!SGR_MOUSE.test(buffer)) {
+					// Something else came instead of the report's rest: that is read, and the start is dropped.
+					BROKEN_SGR_MOUSE.lastIndex = pos;
+					if (!BROKEN_SGR_MOUSE.test(buffer)) break;
+					pos = BROKEN_SGR_MOUSE.lastIndex;
+					continue;
+				}
 				end = SGR_MOUSE.lastIndex;
+			} else if (buffer[end] === "[") {
+				// Function keys of the Linux console (`[[A`) and Page Up/Down of old terminals (`[[5~`).
+				const next = buffer[end + 1];
+				if (next === undefined) break;
+				if (next >= "A" && next <= "E") end += 2;
+				else if (next === "5" || next === "6") {
+					if (end + 2 === buffer.length) break;
+					end += buffer[end + 2] === "~" ? 3 : 1;
+				} else end++;
+			} else if (buffer[end + 1] === "$" && "235678".includes(buffer[end]!)) {
+				end += 2; // Shift with an editing key in rxvt.
 			} else {
 				while (end < buffer.length) {
 					const code = buffer.charCodeAt(end);
 					if (code >= 0x40 && code <= 0x7e) break;
+					if (code < 0x20 && buffer[pos + 2] === "?") break;
 					end++;
+				}
+				if (buffer.charCodeAt(end) < 0x20) {
+					pos = end; // A reply cut short by a key.
+					continue;
 				}
 				end++;
 			}
@@ -170,6 +203,10 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	 */
 	private pasteChunks: string[] = [];
 	private pasteTail: string = "";
+	/** The last paste ended for want of input (PASTE_IDLE_TIMEOUT_MS): its rest may still come, after a stalled connection. */
+	private pasteTimedOut: boolean = false;
+	/** Runs for PASTE_REST_TIMEOUT_MS after a paste timed out. */
+	private pasteRestTimer: ReturnType<typeof setTimeout> | undefined;
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
@@ -216,6 +253,27 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				this.endUnterminatedPaste();
 			} else {
 				this.buffer = "";
+			}
+		}
+
+		if (this.pasteTimedOut && str.length > 0) {
+			const end = str.indexOf(BRACKETED_PASTE_END);
+			const start = str.indexOf(BRACKETED_PASTE_START);
+			const resting = this.pasteRestTimer !== undefined;
+			// (A line break alone is the Enter key. Other short reads are keys, or pieces of the paste that keys give as well.)
+			const rest = str[0] !== ESC && str.length > 1;
+			if (!resting || end !== -1 || start !== -1 || str === "\r" || str === "\n") this.clearPasteTimedOut();
+			if (end === 0) {
+				str = str.slice(BRACKETED_PASTE_END.length);
+				if (str.length === 0) return;
+			} else if (
+				// (Read as keys, the rest of the paste would be typed, and its first line break would submit it.)
+				end !== -1
+					? start === -1 || end < start
+					: rest && (str.length > MAX_KEY_SEQUENCE_LENGTH || (resting && /[\r\n]/.test(str)))
+			) {
+				this.clearPasteTimedOut();
+				this.pasteMode = true;
 			}
 		}
 
@@ -269,6 +327,13 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				}, REPLY_TERMINATOR_TIMEOUT_MS);
 				return;
 			}
+			if (REPORT_START_PATTERN.test(this.buffer)) {
+				this.timeout = setTimeout(() => {
+					this.timeout = null;
+					this.buffer = "";
+				}, REPORT_TIMEOUT_MS);
+				return;
+			}
 			const timeoutMs = this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs;
 			this.timeout = setTimeout(() => {
 				const flushed = this.flush();
@@ -298,6 +363,10 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			this.timeout = setTimeout(() => {
 				this.timeout = null;
 				this.endUnterminatedPaste();
+				this.pasteTimedOut = true;
+				this.pasteRestTimer = setTimeout(() => {
+					this.pasteRestTimer = undefined;
+				}, PASTE_REST_TIMEOUT_MS);
 			}, PASTE_IDLE_TIMEOUT_MS);
 			return;
 		}
@@ -318,6 +387,12 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		if (remaining.length > 0) {
 			this.process(remaining);
 		}
+	}
+
+	private clearPasteTimedOut(): void {
+		this.pasteTimedOut = false;
+		if (this.pasteRestTimer) clearTimeout(this.pasteRestTimer);
+		this.pasteRestTimer = undefined;
 	}
 
 	/** End a paste whose end sequence never came, and emit what came of it as the paste. */
@@ -374,6 +449,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 		this.buffer = "";
 		this.pasteMode = false;
+		this.clearPasteTimedOut();
 		this.pasteChunks = [];
 		this.pasteTail = "";
 		this.pendingKittyPrintableCodepoint = undefined;

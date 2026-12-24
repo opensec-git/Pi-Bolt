@@ -41,6 +41,32 @@ afterAll(() => {
 	globalThis.fetch = runtimeFetch.nodeFetch;
 });
 
+// First in the file: the timer that watches the reads is one for the whole process, and other tests start it too.
+describe("Bun idle timeout fetch, a response that is dropped", () => {
+	it("lets go of a response that is not read to its end", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		try {
+			const fetch = createBunIdleTimeoutFetch(
+				(async () =>
+					new Response(
+						new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(4)) }),
+					)) as typeof globalThis.fetch,
+				30_000,
+			);
+			const read = (await fetch("https://upstream.test/part")).body?.getReader();
+			expect((await read?.read())?.value).toHaveLength(4);
+			await vi.advanceTimersByTimeAsync(1_000);
+			// Nothing waits for the server, so nothing watches it or holds the response.
+			expect(vi.getTimerCount()).toBe(0);
+			// It can still be read on.
+			expect((await read?.read())?.value).toHaveLength(4);
+			await read?.cancel();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("http dispatcher on Bun", () => {
 	afterEach(() => {
 		configureHttpDispatcher();
@@ -55,12 +81,68 @@ describe("http dispatcher on Bun", () => {
 			expect(runtimeFetch.inits.at(-1)).toMatchObject({ method: "POST", body: "{}", deliveryInterval: 34 });
 			await globalThis.fetch("https://upstream.test/v1/models");
 			expect(runtimeFetch.inits.at(-1)).toBeUndefined();
+			// (Options whose fields are not their own would lose them in a copy.)
+			class PostOptions {
+				get method() {
+					return "POST";
+				}
+				get body() {
+					return "{}";
+				}
+			}
+			const options = new PostOptions();
+			await globalThis.fetch("https://upstream.test/v1/messages", options);
+			expect(runtimeFetch.inits.at(-1)).toBe(options);
 		} finally {
 			setStreamDeliveryInterval(0);
 		}
 		const init = { method: "POST", body: "{}" };
 		await globalThis.fetch("https://upstream.test/v1/messages", init);
 		expect(runtimeFetch.inits.at(-1)).toBe(init);
+	});
+
+	it("sends https requests through HTTP_PROXY when no other proxy is set, as on Node", async () => {
+		const names = ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
+		const send = async (url: string, init?: RequestInit) => {
+			configureHttpDispatcher();
+			await globalThis.fetch(url, init);
+			return runtimeFetch.inits.at(-1);
+		};
+		const url = "https://upstream.test/v1/messages";
+		const init = { method: "POST", body: "{}" };
+		try {
+			for (const name of names) vi.stubEnv(name, undefined);
+			expect(await send(url, init)).toBe(init);
+			vi.stubEnv("HTTP_PROXY", "http://proxy.test:8080");
+			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
+			const request = new Request("https://caller.test/", init);
+			expect(await send(url, request)).toEqual({ proxy: "http://proxy.test:8080" });
+			// A proxy without a scheme is an http one; Bun's `proxy` option takes no other kind than http and https.
+			vi.stubEnv("HTTP_PROXY", "proxy.test:8080");
+			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
+			for (const unusable of ["socks5://proxy.test:1080", "http://"]) {
+				vi.stubEnv("HTTP_PROXY", unusable);
+				expect(await send(url, init)).toBe(init);
+			}
+			// Bun reads these itself.
+			vi.stubEnv("HTTPS_PROXY", "http://secure-proxy.test:8080");
+			expect(await send(url, init)).toBe(init);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("has no preconnect when https requests go through HTTP_PROXY: Bun's would connect directly", () => {
+		for (const name of ["http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY"]) {
+			vi.stubEnv(name, undefined);
+		}
+		const bunFetch = Object.assign(async () => new Response(), { preconnect: () => {} });
+		vi.stubEnv("HTTP_PROXY", undefined);
+		configureHttpDispatcher();
+		expect(createBunResendingFetch(bunFetch)).toHaveProperty("preconnect");
+		vi.stubEnv("HTTP_PROXY", "http://proxy.test:8080");
+		configureHttpDispatcher();
+		expect(createBunResendingFetch(bunFetch)).not.toHaveProperty("preconnect");
 	});
 
 	it("passes a Request given as the options on as it is", async () => {
@@ -88,6 +170,39 @@ describe("http dispatcher on Bun", () => {
 			"POST",
 			"{}",
 		]);
+	});
+
+	it("asks for every part at once when the idle timeout is about as short as the interval", async () => {
+		setStreamDeliveryInterval(31);
+		try {
+			for (const [timeoutMs, interval] of [
+				[20, undefined],
+				[1_000, 31],
+			] as const) {
+				configureHttpDispatcher(timeoutMs);
+				await globalThis.fetch("https://upstream.test/v1/messages", { method: "POST", body: "{}" });
+				const init = expect(runtimeFetch.inits.at(-1));
+				if (interval === undefined) init.not.toHaveProperty("deliveryInterval");
+				else init.toHaveProperty("deliveryInterval", interval);
+			}
+		} finally {
+			setStreamDeliveryInterval(0);
+		}
+	});
+
+	it("keeps the options an object of a caller's class has from its class", async () => {
+		class PostOptions {
+			get method() {
+				return "POST";
+			}
+			get body() {
+				return "{}";
+			}
+			headers = { "x-own": "1" };
+		}
+		configureHttpDispatcher(0);
+		await globalThis.fetch("https://upstream.test/v1/messages", new PostOptions());
+		expect(runtimeFetch.inits.at(-1)).toMatchObject({ method: "POST", body: "{}", headers: { "x-own": "1" } });
 	});
 
 	it("leaves the global dispatcher alone and Bun's own timer on with the default timeout", async () => {
@@ -226,6 +341,28 @@ describe("Bun idle timeout fetch", () => {
 		expect(await response.text()).toBe("data: 1\n\ndata: 2\n\n");
 	});
 
+	it("does not count a pause of the reader in which the server sent nothing", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			let send = (_text: string) => {};
+			const upstream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					send = (text) => controller.enqueue(new TextEncoder().encode(text));
+				},
+			});
+			const fetch = createBunIdleTimeoutFetch((async () => new Response(upstream)) as typeof globalThis.fetch, 200);
+			const response = await fetch("https://upstream.test/pause");
+			const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+			send("1");
+			expect(new TextDecoder().decode((await reader.read()).value)).toBe("1");
+			await vi.advanceTimersByTimeAsync(1_000);
+			send("2");
+			expect(new TextDecoder().decode((await reader.read()).value)).toBe("2");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("still ends the request when the caller aborts", async () => {
 		const fetch = createBunIdleTimeoutFetch(runtimeFetch.nodeFetch, 0);
 		const controller = new AbortController();
@@ -355,9 +492,26 @@ describe("Bun fetch on a kept connection the server closed", () => {
 		await expect(failing("http://kept.test/a", { method: "POST", body: new ReadableStream() })).rejects.toBe(reset);
 		await expect(failing("http://kept.test/refused")).rejects.toMatchObject({ code: "ECONNREFUSED" });
 		expect(calls).toBe(3);
+		// (A request that asks for a connection of its own was not on a kept one: the server may have acted on it.)
+		await expect(failing("http://kept.test/a", { method: "POST", body: "{}", keepalive: false })).rejects.toBe(reset);
+		expect(calls).toBe(4);
+		calls = 3;
 		// (Sent again once only.)
 		await expect(failing("http://kept.test/a", { method: "POST", body: "{}" })).rejects.toBe(reset);
 		expect(calls).toBe(5);
+	});
+
+	it("remembers no data: URL", async () => {
+		let calls = 0;
+		const reset = Object.assign(new Error("closed"), { code: "ECONNRESET" });
+		const fetch = createBunResendingFetch((async () => {
+			if (calls++ > 0) throw reset;
+			return new Response("ok");
+		}) as typeof globalThis.fetch);
+		await fetch("data:text/plain,hello");
+		// Remembered, it would be taken for an origin with a kept connection, and sent again.
+		await expect(fetch("data:text/plain,hello")).rejects.toBe(reset);
+		expect(calls).toBe(2);
 	});
 
 	it("loses no request to a server that closes every connection after its answer", async () => {

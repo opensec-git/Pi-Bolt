@@ -303,6 +303,38 @@ describe("McpClient", () => {
 		).toBe(false);
 	});
 
+	it.each(["legacy", "stateless"])(
+		"fails to connect when a %s server closes at the end of the handshake",
+		async (kind) => {
+			const { clientTransport, server } = await (kind === "legacy" ? createServer() : createStatelessServer());
+			if (kind === "legacy") {
+				server.transport.onMessage((message) => {
+					if ("method" in message && message.method === "notifications/initialized") void server.transport.close();
+				});
+			}
+			const client = new McpClient({ name: "test-client", version: "1.0.0" });
+			const closed = vi.fn();
+			client.onClose(closed);
+			const connected = client.connect({
+				start: () => clientTransport.start(),
+				send: (message) => clientTransport.send(message),
+				close: () => clientTransport.close(),
+				onMessage: (listener) =>
+					clientTransport.onMessage((message) => {
+						listener(message);
+						// The connection ends together with the last answer.
+						if (kind === "stateless" && "result" in message) void server.transport.close();
+					}),
+				onError: (listener) => clientTransport.onError(listener),
+				onClose: (listener) => clientTransport.onClose(listener),
+			});
+			await expect(connected).rejects.toThrow("MCP connection closed");
+			expect(client.connectionState).toBe("closed");
+			await client.close();
+			expect(closed).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it("notifies close listeners once when the transport drops", async () => {
 		const { client, server } = await connect();
 		const closed = vi.fn();
@@ -564,6 +596,34 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await client.close();
 	});
 
+	it.each(["close", "cancel"])(
+		"ends the input handlers of a request on %s, and starts no further one",
+		async (how) => {
+			const { client, server } = await connectStateless();
+			server.setHandler("tools/call", () => ({
+				resultType: "input_required",
+				inputRequests: { first: { method: "test/first" }, second: { method: "test/second" } },
+			}));
+			const controller = new AbortController();
+			const second = vi.fn(() => ({}));
+			client.setRequestHandler("test/second", second);
+			const started = new Promise<AbortSignal>((resolve) => {
+				client.setRequestHandler("test/first", (_params, { signal }) => {
+					resolve(signal);
+					return new Promise((finish) => signal.addEventListener("abort", () => finish({}), { once: true }));
+				});
+			});
+			const call = expect(client.callTool("ask", {}, { signal: controller.signal })).rejects.toThrow();
+			const signal = await started;
+			if (how === "close") await client.close();
+			else controller.abort();
+			await call;
+			expect(signal.aborted).toBe(true);
+			expect(second).not.toHaveBeenCalled();
+			await client.close();
+		},
+	);
+
 	it("fails requests that ask for input the client does not provide, or that never complete", async () => {
 		const { client, server } = await connectStateless();
 		server.setHandler("tools/call", (request) =>
@@ -767,6 +827,22 @@ describe("McpClient on the stateless revision (2026-07-28)", () => {
 		await expect(client.callTool("deploy", { region: "eu" })).rejects.toThrow("Header mismatch");
 		await client.close();
 	});
+
+	it("does not start a call over when a later round of it has mismatching headers", async () => {
+		const { client, server } = await connectStateless();
+		server.setHandler("tools/list", () => ({ tools: [] }));
+		server.setHandler("tools/call", (request) => {
+			if ((request.params as { requestState?: string }).requestState === undefined) {
+				return { resultType: "upload_required", uploads: [] };
+			}
+			throw new McpError(-32020, "Header mismatch");
+		});
+		const upload = vi.fn(async () => ({ requestState: "uploaded" }));
+		await expect(client.callTool("save", {}, { onExtensionResult: upload })).rejects.toThrow("Header mismatch");
+		expect(upload).toHaveBeenCalledTimes(1);
+		expect(requestsOf(server).filter((request) => request.method === "tools/call")).toHaveLength(2);
+		await client.close();
+	});
 });
 
 describe("McpClient subscriptions (2026-07-28)", () => {
@@ -855,6 +931,16 @@ describe("McpClient subscriptions (2026-07-28)", () => {
 		const subscription = await open.client.listen({ toolsListChanged: true });
 		await open.server.transport.close();
 		await expect(subscription.closed).rejects.toThrow("MCP connection closed");
+		await client.close();
+	});
+
+	it("is not opened when the signal is already aborted", async () => {
+		const { client, listens } = await listening();
+		await expect(client.listen({ toolsListChanged: true }, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
+			McpAbortError,
+		);
+		await client.ping();
+		expect(listens).toHaveLength(0);
 		await client.close();
 	});
 

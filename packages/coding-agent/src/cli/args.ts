@@ -67,6 +67,8 @@ export interface Args {
 	fileArgs: string[];
 	/** Unknown flags (potentially extension flags) - map of flag name to value */
 	unknownFlags: Map<string, boolean | string>;
+	/** The words taken as the value of an unknown flag, and how many messages came before each (see returnFlagWords). */
+	flagWords?: Array<{ flag: string; word: string; messagesBefore: number }>;
 	/**
 	 * The restriction and resource flags (tools, extensions, skills, prompt templates, themes, system prompts,
 	 * context files, project trust, scoped models) with their values, as typed and in order. pi repeats them in the
@@ -324,6 +326,8 @@ export function parseArgs(args: string[]): Args {
 				const next = args[i + 1];
 				if (next !== undefined && !next.startsWith("-") && !next.startsWith("@")) {
 					result.unknownFlags.set(flagName, next);
+					result.flagWords ??= [];
+					result.flagWords.push({ flag: flagName, word: next, messagesBefore: result.messages.length });
 					i++;
 				} else {
 					result.unknownFlags.set(flagName, true);
@@ -343,6 +347,20 @@ export function parseArgs(args: string[]): Args {
 	}
 
 	return result;
+}
+
+/**
+ * Put the words that follow an extension's boolean flag back among the messages: such a flag has no value, but its type
+ * is known only once the extensions are loaded. `true` and `false` stay the flag's.
+ */
+export function returnFlagWords(parsed: Args, isBooleanFlag: (name: string) => boolean): void {
+	let returned = 0;
+	for (const { flag, word, messagesBefore } of parsed.flagWords ?? []) {
+		if (word === "true" || word === "false" || !isBooleanFlag(flag)) continue;
+		parsed.messages.splice(messagesBefore + returned, 0, word);
+		returned++;
+	}
+	parsed.flagWords = undefined;
 }
 
 export function printHelp(extensionFlags?: ExtensionFlag[]): void {

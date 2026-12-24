@@ -247,4 +247,14 @@ describe("formatDimensionNote", () => {
 		expect(note).toContain("displayed at 1000x500");
 		expect(note).toContain("2.00"); // scale factor
 	});
+
+	it("gives a scale for each axis where rounding makes them differ", () => {
+		const image = { data: "", mimeType: "image/png", wasResized: true };
+		expect(
+			formatDimensionNote({ ...image, originalWidth: 100, originalHeight: 8101, width: 25, height: 2000 }),
+		).toContain("Multiply x by 4.00 and y by 4.05 to map");
+		expect(
+			formatDimensionNote({ ...image, originalWidth: 2442, originalHeight: 1438, width: 2000, height: 1178 }),
+		).toContain("Multiply coordinates by 1.22 to map");
+	});
 });

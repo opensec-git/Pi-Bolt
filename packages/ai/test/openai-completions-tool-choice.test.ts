@@ -1407,6 +1407,57 @@ describe("openai-completions tool_choice", () => {
 		expect(messages[0]).not.toHaveProperty("reasoning");
 	});
 
+	// earendil-works/pi#12848: a server that reads both names as one field refuses a message with both.
+	it("replays reasoning as reasoning_content only, where that field is required", async () => {
+		const model: Model<"openai-completions"> = {
+			...getModel("openai", "gpt-4o-mini")!,
+			api: "openai-completions",
+			provider: "my-gateway",
+			reasoning: true,
+			compat: { requiresReasoningContentOnAssistantMessages: true },
+		};
+		let sent: { messages?: Array<Record<string, unknown>> } | undefined;
+		await streamSimple(
+			model,
+			{
+				messages: [
+					{ role: "user", content: "2+2?", timestamp: 1 },
+					{
+						role: "assistant",
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+						content: [
+							{ type: "thinking", thinking: "It is 4.", thinkingSignature: "reasoning" },
+							{ type: "text", text: "4" },
+						],
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "stop",
+						timestamp: 2,
+					},
+					{ role: "user", content: "again", timestamp: 3 },
+				],
+			},
+			{
+				apiKey: "test",
+				onPayload: (payload) => {
+					sent = payload as typeof sent;
+				},
+			},
+		).result();
+
+		const assistant = sent?.messages?.find((message) => message.role === "assistant");
+		expect(assistant).toMatchObject({ content: "4", reasoning_content: "It is 4." });
+		expect(assistant).not.toHaveProperty("reasoning");
+	});
+
 	it("omits disabled thinking for Moonshot Kimi K2.7 Code models", async () => {
 		const cases = [getModel("moonshotai", "kimi-k2.7-code"), getModel("moonshotai-cn", "kimi-k2.7-code")];
 

@@ -1,7 +1,14 @@
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as OutputGuard from "../src/core/output-guard.ts";
+import { writeRawStdout } from "../src/core/output-guard.ts";
 import type { SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
+
+vi.mock("../src/core/output-guard.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof OutputGuard>()),
+	writeRawStdout: vi.fn(),
+}));
 
 type EmitEvent = SessionShutdownEvent;
 
@@ -18,6 +25,7 @@ type FakeSession = {
 	bindExtensions: ReturnType<typeof vi.fn>;
 	subscribe: ReturnType<typeof vi.fn>;
 	prompt: ReturnType<typeof vi.fn>;
+	waitForExtensionMessages: ReturnType<typeof vi.fn>;
 	reload: ReturnType<typeof vi.fn>;
 };
 
@@ -71,6 +79,7 @@ function createRuntimeHost(assistantMessage: AssistantMessage): FakeRuntimeHost 
 		bindExtensions: vi.fn(async () => {}),
 		subscribe: vi.fn(() => () => {}),
 		prompt: vi.fn(async () => {}),
+		waitForExtensionMessages: vi.fn(async () => {}),
 		reload: vi.fn(async () => {}),
 	};
 
@@ -143,6 +152,28 @@ describe("runPrintMode", () => {
 		expect(errorSpy).toHaveBeenCalledWith("provider failure");
 		expect(session.extensionRunner.emit).toHaveBeenCalledTimes(1);
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
+	});
+
+	// earendil-works/pi#13270
+	it("prints the reply when an extension's message follows it", async () => {
+		const reply = createAssistantMessage({ text: "the reply" });
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "an earlier reply" }));
+		const { session } = runtimeHost;
+		const messages = session.state.messages as object[];
+		const note = { role: "custom", customType: "note", content: "note", display: false, timestamp: 0 };
+		session.prompt.mockImplementationOnce(async () => {
+			messages.push(reply);
+			session.subscribe.mock.calls[0]?.[0]({ type: "message_end", message: reply });
+			messages.push(note);
+		});
+		vi.mocked(writeRawStdout).mockClear();
+		const host = runtimeHost as unknown as Parameters<typeof runPrintMode>[0];
+		expect(await runPrintMode(host, { mode: "text", initialMessage: "hello" })).toBe(0);
+		expect(vi.mocked(writeRawStdout).mock.calls).toEqual([["the reply\n"]]);
+		// A command that only adds a message prints no earlier reply.
+		session.prompt.mockImplementationOnce(async () => void messages.push(note));
+		expect(await runPrintMode(host, { mode: "text", initialMessage: "/note" })).toBe(0);
+		expect(writeRawStdout).toHaveBeenCalledTimes(1);
 	});
 
 	// #10799

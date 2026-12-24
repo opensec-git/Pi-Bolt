@@ -288,6 +288,8 @@ export class McpClient {
 	private errorListeners = new Set<ErrorListener>();
 	private closeListeners = new Set<CloseListener>();
 	private disposers: (() => void)[] = [];
+	/** Aborted when the connection closes. */
+	private readonly closing = new AbortController();
 
 	constructor(options: McpClientOptions) {
 		this.options = Object.freeze({ ...options });
@@ -353,6 +355,8 @@ export class McpClient {
 				this.options.protocol === STATELESS_PROTOCOL_VERSION
 					? await this.discover(transport, this.connectTimeoutMs())
 					: await this.initializeOrDiscover(transport);
+			// The server may have closed the connection right after its last answer.
+			if (this.connectionState !== "connecting") throw new McpConnectionClosedError();
 			this.state = "connected";
 			return result;
 		} catch (error) {
@@ -591,7 +595,7 @@ export class McpClient {
 	/**
 	 * Call a tool. On the stateless revision, arguments the tool marks with `x-mcp-header` go into
 	 * `Mcp-Param-*` headers too; when the server reports that they do not match, the tools are listed
-	 * again for their current annotations and the call is sent once more.
+	 * again for their current annotations and the call is sent once more (not after a round of it was answered).
 	 */
 	async callTool(
 		name: string,
@@ -599,15 +603,21 @@ export class McpClient {
 		options: McpRequestOptions = {},
 	): Promise<CallToolResult> {
 		const params = { name, ...(args === undefined ? {} : { arguments: args }) };
+		// Once a result that asked for more was answered (a file uploaded, the user asked), starting over would do it twice.
+		let answering = false;
+		const onAnswer = () => {
+			answering = true;
+		};
 		const call = async () => {
 			const bindings = this.toolHeaders.get(name);
 			const headers = bindings ? toolParamHeaders(bindings, args) : undefined;
-			return validateCallToolResult(await this.requestConnected("tools/call", params, options, headers));
+			return validateCallToolResult(await this.requestConnected("tools/call", params, options, headers, onAnswer));
 		};
 		try {
 			return await call();
 		} catch (error) {
-			if (!(this.stateless && error instanceof McpError && error.code === HEADER_MISMATCH_ERROR_CODE)) throw error;
+			const mismatch = error instanceof McpError && error.code === HEADER_MISMATCH_ERROR_CODE;
+			if (!this.stateless || !mismatch || answering) throw error;
 			await this.listTools(options.signal ? { signal: options.signal } : {});
 			return await call();
 		}
@@ -620,6 +630,7 @@ export class McpClient {
 	 */
 	async listen(filter: SubscriptionFilter, options: { signal?: AbortSignal } = {}): Promise<McpSubscription> {
 		if (!this.stateless) throw new Error("subscriptions/listen needs a server on the stateless revision");
+		if (options.signal?.aborted) throw new McpAbortError();
 		const controller = new AbortController();
 		const close = () => controller.abort();
 		options.signal?.addEventListener("abort", close, { once: true });
@@ -684,6 +695,7 @@ export class McpClient {
 		params: Record<string, unknown> | undefined,
 		options: McpRequestOptions,
 		headers?: Record<string, string>,
+		onAnswer?: () => void,
 	): Promise<unknown> {
 		if (!this.stateless) return this.requestInternal(method, params, options, false, { headers });
 		let input: Record<string, unknown> = {};
@@ -696,6 +708,7 @@ export class McpClient {
 			if (round + 1 >= MAX_INPUT_ROUNDS) {
 				throw new Error(`MCP ${method} still asks for input after ${MAX_INPUT_ROUNDS} rounds`);
 			}
+			onAnswer?.();
 			input = await this.answerResult(method, result, options);
 		}
 	}
@@ -706,7 +719,8 @@ export class McpClient {
 		result: Exclude<StatelessResult, { kind: "complete" }>,
 		options: McpRequestOptions,
 	): Promise<Record<string, unknown>> {
-		const signal = options.signal ?? new AbortController().signal;
+		// A handler may take long (it asks the user, say): closing the connection ends it as cancelling the request does.
+		const signal = options.signal ? AbortSignal.any([options.signal, this.closing.signal]) : this.closing.signal;
 		if (result.kind === "extension") {
 			if (!options.onExtensionResult) throw invalid(`Unsupported MCP ${method} result type: ${result.resultType}`);
 			const { requestState } = await options.onExtensionResult(result.result, { signal });
@@ -726,6 +740,7 @@ export class McpClient {
 		const responses: Record<string, unknown> = {};
 		for (const [key, request] of Object.entries(requests)) {
 			const handler = this.requestHandlers.get(request.method);
+			if (signal.aborted) throw new McpAbortError();
 			if (!handler) throw new Error(`MCP server asked for input this client does not provide: ${request.method}`);
 			responses[key] = (await handler(request.params, { signal })) ?? {};
 		}
@@ -960,6 +975,7 @@ export class McpClient {
 		const wasClosed = this.state === "closed";
 		this.state = "closed";
 		this.rejectPending(error);
+		this.closing.abort(error);
 		for (const controller of this.incoming.values()) controller.abort(error);
 		this.incoming.clear();
 		if (wasClosed) return;

@@ -36,6 +36,7 @@ import type {
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
+import { parseToolCallArguments } from "../utils/json-parse.ts";
 import type { RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
@@ -114,6 +115,9 @@ function convertToolResultOutput<TApi extends Api>(
 	return output;
 }
 
+/** How long to wait for the end of the response after its terminal event: some servers keep the connection open. */
+const RESPONSES_END_TIMEOUT_MS = 1_000;
+
 export interface OpenAIResponsesStreamOptions {
 	onProviderStreamEvent?: StreamOptions["onProviderStreamEvent"];
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
@@ -126,6 +130,8 @@ export interface OpenAIResponsesStreamOptions {
 		usage: Usage,
 		serviceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 	) => void;
+	/** Ends the stream; called when the server has not ended it a second after the terminal event. */
+	close?: () => void;
 }
 
 export interface ConvertResponsesMessagesOptions {
@@ -637,6 +643,8 @@ type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
 export interface ResponsesStreamProcessor {
 	processEvent: (event: ResponseStreamEvent) => void | Promise<void>;
+	/** Whether the terminal event has arrived: the reply is complete, whatever becomes of the connection. */
+	ended: () => boolean;
 	finish: () => void;
 }
 
@@ -647,11 +655,14 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 	options?: OpenAIResponsesStreamOptions,
 ): ResponsesStreamProcessor {
 	let sawTerminalResponseEvent = false;
+	let endTimer: ReturnType<typeof setTimeout> | undefined;
 	const outputSlots = new Map<number, ResponsesOutputSlot>();
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
 	const reasoningBlocksById = new Map<string, ThinkingContent>();
 	const applyMessagePhaseStopReason = (item: ResponseOutputItem): void => {
+		// The terminal event's status stands, whatever comes after it.
+		if (sawTerminalResponseEvent) return;
 		if (item.type === "message" && item.phase === "final_answer") {
 			output.stopReason = "stop";
 		}
@@ -740,6 +751,20 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		}
 		return undefined;
 	};
+	/** Whether `item` repeats a tool call that already ended: the same call, item, name and input. */
+	const isRepeatedToolCall = (item: ResponseOutputItem): boolean => {
+		if ((item.type !== "function_call" && item.type !== "custom_tool_call") || !item.call_id) return false;
+		const id = `${item.call_id}|${item.id}`;
+		return output.content.some((block) => {
+			if (block.type !== "toolCall" || block.id !== id || block.name !== item.name) return false;
+			if (unfinishedToolCalls.has(block)) return false;
+			const input =
+				item.type === "function_call"
+					? parseToolCallArguments(item.arguments || "").arguments
+					: { [options?.grammarToolInputProperties?.get(item.name) ?? "input"]: item.input || "" };
+			return JSON.stringify(input) === JSON.stringify(block.arguments);
+		});
+	};
 	const getOrCreateSlot = (outputIndex: number, item: ResponseOutputItem): ResponsesOutputSlot | undefined => {
 		return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
 	};
@@ -765,6 +790,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		response: Extract<ResponseStreamEvent, { type: "response.completed" | "response.incomplete" }>["response"],
 	): void => {
 		sawTerminalResponseEvent = true;
+		if (options?.close) endTimer ??= setTimeout(options.close, RESPONSES_END_TIMEOUT_MS);
 		backfillReasoningSignatures(response.output ?? []);
 		appendReasoningRemovals(output, response.input_transformations);
 		if (response?.id) {
@@ -885,6 +911,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 			pushToolCallDelta(slot, closeCustomInput(slot.block, slot.input, event.input));
 		} else if (event.type === "response.output_item.done") {
 			const item = event.item;
+			if (!outputSlots.has(event.output_index) && isRepeatedToolCall(item)) return;
 			applyMessagePhaseStopReason(item);
 			const slot = getOrCreateSlot(event.output_index, item);
 
@@ -970,13 +997,15 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 	};
 
 	const finish = (): void => {
+		clearTimeout(endTimer);
 		if (!sawTerminalResponseEvent) {
 			throw new Error("OpenAI Responses stream ended before a terminal response event");
 		}
 		// The agent runs every tool call in the final message. Refuse to hand over calls whose
 		// output_item.done never arrived: their arguments may be cut off or mixed up, e.g. when a
 		// non-compliant server omits output_index.
-		if (output.stopReason === "toolUse") {
+		// ("stop" with a tool call: it was opened after the terminal event.)
+		if (output.stopReason === "toolUse" || output.stopReason === "stop") {
 			for (const toolCall of unfinishedToolCalls) {
 				throw new Error(
 					`OpenAI Responses stream completed with an unfinished tool call: ${toolCall.name} (${toolCall.id})`,
@@ -985,7 +1014,7 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		}
 	};
 
-	return { processEvent, finish };
+	return { processEvent, ended: () => sawTerminalResponseEvent, finish };
 }
 
 export async function processResponsesStream<TApi extends Api>(

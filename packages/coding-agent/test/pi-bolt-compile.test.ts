@@ -1,6 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,9 +31,7 @@ import {
 	bundleErrorReason,
 	bundlePieces,
 	bundlerErrorAdvice,
-	bytecodeSizeLimit,
 	candidateLines,
-	canRaiseLimit,
 	checkReleaseSums,
 	chooseExtensions,
 	extensionsOfModule,
@@ -37,7 +44,9 @@ import {
 	measuredSizes,
 	measurePieces,
 	originalOfCopy,
+	piBoltCompileUsage,
 	resolveCompilePackages,
+	sourceOf,
 } from "../src/pi-bolt-compile.ts";
 
 // (Pi-Bolt applies piBolt.packages to `packages` only in a Pi-Bolt build.)
@@ -87,6 +96,27 @@ describe("an extension compiled in stands in for its installed copy", () => {
 		setCompiledExtensions([extension]);
 		touch(entry, 2_000_000);
 		expect(compiledExtensionFor(entry)).toEqual({ changed: extension });
+	});
+
+	test("one edited while it was compiled is loaded from its files", () => {
+		const entry = join(dir, "word-count.ts");
+		writeFileSync(entry, "export default () => {};\n");
+		touch(entry, 1_000_000);
+		const file = realpathSync(entry);
+		const plugin = { name: "word-count", origin: "global", stageDir: "global", entry } as Parameters<
+			typeof sourceOf
+		>[0];
+		const { ctimeMs } = statSync(file);
+		const compiledAt = (copiedAt: number): CompiledExtension => ({
+			...sourceOf(plugin, [], new Map(), [file], copiedAt),
+			factory,
+		});
+		const before = compiledAt(ctimeMs + 1);
+		setCompiledExtensions([before]);
+		expect(compiledExtensionFor(file)).toEqual({ factory, extension: before });
+		const during = compiledAt(ctimeMs);
+		setCompiledExtensions([during]);
+		expect(compiledExtensionFor(file)).toEqual({ changed: during });
 	});
 
 	test("a folder extension changes with any of its own files, and not with its node_modules", () => {
@@ -463,6 +493,17 @@ describe("pi-bolt compile leaves out what compile.json records as excluded", () 
 		});
 	});
 
+	test("an extension's name is its own, whatever package is called the same", () => {
+		const same = [
+			{ name: "simple", aliases: ["/agent/extensions/simple.ts"] },
+			{ name: "simple-package", aliases: ["simple", "npm:simple"] },
+		];
+		const only = (value: string) => chooseExtensions(same, { only: [value] }, undefined).only;
+		expect(only("/agent/extensions/simple.ts")).toEqual(["simple"]);
+		expect(only("simple")).toEqual(["simple"]);
+		expect(only("npm:simple")).toEqual(["simple-package"]);
+	});
+
 	test("a value that names no extension, and a recorded one no longer there, are told apart", () => {
 		const selection = chooseExtensions(
 			found,
@@ -546,14 +587,13 @@ describe("pi-bolt compile says why a build stopped", () => {
 		"",
 	].join("\n");
 
-	test("the AOT line that says why is shown, with the ways round it (#108)", () => {
+	test("the AOT line that says why is shown, with the way round it (#108)", () => {
 		const reason = buildFailureReason(log);
 		expect(reason.split("\n")).toEqual([
 			"[0.12ms] bundle 2104 modules",
 			tooBig,
 			expect.stringContaining("pi-bolt compile --exclude <name>"),
 		]);
-		expect(reason).toContain("BUN_JSC_maximumAOTCandidateBytecodeSize=<n> pi-bolt compile");
 		expect(reason).not.toContain("methods are closed");
 	});
 
@@ -813,32 +853,14 @@ describe("pi-bolt compile says which extension a function too big to compile is 
 			"That function is big's.",
 			"Leave it out.",
 		]);
-		expect(buildFailureReason(log)).toContain("compile.json keeps for later compiles");
+		expect(buildFailureReason(log)).toContain("pi-bolt compile --exclude <name>");
 	});
 });
 
-// Issue #129: a raised limit was lost at the next `pi-bolt update`, which then installed the release without the extensions.
-// 3 of 56 published extensions have a function over the compiler's 262144 bytes (355 to 609 KB): with the limit raised they
-// built in about a minute at 2.7 GB. A compile raises it by itself up to 1 MB, on a machine with 8 GB.
-describe("pi-bolt compile raises the limit on the size of a function by itself, within bounds", () => {
-	test("up to 1 MB of bytecode, with 8 GB of memory", () => {
-		const gb = 2 ** 30;
-		expect(canRaiseLimit(609_173, 16 * gb)).toBe(true);
-		expect(canRaiseLimit(1 << 20, 8 * gb)).toBe(true);
-		expect(canRaiseLimit((1 << 20) + 1, 16 * gb)).toBe(false);
-		expect(canRaiseLimit(355_101, 7 * gb)).toBe(false);
-	});
-});
-
-describe("pi-bolt compile keeps a raised limit on the size of a function (#129)", () => {
-	test("the environment's limit, else the one compile.json records, else the compiler's own", () => {
-		const variable = "BUN_JSC_maximumAOTCandidateBytecodeSize";
-		expect(bytecodeSizeLimit({ [variable]: "400000" }, { maximumBytecodeSize: 300000 })).toBe(400000);
-		expect(bytecodeSizeLimit({}, { maximumBytecodeSize: 300000 })).toBe(300000);
-		expect(bytecodeSizeLimit({ [variable]: "" }, undefined)).toBeUndefined();
-		expect(() => bytecodeSizeLimit({ [variable]: "lots" }, undefined)).toThrow(/not a number of bytes/);
-		// (A compile.json edited by hand into something else is not a limit.)
-		expect(bytecodeSizeLimit({}, { maximumBytecodeSize: "big" as unknown as number })).toBeUndefined();
+describe("pi-bolt compile and the engine's options", () => {
+	test("the help names no engine option: one it does not know keeps the engine from starting", () => {
+		expect(piBoltCompileUsage()).toContain("--exclude");
+		expect(piBoltCompileUsage()).not.toContain("BUN_JSC_");
 	});
 });
 

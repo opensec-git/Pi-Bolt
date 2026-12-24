@@ -31,7 +31,8 @@ export type SearchDocument = {
  */
 export function rankDocuments(query: string, documents: readonly SearchDocument[], limit: number): string[] {
 	const queryTerms = new Set(tokenize(query));
-	if (queryTerms.size === 0 || documents.length === 0 || limit <= 0) return [];
+	const exactQuery = normalizeName(query);
+	if (exactQuery === "" || documents.length === 0 || limit <= 0) return [];
 	const indexed = documents.map(indexDocument);
 	const averageLength = indexed.reduce((sum, document) => sum + document.textLength, 0) / indexed.length || 1;
 	const idf = new Map(
@@ -44,7 +45,6 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 		}),
 	);
 	const fullNameBonus = [...idf.values()].reduce((sum, value) => sum + value, 0);
-	const exactQuery = normalizeName(query);
 	const matches: { name: string; score: number; covered: number; exact: boolean }[] = [];
 	for (const document of indexed) {
 		const norm = K1 * (1 - B + (B * document.textLength) / averageLength);
@@ -59,10 +59,12 @@ export function rankDocuments(query: string, documents: readonly SearchDocument[
 			if (weight > 0) covered++;
 			score += idf.get(term)! * weight;
 		}
-		if (score === 0) continue;
+		// A name written without its word breaks (`readfile`), or made of stop words only (`is`), matches no term.
+		const exact = isExactNameQuery(exactQuery, document.name);
+		if (score === 0 && !exact) continue;
 		const local = document.localNameTerms;
 		if (local.length > 0 && local.every((term) => queryTerms.has(term))) score += fullNameBonus;
-		matches.push({ name: document.name, score, covered, exact: isExactNameQuery(exactQuery, document.name) });
+		matches.push({ name: document.name, score, covered, exact });
 	}
 	return matches
 		.sort(

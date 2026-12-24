@@ -100,7 +100,11 @@ export function createJsonEventLineSerializer(): (event: AgentSessionEvent) => s
 			const type = ame.type;
 			if (
 				(type === "text_delta" || type === "thinking_delta" || type === "toolcall_delta") &&
-				event.message.role === "assistant"
+				event.message.role === "assistant" &&
+				// (A provider an extension registers may leave these out; JSON.stringify then leaves out their keys.)
+				event.message.usage?.cost &&
+				ame.contentIndex !== undefined &&
+				ame.delta !== undefined
 			) {
 				const usage = event.message.usage;
 				if (

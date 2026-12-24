@@ -67,6 +67,7 @@ for file in "${builds[@]}"; do
 	fi
 	if [ -z "$PACK" ] && [ "${PIBOLT_NPM_EXISTING_ONLY:-}" = 1 ] && [ -z "$(npm view "$pkg" name 2>/dev/null)" ]; then
 		warn "npm has no package $pkg yet: skipped (publish it once by hand, then give it trusted publishing)"
+		[ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning title=npm::npm has no package $pkg, or did not answer: $VERSION was not published to it"
 		continue
 	fi
 	dir="$STAGE/$name"

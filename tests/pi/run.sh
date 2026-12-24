@@ -40,7 +40,9 @@ else
 	status=1
 fi
 run builtin-modules 2
+run runtime-apis 1
 run string-width 1
+run own-workers 1
 # An extension package's own dependencies resolve as on Node, through their package.json ("exports" here, as sharp finds its
 # native module), with import and with require.
 pkg="$home/extensions/package-deps"

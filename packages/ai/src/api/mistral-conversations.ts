@@ -13,11 +13,11 @@ import type {
 	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
-import { combineAbortSignals } from "../utils/abort-signals.ts";
+import { withHeaderTimeout } from "../utils/abort-signals.ts";
 import { truncateErrorText } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { cacheJsonSerialization } from "../utils/json-body.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -303,35 +303,38 @@ async function requestMistralStream(
 	// must not be cut off by a fixed deadline; body stalls are left to the HTTP client idle timeout.
 	const timeoutMs = options?.timeoutMs ?? 60_000;
 	const headerTimeoutSignal = AbortSignal.timeout(timeoutMs);
-	const combinedSignal = combineAbortSignals([options?.signal, headerTimeoutSignal]);
-	let response: Response;
+	const requestSignal = withHeaderTimeout(options?.signal, headerTimeoutSignal);
 	try {
-		response = await (options?.fetch ?? globalThis.fetch)(url, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(toMistralWirePayload(payload, options?.sessionId)),
-			signal: combinedSignal.signal,
-		});
-	} catch (error) {
-		if (headerTimeoutSignal.aborted && !options?.signal?.aborted) {
-			throw new Error(`Mistral response headers timed out after ${timeoutMs}ms`);
+		let response: Response;
+		try {
+			response = await (options?.fetch ?? globalThis.fetch)(url, {
+				method: "POST",
+				headers,
+				body: JSON.stringify(toMistralWirePayload(payload, options?.sessionId)),
+				signal: requestSignal.signal,
+			});
+		} catch (error) {
+			if (headerTimeoutSignal.aborted && !options?.signal?.aborted) {
+				throw new Error(`Mistral response headers timed out after ${timeoutMs}ms`);
+			}
+			throw error;
 		}
-		throw error;
+		requestSignal.headersReceived();
+
+		if (options?.onResponse) await reportResponse(options.onResponse, response, model);
+
+		if (!response.ok) {
+			const body = await response.text();
+			throw new MistralHttpError(response.status, body, response.statusText);
+		}
+		if (!response.body) {
+			throw new Error("Mistral response has no body");
+		}
+
+		return readMistralEvents(response.body, options?.signal);
 	} finally {
-		combinedSignal.cleanup();
+		requestSignal.cleanup();
 	}
-
-	await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
-
-	if (!response.ok) {
-		const body = await response.text();
-		throw new MistralHttpError(response.status, body, response.statusText);
-	}
-	if (!response.body) {
-		throw new Error("Mistral response has no body");
-	}
-
-	return readMistralEvents(response.body, options?.signal);
 }
 
 class MistralHttpError extends Error {
@@ -479,6 +482,7 @@ async function* readMistralEvents(
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const { data } of events) {
+				if (signal?.aborted) throw signal.reason;
 				const event = parseMistralEvent(data.trim());
 				if (event === MISTRAL_STREAM_DONE) return;
 				if (event) yield event;

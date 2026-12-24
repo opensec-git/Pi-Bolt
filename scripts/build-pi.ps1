@@ -27,7 +27,8 @@
 #   -VerifyDeterminism
 #                     build a second time with a copy of the runtime (another file, so Windows loads it at another address) and
 #                     check that the prebuilt heaps are the same byte for byte: a pointer the executable's writer did not relocate,
-#                     or a table hashed by address, would differ (scripts\lib\compare-static-heaps.py)
+#                     or a table hashed by address, would differ (scripts\lib\compare-static-heaps.py). Not with Bun 1.5+, whose
+#                     executable has no prebuilt heap
 #   -FunctionCellsOut FILE
 #                     write where each function's executables are in the prebuilt heap, by name (for scripts\train-heap.ps1)
 # Environment: PIBOLT_BUN (the Pi-Bolt runtime; default .work\runtime\bun.exe); PIBOLT_BUILD_LOG (a file for what the compiler
@@ -388,16 +389,19 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
 			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
 			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(";").filter(Boolean);
-			const remove = [
-				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
-				"bundler", "macros", "inspector", "profiler",
-				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
-				"archive", "markdown", "image", "http3", "fs-router",
-				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"dialogs", "open-in-editor", "reload", "shadow-realm",
-				"password",
+			// (As in build-pi.sh.) Extensions and scripts loaded from disk use APIs that Pi itself does not, and the compiler sees only what Pi
+			// uses: "allow" keeps the others. "install" and "run" are the package manager that installs extensions where npm
+			// is not, and the scripts of install.sh (BUN_BE_BUN=1). Left out: tools no program calls, and in the default build
+			// the JIT and bun:ffi, which works only with it (jit-hint.ts names the build that has them).
+			const allow = [
+				"interpreter", "install", "run",
+				"archive", "bundler", "color", "cookie", "cron", "csrf", "dialogs", "fs-router", "html-rewriter", "http3",
+				"image", "inspector", "json5", "jsonc", "markdown", "open-in-editor", "password", "profiler", "redis", "s3",
+				"secrets", "shadow-realm", "shell", "sql", "sqlite", "temporal", "test", "toml", "url-pattern",
+				"webassembly", "webview", "xml", "yaml",
 			];
-			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
+			const remove = ["lint", "fmt", "check", "aot", "repl", "create", "upgrade", "macros", "reload"];
+			if (jitOff) remove.push("jit", "ffi");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -409,7 +413,8 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			if (jitOff) {
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
-				compile.functionSource = false;
+				// (An extension may send a function's source to a browser page or a worker; Pi's own code does not.)
+				compile.functionSource = process.env.PIBOLT_HAS_PLUGINS === "1";
 				if (process.env.PIBOLT_AOT_RECORD_ORDER === "1") {
 					compile.aotRecordOrder = true;
 				} else if (aotOrders.length > 0) {
@@ -418,9 +423,11 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 			} else {
 				compile.bytecode = true;
 			}
-			if (hasTrim) compile.trim = { allow: ["interpreter"], remove };
+			if (hasTrim) compile.trim = { allow, remove };
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(2),
+				// The workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one (--aot keeps them itself).
+				...(jitOff ? {} : { root: process.cwd() }),
 				splitting: true,
 				format: "esm",
 				define: {
@@ -442,6 +449,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		$env:PIBOLT_JIT = $Jit
 		$env:PIBOLT_HAS_TRIM = if ($hasTrim) { '1' } else { '0' }
 		$env:PIBOLT_HAS_BLOB_PARTS = if ($hasBlobParts) { '1' } else { '0' }
+		$env:PIBOLT_HAS_PLUGINS = if ($Plugins) { '1' } else { '0' }
 		$env:PIBOLT_AOT_ORDERS = ($aotOrderFiles -join ';')
 		$env:PIBOLT_PI_VERSION = $Version
 		$env:PIBOLT_BUILD_STR = $buildStr
@@ -458,7 +466,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 	} finally {
 		if ($buildScriptPath) { Remove-Item -Force $buildScriptPath -ErrorAction SilentlyContinue }
 		Pop-Location
-		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR', 'BUN_JSC_aotRegExpsPath') {
+		foreach ($k in 'PIBOLT_OUT', 'PIBOLT_TARGET', 'PIBOLT_JIT', 'PIBOLT_HAS_TRIM', 'PIBOLT_HAS_BLOB_PARTS', 'PIBOLT_HAS_PLUGINS', 'PIBOLT_AOT_ORDERS', 'PIBOLT_PI_VERSION', 'PIBOLT_BUILD_STR', 'BUN_JSC_aotRegExpsPath') {
 			[Environment]::SetEnvironmentVariable($k, $null)
 		}
 		Remove-PluginStage
@@ -474,6 +482,7 @@ process.exit(b.size === 33554432 && delta < 16 * 1024 * 1024 ? 0 : 1);
 		$about += "plugins: $compiledIn"
 	}
 	$about | Set-Content -Encoding ascii (Join-Path $Out 'pi-bolt.txt')
+	if ($VerifyDeterminism) { Log 'built once: the executable of Bun 1.5+ has no prebuilt heap to compare with a second build' }
 	$env:BUN_AOT_VERBOSE = '1'
 	$ErrorActionPreference = 'Continue'
 	$check = (& (Join-Path $Out 'pi.exe') --version 2>&1 | Out-String)

@@ -268,14 +268,21 @@ function serverNamespace(entry: McpServerEntry, instructions?: string): ToolName
 	};
 }
 
+/** The provider whose token the server gets (`auth.provider`), so /login signs in to it, not /mcp. */
+function authProviderOf(entry: McpServerEntry): string | undefined {
+	return "url" in entry.config ? entry.config.auth?.provider : undefined;
+}
+
 /** Short state for lists and the startup report. `withError` appends the first line of a failure. */
 function describeState(server: McpServer, withError = true): string {
 	if (!isEnabled(server)) return "disabled";
 	const connection = server.connection;
 	if (!connection) return "starting";
 	switch (connection.state) {
-		case "needs-auth":
-			return "needs sign-in";
+		case "needs-auth": {
+			const provider = authProviderOf(server.entry);
+			return provider ? `needs sign-in, run /login ${provider}` : "needs sign-in";
+		}
 		case "failed":
 			return withError ? `failed: ${firstLine(connection.error ?? "unknown error")}` : "failed";
 		case "connected": {
@@ -378,6 +385,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 
 		const connections = () => servers.flatMap((server) => (server.connection ? [server.connection] : []));
 		const findServer = (name: string) => servers.find((server) => server.entry.name === name);
+		/** `/mcp` changes to servers extensions registered, kept for the session across re-registrations. */
+		const sessionPatches = new Map<string, McpServerConfigPatch>();
+		/** Registered servers that were dropped and still close, by name: a replacement connects once they have. */
+		const closingServers = new Map<string, Promise<void>>();
 
 		/** Servers extensions registered, except names `mcp.json` defines, which take precedence. */
 		const registeredServers = (): { servers: McpServer[]; overridden: string[] } => {
@@ -392,7 +403,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					continue;
 				}
 				registered.push({
-					entry: { name, config, source: extensionPath, scope: "extension" },
+					entry: {
+						name,
+						config: { ...config, ...sessionPatches.get(name) },
+						source: extensionPath,
+						scope: "extension",
+					},
 					registeredConfig: JSON.stringify(config),
 				});
 			}
@@ -753,7 +769,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const saveConfig = (server: McpServer, patch: McpServerConfigPatch, inProject = false): string | undefined => {
 			const override = inProject ? projectConfig : server.entry.override;
 			const entry = override ? { ...server.entry, override } : server.entry;
-			if (entry.scope !== "extension") {
+			if (entry.scope === "extension") {
+				sessionPatches.set(entry.name, { ...sessionPatches.get(entry.name), ...patch });
+			} else {
 				try {
 					updateConfig(entry, patch);
 				} catch (error) {
@@ -870,7 +888,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const setExposure = (server: McpServer, exposure: McpExposure): string | undefined => {
 			const failed = saveConfig(server, { exposure });
 			if (failed) return failed;
-			if (server.connection?.state === "connected") registerTools(server.connection);
+			// Also while the server is disconnected: its tools stay callable, and a call reconnects it.
+			const { connection } = server;
+			if (connection && (connection.state === "connected" || connection.tools.length > 0)) registerTools(connection);
 			syncResourceTools();
 			// Tools no longer exposed directly leave the declared set; direct tools are activated on registration.
 			const indirect = new Set(
@@ -940,7 +960,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 			} else {
 				const state = connection?.state;
-				if (state === "needs-auth")
+				if (state === "needs-auth" && connection?.oauthUrl)
 					items.push({ value: "signin", label: "Sign in", description: "opens the browser" });
 				if (state === "connected" && connection) {
 					items.push({ value: "tools", label: "Tools", description: `${connection.tools.length} offered` });
@@ -1125,7 +1145,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const exposure = exposureOf(server.entry);
 				const connection = server.connection;
 				if (connection?.state === "needs-auth")
-					return `${name}: needs sign-in, run /mcp login ${name} (${exposure})`;
+					return `${name}: needs sign-in, run /${authProviderOf(server.entry) ? `login ${authProviderOf(server.entry)}` : `mcp login ${name}`} (${exposure})`;
 				const tools = connection?.state === "connected" ? `, ${connection.tools.length} tools` : "";
 				const state = !isEnabled(server)
 					? "disabled"
@@ -1147,12 +1167,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const pickServer = async (
 			name: string | undefined,
 			ctx: ExtensionCommandContext,
-			options: { eligible: (server: McpServer) => boolean; preferred: (server: McpServer) => boolean; none: string },
+			options: {
+				eligible: (server: McpServer) => boolean;
+				preferred: (server: McpServer) => boolean;
+				none: string;
+				/** What to say of a named server that is not eligible, instead of `none`. */
+				not?: (server: McpServer) => string | undefined;
+			},
 		): Promise<McpServer | undefined> => {
 			if (name) {
 				const server = findServer(name);
 				if (!server) ctx.ui.notify(`No MCP server named "${name}".`, "error");
-				else if (!options.eligible(server)) ctx.ui.notify(options.none, "error");
+				else if (!options.eligible(server)) ctx.ui.notify(options.not?.(server) ?? options.none, "error");
 				return server && options.eligible(server) ? server : undefined;
 			}
 			const candidates = servers.filter(options.eligible);
@@ -1175,6 +1201,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			eligible: usesOAuth,
 			preferred: (server: McpServer) => server.connection?.state === "needs-auth",
 			none: "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+			not: ({ entry }: McpServer) => {
+				const provider = authProviderOf(entry);
+				return (
+					provider &&
+					`MCP server "${entry.name}" uses the credentials of provider "${provider}": use /login ${provider} and /logout.`
+				);
+			},
 		};
 
 		const loginCommand = async (server: McpServer, ctx: ExtensionCommandContext) => {
@@ -1224,6 +1257,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			modelRegistry = ctx.modelRegistry;
 			session = new AbortController();
 			const { signal } = session;
+			sessionPatches.clear();
 			configuredEntries = loaded.servers;
 			const registered = registeredServers();
 			overridden = registered.overridden;
@@ -1355,6 +1389,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const registered = registeredServers();
 			overridden = registered.overridden;
 			const next = new Map(registered.servers.map((server) => [server.entry.name, server]));
+			// Servers no longer registered drop the session's changes, so a later registration starts fresh.
+			for (const name of sessionPatches.keys()) {
+				if (!pi.getMcpServers().some((server) => server.name === name)) sessionPatches.delete(name);
+			}
 			// Unregistered servers and re-registered ones with a new config are dropped; the latter come back below.
 			const removed = servers.filter(
 				(server) =>
@@ -1362,16 +1400,26 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					next.get(server.entry.name)?.registeredConfig !== server.registeredConfig,
 			);
 			servers = servers.filter((server) => !removed.includes(server));
-			for (const server of removed) hideTools(server.entry.name);
+			for (const server of removed) {
+				const { name } = server.entry;
+				hideTools(name);
+				const steps = [server.connection?.close(), server.ready, server.closing, closingServers.get(name)];
+				const closing = track(Promise.allSettled(steps)).then(() => {
+					if (closingServers.get(name) === closing) closingServers.delete(name);
+				});
+				closingServers.set(name, closing);
+			}
 			const added = registered.servers.filter((server) => !findServer(server.entry.name));
+			// (For a server that /mcp has disabled too: enabling it waits for the closing.)
+			for (const server of added) server.closing = closingServers.get(server.entry.name);
 			servers.push(...added);
 			emitChange();
 			ensureDiscoveryActive(ctx);
-			await Promise.all(removed.map((server) => server.connection?.close()));
 			const connecting = added.filter(isEnabled);
-			if (signal.aborted || connecting.length === 0) return;
 			try {
-				await Promise.all(connecting.map((server) => startConnection(server)));
+				// Started here and not after the closing, so that calls wait for the replacement meanwhile.
+				await Promise.all(connecting.map((server) => startConnection(server, server.closing)));
+				await Promise.all(removed.map((server) => closingServers.get(server.entry.name)));
 				if (signal.aborted) {
 					await Promise.all(connecting.map((server) => server.connection?.close()));
 					return;
@@ -1380,7 +1428,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				ctx.ui.notify(`MCP failed to load: ${errorMessage(error)}`, "error");
 				return;
 			}
-			if (signal.aborted) return;
+			if (signal.aborted || connecting.length === 0) return;
 			reportProblems(ctx, connecting);
 		});
 

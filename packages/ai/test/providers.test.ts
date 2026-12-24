@@ -577,6 +577,29 @@ describe("createProvider", () => {
 		expect(loads).toBe(1);
 	});
 
+	it("ends the stream with an error when a loaded API throws while starting, as on the call that loads it", async () => {
+		const refuse = (): never => {
+			throw new Error("No API key");
+		};
+		const api = lazyApi(async () => ({ stream: refuse, streamSimple: refuse, fetchDeferred: refuse }), {
+			fetchDeferred: true,
+		});
+		const model = testModel("api-a", "model-a");
+		const handle: DeferredHandle = { provider: model.provider, modelId: model.id, api: model.api, id: "response-1" };
+
+		for (let call = 0; call < 2; call++) {
+			for (const stream of [
+				api.streamSimple(model, context),
+				api.stream(model, context),
+				api.fetchDeferred!(model, handle),
+			]) {
+				expect(await stream.result()).toMatchObject({ stopReason: "error", errorMessage: "No API key" });
+			}
+		}
+		const aborted = api.streamSimple(model, context, { signal: AbortSignal.abort() });
+		expect(await aborted.result()).toMatchObject({ stopReason: "aborted" });
+	});
+
 	it("dispatches on model.api for mixed-API providers", async () => {
 		const calls: string[] = [];
 		const provider = createProvider({

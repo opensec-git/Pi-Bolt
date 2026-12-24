@@ -35,12 +35,16 @@ type ByteScans = ((data: Uint8Array) => number) & {
 	readDirsBatchPacked?: (
 		dirs: string[] | Uint8Array,
 	) => { namesBuf: Uint8Array; kinds: Uint8Array; offsets: Uint32Array; dirFlags?: Uint8Array } | null;
-	/** Off-main-thread async variant of filterFiles (keeps event loop responsive under concurrent subagents). */
+	/**
+	 * Off-main-thread async variant of filterFiles (keeps event loop responsive under concurrent subagents). Once `enough`
+	 * files passed, no more are read: the flags are then those of the first files only.
+	 */
 	filterFilesAsync?: (
 		paths: string[] | Uint8Array,
 		needles: Uint8Array[],
 		ignoreCase: boolean,
 		wholeFileBytes: number,
+		enough?: number,
 	) => Promise<Uint8Array | null>;
 	/**
 	 * Coalesced off-main-thread multi-query prefilter (up to `maxMultiQueries`, 128 on current builds):

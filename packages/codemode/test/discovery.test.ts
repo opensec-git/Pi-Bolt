@@ -108,6 +108,32 @@ describe("discover", () => {
 		expect(discover(many, "api", ["tool_7"])).toContain("tools.big__tool_7(");
 	});
 
+	it("counts the types a namespace declares to its size", () => {
+		const properties = Object.fromEntries(
+			Array.from({ length: 150 }, (_, index) => [
+				`field_${index}`,
+				{ type: "string", description: "x".repeat(100) },
+			]),
+		);
+		const index = (record: Record<string, unknown>) =>
+			discover(
+				{
+					namespaces: [{ name: "stock" }],
+					tools: [
+						{
+							name: "stock__add",
+							namespace: "stock",
+							inputSchema: { type: "object", properties: { record: { type: "object", properties, ...record } } },
+						},
+					],
+				},
+				"api",
+				["stock"],
+			) as string;
+		expect(index({}).length).toBeLessThan(400);
+		expect(index({ title: "StockRecord" })).toBe(index({}));
+	});
+
 	it("shows tools by name with their whole description and field notes", () => {
 		const text = api("billing.list_invoices");
 		expect(text).toBe(api("list_invoices"));
@@ -131,6 +157,64 @@ describe("discover", () => {
 		// The search hit shows short notes; the tool asked for by name in the same answer shows them whole.
 		const text = discover(shop, "api", [{ query: "create item" }, "shop_create"]) as string;
 		expect(text).toContain(`${note.slice(0, -1)} */`);
+	});
+
+	it("shows the fields beside anyOf, oneOf and allOf", () => {
+		const args = (inputSchema: Record<string, unknown>) =>
+			discover({ namespaces: [], tools: [{ name: "find", inputSchema }] }, "api", ["find"]);
+		const fields = {
+			type: "object",
+			properties: { owner: { type: "string" }, sku: { type: "string" }, id: { type: "number" } },
+			required: ["owner"],
+		};
+		const shown = "tools.find(args: { owner: string; sku?: string; id?: number }): Promise<unknown>;";
+		expect(args({ ...fields, anyOf: [{ required: ["sku"] }, { required: ["id"] }] })).toBe(shown);
+		expect(args({ ...fields, oneOf: [{ required: ["sku"] }, { required: ["id"] }] })).toBe(shown);
+		expect(args({ ...fields, allOf: [{ required: ["id"] }] })).toBe(shown);
+		const page = { type: "object", properties: { page: { type: "number" } } };
+		const cursor = { type: "object", properties: { cursor: { type: "string" } } };
+		expect(args({ type: "object", oneOf: [page, cursor] })).toBe(
+			"tools.find(args: { page?: number } | { cursor?: string }): Promise<unknown>;",
+		);
+		expect(args({ ...fields, oneOf: [page, cursor] })).toBe(
+			"tools.find(args: { owner: string; sku?: string; id?: number } & ({ page?: number } | { cursor?: string })): Promise<unknown>;",
+		);
+	});
+
+	it("writes a type out whose title one of its fields has too", () => {
+		const child = { title: "Entry", type: "object", properties: { amount: { type: "number" } } };
+		const entry = { title: "Entry", type: "object", properties: { child } };
+		const nested: DiscoveryCatalog = {
+			namespaces: [],
+			tools: [{ name: "add", inputSchema: { type: "object", properties: { entry } } }],
+		};
+		expect(discover(nested, "api", ["add"])).toBe(
+			"type Entry = { amount?: number };\n\ntools.add(args: { entry?: { child?: Entry } }): Promise<unknown>;",
+		);
+	});
+
+	it("shows tuples with the type of each item", () => {
+		const items = (schema: Record<string, unknown>) =>
+			/pair: (.*) }\)/.exec(
+				discover(
+					{
+						namespaces: [],
+						tools: [
+							{ name: "set", inputSchema: { type: "object", properties: { pair: schema }, required: ["pair"] } },
+						],
+					},
+					"api",
+					["set"],
+				) as string,
+			)?.[1];
+		const pair = [{ type: "string" }, { type: "number" }];
+		expect(items({ type: "array", prefixItems: pair, items: false, minItems: 2 })).toBe("[string, number]");
+		expect(items({ prefixItems: pair })).toBe("[string, number]");
+		expect(items({ type: "array", prefixItems: pair, items: { type: ["string", "null"] } })).toBe(
+			"[string, number, ...(string | null)[]]",
+		);
+		expect(items({ type: "array", items: pair })).toBe("[string, number]");
+		expect(items({ type: "array", items: { type: "string" } })).toBe("string[]");
 	});
 
 	it("finds a tool by its name within its namespace, and every tool a spelling fits", () => {
@@ -228,6 +312,43 @@ describe("codemodeSection", () => {
 		expect(codemodeSection(catalog, 0)).toBe(
 			'Tools scripts can call: read_notes\nNamespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:\n- mcp__docs\n- mcp__github: GitHub server',
 		);
+	});
+
+	it("does not read the schemas of tools it does not show with a zero budget", () => {
+		const read: string[] = [];
+		const watched: DiscoveryCatalog = {
+			namespaces: [],
+			tools: ["shown", "named"].map((name) => ({
+				name,
+				description: "A tool.",
+				get inputSchema() {
+					read.push(name);
+					return { type: "object", properties: {} };
+				},
+			})),
+		};
+		expect(codemodeSection(watched, 0, new Set(["shown"]))).toContain("Tools scripts can call: named");
+		expect(new Set(read)).toEqual(new Set(["shown"]));
+	});
+
+	it("reads each tool a fixed number of times to search, however many namespaces there are", () => {
+		const reads = (count: number) => {
+			let total = 0;
+			const names = Array.from({ length: count }, (_, index) => `space${index}`);
+			const watched: DiscoveryCatalog = {
+				namespaces: names.map((name) => ({ name })),
+				tools: names.map((name) => ({
+					name: `${name}__run`,
+					get namespace() {
+						total++;
+						return name;
+					},
+				})),
+			};
+			expect(discover(watched, "api", [{ query: "nothing" }])).toBe('// nothing matches "nothing"');
+			return total / count;
+		};
+		expect(reads(64)).toBe(reads(8));
 	});
 
 	it("fills the budget round-robin, cheapest first", () => {

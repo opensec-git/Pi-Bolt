@@ -29,6 +29,22 @@ describe("issue #7443 /model cached match", () => {
 		expect(context.showStatus).not.toHaveBeenCalled();
 	});
 
+	it("uses the limits the refresh found for the selected model", async () => {
+		harness = await createHarness({ models: [{ id: "local", contextWindow: 131_072 }] });
+		const { modelRuntime } = harness.session;
+		const selected = harness.session.model!;
+		const getModel = vi.spyOn(modelRuntime, "getModel").mockReturnValue(selected);
+		vi.spyOn(modelRuntime, "refresh").mockImplementation(async () => {
+			getModel.mockReturnValue({ ...selected, contextWindow: 32_768 });
+			return { aborted: false, errors: new Map() };
+		});
+		const context = { session: harness.session, showStatus: vi.fn(), showWarning: vi.fn() };
+
+		await findExactModelMatch.call(context, "not-cached");
+
+		expect(harness.session.model?.contextWindow).toBe(32_768);
+	});
+
 	it("uses a caller-owned deadline only after a cache miss", async () => {
 		harness = await createHarness({ models: [{ id: "cached", name: "Cached" }] });
 		const refresh = vi.spyOn(harness.session.modelRuntime, "refresh").mockResolvedValue({

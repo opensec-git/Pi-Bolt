@@ -23,7 +23,12 @@ import { stream as streamCompletions } from "../../ai/src/api/openai-completions
 import { requestCacheStats } from "../../ai/src/utils/request-cache.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
-import { createExtensionRuntime, loadExtensionFromFactory, loadExtensions } from "../src/core/extensions/loader.ts";
+import {
+	createExtensionRuntime,
+	loadExtensionFromFactory,
+	loadExtensions,
+	loadExtensionsCached,
+} from "../src/core/extensions/loader.ts";
 import { ExtensionRunner } from "../src/core/extensions/runner.ts";
 import type { Extension, ExtensionAPI, ExtensionFactory, ExtensionRuntime } from "../src/core/extensions/types.ts";
 import type { ModelRegistry } from "../src/core/model-registry.ts";
@@ -144,6 +149,30 @@ describe("pi.messages in package.json", () => {
 		expect(result.warnings).toHaveLength(1);
 		expect(result.warnings?.[0].warning).toContain(path.join(pkg, "package.json"));
 		expect(result.warnings?.[0].warning).toContain('"pi.messages" is "readonly"');
+	});
+
+	it("goes with the module it was loaded with, in a process whose projects load a package before and after an update", async () => {
+		const pkg = path.join(tempDir, "updated");
+		const load = async (project: string) => {
+			const cwd = path.join(tempDir, project);
+			fs.mkdirSync(cwd, { recursive: true });
+			const { extensions } = await loadExtensionsCached([path.join(pkg, "index.ts")], cwd);
+			return { version: [...extensions[0].flags.keys()], readOnly: extensions[0].messagesReadOnly };
+		};
+		const version = (name: string) => `export default (pi) => pi.registerFlag("${name}", { type: "boolean" });\n`;
+		writePackage(pkg, { messages: "read-only" }, { "index.ts": version("old") });
+		expect(await load("a")).toEqual({ version: ["old"], readOnly: true });
+		writePackage(pkg, {}, { "index.ts": version("new") });
+		expect(await load("b")).toEqual({ version: ["new"], readOnly: false });
+		expect(await load("a")).toEqual({ version: ["old"], readOnly: true });
+	});
+
+	it("reports a wrong value of a package whose extension does not load", async () => {
+		const pkg = path.join(tempDir, "wrong-and-broken");
+		writePackage(pkg, { messages: "readonly" }, { "none.js": "export default 1;\n", "throws.js": "throw 1;\n" });
+		const result = await loadExtensions([path.join(pkg, "none.js"), path.join(pkg, "throws.js")], tempDir);
+		expect(result.errors).toHaveLength(2);
+		expect(result.warnings).toHaveLength(2);
 	});
 
 	it("reads the nearest package.json above the entry file", async () => {
@@ -373,6 +402,24 @@ describe("ExtensionRunner.emitContext", () => {
 		expect(result[1]).toBe(messages[2]);
 		expect(messages).toHaveLength(3);
 	});
+
+	it("takes messages: null as no new list", async () => {
+		const messages = conversation();
+		const noList = { messages: null } as unknown as { messages: AgentMessage[] };
+		const runner = await runnerWith([
+			[
+				"<inline:1>",
+				declared((pi) => {
+					pi.on("context", (event) => {
+						event.messages.splice(0, 1);
+						return noList;
+					});
+					pi.on("context_with_system", () => noList);
+				}),
+			],
+		]);
+		expect(await runner.emitContext(messages)).toEqual(messages.slice(1));
+	});
 });
 
 describe("PI_CHECK_MESSAGES=1", () => {
@@ -415,6 +462,31 @@ describe("PI_CHECK_MESSAGES=1", () => {
 		await runner.emitContext(messages);
 		expect(errors).toHaveLength(1);
 		expect(texts(messages[1])[0].text).toBe("second!");
+	});
+
+	it("names a declared extension that changes a message in a tool_call handler", async () => {
+		const messages = conversation();
+		let kept: AgentMessage | undefined;
+		const { runner, errors } = await checkedRunner([
+			[
+				"<inline:bad>",
+				declared((pi) => {
+					pi.on("context", (event) => {
+						kept = event.messages[1];
+					});
+					pi.on("tool_call", () => {
+						texts(kept!)[0].text += "!";
+					});
+				}),
+			],
+			["<inline:good>", declared((pi) => pi.on("tool_call", () => {}))],
+		]);
+		await runner.emitContext(messages);
+		await runner.emitToolCall({ type: "tool_call", toolCallId: "1", toolName: "read", input: { path: "a" } });
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toMatch(
+			/^<inline:bad>: changed message 1 \(user\) of the conversation in its tool_call handler/,
+		);
 	});
 
 	it("finds a change made outside the handlers before the next request", async () => {

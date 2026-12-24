@@ -1,7 +1,7 @@
 """`pi-bolt compile` with a release's compile kit and runtime, into an installation made from the build under test:
 the extensions installed here are compiled in and used in place of their files, and find the skills and prompts beside their
 modules from import.meta.url as they do loaded from their files (#53); one changed since is loaded from its files with a warning; one removed since is not loaded; the build it replaced is kept, and `pi-bolt update --rollback` swaps the two
-(and back); `pi-bolt update --channel beta` is kept for the installation; and `--out` builds without installing. An import()
+(and back); what extensions may use of Bun and Node.js, and the package manager, stay in the executable (runtime-apis.js); `pi-bolt update --channel beta` is kept for the installation; and `--out` builds without installing. An import()
 of a package that is not installed is left to run time, where it fails inside the extension as loaded from its files (#160);
 and an extension finds files, modules and Pi's packages from where it is installed, as loaded from its files (loader parity). An
 extension that imports Pi's modules by the other names Pi's loader gives them (@mariozechner/pi-*, @sinclair/typebox, the pi-ai
@@ -109,6 +109,7 @@ export default async function () {
 	await see("requireResolve", () => require.resolve("./data.txt"));
 	await see("require", () => require(name("./dyn.cjs")));
 	await see("metaResolve", () => import.meta.resolve("./data.txt"));
+	await see("functionSource", () => new Function(`return (${name})("ran")`)());
 	await see("fromDisk", async () => (await import(pathToFileURL(join(__dirname, name("disk.ts"))).href)).found);
 	writeFileSync(`${process.env.PIBOLT_PROBE}/parity-ext`, `${how} ${JSON.stringify(seen)}`);
 }
@@ -253,7 +254,8 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         parity_from_files = loaded["parity-ext"]
         check("before: the loader-parity probes load from their files",
               parity_from_files[0] == "files" and loaded["tsc-cjs"][0] == "files"
-              and json.loads(parity_from_files[1])["fromDisk"] == ["function", "function"], str(loaded))
+              and json.loads(parity_from_files[1])["fromDisk"] == ["function", "function"]
+              and json.loads(parity_from_files[1])["functionSource"] == "ran", str(loaded))
         resources = commands()
         check("before: the skill and prompt beside the module are loaded",
               resources == ["probe-prompt", "skill:probe-skill"], str(resources))
@@ -288,6 +290,11 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         about = (build / "pi-bolt.txt").read_text()
         check("pi-bolt.txt says what is compiled in", "Extensions compiled in" in about and "file-ext" in about, about)
         out = subprocess.run([str(build / "pi"), "--version"], capture_output=True, text=True).stdout
+        # What the release's build keeps of Bun besides what Pi uses (its command line and package manager among it) is kept.
+        r = subprocess.run([str(build / "pi"), "-ne", "-e", str(ROOT / "tests" / "pi" / "runtime-apis.js"), "--offline",
+                            "--no-session", "-p", "hi"], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=tmp)
+        check("what extensions may use, and the package manager, are still in the executable",
+              r.returncode == 0 and "runtime-apis: " in r.stderr, f"{r.stdout[-300:]} {r.stderr[-600:]}")
         check("--version is the same version", out == version, f"{out!r} vs {version!r}")
 
         r, loaded = session()
@@ -442,8 +449,8 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
                   r.returncode == 0 and "big-ext (global): not compiled in: a function of it is too big for the compiler" in r.stderr
                   and "env-throw" in r.stdout, r.stdout[-300:] + r.stderr[-1500:])
 
-        # One over the compiler's limit but under 1 MB (15,000 statements, about 400 KB): with 8 GB of memory the compile raises
-        # the limit and compiles it in; with less, it is left out as above. (Bun 1.5+ has no 256 KB bytecode limit.)
+        # One of about 400 KB of bytecode (15,000 statements): compiled in. (An engine before Bun 1.5 has a limit of 256 KB: left
+        # out there, as above.)
         mid = agent / "extensions" / "mid-ext"
         (mid / "node_modules" / "mid-cjs").mkdir(parents=True)
         (mid / "node_modules" / "mid-cjs" / "package.json").write_text('{"name": "mid-cjs", "version": "1.0.0", "main": "index.js"}')
@@ -452,17 +459,12 @@ with tempfile.TemporaryDirectory(prefix="pibolt-compile-") as tmp:
         (mid / "package.json").write_text('{"name": "mid-ext", "dependencies": {"mid-cjs": "1.0.0"}}')
         (mid / "index.ts").write_text('import mid from "mid-cjs";\nexport const first = mid.k1;\n' + PROBE.replace("NAME", "mid-ext"))
         r = compile_("--only", "mid-ext,env-throw", "--out", str(tmp / "mid"))
-        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         if runtime_is_15:
             check("a medium CJS function compiles cleanly on Bun 1.5+",
                   r.returncode == 0 and "mid-ext" in r.stdout and "not compiled in" not in r.stderr,
                   r.stdout[-300:] + r.stderr[-1500:])
-        elif memory >= 8 * 2**30:
-            check("a function under 1 MB over the limit: the compile raises the limit and compiles it in",
-                  r.returncode == 0 and "building again with BUN_JSC_maximumAOTCandidateBytecodeSize=" in r.stderr
-                  and "mid-ext" in r.stdout and "not compiled in" not in r.stderr, r.stdout[-300:] + r.stderr[-1500:])
         else:
-            check("a function under 1 MB over the limit, with less than 8 GB: its extension is left out",
+            check("a function over the limit of an engine before Bun 1.5: its extension is left out",
                   r.returncode == 0 and "mid-ext (global): not compiled in: a function of it is too big" in r.stderr,
                   r.stdout[-300:] + r.stderr[-1500:])
         for added in (required, agent / "extensions" / "compiled-only.ts", agent / "extensions" / "env-throw.ts"):

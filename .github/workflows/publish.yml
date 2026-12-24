@@ -15,7 +15,7 @@ name: publish
 # pi-bolt, pi-bolt-linux-x64, pi-bolt-linux-x64-baseline, pi-bolt-linux-x64-jit, pi-bolt-linux-x64-musl, pi-bolt-linux-x64-musl-baseline,
 # pi-bolt-linux-x64-musl-jit, pi-bolt-linux-arm64, pi-bolt-linux-arm64-jit,
 # pi-bolt-darwin-arm64, pi-bolt-darwin-arm64-jit, @kushalkhemka/pi-bolt-win32-x64 and @kushalkhemka/pi-bolt-win32-x64-jit (docs/RELEASING.md), then set the repository variable NPM_TRUSTED_PUBLISHING to true. Until then the
-# npm job is skipped and the packages are published from the maintainer's machine.
+# npm job is skipped, with a warning, and the packages are published from the maintainer's machine.
 #
 # Run it from pi-bolt with the tag (the workflow and its checks are pi-bolt's, the files published are the tag's):
 #   gh workflow run publish.yml -R opensec-git/Pi-Bolt -f tag=pi-bolt-vX.Y.Z
@@ -131,6 +131,9 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: npm is published by hand
+        if: vars.NPM_TRUSTED_PUBLISHING != 'true'
+        run: echo "::warning title=npm::NPM_TRUSTED_PUBLISHING is not true, so this run publishes nothing to npm. Publish $TAG's packages by hand (docs/RELEASING.md)."
       - name: install.sh, install.ps1 and the site
         if: env.PRERELEASE != 'true'
         run: |
@@ -202,7 +205,8 @@ jobs:
 
   # The Homebrew formula (Formula/pi-bolt.rb in opensec-git/homebrew-tap) is pointed at the release once it and npm are out:
   # its version, URLs and checksums, from the release's signed SHA256SUMS. With the repository secret HOMEBREW_TAP_TOKEN (a
-  # fine-grained token that may write the tap's contents, docs/RELEASING.md); without it, a notice, and the release stands.
+  # fine-grained token that may write the tap's contents, docs/RELEASING.md); without it the job fails, so that a formula left at
+  # the version before is seen (#455). It is the last job and no other needs it: the release stands.
   # Not for a pre-release: `brew install` takes the latest release.
   homebrew:
     name: Homebrew formula
@@ -216,36 +220,27 @@ jobs:
     env:
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
-      - id: token
-        name: The tap's token
+      - name: The tap's token
         run: |
-          if [ -n "$TAP_TOKEN" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No HOMEBREW_TAP_TOKEN secret: the Homebrew formula was not updated (docs/RELEASING.md)"
-          fi
+          [ -n "$TAP_TOKEN" ] || { echo "::error title=Homebrew::No HOMEBREW_TAP_TOKEN secret: the Homebrew formula was not updated to $VERSION, and brew upgrade does not find it. The rest of the release is published. Add the secret and run this job again, or update the tap by hand (docs/RELEASING.md)."; exit 1; }
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       # pi-bolt as this run was started from it: the script and the release key.
-      - if: steps.token.outputs.present == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: steps.token.outputs.present == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: opensec-git/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
       - name: The release's checksums
-        if: steps.token.outputs.present == 'true'
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release" --pattern SHA256SUMS --pattern SHA256SUMS.sig
           openssl pkeyutl -verify -pubin -inkey keys/release.pub -rawin -in "$RUNNER_TEMP/release/SHA256SUMS" -sigfile "$RUNNER_TEMP/release/SHA256SUMS.sig"
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Update and push the formula
-        if: steps.token.outputs.present == 'true'
         run: |
           node scripts/update-homebrew-formula.mjs homebrew-tap/Formula/pi-bolt.rb "$RUNNER_TEMP/release/SHA256SUMS" "$VERSION"
           cd homebrew-tap

@@ -77,6 +77,25 @@ describe("edit tool TUI rendering", () => {
 		await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 	});
 
+	it("previews a replacement given beside the edits array", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "pi-edit-mixed-"));
+		tempDirs.push(dir);
+		const filePath = join(dir, "mixed.txt");
+		await writeFile(filePath, "alpha\nbeta\n", "utf8");
+		const component = new ToolExecutionComponent(
+			"edit",
+			"tool-call-1",
+			{ path: filePath, edits: [{ oldText: "alpha", newText: "first" }], oldText: "beta", newText: "second" },
+			{},
+			createEditToolDefinition(process.cwd()),
+			new TuiMainScreen(new FakeTerminal()),
+			process.cwd(),
+		);
+		component.setArgsComplete();
+		const render = () => component.render(80).join("\n");
+		expect(await waitForRenderedText(render, "first")).toContain("second");
+	});
+
 	it("renders the large diff in the call preview and does not full-redraw when the result settles", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-edit-redraw-"));
 		tempDirs.push(dir);

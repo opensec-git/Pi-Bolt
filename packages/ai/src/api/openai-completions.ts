@@ -40,7 +40,7 @@ import type {
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
-import { headersToRecord } from "../utils/headers.ts";
+import { reportResponse } from "../utils/headers.ts";
 import { hostMatches, hostOf } from "../utils/host.ts";
 import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.ts";
 import {
@@ -388,7 +388,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				},
 			);
 			cache?.end();
-			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
+			if (options?.onResponse) await reportResponse(options.onResponse, response, model);
 			stream.push({ type: "start", partial: output });
 
 			// Stream state of a tool call, kept off the content block so it never reaches partials: JSON arguments, or
@@ -577,9 +577,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let fastPrefix = "";
 			let fastSuffix = "";
 			let fastToolState: ToolCallState | undefined;
-			let lastRawData: string | undefined;
 
 			const tryLearnFastTemplate = (
+				raw: string,
 				chunk: OpenAI.Chat.Completions.ChatCompletionChunk,
 				choice: OpenAI.Chat.Completions.ChatCompletionChunk.Choice,
 				choiceDelta: OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta,
@@ -587,9 +587,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				deltaText: string,
 				toolState?: ToolCallState,
 			): void => {
-				const raw = lastRawData;
 				if (
-					raw === undefined ||
 					isOpenRouter ||
 					hasActiveStreamObserver() ||
 					!output.responseId ||
@@ -632,7 +630,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				const encoded = JSON.stringify(deltaText);
 				const idx = raw.indexOf(encoded);
 				if (idx <= 0 || raw.indexOf(encoded, idx + 1) !== -1) return;
-				if (!isJsonFieldValueAt(raw, idx, kind === "text" ? "content" : "arguments")) return;
+				const key = kind === "text" ? "content" : "arguments";
+				if (!isJsonFieldValueAt(raw, idx, key)) return;
+				// A second field of that name could be the one found, when the delta itself is escaped in another way.
+				const keyToken = `"${key}"`;
+				if (raw.indexOf(keyToken) !== raw.lastIndexOf(keyToken)) return;
 				fastTemplateKind = kind;
 				fastPrefix = ownedSlice(raw, 0, idx + 1);
 				fastSuffix = ownedSlice(raw, idx + encoded.length - 1, raw.length);
@@ -640,7 +642,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			};
 
 			const tryFastRawData = (rawData: string): boolean => {
-				lastRawData = rawData;
 				if (fastTemplateKind === null || isOpenRouter || hasActiveStreamObserver()) {
 					return false;
 				}
@@ -678,7 +679,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				return true;
 			};
 
-			const processChunk = (chunk: OpenAI.Chat.Completions.ChatCompletionChunk): void => {
+			const processChunk = (chunk: OpenAI.Chat.Completions.ChatCompletionChunk, rawData?: string): void => {
 				if (!chunk || typeof chunk !== "object") return;
 
 				// OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
@@ -792,13 +793,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							delta: contentDelta,
 							partial: output,
 						});
-						if (lastRawData !== undefined) {
-							tryLearnFastTemplate(chunk, choice, choiceDelta, "text", contentDelta);
+						if (rawData !== undefined) {
+							tryLearnFastTemplate(rawData, chunk, choice, choiceDelta, "text", contentDelta);
 						}
 					}
 
-					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | undefined;
-					if (toolCallsDelta !== undefined && toolCallsDelta.length > 0) {
+					// (null in every chunk without a tool call from SGLang and others.)
+					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | null | undefined;
+					if (toolCallsDelta && toolCallsDelta.length > 0) {
 						for (let t = 0; t < toolCallsDelta.length; t++) {
 							const toolCall = toolCallsDelta[t]!;
 							const state = ensureToolCallState(toolCall);
@@ -834,9 +836,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 								toolCallsDelta.length === 1 &&
 								delta.length > 0 &&
 								input.kind === "json" &&
-								lastRawData !== undefined
+								rawData !== undefined
 							) {
-								tryLearnFastTemplate(chunk, choice, choiceDelta, "toolcall", delta, state);
+								tryLearnFastTemplate(rawData, chunk, choice, choiceDelta, "toolcall", delta, state);
 							}
 						}
 					}
@@ -847,17 +849,16 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				await consumeOpenAIStream(
 					openaiStream,
 					response,
-					(chunk) => {
+					(chunk, rawData) => {
 						if (onProviderStreamEvent) {
 							const pending = onProviderStreamEvent(chunk, model);
-							if (pending) return pending.then(() => processChunk(chunk));
+							if (pending) return pending.then(() => processChunk(chunk, rawData));
 						}
-						processChunk(chunk);
+						processChunk(chunk, rawData);
 					},
 					client,
 					tryFastRawData,
 				);
-				lastRawData = undefined;
 				fastToolState = undefined;
 				fastPrefix = "";
 				fastSuffix = "";
@@ -1079,7 +1080,7 @@ function buildParams(
 	}
 
 	if (transcriptTools.requestTools.length > 0) {
-		params.tools = convertTools(transcriptTools.requestTools, compat);
+		params.tools = convertTools(transcriptTools.requestTools, compat, cache !== undefined);
 		if (compat.zaiToolStream) {
 			(params as any).tool_stream = true;
 		}
@@ -1498,7 +1499,7 @@ function convertResolvedMessages(
 		if (addedTools.length > 0) {
 			const kimiToolMessage: KimiToolSystemMessageParam = {
 				role: "system",
-				tools: convertTools(addedTools, compat),
+				tools: convertTools(addedTools, compat, cache !== undefined),
 			};
 			params.push(kimiToolMessage as unknown as ChatCompletionMessageParam);
 		}
@@ -1693,7 +1694,12 @@ function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversi
 			// reasoning_details is the structured alternative to a raw reasoning field.
 			if (reasoningReplay?.kind !== "details") {
 				let field = reasoningReplay?.field;
-				if (model.provider === "opencode-go" && field === "reasoning") {
+				// Some servers read reasoning and reasoning_content as one field and refuse a message with both, so where
+				// the fill below would add reasoning_content, the text goes there.
+				if (
+					field === "reasoning" &&
+					(model.provider === "opencode-go" || compat.requiresReasoningContentOnAssistantMessages)
+				) {
 					field = "reasoning_content";
 				}
 				if (field) {
@@ -1774,6 +1780,11 @@ function convertAssistantMessage(out: unknown[], msg: AssistantMessage, conversi
 	return true;
 }
 
+/** The text of a tool result block. Extension tools are not type checked: anything but a string reads as join() has it. */
+function textOf(text: string): string {
+	return typeof text === "string" ? text : [text].join();
+}
+
 /**
  * The run of tool results that starts at `start` onto `out`, with a user message for their images when the model takes
  * images; the role of the last message pushed.
@@ -1795,13 +1806,14 @@ function convertToolResults(
 		let textResult = "";
 		let hasImages = false;
 		if (content.length === 1 && content[0]!.type === "text") {
-			textResult = content[0]!.text;
+			textResult = textOf(content[0]!.text);
 		} else {
 			let firstText = true;
 			for (let c = 0; c < content.length; c++) {
 				const block = content[c]!;
 				if (block.type === "text") {
-					textResult = firstText ? block.text : `${textResult}\n${block.text}`;
+					const text = textOf(block.text);
+					textResult = firstText ? text : `${textResult}\n${text}`;
 					firstText = false;
 				} else if (block.type === "image") {
 					hasImages = true;
@@ -1923,13 +1935,18 @@ interface CachedConvertedTools {
 }
 const convertedToolsCache = new WeakMap<Tool[], CachedConvertedTools>();
 
+/**
+ * `allowCache`: the request has a cache run (request-cache.ts), so the messages and the tools they declare never change in
+ * place, and no payload hook can change the converted tools.
+ */
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
+	allowCache: boolean,
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
 	const grammarEnabled = Boolean(compat.supportsOpenAIGrammarTools);
 	const strictEnabled = compat.supportsStrictMode !== false;
-	const cached = convertedToolsCache.get(tools);
+	const cached = allowCache ? convertedToolsCache.get(tools) : undefined;
 	if (
 		cached !== undefined &&
 		cached.grammar === grammarEnabled &&
@@ -1976,6 +1993,7 @@ function convertTools(
 			},
 		};
 	});
+	if (!allowCache) return converted;
 	convertedToolsCache.set(tools, {
 		grammar: grammarEnabled,
 		strict: strictEnabled,

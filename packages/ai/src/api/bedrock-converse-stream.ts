@@ -82,7 +82,7 @@ import {
 	markStrictToolsRejected,
 	strictToolRejectionReason,
 } from "./strict-tool-rejections.ts";
-import { splitErrorToolResultImages, transformMessages } from "./transform-messages.ts";
+import { splitErrorToolResultImages, splitToolResultImages, transformMessages } from "./transform-messages.ts";
 
 export type BedrockThinkingDisplay = "summarized" | "omitted";
 
@@ -234,6 +234,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				config.credentials = credentials;
 			}
 
+			let credentialClientConfig: { requestHandler: NodeHttpHandler } | undefined;
 			const proxyUrl = resolveHttpProxyUrlForTarget(model.baseUrl, options.env);
 			if (proxyUrl) {
 				// Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
@@ -245,16 +246,22 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				});
 				config.requestHandler = requestHandler;
 				// The default credential chain builds its own SSO and SSO OIDC clients, which do
-				// not inherit the Bedrock client's request handler (#12353). The SDK uses this
-				// chain only when `credentials` is unset, so explicit keys keep their precedence.
-				// Those are static (env keys, skip-auth dummies) and make no requests, so they
-				// need no proxy.
-				config.credentialDefaultProvider = (init: DefaultProviderInit) =>
-					defaultProvider({ ...init, clientConfig: { ...init.clientConfig, requestHandler } });
+				// not inherit the Bedrock client's request handler (#12353).
+				credentialClientConfig = { requestHandler };
 			} else if (getProviderEnvValue("AWS_BEDROCK_FORCE_HTTP1", options.env) === "1") {
 				// Some custom endpoints require HTTP/1.1 instead of HTTP/2
 				config.requestHandler = new NodeHttpHandler();
 			}
+			// The SDK keeps the shared config and credentials files it read first for the life of the process;
+			// `ignoreCache` reads them again, so that keys renewed during a long session are used (#11221). The SDK
+			// uses this chain only when `credentials` is unset, so explicit keys keep their precedence. Those are
+			// static (env keys, skip-auth dummies) and make no requests, so they need no proxy.
+			config.credentialDefaultProvider = (init: DefaultProviderInit) =>
+				defaultProvider({
+					...init,
+					ignoreCache: true,
+					...(credentialClientConfig && { clientConfig: { ...init.clientConfig, ...credentialClientConfig } }),
+				});
 		} else {
 			// Non-Node environment (browser): fall back to us-east-1 since
 			// there's no config file resolution available.
@@ -403,6 +410,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			}
 
 			// A stream can settle without stopping every block, so finalize here too.
+			if (output.stopReason !== "length") finishOpenToolCalls(openBlocks, output, stream);
 			flushOpenBlocks(openBlocks, output);
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
@@ -629,6 +637,11 @@ export const streamSimple: StreamFunction<"bedrock-converse-stream", SimpleStrea
 		);
 
 		const maxTokens = clampMaxTokensToContext(model, context, adjusted.maxTokens, options);
+		// A budget is at least 1024 tokens and smaller than maxTokens. Without room for that and an answer, near the end of
+		// the context window, this reply does without thinking.
+		if (maxTokens < 2048) {
+			return stream(model, context, { ...base, maxTokens, reasoning: undefined } satisfies BedrockOptions);
+		}
 
 		return stream(model, context, {
 			...base,
@@ -764,6 +777,19 @@ function flushRedactedContent(open: OpenBlock, output: AssistantMessage): void {
 function flushOpenBlocks(openBlocks: OpenBlocks, output: AssistantMessage): void {
 	for (const open of openBlocks.values()) flushRedactedContent(open, output);
 	openBlocks.clear();
+}
+
+/** Reads the whole input of the tool calls the stream did not stop: input that was cut off is then reported, not run. */
+function finishOpenToolCalls(
+	openBlocks: OpenBlocks,
+	output: AssistantMessage,
+	stream: AssistantMessageEventStream,
+): void {
+	for (const [contentBlockIndex, open] of [...openBlocks]) {
+		if (output.content[open.contentIndex]?.type === "toolCall") {
+			handleContentBlockStop({ contentBlockIndex }, openBlocks, output, stream);
+		}
+	}
 }
 
 function handleMetadata(
@@ -925,6 +951,10 @@ function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolea
 		name.includes("anthropic/claude") ||
 		name.includes("claude")
 	);
+}
+
+function isAmazonNovaModel(model: Model<"bedrock-converse-stream">): boolean {
+	return getModelMatchCandidates(model.id, model.name).some((value) => value.includes("nova-"));
 }
 
 /**
@@ -1162,12 +1192,18 @@ function convertMessages(
 				// Bedrock requires all tool results to be in one message
 				const toolResults: ContentBlock[] = [];
 				// Claude rejects error tool results that contain anything but text, so for Claude their
-				// images follow all tool results of the turn (#10794). Other models keep them in place.
-				const errorImages: ContentBlock[] = [];
+				// images follow all tool results of the turn (#10794). Converse takes images in tool results from
+				// Claude and Nova only; for the other models (GPT, Kimi) the images of all results follow (#8643).
+				const splitImages = isAnthropicClaudeModel(model)
+					? splitErrorToolResultImages
+					: isAmazonNovaModel(model)
+						? undefined
+						: splitToolResultImages;
+				const hoistedImages: ContentBlock[] = [];
 				let j = i;
 				while (j < transformedMessages.length && transformedMessages[j].role === "toolResult") {
 					const toolMsg = transformedMessages[j] as ToolResultMessage;
-					const split = isAnthropicClaudeModel(model) ? splitErrorToolResultImages(toolMsg) : undefined;
+					const split = splitImages?.(toolMsg);
 					toolResults.push({
 						toolResult: {
 							toolUseId: toolMsg.toolCallId,
@@ -1176,7 +1212,7 @@ function convertMessages(
 						},
 					});
 					if (split) {
-						errorImages.push(
+						hoistedImages.push(
 							{ text: split.caption },
 							...split.images.map((image) => ({ image: createImageBlock(image.mimeType, image.data) })),
 						);
@@ -1187,7 +1223,7 @@ function convertMessages(
 				// Skip the messages we've already processed
 				i = j - 1;
 
-				result.push({ role: ConversationRole.USER, content: [...toolResults, ...errorImages] });
+				result.push({ role: ConversationRole.USER, content: [...toolResults, ...hoistedImages] });
 				break;
 			}
 			default:

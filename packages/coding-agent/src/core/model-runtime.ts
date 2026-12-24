@@ -83,6 +83,7 @@ import {
 	resolveCompatibilityRequestConfig,
 	resolveConfiguredModelHeaders,
 	validateExtensionProvider,
+	withRefreshedModels,
 } from "./provider-composer.ts";
 import { withPersonalizedCatalog, withRemoteCatalog } from "./remote-catalog-provider.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
@@ -99,6 +100,19 @@ import {
 interface RegisteredVirtualModel {
 	model: Model<Api>;
 	route: VirtualModelDefinition["route"];
+	/** Who registered it: sessions that share this runtime each register the virtual models of their extensions. */
+	owner: object | undefined;
+	/** The extension that registered it. */
+	extensionPath?: string;
+	/** The owner has ended. The registration stays until another one takes over. */
+	released?: boolean;
+	/** The other owners' registrations of the model, which this one replaces while it is there. */
+	replaced: RegisteredVirtualModel[];
+}
+
+/** The registrations of one virtual model, latest last, without those of `owner` and of owners that have ended. */
+function registrationsWithout(current: RegisteredVirtualModel, owner: object | undefined): RegisteredVirtualModel[] {
+	return [...current.replaced, current].filter((entry) => entry.owner !== owner && !entry.released);
 }
 
 /**
@@ -232,9 +246,13 @@ export class ModelRuntime implements Models {
 	private readonly builtins = new Map<string, Provider>();
 	private readonly nativeExtensionProviders = new Map<string, Provider>();
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
+	/** The extension that registered a provider last, by its path. */
+	private readonly providerExtensions = new Map<string, string>();
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	private readonly compositionErrors = new Map<string, string>();
+	/** What each provider was last composed from and to: a request takes its model's headers from the same layers. */
+	private readonly compositions = new Map<string, { config: ModelConfig; provider: Provider | undefined }>();
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
@@ -247,6 +265,8 @@ export class ModelRuntime implements Models {
 		storedProviders: new Set(),
 		auth: new Map(),
 	};
+	/** `snapshot.available` as the last completed availability check left it: with the models its account may use. */
+	private checkedModels: readonly Model<Api>[] = [];
 	/** Set while registerWithoutRefresh() runs its registrations. */
 	private registeringWithoutRefresh = false;
 	private availabilityRefreshSeq = 0;
@@ -366,6 +386,7 @@ export class ModelRuntime implements Models {
 	/** Returns the provider without virtual models, or undefined when only virtual models define it. */
 	private recomposeProvider(providerId: string): Provider | undefined {
 		const provider = this.composeProvider(providerId);
+		this.compositions.set(providerId, { config: this.config, provider });
 		const virtualModels = [...(this.virtualModels.get(providerId)?.values() ?? [])].map((entry) => entry.model);
 		if (virtualModels.length > 0) this.models.setProvider(withVirtualModels(providerId, provider, virtualModels));
 		else if (provider) this.models.setProvider(provider);
@@ -383,7 +404,13 @@ export class ModelRuntime implements Models {
 			return base;
 		}
 		try {
-			const provider = composeModelProvider(providerId, base, this.config, extension);
+			const provider = composeModelProvider(
+				providerId,
+				base,
+				this.config,
+				extension,
+				this.compositions.get(providerId)?.provider,
+			);
 			this.compositionErrors.delete(providerId);
 			return provider;
 		} catch (error) {
@@ -420,6 +447,24 @@ export class ModelRuntime implements Models {
 			...this.snapshot,
 			all,
 			available: all.ofProviders(this.snapshot.configuredProviders),
+		};
+	}
+
+	/**
+	 * After an availability check that failed: refreshed models are listed as updateModelSnapshot() lists them, but a
+	 * provider that filters its models by credential keeps to those its last check allowed, if it still has any.
+	 */
+	private keepCheckedFilters(): void {
+		const checked = Map.groupBy(this.checkedModels, (model) => model.provider);
+		const available = Map.groupBy(this.snapshot.available, (model) => model.provider);
+		this.snapshot = {
+			...this.snapshot,
+			available: [...available].flatMap(([providerId, models]) => {
+				if (!this.compositions.get(providerId)?.provider?.filterModels) return models;
+				const ids = new Set(checked.get(providerId)?.map((model) => model.id));
+				if (!models.some((model) => ids.has(model.id))) return models;
+				return models.filter((model) => ids.has(model.id) || isVirtualModel(model));
+			}),
 		};
 	}
 
@@ -471,6 +516,7 @@ export class ModelRuntime implements Models {
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
 		};
+		this.checkedModels = this.snapshot.available;
 		if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 	}
 
@@ -543,6 +589,7 @@ export class ModelRuntime implements Models {
 				storedProviders,
 				auth: authByProvider,
 			};
+			this.checkedModels = [...this.checkedModels.filter((model) => model.provider !== providerId), ...available];
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
 			if (
@@ -697,11 +744,23 @@ export class ModelRuntime implements Models {
 
 	/** @internal Compatibility fallback for ModelRegistry when provider auth is unconfigured. */
 	getCompatibilityRequestConfig(model: Model<Api>): CompatibilityRequestConfig {
-		return resolveCompatibilityRequestConfig(
-			model,
-			this.config.getProvider(model.provider),
-			this.extensionProviders.get(model.provider),
-		);
+		const { config, extension } = this.modelLayers(model.provider);
+		return resolveCompatibilityRequestConfig(model, config, extension);
+	}
+
+	/**
+	 * The models.json and extension layers the provider's current models were built from. A refresh of other providers
+	 * loads a changed models.json without composing this one, whose models then keep their earlier base URLs.
+	 */
+	private modelLayers(providerId: string): {
+		config: ReturnType<ModelConfig["getProvider"]>;
+		extension: ProviderConfigInput | undefined;
+	} {
+		const composition = this.compositions.get(providerId);
+		return {
+			config: (composition?.config ?? this.config).getProvider(providerId),
+			extension: withRefreshedModels(this.extensionProviders.get(providerId), composition?.provider),
+		};
 	}
 
 	isUsingOAuth(providerId: string): boolean {
@@ -727,12 +786,11 @@ export class ModelRuntime implements Models {
 		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, resolutionOverrides);
 		const resolution = await this.models.getAuth(providerOrModel, resolutionOverrides);
 		if (!resolution) return undefined;
-		const configuredHeaders = resolveConfiguredModelHeaders(
-			providerOrModel,
-			this.config.getProvider(providerOrModel.provider),
-			this.extensionProviders.get(providerOrModel.provider),
-			{ ...(resolution.env ?? {}), ...(overrides.env ?? {}) },
-		);
+		const { config, extension } = this.modelLayers(providerOrModel.provider);
+		const configuredHeaders = resolveConfiguredModelHeaders(providerOrModel, config, extension, {
+			...(resolution.env ?? {}),
+			...(overrides.env ?? {}),
+		});
 		return {
 			...resolution,
 			auth: {
@@ -770,6 +828,8 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		try {
 			signal.throwIfAborted();
+			// The models an extension published may be those of the previous credential.
+			this.compositions.delete(providerId);
 			this.recomposeProvider(providerId);
 			const compositionError = this.compositionErrors.get(providerId);
 			if (compositionError) throw new Error(compositionError);
@@ -1127,6 +1187,7 @@ export class ModelRuntime implements Models {
 			} catch {
 				// Availability errors are recorded by the latest pass; ensure refreshed models remain visible.
 				this.updateModelSnapshot();
+				this.keepCheckedFilters();
 			}
 		}
 		return { aborted: result.aborted || signal.aborted, errors };
@@ -1151,8 +1212,9 @@ export class ModelRuntime implements Models {
 		if (!this.registeringWithoutRefresh) void this.refresh({ allowNetwork: false });
 	}
 
-	registerNativeProvider(provider: Provider): void {
+	registerNativeProvider(provider: Provider, extensionPath?: string): void {
 		if (!provider.id.trim()) throw new Error("Provider id must not be empty.");
+		if (extensionPath !== undefined) this.providerExtensions.set(provider.id, extensionPath);
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
 		this.recomposeProvider(provider.id);
@@ -1190,10 +1252,11 @@ export class ModelRuntime implements Models {
 		};
 	}
 
-	registerProvider(providerId: string, config: ProviderConfigInput): void {
+	registerProvider(providerId: string, config: ProviderConfigInput, extensionPath?: string): void {
 		// Validate the incoming registration on its own, like the legacy registry:
 		// a broken re-registration must throw without touching the stored config.
 		validateExtensionProvider(providerId, this.builtins.get(providerId), this.config.getProvider(providerId), config);
+		if (extensionPath !== undefined) this.providerExtensions.set(providerId, extensionPath);
 		this.nativeExtensionProviders.delete(providerId);
 		// Re-registration merges defined values over the previous registration and
 		// preserves undefined ones, matching the legacy ModelRegistry contract.
@@ -1213,7 +1276,33 @@ export class ModelRuntime implements Models {
 		this.refreshAfterChange();
 	}
 
+	/** Unregister the providers and virtual models of extensions that are gone, by their paths. Returns whether there were any. */
+	releaseProviders(extensionPaths: ReadonlySet<string>): boolean {
+		const released = [...this.providerExtensions].filter(([, path]) => extensionPaths.has(path));
+		for (const [providerId] of released) this.unregisterProvider(providerId);
+		const changed = new Set<string>();
+		for (const [providerId, models] of this.virtualModels) {
+			for (const [id, current] of models) {
+				const all = [...current.replaced, current];
+				const rest = all.filter(({ extensionPath }) => !extensionPath || !extensionPaths.has(extensionPath));
+				if (rest.length === all.length) continue;
+				const next = rest.pop();
+				if (next) models.set(id, { ...next, replaced: rest });
+				else models.delete(id);
+				changed.add(providerId);
+			}
+			if (models.size === 0) this.virtualModels.delete(providerId);
+			if (changed.has(providerId)) this.recomposeProvider(providerId);
+		}
+		if (changed.size > 0) {
+			this.updateModelSnapshot();
+			this.refreshAfterChange();
+		}
+		return changed.size > 0 || released.length > 0;
+	}
+
 	unregisterProvider(providerId: string): void {
+		this.providerExtensions.delete(providerId);
 		this.extensionProviders.delete(providerId);
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
@@ -1224,9 +1313,10 @@ export class ModelRuntime implements Models {
 	/**
 	 * Register a virtual model under `definition.provider`, which may also list physical models or
 	 * several virtual models. Re-registering the same provider and id replaces the virtual model.
-	 * Throws when the id belongs to a physical model of that provider.
+	 * Throws when the id belongs to a physical model of that provider. With an `owner`, the registrations
+	 * of other owners come back once this owner unregisters the model or is released.
 	 */
-	registerVirtualModel(definition: VirtualModelDefinition): void {
+	registerVirtualModel(definition: VirtualModelDefinition, owner?: object, extensionPath?: string): void {
 		const { provider: providerId, id } = definition;
 		if (!providerId.trim() || !id.trim()) throw new Error("Virtual model provider and id must not be empty.");
 		const existing = this.models.getModel(providerId, id);
@@ -1234,7 +1324,14 @@ export class ModelRuntime implements Models {
 			throw new Error(`Virtual model ${providerId}/${id} conflicts with a physical model.`);
 		}
 		const models = this.virtualModels.get(providerId) ?? new Map<string, RegisteredVirtualModel>();
-		models.set(id, { model: createVirtualModel(definition), route: (request) => definition.route(request) });
+		const current = models.get(id);
+		models.set(id, {
+			model: createVirtualModel(definition),
+			route: (request) => definition.route(request),
+			owner,
+			extensionPath,
+			replaced: current ? registrationsWithout(current, owner) : [],
+		});
 		this.virtualModels.set(providerId, models);
 		if (!this.recomposeProvider(providerId) && !this.snapshot.configuredProviders.has(providerId)) {
 			// A provider of only virtual models needs no credentials. Mark it configured now: session
@@ -1247,11 +1344,44 @@ export class ModelRuntime implements Models {
 		this.refreshAfterChange();
 	}
 
-	unregisterVirtualModel(providerId: string, id: string): void {
+	unregisterVirtualModel(providerId: string, id: string, owner?: object): void {
 		const models = this.virtualModels.get(providerId);
-		if (!models?.delete(id)) return;
+		const current = models?.get(id);
+		if (!models || !current) return;
+		const isOwn = owner !== undefined && [current, ...current.replaced].some((entry) => entry.owner === owner);
+		const rest = isOwn ? registrationsWithout(current, owner) : [];
+		const next = rest.pop();
+		if (next) models.set(id, { ...next, replaced: rest });
+		else models.delete(id);
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
+		this.updateModelSnapshot();
+		this.refreshAfterChange();
+	}
+
+	/**
+	 * An owner of virtual models has ended: the registrations of the other owners come back. A model nobody else
+	 * registered stays listed until it is registered again, as on a reload.
+	 */
+	releaseVirtualModels(owner: object): void {
+		let changed = false;
+		for (const [providerId, models] of this.virtualModels) {
+			for (const [id, current] of models) {
+				if (current.owner !== owner) {
+					current.replaced = current.replaced.filter((entry) => entry.owner !== owner);
+					continue;
+				}
+				const next = current.replaced.pop();
+				if (!next) {
+					current.released = true;
+					continue;
+				}
+				models.set(id, { ...next, replaced: current.replaced });
+				this.recomposeProvider(providerId);
+				changed = true;
+			}
+		}
+		if (!changed) return;
 		this.updateModelSnapshot();
 		this.refreshAfterChange();
 	}

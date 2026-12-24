@@ -123,8 +123,19 @@ function buildGitSource(args: { repo: string; host: string; path: string; ref?: 
 	};
 }
 
+/** splitRef() for a source that may give its ref after "#" too: after its first "@" or "#". */
+function splitSource(url: string): { repo: string; ref?: string } {
+	const hash = url.indexOf("#");
+	if (hash < 0) return splitRef(url);
+	const source = url.slice(0, hash);
+	const { repo, ref } = splitRef(source);
+	if (ref === undefined) return hash === url.length - 1 ? { repo: url } : { repo, ref: url.slice(hash + 1) };
+	// ("…@feat#1": the ref goes on after the "#".)
+	return source.endsWith(ref) ? { repo, ref: url.slice(hash - ref.length) } : splitRef(url);
+}
+
 function parseGenericGitUrl(url: string): GitSource | null {
-	const { repo: repoWithoutRef, ref } = splitRef(url);
+	const { repo: repoWithoutRef, ref } = splitSource(url);
 	let repo = repoWithoutRef;
 	let host = "";
 	let path = "";
@@ -178,7 +189,7 @@ export function parseGitUrl(source: string): GitSource | null {
 		return null;
 	}
 
-	const split = splitRef(url);
+	const split = splitSource(url);
 
 	const hostedCandidates = [split.ref ? `${split.repo}#${split.ref}` : undefined, url].filter(
 		(value): value is string => Boolean(value),

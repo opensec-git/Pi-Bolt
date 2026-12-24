@@ -453,7 +453,7 @@ function getCustomThemeInfos(): ThemeInfo[] {
 		return result;
 	}
 
-	for (const file of fs.readdirSync(customThemesDir)) {
+	for (const file of fs.readdirSync(customThemesDir).sort()) {
 		if (!file.endsWith(".json")) {
 			continue;
 		}

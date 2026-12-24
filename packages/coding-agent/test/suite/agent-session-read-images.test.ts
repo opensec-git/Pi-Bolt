@@ -81,6 +81,30 @@ describe("AgentSession read of images", () => {
 		expect(processImageCalls.count).toBe(1);
 	});
 
+	it("follows the resize setting when it changes in the session", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const png = createPng(16, 2500);
+		writeFileSync(join(harness.tempDir, "tall.png"), png);
+
+		const sent: boolean[] = [];
+		for (const enabled of [true, false, true]) {
+			harness.settingsManager.setImageAutoResize(enabled);
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("read", { path: "tall.png" }, { id: `read-${sent.length}` })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("look at the image");
+			const results = harness.session.messages.filter((message) => message.role === "toolResult");
+			const image = results.at(-1)?.content.find((part) => part.type === "image");
+			sent.push(image?.type === "image" && image.data === png.toString("base64"));
+		}
+
+		expect(sent).toEqual([false, true, false]);
+	});
+
 	it("resizes an image over the limits once, with the dimension note", async () => {
 		const png = createPng(2442, 1438);
 

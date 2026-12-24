@@ -215,6 +215,7 @@ RUNTIME_STAMP="${PIBOLT_RUNTIME_STAMP:-$(cat "$(dirname "$BUN")/RUNTIME_STAMP" 2
 [[ "$RUNTIME_STAMP" =~ ^[0-9a-f]{16}$ ]] || RUNTIME_STAMP=""
 # Everything the compiler prints, for when the build stops: the reason is often an "AOT: " line, which is not shown otherwise.
 TEMP_DIR="${TMPDIR:-/tmp}"
+TRIM_RECORD=""
 BUILD_LOG="${PIBOLT_BUILD_LOG:-$(mktemp "${TEMP_DIR%/}/pibolt-build.XXXXXX")}"
 PIBOLT_BUILD_STR="$PIBOLT_VERSION $CPU_VARIANT jit-$JIT${RUNTIME_STAMP:+ $RUNTIME_STAMP}"
 if [ -n "$BUN_IS_150" ]; then
@@ -277,6 +278,8 @@ if [ -n "$BUN_IS_150" ]; then
 	else
 		log "Pi $VERSION, Bun $BUN_VER bytecode$([ "$HAS_TRIM" = 1 ] && echo " (--trim)")$([ "$HAS_BLOB_PARTS" = 1 ] && echo " (blob-parts)"): JIT $JIT, CPU $CPU$([ -n "$PLUGINS" ] && echo ", plugins from $PLUGINS") -> $OUT"
 	fi
+	# (For the kit: BUILD_ARGS are `bun build`'s, which has no option for the lists of what to keep and leave out.)
+	[ -z "$KIT" ] || { TRIM_RECORD="$(mktemp "${TEMP_DIR%/}/pibolt-trim.XXXXXX")"; CLEANUP_PATHS+=("$TRIM_RECORD"); }
 	BUILD_ENV=()
 	[ -z "$REGEXPS" ] || BUILD_ENV+=("BUN_JSC_aotRegExpsPath=$REGEXPS")
 	BLOB_PARTS_STR=false
@@ -286,7 +289,9 @@ if [ -n "$BUN_IS_150" ]; then
 		--define "PI_VERSION=\"$VERSION\"" --define "PI_BUN_BINARY=true" --define "PI_PLATFORM=\"$PIBOLT_OS\""
 		--define "PIBOLT_BLOB_PARTS=$BLOB_PARTS_STR")
 	if [ "$JIT" = off ]; then
-		BUILD_ARGS+=(--aot --aot-allow-code-from-disk --no-compile-function-source)
+		BUILD_ARGS+=(--aot --aot-allow-code-from-disk)
+		# (An extension may send a function's source to a browser page or a worker; Pi's own code does not.)
+		[ -n "$PLUGINS" ] || BUILD_ARGS+=(--no-compile-function-source)
 		for f in "${AOT_ORDERS[@]}"; do BUILD_ARGS+=(--aot-order="$f"); done
 	else
 		BUILD_ARGS+=(--bytecode)
@@ -297,28 +302,27 @@ if [ -n "$BUN_IS_150" ]; then
 		PIBOLT_OUT="$OUT/pi" PIBOLT_TARGET="$TARGET_STR" PIBOLT_JIT="$JIT" PIBOLT_HAS_TRIM="$HAS_TRIM" \
 		PIBOLT_HAS_BLOB_PARTS="$HAS_BLOB_PARTS" PIBOLT_AOT_ORDERS="$AOT_ORDER_JOINED" \
 		PIBOLT_AOT_RECORD_ORDER="${PIBOLT_AOT_RECORD_ORDER:-}" PIBOLT_EXPLAIN="${PIBOLT_EXPLAIN:-}" \
-		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" \
+		PIBOLT_PI_VERSION="$VERSION" PIBOLT_OS_NAME="$PIBOLT_OS" PIBOLT_BUILD_STR="$PIBOLT_BUILD_STR" PIBOLT_TRIM_RECORD="$TRIM_RECORD" \
+		PIBOLT_HAS_PLUGINS="${PLUGINS:+1}" \
 		"$COMPILE_BUN" -e '
 			const jitOff = process.env.PIBOLT_JIT === "off";
 			const hasTrim = process.env.PIBOLT_HAS_TRIM === "1";
 			const hasBlobParts = process.env.PIBOLT_HAS_BLOB_PARTS === "1";
 			const aotOrders = (process.env.PIBOLT_AOT_ORDERS || "").split(":").filter(Boolean);
 			const aotRecordOrder = process.env.PIBOLT_AOT_RECORD_ORDER === "1";
-			// Keep "run", "install" (BUN_BE_BUN=1 for install.sh and package-manager fallback), "udp" (node:dgram
-			// for runtime extensions / tests/pi/run.sh builtin-modules), and all ICU locales.
-			// On jit-off, trim "jit" and "ffi" (jit-hint.ts maps the removed bun:ffi message to the JIT hint).
-			const remove = [
-				"lint", "fmt", "check", "aot", "repl", "create", "upgrade", "test",
-				"bundler", "macros", "inspector", "profiler",
-				"sql", "redis", "s3", "html-rewriter", "webview", "cron",
-				"archive", "markdown", "image", "http3", "fs-router",
-				"secrets", "yaml", "toml", "json5", "jsonc", "xml", "color", "cookie", "csrf",
-				"dialogs", "open-in-editor", "reload", "shadow-realm",
-				"password",
+			// Extensions and scripts loaded from disk use APIs that Pi itself does not, and the compiler sees only what Pi
+			// uses: "allow" keeps the others. "install" and "run" are the package manager that installs extensions where npm
+			// is not, and the scripts of install.sh (BUN_BE_BUN=1). Left out: tools no program calls, and in the default build
+			// the JIT and bun:ffi, which works only with it (jit-hint.ts names the build that has them).
+			const allow = [
+				"interpreter", "install", "run",
+				"archive", "bundler", "color", "cookie", "cron", "csrf", "dialogs", "fs-router", "html-rewriter", "http3",
+				"image", "inspector", "json5", "jsonc", "markdown", "open-in-editor", "password", "profiler", "redis", "s3",
+				"secrets", "shadow-realm", "shell", "sql", "sqlite", "temporal", "test", "toml", "url-pattern",
+				"webassembly", "webview", "xml", "yaml",
 			];
-			if (jitOff) remove.push("jit", "ffi", "sqlite", "shell", "url-pattern", "temporal");
-			// (Profiling builds, bench/turn_prof_build.sh.)
-			if (process.env.PIBOLT_KEEP_PROFILER === "1") remove.splice(remove.indexOf("profiler"), 1);
+			const remove = ["lint", "fmt", "check", "aot", "repl", "create", "upgrade", "macros", "reload"];
+			if (jitOff) remove.push("jit", "ffi");
 			const compile = {
 				outfile: process.env.PIBOLT_OUT,
 				target: process.env.PIBOLT_TARGET,
@@ -330,7 +334,7 @@ if [ -n "$BUN_IS_150" ]; then
 			if (jitOff) {
 				compile.aot = true;
 				compile.aotAllowCodeFromDisk = true;
-				compile.functionSource = false;
+				compile.functionSource = process.env.PIBOLT_HAS_PLUGINS === "1";
 				if (process.env.PIBOLT_EXPLAIN) compile.explain = process.env.PIBOLT_EXPLAIN.split(",");
 				if (aotRecordOrder) {
 					compile.aotRecordOrder = true;
@@ -343,10 +347,13 @@ if [ -n "$BUN_IS_150" ]; then
 				compile.bytecode = true;
 			}
 			if (hasTrim) {
-				compile.trim = { allow: ["interpreter"], remove };
+				compile.trim = { allow, remove };
+				if (process.env.PIBOLT_TRIM_RECORD) await Bun.write(process.env.PIBOLT_TRIM_RECORD, JSON.stringify(compile.trim));
 			}
 			const res = await Bun.build({
 				entrypoints: process.argv.slice(1),
+				// The workers keep the paths that Pi starts them by, ./src/extensions/codemode/worker.ts for one (--aot keeps them itself).
+				...(jitOff ? {} : { root: process.cwd() }),
 				splitting: true,
 				format: "esm",
 				define: {
@@ -482,11 +489,12 @@ if [ -n "$KIT" ]; then
 	record="$(mktemp "${TEMP_DIR%/}/pibolt-kit.XXXXXX")"
 	CLEANUP_PATHS+=("$record")
 	python3 -c 'import json, sys
-argv = sys.argv[2:]
+trim = open(sys.argv[2]).read() if sys.argv[2] else ""
+argv = sys.argv[3:]
 n = int(argv[0]); env = argv[1:1 + n]; argv = argv[1 + n:]
 n = int(argv[0]); args = argv[1:1 + n]; entries = argv[1 + n:]
-json.dump({"env": dict(e.split("=", 1) for e in env), "args": args, "entries": entries}, open(sys.argv[1], "w"), indent=1)' \
-		"$record" "${#BUILD_ENV[@]}" "${BUILD_ENV[@]}" "${#BUILD_ARGS[@]}" "${BUILD_ARGS[@]}" "${ENTRIES[@]}"
+json.dump({"env": dict(e.split("=", 1) for e in env), "args": args, "entries": entries, **({"trim": json.loads(trim)} if trim else {})}, open(sys.argv[1], "w"), indent=1)' \
+		"$record" "$TRIM_RECORD" "${#BUILD_ENV[@]}" "${BUILD_ENV[@]}" "${#BUILD_ARGS[@]}" "${BUILD_ARGS[@]}" "${ENTRIES[@]}"
 	"$BUN" "$PIBOLT_ROOT/scripts/make-kit.mjs" --bun "$BUN" --pi "$(realpath "$PI_DIR")" --agent "$AGENT" --record "$record" \
 		--profile "$PROFILE" --platform "$PIBOLT_RELEASE_PLATFORM" --version "$PIBOLT_VERSION" --out "$(abspath "$KIT")"
 	rm -f "$record"

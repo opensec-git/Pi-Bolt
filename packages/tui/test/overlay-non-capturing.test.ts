@@ -736,6 +736,54 @@ describe("TUI overlay non-capturing", () => {
 			}
 		});
 
+		it("gives input to the editor when the focused overlay and the one below it are both not visible", async () => {
+			const terminal = new VirtualTerminal(80, 24);
+			const tui: TuiMainScreen = new TuiMainScreen(terminal);
+			const editor = new FocusableOverlay(["EDITOR"]);
+			const lower = new FocusableOverlay(["LOWER"]);
+			const upper = new FocusableOverlay(["UPPER"]);
+			tui.addChild(editor);
+			tui.setFocus(editor);
+			tui.start();
+			try {
+				const visible = (columns: number) => columns > 60;
+				tui.showOverlay(lower, { visible });
+				tui.showOverlay(upper, { visible });
+				terminal.resize(45, 24);
+				terminal.sendInput("x");
+				terminal.sendInput("y");
+				await renderAndFlush(tui, terminal);
+				assert.deepStrictEqual([editor.inputs, lower.inputs, upper.inputs], [["x", "y"], [], []]);
+				terminal.resize(80, 24);
+				terminal.sendInput("z");
+				await renderAndFlush(tui, terminal);
+				assert.deepStrictEqual([editor.inputs, lower.inputs, upper.inputs], [["x", "y"], [], ["z"]]);
+			} finally {
+				tui.stop();
+			}
+		});
+
+		it("showing an overlay again after it was removed does nothing", async () => {
+			const terminal = new VirtualTerminal(80, 24);
+			const tui: TuiMainScreen = new TuiMainScreen(terminal);
+			const editor = new FocusableOverlay(["EDITOR"]);
+			const overlay = new FocusableOverlay(["OVERLAY"]);
+			tui.addChild(editor);
+			tui.setFocus(editor);
+			tui.start();
+			try {
+				const handle = tui.showOverlay(overlay);
+				handle.setHidden(true);
+				handle.hide();
+				handle.setHidden(false);
+				terminal.sendInput("x");
+				await renderAndFlush(tui, terminal);
+				assert.deepStrictEqual([editor.inputs, overlay.inputs], [["x"], []]);
+			} finally {
+				tui.stop();
+			}
+		});
+
 		it("temporarily invisible focused overlay with null preFocus restores when visible again", async () => {
 			const terminal = new VirtualTerminal(80, 24);
 			const tui: TUI = new TuiMainScreen(terminal);

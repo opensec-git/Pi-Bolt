@@ -232,14 +232,21 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	const tools = Object.create(null);
 	const allTools = [];
-	for (const { name, jsName, description } of parse(toolsJson)) {
+	const listedTools = parse(toolsJson);
+	// The tool of each identifier. When several names give the same one, it is the tool of exactly that name, else the
+	// first; the others are called by their own names (\`tools["my-tool"]\`).
+	const byIdentifier = new Map();
+	for (const tool of listedTools) {
+		if (tool.jsName === tool.name || !byIdentifier.has(tool.jsName)) byIdentifier.set(tool.jsName, tool);
+	}
+	for (const tool of listedTools) {
+		const { name, jsName, description } = tool;
 		const fn = caller("call", name);
-		// The first tool wins when two names normalize to the same identifier.
-		if (!(jsName in tools)) {
+		if (byIdentifier.get(jsName) === tool) {
 			tools[jsName] = fn;
 			allTools.push(Object.freeze({ name: jsName, description }));
 		}
-		if (!(name in tools)) tools[name] = fn;
+		if (!byIdentifier.has(name)) tools[name] = fn;
 	}
 	Object.freeze(tools);
 	Object.freeze(allTools);
@@ -249,7 +256,26 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	// member that does not exist throws an error that names the close matches, instead of a later "not a function".
 	// \`in\` checks still work. \`comparable\` is pi-codemode's \`comparableName\`.
 	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-	function guard(target, label, names, hint, fallback, apply) {
+	// Whether \`name\` may be a loose spelling of the tool \`tool\` (both in full): never of one in another namespace. Names
+	// of as many \`__\`-separated segments are compared by segment (\`mcp__a_b__c\` is not \`mcp__a__b_c\`), and a namespace
+	// that exists, or is pending, as it is written is that one.
+	function maySpell(name, tool) {
+		const segments = segmentsOf(name);
+		const toolSegments = segmentsOf(tool);
+		return (segments.length !== toolSegments.length || startsWith(toolSegments, segments)) && !leavesNamespace(name, tool);
+	}
+	function leavesNamespace(name, tool) {
+		for (let end = name.indexOf("__"); end !== -1; end = name.indexOf("__", end + 2)) {
+			const namespace = name.slice(0, end + 2);
+			if (!tool.startsWith(namespace) && isNamespace(namespace)) return true;
+		}
+		return false;
+	}
+	// Whether a tool, or a pending namespace, is under \`start\`, a name that ends in \`__\`.
+	const isNamespace = (start) =>
+		toolNames.some((name) => name.startsWith(start)) || pendingNamespaces.some(({ name }) => (name + "__").startsWith(start));
+	// \`prefix\` is what the members' names lack of a tool's name, undefined for members that are not tools.
+	function guard(target, label, names, hint, fallback, apply, prefix) {
 		return new Proxy(target, {
 			apply,
 			get(object, property, receiver) {
@@ -257,7 +283,9 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 					return Reflect.get(object, property, receiver);
 				}
 				const wanted = comparable(property);
-				const exact = names.filter((name) => comparable(name) === wanted);
+				const exact = names.filter(
+					(name) => comparable(name) === wanted && (prefix === undefined || maySpell(prefix + property, prefix + name)),
+				);
 				if (exact.length === 1) return Reflect.get(object, exact[0], receiver);
 				const found = fallback?.(property);
 				if (found !== undefined) return found;
@@ -290,9 +318,21 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		const members = () => {};
 		const keys = [];
 		const segments = segmentsOf(prefix);
+		// The namespace as written, or else the only one it can be a loose spelling of.
+		const written = isNamespace(prefix + "__");
+		let start = written ? prefix : undefined;
+		let ambiguous = false;
 		toolNames.forEach((name, index) => {
 			if (toolSegments[index].length <= segments.length || !startsWith(toolSegments[index], segments)) return;
-			const key = name.split("__").slice(segments.length).join("__");
+			const parts = name.split("__");
+			const namespace = parts.slice(0, segments.length).join("__");
+			if (!written && !maySpell(prefix, namespace)) return;
+			start ??= namespace;
+			if (namespace !== start) {
+				ambiguous = !written;
+				return;
+			}
+			const key = parts.slice(segments.length).join("__");
 			if (keys.includes(key)) return;
 			keys.push(key);
 			Object.defineProperty(members, key, { value: tools[name], enumerable: true });
@@ -305,16 +345,19 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			);
 		};
 		const value =
-			keys.length === 0
-				? pendingOf(prefix)
-				: guard(
-						Object.freeze(members),
-						label,
-						keys,
-						toolsHint(prefix + "__"),
-						(property) => namespaceOf(prefix + "__" + property),
-						called,
-					);
+			ambiguous
+				? undefined
+				: keys.length === 0
+					? pendingOf(prefix)
+					: guard(
+							Object.freeze(members),
+							label,
+							keys,
+							toolsHint(prefix + "__"),
+							(property) => namespaceOf(prefix + "__" + property),
+							called,
+							start + "__",
+						);
 		namespaces.set(prefix, value);
 		return value;
 	}
@@ -328,7 +371,8 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 		let under;
 		for (const namespace of pendingNamespaces) {
 			const below = segments.length > namespace.segments.length && startsWith(segments, namespace.segments);
-			if (below && (under === undefined || namespace.segments.length > under.segments.length)) under = namespace;
+			if (!below || leavesNamespace(prefix, namespace.name + "__")) continue;
+			if (under === undefined || namespace.segments.length > under.segments.length) under = namespace;
 		}
 		if (under === undefined && !pendingNamespaces.some((namespace) => startsWith(namespace.segments, segments))) return undefined;
 		const label = "tools." + prefix;
@@ -350,7 +394,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			},
 		});
 	}
-	const toolsProxy = guard(tools, "tools", toolNames, toolsHint(""), namespaceOf);
+	const toolsProxy = guard(tools, "tools", toolNames, toolsHint(""), namespaceOf, undefined, "");
 
 	const globalNamespaces = new Map();
 	for (const { name, spread } of parse(globalsJson)) {

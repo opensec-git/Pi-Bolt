@@ -62,7 +62,8 @@ describe("JsonRpcLineReader", () => {
 		const next = JSON.stringify({ jsonrpc: "2.0", id: 2, result: {} });
 		feed(reader, Buffer.from(`${"a".repeat(50)}`), 10);
 		feed(reader, Buffer.from(`${"a".repeat(50)}\n${next}\n`), 10);
-		expect(errors[0]).toBe("MCP stdio message exceeds 64 bytes");
+		// Once, also when the rest of the line comes later (earendil-works/pi#13236).
+		expect(errors).toEqual(["MCP stdio message exceeds 64 bytes"]);
 		expect(messages).toEqual([{ jsonrpc: "2.0", id: 2, result: {} }]);
 	});
 

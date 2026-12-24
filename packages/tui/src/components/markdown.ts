@@ -1969,6 +1969,8 @@ export class Markdown implements Component {
 		this.highlightedCode = undefined;
 		this.nextHighlightedCode = undefined;
 		this.lastHighlight = undefined;
+		// (render() may come before the next renderLive(), which would then take its lines for current.)
+		this.live.text = undefined;
 		reportRenderChange(this);
 	}
 
@@ -1987,6 +1989,7 @@ export class Markdown implements Component {
 			this.cachedText = undefined;
 			this.cachedLines = undefined;
 			this.cachedTokens = undefined;
+			this.live.text = undefined;
 			this.live.tokens = undefined;
 			this.live.settings = undefined;
 			this.piecedTokens = false;
@@ -2097,12 +2100,11 @@ export class Markdown implements Component {
 		this.blockHighlightedCode = undefined;
 
 		const width = settings.width;
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
+		const margin = " ".repeat(this.sidePadding(width));
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
 		const addText = (line: string) => {
-			const lineWithMargins = leftMargin + line + rightMargin;
+			const lineWithMargins = margin + line + margin;
 			let drawn: string;
 			if (bgFn) {
 				drawn = applyBackgroundToLine(lineWithMargins, width, bgFn);
@@ -2147,10 +2149,11 @@ export class Markdown implements Component {
 		if (parts === undefined && token.type === "code" && markdownCaching && memos) {
 			// (The lines before and of the code are flat: renderCodeBlock().)
 			const code = this.codeBlockParts(token as Tokens.Code, contentWidth, nextTokenType);
+			// (Too narrow for the indent and a two-column character: wrapped like any other line.)
 			const addShadedLine =
-				code.shade && !bgFn
+				code.shade && !bgFn && contentWidth >= visibleWidth(code.indent) + 2
 					? (line: string) => {
-							lines.push(leftMargin + line + rightMargin);
+							lines.push(margin + line + margin);
 						}
 					: addRendered;
 			flatFrom = this.renderCodeBlock(code, settings, lines, addRendered, addShadedLine);
@@ -2336,10 +2339,15 @@ export class Markdown implements Component {
 		return lines;
 	}
 
+	/** The side padding at `width`: less than paddingX where that and one column of content would not fit (Text's too). */
+	private sidePadding(width: number): number {
+		return Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+	}
+
 	/** The tokens of the text at `width` (after the transform and tab replacement), or undefined when it has nothing to show. */
 	private tokensFor(width: number): { tokens: Token[]; contentWidth: number } | undefined {
 		// Calculate available width for content (subtract horizontal padding)
-		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const contentWidth = Math.max(1, width - this.sidePadding(width) * 2);
 		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
 		// (Only for the text as it is: a transform, such as one an extension adds, may give another.)
 		const transformed = text !== this.text;
@@ -3530,6 +3538,16 @@ export class Markdown implements Component {
 				for (let i = 0; leftover > 0 && i < numCols; i++) {
 					minColumnWidths[i]!++;
 					leftover--;
+				}
+				// One column holds no two-column character (CJK, emoji), whose rows would then come out broken: take it
+				// from the widest column.
+				for (let i = 0; i < numCols; i++) {
+					if (minColumnWidths[i] !== 1 || minWordWidths[i]! < 2) continue;
+					let widest = 0;
+					for (let j = 1; j < numCols; j++) if (minColumnWidths[j]! > minColumnWidths[widest]!) widest = j;
+					if (minColumnWidths[widest]! < 3) break;
+					minColumnWidths[widest]!--;
+					minColumnWidths[i] = 2;
 				}
 			}
 

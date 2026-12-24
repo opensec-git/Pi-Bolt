@@ -125,6 +125,74 @@ describe("AgentSession retry and event characterization", () => {
 		});
 	});
 
+	it("does not send a retry that a listener cancels as it is announced", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 0 } } });
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("answer"),
+		]);
+		harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") harness.session.abortRetry();
+		});
+
+		await harness.session.prompt("test");
+
+		expect(harness.faux.state.callCount).toBe(1);
+		expect(harness.session.isRetrying).toBe(false);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([{ success: false, finalError: "Retry cancelled" }]);
+	});
+
+	it("reports a retry whose response is aborted as cancelled", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 0 } } });
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("partial", { stopReason: "aborted" }),
+		]);
+
+		await harness.session.prompt("test");
+
+		expect(harness.session.retryAttempt).toBe(0);
+		expect(harness.eventsOfType("auto_retry_end")).toMatchObject([
+			{ success: false, attempt: 1, finalError: "Retry cancelled" },
+		]);
+	});
+
+	it("is idle again when a listener of compaction_start fails", async () => {
+		const harness = await createHarness({ settings: { compaction: { keepRecentTokens: 1 } } });
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		harness.session.subscribe((event) => {
+			if (event.type === "compaction_start") throw new Error("listener failed");
+		});
+
+		await expect(harness.session.compact()).rejects.toThrow("listener failed");
+		expect(harness.session.isIdle).toBe(true);
+		expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+	});
+
+	it("releases who waits for the session when a listener of agent_settled fails", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("answer")]);
+		let released = false;
+		harness.session.subscribe((event) => {
+			if (event.type === "agent_start") {
+				void harness.session.waitForIdle().then(() => {
+					released = true;
+				});
+			}
+			if (event.type === "agent_settled") throw new Error("listener failed");
+		});
+
+		await expect(harness.session.prompt("test")).rejects.toThrow("listener failed");
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(released).toBe(true);
+	});
+
 	it("exhausts max retries and emits a failure event", async () => {
 		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } } });
 		harnesses.push(harness);

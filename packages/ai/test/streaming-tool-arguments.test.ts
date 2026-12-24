@@ -434,6 +434,22 @@ describe.each(PATHS)("$name tool-call argument streaming", (path) => {
 });
 
 describe("tool-call stream state on errors", () => {
+	it.each([{}, { coalesceTextDeltas: true }, { skipToolArgumentPreviews: true }])(
+		"shows no arguments once the provider replaced their text with an empty one (%o)",
+		(options) => {
+			const stream = new AssistantMessageEventStream(options);
+			const args = new ToolCallArgumentsStream(stream);
+			const message = fauxAssistantMessage(fauxToolCall("bash", {}), { stopReason: "error" });
+			const block = message.content[0];
+			if (block?.type !== "toolCall") throw new Error("expected a tool call");
+			args.appendTo(block, '{"command":"ls"}');
+			args.replaceFor(block, "");
+			// The stream fails before the call ends, so the preview is what the message keeps.
+			stream.push({ type: "error", reason: "error", error: message });
+			expect(block.arguments).toEqual({});
+		},
+	);
+
 	it("leaves no stream state on the error message of a stream cut off mid-call", async () => {
 		const { text } = writeCall(2_000);
 		const cut = deltasOf(text, 16).slice(0, 20);

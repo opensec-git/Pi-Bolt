@@ -43,6 +43,26 @@ describe("schemaToType", () => {
 		expect(schemaToType({ type: "object", properties: {}, additionalProperties: false })).toBe("{}");
 	});
 
+	// earendil-works/pi#12814: schemas of MCP servers name the arguments beside "one of them is required".
+	it("keeps the properties beside anyOf, oneOf, and allOf", () => {
+		const properties = { path: { type: "string" }, url: { type: "string" } };
+		const either = [{ required: ["path"] }, { required: ["url"] }];
+		const conditional = [{ not: { required: ["path", "url"] } }];
+		const type = "{ path?: string; url?: string; }";
+		expect(schemaToType({ type: "object", properties, anyOf: either })).toBe(type);
+		expect(schemaToType({ type: "object", properties, oneOf: either })).toBe(type);
+		expect(schemaToType({ type: "object", properties, allOf: conditional })).toBe(type);
+		expect(
+			schemaToType({
+				type: "object",
+				properties: { id: { type: "string" } },
+				required: ["id"],
+				oneOf: [{ properties: { a: { type: "number" } } }, { properties: { b: { type: "number" } } }],
+			}),
+		).toBe("{ id: string; } & ({ a?: number; } | { b?: number; })");
+		expect(schemaToType({ type: "object", properties: {}, anyOf: either })).toBe("{ [key: string]: unknown; }");
+	});
+
 	it("puts property descriptions on comment lines", () => {
 		expect(
 			schemaToType({
@@ -190,6 +210,17 @@ describe("schemaToType", () => {
 		expect(schemaToType(schema, { maxChars: 10 })).toBe("unknown");
 	});
 
+	it("resolves a local reference to an item of an array", () => {
+		const root = { $defs: { pair: { prefixItems: [{ type: "string" }, { type: "number" }] } } };
+		expect(resolveSchemaRef("#/$defs/pair/prefixItems/1", root)).toEqual({ type: "number" });
+		for (const key of ["2", "01", "-1", "length", "at"]) {
+			expect(resolveSchemaRef(`#/$defs/pair/prefixItems/${key}`, root)).toBeUndefined();
+		}
+		expect(
+			schemaToType({ ...root, type: "object", properties: { key: { $ref: "#/$defs/pair/prefixItems/0" } } }),
+		).toContain("key?: string");
+	});
+
 	it("resolves local references and stops at recursive ones", () => {
 		const schema = {
 			type: "object",
@@ -219,6 +250,38 @@ describe("schemaToType", () => {
 			"[string, number]",
 		);
 		expect(schemaToType({ type: "array" })).toBe("unknown[]");
+	});
+
+	// earendil-works/pi#10740
+	it("renders items beside prefixItems as the rest of the tuple", () => {
+		const prefixItems = [{ type: "string" }, { type: "number" }];
+		expect(schemaToType({ type: "array", prefixItems, items: false })).toBe("[string, number]");
+		expect(schemaToType({ type: "array", prefixItems, items: { type: "boolean" } })).toBe(
+			"[string, number, ...Array<boolean>]",
+		);
+		expect(schemaToType({ type: "array", prefixItems: [], items: { type: "boolean" } })).toBe("Array<boolean>");
+	});
+
+	// earendil-works/pi#11122
+	it("keeps the type beside allOf, anyOf and oneOf", () => {
+		expect(schemaToType({ type: "string", allOf: [{ pattern: "^a" }, { pattern: "z$" }] })).toBe("string");
+		const own = { type: "object", properties: { a: { type: "string" }, b: { type: "number" } } };
+		const type = "{ a?: string; b?: number; }";
+		expect(
+			schemaToType({ ...own, allOf: [{ if: {}, else: { required: ["a"] } }, { not: { required: ["b"] } }] }),
+		).toBe(type);
+		for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+			expect(schemaToType({ ...own, [keyword]: [{ required: ["a"] }, { required: ["b"] }] })).toBe(type);
+		}
+		expect(schemaToType({ ...own, allOf: [{ properties: { c: { type: "boolean" } } }] })).toBe(
+			`${type} & { c?: boolean; }`,
+		);
+		expect(schemaToType({ type: "object", anyOf: [{ properties: { c: {} } }, { properties: { d: {} } }] })).toBe(
+			"{ c?: unknown; } | { d?: unknown; }",
+		);
+		expect(schemaToType({ type: "string", anyOf: [{ format: "date" }, { type: "string", format: "time" }] })).toBe(
+			"string",
+		);
 	});
 
 	it("renders types over the budget as unknown", () => {

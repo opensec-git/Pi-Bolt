@@ -327,6 +327,41 @@ describe("pi-messages", () => {
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("stream ended without a terminal event");
 	});
+
+	it("keeps the text that arrived when the reply breaks off or is cancelled", async () => {
+		const events = [
+			{ type: "start" },
+			{ type: "text_start", contentIndex: 0 },
+			{ type: "text_delta", contentIndex: 0, delta: "half an answer" },
+		];
+		const bytes = new TextEncoder().encode(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+		const received = [{ type: "text", text: "half an answer" }];
+		const model = createModel("http://127.0.0.1/v1");
+		const run = (signal: AbortSignal | undefined, onStart: (body: ReadableStreamDefaultController) => void) =>
+			stream(model, normalizeContext(context), {
+				apiKey: "test-key",
+				signal,
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(body) {
+								body.enqueue(bytes);
+								onStart(body);
+							},
+						}),
+					),
+			});
+
+		const broken = await run(undefined, (body) => body.close()).result();
+		expect(broken).toMatchObject({ stopReason: "error", content: received });
+
+		const abort = new AbortController();
+		const cancelled = run(abort.signal, (body) => {
+			abort.signal.addEventListener("abort", () => body.error(new Error("aborted")));
+		});
+		for await (const event of cancelled) if (event.type === "text_delta") abort.abort();
+		expect(await cancelled.result()).toMatchObject({ stopReason: "aborted", content: received });
+	});
 });
 
 describe("pi-messages api registration", () => {

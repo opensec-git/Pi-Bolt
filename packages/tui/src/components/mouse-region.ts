@@ -50,7 +50,8 @@ export class MouseRegion implements Component {
 
 	invalidate(): void {
 		this.copiedLines = undefined;
-		this.child.invalidate();
+		// (A renderer of an extension may return an object with only render().)
+		this.child.invalidate?.();
 		reportRenderChange(this);
 	}
 

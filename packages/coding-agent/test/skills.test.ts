@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { join, resolve } from "path";
 import { describe, expect, it } from "vitest";
@@ -83,6 +83,28 @@ describe("skills", () => {
 
 			expect(skills).toHaveLength(0);
 			expect(diagnostics.some((d: ResourceDiagnostic) => d.message.includes("description is required"))).toBe(true);
+		});
+
+		it("keeps a pattern with a leading slash to the folder of its ignore file", () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-skills-ignore-"));
+			try {
+				for (const path of ["kept", "linked", "group/linked"]) {
+					mkdirSync(join(dir, path), { recursive: true });
+					const name = path.replace("/", "-");
+					writeFileSync(join(dir, path, "SKILL.md"), `---\nname: ${name}\ndescription: Test.\n---\n`);
+				}
+				const names = () => loadSkillsFromDir({ dir, source: "test" }).skills.map((skill) => skill.name);
+
+				writeFileSync(join(dir, ".gitignore"), "/*\n!/kept/\n");
+				expect(names()).toEqual(["kept"]);
+				writeFileSync(join(dir, ".gitignore"), "/linked\n");
+				expect(names()).toEqual(["group-linked", "kept"]);
+				writeFileSync(join(dir, ".gitignore"), "");
+				writeFileSync(join(dir, "group", ".gitignore"), "/linked\n");
+				expect(names()).toEqual(["kept", "linked"]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
 		});
 
 		it("should ignore unknown frontmatter fields", () => {

@@ -20,6 +20,7 @@ import {
 	chmodSync,
 	cpSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -30,7 +31,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { constants, totalmem } from "node:os";
+import { constants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "./config.ts";
 import {
@@ -53,7 +54,7 @@ import {
 	piBoltReleasePlatform,
 	piBoltReleaseTag,
 } from "./pi-bolt.ts";
-import { downloadWithRetry, megabytes } from "./pi-bolt-download.ts";
+import { downloadWithRetry, megabytes, SMALL_FILE_MAX_BYTES } from "./pi-bolt-download.ts";
 import { chalk } from "./utils/lazy-packages.ts";
 
 /** What `pi-bolt compile` was asked for, kept in <install>/compile.json for the next compile without options. */
@@ -61,11 +62,6 @@ export interface CompileSelection {
 	only?: string[];
 	exclude?: string[];
 	noPackages?: boolean;
-	/**
-	 * The compiler's limit on the bytecode of one function, when a compile raised it (BUN_JSC_maximumAOTCandidateBytecodeSize):
-	 * the next compile uses it too.
-	 */
-	maximumBytecodeSize?: number;
 }
 
 interface CompileRecord extends CompileSelection {
@@ -98,6 +94,13 @@ interface Kit {
 	entries: string[];
 	args: string[];
 	env: Record<string, string>;
+	/** What the build keeps in and leaves out of Bun besides what its code uses. In no kit before 1.7.0. */
+	trim?: KitTrim;
+}
+
+interface KitTrim {
+	allow: string[];
+	remove: string[];
 }
 
 /**
@@ -224,8 +227,7 @@ export function candidateLines(
 class CompileError extends Error {}
 
 /**
- * A build stopped at a function too big to compile, of `size` bytes of bytecode: of the extensions `names`, or (none) to be
- * built again with the limit raised to its size (canRaiseLimit).
+ * A build stopped at a function too big to compile, of `size` bytes of bytecode, of the extensions `names`.
  */
 class TooBigToCompile extends Error {
 	names: string[];
@@ -235,20 +237,6 @@ class TooBigToCompile extends Error {
 		this.names = names;
 		this.size = size;
 	}
-}
-
-/**
- * The limit a compile raises by itself, to compile a function too big for the compiler's own (262144 bytes of bytecode) without
- * being asked, and the memory that takes. Measured on 56 published extensions: the 3 that passed 262144 had functions of 355 to
- * 609 KB, and built with the limit raised in 54 to 105 s, at about 2.7 GB at the most (the compiler's "minutes and tens of GB"
- * is for much bigger ones).
- */
-const RAISED_LIMIT_CAP = 1 << 20;
-const RAISED_LIMIT_MEMORY = 8 * 2 ** 30;
-
-/** Whether a compile raises the limit to `size` by itself: up to RAISED_LIMIT_CAP, on a machine with RAISED_LIMIT_MEMORY. */
-export function canRaiseLimit(size: number, memory = totalmem()): boolean {
-	return size <= RAISED_LIMIT_CAP && memory >= RAISED_LIMIT_MEMORY;
 }
 
 /** Where kit.json's paths say "the kit's folder" (scripts/make-kit.mjs). */
@@ -279,15 +267,11 @@ Options:
   --status           Show what is compiled in
   --kit FILE         Build with this compile kit instead of the release's (an archive or an unpacked folder)
   --runtime FILE     Build with this runtime instead of the release's (an archive, a folder, or the bun executable)
-  --out DIR          Build into DIR and install nothing (its work folder, and DIR.compile.log when it fails, go beside DIR)
+  --out DIR          Build into DIR, a new or empty folder or an earlier build's, and install nothing (its work folder, and
+                     DIR.compile.log when it fails, go beside DIR)
 
 --only, --exclude and --include take an extension by the name --list gives it, a package also by its name or source
 (@acme/pi-tools, npm:pi-lens) or its folder, and any extension by its file or folder.
-
-Environment:
-  BUN_JSC_maximumAOTCandidateBytecodeSize=N
-                     Compile functions of up to N bytes of bytecode (default 262144). compile.json keeps it: a later
-                     \`pi-bolt compile\` without it uses it too; N=262144 takes it back
 `;
 
 export function piBoltCompileUsage(): string {
@@ -356,13 +340,19 @@ const NETWORK_HINT =
  */
 export async function download(
 	url: string,
-	options: { idleSeconds?: number; onSize?: (bytes: number | undefined) => void; retryDelayMs?: number } = {},
+	options: {
+		idleSeconds?: number;
+		onSize?: (bytes: number | undefined) => void;
+		retryDelayMs?: number;
+		maxBytes?: number;
+	} = {},
 ): Promise<Buffer> {
 	try {
 		return await downloadWithRetry(url, {
 			idleSeconds: options.idleSeconds ?? DOWNLOAD_IDLE_SECONDS,
 			onSize: options.onSize,
 			retryDelayMs: options.retryDelayMs,
+			maxBytes: options.maxBytes,
 			onRetry: (line) => process.stderr.write(chalk.yellow(`download of ${basename(url)} failed: ${line}\n`)),
 		});
 	} catch (error) {
@@ -421,7 +411,7 @@ async function releaseFile(base: string, name: string, sha: Map<string, string>,
 		throw new CompileError(`checksum mismatch: the download of ${name} is corrupt or incomplete`);
 	}
 	mkdirSync(cacheDir, { recursive: true });
-	const partial = `${cached}.part`;
+	const partial = `${cached}.part-${process.pid}`;
 	writeFileSync(partial, data);
 	renameSync(partial, cached);
 	return cached;
@@ -471,8 +461,8 @@ export async function releaseArchives(
 		);
 	} else if (!sha) {
 		process.stderr.write(chalk.dim(`checking the release: ${base}/SHA256SUMS\n`));
-		const sums = await download(`${base}/SHA256SUMS`);
-		const signature = await download(`${base}/SHA256SUMS.sig`);
+		const sums = await download(`${base}/SHA256SUMS`, { maxBytes: SMALL_FILE_MAX_BYTES });
+		const signature = await download(`${base}/SHA256SUMS.sig`, { maxBytes: SMALL_FILE_MAX_BYTES });
 		sha = checkReleaseSums(sums, signature, version, key);
 		mkdirSync(cacheDir, { recursive: true });
 		writeFileSync(join(cacheDir, CACHED_SUMS), sums);
@@ -483,13 +473,38 @@ export async function releaseArchives(
 		? cachedArchive(cacheDir, names.runtime, sha!)
 		: await releaseFile(base, names.runtime, sha!, cacheDir);
 	const kit = cached ? cachedArchive(cacheDir, names.kit, sha!) : await releaseFile(base, names.kit, sha!, cacheDir);
-	// (A compile needs the files of one release: the others go.)
+	// (A compile needs the files of one release: the other releases' go. The folder may be one the user keeps other things in:
+	// those stay.)
 	const unpackedRuntime = `${runtime}.unpacked`;
 	const keep = [runtime, unpackedRuntime, kit, join(cacheDir, CACHED_SUMS), join(cacheDir, CACHED_SIGNATURE)];
 	for (const name of readdirSync(cacheDir)) {
-		if (!keep.includes(join(cacheDir, name))) rmSync(join(cacheDir, name), { recursive: true, force: true });
+		if (keep.includes(join(cacheDir, name)) || !/^[0-9a-f]{16}-pi-bolt-/.test(name)) continue;
+		// (Another compile's, still being written.)
+		const writer = /\.(?:tmp|part)-(\d+)$/.exec(name);
+		if (writer && Number(writer[1]) !== process.pid && processRunning(Number(writer[1]))) continue;
+		rmSync(join(cacheDir, name), { recursive: true, force: true });
 	}
 	return { runtime, kit };
+}
+
+/**
+ * Puts the runtime this compile unpacked, `unpacked`, in the cache as `cached`. When another compile put one there first, that
+ * one stays, as its build may be running from it, and is the one to use.
+ */
+export function cacheUnpackedRuntime(unpacked: string, cached: string): void {
+	try {
+		renameSync(unpacked, cached);
+		return;
+	} catch {
+		// (There already.)
+	}
+	if (!existsSync(join(cached, ".ready"))) {
+		// (Without .ready it is not whole.)
+		rmSync(cached, { recursive: true, force: true });
+		renameSync(unpacked, cached);
+		return;
+	}
+	rmSync(unpacked, { recursive: true, force: true });
 }
 
 /** A kit or runtime given on the command line: an unpacked folder as it is, an archive unpacked into `work`. */
@@ -512,13 +527,15 @@ function runtimeBun(path: string): string {
 
 /**
  * How each extension is fingerprinted (core/extensions/compiled.ts), from where the generator found it. `kinds`: each
- * package's kind by its folder.
+ * package's kind by its folder. `copiedAt`: when the generator began to copy the files. One changed since (its ctime: a
+ * package's files keep the times of their archive) may not be as it was copied, so the extension counts as changed.
  */
-function sourceOf(
+export function sourceOf(
 	plugin: ManifestPlan["plugins"][number],
 	roots: ManifestPlan["roots"],
 	kinds: ReadonlyMap<string, CompilePackage["kind"]>,
 	files: string[] | undefined,
+	copiedAt: number,
 ): CompiledExtensionSource {
 	const root = roots.find((r) => r.stageDir === plugin.stageDir)?.root ?? dirname(plugin.entry);
 	const entry = realpathSync(plugin.entry);
@@ -543,7 +560,8 @@ function sourceOf(
 	if (files) source = { ...source, files: files.includes(entry) ? files : [entry, ...files] };
 	const fingerprint = extensionFingerprint(source);
 	if (!fingerprint) throw new CompileError(`${plugin.entry}: could not read it`);
-	return { ...source, fingerprint };
+	const changed = (source.files ?? [entry]).some((file) => statSync(file).ctimeMs >= copiedAt);
+	return { ...source, fingerprint: changed ? `changed:${fingerprint}` : fingerprint };
 }
 
 /**
@@ -595,14 +613,50 @@ main(args, { compiledExtensions: compiledExtensionsOf(sources, manifest) });
 `;
 
 /**
- * The build's environment for this variant: the kit's (the release's default build), with this build's JIT and CPU, and the
- * limit on the bytecode of one function if one is set.
+ * Runs `bun build --compile` through Bun.build(), whose arguments it takes after compile.trim: the command has no option for
+ * that, and leaves out of an ahead-of-time compiled executable what its own code does not use. That is Bun's command line too,
+ * with the package manager and the scripts that BUN_BE_BUN=1 runs, which the release has. Errors are printed as the command
+ * prints them (BUNDLER_ERROR).
  */
-function buildEnvironment(kit: Kit, kitDir: string, maximumBytecodeSize: number | undefined): NodeJS.ProcessEnv {
+const TRIMMED_BUILD = `const [trim, ...args] = process.argv.slice(2);
+const options = { entrypoints: [], define: {}, throw: false, compile: { trim: JSON.parse(trim) } };
+const { compile } = options;
+for (let i = 0; i < args.length; i++) {
+	const [, name, value] = /^(--[^=]+)(?:=(.*))?$/s.exec(args[i]) ?? [];
+	if (name === undefined) options.entrypoints.push(args[i]);
+	else if (name === "--define") {
+		const define = args[++i];
+		const at = define.indexOf("=");
+		options.define[define.slice(0, at)] = define.slice(at + 1);
+	} else if (name === "--outfile") compile.outfile = args[++i];
+	else if (name === "--target") compile.target = value;
+	else if (name === "--format") options.format = value;
+	else if (name === "--splitting") options.splitting = true;
+	else if (name === "--compile-exec-argv") compile.execArgv = value.split(" ");
+	else if (name === "--no-compile-autoload-bunfig") compile.autoloadBunfig = false;
+	else if (name === "--no-compile-autoload-dotenv") compile.autoloadDotenv = false;
+	else if (name === "--compile-autoload-package-json") compile.autoloadPackageJson = true;
+	else if (name === "--aot") compile.aot = true;
+	else if (name === "--aot-allow-code-from-disk") compile.aotAllowCodeFromDisk = true;
+	else if (name === "--no-compile-function-source") compile.functionSource = false;
+	else if (name === "--aot-order") (compile.aotOrder ??= []).push(value);
+	else throw new Error("the build has an option that pi-bolt compile does not know: " + args[i]);
+}
+const { success, logs } = await Bun.build(options);
+for (const { level, message, position } of logs) {
+	const at = position ? "\\n    at " + position.file + ":" + position.line + ":" + position.column : "";
+	console.error((level === "warning" ? "warn" : level) + ": " + message + at);
+}
+process.exit(success ? 0 : 1);
+`;
+
+/**
+ * The build's environment for this variant: the kit's (the release's default build), with this build's JIT and CPU.
+ */
+function buildEnvironment(kit: Kit, kitDir: string): NodeJS.ProcessEnv {
 	const build = PIBOLT!;
 	const isBun15Aot = kit.args.includes("--aot");
 	const env: NodeJS.ProcessEnv = { ...process.env };
-	if (maximumBytecodeSize !== undefined && !isBun15Aot) env[SIZE_LIMIT] = String(maximumBytecodeSize);
 	for (const [name, value] of Object.entries(kit.env)) env[name] = value.split(KIT_FOLDER).join(kitDir);
 	delete env.BUN_AOT_JIT;
 	delete env.BUN_AOT_CPU;
@@ -619,10 +673,6 @@ function buildEnvironment(kit: Kit, kitDir: string, maximumBytecodeSize: number 
 	delete env.BUN_INTERNAL_SPAWN_HELPER;
 	return env;
 }
-
-/** The variable that sets the compiler's limit on the bytecode of one function, and its default (WebKit's OptionsList.h). */
-const SIZE_LIMIT = "BUN_JSC_maximumAOTCandidateBytecodeSize";
-const DEFAULT_SIZE_LIMIT = 262144;
 
 /** The compiler's "AOT: " lines that say why a build stops (the others report its progress). */
 const AOT_STOP = /cannot be compiled ahead of time|could not be compiled ahead of time|maximumAOTCandidateBytecodeSize/;
@@ -642,31 +692,13 @@ export function buildFailureReason(output: string, tooBig: string[] = []): strin
 	if (reason.length === 0) return lines.slice(-8).join("\n") || "(the compiler printed nothing)";
 	if (stops.some((index) => lines[index].includes("maximumAOTCandidateBytecodeSize"))) {
 		reason.push(
-			...(tooBig.length > 0
-				? tooBig
-				: [
-						`Leave that extension out with \`pi-bolt compile --exclude <name>\`, or compile it anyway with \`${SIZE_LIMIT}=<n> pi-bolt compile\`, which compile.json keeps for later compiles (docs/TROUBLESHOOTING.md).`,
-					]),
+			...(tooBig.length > 0 ? tooBig : ["Leave that extension out with `pi-bolt compile --exclude <name>`."]),
 		);
 	}
 	return reason.join("\n");
 }
 
 // --- a function too big to compile -----------------------------------------------------------------------------------
-
-/**
- * The limit a compile builds with: the one the environment sets, else the one compile.json keeps (a compile that raised it
- * records it, so that a later compile builds with it again). Undefined: the compiler's own.
- */
-export function bytecodeSizeLimit(env: NodeJS.ProcessEnv, record: { maximumBytecodeSize?: number } | undefined) {
-	const set = env[SIZE_LIMIT];
-	if (set === undefined || set === "") {
-		const kept = record?.maximumBytecodeSize;
-		return Number.isSafeInteger(kept) && kept! > 0 ? kept : undefined;
-	}
-	if (!/^\d+$/.test(set.trim())) throw new CompileError(`${SIZE_LIMIT}=${set}: not a number of bytes`);
-	return Number(set.trim());
-}
 
 /** The compiler's line for a function too big to compile (the WebKit patch, AOTCompiler.cpp). */
 const TOO_BIG =
@@ -934,7 +966,6 @@ function explainTooBig(
 	if (pieces.length === 0) return nothing;
 	const sizes = measurePieces(bun, pieces, names, work, env);
 	const kb = (bytes: number) => (bytes < 10240 ? `${bytes} bytes` : `${Math.round(bytes / 1024)} KB`);
-	const raise = `compile it anyway with \`${SIZE_LIMIT}=${tooBig.size} pi-bolt compile\`, which compile.json keeps for later compiles (docs/TROUBLESHOOTING.md).`;
 
 	if (!tooBig.topLevel) {
 		const ranked = pieces
@@ -947,8 +978,8 @@ function explainTooBig(
 		const lines = [
 			`That function is ${describePiece(largest.piece, plan, names)}: the largest of the extensions' functions, about ${kb(largest.size)} of bytecode as measured outside the compiler (which encodes it shorter)${next ? `, where the next largest is ${kb(next.size)}` : ""}.`,
 			names.length > 0
-				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`, or ${raise}`
-				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`.`
+				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`).`,
 		];
 		return { lines, names };
 	}
@@ -969,8 +1000,8 @@ function explainTooBig(
 		const lines = [
 			`That is the top-level code of ${names.length > 0 ? `the extension ${names.join(", ")}` : owner}, a file of its own: about ${kb(size)} of bytecode as measured outside the compiler (which encodes it shorter)${next ? `, where the next largest is ${kb(next[1])} (${next[0]})` : ""}.`,
 			names.length > 0
-				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`, or ${raise}`
-				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+				? `Leave it out with \`pi-bolt compile --exclude ${names.join(",")}\`.`
+				: `Leave out the extensions that use it (\`pi-bolt compile --exclude <name>\`).`,
 		];
 		return { lines, names };
 	}
@@ -978,7 +1009,7 @@ function explainTooBig(
 	const more = shares.size - listed.length;
 	const lines = [
 		`That is the top-level code of the whole program, not of one extension: Pi's own (about ${kb(Math.max(0, tooBig.size - theirs))}) and what each extension adds to it, measured outside the compiler: ${listed.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`,
-		`Leave out the extensions with the largest shares (\`pi-bolt compile --exclude <name>\`), or ${raise}`,
+		`Leave out the extensions with the largest shares (\`pi-bolt compile --exclude <name>\`).`,
 	];
 	return { lines, names: [] };
 }
@@ -1123,7 +1154,8 @@ process.stdout.write(JSON.stringify(inputs));
  * bundler's graph (`inputs`, paths relative to `cwd`) that are in the generator's folder `src`, each mapped to the file it was
  * copied from (its own, or a dependency's), with the package.json nearest each, within the folder it was copied from: its
  * `imports`, `exports` and `main` choose the modules too. Pi's modules, which the build has from the kit, are not the
- * extension's.
+ * extension's. Each is a real path, but one of a package found through a link: that by way of the link, so that the extension
+ * counts as changed once the link leads to another folder.
  */
 export function bundledFiles(
 	inputs: Record<string, string[]>,
@@ -1138,6 +1170,17 @@ export function bundledFiles(
 		]),
 	);
 	const bounds = [...plan.roots.map((root) => root.root), ...plan.dependencies.map((dependency) => dependency.from)];
+	const links = plan.dependencies.filter((dependency) => dependency.via !== undefined);
+	const installed = (file: string): string => {
+		if (!existsSync(file)) return file;
+		const real = realpathSync(file);
+		const link = links.find(({ from }) => isInside(from, file));
+		if (link) return join(link.via!, relative(link.from, file));
+		// (Below a folder copied as a whole, such as an extension's own node_modules.)
+		const root = plan.roots.find((candidate) => isInside(candidate.root, file));
+		const linked = root && relative(root.root, file).includes(`node_modules${sep}`);
+		return linked && real !== join(realpathSync(root.root), relative(root.root, file)) ? file : real;
+	};
 	const files = new Map<string, string[]>();
 	for (const plugin of plan.plugins) {
 		const start = resolve(src, plugin.importPath);
@@ -1156,14 +1199,14 @@ export function bundledFiles(
 		for (const copy of seen) {
 			const original = originalOfCopy(copy, src, plan);
 			if (!original) continue;
-			originals.add(existsSync(original) ? realpathSync(original) : original);
+			originals.add(installed(original));
 			const dir = dirname(original);
 			let manifest: string | undefined;
 			if (manifestMemo.has(dir)) {
 				manifest = manifestMemo.get(dir);
 			} else {
 				const found = nearestManifest(original, bounds);
-				manifest = found ? realpathSync(found) : undefined;
+				manifest = found ? installed(found) : undefined;
 				manifestMemo.set(dir, manifest);
 			}
 			if (manifest) originals.add(manifest);
@@ -1173,11 +1216,14 @@ export function bundledFiles(
 	return files;
 }
 
+function isInside(folder: string, file: string): boolean {
+	const path = relative(folder, file);
+	return !path.startsWith("..") && !isAbsolute(path);
+}
+
 /** The package.json nearest `file`, in its folder or one above it up to the folder of `bounds` it is in. */
 function nearestManifest(file: string, bounds: string[]): string | undefined {
-	const bound = bounds
-		.filter((folder) => !relative(folder, file).startsWith("..") && !isAbsolute(relative(folder, file)))
-		.sort((a, b) => b.length - a.length)[0];
+	const bound = bounds.filter((folder) => isInside(folder, file)).sort((a, b) => b.length - a.length)[0];
 	if (!bound) return undefined;
 	for (let folder = dirname(file); ; folder = dirname(folder)) {
 		if (existsSync(join(folder, "package.json"))) return join(folder, "package.json");
@@ -1203,7 +1249,10 @@ export function extensionFiles(
 	try {
 		const inputs = JSON.parse(result.stdout ?? "") as Record<string, string[]>;
 		// (Through its links, as the bundler names the files: /var is /private/var on macOS.)
-		return bundledFiles(inputs, realpathSync(cwd), realpathSync(dirname(plan.manifest)), plan);
+		const files = bundledFiles(inputs, realpathSync(cwd), realpathSync(dirname(plan.manifest)), plan);
+		// (A module only the generator's folder has, such as its stand-in for a package that needs the JIT, is no installed file:
+		// the package.json beside it is, and changes with the package.)
+		return new Map([...files].map(([name, paths]) => [name, paths.filter((path) => existsSync(path))]));
 	} catch {
 		return new Map();
 	}
@@ -1601,15 +1650,18 @@ async function buildExecutable(
 	buildDir: string,
 	log: string,
 	kinds: ReadonlyMap<string, CompilePackage["kind"]>,
-	maximumBytecodeSize: number | undefined,
 	chosen: { only?: string[]; exclude?: string[] },
+	copiedAt: number,
 ): Promise<void> {
 	const build = PIBOLT!;
 	const agent = join(kitDir, kit.agent);
 	const staging = join(agent, ".pibolt-plugins");
 	const files = extensionFiles(bun, plan, agent, dirname(stage));
 	const sources = Object.fromEntries(
-		plan.plugins.map((plugin) => [plugin.name, sourceOf(plugin, plan.roots, kinds, files.get(plugin.name))]),
+		plan.plugins.map((plugin) => [
+			plugin.name,
+			sourceOf(plugin, plan.roots, kinds, files.get(plugin.name), copiedAt),
+		]),
 	);
 	writeFileSync(join(staging, "sources.json"), `${JSON.stringify(sources, null, "\t")}\n`);
 	writeFileSync(join(staging, "entry.ts"), ENTRY);
@@ -1631,6 +1683,9 @@ async function buildExecutable(
 					!arg.startsWith("--aot-order="),
 			);
 			if (!kitArgs.includes("--bytecode")) kitArgs.push("--bytecode");
+		} else if (plan.plugins.length > 0) {
+			// An extension may send a function's source elsewhere: a browser page's evaluate(), a worker, `new Function`.
+			kitArgs = kitArgs.filter((arg) => arg !== "--no-compile-function-source");
 		}
 		if (build.variant.endsWith("-baseline")) {
 			kitArgs = kitArgs.map((arg) =>
@@ -1644,7 +1699,7 @@ async function buildExecutable(
 	if (!kitArgs.some((arg) => arg.startsWith("PI_PLATFORM="))) {
 		extraDefines.push("--define", `PI_PLATFORM="${process.platform}"`);
 	}
-	const args = [
+	const buildArgs = [
 		...kitArgs,
 		...extraDefines,
 		"--define",
@@ -1655,6 +1710,13 @@ async function buildExecutable(
 		"--outfile",
 		executable,
 	];
+	let args = buildArgs;
+	// (The build with the JIT is not trimmed: it has all of Bun.)
+	if (isBun15Aot && !build.jit && kit.trim) {
+		const script = join(staging, "build.mjs");
+		writeFileSync(script, TRIMMED_BUILD);
+		args = [script, JSON.stringify(kit.trim), ...buildArgs.filter((arg) => arg !== "build" && arg !== "--compile")];
+	}
 	const compilingLine = `compiling ahead of time to machine code (about ${build.jit ? 40 : 20} s)\n`;
 	process.stderr.write(chalk.dim(`bundling Pi ${kit.pi} with ${plan.plugins.length} extension(s)\n`));
 	// (The compiler's first "AOT: " line: the bundle is made, and its code is being compiled. Bun 1.5+ does not emit "AOT: " lines.)
@@ -1663,16 +1725,11 @@ async function buildExecutable(
 		compiling = true;
 		process.stderr.write(chalk.dim("compiling ahead of time to machine code (about 20 s)\n"));
 	}
-	const result = await runBuild(
-		bun,
-		args,
-		{ cwd: agent, env: buildEnvironment(kit, kitDir, maximumBytecodeSize) },
-		(line) => {
-			if (compiling || !line.startsWith("AOT: ")) return;
-			compiling = true;
-			process.stderr.write(chalk.dim(compilingLine));
-		},
-	);
+	const result = await runBuild(bun, args, { cwd: agent, env: buildEnvironment(kit, kitDir) }, (line) => {
+		if (compiling || !line.startsWith("AOT: ")) return;
+		compiling = true;
+		process.stderr.write(chalk.dim(compilingLine));
+	});
 	if (result.interrupted) throw new CompileError(`interrupted (${result.interrupted}): nothing was installed`);
 	if (result.status !== 0 || !existsSync(executable)) {
 		const output = result.output;
@@ -1684,8 +1741,6 @@ async function buildExecutable(
 				? `the compiler was stopped by ${result.signal}${result.signal === "SIGKILL" ? " (by the system when memory runs out, most often)" : ""}\n`
 				: "";
 		const tooBig = functionTooBig(output);
-		// (Not over a limit the command was given.)
-		if (tooBig && !process.env[SIZE_LIMIT] && canRaiseLimit(tooBig.size)) throw new TooBigToCompile([], tooBig.size);
 		const explained = tooBig
 			? explainTooBig(tooBig, plan, bun, agent, dirname(stage), kit.args.includes("--splitting"))
 			: { lines: [], names: [] };
@@ -1726,6 +1781,47 @@ function install(stage: string, current: string): void {
 	rmSync(previous, { recursive: true, force: true });
 	renameSync(current, previous);
 	renameSync(stage, current);
+}
+
+/** Refuses an --out that holds anything but an earlier build, which the new one replaces. */
+export function checkOutFolder(out: string): void {
+	const stats = statSync(out, { throwIfNoEntry: false });
+	if (!stats) return;
+	if (!stats.isDirectory()) throw new CompileError(`--out ${out} is a file: name a folder for the build`);
+	const names = readdirSync(out);
+	if (names.length === 0) return;
+	const about = join(out, "pi-bolt.txt");
+	const isBuild =
+		(names.includes("pi") || names.includes("pi.exe")) &&
+		existsSync(about) &&
+		/^Pi-Bolt \d/.test(readFileSync(about, "utf8"));
+	if (!isBuild) {
+		throw new CompileError(
+			`--out ${out} is not empty and holds no earlier build of Pi-Bolt: name a new or empty folder`,
+		);
+	}
+}
+
+/** Puts the finished build `stage` at `out`. An earlier build there goes only once the new one is in its place. */
+export function publishTo(stage: string, out: string): void {
+	checkOutFolder(out);
+	if (!lstatSync(out, { throwIfNoEntry: false })) {
+		renameSync(stage, out);
+		return;
+	}
+	const previous = `${out}.previous-${process.pid}`;
+	renameSync(out, previous);
+	try {
+		renameSync(stage, out);
+	} catch (error) {
+		renameSync(previous, out);
+		throw error;
+	}
+	try {
+		rmSync(previous, { recursive: true, force: true });
+	} catch {
+		process.stderr.write(chalk.yellow(`could not remove the build before: ${previous}\n`));
+	}
 }
 
 /** Whether the build in `buildDir` has extensions compiled in: its pi-bolt.txt names them (buildExecutable). */
@@ -1798,7 +1894,7 @@ export function chooseExtensions(
 	];
 	const unknown = given.filter((value) => !known(value));
 	const named = (values: string[] = []) =>
-		found.filter((plugin) => values.some((value) => namesPlugin(value, plugin))).map((plugin) => plugin.name);
+		found.filter((plugin) => values.some((value) => namesPlugin(value, plugin, found))).map((plugin) => plugin.name);
 	const kept = options.again || !(options.noExclude || options.only?.length) ? (record?.exclude ?? []) : [];
 	const included = named(options.include);
 	const stale = kept.filter((name) => !found.some((plugin) => plugin.name === name));
@@ -1981,6 +2077,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 	const { agentDir, packages, plan: planned, selection } = await planCompile(options, record);
 	if (options.list) return;
 	const where = options.out ? undefined : installation();
+	if (options.out) checkOutFolder(options.out);
 	const platform = platformName();
 	const workParent = where?.installDir ?? dirname(resolve(options.out!));
 	const log = compileLogPath(workParent, options.out);
@@ -2019,9 +2116,8 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 					rmSync(tmpRuntime, { recursive: true, force: true });
 					untar(archives.runtime, tmpRuntime);
 					writeFileSync(join(tmpRuntime, ".ready"), "1\n");
-					rmSync(cachedRuntimeDir, { recursive: true, force: true });
 					try {
-						renameSync(tmpRuntime, cachedRuntimeDir);
+						cacheUnpackedRuntime(tmpRuntime, cachedRuntimeDir);
 						bun = runtimeBun(cachedRuntimeRoot);
 					} catch {
 						rmSync(tmpRuntime, { recursive: true, force: true });
@@ -2065,6 +2161,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		const kinds = new Map(packages.packages.map((pkg) => [resolve(pkg.root), pkg.kind]));
 		const generatorEnv = { ...process.env };
 		delete generatorEnv.BUN_BE_BUN;
+		const copiedAt = Date.now();
 		const generated = run(bun, generatorArgs, { env: generatorEnv });
 		if (generated.status !== 0) throw new CompileError(generated.stderr.trim().replace(/^error: /, ""));
 		let plan = JSON.parse(generated.stdout) as ManifestPlan;
@@ -2104,36 +2201,14 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		// (Built again without the extensions whose module throws in the build, until none does: once, as a rule.)
 		for (let attempt = 0; ; attempt++) {
 			try {
-				await buildExecutable(
-					kit,
-					kitDir,
-					bun,
-					plan,
-					stage,
-					buildDir,
-					log,
-					kinds,
-					options.maximumBytecodeSize,
-					selection,
-				);
+				await buildExecutable(kit, kitDir, bun, plan, stage, buildDir, log, kinds, selection, copiedAt);
 			} catch (error) {
 				if (!(error instanceof TooBigToCompile) || attempt >= 4) throw error;
-				const limit = options.maximumBytecodeSize ?? DEFAULT_SIZE_LIMIT;
-				if (error.names.length === 0) {
-					// (Kept in compile.json, as one the command was given: the next compile builds with it at once.)
-					options.maximumBytecodeSize = error.size;
-					process.stderr.write(
-						chalk.dim(
-							`a function is ${error.size} bytes of bytecode, over the compiler's limit of ${limit}: building again with ${SIZE_LIMIT}=${error.size} (a minute or two more)\n`,
-						),
-					);
-					continue;
-				}
 				leave(
 					error.names.map((name) => ({
 						name,
 						origin: plan.plugins.find((plugin) => plugin.name === name)?.origin ?? "?",
-						reason: `a function of it is too big for the compiler (${error.size} bytes of bytecode, over ${limit}; \`${SIZE_LIMIT}=${error.size} pi-bolt compile\` compiles it in)`,
+						reason: `a function of it is too big for the compiler (${error.size} bytes of bytecode)`,
 					})),
 				);
 				continue;
@@ -2167,8 +2242,7 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 		removeOldLog(log, where !== undefined);
 		const took = `${Math.round((Date.now() - started) / 1000)} s`;
 		if (options.out) {
-			rmSync(options.out, { recursive: true, force: true });
-			renameSync(stage, options.out);
+			publishTo(stage, options.out);
 			console.log(
 				chalk.green(
 					`Built Pi-Bolt ${build.version} with ${names.join(", ")} compiled in${leftNote}, in ${took}: ${options.out}`,
@@ -2183,10 +2257,6 @@ async function compile(options: CompileOptions, record: CompileSelection | undef
 			...(selection.only?.length ? { only: selection.only } : {}),
 			...(selection.exclude.length > 0 ? { exclude: selection.exclude } : {}),
 			...(options.noPackages ? { noPackages: true } : {}),
-			// (The compiler's own limit is not recorded: setting it so is how a raised one is taken back.)
-			...(options.maximumBytecodeSize !== undefined && options.maximumBytecodeSize !== DEFAULT_SIZE_LIMIT
-				? { maximumBytecodeSize: options.maximumBytecodeSize }
-				: {}),
 		};
 		writeFileSync(join(where!.installDir, "compile.json"), `${JSON.stringify(record, null, "\t")}\n`);
 		console.log(chalk.green(`Compiled into Pi-Bolt ${build.version} in ${took}: ${names.join(", ")}${leftNote}`));
@@ -2233,7 +2303,8 @@ async function off(installAgain: () => Promise<boolean>): Promise<boolean> {
 	} finally {
 		for (const [signal, handler] of handlers) process.off(signal, handler);
 		if (had) {
-			if (installed) rmSync(aside, { force: true });
+			// (Both: a --status or --list run meanwhile puts the record back.)
+			if (installed) for (const path of [aside, record]) rmSync(path, { force: true });
 			else recoverRecord(installDir);
 		}
 	}
@@ -2247,9 +2318,11 @@ async function off(installAgain: () => Promise<boolean>): Promise<boolean> {
 export async function runPiBoltCompile(args: string[], installAgain: () => Promise<boolean>): Promise<number> {
 	const options: CompileOptions = {};
 	let mode: "compile" | "status" | "off" = "compile";
+	const given = new Set<string>();
 	try {
 		for (let index = 0; index < args.length; index++) {
 			const arg = args[index];
+			given.add(arg);
 			switch (arg) {
 				case "-h":
 				case "--help":
@@ -2295,6 +2368,8 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 					throw new CompileError(`unknown option ${arg}\n\n${USAGE}`);
 			}
 		}
+		// (--off installs the release again: not what a command that also asks for a list or a build elsewhere means.)
+		if (given.has("--off") && given.size > 1) throw new CompileError("--off takes no other options");
 		if (!PIBOLT) throw new CompileError("compiling extensions in is for Pi-Bolt builds");
 		if (process.platform === "win32")
 			throw new CompileError("compiling extensions in is not available on Windows yet");
@@ -2325,14 +2400,6 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 		const selects = [options.only, options.exclude, options.include, options.noExclude, options.noPackages];
 		if (record && selects.every((value) => value === undefined)) {
 			Object.assign(options, { again: true, only: record.only, noPackages: record.noPackages });
-		}
-		options.maximumBytecodeSize = bytecodeSizeLimit(process.env, record);
-		if (options.maximumBytecodeSize !== undefined && !process.env[SIZE_LIMIT]) {
-			process.stderr.write(
-				chalk.dim(
-					`compiling with ${SIZE_LIMIT}=${options.maximumBytecodeSize}, as ${join(installDir!, "compile.json")} records (${SIZE_LIMIT}=${DEFAULT_SIZE_LIMIT} takes it back)\n`,
-				),
-			);
 		}
 		await compile(options, record);
 		return 0;

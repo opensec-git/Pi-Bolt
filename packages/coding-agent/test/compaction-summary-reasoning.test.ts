@@ -1,5 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Model, normalizeContext, type TranscriptContext } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	type Model,
+	normalizeContext,
+	registerSessionResourceCleanup,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type CompactionPreparation,
@@ -94,6 +100,17 @@ describe("generateSummary reasoning options", () => {
 			reasoning: "medium",
 			apiKey: "test-key",
 		});
+	});
+
+	it("keeps the end of a message that needs more requests than a split summary makes", async () => {
+		const model = { ...createModel(false), contextWindow: 12_288 };
+		const content = `start${"x".repeat(500_000)}end`;
+		await generateSummaryWithUsage([{ role: "user", content, timestamp: 1 }], model, 4096, "test-key");
+
+		const prompts = completeSimpleMock.mock.calls.map(([, context]) => JSON.stringify(context));
+		expect(prompts).toHaveLength(12);
+		expect(prompts[0]).toContain("earlier characters omitted");
+		expect(prompts[11]).toContain("xend");
 	});
 
 	it("preserves the string result from generateSummary", async () => {
@@ -197,7 +214,7 @@ describe("generateSummary reasoning options", () => {
 	});
 
 	it("rejects a length-limited history summary", async () => {
-		completeSimpleMock.mockResolvedValueOnce({
+		completeSimpleMock.mockResolvedValue({
 			...mockSummaryResponse,
 			stopReason: "length",
 			content: [{ type: "text", text: "partial" }],
@@ -209,7 +226,7 @@ describe("generateSummary reasoning options", () => {
 	});
 
 	it("rejects a length-limited split-turn summary", async () => {
-		completeSimpleMock.mockResolvedValueOnce({
+		completeSimpleMock.mockResolvedValue({
 			...mockSummaryResponse,
 			stopReason: "length",
 			content: [{ type: "text", text: "partial" }],
@@ -386,4 +403,52 @@ describe("generateSummary reasoning options", () => {
 		).rejects.toThrow("generation hit the token cap");
 		expect(completeSimpleMock).toHaveBeenCalledTimes(2);
 	});
+
+	it.each([
+		["a model that reasons although it is not declared to", false, 1],
+		["a model that reasons although it is asked not to", true, 2],
+	])(
+		"asks for the model's own output limit when the cap cuts off the summary of %s",
+		async (_name, reasoning, capped) => {
+			const cutOff: AssistantMessage = { ...mockSummaryResponse, stopReason: "length", content: [] };
+			for (let i = 0; i < capped; i++) completeSimpleMock.mockResolvedValueOnce(cutOff);
+
+			const result = await generateSummaryWithUsage(
+				messages,
+				createModel(reasoning, 32000),
+				4000,
+				"test-key",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				"high",
+			);
+
+			expect(result.text).toBe("## Goal\nTest summary");
+			expect(result.usage.totalTokens).toBe(20 * (capped + 1));
+			expect(completeSimpleMock.mock.calls.map((call) => call[2]?.maxTokens)).toEqual([
+				...Array<number>(capped).fill(4096),
+				undefined,
+			]);
+		},
+	);
+
+	it.each(["stop", "error"] as const)(
+		"releases what the request caches keep for a one-off summary that ends with %s, not for a caller's session",
+		async (stopReason) => {
+			completeSimpleMock.mockResolvedValue({ ...mockSummaryResponse, stopReason });
+			const released: Array<string | undefined> = [];
+			const unregister = registerSessionResourceCleanup((sessionId) => released.push(sessionId), "request-cache");
+			try {
+				const context = normalizeContext({ messages: [{ role: "user", content: "x", timestamp: 1 }] });
+				await completeSummarization(createModel(false), context, { sessionId: "session" });
+				expect(released).toEqual([]);
+				await completeSummarization(createModel(false), context, {});
+				expect(released).toEqual([completeSimpleMock.mock.calls[1][2].sessionId]);
+			} finally {
+				unregister();
+			}
+		},
+	);
 });

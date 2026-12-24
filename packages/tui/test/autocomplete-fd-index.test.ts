@@ -256,6 +256,37 @@ describe("@ completion from an fd listing", { skip: !fdPath }, () => {
 		assert.deepStrictEqual(await values("see @newer"), ["@newer.txt"]);
 	});
 
+	test("an @ token in the place of an earlier one sees files added and removed since", async () => {
+		let now = Date.now();
+		mock.method(Date, "now", () => now);
+		const provider = new CombinedAutocompleteProvider([], root, fdPath);
+		const values = async (line: string) => (await suggest(provider, line)).map((item) => item.value);
+		writeFiles(root, ["earlier.txt"]);
+		for (const query of ["@", "@e", "@ea"]) assert.ok((await values(query)).includes("@earlier.txt"), query);
+		await settle();
+		// The next prompt.
+		now += 60_000;
+		writeFiles(root, ["later.txt"]);
+		unlinkSync(join(root, "earlier.txt"));
+		const listed = await values("@");
+		assert.ok(listed.includes("@later.txt") && !listed.includes("@earlier.txt"));
+		await settle();
+		now += 60_000;
+		unlinkSync(join(root, "later.txt"));
+		assert.deepStrictEqual(await values("@lat"), []);
+		// The same query again.
+		await settle();
+		writeFiles(root, ["same-one.txt"]);
+		now += 60_000;
+		assert.deepStrictEqual(await values("@same"), ["@same-one.txt"]);
+		await settle();
+		now += 60_000;
+		unlinkSync(join(root, "same-one.txt"));
+		writeFiles(root, ["same-two.txt"]);
+		assert.deepStrictEqual(await values("@same"), ["@same-two.txt"]);
+		unlinkSync(join(root, "same-two.txt"));
+	});
+
 	test("keeps a listing per folder, and a new provider lists its own folder", async () => {
 		const other = join(root, "docs");
 		const provider = new CombinedAutocompleteProvider([], root, fdPath);

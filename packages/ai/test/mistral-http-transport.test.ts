@@ -1,11 +1,15 @@
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamMistral } from "../src/api/mistral-conversations.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 
 const PI_USER_AGENT = formatUserAgent({ client: "" });
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 function createSseResponse(events: unknown[], headers?: Record<string, string>): Response {
 	const body = `${events.map((event) => `data: ${JSON.stringify(event)}`).join("\r\n\r\n")}\r\n\r\ndata: [DONE]\r\n\r\n`;
@@ -524,6 +528,63 @@ describe("Mistral HTTP transport", () => {
 
 		expect(message.stopReason).toBe("stop");
 		expect(message.content).toEqual([{ type: "thinking", thinking: "xxxxx" }]);
+	});
+
+	it("ends the header timeout at the headers also when the caller gave no signal", async () => {
+		const timeout = new AbortController();
+		vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+		const fetch: FetchFunction = async (_url, init) =>
+			new Response(
+				new ReadableStream(
+					{
+						pull(controller) {
+							timeout.abort(new DOMException("too long", "TimeoutError"));
+							if (init?.signal?.aborted) {
+								controller.error(init.signal.reason);
+								return;
+							}
+							const event = `data: ${JSON.stringify(createTerminalEvent())}\n\ndata: [DONE]\n\n`;
+							controller.enqueue(new TextEncoder().encode(event));
+							controller.close();
+						},
+					},
+					{ highWaterMark: 0 },
+				),
+				{ headers: { "content-type": "text/event-stream" } },
+			);
+		const message = await streamMistral(
+			getModel("mistral", "mistral-large-latest"),
+			normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+			{ apiKey: "test", fetch },
+		).result();
+		expect(message.stopReason).toBe("stop");
+	});
+
+	it("can be cancelled while the body of an error response does not arrive", async () => {
+		const caller = new AbortController();
+		let passedOn = false;
+		const fetch: FetchFunction = async (_url, init) =>
+			new Response(
+				new ReadableStream(
+					{
+						pull(controller) {
+							caller.abort();
+							passedOn = init?.signal?.aborted === true;
+							// (Without the cancel this body would never end.)
+							controller.error(new DOMException("ended", "AbortError"));
+						},
+					},
+					{ highWaterMark: 0 },
+				),
+				{ status: 400 },
+			);
+		const message = await streamMistral(
+			getModel("mistral", "mistral-large-latest"),
+			normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+			{ apiKey: "test", fetch, signal: caller.signal },
+		).result();
+		expect(message.stopReason).toBe("aborted");
+		expect(passedOn).toBe(true);
 	});
 
 	it("preserves HTTP status and response bodies in errors", async () => {

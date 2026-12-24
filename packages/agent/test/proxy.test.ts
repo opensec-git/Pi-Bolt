@@ -74,6 +74,95 @@ describe("streamProxy", () => {
 		});
 	});
 
+	it("reads events without a space after the colon", async () => {
+		const toolCall = { type: "toolCall" as const, id: "call_1", name: "lookup", arguments: { value: "AB" } };
+		const lines = [
+			`data: ${JSON.stringify({ type: "start" })}`,
+			`data: ${JSON.stringify({ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "lookup" })}`,
+			`data: ${JSON.stringify({ type: "toolcall_delta", contentIndex: 0, delta: '{"value":"A' })}`,
+			`data:${JSON.stringify({ type: "toolcall_end", contentIndex: 0, toolCall })}`,
+			`data:${JSON.stringify({ type: "done", reason: "toolUse", usage })}`,
+		];
+		vi.stubGlobal("fetch", async () => new Response(`${lines.join("\r\n\r\n")}\r\n\r\n`, { status: 200 }));
+		const result = await streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+		expect(result.stopReason).toBe("toolUse");
+		expect(result.content).toEqual([toolCall]);
+	});
+
+	it("reports tool input that broke off when the call has no end event", async () => {
+		const run = (delta: string) => {
+			const proxyEvents: ProxyAssistantMessageEvent[] = [
+				{ type: "start" },
+				{ type: "toolcall_start", contentIndex: 0, id: "call_1", toolName: "lookup" },
+				{ type: "toolcall_delta", contentIndex: 0, delta },
+				{ type: "done", reason: "toolUse", usage },
+			];
+			const body = proxyEvents.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+			vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+			return streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
+				authToken: "test-token",
+				proxyUrl: "https://proxy.example.com",
+			}).result();
+		};
+		const [whole] = (await run('{"value":"A"}')).content;
+		expect(whole).toMatchObject({ type: "toolCall", arguments: { value: "A" } });
+		expect(whole).not.toHaveProperty("argumentsError");
+		const [broken] = (await run('{"value":"A')).content;
+		expect(broken).toMatchObject({ type: "toolCall", argumentsError: expect.any(String) });
+	});
+
+	it("cancels the response when an event cannot be read", async () => {
+		let cancelled = false;
+		vi.stubGlobal(
+			"fetch",
+			async () =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(new TextEncoder().encode("data: {broken\n\n"));
+						},
+						cancel() {
+							cancelled = true;
+						},
+					}),
+				),
+		);
+		const result = await streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(cancelled).toBe(true);
+	});
+
+	it("ends as cancelled when a listener cancels in the middle of the events that arrived together", async () => {
+		const proxyEvents: ProxyAssistantMessageEvent[] = [
+			{ type: "start" },
+			{ type: "text_start", contentIndex: 0 },
+			{ type: "text_delta", contentIndex: 0, delta: "late" },
+			{ type: "done", reason: "stop", usage },
+		];
+		const body = proxyEvents.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+		vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+		const controller = new AbortController();
+		const stream = streamProxy(model, normalizeContext({ systemPrompt: "", messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+			signal: controller.signal,
+		});
+		const events: string[] = [];
+		await stream.consume((event) => {
+			events.push(event.type);
+			if (event.type === "start") controller.abort();
+			return undefined;
+		});
+		expect(events).toEqual(["start", "error"]);
+		expect((await stream.result()).stopReason).toBe("aborted");
+	});
+
 	// Regression tests for https://github.com/earendil-works/pi/issues/8996
 	it("processes terminal metadata when the event is not newline-terminated", async () => {
 		const start = `data: ${JSON.stringify({ type: "start" })}\n\n`;

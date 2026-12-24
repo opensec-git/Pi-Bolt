@@ -170,6 +170,31 @@ describe("who starts an update", () => {
 		});
 	});
 
+	it("each build of an installation once a day: the JIT build is updated although the standard one looked first", () => {
+		const start = 1_000_000;
+		const runs = (build: string) =>
+			Object.defineProperty(process, "execPath", { value: join(installDir, build, "pi"), configurable: true });
+		const plan = (now: number) => planAutoUpdate(true, { ...on, now }).kind;
+		runs("pi-bolt-linux-x64");
+		writeAutoUpdateRecord(installDir, { checkedAt: start, result: { kind: "current", version: "1.0.2" } });
+		runs("pi-bolt-linux-x64-jit");
+		expect(plan(start + 1)).toBe("start");
+		writeAutoUpdateRecord(installDir, { checkedAt: start + 1, result: { kind: "installed", version: "1.0.3" } });
+		expect(plan(start + 2)).toBe("skip");
+		runs("pi-bolt-linux-x64");
+		expect(plan(start + 2)).toBe("skip");
+		// (How the JIT build's update ended is not this one's.)
+		expect(readAutoUpdateRecord(installDir)).toEqual({ checkedAt: start });
+		expect(plan(start + AUTO_UPDATE_INTERVAL_MS)).toBe("start");
+	});
+
+	it("a record an older Pi-Bolt wrote counts for every build", () => {
+		const record = { checkedAt: 1_000_000, result: { kind: "current", version: "1.0.2" } };
+		writeFileSync(autoUpdatePaths(installDir).record, JSON.stringify(record));
+		expect(readAutoUpdateRecord(installDir)).toEqual(record);
+		expect(planAutoUpdate(true, { ...on, now: 1_000_001 })).toMatchObject({ kind: "skip" });
+	});
+
 	it("PIBOLT_NO_AUTO_UPDATE turns it off whatever the setting says", () => {
 		for (const value of ["1", "true", "yes"]) {
 			expect(planAutoUpdate(true, { ...on, env: { PIBOLT_NO_AUTO_UPDATE: value } })).toEqual({
@@ -530,6 +555,16 @@ chmod +x "$dir/pi"
 		await handlePackageCommand(["update", "--background"]);
 		expect(readAutoUpdateRecord(installDir)?.result).toEqual({ kind: "current", version: "1.0.2" });
 		expect(requests).toEqual(["/opensec-git/Pi-Bolt/releases/latest"]);
+	});
+
+	it("pi-bolt update --channel beta says that the npm package has stable releases only", async () => {
+		const printed = () => vi.mocked(console.log).mock.calls.join("\n");
+		await handlePackageCommand(["update", "--extensions", "--channel", "beta"]);
+		expect(printed()).toContain("Release channel: beta");
+		expect(printed()).not.toContain("stable releases only");
+		vi.stubEnv("PIBOLT_NPM", "1");
+		await handlePackageCommand(["update", "--extensions", "--channel", "beta"]);
+		expect(printed()).toContain("The npm package has stable releases only");
 	});
 
 	it("one at a time: an update another Pi-Bolt holds the lock of is not started again", async () => {

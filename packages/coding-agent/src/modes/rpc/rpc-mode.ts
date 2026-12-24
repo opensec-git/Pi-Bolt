@@ -11,7 +11,6 @@
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
 
-import type { AgentSessionEvent } from "../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type {
 	ExtensionUIDialogOptions,
@@ -32,7 +31,7 @@ import { SubagentStreams } from "../../core/subagent-stream.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
-import { toJsonEvent } from "../json-event.ts";
+import { createJsonEventLineSerializer } from "../json-event.ts";
 import { exitOnUncaughtErrors } from "../uncaught-errors.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import { describeProviders } from "./rpc-providers.ts";
@@ -57,6 +56,41 @@ export type {
 } from "./rpc-types.ts";
 
 /**
+ * Commands Pi finishes and answers when stdin ends while they run: they change what is saved, and take no longer than
+ * the change. (Exiting ends the others that take time: a run, a shell command, a compaction, a provider lookup.)
+ */
+const FINISHED_BEFORE_EXIT: ReadonlySet<string> = new Set<RpcCommand["type"]>([
+	"new_session",
+	"switch_session",
+	"fork",
+	"clone",
+	"set_model",
+	"cycle_model",
+	"export_html",
+]);
+
+/** What is wrong with the value a settings command sends, or undefined. Checked because these values are saved. */
+function invalidSetting(command: RpcCommand): string | undefined {
+	switch (command.type) {
+		case "set_steering_mode":
+		case "set_follow_up_mode": {
+			const mode: unknown = command.mode;
+			return mode === "all" || mode === "one-at-a-time" ? undefined : 'mode must be "all" or "one-at-a-time"';
+		}
+		case "set_auto_compaction":
+		case "set_auto_retry": {
+			const enabled: unknown = command.enabled;
+			return typeof enabled === "boolean" ? undefined : "enabled must be true or false";
+		}
+		default:
+			return undefined;
+	}
+}
+
+/** How long those commands may keep Pi running after stdin ended, such as with an extension handler that never returns. */
+const FINISH_TIMEOUT_MS = 5_000;
+
+/**
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
@@ -66,48 +100,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let unsubscribe: (() => void) | undefined;
 	let unsubscribeBackpressure: (() => void) | undefined;
 
-	let lastUsageObj: unknown;
-	let lastUsageInput = -1;
-	let lastUsageOutput = -1;
-	let lastUsageCacheRead = -1;
-	let lastUsageCacheWrite = -1;
-	let lastUsageTotalTokens = -1;
-	let lastUsageCostTotal = -1;
-	let lastUsageJson = "";
-	const writeMessageUpdateFast = (event: Extract<AgentSessionEvent, { type: "message_update" }>): boolean => {
-		const ame = event.assistantMessageEvent;
-		const type = ame.type;
-		if (type !== "text_delta" && type !== "thinking_delta" && type !== "toolcall_delta") {
-			return false;
-		}
-		if (event.message.role !== "assistant") {
-			return false;
-		}
-		const usage = event.message.usage;
-		if (
-			usage !== lastUsageObj ||
-			usage.input !== lastUsageInput ||
-			usage.output !== lastUsageOutput ||
-			usage.cacheRead !== lastUsageCacheRead ||
-			usage.cacheWrite !== lastUsageCacheWrite ||
-			usage.totalTokens !== lastUsageTotalTokens ||
-			usage.cost.total !== lastUsageCostTotal
-		) {
-			lastUsageObj = usage;
-			lastUsageInput = usage.input;
-			lastUsageOutput = usage.output;
-			lastUsageCacheRead = usage.cacheRead;
-			lastUsageCacheWrite = usage.cacheWrite;
-			lastUsageTotalTokens = usage.totalTokens;
-			lastUsageCostTotal = usage.cost.total;
-			lastUsageJson = JSON.stringify(usage);
-		}
-		writeRawStdout(
-			`{"type":"message_update","usage":${lastUsageJson},"assistantMessageEvent":{"type":"${type}","contentIndex":${ame.contentIndex},"delta":${JSON.stringify(ame.delta)}}}\n`,
-		);
-		return true;
-	};
-
+	const serializeEventLine = createJsonEventLineSerializer();
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
 		writeRawStdout(serializeJsonLine(obj));
 	};
@@ -145,8 +138,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		sheet: (request, signal) => {
 			const id = crypto.randomUUID();
 			return new Promise<ViewSheetAnswer | undefined>((resolve) => {
-				if (signal.aborted) {
-					resolve(undefined);
+				if (inputEnded || signal.aborted) {
+					void unansweredDialog(undefined).then(resolve);
 					return;
 				}
 				const done = (answer: ViewSheetAnswer | undefined) => {
@@ -174,10 +167,19 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	let shutdownRequested = false;
 	let shuttingDown = false;
 	let inputReady = false;
+	// The client closed stdin: no dialog can be answered any more, so each gets its default at once.
+	let inputEnded = false;
 	let activeCommands = 0;
 	// SIGTERM/SIGHUP received so far. Only a repeated signal forces exit during shutdown.
 	let signalCount = 0;
 	let idleCollector: IdleCollector | undefined;
+
+	/**
+	 * The default answer of a dialog opened after stdin ended. It comes in a later tick: an extension that asks until it gets
+	 * a value would otherwise keep the shutdown from ever running.
+	 */
+	const unansweredDialog = <T>(defaultValue: T): Promise<T> =>
+		new Promise((resolve) => setImmediate(() => resolve(defaultValue)));
 
 	/** Helper for dialog methods with signal/timeout support */
 	function createDialogPromise<T>(
@@ -186,6 +188,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		request: Record<string, unknown>,
 		parseResponse: (response: RpcExtensionUIResponse) => T,
 	): Promise<T> {
+		if (inputEnded) return unansweredDialog(defaultValue);
 		if (opts?.signal?.aborted) return Promise.resolve(defaultValue);
 
 		const id = crypto.randomUUID();
@@ -344,6 +347,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		},
 
 		async editor(title: string, prefill?: string): Promise<string | undefined> {
+			if (inputEnded) return unansweredDialog(undefined);
 			const id = crypto.randomUUID();
 			return new Promise((resolve, reject) => {
 				pendingExtensionRequests.set(id, {
@@ -415,9 +419,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			if (event.type !== "message_update" || !writeMessageUpdateFast(event)) {
-				output(toJsonEvent(event));
-			}
+			writeRawStdout(serializeEventLine(event));
 			if (event.type === "agent_start") {
 				idleCollector?.cancel();
 			} else if (event.type === "agent_settled") {
@@ -498,18 +500,29 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	const bufferedStartupLines: string[] = [];
 	let inputEndedBeforeReady = false;
 	let dispatchInputLine: ((line: string) => Promise<void>) | undefined;
+	/** The running commands of FINISHED_BEFORE_EXIT. */
+	const unanswered = new Set<Promise<void>>();
 
 	const onInputEnd = () => {
+		inputEnded = true;
+		// Cancel any dialog waiting on a closed stdin so rebindSession() or its command can finish.
+		for (const [id, pending] of pendingExtensionRequests) {
+			pendingExtensionRequests.delete(id);
+			pending.resolve({ type: "extension_ui_response", id, cancelled: true });
+		}
 		if (!sessionReady) {
 			inputEndedBeforeReady = true;
-			// Cancel any startup dialog waiting on a closed stdin so rebindSession() can finish.
-			for (const [id, pending] of pendingExtensionRequests) {
-				pendingExtensionRequests.delete(id);
-				pending.resolve({ type: "extension_ui_response", id, cancelled: true });
-			}
 			return;
 		}
-		void shutdown();
+		// In the next tick: the line reader hands over a last line without a line break at this event too.
+		setImmediate(() => {
+			if (unanswered.size === 0) {
+				void shutdown();
+				return;
+			}
+			setTimeout(() => void shutdown(), FINISH_TIMEOUT_MS);
+			void Promise.all(unanswered).then(() => shutdown());
+		});
 	};
 	process.stdin.on("end", onInputEnd);
 
@@ -553,6 +566,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	// Handle a single command
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
 		const id = command.id;
+		const invalid = invalidSetting(command);
+		if (invalid) return error(id, command.type, invalid);
 
 		switch (command.type) {
 			// =================================================================
@@ -574,6 +589,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 							preflightSucceeded = true;
 							output(success(id, "prompt", { disposition }));
 						},
+						onDeferredError: (e) => {
+							if (!preflightSucceeded) output(error(id, "prompt", e.message));
+						},
 					})
 					.catch((e) => {
 						if (!preflightSucceeded) {
@@ -581,7 +599,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 						}
 					})
 					.finally(() => {
-						activeCommands--;
+						endCommand();
 						checkShutdownRequested();
 					});
 				return undefined;
@@ -735,21 +753,28 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			// =================================================================
 
 			case "bash": {
-				const eventResult = await session.extensionRunner.emitUserBash({
+				// The command belongs to the session it was sent to, in that project's folder.
+				const target = session;
+				const eventResult = await target.extensionRunner.emitUserBash({
 					type: "user_bash",
 					command: command.command,
 					excludeFromContext: command.excludeFromContext ?? false,
-					cwd: session.sessionManager.getCwd(),
+					cwd: target.sessionManager.getCwd(),
 				});
+				const replaced = runtimeHost.session !== target;
 
 				if (eventResult?.result) {
-					session.recordBashResult(command.command, eventResult.result, {
-						excludeFromContext: command.excludeFromContext,
-					});
+					// (An extension ran it: the client gets the output, also when its session is closed by now.)
+					if (!replaced) {
+						target.recordBashResult(command.command, eventResult.result, {
+							excludeFromContext: command.excludeFromContext,
+						});
+					}
 					return success(id, "bash", eventResult.result);
 				}
+				if (replaced) return error(id, "bash", "The session was replaced before the command ran");
 
-				const result = await session.executeBash(command.command, undefined, {
+				const result = await target.executeBash(command.command, undefined, {
 					excludeFromContext: command.excludeFromContext,
 					id,
 					operations: eventResult?.operations,
@@ -940,6 +965,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			})
 		: undefined;
 
+	/** A command (or a prompt it started) ended. The last one schedules the idle collection that its arrival cancelled. */
+	function endCommand(): void {
+		activeCommands--;
+		if (activeCommands === 0 && !session.isStreaming && !session.isCompacting) idleCollector?.schedule();
+	}
+
 	/** Dispose the runtime and exit. Runs once; later calls (stdin EOF after a signal) do nothing. */
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {
 		if (shuttingDown) return;
@@ -1015,6 +1046,16 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 
 		const command = parsed as RpcCommand;
+		const running = runCommand(command);
+		if (FINISHED_BEFORE_EXIT.has(command.type)) {
+			unanswered.add(running);
+			void running.finally(() => unanswered.delete(running));
+		}
+		await running;
+	};
+
+	/** Handle a command and write its response. */
+	const runCommand = async (command: RpcCommand): Promise<void> => {
 		idleCollector?.cancel();
 		activeCommands++;
 		try {
@@ -1022,10 +1063,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			try {
 				response = await handleCommand(command);
 			} finally {
-				activeCommands--;
-				if (activeCommands === 0 && !session.isStreaming && !session.isCompacting) {
-					idleCollector?.schedule();
-				}
+				endCommand();
 			}
 			if (response) {
 				if (response.success && response.command === "get_tree") {
@@ -1035,7 +1073,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				}
 				await waitForRawStdoutBackpressure();
 			}
-			checkShutdownRequested();
 		} catch (commandError: unknown) {
 			output(
 				error(
@@ -1046,6 +1083,8 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			);
 			await waitForRawStdoutBackpressure();
 		}
+		// After a failed command too: the shutdown may have been requested while it ran.
+		checkShutdownRequested();
 	};
 
 	dispatchInputLine = handleInputLine;

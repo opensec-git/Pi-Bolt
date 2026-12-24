@@ -127,8 +127,7 @@ export class OutputAccumulator {
 
 		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
 
-		this.flushTailRing();
-		if (!truncated && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
+		if (!truncated && this.tailRingLen === 0 && !this.tailTrimmed && this.tailStartsAtLineBoundary) {
 			const content = this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 			if (this.tempFile) this.tempFile.flush();
 			const result: OutputSnapshot = {
@@ -161,9 +160,16 @@ export class OutputAccumulator {
 			skipTotalLines: true,
 			knownTotalBytes,
 		});
-		const truncatedBy = truncated
-			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > this.maxBytes ? "bytes" : "lines"))
-			: null;
+		let truncatedBy = truncated ? tailTruncation.truncatedBy : null;
+		if (truncated && truncatedBy === null) {
+			// The retained text fits because the over-long line before it is gone already. The result is the one the
+			// whole output has: without the "\n" that ends it, and limited by lines when no other line would fit.
+			truncatedBy = tailTruncation.outputLines >= this.maxLines ? "lines" : "bytes";
+			if (tailTruncation.content.endsWith("\n")) {
+				tailTruncation.content = tailTruncation.content.slice(0, -1);
+				tailTruncation.outputBytes--;
+			}
+		}
 		const truncation: TruncationResult = {
 			...tailTruncation,
 			truncated,
@@ -236,16 +242,17 @@ export class OutputAccumulator {
 			const tailBytes = maxBytes - headBytes;
 			const head = Buffer.allocUnsafe(headBytes);
 			const bytesRead = await readRangeAsync(handle, head, headBytes, 0);
-			// Cut at character boundaries: streaming decode holds back an incomplete trailing sequence,
+			// Cut at character boundaries: the head leaves out an incomplete trailing sequence,
 			// and the tail skips leading continuation bytes.
-			const headText = new TextDecoder().decode(head.subarray(0, bytesRead), { stream: true });
+			const headEnd = bytesRead - incompleteUtf8Bytes(head.subarray(0, bytesRead));
+			const headText = new TextDecoder().decode(head.subarray(0, headEnd), { stream: true });
 			if (capped) {
 				// The file stops at its size limit, so its end is not the output's: that is the tail kept in memory.
 				const tailText = truncateTail(this.getSnapshotText(), {
 					maxLines: Number.MAX_SAFE_INTEGER,
 					maxBytes: tailBytes,
 				}).content;
-				const omitted = Math.max(0, this.totalRawBytes - bytesRead - byteLength(tailText));
+				const omitted = Math.max(0, this.totalRawBytes - headEnd - byteLength(tailText));
 				return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 			}
 			const tail = Buffer.allocUnsafe(tailBytes);
@@ -253,7 +260,7 @@ export class OutputAccumulator {
 			let tailStart = 0;
 			while (tailStart < tailRead && (tail[tailStart] & 0xc0) === 0x80) tailStart++;
 			const tailText = new TextDecoder().decode(tail.subarray(tailStart, tailRead));
-			const omitted = Math.max(0, size - bytesRead - (tailRead - tailStart));
+			const omitted = Math.max(0, size - headEnd - (tailRead - tailStart));
 			return { content: `${headText}\n\n[... ${omitted} bytes omitted ...]\n\n${tailText}`, truncated: true };
 		} finally {
 			await handle.close().catch(() => {});
@@ -280,6 +287,24 @@ export class OutputAccumulator {
 		return this.currentLineBytes;
 	}
 
+	/** The tail in the ring, which stays as it is: the next chunk goes behind it without another copy of the tail. */
+	private readTailRing(skipPartialLine: boolean): string {
+		const len = this.tailRingLen;
+		const ring = this.tailRing!;
+		let start = 0;
+		let atLineStart = this.tailStartsAtLineBoundary;
+		if (len > this.maxRollingBytes) {
+			start = len - this.maxRollingBytes;
+			while (start < len && (ring[start]! & 0xc0) === 0x80) start++;
+			atLineStart = ring[start - 1] === 0x0a;
+		}
+		if (skipPartialLine && !atLineStart) {
+			const newline = ring.indexOf(0x0a, start);
+			if (newline !== -1 && newline < len) start = newline + 1;
+		}
+		return ring.toString("utf8", start, len);
+	}
+
 	private flushTailRing(): void {
 		if (this.tailRingLen === 0 || !this.tailRing) return;
 		const len = this.tailRingLen;
@@ -298,6 +323,7 @@ export class OutputAccumulator {
 	}
 
 	private appendChunk(data: Buffer): void {
+		if (data.length === 0) return;
 		// UTF-8 decoding can replace a malformed sequence or hold a partial character.
 		// Neither operation adds or removes an ASCII LF from this chunk.
 		const lineFeeds =
@@ -306,9 +332,10 @@ export class OutputAccumulator {
 				: undefined;
 		// Fast path for valid UTF-8 chunks once past the initial rolling window (and BOM):
 		// maintain the rolling tail in a fixed reusable Buffer with zero TextDecoder / JS string allocations.
+		// A shorter chunk does not start the ring, but goes into one that is in use: leaving it copies the tail.
 		if (
 			this.decoderClean &&
-			data.length >= 64 &&
+			(data.length >= 64 || this.tailRingLen > 0) &&
 			this.totalRawBytes - data.length > this.maxRollingBytes &&
 			isUtf8(data)
 		) {
@@ -410,7 +437,7 @@ export class OutputAccumulator {
 			}
 		}
 		this.appendDecodedText(this.decoder.decode(data, { stream: true }), lineFeeds);
-		this.decoderClean = data.length === 0 ? this.decoderClean : isUtf8(data);
+		this.decoderClean = isUtf8(data);
 	}
 
 	private appendDecodedText(text: string, lineFeeds?: number): void {
@@ -511,14 +538,14 @@ export class OutputAccumulator {
 	 * nothing is left, so it keeps the end of that line instead.
 	 */
 	private getRetainedText(): string {
-		this.flushTailRing();
 		const clippedText = this.getSnapshotText();
 		if (hasNonWhitespaceText(clippedText)) return clippedText;
+		if (this.tailRingLen > 0) return this.readTailRing(false);
 		return this.tailIsBytes ? Buffer.from(this.tailText, "latin1").toString("utf8") : this.tailText;
 	}
 
 	private getSnapshotText(): string {
-		this.flushTailRing();
+		if (this.tailRingLen > 0) return this.readTailRing(true);
 		const firstNewline = this.tailStartsAtLineBoundary ? -1 : this.tailText.indexOf("\n");
 		const tail = this.tailText.slice(firstNewline + 1);
 		return this.tailIsBytes ? Buffer.from(tail, "latin1").toString("utf8") : tail;
@@ -546,6 +573,17 @@ export class OutputAccumulator {
 		this.rawChunks = [];
 		return file;
 	}
+}
+
+/** How many bytes at the end of `buf` start a UTF-8 sequence that goes on behind it. */
+function incompleteUtf8Bytes(buf: Buffer): number {
+	for (let count = 1; count <= 3 && count <= buf.length; count++) {
+		const byte = buf[buf.length - count]!;
+		if ((byte & 0xc0) === 0x80) continue;
+		const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+		return length > count ? count : 0;
+	}
+	return 0;
 }
 
 async function readRangeAsync(handle: FileHandle, buf: Buffer, length: number, position: number): Promise<number> {

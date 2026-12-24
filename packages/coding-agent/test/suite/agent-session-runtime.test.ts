@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
@@ -9,10 +9,11 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	SessionImportError,
 } from "../../src/core/agent-session-runtime.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { MissingSessionCwdError } from "../../src/core/session-cwd.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import { getDefaultSessionDir, SessionManager } from "../../src/core/session-manager.ts";
 import type {
 	AgentToolResult,
 	ExtensionAPI,
@@ -214,6 +215,63 @@ describe("AgentSessionRuntime characterization", () => {
 		]);
 	});
 
+	it("resumes the session in use with what it wrote while it ended", async () => {
+		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
+			pi.on("session_shutdown", () => {
+				pi.appendEntry("at-the-end", {});
+			});
+		});
+		await runtime.session.bindExtensions({});
+		await runtime.session.prompt("hello");
+		await runtime.switchSession(runtime.session.sessionFile!);
+		await runtime.session.prompt("again");
+		const branch = SessionManager.open(runtime.session.sessionFile!).getBranch();
+		expect(branch.filter((entry) => entry.type === "custom" && entry.customType === "at-the-end")).toHaveLength(1);
+	});
+
+	it("does not give the callback of a new session the one that replaced it meanwhile", async () => {
+		const { runtime } = await createRuntimeForTest(() => {});
+		await runtime.session.bindExtensions({});
+		let finishSetup = () => {};
+		let inSetup = () => {};
+		const setupStarted = new Promise<void>((resolve) => {
+			inSetup = resolve;
+		});
+		let first: string | undefined;
+		const replaced = runtime.newSession({
+			setup: (sessionManager) => {
+				first = sessionManager.getSessionId();
+				inSetup();
+				return new Promise<void>((resolve) => {
+					finishSetup = resolve;
+				});
+			},
+			withSession: async (ctx) => {
+				await ctx.sendMessage({ customType: "for-the-first", content: "hello", display: true });
+			},
+		});
+		await setupStarted;
+		await runtime.newSession();
+		const second = runtime.session;
+		finishSetup();
+		await replaced.catch(() => {});
+		expect(second.sessionManager.getSessionId()).not.toBe(first);
+		expect(second.sessionManager.getEntries().some((entry) => entry.type === "custom_message")).toBe(false);
+	});
+
+	it("starts no prompt while it is disposed", async () => {
+		const prompts: Promise<unknown>[] = [];
+		const { runtime } = await createRuntimeForTest((pi: ExtensionAPI) => {
+			pi.on("session_shutdown", () => {
+				prompts.push(runtime.session.prompt("too late").catch(() => "refused"));
+			});
+		});
+		await runtime.session.bindExtensions({});
+		await runtime.session.prompt("hello");
+		await runtime.dispose();
+		expect(await Promise.all(prompts)).toEqual(["refused"]);
+	});
+
 	it("keeps a custom session directory across resume, new session and fork", async () => {
 		const cwd = join(tmpdir(), `pi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		const sessionDir = join(cwd, "custom-sessions");
@@ -273,6 +331,32 @@ describe("AgentSessionRuntime characterization", () => {
 		await runtime.importFromJsonl(importPath, tempDir);
 		expect(runtime.session.sessionFile).toBe(join(sessionDir, "orphan.jsonl"));
 		expect(existsSync(join(sessionDir, "orphan-1.jsonl"))).toBe(false);
+	});
+
+	it("keeps the current session, and no copy, when a file that is no session is imported", async () => {
+		const { runtime, tempDir } = await createRuntimeForTest(() => {});
+		const { session } = runtime;
+		const importPath = join(tempDir, "data.jsonl");
+		writeFileSync(importPath, '{"not":"a session"}\n');
+
+		await expect(runtime.importFromJsonl(importPath)).rejects.toBeInstanceOf(SessionImportError);
+		expect(runtime.session).toBe(session);
+		expect(readdirSync(session.sessionManager.getSessionDir())).toEqual([]);
+	});
+
+	it("keeps an imported session with those of the project it runs in", async () => {
+		const { runtime, tempDir } = await createRuntimeForTest(() => {});
+		const project = join(tempDir, "other-project");
+		mkdirSync(project);
+		const source = SessionManager.create(project, join(tempDir, "elsewhere"));
+		source.appendMessage({ role: "user", content: "theirs", timestamp: 1 });
+
+		await runtime.importFromJsonl(source.getSessionFile()!);
+		const imported = runtime.session.sessionFile!;
+		expect(imported).not.toBe(source.getSessionFile());
+		expect(parse(imported).dir).toBe(getDefaultSessionDir(project));
+		expect(SessionManager.continueRecent(project).getSessionFile()).toBe(imported);
+		expect(SessionManager.continueRecent(tempDir).getSessionFile()).not.toBe(imported);
 	});
 
 	it("preserves an existing session when importing a file with the same name", async () => {

@@ -14,7 +14,7 @@ import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { isHerdrPiIntegration } from "../../extensions/herdr/integration-file.ts";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { canonicalizePath, resolvePath } from "../../utils/paths.ts";
+import { canonicalizePath, readDirentsByName, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -190,8 +190,17 @@ type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
 const MAX_EXTENSION_CACHE_CWDS = 64;
 let extensionCacheGeneration = 0;
-const extensionCacheByCwd = new Map<string, Map<string, ExtensionFactory>>();
-const inFlightExtensionLoads = new Map<string, Promise<ExtensionFactory | undefined>>();
+const extensionCacheByCwd = new Map<string, Map<string, ExtensionModule>>();
+const inFlightExtensionLoads = new Map<string, Promise<ExtensionModule | undefined>>();
+
+/** The `pi.messages` declaration of a package.json, and its path. */
+type PackageMessages = { packageJsonPath: string; declaration: MessagesDeclaration | undefined };
+
+/** An extension's factory, with what its package declared when its module was loaded: an update changes both. */
+interface ExtensionModule {
+	factory: ExtensionFactory;
+	messages: PackageMessages | undefined;
+}
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -213,7 +222,7 @@ function useExtensionCacheCwd(cwd: string): ExtensionCacheToken {
 	return { cwd: resolvedCwd, generation: extensionCacheGeneration };
 }
 
-function getExtensionCacheForCwd(cwd: string): Map<string, ExtensionFactory> {
+function getExtensionCacheForCwd(cwd: string): Map<string, ExtensionModule> {
 	let map = extensionCacheByCwd.get(cwd);
 	if (map) {
 		extensionCacheByCwd.delete(cwd);
@@ -362,7 +371,7 @@ function createExtensionAPI(
 	runtime: ExtensionRuntime,
 	cwd: string,
 	eventBus: EventBus,
-): { api: ExtensionAPI; commit: () => void; discard: () => void; warnings: string[] } {
+): { api: ExtensionAPI; commit: () => () => void; discard: () => void; warnings: string[] } {
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const warnings: string[] = [];
 	const pendingRuntimeChanges: Array<() => void> = [];
@@ -596,6 +605,8 @@ function createExtensionAPI(
 					runtime.pendingNamespaces.delete(namespace.name);
 			};
 			entry.ready.then(end, end);
+			// (One of an extension that then fails to load goes with it.)
+			if (state === "loading") loadingUnsubscribers.push(end);
 		},
 
 		getPendingNamespaces() {
@@ -725,14 +736,22 @@ function createExtensionAPI(
 		api,
 		warnings,
 		commit: () => {
-			if (state !== "loading") return;
 			runtime.assertActive();
+			const defaults: string[] = [];
 			for (const [name, value] of pendingFlagValues) {
-				if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
+				if (runtime.flagValues.has(name)) continue;
+				runtime.flagValues.set(name, value);
+				defaults.push(name);
 			}
 			for (const apply of pendingRuntimeChanges) apply();
 			state = "active";
+			const unsubscribers = [...loadingUnsubscribers];
 			clearPending();
+			return () => {
+				for (const unsubscribe of unsubscribers) unsubscribe();
+				for (const name of defaults) runtime.flagValues.delete(name);
+				for (const { name } of runtime.mcpServers.list()) runtime.mcpServers.unregister(name, extension.path);
+			};
 		},
 		discard: () => {
 			if (state !== "loading") return;
@@ -795,9 +814,9 @@ let cachedJitiInstance: ReturnType<Awaited<ReturnType<typeof getCreateJiti>>> | 
 
 async function loadExtensionModule(extensionPath: string, cacheToken?: ExtensionCacheToken) {
 	if (isCurrentCacheToken(cacheToken)) {
-		const cachedFactory = extensionCacheByCwd.get(cacheToken.cwd)?.get(extensionPath);
-		if (cachedFactory) {
-			return cachedFactory;
+		const cached = extensionCacheByCwd.get(cacheToken.cwd)?.get(extensionPath);
+		if (cached) {
+			return cached;
 		}
 		const inFlightKey = `${cacheToken.generation}\u0000${cacheToken.cwd}\u0000${extensionPath}`;
 		const existing = inFlightExtensionLoads.get(inFlightKey);
@@ -815,7 +834,11 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	return loadExtensionModuleUncached(extensionPath, cacheToken);
 }
 
-async function loadExtensionModuleUncached(extensionPath: string, cacheToken?: ExtensionCacheToken) {
+async function loadExtensionModuleUncached(
+	extensionPath: string,
+	cacheToken?: ExtensionCacheToken,
+): Promise<ExtensionModule | undefined> {
+	const messages = readPackageMessages(extensionPath);
 	enableExtensionBytecodeCache();
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries and the bundled Node distribution use embedded modules.
@@ -850,10 +873,11 @@ async function loadExtensionModuleUncached(extensionPath: string, cacheToken?: E
 	if (typeof factory !== "function") {
 		return undefined;
 	}
+	const loaded: ExtensionModule = { factory, messages };
 	if (isCurrentCacheToken(cacheToken)) {
-		getExtensionCacheForCwd(cacheToken.cwd).set(extensionPath, factory);
+		getExtensionCacheForCwd(cacheToken.cwd).set(extensionPath, loaded);
 	}
-	return factory;
+	return loaded;
 }
 
 /** Checks and stores a `registerPage` / `registerTile`. */
@@ -920,6 +944,19 @@ function createExtension(extensionPath: string, resolvedPath: string, messagesRe
 	};
 }
 
+/** What takes back each loaded extension's registrations with the runtime (withdrawExtension). */
+const withdrawals = new WeakMap<Extension, () => void>();
+
+/**
+ * Takes back what `extension` registered with its runtime while it loaded, for one that turns out not to be wanted before the
+ * runtime is bound (project settings turn it off): its event bus listeners, pending namespaces, MCP servers and flag
+ * defaults. Its model providers stay: a session may be using one.
+ */
+export function withdrawExtension(extension: Extension): void {
+	withdrawals.get(extension)?.();
+	withdrawals.delete(extension);
+}
+
 async function initializeExtension(
 	factory: ExtensionFactory,
 	extensionPath: string,
@@ -934,7 +971,7 @@ async function initializeExtension(
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
-		load.commit();
+		withdrawals.set(extension, load.commit());
 	} catch (error) {
 		load.discard();
 		throw error;
@@ -949,29 +986,27 @@ async function initializeExtension(
  * The `pi.messages` declaration that covers an extension file: that of the nearest package.json at or above the file's
  * directory (the file's package, as Node.js finds it), with that package.json's path.
  */
-const packageMessagesDeclCache = new Map<
-	string,
-	{ packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined
->();
-
-function packageMessagesDeclaration(
-	resolvedPath: string,
-): { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined {
-	if (packageMessagesDeclCache.has(resolvedPath)) {
-		return packageMessagesDeclCache.get(resolvedPath);
-	}
+function readPackageMessages(resolvedPath: string): PackageMessages | undefined {
 	let dir = path.dirname(resolvedPath);
-	let result: { packageJsonPath: string; declaration: MessagesDeclaration | undefined } | undefined;
 	for (;;) {
 		const packageJsonPath = path.join(dir, "package.json");
 		if (fs.existsSync(packageJsonPath)) {
-			result = { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
-			break;
+			return { packageJsonPath, declaration: readPiManifest(packageJsonPath)?.messages };
 		}
 		const parent = path.dirname(dir);
-		if (parent === dir) break;
+		if (parent === dir) return undefined;
 		dir = parent;
 	}
+}
+
+/** Those of the extensions compiled in, whose factories stay the same as long as the process runs. */
+const packageMessagesDeclCache = new Map<string, PackageMessages | undefined>();
+
+function compiledPackageMessages(resolvedPath: string): PackageMessages | undefined {
+	if (packageMessagesDeclCache.has(resolvedPath)) {
+		return packageMessagesDeclCache.get(resolvedPath);
+	}
+	const result = readPackageMessages(resolvedPath);
 	if (packageMessagesDeclCache.size >= 256) {
 		const oldest = packageMessagesDeclCache.keys().next().value;
 		if (oldest !== undefined) packageMessagesDeclCache.delete(oldest);
@@ -989,13 +1024,15 @@ async function loadExtension(
 ): Promise<{ extension: Extension | null; error: string | null; warnings: string[] }> {
 	const resolvedPath = resolvePath(extensionPath, cwd);
 	const warnings: string[] = [];
-	const manifest = packageMessagesDeclaration(resolvedPath);
-	if (manifest?.declaration?.kind === "invalid") {
-		warnings.push(
-			`${manifest.packageJsonPath}: "pi.messages" is ${manifest.declaration.value}; the only value is "read-only". The extension is treated as one that may change messages.`,
-		);
-	}
-	const messagesReadOnly = manifest?.declaration?.kind === "read-only";
+	/** Whether `messages` declares them read-only; any other value is reported. */
+	const isReadOnly = (messages: PackageMessages | undefined): boolean => {
+		if (messages?.declaration?.kind === "invalid") {
+			warnings.push(
+				`${messages.packageJsonPath}: "pi.messages" is ${messages.declaration.value}; the only value is "read-only". The extension is treated as one that may change messages.`,
+			);
+		}
+		return messages?.declaration?.kind === "read-only";
+	};
 
 	// Pi-Bolt: an extension `pi-bolt compile` built in, while its files are as they were then (core/extensions/compiled.ts).
 	const compiled = PIBOLT ? compiledExtensionFor(resolvedPath) : undefined;
@@ -1008,7 +1045,6 @@ async function loadExtension(
 			getVirtualModules,
 		);
 		try {
-			const factoryWarnings: string[] = [];
 			const extension = await initializeExtension(
 				compiled.factory,
 				extensionPath,
@@ -1016,22 +1052,26 @@ async function loadExtension(
 				cwd,
 				eventBus,
 				runtime,
-				messagesReadOnly,
-				factoryWarnings,
+				isReadOnly(compiledPackageMessages(resolvedPath)),
+				warnings,
 			);
 			compiled.extension.loaded = true;
-			return { extension, error: null, warnings: [...warnings, ...factoryWarnings] };
+			return { extension, error: null, warnings };
 		} catch (err) {
+			// (What was reported so far is again from its files.)
+			warnings.length = 0;
 			// Compiled in, its module or factory threw: it is loaded from its files, as Pi loads it, and works or fails there.
 			failedCompiledIn = firstLineOf(err);
 		}
 	}
 
+	let module: ExtensionModule | undefined;
 	try {
-		const factory = await loadExtensionModule(resolvedPath, cacheToken);
+		module = await loadExtensionModule(resolvedPath, cacheToken);
 		time(`${extensionPath} module import`, "extensions");
 		ttiTrace("extension.imported", extensionPath);
-		if (!factory) {
+		if (!module) {
+			isReadOnly(readPackageMessages(resolvedPath));
 			return {
 				extension: null,
 				error: `Extension does not export a valid factory function: ${extensionPath}`,
@@ -1040,13 +1080,13 @@ async function loadExtension(
 		}
 
 		const extension = await initializeExtension(
-			factory,
+			module.factory,
 			extensionPath,
 			resolvedPath,
 			cwd,
 			eventBus,
 			runtime,
-			messagesReadOnly,
+			isReadOnly(module.messages),
 			warnings,
 		);
 
@@ -1066,6 +1106,7 @@ async function loadExtension(
 		}
 		return { extension, error: null, warnings };
 	} catch (err) {
+		if (!module) isReadOnly(readPackageMessages(resolvedPath));
 		const message = err instanceof Error ? err.message : String(err);
 		return {
 			extension: null,
@@ -1106,6 +1147,7 @@ async function loadExtensionsInternal(
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
 	useCache = false,
+	herdrIntegration = false,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
@@ -1117,7 +1159,7 @@ async function loadExtensionsInternal(
 
 	for (const extPath of paths) {
 		// Pi-Bolt's built-in Herdr extension takes the place of Herdr's Pi integration.
-		if (PIBOLT && isHerdrPiIntegration(resolvePath(extPath, resolvedCwd))) continue;
+		if (PIBOLT && !herdrIntegration && isHerdrPiIntegration(resolvePath(extPath, resolvedCwd))) continue;
 		const loaded = await loadExtension(extPath, resolvedCwd, resolvedEventBus, resolvedRuntime, cacheToken);
 		const { extension, error } = loaded;
 		for (const warning of loaded.warnings) warnings.push({ path: extPath, warning });
@@ -1149,13 +1191,15 @@ export async function loadExtensions(
 	return loadExtensionsInternal(paths, cwd, eventBus, runtime);
 }
 
+/** `herdrIntegration`: also load Herdr's Pi integration, for a session without the built-in Herdr extension. */
 export async function loadExtensionsCached(
 	paths: string[],
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
+	herdrIntegration?: boolean,
 ): Promise<LoadExtensionsResult> {
-	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true);
+	return loadExtensionsInternal(paths, cwd, eventBus, runtime, true, herdrIntegration);
 }
 
 function isExtensionFile(name: string): boolean {
@@ -1221,7 +1265,7 @@ function discoverExtensionsInDir(dir: string): string[] {
 	const discovered: string[] = [];
 
 	try {
-		const entries = fs.readdirSync(dir, { withFileTypes: true });
+		const entries = readDirentsByName(dir);
 
 		for (const entry of entries) {
 			const entryPath = path.join(dir, entry.name);

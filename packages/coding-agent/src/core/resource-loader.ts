@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import { COMMAND_NAME, CONFIG_DIR_NAME } from "../config.ts";
@@ -9,7 +9,15 @@ import type { ResourceDiagnostic } from "./diagnostics.ts";
 export type { ResourceCollision, ResourceDiagnostic } from "./diagnostics.ts";
 
 import { PIBOLT } from "../pi-bolt.ts";
-import { canonicalizePath, isLocalPath, isPathWithin, pathsEqual, resolvePath } from "../utils/paths.ts";
+import {
+	canonicalizePath,
+	createParentLookup,
+	isLocalPath,
+	isPathWithin,
+	pathsEqual,
+	readDirentsByName,
+	resolvePath,
+} from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus } from "./event-bus.ts";
 import {
@@ -17,6 +25,7 @@ import {
 	createExtensionRuntime,
 	loadExtensionFromFactory,
 	loadExtensionsCached,
+	withdrawExtension,
 } from "./extensions/loader.ts";
 import type {
 	Extension,
@@ -94,9 +103,14 @@ export function clearResourceCaches(): void {
 	contextDirCacheChars = 0;
 }
 
+/**
+ * Fails when the package.json of an extension package cannot be parsed. With `running`, for the reload of a session whose
+ * extensions have already ended, that is a warning as well, or the session would be left without any.
+ */
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
 	metadataByPath: Map<string, PathMetadata>,
+	running: boolean,
 ): Array<{ path: string; warning: string }> {
 	const warnings: Array<{ path: string; warning: string }> = [];
 	const packageRoots = new Set(
@@ -123,7 +137,15 @@ function collectExtensionPackageWarnings(
 			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
 			continue;
 		}
-		const manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		let manifest: { dependencies?: unknown };
+		try {
+			manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+		} catch (error) {
+			if (!running) throw error;
+			const message = error instanceof Error ? error.message : String(error);
+			warnings.push({ path: packageJsonPath, warning: `Cannot read the package manifest: ${message}` });
+			continue;
+		}
 		let warning: string | null = null;
 		if (
 			typeof manifest.dependencies === "object" &&
@@ -573,6 +595,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private promptListing?: PromptTemplateListing;
 	/** The last pass was reload's, which reports explicit prompt paths that do not exist. */
 	private reportMissingPromptPaths: boolean;
+	/** Which of an extension's skill, prompt or theme paths a file comes from (findSourceInfoForPath). */
+	private sourceInfoLookups = new WeakMap<
+		Map<string, SourceInfo>,
+		{ size: number; find: (path: string) => string | undefined }
+	>();
 	private lastThemePaths: string[];
 	private loaded: boolean;
 
@@ -836,7 +863,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 				!this.disabledBuiltinExtensions.has(path.slice(BUILTIN_PATH_PREFIX.length)),
 		);
 
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath, this.loaded);
 		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
@@ -938,12 +965,18 @@ export class DefaultResourceLoader implements ResourceLoader {
 				resource.metadata,
 			]),
 		);
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath, this.loaded);
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
 		);
-		const extensionsResult = await loadExtensionsCached(extensionPaths, this.cwd, this.eventBus);
+		const extensionsResult = await loadExtensionsCached(
+			extensionPaths,
+			this.cwd,
+			this.eventBus,
+			undefined,
+			this.noExtensions,
+		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		if (!options.includeInlineFactories) {
 			return extensionsResult;
@@ -974,6 +1007,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.cwd,
 			this.eventBus,
 			runtime,
+			this.noExtensions,
 		);
 		for (const path of paths.filter(isBuiltinPath)) {
 			const builtin = this.builtinExtensions.get(path.slice(BUILTIN_PATH_PREFIX.length));
@@ -1020,6 +1054,18 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const pathKey = this.getExtensionPathKey(path);
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
+		// Those that the project's settings turn off leave nothing behind for the others to meet.
+		const wantedPaths = new Set(extensionPaths.map((path) => this.getExtensionPathKey(path)));
+		const unwanted = [...preloadedByPath].filter(([pathKey]) => !wantedPaths.has(pathKey));
+		if (preTrustExtensions && unwanted.length > 0) {
+			for (const [, extension] of unwanted) withdrawExtension(extension);
+			// (A flag has the default of the first extension that registers it: now that of one that stays.)
+			const { flagValues } = preTrustExtensions.runtime;
+			const staying = preloaded.filter((extension) => !unwanted.some(([, other]) => other === extension));
+			for (const flag of staying.flatMap((extension) => [...extension.flags.values()])) {
+				if (flag.default !== undefined && !flagValues.has(flag.name)) flagValues.set(flag.name, flag.default);
+			}
+		}
 		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
@@ -1240,11 +1286,15 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const normalizedResourcePath = resolve(resourcePath);
 		if (extraSourceInfos) {
-			for (const [sourcePath, sourceInfo] of extraSourceInfos.entries()) {
-				if (isPathWithin(sourcePath, normalizedResourcePath)) {
-					return { ...sourceInfo, path: resourcePath };
-				}
+			// (Entries are only added, so the size tells whether the lookup knows them all.)
+			let lookup = this.sourceInfoLookups.get(extraSourceInfos);
+			if (!lookup || lookup.size !== extraSourceInfos.size) {
+				lookup = { size: extraSourceInfos.size, find: createParentLookup(extraSourceInfos.keys()) };
+				this.sourceInfoLookups.set(extraSourceInfos, lookup);
 			}
+			const sourcePath = lookup.find(normalizedResourcePath);
+			const sourceInfo = sourcePath === undefined ? undefined : extraSourceInfos.get(sourcePath);
+			if (sourceInfo) return { ...sourceInfo, path: resourcePath };
 		}
 
 		if (metadataByPath) {
@@ -1386,7 +1436,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 
 		try {
-			const entries = readdirSync(dir, { withFileTypes: true });
+			const entries = readDirentsByName(dir);
 			for (const entry of entries) {
 				let isFile = entry.isFile();
 				if (entry.isSymbolicLink()) {

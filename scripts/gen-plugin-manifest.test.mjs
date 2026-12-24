@@ -1015,6 +1015,50 @@ describe("packages imported from above the extension's folder", () => {
 		const ran = spawnSync("bun", [join(out, "dist", "main.js")], { encoding: "utf8" });
 		assert.equal(ran.stdout.trim(), "its+above scoped", ran.stderr);
 	});
+
+	it("copies the installed version of a package Pi has in another one, and leaves one Pi has in the same", (context) => {
+		const bun = spawnSync("bun", ["--version"], { encoding: "utf8" });
+		if (bun.status !== 0) return context.skip("no bun on PATH");
+		const agentDir = agent();
+		const out = join(scratch(), "build");
+		const install = (root, name, version, value) => {
+			write(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
+			write(join(root, "node_modules", name, "index.js"), `module.exports = ${JSON.stringify(value)};\n`);
+		};
+		for (const name of ["lib", "lazy-lib"]) {
+			install(agentDir, name, "2.0.0", "installed");
+			install(out, name, "1.0.0", "of Pi");
+		}
+		install(agentDir, "same-lib", "1.0.0", "installed");
+		install(out, "same-lib", "1.0.0", "of Pi");
+		install(out, "only-pi", "1.0.0", "of Pi");
+		write(
+			join(agentDir, "extensions", "uses-libs.ts"),
+			[
+				'import lib from "lib";',
+				'import same from "same-lib";',
+				'import only from "only-pi";',
+				'export default async () => [lib, (await import("lazy-lib")).default, same, only].join();',
+			].join("\n"),
+		);
+		const script = join(out, "run.mjs");
+		write(
+			script,
+			[
+				`import { copyDependenciesFound, planPlugins, writePluginFolder } from ${JSON.stringify(GENERATOR_URL)};`,
+				`const plan = planPlugins({ agentDir: ${JSON.stringify(agentDir)} });`,
+				`writePluginFolder(plan, ${JSON.stringify(join(out, "src"))});`,
+				`const copied = await copyDependenciesFound(plan, ${JSON.stringify(join(out, "src"))});`,
+				"console.log(copied.map((dependency) => dependency.name).sort().join());",
+			].join("\n"),
+		);
+		const generated = spawnSync("bun", [script], { encoding: "utf8" });
+		assert.equal(generated.stdout.trim(), "lazy-lib,lib", generated.stderr);
+		const main = join(out, "main.ts");
+		writeFileSync(main, 'import plugins from "./src/plugins.ts";\nconsole.log(await plugins[0].factory());\n');
+		const ran = spawnSync("bun", [main], { encoding: "utf8" });
+		assert.equal(ran.stdout.trim(), "installed,installed,of Pi,of Pi", ran.stderr);
+	});
 });
 
 // Loader-parity review #11 (cases a18, b14): from its files, Pi gives a package's `node` export, and without the JIT refuses
@@ -1113,6 +1157,16 @@ describe("what it leaves out", () => {
 			planPlugins({ agentDir, packages, exclude: ["@acme/pi-tools"] }).plugins.map((plugin) => plugin.name),
 			["hello", "word-tools"],
 		);
+	});
+
+	it("takes the name it gives an extension as that one's, though a package has the same", () => {
+		const agentDir = agent({ extensions: [] });
+		write(join(agentDir, "extensions", "simple.ts"));
+		const root = installPackage(agentDir, "simple", { pi: { extensions: ["./index.ts"] } }, ["index.ts"]);
+		const packages = [{ source: "npm:simple", root, entries: [join(root, "index.ts")] }];
+		assert.deepEqual(names(planPlugins({ agentDir, packages })), ["simple", "simple-package"]);
+		assert.deepEqual(names(planPlugins({ agentDir, packages, only: ["simple"] })), ["simple"]);
+		assert.deepEqual(names(planPlugins({ agentDir, packages, exclude: ["simple"] })), ["simple-package"]);
 	});
 
 	it("says what is wrong with --only and --exclude: a value that names nothing, one both name, nothing left", () => {
@@ -1550,6 +1604,20 @@ describe("import.meta in the copies", () => {
 		assert.equal(lines.length, 7);
 	});
 
+	it("pins __dirname and __filename given as shorthand properties", () => {
+		const DIR = '"/installed/ext/src"';
+		const SELF = '"/installed/ext/src/index.ts"';
+		for (const [source, expected] of [
+			["const info = { __dirname };", `const info = { __dirname: ${DIR} };`],
+			["use({ a: f(1, 2), __dirname, __filename });", `use({ a: f(1, 2), __dirname: ${DIR}, __filename: ${SELF} });`],
+			["return {\n\t__filename,\n};", `return {\n\t__filename: ${SELF},\n};`],
+			["const o = { paths: [a, __dirname, b], __dirname };", `const o = { paths: [a, ${DIR}, b], __dirname: ${DIR} };`],
+			["const s = `${__dirname}`, o = { f: f(a, __dirname, b) };", `const s = \`\${${DIR}}\`, o = { f: f(a, ${DIR}, b) };`],
+		]) {
+			assert.equal(rewriteCopy(source, FILE), expected);
+		}
+	});
+
 	it("leaves __dirname, __filename and require alone in a module that declares its own", () => {
 		for (const source of [
 			"const __dirname = dirname(fileURLToPath(import.meta.url));\nexport const d = __dirname;",
@@ -1557,6 +1625,11 @@ describe("import.meta in the copies", () => {
 			"(function (exports, require, module, __filename, __dirname) { use(__dirname, __filename); })();",
 			'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nrequire(name);',
 			"const f = ({ __dirname, __filename }) => [__dirname, __filename];",
+			"function f({ __dirname }) { return { __dirname }; }",
+			"const { __dirname } = paths, { a: { __filename } } = paths;\nuse({ __dirname });\nuse({ __filename });",
+			"let a = { __dirname } = paths;\nuse(__dirname);",
+			"for (const { __dirname } of list) use({ __dirname });",
+			'import { __dirname } from "./paths.js";\nexport default { __dirname };',
 			"try { x(); } catch (__dirname) { use(__dirname); }\nconst __filename = 1;",
 			"class A { __dirname = 1; m() { return this.__dirname; } }\nlet __filename;",
 		]) {
@@ -1844,6 +1917,21 @@ describe("Pi's other names for its modules in the copies", () => {
 		writePluginFolder(planPlugins({ agentDir }), out);
 		assert.deepEqual(readdirSync(join(out, "global", "typed")).sort(), ["index.ts", "web"]);
 		assert.deepEqual(readdirSync(join(out, "global", "typed", "web")), []);
+	});
+});
+
+describe("source maps and type declarations", () => {
+	it("are not copied, and folders with such names are", () => {
+		const agentDir = agent();
+		const extension = join(agentDir, "extensions", "demo.map");
+		write(join(extension, "index.ts"));
+		write(join(extension, "index.js.map"), "{}\n");
+		write(join(extension, "types.d.ts"), "export {};\n");
+		write(join(extension, "node_modules", "example.map", "index.js"), "export default 1;\n");
+		const out = join(scratch(), "folder");
+		writePluginFolder(planPlugins({ agentDir }), out);
+		assert.deepEqual(readdirSync(join(out, "global", "demo.map")).sort(), ["index.ts", "node_modules"]);
+		assert.deepEqual(readdirSync(join(out, "global", "demo.map", "node_modules")), ["example.map"]);
 	});
 });
 

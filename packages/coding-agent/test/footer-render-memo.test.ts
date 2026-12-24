@@ -294,3 +294,22 @@ describe("footer render memo", () => {
 		expect(footer.render(100)).toEqual(expected);
 	});
 });
+
+test("reads the session's state once per frame, also with an extension's status or an entry that changes nothing", () => {
+	initTheme("dark");
+	const state = initialState();
+	const { session, footerData } = createSource(state);
+	const getGitBranch = vi.spyOn(footerData, "getGitBranch");
+	const footer = new FooterComponent(session, footerData);
+	const reads = () => {
+		getGitBranch.mockClear();
+		footer.renderShared(100);
+		return getGitBranch.mock.calls.length;
+	};
+	expect(reads()).toBe(1);
+	state.entries.push({ type: "custom" });
+	expect(reads()).toBe(1);
+	state.statuses.set("lint", "ok");
+	expect(reads()).toBe(1);
+	expect(reads()).toBe(1);
+});

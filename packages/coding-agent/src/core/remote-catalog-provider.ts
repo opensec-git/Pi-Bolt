@@ -11,6 +11,7 @@ import { getModelListing, setModelListing } from "@earendil-works/pi-ai/provider
 import { VERSION } from "../config.ts";
 import { fetchWithRetry } from "../utils/management-http.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { isCommandConfigValue } from "./resolve-config-value.ts";
 
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
@@ -75,7 +76,10 @@ function parseCatalog(providerId: string, value: unknown): AnyModel[] {
 				: undefined;
 	if (!entries) throw new Error(`Invalid model catalog for provider "${providerId}"`);
 	return entries
-		.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && "id" in entry)
+		.filter(
+			(entry): entry is Record<string, unknown> =>
+				typeof entry === "object" && entry !== null && "id" in entry && typeof entry.id === "string",
+		)
 		.filter(isSupportedModelType)
 		.map((model) => ({ ...model, provider: providerId }) as AnyModel);
 }
@@ -96,6 +100,11 @@ async function readCatalog(
 /** Whether a pi.dev catalog is newer than the model data shipped with pi. */
 function isNewer(lastModified: number | undefined, localGeneratedAt: number | undefined): boolean {
 	return localGeneratedAt === undefined || (lastModified !== undefined && lastModified > localGeneratedAt);
+}
+
+/** The provider's models in a saved list. An older pi also saved entries whose ID is not a text. */
+function savedModels(models: readonly AnyModel[], providerId: string): AnyModel[] {
+	return models.filter((model) => model.provider === providerId && typeof model.id === "string");
 }
 
 function remoteModels(entry: ModelsStoreEntry | undefined, localGeneratedAt: number | undefined): readonly AnyModel[] {
@@ -164,7 +173,7 @@ export function withRemoteCatalog(
 		refreshModelsAuth: "configured",
 		refreshModels: async (context) => {
 			const stored = context.stored;
-			const restored = remoteModels(stored, localGeneratedAt).filter((model) => model.provider === provider.id);
+			const restored = savedModels(remoteModels(stored, localGeneratedAt), provider.id);
 			// Offline with nothing to restore and nothing to clear (every provider without a newer stored catalog, at every
 			// start), publishing would change nothing.
 			if (!context.allowNetwork && restored.length === 0 && dynamicModels.length === 0) return;
@@ -207,7 +216,8 @@ export function withRemoteCatalog(
 					persist: {
 						...(stored ?? { models: [] }),
 						checkedAt,
-						lastModified: 0,
+						// The stored catalog keeps its date: without one, the next start would not restore it (#11593).
+						lastModified: stored?.lastModified ?? 0,
 						etag: undefined,
 					},
 				});
@@ -251,9 +261,26 @@ function migrateOpenRouterChatImageApi(models: readonly AnyModel[]): readonly An
 }
 
 /**
+ * Which key and address a personalized list was made with, as a short digest. Undefined when the key is not known: before
+ * network access a refresh gets only a stored credential, not a key of the environment or one a command prints.
+ */
+function personalizedCatalogSource(context: RefreshModelsContext): string | undefined {
+	const key = context.credential?.type === "oauth" ? context.credential.access : context.credential?.key;
+	if (!key || isCommandConfigValue(key)) return undefined;
+	// (node:crypto looked up, not imported: evaluating it at every start costs about 2 M instructions.)
+	return process
+		.getBuiltinModule("node:crypto")
+		.createHash("sha256")
+		.update(`${context.baseUrl ?? ""}\0${key}`)
+		.digest("hex")
+		.slice(0, 16);
+}
+
+/**
  * Like `withRemoteCatalog`, but on each network refresh the catalog (built-in models plus a newer
  * pi.dev catalog) is passed through `personalize` and the result is saved. The saved entry holds
- * the personalized list, not the pi.dev catalog, and replaces the catalog, including offline.
+ * the personalized list, not the pi.dev catalog, and replaces the catalog, including offline. A list saved for another
+ * key or address is not used.
  * The refresh interval and etag revalidation are skipped. An empty list (nothing saved yet, or an
  * empty catalog saved by an older pi after a failed or missing pi.dev catalog) falls back to the
  * built-in models.
@@ -274,9 +301,10 @@ export function withPersonalizedCatalog(
 		getAllModels,
 		getDefaultModelId: provider.getDefaultModelId?.bind(provider),
 		refreshModels: async (context) => {
-			const restored = migrateOpenRouterChatImageApi(
-				(context.stored?.models ?? []).filter((model) => model.provider === provider.id),
-			);
+			const savedFor = context.stored?.source;
+			const source = savedFor === undefined ? undefined : personalizedCatalogSource(context);
+			const stored = source === undefined || source === savedFor ? context.stored?.models : undefined;
+			const restored = migrateOpenRouterChatImageApi(savedModels(stored ?? [], provider.id));
 			// (As in withRemoteCatalog: offline, nothing to restore or clear changes nothing.)
 			if (!context.allowNetwork && restored.length === 0 && personalModels.length === 0) return;
 			if (
@@ -301,7 +329,7 @@ export function withPersonalizedCatalog(
 			const personalized = await personalize(mergeModels(builtinModels(), remote), context);
 			if (context.signal.aborted) return;
 			await context.publish({
-				persist: { models: personalized, checkedAt: Date.now() },
+				persist: { models: personalized, checkedAt: Date.now(), source: personalizedCatalogSource(context) },
 				update: () => {
 					personalModels = personalized;
 				},

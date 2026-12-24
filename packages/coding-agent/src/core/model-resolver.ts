@@ -119,6 +119,11 @@ function splitThinkingSuffix(text: string): { base: string; thinkingLevel: Think
 	return { base: text.substring(0, colonIndex), thinkingLevel: suffix };
 }
 
+/** Whether a suffix stood alone, as in `:high` or `anthropic/:high`: the text before it would match any model. */
+function namesNoModel(base: string): boolean {
+	return !base.trim() || base.endsWith("/");
+}
+
 function splitProviderPrefix(
 	text: string,
 	models: readonly Model<Api>[],
@@ -163,6 +168,7 @@ export function resolveModelReference(
 	if (!anchor) return result;
 	const modelText = split?.modelText ?? text;
 	const suffix = request.thinkingSuffix === "none" ? undefined : splitThinkingSuffix(modelText);
+	if (suffix && namesNoModel(suffix.base)) return result;
 	return {
 		status: "not-found",
 		target: {
@@ -205,6 +211,7 @@ function resolveText(
 	if (request.thinkingSuffix === "none") return { status: "not-found" };
 	const thinking = splitThinkingSuffix(text);
 	if (thinking) {
+		if (namesNoModel(thinking.base)) return { status: "not-found" };
 		const inner = resolveText(thinking.base, request, pool, usable);
 		if (inner.status === "not-found") return inner;
 		// Only use this thinking level if no warning from inner recursion
@@ -213,7 +220,7 @@ function resolveText(
 	// Keep an invalid suffix as part of the id and fail, rather than resolve a different model
 	if (request.thinkingSuffix === "strict") return { status: "not-found" };
 	const colonIndex = text.lastIndexOf(":");
-	if (colonIndex === -1) return { status: "not-found" };
+	if (colonIndex === -1 || namesNoModel(text.substring(0, colonIndex))) return { status: "not-found" };
 
 	const suffix = text.substring(colonIndex + 1);
 	const inner = resolveText(text.substring(0, colonIndex), request, pool, usable);
@@ -239,7 +246,10 @@ function selectReference(
 	usable: (provider: string) => boolean,
 ): ResolvedOrAmbiguous | undefined {
 	const lowerText = text.toLowerCase();
-	const raw = pool.filter((model) => model.id.toLowerCase() === lowerText);
+	// IDs that differ only in case: the one written as asked comes first.
+	const raw = pool
+		.filter((model) => model.id.toLowerCase() === lowerText)
+		.sort((a, b) => Number(b.id === text) - Number(a.id === text));
 	const split = splitProviderPrefix(text, pool);
 	if (!split && raw.length === 0) return undefined;
 	let named: Model<Api> | undefined;
@@ -247,6 +257,7 @@ function selectReference(
 		const lowerModelText = split.modelText.toLowerCase();
 		// The provider's own literal id (OpenRouter's `openrouter/free`) beats its fuzzy matches
 		named =
+			pool.find((model) => model.provider === split.provider && model.id === split.modelText) ??
 			pool.find((model) => model.provider === split.provider && model.id.toLowerCase() === lowerModelText) ??
 			raw.find((model) => model.provider === split.provider);
 		if (!named && fuzzy) {
@@ -387,16 +398,15 @@ export function resolveModelScopeFromModels(
 		// Check if pattern contains glob characters
 		if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
 			// Extract optional thinking level suffix (e.g., "provider/*:high")
-			const thinking = splitThinkingSuffix(pattern);
+			const suffix = splitThinkingSuffix(pattern);
+			const literal = (text: string) =>
+				resolveModelReference({ text, thinkingSuffix: "none", fuzzy: false }, models, () => true);
+			// Ids such as `bracketed-model[1m]` are not globs, and `bracketed-model[1m]:high` may be one as well
+			const whole = literal(pattern);
+			const thinking = whole.status === "not-found" ? suffix : undefined;
 			const globPattern = thinking?.base ?? pattern;
 			const thinkingLevel = thinking?.thinkingLevel;
-
-			// Ids such as `bracketed-model[1m]` are not globs
-			const exact = resolveModelReference(
-				{ text: globPattern, thinkingSuffix: "none", fuzzy: false },
-				models,
-				() => true,
-			);
+			const exact = thinking ? literal(globPattern) : whole;
 			let matches: readonly Model<Api>[] = [];
 			if (exact.status === "resolved") matches = [exact.model];
 			else if (exact.status === "ambiguous") {
@@ -480,7 +490,11 @@ export function resolveCliModel(options: {
 	// Important: use *all* models here, not just models with pre-configured auth.
 	// This allows "--api-key" to be used for first-time setup.
 	// (Catalogs not built yet take part by provider, id and name; only the chosen model's provider is built.)
-	const choices = modelRuntime.getModelChoices();
+	// Extensions written for stock Pi pass an object with stock's getModels() and hasConfiguredAuth() only (#456).
+	const choices =
+		typeof modelRuntime.getModelChoices === "function"
+			? modelRuntime.getModelChoices()
+			: { models: modelRuntime.getModels(), model: (model: Model<Api>) => model };
 	const models = choices.models;
 	if (models.length === 0) {
 		return {
@@ -655,7 +669,11 @@ export async function findInitialModel(options: {
 		model = await restore(previous.provider, previous.modelId);
 		if (!model) warnings.push(`Could not restore model ${previous.provider}/${previous.modelId}.`);
 	}
-	if (!model && defaultProvider && defaultModelId) model = await restore(defaultProvider, defaultModelId);
+	if (!model && defaultProvider && defaultModelId) {
+		model = await restore(defaultProvider, defaultModelId);
+		// Another model can cost more, so the session does not start on one without a word (#10812).
+		if (!model) warnings.push(`Could not use the default model ${defaultProvider}/${defaultModelId}.`);
+	}
 
 	if (!model) {
 		const byProvider = Map.groupBy(modelRuntime.getAvailableSnapshot(), (entry) => entry.provider);

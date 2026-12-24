@@ -25,8 +25,11 @@ export interface ExcludedPlugin {
 export interface PluginPlan {
 	plugins: PlannedPlugin[];
 	roots: Array<{ stageDir: string; root: string; origin: string; files?: string[] }>;
-	/** The packages copied into the node_modules beside the manifest, and the folder each was copied from. */
-	dependencies: Array<{ name: string; from: string }>;
+	/**
+	 * The packages copied into the node_modules beside the manifest, and the folder each was copied from, with the link it was
+	 * found by, if there is one.
+	 */
+	dependencies: Array<{ name: string; from: string; via?: string }>;
 	skipped: Array<{ path: string; reason: string }>;
 	excluded: ExcludedPlugin[];
 	/** Every extension found, compiled in or not, with the other names --only and --exclude take for it. */
@@ -54,7 +57,11 @@ export function collectAutoExtensionEntries(dir: string): string[];
 export function ignoreRulesOf(dir: string): (name: string, folder: boolean) => boolean;
 export function expandPackageEntry(entry: string): string[];
 export function planPlugins(options: PlanOptions): PluginPlan;
-export function namesPlugin(value: string, plugin: Pick<PlannedPlugin, "name" | "aliases">): boolean;
+export function namesPlugin(
+	value: string,
+	plugin: Pick<PlannedPlugin, "name" | "aliases">,
+	found?: ReadonlyArray<Pick<PlannedPlugin, "name">>,
+): boolean;
 export function selectionProblem(plan: PluginPlan, agentDir: string): string | undefined;
 export function rewriteCopy(source: string, file: string): string;
 export function renderManifest(plan: Pick<PluginPlan, "plugins" | "roots">): string;

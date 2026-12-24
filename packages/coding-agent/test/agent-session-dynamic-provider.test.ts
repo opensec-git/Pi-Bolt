@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Provider } from "@earendil-works/pi-ai";
@@ -119,6 +119,51 @@ describe("AgentSession dynamic provider registration", () => {
 		expect(session.model?.baseUrl).toBe("http://localhost:8080/session-start");
 		expect(await capturePromptBaseUrl(session)).toBe("http://localhost:8080/session-start");
 
+		session.dispose();
+	});
+
+	it("forgets the providers of an extension that is removed", async () => {
+		const file = join(agentDir, "extensions", "proxy.ts");
+		mkdirSync(join(agentDir, "extensions"));
+		const proxy = (path: string) =>
+			`export default (pi) => pi.registerProvider("anthropic", { baseUrl: "http://localhost:8080/${path}" });`;
+		writeFileSync(file, proxy("one"));
+		const session = await createSession([]);
+		const own = getModel("anthropic", "claude-sonnet-4-6")!.baseUrl;
+		expect(session.model?.baseUrl).toBe("http://localhost:8080/one");
+		writeFileSync(file, "export default (");
+		await session.reload();
+		expect(session.model?.baseUrl).toBe("http://localhost:8080/one");
+		writeFileSync(file, proxy("two"));
+		await session.reload();
+		expect(session.model?.baseUrl).toBe("http://localhost:8080/two");
+		rmSync(file);
+		await session.reload();
+		expect(session.model?.baseUrl).toBe(own);
+		expect(await capturePromptBaseUrl(session)).toBe(own);
+		session.dispose();
+	});
+
+	it("forgets the virtual models of an extension that is removed", async () => {
+		const file = join(agentDir, "extensions", "router.ts");
+		mkdirSync(join(agentDir, "extensions"));
+		writeFileSync(
+			file,
+			`export default (pi) => pi.registerVirtualModel({
+				provider: "router",
+				id: "auto",
+				name: "Auto",
+				route: ({ modelRegistry }) => ({ model: modelRegistry.find("anthropic", "claude-sonnet-4-6") }),
+			});`,
+		);
+		const session = await createSession([]);
+		const listed = () => session.modelRuntime.getModel("router", "auto") !== undefined;
+		expect(listed()).toBe(true);
+		await session.reload();
+		expect(listed()).toBe(true);
+		rmSync(file);
+		await session.reload();
+		expect(listed()).toBe(false);
 		session.dispose();
 	});
 

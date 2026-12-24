@@ -39,16 +39,23 @@ class BashPreviewBlock {
 	private cachedLines: readonly string[] | undefined;
 	private styledInput: string;
 	private outputPad: number;
+	private hint: string | undefined;
 
-	constructor(styledInput: string, outputPad: number) {
+	/** `hint` is shown below when the rows of the wrapped text do not all fit in the preview. */
+	constructor(styledInput: string, outputPad: number, hint?: string) {
 		this.styledInput = styledInput;
 		this.outputPad = outputPad;
+		this.hint = hint;
 	}
 
 	render(width: number): readonly string[] {
 		if (this.cachedLines === undefined || this.cachedWidth !== width) {
 			const result = truncateToVisualLines(this.styledInput, PREVIEW_LINES, width, this.outputPad);
-			this.cachedLines = result.visualLines;
+			// (The first row is empty: skipping only that hides nothing.)
+			this.cachedLines =
+				this.hint !== undefined && result.skippedCount > 1
+					? [...result.visualLines, ...new Text(`\n${this.hint}`, this.outputPad, 0).render(width)]
+					: result.visualLines;
 			this.cachedWidth = width;
 		}
 		return this.cachedLines;
@@ -63,25 +70,23 @@ class BashPreviewBlock {
 markStableRender(BashPreviewBlock);
 markReportsChanges(BashPreviewBlock);
 
-/** Extracts at most the last `maxLines` lines from `text` (bounded by `maxBytes`) without splitting the entire string. */
+/**
+ * The last `maxLines` lines of `text` (bounded by `maxBytes`) as truncateTail() leaves them, without splitting all of it:
+ * a line feed at the end is an empty line, except in a text that truncateTail() cuts, so completing the command does not
+ * move the rows.
+ */
 function tailPreviewLines(text: string, maxLines: number, maxBytes: number): string[] {
 	if (!text) return [];
-	const end = text.endsWith("\n") ? text.length - 1 : text.length;
-	if (end === 0) return [];
-	let pos = end;
-	let found = 0;
-	let bytes = 0;
-	while (pos > 0 && found < maxLines) {
-		const nl = text.lastIndexOf("\n", pos - 1);
-		const lineStart = nl + 1;
-		const lineLen = pos - lineStart + (found > 0 ? 1 : 0);
-		if (bytes + lineLen > maxBytes && found > 0) break;
-		bytes += lineLen;
-		pos = nl;
-		found++;
-		if (nl === -1) break;
+	const end = text.length > maxBytes && text.endsWith("\n") ? text.length - 1 : text.length;
+	let start = end;
+	let lineEnd = end;
+	for (let found = 0; found < maxLines; found++) {
+		const newline = lineEnd === 0 ? -1 : text.lastIndexOf("\n", lineEnd - 1);
+		if (found > 0 && end - newline - 1 > maxBytes) break;
+		start = newline + 1;
+		if (newline === -1) break;
+		lineEnd = newline;
 	}
-	const start = pos === -1 ? 0 : pos + 1;
 	return text.slice(start, end).split("\n");
 }
 
@@ -270,7 +275,11 @@ export class BashExecutionComponent extends Container {
 			} else {
 				// Use shared visual truncation utility with width-aware caching
 				const styledOutput = previewLogicalLines.map((line) => theme.fg("muted", line)).join("\n");
-				this.content.addChild(new BashPreviewBlock(`\n${styledOutput}`, this.outputPad));
+				const hint =
+					this.status === "running" || hiddenLineCount > 0
+						? undefined
+						: `${theme.fg("muted", "... start of the output hidden (")}${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+				this.content.addChild(new BashPreviewBlock(`\n${styledOutput}`, this.outputPad, hint));
 			}
 		}
 

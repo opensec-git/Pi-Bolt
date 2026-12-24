@@ -1,4 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +19,10 @@ import { piBoltInstallMethod, piBoltJitSwitchCommand, piBoltUpdateCommand } from
 import { runPiBoltCompile } from "../src/pi-bolt-compile.ts";
 import type * as VersionCheck from "../src/utils/version-check.ts";
 
+// (And the command's name, config.ts, which the build's constant decides.)
+vi.hoisted(() => {
+	(globalThis as { PIBOLT_BUILD?: string }).PIBOLT_BUILD = "1.0.0 arm64 jit-off";
+});
 // A Pi-Bolt build (scripts/build-pi.sh defines PIBOLT_BUILD); the tests run as Pi otherwise. (vi.mock runs before the imports.)
 vi.mock("../src/pi-bolt.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof PiBolt>()),
@@ -101,6 +114,35 @@ describe.skipIf(process.platform === "win32")("a Pi-Bolt installed with Homebrew
 		expect(output).not.toContain("Updating Pi-Bolt");
 		expect(process.exitCode).toBe(1);
 		expect(filesIn(keg)).toEqual(before);
+	});
+
+	// The setting is in Pi's settings, which Pi-Bolt reads too: with Pi's package name it installed another version of Pi.
+	it("update runs a configured update command with Pi-Bolt's package and version", async () => {
+		const bin = join(dir, "bin");
+		mkdirSync(bin);
+		writeFileSync(join(bin, "update-tool"), `#!/bin/sh\necho "$*" >"${dir}/asked"\n`, { mode: 0o755 });
+		writeFileSync(join(bin, "pi"), "#!/bin/sh\necho 1.0.1\n", { mode: 0o755 });
+		const installs = (version: string) =>
+			writeFileSync(
+				join(bin, "pi-bolt"),
+				`#!/bin/sh\necho 'Pi-Bolt ${version}, Pi 1.4.0, darwin-arm64, JIT off'\n`,
+				{
+					mode: 0o755,
+				},
+			);
+		vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
+		vi.stubEnv("PI_SELF_UPDATE_COMMAND", "update-tool use npm:{packageName}@{version} {installSpec}");
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		installs("1.0.1");
+		expect(await handlePackageCommand(["update", "--self"])).toBe(true);
+		expect(readFileSync(join(dir, "asked"), "utf8")).toBe("use npm:pi-bolt@1.0.1 pi-bolt@1.0.1\n");
+		expect(log.mock.calls.flat().join("\n")).toContain("Updated Pi-Bolt from 1.0.0 to 1.0.1");
+
+		installs("1.0.0");
+		log.mockClear();
+		expect(await handlePackageCommand(["update", "--self"])).toBe(true);
+		expect(log.mock.calls.flat().join("\n")).toContain("but `pi-bolt --version` reports 1.0.0, not 1.0.1.");
 	});
 
 	it("update --rollback refuses, naming brew", async () => {

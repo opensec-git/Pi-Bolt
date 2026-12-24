@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
@@ -478,6 +478,49 @@ describe("Anthropic raw SSE parsing", () => {
 		});
 	});
 
+	async function toolCallOf(input: unknown, deltas: string[], stop: boolean): Promise<ToolCall> {
+		const send = (data: { type: string } & Record<string, unknown>) => ({
+			event: data.type,
+			data: JSON.stringify(data),
+		});
+		const response = createSseResponse([
+			minimalAnthropicEvents[0],
+			send({
+				type: "content_block_start",
+				index: 0,
+				content_block: { type: "tool_use", id: "toolu_1", name: "record", input },
+			}),
+			...deltas.map((partial_json) =>
+				send({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json } }),
+			),
+			...(stop ? [send({ type: "content_block_stop", index: 0 })] : []),
+			send({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } }),
+			send({ type: "message_stop" }),
+		]);
+		const result = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "go", timestamp: 1 }] }),
+			{ client: createFakeAnthropicClient(response) },
+		).result();
+		expect(result.stopReason).toBe("toolUse");
+		return result.content[0] as ToolCall;
+	}
+
+	it("reports the arguments of a tool call that has no content_block_stop as cut off, or takes them when complete", async () => {
+		const cut = await toolCallOf({}, ['{"value":', '"A'], false);
+		expect(cut.argumentsError).toBeDefined();
+		const complete = await toolCallOf({}, ['{"value":', '"A"}'], false);
+		expect(complete.arguments).toEqual({ value: "A" });
+		expect(complete.argumentsError).toBeUndefined();
+	});
+
+	it.each([[], [""]])("keeps tool input sent whole with content_block_start (deltas: %j)", async (...deltas) => {
+		const toolCall = await toolCallOf({ value: "A" }, deltas, true);
+		expect(toolCall.arguments).toEqual({ value: "A" });
+		expect(toolCall.argumentsError).toBeUndefined();
+		for (const input of [{}, "", null]) expect((await toolCallOf(input, deltas, true)).arguments).toEqual({});
+	});
+
 	it("preserves content from content_block_start events", async () => {
 		const model = getModel("anthropic", "claude-haiku-4-5");
 		const context = normalizeContext({
@@ -711,6 +754,62 @@ describe("Anthropic raw SSE parsing", () => {
 		expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
 		expect(result.usage.input).toBe(12);
 		expect(result.usage.totalTokens).toBe(12);
+	});
+
+	it("ends the reply when the connection stays open after message_stop", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const model = getModel("anthropic", "claude-haiku-4-5");
+			const text = `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+			let reads = 0;
+			let closed = false;
+			const body = new ReadableStream<Uint8Array>(
+				{
+					// Called for each read: the first gets the whole reply, the next waits.
+					async pull(controller) {
+						if (reads++ === 0) controller.enqueue(new TextEncoder().encode(text));
+						else await vi.advanceTimersByTimeAsync(5_000);
+					},
+					cancel() {
+						closed = true;
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const response = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+			const message = await streamAnthropic(
+				model,
+				normalizeContext({ messages: [{ role: "user", content: "Say hello.", timestamp: 0 }] }),
+				{ client: createFakeAnthropicClient(response) },
+			).result();
+			expect(message.stopReason, message.errorMessage).toBe("stop");
+			expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
+			expect(closed).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps a complete reply whose connection breaks off after message_stop", async () => {
+		const text = `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+		let reads = 0;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					if (reads++ === 0) controller.enqueue(new TextEncoder().encode(text));
+					else controller.error(new Error("connection reset"));
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const response = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+		const message = await streamAnthropic(
+			getModel("anthropic", "claude-haiku-4-5"),
+			normalizeContext({ messages: [{ role: "user", content: "Say hello.", timestamp: 0 }] }),
+			{ client: createFakeAnthropicClient(response) },
+		).result();
+		expect(message.stopReason, message.errorMessage).toBe("stop");
+		expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
 	});
 
 	it("ignores unknown SSE events after message_stop", async () => {

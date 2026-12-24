@@ -54,6 +54,8 @@ const BUDGETS = {
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
 				"./utils/validation": { maxFiles: 42, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
+				// streamed-body.ts, 20 lines, is a file of its own so that ./utils/provider-retry does not load this module.
+				"./utils/request-body": { maxFiles: 4, forbid: ["providers/", "api/", "index.ts"] },
 			},
 		},
 	},

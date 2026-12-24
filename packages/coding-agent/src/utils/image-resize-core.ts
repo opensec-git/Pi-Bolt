@@ -115,11 +115,11 @@ export async function encodeWithinLimits(
 	let currentWidth = originalWidth;
 	let currentHeight = originalHeight;
 	if (currentWidth > opts.maxWidth) {
-		currentHeight = Math.round((currentHeight * opts.maxWidth) / currentWidth);
+		currentHeight = Math.max(1, Math.round((currentHeight * opts.maxWidth) / currentWidth));
 		currentWidth = opts.maxWidth;
 	}
 	if (currentHeight > opts.maxHeight) {
-		currentWidth = Math.round((currentWidth * opts.maxHeight) / currentHeight);
+		currentWidth = Math.max(1, Math.round((currentWidth * opts.maxHeight) / currentHeight));
 		currentHeight = opts.maxHeight;
 	}
 

@@ -16,7 +16,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, closeSync, constants, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
 	PIBOLT,
 	type PiBoltBuild,
@@ -58,6 +58,14 @@ export interface AutoUpdateRecord {
 }
 
 /**
+ * The file also keeps when the last update of each build started, by the build's folder: an installation may have two (the
+ * JIT one beside the standard one), and an update installs only the one that runs it.
+ */
+interface AutoUpdateFile extends AutoUpdateRecord {
+	builds?: Record<string, number>;
+}
+
+/**
  * Where the record, the lock (proper-lockfile's <path>.lock), the last update's output and the release a rollback went back
  * from are.
  */
@@ -91,20 +99,35 @@ export function skipsRelease(installDir: string, version: string): boolean {
 	return skipped !== "" && !isNewerPackageVersion(version, skipped);
 }
 
-export function readAutoUpdateRecord(installDir: string): AutoUpdateRecord | undefined {
+function readAutoUpdateFile(installDir: string): AutoUpdateFile | undefined {
 	try {
-		const record = JSON.parse(readFileSync(autoUpdatePaths(installDir).record, "utf8")) as AutoUpdateRecord;
-		return typeof record?.checkedAt === "number" ? record : undefined;
+		const file = JSON.parse(readFileSync(autoUpdatePaths(installDir).record, "utf8")) as AutoUpdateFile;
+		return typeof file?.checkedAt === "number" ? file : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-/** Writes the record whole (a reader never sees half of it). */
+/** The last update of the running build (one that an older Pi-Bolt recorded counts for every build). */
+export function readAutoUpdateRecord(installDir: string): AutoUpdateRecord | undefined {
+	const file = readAutoUpdateFile(installDir);
+	if (!file?.builds) return file;
+	const { builds, ...last } = file;
+	const checkedAt = builds[basename(dirname(process.execPath))];
+	if (typeof checkedAt !== "number") return undefined;
+	return checkedAt === last.checkedAt ? last : { checkedAt };
+}
+
+/** Writes the record of the running build's update whole (a reader never sees half of it). */
 export function writeAutoUpdateRecord(installDir: string, record: AutoUpdateRecord): void {
 	const path = autoUpdatePaths(installDir).record;
 	const partial = `${path}.${process.pid}.tmp`;
-	writeFileSync(partial, `${JSON.stringify(record, null, "\t")}\n`);
+	const builds = {
+		...readAutoUpdateFile(installDir)?.builds,
+		[basename(dirname(process.execPath))]: record.checkedAt,
+	};
+	const file: AutoUpdateFile = { ...record, builds };
+	writeFileSync(partial, `${JSON.stringify(file, null, "\t")}\n`);
 	renameSync(partial, path);
 }
 

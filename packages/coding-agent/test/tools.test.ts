@@ -166,6 +166,18 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("[90 more lines in file. Use offset=11 to continue.]");
 		});
 
+		// earendil-works/pi#10380
+		it("should tell where to continue after a negative or fractional limit", async () => {
+			const testFile = join(testDir, "odd-limit-test.txt");
+			writeFileSync(testFile, Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`).join("\n"));
+			const read = async (offset: number | undefined, limit: number): Promise<string> =>
+				getTextOutput(await readTool.execute("id", { path: testFile, offset, limit }));
+
+			expect(await read(undefined, -90)).toBe("Line 1\n\n[99 more lines in file. Use offset=2 to continue.]");
+			expect(await read(5, 2.5)).toBe("Line 5\nLine 6\n\n[94 more lines in file. Use offset=7 to continue.]");
+			expect(await read(5.5, 1)).toBe("Line 5\n\n[95 more lines in file. Use offset=6 to continue.]");
+		});
+
 		it("should handle offset + limit together", async () => {
 			const testFile = join(testDir, "offset-limit-test.txt");
 			const lines = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`);
@@ -833,6 +845,24 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(result)).toContain("line 4999");
 		});
 
+		it("keeps the whole output when a progress update throws", async () => {
+			const operations: BashOperations = {
+				exec: async (_command, _cwd, { onData }) => {
+					onData(Buffer.from("before\n"));
+					onData(Buffer.from("after\n"));
+					return { exitCode: 0 };
+				},
+			};
+			const bash = createBashTool(testDir, { operations });
+			let updates = 0;
+			const result = await bash.execute("test-call-throwing-update", { command: "two" }, undefined, (update) => {
+				updates++;
+				if (update.content.length > 0) throw new Error("no more updates");
+			});
+			expect(getTextOutput(result)).toBe("before\nafter\n");
+			expect(updates).toBe(2);
+		});
+
 		it("should not count a trailing newline as an extra truncated bash output line", async () => {
 			const operations: BashOperations = {
 				exec: async (_command, _cwd, { onData }) => {
@@ -873,6 +903,24 @@ describe("Coding Agent Tools", () => {
 			expect(result.details?.truncation?.lastLinePartial).toBe(true);
 			expect(output).toContain("yyyyEND");
 			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
+		});
+
+		// earendil-works/pi#10015: the notice called such a line 0B long.
+		it("should give the length of an over-long last line only when it is known", async () => {
+			const run = async (output: string): Promise<string> => {
+				const operations: BashOperations = {
+					exec: async (_command, _cwd, { onData }) => {
+						onData(Buffer.from(output));
+						return { exitCode: 0 };
+					},
+				};
+				return getTextOutput(await createBashTool(testDir, { operations }).execute("id", { command: "long-line" }));
+			};
+			expect(await run(`${"a".repeat(60_000)}\n`)).toContain("[Showing last 50.0KB of line 1 (line is 58.6KB). ");
+			expect(await run(`x\n${"a".repeat(60_000)}`)).toContain("[Showing last 50.0KB of line 2 (line is 58.6KB). ");
+			expect(await run(`x\n${"a".repeat(60_000)}\n`)).toContain(
+				"[Showing last 50.0KB of line 2 (line is over 50.0KB). ",
+			);
 		});
 
 		// #12350: an over-long line followed by a blank line returned "(no output)".

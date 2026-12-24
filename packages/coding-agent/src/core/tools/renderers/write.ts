@@ -12,7 +12,9 @@ import {
 	markSharedRender,
 	reportRenderChange,
 	sanitizeTerminalText,
+	sliceByColumn,
 	startsWithText,
+	stripTerminalSequences,
 	Text,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -21,9 +23,11 @@ import { keyHint } from "../../../modes/interactive/components/keybinding-hints.
 import {
 	CodeHighlighter,
 	getLanguageFromPath,
+	getThemeInstance,
 	highlightCode,
 	type Theme,
 } from "../../../modes/interactive/theme/theme.ts";
+import { areAllHighlightLanguagesLoaded } from "../../../utils/syntax-highlight.ts";
 import { detachString } from "../../../utils/text.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
 import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
@@ -57,8 +61,12 @@ type WriteHighlightCache = {
 	omitted?: number;
 	/** With `omitted`: the empty lines at the end of the file, the last one included. */
 	trailingEmpty?: number;
-	/** Incremented whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed. */
+	/** Another number whenever highlightedLines[0..WRITE_COLLAPSED_LINES-1] may have changed, in this cache or a new one. */
 	prefixRev?: number;
+	/** The theme whose colors the first highlightedLines have. */
+	prefixTheme?: Theme;
+	/** Whether all grammars were loaded when the first highlightedLines were made. */
+	prefixAllLanguages?: boolean;
 };
 class WriteCallRenderComponent extends Text {
 	// Line by line highlighting of a call whose content is still streaming, or the first lines of a complete call shown
@@ -155,10 +163,26 @@ markReportsChanges(WriteCallRenderComponent);
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 20;
 /** The lines of a collapsed call that are shown. */
 const WRITE_COLLAPSED_LINES = 10;
+/** The columns of a line that a collapsed call shows: a minified file is one line that would fill hundreds of rows. */
+const WRITE_COLLAPSED_LINE_COLUMNS = 2000;
+/** The lines a collapsed call shows, with the end of a very long one left out. */
+function shortenCollapsedLines(lines: readonly string[], theme: Theme): readonly string[] {
+	// (With its colors a line is longer than its text, never shorter.)
+	if (!lines.some((line) => line.length > WRITE_COLLAPSED_LINE_COLUMNS)) return lines;
+	return lines.map((line) => {
+		if (line.length <= WRITE_COLLAPSED_LINE_COLUMNS) return line;
+		const shown = sliceByColumn(line, 0, WRITE_COLLAPSED_LINE_COLUMNS);
+		const hidden = stripTerminalSequences(line).length - stripTerminalSequences(shown).length;
+		if (hidden <= 0) return line;
+		// (The cut may be inside a highlighted part: the hint sets its color, and has no other style.)
+		return `${shown}\x1b[22m\x1b[23m\x1b[24m${theme.fg("muted", ` ... (${hidden} more characters,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+	});
+}
 function highlightSingleLine(line: string, lang: string): string {
 	const highlighted = highlightCode(line, lang);
 	return highlighted[0] ?? "";
 }
+let lastPrefixRev = 0;
 function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: CodeHighlighter): void {
 	const prefixCount = Math.min(WRITE_PARTIAL_FULL_HIGHLIGHT_LINES, cache.normalizedLines.length);
 	if (prefixCount === 0) return;
@@ -168,7 +192,9 @@ function refreshWriteHighlightPrefix(cache: WriteHighlightCache, highlighter: Co
 		cache.highlightedLines[i] =
 			prefixHighlighted[i] ?? highlightSingleLine(cache.normalizedLines[i] ?? "", cache.lang);
 	}
-	cache.prefixRev = (cache.prefixRev ?? 0) + 1;
+	cache.prefixRev = ++lastPrefixRev;
+	cache.prefixTheme = getThemeInstance();
+	cache.prefixAllLanguages = areAllHighlightLanguagesLoaded();
 }
 function rebuildWriteHighlightCacheFull(rawPath: string | null, fileContent: string): WriteHighlightCache | undefined {
 	const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
@@ -435,7 +461,7 @@ function updateWriteHighlightCacheIncremental(
 }
 const emptyLineHighlightCache = new Map<string, boolean>();
 function isEmptyLineHighlightedEmpty(lang: string, theme: Theme): boolean {
-	const key = `${lang}\0${theme.fg("toolOutput", "")}`;
+	const key = `${lang}\0${areAllHighlightLanguagesLoaded()}\0${theme.fg("toolOutput", "")}`;
 	let cached = emptyLineHighlightCache.get(key);
 	if (cached === undefined) {
 		cached = highlightSingleLine("", lang) === "";
@@ -501,7 +527,8 @@ function formatWriteCall(
 		}
 		const maxLines = options.expanded ? totalLines : WRITE_COLLAPSED_LINES;
 		const remaining = totalLines - maxLines;
-		text += `\n\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
+		const styledLines = displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line))));
+		text += `\n\n${(options.expanded ? styledLines : shortenCollapsedLines(styledLines, theme)).join("\n")}`;
 		if (remaining > 0) {
 			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 		}
@@ -529,11 +556,15 @@ function formatWriteResult(
 export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const renderArgs = args as { path?: string; file_path?: string; content?: string } | undefined;
-		const rawPath = str(renderArgs?.file_path ?? renderArgs?.path);
+		const rawPath = str(renderArgs?.path ?? renderArgs?.file_path);
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
 		if (fileContent !== null) {
+			// (Lines made before all grammars were there, and their count, may be others now.)
+			if (component.cache?.prefixAllLanguages === false && areAllHighlightLanguagesLoaded()) {
+				component.cache = undefined;
+			}
 			// Expanded, the whole file is highlighted once it is complete. Collapsed, the first lines are, as they were
 			// while it streamed in.
 			if (!context.argsComplete) {
@@ -583,6 +614,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 		}
 		// Fast path for collapsed streaming calls whose header + 10-line preview hasn't changed.
 		if (fileContent && cache && !cache.all && !context.expanded) {
+			if (cache.prefixTheme !== getThemeInstance()) refreshWriteHighlightPrefix(cache, component.prefixHighlighter);
 			const totalLines = countCollapsedLines(cache, theme);
 			const prefixRev = cache.prefixRev ?? 0;
 			const cv = component.collapsedView;
@@ -605,7 +637,7 @@ export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rend
 			}
 			const pathDisplay = renderToolPath(rawPath, theme, context.cwd);
 			const displayCount = Math.min(WRITE_COLLAPSED_LINES, totalLines);
-			const headerAndPreview = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}\n\n${cache.highlightedLines.slice(0, displayCount).join("\n")}`;
+			const headerAndPreview = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}\n\n${shortenCollapsedLines(cache.highlightedLines.slice(0, displayCount), theme).join("\n")}`;
 			const remaining = totalLines - WRITE_COLLAPSED_LINES;
 			if (remaining > 0) {
 				const footerLine = `${theme.fg("muted", `... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;

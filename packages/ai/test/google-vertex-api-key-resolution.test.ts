@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const googleGenAiMock = vi.hoisted(() => ({
 	constructorCalls: [] as Array<Record<string, unknown>>,
+	failure: undefined as Error | undefined,
 }));
 
 vi.mock("@google/genai", () => {
 	class GoogleGenAI {
 		models = {
 			generateContentStream: async function* () {
+				if (googleGenAiMock.failure) throw googleGenAiMock.failure;
 				yield {
 					responseId: "vertex-response-id",
 					candidates: [
@@ -32,6 +34,7 @@ vi.mock("@google/genai", () => {
 
 	return {
 		GoogleGenAI,
+		FinishReason: { STOP: "STOP" },
 		ResourceScope: {
 			COLLECTION: "COLLECTION",
 		},
@@ -62,6 +65,7 @@ const originalGoogleCloudApiKey = process.env.GOOGLE_CLOUD_API_KEY;
 beforeEach(() => {
 	forgetReusableClients();
 	googleGenAiMock.constructorCalls.length = 0;
+	googleGenAiMock.failure = undefined;
 	delete process.env.GOOGLE_CLOUD_API_KEY;
 });
 
@@ -242,5 +246,20 @@ describe("google-vertex api key resolution", () => {
 				apiVersion: "",
 			},
 		});
+	});
+
+	it("reuses the ADC client, and reads the credentials again after a request failed", async () => {
+		const send = () =>
+			streamGoogleVertex(model, context, { project: "test-project", location: "us-central1" }).result();
+
+		expect((await send()).stopReason).toBe("stop");
+		expect((await send()).stopReason).toBe("stop");
+		expect(googleGenAiMock.constructorCalls).toHaveLength(1);
+
+		googleGenAiMock.failure = new Error("invalid_grant");
+		expect((await send()).errorMessage).toContain("invalid_grant");
+		googleGenAiMock.failure = undefined;
+		expect((await send()).stopReason).toBe("stop");
+		expect(googleGenAiMock.constructorCalls).toHaveLength(2);
 	});
 });

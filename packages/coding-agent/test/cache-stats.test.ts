@@ -20,6 +20,7 @@ function assistant(options: {
 	cacheRead?: number;
 	cacheWrite?: number;
 	cost?: Partial<typeof zeroCost>;
+	provider?: string;
 	model?: string;
 	responseModel?: string;
 	timestamp?: number;
@@ -28,7 +29,7 @@ function assistant(options: {
 		role: "assistant",
 		content: [],
 		api: "anthropic-messages",
-		provider: "test",
+		provider: options.provider ?? "test",
 		model: options.model ?? "test-model",
 		responseModel: options.responseModel,
 		usage: {
@@ -117,6 +118,19 @@ describe("computeCacheWaste", () => {
 });
 
 describe("collectCacheMisses", () => {
+	it("skips a provider that reports no cache activity after one that does", () => {
+		const local = { provider: "local", model: "local-model" };
+		const entries = [
+			entry(assistant({ cacheWrite: 20_000 })),
+			entry(assistant({ cacheRead: 20_000, input: 5_000 })),
+			entry(assistant({ ...local, input: 30_000 })),
+			entry(assistant({ ...local, input: 40_000 })),
+			entry(assistant({ ...local, input: 50_000 })),
+		];
+		// Only the switch itself counts.
+		expect([...collectCacheMisses(entries, models).values()].map((miss) => miss.modelChanged)).toEqual([true]);
+	});
+
 	it("uses hidden requests as predecessors and only prices visible misses", () => {
 		const hidden = assistant({ input: 70_000 });
 		const visible = assistant({ input: 75_000 });

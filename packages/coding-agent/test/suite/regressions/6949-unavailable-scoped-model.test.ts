@@ -18,6 +18,7 @@ function createInteractiveContext(options: {
 	const getAvailableSnapshot = vi.fn(() => options.allModels);
 	const context = {
 		session: {
+			followModelRefresh: () => () => {},
 			modelRuntime: {
 				refresh: vi.fn().mockResolvedValue({ aborted: false, errors: new Map() }),
 				getAvailableSnapshot,

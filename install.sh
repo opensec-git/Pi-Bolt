@@ -59,6 +59,7 @@ main() {
 	VERSION="${PIBOLT_VERSION:-latest}"
 	INSTALL="${PIBOLT_INSTALL:-$HOME/.pi-bolt}"
 	case "$INSTALL" in /*) ;; *) INSTALL="$PWD/$INSTALL" ;; esac
+	while [ "$INSTALL" != / ] && [ "${INSTALL%/}" != "$INSTALL" ]; do INSTALL=${INSTALL%/}; done
 	TERMUX=""
 	if is_termux; then TERMUX=1; fi
 	# "-musl" on a musl-based Linux such as Alpine: its builds are named so (pi-bolt-linux-x64-musl). Not in Termux, which runs
@@ -190,9 +191,16 @@ main() {
 	beta) printf 'beta\n' >"$INSTALL/channel" ;;
 	stable) rm -f "$INSTALL/channel" ;;
 	esac
+	# (A file or folder there that is no link is not from this installer, which only makes links: it stays.)
+	command_kept=""
 	if [ "${PIBOLT_NO_PATH:-0}" != 1 ]; then
 		mkdir -p "$BIN_DIR"
-		ln -sfn "$build_command" "$BIN_DIR/pi-bolt"
+		if [ -e "$BIN_DIR/pi-bolt" ] && [ ! -L "$BIN_DIR/pi-bolt" ]; then
+			command_kept=1
+			installed_command="$build_command"
+		else
+			ln -sfn "$build_command" "$BIN_DIR/pi-bolt"
+		fi
 	fi
 	if [ "$installed_command" = "$INSTALL/pi-bolt-jit" ] && [ "$(readlink "$installed_command" 2>/dev/null || true)" != "$build_entry" ]; then
 		if [ -e "$installed_command" ] || [ -L "$installed_command" ]; then
@@ -221,10 +229,13 @@ main() {
 	*) about="Pi $about" ;;
 	esac
 	printf '\nPi-Bolt %s was %s successfully %s(%s)%s.\n' "$SHOWN_VERSION" "$word" "$dim" "$about" "$reset"
+	if [ -n "$command_kept" ]; then
+		printf '%s already exists and is not a link to Pi-Bolt: it was left as it is. For a pi-bolt command, move it away and run this again, or set PIBOLT_BIN_DIR to another folder.\n' "$BIN_DIR/pi-bolt" >&2
+	fi
 	compiled_extensions_note "$COMPILED_BEFORE"
 	offer_extensions
 	offer_paseo
-	if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then
+	if [ "${PIBOLT_NO_PATH:-0}" = 1 ] || [ -n "$command_kept" ]; then
 		printf '\nRun it with: %s%s%s\n' "$bold" "$(tilde "$installed_command")" "$reset"
 	elif [ "$(command -v pi-bolt 2>/dev/null || true)" = "$BIN_DIR/pi-bolt" ]; then
 		printf '\nRun it with: %spi-bolt%s\n' "$bold" "$reset"
@@ -1010,17 +1021,30 @@ install_release() {
 		rm -rf "$TMP"
 	else
 		rm -rf "$INSTALL/$NAME.old"
+		replaced=""
 		# The build this replaces is kept as $NAME.previous, for `pi-bolt update --rollback`; the same build installed again
 		# (the same pi-bolt.txt) is not, and the one kept before stays.
 		if [ -d "$INSTALL/$NAME" ]; then
 			if [ "$LAUNCHER" != 1 ] && ! cmp -s "$INSTALL/$NAME/pi-bolt.txt" "$TMP/$NAME/pi-bolt.txt"; then
 				rm -rf "$INSTALL/$NAME.previous"
-				mv "$INSTALL/$NAME" "$INSTALL/$NAME.previous"
+				replaced="$INSTALL/$NAME.previous"
 			else
-				mv "$INSTALL/$NAME" "$INSTALL/$NAME.old"
+				replaced="$INSTALL/$NAME.old"
 			fi
+			mv "$INSTALL/$NAME" "$replaced"
 		fi
-		mv "$TMP/$NAME" "$INSTALL/$NAME"
+		if ! mv "$TMP/$NAME" "$INSTALL/$NAME"; then
+			# (The build that was there goes back: the command keeps working.)
+			if [ -n "$replaced" ] && [ ! -e "$INSTALL/$NAME" ]; then mv "$replaced" "$INSTALL/$NAME"; fi
+			fail "could not move the new build to $(tilde "$INSTALL/$NAME")"
+		fi
+		# (Another installation put its build there since the move above: mv then moved this one into that folder.)
+		if [ -d "$INSTALL/$NAME/$NAME" ]; then
+			same=""
+			if cmp -s "$INSTALL/$NAME/pi-bolt.txt" "$INSTALL/$NAME/$NAME/pi-bolt.txt"; then same=1; fi
+			rm -rf "${INSTALL:?}/$NAME/$NAME"
+			[ -n "$same" ] || fail "another installation of Pi-Bolt ran at the same time, and its build is the one installed: run this again"
+		fi
 		rm -rf "$INSTALL/$NAME.old" "$TMP"
 	fi
 	trap - EXIT INT TERM HUP
@@ -1034,17 +1058,24 @@ install_release() {
 
 uninstall() {
 	uninstall_service
-	# (The builds kept for a rollback too: pi-bolt-<platform>-<variant>.previous.)
-	for dir in "$INSTALL"/pi-bolt-linux-* "$INSTALL"/pi-bolt-darwin-*; do
+	# (The folder may be one the user shares with other things, PIBOLT_INSTALL=~/tools say: only what Pi-Bolt put there goes. The
+	# builds, those kept for a rollback too: pi-bolt-<platform>-<variant>.previous.)
+	for dir in "$INSTALL"/pi-bolt-linux-x64* "$INSTALL"/pi-bolt-linux-arm64* "$INSTALL"/pi-bolt-darwin-arm64*; do
 		[ -d "$dir" ] && rm -rf "$dir"
 	done
-	# (And what `pi-bolt compile` keeps or leaves here: compile.log from a failed build, and the work folder of one killed; what
-	# automatic updates keep: when the last one ran, its output, its lock and the release a rollback skips; and the download of an
-	# installer that was killed.)
-	rm -rf "$INSTALL/cache" "$INSTALL/compile.json" "$INSTALL/compile.log" "$INSTALL/channel" "$INSTALL"/.compile-* \
-		"$INSTALL/auto-update.json" "$INSTALL/auto-update.log" "$INSTALL/auto-update.lock" "$INSTALL/auto-update.skip" \
-		"$INSTALL"/.download.*
-	rm -f "$INSTALL/pi-bolt-linux-x64.start"
+	# What `pi-bolt compile` keeps or leaves here: the release's files it compiles with, compile.json, compile.log from a failed
+	# build, and the work folder of one killed.
+	rm -rf "$INSTALL"/cache/*-pi-bolt-runtime-* "$INSTALL"/cache/*-pi-bolt-kit-* "$INSTALL/cache/SHA256SUMS" "$INSTALL/cache/SHA256SUMS.sig" \
+		"$INSTALL"/.compile-??????
+	rmdir "$INSTALL/cache" 2>/dev/null || true
+	if grep -q '"extensions"' "$INSTALL/compile.json" 2>/dev/null; then rm -f "$INSTALL/compile.json"; fi
+	if grep -q '^# pi-bolt compile' "$INSTALL/compile.log" 2>/dev/null; then rm -f "$INSTALL/compile.log"; fi
+	case "$(cat "$INSTALL/channel" 2>/dev/null || true)" in beta | stable) rm -f "$INSTALL/channel" ;; esac
+	# What automatic updates keep (when the last one ran, its output, its lock and the release a rollback skips), and the
+	# download of an installer that was killed.
+	rm -rf "$INSTALL/auto-update.json" "$INSTALL/auto-update.log" "$INSTALL/auto-update.lock" "$INSTALL/auto-update.skip" \
+		"$INSTALL"/.download.??????
+	rm -f "$INSTALL"/pi-bolt-linux-*.start
 	target=$(readlink "$BIN_DIR/pi-bolt" 2>/dev/null || true)
 	case "$target" in
 	"$INSTALL"/*) rm -f "$BIN_DIR/pi-bolt" ;;
@@ -1060,11 +1091,15 @@ uninstall() {
 uninstall_service() {
 	config=$HOME/.config
 	case "${XDG_CONFIG_HOME:-}" in /*) config=$XDG_CONFIG_HOME ;; esac
-	for unit in "$HOME/Library/LaunchAgents/in.opensec.pi-bolt.remote-control.plist" "$config/systemd/user/pi-bolt-remote-control.service"; do
-		if [ -f "$unit" ] && grep -qF "$INSTALL/pi-bolt-" "$unit" && exe=$(installed_pibolt); then
+	# (The program each file starts, written as Pi-Bolt writes it there: the folder alone may be in the service's PATH too.)
+	plist=$(printf '%s' "$INSTALL" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\\&apos;/g")
+	systemd=$(printf '%s' "$INSTALL" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')
+	if grep -F "<string>$plist/pi-bolt-" "$HOME/Library/LaunchAgents/in.opensec.pi-bolt.remote-control.plist" 2>/dev/null | grep -q '/pi[^/:]*</string>' ||
+		grep -qF "ExecStart=\"$systemd/pi-bolt-" "$config/systemd/user/pi-bolt-remote-control.service" 2>/dev/null; then
+		if exe=$(installed_pibolt); then
 			(cd "$INSTALL" && "$exe" service uninstall >/dev/null 2>&1) || true
 		fi
-	done
+	fi
 }
 
 # --- Questions --------------------------------------------------------------------------------------------------------
@@ -1104,6 +1139,9 @@ ask() {
 
 choose_action() {
 	if [ -n "$EXISTING" ]; then default=reinstall; else default=install; fi
+	# (Another build that is installed here, the JIT one say, can be uninstalled too.)
+	removable=""
+	if [ -n "$EXISTING" ] || installed_pibolt >/dev/null; then removable=1; fi
 	if [ -n "$EXISTING" ]; then
 		installed=""
 		[ -f "$EXISTING/pi-bolt.txt" ] && installed=$(sed -n 's/^Pi-Bolt \([0-9.]*\) .*/\1/p' "$EXISTING/pi-bolt.txt")
@@ -1128,10 +1166,10 @@ choose_action() {
 	if [ -n "$EXISTING" ]; then
 		if [ -n "$installed" ] && [ "$installed" != "$SHOWN_VERSION" ]; then action="Update to Pi-Bolt $SHOWN_VERSION"; else action="Reinstall Pi-Bolt"; fi
 		printf '  %s%-4s%s %s%s%s %s(default)%s\n' "$cyan" y "$reset" "$green" "$action" "$reset" "$dim" "$reset"
-		printf '  %s%-4s%s %sUninstall Pi-Bolt%s\n' "$cyan" u "$reset" "$red" "$reset"
 	else
 		printf '  %s%-4s%s %sInstall Pi-Bolt%s %s(default)%s\n' "$cyan" y "$reset" "$green" "$reset" "$dim" "$reset"
 	fi
+	[ -z "$removable" ] || printf '  %s%-4s%s %sUninstall Pi-Bolt%s\n' "$cyan" u "$reset" "$red" "$reset"
 	printf '  %s%-4s%s %sDo nothing%s\n' "$cyan" n "$reset" "$dim" "$reset"
 	if ! has_tty; then
 		ACTION=$default
@@ -1140,7 +1178,7 @@ choose_action() {
 			key=$(read_key)
 			case "$key" in
 			"" | " " | "$CR" | y | Y) ACTION=$default; break ;;
-			u | U) if [ -n "$EXISTING" ]; then ACTION=uninstall; break; fi ;;
+			u | U) if [ -n "$removable" ]; then ACTION=uninstall; break; fi ;;
 			n | N | "$ESC") ACTION=none; break ;;
 			"$ETX") exit 130 ;;
 			esac

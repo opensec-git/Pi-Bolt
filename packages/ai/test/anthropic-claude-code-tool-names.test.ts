@@ -109,6 +109,43 @@ describe("Claude Code tool names under a Claude subscription", () => {
 		expect(sentToolNames(payloads[0])).toEqual({ tools: ["read"], calls: ["read"] });
 	});
 
+	it("names a tool call as the request declared it when the transcript changes meanwhile", async () => {
+		const context = transcript();
+		const events = [
+			{
+				type: "message_start",
+				message: { id: "msg_test", model: model.id, usage: { input_tokens: 10, output_tokens: 0 } },
+			},
+			{
+				type: "content_block_start",
+				index: 0,
+				content_block: { type: "tool_use", id: "toolu_2", name: "Read", input: {} },
+			},
+			{
+				type: "content_block_delta",
+				index: 0,
+				delta: { type: "input_json_delta", partial_json: '{"path":"b.txt"}' },
+			},
+			{ type: "content_block_stop", index: 0 },
+			{ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
+			{ type: "message_stop" },
+		];
+		const result = await stream(model, context, {
+			apiKey: "sk-ant-oat-test",
+			maxRetries: 0,
+			fetch: async () =>
+				new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+					headers: { "content-type": "text/event-stream" },
+				}),
+			onResponse: () => {
+				// The caller takes the tool out for its next request.
+				const system = context.messages[0];
+				if (system.role === "system") context.messages[0] = { ...system, toolsAdded: [] };
+			},
+		}).result();
+		expect(result.content).toEqual([expect.objectContaining({ type: "toolCall", name: "read" })]);
+	});
+
 	it("keeps the Claude Code identity in the system prompt when tools keep their names", async () => {
 		const { payloads, options } = oauthRequest();
 		await stream(model, transcript(), { ...options, claudeCodeToolNames: false }).result();

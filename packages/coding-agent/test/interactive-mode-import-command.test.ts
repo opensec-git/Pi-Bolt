@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SessionImportFileNotFoundError } from "../src/core/agent-session-runtime.ts";
+import { SessionImportError, SessionImportFileNotFoundError } from "../src/core/agent-session-runtime.ts";
 import type { MissingSessionCwdChoice } from "../src/core/session-cwd.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
@@ -111,9 +111,12 @@ describe("InteractiveMode /import parsing", () => {
 		expect(showStatus).toHaveBeenCalledWith("Session imported from: john's/session.jsonl");
 	});
 
-	it("shows a non-fatal error when /import path does not exist", async () => {
+	it.each([
+		["does not exist", new SessionImportFileNotFoundError("/tmp/missing-session.jsonl")],
+		["cannot be imported", new SessionImportError(new Error("not a session"))],
+	])("shows a non-fatal error when /import path %s", async (_name, error) => {
 		const importFromJsonl = vi.fn(async () => {
-			throw new SessionImportFileNotFoundError("/tmp/missing-session.jsonl");
+			throw error;
 		});
 		const showExtensionConfirm = vi.fn(async () => true);
 		const showStatus = vi.fn();
@@ -137,7 +140,7 @@ describe("InteractiveMode /import parsing", () => {
 
 		await interactiveModePrototype.handleImportCommand.call(context, "/import /tmp/missing-session.jsonl");
 
-		expect(showError).toHaveBeenCalledWith("Failed to import session: File not found: /tmp/missing-session.jsonl");
+		expect(showError).toHaveBeenCalledWith(`Failed to import session: ${error.message}`);
 		expect(showStatus).not.toHaveBeenCalled();
 		expect(handleFatalRuntimeError).not.toHaveBeenCalled();
 	});

@@ -128,4 +128,23 @@ describe("SelectList", () => {
 		list.handleInput("\x1b[6~");
 		assert.deepStrictEqual(selections, ["item-5", "item-10", "item-11", "item-6"]);
 	});
+
+	it("keeps each item on one row, and the row for no match in the width", () => {
+		const list = new SelectList(
+			[
+				{ value: "a\r\nb", label: "" },
+				{ value: "c", label: "c\nd" },
+			],
+			5,
+			testTheme,
+		);
+		assert.deepStrictEqual(
+			list.render(30).map((line) => line.trimEnd()),
+			["→ a b", "  c d"],
+		);
+		list.setFilter("no match");
+		for (const width of [2, 10, 21, 22, 40]) {
+			for (const line of list.render(width)) assert.ok(visibleWidth(line) <= width, `width ${width}`);
+		}
+	});
 });

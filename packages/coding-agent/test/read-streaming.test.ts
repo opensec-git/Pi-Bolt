@@ -209,7 +209,7 @@ describe("read tool streaming", () => {
 		}
 	});
 
-	it("uses readFile for operations without createReadStream and for fractional or negative ranges", async () => {
+	it("uses readFile for operations without createReadStream, and whole lines for fractional or negative ranges", async () => {
 		const text = "one\ntwo\nthree\nfour";
 		const ops: ReadOperations = { readFile: async () => Buffer.from(text), access: async () => {} };
 		const withStream: ReadOperations = { ...streamingOps(Buffer.from(text), 1), readFile: ops.readFile };
@@ -220,13 +220,13 @@ describe("read tool streaming", () => {
 		] as const) {
 			expect(await readWith(ops, offset, limit)).toEqual(referenceOutcome(text, offset, limit));
 		}
-		// Array slicing defines these: limit -1 selects all lines but the last.
-		for (const [offset, limit] of [
-			[2.5, 1],
-			[undefined, -1],
-			[1, 1.5],
+		// Whole lines, and at least one.
+		for (const [offset, limit, expected] of [
+			[2.5, 1, "two\n\n[2 more lines in file. Use offset=3 to continue.]"],
+			[undefined, -1, "one\n\n[3 more lines in file. Use offset=2 to continue.]"],
+			[1, 1.5, "one\n\n[3 more lines in file. Use offset=2 to continue.]"],
 		] as const) {
-			expect(await readWith(withStream, offset, limit)).toEqual(referenceOutcome(text, offset, limit));
+			expect(await readWith(withStream, offset, limit)).toEqual({ text: expected, details: undefined });
 		}
 	});
 

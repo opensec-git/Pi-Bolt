@@ -149,6 +149,35 @@ describe("openai-completions convertMessages", () => {
 		expect(imageParts.length).toBe(2);
 	});
 
+	// Extension tools are not type checked, and such a result stays in the session.
+	it.each([
+		["a number", [7], "7"],
+		["false", [false], "false"],
+		["a list", [["x", "y"]], "x,y"],
+		["null", [null], "(no tool output)"],
+		["nothing between two texts", ["a", undefined, "b"], "a\n\nb"],
+	])("sends a tool result whose text is %s", (_name, texts, expected) => {
+		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini");
+		const model: Model<"openai-completions"> = { ...baseModel, api: "openai-completions" };
+		const result = {
+			...buildEmptyToolResult("tool-1", 2),
+			content: texts.map((text) => ({ type: "text", text })),
+		} as ToolResultMessage;
+		const call: AssistantMessage = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "tool-1", name: "bash", arguments: {} }],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage: emptyUsage,
+			stopReason: "toolUse",
+			timestamp: 1,
+		};
+
+		const messages = convertMessages(model, normalizeContext({ messages: [call, result] }), compat);
+		expect(messages.at(-1)).toMatchObject({ role: "tool", content: expected });
+	});
+
 	// Whitespace-only cases: https://github.com/earendil-works/pi/issues/8720
 	it.each(["", "\r\n", " \n\t"])(
 		"uses '(no tool output)' placeholder for tool result text %j without images",

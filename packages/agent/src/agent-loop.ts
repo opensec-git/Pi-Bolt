@@ -14,6 +14,7 @@ import {
 	normalizeContext,
 	PI_ATTRIBUTION,
 	type SystemMessage,
+	setTranscriptMeta,
 	type Tool,
 	type ToolCall,
 	type ToolResultMessage,
@@ -26,6 +27,7 @@ import type {
 	AgentContext,
 	AgentEvent,
 	AgentLoopConfig,
+	AgentLoopTurnUpdate,
 	AgentMessage,
 	AgentTool,
 	AgentToolCall,
@@ -56,22 +58,7 @@ export function agentLoop(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
-	const stream = createAgentStream();
-
-	void runAgentLoop(
-		prompts,
-		context,
-		config,
-		(event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+	return streamRun(config, signal, (emit) => runAgentLoop(prompts, context, config, emit, signal, streamFn));
 }
 
 /**
@@ -96,21 +83,7 @@ export function agentLoopContinue(
 		throw new Error("Cannot continue from message role: assistant");
 	}
 
-	const stream = createAgentStream();
-
-	void runAgentLoopContinue(
-		context,
-		config,
-		(event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+	return streamRun(config, signal, (emit) => runAgentLoopContinue(context, config, emit, signal, streamFn));
 }
 
 export async function runAgentLoop(
@@ -164,6 +137,48 @@ export async function runAgentLoopContinue(
 	return newMessages;
 }
 
+/** The events of `run` as a stream. A run that fails ends it with an error message, as a run of `Agent` does. */
+function streamRun(
+	config: AgentLoopConfig,
+	signal: AbortSignal | undefined,
+	run: (emit: AgentEventSink) => Promise<AgentMessage[]>,
+): EventStream<AgentEvent, AgentMessage[]> {
+	const stream = createAgentStream();
+	const messages: AgentMessage[] = [];
+	run((event) => {
+		if (event.type === "message_end") messages.push(event.message);
+		stream.push(event);
+	}).then(
+		(result) => stream.end(result),
+		(error: unknown) => {
+			const { api, provider, id } = config.model;
+			const message: AssistantMessage = {
+				role: "assistant",
+				content: [{ type: "text", text: "" }],
+				api,
+				provider,
+				model: id,
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: signal?.aborted ? "aborted" : "error",
+				errorMessage: error instanceof Error ? error.message : String(error),
+				timestamp: Date.now(),
+			};
+			stream.push({ type: "message_start", message });
+			stream.push({ type: "message_end", message });
+			stream.push({ type: "turn_end", message, toolResults: [] });
+			stream.push({ type: "agent_end", messages: [...messages, message] });
+		},
+	);
+	return stream;
+}
+
 function createAgentStream(): EventStream<AgentEvent, AgentMessage[]> {
 	return new EventStream<AgentEvent, AgentMessage[]>(
 		(event: AgentEvent) => event.type === "agent_end",
@@ -197,7 +212,17 @@ async function runLoop(
 		while (hasMoreToolCalls || pendingMessages.length > 0) {
 			let preparedMessages: AgentMessage[] = [];
 			if (lastCompletedTurn) {
-				const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				let nextTurnSnapshot: AgentLoopTurnUpdate | undefined;
+				try {
+					nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				} catch (error) {
+					// The run ends here. The messages already taken from the queue stay in the transcript.
+					for (const message of pendingMessages) {
+						await emit({ type: "message_start", message });
+						await emit({ type: "message_end", message });
+					}
+					throw error;
+				}
 				if (nextTurnSnapshot) {
 					currentContext = nextTurnSnapshot.context ?? currentContext;
 					preparedMessages = nextTurnSnapshot.messages ?? [];
@@ -239,7 +264,17 @@ async function runLoop(
 				signal,
 			);
 			if (requestUpdate) {
+				const { tools } = currentContext;
 				currentContext = requestUpdate.context ?? currentContext;
+				if (!sameTools(tools, currentContext.tools)) {
+					// The hook changed what can run: tell the model, as for a change between turns.
+					for (const message of declareToolChanges(currentContext, [])) {
+						await emit({ type: "message_start", message });
+						await emit({ type: "message_end", message });
+						currentContext.messages.push(message);
+						newMessages.push(message);
+					}
+				}
 				config = {
 					...config,
 					model: requestUpdate.model ?? config.model,
@@ -403,16 +438,11 @@ function declareToolChanges(context: AgentContext, pendingMessages: AgentMessage
 	return [...pendingMessages.slice(0, index), update, ...pendingMessages.slice(index)];
 }
 
-const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
-
-interface DeclaredToolsCache {
-	len: number;
-	first: AgentMessage | undefined;
-	last: AgentMessage | undefined;
-	tools: Map<string, Tool>;
+function sameTools(a: readonly Tool[] = [], b: readonly Tool[] = []): boolean {
+	return a === b || (a.length === b.length && a.every((tool, index) => tool === b[index]));
 }
 
-const declaredToolsCache = new WeakMap<readonly AgentMessage[], DeclaredToolsCache>();
+const NO_CHANGES: ToolStateChanges = { toolsAdded: [], toolsRemoved: [] };
 
 function applySystemToolDelta(tools: Map<string, Tool>, message: AgentMessage): void {
 	if (message.role !== "system") return;
@@ -432,54 +462,10 @@ function applySystemToolDelta(tools: Map<string, Tool>, message: AgentMessage): 
 
 /** `getCurrentTools([...transcript, ...pending])` without copying the transcript: the tools its system messages declare. */
 function getDeclaredTools(transcript: readonly AgentMessage[], pending: readonly AgentMessage[]): Tool[] {
-	const tLen = transcript.length;
-	const meta = getTranscriptMeta(transcript);
-	let cached = declaredToolsCache.get(transcript);
-	if (
-		cached === undefined ||
-		tLen < cached.len ||
-		(cached.len > 0 && (transcript[0] !== cached.first || transcript[cached.len - 1] !== cached.last))
-	) {
-		const tools = new Map<string, Tool>();
-		if (meta !== undefined) {
-			const idxs = meta.systemIndices;
-			for (let k = 0; k < idxs.length; k++) {
-				applySystemToolDelta(tools, transcript[idxs[k]!]!);
-			}
-		} else {
-			for (let i = 0; i < tLen; i++) {
-				applySystemToolDelta(tools, transcript[i]!);
-			}
-		}
-		cached = {
-			len: tLen,
-			first: tLen > 0 ? transcript[0] : undefined,
-			last: tLen > 0 ? transcript[tLen - 1] : undefined,
-			tools,
-		};
-		declaredToolsCache.set(transcript, cached);
-	} else if (tLen > cached.len) {
-		for (let i = cached.len; i < tLen; i++) {
-			applySystemToolDelta(cached.tools, transcript[i]!);
-		}
-		cached.len = tLen;
-		cached.first = transcript[0];
-		cached.last = transcript[tLen - 1];
-	}
-	let hasPendingSystem = false;
-	for (let i = 0; i < pending.length; i++) {
-		if (pending[i]!.role === "system") {
-			hasPendingSystem = true;
-			break;
-		}
-	}
-	if (!hasPendingSystem) {
-		return [...cached.tools.values()];
-	}
-	const tools = new Map(cached.tools);
-	for (let i = 0; i < pending.length; i++) {
-		applySystemToolDelta(tools, pending[i]!);
-	}
+	// Read again for every request: a caller may have replaced or changed any message of its list.
+	const tools = new Map<string, Tool>();
+	for (let i = 0; i < transcript.length; i++) applySystemToolDelta(tools, transcript[i]!);
+	for (let i = 0; i < pending.length; i++) applySystemToolDelta(tools, pending[i]!);
 	return [...tools.values()];
 }
 
@@ -548,14 +534,23 @@ function declarationKey(tool: Tool): string {
 	});
 }
 
+/** Without the later tools of a name: a call runs the first one (`findTool`), so that is the one to declare. */
+function firstOfEachName(tools: readonly Tool[]): readonly Tool[] {
+	const names = new Set<string>();
+	for (let i = 0; i < tools.length; i++) names.add(tools[i]!.name);
+	if (names.size === tools.length) return tools;
+	return tools.filter((tool) => names.delete(tool.name));
+}
+
 /**
  * `getToolStateChanges(previous, current.map(toToolDeclaration))`, serializing each declaration once instead of round-tripping
  * and serializing both sides of every comparison again (about nine JSON passes per tool per request).
  */
-function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
+function getToolChanges(previous: readonly Tool[], executable: readonly Tool[]): ToolStateChanges {
+	let current = executable;
 	if (previous.length === 0) {
 		return {
-			toolsAdded: current.map(toToolDeclaration),
+			toolsAdded: firstOfEachName(current).map(toToolDeclaration),
 			toolsRemoved: [],
 		};
 	}
@@ -587,6 +582,7 @@ function getToolChanges(previous: readonly Tool[], current: readonly Tool[]): To
 		}
 		if (allMatch) return EMPTY_TOOL_CHANGES;
 	}
+	current = firstOfEachName(current);
 	const currentKeys = new Array<string | undefined>(current.length);
 	const currentKey = (index: number): string => {
 		let key = currentKeys[index];
@@ -657,7 +653,14 @@ async function streamAssistantResponse(
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
-	const llmMessages = await config.convertToLlm(messages);
+	let llmMessages = await config.convertToLlm(messages);
+	if ((llmMessages as readonly unknown[]) === context.messages) {
+		// The reply is added to context.messages while it streams. The request gets a list of its own: a stream function
+		// may read its context at any time, also after its first event.
+		const meta = getTranscriptMeta(llmMessages);
+		llmMessages = llmMessages.slice();
+		if (meta) setTranscriptMeta(llmMessages, meta);
+	}
 
 	const llmContext = normalizeContext({ messages: llmMessages });
 
@@ -1054,9 +1057,15 @@ async function executeToolCallsParallel(
 		});
 	}
 
-	const orderedFinalizedCalls = await Promise.all(
-		finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry))),
-	);
+	const runningCalls = finalizedCalls.map((entry) => (typeof entry === "function" ? entry() : Promise.resolve(entry)));
+	let orderedFinalizedCalls: FinalizedToolCallOutcome[];
+	try {
+		orderedFinalizedCalls = await Promise.all(runningCalls);
+	} catch (error) {
+		// The run ends with this error, but not before the other tools: their events belong to it, not to the next run.
+		await Promise.allSettled(runningCalls);
+		throw error;
+	}
 	const messages: ToolResultMessage[] = [];
 	for (const finalized of orderedFinalizedCalls) {
 		const toolResultMessage = createToolResultMessage(finalized);
@@ -1255,6 +1264,8 @@ async function executePreparedToolCall(
 	signal: AbortSignal | undefined,
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
+	// Cancelled since the call was prepared: a tool need not check the signal before it does its work.
+	if (signal?.aborted) return { result: createErrorToolResult("Operation aborted"), isError: true, durationMs: 0 };
 	let inFlightUpdates: Set<Promise<void>> | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
@@ -1326,12 +1337,15 @@ async function finalizeExecutedToolCall(
 			);
 			if (afterResult) {
 				// Structured content not replaced along with the content may no longer match it.
+				// (null is a value here, as in `details`: a hook takes data out with it.)
 				const structuredContent =
-					afterResult.structuredContent ?? (afterResult.content ? undefined : result.structuredContent);
+					afterResult.structuredContent !== undefined || afterResult.content
+						? afterResult.structuredContent
+						: result.structuredContent;
 				result = {
 					...result,
 					content: afterResult.content ?? result.content,
-					details: afterResult.details ?? result.details,
+					details: afterResult.details === undefined ? result.details : afterResult.details,
 					usage: afterResult.usage ?? result.usage,
 					terminate: afterResult.terminate ?? result.terminate,
 				};

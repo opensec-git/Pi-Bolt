@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,26 @@ describe("OutputAccumulator.readFullOutput", () => {
 		// Of all the output, not of the file.
 		expect(Number(omitted)).toBe(11 + 30 * 100 + 16 - head.length - tail.length);
 	});
+
+	it.each(["\u{1f600}", "日", "é", "ab"])(
+		"counts every byte it leaves out when the cut is inside %s",
+		async (character) => {
+			mkdirSync(scratch, { recursive: true });
+			// A whole file, and one that reached its size limit.
+			for (const end of [40, 2000]) {
+				const text = `${"a".repeat(19)}${character}${"b".repeat(end)}`;
+				const output = new OutputAccumulator({ maxBytes: 10 });
+				output.append(Buffer.from(text));
+				output.finish();
+				output.closeTempFile();
+
+				const { content } = await output.readFullOutput(40);
+
+				const [head, omitted, tail] = content.split(/\n\n\[\.\.\. (\d+) bytes omitted \.\.\.\]\n\n/);
+				expect(Number(omitted)).toBe(Buffer.byteLength(text) - Buffer.byteLength(head) - Buffer.byteLength(tail));
+			}
+		},
+	);
 });
 
 describe("OutputAccumulator.snapshot", () => {
@@ -149,5 +169,62 @@ describe("OutputAccumulator.snapshot", () => {
 			};
 		});
 		for (const result of results.slice(1)) expect(result).toEqual(results[0]);
+	});
+
+	it.each([
+		["lines of one length", [100], 1],
+		["short and long lines", [40, 100], 0],
+		["short and long lines, with previews", [40, 100], 1],
+	])("adds %s to a long output without copying its tail", (_name, sizes, previewEvery) => {
+		const output = new OutputAccumulator();
+		output.append(Buffer.from(lines(2000, 70)));
+		output.append(Buffer.from(lines(2, 70)));
+		const chunks = Array.from({ length: 60 }, (_, i) => Buffer.from(`${"x".repeat(sizes[i % sizes.length] - 1)}\n`));
+		let converted = 0;
+		const from = Buffer.from as unknown as (...args: unknown[]) => Buffer;
+		const counting = (...args: unknown[]) => {
+			const result = from.apply(Buffer, args);
+			converted += result.length;
+			return result;
+		};
+		for (const [i, chunk] of chunks.entries()) {
+			Buffer.from = counting as unknown as typeof Buffer.from;
+			try {
+				output.append(chunk);
+			} finally {
+				Buffer.from = from as unknown as typeof Buffer.from;
+			}
+			if (previewEvery > 0 && i % previewEvery === 0) output.snapshot();
+		}
+		output.finish();
+		const { content } = output.snapshot();
+		output.closeTempFile();
+		// The tail is 100 KB: a copy for each line would be 6 MB.
+		expect(converted).toBeLessThan(400_000);
+		expect(content.endsWith(chunks.slice(-10).join("").slice(0, -1))).toBe(true);
+	});
+
+	it.each([
+		["one line", "done\n"],
+		["blank lines at the end", "done\n\n"],
+		["as many lines as are shown", "a\n".repeat(2000)],
+	])("shows the same after an over-long line however the output arrives: %s", (_name, end) => {
+		const text = `${"h".repeat(102_401)}${"e".repeat(64)}\n${end}`;
+		const expected = truncateTail(text);
+		for (const cuts of [[], [102_401], [102_401, 102_466], [50_000, 102_401]]) {
+			for (const preview of [false, true]) {
+				const output = new OutputAccumulator();
+				let from = 0;
+				for (const cut of [...cuts, text.length]) {
+					output.append(Buffer.from(text.slice(from, cut)));
+					from = cut;
+					if (preview) output.snapshot();
+				}
+				output.finish();
+				const { truncation } = output.snapshot();
+				output.closeTempFile();
+				expect(truncation).toEqual(expected);
+			}
+		}
 	});
 });

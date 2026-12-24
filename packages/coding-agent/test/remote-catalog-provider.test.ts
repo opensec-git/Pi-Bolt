@@ -59,7 +59,7 @@ function testProvider(localGeneratedAt?: number) {
 async function refreshProvider(
 	provider: Provider,
 	store: InMemoryModelsStore,
-	overrides: Partial<Pick<RefreshModelsContext, "allowNetwork" | "force" | "signal">> = {},
+	overrides: Partial<Pick<RefreshModelsContext, "allowNetwork" | "baseUrl" | "credential" | "force" | "signal">> = {},
 ): Promise<void> {
 	const publish = async (publication: ModelsPublication): Promise<boolean> => {
 		if (publication.persist === null) await store.delete(provider.id);
@@ -68,9 +68,10 @@ async function refreshProvider(
 		return true;
 	};
 	await provider.refreshModels?.({
-		credential: { type: "api_key" },
+		credential: "credential" in overrides ? overrides.credential : { type: "api_key" },
 		stored: await store.read(provider.id),
 		publish,
+		baseUrl: overrides.baseUrl,
 		allowNetwork: overrides.allowNetwork ?? true,
 		force: overrides.force,
 		signal: overrides.signal ?? neverAbortedSignal,
@@ -122,6 +123,23 @@ describe("remote catalog provider", () => {
 		const requested = new URL(String(fetchSpy.mock.calls[0]?.[0]));
 		expect(requested.pathname).toBe("/api/models/providers/test-provider");
 		expect(requested.searchParams.get("types")).toBe(REMOTE_CATALOG_MODEL_TYPES.join(","));
+	});
+
+	it("leaves out catalog and saved entries whose ID is not a text", async () => {
+		const numeric = { ...model("numeric"), id: 11 };
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () => new Response(JSON.stringify([numeric, model("dynamic")]), { status: 200 }),
+		);
+		const store = new InMemoryModelsStore();
+		const provider = testProvider();
+		await refreshProvider(provider, store);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["dynamic"]);
+
+		const restored = testProvider();
+		const saved = [numeric as unknown as Model<"openai-completions">, model("dynamic")];
+		await restoreOffline(restored, { models: saved, checkedAt: 1 });
+		expect(restored.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
 	});
 
 	it("gives each caller its own list of the models, and the models as they are after a refresh", async () => {
@@ -255,6 +273,29 @@ describe("remote catalog provider", () => {
 		await refreshProvider(provider, store, { force: true });
 
 		expect((await store.read(provider.id))?.etag).toBeUndefined();
+	});
+
+	it("restores the stored catalog after pi.dev once answered 404", async () => {
+		const localGeneratedAt = Date.parse("2026-01-01");
+		const responses = [
+			new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+				headers: { "content-type": "application/json", "last-modified": new Date("2026-02-01").toUTCString() },
+			}),
+			new Response("not found", { status: 404 }),
+		];
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => responses.shift() as Response);
+		const store = new InMemoryModelsStore();
+		await refreshProvider(testProvider(localGeneratedAt), store);
+		await refreshProvider(testProvider(localGeneratedAt), store, { force: true });
+
+		const restarted = testProvider(localGeneratedAt);
+		await refreshProvider(restarted, store, { allowNetwork: false });
+		expect(restarted.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+
+		// Pi with newer model data of its own does not use it.
+		const updated = testProvider(Date.parse("2026-03-01"));
+		await refreshProvider(updated, store, { allowNetwork: false });
+		expect(updated.getModels().map((entry) => entry.id)).toEqual(["static"]);
 	});
 
 	it("keeps the etag and overlay after a transient failure", async () => {
@@ -451,6 +492,44 @@ describe("personalized catalog provider", () => {
 		await expect(refreshProvider(provider, store)).rejects.toThrow("user models request failed");
 		expect(provider.getModels().map((entry) => entry.id)).toEqual(["allowed"]);
 		expect(await store.read(provider.id)).toEqual(saved);
+	});
+
+	it("does not use a list saved for another key or address", async () => {
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("not found", { status: 404 }));
+		const key = (value: string) => ({ type: "api_key" as const, key: value });
+		let online = true;
+		const personalize: PersonalizeCatalog = async (_catalog, { credential }) => {
+			if (!online) throw new Error("user models request failed");
+			return [model(`for ${credential?.type === "api_key" ? credential.key : ""}`)];
+		};
+		const store = new InMemoryModelsStore();
+		const provider = withPersonalizedCatalog(builtinProvider(), personalize);
+		const ids = () => provider.getModels().map((entry) => entry.id);
+		const baseUrl = "https://example.test/v1";
+
+		await refreshProvider(provider, store, { credential: key("first"), baseUrl });
+		expect(ids()).toEqual(["for first"]);
+		expect(JSON.stringify(await store.read(provider.id))).not.toContain('"first"');
+		online = false;
+
+		await refreshProvider(provider, store, { credential: key("second"), baseUrl, allowNetwork: false });
+		expect(ids()).toEqual(["static"]);
+		await expect(refreshProvider(provider, store, { credential: key("second"), baseUrl })).rejects.toThrow(
+			"user models request failed",
+		);
+		expect(ids()).toEqual(["static"]);
+		await refreshProvider(provider, store, {
+			credential: key("first"),
+			baseUrl: "https://eu.example.test/v1",
+			allowNetwork: false,
+		});
+		expect(ids()).toEqual(["static"]);
+
+		// The saved list is still there for its key, and for a key that is not known before network access.
+		await refreshProvider(provider, store, { credential: key("first"), baseUrl, allowNetwork: false });
+		expect(ids()).toEqual(["for first"]);
+		await refreshProvider(provider, store, { credential: undefined, baseUrl, allowNetwork: false });
+		expect(ids()).toEqual(["for first"]);
 	});
 
 	it("publishes nothing offline when there is no saved list to restore or clear", async () => {

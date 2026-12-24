@@ -38,10 +38,9 @@ export function parseOpenRouterImageUsage(
 	if (!isRecord(value)) return undefined;
 	const promptTokens = finiteNonNegative(value.prompt_tokens);
 	const promptDetails = isRecord(value.prompt_tokens_details) ? value.prompt_tokens_details : undefined;
-	const reportedCachedTokens = finiteNonNegative(promptDetails?.cached_tokens);
+	// (cached_tokens is what was read from the cache, without the writes, as in openai-completions.ts.)
+	const cacheReadTokens = finiteNonNegative(promptDetails?.cached_tokens);
 	const cacheWriteTokens = finiteNonNegative(promptDetails?.cache_write_tokens);
-	const cacheReadTokens =
-		cacheWriteTokens > 0 ? Math.max(0, reportedCachedTokens - cacheWriteTokens) : reportedCachedTokens;
 	const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
 	const output = finiteNonNegative(value.completion_tokens);
 	const completionDetails = isRecord(value.completion_tokens_details) ? value.completion_tokens_details : undefined;
