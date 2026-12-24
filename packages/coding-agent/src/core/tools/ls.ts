@@ -230,6 +230,8 @@ export function createLsToolDefinition(
 						// those entries are skipped.
 						const STAT_BATCH_SIZE = 32;
 						for (let i = 0; i < entries.length; i++) {
+							// The abort listener rejected already; no more entries are asked about.
+							if (signal?.aborted) return;
 							const entry = entries[i]!;
 							if (results.length >= effectiveLimit) {
 								entryLimitReached = true;
@@ -283,8 +285,6 @@ export function createLsToolDefinition(
 							results.push(isDirectory ? `${entry.name}/` : entry.name);
 						}
 
-						signal?.removeEventListener("abort", onAbort);
-
 						if (results.length === 0) {
 							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });
 							return;
@@ -322,8 +322,9 @@ export function createLsToolDefinition(
 							details: Object.keys(details).length > 0 ? details : undefined,
 						});
 					} catch (e: any) {
-						signal?.removeEventListener("abort", onAbort);
 						reject(e);
+					} finally {
+						signal?.removeEventListener("abort", onAbort);
 					}
 				})();
 			});

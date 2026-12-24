@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { stripVTControlCharacters } from "node:util";
 import type { TUI } from "@earendil-works/pi-tui";
 import { applyPatch } from "diff";
@@ -1649,6 +1650,39 @@ describe("Coding Agent Tools", () => {
 			const result = await lsTool.execute("test-call-ls-exact-limit", { path: testDir, limit: 3 });
 			expect(getTextOutput(result)).toBe("a.txt\nb.txt\nc.txt");
 			expect(result.details).toBeUndefined();
+		});
+
+		it("asks about no more entries once aborted, and leaves no listener after a failure", async () => {
+			const controller = new AbortController();
+			const { promise: answer, resolve: answerAll } = Promise.withResolvers<void>();
+			let asked = 0;
+			let read = 0;
+			const tool = createLsTool(testDir, {
+				operations: {
+					exists: () => true,
+					readdir: () => Array.from({ length: 128 }, (_, i) => `file${i}`),
+					stat: (path) => {
+						if (path === testDir) return { isDirectory: () => true };
+						if (++asked === 32) controller.abort();
+						return answer.then(() => ({
+							isDirectory: () => {
+								read++;
+								return false;
+							},
+						}));
+					},
+				},
+			});
+			await expect(tool.execute("test-call-ls-abort", {}, controller.signal)).rejects.toThrow("Operation aborted");
+			answerAll();
+			await vi.waitFor(() => expect(read).toBe(32));
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(asked).toBe(32);
+
+			const { signal } = new AbortController();
+			const missing = join(testDir, "missing");
+			await expect(lsTool.execute("test-call-ls-missing", { path: missing }, signal)).rejects.toThrow("not found");
+			expect(getEventListeners(signal, "abort")).toHaveLength(0);
 		});
 	});
 });
