@@ -24,6 +24,35 @@ struct HostStoreTests {
         #expect(HostStore(file: file).hosts.map(\.id) == ["b"])
     }
 
+    /// A list the phone cannot write: its folder takes no new files.
+    @Test func aChangeThatIsNotSavedIsNotMade() throws {
+        let identity = DeviceIdentity(service: "test", keychain: FakeKeychain().calls)
+        let app = testModel(identity: identity)
+        let host = PairedHost(id: "a", name: "studio", endpoints: ["ws://192.168.1.2:48123/rc"])
+        #expect(app.hosts.upsert(host))
+        let key = try identity.keyPair()
+        let folder = app.hosts.file.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        app.forget(host)
+        #expect(app.hosts.hosts == [host])
+        #expect(app.toast?.kind == .error)
+        app.toast = nil
+        app.resetDeviceKey()
+        #expect(app.hosts.hosts == [host])
+        #expect(app.toast?.kind == .error)
+        #expect(try identity.keyPair() == key)
+        #expect(!app.hosts.upsert(PairedHost(id: "b", name: "laptop", endpoints: [])))
+        #expect(!app.hosts.update("a") { $0.service = true })
+        #expect(app.hosts.hosts == [host])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        app.forget(host)
+        #expect(app.hosts.hosts.isEmpty)
+        #expect(HostStore(file: app.hosts.file).hosts.isEmpty)
+    }
+
     @Test func connectionsNameHowThePhoneReachesTheComputer() {
         let host = PairedHost(id: "a", name: "m", endpoints: ["wss://t.trycloudflare.com/rc", "ws://100.101.1.2:48123/rc", "ws://192.168.1.2:48123/rc", "ws://10.0.0.2:48123/rc"])
         #expect(host.connections == ["LAN", "Tailscale", "Tunnel"])

@@ -248,7 +248,9 @@ final class SessionController {
         host.endpoints = backend.config.endpoints
         if !hello.version.isEmpty { host.version = hello.version }
         host.lastConnectedAt = Date()
-        app.hosts.upsert(host)
+        if !app.hosts.upsert(host), existing == nil {
+            toast = Toast(text: "This computer has to be paired again next time: \(HostStore.notSaved)", kind: .error)
+        }
     }
 
     // MARK: State
