@@ -189,6 +189,9 @@ export interface RpcSessionState {
 	autoCompactionEnabled: boolean;
 	messageCount: number;
 	pendingMessageCount: number;
+	/** The queued messages' texts, as in a `queue_update` event. Older hosts leave both out. */
+	steering?: readonly string[];
+	followUp?: readonly string[];
 }
 
 // ============================================================================

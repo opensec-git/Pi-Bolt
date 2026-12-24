@@ -20,7 +20,7 @@
  *   the setting off. The service manager does not start it again after a clean exit (service-files.ts).
  */
 
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { COMMAND_NAME, VERSION } from "../config.ts";
@@ -34,7 +34,7 @@ import type {
 	SessionStartEvent,
 } from "../core/extensions/index.ts";
 import type { ViewChannel } from "../core/mobile-ui/host.ts";
-import { type SessionInfo, SessionManager } from "../core/session-manager.ts";
+import { readSessionCwd, type SessionInfo, SessionManager } from "../core/session-manager.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import type { RemoteControlSettings } from "../core/settings-schema.ts";
 import { REMOTE_CONTROL_OFF_MESSAGE } from "../core/slash-commands.ts";
@@ -655,15 +655,19 @@ export class ServiceHost {
 		this.opening ??= this.change(async () => {
 			if (this.runtime) return;
 			const last = this.lastSessionFile;
+			// (Its file or its folder can be gone since: deleted, or renamed.)
+			const lastCwd = last === undefined ? undefined : readSessionCwd(last);
 			const recent =
-				last && existsSync(last) ? last : (await this.allSessions()).find((info) => isDirectory(info.cwd))?.path;
+				lastCwd !== undefined && isDirectory(lastCwd)
+					? last
+					: (await this.allSessions()).find((info) => isDirectory(info.cwd))?.path;
 			const open = recent ? this.openRuntimeOf(recent) : undefined;
 			if (open) {
 				this.show(open);
 				return;
 			}
 			if (recent) {
-				await this.openRuntime(SessionManager.open(recent), { type: "session_start", reason: "resume" });
+				await this.openRuntime(this.openSessionFile(recent), { type: "session_start", reason: "resume" });
 				return;
 			}
 			const home = homedir();
@@ -708,7 +712,7 @@ export class ServiceHost {
 		if (runtime && !isBusy(runtime)) {
 			return runtime.switchSession(info.path, { projectTrustContextFactory: (cwd) => this.trustContext(cwd) });
 		}
-		await this.openRuntime(SessionManager.open(info.path), { type: "session_start", reason: "resume" });
+		await this.openRuntime(this.openSessionFile(info.path), { type: "session_start", reason: "resume" });
 		return { cancelled: false };
 	}
 
@@ -961,6 +965,11 @@ export class ServiceHost {
 			this.options.sessionDir ??
 			SettingsManager.create(cwd, this.options.agentDir, { projectTrusted: false }).getSessionDir()
 		);
+	}
+
+	/** Opens a session where new ones of its folder go too, so that a session started from it is listed next to it. */
+	private openSessionFile(path: string): SessionManager {
+		return SessionManager.open(path, this.sessionDirFor(readSessionCwd(path) ?? homedir()));
 	}
 
 	/** Every session with a directory, newest first. */

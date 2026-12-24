@@ -15,10 +15,11 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { COMMAND_NAME, getDocsPath, PRODUCT_NAME, VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import {
@@ -36,11 +37,12 @@ import {
 	waitForRawStdoutBackpressure,
 	writeRawStdout,
 } from "../../core/output-guard.ts";
-import { type SessionInfo as PiSessionInfo, SessionManager } from "../../core/session-manager.ts";
+import { type SessionInfo as PiSessionInfo, readSessionId, SessionManager } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { writeDiagnosticsToStderr } from "../../modes/diagnostics-stderr.ts";
 import { attachJsonlLineReader } from "../../modes/rpc/jsonl.ts";
 import { exitOnUncaughtErrors } from "../../modes/uncaught-errors.ts";
+import { pathsEqual } from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { clientUIContext, settleWithin } from "../client-ui.ts";
 import { errorText, isRecord, JsonRpcConnection, JsonRpcError } from "../json-rpc.ts";
@@ -164,7 +166,7 @@ export class AcpAgent {
 	/** Session creation runs one at a time: extensions load and project trust is decided per session. */
 	private creating: Promise<unknown> = Promise.resolve();
 	private refreshedModels = false;
-	/** Files of the sessions `session/list` has shown, for `session/delete`, which names only the session. */
+	/** Files of the sessions `session/list` has shown, by id: found again without listing every session. */
 	private readonly listed = new Map<string, string>();
 
 	constructor(options: AcpModeOptions, write: (line: string) => void) {
@@ -277,11 +279,11 @@ export class AcpAgent {
 	private cachedSessionDir: string | undefined;
 	private sessionDirLoaded = false;
 
-	/** Session directory for sessions in `cwd`: `--session-dir`, else the user's `sessionDir` setting, else Pi's default. */
-	private sessionDirFor(cwd: string): string | undefined {
+	/** Where sessions are kept: `--session-dir`, else the user's `sessionDir` setting, else (undefined) Pi's default. */
+	private get sessionDir(): string | undefined {
 		if (this.options.sessionDir !== undefined) return this.options.sessionDir;
 		if (!this.sessionDirLoaded) {
-			this.cachedSessionDir = SettingsManager.create(cwd, this.options.agentDir, {
+			this.cachedSessionDir = SettingsManager.create(homedir(), this.options.agentDir, {
 				projectTrusted: false,
 			}).getSessionDir();
 			this.sessionDirLoaded = true;
@@ -291,7 +293,7 @@ export class AcpAgent {
 
 	private async newSession(params: Record<string, unknown>) {
 		const cwd = requireDirectory(params);
-		const sessionManager = SessionManager.create(cwd, this.sessionDirFor(cwd));
+		const sessionManager = SessionManager.create(cwd, this.sessionDir);
 		const session = await this.open(sessionManager, mcpServersOf(params));
 		return { sessionId: session.id, ...session.settings() };
 	}
@@ -311,7 +313,7 @@ export class AcpAgent {
 		const opening = (async () => {
 			const path = await this.findSession(id, cwd);
 			if (!path) throw new JsonRpcError(AcpErrorCode.ResourceNotFound, `Session not found: ${id}`);
-			return this.open(SessionManager.open(path, this.sessionDirFor(cwd), cwd), mcpServers, {
+			return this.open(SessionManager.open(path, this.sessionDir, cwd), mcpServers, {
 				type: "session_start",
 				reason: "resume",
 			});
@@ -324,9 +326,7 @@ export class AcpAgent {
 		const cwd = typeof params.cwd === "string" && params.cwd !== "" ? params.cwd : undefined;
 		// (Sessions of old Pi versions have no directory, which ACP requires.)
 		const all = (
-			cwd
-				? await SessionManager.list(cwd, this.sessionDirFor(cwd))
-				: await SessionManager.listAll(this.options.sessionDir)
+			cwd ? await SessionManager.list(cwd, this.sessionDir) : await SessionManager.listAll(this.sessionDir)
 		).filter((info) => info.cwd !== "");
 		let start = 0;
 		if (typeof params.cursor === "string" && params.cursor !== "") {
@@ -347,14 +347,21 @@ export class AcpAgent {
 	private async deleteSession(params: Record<string, unknown>) {
 		const id = requireString(params, "sessionId");
 		const open = this.sessions.get(id);
-		const path = open?.sessionFile ?? this.listed.get(id) ?? (await findSessionFile(id, this.options.sessionDir));
-		if (open) {
-			this.sessions.delete(id);
-			await open.dispose();
+		// (An extension can move an open session to another Pi session, whose file stays when `id` is deleted.)
+		const path = open?.piSessionId === id ? open.sessionFile : await this.savedSessionFile(id);
+		for (const [openId, session] of this.sessions) {
+			const hasFile =
+				path !== undefined && session.sessionFile !== undefined && pathsEqual(session.sessionFile, path);
+			if (openId !== id && !hasFile) continue;
+			this.sessions.delete(openId);
+			await session.dispose();
 		}
 		this.listed.delete(id);
 		// Deleting a session that is not there (deleted already, or never saved) succeeds, as ACP asks.
-		if (path && existsSync(path)) await deleteSessionFile(path);
+		if (path === undefined || !existsSync(path)) return {};
+		if (readSessionId(path) !== id)
+			throw new JsonRpcError(AcpErrorCode.InternalError, `Could not delete the session: ${path} is not its file`);
+		await deleteSessionFile(path);
 		return {};
 	}
 
@@ -363,14 +370,13 @@ export class AcpAgent {
 		const id = requireString(params, "sessionId");
 		const cwd = requireDirectory(params);
 		const source = this.sessions.get(id)?.sessionFile ?? (await this.findSession(id, cwd));
-		const sessionDir = this.sessionDirFor(cwd);
 		let sessionManager: SessionManager;
 		const exists = source !== undefined && existsSync(source);
 		if (source && exists) {
-			sessionManager = SessionManager.forkFrom(source, cwd, sessionDir);
+			sessionManager = SessionManager.forkFrom(source, cwd, this.sessionDir);
 		} else if (this.sessions.has(id)) {
 			// An open session that has nothing saved yet has no history to copy.
-			sessionManager = SessionManager.create(cwd, sessionDir);
+			sessionManager = SessionManager.create(cwd, this.sessionDir);
 		} else {
 			throw new JsonRpcError(AcpErrorCode.ResourceNotFound, `Session not found: ${id}`);
 		}
@@ -383,11 +389,21 @@ export class AcpAgent {
 	}
 
 	private async findSession(id: string, cwd: string): Promise<string | undefined> {
-		return (
-			SessionManager.findById(cwd, id, this.sessionDirFor(cwd)) ??
-			this.listed.get(id) ??
-			(await findSessionFile(id, this.options.sessionDir))
-		);
+		return SessionManager.findById(cwd, id, this.sessionDir) ?? (await this.savedSessionFile(id));
+	}
+
+	/** The file of session `id`, of any directory. A file listed earlier counts only while its header names `id`. */
+	private async savedSessionFile(id: string): Promise<string | undefined> {
+		const listed = this.listed.get(id);
+		if (listed !== undefined && readSessionId(listed) === id) return listed;
+		this.listed.delete(id);
+		// The session directory of the settings holds the sessions of every directory, and the default one too.
+		for (const dir of new Set([this.sessionDir, this.options.sessionDir])) {
+			const infos = await SessionManager.listAll(dir, undefined, undefined, id);
+			const path = infos.find((info) => info.id === id)?.path;
+			if (path) return path;
+		}
+		return undefined;
 	}
 
 	private async open(
@@ -450,6 +466,8 @@ class AcpSession {
 	private cancelling = new AbortController();
 	/** The signal of the prompt that runs: its cancellation also ends the dialogs the prompt opened. */
 	private promptSignal: AbortSignal | undefined;
+	/** The last assistant message of the prompt that runs. (A compaction replaces the session's messages meanwhile.) */
+	private lastAnswer: AssistantMessage | undefined;
 	private messageCount = 0;
 	private messageId: string | undefined;
 	/** File contents before an edit or write, for its diff. */
@@ -492,6 +510,11 @@ class AcpSession {
 
 	private get cwd(): string {
 		return this.runtime.cwd;
+	}
+
+	/** The id of the Pi session that is open, which can change when an extension starts or switches sessions. */
+	get piSessionId(): string {
+		return this.session.sessionId;
 	}
 
 	/** The session's file; it exists once the session has a conversation. */
@@ -612,7 +635,7 @@ class AcpSession {
 		if (!session.model) {
 			throw new JsonRpcError(AcpErrorCode.InternalError, `No models available. ${setupHelp()}`);
 		}
-		const start = session.messages.length;
+		this.lastAnswer = undefined;
 		try {
 			await session.prompt(text, { images: images.length > 0 ? images : undefined, source: "rpc" });
 			await session.waitForIdle();
@@ -630,7 +653,7 @@ class AcpSession {
 		} finally {
 			this.sendUsage();
 		}
-		const messages = session.messages.slice(start);
+		const messages = this.lastAnswer ? [this.lastAnswer] : [];
 		const error = signal.aborted ? undefined : runError(messages);
 		if (error) throw new JsonRpcError(AcpErrorCode.InternalError, error);
 		return { stopReason: stopReasonOf(messages, signal.aborted) };
@@ -890,6 +913,9 @@ class AcpSession {
 				break;
 			case "message_start":
 				if (event.message.role === "assistant") this.messageId = `msg_${randomUUID()}`;
+				break;
+			case "message_end":
+				if (event.message.role === "assistant") this.lastAnswer = event.message;
 				break;
 			case "message_update": {
 				const update = event.assistantMessageEvent;
@@ -1364,9 +1390,4 @@ async function deleteSessionFile(path: string): Promise<void> {
 	} catch (error) {
 		throw new JsonRpcError(AcpErrorCode.InternalError, `Could not delete the session: ${errorText(error)}`);
 	}
-}
-
-/** A session of any directory, for `session/load` of a session listed without a directory filter. */
-async function findSessionFile(id: string, sessionDir: string | undefined): Promise<string | undefined> {
-	return (await SessionManager.listAll(sessionDir, undefined, undefined, id)).find((info) => info.id === id)?.path;
 }

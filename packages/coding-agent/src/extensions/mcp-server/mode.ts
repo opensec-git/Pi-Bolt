@@ -10,10 +10,10 @@
  * elicitation forms when it offers them; otherwise they get no answer, as in print mode.
  */
 
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
 import { COMMAND_NAME, getDocsPath, PRODUCT_NAME, VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import {
@@ -25,7 +25,7 @@ import { formatNoApiKeyFoundMessage } from "../../core/auth-guidance.ts";
 import type { ExtensionUIDialogOptions, ExtensionUIHost } from "../../core/extensions/index.ts";
 import { findExactModelReferenceMatch } from "../../core/model-resolver.ts";
 import { flushRawStdout, takeOverStdout, writeRawStdout } from "../../core/output-guard.ts";
-import { SessionManager } from "../../core/session-manager.ts";
+import { readSessionCwd, SessionManager } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { writeDiagnosticsToStderr } from "../../modes/diagnostics-stderr.ts";
 import { attachJsonlLineReader } from "../../modes/rpc/jsonl.ts";
@@ -201,7 +201,6 @@ export class McpServer {
 		try {
 			const prompt = promptArgs(args);
 			if (typeof prompt === "string") return toolError(prompt);
-			const session = await this.sessionFor(prompt);
 			const progress =
 				progressToken === undefined
 					? undefined
@@ -214,7 +213,12 @@ export class McpServer {
 									message,
 								});
 						})();
-			return await session.prompt(prompt, controller.signal, progress);
+			for (;;) {
+				const session = await this.sessionFor(prompt, controller.signal);
+				const result = await session.prompt(prompt, controller.signal, progress);
+				// Without one, a prompt before it moved the session to another id: the call's id names a file again.
+				if (result) return result;
+			}
 		} catch (error) {
 			return toolError(errorText(error));
 		} finally {
@@ -237,18 +241,17 @@ export class McpServer {
 		return this.cachedSessionDir;
 	}
 
-	/** The session a prompt names, opened from its file if it is not open, or a new one. */
-	private async sessionFor(args: PromptArgs): Promise<PiSession> {
+	/** The session a prompt names, opened from its file if it is not open, or a new one. `signal` cancels the call. */
+	private async sessionFor(args: PromptArgs, signal: AbortSignal): Promise<PiSession> {
 		const cwd = args.cwd === undefined ? undefined : requireDirectory(args.cwd);
 		if (args.sessionId === undefined) {
 			const directory = cwd ?? this.options.cwd;
-			return this.open(SessionManager.create(directory, this.sessionDirFor(directory)));
+			return this.open(SessionManager.create(directory, this.sessionDirFor(directory)), signal);
 		}
 		const id = args.sessionId;
 		// A call that names a session another call is still opening waits for that one: one runtime per session file.
-		const session = this.takeOpen(id) ?? (await (this.opening.get(id) ?? this.openById(id, cwd)));
-		if (cwd !== undefined && !sameDirectory(cwd, session.cwd))
-			throw new Error(`Session ${id} works in ${session.cwd}, not ${cwd}`);
+		const session = this.takeOpen(id) ?? (await (this.opening.get(id) ?? this.openById(id, cwd, signal)));
+		if (cwd !== undefined) assertWorksIn(id, session.cwd, cwd);
 		return session;
 	}
 
@@ -267,7 +270,7 @@ export class McpServer {
 	}
 
 	/** Opens a session from its file, found in `cwd`'s session directory, else among all sessions. */
-	private openById(id: string, cwd: string | undefined): Promise<PiSession> {
+	private openById(id: string, cwd: string | undefined, signal: AbortSignal): Promise<PiSession> {
 		const opening = (async () => {
 			const directory = cwd ?? this.options.cwd;
 			const sessionDir = this.sessionDirFor(directory);
@@ -277,16 +280,16 @@ export class McpServer {
 				path ??= (await SessionManager.listAll(dir, undefined, undefined, id)).find((info) => info.id === id)?.path;
 			}
 			if (!path) throw new Error(`Session not found: ${id}`);
-			return this.open(
-				cwd === undefined ? SessionManager.open(path) : SessionManager.open(path, this.sessionDirFor(cwd), cwd),
-				true,
-			);
+			// As for an open session. One whose directory is gone (its project was moved) continues in `cwd`.
+			const savedCwd = readSessionCwd(path);
+			if (cwd !== undefined && savedCwd && existsSync(savedCwd)) assertWorksIn(id, savedCwd, cwd);
+			return this.open(SessionManager.open(path, sessionDir, cwd), signal, true);
 		})().finally(() => this.opening.delete(id));
 		this.opening.set(id, opening);
 		return opening;
 	}
 
-	private async open(sessionManager: SessionManager, resumed = false): Promise<PiSession> {
+	private async open(sessionManager: SessionManager, signal: AbortSignal, resumed = false): Promise<PiSession> {
 		const create = this.creating.then(async () => {
 			await this.closeIdleSessions(MAX_OPEN_SESSIONS - 1);
 			const runtime = await createAgentSessionRuntime(this.options.createRuntime, {
@@ -306,7 +309,7 @@ export class McpServer {
 				throw new Error(errors.map((error) => error.message).join("\n"));
 			}
 			const session = new PiSession(this, runtime);
-			await session.bind();
+			await session.bind(signal);
 			this.sessions.add(session);
 			if (!this.refreshedModels && !this.options.offline) {
 				this.refreshedModels = true;
@@ -464,7 +467,7 @@ class PiSession {
 	private readonly runtime: AgentSessionRuntime;
 	private queue: Promise<unknown> = Promise.resolve();
 	private pending = 0;
-	/** The signal of the call whose prompt runs: its cancellation also ends the dialogs the prompt opened. */
+	/** The signal of the call that opens the session or whose prompt runs: its cancellation also ends their dialogs. */
 	private promptSignal: AbortSignal | undefined;
 	private disposed = false;
 
@@ -490,12 +493,18 @@ class PiSession {
 		return this.pending > 0;
 	}
 
-	async bind(): Promise<void> {
+	async bind(signal: AbortSignal): Promise<void> {
 		this.runtime.setRebindSession(async () => {
 			await this.rebind();
 			writeDiagnosticsToStderr(this.runtime.takeUnreportedDiagnostics());
 		});
-		await this.rebind();
+		// Other sessions wait to open until this one has: a dialog of a cancelled call must not hold them.
+		this.promptSignal = signal;
+		try {
+			await this.rebind();
+		} finally {
+			this.promptSignal = undefined;
+		}
 	}
 
 	private async rebind(): Promise<void> {
@@ -537,9 +546,15 @@ class PiSession {
 		await this.runtime.dispose();
 	}
 
-	prompt(args: PromptArgs, signal: AbortSignal, progress?: (message: string) => void): Promise<McpToolResult> {
+	/** Runs a prompt after those before it; undefined when one of them left the session `args` names for another. */
+	prompt(
+		args: PromptArgs,
+		signal: AbortSignal,
+		progress?: (message: string) => void,
+	): Promise<McpToolResult | undefined> {
 		this.pending++;
 		const run = this.queue.then(async () => {
+			if (args.sessionId !== undefined && args.sessionId !== this.id && !signal.aborted) return undefined;
 			this.promptSignal = signal;
 			try {
 				return await this.runPrompt(args, signal, progress);
@@ -561,20 +576,21 @@ class PiSession {
 	): Promise<McpToolResult> {
 		if (signal.aborted) return toolError("Cancelled");
 		const session = this.session;
+		// Both are checked before either changes: a refused call leaves the session as it was.
+		let model: Model<Api> | undefined;
 		if (args.model !== undefined) {
 			const scoped = session.scopedModels;
 			const models: Model<Api>[] =
 				scoped.length > 0 ? scoped.map((entry) => entry.model) : [...session.modelRuntime.getAvailableSnapshot()];
-			const model = findExactModelReferenceMatch(args.model, models);
+			model = findExactModelReferenceMatch(args.model, models);
 			if (!model) return toolError(`Unknown model: ${args.model}. Available: ${models.map(modelKey).join(", ")}`);
-			await session.setModel(model, { persist: false });
 		}
-		if (args.thinking !== undefined) {
-			const levels = session.getAvailableThinkingLevels();
-			const level = levels.find((candidate) => candidate === args.thinking);
-			if (!level) return toolError(`Unknown thinking level: ${args.thinking}. Available: ${levels.join(", ")}`);
-			session.setThinkingLevel(level, { persist: false });
-		}
+		const levels = model ? getSupportedThinkingLevels(model) : session.getAvailableThinkingLevels();
+		const level = levels.find((candidate) => candidate === args.thinking);
+		if (args.thinking !== undefined && !level)
+			return toolError(`Unknown thinking level: ${args.thinking}. Available: ${levels.join(", ")}`);
+		if (model) await session.setModel(model, { persist: false });
+		if (level) session.setThinkingLevel(level, { persist: false });
 		if (!session.model) return toolError(`No models available. ${setupHelp()}`);
 
 		let usage: Usage | undefined;
@@ -756,6 +772,10 @@ function sameDirectory(a: string, b: string): boolean {
 	} catch {
 		return a === b;
 	}
+}
+
+function assertWorksIn(id: string, sessionCwd: string, cwd: string): void {
+	if (!sameDirectory(cwd, sessionCwd)) throw new Error(`Session ${id} works in ${sessionCwd}, not ${cwd}`);
 }
 
 /** A directory for a call, which must be an existing absolute path. */
