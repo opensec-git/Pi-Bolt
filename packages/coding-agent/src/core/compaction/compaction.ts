@@ -9,6 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import {
 	clearSessionRequestCaches,
 	contentText,
+	countReplacedSystemChars,
 	getCurrentSystemMessage,
 	type Message,
 	normalizeContext,
@@ -215,15 +216,19 @@ function getLastAssistantUsageInfo(messages: AgentMessage[]): { usage: Usage; in
 /**
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
+ *
+ * `keepsLaterSystemMessages` says whether the model's requests keep later system messages in place. If not, a later
+ * section or tool declaration takes the place of the earlier one, and only the difference counts: `trailingTokens` is
+ * negative when the messages after the last usage make the prompt shorter.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	keepsLaterSystemMessages = false,
+): ContextUsageEstimate {
 	const usageInfo = getLastAssistantUsageInfo(messages);
 
 	if (!usageInfo) {
-		let estimated = 0;
-		for (const message of messages) {
-			estimated += estimateTokens(message);
-		}
+		const estimated = estimateMessagesFrom(messages, 0, keepsLaterSystemMessages);
 		return {
 			tokens: estimated,
 			usageTokens: 0,
@@ -232,18 +237,27 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 		};
 	}
 
-	return estimateFromAssistantUsage(messages, usageInfo);
+	return estimateFromAssistantUsage(messages, usageInfo, keepsLaterSystemMessages);
+}
+
+/** Estimated tokens that the messages from `start` on add to the context. */
+function estimateMessagesFrom(messages: AgentMessage[], start: number, keepsLaterSystemMessages: boolean): number {
+	let tokens = 0;
+	for (let i = start; i < messages.length; i++) tokens += estimateTokens(messages[i]);
+	if (keepsLaterSystemMessages) return tokens;
+	return tokens - Math.floor(countReplacedSystemChars(messages, start) / 4);
 }
 
 function estimateFromAssistantUsage(
 	messages: AgentMessage[],
 	usageInfo: { usage: Usage; index: number },
+	keepsLaterSystemMessages: boolean,
 ): ContextUsageEstimate {
 	const usageTokens = calculateContextTokens(usageInfo.usage);
-	let trailingTokens = 0;
-	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		trailingTokens += estimateTokens(messages[i]);
-	}
+	const trailingTokens = Math.max(
+		-usageTokens,
+		estimateMessagesFrom(messages, usageInfo.index + 1, keepsLaterSystemMessages),
+	);
 
 	return {
 		tokens: usageTokens + trailingTokens,
@@ -306,6 +320,7 @@ export function estimateProjectedContextTokens(
 export function estimateSessionContextUsage(
 	messages: AgentMessage[],
 	boundaries: ProjectionUsageBoundaries,
+	keepsLaterSystemMessages = false,
 ): {
 	tokens: number;
 	knownAfterCompaction: boolean;
@@ -313,7 +328,7 @@ export function estimateSessionContextUsage(
 	const info = getLastAssistantUsageInfo(messages);
 	const tokens =
 		info && info.index >= boundaries.afterInvalidation
-			? estimateFromAssistantUsage(messages, info).tokens
+			? estimateFromAssistantUsage(messages, info, keepsLaterSystemMessages).tokens
 			: estimateEffectiveMessageTokens(messages);
 	return {
 		tokens,

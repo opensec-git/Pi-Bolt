@@ -137,6 +137,26 @@ describe("AgentSession compaction characterization", () => {
 		}
 	});
 
+	it("counts replaced system sections as the model's requests hold them", async () => {
+		const harness = await createHarness({ models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		harnesses.push(harness);
+		const section = (text: string) =>
+			harness.sessionManager.appendMessage({
+				role: "system",
+				content: "",
+				sections: { project: text.repeat(40_000) },
+				timestamp: Date.now(),
+			});
+		section("a");
+		harness.sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
+		harness.sessionManager.appendMessage(createAssistant(harness, { stopReason: "stop", totalTokens: 12_000 }));
+		section("b");
+		expect(harness.session.getContextUsage()?.tokens).toBe(12_000);
+
+		Object.assign(harness.session.model!, { compat: { supportsMidConvoSystemMessages: true } });
+		expect(harness.session.getContextUsage()?.tokens).toBe(22_000);
+	});
+
 	it("reports the newly saved checkpoint when manual and automatic compactions reuse a summary", async () => {
 		const reported: string[] = [];
 		const harness = await createHarness({

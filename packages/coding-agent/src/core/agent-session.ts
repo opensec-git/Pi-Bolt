@@ -55,6 +55,7 @@ import {
 	isContextOverflow,
 	isRecoverableLength,
 	isRetryableAssistantError,
+	keepsLaterSystemMessages,
 	modelsAreEqual,
 	type RetryCallbacks,
 	resetApiProviders,
@@ -645,7 +646,13 @@ export class AgentSession {
 	 */
 	private _failedResponse: AssistantMessage | undefined;
 	private _contextEstimate:
-		| { sessionManager: SessionManager; revision: number; tokens: number; knownAfterCompaction: boolean }
+		| {
+				sessionManager: SessionManager;
+				revision: number;
+				keepsSystemMessages: boolean;
+				tokens: number;
+				knownAfterCompaction: boolean;
+		  }
 		| undefined;
 
 	// Bash execution state
@@ -1122,7 +1129,7 @@ export class AgentSession {
 	private _exceedsCompactionThreshold(model: Model<any>): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			this._contextTokenEstimate().tokens,
+			this._contextTokenEstimate(model).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model, model.contextWindow),
 		);
@@ -1132,17 +1139,29 @@ export class AgentSession {
 	 * The context size estimate of the current projection, kept until the projection changes: the compaction check
 	 * runs before every request and the footer asks after every entry, and both can use the same estimate.
 	 * `knownAfterCompaction` is false when the latest compaction has no projected assistant response with usage after it
-	 * (the size is unknown until the next response).
+	 * (the size is unknown until the next response). `model` is the one whose requests hold the projection.
 	 */
-	private _contextTokenEstimate(): { tokens: number; knownAfterCompaction: boolean } {
+	private _contextTokenEstimate(model: Model<Api> | undefined): { tokens: number; knownAfterCompaction: boolean } {
 		const sessionManager = this.sessionManager;
 		const revision = sessionManager.getProjectionRevision();
+		const keepsSystemMessages = model !== undefined && keepsLaterSystemMessages(model);
 		const cached = this._contextEstimate;
-		if (cached && cached.sessionManager === sessionManager && cached.revision === revision) return cached;
+		if (
+			cached &&
+			cached.sessionManager === sessionManager &&
+			cached.revision === revision &&
+			cached.keepsSystemMessages === keepsSystemMessages
+		) {
+			return cached;
+		}
 
 		const projection = sessionManager.peekSessionProjection();
-		const usage = estimateSessionContextUsage(projection.messages, sessionManager.getProjectionUsageBoundaries());
-		this._contextEstimate = { sessionManager, revision, ...usage };
+		const usage = estimateSessionContextUsage(
+			projection.messages,
+			sessionManager.getProjectionUsageBoundaries(),
+			keepsSystemMessages,
+		);
+		this._contextEstimate = { sessionManager, revision, keepsSystemMessages, ...usage };
 		return this._contextEstimate;
 	}
 
@@ -3960,7 +3979,8 @@ export class AgentSession {
 		// shouldn't trigger compaction for the new model. Under a virtual selection, the
 		// physical model that produced the message supplies the limits.
 		const messageModel = this._modelForMessage(assistantMessage);
-		const contextWindow = (messageModel ?? this._limitsModel())?.contextWindow ?? 0;
+		const limitsModel = messageModel ?? this._limitsModel();
+		const contextWindow = limitsModel?.contextWindow ?? 0;
 		const settings = this.settingsManager.getCompactionSettings(this.model, contextWindow);
 
 		// Skip compaction checks if this assistant message is older than the latest
@@ -4031,10 +4051,10 @@ export class AgentSession {
 		let contextTokens: number;
 		const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 		if (this.sessionManager.hasProjectedContextEdits()) {
-			contextTokens = this._contextTokenEstimate().tokens;
+			contextTokens = this._contextTokenEstimate(limitsModel).tokens;
 		} else if (assistantMessage.stopReason === "error" || directContextTokens === 0) {
 			const messages = this.agent.state.messages;
-			const estimate = estimateContextTokens(messages);
+			const estimate = estimateContextTokens(messages, limitsModel && keepsLaterSystemMessages(limitsModel));
 			// Without provider usage, estimate.tokens is the pure message-size estimate.
 			// Only usage-backed estimates need the stale pre-compaction check.
 			if (estimate.lastUsageIndex !== null) {
@@ -5361,7 +5381,7 @@ export class AgentSession {
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.
-		const estimate = this._contextTokenEstimate();
+		const estimate = this._contextTokenEstimate(model);
 		if (!estimate.knownAfterCompaction) return { tokens: null, contextWindow, percent: null };
 
 		const percent = (estimate.tokens / contextWindow) * 100;

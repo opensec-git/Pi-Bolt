@@ -1,4 +1,4 @@
-import type { Context, Message, SystemMessage, Tool, ToolReference, TranscriptContext } from "../types.ts";
+import type { Api, Context, Message, Model, SystemMessage, Tool, ToolReference, TranscriptContext } from "../types.ts";
 import { contentText, getSystemMessageText } from "./text.ts";
 
 export type { TranscriptContext } from "../types.ts";
@@ -294,6 +294,51 @@ export function resolveTranscript(
 	supportsMidConvoSystemMessages: boolean | undefined,
 ): TranscriptContext {
 	return supportsMidConvoSystemMessages ? context : collapseSystemMessages(context);
+}
+
+/** Whether later system messages stay in place in requests to `model`; if not, only their net result is sent. */
+export function keepsLaterSystemMessages(model: Model<Api>): boolean {
+	// (The compat type of some APIs does not have the field: they never keep them.)
+	const compat = model.compat as { supportsMidConvoSystemMessages?: boolean } | undefined;
+	return compat?.supportsMidConvoSystemMessages === true;
+}
+
+/**
+ * Characters of the sections and tool declarations that the system messages from `start` on replace or remove, in
+ * earlier messages and in each other. {@link collapseSystemMessages} leaves this text out, so an estimate that adds the
+ * messages from `start` on to a measured prefix subtracts it.
+ */
+export function countReplacedSystemChars(messages: TranscriptMessages, start: number): number {
+	const sections = new Set<string>();
+	const tools = new Set<string>();
+	let chars = 0;
+	// Newest first: what a message sets is replaced by any later message that sets the same name.
+	for (let i = messages.length - 1; i >= start; i--) {
+		const message = messages[i]!;
+		if (!isSystemMessage(message)) continue;
+		for (const [name, value] of Object.entries(message.sections ?? {})) {
+			if (sections.has(name)) chars += value?.length ?? 0;
+			sections.add(name);
+		}
+		for (const tool of message.toolsAdded ?? []) {
+			if (tools.has(tool.name)) chars += JSON.stringify(tool).length;
+			tools.add(tool.name);
+		}
+		for (const tool of message.toolsRemoved ?? []) tools.add(tool.name);
+	}
+	// Of the messages before `start`, only the newest declaration of each name was still in use.
+	for (let i = start - 1; i >= 0 && sections.size + tools.size > 0; i--) {
+		const message = messages[i]!;
+		if (!isSystemMessage(message)) continue;
+		for (const [name, value] of Object.entries(message.sections ?? {})) {
+			if (sections.delete(name)) chars += value?.length ?? 0;
+		}
+		for (const tool of message.toolsAdded ?? []) {
+			if (tools.delete(tool.name)) chars += JSON.stringify(tool).length;
+		}
+		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+	}
+	return chars;
 }
 
 /** Strip executable and display-only fields from a tool before transcript comparison or persistence. */

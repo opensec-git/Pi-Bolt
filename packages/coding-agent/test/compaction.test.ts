@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, SystemMessage, Tool, Usage } from "@earendil-works/pi-ai/compat";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { readFileSync } from "fs";
 import { join } from "path";
@@ -268,6 +268,33 @@ describe("estimateContextTokens", () => {
 		expect(estimate.lastUsageIndex).toBe(1);
 		expect(estimate.trailingTokens).toBeGreaterThan(0);
 		expect(estimate.tokens).toBe(150 + estimate.trailingTokens);
+	});
+
+	it("counts the net change of later system messages, or all of it where they stay in place", () => {
+		const patch = (sections: Record<string, string | null>, extra: Partial<SystemMessage> = {}): SystemMessage => ({
+			role: "system",
+			content: "",
+			sections,
+			timestamp: 1,
+			...extra,
+		});
+		const tool = (description: string): Tool => ({ name: "t", description, parameters: { type: "object" } });
+		const history: AgentMessage[] = [
+			patch({ project: "a".repeat(20_000), other: "o" }, { toolsAdded: [tool("d".repeat(4_000))] }),
+			createAssistantMessage("done", createMockUsage(9_000, 1_000)),
+		];
+		const tokens = (later: AgentMessage[], keepsLaterSystemMessages?: boolean) =>
+			estimateContextTokens([...history, ...later], keepsLaterSystemMessages).tokens;
+
+		const replaced = patch({ project: "b".repeat(20_000) });
+		expect(tokens([replaced])).toBe(10_000);
+		expect(tokens([replaced], true)).toBe(15_000);
+		expect(tokens([replaced, patch({ project: "a".repeat(20_000) })])).toBe(10_000);
+		expect(tokens([patch({ project: "c".repeat(24_000) })])).toBe(11_000);
+		expect(tokens([patch({ added: "n".repeat(400) })])).toBe(10_100);
+		expect(tokens([patch({ project: null }), createUserMessage("x".repeat(40))])).toBe(5_010);
+		const redefined = { toolsRemoved: [{ name: "t" }], toolsAdded: [tool("e".repeat(4_000))] };
+		expect(Math.abs(tokens([patch({}, redefined)]) - 10_000)).toBeLessThanOrEqual(1);
 	});
 
 	it("does not count !! bash output that is excluded from the LLM context", () => {
