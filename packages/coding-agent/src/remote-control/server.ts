@@ -690,6 +690,8 @@ export class RemoteControlServer {
 			autoCompactionEnabled: session.autoCompactionEnabled,
 			messageCount: session.messages.length,
 			pendingMessageCount: session.pendingMessageCount,
+			steering: session.getSteeringMessages(),
+			followUp: session.getFollowUpMessages(),
 		};
 	}
 
