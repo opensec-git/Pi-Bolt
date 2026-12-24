@@ -153,6 +153,21 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "second");
 		});
 
+		it("exits history mode on accepting a completion", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: "model" }], process.cwd()));
+			editor.addToHistory("/mo");
+			for (const key of ["\x1b[A", "\x05", "\t"]) editor.handleInput(key); // Up, Ctrl+E, Tab
+			await flushAutocomplete();
+			if (editor.isShowingAutocomplete()) editor.handleInput("\t");
+			assert.strictEqual(editor.getText(), "/model ");
+
+			editor.handleInput("\x1b[B"); // Down
+			assert.strictEqual(editor.getText(), "/model ");
+			editor.handleInput("\x1f"); // undo
+			assert.strictEqual(editor.getText(), "/mo");
+		});
+
 		it("does not add empty strings to history", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 

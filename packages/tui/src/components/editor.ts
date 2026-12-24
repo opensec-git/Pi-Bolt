@@ -3151,6 +3151,7 @@ export class Editor implements Component, Focusable {
 		const result = this.autocompleteProvider.applyCompletion(view.lines, cursorLine, view.cursorCol, item, prefix);
 		this.pushUndoSnapshot();
 		this.lastAction = null;
+		this.exitHistoryBrowsing();
 		this.state.lines = result.lines;
 		this.state.cursorLine = result.cursorLine;
 		this.setCursorCol(result.cursorCol);
