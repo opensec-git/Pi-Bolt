@@ -3160,7 +3160,14 @@ export class Editor implements Component, Focusable {
 		if (!this.autocompleteProvider) return;
 		const view = this.completionView();
 		const cursorLine = this.state.cursorLine;
-		const result = this.autocompleteProvider.applyCompletion(view.lines, cursorLine, view.cursorCol, item, prefix);
+		// (A copy: a provider may change the lines it is given in place, and the undo step holds the text before that.)
+		const result = this.autocompleteProvider.applyCompletion(
+			[...view.lines],
+			cursorLine,
+			view.cursorCol,
+			item,
+			prefix,
+		);
 		this.pushUndoSnapshot();
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
@@ -3372,17 +3379,25 @@ export class Editor implements Component, Focusable {
 	}
 
 	/**
-	 * Whether the text typed since the list was made rules out its selected item: the item matched the token before and does
-	 * not now, or the token now is another item of the list.
+	 * The item to insert for the token as it is now, `typed`, when `selected` is the list's selected one. Undefined when the
+	 * text typed since the list was made rules it out: it matched the token before and does not now, or the token now is
+	 * another item of the list. A token that is another item with its symbol (`@readme`) is still a search: it takes that
+	 * item, the one the refreshed list selects.
 	 */
-	private typedPastSelected(selected: AutocompleteItem, typed: string): boolean {
+	private itemForTyped(selected: AutocompleteItem, typed: string): AutocompleteItem | undefined {
 		const { text: before, prefix, items } = this.autocompleteToken!;
-		if (typed === before || typed === prefix) return false;
+		if (typed === before || typed === prefix) return selected;
 		const name = (text: string) => text.replace(/^[^\p{L}\p{N}]+/u, "");
+		const typedName = name(typed);
+		if (typedName !== typed) {
+			// (The value of a quoted path also has the closing quote.)
+			const exact = items.find((item) => item.value === typed || item.value === `${typed}"`);
+			if (exact) return exact;
+		}
 		const matches = (text: string) =>
-			fuzzyMatch(name(text), selected.value).matches || fuzzyMatch(name(text), selected.label ?? "").matches;
-		if (matches(before) && !matches(typed)) return true;
-		return selected.value !== name(typed) && items.some((item) => item.value === name(typed));
+			fuzzyMatch(text, selected.value).matches || fuzzyMatch(text, selected.label ?? "").matches;
+		if (matches(name(before)) && !matches(typedName)) return undefined;
+		return selected.value !== typedName && items.some((item) => item.value === typedName) ? undefined : selected;
 	}
 
 	/**
@@ -3400,10 +3415,11 @@ export class Editor implements Component, Focusable {
 		}
 
 		const prefix = this.currentAutocompletePrefix();
-		const outdated = prefix !== undefined && this.typedPastSelected(selected, prefix);
-		const applied = prefix !== undefined && !outdated && this.insertSelected(selected, prefix);
+		const item = prefix === undefined ? undefined : this.itemForTyped(selected, prefix);
+		const applied = prefix !== undefined && item !== undefined && this.insertSelected(item, prefix);
 		this.cancelAutocomplete();
-		return outdated ? "none" : applied ? "applied" : "stale";
+		if (applied) return "applied";
+		return prefix !== undefined && item === undefined ? "none" : "stale";
 	}
 
 	public isShowingAutocomplete(): boolean {

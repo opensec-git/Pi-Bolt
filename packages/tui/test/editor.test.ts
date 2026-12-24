@@ -2188,6 +2188,24 @@ describe("Editor component", () => {
 	});
 
 	describe("Autocomplete", () => {
+		it("undoes a completion of a provider that changes the given lines in place", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			editor.setAutocompleteProvider({
+				getSuggestions: async () => ({ prefix: "he", items: [{ value: "hello", label: "hello" }] }),
+				applyCompletion: (lines, cursorLine, _cursorCol, item) => {
+					lines[cursorLine] = item.value;
+					return { lines, cursorLine, cursorCol: item.value.length };
+				},
+			});
+			editor.setText("first\nhe");
+			editor.handleInput("\t");
+			await flushAutocomplete();
+			assert.strictEqual(editor.getText(), "first\nhello");
+			editor.handleInput("\x1b[45;5u"); // Ctrl+- (undo)
+			assert.strictEqual(editor.getText(), "first\nhe");
+			assert.deepStrictEqual(editor.getCursor(), { line: 1, col: 2 });
+		});
+
 		it("moves the autocomplete selection with selection page keys (#7629)", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			let submitted = "";
@@ -2637,6 +2655,43 @@ describe("Editor component", () => {
 				for (const char of rest) editor.handleInput(char);
 				editor.handleInput("\r");
 				assert.deepStrictEqual(submitted, [expected]);
+			}
+		});
+
+		it("takes the file typed in full rather than the selected one of a stale list", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const provider = new CombinedAutocompleteProvider([], process.cwd());
+			for (const [typed, rest, values, expected] of [
+				["@read", "me", ["@readme-backup/", "@readme"], "readme "],
+				["@src/read", "me", ["@src/readme-backup/", "@src/readme"], "src/readme "],
+				['@"my n', "otes", ['@"my notes backup/"', '@"my notes"'], '"my notes" '],
+				// Not a file of the list yet: the selected one, as before.
+				["@read", "m", ["@readme-backup/", "@readme"], "readme-backup/"],
+			] as const) {
+				for (const key of ["\r", "\t"]) {
+					const editor = new Editor(createTestTUI(), defaultEditorTheme);
+					const submitted: string[] = [];
+					editor.onSubmit = (text) => submitted.push(text);
+					editor.setAutocompleteProvider({
+						getSuggestions: async () => ({
+							prefix: typed,
+							items: values.map((value) => ({
+								value,
+								label: value.replace(/^@"?|"$/g, ""),
+								trigger: "@",
+							})),
+						}),
+						applyCompletion: (...args) => provider.applyCompletion(...args),
+					});
+					editor.setText(typed);
+					editor.handleInput("\t");
+					await flushAutocomplete();
+					assert.strictEqual(editor.isShowingAutocomplete(), true);
+					for (const char of rest) editor.handleInput(char);
+					editor.handleInput(key);
+					assert.strictEqual(editor.getText(), expected);
+					assert.deepStrictEqual(submitted, []);
+				}
 			}
 		});
 
