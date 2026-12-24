@@ -93,6 +93,11 @@ public struct SubagentRuns: Equatable, Sendable {
         runs[run.key] = run
     }
 
+    mutating func remove(_ key: String) {
+        guard runs.removeValue(forKey: key) != nil else { return }
+        keys.removeAll { $0 == key }
+    }
+
     /// The newest run that matches.
     public func last(where predicate: (Subagent) -> Bool) -> Subagent? {
         for key in keys.reversed() { if let run = runs[key], predicate(run) { return run } }

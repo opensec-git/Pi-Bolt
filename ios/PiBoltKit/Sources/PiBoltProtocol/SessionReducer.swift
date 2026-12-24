@@ -204,7 +204,7 @@ public enum SessionReducer {
 
     static func startStream(_ state: SessionState, _ message: JSON, key: String? = nil) -> SessionState {
         let k = key ?? "m\(state.seq)"
-        let blocks = (message.arr("content") ?? []).enumerated().map { blockItem(k, $0.offset, $0.element, streaming: true) }
+        let blocks = (message.arr("content") ?? []).enumerated().map { blockItem(k, $0.offset, $0.element, state.items, streaming: true) }
         var s = state
         s.seq += 1
         s.stream = StreamingMessage(key: k, blocks: blocks)
@@ -246,7 +246,7 @@ public enum SessionReducer {
             updated = .thinking(ThinkingItem(key: key, text: delta.str("content") ?? currentThinking, streaming: false))
         case "toolcall_start":
             let id = delta.str("id") ?? key
-            updated = .tool(ToolItem(key: "tool:\(id)", toolCallId: id, name: delta.str("toolName") ?? "tool", args: nil, status: .streaming))
+            updated = .tool(ToolItem(key: toolKey(s.items, id, stream.blocks), toolCallId: id, name: delta.str("toolName") ?? "tool", args: nil, status: .streaming))
         case "toolcall_delta":
             if var t = currentTool {
                 t.argsText += delta.str("delta") ?? ""
@@ -258,7 +258,7 @@ public enum SessionReducer {
             let call = delta.obj("toolCall")
             let id = call?.str("id") ?? currentTool?.toolCallId ?? key
             updated = .tool(ToolItem(
-                key: "tool:\(id)",
+                key: currentTool?.toolCallId == id ? currentTool!.key : toolKey(s.items, id, stream.blocks),
                 toolCallId: id,
                 name: call?.str("name") ?? currentTool?.name ?? "tool",
                 args: call?.obj("arguments"),
@@ -302,11 +302,12 @@ public enum SessionReducer {
         case "assistant":
             var items = s.items
             for (i, block) in (message.arr("content") ?? []).enumerated() {
-                guard let item = blockItem(k, i, block, streaming: false) else { continue }
+                guard let item = blockItem(k, i, block, items, streaming: false) else { continue }
                 if case let .tool(tool) = item {
-                    s = SubagentReducer.called(s, tool.toolCallId, tool.name, tool.args)
                     // A tool call already known (from execution events) keeps its progress.
-                    if let existing = items.lastIndex(where: { $0.tool?.toolCallId == tool.toolCallId }), var old = items[existing].tool {
+                    let existing = openCall(items, tool)
+                    s = SubagentReducer.called(s, tool.toolCallId, tool.name, tool.args, fresh: existing == nil)
+                    if let existing, var old = items[existing].tool {
                         old.name = tool.name
                         old.args = tool.args ?? old.args
                         items[existing] = .tool(old)
@@ -384,7 +385,30 @@ public enum SessionReducer {
         }
     }
 
-    private static func blockItem(_ messageKey: String, _ index: Int, _ block: JSON?, streaming: Bool) -> ChatItem? {
+    /// The row key of a new call `id` after `items`. Some providers count their call ids from the start in every reply,
+    /// so a session can have many calls `call_0`: the first is `tool:call_0`, the next ones `tool:call_0~2`, `~3`. The
+    /// same history gives the same keys, live or from a snapshot. `blocks`: the message still streaming, which can hold
+    /// the id already.
+    private static func toolKey(_ items: [ChatItem], _ id: String, _ blocks: [ChatItem?] = []) -> String {
+        let base = "tool:\(id)"
+        guard let last = blocks.last(where: { $0?.tool?.toolCallId == id })??.tool ?? items.last(where: { $0.tool?.toolCallId == id })?.tool else { return base }
+        let count = last.key.hasPrefix(base + "~") ? Int(last.key.dropFirst(base.count + 1)) ?? 1 : 1
+        return "\(base)~\(count + 1)"
+    }
+
+    /// The row that already shows `call`: a row with its id that is still open in the latest turn, with the same
+    /// arguments. A finished row, or one before the latest prompt, is another call that had the same id.
+    private static func openCall(_ items: [ChatItem], _ call: ToolItem) -> Int? {
+        for i in items.indices.reversed() {
+            if case .user = items[i] { return nil }
+            guard let tool = items[i].tool, tool.toolCallId == call.toolCallId else { continue }
+            return tool.isActive && (tool.args == nil || call.args == nil || tool.args == call.args) ? i : nil
+        }
+        return nil
+    }
+
+    /// `items`: the rows before the block's message, for a tool call's key (`toolKey`).
+    private static func blockItem(_ messageKey: String, _ index: Int, _ block: JSON?, _ items: [ChatItem], streaming: Bool) -> ChatItem? {
         guard let block, block.isObject else { return nil }
         let key = "\(messageKey).\(index)"
         switch block.type {
@@ -397,7 +421,7 @@ public enum SessionReducer {
             return .thinking(ThinkingItem(key: key, text: text, streaming: false, redacted: redacted))
         case "toolCall":
             let id = block.str("id") ?? key
-            return .tool(ToolItem(key: "tool:\(id)", toolCallId: id, name: block.str("name") ?? "tool", args: block.obj("arguments"), status: streaming ? .streaming : .pending))
+            return .tool(ToolItem(key: toolKey(items, id), toolCallId: id, name: block.str("name") ?? "tool", args: block.obj("arguments"), status: streaming ? .streaming : .pending))
         default:
             return nil
         }
@@ -408,7 +432,7 @@ public enum SessionReducer {
     private static func toolStart(_ state: SessionState, _ event: JSON) -> SessionState {
         guard let id = event.str("toolCallId") else { return state }
         let withRun = SubagentReducer.called(state, id, event.str("toolName"), event.obj("args"), started: true)
-        return updateTool(withRun, id, event.str("toolName")) {
+        return updateTool(withRun, id, event.str("toolName"), starts: true) {
             var t = $0
             t.status = .running
             t.args = event.obj("args") ?? t.args
@@ -451,10 +475,13 @@ public enum SessionReducer {
         }
     }
 
-    /// Update the tool row for `id`: in the finished items (searched from the end), the stream, or a new row.
-    private static func updateTool(_ state: SessionState, _ id: String, _ name: String?, _ change: (ToolItem) -> ToolItem) -> SessionState {
+    /// Update the tool row for `id`: the newest one in the finished items while it is open, else the one in the stream,
+    /// else that newest one again (its late result), or a new row. A call that `starts` never reopens a finished row:
+    /// that was another call with the same id.
+    private static func updateTool(_ state: SessionState, _ id: String, _ name: String?, starts: Bool = false, _ change: (ToolItem) -> ToolItem) -> SessionState {
         var s = state
-        if let index = s.items.lastIndex(where: { $0.tool?.toolCallId == id }), let t = s.items[index].tool {
+        let index = s.items.lastIndex { $0.tool?.toolCallId == id }
+        if let index, let t = s.items[index].tool, t.isActive {
             s.items[index] = .tool(change(t))
             return s
         }
@@ -464,7 +491,11 @@ public enum SessionReducer {
             s.streaming = stream.blocks.compactMap { $0 }
             return s
         }
-        let fresh = ToolItem(key: "tool:\(id)", toolCallId: id, name: name ?? "tool", args: nil, status: .pending)
+        if !starts, let index, let t = s.items[index].tool {
+            s.items[index] = .tool(change(t))
+            return s
+        }
+        let fresh = ToolItem(key: toolKey(s.items, id), toolCallId: id, name: name ?? "tool", args: nil, status: .pending)
         s.items.append(.tool(change(fresh)))
         return s
     }

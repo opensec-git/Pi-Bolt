@@ -40,9 +40,11 @@ object SubagentReducer {
 
     /**
      * An `Agent` call is known (its arguments): the run exists from now on, queued until the tool starts ([started]).
+     * [fresh]: a call not seen before, which takes nothing from an earlier run whose call had the same id.
      */
-    fun called(state: SessionState, id: String, name: String?, args: JsonObject?, started: Boolean = false): SessionState {
+    fun called(state: SessionState, id: String, name: String?, args: JsonObject?, started: Boolean = false, fresh: Boolean = false): SessionState {
         if (!isAgentCall(name)) return state
+        if (fresh && id in state.subagents) return called(state.copy(subagents = state.subagents - id), id, name, args, started)
         val old = state.subagents[id]
         var next = old ?: Subagent(key = id)
         if (args != null) next = withArgs(state, next, args)
@@ -243,11 +245,11 @@ object SubagentReducer {
                 "message_start" -> {
                     val message = e.obj("message") ?: continue
                     if (message.str("role") != "assistant") continue
-                    val s = SessionReducer.startStream(SessionState(), message, key = "live${t.liveSeq}")
+                    val s = SessionReducer.startStream(SessionState(items = t.items), message, key = "live${t.liveSeq}")
                     t = t.copy(stream = s.stream, live = s.streaming, liveSeq = t.liveSeq + 1)
                 }
                 "message_update" -> {
-                    var s = SessionState(stream = t.stream, streaming = t.live)
+                    var s = SessionState(items = t.items, stream = t.stream, streaming = t.live)
                     var seq = t.liveSeq
                     if (s.stream == null) {
                         s = SessionReducer.startStream(s, JsonObject(emptyMap()), key = "live$seq")

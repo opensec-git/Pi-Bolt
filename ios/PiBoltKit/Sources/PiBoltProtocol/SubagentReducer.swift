@@ -21,8 +21,11 @@ public enum SubagentReducer {
     public static func isAgentCall(_ name: String?) -> Bool { name?.lowercased() == "agent" }
 
     /// An `Agent` call is known (its arguments): the run exists from now on, queued until the tool starts (`started`).
-    static func called(_ state: SessionState, _ id: String, _ name: String?, _ args: JSON?, started: Bool = false) -> SessionState {
+    /// `fresh`: a call not seen before, which takes nothing from an earlier run whose call had the same id.
+    static func called(_ state: SessionState, _ id: String, _ name: String?, _ args: JSON?, started: Bool = false, fresh: Bool = false) -> SessionState {
         guard isAgentCall(name) else { return state }
+        var state = state
+        if fresh { state.subagents.remove(id) }
         let old = state.subagents[id]
         var next = old ?? Subagent(key: id)
         if let args, args.isObject { next = withArgs(state, next, args) }
@@ -253,12 +256,15 @@ public enum SubagentReducer {
             switch e.type {
             case "message_start":
                 guard let message = e.obj("message"), message.str("role") == "assistant" else { continue }
-                let s = SessionReducer.startStream(SessionState(), message, key: "live\(t.liveSeq)")
+                var before = SessionState()
+                before.items = t.items
+                let s = SessionReducer.startStream(before, message, key: "live\(t.liveSeq)")
                 t.stream = s.stream
                 t.live = s.streaming
                 t.liveSeq += 1
             case "message_update":
                 var s = SessionState()
+                s.items = t.items
                 s.stream = t.stream
                 s.streaming = t.live
                 var seq = t.liveSeq

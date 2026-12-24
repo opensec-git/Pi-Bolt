@@ -319,6 +319,46 @@ struct SessionReducerTests {
         let earlier = SessionReducer.parse(snapshot(messages: [#"{"role":"assistant","content":[],"stopReason":"aborted"}"#, #"{"role":"user","content":"two"}"#]))
         #expect(SessionReducer.missedWhileAway(running, earlier).map { $0.bool("aborted") } == [false])
     }
+
+    private func toolTurn(_ id: String, _ command: String, _ ms: Int) -> [String] {
+        let message = #"{"role":"assistant","content":[{"type":"toolCall","id":"\#(id)","name":"bash","arguments":{"command":"\#(command)"}}],"stopReason":"toolUse"}"#
+        let result = #"{"role":"toolResult","toolCallId":"\#(id)","toolName":"bash","content":[{"type":"text","text":"\#(command) done"}],"isError":false,"durationMs":\#(ms)}"#
+        return [
+            #"{"type":"message_start","message":{"role":"assistant","content":[]}}"#,
+            #"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"\#(id)","toolName":"bash"}}"#,
+            #"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"id":"\#(id)","name":"bash","arguments":{"command":"\#(command)"}}}}"#,
+            #"{"type":"message_end","message":\#(message)}"#,
+            #"{"type":"tool_execution_start","toolCallId":"\#(id)","toolName":"bash","args":{"command":"\#(command)"}}"#,
+            #"{"type":"tool_execution_end","toolCallId":"\#(id)","toolName":"bash","result":{"content":[{"type":"text","text":"\#(command) done"}]},"isError":false}"#,
+            #"{"type":"message_end","message":\#(result)}"#,
+        ]
+    }
+
+    private func run(_ state: SessionState, all lines: [String]) -> SessionState {
+        lines.reduce(state) { SessionReducer.reduce($0, SessionReducer.parse($1)) }
+    }
+
+    @Test func aRepeatedToolCallIdKeepsARowPerCall() {
+        // The provider counts its ids from the start in every reply: also twice in one turn.
+        let prompt = #"{"type":"message_end","message":{"role":"user","content":"again"}}"#
+        let lines = toolTurn("call_0", "ls", 111) + toolTurn("call_0", "pwd", 222) + [prompt] + toolTurn("call_0", "ls", 333)
+        let live = run(run(SessionState(), snapshot(running: true)), all: lines)
+        let rows = live.items.compactMap(\.tool)
+        #expect(rows.map(\.key) == ["tool:call_0", "tool:call_0~2", "tool:call_0~3"])
+        #expect(rows.map(\.result) == ["ls done", "pwd done", "ls done"])
+        #expect(rows.allSatisfy { $0.status == .done })
+        // While a call streams its row is already its own: the one before stays as it was.
+        let streaming = run(live, all: Array(toolTurn("call_0", "date", 1).prefix(2)))
+        #expect(streaming.streaming.compactMap(\.tool).map(\.key) == ["tool:call_0~4"])
+        #expect(streaming.items.compactMap(\.tool) == rows)
+        // The snapshot of the same history has the same rows.
+        let prefix = #"{"type":"message_end","message":"#
+        let messages = lines.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count).dropLast()) }
+        let restored = run(SessionState(), snapshot(messages: messages)).items.compactMap(\.tool)
+        #expect(restored.map(\.key) == rows.map(\.key))
+        #expect(restored.map(\.result) == rows.map(\.result))
+        #expect(restored.map(\.durationMs) == [111, 222, 333])
+    }
 }
 
 struct DeltaMergeTests {
