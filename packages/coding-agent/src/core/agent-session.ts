@@ -2703,10 +2703,14 @@ export class AgentSession {
 			base = this._baseSystemPromptOptions;
 			if (base === previous) return;
 			for (const [name, snippet] of Object.entries(base.toolSnippets)) {
-				if (!(name in previous.toolSnippets)) options.toolSnippets[name] ??= snippet;
+				if (!Object.hasOwn(previous.toolSnippets, name) && !Object.hasOwn(options.toolSnippets, name)) {
+					options.toolSnippets[name] = snippet;
+				}
 			}
 			for (const [name, guidelines] of Object.entries(base.toolGuidelines)) {
-				if (!(name in previous.toolGuidelines)) options.toolGuidelines[name] ??= [...guidelines];
+				if (!Object.hasOwn(previous.toolGuidelines, name) && !Object.hasOwn(options.toolGuidelines, name)) {
+					options.toolGuidelines[name] = [...guidelines];
+				}
 			}
 		};
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, base, followSession);
