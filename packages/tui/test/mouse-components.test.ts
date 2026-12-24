@@ -93,6 +93,23 @@ describe("mouse-aware components", () => {
 		assert.strictEqual(input.getValue(), "heXllo");
 	});
 
+	it("positions the input cursor at the character drawn under the pointer", () => {
+		for (const [prompt, value, width, x, expected] of [
+			["Find: ", "abcdef", 30, 6, "Xabcdef"],
+			["", "abcdef", 30, 1, "aXbcdef"],
+			// Scrolled by one column: the wide character is cut by the left edge and not drawn.
+			["> ", "漢abcdef", 10, 2, "漢Xabcdef"],
+			["> ", "漢abcdef", 10, 4, "漢abXcdef"],
+		] as const) {
+			const input = new Input({ prompt });
+			input.setValue(value);
+			input.render(width);
+			input.handleMouse(mouse("press", x, 0, width, 1));
+			input.handleInput("X");
+			assert.strictEqual(input.getValue(), expected);
+		}
+	});
+
 	it("selects and activates list rows", () => {
 		const list = new SelectList(
 			[
