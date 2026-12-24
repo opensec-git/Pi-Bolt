@@ -6,7 +6,7 @@ import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { processHeapBytes, runtimeFullCollection } from "../idle-gc.ts";
 import {
 	accessErrorText,
-	applyEditsToNormalizedContent,
+	applyEditsAfterBom,
 	applyReplacementsToOriginal,
 	decodeFileForEdit,
 	type Edit,
@@ -124,7 +124,11 @@ function prepareEditArguments(input: unknown): EditToolInput {
 		return args as EditToolInput;
 	}
 
-	const edits = Array.isArray(legacy.edits) ? [...legacy.edits] : [];
+	const supplied: unknown = legacy.edits;
+	const noEdits = supplied === undefined || supplied === null || (typeof supplied === "string" && !supplied.trim());
+	// Edits that cannot be read stay for validation to reject the call: the top-level edit is never made without them.
+	if (!noEdits && !Array.isArray(supplied)) return args as EditToolInput;
+	const edits = noEdits ? [] : [...legacy.edits];
 	edits.push({ oldText: legacy.oldText, newText: legacy.newText });
 	const { oldText: _oldText, newText: _newText, ...rest } = legacy;
 	return { ...rest, edits } as EditToolInput;
@@ -214,10 +218,11 @@ export function createEditToolDefinition(
 					const rawContent = decodeFileForEdit(buffer, shown);
 					throwIfAborted();
 
-					// Strip BOM before matching. The model will not include an invisible BOM in oldText.
+					// The file keeps its BOM, whether or not the edits include it.
 					const { bom, text: content } = splitBom(rawContent);
 					const normalizedContent = normalizeToLF(content);
-					const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(
+					const { baseContent, newContent, replacements } = applyEditsAfterBom(
+						bom,
 						normalizedContent,
 						edits,
 						shown,

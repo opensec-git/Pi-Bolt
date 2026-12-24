@@ -668,6 +668,34 @@ export function applyEditsToNormalizedContent(
 	return { baseContent, newContent, replacements };
 }
 
+/**
+ * `applyEditsToNormalizedContent` for the text after a file's byte order mark `bom` (empty when it has none). `read` shows
+ * the mark as part of the first line, so an oldText copied from there starts with it: the edits are then matched in the
+ * text with the mark, where it is found at the start of the file and not at a later mark. The result is that of the text
+ * without the mark, which the file keeps.
+ */
+export function applyEditsAfterBom(
+	bom: string,
+	normalizedContent: string,
+	edits: Edit[],
+	path: string,
+): AppliedEditsResult {
+	if (!bom || !edits.some((edit) => edit.oldText.startsWith(bom))) {
+		return applyEditsToNormalizedContent(normalizedContent, edits, path);
+	}
+	const marked = bom + normalizedContent;
+	const applied = applyEditsToNormalizedContent(marked, edits, path);
+	releaseFuzzyMatchCache(marked);
+	const replacements = applied.replacements.map(({ matchIndex, matchLength, newText }) =>
+		matchIndex === 0
+			? { matchIndex, matchLength: matchLength - bom.length, newText: splitBom(newText).text }
+			: { matchIndex: matchIndex - bom.length, matchLength, newText },
+	);
+	const newContent = applyReplacements(normalizedContent, replacements);
+	if (newContent === normalizedContent) throw getNoChangeError(path, edits.length);
+	return { baseContent: normalizedContent, newContent, replacements };
+}
+
 /*
  * Line diffs over the changed window.
  *
@@ -1507,10 +1535,9 @@ export async function computeEditsDiff(
 			return { error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
 		const rawContent = decodeFileForEdit(await readFile(absolutePath), shown);
 
-		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
-		const { text: content } = splitBom(rawContent);
+		const { bom, text: content } = splitBom(rawContent);
 		const normalizedContent = normalizeToLF(content);
-		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, shown);
+		const { baseContent, newContent, replacements } = applyEditsAfterBom(bom, normalizedContent, edits, shown);
 
 		// Generate the display diff only (preview does not use the unified patch).
 		const { diff, firstChangedLine } = generateEditDiff(shown, baseContent, newContent, replacements, 4, false);
