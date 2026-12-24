@@ -72,6 +72,10 @@ interface Script {
 	stopReason?: AssistantMessage["stopReason"];
 	/** Streamed JSON arguments by tool call id, when they are not the final arguments. */
 	streamed?: Record<string, string>;
+	/** Tool name by tool call id until the call ends, when it is not the final name. */
+	streamedNames?: Record<string, string>;
+	/** Content of the finished message, when it is not the streamed one. */
+	final?: AssistantMessage["content"];
 	/** Run after the last content event, before the message ends. */
 	beforeEnd?: () => Promise<void> | void;
 }
@@ -106,7 +110,8 @@ function scriptedStreamFn(script: Script) {
 					}
 					stream.push({ type: "text_end", contentIndex: index, content: block.text, partial });
 				} else if (block.type === "toolCall") {
-					partial.content.push({ type: "toolCall", id: block.id, name: block.name, arguments: {} });
+					const name = script.streamedNames?.[block.id] ?? block.name;
+					partial.content.push({ type: "toolCall", id: block.id, name, arguments: {} });
 					stream.push({ type: "toolcall_start", contentIndex: index, partial });
 					const json = script.streamed?.[block.id] ?? JSON.stringify(block.arguments);
 					for (let at = 0; at < json.length; at += 4) {
@@ -125,7 +130,7 @@ function scriptedStreamFn(script: Script) {
 				stream.push({ type: "error", reason: "aborted", error: aborted });
 				return;
 			}
-			const final = createAssistantMessage(script.content, stopReason);
+			const final = createAssistantMessage(script.final ?? script.content, stopReason);
 			stream.push({ type: "done", reason: stopReason as "toolUse", message: final });
 		})();
 		return stream;
@@ -335,6 +340,39 @@ describe("early tool execution", () => {
 			["final", false],
 		]);
 		expect(toolResultTexts(messages)).toEqual(["value of final"]);
+	});
+
+	it.each<[string, Script]>([
+		[
+			"when it ends",
+			{
+				content: [call("c1", "write", { key: "a" }), call("c2", "lookup", { key: "a" })],
+				streamedNames: { c1: "lookup" },
+			},
+		],
+		[
+			"in the finished message",
+			{
+				content: [call("c1", "lookup", { key: "a" }), call("c2", "lookup", { key: "a" })],
+				final: [call("c1", "write", { key: "a" }), call("c2", "lookup", { key: "a" })],
+			},
+		],
+	])("gives calls after a sequential one its effect when its name comes only %s", async (_when, script) => {
+		let value = "old";
+		const lookup: AgentTool<typeof lookupSchema> = {
+			...createLookupTool([]),
+			execute: async () => ({ content: [{ type: "text", text: value }], details: {} }),
+		};
+		const write: AgentTool<typeof lookupSchema> = {
+			...createLookupTool([], { name: "write" }),
+			executionMode: "sequential",
+			execute: async () => {
+				value = "new";
+				return { content: [{ type: "text", text: "written" }], details: {} };
+			},
+		};
+		const { messages } = await run(script, [lookup, write], { earlyToolExecution: startEarly });
+		expect(toolResultTexts(messages)).toEqual(["written", "new"]);
 	});
 
 	it("discards the early run when beforeToolCall changes the arguments", async () => {

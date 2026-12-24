@@ -952,6 +952,7 @@ async function executeToolCallsSequential(
 	const toolMap = buildToolMap(tools);
 
 	for (const toolCall of toolCalls) {
+		earlyToolCalls?.startSegment();
 		const startPending = emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
@@ -1015,6 +1016,7 @@ async function executeToolCallsParallel(
 	emit: AgentEventSink,
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<ExecutedToolCallBatch> {
+	earlyToolCalls?.startSegment();
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
 	const tools = currentContext.tools ?? [];
 	const toolMap = buildToolMap(tools);
@@ -1479,6 +1481,8 @@ class EarlyToolCalls {
 	private readonly unsettled = new Set<AbortController>();
 	private closed = false;
 	private listening = false;
+	/** A call ran when the loop reached it, while early runs of later calls had started before it. */
+	private outdated = false;
 	private onCloseCallback: (() => void) | undefined;
 	private readonly onAbort = () => {
 		for (const controller of this.unsettled) controller.abort();
@@ -1505,9 +1509,10 @@ class EarlyToolCalls {
 			this.streamedArguments.delete(index);
 			const started = this.started.get(index);
 			if (started) {
-				// Started from its streamed arguments: keep it if the provider's final arguments are the same.
+				// Started from its streamed arguments: keep it if the provider's final call is the same.
 				if (
 					started.id === event.toolCall.id &&
+					started.name === event.toolCall.name &&
 					plainJsonEqual(started.argumentsSnapshot, event.toolCall.arguments)
 				) {
 					return;
@@ -1589,7 +1594,10 @@ class EarlyToolCalls {
 	 */
 	take(prepared: PreparedToolCall, onUpdate: ToolUpdateSink): Promise<ExecutedToolCallOutcome> | undefined {
 		const run = this.runs.get(prepared.toolCall.id);
-		if (!run) return undefined;
+		if (!run) {
+			this.outdated = this.runs.size > 0;
+			return undefined;
+		}
 		this.runs.delete(run.id);
 		if (
 			run.tool !== prepared.tool ||
@@ -1600,6 +1608,7 @@ class EarlyToolCalls {
 			!run.stillValid()
 		) {
 			run.controller.abort();
+			this.outdated = this.runs.size > 0;
 			return undefined;
 		}
 		run.updates.sink = onUpdate;
@@ -1611,6 +1620,17 @@ class EarlyToolCalls {
 					await Promise.all(flushed);
 					return outcome;
 				});
+	}
+
+	/**
+	 * The calls before this point have finished. When one of them had no usable early run, the runs that started before
+	 * it may have read what it has changed since: abort them, so their calls run in order.
+	 */
+	startSegment(): void {
+		if (!this.outdated) return;
+		this.outdated = false;
+		for (const run of this.runs.values()) run.controller.abort();
+		this.runs.clear();
 	}
 
 	/** Abort the early run of a call that will not execute. */
