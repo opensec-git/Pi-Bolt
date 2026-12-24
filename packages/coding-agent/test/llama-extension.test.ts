@@ -1157,4 +1157,60 @@ describe("llama.cpp extension", () => {
 			detail: "512 B / 1.00 KiB",
 		});
 	});
+
+	it("reports a download that fails while the catalog is read", async () => {
+		const model = "owner/repo:Q4_K_M";
+		let events: ServerResponse | undefined;
+		let polls = 0;
+		const { url } = await listen((request, response) => {
+			if (request.url === "/models/sse") {
+				response.writeHead(200, { "Content-Type": "text/event-stream" });
+				response.flushHeaders();
+				events = response;
+				return;
+			}
+			if (request.url === "/models" && request.method === "POST") {
+				json(response, { success: true });
+				return;
+			}
+			if (request.url === "/models") {
+				polls++;
+				if (polls === 1) {
+					json(response, { data: [{ id: model, status: { value: "downloading" } }] });
+					return;
+				}
+				events?.write(
+					`data: ${JSON.stringify({ model, event: "download_failed", data: { error: { message: "disk full" } } })}\n\n`,
+				);
+				json(response, { data: [{ id: model, status: { value: "unloaded", failed: true } }] });
+				return;
+			}
+			json(response, { data: [] });
+		});
+
+		await expect(new LlamaClient(url).downloadAndWait(model, () => {})).rejects.toThrow(/disk full|Download failed/);
+	});
+
+	it("reports a download that is gone from the refreshed catalog", async () => {
+		const model = "owner/repo:Q4_K_M";
+		let polls = 0;
+		const { url } = await listen((request, response) => {
+			if (request.url === "/models/sse") {
+				response.writeHead(404).end();
+				return;
+			}
+			if (request.url === "/models" && request.method === "POST") {
+				json(response, { success: true });
+				return;
+			}
+			if (request.url === "/models") {
+				polls++;
+				json(response, { data: [{ id: model, status: { value: polls === 1 ? "downloading" : "unloaded" } }] });
+				return;
+			}
+			json(response, { data: [] });
+		});
+
+		await expect(new LlamaClient(url).downloadAndWait(model, () => {})).rejects.toThrow("Download failed");
+	});
 });
