@@ -481,6 +481,8 @@ export class RemoteControlServer {
 		this.wss = wss;
 		this.subscribe();
 		this.pingTimer = setInterval(() => {
+			// `/remote-control devices` in another terminal edits the store.
+			if (this.connections.size > 0) this.dropRevoked();
 			for (const connection of this.connections) if (connection.isOpen) connection.heartbeat();
 			for (const address of [...this.failures.keys()]) this.tooManyFailures(address);
 		}, PING_INTERVAL_MS);
