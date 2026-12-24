@@ -113,6 +113,38 @@ describe.skipIf(process.platform === "win32")("pi-bolt compile --off", () => {
 	});
 });
 
+describe.skipIf(process.platform === "win32")("pi-bolt compile's lists of names", () => {
+	beforeEach(() => {
+		const agent = join(install, "agent");
+		mkdirSync(join(agent, "extensions"), { recursive: true });
+		for (const name of ["alpha", "beta", "gamma"]) {
+			writeFileSync(join(agent, "extensions", `${name}.ts`), "export default () => {};\n");
+		}
+		vi.stubEnv("PI_CODING_AGENT_DIR", agent);
+	});
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	test("an option given again adds to its list", async () => {
+		const compiling = async (...args: string[]) => {
+			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			expect(await runPiBoltCompile(["--list", ...args], async () => true)).toBe(0);
+			const lines = stderr.mock.calls.map((call) => String(call[0])).join("");
+			stderr.mockRestore();
+			return [...lines.matchAll(/(\S+) \(global\): compiling/g)].map((match) => match[1]);
+		};
+		expect(await compiling("--only", "alpha", "--only", "beta")).toEqual(["alpha", "beta"]);
+		expect(await compiling("--exclude", "alpha", "--exclude", "beta")).toEqual(["gamma"]);
+	});
+
+	test.each(["--only", "--exclude", "--include"])("%s without a name is an error", async (option) => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		expect(await runPiBoltCompile(["--list", option, " , "], async () => true)).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain(`${option} needs a list of names`);
+	});
+});
+
 // Updating does not compile extensions: compile.json stays, and `pi-bolt compile` without options compiles the same again.
 describe.skipIf(process.platform === "win32")("pi-bolt compile and an update", () => {
 	const listed = async (args: string[]) => {
