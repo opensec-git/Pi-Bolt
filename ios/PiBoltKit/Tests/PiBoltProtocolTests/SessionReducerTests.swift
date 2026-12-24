@@ -359,6 +359,18 @@ struct SessionReducerTests {
         #expect(restored.map(\.result) == rows.map(\.result))
         #expect(restored.map(\.durationMs) == [111, 222, 333])
     }
+
+    @Test func reconnectShowsTheHostsQueue() {
+        let back = run(SessionState(), snapshot(running: true, state: #","steering":["stop at tests"],"followUp":["then docs","then push"]"#))
+        #expect(back.queue == QueueState(steering: ["stop at tests"], followUp: ["then docs", "then push"]))
+        // get_state of an older host says nothing about the queue: it stays; a newer host's empty lists clear it.
+        #expect(SessionReducer.applyRpcState(back, ["isStreaming": true]).queue == back.queue)
+        #expect(SessionReducer.applyRpcState(back, SessionReducer.parse(#"{"isStreaming":true,"steering":[],"followUp":[]}"#)).queue.isEmpty)
+        // Cleared before delivery.
+        #expect(run(back, #"{"type":"queue_update","steering":[],"followUp":[]}"#).queue.isEmpty)
+        // An older host's snapshot: an empty queue until the next queue_update.
+        #expect(run(back, snapshot(running: true)).queue.isEmpty)
+    }
 }
 
 struct DeltaMergeTests {

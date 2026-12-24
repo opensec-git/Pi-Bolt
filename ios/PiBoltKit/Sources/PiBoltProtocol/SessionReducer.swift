@@ -98,6 +98,10 @@ public enum SessionReducer {
         s.sessionName = rpc.str("sessionName")
         s.sessionId = rpc.str("sessionId") ?? state.sessionId
         s.sessionFile = rpc.str("sessionFile") ?? state.sessionFile
+        // Older hosts leave the queue out: `queue_update` alone tells it then.
+        if rpc.arr("steering") != nil || rpc.arr("followUp") != nil {
+            s.queue = QueueState(steering: rpc.strings("steering"), followUp: rpc.strings("followUp"))
+        }
         return s
     }
 

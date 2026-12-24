@@ -4,6 +4,7 @@ import opensec.pibolt.protocol.session.AssistantTextItem
 import opensec.pibolt.protocol.session.DialogKind
 import opensec.pibolt.protocol.session.NoticeItem
 import opensec.pibolt.protocol.session.NoticeKind
+import opensec.pibolt.protocol.session.QueueState
 import opensec.pibolt.protocol.session.SessionReducer
 import opensec.pibolt.protocol.session.SessionState
 import opensec.pibolt.protocol.session.ThinkingItem
@@ -368,5 +369,19 @@ class SessionReducerTest {
         val restored = hello.items.filterIsInstance<ToolItem>()
         assertEquals(rows.map { it.key to it.result }, restored.map { it.key to it.result })
         assertEquals(listOf<Long?>(111, 222, 333), restored.map { it.durationMs })
+    }
+
+    @Test
+    fun reconnectShowsTheHostsQueue() {
+        fun hello(queue: String) = """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"$queue},"messages":[],"dialogs":[],"commands":[]}"""
+        val back = run(SessionState(), hello(""","steering":["stop at tests"],"followUp":["then docs","then push"]"""))
+        assertEquals(QueueState(listOf("stop at tests"), listOf("then docs", "then push")), back.queue)
+        // get_state of an older host says nothing about the queue: it stays; a newer host's empty lists clear it.
+        assertEquals(back.queue, SessionReducer.applyRpcState(back, SessionReducer.parse("""{"isStreaming":true}""")).queue)
+        assertTrue(SessionReducer.applyRpcState(back, SessionReducer.parse("""{"isStreaming":true,"steering":[],"followUp":[]}""")).queue.isEmpty)
+        // Cleared before delivery.
+        assertTrue(run(back, """{"type":"queue_update","steering":[],"followUp":[]}""").queue.isEmpty)
+        // An older host's snapshot: an empty queue until the next queue_update.
+        assertTrue(run(back, hello("")).queue.isEmpty)
     }
 }

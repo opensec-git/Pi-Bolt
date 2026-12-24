@@ -72,6 +72,8 @@ object SessionReducer {
             isCompacting = rpc.bool("isCompacting") ?: state.isCompacting,
             sessionName = rpc.str("sessionName"),
             sessionId = rpc.str("sessionId") ?: state.sessionId,
+            // Older hosts leave the queue out: `queue_update` alone tells it then.
+            queue = if (rpc.arr("steering") == null && rpc.arr("followUp") == null) state.queue else QueueState(rpc.strings("steering"), rpc.strings("followUp")),
         )
     }
 
