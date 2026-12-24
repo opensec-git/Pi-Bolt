@@ -1639,6 +1639,34 @@ describe("import.meta in the copies", () => {
 			}
 			assert.doesNotMatch(pinned, /getBuiltinModule/);
 		}
+		// (After a call whose specifier is resolved as it runs, whose brackets are the module's too.)
+		const calls = rewriteCopy("const o = { a: require(name), __dirname, b: import(name), __filename };", FILE);
+		assert.ok(calls.includes(`(name), __dirname: ${DIR}, b: `), calls);
+		assert.ok(calls.endsWith(`(name), __filename: ${SELF} };`), calls);
+	});
+
+	it("pins __dirname in an array, and leaves it alone where an array pattern declares it", () => {
+		const DIR = '"/installed/ext/src"';
+		for (const source of [
+			"const [a, __dirname, b] = list;\nuse(__dirname);",
+			"let [__dirname] = list;\nuse(__dirname);",
+			"const { a: [b, ...__dirname] } = list;\nuse(__dirname);",
+			"const [a, [b, __dirname]]: [string, string[]] = list;\nuse(__dirname);",
+			"for (const [a, __dirname] of list) use(__dirname);",
+			"const f = ([a, __dirname]) => __dirname;",
+			"function f(a, [__dirname, b]: string[]): string { return __dirname; }",
+		]) {
+			assert.equal(rewriteCopy(source, FILE), source);
+		}
+		for (const source of [
+			"const [a]: string[] = [b, __dirname];",
+			"for (const [a] of [[b, __dirname]]) use(a);",
+			"const { a } = b, c = [d, __dirname];",
+			"cache[__dirname] = use(a, [b, __dirname]);",
+			"const a = b ? use(c, [d, __dirname]) : {};",
+		]) {
+			assert.equal(rewriteCopy(source, FILE), source.replaceAll("__dirname", DIR));
+		}
 	});
 
 	it("finds data files, modules and packages from the installed file once the copy is gone (#5)", (context) => {

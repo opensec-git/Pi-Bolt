@@ -897,6 +897,16 @@ const BEFORE_OBJECT = new Set("( [ , = ? : ! & | + - * % ^ ~ < >".split(" "));
  */
 const NO_PATTERN =
 	/(?:(?<![=!<>])=|\breturn|\bdefault)\s*\{[^{}]*\}(?!\s*=(?![=>]))|[\w$]\(\s*\{[^{}]*\}\s*\)(?=\s*(?:[;,.)\]}]|$))|\([^(){}]*\)|\[[^[\]{}]*\]/g;
+/** What ends a destructuring declaration's pattern: a bracket before its `=` (after a type, too), or before `of` or `in`. */
+const PATTERN_END = "[\\]}]\\s*(?:(?::[^=;]*)?=(?![=>])|(?:of|in)\\b)";
+/** Whether an array pattern in `source` declares `name`: `const [a, name] = ...`, `for (const [name] of ...)`, `([a, name]) => ...`. */
+const declaresInArray = (source, name) =>
+	new RegExp(
+		[
+			`(?<![.\\w$])(?:const|let|var)\\s*[[{](?:(?!${PATTERN_END})[^;])*?(?<=[[,]\\s*(?:\\.\\.\\.)?)${name}\\s*[,\\]]`,
+			`[(,]\\s*\\[(?:[^()[\\]]*,)?\\s*(?:\\.\\.\\.)?${name}\\s*(?:,[^()[\\]]*)?\\](?:\\s*[:=,][^()]*)?\\)\\s*(?::\\s*[\\w$][\\w$.<>[\\]| ]*)?(?:=>|\\{)`,
+		].join("|"),
+	).test(source);
 const isWordChar = (char) => /[\w$\u0080-￿]/.test(char);
 const isWordStart = (char) => char !== undefined && isWordChar(char) && !/[0-9]/.test(char);
 
@@ -972,7 +982,8 @@ export function rewriteCopy(source, file) {
 					// (A shorthand property, which may be of a destructuring pattern that declares it.)
 					new RegExp(`(?:(?<!\\$)\\{|,)\\s*${name}\\s*[,}]`).test(
 						name === "require" ? source : source.replace(NO_PATTERN, ""),
-					),
+					) ||
+					declaresInArray(source, name),
 			);
 		}
 		return declared.get(name);
@@ -1183,6 +1194,13 @@ export function rewriteCopy(source, file) {
 				i = end;
 				previous = { kind: "value" };
 			};
+			/** As `replace`, up to and with the `(` of a call, whose arguments follow. */
+			const replaceCall = (end, code) => {
+				replace(end, code);
+				parens.push(false);
+				open.push("(");
+				previous = { kind: "punctuator", text: "(" };
+			};
 			if (word === "import" && !property) {
 				IMPORT_META_AT.lastIndex = start;
 				const match = IMPORT_META_AT.exec(source);
@@ -1197,9 +1215,9 @@ export function rewriteCopy(source, file) {
 					continue;
 				}
 				// (An import() of anything but a string: from the installed file, not from the executable's file system.)
-				const open = callOfExpression(source, i);
-				if (open !== undefined && !isMethod(open - 1)) {
-					replace(open, `((s, o) => import(${resolveFrom(file)}(s), o))(`);
+				const args = callOfExpression(source, i);
+				if (args !== undefined && !isMethod(args - 1)) {
+					replaceCall(args, `((s, o) => import(${resolveFrom(file)}(s), o))(`);
 					continue;
 				}
 			}
@@ -1222,9 +1240,9 @@ export function rewriteCopy(source, file) {
 					replace(i + resolveMatch[0].length, `${requireFrom(file)}.resolve`);
 					continue;
 				}
-				const open = callOfExpression(source, i);
-				if (open !== undefined && !isMethod(open - 1)) {
-					replace(open, `${requireFrom(file)}(`);
+				const args = callOfExpression(source, i);
+				if (args !== undefined && !isMethod(args - 1)) {
+					replaceCall(args, `${requireFrom(file)}(`);
 					continue;
 				}
 			}
