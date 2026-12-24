@@ -7,6 +7,7 @@ import {
 	FinishReason,
 	type FunctionCall,
 	FunctionCallingConfigMode,
+	type GenerateContentParameters,
 	type GenerateContentResponsePromptFeedback,
 	ThinkingLevel as GoogleSdkThinkingLevel,
 	type Part,
@@ -742,6 +743,16 @@ export function mapStopReason(reason: FinishReason): StopReason {
 	}
 }
 
+/** The request `params` with `signal` ending it as well as the signal it has. */
+export function withAbortSignal(
+	params: GenerateContentParameters,
+	signal: AbortSignal | undefined,
+): GenerateContentParameters {
+	if (!signal) return params;
+	const own = params.config?.abortSignal;
+	return { ...params, config: { ...params.config, abortSignal: own ? AbortSignal.any([own, signal]) : signal } };
+}
+
 /**
  * Run a Google GenAI SDK request with the shared provider retry policy
  * (408/409/429/5xx with backoff, honoring retry-after), mirroring how the
@@ -751,21 +762,32 @@ export function mapStopReason(reason: FinishReason): StopReason {
  * both, so normalize the error by adding the missing `headers` before
  * rethrowing. Failed attempts reach `onResponse` with their status and no
  * headers.
+ *
+ * With `timeoutMs`, each attempt gets a signal that aborts it when `request` has not settled by then. That covers only
+ * the wait for the response headers, as in the other APIs: the SDK's own timeout would also end a long stream.
  */
 export function retryGoogleRequest<T>(
-	request: () => Promise<T>,
+	request: (headerTimeout: AbortSignal | undefined) => Promise<T>,
 	model: Model<Api>,
-	options?: Pick<StreamOptions, "maxRetries" | "maxRetryDelayMs" | "signal" | "onResponse">,
+	options?: Pick<StreamOptions, "maxRetries" | "maxRetryDelayMs" | "signal" | "onResponse" | "timeoutMs">,
 ): Promise<T> {
+	const timeoutMs = options?.timeoutMs;
 	return retryProviderRequest(
 		async () => {
+			const headerTimeout = timeoutMs !== undefined && timeoutMs > 0 ? new AbortController() : undefined;
+			const timer = headerTimeout && setTimeout(() => headerTimeout.abort(), timeoutMs);
 			try {
-				return await request();
+				return await request(headerTimeout?.signal);
 			} catch (error) {
+				if (headerTimeout?.signal.aborted && !options?.signal?.aborted) {
+					throw new Error(`Google response headers timed out after ${timeoutMs}ms`);
+				}
 				if (error instanceof Error && "status" in error && !("headers" in error)) {
 					(error as { headers?: Headers }).headers = undefined;
 				}
 				throw error;
+			} finally {
+				clearTimeout(timer);
 			}
 		},
 		{
