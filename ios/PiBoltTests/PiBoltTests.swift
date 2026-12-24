@@ -292,6 +292,75 @@ func testModel(identity: DeviceIdentity? = nil) -> AppModel {
 }
 
 @MainActor
+struct SessionControllerTests {
+    private func hello(_ session: String, dialogs: String = "") -> SessionState {
+        SessionReducer.fromHello(SessionReducer.parse(#"{"type":"remote_hello","host":{"name":"mac","service":true},"state":{"isStreaming":false,"sessionId":"\#(session)"},"messages":[],"dialogs":[\#(dialogs)],"commands":[]}"#))
+    }
+
+    private func controller(_ app: AppModel) -> SessionController {
+        SessionController(app: app, hostId: "h", hostName: "mac", endpoints: [], pairSecret: nil)
+    }
+
+    @Test func theComposerStaysWithItsSession() {
+        let app = testModel()
+        let c = controller(app)
+        // Typed before the first snapshot: it belongs to the session that shows.
+        c.composers.current.text = "for a"
+        c.mutate { _ in hello("a") }
+        let a = c.composers.current
+        #expect(a.text == "for a")
+        a.attachments.restore([ImageAttachment(base64: "AAAA", mimeType: "image/png")])
+        c.mutate { _ in hello("b") }
+        #expect(c.composers.current.text == "")
+        #expect(c.composers.current.attachments.images.isEmpty)
+        c.composers.current.text = "for b"
+        // A prompt of a that did not go out comes back while b shows: to a.
+        a.giveBack("lost", images: [ImageAttachment(base64: "BBBB", mimeType: "image/png")])
+        #expect(c.composers.current.text == "for b")
+        #expect(c.composers.current.attachments.images.isEmpty)
+        c.mutate { _ in hello("a") }
+        #expect(c.composers.current.text == "lost\n\nfor a")
+        #expect(c.composers.current.attachments.ready.map(\.base64) == ["AAAA", "BBBB"])
+    }
+
+    @Test func anImageStillLoadingLandsInTheSessionItWasPickedFor() async throws {
+        let app = testModel()
+        let c = controller(app)
+        c.mutate { _ in hello("a") }
+        let picked = c.composers.current.attachments
+        // Not an image: its encoding fails after the switch, and only the composer it was added to says so.
+        picked.add(Data([1, 2, 3]))
+        #expect(picked.encoding)
+        c.mutate { _ in hello("b") }
+        let deadline = Date().addingTimeInterval(10)
+        while picked.encoding, Date() < deadline { await Task.yield() }
+        #expect(picked.error != nil)
+        #expect(c.composers.current.attachments.error == nil)
+        #expect(c.composers.current.attachments.images.isEmpty)
+    }
+
+    @Test func anAnswerThatIsNotSentKeepsTheDialog() throws {
+        let app = testModel()
+        let c = controller(app)
+        c.mutate { _ in hello("a", dialogs: #"{"type":"extension_ui_request","id":"d1","method":"input","title":"Name?"}"#) }
+        let dialog = try #require(c.state.dialogs.first)
+        #expect(!c.answer(dialog, value: "typed"))
+        #expect(!c.answer(dialog, confirmed: true))
+        #expect(!c.cancel(dialog))
+        #expect(c.state.dialogs == [dialog])
+        c.close(dialog)
+        #expect(c.state.dialogs.isEmpty)
+    }
+
+    @Test func theSessionsListLoadsOnceTheComputerCanAnswer() {
+        // Opened before the first snapshot, then the snapshot; a dropped connection asks again when it is back.
+        #expect(!SessionsSheet.canLoad(SessionState(), connected: true))
+        #expect(SessionsSheet.canLoad(hello("a"), connected: true))
+        #expect(!SessionsSheet.canLoad(hello("a"), connected: false))
+    }
+}
+
+@MainActor
 struct RecentStoreTests {
     @Test func keepsRecentsAcrossLaunchesAndForgetsAComputer() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("recents-\(UUID().uuidString).json")

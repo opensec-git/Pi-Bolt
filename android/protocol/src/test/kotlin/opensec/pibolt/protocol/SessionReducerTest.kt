@@ -4,6 +4,7 @@ import opensec.pibolt.protocol.session.AssistantTextItem
 import opensec.pibolt.protocol.session.DialogKind
 import opensec.pibolt.protocol.session.NoticeItem
 import opensec.pibolt.protocol.session.NoticeKind
+import opensec.pibolt.protocol.session.QueueState
 import opensec.pibolt.protocol.session.SessionReducer
 import opensec.pibolt.protocol.session.SessionState
 import opensec.pibolt.protocol.session.ThinkingItem
@@ -314,5 +315,73 @@ class SessionReducerTest {
         val running = run(SessionState(), """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"},"messages":[],"dialogs":[],"commands":[]}""")
         // The computer switched to session s2 (/resume in the terminal): no run of s1 "finished".
         assertTrue(SessionReducer.missedWhileAway(running, back).isEmpty())
+    }
+
+    @Test
+    fun aStoppedRunSeenOnReconnectIsReportedAsStopped() {
+        val running = run(SessionState(), """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"},"messages":[],"dialogs":[],"commands":[]}""")
+        fun back(vararg messages: String) =
+            SessionReducer.parse("""{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":false,"sessionId":"s1"},"messages":[${messages.joinToString(",")}],"dialogs":[],"commands":[]}""")
+        val before = arrayOf("""{"role":"user","content":"one"}""", """{"role":"assistant","content":[{"type":"text","text":"First answer"}],"stopReason":"stop"}""", """{"role":"user","content":"two"}""")
+        val stopped = back(*before, """{"role":"assistant","content":[],"stopReason":"aborted"}""")
+        assertEquals(true, SessionReducer.missedWhileAway(running, stopped).single().bool("aborted"))
+        // The preview never shows the answer of the turn before.
+        assertEquals("", SessionReducer.lastReply(SessionReducer.reduce(running, stopped)))
+        val finished = back(*before, """{"role":"assistant","content":[{"type":"text","text":"Second answer"}],"stopReason":"stop"}""")
+        assertEquals(false, SessionReducer.missedWhileAway(running, finished).single().bool("aborted"))
+        assertEquals("Second answer", SessionReducer.lastReply(SessionReducer.reduce(running, finished)))
+        // An earlier turn was stopped, the latest one wrote nothing yet.
+        val earlier = back("""{"role":"assistant","content":[],"stopReason":"aborted"}""", """{"role":"user","content":"two"}""")
+        assertEquals(false, SessionReducer.missedWhileAway(running, earlier).single().bool("aborted"))
+    }
+
+    private fun toolTurn(id: String, command: String, ms: Int): Array<String> {
+        val message = """{"role":"assistant","content":[{"type":"toolCall","id":"$id","name":"bash","arguments":{"command":"$command"}}],"stopReason":"toolUse"}"""
+        val result = """{"role":"toolResult","toolCallId":"$id","toolName":"bash","content":[{"type":"text","text":"$command done"}],"isError":false,"durationMs":$ms}"""
+        return arrayOf(
+            """{"type":"message_start","message":{"role":"assistant","content":[]}}""",
+            """{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"$id","toolName":"bash"}}""",
+            """{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"id":"$id","name":"bash","arguments":{"command":"$command"}}}}""",
+            """{"type":"message_end","message":$message}""",
+            """{"type":"tool_execution_start","toolCallId":"$id","toolName":"bash","args":{"command":"$command"}}""",
+            """{"type":"tool_execution_end","toolCallId":"$id","toolName":"bash","result":{"content":[{"type":"text","text":"$command done"}]},"isError":false}""",
+            """{"type":"message_end","message":$result}""",
+        )
+    }
+
+    @Test
+    fun aRepeatedToolCallIdKeepsARowPerCall() {
+        val start = """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"},"messages":[],"dialogs":[],"commands":[]}"""
+        // The provider counts its ids from the start in every reply: also twice in one turn.
+        val lines = toolTurn("call_0", "ls", 111) + toolTurn("call_0", "pwd", 222) + """{"type":"message_end","message":{"role":"user","content":"again"}}""" + toolTurn("call_0", "ls", 333)
+        val live = run(run(SessionState(), start), *lines)
+        val rows = live.items.filterIsInstance<ToolItem>()
+        assertEquals(listOf("tool:call_0", "tool:call_0~2", "tool:call_0~3"), rows.map { it.key })
+        assertEquals(listOf("ls done", "pwd done", "ls done"), rows.map { it.result })
+        assertTrue(rows.all { it.status == ToolStatus.Done })
+        // While a call streams its row is already its own: the one before stays as it was.
+        val streaming = run(live, *toolTurn("call_0", "date", 1).copyOfRange(0, 2))
+        assertEquals("tool:call_0~4", streaming.streaming.single().key)
+        assertEquals(rows, streaming.items.filterIsInstance<ToolItem>())
+        // The snapshot of the same history has the same rows.
+        val messages = lines.filter { "message_end" in it }.map { it.removePrefix("""{"type":"message_end","message":""").removeSuffix("}") }
+        val hello = run(SessionState(), """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":false,"sessionId":"s1"},"messages":[${messages.joinToString(",")}],"dialogs":[],"commands":[]}""")
+        val restored = hello.items.filterIsInstance<ToolItem>()
+        assertEquals(rows.map { it.key to it.result }, restored.map { it.key to it.result })
+        assertEquals(listOf<Long?>(111, 222, 333), restored.map { it.durationMs })
+    }
+
+    @Test
+    fun reconnectShowsTheHostsQueue() {
+        fun hello(queue: String) = """{"type":"remote_hello","protocol":1,"host":{"name":"m"},"state":{"isStreaming":true,"sessionId":"s1"$queue},"messages":[],"dialogs":[],"commands":[]}"""
+        val back = run(SessionState(), hello(""","steering":["stop at tests"],"followUp":["then docs","then push"]"""))
+        assertEquals(QueueState(listOf("stop at tests"), listOf("then docs", "then push")), back.queue)
+        // get_state of an older host says nothing about the queue: it stays; a newer host's empty lists clear it.
+        assertEquals(back.queue, SessionReducer.applyRpcState(back, SessionReducer.parse("""{"isStreaming":true}""")).queue)
+        assertTrue(SessionReducer.applyRpcState(back, SessionReducer.parse("""{"isStreaming":true,"steering":[],"followUp":[]}""")).queue.isEmpty)
+        // Cleared before delivery.
+        assertTrue(run(back, """{"type":"queue_update","steering":[],"followUp":[]}""").queue.isEmpty)
+        // An older host's snapshot: an empty queue until the next queue_update.
+        assertTrue(run(back, hello("")).queue.isEmpty)
     }
 }

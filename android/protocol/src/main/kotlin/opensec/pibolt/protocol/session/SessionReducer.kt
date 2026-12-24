@@ -72,6 +72,8 @@ object SessionReducer {
             isCompacting = rpc.bool("isCompacting") ?: state.isCompacting,
             sessionName = rpc.str("sessionName"),
             sessionId = rpc.str("sessionId") ?: state.sessionId,
+            // Older hosts leave the queue out: `queue_update` alone tells it then.
+            queue = if (rpc.arr("steering") == null && rpc.arr("followUp") == null) state.queue else QueueState(rpc.strings("steering"), rpc.strings("followUp")),
         )
     }
 
@@ -118,8 +120,8 @@ object SessionReducer {
     /**
      * What happened while the link was down, as the events that would have announced it: a reconnect's `remote_hello`
      * shows the result but sends none of them. An `agent_settled` when the run [before] showed has ended in the same
-     * session, and each dialog the snapshot opens that [before] did not have. Empty for the first snapshot or another
-     * session's (a session switch is no run ending).
+     * session (`aborted` when its last reply was), and each dialog the snapshot opens that [before] did not have. Empty
+     * for the first snapshot or another session's (a session switch is no run ending).
      */
     fun missedWhileAway(before: SessionState, hello: JsonObject): List<JsonObject> {
         if (!before.hello) return emptyList()
@@ -128,7 +130,7 @@ object SessionReducer {
         if (sessionId == null || sessionId != before.sessionId) return emptyList()
         val missed = ArrayList<JsonObject>()
         if (before.isRunning && state?.bool("isStreaming") == false) {
-            missed += JsonObject(mapOf("type" to JsonPrimitive("agent_settled")))
+            missed += JsonObject(mapOf("type" to JsonPrimitive("agent_settled"), "aborted" to JsonPrimitive(endedAborted(hello))))
         }
         val known = before.dialogs.mapTo(HashSet()) { it.id }
         for (dialog in hello.arr("dialogs").orEmpty()) {
@@ -137,6 +139,32 @@ object SessionReducer {
             if (id !in known && dialogFrom(d) != null) missed += JsonObject(d + ("type" to JsonPrimitive("extension_ui_request")))
         }
         return missed
+    }
+
+    /** The latest turn of a snapshot was stopped: its last assistant message says so. */
+    private fun endedAborted(hello: JsonObject): Boolean {
+        val messages = hello.arr("messages").orEmpty()
+        for (i in messages.indices.reversed()) {
+            val message = messages[i] as? JsonObject ?: continue
+            when (message.str("role")) {
+                "assistant" -> return message.str("stopReason") == "aborted"
+                "user" -> return false
+            }
+        }
+        return false
+    }
+
+    /** The last reply of the latest turn, for the alert that it ended; empty when that turn wrote no text. */
+    fun lastReply(state: SessionState): String {
+        val items = state.allItems
+        for (i in items.indices.reversed()) {
+            when (val item = items[i]) {
+                is AssistantTextItem -> return item.text
+                is UserItem -> return ""
+                else -> Unit
+            }
+        }
+        return ""
     }
 
     /**
@@ -168,7 +196,7 @@ object SessionReducer {
 
     /** [key]: the stream's row key (a subagent's live message uses its own key space); default `m<seq>`. */
     internal fun startStream(state: SessionState, message: JsonObject, key: String = "m${state.seq}"): SessionState {
-        val blocks = message.arr("content").orEmpty().mapIndexed { i, block -> blockItem(key, i, block as? JsonObject, streaming = true) }
+        val blocks = message.arr("content").orEmpty().mapIndexed { i, block -> blockItem(key, i, block as? JsonObject, state.items, streaming = true) }
         val stream = StreamingMessage(key, blocks)
         return state.copy(seq = state.seq + 1, stream = stream, streaming = blocks.filterNotNull())
     }
@@ -200,7 +228,7 @@ object SessionReducer {
             "thinking_end" -> ThinkingItem(key, delta.str("content") ?: (current as? ThinkingItem)?.text.orEmpty(), streaming = false)
             "toolcall_start" -> {
                 val id = delta.str("id") ?: key
-                ToolItem("tool:$id", id, delta.str("toolName") ?: "tool", args = null, status = ToolStatus.Streaming)
+                ToolItem(toolKey(s.items, id, stream.blocks), id, delta.str("toolName") ?: "tool", args = null, status = ToolStatus.Streaming)
             }
             "toolcall_delta" -> (current as? ToolItem)?.let { it.copy(argsText = it.argsText + (delta.str("delta") ?: "")) }
                 ?: current
@@ -208,7 +236,7 @@ object SessionReducer {
                 val call = delta.obj("toolCall")
                 val id = call?.str("id") ?: (current as? ToolItem)?.toolCallId ?: key
                 ToolItem(
-                    key = "tool:$id",
+                    key = (current as? ToolItem)?.takeIf { it.toolCallId == id }?.key ?: toolKey(s.items, id, stream.blocks),
                     toolCallId = id,
                     name = call?.str("name") ?: (current as? ToolItem)?.name ?: "tool",
                     args = call?.obj("arguments"),
@@ -247,11 +275,11 @@ object SessionReducer {
                 val items = s.items.toMutableList()
                 var runs = s
                 message.arr("content").orEmpty().forEachIndexed { i, block ->
-                    val item = blockItem(k, i, block as? JsonObject, streaming = false) ?: return@forEachIndexed
+                    val item = blockItem(k, i, block as? JsonObject, items, streaming = false) ?: return@forEachIndexed
                     if (item is ToolItem) {
-                        runs = SubagentReducer.called(runs, item.toolCallId, item.name, item.args)
                         // A tool call already known (from execution events) keeps its progress.
-                        val existing = items.indexOfLast { it is ToolItem && it.toolCallId == item.toolCallId }
+                        val existing = openCall(items, item)
+                        runs = SubagentReducer.called(runs, item.toolCallId, item.name, item.args, fresh = existing < 0)
                         if (existing >= 0) {
                             val old = items[existing] as ToolItem
                             items[existing] = old.copy(name = item.name, args = item.args ?: old.args)
@@ -322,7 +350,37 @@ object SessionReducer {
         }
     }
 
-    private fun blockItem(messageKey: String, index: Int, block: JsonObject?, streaming: Boolean): ChatItem? {
+    /**
+     * The row key of a new call [id] after [items]. Some providers count their call ids from the start in every reply, so
+     * a session can have many calls `call_0`: the first is `tool:call_0`, the next ones `tool:call_0~2`, `~3`. The same
+     * history gives the same keys, live or from a snapshot. [blocks]: the message still streaming, which can hold the id
+     * already.
+     */
+    private fun toolKey(items: List<ChatItem>, id: String, blocks: List<ChatItem?> = emptyList()): String {
+        val base = "tool:$id"
+        val last = blocks.lastOrNull { it is ToolItem && it.toolCallId == id }
+            ?: items.lastOrNull { it is ToolItem && it.toolCallId == id }
+            ?: return base
+        return "$base~${(last.key.removePrefix("$base~").toIntOrNull() ?: 1) + 1}"
+    }
+
+    /**
+     * The row that already shows [call], or -1: a row with its id that is still open in the latest turn, with the same
+     * arguments. A finished row, or one before the latest prompt, is another call that had the same id.
+     */
+    private fun openCall(items: List<ChatItem>, call: ToolItem): Int {
+        for (i in items.indices.reversed()) {
+            val item = items[i]
+            if (item is UserItem) return -1
+            if (item is ToolItem && item.toolCallId == call.toolCallId) {
+                return if (item.isActive && (item.args == null || call.args == null || item.args == call.args)) i else -1
+            }
+        }
+        return -1
+    }
+
+    /** [items]: the rows before the block's message, for a tool call's key ([toolKey]). */
+    private fun blockItem(messageKey: String, index: Int, block: JsonObject?, items: List<ChatItem>, streaming: Boolean): ChatItem? {
         block ?: return null
         val key = "$messageKey.$index"
         return when (block.type) {
@@ -334,7 +392,7 @@ object SessionReducer {
             }
             "toolCall" -> {
                 val id = block.str("id") ?: key
-                ToolItem("tool:$id", id, block.str("name") ?: "tool", block.obj("arguments"), status = if (streaming) ToolStatus.Streaming else ToolStatus.Pending)
+                ToolItem(toolKey(items, id), id, block.str("name") ?: "tool", block.obj("arguments"), status = if (streaming) ToolStatus.Streaming else ToolStatus.Pending)
             }
             else -> null
         }
@@ -345,7 +403,7 @@ object SessionReducer {
     private fun toolStart(state: SessionState, event: JsonObject): SessionState {
         val id = event.str("toolCallId") ?: return state
         val withRun = SubagentReducer.called(state, id, event.str("toolName"), event.obj("args"), started = true)
-        return updateTool(withRun, id, event.str("toolName")) {
+        return updateTool(withRun, id, event.str("toolName"), starts = true) {
             it.copy(status = ToolStatus.Running, args = event.obj("args") ?: it.args)
         }
     }
@@ -380,14 +438,19 @@ object SessionReducer {
         }
     }
 
-    /** Update the tool row for [id]: in the finished items (searched from the end), the stream, or a new row. */
-    private fun updateTool(state: SessionState, id: String, name: String?, change: (ToolItem) -> ToolItem): SessionState {
+    /**
+     * Update the tool row for [id]: the newest one in the finished items while it is open, else the one in the stream,
+     * else that newest one again (its late result), or a new row. A call that [starts] never reopens a finished row: that
+     * was another call with the same id.
+     */
+    private fun updateTool(state: SessionState, id: String, name: String?, starts: Boolean = false, change: (ToolItem) -> ToolItem): SessionState {
         val index = state.items.indexOfLast { it is ToolItem && it.toolCallId == id }
-        if (index >= 0) {
+        fun updated(): SessionState {
             val items = state.items.toMutableList()
             items[index] = change(items[index] as ToolItem)
             return state.copy(items = items)
         }
+        if (index >= 0 && (state.items[index] as ToolItem).isActive) return updated()
         val stream = state.stream
         if (stream != null) {
             val blockIndex = stream.blocks.indexOfFirst { it is ToolItem && it.toolCallId == id }
@@ -397,7 +460,8 @@ object SessionReducer {
                 return state.copy(stream = stream.copy(blocks = blocks), streaming = blocks.filterNotNull())
             }
         }
-        val fresh = ToolItem("tool:$id", id, name ?: "tool", args = null, status = ToolStatus.Pending)
+        if (index >= 0 && !starts) return updated()
+        val fresh = ToolItem(toolKey(state.items, id), id, name ?: "tool", args = null, status = ToolStatus.Pending)
         return state.copy(items = state.items + change(fresh))
     }
 

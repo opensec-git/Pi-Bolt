@@ -1,10 +1,12 @@
 package opensec.pibolt.app.ui.session
 
 import android.os.SystemClock
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -49,6 +51,16 @@ class SessionMemory(private val sessionId: String?) {
 
     /** The prompt sent from this phone that the host has not echoed yet. */
     val pending = mutableStateOf<PendingSend?>(null)
+
+    /** The images in this session's composer; its text is in [opensec.pibolt.app.ui.session.features.Drafts]. */
+    var images by mutableStateOf(ComposerImages())
+        private set
+
+    /** Takes over the images attached before the session was known, with those still being read. */
+    fun adopt(loose: ComposerImages) {
+        loose.items.addAll(0, images.items)
+        images = loose
+    }
 
     /** Echoed user messages and the "Sending" rows they replaced (message key to row key). */
     val aliases = mutableStateMapOf<String, String>()

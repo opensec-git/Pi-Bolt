@@ -705,7 +705,7 @@ object TranscriptModel {
         fun turnOf(index: Int): Int = starts.indexOfLast { it <= index }
         return inline.groupBy { view ->
             val at = when {
-                view.toolCallId != null -> items.indexOfFirst { it is ToolItem && it.toolCallId == view.toolCallId }
+                view.toolCallId != null -> items.indexOfLast { it is ToolItem && it.toolCallId == view.toolCallId }
                 view.turn != null -> items.indexOfFirst { it is UserItem && it.timestamp == view.turn }
                 else -> -1
             }

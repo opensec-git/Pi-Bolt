@@ -11,6 +11,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import opensec.pibolt.protocol.rpc.ImageAttachment
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -73,6 +75,37 @@ object ImageSizing {
 /** An image in the composer: [image] and [thumb] are null while it is being encoded. */
 data class ComposerImage(val id: Long, val image: ImageAttachment? = null, val thumb: ImageBitmap? = null) {
     val ready: Boolean get() = image != null
+}
+
+/**
+ * The images of one session's composer ([SessionMemory.images]). They stay with their session while another one is
+ * shown, and an image still being read lands here whichever session is shown by then.
+ */
+class ComposerImages(val items: MutableList<ComposerImage> = mutableStateListOf()) {
+    val slotsLeft: Int get() = ImageSizing.slotsLeft(items.size)
+
+    /** A place for an image that is still being read; the composer waits for it. */
+    fun reserve(): Long = nextId.incrementAndGet().also { items += ComposerImage(it) }
+
+    /** The image of place [id], unless it was removed or sent meanwhile. */
+    fun fill(id: Long, image: ImageAttachment, thumb: ImageBitmap?) {
+        val at = items.indexOfFirst { it.id == id }
+        if (at >= 0) items[at] = ComposerImage(id, image, thumb)
+    }
+
+    fun remove(id: Long) {
+        items.removeAll { it.id == id }
+    }
+
+    /** Images given back with a prompt that did not go out; their places, for the thumbnails ([fill]). */
+    fun restore(images: List<ImageAttachment>): List<Long> = images.map { image ->
+        nextId.incrementAndGet().also { items += ComposerImage(it, image) }
+    }
+
+    private companion object {
+        /** One count for every session: a place names the same image wherever it is looked up. */
+        val nextId = AtomicLong()
+    }
 }
 
 /** The result of encoding a picked image. */

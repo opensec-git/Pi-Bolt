@@ -188,6 +188,11 @@ struct SessionAlertTests {
         // Another session on the computer now: nothing to say about this one.
         #expect(SessionAlerts.missed(before: watch.before, hello: SessionReducer.parse(hello(running: false, session: "s2")), hostId: "h", hostName: "studio").isEmpty)
         #expect(watch.after(SessionReducer.parse(hello(running: false, session: "s2"))) == nil)
+        // Stopped meanwhile, before it wrote anything: said so, without the answer of the turn before.
+        let messages = #"{"role":"user","content":"one"},\#(reply),{"role":"user","content":"two"},{"role":"assistant","content":[],"stopReason":"aborted"}"#
+        let stopped = SessionAlerts.missed(before: watch.before, hello: SessionReducer.parse(hello(running: false, messages: messages)), hostId: "h", hostName: "studio")
+        #expect(stopped.map(\.kind) == [.stopped])
+        #expect(stopped.first?.body == "Tap to see the result")
         // Idle with nothing open: nothing to watch.
         #expect(AlertWatch.of(run(SessionState(), hello(running: false)), hostId: "h", hostName: "studio") == nil)
     }

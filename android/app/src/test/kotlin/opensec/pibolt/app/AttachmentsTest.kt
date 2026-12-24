@@ -1,14 +1,43 @@
 package opensec.pibolt.app
 
 import opensec.pibolt.app.data.RecentPrompts
+import opensec.pibolt.app.ui.session.ComposerImage
+import opensec.pibolt.app.ui.session.ComposerImages
 import opensec.pibolt.app.ui.session.ImageSizing
 import opensec.pibolt.app.ui.session.PendingSend
+import opensec.pibolt.protocol.rpc.ImageAttachment
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AttachmentsTest {
+    @Test
+    fun imagesStillBeingReadLandInTheComposerTheyWerePickedFor() {
+        val a = ComposerImages(ArrayList())
+        val b = ComposerImages(ArrayList())
+        val first = a.reserve()
+        val second = a.reserve()
+        val other = b.reserve()
+        assertEquals(3, setOf(first, second, other).size)
+        assertEquals(ImageSizing.MAX_IMAGES - 2, a.slotsLeft)
+        // Session b shows by the time the first one is read; the second one was removed meanwhile.
+        a.remove(second)
+        a.fill(first, ImageAttachment("AAAA", "image/png"), null)
+        a.fill(second, ImageAttachment("BBBB", "image/png"), null)
+        assertEquals(listOf(ComposerImage(first, ImageAttachment("AAAA", "image/png"))), a.items)
+        assertEquals(listOf(ComposerImage(other)), b.items)
+    }
+
+    @Test
+    fun imagesOfAPromptThatDidNotGoOutJoinTheComposer() {
+        val composer = ComposerImages(ArrayList())
+        val since = composer.reserve()
+        val back = composer.restore(listOf(ImageAttachment("AAAA", "image/png")))
+        assertEquals(listOf(since) + back, composer.items.map { it.id })
+        assertTrue(composer.items.last().ready)
+    }
+
     @Test
     fun imagesScaleToTheLongEdgeAndNeverUp() {
         assertEquals(2000 to 1500, ImageSizing.target(4000, 3000))
