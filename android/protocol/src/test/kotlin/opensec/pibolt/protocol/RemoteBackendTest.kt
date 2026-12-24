@@ -145,7 +145,7 @@ class RemoteBackendTest {
     }
 
     private fun config(identity: KeyPair, pair: ByteArray?, endpoints: List<String>) =
-        RemoteConfig(hostKey.publicKey, endpoints, identity, "Pixel Test", "0.1.0", pair, lanTimeoutMs = 3_000)
+        RemoteConfig(hostKey.publicKey, endpoints, { identity }, "Pixel Test", "0.1.0", pair, lanTimeoutMs = 3_000)
 
     @Test
     fun pairsThenReconnectsWithoutSecretAndRunsCommands(): Unit = runBlocking {
@@ -193,6 +193,28 @@ class RemoteBackendTest {
         assertFalse((backend.state.value as ConnectionState.Connected).host.paired)
         backend.close()
         rpc.stop()
+    }
+
+    @Test
+    fun aKeyThatCannotBeReadEndsTheConnectAndIsAskedForAgain(): Unit = runBlocking {
+        val host = TestHost(hostKey, secret, paired)
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(host).build())
+        val identity = KeyPair.generate()
+        var readable = false
+        val config = config(identity, secret, listOf(endpoint())).copy(identity = { if (readable) identity else error("locked") })
+        val backend = RemoteBackend(config)
+        assertFalse(backend.connect())
+        val end = assertIs<ConnectionState.Disconnected>(backend.state.value)
+        assertEquals(DisconnectReason.NoIdentity, end.reason)
+        assertEquals("locked", end.detail)
+        assertFalse(end.reason.retryable)
+        assertEquals(0, server.requestCount, "nothing was sent")
+
+        // The single-use secret is still there for the attempt that can read the key.
+        readable = true
+        assertTrue(backend.connect())
+        assertEquals(Base64Url.encode(secret), host.hellos[0].str("pair"))
+        backend.close()
     }
 
     @Test

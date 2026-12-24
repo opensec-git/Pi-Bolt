@@ -10,11 +10,8 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,7 +82,7 @@ class UpdateManager(private val app: PiBoltApp) {
     val source: UpdateSource = debugSource() ?: UpdateSource.RELEASE
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dir: File get() = File(app.cacheDir, "updates")
-    private var job: Job? = null
+    private val downloads = WorkSlot(io)
 
     private val _state = MutableStateFlow(UpdateState(installed = BuildConfig.VERSION_NAME))
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -215,15 +212,12 @@ class UpdateManager(private val app: PiBoltApp) {
 
     fun startDownload(info: UpdateInfo) {
         _prompt.value = null
-        if (job?.isActive == true) return
-        _state.update { it.copy(job = UpdateJob.Downloading(info, 0, info.size)) }
-        UpdateService.ensureRunning(app)
-        job = io.launch {
+        val started = downloads.start({ _state.update { it.copy(job = UpdateJob.Downloading(info, 0, info.size)) } }) {
             try {
                 val apk = download(info)
-                _state.update { it.copy(job = UpdateJob.Verifying(info)) }
+                publish { _state.update { it.copy(job = UpdateJob.Verifying(info)) } }
                 when (val result = UpdateVerifier.verify(apk, info, AndroidPackageInspector(app))) {
-                    VerifyResult.Ok -> {
+                    VerifyResult.Ok -> publish {
                         _state.update { it.copy(job = UpdateJob.Ready(info, apk)) }
                         if (app.isForeground) {
                             _prompt.value = UpdatePrompt.Install(info)
@@ -234,23 +228,23 @@ class UpdateManager(private val app: PiBoltApp) {
                     }
                     is VerifyResult.Refused -> {
                         apk.delete()
-                        fail(info, result.message, refused = true)
+                        publish { fail(info, result.message, refused = true) }
                     }
                 }
             } catch (e: CancellationException) {
-                partFile(info).delete()
-                _state.update { it.copy(job = UpdateJob.Idle) }
                 throw e
             } catch (e: Exception) {
-                fail(info, e.message ?: "The download failed", refused = false)
+                publish { fail(info, e.message ?: "The download failed", refused = false) }
+            } finally {
+                // A download started meanwhile waits for this, so the file is still this one's.
+                if (isCancelled) partFile(info).delete()
             }
         }
+        if (started) UpdateService.ensureRunning(app)
     }
 
-    fun cancelDownload() {
-        job?.cancel()
+    fun cancelDownload() = downloads.cancel {
         activeCall?.cancel()
-        job = null
         _state.update { if (it.job is UpdateJob.Downloading || it.job is UpdateJob.Verifying) it.copy(job = UpdateJob.Idle) else it }
     }
 
@@ -267,7 +261,7 @@ class UpdateManager(private val app: PiBoltApp) {
      * Downloads [info]'s APK, resuming with an HTTP Range request after a dropped connection. Waits for the network to
      * come back instead of failing, and gives up after 10 minutes without progress.
      */
-    private suspend fun download(info: UpdateInfo): File {
+    private suspend fun WorkSlot.Run.download(info: UpdateInfo): File {
         dir.mkdirs()
         dir.listFiles()?.filter { it.name != partFile(info).name && it.name != apkFile(info).name }?.forEach { it.delete() }
         val done = apkFile(info)
@@ -275,7 +269,7 @@ class UpdateManager(private val app: PiBoltApp) {
         val part = partFile(info)
         var failingSince = 0L
         while (true) {
-            currentCoroutineContext().ensureActive()
+            ensureActive()
             val before = part.length()
             try {
                 fetchInto(part, info)
@@ -284,10 +278,10 @@ class UpdateManager(private val app: PiBoltApp) {
                 return done
             } catch (e: IOException) {
                 // Cancelled by the user (the call was cancelled under the read): not a network problem.
-                currentCoroutineContext().ensureActive()
+                ensureActive()
                 val now = System.currentTimeMillis()
                 if (part.length() > before || failingSince == 0L) failingSince = now
-                _state.update { s -> s.copy(job = UpdateJob.Downloading(info, part.length(), info.size, waitingForNetwork = true)) }
+                publish { _state.update { s -> s.copy(job = UpdateJob.Downloading(info, part.length(), info.size, waitingForNetwork = true)) } }
                 delay(RETRY_PAUSE_MS)
                 while (!connected()) {
                     if (System.currentTimeMillis() - failingSince > GIVE_UP_MS) throw FatalDownload("The download stopped: no connection")
@@ -307,12 +301,12 @@ class UpdateManager(private val app: PiBoltApp) {
     @Volatile
     private var installWhenBack = false
 
-    private suspend fun fetchInto(part: File, info: UpdateInfo) {
+    private fun WorkSlot.Run.fetchInto(part: File, info: UpdateInfo) {
         if (part.length() > info.size) part.delete()
         val from = if (part.isFile) part.length() else 0L
         val request = Request.Builder().url(info.apk).apply { if (from > 0) header("Range", "bytes=$from-") }.build()
         val call = http.newCall(request)
-        activeCall = call
+        publish { activeCall = call }
         try {
             call.execute().use { response ->
                 val append = when (response.code) {
@@ -328,7 +322,7 @@ class UpdateManager(private val app: PiBoltApp) {
                     val input = response.body.byteStream()
                     val buffer = ByteArray(1 shl 16)
                     while (true) {
-                        currentCoroutineContext().ensureActive()
+                        ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
                         bytes += n
@@ -341,7 +335,7 @@ class UpdateManager(private val app: PiBoltApp) {
                         val now = System.currentTimeMillis()
                         if (now - shownAt >= 250 || bytes == info.size) {
                             shownAt = now
-                            _state.update { s -> s.copy(job = UpdateJob.Downloading(info, bytes, info.size)) }
+                            publish { _state.update { s -> s.copy(job = UpdateJob.Downloading(info, bytes, info.size)) } }
                         }
                     }
                 }

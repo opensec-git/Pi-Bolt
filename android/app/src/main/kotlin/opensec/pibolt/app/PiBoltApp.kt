@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import opensec.pibolt.app.cost.SpendStore
 import opensec.pibolt.app.data.DeviceIdentity
+import opensec.pibolt.app.data.DeviceKeyException
 import opensec.pibolt.app.data.Host
 import opensec.pibolt.app.data.HostStore
 import opensec.pibolt.app.data.RecentPrompts
@@ -245,19 +246,23 @@ class PiBoltApp : Application() {
 
     /**
      * This phone's key as the computers list it (`/remote-control devices` shows the first 8 characters of the base64url
-     * public key), so the user can tell which entry to revoke.
+     * public key), so the user can tell which entry to revoke. Null when the key cannot be read.
      */
-    fun deviceKeyId(): String = Base64Url.encode(identity.keyPair().publicKey).take(8)
+    fun deviceKeyId(): String? = try {
+        Base64Url.encode(identity.keyPair().publicKey).take(8)
+    } catch (e: DeviceKeyException) {
+        null
+    }
 
     /**
      * A new device key. No paired computer knows it, so the live session ends and every computer is forgotten on this
-     * phone: each one has to be paired again with a new QR code. Returns the new key's id.
+     * phone: each one has to be paired again with a new QR code. Throws [DeviceKeyException], with nothing changed, when
+     * the new key cannot be saved.
      */
-    fun resetDeviceKey(): String {
-        closeSession()
+    fun resetDeviceKey() {
         identity.reset()
+        closeSession()
         for (host in hosts.hosts.value) hosts.remove(host.id)
-        return deviceKeyId()
     }
 
     override fun onTrimMemory(level: Int) {

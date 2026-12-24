@@ -59,6 +59,9 @@ enum class DisconnectReason {
 
     /** The on-device engine could not start, did not answer, or keeps stopping. The detail says why. */
     EngineFailed,
+
+    /** This install's key pair could not be read or saved, so nothing was sent. The detail says why. */
+    NoIdentity,
     ;
 
     /** Worth retrying automatically. */

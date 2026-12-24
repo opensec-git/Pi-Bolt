@@ -32,6 +32,7 @@ import opensec.pibolt.app.cost.CapCard
 import opensec.pibolt.app.cost.Cost
 import opensec.pibolt.app.cost.SessionSpending
 import opensec.pibolt.app.cost.SpendCaps
+import opensec.pibolt.app.data.DeviceIdentity
 import opensec.pibolt.app.data.Host
 import opensec.pibolt.app.engine.ChatSpace
 import opensec.pibolt.app.engine.LivePolicy
@@ -398,7 +399,7 @@ class SessionController private constructor(
         RemoteConfig(
             hostKey = Base64Url.decode(hostId),
             endpoints = endpoints,
-            identity = app.identity.keyPair(),
+            identity = app.identity::keyPair,
             deviceName = app.deviceName,
             appVersion = app.appVersion,
             pairSecret = secret,
@@ -486,6 +487,7 @@ class SessionController private constructor(
         DisconnectReason.Lost -> "The connection dropped."
         DisconnectReason.Closed -> "Disconnected."
         DisconnectReason.EngineFailed -> end.detail ?: "The engine could not start."
+        DisconnectReason.NoIdentity -> end.detail ?: DeviceIdentity.UNREADABLE
     }
 
     private fun onConnected(connected: ConnectionState.Connected?) {
