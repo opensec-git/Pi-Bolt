@@ -359,6 +359,20 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(SessionManager.continueRecent(tempDir).getSessionFile()).not.toBe(imported);
 	});
 
+	it("keeps an imported session where it is found again when its file has another extension", async () => {
+		const { runtime, tempDir } = await createRuntimeForTest(() => {});
+		const source = SessionManager.create(tempDir, join(tempDir, "elsewhere"));
+		source.appendMessage({ role: "user", content: "theirs", timestamp: 1 });
+		const renamed = join(tempDir, "download.jsonl.txt");
+		writeFileSync(renamed, readFileSync(source.getSessionFile()!));
+
+		await runtime.importFromJsonl(renamed);
+		const imported = runtime.session.sessionFile!;
+		expect(parse(imported).base).toBe("download.jsonl.txt.jsonl");
+		const listed = await SessionManager.listAll(parse(imported).dir);
+		expect(listed.map((session) => session.path)).toContain(imported);
+	});
+
 	it("preserves an existing session when importing a file with the same name", async () => {
 		const { runtime, tempDir } = await createRuntimeForTest(() => {});
 		const sessionDir = runtime.session.sessionManager.getSessionDir();
