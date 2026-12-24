@@ -34,7 +34,7 @@ import type {
 	SessionStartEvent,
 } from "../core/extensions/index.ts";
 import type { ViewChannel } from "../core/mobile-ui/host.ts";
-import { type SessionInfo, SessionManager } from "../core/session-manager.ts";
+import { readSessionCwd, type SessionInfo, SessionManager } from "../core/session-manager.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import type { RemoteControlSettings } from "../core/settings-schema.ts";
 import { REMOTE_CONTROL_OFF_MESSAGE } from "../core/slash-commands.ts";
@@ -663,7 +663,7 @@ export class ServiceHost {
 				return;
 			}
 			if (recent) {
-				await this.openRuntime(SessionManager.open(recent), { type: "session_start", reason: "resume" });
+				await this.openRuntime(this.openSessionFile(recent), { type: "session_start", reason: "resume" });
 				return;
 			}
 			const home = homedir();
@@ -708,7 +708,7 @@ export class ServiceHost {
 		if (runtime && !isBusy(runtime)) {
 			return runtime.switchSession(info.path, { projectTrustContextFactory: (cwd) => this.trustContext(cwd) });
 		}
-		await this.openRuntime(SessionManager.open(info.path), { type: "session_start", reason: "resume" });
+		await this.openRuntime(this.openSessionFile(info.path), { type: "session_start", reason: "resume" });
 		return { cancelled: false };
 	}
 
@@ -961,6 +961,11 @@ export class ServiceHost {
 			this.options.sessionDir ??
 			SettingsManager.create(cwd, this.options.agentDir, { projectTrusted: false }).getSessionDir()
 		);
+	}
+
+	/** Opens a session where new ones of its folder go too, so that a session started from it is listed next to it. */
+	private openSessionFile(path: string): SessionManager {
+		return SessionManager.open(path, this.sessionDirFor(readSessionCwd(path) ?? homedir()));
 	}
 
 	/** Every session with a directory, newest first. */

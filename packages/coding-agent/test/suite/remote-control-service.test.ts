@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -271,6 +271,21 @@ describe("remote control background service", () => {
 		expect(String(elsewhere.error)).toContain("is not a project Pi-Bolt has worked in");
 		const unknownFile = await phone.request({ type: "switch_session", sessionPath: "/etc/passwd" });
 		expect(unknownFile).toMatchObject({ success: false, error: "No such session on this computer" });
+	});
+
+	it("keeps a session started from a resumed one in the service's session directory", async () => {
+		const { agentDir, sessionDir, newer, newerSession, faux } = await setup();
+		const { phone } = await pairPhone(agentDir);
+		faux.setResponses([fauxAssistantMessage("saved")]);
+		await phone.request({ type: "new_session" });
+		await until(() => helloOf(phone, 1) !== undefined, "the second remote_hello");
+		await phone.request({ type: "prompt", message: "a new one" });
+		await phone.waitFor((message) => message.type === "agent_settled");
+		const response = await phone.request({ type: "list_sessions", cwd: newer });
+		const { sessions } = response.data as { sessions: Array<{ path: string; preview: string }> };
+		expect(sessions.map((session) => session.preview)).toEqual(["a new one", "newer question"]);
+		expect(sessions[1].path).toBe(newerSession);
+		expect(readdirSync(sessionDir).filter((file) => file.endsWith(".jsonl"))).toHaveLength(3);
 	});
 
 	it.each([false, true])(
