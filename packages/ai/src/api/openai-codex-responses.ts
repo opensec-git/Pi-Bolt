@@ -616,6 +616,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					});
 					const info = await parseErrorResponse(fakeResponse);
 					lastError = new Error(info.friendlyMessage || info.message);
+					const retryAfterMs = getRetryAfterDelayMs(response.headers);
+					if (retryAfterMs !== undefined) output.retryAfterMs = retryAfterMs;
 					break;
 				} catch (error) {
 					if (error instanceof Error) {
