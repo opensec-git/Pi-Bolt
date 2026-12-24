@@ -352,6 +352,14 @@ struct SessionControllerTests {
         #expect(c.state.dialogs.isEmpty)
     }
 
+    @Test func theSessionsListLoadsOnceTheComputerCanAnswer() {
+        // Opened before the first snapshot, then the snapshot; a dropped connection asks again when it is back.
+        #expect(!SessionsSheet.canLoad(SessionState(), connected: true))
+        #expect(SessionsSheet.canLoad(hello("a"), connected: true))
+        #expect(!SessionsSheet.canLoad(hello("a"), connected: false))
+    }
+}
+
 @MainActor
 struct RecentStoreTests {
     @Test func keepsRecentsAcrossLaunchesAndForgetsAComputer() throws {
