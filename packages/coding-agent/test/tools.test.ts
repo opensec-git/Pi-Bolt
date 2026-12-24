@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { stripVTControlCharacters } from "node:util";
 import type { TUI } from "@earendil-works/pi-tui";
 import { applyPatch } from "diff";
@@ -340,6 +341,29 @@ describe("Coding Agent Tools", () => {
 			const result = await writeTool.execute("test-call-4", { path: testFile, content });
 
 			expect(getTextOutput(result)).toContain("Successfully wrote");
+		});
+
+		it("refuses a path that ends with a slash, and leaves a file of that name as it is", async () => {
+			const testFile = join(testDir, "notes.txt");
+			writeFileSync(testFile, "original");
+
+			for (const path of [`${testFile}/`, `${testFile}/.`, `${join(testDir, "new")}/`]) {
+				await expect(writeTool.execute("test-call-slash", { path, content: "other" })).rejects.toThrow(
+					"names a folder",
+				);
+			}
+			expect(readFileSync(testFile, "utf-8")).toBe("original");
+			expect(existsSync(join(testDir, "new"))).toBe(false);
+		});
+
+		it.skipIf(process.platform === "win32")("writes where a `..` after a link leads", async () => {
+			mkdirSync(join(testDir, "release", "src"), { recursive: true });
+			symlinkSync("release/src", join(testDir, "current"));
+			writeFileSync(join(testDir, "notes.txt"), "unrelated");
+
+			await createWriteTool(testDir).execute("test-call-parent", { path: "current/../notes.txt", content: "new" });
+			expect(readFileSync(join(testDir, "release", "notes.txt"), "utf-8")).toBe("new");
+			expect(readFileSync(join(testDir, "notes.txt"), "utf-8")).toBe("unrelated");
 		});
 	});
 
@@ -1627,6 +1651,39 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(result)).toBe("a.txt\nb.txt\nc.txt");
 			expect(result.details).toBeUndefined();
 		});
+
+		it("asks about no more entries once aborted, and leaves no listener after a failure", async () => {
+			const controller = new AbortController();
+			const { promise: answer, resolve: answerAll } = Promise.withResolvers<void>();
+			let asked = 0;
+			let read = 0;
+			const tool = createLsTool(testDir, {
+				operations: {
+					exists: () => true,
+					readdir: () => Array.from({ length: 128 }, (_, i) => `file${i}`),
+					stat: (path) => {
+						if (path === testDir) return { isDirectory: () => true };
+						if (++asked === 32) controller.abort();
+						return answer.then(() => ({
+							isDirectory: () => {
+								read++;
+								return false;
+							},
+						}));
+					},
+				},
+			});
+			await expect(tool.execute("test-call-ls-abort", {}, controller.signal)).rejects.toThrow("Operation aborted");
+			answerAll();
+			await vi.waitFor(() => expect(read).toBe(32));
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(asked).toBe(32);
+
+			const { signal } = new AbortController();
+			const missing = join(testDir, "missing");
+			await expect(lsTool.execute("test-call-ls-missing", { path: missing }, signal)).rejects.toThrow("not found");
+			expect(getEventListeners(signal, "abort")).toHaveLength(0);
+		});
 	});
 });
 
@@ -2568,6 +2625,27 @@ describe("edit tool fuzzy matching", () => {
 				edits: [{ oldText: "hello world", newText: "replaced" }],
 			}),
 		).rejects.toThrow(/Found 2 occurrences/);
+	});
+
+	it("counts an exact match that a combining accent follows", async () => {
+		const testFile = join(testDir, "accent.txt");
+		const content = "cafe\u0301\ncafe\nit\u2019s\n";
+		writeFileSync(testFile, content);
+		const cafe = { oldText: "cafe", newText: "shop" };
+
+		// (The second also with an edit that needs a near match.)
+		for (const edits of [[cafe], [cafe, { oldText: "it's", newText: "is" }]]) {
+			await expect(editTool.execute("test-fuzzy-accent", { path: testFile, edits })).rejects.toThrow(
+				/Found 2 occurrences/,
+			);
+		}
+		expect(readFileSync(testFile, "utf-8")).toBe(content);
+
+		await editTool.execute("test-fuzzy-accent", {
+			path: testFile,
+			edits: [{ oldText: "\ncafe\n", newText: "\nshop\n" }],
+		});
+		expect(readFileSync(testFile, "utf-8")).toBe("cafe\u0301\nshop\nit\u2019s\n");
 	});
 
 	it("should support fuzzy matching in multi-edit mode", async () => {

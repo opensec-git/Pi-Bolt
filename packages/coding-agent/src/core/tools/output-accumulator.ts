@@ -98,7 +98,8 @@ export class OutputAccumulator {
 		if (this.tempFile || this.shouldUseTempFile()) {
 			this.ensureTempFile().write(data);
 		} else if (data.length > 0) {
-			this.rawChunks.push(data);
+			// (A copy, as custom operations may use their buffer again: `maxBytes` in all, since longer output goes to the file.)
+			this.rawChunks.push(Buffer.from(data));
 		}
 	}
 
