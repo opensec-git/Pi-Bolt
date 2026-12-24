@@ -254,6 +254,31 @@ describe("parseFrontmatter", () => {
 		);
 	});
 
+	it("keeps Markdown rules and what is between them in the body", () => {
+		for (const text of [
+			"----\nOnly report high priority issues\n----\nInspect $1",
+			"---\nOnly report high priority issues\n---\nInspect $1",
+			"---\n- one\n- two\n---\nInspect $1",
+			"----\nname: test\n---\nBody",
+			"---\nname: test\n----\nBody",
+			"--- text\nname: test\n---\nBody",
+		]) {
+			expect(parseFrontmatter(text), text).toEqual({ frontmatter: {}, body: text });
+		}
+	});
+
+	it("takes only complete lines of three dashes as delimiters", () => {
+		expect(parseFrontmatter("--- \nname: test\n---\t\n----\nBody")).toEqual({
+			frontmatter: { name: "test" },
+			body: "----\nBody",
+		});
+		expect(parseFrontmatter("---\nname: |\n  a\n  ---b\n---")).toEqual({
+			frontmatter: { name: "a\n---b\n" },
+			body: "",
+		});
+		expect(parseFrontmatter("---\n---\nBody")).toEqual({ frontmatter: {}, body: "Body" });
+	});
+
 	it("returns empty object for empty or comment-only frontmatter", () => {
 		const input = "---\n# just a comment\n---\nBody";
 		const { frontmatter } = parseFrontmatter(input);
