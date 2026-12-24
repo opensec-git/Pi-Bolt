@@ -605,6 +605,8 @@ export class AgentSession {
 	private _promptPreflightCount = 0;
 	/** Calls of abort(), so a prompt can tell that an abort came while it was checked. */
 	private _abortCount = 0;
+	/** Runs started, so input can tell that the run it was meant for has ended. */
+	private _runCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
@@ -2618,6 +2620,7 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		this._isAgentRunActive = true;
+		this._runCount++;
 		this._agentRunAbortRequested = false;
 		this._retryCancelled = false;
 		let messages: AgentMessage[];
@@ -2911,10 +2914,15 @@ export class AgentSession {
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
 		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
+			if (this._isInputCancelled(abortsBefore, runsBefore)) {
+				preflightResult?.("handled");
+				return;
+			}
 			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 			if (this.isStreaming) {
 				await this._queuePrompt(prepared.text, prepared.images, options);
@@ -2944,6 +2952,14 @@ export class AgentSession {
 		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
 			preflightResult?.("started"),
 		);
+	}
+
+	/**
+	 * Whether an abort cancelled input whose handlers were still running. Input for a run that is still ending is
+	 * queued, as input that was queued before the abort stays queued; it does not go to a later run.
+	 */
+	private _isInputCancelled(abortsBefore: number, runsBefore: number): boolean {
+		return this._abortCount !== abortsBefore && (!this.isStreaming || this._runCount !== runsBefore);
 	}
 
 	/**
@@ -3092,13 +3108,15 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
+		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
 			source,
 			this.isStreaming ? behavior : undefined,
 		);
-		if (!processedInput) return "handled";
+		if (!processedInput || this._isInputCancelled(abortsBefore, runsBefore)) return "handled";
 
 		let expandedText = this._expandSkillCommand(processedInput.text);
 		if (expandedText.startsWith("/")) expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
