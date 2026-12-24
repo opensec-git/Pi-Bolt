@@ -214,7 +214,7 @@ export class McpServer {
 								});
 						})();
 			for (;;) {
-				const session = await this.sessionFor(prompt);
+				const session = await this.sessionFor(prompt, controller.signal);
 				const result = await session.prompt(prompt, controller.signal, progress);
 				// Without one, a prompt before it moved the session to another id: the call's id names a file again.
 				if (result) return result;
@@ -241,16 +241,16 @@ export class McpServer {
 		return this.cachedSessionDir;
 	}
 
-	/** The session a prompt names, opened from its file if it is not open, or a new one. */
-	private async sessionFor(args: PromptArgs): Promise<PiSession> {
+	/** The session a prompt names, opened from its file if it is not open, or a new one. `signal` cancels the call. */
+	private async sessionFor(args: PromptArgs, signal: AbortSignal): Promise<PiSession> {
 		const cwd = args.cwd === undefined ? undefined : requireDirectory(args.cwd);
 		if (args.sessionId === undefined) {
 			const directory = cwd ?? this.options.cwd;
-			return this.open(SessionManager.create(directory, this.sessionDirFor(directory)));
+			return this.open(SessionManager.create(directory, this.sessionDirFor(directory)), signal);
 		}
 		const id = args.sessionId;
 		// A call that names a session another call is still opening waits for that one: one runtime per session file.
-		const session = this.takeOpen(id) ?? (await (this.opening.get(id) ?? this.openById(id, cwd)));
+		const session = this.takeOpen(id) ?? (await (this.opening.get(id) ?? this.openById(id, cwd, signal)));
 		if (cwd !== undefined) assertWorksIn(id, session.cwd, cwd);
 		return session;
 	}
@@ -270,7 +270,7 @@ export class McpServer {
 	}
 
 	/** Opens a session from its file, found in `cwd`'s session directory, else among all sessions. */
-	private openById(id: string, cwd: string | undefined): Promise<PiSession> {
+	private openById(id: string, cwd: string | undefined, signal: AbortSignal): Promise<PiSession> {
 		const opening = (async () => {
 			const directory = cwd ?? this.options.cwd;
 			const sessionDir = this.sessionDirFor(directory);
@@ -283,13 +283,13 @@ export class McpServer {
 			// As for an open session. One whose directory is gone (its project was moved) continues in `cwd`.
 			const savedCwd = readSessionCwd(path);
 			if (cwd !== undefined && savedCwd && existsSync(savedCwd)) assertWorksIn(id, savedCwd, cwd);
-			return this.open(SessionManager.open(path, sessionDir, cwd), true);
+			return this.open(SessionManager.open(path, sessionDir, cwd), signal, true);
 		})().finally(() => this.opening.delete(id));
 		this.opening.set(id, opening);
 		return opening;
 	}
 
-	private async open(sessionManager: SessionManager, resumed = false): Promise<PiSession> {
+	private async open(sessionManager: SessionManager, signal: AbortSignal, resumed = false): Promise<PiSession> {
 		const create = this.creating.then(async () => {
 			await this.closeIdleSessions(MAX_OPEN_SESSIONS - 1);
 			const runtime = await createAgentSessionRuntime(this.options.createRuntime, {
@@ -309,7 +309,7 @@ export class McpServer {
 				throw new Error(errors.map((error) => error.message).join("\n"));
 			}
 			const session = new PiSession(this, runtime);
-			await session.bind();
+			await session.bind(signal);
 			this.sessions.add(session);
 			if (!this.refreshedModels && !this.options.offline) {
 				this.refreshedModels = true;
@@ -467,7 +467,7 @@ class PiSession {
 	private readonly runtime: AgentSessionRuntime;
 	private queue: Promise<unknown> = Promise.resolve();
 	private pending = 0;
-	/** The signal of the call whose prompt runs: its cancellation also ends the dialogs the prompt opened. */
+	/** The signal of the call that opens the session or whose prompt runs: its cancellation also ends their dialogs. */
 	private promptSignal: AbortSignal | undefined;
 	private disposed = false;
 
@@ -493,12 +493,18 @@ class PiSession {
 		return this.pending > 0;
 	}
 
-	async bind(): Promise<void> {
+	async bind(signal: AbortSignal): Promise<void> {
 		this.runtime.setRebindSession(async () => {
 			await this.rebind();
 			writeDiagnosticsToStderr(this.runtime.takeUnreportedDiagnostics());
 		});
-		await this.rebind();
+		// Other sessions wait to open until this one has: a dialog of a cancelled call must not hold them.
+		this.promptSignal = signal;
+		try {
+			await this.rebind();
+		} finally {
+			this.promptSignal = undefined;
+		}
 	}
 
 	private async rebind(): Promise<void> {

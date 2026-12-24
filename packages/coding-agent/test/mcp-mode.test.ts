@@ -723,6 +723,35 @@ export default function (pi) {
 		expect(requests.at(-1)?.users).toEqual(["[hello] before", "[hello] after"]);
 	});
 
+	it("opens other sessions after a call is cancelled while its session's startup asks the user", async () => {
+		const extensionPath = join(root, "startup-ask-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.on("session_start", async (_event, ctx) => {
+		if (globalThis.startupAsked) return;
+		globalThis.startupAsked = true;
+		await ctx.ui.confirm("Set up?", "");
+	});
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], { elicitation: { form: {} } });
+		client.onRequest = () => undefined;
+		const call = client.send("tools/call", { name: "prompt", arguments: { prompt: "[hello] first" } });
+		await client.waitFor(() => client.serverRequests.length === 1);
+		client.notify("notifications/cancelled", { requestId: call.id });
+		const next = await client.call({ prompt: "[hello] next" });
+		expect(next.structuredContent.text).toBe("Hello from the fake model.");
+		expect(client.notifications).toContainEqual(
+			expect.objectContaining({
+				method: "notifications/cancelled",
+				params: { requestId: client.serverRequests[0].id },
+			}),
+		);
+		expect(client.responses.some((response) => response.id === call.id)).toBe(false);
+	});
+
 	it("keeps the session's model when a call names another one with a thinking level it lacks", async () => {
 		const { client } = await startClient();
 		const { sessionId } = (await client.call({ prompt: "[hello] first" })).structuredContent;
