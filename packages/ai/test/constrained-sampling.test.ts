@@ -257,12 +257,21 @@ describe("constrained tool sampling", () => {
 		});
 		const invalidArgumentsList: ToolCall["arguments"][] = [{}, { payload: 42 }];
 		for (const invalidArguments of invalidArgumentsList) {
+			// The tool refused such a call; the session goes on, so later requests carry both.
 			replayedToolCall.arguments = invalidArguments;
-			expect(() =>
-				convertResponsesMessages(makeModel(), context, new Set(["openai"]), {
-					grammarToolInputProperties: new Map([["sample_tool", "payload"]]),
+			const replayed = convertResponsesMessages(makeModel(), context, new Set(["openai"]), {
+				grammarToolInputProperties: new Map([["sample_tool", "payload"]]),
+			});
+			expect(replayed).toContainEqual(
+				expect.objectContaining({
+					type: "custom_tool_call",
+					call_id: "call_1",
+					input: JSON.stringify(invalidArguments),
 				}),
-			).toThrow('Grammar tool call "sample_tool" requires argument "payload" to be a string');
+			);
+			expect(replayed).toContainEqual(
+				expect.objectContaining({ type: "custom_tool_call_output", call_id: "call_1" }),
+			);
 		}
 
 		replayedToolCall.arguments = { payload: "abc" };

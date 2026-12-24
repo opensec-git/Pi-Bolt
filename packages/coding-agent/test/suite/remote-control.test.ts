@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import type { RemoteControlSettings } from "../../src/core/settings-schema.ts";
@@ -618,6 +618,23 @@ describe("remote control", () => {
 				start: async () => ({ endpoint, stop: () => stopped.push(endpoint) }),
 			};
 		};
+
+		it("disconnects a phone that another terminal revoked", async () => {
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			try {
+				const { controller, uri } = await controllerSetup();
+				const key = generateKeyPair();
+				const phone = await connectTestClient(uri, key);
+				await phone.waitFor((message) => message.type === "remote_hello");
+				// `/remote-control devices` there edits the same store.
+				const { store } = controller as unknown as { store: RemoteControlStore };
+				store.removeDevice(key.publicKey.toString("base64url"));
+				vi.advanceTimersByTime(20_000);
+				expect(await phone.closed).toBe(CloseCode.NotAuthorized);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
 
 		it("starts the Cloudflare tunnel by default and puts both addresses in the QR code", async () => {
 			const tunnel = fakeTunnel();

@@ -3419,6 +3419,15 @@ describe("openai-codex streaming", () => {
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("Server requested 2s retry delay (max: 1s)");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
+
+		// Without retries of its own, the session's retry waits as long as the server asks.
+		const last = await streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			transport: "sse",
+			maxRetries: 0,
+		}).result();
+		expect(last.stopReason).toBe("error");
+		expect(last.retryAfterMs).toBe(2000);
 	});
 
 	it("zstd-compresses SSE request bodies", async () => {

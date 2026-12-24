@@ -489,7 +489,8 @@ class AcpSession {
 	/** The mode the editor chose: "read-only" limits the model to tools that only read. */
 	private mode: AcpModeId = "default";
 	/** The tools that were active before read-only mode, to give back. */
-	private toolsBeforeReadOnly: string[] | undefined;
+	/** What the default mode gets back: the tools active before read-only mode, and those that came since (`known`: the rest). */
+	private toolsBeforeReadOnly: { active: string[]; known: Set<string> } | undefined;
 	/** The Pi session id that ACP's extension holds to read-only mode (the session's id can change). */
 	private readOnlySessionId: string | undefined;
 	/** Set while the editor changes a setting, whose response carries the new settings. */
@@ -871,13 +872,17 @@ class AcpSession {
 		if (mode === this.mode) return;
 		const session = this.session;
 		if (mode === "read-only") {
-			this.toolsBeforeReadOnly = session.getActiveToolNames();
+			this.toolsBeforeReadOnly = {
+				active: session.getActiveToolNames(),
+				known: new Set(session.getAllTools().map((tool) => tool.name)),
+			};
 			this.mode = mode;
 			this.applyMode();
 		} else {
 			this.mode = mode;
 			this.holdReadOnly(false);
-			if (this.toolsBeforeReadOnly) session.setActiveToolsByName(this.toolsBeforeReadOnly);
+			this.keepNewTools();
+			if (this.toolsBeforeReadOnly) session.setActiveToolsByName(this.toolsBeforeReadOnly.active);
 			this.toolsBeforeReadOnly = undefined;
 		}
 	}
@@ -890,8 +895,20 @@ class AcpSession {
 		if (this.mode !== "read-only") return;
 		const session = this.session;
 		this.holdReadOnly(true);
+		this.keepNewTools();
 		const registered = new Set(session.getAllTools().map((tool) => tool.name));
 		session.setActiveToolsByName(READ_ONLY_TOOLS.filter((name) => registered.has(name)));
+	}
+
+	/** Notes the active tools registered since read-only mode began (by an MCP server that connected, for example). */
+	private keepNewTools(): void {
+		const before = this.toolsBeforeReadOnly;
+		if (!before) return;
+		for (const name of this.session.getActiveToolNames()) {
+			if (before.known.has(name)) continue;
+			before.known.add(name);
+			before.active.push(name);
+		}
 	}
 
 	/** Tells ACP's extension whether the session's current Pi session is read-only. */

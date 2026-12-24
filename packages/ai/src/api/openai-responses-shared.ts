@@ -580,9 +580,7 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 							out.push({
 								type: "custom_tool_call",
 								...replayedCall,
-								input: sanitizeSurrogates(
-									getGrammarToolInput(toolCall.name, toolCall.arguments, customInputProperty),
-								),
+								input: sanitizeSurrogates(getGrammarToolInput(toolCall, customInputProperty)),
 							});
 						} else {
 							out.push({

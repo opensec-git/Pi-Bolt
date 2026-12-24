@@ -917,6 +917,12 @@ export default function (pi) {
 		// The next prompt does not offer it.
 		await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] tools?" }] });
 		expect(offeredTools.sort()).toEqual(["find", "grep", "ls", "read"]);
+
+		// The default mode does.
+		await client.request("session/set_mode", { sessionId, modeId: "default" });
+		await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "[hello] tools?" }] });
+		expect(offeredTools).toContain("touch");
+		expect(offeredTools).toContain("bash");
 	});
 
 	it("decides project trust for each new session, not once when the process started", async () => {

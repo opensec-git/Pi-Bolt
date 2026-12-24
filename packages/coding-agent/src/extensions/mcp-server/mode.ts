@@ -467,6 +467,8 @@ class PiSession {
 	private readonly runtime: AgentSessionRuntime;
 	private queue: Promise<unknown> = Promise.resolve();
 	private pending = 0;
+	/** The call that opens it has not sent its prompt yet: other calls opening theirs must not close it as idle. */
+	private opening = true;
 	/** The signal of the call that opens the session or whose prompt runs: its cancellation also ends their dialogs. */
 	private promptSignal: AbortSignal | undefined;
 	private disposed = false;
@@ -490,7 +492,7 @@ class PiSession {
 	}
 
 	get busy(): boolean {
-		return this.pending > 0;
+		return this.opening || this.pending > 0;
 	}
 
 	async bind(signal: AbortSignal): Promise<void> {
@@ -552,6 +554,7 @@ class PiSession {
 		signal: AbortSignal,
 		progress?: (message: string) => void,
 	): Promise<McpToolResult | undefined> {
+		this.opening = false;
 		this.pending++;
 		const run = this.queue.then(async () => {
 			if (args.sessionId !== undefined && args.sessionId !== this.id && !signal.aborted) return undefined;
