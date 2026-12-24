@@ -2686,12 +2686,18 @@ const WORD_FORMS: Record<string, string> = {
 	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?![${WORD_CHARS}]))`,
 };
 
+/** A character beyond U+FFFF (an emoji, for example), which is two for an expression without the u flag. */
+const LONG_CHAR = /[\ud800-\udfff]/;
+
 /**
  * `source` for the u flag, with `\w`, `\W`, `\b` and `\B` of words in any script, as ripgrep has them (JavaScript's know ASCII
- * words only: `name: \w+` would not find "name: Über"). Undefined for an expression without them, or with a `\W` in a class.
+ * words only: `name: \w+` would not find "name: Über"). An expression without them but with a form that takes any one
+ * character (`.`, `\S`, `[^x]`), or with an emoji of its own, differs only for a line with an emoji (`onlyLongChars`).
+ * Undefined for other expressions, and for one with a `\W` in a class.
  */
-function unicodeWords(source: string): string | undefined {
-	if (!/\\[wWbB]/.test(source)) return undefined;
+function unicodeWords(source: string): { source: string; onlyLongChars: boolean } | undefined {
+	let anyChar = LONG_CHAR.test(source);
+	if (!anyChar && !/\\[wWbBSD]|\.|\[\^/.test(source)) return undefined;
 	let out = "";
 	let inClass = false;
 	let words = false;
@@ -2710,6 +2716,7 @@ function unicodeWords(source: string): string | undefined {
 			} else if (inClass && next === "W") {
 				return undefined;
 			} else {
+				if (next === "S" || next === "D") anyChar = true;
 				// (With the u flag only signs of the syntax may be escaped: `\"` is refused.)
 				out += /[0-9A-Za-z^$\\.*+?()[\]{}|/]/.test(next) || (inClass && next === "-") ? c + next : next;
 			}
@@ -2718,23 +2725,25 @@ function unicodeWords(source: string): string | undefined {
 			out += c;
 		} else if (c === "[") {
 			inClass = true;
+			if (source[i + 1] === "^") anyChar = true;
 			out += c;
 		} else if (c === "{") {
 			const count = /^\{\d+(?:,\d*)?\}/.exec(source.slice(i))?.[0];
 			out += count ?? "\\{";
 			if (count) i += count.length - 1;
 		} else {
+			if (c === ".") anyChar = true;
 			out += c === "}" || c === "]" ? `\\${c}` : c;
 		}
 	}
-	return words ? out : undefined;
+	return words || anyChar ? { source: out, onlyLongChars: !words } : undefined;
 }
 
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
 interface LineTest {
 	test: (line: string) => boolean;
-	/** The test of a line with characters outside ASCII, where it differs (`unicodeWords`); compiled at its first use. */
-	unicodeTest?: () => (line: string) => boolean;
+	/** The test of `text`, which has characters outside ASCII, where it can differ (`unicodeWords`); compiled at its first use. */
+	unicodeTest?: (text: string) => (line: string) => boolean;
 	work: RegexWork;
 	slow: SlowLine;
 }
@@ -2816,7 +2825,7 @@ function searchLines(
 				// (Fewer characters than bytes: some are outside ASCII. The bound holds for `unicodeTest` from the counts only.)
 				const run =
 					test.unicodeTest !== undefined && text.length !== end - start && test.work.fitsByCounts(text)
-						? test.unicodeTest()
+						? test.unicodeTest(text)
 						: test.test;
 				verdict = lineVerdict(text, run, test.work);
 			}
@@ -2937,7 +2946,7 @@ function multiLiteralMatcher(literals: string[], ignoreCase: boolean): Matcher {
 
 function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: Term[][] | undefined): Matcher {
 	let flags = ignoreCase ? "i" : "";
-	const unicodeSource = unicodeWords(source);
+	const unicodeForm = unicodeWords(source);
 	// One line at a time, without the m flag: in it `^` and `$` also match after and before a CR (and U+2028, U+2029),
 	// where for ripgrep, as here, only "\n" ends a line. A line's CRLF ending counts as its end too (ripgrep's --crlf):
 	// `bar$` finds "bar\r\n", and `^$` the empty lines of a file with CRLF line endings, not all of them.
@@ -2949,7 +2958,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	}
 	const unicodeOne = () => {
 		try {
-			return unicodeSource === undefined ? undefined : new RegExp(unicodeSource, `${flags}u`);
+			return unicodeForm === undefined ? undefined : new RegExp(unicodeForm.source, `${flags}u`);
 		} catch {
 			return undefined; // (A form the u flag does not take: ASCII words.)
 		}
@@ -2960,7 +2969,8 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 			? (line: string) => expression.test(line) || (line.endsWith("\r") && expression.test(line.slice(0, -1)))
 			: (line: string) => expression.test(line);
 	// An expression with text outside ASCII of its own (`\bмир\b`) is run with words of any script everywhere.
-	const beyondAscii = /[^\x00-\x7f]/.test(source) ? unicodeOne() : undefined;
+	const ownText = unicodeForm?.onlyLongChars ? LONG_CHAR : /[^\x00-\x7f]/;
+	const beyondAscii = ownText.test(source) ? unicodeOne() : undefined;
 	if (beyondAscii) {
 		one = beyondAscii;
 		flags += "u";
@@ -2968,9 +2978,10 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	const test = testOf(one);
 	let unicode: ((line: string) => boolean) | undefined;
 	const unicodeTest =
-		unicodeSource === undefined || beyondAscii
+		unicodeForm === undefined || beyondAscii
 			? undefined
-			: () => {
+			: (text: string) => {
+					if (unicodeForm.onlyLongChars && !LONG_CHAR.test(text)) return test;
 					unicode ??= testOf(unicodeOne() ?? one);
 					return unicode;
 				};
@@ -3081,16 +3092,15 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 						}
 						windowBytes = Math.min(WINDOW_BYTES, windowBytes * 2);
 						lastIndex = 0;
-						if (unicodeTest !== undefined && text.length !== to - from) {
+						lineTest = unicodeTest !== undefined && text.length !== to - from ? unicodeTest(text) : test;
+						if (lineTest !== test) {
 							if (unicodeAll === undefined) {
 								const words = unicodeOne() ?? one;
 								unicodeAll = new RegExp(words.source, `${words.flags}gm`);
 							}
 							expression = unicodeAll;
-							lineTest = unicodeTest();
 						} else {
 							expression = all;
-							lineTest = test;
 						}
 					}
 					expression.lastIndex = lastIndex;
