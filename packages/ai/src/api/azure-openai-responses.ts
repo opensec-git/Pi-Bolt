@@ -1,7 +1,15 @@
 import { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { clampThinkingLevel } from "../models.ts";
-import type { Api, AssistantMessage, Model, SimpleStreamOptions, StreamFunction, TranscriptContext } from "../types.ts";
+import type {
+	Api,
+	AssistantMessage,
+	Model,
+	SimpleStreamOptions,
+	StreamFunction,
+	ToolCall,
+	TranscriptContext,
+} from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { reportResponse } from "../utils/headers.ts";
@@ -18,6 +26,7 @@ import {
 	convertResolvedResponsesInput,
 	convertResponsesTools,
 	createResponsesStreamProcessor,
+	getRedefinedGrammarToolInputs,
 } from "./openai-responses-shared.ts";
 import { consumeOpenAIStream, iterateOpenAIStream } from "./openai-sse.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -82,17 +91,28 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				model.compat?.supportsOpenAIGrammarTools ? getDeclaredTools(normalizedContext.messages) : undefined,
 				model.compat?.supportsOpenAIGrammarTools ?? false,
 			);
+			const redefinedGrammarToolInputs = getRedefinedGrammarToolInputs(context.messages, grammarToolInputProperties);
 			// Everything buildParams's conversion reads besides the messages: the model and its compat settings.
-			cache = beginRequestCache("azure-openai-responses", options, [
-				model.id,
-				model.provider,
-				model.api,
-				model.input,
-				model.reasoning,
-				model.compat,
+			cache = redefinedGrammarToolInputs
+				? undefined
+				: beginRequestCache("azure-openai-responses", options, [
+						model.id,
+						model.provider,
+						model.api,
+						model.input,
+						model.reasoning,
+						model.compat,
+						grammarToolInputProperties,
+					]);
+			let params = buildParams(
+				model,
+				normalizedContext,
+				options,
+				deploymentName,
 				grammarToolInputProperties,
-			]);
-			let params = buildParams(model, normalizedContext, options, deploymentName, grammarToolInputProperties, cache);
+				redefinedGrammarToolInputs,
+				cache,
+			);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
 				params = nextParams as ResponseCreateParamsStreaming;
@@ -223,12 +243,14 @@ function buildParams(
 	options: AzureOpenAIResponsesOptions | undefined,
 	deploymentName: string,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
+	redefinedGrammarToolInputs: ReadonlyMap<ToolCall, string | undefined> | undefined,
 	cache?: RequestCacheRun,
 ) {
 	const supportsAdditionalTools = model.compat?.supportsAdditionalTools ?? false;
 	const supportsToolSearch = model.compat?.supportsToolSearch ?? false;
 	const { input: messages, requestTools } = convertResolvedResponsesInput(model, context, AZURE_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
+		redefinedGrammarToolInputs,
 		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 		supportsAdditionalTools,
 		supportsToolSearch,

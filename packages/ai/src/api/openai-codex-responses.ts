@@ -16,6 +16,7 @@ import type {
 	SimpleStreamOptions,
 	StreamFunction,
 	StreamOptions,
+	ToolCall,
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
@@ -43,6 +44,7 @@ import {
 	convertResponsesMessages,
 	convertResponsesTools,
 	createResponsesStreamProcessor,
+	getRedefinedGrammarToolInputs,
 	processResponsesStream,
 } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
@@ -366,6 +368,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				model.compat?.supportsOpenAIGrammarTools ? getDeclaredTools(normalizedContext.messages) : undefined,
 				model.compat?.supportsOpenAIGrammarTools ?? false,
 			);
+			const redefinedGrammarToolInputs = getRedefinedGrammarToolInputs(context.messages, grammarToolInputProperties);
 			const codexSessionId = clampOpenAIPromptCacheKey(
 				options?.cacheRetention === "none" ? undefined : options?.sessionId,
 			);
@@ -373,24 +376,26 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				options?.cacheRetention === "none" || options?.disableContinuation ? undefined : options?.sessionId;
 			// Everything buildRequestBody's conversion reads besides the messages: the model and its compat settings.
 			const payloadHook = options?.onPayload;
-			cache = payloadHook
-				? undefined
-				: beginRequestCache("openai-codex-responses", options, [
-						model.id,
-						model.provider,
-						model.api,
-						model.input,
-						model.reasoning,
-						model.compat,
-						grammarToolInputProperties,
-						configurationUpdateEffort !== undefined,
-					]);
+			cache =
+				payloadHook || redefinedGrammarToolInputs
+					? undefined
+					: beginRequestCache("openai-codex-responses", options, [
+							model.id,
+							model.provider,
+							model.api,
+							model.input,
+							model.reasoning,
+							model.compat,
+							grammarToolInputProperties,
+							configurationUpdateEffort !== undefined,
+						]);
 			let body = buildRequestBody(
 				model,
 				normalizedContext,
 				options,
 				codexSessionId,
 				grammarToolInputProperties,
+				redefinedGrammarToolInputs,
 				configurationUpdateEffort,
 				cache,
 			);
@@ -727,6 +732,7 @@ function buildRequestBody(
 	options: OpenAICodexResponsesOptions | undefined,
 	cacheSessionId: string | undefined,
 	grammarToolInputProperties: ReadonlyMap<string, string>,
+	redefinedGrammarToolInputs: ReadonlyMap<ToolCall, string | undefined> | undefined,
 	configurationUpdateEffort: string | undefined,
 	cache?: RequestCacheRun,
 ): RequestBody {
@@ -745,6 +751,7 @@ function buildRequestBody(
 		requestEffortBaseline,
 	} = convertResolvedResponsesInput(model, context, CODEX_TOOL_CALL_PROVIDERS, {
 		grammarToolInputProperties,
+		redefinedGrammarToolInputs,
 		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 		supportsAdditionalTools,
 		supportsToolSearch,
