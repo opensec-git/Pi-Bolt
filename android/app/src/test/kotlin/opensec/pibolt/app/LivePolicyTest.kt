@@ -74,23 +74,23 @@ class LivePolicyTest {
     fun anIdleSessionMovesTheMostRecentlyUsedFirst() {
         val here = listOf(
             Here("local:/p", "/s/a.jsonl", busy = true, lastUsed = 30),
-            Here("local:/p#1", "/s/b.jsonl", busy = false, lastUsed = 10),
-            Here("local:/p#2", "/s/c.jsonl", busy = false, lastUsed = 20),
+            Here("local:/p//1", "/s/b.jsonl", busy = false, lastUsed = 10),
+            Here("local:/p//2", "/s/c.jsonl", busy = false, lastUsed = 20),
         )
-        assertEquals(Plan.Move("local:/p#2"), LivePolicy.planOpen(here, Want.New))
-        assertEquals(Plan.Move("local:/p#2"), LivePolicy.planOpen(here, Want.Session("/s/d.jsonl")))
+        assertEquals(Plan.Move("local:/p//2"), LivePolicy.planOpen(here, Want.New))
+        assertEquals(Plan.Move("local:/p//2"), LivePolicy.planOpen(here, Want.Session("/s/d.jsonl")))
     }
 
     @Test
     fun aSessionAlreadyLiveIsShownBusyOrNot() {
         val here = listOf(
             Here("local:/p", "/s/a.jsonl", busy = true, lastUsed = 10),
-            Here("local:/p#1", "/s/b.jsonl", busy = false, lastUsed = 20),
+            Here("local:/p//1", "/s/b.jsonl", busy = false, lastUsed = 20),
         )
         assertEquals(Plan.Show("local:/p"), LivePolicy.planOpen(here, Want.Session("/s/a.jsonl")))
-        assertEquals(Plan.Show("local:/p#1"), LivePolicy.planOpen(here, Want.Session("/s/b.jsonl")))
+        assertEquals(Plan.Show("local:/p//1"), LivePolicy.planOpen(here, Want.Session("/s/b.jsonl")))
         // "Continue": the one used last, even while it works.
-        assertEquals(Plan.Show("local:/p#1"), LivePolicy.planOpen(here, Want.Latest))
+        assertEquals(Plan.Show("local:/p//1"), LivePolicy.planOpen(here, Want.Latest))
         assertEquals(Plan.Show("local:/p"), LivePolicy.planOpen(here.take(1), Want.Latest))
     }
 
@@ -105,7 +105,7 @@ class LivePolicyTest {
         // Two running in one project, one idle elsewhere: the idle one makes room.
         val live = listOf(
             Live("local:/p", busy = true, onScreen = false, lastUsed = 1),
-            Live("local:/p#1", busy = true, onScreen = true, lastUsed = 3),
+            Live("local:/p//1", busy = true, onScreen = true, lastUsed = 3),
             Live("local:/q", busy = false, onScreen = false, lastUsed = 2),
         )
         assertEquals(Room.Stop("local:/q"), LivePolicy.roomFor(live))

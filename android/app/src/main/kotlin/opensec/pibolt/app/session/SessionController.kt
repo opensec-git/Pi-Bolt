@@ -1132,8 +1132,9 @@ class SessionController private constructor(
 
         /**
          * [hostId] of a local session: per project and [slot] (several sessions of one project may run at once), so
-         * notifications reach the right one. The first slot's id is the project's.
+         * notifications reach the right one. The first slot's id is the project's; the others end in `//slot`, which no
+         * absolute path has, so a project whose folder is named like another one's slot ("demo#1") has its own ids.
          */
-        fun localId(project: File, slot: Int = 0): String = "local:${project.absolutePath}" + if (slot > 0) "#$slot" else ""
+        fun localId(project: File, slot: Int = 0): String = "local:${project.absolutePath}" + if (slot > 0) "//$slot" else ""
     }
 }
