@@ -13,6 +13,7 @@ import time
 
 pid, terminal = pty.fork()
 if pid == 0:
+    # (This process becomes the program: its descriptors are the program's.)
     os.dup2(os.open("/dev/tty", os.O_RDWR), 0)
     os.execv(sys.argv[1], sys.argv[1:])
 output, typed, end = b"", False, time.monotonic() + 10
@@ -31,6 +32,6 @@ while time.monotonic() < end:
 try:
     os.kill(pid, signal.SIGKILL)
 except ProcessLookupError:
-    pass
+    pass  # (The program has ended by itself.)
 os.waitpid(pid, 0)
 print(" ".join(output.decode(errors="replace").split()))
