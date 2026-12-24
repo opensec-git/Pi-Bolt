@@ -673,6 +673,33 @@ describe("AgentSession queue characterization", () => {
 		},
 	);
 
+	it("keeps a message whose handlers were running when a compaction began", async () => {
+		const inputStarted = Promise.withResolvers<void>();
+		const releaseInput = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async (event) => {
+						if (event.text !== "later") return;
+						inputStarted.resolve();
+						await releaseInput.promise;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+
+		const queued = session.followUp("later");
+		await inputStarted.promise;
+		// (Nothing to compact yet: it ends with an error after it stopped the session.)
+		await expect(session.compact()).rejects.toThrow();
+		releaseInput.resolve();
+
+		expect(await queued).toBe("queued");
+		expect(session.getFollowUpMessages()).toEqual(["later"]);
+	});
+
 	it("queues input that was sent just before an abort, while the run ends", async () => {
 		const { harness, promptPromise, releaseToolExecution, waitForToolStart } = await createWaitingHarness();
 		harnesses.push(harness);

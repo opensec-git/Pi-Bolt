@@ -1447,6 +1447,7 @@ export class AgentSession {
 					const tokensBefore = estimateProjectedContextTokens(
 						manager.buildSessionProjection(),
 						manager.getBranch(),
+						this.model && keepsLaterSystemMessages(this.model),
 					).tokens;
 					entryId = manager.appendCompaction(
 						draft.summary,
@@ -3462,6 +3463,11 @@ export class AgentSession {
 	 */
 	async abort(): Promise<void> {
 		this._abortCount++;
+		await this._stopAndWaitForIdle();
+	}
+
+	/** Abort for a compaction that takes the run's place: input still being checked is not cancelled by it. */
+	private async _stopAndWaitForIdle(): Promise<void> {
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 		}
@@ -3799,7 +3805,7 @@ export class AgentSession {
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		// Another compaction, or a tree navigation, can have started in the meantime.
-		do await this.abort();
+		do await this._stopAndWaitForIdle();
 		while (this.isCompacting);
 		const abortController = new AbortController();
 		this._compactionAbortController = abortController;
@@ -3816,7 +3822,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model, this._limitsModel()?.contextWindow);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, keepsLaterSystemMessages(model));
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -4255,7 +4261,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, keepsLaterSystemMessages(model));
 			if (!preparation) {
 				return recoveryStep === undefined ? false : await this._shortenForOverflowRetry(baseSettings, recoveryStep);
 			}

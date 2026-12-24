@@ -564,6 +564,26 @@ describe("prepareCompaction", () => {
 	});
 });
 
+describe("prepareCompaction with a system section replaced after the last response", () => {
+	it("counts the tokens before as the model's requests have them", () => {
+		const system = (text: string): SystemMessage => ({
+			role: "system",
+			content: "",
+			sections: { project: text.repeat(20_000) },
+			timestamp: 1,
+		});
+		const entries = [
+			createMessageEntry(system("a")),
+			createMessageEntry(createUserMessage("u".repeat(4_000))),
+			createMessageEntry(createAssistantMessage("r".repeat(4_000), createMockUsage(9_000, 1_000))),
+			createMessageEntry(system("b")),
+		];
+		const settings = { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 };
+		expect(prepareCompaction(entries, settings)?.tokensBefore).toBe(10_000);
+		expect(prepareCompaction(entries, settings, true)?.tokensBefore).toBe(15_000);
+	});
+});
+
 describe("prepareCompaction with metadata before the kept messages", () => {
 	it.each([false, true])("does not split a turn at a user message (thinking level changed: %s)", (changed) => {
 		const history = [

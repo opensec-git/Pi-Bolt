@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,6 +106,20 @@ describe("git packages on hosts with several ports", () => {
 		expect(nameIn(checkout)).toBe("default");
 		expect(manager.getInstalledPath(PORT_8443, "user")).toBe(join(gitRoot, "git.example.org+8443", "team", "tools"));
 		expect(nameIn(manager.getInstalledPath(PORT_8443, "user"))).toBe("8443");
+	});
+
+	it("keeps the package working from the checkout of another port when its own cannot be cloned", async () => {
+		const checkout = cloneTo("git.example.org", PORT_8443);
+		vi.stubEnv("PI_OFFLINE", "");
+		const { manager } = createManager([DEFAULT_PORT]);
+		const remote = join(tempDir, "remotes", "default");
+		renameSync(remote, `${remote}-gone`);
+
+		await expect(manager.install(DEFAULT_PORT)).rejects.toThrow();
+		await expect(manager.update(DEFAULT_PORT)).rejects.toThrow();
+		expect(manager.getInstalledPath(DEFAULT_PORT, "user")).toBe(checkout);
+		expect(nameIn(checkout)).toBe("8443");
+		expect(existsSync(join(gitRoot, "git.example.org+8443"))).toBe(false);
 	});
 
 	it("does not delete a checkout of another repository", async () => {

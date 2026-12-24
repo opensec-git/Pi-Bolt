@@ -1589,12 +1589,10 @@ export class ExtensionRunner {
 						const next = handlerResult as SessionBeforeEventResult;
 						if (next.cancel) return next as RunnerEmitResult<TEvent>;
 						// Each handler sets its own fields: one that is left out keeps the value of a handler before it.
-						result = result
-							? {
-									...result,
-									...Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined)),
-								}
-							: next;
+						// (`replaceInstructions` belongs to the instructions it came with.)
+						const own = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined));
+						if (own.customInstructions !== undefined) own.replaceInstructions ??= false;
+						result = result ? { ...result, ...own } : next;
 					}
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
