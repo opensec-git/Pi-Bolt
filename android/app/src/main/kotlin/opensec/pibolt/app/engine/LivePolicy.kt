@@ -55,6 +55,28 @@ object LivePolicy {
     fun switchRefusal(local: Boolean, busy: Boolean, hostParallel: Boolean): String? =
         if (maySwitch(busy) || (!local && hostParallel)) null else BUSY_SWITCH
 
+    /** What to do with a prompt that is not sent yet ([promptStep]). */
+    enum class PromptStep { Wait, Send, GiveBack }
+
+    /**
+     * The next step of a prompt typed in session [typedIn] (null: a prompt for whichever session the connection shows),
+     * while it shows [now]. It goes only to the session it was typed in: once another one shows, it goes back to its own
+     * session's composer. It waits while the connection moves to another session ([moving]: the answer tells which one
+     * it would reach) and while a manual compaction runs ([holdsForCompaction]).
+     */
+    fun promptStep(typedIn: String?, now: SessionState, moving: Boolean): PromptStep = when {
+        typedIn != null && now.sessionId != typedIn -> PromptStep.GiveBack
+        typedIn != null && moving -> PromptStep.Wait
+        holdsForCompaction(now) -> PromptStep.Wait
+        else -> PromptStep.Send
+    }
+
+    /**
+     * A prompt sent now waits for the compaction to end: a manual one (or one whose reason a resync lost). Pi takes a
+     * prompt during an automatic compaction (it queues it), but refuses one during `compact`.
+     */
+    fun holdsForCompaction(state: SessionState): Boolean = state.isCompacting && state.compactionReason != "threshold" && state.compactionReason != "overflow"
+
     /** A live session of the project being opened, as [planOpen] sees it. [key] identifies it (its hostId). */
     data class Here(val key: String, val sessionFile: String?, val busy: Boolean, val lastUsed: Long)
 

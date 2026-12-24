@@ -128,8 +128,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -368,10 +366,10 @@ internal fun SessionContent(
     val fileTabs = remember { EditorTabs() }
     var actionsFor by remember { mutableStateOf<TRow?>(null) }
     var statusOnScreen by remember { mutableStateOf(false) }
-    val images = remember(controller.hostId) { mutableStateListOf<ComposerImage>() }
-    var nextImageId by remember { mutableLongStateOf(1L) }
-    // The text and images of the last send, given back to the composer if it fails.
-    var lastSent by remember { mutableStateOf<Pair<String, List<ComposerImage>>?>(null) }
+    // The composer's images belong to the session, as its draft does. Before the session is known they wait in [loose].
+    var loose by remember(controller.hostId) { mutableStateOf(ComposerImages()) }
+    val composerImages = if (sessionId == null) loose else memory.images
+    val images = composerImages.items
     val focus = remember { FocusRequester() }
     val recentAll by app.recents.prompts.collectAsStateWithLifecycle()
     // Recent prompts are per computer, or per project for on-device sessions.
@@ -413,15 +411,29 @@ internal fun SessionContent(
     var jump by remember { mutableStateOf<SearchJump?>(null) }
     var jumpSeq by remember { mutableIntStateOf(0) }
 
+    // Dictation (the pill's mic and voice surface). [dictated]: the draft holds dictated words, so the message it
+    // becomes carries the waveform badge.
+    var dictated by remember { mutableStateOf(false) }
+    val voice = rememberVoiceInput(draft, onDraft = { draft = it }, onMessage = { m -> scope.launch { snackbar.show(m) } }, onHeard = { dictated = true })
+
     // The draft is kept per session across restarts and saved as it changes. [draftOwner] is the session whose draft the
     // composer holds: on a switch (Resume, Fork) the outgoing draft is saved under it and the incoming one is loaded,
-    // or the text a fork hands over ([forkDraft]).
+    // or the text a fork hands over ([forkDraft]). Its images change with it ([SessionMemory.images]).
     val draftKey = Drafts.key(controller.memoryKey, sessionId)
     var draftOwner by rememberSaveable(controller.hostId) { mutableStateOf<String?>(null) }
     var forkDraft by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(draftKey) {
+        if (sessionId != null && loose.items.isNotEmpty()) {
+            memory.adopt(loose)
+            loose = ComposerImages()
+        }
         if (sessionId != null && draftKey != draftOwner) {
             val previous = draftOwner
+            if (previous != null) {
+                // The mic still listening would write the other session's words into this one's draft.
+                if (voice.listening) voice.cancel()
+                dictated = false
+            }
             if (previous != null) drafts.put(previous, draft)
             val incoming = forkDraft
             forkDraft = null
@@ -468,11 +480,16 @@ internal fun SessionContent(
                     scope.launch { snackbar.show(effect.message, SnackKind.Error) }
                 }
                 is SessionEffect.EditorText -> {
-                    // A failed send or the queue given back joins what was typed meanwhile (it used to replace it).
-                    draft = effect.into(draft)
-                    // A send that failed comes back to the composer: its "Sending" bubble goes, its images return.
-                    SessionMemory.of(controller.memoryKey, controller.state.value.sessionId).pending.let { p -> if (p.value?.text == effect.text) p.value = null }
-                    lastSent?.takeIf { it.first == effect.text && images.isEmpty() }?.let { images.addAll(it.second) }
+                    val owner = effect.sessionId ?: controller.state.value.sessionId
+                    if (effect.sessionId != null && Drafts.key(controller.memoryKey, owner) != draftOwner) {
+                        // Another session's prompt or queue: it waits in that session's draft.
+                        ComposerReturn.keep(app, controller.memoryKey, owner, effect)
+                    } else {
+                        // A failed send or the queue given back joins what was typed meanwhile (it used to replace it).
+                        draft = effect.into(draft)
+                        // A send that failed comes back to the composer: its "Sending" bubble goes, its images return.
+                        ComposerReturn.images(app, SessionMemory.of(controller.memoryKey, owner), effect)
+                    }
                 }
             }
         }
@@ -492,11 +509,6 @@ internal fun SessionContent(
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         context.startActivity(Intent.createChooser(send, null))
     }
-
-    // Dictation (the pill's mic and voice surface). [dictated]: the draft holds dictated words, so the message it
-    // becomes carries the waveform badge.
-    var dictated by remember { mutableStateOf(false) }
-    val voice = rememberVoiceInput(draft, onDraft = { draft = it }, onMessage = { m -> scope.launch { snackbar.show(m) } }, onHeard = { dictated = true })
 
     fun copy(text: String) {
         scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Pi-Bolt", text))) }
@@ -639,18 +651,20 @@ internal fun SessionContent(
         }
     }
 
-    /** Sends [text] as typed (a prompt when idle, else per [mode]) with [attached] images and shows it at once. */
-    fun send(text: String, attached: List<ComposerImage> = emptyList(), behavior: StreamingBehavior = mode, fromDraft: Boolean = false) {
+    /**
+     * Sends [text] as typed (a prompt when idle, else per [mode]) with [attached] images and shows it at once. [first]:
+     * a prompt queued for a session that is opening, which may still show the one before it.
+     */
+    fun send(text: String, attached: List<ComposerImage> = emptyList(), behavior: StreamingBehavior = mode, fromDraft: Boolean = false, first: Boolean = false) {
         // The controller's state, not this composition's: right after a fork (Regenerate) the controller already holds the
         // new session, and the send belongs in that session's memory, or its "Sending" row would never resolve.
         val now = controller.state.value
         val running = now.isRunning
         // A spending limit holds it back: the limit's card says so (nothing shows as sending).
-        if (!controller.send(text, behavior, attached.mapNotNull { it.image })) return
+        if (!controller.send(text, behavior, attached.mapNotNull { it.image }, typedIn = now.sessionId.takeUnless { first })) return
         SessionMemory.of(controller.memoryKey, now.sessionId).sent(text, now, running, attached.mapNotNull { it.thumb }, attached.mapNotNull { it.image }, dictated = fromDraft && dictated)
         if (fromDraft) dictated = false
         if (text.isNotBlank()) app.recents.record(recentKey, text)
-        lastSent = text to attached
         maybeAskNotifications()
     }
 
@@ -672,7 +686,7 @@ internal fun SessionContent(
     // "Clone from git" queues the clone prompt: it goes out once the new session can take it.
     if (local != null) {
         LaunchedEffect(enabled) {
-            if (enabled) local.takeFirstPrompt()?.let { send(it) }
+            if (enabled) local.takeFirstPrompt()?.let { send(it, first = true) }
         }
     }
 
@@ -897,27 +911,29 @@ internal fun SessionContent(
         }
     }
 
-    fun addImages(uris: List<Uri>) {
-        val room = ImageSizing.slotsLeft(images.size)
+    /** Attaches [uris] to the composer [to]: the one they were picked for, also when another session shows by now. */
+    fun addImages(uris: List<Uri>, to: ComposerImages = composerImages) {
+        val room = to.slotsLeft
         if (uris.size > room) scope.launch { snackbar.show("Up to ${ImageSizing.MAX_IMAGES} images per message") }
         for (uri in uris.take(room)) {
-            val id = nextImageId++
-            images += ComposerImage(id)
-            scope.launch {
-                when (val result = encodeImage(context.contentResolver, uri)) {
-                    is Encoded.Ok -> {
-                        val i = images.indexOfFirst { it.id == id }
-                        if (i >= 0) images[i] = ComposerImage(id, result.image, result.thumb)
-                    }
+            val id = to.reserve()
+            // Not the screen's scope: the composer keeps its images when the screen goes, so their reading goes on too.
+            app.appScope.launch {
+                when (val result = encodeImage(app.contentResolver, uri)) {
+                    is Encoded.Ok -> to.fill(id, result.image, result.thumb)
                     is Encoded.Failed -> {
-                        images.removeAll { it.id == id }
-                        snackbar.show(result.message, SnackKind.Error)
+                        to.remove(id)
+                        scope.launch { snackbar.show(result.message, SnackKind.Error) }
                     }
                 }
             }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImageSizing.MAX_IMAGES)) { addImages(it) }
+    var pickingFor by remember { mutableStateOf<ComposerImages?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImageSizing.MAX_IMAGES)) {
+        addImages(it, pickingFor ?: composerImages)
+        pickingFor = null
+    }
 
     // What the editor or another app left for the composer, once this session's draft is loaded (it would be
     // overwritten otherwise), and later drops while the screen stays open.
@@ -936,7 +952,7 @@ internal fun SessionContent(
         val uri = clipboardImage(context) ?: return false
         when {
             modelReadsImages == false -> scope.launch { snackbar.show(noImages()) }
-            ImageSizing.slotsLeft(images.size) == 0 -> scope.launch { snackbar.show("Up to ${ImageSizing.MAX_IMAGES} images per message") }
+            composerImages.slotsLeft == 0 -> scope.launch { snackbar.show("Up to ${ImageSizing.MAX_IMAGES} images per message") }
             else -> {
                 haptics.tick()
                 addImages(listOf(uri))
@@ -948,8 +964,11 @@ internal fun SessionContent(
     fun attach() {
         when {
             modelReadsImages == false -> scope.launch { snackbar.show(noImages()) }
-            ImageSizing.slotsLeft(images.size) == 0 -> scope.launch { snackbar.show("Up to ${ImageSizing.MAX_IMAGES} images per message") }
-            else -> picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            composerImages.slotsLeft == 0 -> scope.launch { snackbar.show("Up to ${ImageSizing.MAX_IMAGES} images per message") }
+            else -> {
+                pickingFor = composerImages
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         }
     }
 
@@ -1029,6 +1048,9 @@ internal fun SessionContent(
      * Follow-up while Pi works). A prompt that starts a run hides the keyboard so the reply has room; a steer keeps it.
      */
     fun submit(behavior: StreamingBehavior) {
+        // Another session just opened and this composer still holds the last one's draft: it is about to change.
+        val owner = draftOwner
+        if (owner != null && owner != Drafts.key(controller.memoryKey, controller.state.value.sessionId)) return
         // The mic still listening would put the sent text back with its last words.
         if (voice.listening) voice.cancel()
         val text = draft.trim()
@@ -1285,7 +1307,7 @@ internal fun SessionContent(
                         images = images,
                         attachAllowed = modelReadsImages != false,
                         onAttach = { sheet = Sheet.Attach },
-                        onRemoveImage = { id -> images.removeAll { it.id == id } },
+                        onRemoveImage = composerImages::remove,
                         voice = voice,
                         voiceMode = voiceMode,
                         changes = if (isLocal) ({ SessionChangesPill(review) }) else if (remoteReview != null) ({ RemoteChangesPill(remoteReview) }) else null,

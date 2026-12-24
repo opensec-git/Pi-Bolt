@@ -139,7 +139,7 @@ object LocalSessions {
                         else -> null
                     }
                 }.filterNotNull().first()
-                if (send) takeFirstPrompt()?.let { controller.send(it, StreamingBehavior.Steer) }
+                if (send) takeFirstPrompt()?.let { controller.send(it, StreamingBehavior.Steer, typedIn = null) }
             }
         }
 
