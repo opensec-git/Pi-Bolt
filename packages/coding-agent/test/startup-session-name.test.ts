@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -121,4 +121,36 @@ describe("startup session name", () => {
 		expect(result.signal).toBeNull();
 		expect(readSessionInfoNames(dirs.sessionFile)).toEqual(["CLI Named Session"]);
 	});
+});
+
+describe("startup fork", () => {
+	it("leaves no session behind when the model does not exist, so its ID can be used again", async () => {
+		const dirs = setup();
+		const sessionDir = join(dirs.agentDir, "forks");
+		const args = ["--fork", dirs.sessionFile, "--session-id", "child", "--session-dir", sessionDir];
+		const forks = () => (existsSync(sessionDir) ? readdirSync(sessionDir) : []);
+		writeFileSync(
+			join(dirs.agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					fake: {
+						baseUrl: "http://127.0.0.1:9/v1",
+						api: "openai-completions",
+						apiKey: "test",
+						models: [{ id: "fake-model" }],
+					},
+				},
+			}),
+		);
+
+		const failed = await runCli([...args, "--model", "missing-model", "--mode", "rpc"], dirs);
+		expect(failed.code).toBe(1);
+		expect(failed.stderr).toContain('Model "missing-model" not found');
+		expect(forks()).toEqual([]);
+
+		const started = await runCli([...args, "--model", "fake/fake-model", "--mode", "rpc"], dirs);
+		expect(started.stderr).not.toContain("Session already exists");
+		expect(started.code).toBe(0);
+		expect(forks()).toEqual([expect.stringMatching(/_child\.jsonl$/)]);
+	}, 30_000);
 });

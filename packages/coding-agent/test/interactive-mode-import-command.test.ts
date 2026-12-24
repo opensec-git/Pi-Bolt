@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SessionImportError, SessionImportFileNotFoundError } from "../src/core/agent-session-runtime.ts";
-import type { MissingSessionCwdChoice } from "../src/core/session-cwd.ts";
+import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 type PathCommand = "/export" | "/import";
@@ -13,6 +13,7 @@ type InteractiveModePrototype = {
 type ImportCommandContext = {
 	clearStatusIndicator: () => void;
 	runtimeHost: { importFromJsonl: (inputPath: string, cwdOverride?: string) => Promise<{ cancelled: boolean }> };
+	sessionManager?: { isPersisted: () => boolean };
 	showError: (message: string) => void;
 	showStatus: (message: string) => void;
 	showExtensionConfirm: (title: string, message: string) => Promise<boolean>;
@@ -143,5 +144,34 @@ describe("InteractiveMode /import parsing", () => {
 		expect(showError).toHaveBeenCalledWith(`Failed to import session: ${error.message}`);
 		expect(showStatus).not.toHaveBeenCalled();
 		expect(handleFatalRuntimeError).not.toHaveBeenCalled();
+	});
+
+	it("goes on in memory when a run that saves nothing imports a session whose cwd is gone", async () => {
+		const issue = { sessionFile: "/tmp/session.jsonl", sessionCwd: "/tmp/gone", fallbackCwd: "/tmp/here" };
+		const importFromJsonl = vi.fn(async (_inputPath: string, cwdOverride?: string) => {
+			if (!cwdOverride) throw new MissingSessionCwdError(issue);
+			return { cancelled: false };
+		});
+		const showStatus = vi.fn();
+		const context: ImportCommandContext = {
+			clearStatusIndicator: vi.fn(),
+			runtimeHost: { importFromJsonl },
+			sessionManager: { isPersisted: () => false },
+			showError: vi.fn(),
+			showStatus,
+			showExtensionConfirm: vi.fn(async () => true),
+			handleRuntimeSessionChange: vi.fn(async () => {}),
+			renderCurrentSessionState: vi.fn(),
+			handleFatalRuntimeError: vi.fn(async () => {
+				throw new Error("unexpected fatal error");
+			}),
+			promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
+			getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
+		};
+
+		await interactiveModePrototype.handleImportCommand.call(context, "/import /tmp/session.jsonl");
+
+		expect(importFromJsonl).toHaveBeenLastCalledWith("/tmp/session.jsonl", "/tmp/here");
+		expect(showStatus).toHaveBeenCalledWith("Session imported from: /tmp/session.jsonl");
 	});
 });

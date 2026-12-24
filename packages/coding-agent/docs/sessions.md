@@ -67,7 +67,7 @@ By default, Pi stores sessions under `~/.pi/agent/sessions/`, grouped by working
 
 Without one of these, a session opened by path or with another working directory still saves new sessions (`/new`, `/fork`, `/clone`) in the default folder of its working directory, not in the folder the opened file is in.
 
-Use `--no-session` for an ephemeral run. An ephemeral session cannot be resumed after Pi exits.
+Use `--no-session` for an ephemeral run. An ephemeral session cannot be resumed after Pi exits. `/import` continues the imported session in memory and leaves its file unchanged.
 
 ## Export or share a session
 
