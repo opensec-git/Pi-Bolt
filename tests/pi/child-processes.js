@@ -93,7 +93,8 @@ async function run() {
 	setTimeout(() => sleeper.kill("SIGTERM"), 100);
 	const killed = await exited(sleeper);
 	check("kill()", killed.signal === "SIGTERM", JSON.stringify(killed));
-	const sleepy = spawn("/bin/sh", ["-c", "trap 'exit 3' USR1; sleep 30 & wait"]);
+	// (Its sleep, which outlives it, does not keep the pipes open: `close` would come only at its end.)
+	const sleepy = spawn("/bin/sh", ["-c", "trap 'exit 3' USR1; sleep 30 >/dev/null 2>&1 & wait"]);
 	setTimeout(() => sleepy.kill("SIGUSR1"), 200);
 	const trapped = await exited(sleepy);
 	check("a signal the program handles", trapped.code === 3, JSON.stringify(trapped));

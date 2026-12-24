@@ -4,7 +4,7 @@ Six workflows, all on GitHub's own runners (Ubuntu 24.04 x86-64 and ARM64, Windo
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | every push to `pi-bolt`, every pull request | lint and types (the workflows too, with actionlint), Pi's tests, Pi-Bolt built and tested on Linux x86-64, Linux ARM64, macOS (Apple silicon: its tests and its comparison with stock Pi side by side) and Windows x64, the installer's checks, whether the engine patches apply. A pull request that changes only documentation builds and tests nothing |
+| `ci` | every push to `pi-bolt`, every pull request | lint and types (the workflows too, with actionlint), Pi's tests, Pi-Bolt built and tested on Linux x86-64, Linux ARM64, macOS (Apple silicon) and Windows x64, the installer's checks, whether the engine patches apply. macOS, where machines are scarce, does all of it in one job, and does not test a merge again whose pull request passed with the same files. A pull request that changes only documentation builds and tests nothing |
 | `tag` | `ci` passed on a push to `pi-bolt` | when `VERSION` has no release tag yet, tags that commit and runs `release` |
 | `release` | a release tag | checks the runtimes' attestations, builds the 22 archives and four compile kits on Linux (x86-64 with glibc and with musl, and ARM64), macOS and Windows, tests each as unpacked from its archive, attests each, makes a **draft** release with `SHA256SUMS`, `extensions.txt` and `RUNTIME_STAMP`, and runs `publish` |
 | `publish` | after `release`, or by hand | signs `SHA256SUMS`, checks the signature and the checksums, publishes the release, puts `install.sh`, `install.ps1` and the site on `gh-pages`, publishes npm, and updates the Homebrew formula |
