@@ -316,6 +316,34 @@ describe("remote control background service", () => {
 		expect(helloOf(again)?.host.cwd).toBe(older);
 	});
 
+	it("shows a dialog of the opening session to a phone that connects after the first one left", async () => {
+		const { createRuntime } = await runtimeFactory(tempDir("pi-svc-runtime-"));
+		const { agentDir } = await setup({
+			host: {
+				createRuntime: async (options) => {
+					await options.projectTrustContext?.ui.select("Trust this project?", ["Yes", "No"]);
+					return createRuntime(options);
+				},
+			},
+		});
+		const uri = await pairingUri(agentDir);
+		const key = generateKeyPair();
+		const isDialog = (message: Record<string, unknown>) =>
+			message.type === "extension_ui_request" && message.method === "select";
+		const first = track(await connectTestClient(uri, key, { ready: false }));
+		first.send({ type: "remote_ready" });
+		const asked = await first.waitFor(isDialog);
+		first.close();
+		await first.closed;
+
+		const second = track(await connectTestClient(uri, key, { pair: false, ready: false }));
+		second.send({ type: "remote_ready" });
+		expect(await second.waitFor(isDialog)).toEqual(asked);
+		second.send({ type: "extension_ui_response", id: asked.id, value: "Yes" });
+		await second.waitFor((message) => message.type === "remote_hello");
+		expect(second.received.filter(isDialog)).toHaveLength(1);
+	});
+
 	it.each([false, true])(
 		"serves the read-only review commands in the open session's folder (readSecretFiles: %s)",
 		async (readSecretFiles) => {
