@@ -74,6 +74,18 @@ notices() {
 	return 0
 }
 
+# The archives are compressed side by side: xz takes one thread for each (a build is one block of its at this preset).
+packing=()
+pack() { # NAME: STAGE/NAME as NAME.tar.gz and NAME.tar.xz
+	"${TAR[@]}" -C "$STAGE" -czf "$DIST/$1.tar.gz" "$1"
+	# (-T0 writes blocks, which xz -T0 can decompress in parallel.) On x86-64 with xz's x86 filter first, which makes the machine
+	# code's call targets relative and so more alike: 2% smaller, and XZ Utils' xz and liblzma since 2009 unpack it (BusyBox's
+	# xz cannot: install.sh takes the .tar.gz there). Not the ARM64 filter: xz and libarchive older than 5.4 (2022; Ubuntu
+	# 22.04's, macOS's tar) cannot.
+	local filters=(--lzma2=preset=9e)
+	[ "$PIBOLT_ARCH" != x64 ] || filters=(--x86 "${filters[@]}")
+	"${TAR[@]}" -C "$STAGE" -cf - "$1" | xz -T0 "${filters[@]}" >"$DIST/$1.tar.xz"
+}
 [ -z "$RUNTIME_ONLY" ] || TARGETS=()
 for target in "${TARGETS[@]}"; do
 	IFS=: read -r name out _ <<<"$target"
@@ -90,13 +102,8 @@ for target in "${TARGETS[@]}"; do
 	cp -R "$build" "$dir"
 	notices "$dir"
 	log "pi-bolt-$name.tar.gz ($("$build/pi" --version))"
-	"${TAR[@]}" -C "$STAGE" -czf "$DIST/pi-bolt-$name.tar.gz" "pi-bolt-$name"
-	# (-T0 writes blocks, which xz -T0 can decompress in parallel.) On x86-64 with xz's x86 filter first, which makes the machine
-	# code's call targets relative and so more alike: 2% smaller, and XZ Utils' xz and liblzma since 2009 unpack it (BusyBox's
-	# xz cannot: install.sh takes the .tar.gz there). Not the ARM64 filter: xz and libarchive older than 5.4 (2022; Ubuntu
-	# 22.04's, macOS's tar) cannot.
-	filters=(--lzma2=preset=9e); [ "$PIBOLT_ARCH" = x64 ] && filters=(--x86 "${filters[@]}")
-	"${TAR[@]}" -C "$STAGE" -cf - "pi-bolt-$name" | xz -T0 "${filters[@]}" >"$DIST/pi-bolt-$name.tar.xz"
+	pack "pi-bolt-$name" &
+	packing+=($!)
 done
 
 if [ -z "$RUNTIME_ONLY" ]; then
@@ -118,6 +125,7 @@ fi
 log "pi-bolt-runtime-$PIBOLT_RELEASE_PLATFORM.tar.gz (Bun $("$runtime" --version))"
 "${TAR[@]}" -C "$STAGE" -czf "$DIST/pi-bolt-runtime-$PIBOLT_RELEASE_PLATFORM.tar.gz" "pi-bolt-runtime-$PIBOLT_RELEASE_PLATFORM"
 [ -z "$RUNTIME_ONLY" ] || exit 0
+for job in "${packing[@]}"; do wait "$job" || die "an archive could not be made"; done
 
 # The extensions the installers offer, pinned; and checksums whose first line says which release they are (install.ps1 refuses
 # another version's: an older release, signed all the same, served as a newer one).
