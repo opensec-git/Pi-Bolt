@@ -13,7 +13,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
 import { COMMAND_NAME, getDocsPath, PRODUCT_NAME, VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import {
@@ -561,20 +561,21 @@ class PiSession {
 	): Promise<McpToolResult> {
 		if (signal.aborted) return toolError("Cancelled");
 		const session = this.session;
+		// Both are checked before either changes: a refused call leaves the session as it was.
+		let model: Model<Api> | undefined;
 		if (args.model !== undefined) {
 			const scoped = session.scopedModels;
 			const models: Model<Api>[] =
 				scoped.length > 0 ? scoped.map((entry) => entry.model) : [...session.modelRuntime.getAvailableSnapshot()];
-			const model = findExactModelReferenceMatch(args.model, models);
+			model = findExactModelReferenceMatch(args.model, models);
 			if (!model) return toolError(`Unknown model: ${args.model}. Available: ${models.map(modelKey).join(", ")}`);
-			await session.setModel(model, { persist: false });
 		}
-		if (args.thinking !== undefined) {
-			const levels = session.getAvailableThinkingLevels();
-			const level = levels.find((candidate) => candidate === args.thinking);
-			if (!level) return toolError(`Unknown thinking level: ${args.thinking}. Available: ${levels.join(", ")}`);
-			session.setThinkingLevel(level, { persist: false });
-		}
+		const levels = model ? getSupportedThinkingLevels(model) : session.getAvailableThinkingLevels();
+		const level = levels.find((candidate) => candidate === args.thinking);
+		if (args.thinking !== undefined && !level)
+			return toolError(`Unknown thinking level: ${args.thinking}. Available: ${levels.join(", ")}`);
+		if (model) await session.setModel(model, { persist: false });
+		if (level) session.setThinkingLevel(level, { persist: false });
 		if (!session.model) return toolError(`No models available. ${setupHelp()}`);
 
 		let usage: Usage | undefined;

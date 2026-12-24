@@ -648,4 +648,13 @@ export default function (pi) {
 		]);
 		expect(after?.structuredContent.text).toBe("Hello from the fake model.");
 	}, 20_000);
+
+	it("keeps the session's model when a call names another one with a thinking level it lacks", async () => {
+		const { client } = await startClient();
+		const { sessionId } = (await client.call({ prompt: "[hello] first" })).structuredContent;
+		const refused = await client.call({ prompt: "hi", sessionId, model: "fake/other-model", thinking: "high" });
+		expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("thinking level") }] });
+		await client.call({ prompt: "[hello] still", sessionId });
+		expect(requests.at(-1)?.model).toBe("fake-model");
+	});
 });
