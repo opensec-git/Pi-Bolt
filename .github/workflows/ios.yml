@@ -112,6 +112,8 @@ jobs:
           ')
           [ -n "$udid" ] || { xcrun simctl list devices available; exit 1; }
           echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+          # It starts while the app builds.
+          xcrun simctl boot "$udid"
       - name: Unit tests in the Simulator
         working-directory: ios
         run: |
@@ -120,7 +122,9 @@ jobs:
           xcodebuild build-for-testing -project PiBolt.xcodeproj -scheme PiBolt -destination "id=$SIMULATOR" \
             -derivedDataPath "$RUNNER_TEMP/dd-sim" CODE_SIGN_IDENTITY=- | tee "$RUNNER_TEMP/build.log" | grep -E '(error|warning: .*\.swift|\*\*)' || true
           grep -q '\*\* TEST BUILD SUCCEEDED \*\*' "$RUNNER_TEMP/build.log"
-          # A pairing code lasts 10 minutes and the build can take that long: a fresh one for the tests.
+          # A pairing code lasts 10 minutes, and the build and the Simulator's start can take that long: a fresh one for
+          # the tests, once the Simulator is ready.
+          xcrun simctl bootstatus "$SIMULATOR" -b
           echo pair >> "$RUNNER_TEMP/host.cmd"
           for _ in $(seq 1 30); do
             grep -q '"event":"pair"' "$RUNNER_TEMP/host.log" && break
