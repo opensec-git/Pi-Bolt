@@ -2593,6 +2593,27 @@ describe("edit tool fuzzy matching", () => {
 		).rejects.toThrow(/Found 2 occurrences/);
 	});
 
+	it("counts an exact match that a combining accent follows", async () => {
+		const testFile = join(testDir, "accent.txt");
+		const content = "cafe\u0301\ncafe\nit\u2019s\n";
+		writeFileSync(testFile, content);
+		const cafe = { oldText: "cafe", newText: "shop" };
+
+		// (The second also with an edit that needs a near match.)
+		for (const edits of [[cafe], [cafe, { oldText: "it's", newText: "is" }]]) {
+			await expect(editTool.execute("test-fuzzy-accent", { path: testFile, edits })).rejects.toThrow(
+				/Found 2 occurrences/,
+			);
+		}
+		expect(readFileSync(testFile, "utf-8")).toBe(content);
+
+		await editTool.execute("test-fuzzy-accent", {
+			path: testFile,
+			edits: [{ oldText: "\ncafe\n", newText: "\nshop\n" }],
+		});
+		expect(readFileSync(testFile, "utf-8")).toBe("cafe\u0301\nshop\nit\u2019s\n");
+	});
+
 	it("should support fuzzy matching in multi-edit mode", async () => {
 		const testFile = join(testDir, "fuzzy-multi.txt");
 		writeFileSync(testFile, "console.log(\u2018hello\u2019);\nhello\u00A0world\n");
