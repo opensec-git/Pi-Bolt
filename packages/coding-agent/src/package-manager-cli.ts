@@ -661,6 +661,9 @@ function parsePackageCommand(args: string[]): PackageCommandOptions | undefined 
 			if (source) {
 				conflictingOptions = conflictingOptions ?? "--models cannot be combined with a positional source";
 			}
+			if (channel) {
+				conflictingOptions = conflictingOptions ?? "--models cannot be combined with --channel";
+			}
 			updateTarget = { type: "models" };
 		} else if (extensionFlagSource) {
 			if (selfFlag || extensionsFlag || allFlag) {
