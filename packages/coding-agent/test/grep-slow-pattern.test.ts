@@ -111,6 +111,22 @@ describe("grep with a pattern in ripgrep's own syntax", () => {
 		expect(mocks.ensureTool).toHaveBeenCalledWith("rg");
 	});
 
+	// (Root reads every file.)
+	test.skipIf(!rgPath || process.platform === "win32" || process.getuid?.() === 0)(
+		"keeps the matches when a file cannot be read, as the in-process search",
+		async () => {
+			mocks.ensureTool.mockResolvedValue(rgPath);
+			const folder = join(dir, "partly-readable");
+			mkdirSync(folder);
+			writeFileSync(join(folder, "a.txt"), "Only here\n");
+			writeFileSync(join(folder, "secret.key"), "Only here\n", { mode: 0o000 });
+			for (const pattern of ["\\p{Lu}nly", "[A-Z]nly"]) {
+				const result = await createGrepTool(folder, { native: true }).execute("t", { pattern });
+				expect(text(result)).toBe("a.txt:1: Only here");
+			}
+		},
+	);
+
 	test.skipIf(!rgPath)("finds nothing in .git, as the in-process search", async () => {
 		mocks.ensureTool.mockResolvedValue(rgPath);
 		const repository = join(dir, "repository");
