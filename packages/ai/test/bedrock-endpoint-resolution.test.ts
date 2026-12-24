@@ -205,4 +205,12 @@ describe("bedrock endpoint resolution", () => {
 		expect(config.token).toEqual({ token: "bedrock-api-key" });
 		expect(config.authSchemePreference).toEqual(["httpBearerAuth"]);
 	});
+
+	it("sends one request more than the retries asked for, and leaves the SDK's default when unset", async () => {
+		const model = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
+
+		expect((await captureClientConfig(model, { maxRetries: 0 })).maxAttempts).toBe(1);
+		expect((await captureClientConfig(model, { maxRetries: 2 })).maxAttempts).toBe(3);
+		expect(await captureClientConfig(model)).not.toHaveProperty("maxAttempts");
+	});
 });
