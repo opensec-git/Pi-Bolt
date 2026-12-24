@@ -338,6 +338,23 @@ describe("read tool streaming", () => {
 		);
 	});
 
+	it.skipIf(process.platform === "win32")("suggests a command that reads a long line of any file name", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-read-long-"));
+		try {
+			const tool = createReadToolDefinition(dir);
+			const names = ["plain.txt", "long line.txt", "it's $HOME.txt", "-n.txt"];
+			for (const name of names) writeFileSync(join(dir, name), "x".repeat(DEFAULT_MAX_BYTES + 1));
+			for (const path of [...names, pathToFileURL(join(dir, "long line.txt")).href]) {
+				const result = await tool.execute("call", { path }, undefined, undefined, undefined as never);
+				const text = (result.content[0] as { text: string }).text;
+				const command = /Use bash: (.*)\]$/.exec(text)?.[1] ?? "";
+				expect(execFileSync("sh", ["-c", command], { cwd: dir }).length, path).toBe(DEFAULT_MAX_BYTES);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("stops consuming the stream when aborted", async () => {
 		const controller = new AbortController();
 		let chunksRead = 0;
