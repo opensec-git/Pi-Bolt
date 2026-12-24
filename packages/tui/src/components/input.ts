@@ -237,13 +237,17 @@ export class Input implements Component, Focusable {
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (event.type !== "press" || event.button !== "left" || event.y !== 0) return undefined;
-		const visibleColumn = Math.max(0, event.x - 2);
-		const targetColumn = this.renderedStartColumn + visibleColumn;
+		const visibleColumn = Math.max(0, event.x - visibleWidth(this.prompt));
+		let targetColumn: number | undefined;
 		let currentColumn = 0;
 		this.cursor = this.value.length;
 		for (const grapheme of getGraphemeSegmenter().segment(this.value)) {
 			const nextColumn = currentColumn + visibleWidth(grapheme.segment);
-			if (targetColumn < nextColumn) {
+			// The first visible grapheme: a wide one cut by the left edge is not drawn, and the next one takes its place.
+			if (targetColumn === undefined && currentColumn >= this.renderedStartColumn) {
+				targetColumn = currentColumn + visibleColumn;
+			}
+			if (targetColumn !== undefined && targetColumn < nextColumn) {
 				this.cursor = grapheme.index;
 				break;
 			}

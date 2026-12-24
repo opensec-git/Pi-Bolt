@@ -135,6 +135,7 @@ import {
 	MissingSessionCwdError,
 } from "../../core/session-cwd.ts";
 import {
+	isSessionFileNamedAfter,
 	type SessionEntry,
 	SessionManager,
 	sessionEntryToContextMessages,
@@ -478,9 +479,14 @@ function getResumeArgs(sessionManager: SessionManager): string[] | undefined {
 	if (customSessionDir) {
 		args.push("--session-dir", customSessionDir);
 	}
-	// An ID only finds files in the session directory; a file opened from elsewhere is resumed by its path.
-	const inSessionDir = pathsEqual(path.dirname(sessionFile), sessionManager.getSessionDir());
-	args.push("--session", inSessionDir ? sessionManager.getSessionId() : sessionFile);
+	// An ID finds the file named after it in the session directory, and one that ends in .jsonl is taken as a path. Any
+	// other file is resumed by its path: one opened from elsewhere, or an imported copy, which has the original's ID.
+	const id = sessionManager.getSessionId();
+	const foundById =
+		!id.endsWith(".jsonl") &&
+		isSessionFileNamedAfter(path.basename(sessionFile), id) &&
+		pathsEqual(path.dirname(sessionFile), sessionManager.getSessionDir());
+	args.push("--session", foundById ? id : sessionFile);
 	return args;
 }
 
@@ -8044,7 +8050,10 @@ export class InteractiveMode {
 			this.showStatus(`Session imported from: ${inputPath}`);
 		} catch (error: unknown) {
 			if (error instanceof MissingSessionCwdError) {
-				switch (await this.promptForMissingSessionCwd(error)) {
+				let choice = await this.promptForMissingSessionCwd(error);
+				// (A run that saves nothing has no file to fork into: it goes on in memory either way.)
+				if (choice === "fork" && !this.sessionManager.isPersisted()) choice = "continue";
+				switch (choice) {
 					case "continue": {
 						const result = await this.runtimeHost.importFromJsonl(inputPath, error.issue.fallbackCwd);
 						this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);

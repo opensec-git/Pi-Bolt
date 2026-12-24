@@ -2651,6 +2651,41 @@ describe("runToolCall", () => {
 		});
 	});
 
+	it("answers the call and runs the others of its message when missingToolError fails", async () => {
+		const ended: string[] = [];
+		const stream = agentLoop(
+			[createUserMessage("go")],
+			{ messages: [], tools: [echo] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				finishTurn: () => ({ action: "end" }),
+				missingToolError: () => {
+					throw new Error("no text");
+				},
+			},
+			undefined,
+			() => {
+				const reply = createAssistantMessageEventStream();
+				const message = createAssistantMessage(
+					[call("a", "echo", { value: "hello" }), call("b", "missing", {})],
+					"toolUse",
+				);
+				reply.push({ type: "done", reason: "toolUse", message });
+				return reply;
+			},
+		);
+		for await (const event of stream) {
+			if (event.type === "tool_execution_end") ended.push(event.toolCallId);
+		}
+		expect(ended.sort()).toEqual(["a", "b"]);
+		const results = (await stream.result()).filter((message) => message.role === "toolResult");
+		expect(results.map((result) => result.content)).toEqual([
+			[{ type: "text", text: "hello" }],
+			[{ type: "text", text: "Tool missing not found" }],
+		]);
+	});
+
 	it("reports the error flag afterToolCall decided in the result too", async () => {
 		const tool = (isError?: boolean): AgentTool => ({
 			...echo,

@@ -1,6 +1,7 @@
-import { realpath, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { readlink, realpath, stat } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { getPathComparisonKey } from "../../utils/paths.ts";
+import { followPath } from "./path-utils.ts";
 
 const fileMutationQueues = new Map<string, Promise<void>>();
 let registrationQueue = Promise.resolve();
@@ -42,14 +43,24 @@ async function getPathQueueKeys(filePath: string): Promise<string[]> {
 	}
 }
 
-/** Where `missing` will be once it is created: in the real path of its closest folder, so its queue stays the same then. */
-async function realPlaceOfMissing(missing: string): Promise<string> {
+/**
+ * Where `missing` will be once it is created: in the real path of its closest folder, so its queue stays the same then. A
+ * link whose target does not exist yet is followed there: writing through it creates the target.
+ */
+async function realPlaceOfMissing(missing: string, linksLeft = 40): Promise<string> {
 	for (let folder = dirname(missing); folder !== dirname(folder); folder = dirname(folder)) {
+		let real: string;
 		try {
-			return join(await realpath(folder), relative(folder, missing));
+			real = await realpath(folder);
 		} catch (error) {
 			if (!isMissingPathError(error)) break;
+			continue;
 		}
+		const [name, ...below] = relative(folder, missing).split(sep);
+		const place = join(real, name);
+		const target = linksLeft > 0 ? await readlink(place).catch(() => undefined) : undefined;
+		if (target === undefined) return join(place, ...below);
+		return realPlaceOfMissing(join(followPath(target, real), ...below), linksLeft - 1);
 	}
 	return missing;
 }

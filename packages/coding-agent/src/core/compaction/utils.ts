@@ -27,14 +27,41 @@ export function createFileOps(): FileOperations {
 	};
 }
 
+/** Extract the file operations of messages in chronological order, without those whose tool result is an error. */
+export function extractFileOpsFromMessages(messages: readonly AgentMessage[], fileOps: FileOperations): void {
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i]!;
+		let failedCalls: Set<string> | undefined;
+		if (message.role === "assistant") {
+			// Only the results up to the next reply: some providers use the IDs of calls again.
+			for (let j = i + 1; j < messages.length; j++) {
+				const result = messages[j]!;
+				if (result.role === "assistant") break;
+				if (result.role === "toolResult" && result.isError) {
+					failedCalls ??= new Set();
+					failedCalls.add(result.toolCallId);
+				}
+			}
+		}
+		extractFileOpsFromMessage(message, fileOps, failedCalls);
+	}
+}
+
 /**
  * Extract file operations from tool calls in an assistant message, or from the nested calls
  * recorded on a tool result.
+ * @param failedCalls IDs of the message's calls that failed, which are left out
  */
-export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
+export function extractFileOpsFromMessage(
+	message: AgentMessage,
+	fileOps: FileOperations,
+	failedCalls?: ReadonlySet<string>,
+): void {
 	if (message.role === "toolResult") {
 		// Calls made from codemode scripts are recorded on the script's result.
-		for (const call of message.nestedCalls?.calls ?? []) addFileOp(call.name, call.arguments, fileOps);
+		for (const call of message.nestedCalls?.calls ?? []) {
+			if (call.status !== "error") addFileOp(call.name, call.arguments, fileOps);
+		}
 		return;
 	}
 	if (message.role !== "assistant") return;
@@ -44,6 +71,7 @@ export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOp
 		if (typeof block !== "object" || block === null) continue;
 		if (!("type" in block) || block.type !== "toolCall") continue;
 		if (!("arguments" in block) || !("name" in block)) continue;
+		if (failedCalls?.has(block.id)) continue;
 		addFileOp(block.name, block.arguments as Record<string, unknown> | undefined, fileOps);
 	}
 }
@@ -79,9 +107,9 @@ function touchFile(files: Set<string>, path: string): void {
 export const MAX_FILE_LIST_ENTRIES = 100;
 
 export interface FileLists {
-	/** Files only read, not modified, sorted */
+	/** Files only read, not modified, the most recently touched last */
 	readFiles: string[];
-	/** Files edited or written, sorted */
+	/** Files edited or written, the most recently touched last */
 	modifiedFiles: string[];
 	/** Older read-only files dropped by the {@link MAX_FILE_LIST_ENTRIES} cap */
 	omittedReadFiles: number;
@@ -90,7 +118,8 @@ export interface FileLists {
 }
 
 /**
- * Keep the most recently touched paths. Each set is ordered from least to most recently touched,
+ * Keep the most recently touched paths, ordered from least to most recently touched: the next
+ * compaction reads the order back from the stored lists. Each set is ordered from least to most recently touched,
  * so a path is ranked by its distance from the end of the sets that contain it. The paths in `newest`
  * rank before all others.
  */
@@ -99,7 +128,6 @@ function keepMostRecent(
 	sets: Set<string>[],
 	newest?: Set<string>,
 ): { kept: string[]; omitted: number } {
-	if (paths.length <= MAX_FILE_LIST_ENTRIES) return { kept: paths, omitted: 0 };
 	const age = new Map<string, number>();
 	for (const set of sets) {
 		let index = set.size;
@@ -112,8 +140,8 @@ function keepMostRecent(
 		let index = 0;
 		for (const path of newest) age.set(path, --index);
 	}
-	const kept = [...paths].sort((a, b) => (age.get(a) ?? 0) - (age.get(b) ?? 0)).slice(0, MAX_FILE_LIST_ENTRIES);
-	return { kept: kept.sort(), omitted: paths.length - kept.length };
+	const kept = paths.sort((a, b) => (age.get(b) ?? 0) - (age.get(a) ?? 0)).slice(-MAX_FILE_LIST_ENTRIES);
+	return { kept, omitted: paths.length - kept.length };
 }
 
 /**
@@ -122,9 +150,9 @@ function keepMostRecent(
  */
 export function computeFileLists(fileOps: FileOperations): FileLists {
 	const modified = new Set([...fileOps.edited, ...fileOps.written]);
-	const readOnly = [...fileOps.read].filter((f) => !modified.has(f)).sort();
+	const readOnly = [...fileOps.read].filter((f) => !modified.has(f));
 	const read = keepMostRecent(readOnly, [fileOps.read]);
-	const written = keepMostRecent([...modified].sort(), [fileOps.edited, fileOps.written], fileOps.modified);
+	const written = keepMostRecent([...modified], [fileOps.edited, fileOps.written], fileOps.modified);
 	return {
 		readFiles: read.kept,
 		modifiedFiles: written.kept,
@@ -134,11 +162,12 @@ export function computeFileLists(fileOps: FileOperations): FileLists {
 }
 
 function formatFileList(files: string[], omitted: number): string {
-	return omitted > 0 ? `${files.join("\n")}\n[${omitted} older files omitted]` : files.join("\n");
+	const list = [...files].sort().join("\n");
+	return omitted > 0 ? `${list}\n[${omitted} older files omitted]` : list;
 }
 
 /**
- * Format file operations as XML tags for summary. A list shortened by {@link computeFileLists} ends
+ * Format file operations as XML tags for summary, each list sorted. A list shortened by {@link computeFileLists} ends
  * with a line saying how many older files were omitted.
  */
 export function formatFileOperations(

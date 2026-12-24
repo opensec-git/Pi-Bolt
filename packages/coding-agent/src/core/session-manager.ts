@@ -349,6 +349,14 @@ export function assertValidSessionId(id: string): void {
 	}
 }
 
+/** Whether `fileName` is the name a new session with this ID gets: `<timestamp>_<id>.jsonl`. */
+export function isSessionFileNamedAfter(fileName: string, id: string): boolean {
+	return (
+		fileName.endsWith(`_${id}.jsonl`) &&
+		/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z$/.test(fileName.slice(0, -`_${id}.jsonl`.length))
+	);
+}
+
 /** Generate a unique short ID (8 hex chars, collision-checked) */
 function generateId(byId: { has(id: string): boolean }): string {
 	for (let i = 0; i < 100; i++) {
@@ -2292,10 +2300,8 @@ export class SessionManager {
 	 * closing pi without chatting leaves no file behind. Starting at the user message (not the
 	 * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
 	 */
-	private _hasConversation(): boolean {
-		return this.fileEntries.some(
-			(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),
-		);
+	private _hasConversation(entries: readonly FileEntry[] = this.fileEntries): boolean {
+		return entries.some((e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"));
 	}
 
 	_persist(entry: SessionEntry): void {
@@ -2731,6 +2737,12 @@ export class SessionManager {
 	 * most a few appends; otherwise undefined.
 	 */
 	private _appendedSince(fromId: string, leafId: string): SessionEntry[] | undefined {
+		if (this.linksMayCycle) {
+			// On a cycle an entry can come both before and after `fromId`. Checked once for a damaged file without one:
+			// appends cannot make a cycle.
+			this.linksMayCycle = this._cycleCuts().size > 0;
+			if (this.linksMayCycle) return undefined;
+		}
 		const appended: SessionEntry[] = [];
 		let current = this.byId.get(leafId);
 		while (current && appended.length < 64) {
@@ -3162,19 +3174,18 @@ export class SessionManager {
 			labelEntries.push({ type: "label", id, parentId, timestamp: labelTimestamp, targetId, label });
 			parentId = id;
 		}
+		const entries: FileEntry[] = [header, ...pathWithoutLabels, ...labelEntries];
+		// Match _persist(): setup-only branches create their file when the first conversation message arrives.
+		const saved = this.persist && this._hasConversation(entries);
+		// (Written before anything changes: when it fails, the session before goes on.)
+		if (saved) this._writeFile(newSessionFile, entries);
 		this._closeAppendFile();
-		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
+		this.fileEntries = entries;
 		this.sessionId = newSessionId;
 		if (this.persist) this.sessionFile = newSessionFile;
 		this._buildIndex();
 		if (!this.persist) return undefined;
-
-		// Match _persist(): setup-only branches create their file when the first conversation message arrives.
-		this.flushed = false;
-		if (this._hasConversation()) {
-			this._writeFile(newSessionFile, this.fileEntries);
-			this.flushed = true;
-		}
+		this.flushed = saved;
 		return newSessionFile;
 	}
 
@@ -3210,15 +3221,16 @@ export class SessionManager {
 	/**
 	 * Read a session file into an in-memory session. The file stays as it is: an older version is migrated in memory only.
 	 * @param path Path to session file
+	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
-	static read(path: string): SessionManager {
+	static read(path: string, cwdOverride?: string): SessionManager {
 		const resolvedPath = resolvePath(path);
 		const { entries } = readEntriesFromFile(resolvedPath);
 		if (entries.length === 0 && statSync(resolvedPath).size > 0) {
 			throw new Error(`Session file is not a valid ${APP_NAME} session: ${resolvedPath}`);
 		}
 		const header = entries[0]?.type === "session" ? entries[0] : undefined;
-		const session = SessionManager.inMemory(header && getSessionHeaderCwd(header));
+		const session = SessionManager.inMemory(cwdOverride ?? (header && getSessionHeaderCwd(header)));
 		if (header) session._loadFileEntries(resolvedPath, entries);
 		return session;
 	}
@@ -3240,7 +3252,8 @@ export class SessionManager {
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
 	static inMemory(cwd: string = process.cwd(), options?: NewSessionOptions, entries?: FileEntry[]): SessionManager {
-		return new SessionManager(cwd, undefined, undefined, false, options, entries);
+		// (A copy: appends go to the session's own list, not to the caller's.)
+		return new SessionManager(cwd, undefined, undefined, false, options, entries?.slice());
 	}
 
 	/**
@@ -3353,7 +3366,11 @@ export class SessionManager {
 		let prefixMatch: string | undefined;
 		let needsListing = false;
 		try {
-			for (const file of readdirSync(dir)) {
+			const files = readdirSync(dir);
+			// The file named after the ID comes first: an imported copy of the session has the same ID.
+			const named = files.findIndex((file) => isSessionFileNamedAfter(file, id));
+			if (named > 0) files.unshift(...files.splice(named, 1));
+			for (const file of files) {
 				if (!file.endsWith(".jsonl")) continue;
 				const path = join(dir, file);
 				const header = readSessionHeaderForDiscovery(path);

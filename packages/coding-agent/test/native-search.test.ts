@@ -108,6 +108,9 @@ describe("globs", () => {
 		expect(expandBraces("*.{ts,tsx}")).toEqual(["*.ts", "*.tsx"]);
 		expect(expandBraces("{a,b{c,d}}")).toEqual(["a", "bc", "bd"]);
 		expect(expandBraces("plain")).toEqual(["plain"]);
+		// (As in ripgrep and fd, an empty alternative matches nothing.)
+		expect(expandBraces("*.{test.,}ts")).toEqual(["*.test.ts"]);
+		expect(expandBraces("{a,{,b},{}}{,}.ts")).toEqual(["a.ts", "b.ts"]);
 	});
 });
 

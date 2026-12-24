@@ -83,3 +83,58 @@ describe("model scope warnings on session replacement", () => {
 		expect(stderr.match(/No models match pattern "github-copilot\/missing-model"/g)).toHaveLength(1);
 	}, 60_000);
 });
+
+describe("--models with --api-key", () => {
+	/** Start RPC mode without any configured provider, and return the model it chose and what it wrote to stderr. */
+	async function startScoped(models: string): Promise<{ model: unknown; stderr: string }> {
+		const tempRoot = mkdtempSync(join(tmpdir(), "pi-model-scope-key-"));
+		tempDirs.push(tempRoot);
+		// (Only what Node needs: a provider key in the environment would configure that provider.)
+		const env = { HOME: tempRoot, USERPROFILE: tempRoot, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
+		const child = spawn(
+			process.execPath,
+			[
+				...["--import", sourceResolverUrl, cliPath, "--mode", "rpc", "--no-session"],
+				...["--models", models, "--api-key", "test-key"],
+			],
+			{
+				cwd: tempRoot,
+				env: { ...env, [ENV_AGENT_DIR]: join(tempRoot, "agent"), PI_OFFLINE: "1" },
+				stdio: ["pipe", "pipe", "pipe"],
+			},
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk) => {
+			stdout += chunk.toString();
+		});
+		child.stderr.on("data", (chunk) => {
+			stderr += chunk.toString();
+		});
+		// (A start that is refused does not read it.)
+		child.stdin.on("error", () => {});
+		child.stdin.end(`${JSON.stringify({ id: "1", type: "get_state" })}\n`);
+		await new Promise<void>((resolvePromise, reject) => {
+			child.on("error", reject);
+			child.on("close", () => resolvePromise());
+		});
+		const state = stdout
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { command?: string; data?: { model?: unknown } })
+			.find((line) => line.command === "get_state");
+		return { model: state?.data?.model, stderr };
+	}
+
+	it("gives the key to the provider the patterns name when none is configured", async () => {
+		const { model, stderr } = await startScoped("openai/gpt-4o");
+		expect(stderr).toBe("");
+		expect(model).toMatchObject({ provider: "openai", id: "gpt-4o" });
+	}, 30_000);
+
+	it("does not choose between the providers the patterns name", async () => {
+		const { model, stderr } = await startScoped("openai/gpt-4o,anthropic/claude-sonnet-4-6");
+		expect(stderr).toContain("--api-key requires a model to be specified");
+		expect(model).toBeUndefined();
+	}, 30_000);
+});

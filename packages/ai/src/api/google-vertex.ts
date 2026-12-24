@@ -52,6 +52,7 @@ import {
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
+	withAbortSignal,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -130,7 +131,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				params = nextParams as GenerateContentParameters;
 			}
 			const googleStream = await retryGoogleRequest(
-				() => client.models.generateContentStream(params),
+				(headerTimeout) => client.models.generateContentStream(withAbortSignal(params, headerTimeout)),
 				model,
 				options,
 			);

@@ -191,6 +191,8 @@ type ActiveRun = {
 	listenerFailure?: { error: unknown; aborted: boolean };
 	/** The model of the current turn's request, which hooks may have changed from the selected one. */
 	requestModel?: Model<any>;
+	/** Calls that run besides the first one of their ID, by ID: a model may give several calls one ID. */
+	repeatedToolCalls?: Map<string, number>;
 };
 
 /**
@@ -691,6 +693,12 @@ export class Agent {
 				break;
 
 			case "tool_execution_start": {
+				if (this.activeRun && this._state.pendingToolCalls.has(event.toolCallId)) {
+					this.activeRun.repeatedToolCalls ??= new Map();
+					const repeated = this.activeRun.repeatedToolCalls;
+					repeated.set(event.toolCallId, (repeated.get(event.toolCallId) ?? 0) + 1);
+					break;
+				}
 				const pendingToolCalls = new Set(this._state.pendingToolCalls);
 				pendingToolCalls.add(event.toolCallId);
 				this._state.pendingToolCalls = pendingToolCalls;
@@ -698,6 +706,12 @@ export class Agent {
 			}
 
 			case "tool_execution_end": {
+				const repeated = this.activeRun?.repeatedToolCalls;
+				const others = repeated?.get(event.toolCallId);
+				if (repeated && others) {
+					repeated.set(event.toolCallId, others - 1);
+					break;
+				}
 				const pendingToolCalls = new Set(this._state.pendingToolCalls);
 				pendingToolCalls.delete(event.toolCallId);
 				this._state.pendingToolCalls = pendingToolCalls;

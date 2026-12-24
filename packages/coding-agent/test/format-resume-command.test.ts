@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR } from "../src/config.ts";
-import type { SessionManager } from "../src/core/session-manager.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { formatResumeCommand, getProgramResumeCommand } from "../src/modes/interactive/interactive-mode.ts";
 
 const tempDirs: string[] = [];
@@ -35,10 +35,15 @@ function setStdoutIsTTY(value: boolean): void {
 	Object.defineProperty(process.stdout, "isTTY", { configurable: true, value });
 }
 
-function createTempFile(): string {
+function createTempDir(): string {
 	const dir = mkdtempSync(join(tmpdir(), "pi-format-resume-command-"));
 	tempDirs.push(dir);
-	const file = join(dir, "session.jsonl");
+	return dir;
+}
+
+function createTempFile(): string {
+	// Named as pi names the file of a new session.
+	const file = join(createTempDir(), "2026-01-01T00-00-00-000Z_test-session.jsonl");
 	writeFileSync(file, "\n");
 	return file;
 }
@@ -216,5 +221,42 @@ describe("getProgramResumeCommand", () => {
 			argv: [APP_NAME, "--session", "test-session"],
 			cwd: "/tmp/other-project",
 		});
+	});
+
+	it("names the file of an imported copy, which has the ID of the original", () => {
+		const cwd = createTempDir();
+		const sessionDir = join(cwd, "sessions");
+		const original = SessionManager.create(cwd, sessionDir, { id: "project" });
+		original.appendMessage({ role: "user", content: "before export", timestamp: 1 });
+		const copies = ["session-export.jsonl", `${basename(original.getSessionFile()!, ".jsonl")}-1.jsonl`].map(
+			(name) => {
+				const copy = join(sessionDir, name);
+				copyFileSync(original.getSessionFile()!, copy);
+				return copy;
+			},
+		);
+
+		for (const copy of copies) {
+			const session = SessionManager.open(copy, sessionDir);
+			expect(getProgramResumeCommand(session, [])?.argv).toEqual([
+				APP_NAME,
+				"--session-dir",
+				sessionDir,
+				"--session",
+				copy,
+			]);
+		}
+		// The original is still found by its ID, whatever the copies are called.
+		expect(getProgramResumeCommand(original, [])?.argv.at(-1)).toBe("project");
+		copyFileSync(original.getSessionFile()!, join(sessionDir, "0-copy.jsonl"));
+		expect(SessionManager.findById(cwd, "project", sessionDir)).toBe(original.getSessionFile());
+	});
+
+	it("names the file of a session whose ID reads as a path", () => {
+		const cwd = createTempDir();
+		const session = SessionManager.create(cwd, join(cwd, "sessions"), { id: "work.jsonl" });
+		session.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+
+		expect(getProgramResumeCommand(session, [])?.argv.at(-1)).toBe(session.getSessionFile());
 	});
 });

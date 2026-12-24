@@ -427,10 +427,26 @@ describe("globs", () => {
 			["*.ts}", "unopened alternate group"],
 			["app/[id/*.ts", "unclosed character class"],
 			["a\\", "dangling"],
+			["*[9-0].ts", "invalid range; '9' > '0'"],
+			["{a,[!b-a]}.ts", "invalid range; 'b' > 'a'"],
 		] as const) {
 			await expect(find(glob)).rejects.toThrow(error);
 			await expect(grep("needle", { glob })).rejects.toThrow(error);
 		}
+		for (const glob of ["[]-a].ts", "[--a].ts", "[a-].ts", "[a-a].ts", "[!0-9-].ts"]) {
+			expect(await find(glob), glob).toEqual(["a.ts"]);
+		}
+	});
+
+	test("an empty alternative matches nothing, also in an ignore file", async () => {
+		mkdirSync(join(root, "ws", ".git"), { recursive: true });
+		write("ws/index.ts");
+		write("ws/index.test.ts");
+		expect(await find("*.{test.,}ts")).toEqual(["index.test.ts"]);
+		expect(await grep("needle", { glob: "*.{test.,}ts" })).toEqual(["index.test.ts:1:needle"]);
+		write("ws/.gitignore", "*.{test.,}ts\n");
+		expect(await find("*.ts")).toEqual(["index.ts"]);
+		expect(await grep("needle")).toEqual(["index.ts:1:needle"]);
 	});
 
 	test("an empty pattern, or the search folder itself, finds everything", async () => {
@@ -451,6 +467,54 @@ describe("expressions", () => {
 		// (A brace that starts no repetition is taken as text.)
 		write("ws/b.ts", "import { a }\n");
 		expect(await grep("import {")).toEqual(["b.ts:1:import { a }"]);
+	});
+
+	test("escapes of a character by its number, and of the bell", async () => {
+		write("ws/a.txt", "A\nxQ1\na\n\u0007\nU00000041\n\u{1F600}\n");
+		for (const pattern of ["\\x41", "\\u0041", "\\U00000041", "\\U{41}", "\\x{0000000041}", "[\\x41]"]) {
+			expect(await grep(`^${pattern}$`), pattern).toEqual(["a.txt:1:A"]);
+		}
+		expect(await grep("\\a")).toEqual(["a.txt:4:\u0007"]);
+		expect(await grep("[\\a]")).toEqual(["a.txt:4:\u0007"]);
+		expect(await grep("^\\U0001F600$")).toEqual(["a.txt:6:\u{1F600}"]);
+		for (const pattern of ["\\xQ1", "\\x4", "\\u004", "\\U0041", "\\x{}", "\\x{110000}", "\\u{d800}", "[\\xQ]"]) {
+			await expect(grep(pattern), pattern).rejects.toThrow("needs the hexadecimal number");
+		}
+	});
+
+	test("words of any script in a long line, as in a short one", async () => {
+		const lines = [2233, 2234, 60_000].flatMap((length) => ["日".repeat(length), `${"日".repeat(length)}!`]);
+		write("ws/a.txt", `${lines.join("\n")}\n`);
+		const found = async (pattern: string) => {
+			const result = await nativeGrep({
+				root: join(root, "ws"),
+				isDirectory: true,
+				pattern,
+				limit: 100,
+				keepChars: 10,
+				slowLines: "skip",
+			});
+			const numbers = (of: { lineNumber: number }[]) => of.map((line) => line.lineNumber);
+			return { matched: numbers(result.matches), slow: numbers(result.slowLines) };
+		};
+		// (A line that could take too long is left to ripgrep, not searched for ASCII words.)
+		expect(await found("^\\w+$")).toEqual({ matched: [1, 3], slow: [5, 6] });
+		expect(await found("\\w\\W")).toEqual({ matched: [2, 4, 6], slow: [] });
+		expect(await found("\\b!")).toEqual({ matched: [2, 4, 6], slow: [] });
+	});
+
+	test("a \\W in a class is of words of any script", async () => {
+		const lines = ["日本!", "日本語", "Hello!", "é-", "é.", "é_", "é]", "日 本", "😀"];
+		write("ws/a.txt", `${lines.join("\n")}\n`);
+		const found = async (pattern: string) => (await grep(pattern)).map((line) => line.split(":").slice(2).join(":"));
+		expect(await found("^\\w+[\\W.]$")).toEqual(["日本!", "Hello!", "é-", "é.", "é]"]);
+		expect(await found("^é[\\W_]$")).toEqual(["é-", "é.", "é_", "é]"]);
+		expect(await found("^é[^\\W_]?$")).toEqual([]);
+		expect(await found("^é[^\\W-]$")).toEqual(["é_"]);
+		expect(await found("^[^\\W]+$")).toEqual(["日本語", "é_"]);
+		expect(await found("^\\w[\\W-]\\w$")).toEqual(["日 本"]);
+		expect(await found("^[\\Wa-c]$")).toEqual(["😀"]);
+		expect(await found("^é[\\W\\]]?[(&]?$")).toEqual(["é-", "é.", "é]"]);
 	});
 
 	test("words of any script", async () => {

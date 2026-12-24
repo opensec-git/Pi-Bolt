@@ -193,6 +193,35 @@ describe("withFileMutationQueue", () => {
 		expect(order).toEqual(["first", "second", "third"]);
 	});
 
+	it("uses the queue of a missing file for links to it", async () => {
+		const dir = await createTempDir();
+		await mkdir(join(dir, "real"));
+		await symlink(join(dir, "real"), join(dir, "folder"), process.platform === "win32" ? "junction" : "dir");
+		await symlink(join("folder", "new.txt"), join(dir, "alias.txt"));
+		await symlink("alias.txt", join(dir, "second-alias.txt"));
+		const order: string[] = [];
+		const running = createDeferred();
+		const release = createDeferred();
+		const first = withFileMutationQueue(join(dir, "second-alias.txt"), async () => {
+			running.resolve();
+			await release.promise;
+			order.push("first");
+		});
+		await running.promise;
+		const second = withFileMutationQueue(join(dir, "real", "new.txt"), async () => {
+			order.push("second");
+		});
+		const third = withFileMutationQueue(join(dir, "alias.txt"), async () => {
+			order.push("third");
+		});
+		// (Registered in order: once this one has run, the others would have too, had they not waited for the first.)
+		await withFileMutationQueue(join(dir, "other.txt"), async () => {});
+		await withFileMutationQueue(join(dir, "other.txt"), async () => {});
+		release.resolve();
+		await Promise.all([first, second, third]);
+		expect(order).toEqual(["first", "second", "third"]);
+	});
+
 	it("does not emit an unhandled rejection when key resolution fails while registration is busy", async () => {
 		const dir = await createTempDir();
 		const loopA = join(dir, "loop-a");

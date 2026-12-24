@@ -1,5 +1,6 @@
-import { constants, lstatSync } from "node:fs";
+import { constants, lstatSync, readlinkSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
 export async function pathExists(filePath: string): Promise<boolean> {
@@ -18,10 +19,43 @@ export function expandPath(filePath: string): string {
 
 /**
  * Resolve a path relative to the given cwd, as written: what `write` creates.
- * Handles ~ expansion and absolute paths.
+ * Handles ~ expansion and absolute paths. Only a path with a `..` asks the file system: after a link, that is the
+ * folder above the link's target.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-	return resolvePath(filePath, cwd);
+	if (!PARENT_NAME.test(filePath)) return resolvePath(filePath, cwd);
+	return followPath(normalizePath(filePath), resolvePath(cwd));
+}
+
+const PARENT_NAME = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+/** The most links followed for one path (Linux's own limit). */
+const MAX_LINKS = 40;
+
+/**
+ * Where `path`, given in `folder`, is, with each `..` taken as the file system takes it: `link/../a` is next to what
+ * `link` points to, not next to `link`. Other links stay as written, and what does not exist is taken by its name. On
+ * Windows the path's text alone decides, as in its own file functions.
+ */
+export function followPath(path: string, folder: string, links = { left: MAX_LINKS }): string {
+	if (process.platform === "win32") return resolve(folder, path);
+	let at = isAbsolute(path) ? "/" : folder;
+	for (const name of path.split("/")) at = name === ".." ? parentOf(at, links) : join(at, name);
+	return at;
+}
+
+function parentOf(folder: string, links: { left: number }): string {
+	for (let at = folder; ; ) {
+		let target: string;
+		try {
+			target = readlinkSync(at);
+		} catch {
+			return dirname(at); // (Not a link, or nothing there.)
+		}
+		// (A loop of links stays in the path: the file system then reports it.)
+		if (links.left-- <= 0) return folder;
+		at = followPath(target, dirname(at), links);
+	}
 }
 
 /** One spelling of a path a tool was given, and where it places. */

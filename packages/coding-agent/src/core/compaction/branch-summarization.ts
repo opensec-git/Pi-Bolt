@@ -25,7 +25,7 @@ import { completeSummarization, getSummarizationFailure, truncateMiddle } from "
 import {
 	computeFileLists,
 	createFileOps,
-	extractFileOpsFromMessage,
+	extractFileOpsFromMessages,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -272,9 +272,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	messages.reverse();
 
 	// Extract file ops from tool calls oldest first, so the newest touch of a path counts as its most recent.
-	for (let i = visited.length - 1; i >= 0; i--) {
-		extractFileOpsFromMessage(visited[i], fileOps);
-	}
+	extractFileOpsFromMessages(visited.reverse(), fileOps);
 
 	return { messages, fileOps, totalTokens };
 }

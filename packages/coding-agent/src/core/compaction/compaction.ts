@@ -43,7 +43,7 @@ import { combineUsage } from "../usage-totals.ts";
 import {
 	computeFileLists,
 	createFileOps,
-	extractFileOpsFromMessage,
+	extractFileOpsFromMessages,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -86,9 +86,7 @@ function extractFileOperations(
 	}
 
 	// Extract from tool calls in messages
-	for (const msg of messages) {
-		extractFileOpsFromMessage(msg, fileOps);
-	}
+	extractFileOpsFromMessages(messages, fileOps);
 
 	return fileOps;
 }
@@ -1312,11 +1310,7 @@ export function prepareCompaction(
 	const fileOps = extractFileOperations(messagesToSummarize, sourceEntries, prevCompactionIndex);
 
 	// Also extract file ops from turn prefix if splitting
-	if (cutPoint.isSplitTurn) {
-		for (const msg of turnPrefixMessages) {
-			extractFileOpsFromMessage(msg, fileOps);
-		}
-	}
+	if (cutPoint.isSplitTurn) extractFileOpsFromMessages(turnPrefixMessages, fileOps);
 
 	return {
 		firstKeptEntryId,

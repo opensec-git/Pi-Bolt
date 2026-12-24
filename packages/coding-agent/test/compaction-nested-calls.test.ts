@@ -5,6 +5,7 @@ import {
 	computeFileLists,
 	createFileOps,
 	extractFileOpsFromMessage,
+	extractFileOpsFromMessages,
 	MAX_FILE_LIST_ENTRIES,
 } from "../src/core/compaction/utils.ts";
 
@@ -34,6 +35,44 @@ describe("compaction file operations", () => {
 			omittedReadFiles: 0,
 			omittedModifiedFiles: 0,
 		});
+	});
+
+	it("leave out calls that failed", () => {
+		const result = (
+			toolCallId: string,
+			isError: boolean,
+			nestedCalls?: ToolResultMessage["nestedCalls"],
+		): ToolResultMessage => ({
+			role: "toolResult",
+			toolCallId,
+			toolName: "edit",
+			content: [],
+			isError,
+			timestamp: 0,
+			nestedCalls,
+		});
+		const fileOps = createFileOps();
+		extractFileOpsFromMessages(
+			[
+				fauxAssistantMessage([
+					fauxToolCall("edit", { path: "absent.ts" }, { id: "1" }),
+					fauxToolCall("write", { path: "written.ts" }, { id: "2" }),
+				]),
+				result("1", true),
+				result("2", false),
+				// The ID of the call that failed, used again.
+				fauxAssistantMessage([fauxToolCall("edit", { path: "edited.ts" }, { id: "1" })]),
+				result("1", false, {
+					calls: [
+						{ id: "1/1", name: "write", arguments: { path: "nested-failed.ts" }, status: "error" },
+						{ id: "1/2", name: "write", arguments: { path: "nested.ts" }, status: "ok" },
+					],
+					complete: true,
+				}),
+			],
+			fileOps,
+		);
+		expect(computeFileLists(fileOps).modifiedFiles.sort()).toEqual(["edited.ts", "nested.ts", "written.ts"]);
 	});
 
 	it("omits the modified file touched longest ago, whether edited or written", () => {

@@ -58,6 +58,20 @@ function classEnd(p: string, start: number): number {
 	return -1;
 }
 
+/** The first range of a class's `members` that ends before it starts (`9-0`), as `matchClass` reads them. */
+function reversedRange(members: string): [string, string] | undefined {
+	const chars = [...members.replace(/^[!^]/, "")];
+	for (let i = 0; i < chars.length; i++) {
+		if (chars[i] === "\\" && i + 1 < chars.length) i++;
+		const low = chars[i]!;
+		if (chars[i + 1] !== "-" || i + 2 >= chars.length) continue;
+		i += chars[i + 2] === "\\" && i + 3 < chars.length ? 3 : 2;
+		const high = chars[i]!;
+		if (low.codePointAt(0)! > high.codePointAt(0)!) return [low, high];
+	}
+	return undefined;
+}
+
 /** Why ripgrep and fd refuse `glob`, in their words; undefined for one they take. */
 function globError(glob: string): string | undefined {
 	let depth = 0;
@@ -70,8 +84,11 @@ function globError(glob: string): string | undefined {
 		} else if (c === "}") {
 			if (--depth < 0) return "unopened alternate group; missing '{' (maybe escape '}' with '[}]'?)";
 		} else if (c === "[") {
-			i = classEnd(glob, i) - 1;
-			if (i < 0) return "unclosed character class; missing ']'";
+			const end = classEnd(glob, i) - 1;
+			if (end < 0) return "unclosed character class; missing ']'";
+			const range = reversedRange(glob.slice(i + 1, end));
+			if (range) return `invalid range; '${range[0]}' > '${range[1]}'`;
+			i = end;
 		}
 	}
 	return depth > 0 ? "unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)" : undefined;
@@ -85,7 +102,8 @@ function checkGlob(glob: string): void {
 
 /**
  * `*.{ts,tsx}` -> `*.ts`, `*.tsx` (nested braces too), and `*.{ts}` -> `*.ts`; a pattern without braces as it is. A brace in
- * a class (`[{]`) is a plain character. Throws when that is more than `limit` patterns.
+ * a class (`[{]`) is a plain character. As in ripgrep and fd, an empty alternative matches nothing (`*.{test.,}ts` ->
+ * `*.test.ts`), and braces with no other (`{,}`) are left out. Throws when that is more than `limit` patterns.
  */
 export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): string[] {
 	if (limit < 1) throw new Error(`The glob's braces expand to too many patterns (at most ${MAX_BRACE_EXPANSIONS})`);
@@ -121,7 +139,8 @@ export function expandBraces(pattern: string, limit = MAX_BRACE_EXPANSIONS): str
 				const head = pattern.slice(0, open);
 				const tail = pattern.slice(i + 1);
 				const expanded: string[] = [];
-				for (const part of parts) {
+				const filled = parts.filter((part) => !/^[{},]*$/.test(part));
+				for (const part of filled.length > 0 ? filled : [""]) {
 					expanded.push(...expandBraces(`${head}${part}${tail}`, limit - expanded.length));
 				}
 				return expanded;
@@ -2372,17 +2391,21 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 		source = source.slice(4);
 	}
 	source = source.replace(/\(\?P</g, "(?<");
-	// `\x{1F600}` and `\u{65}`, a code point (in JavaScript without the u flag, `\u{65}` is 65 u's): as \uXXXX, or two for
-	// a code point past U+FFFF. (An escaped backslash before it is left alone.)
-	source = source.replace(/(?<!\\)((?:\\\\)*)\\[xu]\{([0-9A-Fa-f]{1,6})\}/g, (match, slashes: string, hex: string) => {
-		const codePoint = Number.parseInt(hex, 16);
-		if (codePoint > 0x10ffff) return match; // (Not a code point: left for the expression to refuse.)
-		const units = String.fromCodePoint(codePoint);
-		const escaped = [...Array(units.length).keys()]
-			.map((k) => `\\u${units.charCodeAt(k).toString(16).padStart(4, "0")}`)
-			.join("");
-		return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
-	});
+	// `\x{1F600}`, `\u{65}` and `\U00000041`, a code point (in JavaScript without the u flag, `\u{65}` is 65 u's): as \uXXXX,
+	// or two for a code point past U+FFFF. (An escaped backslash before it is left alone.)
+	source = source.replace(
+		/(?<!\\)((?:\\\\)*)\\(?:[xuU]\{([0-9A-Fa-f]+)\}|U([0-9A-Fa-f]{8}))/g,
+		(match, slashes: string, braced: string | undefined, plain: string | undefined) => {
+			const codePoint = Number.parseInt(braced ?? plain ?? "", 16);
+			// (Not a character: left for `translateForms` to refuse.)
+			if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return match;
+			const units = String.fromCodePoint(codePoint);
+			const escaped = [...Array(units.length).keys()]
+				.map((k) => `\\u${units.charCodeAt(k).toString(16).padStart(4, "0")}`)
+				.join("");
+			return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
+		},
+	);
 	if (!/[[\\({\n\ud800-\udbff]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
@@ -2410,6 +2433,9 @@ const isWordChar = (c: string | undefined) => c !== undefined && /^[0-9A-Za-z_]$
 
 /** Letters that after a backslash mean nothing to ripgrep, which refuses them. (`\c` and `\k` have a meaning in JavaScript.) */
 const NO_ESCAPE = /[CEFGHIJKLMNOQRTVXYZeghijlmoqy]/;
+
+/** What `\x` and `\u` need after the backslash. (`\U` and the forms in braces are translated by then.) */
+const HEX_ESCAPE = /^(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})/;
 
 /** As ripgrep, which refuses a pattern with a line break too: it would find nothing, or only its other alternatives. */
 const LINE_BREAK_ERROR =
@@ -2461,6 +2487,11 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 			} else if (next !== undefined && NO_ESCAPE.test(next)) {
 				// (`\Z`, `\h`: in JavaScript the letter itself, a search for another text.)
 				throw new Error(`regex parse error: unrecognized escape sequence \\${next}`);
+			} else if (next !== undefined && "xuU".includes(next) && !HEX_ESCAPE.test(source.slice(i + 1, i + 6))) {
+				// (`\xQ1`: in JavaScript the text "xQ1".)
+				throw new Error(`regex parse error: \\${next} needs the hexadecimal number of a character`);
+			} else if (next === "a") {
+				out += "\\x07";
 			} else {
 				out += c + (next ?? "");
 			}
@@ -2686,6 +2717,39 @@ const WORD_FORMS: Record<string, string> = {
 	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?![${WORD_CHARS}]))`,
 };
 
+/** An expression for the flag `flag`, and whether it differs only for a line with an emoji. */
+interface UnicodeForm {
+	source: string;
+	flag: "u" | "v";
+	onlyLongChars: boolean;
+}
+
+/** The class that starts at `source[start]` (`[`), for the v flag with words of any script; and where its `]` is. */
+function unicodeSet(source: string, start: number): { out: string; end: number } {
+	let out = "[";
+	let i = start + 1;
+	if (source[i] === "^") {
+		out += "^";
+		i++;
+	}
+	// Whether a `-` here is a character: at the class's ends, and next to a class such as `\w`.
+	let plainDash = true;
+	for (; i < source.length && source[i] !== "]"; i++) {
+		const c = source[i];
+		if (c === "-" && !plainDash && source[i + 1] !== "]" && !/^\\[wWdDsS]/.test(source.slice(i + 1, i + 3))) {
+			out += c;
+			continue;
+		}
+		const char = c === "\\" ? (source[++i] ?? "") : c;
+		const escaped = c === "\\" && /[0-9A-Za-z]/.test(char);
+		plainDash = escaped && "wWdDsS".includes(char);
+		if (escaped) out += char === "w" ? WORD_CHARS : char === "W" ? WORD_FORMS.W : `\\${char}`;
+		// (Signs have a meaning of their own in the v flag's classes.)
+		else out += /[!-/:-@[-`{-~]/.test(char) ? `\\x${char.charCodeAt(0).toString(16)}` : char;
+	}
+	return { out: `${out}]`, end: i };
+}
+
 /** A character beyond U+FFFF (an emoji, for example), which is two for an expression without the u flag. */
 const LONG_CHAR = /[\ud800-\udfff]/;
 
@@ -2693,9 +2757,9 @@ const LONG_CHAR = /[\ud800-\udfff]/;
  * `source` for the u flag, with `\w`, `\W`, `\b` and `\B` of words in any script, as ripgrep has them (JavaScript's know ASCII
  * words only: `name: \w+` would not find "name: Über"). An expression without them but with a form that takes any one
  * character (`.`, `\S`, `[^x]`), or with an emoji of its own, differs only for a line with an emoji (`onlyLongChars`).
- * Undefined for other expressions, and for one with a `\W` in a class.
+ * Undefined for other expressions. With a `\W` in a class it is for the v flag (`sets`), which has classes within classes.
  */
-function unicodeWords(source: string): { source: string; onlyLongChars: boolean } | undefined {
+function unicodeWords(source: string, sets = false): UnicodeForm | undefined {
 	let anyChar = LONG_CHAR.test(source);
 	if (!anyChar && !/\\[wWbBSD]|\.|\[\^/.test(source)) return undefined;
 	let out = "";
@@ -2714,7 +2778,7 @@ function unicodeWords(source: string): { source: string; onlyLongChars: boolean 
 					i++;
 				}
 			} else if (inClass && next === "W") {
-				return undefined;
+				return unicodeWords(source, true);
 			} else {
 				if (next === "S" || next === "D") anyChar = true;
 				// (With the u flag only signs of the syntax may be escaped: `\"` is refused.)
@@ -2723,6 +2787,10 @@ function unicodeWords(source: string): { source: string; onlyLongChars: boolean 
 		} else if (inClass) {
 			if (c === "]") inClass = false;
 			out += c;
+		} else if (c === "[" && sets) {
+			const set = unicodeSet(source, i);
+			out += set.out;
+			i = set.end;
 		} else if (c === "[") {
 			inClass = true;
 			if (source[i + 1] === "^") anyChar = true;
@@ -2736,7 +2804,8 @@ function unicodeWords(source: string): { source: string; onlyLongChars: boolean 
 			out += c === "}" || c === "]" ? `\\${c}` : c;
 		}
 	}
-	return words || anyChar ? { source: out, onlyLongChars: !words } : undefined;
+	if (sets) return { source: out, flag: "v", onlyLongChars: false };
+	return words || anyChar ? { source: out, flag: "u", onlyLongChars: !words } : undefined;
 }
 
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
@@ -2744,6 +2813,8 @@ interface LineTest {
 	test: (line: string) => boolean;
 	/** The test of `text`, which has characters outside ASCII, where it can differ (`unicodeWords`); compiled at its first use. */
 	unicodeTest?: (text: string) => (line: string) => boolean;
+	/** Whether the expression has words of any script (`unicodeWords`), for its bound on such a text. */
+	anyScript: boolean;
 	work: RegexWork;
 	slow: SlowLine;
 }
@@ -2756,11 +2827,17 @@ const PIECE_CHARS = 64 * 1024;
 /**
  * Whether `line` has a match of `test`, or is too long for it (regex-work.ts). The first parts of a long line are tried
  * before the line's own bound is found (`work.fits`), which takes about as long as a run of the expression over it.
+ * `anyScript`: `test` has words of any script, and the line characters outside ASCII.
  */
-function lineVerdict(line: string, test: (line: string) => boolean, work: RegexWork): "match" | "none" | "slow" {
+function lineVerdict(
+	line: string,
+	test: (line: string) => boolean,
+	work: RegexWork,
+	anyScript: boolean,
+): "match" | "none" | "slow" {
 	if (work.fitsByCounts(line)) return test(line) ? "match" : "none";
-	if (matchInPieces(line, test, work)) return "match";
-	if (!work.fits(line)) return "slow";
+	if (matchInPieces(line, test, work, anyScript)) return "match";
+	if (!work.fits(line, anyScript)) return "slow";
 	return test(line) ? "match" : "none";
 }
 
@@ -2771,13 +2848,15 @@ function lineVerdict(line: string, test: (line: string) => boolean, work: RegexW
  * has. A match usually comes early: in a minified file, `import .* from` has a match within the first "import"s of a line
  * that is too long for it as a whole.
  */
-function matchInPieces(line: string, test: (line: string) => boolean, work: RegexWork): boolean {
+function matchInPieces(line: string, test: (line: string) => boolean, work: RegexWork, anyScript: boolean): boolean {
 	if (!work.local) return false;
 	let size = PIECE_CHARS;
 	let at = 0;
 	for (let tried = 0; tried < PIECES_TRIED && at < line.length; ) {
-		const piece = line.slice(at, at + size);
-		if (!work.fits(piece)) {
+		// (Without half a character past U+FFFF at its ends, which would be a character of its own.)
+		const from = isLowHalf(line, at) ? at + 1 : at;
+		const piece = line.slice(from, isLowHalf(line, at + size) ? at + size - 1 : at + size);
+		if (!work.fits(piece, anyScript)) {
 			if (size === 1) return false;
 			size >>= 1;
 			continue;
@@ -2788,6 +2867,12 @@ function matchInPieces(line: string, test: (line: string) => boolean, work: Rege
 		at += Math.max(1, size >> 1);
 	}
 	return false;
+}
+
+/** Whether the character at `i` is the second half of one past U+FFFF. */
+function isLowHalf(text: string, i: number): boolean {
+	const code = text.charCodeAt(i);
+	return code >= 0xdc00 && code <= 0xdfff;
 }
 
 /**
@@ -2822,12 +2907,10 @@ function searchLines(
 			const text = String(buffer.toString("utf8", start, sliceEnd));
 			let verdict: "match" | "none" | "slow" = "match";
 			if (test !== undefined) {
-				// (Fewer characters than bytes: some are outside ASCII. The bound holds for `unicodeTest` from the counts only.)
-				const run =
-					test.unicodeTest !== undefined && text.length !== end - start && test.work.fitsByCounts(text)
-						? test.unicodeTest(text)
-						: test.test;
-				verdict = lineVerdict(text, run, test.work);
+				// (Fewer characters than bytes: some are outside ASCII.)
+				const beyondAscii = text.length !== end - start;
+				const run = test.unicodeTest !== undefined && beyondAscii ? test.unicodeTest(text) : test.test;
+				verdict = lineVerdict(text, run, test.work, test.anyScript && beyondAscii);
 			}
 			if (verdict !== "none") {
 				line += countLines(buffer, counted, start);
@@ -2958,9 +3041,9 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	}
 	const unicodeOne = () => {
 		try {
-			return unicodeForm === undefined ? undefined : new RegExp(unicodeForm.source, `${flags}u`);
+			return unicodeForm === undefined ? undefined : new RegExp(unicodeForm.source, `${flags}${unicodeForm.flag}`);
 		} catch {
-			return undefined; // (A form the u flag does not take: ASCII words.)
+			return undefined; // (A form the flag does not take: ASCII words.)
 		}
 	};
 	const anchored = /[$^]/.test(source);
@@ -2973,7 +3056,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 	const beyondAscii = ownText.test(source) ? unicodeOne() : undefined;
 	if (beyondAscii) {
 		one = beyondAscii;
-		flags += "u";
+		flags = one.flags;
 	}
 	const test = testOf(one);
 	let unicode: ((line: string) => boolean) | undefined;
@@ -2985,6 +3068,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 					unicode ??= testOf(unicodeOne() ?? one);
 					return unicode;
 				};
+	const anyScript = unicodeForm !== undefined && !unicodeForm.onlyLongChars;
 	const work = regexWork(source, ignoreCase, parsedAlternatives);
 	// Texts every match contains one of: only the lines that have one are run through the expression.
 	const literals = requiredLiterals(source, ignoreCase, parsedAlternatives);
@@ -3007,7 +3091,7 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 									? indexOfIgnoringCase(buffer, needles[0]!, from, pivots[0]!)
 									: buffer.indexOf(needles[0]!, from)
 						: firstOfAny(buffer, needles, indexOf, ignoreCase ? pivots : undefined),
-					{ test, unicodeTest, work, slow },
+					{ test, unicodeTest, anyScript, work, slow },
 					filePath,
 					budget,
 					keepChars,
@@ -3072,7 +3156,13 @@ function regexMatcher(source: string, ignoreCase: boolean, parsedAlternatives?: 
 							}
 							// (The line alone: `text` up to its line break, if it has one.)
 							const lineEnd = text.endsWith("\n") ? text.length - 1 : text.length;
-							const verdict = lineVerdict(text.slice(0, lineEnd), test, work);
+							const beyondAscii = text.length !== to - from;
+							const verdict = lineVerdict(
+								text.slice(0, lineEnd),
+								unicodeTest !== undefined && beyondAscii ? unicodeTest(text) : test,
+								work,
+								anyScript && beyondAscii,
+							);
 							if (verdict !== "none") {
 								if (verdict === "match") {
 									const rawLine = stripCr(text.slice(0, Math.min(lineEnd, keepChars)));

@@ -74,6 +74,9 @@ export function createWriteToolDefinition(
 			_onUpdate?,
 			ctx?: ExtensionContext,
 		) {
+			if ((process.platform === "win32" ? /[\\/]\.?$/ : /\/\.?$/).test(path)) {
+				throw new Error(`Could not write file: ${path}. A path that ends with a slash names a folder.`);
+			}
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
 			return withFileMutationQueue(absolutePath, async () => {

@@ -515,6 +515,13 @@ function overlapsAnother(content: string, oldText: string, newText: string, inde
 	return false;
 }
 
+/** How often `searched` occurs in `text` from `first` on, one after the other. */
+function countFrom(text: string, searched: string, first: number): number {
+	let count = 0;
+	for (let at = first; at !== -1; at = text.indexOf(searched, at + searched.length)) count++;
+	return count;
+}
+
 /** Occurrences of `oldText` in `fuzzyContent`, which is `content` fuzzy-normalized. */
 function countOccurrences(
 	content: string,
@@ -524,11 +531,10 @@ function countOccurrences(
 	exactIndex: number | undefined,
 ): number {
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	let count = 0;
 	// Text of only trailing whitespace normalizes to nothing: its exact occurrences count.
 	const [text, searched] = fuzzyOldText.length === 0 ? [content, oldText] : [fuzzyContent, fuzzyOldText];
 	const first = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : text.indexOf(searched);
-	for (let at = first; at !== -1; at = text.indexOf(searched, at + searched.length)) count++;
+	const count = countFrom(text, searched, first);
 	return count === 1 && overlapsAnother(text, searched, newText, first) ? 2 : count;
 }
 
@@ -622,7 +628,11 @@ export function applyEditsToNormalizedContent(
 
 		// normalizeForFuzzyMatch is idempotent, so this is the normalized replacement base either way.
 		const exactIndex = sameSearchText && !matchResult.usedFuzzyMatch ? matchResult.index : undefined;
-		const occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, edit.newText, exactIndex);
+		let occurrences = countOccurrences(normalizedContent, fuzzyContent, edit.oldText, edit.newText, exactIndex);
+		// (Normalizing joins a letter and the combining accent after it, which hides an exact occurrence that ends between them.)
+		if (occurrences <= 1 && (usedFuzzyMatch || !sameSearchText) && !initialMatches[i].usedFuzzyMatch) {
+			occurrences = countFrom(normalizedContent, edit.oldText, initialMatches[i].index);
+		}
 		if (occurrences > 1) {
 			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
 		}

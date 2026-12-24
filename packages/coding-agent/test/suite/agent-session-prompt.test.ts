@@ -283,6 +283,22 @@ describe("AgentSession prompt characterization", () => {
 		expect(expandedPrompt).toBe("Review this code: src/index.ts");
 	});
 
+	it.each(["Review parser", "/review parser"])("does not send %j when it is aborted at once", async (text) => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("ok")]);
+		const preflight: string[] = [];
+
+		const cancelled = harness.session.prompt(text, { preflightResult: (result) => preflight.push(result) });
+		await harness.session.abort();
+		await cancelled;
+		expect(preflight).toEqual(["handled"]);
+		expect(harness.faux.state.callCount).toBe(0);
+
+		await harness.session.prompt("/later");
+		expect(harness.faux.state.callCount).toBe(1);
+	});
+
 	it("asks for prompt templates only for text that starts with /", async () => {
 		// The resource loader reads template files at their first use: a prompt that cannot name one must not read them.
 		const getPrompts = vi.fn(() => ({ prompts: [], diagnostics: [] }));

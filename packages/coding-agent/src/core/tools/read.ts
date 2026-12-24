@@ -20,7 +20,7 @@ import {
 import { detachSharedString } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { nativeByteScans } from "../native-byte-scans.ts";
-import { findFile, readCandidates } from "./path-utils.ts";
+import { findFile, type PathCandidate, readCandidates } from "./path-utils.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { readOutputSchema, readSchema } from "./tool-schemas.generated.ts";
@@ -641,6 +641,12 @@ async function selectLinesFromStream(
 	return { totalFileLines: line + 1, truncation, firstLineBytes };
 }
 
+/** A file as a word of a shell command: as spelled when a shell reads that as it is, else its quoted absolute path. */
+function shellOperand({ spelling, absolutePath }: PathCandidate): string {
+	if (/^(?:~\/|[\w./@])[\w./@%+=:,-]*$/.test(spelling) && !spelling.startsWith("file://")) return spelling;
+	return `'${absolutePath.replaceAll("'", "'\\''")}'`;
+}
+
 export function createReadToolDefinition(
 	cwd: string,
 	options?: ReadToolOptions,
@@ -942,7 +948,7 @@ export function createReadToolDefinition(
 								if (truncation.firstLineExceedsLimit) {
 									// First line alone exceeds the byte limit. Point the model at a bash fallback.
 									const firstLineSize = formatSize(firstLineBytes());
-									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${found.spelling} | head -c ${DEFAULT_MAX_BYTES}]`;
+									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${shellOperand(found)} | head -c ${DEFAULT_MAX_BYTES}]`;
 									details = { truncation: truncationDetails(truncation) };
 									outputIsStandalone = true;
 								} else if (truncation.truncated) {

@@ -594,6 +594,9 @@ function toolChangesOf(message: SystemMessage): SystemMessage | undefined {
 	return changes;
 }
 
+/** A user message in the agent's queue, with its text as it was queued. Two messages can have the same text. */
+type QueuedUserMessage = { message: UserMessage; text: string };
+
 export class AgentSession {
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
@@ -615,9 +618,9 @@ export class AgentSession {
 	private _resolveIdleWait: (() => void) | undefined;
 
 	/** Tracks pending steering messages for UI display. Removed when delivered. */
-	private _steeringMessages: string[] = [];
+	private _steeringMessages: QueuedUserMessage[] = [];
 	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
-	private _followUpMessages: string[] = [];
+	private _followUpMessages: QueuedUserMessage[] = [];
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
@@ -1555,8 +1558,8 @@ export class AgentSession {
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
-			steering: [...this._steeringMessages],
-			followUp: [...this._followUpMessages],
+			steering: this._steeringMessages.map((queued) => queued.text),
+			followUp: this._followUpMessages.map((queued) => queued.text),
 		});
 	}
 
@@ -1674,15 +1677,15 @@ export class AgentSession {
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempts = 0;
-			const messageText = contentText(event.message.content, "");
+			const message = event.message;
 			// Check steering queue first
-			const steeringIndex = this._steeringMessages.indexOf(messageText);
+			const steeringIndex = this._steeringMessages.findIndex((queued) => queued.message === message);
 			if (steeringIndex !== -1) {
 				this._steeringMessages.splice(steeringIndex, 1);
 				this._emitQueueUpdate();
 			} else {
 				// Check follow-up queue
-				const followUpIndex = this._followUpMessages.indexOf(messageText);
+				const followUpIndex = this._followUpMessages.findIndex((queued) => queued.message === message);
 				if (followUpIndex !== -1) {
 					this._followUpMessages.splice(followUpIndex, 1);
 					this._emitQueueUpdate();
@@ -2695,6 +2698,8 @@ export class AgentSession {
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			// (A run that failed while it retried: its attempts do not count for the next one.)
+			this._retryAttempt = 0;
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
 			try {
@@ -2917,7 +2922,12 @@ export class AgentSession {
 			throw new Error("Session has been disposed");
 		}
 		if (this._isEmittingAgentSettled) {
+			const abortsBefore = this._abortCount;
 			this._deferredSettledActions.push(async () => {
+				if (this._abortCount !== abortsBefore) {
+					options?.preflightResult?.("handled");
+					return;
+				}
 				try {
 					await this.prompt(text, options);
 				} catch (error) {
@@ -2929,6 +2939,8 @@ export class AgentSession {
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
+		const abortsBefore = this._abortCount;
+		const runsBefore = this._runCount;
 		if (options?.attachedText) {
 			text = expandPromptTemplates
 				? this._expandWithAttachedText(text, options.attachedText)
@@ -2950,8 +2962,6 @@ export class AgentSession {
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
 		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		const abortsBefore = this._abortCount;
-		const runsBefore = this._runCount;
 		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
 			prepared = await this._preparePrompt(text, options);
@@ -3226,12 +3236,12 @@ export class AgentSession {
 	 * Internal: Queue a steering message (already expanded, no extension command check).
 	 */
 	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
-		this._steeringMessages.push(text);
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
 		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
+		this._steeringMessages.push({ message, text });
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.steer(message);
 		// (A listener may clear the queue: the message is in it by now.)
@@ -3242,12 +3252,12 @@ export class AgentSession {
 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
 	 */
 	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
-		this._followUpMessages.push(text);
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
 		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
+		this._followUpMessages.push({ message, text });
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.followUp(message);
 		this._emitQueueUpdate();
@@ -3285,10 +3295,11 @@ export class AgentSession {
 	/**
 	 * Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
-	 * Handles five cases:
+	 * Handles six cases:
 	 * - Streaming: queues message, processed when loop pulls from queue
 	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
 	 * - Compacting + triggerTurn: sent when compaction or branch summarization ends; abort() and dispose() drop it
+	 * - agent_settled handlers running + triggerTurn: sent when they are done; abort() and dispose() drop it
 	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
 	 * - Not streaming + no trigger: appends to state/session, no turn
 	 *
@@ -3326,7 +3337,10 @@ export class AgentSession {
 				return;
 			}
 			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
+				const abortsBefore = this._abortCount;
+				this._deferredSettledActions.push(async () => {
+					if (this._abortCount === abortsBefore) await this.sendCustomMessage(message, options);
+				});
 				return;
 			}
 			await this._startRun({ messageType: "custom", message: appMessage });
@@ -3418,25 +3432,24 @@ export class AgentSession {
 		steering: string[];
 		followUp: string[];
 	} {
-		const steering = [...this._steeringMessages];
-		const followUp = [...this._followUpMessages];
+		const steering = this._steeringMessages;
+		const followUp = this._followUpMessages;
 		this._steeringMessages = [];
 		this._followUpMessages = [];
 		const describeImage = options?.describeImage;
 		this.agent.clearAllQueues((message) => {
 			if (describeImage && message.role === "user" && typeof message.content !== "string") {
 				const images = message.content.filter((block): block is ImageContent => block.type === "image");
-				const text = contentText(message.content, "");
-				const texts = steering.includes(text) ? steering : followUp;
-				const index = texts.indexOf(text);
-				if (images.length > 0 && index !== -1) {
-					texts[index] = [text, ...images.map(describeImage)].filter((part) => part).join("\n");
+				const isMessage = (queued: QueuedUserMessage) => queued.message === message;
+				const queued = steering.find(isMessage) ?? followUp.find(isMessage);
+				if (images.length > 0 && queued) {
+					queued.text = [queued.text, ...images.map(describeImage)].filter((part) => part).join("\n");
 				}
 			}
 			return options?.keepCustomMessages === true && message.role === "custom";
 		});
 		this._emitQueueUpdate();
-		return { steering, followUp };
+		return { steering: steering.map((queued) => queued.text), followUp: followUp.map((queued) => queued.text) };
 	}
 
 	/** Number of pending messages (includes both steering and follow-up) */
@@ -3446,12 +3459,12 @@ export class AgentSession {
 
 	/** Get pending steering messages (read-only) */
 	getSteeringMessages(): readonly string[] {
-		return this._steeringMessages;
+		return this._steeringMessages.map((queued) => queued.text);
 	}
 
 	/** Get pending follow-up messages (read-only) */
 	getFollowUpMessages(): readonly string[] {
-		return this._followUpMessages;
+		return this._followUpMessages.map((queued) => queued.text);
 	}
 
 	get resourceLoader(): ResourceLoader {
@@ -3804,9 +3817,11 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
+		const abortsBefore = this._abortCount;
 		// Another compaction, or a tree navigation, can have started in the meantime.
 		do await this._stopAndWaitForIdle();
 		while (this.isCompacting);
+		if (this._disposed || this._abortCount !== abortsBefore) throw new Error("Compaction cancelled");
 		const abortController = new AbortController();
 		this._compactionAbortController = abortController;
 		let fromExtension = false;
@@ -4452,10 +4467,10 @@ export class AgentSession {
 			return;
 		}
 
-		const { skillPaths, promptPaths, themePaths } = await this._extensionRunner.emitResourcesDiscover(
-			this._cwd,
-			reason,
-		);
+		const runner = this._extensionRunner;
+		const { skillPaths, promptPaths, themePaths } = await runner.emitResourcesDiscover(this._cwd, reason);
+		// The extensions were reloaded meanwhile: the new ones are asked for their own resources.
+		if (this._isReloading || this._extensionRunner !== runner) return;
 
 		if (skillPaths.length === 0 && promptPaths.length === 0 && themePaths.length === 0) {
 			return;
@@ -4897,6 +4912,8 @@ export class AgentSession {
 	private async _reloadExtensions(): Promise<boolean> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		const previousFlags = oldRunner.getFlags();
+		const previousExplicitFlags = this._resourceLoader.getExtensions().runtime.explicitFlags;
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
 		this._modelRuntime.releaseVirtualModels(oldRunner);
@@ -4927,13 +4944,30 @@ export class AgentSession {
 		// Tools the new extensions register later, such as MCP tools, are pending until then.
 		for (const name of this.getActiveToolNames()) this._pendingToolNames.add(name);
 		this._restoredToolNames = new Set(this.getActiveToolNames());
+		const { extensions, errors, runtime } = this._resourceLoader.getExtensions();
+		// The values set for flags are kept, but not the defaults of the extensions as they were, nor a value of another type
+		// than the flag has now.
+		const flagTypes = new Map(
+			extensions.flatMap((extension) => [...extension.flags.values()].map((flag) => [flag.name, flag.type])),
+		);
+		for (const [name, value] of previousFlagValues) {
+			const explicit = previousExplicitFlags?.has(name) === true;
+			const type = flagTypes.get(name);
+			if (
+				(!explicit && value === previousFlags.get(name)?.default) ||
+				(type !== undefined && type !== typeof value)
+			) {
+				previousFlagValues.delete(name);
+			} else if (explicit) {
+				runtime.explicitFlags?.add(name);
+			}
+		}
 		this._buildRuntime({
 			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools],
 			flagValues: previousFlagValues,
 			includeAllExtensionTools: true,
 		});
 		// (One that only failed to load keeps its providers: the session may be using one while it is edited.)
-		const { extensions, errors } = this._resourceLoader.getExtensions();
 		for (const { path } of [...extensions, ...errors]) removed.delete(path);
 		if (this._modelRuntime.releaseProviders(removed)) this._refreshCurrentModelFromRegistry();
 		return true;

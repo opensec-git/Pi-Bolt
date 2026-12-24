@@ -5,7 +5,8 @@ import { basename, dirname, join } from "path";
 import { fuzzyFilter } from "./fuzzy.ts";
 import { autocompleteBoundaryRegex, autocompleteSeparatorRegex } from "./utils.ts";
 
-const PATH_DELIMITERS = new Set([" ", "\t", '"', "'", "="]);
+const WORD_DELIMITERS = new Set([" ", "\t", '"', "'"]);
+const PATH_DELIMITERS = new Set([...WORD_DELIMITERS, "="]);
 const tokenStartRegex = new RegExp(`${autocompleteBoundaryRegex.source}$`, "u");
 // Opening wrappers that may precede a path in prose, mapped to their closing counterpart.
 const PATH_WRAPPERS: Record<string, string> = { "(": ")", "[": "]", "{": "}", "<": ">", "`": "`" };
@@ -43,12 +44,12 @@ function buildFdPathQuery(query: string): string {
 	return pattern;
 }
 
-function findLastDelimiter(text: string): number {
+function findLastDelimiter(text: string, delimiters = PATH_DELIMITERS): number {
 	let lastDelimiter = -1;
 	let index = 0;
 	for (const character of text) {
 		index += character.length;
-		if (PATH_DELIMITERS.has(character) || autocompleteSeparatorRegex.test(character)) {
+		if (delimiters.has(character) || autocompleteSeparatorRegex.test(character)) {
 			lastDelimiter = index - 1;
 		}
 	}
@@ -811,6 +812,25 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		};
 	}
 
+	/**
+	 * The unquoted path at the end of `text`. It starts after the last delimiter, and `=` is one (`--file=src/`), but a
+	 * folder's name can have it too: inside an existing folder such as `year=2026/`, the path starts with that folder.
+	 */
+	private extractPathToken(text: string): string {
+		const start = findLastDelimiter(text) + 1;
+		if (text[start - 1] === "=") {
+			const lastSlash = toDisplayPath(text).lastIndexOf("/");
+			let from = findLastDelimiter(text, WORD_DELIMITERS) + 1;
+			for (let equals = text.indexOf("=", from); equals !== -1 && equals < lastSlash; ) {
+				const token = stripLeadingWrappers(text.slice(from));
+				if (this.resolveScopedFuzzyQuery(parsePathPrefix(token).rawPrefix)) return token;
+				from = equals + 1;
+				equals = text.indexOf("=", from);
+			}
+		}
+		return stripLeadingWrappers(text.slice(start));
+	}
+
 	// Extract @ prefix for fuzzy file suggestions
 	private extractAtPrefix(text: string): string | null {
 		const quotedPrefix = extractQuotedPrefix(text);
@@ -818,9 +838,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			return quotedPrefix;
 		}
 
-		const lastDelimiterIndex = findLastDelimiter(text);
-		const token = stripLeadingWrappers(lastDelimiterIndex === -1 ? text : text.slice(lastDelimiterIndex + 1));
-
+		const token = this.extractPathToken(text);
 		if (token.startsWith("@")) {
 			return token;
 		}
@@ -835,8 +853,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			return quotedPrefix;
 		}
 
-		const lastDelimiterIndex = findLastDelimiter(text);
-		const pathPrefix = stripLeadingWrappers(lastDelimiterIndex === -1 ? text : text.slice(lastDelimiterIndex + 1));
+		const pathPrefix = this.extractPathToken(text);
 
 		// For forced extraction (Tab key), always return something
 		if (forceExtract) {
