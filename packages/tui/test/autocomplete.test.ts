@@ -147,6 +147,19 @@ describe("CombinedAutocompleteProvider", () => {
 			assert.deepStrictEqual(values, ["@README.md", "@src/"].sort());
 		});
 
+		test("searches inside a folder with an equals sign in its name", async () => {
+			setupFolder(baseDir, { files: { "year=2026/report.csv": "", "2026/report.txt": "" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			for (const line of ["@year=2026/r", "--file=@year=2026/r"]) {
+				const result = await getSuggestions(provider, [line], 0, line.length);
+				assert.strictEqual(result?.prefix, "@year=2026/r");
+				assert.deepStrictEqual(
+					result.items.map((item) => item.value),
+					["@year=2026/report.csv"],
+				);
+			}
+		});
+
 		// #12758: the Editor keeps an item's trigger out of the text, so models never see the `@`
 		test("marks the @ of file search items as their trigger", async () => {
 			setupFolder(baseDir, { files: { "src/main.ts": "x", "@types/global.d.ts": "x" } });
@@ -766,6 +779,34 @@ describe("CombinedAutocompleteProvider", () => {
 					assert.strictEqual(applied.lines[0], `${before}${value} 后文`);
 					assert.strictEqual(applied.cursorCol, before.length + value.length);
 				}
+			}
+		});
+
+		test("completes inside a folder with an equals sign in its name", async () => {
+			setupFolder(baseDir, {
+				files: {
+					"year=2026/report.csv": "",
+					"year=2026/month=12/rows.csv": "",
+					"2026/report.txt": "",
+					"12/rows.txt": "",
+				},
+			});
+			const provider = new CombinedAutocompleteProvider([], baseDir);
+			for (const [text, prefix, value] of [
+				["cat year=2026/r", "year=2026/r", "year=2026/report.csv"],
+				["cat year=2026/month=12/r", "year=2026/month=12/r", "year=2026/month=12/rows.csv"],
+				["(./year=2026/r", "./year=2026/r", "./year=2026/report.csv"],
+				["cat --file=year=2026/r", "year=2026/r", "year=2026/report.csv"],
+				// An option or variable with a path as its value: the path starts after the equals sign.
+				["cat --file=2026/r", "2026/r", "2026/report.txt"],
+				["DIR=./2026/r", "./2026/r", "./2026/report.txt"],
+			] as const) {
+				const result = await getSuggestions(provider, [text], 0, text.length, true);
+				assert.strictEqual(result?.prefix, prefix, text);
+				assert.deepStrictEqual(
+					result.items.map((item) => item.value),
+					[value],
+				);
 			}
 		});
 
