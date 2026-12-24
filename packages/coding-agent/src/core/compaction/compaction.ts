@@ -600,6 +600,9 @@ export function findCutPoint(
 		}
 	}
 
+	// Whether the first kept message starts a turn (the metadata included below does not decide it)
+	const startsTurn = isTurnStartEntry(entries[cutIndex]);
+
 	// Scan backwards from cutIndex to include adjacent metadata entries that do not affect context.
 	while (cutIndex > startIndex) {
 		const prevEntry = entries[cutIndex - 1];
@@ -610,9 +613,6 @@ export function findCutPoint(
 		cutIndex--;
 	}
 
-	// Determine if this is a split turn
-	const cutEntry = entries[cutIndex];
-	const startsTurn = isTurnStartEntry(cutEntry);
 	const turnStartIndex = startsTurn ? -1 : findTurnStartIndex(entries, cutIndex, startIndex);
 
 	return {
@@ -1246,12 +1246,13 @@ function findProjectedCutPoint(
 		);
 	if (isRecoveryOmissionSuffix) cutIndex++;
 
+	// Decided by the first kept message, not by the metadata before it that the cut includes next.
+	const startsTurn = isProjectedTurnStart(entries[cutIndex]);
 	while (cutIndex > startIndex) {
 		const previous = entries[cutIndex - 1];
 		if (previous.sourceEntry.type === "compaction" || previous.messages.length > 0) break;
 		cutIndex--;
 	}
-	const startsTurn = isProjectedTurnStart(entries[cutIndex]);
 	const turnStartIndex = startsTurn ? -1 : findProjectedTurnStartIndex(entries, cutIndex, startIndex);
 	return {
 		firstKeptEntryIndex: cutIndex,

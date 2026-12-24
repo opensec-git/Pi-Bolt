@@ -564,6 +564,30 @@ describe("prepareCompaction", () => {
 	});
 });
 
+describe("prepareCompaction with metadata before the kept messages", () => {
+	it.each([false, true])("does not split a turn at a user message (thinking level changed: %s)", (changed) => {
+		const history = [
+			createMessageEntry(createUserMessage("first job")),
+			createMessageEntry(createAssistantMessage("done")),
+			createMessageEntry(createUserMessage("second job")),
+			createMessageEntry(createAssistantMessage("done again")),
+		];
+		const metadata = changed ? [createThinkingLevelEntry("high")] : [];
+		const entries = [...history, ...metadata, createMessageEntry(createUserMessage("x".repeat(80_000)))];
+
+		const preparation = prepareCompaction(entries, DEFAULT_COMPACTION_SETTINGS);
+		expect(preparation?.firstKeptEntryId).toBe(entries[4].id);
+		expect(preparation?.isSplitTurn).toBe(false);
+		expect(preparation?.turnPrefixMessages).toEqual([]);
+		expect(preparation?.messagesToSummarize).toEqual(history.map((entry) => entry.message));
+		expect(findCutPoint(entries, 0, entries.length, 20_000)).toEqual({
+			firstKeptEntryIndex: 4,
+			turnStartIndex: -1,
+			isSplitTurn: false,
+		});
+	});
+});
+
 describe("prepareCompaction with previous compaction", () => {
 	it("should skip repeated compactions when kept messages still fit", () => {
 		const u1 = createMessageEntry(createUserMessage("user msg 1 (summarized by compaction1)"));
