@@ -12,9 +12,8 @@ import { Text } from "@earendil-works/pi-tui";
 import { getReadmePath } from "../../../config.ts";
 import { keyHint, keyText } from "../../../modes/interactive/components/keybinding-hints.ts";
 import { getLanguageFromPath, highlightCode, type Theme } from "../../../modes/interactive/theme/theme.ts";
-import { formatPathRelativeToCwdOrAbsolute } from "../../../utils/paths.ts";
+import { formatPathRelativeToCwdOrAbsolute, resolvePath } from "../../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
-import { resolveToCwd } from "../path-utils.ts";
 import type { ReadToolDetails } from "../read.ts";
 import { formatReadLineRange, getTextOutput, renderToolPath, replaceTabs, str } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from "../truncate.ts";
@@ -67,7 +66,7 @@ function getCompactReadClassification(
 	const rawPath = str(args?.path ?? args?.file_path);
 	if (!rawPath) return undefined;
 
-	const absolutePath = resolveToCwd(rawPath, cwd);
+	const absolutePath = resolvePath(rawPath, cwd);
 	const fileName = basename(absolutePath);
 	if (fileName === "SKILL.md") {
 		return { kind: "skill", label: basename(dirname(absolutePath)) || fileName };

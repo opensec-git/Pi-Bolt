@@ -341,6 +341,29 @@ describe("Coding Agent Tools", () => {
 
 			expect(getTextOutput(result)).toContain("Successfully wrote");
 		});
+
+		it("refuses a path that ends with a slash, and leaves a file of that name as it is", async () => {
+			const testFile = join(testDir, "notes.txt");
+			writeFileSync(testFile, "original");
+
+			for (const path of [`${testFile}/`, `${testFile}/.`, `${join(testDir, "new")}/`]) {
+				await expect(writeTool.execute("test-call-slash", { path, content: "other" })).rejects.toThrow(
+					"names a folder",
+				);
+			}
+			expect(readFileSync(testFile, "utf-8")).toBe("original");
+			expect(existsSync(join(testDir, "new"))).toBe(false);
+		});
+
+		it.skipIf(process.platform === "win32")("writes where a `..` after a link leads", async () => {
+			mkdirSync(join(testDir, "release", "src"), { recursive: true });
+			symlinkSync("release/src", join(testDir, "current"));
+			writeFileSync(join(testDir, "notes.txt"), "unrelated");
+
+			await createWriteTool(testDir).execute("test-call-parent", { path: "current/../notes.txt", content: "new" });
+			expect(readFileSync(join(testDir, "release", "notes.txt"), "utf-8")).toBe("new");
+			expect(readFileSync(join(testDir, "notes.txt"), "utf-8")).toBe("unrelated");
+		});
 	});
 
 	describe("edit tool", () => {

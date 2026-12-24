@@ -86,6 +86,41 @@ describe("path-utils", () => {
 		});
 	});
 
+	describe.skipIf(process.platform === "win32")("resolveToCwd with a `..`", () => {
+		let dir: string;
+
+		beforeEach(() => {
+			dir = mkdtempSync(join(tmpdir(), "path-utils-parent-"));
+			mkdirSync(join(dir, "release", "src"), { recursive: true });
+			symlinkSync("release/src", join(dir, "current"));
+		});
+
+		afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+		it("takes it from what a link before it points to", () => {
+			symlinkSync("current", join(dir, "latest"));
+			symlinkSync("release/next", join(dir, "dangling"));
+			for (const link of ["current", "latest", "dangling", "release/../current"]) {
+				expect(resolveToCwd(`${link}/../notes.txt`, dir), link).toBe(join(dir, "release", "notes.txt"));
+			}
+			expect(resolveToCwd(`${dir}/current/../../a.txt`, "/")).toBe(join(dir, "a.txt"));
+			expect(resolveToCwd("../notes.txt", join(dir, "current"))).toBe(join(dir, "release", "notes.txt"));
+		});
+
+		it("takes a folder, and a name that does not exist, as written", () => {
+			expect(resolveToCwd("release/src/../new.txt", dir)).toBe(join(dir, "release", "new.txt"));
+			expect(resolveToCwd("missing/../new.txt", dir)).toBe(join(dir, "new.txt"));
+			expect(resolveToCwd("current/new.txt", dir)).toBe(join(dir, "current", "new.txt"));
+			expect(resolveToCwd("a..b/c...txt", dir)).toBe(join(dir, "a..b", "c...txt"));
+		});
+
+		it("ends for links in a loop, without another file's path", () => {
+			symlinkSync("loop-b", join(dir, "loop-a"));
+			symlinkSync("loop-a", join(dir, "loop-b"));
+			expect(resolveToCwd("loop-a/../notes.txt", dir)).toBe(join(dir, "loop-a", "notes.txt"));
+		});
+	});
+
 	describe("resolveReadPath", () => {
 		let tempDir: string;
 
