@@ -60,8 +60,11 @@ const MAX_UNROLLED = 16;
 export interface RegexWork {
 	/** The longest text that the expression is within the budget on whatever it holds; -1 for none. */
 	maxLength: number;
-	/** Whether running the expression over `text` (from any position) is within the budget. */
-	fits(text: string): boolean;
+	/**
+	 * Whether running the expression over `text` (from any position) is within the budget; with `anyScript`, also when its
+	 * words are those of any script (native-search.ts's `unicodeWords`): any class may then match characters past ASCII.
+	 */
+	fits(text: string, anyScript?: boolean): boolean;
 	/**
 	 * `fits`, from the length and the counts of plain characters only: false for some texts that fit, in a small part of the
 	 * time (finding the runs of a class takes about as long as running the expression).
@@ -140,6 +143,27 @@ export function regexWork(source: string, ignoreCase: boolean, parsedAlternative
 		}
 		return longest;
 	};
+	const asciiMembers = new Map<string, boolean[]>();
+	// The longest run of characters that `set` matches or that are past ASCII.
+	const anyScriptRunOf = (set: string, text: string): number => {
+		let members = asciiMembers.get(set);
+		if (!members) {
+			const expression = new RegExp(`^(?:${set})$`, ignoreCase ? "i" : "");
+			members = Array.from({ length: 128 }, (_, code) => expression.test(String.fromCharCode(code)));
+			asciiMembers.set(set, members);
+		}
+		let longest = 0;
+		let current = 0;
+		for (let i = 0; i < text.length; i++) {
+			const code = text.charCodeAt(i);
+			if (code > 127 || members[code]) {
+				if (++current > longest) longest = current;
+			} else {
+				current = 0;
+			}
+		}
+		return longest;
+	};
 	const disjoint = disjointClasses(ignoreCase);
 	const stepsFor = (facts: Facts) => (alternatives ? bound(alternatives, facts, disjoint) : Number.POSITIVE_INFINITY);
 	const unknown = () => Number.POSITIVE_INFINITY;
@@ -147,7 +171,7 @@ export function regexWork(source: string, ignoreCase: boolean, parsedAlternative
 	// What `text` holds: how often each literal occurs (a search for it, fast); and, only when the counts alone leave the bound
 	// above the budget, how often their first characters occur and the runs of each repeated class (a run of the class's own
 	// expression over the text), which take longer to find.
-	const textFacts = (text: string): { counted: Facts; full: Facts } => {
+	const textFacts = (text: string, anyScript = false): { counted: Facts; full: Facts } => {
 		let lower: string | undefined;
 		const counts = new Map<string, number>();
 		const runs = new Map<string, number>();
@@ -166,7 +190,7 @@ export function regexWork(source: string, ignoreCase: boolean, parsedAlternative
 		const run = (set: string) => {
 			let longest = runs.get(set);
 			if (longest === undefined) {
-				longest = runOf(set, text);
+				longest = anyScript ? anyScriptRunOf(set, text) : runOf(set, text);
 				runs.set(set, longest);
 			}
 			return longest;
@@ -181,9 +205,9 @@ export function regexWork(source: string, ignoreCase: boolean, parsedAlternative
 	return {
 		maxLength,
 		local: alternatives?.every((terms) => terms.every(isLocal)) ?? false,
-		fits(text) {
+		fits(text, anyScript) {
 			if (text.length <= maxLength) return true;
-			const facts = textFacts(text);
+			const facts = textFacts(text, anyScript);
 			return stepsFor(facts.counted) <= REGEX_WORK_BUDGET || stepsFor(facts.full) <= REGEX_WORK_BUDGET;
 		},
 		fitsByCounts: (text) => text.length <= maxLength || stepsFor(textFacts(text).counted) <= REGEX_WORK_BUDGET,
