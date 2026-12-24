@@ -95,9 +95,15 @@ else
 		mkdir "$crash/bin"
 		printf '#!/bin/sh\necho "$@" >>"%s/sent"\n' "$crash" >"$crash/bin/curl"
 		chmod 755 "$crash/bin/curl"
-		(ulimit -c 0 && env -u DO_NOT_TRACK -u BUN_ENABLE_CRASH_REPORTING -u BUN_CRASH_REPORT_URL PATH="$crash/bin:$PATH" \
-			"$crash/aot" fault >"$crash/fault.out" 2>"$crash/fault.err") 2>/dev/null
-		sleep 1
+		fault() { (ulimit -c 0 && env -u DO_NOT_TRACK -u BUN_ENABLE_CRASH_REPORTING -u BUN_CRASH_REPORT_URL PATH="$crash/bin:$PATH" "$@" "$crash/aot" fault >"$crash/fault.out" 2>"$crash/fault.err") 2>/dev/null; }
+		# With a report asked for, the program is started (within 10 seconds); the time it takes is what the other case is given.
+		fault env BUN_ENABLE_CRASH_REPORTING=1
+		waited=0
+		while [ ! -s "$crash/sent" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+		check "crash: a report that was asked for" "sent" "$([ -s "$crash/sent" ] && echo sent || echo "not sent")"
+		rm -f "$crash/sent"
+		fault
+		for _ in $(seq 0 $((waited + 5))); do [ -s "$crash/sent" ] && break; sleep 0.1; done
 		check "crash: Pi-Bolt's message and link" "1 1 0" "$(grep -c 'Pi-Bolt has crashed' "$crash/fault.err") $(grep -c 'https://pi-bolt.opensec.in/crash/' "$crash/fault.err") $(grep -c "bun\.report\|Bun's team" "$crash/fault.err")"
 		check "crash: nothing is sent" "none" "$(cat "$crash/sent" 2>/dev/null || echo none)"
 	else
