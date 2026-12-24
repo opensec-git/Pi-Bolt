@@ -18,7 +18,7 @@ import { unlink } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { COMMAND_NAME, getDocsPath, PRODUCT_NAME, VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import {
@@ -450,6 +450,8 @@ class AcpSession {
 	private cancelling = new AbortController();
 	/** The signal of the prompt that runs: its cancellation also ends the dialogs the prompt opened. */
 	private promptSignal: AbortSignal | undefined;
+	/** The last assistant message of the prompt that runs. (A compaction replaces the session's messages meanwhile.) */
+	private lastAnswer: AssistantMessage | undefined;
 	private messageCount = 0;
 	private messageId: string | undefined;
 	/** File contents before an edit or write, for its diff. */
@@ -612,7 +614,7 @@ class AcpSession {
 		if (!session.model) {
 			throw new JsonRpcError(AcpErrorCode.InternalError, `No models available. ${setupHelp()}`);
 		}
-		const start = session.messages.length;
+		this.lastAnswer = undefined;
 		try {
 			await session.prompt(text, { images: images.length > 0 ? images : undefined, source: "rpc" });
 			await session.waitForIdle();
@@ -630,7 +632,7 @@ class AcpSession {
 		} finally {
 			this.sendUsage();
 		}
-		const messages = session.messages.slice(start);
+		const messages = this.lastAnswer ? [this.lastAnswer] : [];
 		const error = signal.aborted ? undefined : runError(messages);
 		if (error) throw new JsonRpcError(AcpErrorCode.InternalError, error);
 		return { stopReason: stopReasonOf(messages, signal.aborted) };
@@ -890,6 +892,9 @@ class AcpSession {
 				break;
 			case "message_start":
 				if (event.message.role === "assistant") this.messageId = `msg_${randomUUID()}`;
+				break;
+			case "message_end":
+				if (event.message.role === "assistant") this.lastAnswer = event.message;
 				break;
 			case "message_update": {
 				const update = event.assistantMessageEvent;

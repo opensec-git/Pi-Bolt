@@ -39,7 +39,14 @@ const executable = process.env.PI_ACP_TEST_EXECUTABLE;
 // A fake OpenAI-compatible model: the last user message picks a script, one step per model turn.
 // ============================================================================
 
-type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; hang?: boolean; pauseMs?: number };
+type Step = {
+	text?: string;
+	tool?: { name: string; args: Record<string, unknown> };
+	hang?: boolean;
+	pauseMs?: number;
+	status?: number;
+	tokens?: number;
+};
 
 const SCRIPTS: Record<string, Step[]> = {
 	tools: [
@@ -62,6 +69,9 @@ const SCRIPTS: Record<string, Step[]> = {
 	timeout: [{ tool: { name: "bash", args: { command: "echo started; sleep 5", timeout: 1 } } }, { text: "Ran it." }],
 	touch: [{ tool: { name: "touch", args: {} } }, { text: "Touched." }],
 	slow: [{ hang: true }],
+	fail: [{ status: 400 }],
+	// (Nearly the context window: Pi compacts before the next request.)
+	full: [{ tool: { name: "bash", args: { command: "echo hi" } }, tokens: 199_000 }, { text: "Not compacted." }],
 	pause: [{ pauseMs: 3000, text: "After a pause." }],
 };
 
@@ -106,6 +116,11 @@ function startFakeModel(): Promise<Server> {
 			}
 			const script = SCRIPTS[Object.keys(SCRIPTS).find((name) => prompt.includes(`[${name}]`)) ?? "hello"];
 			const step = script[Math.min(turn, script.length - 1)];
+			if (step.status) {
+				res.writeHead(step.status, { "content-type": "application/json" });
+				res.end(JSON.stringify({ error: { message: "the fake model refused" } }));
+				return;
+			}
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(sse({ role: "assistant", content: "" }));
 			if (step.hang) return; // Never answers: the client cancels.
@@ -129,7 +144,7 @@ function startFakeModel(): Promise<Server> {
 				res.write(sse({}, "stop"));
 			}
 			res.write(
-				`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: "fake-model", choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } })}\n\n`,
+				`data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", model: "fake-model", choices: [], usage: { prompt_tokens: (step.tokens ?? 15) - 3, completion_tokens: 3, total_tokens: step.tokens ?? 15 } })}\n\n`,
 			);
 			res.end("data: [DONE]\n\n");
 		});
@@ -1122,5 +1137,34 @@ export default function (pi) {
 		// Deleting it again, or a session that never was, succeeds.
 		expect(await client.request("session/delete", { sessionId })).toEqual({});
 		expect(await client.request("session/delete", { sessionId: "never-was" })).toEqual({});
+	});
+
+	it("reports the model's error when the conversation was compacted during the prompt", async () => {
+		const extensionPath = join(root, "compact-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.on("session_before_compact", ({ preparation }) => ({
+		// The fake model answers the last user message, which is the summary now: it refuses.
+		compaction: {
+			summary: "[fail]",
+			firstKeptEntryId: preparation.firstKeptEntryId,
+			tokensBefore: preparation.tokensBefore,
+		},
+	}));
+}
+`,
+		);
+		const { client } = await startClient(["-e", extensionPath], {
+			...CLIENT_CAPABILITIES,
+			session: { notices: {}, compaction: {} },
+		});
+		const { sessionId } = await client.request<SessionResponse>("session/new", { cwd: projectDir, mcpServers: [] });
+		const prompt = (text: string) => client.call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+		for (const text of ["[hello] one", "[hello] two", "[hello] three"]) await prompt(text);
+		const plain = await prompt("[fail]");
+		expect(plain.error).toMatchObject({ code: -32603, message: expect.stringContaining("the fake model refused") });
+		expect((await prompt("[full]")).error).toEqual(plain.error);
+		expect(client.updatesOf("compaction_update").at(-1)?.status).toBe("completed");
 	});
 });
