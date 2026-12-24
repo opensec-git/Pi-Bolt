@@ -94,7 +94,8 @@ export async function runAgentLoop(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): Promise<AgentMessage[]> {
-	const initialMessages = declareToolChanges(context, prompts);
+	// (A copy: the caller may use its array again while the run goes on.)
+	const initialMessages = declareToolChanges(context, prompts.slice());
 	const newMessages: AgentMessage[] = [...initialMessages];
 	const currentContext: AgentContext = {
 		...context,

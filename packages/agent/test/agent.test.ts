@@ -90,6 +90,26 @@ function createDeferred(): {
 }
 
 describe("Agent", () => {
+	it("keeps the messages it was given when the caller uses its array again", async () => {
+		const requests: unknown[][] = [];
+		const agent = new Agent({
+			streamFn: (_model, context) => {
+				requests.push(context.messages.map((message) => message.content));
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				return stream;
+			},
+		});
+		const batch = [createUserMessage("submitted")];
+
+		const run = agent.prompt(batch);
+		batch[0] = createUserMessage("next draft");
+		await run;
+
+		expect(requests).toEqual([["submitted"]]);
+		expect(agent.state.messages[0]).toMatchObject({ content: "submitted" });
+	});
+
 	it("uses the configured default when a legacy caller omits streamFn", async () => {
 		let calls = 0;
 		setDefaultStreamFn(() => {
