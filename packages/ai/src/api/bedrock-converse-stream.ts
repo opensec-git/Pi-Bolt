@@ -184,6 +184,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 		const config: BedrockRuntimeClientConfig = {
 			profile: optionsProfile || getProviderEnvValue("AWS_PROFILE", options.env),
 			customUserAgent: bedrockUserAgent(options.identity),
+			// The SDK counts the first request too. Unset leaves its own default (or AWS_MAX_ATTEMPTS).
+			...(options.maxRetries !== undefined && { maxAttempts: options.maxRetries + 1 }),
 		};
 		const configuredRegion = getConfiguredBedrockRegion(options);
 		const hasAmbientConfiguredProfile = Boolean(getProviderEnvValue("AWS_PROFILE"));

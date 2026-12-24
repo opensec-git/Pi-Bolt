@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream, streamSimple } from "../src/api/google-interactions.ts";
 import { GOOGLE_AI_ULTRA_MODELS } from "../src/providers/google-ai-ultra.models.ts";
 import type { FetchFunction } from "../src/types.ts";
@@ -182,5 +182,86 @@ describe("google-interactions request timeout", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("Google response headers timed out after 20ms");
+	});
+});
+
+describe("google-interactions strict tools", () => {
+	const send = async (strict: "require" | "prefer") => {
+		let body: { tools?: unknown[] } | undefined;
+		const fetch: FetchFunction = async (_url, init) => {
+			body = JSON.parse(String(init?.body));
+			return sseResponse([frame({ event_type: "interaction.completed", interaction: { status: "completed" } })]);
+		};
+		const tool = {
+			name: "list",
+			description: "List",
+			parameters: Type.Object({}),
+			constrainedSampling: { type: "json_schema" as const, strict },
+		};
+		const message = await stream(
+			model,
+			normalizeContext({ tools: [tool], messages: [{ role: "user", content: "Hi", timestamp: 0 }] }),
+			{ headers, fetch },
+		).result();
+		return { body, message };
+	};
+
+	it("fails before the request when a tool requires strict mode", async () => {
+		const { body, message } = await send("require");
+		expect(body).toBeUndefined();
+		expect(message.errorMessage).toContain('Tool "list" requires JSON-schema constrained sampling');
+	});
+
+	it("sends a tool that prefers strict mode as an ordinary one", async () => {
+		const { body, message } = await send("prefer");
+		expect(message.stopReason).toBe("stop");
+		expect(body?.tools).toEqual([
+			{ type: "function", name: "list", description: "List", parameters: { type: "object", properties: {} } },
+		]);
+	});
+});
+
+describe("google-interactions end of the response", () => {
+	const completed = frame({ event_type: "interaction.completed", interaction: { status: "completed" } });
+	const failed = frame({ event_type: "error", error: { message: "offline" } });
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it.each([
+		["the answer", completed, "stop"],
+		["an error", failed, "error"],
+	])("cancels a response that stays open after %s, without waiting for it", async (_name, last, stopReason) => {
+		vi.useFakeTimers();
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({ start: (c) => c.enqueue(encoder.encode(last)), cancel });
+
+		const message = await stream(model, context, { headers, fetch: async () => new Response(body) }).result();
+
+		expect(message.stopReason).toBe(stopReason);
+		expect(cancel).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(body.locked).toBe(false);
+	});
+
+	it("reads a response to its end, so that its connection can be used again", async () => {
+		const cancel = vi.fn();
+		let controller!: ReadableStreamDefaultController<Uint8Array>;
+		const body = new ReadableStream<Uint8Array>({
+			start(c) {
+				controller = c;
+				c.enqueue(encoder.encode(completed));
+			},
+			cancel,
+		});
+
+		await stream(model, context, { headers, fetch: async () => new Response(body) }).result();
+		controller.enqueue(encoder.encode("event: done\ndata: [DONE]\n\n"));
+		controller.close();
+
+		await vi.waitFor(() => expect(body.locked).toBe(false));
+		expect(cancel).not.toHaveBeenCalled();
 	});
 });

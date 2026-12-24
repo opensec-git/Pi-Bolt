@@ -172,6 +172,33 @@ describe("OpenAI to Anthropic session migration for Copilot Claude", () => {
 		for (const [i, message] of expected.entries()) expect(sources[i]).toBe(message);
 	});
 
+	it("gives each result to its own call when a later reply reuses an id that was renamed", () => {
+		const target = makeCopilotClaudeModel();
+		const id = "call_0|fc_0";
+		const turn = (from: Partial<AssistantMessage>, text: string): Message[] => [
+			{ ...makeAssistantMessage([{ type: "toolCall", id, name: "read", arguments: {} }]), ...from },
+			{
+				role: "toolResult",
+				toolCallId: id,
+				toolName: "read",
+				content: [{ type: "text", text }],
+				isError: false,
+				timestamp: 0,
+			},
+		];
+		const own = { provider: target.provider, api: target.api, model: target.id };
+		const messages = [...turn({}, "first"), ...turn(own, "second"), ...turn({}, "third")];
+
+		const results = transformMessages(messages, target, anthropicNormalizeToolCallId).filter(
+			(m) => m.role === "toolResult",
+		);
+		expect(results.map((m) => [m.toolCallId, m.content])).toEqual([
+			["call_0_fc_0", [{ type: "text", text: "first" }]],
+			[id, [{ type: "text", text: "second" }]],
+			["call_0_fc_0", [{ type: "text", text: "third" }]],
+		]);
+	});
+
 	it("adds synthetic results only for trailing tool calls that are still missing results", () => {
 		const model = makeCopilotClaudeModel();
 		const messages: Message[] = [

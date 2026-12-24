@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamGoogleGenerativeAI } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamGoogleVertex } from "../src/api/google-vertex.ts";
-import type { Api, FetchFunction, Model } from "../src/types.ts";
+import type { Api, FetchFunction, Model, SimpleStreamOptions } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -46,8 +46,12 @@ const adapters = [
 		expectedBlockError:
 			"Google prompt blocked: PROHIBITED_CONTENT. Safety rating: HARM_CATEGORY_SEXUALLY_EXPLICIT (HIGH)",
 		expectedEmptyError: "Google stream ended without a finish reason after receiving 0 chunks",
-		createStream: (fetch: FetchFunction) =>
-			streamGoogleGenerativeAI(createModel("google-generative-ai"), context, { apiKey: "test-key", fetch }),
+		createStream: (fetch: FetchFunction, options?: SimpleStreamOptions) =>
+			streamGoogleGenerativeAI(createModel("google-generative-ai"), context, {
+				apiKey: "test-key",
+				fetch,
+				...options,
+			}),
 	},
 	{
 		name: "Google Vertex",
@@ -55,8 +59,8 @@ const adapters = [
 		expectedBlockError:
 			"Google Vertex prompt blocked: PROHIBITED_CONTENT. Blocked by policy. Safety rating: HARM_CATEGORY_SEXUALLY_EXPLICIT (HIGH)",
 		expectedEmptyError: "Google Vertex stream ended without a finish reason after receiving 0 chunks",
-		createStream: (fetch: FetchFunction) =>
-			streamGoogleVertex(createModel("google-vertex"), context, { apiKey: "test-key", fetch }),
+		createStream: (fetch: FetchFunction, options?: SimpleStreamOptions) =>
+			streamGoogleVertex(createModel("google-vertex"), context, { apiKey: "test-key", fetch, ...options }),
 	},
 ];
 
@@ -78,4 +82,61 @@ describe("Google stream errors", () => {
 			expect(isRetryableAssistantError(empty)).toBe(true);
 		},
 	);
+
+	it.each(adapters)("fails when the $name response headers do not arrive in time", async ({ createStream }) => {
+		const fetch: FetchFunction = (_url, init) =>
+			new Promise((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+			});
+
+		const message = await createStream(fetch, { timeoutMs: 5 }).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toBe("Google response headers timed out after 5ms");
+		expect(isRetryableAssistantError(message)).toBe(true);
+	});
+
+	it.each(adapters)("does not end a $name stream that is longer than the timeout", async ({ createStream }) => {
+		const timeoutMs = 20;
+		const chunk = { candidates: [{ content: { role: "model", parts: [{ text: "Hello" }] }, finishReason: "STOP" }] };
+		let signal: AbortSignal | null | undefined;
+		const fetch: FetchFunction = async (_url, init) => {
+			signal = init?.signal;
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					// The answer comes after a timer that was started later than the timeout and runs longer.
+					setTimeout(() => {
+						if (signal?.aborted) return controller.error(signal.reason);
+						controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
+						controller.close();
+					}, timeoutMs * 2);
+				},
+			});
+			return new Response(body, { headers: { "content-type": "text/event-stream" } });
+		};
+
+		const message = await createStream(fetch, { timeoutMs }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(message.content).toMatchObject([{ type: "text", text: "Hello" }]);
+	});
+
+	it.each(adapters)("stops a $name stream when the caller aborts, also with a timeout", async ({ createStream }) => {
+		const caller = new AbortController();
+		const fetch: FetchFunction = async (_url, init) => {
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+				},
+				pull() {
+					caller.abort();
+				},
+			});
+			return new Response(body, { headers: { "content-type": "text/event-stream" } });
+		};
+
+		const message = await createStream(fetch, { timeoutMs: 60_000, signal: caller.signal }).result();
+
+		expect(message.stopReason).toBe("aborted");
+	});
 });

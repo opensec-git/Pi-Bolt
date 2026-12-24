@@ -805,6 +805,19 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						}
 					}
 
+					// A refusal comes in place of content and is shown as the answer, as in the Responses API.
+					const refusalDelta = choiceDelta.refusal;
+					if (typeof refusalDelta === "string" && refusalDelta.length > 0) {
+						const block = ensureTextBlock();
+						block.text += refusalDelta;
+						stream.push({
+							type: "text_delta",
+							contentIndex: textBlockIndex,
+							delta: refusalDelta,
+							partial: output,
+						});
+					}
+
 					// (null in every chunk without a tool call from SGLang and others.)
 					const toolCallsDelta = choiceDelta.tool_calls as StreamingToolCallDelta[] | null | undefined;
 					if (toolCallsDelta && toolCallsDelta.length > 0) {
@@ -895,6 +908,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 			if (nativeFinishReason) {
 				flagOpenRouterEmptyStop(output, nativeFinishReason);
+			}
+			// Tools are sent as `tools`; the `function_call` that preceded `tool_calls` has no call id to answer.
+			if (output.rawStopReason === "function_call" && !output.content.some((block) => block.type === "toolCall")) {
+				throw new Error(
+					"Provider answered with a legacy function_call, which is not supported (expected tool_calls)",
+				);
 			}
 			if (output.stopReason === "error") {
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
@@ -1806,6 +1825,8 @@ function convertToolResults(
 	let end = start;
 	while (end < messages.length && messages[end].role === "toolResult") end++;
 	const imageBlocks: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+	/** The results with images, and where the images of each start in `imageBlocks`. */
+	const imageResults: Array<{ result: ToolResultMessage; firstImage: number }> = [];
 	const supportsImages = model.input.includes("image");
 	for (let r = start; r < end; r++) {
 		const toolMsg = messages[r] as ToolResultMessage;
@@ -1843,6 +1864,7 @@ function convertToolResults(
 		out.push(toolResultMsg);
 
 		if (hasImages && supportsImages) {
+			imageResults.push({ result: toolMsg, firstImage: imageBlocks.length });
 			for (let c = 0; c < content.length; c++) {
 				const block = content[c]!;
 				if (isImageContentBlock(block)) {
@@ -1865,16 +1887,22 @@ function convertToolResults(
 			});
 		}
 
-		out.push({
-			role: "user",
-			content: [
-				{
-					type: "text",
-					text: "Attached image(s) from tool result:",
-				},
-				...imageBlocks,
-			],
-		});
+		const content: Array<ChatCompletionContentPartText | (typeof imageBlocks)[number]> = [
+			{ type: "text", text: "Attached image(s) from tool result:" },
+		];
+		if (imageResults.length > 1 && imageBlocks.length > imageResults.length) {
+			// Several results and more images than results: the order alone does not tell which image is from which call.
+			for (let r = 0; r < imageResults.length; r++) {
+				const { result, firstImage } = imageResults[r]!;
+				content.push(
+					{ type: "text", text: `Images from the result of tool call ${result.toolCallId} (${result.toolName}):` },
+					...imageBlocks.slice(firstImage, imageResults[r + 1]?.firstImage),
+				);
+			}
+		} else {
+			content.push(...imageBlocks);
+		}
+		out.push({ role: "user", content });
 		return "user";
 	}
 	return "toolResult";

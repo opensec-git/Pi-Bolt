@@ -881,12 +881,11 @@ function toChatMessages(messages: Message[], supportsImages: boolean): MistralCh
 }
 
 function buildToolResultText(text: string, hasImages: boolean, supportsImages: boolean, isError: boolean): string {
-	const trimmed = text.trim();
 	const errorPrefix = isError ? "[tool error] " : "";
 
-	if (trimmed.length > 0) {
+	if (text.trim().length > 0) {
 		const imageSuffix = hasImages && !supportsImages ? "\n[tool image omitted: model does not support images]" : "";
-		return `${errorPrefix}${trimmed}${imageSuffix}`;
+		return `${errorPrefix}${text}${imageSuffix}`;
 	}
 
 	if (hasImages) {

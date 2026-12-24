@@ -262,8 +262,16 @@ export function transformMessages<TApi extends Api>(
 			const result = cache
 				? cache.deriveWith(source, "", transformAssistant, msg, model, normalizeToolCallId)
 				: transformAssistant(msg, model, normalizeToolCallId);
+			if (result.toolCalls) {
+				toolCallsAt[index - start] = result.toolCalls;
+				// A call that keeps an id which an earlier call was renamed from: the results after it are its own.
+				if (toolCallIdMap.size > 0 || earlierRenames) {
+					for (const { id } of result.toolCalls) {
+						if (toolCallIdMap.has(id) || earlierRenames?.has(id)) toolCallIdMap.set(id, id);
+					}
+				}
+			}
 			if (result.renamedIds) for (const [id, normalizedId] of result.renamedIds) toolCallIdMap.set(id, normalizedId);
-			if (result.toolCalls) toolCallsAt[index - start] = result.toolCalls;
 			transformed.push(result.message);
 		} else {
 			// System messages pass through unchanged
