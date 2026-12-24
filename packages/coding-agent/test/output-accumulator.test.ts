@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -62,6 +62,22 @@ describe("OutputAccumulator.readFullOutput", () => {
 			}
 		},
 	);
+});
+
+describe("OutputAccumulator.append", () => {
+	it("keeps the output when the caller uses its buffer again", async () => {
+		mkdirSync(scratch, { recursive: true });
+		const output = new OutputAccumulator({ maxBytes: 100 });
+		const buffer = Buffer.alloc(40);
+		for (const letter of "abcd") output.append(buffer.fill(letter));
+		output.finish();
+		output.closeTempFile();
+		const expected = [..."abcd"].map((letter) => letter.repeat(40)).join("");
+		expect((await output.readFullOutput(1000)).content).toBe(expected);
+		const file = output.snapshot().fullOutputFile;
+		expect(file?.kind === "saved" && readFileSync(file.path, "utf-8")).toBe(expected);
+		rmSync(scratch, { recursive: true, force: true });
+	});
 });
 
 describe("OutputAccumulator.snapshot", () => {
