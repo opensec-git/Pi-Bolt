@@ -1266,8 +1266,10 @@ function extractTextContent(message: Message): string {
 	if (typeof content === "string") {
 		return content;
 	}
+	// (A file from elsewhere can have other values, which opening it passes over too.)
+	if (!Array.isArray(content)) return "";
 	return content
-		.filter((block): block is TextContent => block.type === "text")
+		.filter((block): block is TextContent => block?.type === "text")
 		.map((block) => block.text)
 		.join(" ");
 }
@@ -1432,7 +1434,7 @@ async function scanSessionInfo(
 
 		// Extract session name (use latest, including explicit clears)
 		if (entry.type === "session_info") {
-			name = entry.name?.trim() || undefined;
+			name = typeof entry.name === "string" ? entry.name.trim() || undefined : undefined;
 		}
 
 		if (entry.type !== "message") return true;

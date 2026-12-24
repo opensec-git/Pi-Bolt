@@ -44,7 +44,8 @@ async function referenceSessionInfo(filePath: string): Promise<SessionInfo | nul
 				header = entry;
 				continue;
 			}
-			if (entry.type === "session_info") name = entry.name?.trim() || undefined;
+			// (0.9.5 left out a session with a name that is no text; it is listed without the name.)
+			if (entry.type === "session_info") name = (typeof entry.name === "string" && entry.name.trim()) || undefined;
 			if (entry.type !== "message") continue;
 			messageCount++;
 			const message = entry.message;
@@ -293,6 +294,26 @@ describe("session listing", () => {
 		expect(JSON.parse(readFileSync(join(dir, INDEX_FILE), "utf8")).version).toBe(1);
 		await expectSameAsReference(await SessionManager.listAll(dir));
 		await expectSameAsReference(await SessionManager.list("/work", dir), "/work");
+	});
+
+	it("lists a session with values that Pi does not write", async () => {
+		const header = { type: "session", version: 3, id: "odd", timestamp: "2026-01-01T00:00:00.000Z", cwd: "/work" };
+		const message = (id: string, content: unknown) => ({
+			type: "message",
+			id,
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			message: { role: "user", content, timestamp: 1 },
+		});
+		const entries = [
+			header,
+			message("a", null),
+			message("b", [null, { type: "text", text: "hello" }]),
+			{ type: "session_info", id: "c", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", name: 5 },
+		];
+		writeFileSync(join(dir, "odd.jsonl"), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+		const [session] = await SessionManager.listAll(dir);
+		expect(session).toMatchObject({ id: "odd", firstMessage: "hello", name: undefined });
 	});
 
 	it("counts a tool result line damaged in its middle, which 0.9.5 skipped", async () => {
