@@ -339,6 +339,19 @@ struct SessionControllerTests {
         #expect(c.composers.current.attachments.images.isEmpty)
     }
 
+    @Test func anAnswerThatIsNotSentKeepsTheDialog() throws {
+        let app = testModel()
+        let c = controller(app)
+        c.mutate { _ in hello("a", dialogs: #"{"type":"extension_ui_request","id":"d1","method":"input","title":"Name?"}"#) }
+        let dialog = try #require(c.state.dialogs.first)
+        #expect(!c.answer(dialog, value: "typed"))
+        #expect(!c.answer(dialog, confirmed: true))
+        #expect(!c.cancel(dialog))
+        #expect(c.state.dialogs == [dialog])
+        c.close(dialog)
+        #expect(c.state.dialogs.isEmpty)
+    }
+
 @MainActor
 struct RecentStoreTests {
     @Test func keepsRecentsAcrossLaunchesAndForgetsAComputer() throws {

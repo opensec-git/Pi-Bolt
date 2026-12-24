@@ -209,6 +209,8 @@ struct DialogSheet: View {
     var dialog: DialogRequest
     var controller: SessionController
     @State private var value = ""
+    /// The last answer was not sent: the computer is not connected.
+    @State private var unsent = false
 
     var body: some View {
         ScrollView {
@@ -221,15 +223,15 @@ struct DialogSheet: View {
                 switch dialog.kind {
                 case .confirm:
                     HStack(spacing: 12) {
-                        Button("No") { controller.answer(dialog, confirmed: false) }.buttonStyle(SecondaryButtonStyle())
-                        Button("Yes") { controller.answer(dialog, confirmed: true) }.buttonStyle(PrimaryButtonStyle())
+                        Button("No") { unsent = !controller.answer(dialog, confirmed: false) }.buttonStyle(SecondaryButtonStyle())
+                        Button("Yes") { unsent = !controller.answer(dialog, confirmed: true) }.buttonStyle(PrimaryButtonStyle())
                     }
                 case .select:
                     VStack(spacing: 8) {
                         ForEach(dialog.options, id: \.self) { option in
-                            Button(option) { controller.answer(dialog, value: option) }.buttonStyle(SecondaryButtonStyle())
+                            Button(option) { unsent = !controller.answer(dialog, value: option) }.buttonStyle(SecondaryButtonStyle())
                         }
-                        Button("Cancel") { controller.cancel(dialog) }.foregroundStyle(Pi.ink3).padding(.top, 4)
+                        Button("Cancel") { unsent = !controller.cancel(dialog) }.foregroundStyle(Pi.ink3).padding(.top, 4)
                     }
                 case .input, .editor:
                     TextField(dialog.placeholder ?? "", text: $value, axis: .vertical)
@@ -240,14 +242,20 @@ struct DialogSheet: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(Pi.surface2))
                         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Pi.lineStrong, lineWidth: 1))
                     HStack(spacing: 12) {
-                        Button("Cancel") { controller.cancel(dialog) }.buttonStyle(SecondaryButtonStyle())
-                        Button("Submit") { controller.answer(dialog, value: value) }.buttonStyle(PrimaryButtonStyle())
+                        Button("Cancel") { unsent = !controller.cancel(dialog) }.buttonStyle(SecondaryButtonStyle())
+                        Button("Submit") { unsent = !controller.answer(dialog, value: value) }.buttonStyle(PrimaryButtonStyle())
                     }
+                }
+                if unsent {
+                    Text("Not connected. Try again when the computer is back, or close this for now.")
+                        .font(.system(size: 14)).foregroundStyle(Pi.warning)
+                    Button("Close") { controller.close(dialog) }.foregroundStyle(Pi.ink3)
                 }
             }
             .padding(Pi.gutter)
         }
         .onAppear { value = dialog.prefill ?? "" }
+        .onChange(of: controller.link.isConnected) { _, connected in if connected { unsent = false } }
     }
 }
 

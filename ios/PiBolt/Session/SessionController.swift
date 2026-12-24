@@ -604,28 +604,34 @@ final class SessionController {
 
     // MARK: Dialogs
 
-    func answer(_ dialog: DialogRequest, value: String) {
-        rpc.respond(dialog.id, value: value)
-        dismiss(dialog)
+    /// Each answer says whether it was sent. While the computer is not connected the dialog stays open, with what was
+    /// typed in it.
+    func answer(_ dialog: DialogRequest, value: String) -> Bool {
+        answered(dialog, sent: rpc.respond(dialog.id, value: value))
     }
 
-    func answer(_ dialog: DialogRequest, confirmed: Bool) {
-        rpc.respond(dialog.id, confirmed: confirmed)
-        dismiss(dialog)
+    func answer(_ dialog: DialogRequest, confirmed: Bool) -> Bool {
+        answered(dialog, sent: rpc.respond(dialog.id, confirmed: confirmed))
     }
 
-    func cancel(_ dialog: DialogRequest) {
-        rpc.cancelDialog(dialog.id)
-        dismiss(dialog)
+    func cancel(_ dialog: DialogRequest) -> Bool {
+        answered(dialog, sent: rpc.cancelDialog(dialog.id))
     }
 
-    private func dismiss(_ dialog: DialogRequest) {
+    /// Closes a dialog without an answer: the next snapshot shows it again if the computer still waits for one.
+    func close(_ dialog: DialogRequest) {
         mutate {
             var s = $0
             s.dialogs.removeAll { $0.id == dialog.id }
             return s
         }
+    }
+
+    private func answered(_ dialog: DialogRequest, sent: Bool) -> Bool {
+        guard sent else { return false }
+        close(dialog)
         if state.dialogs.isEmpty { app?.notifier.clearAnswer(hostId: hostId) }
+        return true
     }
 
     // MARK: Background
