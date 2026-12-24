@@ -80,7 +80,7 @@ import {
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { collectReasoningDrops, droppedBlocksOf, isDroppedBlock, type ReasoningDropFormat } from "./reasoning-drops.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
-import { splitErrorToolResultImages, toolCallIds, transformMessages } from "./transform-messages.ts";
+import { limitToolCallId, splitErrorToolResultImages, toolCallIds, transformMessages } from "./transform-messages.ts";
 
 /**
  * Resolve cache retention preference.
@@ -2063,7 +2063,7 @@ function buildParams(
 
 // Normalize tool call IDs to match Anthropic's required pattern and length
 function normalizeToolCallId(id: string): string {
-	return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+	return limitToolCallId(id, id.replace(/[^a-zA-Z0-9_-]/g, "_"), 64);
 }
 
 function convertToolResult(msg: ToolResultMessage, content = msg.content): ContentBlockParam {

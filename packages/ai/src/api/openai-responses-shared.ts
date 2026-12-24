@@ -52,7 +52,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { collectReasoningDrops, droppedBlocksOf, isDroppedBlock, type ReasoningDropFormat } from "./reasoning-drops.ts";
-import { transformMessages } from "./transform-messages.ts";
+import { limitToolCallId, transformMessages } from "./transform-messages.ts";
 
 // =============================================================================
 // Utilities
@@ -249,8 +249,7 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
-		const normalized = sanitized.length > 64 ? sanitized.slice(0, 64) : sanitized;
-		return normalized.replace(/_+$/, "");
+		return limitToolCallId(part, sanitized, 64).replace(/_+$/, "");
 	};
 
 	const buildForeignResponsesItemId = (itemId: string): string => {

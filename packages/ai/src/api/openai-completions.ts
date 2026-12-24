@@ -97,7 +97,7 @@ import {
 	resolveSamplingParams,
 	thinkingBudgetForLevel,
 } from "./simple-options.ts";
-import { toolCallIds, transformMessages } from "./transform-messages.ts";
+import { limitToolCallId, toolCallIds, transformMessages } from "./transform-messages.ts";
 
 /**
  * Check if conversation messages contain tool calls or tool results.
@@ -1468,7 +1468,7 @@ function convertResolvedMessages(
 			return `${prefix}_${hash}`;
 		}
 
-		if (model.provider === "openai") return id.length > 40 ? id.slice(0, 40) : id;
+		if (model.provider === "openai") return limitToolCallId(id, id, 40);
 		return id;
 	};
 

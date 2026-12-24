@@ -34,7 +34,7 @@ import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { collapseSystemMessages, withoutInitialSystemMessage } from "../utils/transcript.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { getGeminiMajorVersion, isGemini3OrLaterById, usesThinkingLevelById } from "./google-model-id.ts";
-import { toolCallIds, transformMessages } from "./transform-messages.ts";
+import { limitToolCallId, toolCallIds, transformMessages } from "./transform-messages.ts";
 
 type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
 
@@ -247,7 +247,7 @@ export function convertMessages<T extends GoogleApiType>(
 	const contents: Content[] = [];
 	const normalizeToolCallId = (id: string): string => {
 		if (!requiresToolCallId(model)) return id;
-		return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+		return limitToolCallId(id, id.replace(/[^a-zA-Z0-9_-]/g, "_"), 64);
 	};
 
 	// A checkpoint (request-cache.ts) depends on nothing besides the messages before its boundary and the cache
