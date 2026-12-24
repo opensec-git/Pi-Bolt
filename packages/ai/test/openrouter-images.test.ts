@@ -75,6 +75,26 @@ describe("openrouter-images", () => {
 		]);
 	});
 
+	it("rejects reference images for a text-only model before sending", async () => {
+		const customFetch = vi.fn<typeof fetch>();
+		const context: ImagesContext = {
+			input: [
+				{ type: "text", text: "Make it blue" },
+				{ type: "image", mimeType: "image/png", data: "AAAA" },
+			],
+		};
+
+		for (const api of ["openrouter-images", "openrouter-chat-images"] as const) {
+			const output = await generateImages({ ...fluxModel, api, input: ["text"] }, context, {
+				apiKey: "test",
+				fetch: customFetch,
+			});
+			expect(output.stopReason).toBe("error");
+			expect(output.errorMessage).toContain("does not support image input");
+		}
+		expect(customFetch).not.toHaveBeenCalled();
+	});
+
 	it("passes through abort signal and returns aborted result", async () => {
 		let seenSignal: AbortSignal | undefined;
 		const customFetch = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {

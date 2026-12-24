@@ -34,6 +34,8 @@ import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel } from "./google-shared.ts";
 import {
+	assertWholeFunctionCall,
+	continuesTextBlock,
 	convertMessages,
 	convertTools,
 	formatGooglePromptBlockError,
@@ -157,12 +159,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				if (candidate?.content?.parts) {
 					for (const part of candidate.content.parts) {
 						if (part.text !== undefined) {
-							const isThinking = isThinkingPart(part);
-							if (
-								!currentBlock ||
-								(isThinking && currentBlock.type !== "thinking") ||
-								(!isThinking && currentBlock.type !== "text")
-							) {
+							if (!currentBlock || !continuesTextBlock(currentBlock, part)) {
 								if (currentBlock) {
 									if (currentBlock.type === "text") {
 										stream.push({
@@ -180,7 +177,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 										});
 									}
 								}
-								if (isThinking) {
+								if (isThinkingPart(part)) {
 									currentBlock = { type: "thinking", thinking: "", thinkingSignature: undefined };
 									output.content.push(currentBlock);
 									stream.push({ type: "thinking_start", contentIndex: blockIndex(), partial: output });
@@ -218,6 +215,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 						}
 
 						if (part.functionCall) {
+							assertWholeFunctionCall(part.functionCall);
 							if (currentBlock) {
 								if (currentBlock.type === "text") {
 									stream.push({

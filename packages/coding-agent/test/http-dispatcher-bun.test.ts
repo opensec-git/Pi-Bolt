@@ -27,7 +27,7 @@ const runtimeFetch = vi.hoisted(() => {
 	const inits: (RequestInit | undefined)[] = [];
 	const record = async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
 		inits.push(init);
-		if (String(input instanceof Request ? input.url : input).startsWith("https://upstream.test/")) {
+		if (/^https:\/\/upstream\.test\//i.test(String(input instanceof Request ? input.url : input))) {
 			return new Response("{}", { status: 400 });
 		}
 		return nodeFetch(input, init);
@@ -115,6 +115,10 @@ describe("http dispatcher on Bun", () => {
 			expect(await send(url, init)).toBe(init);
 			vi.stubEnv("HTTP_PROXY", "http://proxy.test:8080");
 			expect(await send(url, init)).toEqual({ ...init, proxy: "http://proxy.test:8080" });
+			expect(await send(url.replace("https:", "HTTPS:"), init)).toEqual({
+				...init,
+				proxy: "http://proxy.test:8080",
+			});
 			const request = new Request("https://caller.test/", init);
 			expect(await send(url, request)).toEqual({ proxy: "http://proxy.test:8080" });
 			// A proxy without a scheme is an http one; Bun's `proxy` option takes no other kind than http and https.

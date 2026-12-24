@@ -395,4 +395,34 @@ describe("openrouter-chat-images", () => {
 		expect(output.stopReason).toBe("error");
 		expect(customFetch).toHaveBeenCalledTimes(1);
 	});
+
+	it("returns an error when an image-only model sends no inline image", async () => {
+		const model: ImageModel<"openrouter-chat-images"> = {
+			type: "image",
+			id: "openai/gpt-image",
+			name: "GPT Image",
+			api: "openrouter-chat-images",
+			provider: "openrouter",
+			baseUrl: "https://openrouter.ai/api/v1",
+			input: ["text", "image"],
+			output: ["image"],
+			cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		};
+		const context: ImagesContext = { input: [{ type: "text", text: "A dog" }] };
+		const reply = (images: unknown[]) =>
+			makeFetch({ choices: [{ finish_reason: "stop", message: { content: "Sorry", images } }] }).fetch;
+
+		for (const images of [[], [{ image_url: { url: "https://images.test/dog.png" } }]]) {
+			const output = await generateImages(model, context, { apiKey: "test", fetch: reply(images) });
+			expect(output.stopReason).toBe("error");
+			expect(output.errorMessage).toBe("Provider returned no inline image data");
+
+			// A model that also writes text may answer with text alone.
+			const text = await generateImages({ ...model, output: ["image", "text"] }, context, {
+				apiKey: "test",
+				fetch: reply(images),
+			});
+			expect(text.stopReason).toBe("stop");
+		}
+	});
 });

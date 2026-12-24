@@ -52,7 +52,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { collectReasoningDrops, droppedBlocksOf, isDroppedBlock, type ReasoningDropFormat } from "./reasoning-drops.ts";
-import { transformMessages } from "./transform-messages.ts";
+import { limitToolCallId, transformMessages } from "./transform-messages.ts";
 
 // =============================================================================
 // Utilities
@@ -136,6 +136,8 @@ export interface OpenAIResponsesStreamOptions {
 
 export interface ConvertResponsesMessagesOptions {
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
+	/** From `getRedefinedGrammarToolInputs`. Not part of what `cache` covers: convert without a cache when it is set. */
+	redefinedGrammarToolInputs?: ReadonlyMap<ToolCall, string | undefined>;
 	/** Whether later system messages are sent in place; otherwise they are folded into the leading prompt. */
 	supportsMidConvoSystemMessages?: boolean;
 	supportsAdditionalTools?: boolean;
@@ -205,6 +207,41 @@ function renderToolRemovalNotice(names: readonly string[]): string {
 	return `The following tools are no longer available. Do not call them:\n${names.map((name) => `- ${name}`).join("\n")}`;
 }
 
+/**
+ * The calls to a grammar tool (`properties`: its input property by name) that were made while the transcript declared
+ * the tool with another input: the property they were made with, or undefined when the tool took JSON arguments then.
+ * Such a call has no string under the current property, so it is replayed the way it was made. Undefined when there are
+ * none. `messages` is the transcript before its system messages are collapsed.
+ */
+export function getRedefinedGrammarToolInputs(
+	messages: readonly Message[],
+	properties: ReadonlyMap<string, string>,
+): ReadonlyMap<ToolCall, string | undefined> | undefined {
+	if (properties.size === 0) return undefined;
+	/** The tools whose latest declaration so far has another input than the current one. */
+	const redefined = new Map<string, string | undefined>();
+	let inputs: Map<ToolCall, string | undefined> | undefined;
+	for (const message of messages) {
+		if (message.role === "system") {
+			for (const tool of message.toolsAdded ?? []) {
+				const current = properties.get(tool.name);
+				if (current === undefined) continue;
+				const property = resolveGrammarConstrainedSampling(tool, true)?.inputProperty;
+				if (property === current) redefined.delete(tool.name);
+				else redefined.set(tool.name, property);
+			}
+		} else if (message.role === "assistant" && redefined.size > 0) {
+			// (Untyped callers may leave the content out, as transformMessages allows.)
+			for (const block of message.content ?? []) {
+				if (block.type !== "toolCall" || !redefined.has(block.name)) continue;
+				inputs ??= new Map();
+				inputs.set(block, redefined.get(block.name));
+			}
+		}
+	}
+	return inputs;
+}
+
 /** What the conversion loop carries from one message to the next (kept in a request-cache.ts checkpoint). */
 interface ResponsesState {
 	msgIndex: number;
@@ -249,8 +286,7 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
-		const normalized = sanitized.length > 64 ? sanitized.slice(0, 64) : sanitized;
-		return normalized.replace(/_+$/, "");
+		return limitToolCallId(part, sanitized, 64).replace(/_+$/, "");
 	};
 
 	const buildForeignResponsesItemId = (itemId: string): string => {
@@ -287,14 +323,34 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 	];
 	const resumed = cache?.resume<ResponsesState>(input, extras);
 	const sources: (Message | undefined)[] = [];
+	const redefinedInputs = options?.redefinedGrammarToolInputs;
 	const transformedMessages = transformMessages(
 		input,
 		model,
 		normalizeToolCallId,
 		cache,
-		cache ? sources : undefined,
+		cache || redefinedInputs ? sources : undefined,
 		{ preserveTextOnlyReplies: true },
 	);
+	/** `redefinedInputs` by the (possibly renamed) id of the call, which its result has too. */
+	const redefinedInputsById = new Map<string, string | undefined>();
+	if (redefinedInputs) {
+		for (const [index, message] of transformedMessages.entries()) {
+			const source = sources[index];
+			if (message.role !== "assistant" || source?.role !== "assistant") continue;
+			// transformMessages keeps every tool call of a reply, in order.
+			const calls = message.content.filter((block) => block.type === "toolCall");
+			const sourceCalls = (source.content ?? []).filter((block) => block.type === "toolCall");
+			for (const [at, call] of sourceCalls.entries()) {
+				if (redefinedInputs.has(call)) redefinedInputsById.set(calls[at]!.id, redefinedInputs.get(call));
+			}
+		}
+	}
+	/** The input property of a grammar tool call; undefined for a call with JSON arguments. */
+	const grammarInputProperty = (callId: string, toolName: string): string | undefined =>
+		redefinedInputsById.has(callId)
+			? redefinedInputsById.get(callId)
+			: options?.grammarToolInputProperties?.get(toolName);
 	/**
 	 * Converts one message with `convert`, which pushes what it converts to and returns what the loop needs besides;
 	 * with the cache, the values of an unchanged message are reused. `extra` is what the conversion reads besides the
@@ -491,7 +547,7 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 					} else if (block.type === "toolCall") {
 						const toolCall = block as ToolCall;
 						const [callId, itemIdRaw] = toolCall.id.split("|");
-						const customInputProperty = options?.grammarToolInputProperties?.get(toolCall.name);
+						const customInputProperty = grammarInputProperty(toolCall.id, toolCall.name);
 						let itemId: string | undefined = itemIdRaw;
 
 						// For different-model messages, set id to undefined to avoid pairing validation.
@@ -551,7 +607,7 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 				const [callId] = msg.toolCallId.split("|");
 				const output = convertToolResultOutput(model, msg.content);
 
-				if (options?.grammarToolInputProperties?.has(msg.toolName)) {
+				if (grammarInputProperty(msg.toolCallId, msg.toolName) !== undefined) {
 					out.push({
 						type: "custom_tool_call_output",
 						call_id: callId,

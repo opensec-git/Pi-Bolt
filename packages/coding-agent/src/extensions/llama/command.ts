@@ -76,16 +76,21 @@ export async function runLlamaCommand(ctx: ExtensionCommandContext, provider: Ll
 			replace = choice === "Unload all and load";
 		}
 
-		const restoreLoaded = async (): Promise<void> => {
+		const unloaded: LlamaModelInfo[] = [];
+		const restoreUnloaded = async (): Promise<void> => {
+			if (unloaded.length === 0) return;
 			ctx.ui.notify("Restoring previously loaded models");
-			for (const model of loaded) await client.loadAndWait(model.id, () => {});
+			for (const model of unloaded) await client.loadAndWait(model.id, () => {});
 			await syncCatalog(ctx, client);
 		};
-		if (replace) {
-			for (const model of loaded) await client.unloadAndWait(model.id);
-		}
 
 		try {
+			if (replace) {
+				for (const model of loaded) {
+					await client.unloadAndWait(model.id);
+					unloaded.push(model);
+				}
+			}
 			const result = await runWithProgress(ui, {
 				title: "Loading model",
 				model: target.id,
@@ -96,7 +101,7 @@ export async function runLlamaCommand(ctx: ExtensionCommandContext, provider: Ll
 				cancel: () => client.unload(target.id),
 			});
 			if (result.cancelled) {
-				if (replace) await restoreLoaded();
+				await restoreUnloaded();
 				return;
 			}
 			const refreshed = await syncCatalog(ctx, client);
@@ -105,12 +110,10 @@ export async function runLlamaCommand(ctx: ExtensionCommandContext, provider: Ll
 				loadedModel?.status.value === "loaded" ? `Loaded ${target.id}` : `Load started for ${target.id}`,
 			);
 		} catch (error) {
-			if (replace) {
-				try {
-					await restoreLoaded();
-				} catch {
-					// Preserve the original load error.
-				}
+			try {
+				await restoreUnloaded();
+			} catch {
+				// Preserve the original error.
 			}
 			throw error;
 		}
