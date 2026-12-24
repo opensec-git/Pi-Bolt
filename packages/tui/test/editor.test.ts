@@ -4850,6 +4850,36 @@ describe("Editor component", () => {
 			}
 		});
 
+		it("yanks a killed paste with its own text after undo gave its number to another paste", () => {
+			const text = (label: string) => Array.from({ length: 11 }, () => label).join("\n");
+			for (const others of [1, 2, 9]) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const labels = Array.from({ length: others }, (_, index) => `first ${index}`);
+				for (const label of [...labels, "last"]) editor.handleInput(`\x1b[200~${text(label)}\x1b[201~`);
+				editor.handleInput("\x1b[D"); // before the last marker
+				for (let i = 0; i < others; i++) editor.handleInput("\x7f"); // its number goes down to 1
+				editor.handleInput("\x0b"); // Ctrl+K kills it
+				for (let i = 0; i <= others; i++) editor.handleInput("\x1f"); // undo all of that
+				editor.handleInput("\x05");
+				editor.handleInput("\x19");
+				const expected = [...labels, "last", "last"].map(text).join("");
+				assert.strictEqual(editor.getExpandedText(), expected, `${others} other pastes`);
+			}
+		});
+
+		it("yanks a killed paste with its own text when undo leaves no paste of that text", () => {
+			const text = (label: string) => Array.from({ length: 11 }, () => label).join("\n");
+			const paste = (label: string) => editor.handleInput(`\x1b[200~${text(label)}\x1b[201~`);
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			paste("alpha");
+			editor.handleInput("\x7f"); // delete the marker: number 1 is free again
+			paste("beta");
+			editor.handleInput("\x15"); // Ctrl+U kills it
+			for (let i = 0; i < 3; i++) editor.handleInput("\x1f"); // undo: number 1 is alpha
+			editor.handleInput("\x19");
+			assert.strictEqual(editor.getExpandedText(), text("alpha") + text("beta"));
+		});
+
 		it("does not put the cursor inside a marker with a click or a jump to a character", () => {
 			const text = Array.from({ length: 11 }, () => "alpha").join("\n");
 			for (const width of [80, 21, 20, 16]) {
