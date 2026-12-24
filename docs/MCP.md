@@ -43,7 +43,7 @@ Other flags work as on the command line, for example `["--mcp", "--model", "anth
 | Argument | |
 |---|---|
 | `prompt` | The task or question |
-| `cwd` | Absolute path of the directory Pi works in. Default: the server's working directory |
+| `cwd` | Absolute path of the directory Pi works in. Default: the server's working directory. With `sessionId`, leave it out or give that session's directory: another one is refused, unless the session's own is gone |
 | `sessionId` | Continue this session instead of starting one |
 | `model` | Model to use from now on in the session, as `provider/model` |
 | `thinking` | Thinking level to use from now on in the session: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |

@@ -10,7 +10,7 @@
  * elicitation forms when it offers them; otherwise they get no answer, as in print mode.
  */
 
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
 import { type Api, getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
@@ -25,7 +25,7 @@ import { formatNoApiKeyFoundMessage } from "../../core/auth-guidance.ts";
 import type { ExtensionUIDialogOptions, ExtensionUIHost } from "../../core/extensions/index.ts";
 import { findExactModelReferenceMatch } from "../../core/model-resolver.ts";
 import { flushRawStdout, takeOverStdout, writeRawStdout } from "../../core/output-guard.ts";
-import { SessionManager } from "../../core/session-manager.ts";
+import { readSessionCwd, SessionManager } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { writeDiagnosticsToStderr } from "../../modes/diagnostics-stderr.ts";
 import { attachJsonlLineReader } from "../../modes/rpc/jsonl.ts";
@@ -247,8 +247,7 @@ export class McpServer {
 		const id = args.sessionId;
 		// A call that names a session another call is still opening waits for that one: one runtime per session file.
 		const session = this.takeOpen(id) ?? (await (this.opening.get(id) ?? this.openById(id, cwd)));
-		if (cwd !== undefined && !sameDirectory(cwd, session.cwd))
-			throw new Error(`Session ${id} works in ${session.cwd}, not ${cwd}`);
+		if (cwd !== undefined) assertWorksIn(id, session.cwd, cwd);
 		return session;
 	}
 
@@ -277,10 +276,10 @@ export class McpServer {
 				path ??= (await SessionManager.listAll(dir, undefined, undefined, id)).find((info) => info.id === id)?.path;
 			}
 			if (!path) throw new Error(`Session not found: ${id}`);
-			return this.open(
-				cwd === undefined ? SessionManager.open(path) : SessionManager.open(path, this.sessionDirFor(cwd), cwd),
-				true,
-			);
+			// As for an open session. One whose directory is gone (its project was moved) continues in `cwd`.
+			const savedCwd = readSessionCwd(path);
+			if (cwd !== undefined && savedCwd && existsSync(savedCwd)) assertWorksIn(id, savedCwd, cwd);
+			return this.open(SessionManager.open(path, sessionDir, cwd), true);
 		})().finally(() => this.opening.delete(id));
 		this.opening.set(id, opening);
 		return opening;
@@ -757,6 +756,10 @@ function sameDirectory(a: string, b: string): boolean {
 	} catch {
 		return a === b;
 	}
+}
+
+function assertWorksIn(id: string, sessionCwd: string, cwd: string): void {
+	if (!sameDirectory(cwd, sessionCwd)) throw new Error(`Session ${id} works in ${sessionCwd}, not ${cwd}`);
 }
 
 /** A directory for a call, which must be an existing absolute path. */

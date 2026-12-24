@@ -1,5 +1,14 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -648,6 +657,37 @@ export default function (pi) {
 		]);
 		expect(after?.structuredContent.text).toBe("Hello from the fake model.");
 	}, 20_000);
+
+	it("refuses another directory for a session alike when it is open and when it is opened again", async () => {
+		const otherDir = join(root, "not-its-project");
+		mkdirSync(otherDir, { recursive: true });
+		const { client } = await startClient();
+		const { sessionId } = (await client.call({ prompt: "[hello] here" })).structuredContent;
+		const open = await client.call({ prompt: "[hello] there", sessionId, cwd: otherDir });
+		expect(open).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("works in") }] });
+		await client.stop();
+
+		const other = await startClient();
+		const reopened = await other.client.call({ prompt: "[hello] there", sessionId, cwd: otherDir });
+		expect(reopened).toEqual(open);
+		const again = await other.client.call({ prompt: "[hello] again", sessionId, cwd: projectDir });
+		expect(again.structuredContent.sessionId).toBe(sessionId);
+	});
+
+	it("continues a session whose directory was moved in the directory the call names", async () => {
+		const [before, after] = [join(root, "before-move"), join(root, "after-move")];
+		mkdirSync(before);
+		const sessionDir = join(root, "move-sessions");
+		const first = await startClient(["--session-dir", sessionDir]);
+		const { sessionId } = (await first.client.call({ prompt: "[hello] before", cwd: before })).structuredContent;
+		await first.client.stop();
+		renameSync(before, after);
+
+		const { client } = await startClient(["--session-dir", sessionDir]);
+		const moved = await client.call({ prompt: "[hello] after", sessionId, cwd: after });
+		expect(moved.structuredContent.sessionId).toBe(sessionId);
+		expect(requests.at(-1)?.users).toEqual(["[hello] before", "[hello] after"]);
+	});
 
 	it("keeps the session's model when a call names another one with a thinking level it lacks", async () => {
 		const { client } = await startClient();
