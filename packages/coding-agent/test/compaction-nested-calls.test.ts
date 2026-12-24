@@ -1,6 +1,12 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
-import { computeFileLists, createFileOps, extractFileOpsFromMessage } from "../src/core/compaction/utils.ts";
+import {
+	computeFileLists,
+	createFileOps,
+	extractFileOpsFromMessage,
+	MAX_FILE_LIST_ENTRIES,
+} from "../src/core/compaction/utils.ts";
 
 describe("compaction file operations", () => {
 	it("include files touched by nested calls recorded on tool results", () => {
@@ -28,5 +34,22 @@ describe("compaction file operations", () => {
 			omittedReadFiles: 0,
 			omittedModifiedFiles: 0,
 		});
+	});
+
+	it("omits the modified file touched longest ago, whether edited or written", () => {
+		const fileOps = createFileOps();
+		const touch = (name: "edit" | "write", path: string) =>
+			extractFileOpsFromMessage(fauxAssistantMessage([fauxToolCall(name, { path })]), fileOps);
+		// As carried over from an earlier summary, whose lists have no order.
+		fileOps.edited.add("carried.ts");
+		touch("edit", "0.ts");
+		for (let i = 1; i < MAX_FILE_LIST_ENTRIES; i++) touch("write", `${i}.ts`);
+		expect(computeFileLists(fileOps).modifiedFiles).toHaveLength(MAX_FILE_LIST_ENTRIES);
+		expect(computeFileLists(fileOps).modifiedFiles).not.toContain("carried.ts");
+
+		touch("write", "last.ts");
+		expect(computeFileLists(fileOps).modifiedFiles).not.toContain("0.ts");
+		expect(computeFileLists(fileOps).modifiedFiles).toEqual(expect.arrayContaining(["1.ts", "last.ts"]));
+		expect(computeFileLists(fileOps).omittedModifiedFiles).toBe(2);
 	});
 });
