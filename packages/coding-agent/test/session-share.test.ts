@@ -54,6 +54,7 @@ describe("shareSession", () => {
 					getSessionId: () => name,
 					getCwd: () => "/tmp",
 					getBranch: () => [],
+					getSessionFile: () => undefined,
 				},
 				state: { systemPrompt: name, tools: [] },
 				settingsManager: { getSessionShareDestination: () => "auto" },
@@ -111,7 +112,12 @@ describe("shareSession", () => {
 
 		await shareSession({
 			session: {
-				sessionManager: { getSessionId: () => "gist", getCwd: () => "/tmp", getBranch: () => [] },
+				sessionManager: {
+					getSessionId: () => "gist",
+					getCwd: () => "/tmp",
+					getBranch: () => [],
+					getSessionFile: () => undefined,
+				},
 				state: { systemPrompt: "", tools: [] },
 				settingsManager: { getSessionShareDestination: () => "gist" },
 				modelRuntime: { getProvider },
@@ -158,7 +164,12 @@ describe("shareSession", () => {
 
 		await shareSession({
 			session: {
-				sessionManager: { getSessionId: () => "radius", getCwd: () => "/tmp", getBranch: () => [] },
+				sessionManager: {
+					getSessionId: () => "radius",
+					getCwd: () => "/tmp",
+					getBranch: () => [],
+					getSessionFile: () => undefined,
+				},
 				state: { systemPrompt: "", tools: [] },
 				settingsManager: { getSessionShareDestination: () => "radius" },
 				modelRuntime: { getProvider: () => undefined },
