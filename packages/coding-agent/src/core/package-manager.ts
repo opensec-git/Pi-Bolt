@@ -946,6 +946,13 @@ function isSameRepository(left: GitSource, right: GitSource): boolean {
 	return left.host === right.host && left.path === right.path;
 }
 
+/** Whether the checkout at `checkoutDir` is of the source's path on another port of its host. */
+function isCheckoutOfOtherPort(checkoutDir: string, source: GitSource): boolean {
+	const checkout = readCheckoutSource(checkoutDir);
+	if (!checkout || checkout.host === source.host || checkout.path !== source.path) return false;
+	return getHostname(checkout.host) === getHostname(source.host);
+}
+
 /** A repository or ref that git would read as an option. (Not --end-of-options for that: git 2.24 and later only.) */
 function assertGitSourceIsNotAnOption(source: GitSource): void {
 	if (source.repo.startsWith("-") || source.ref?.startsWith("-")) {
@@ -2558,7 +2565,7 @@ export class DefaultPackageManager implements PackageManager {
 	private async installGit(source: GitSource, scope: SourceScope): Promise<void> {
 		assertGitSourceIsNotAnOption(source);
 		const targetDir = this.getGitInstallPath(source, scope);
-		this.moveCheckoutOfOtherPort(targetDir, source, scope);
+		const moveBack = this.moveCheckoutOfOtherPort(targetDir, source, scope);
 		if (existsSync(targetDir)) {
 			if (source.ref) {
 				await this.ensureGitRef(targetDir, ["fetch", "origin", source.ref], "FETCH_HEAD");
@@ -2586,6 +2593,7 @@ export class DefaultPackageManager implements PackageManager {
 			}
 		} catch (error) {
 			rmSync(targetDir, { recursive: true, force: true });
+			moveBack?.();
 			this.pruneEmptyGitParents(targetDir, gitRoot);
 			throw error;
 		}
@@ -2594,8 +2602,7 @@ export class DefaultPackageManager implements PackageManager {
 	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
 		assertGitSourceIsNotAnOption(source);
 		const targetDir = this.getGitInstallPath(source, scope);
-		this.moveCheckoutOfOtherPort(targetDir, source, scope);
-		if (!existsSync(targetDir)) {
+		if (!existsSync(targetDir) || isCheckoutOfOtherPort(targetDir, source)) {
 			await this.installGit(source, scope);
 			return;
 		}
@@ -2884,17 +2891,23 @@ export class DefaultPackageManager implements PackageManager {
 
 	/**
 	 * Moves the checkout at `targetDir` to its own folder if it is of the same path on another port of the source's host
-	 * (made before the port was part of the folder name), so that the source gets a checkout of its own.
+	 * (made before the port was part of the folder name), so that the source gets a checkout of its own. Returns what
+	 * moves it back, for when the source cannot be cloned: the package then keeps working from it.
 	 */
-	private moveCheckoutOfOtherPort(targetDir: string, source: GitSource, scope: SourceScope): void {
+	private moveCheckoutOfOtherPort(targetDir: string, source: GitSource, scope: SourceScope): (() => void) | undefined {
 		const checkout = readCheckoutSource(targetDir);
-		if (!checkout || checkout.host === source.host || checkout.path !== source.path) return;
-		if (getHostname(checkout.host) !== getHostname(source.host)) return;
+		if (!checkout || !isCheckoutOfOtherPort(targetDir, source)) return undefined;
 		const ownDir = this.getGitCheckoutPath({ ...source, host: checkout.host }, getHostFolder(checkout.host), scope);
 		mkdirSync(dirname(ownDir), { recursive: true });
 		renameSync(targetDir, ownDir);
 		const markerPath = this.getGitUpdateMarkerPath(targetDir);
-		if (existsSync(markerPath)) renameSync(markerPath, this.getGitUpdateMarkerPath(ownDir));
+		const ownMarkerPath = this.getGitUpdateMarkerPath(ownDir);
+		if (existsSync(markerPath)) renameSync(markerPath, ownMarkerPath);
+		return () => {
+			renameSync(ownDir, targetDir);
+			if (existsSync(ownMarkerPath)) renameSync(ownMarkerPath, markerPath);
+			this.pruneEmptyGitParents(ownDir, this.getGitInstallRoot(scope));
+		};
 	}
 
 	private getGitInstallRoot(scope: SourceScope): string | undefined {
