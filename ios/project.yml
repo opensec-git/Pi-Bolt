@@ -9,7 +9,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.1.1"
     CURRENT_PROJECT_VERSION: "1"
     # Unsigned builds: AltStore, SideStore or Sideloadly sign the IPA on install (ios/README.md).
     CODE_SIGN_STYLE: Manual
