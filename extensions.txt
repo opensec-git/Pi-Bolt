@@ -3,4 +3,4 @@
 # SHA256SUMS; the installers install exactly these versions, and only if the registry's tarball has this integrity.
 opensec-pi-subagents 0.21.1 sha512-+0bY128qPXTxo8HuEYnBkyQB3jNJsVPlaiENSmDeEc8N3lSwWkjNKgO1gIAOiUXKjeObds7UbfqY0eISVWhhZw==
 opensec-pi-todo 2.13.2 sha512-XdzX3FAmf6JSCTskpRoMLpR5LuvGTS+ethEiW/Y8a7hwSHam4HMZGiPTXHy2+qrfJiIPG2MPKvE/w0r+vd/1aA==
-opensec-pi-fff 0.11.3 sha512-u3NE6SgXJVCPlJuvPf7zyZ6QXvWrAOMPSMej4dVvgMlWSU4Wu+nzKkRZFyhMKsXWN/beJ7kbNzgxvO7FdF7kZw==
+opensec-pi-fff 0.11.4 sha512-5nGWvyujqZJ8A56QmAlME8w0mG1/vz2NJf5evkPPAMauZBnaQSM+A8goM1hfX1r/zgYWanuoVXhPcPIIjZPA5g==
