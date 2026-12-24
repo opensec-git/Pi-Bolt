@@ -1373,6 +1373,7 @@ async function finalizeExecutedToolCall(
 				if (structuredContent === undefined) delete result.structuredContent;
 				else result.structuredContent = structuredContent;
 				isError = afterResult.isError ?? isError;
+				if (isError !== (result.isError === true)) result.isError = isError;
 			}
 		} catch (error) {
 			result = createErrorToolResult(error instanceof Error ? error.message : String(error));

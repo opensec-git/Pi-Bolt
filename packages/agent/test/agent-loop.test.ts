@@ -2651,6 +2651,23 @@ describe("runToolCall", () => {
 		});
 	});
 
+	it("reports the error flag afterToolCall decided in the result too", async () => {
+		const tool = (isError?: boolean): AgentTool => ({
+			...echo,
+			execute: async () => ({ content: [{ type: "text", text: "raw" }], details: {}, isError }),
+		});
+		const run = (isError: boolean | undefined, decided: boolean) =>
+			runToolCall(call("flag", "echo", { value: "x" }), {
+				tools: [tool(isError)],
+				assistantMessage: createAssistantMessage([]),
+				context: { messages: [], tools: [] },
+				afterToolCall: async () => ({ isError: decided }),
+			});
+
+		expect(await run(true, false)).toMatchObject({ isError: false, result: { isError: false } });
+		expect(await run(undefined, true)).toMatchObject({ isError: true, result: { isError: true } });
+	});
+
 	it("lets afterToolCall take details and structured content out with null", async () => {
 		const outcome = await runToolCall(call("x", "echo", { value: "original" }), {
 			tools: [echo],
