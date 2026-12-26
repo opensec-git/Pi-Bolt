@@ -533,6 +533,7 @@ export class SettingsManager {
 	private projectSettings: Settings;
 	private settings: Settings;
 	private packageSettings: Settings = {};
+	private overrides: Settings = {}; // applyOverrides(): merged last, never written
 	private projectTrusted: boolean;
 	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
 	private modifiedNestedFields = new Map<keyof Settings, Set<string>>(); // Track global nested field modifications
@@ -919,15 +920,31 @@ export class SettingsManager {
 		this.settings = this.mergeSettings();
 	}
 
-	/** Apply additional overrides on top of current settings */
+	/**
+	 * Apply additional overrides on top of current settings. They stay on top when settings are saved or reloaded and are
+	 * never written; setting an overridden setting ends its override.
+	 */
 	applyOverrides(overrides: Partial<Settings>): void {
-		this.lastLoadedRevisionsValid = false;
-		this.settings = deepMergeSettings(this.settings, overrides);
-		this.packageSettings = deepMergeSettings(this.packageSettings, overrides);
+		this.overrides = deepMergeSettings(this.overrides, structuredClone(overrides));
+		this.settings = this.mergeSettings();
+	}
+
+	/** End the override of a setting that is being set, or of one key of it. */
+	private dropOverride(field: keyof Settings, nestedKey?: string): void {
+		const value: unknown = this.overrides[field];
+		if (value === undefined) return;
+		const { [field]: _dropped, ...rest } = this.overrides;
+		if (nestedKey !== undefined && isMergeableObject(value)) {
+			const { [nestedKey]: _droppedKey, ...nested } = value;
+			this.overrides = { ...rest, [field]: nested };
+		} else {
+			this.overrides = rest;
+		}
 	}
 
 	/** Mark a global field as modified during this session */
 	private markModified(field: keyof Settings, nestedKey?: string): void {
+		this.dropOverride(field, nestedKey);
 		this.modifiedFields.add(field);
 		if (nestedKey) {
 			if (!this.modifiedNestedFields.has(field)) {
@@ -939,6 +956,7 @@ export class SettingsManager {
 
 	/** Mark a project field as modified during this session */
 	private markProjectModified(field: keyof Settings, nestedKey?: string): void {
+		this.dropOverride(field, nestedKey);
 		this.modifiedProjectFields.add(field);
 		if (nestedKey) {
 			if (!this.modifiedProjectNestedFields.has(field)) {
@@ -1595,8 +1613,9 @@ export class SettingsManager {
 	}
 
 	private mergeSettings(): Settings {
-		this.packageSettings = this.getPackageSettingsScope() === "project" ? this.projectSettings : this.globalSettings;
-		return deepMergeSettings(this.globalSettings, this.projectSettings);
+		const packageSettings = this.getPackageSettingsScope() === "project" ? this.projectSettings : this.globalSettings;
+		this.packageSettings = deepMergeSettings(packageSettings, this.overrides);
+		return deepMergeSettings(deepMergeSettings(this.globalSettings, this.projectSettings), this.overrides);
 	}
 
 	/** Resolved runtime packages with project-list-over-global SDK precedence and non-persistent applyOverrides. */

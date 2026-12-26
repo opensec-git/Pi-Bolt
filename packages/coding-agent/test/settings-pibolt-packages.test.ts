@@ -543,8 +543,12 @@ describe("Pi-Bolt additive package inheritance", () => {
 			);
 			settings.setTheme("dark");
 			await settings.flush();
-			expect(settings.getPackages()).toEqual(piBolt ? ["npm:project", "npm:project-own"] : ["npm:project"]);
+			expect(settings.getPackages()).toEqual(piBolt ? ["npm:runtime", "npm:project-own"] : ["npm:runtime"]);
 			expect(readSettings(projectFile).packages).toEqual(["npm:project"]);
+			expect(readSettings().packages).toEqual(["npm:global"]);
+			settings.setProjectPackages(["npm:set"]);
+			expect(settings.getPackages()).toEqual(piBolt ? ["npm:set", "npm:project-own"] : ["npm:set"]);
+			await settings.flush();
 		},
 	);
 
