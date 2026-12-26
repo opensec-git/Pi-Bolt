@@ -6,6 +6,7 @@ import { SelectList, type SelectListTheme } from "../src/components/select-list.
 import { SettingsList, type SettingsListTheme } from "../src/components/settings-list.ts";
 import { Container, type TuiMouseEvent, type TuiMouseEventType } from "../src/tui.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
+import { visibleWidth } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 function mouse(type: TuiMouseEventType, x: number, y: number, width = 80, height = 10): TuiMouseEvent {
@@ -100,6 +101,8 @@ describe("mouse-aware components", () => {
 			// Scrolled by one column: the wide character is cut by the left edge and not drawn.
 			["> ", "漢abcdef", 10, 2, "漢Xabcdef"],
 			["> ", "漢abcdef", 10, 4, "漢abXcdef"],
+			// Only the cursor fits after the prompt, so clicking it must keep the insertion point at the end.
+			["> ", "abcdef", 3, 2, "abcdefX"],
 		] as const) {
 			const input = new Input({ prompt });
 			input.setValue(value);
@@ -107,6 +110,20 @@ describe("mouse-aware components", () => {
 			input.handleMouse(mouse("press", x, 0, width, 1));
 			input.handleInput("X");
 			assert.strictEqual(input.getValue(), expected);
+		}
+	});
+
+	it("fits wide editor text and the cursor by reducing padding before hit testing", () => {
+		const editor = new Editor(new TuiAltScreen(new VirtualTerminal()), editorTheme, { paddingX: 4 });
+		for (const width of [3, 5, 7, 9]) {
+			editor.setText("漢");
+			const lines = editor.render(width);
+			assert.strictEqual(visibleWidth(lines[1]!), width);
+			const left = Math.floor((width - 2) / 2);
+			editor.handleMouse(mouse("click", left + 1, 1, width));
+			assert.strictEqual(editor.getCursor().col, 0);
+			editor.handleMouse(mouse("click", left + 2, 1, width));
+			assert.strictEqual(editor.getCursor().col, 1);
 		}
 	});
 

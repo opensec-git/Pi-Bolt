@@ -28,7 +28,15 @@ import { loadMobileUiCommand } from "./cli/mobile-ui.lazy.ts";
 import { getPiBoltPackageFlagError, isPackageManagementCommand, loadPackageCommands } from "./cli/package-commands.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { loadRemoteControlSettingCommand } from "./cli/remote-control-setting.lazy.ts";
-import { COMMAND_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir, getPackageDir, VERSION } from "./config.ts";
+import {
+	allowsStartupNetwork,
+	COMMAND_NAME,
+	ENV_SESSION_DIR,
+	expandTildePath,
+	getAgentDir,
+	getPackageDir,
+	VERSION,
+} from "./config.ts";
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
 	type AgentSessionRuntimeDiagnostic,
@@ -502,7 +510,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	if (offlineMode) {
 		process.env.PI_OFFLINE = "1";
 		process.env.PI_SKIP_VERSION_CHECK = "1";
-	} else if (["", "0", "false", "no"].includes(process.env.PI_OFFLINE?.toLowerCase() ?? "unset")) {
+	} else if (process.env.PI_OFFLINE !== undefined && allowsStartupNetwork()) {
 		// Some of what reads it takes any value as on.
 		delete process.env.PI_OFFLINE;
 	}

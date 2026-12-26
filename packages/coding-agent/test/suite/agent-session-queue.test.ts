@@ -340,6 +340,234 @@ describe("AgentSession queue characterization", () => {
 		expect(getAssistantTexts(harness)).toEqual(["", "original turn complete", "batched follow-up response"]);
 	});
 
+	it.each(["steer", "followUp"] as const)("does not return a %s batch already being delivered", async (kind) => {
+		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness();
+		harnesses.push(harness);
+		const { session } = harness;
+		session.setSteeringMode("all");
+		session.setFollowUpMode("all");
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("followed up"),
+		]);
+		await waitForToolStart;
+		await session[kind]("first");
+		await session[kind]("second");
+		let restored: ReturnType<typeof session.clearQueue> | undefined;
+		session.subscribe((event) => {
+			if (
+				event.type === "message_start" &&
+				event.message.role === "user" &&
+				getMessageText(event.message) === "first"
+			) {
+				restored = session.clearQueue();
+			}
+		});
+		releaseToolExecution();
+		await promptPromise;
+
+		expect(getUserTexts(harness)).toEqual(["start", "first", "second"]);
+		expect(restored).toEqual({ steering: [], followUp: [] });
+	});
+
+	it("does not start a request after disposal while before_agent_start is pending", async () => {
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", async () => {
+						entered.resolve();
+						await resume.promise;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([fauxAssistantMessage("unexpected")]);
+		const run = session.prompt("cancel me");
+		await entered.promise;
+		const idle = session.waitForIdle();
+		session.dispose();
+		resume.resolve();
+
+		await expect(run).rejects.toThrow("Session has been disposed");
+		await idle;
+		expect(harness.getPendingResponseCount()).toBe(1);
+		expect(session.messages).toEqual([]);
+	});
+
+	it("does not continue a disposed run with pending follow-up messages", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			async () => {
+				await harness.session.followUp("later");
+				harness.session.dispose();
+				return fauxAssistantMessage("", { stopReason: "aborted" });
+			},
+			fauxAssistantMessage("unexpected"),
+		]);
+		await harness.session.prompt("start");
+
+		expect(harness.getPendingResponseCount()).toBe(1);
+		expect(getUserTexts(harness)).toEqual(["start"]);
+	});
+
+	it("does not send a prompt when its preflight callback disposes the session", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("unexpected")]);
+		const { session } = harness;
+		await expect(session.prompt("start", { preflightResult: () => session.dispose() })).rejects.toThrow(
+			"Session has been disposed",
+		);
+		expect(harness.faux.state.callCount).toBe(0);
+		expect(session.isIdle).toBe(true);
+	});
+
+	it.each(["steer", "followUp"] as const)("does not accept %s into a disposed session", async (method) => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const { session } = harness;
+		const pending = session[method]("during disposal");
+		session.dispose();
+
+		await expect(pending).rejects.toThrow("Session has been disposed");
+		await expect(session[method]("after disposal")).rejects.toThrow("Session has been disposed");
+		expect(session.pendingMessageCount).toBe(0);
+		expect(session.agent.hasQueuedMessages()).toBe(false);
+	});
+
+	it.each(["steer", "followUp"] as const)("delivers %s input finishing preflight as the run settles", async (kind) => {
+		let late: Promise<void> | undefined;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_before_settle", () => {
+						late ??= Promise.resolve().then(() => session.prompt("late", { streamingBehavior: kind }));
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		await session.prompt("go");
+		await late;
+		await session.waitForIdle();
+
+		expect(session.pendingMessageCount).toBe(0);
+		expect(getUserTexts(harness)).toEqual(["go", "late"]);
+		expect(harness.faux.state.callCount).toBe(2);
+	});
+
+	it("defers a prompt whose input hook finishes during agent_settled without repeating the hook", async () => {
+		const settling = Promise.withResolvers<void>();
+		let late: Promise<void> | undefined;
+		let first = true;
+		const inputs: string[] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async (event) => {
+						inputs.push(event.text);
+						if (event.text !== "late") return;
+						await settling.promise;
+						return { action: "transform", text: "transformed" };
+					});
+					pi.on("agent_settled", async () => {
+						if (!first) return;
+						first = false;
+						settling.resolve();
+						await late;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+		const events: string[] = [];
+		session.subscribe((event) => {
+			if (event.type === "agent_start" || event.type === "agent_settled") events.push(event.type);
+			if (event.type === "agent_end") late ??= session.prompt("late", { streamingBehavior: "followUp" });
+		});
+
+		await session.prompt("go");
+		expect(events).toEqual(["agent_start", "agent_settled", "agent_start", "agent_settled"]);
+		expect(inputs).toEqual(["go", "late"]);
+		expect(getUserTexts(harness)).toEqual(["go", "transformed"]);
+	});
+
+	it("answers a deferred RPC prompt when the session closes during agent_settled", async () => {
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([fauxAssistantMessage("done")]);
+		const run = session.prompt("start");
+		await entered.promise;
+		const dispositions: string[] = [];
+		await session.prompt("later", { source: "rpc", preflightResult: (result) => dispositions.push(result) });
+		session.markClosing();
+		await session.abort();
+		session.dispose();
+		release.resolve();
+		await run;
+
+		expect(dispositions).toEqual(["handled"]);
+		expect(harness.faux.state.callCount).toBe(1);
+	});
+
+	it.each(["cancelled retry", "permanent error"])(
+		"settles after a %s when the user takes the last follow-up back before delivery",
+		async (reason) => {
+			const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } } });
+			harnesses.push(harness);
+			const { session } = harness;
+			harness.setResponses([
+				async () => {
+					await session.followUp("withdrawn");
+					return fauxAssistantMessage("", {
+						stopReason: "error",
+						errorMessage: reason === "cancelled retry" ? "overloaded_error" : "invalid_request",
+					});
+				},
+				fauxAssistantMessage("unexpected"),
+			]);
+			session.subscribe((event) => {
+				if (event.type === "auto_retry_start") session.abortRetry();
+			});
+			// Take the message back in the microtask between the check and the next run.
+			const hasQueued = session.agent.hasQueuedMessages.bind(session.agent);
+			const restored: string[] = [];
+			vi.spyOn(session.agent, "hasQueuedMessages").mockImplementation(() => {
+				const pending = hasQueued();
+				if (pending) queueMicrotask(() => restored.push(...session.clearQueue().followUp));
+				return pending;
+			});
+
+			await session.prompt("original");
+			expect(restored).toEqual(["withdrawn"]);
+			expect(getUserTexts(harness)).toEqual(["original"]);
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(session.isIdle).toBe(true);
+		},
+	);
+
 	it("queues custom messages with deliverAs steer while streaming", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;

@@ -117,6 +117,18 @@ describe("computeCacheWaste", () => {
 		expect(collectCacheMisses(entries, models).size).toBe(1);
 	});
 
+	it("counts a miss of a message without a cost at no cost", () => {
+		const uncosted = (options: Parameters<typeof assistant>[0]) => {
+			const message = assistant(options);
+			const { cost: _cost, ...usage } = message.usage;
+			return entry({ ...message, usage } as AssistantMessage);
+		};
+		const hit = uncosted({ cacheRead: 100_000 });
+		const missed = (cacheRead: number) => ({ missedTokens: 100_000 - cacheRead, missedCost: 0, missCount: 1 });
+		expect(computeCacheWaste([hit, uncosted({ input: 100_000 })], models)).toEqual(missed(0));
+		expect(computeCacheWaste([hit, uncosted({ input: 90_000, cacheRead: 10_000 })], models)).toEqual(missed(10_000));
+	});
+
 	it("prices a full miss at the cache rate of its pricing tier", () => {
 		const tiered: ModelPriceSource = {
 			getModel: () => ({ cost: { cacheRead: 0.25, tiers: [{ inputTokensAbove: 200_000, cacheRead: 0.5 }] } }),

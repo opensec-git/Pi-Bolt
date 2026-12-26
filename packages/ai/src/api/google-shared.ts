@@ -9,11 +9,13 @@ import {
 	FunctionCallingConfigMode,
 	type GenerateContentParameters,
 	type GenerateContentResponsePromptFeedback,
+	type GenerateContentResponseUsageMetadata,
+	type GoogleGenAI,
 	ThinkingLevel as GoogleSdkThinkingLevel,
 	type Part,
 	type ThinkingConfig,
 } from "@google/genai";
-import { clampThinkingLevel } from "../models.ts";
+import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -30,8 +32,10 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 	TranscriptContext,
+	Usage,
 	UserMessage,
 } from "../types.ts";
+import { combineAbortSignals } from "../utils/abort-signals.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import type { RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -197,15 +201,17 @@ export function retainThoughtSignature(existing: string | undefined, incoming: s
 }
 
 /**
- * Whether streamed text (`part`) belongs to the block being streamed. A text block and a thinking block never mix, and a
- * signature covers one part: text with another signature than the block already has is the next part.
+ * Within a chunk, a signed part must stay separate from its neighbours. Between chunks the first part can continue
+ * the preceding block: some hosts send its signature on just one delta. A different signature starts a new block.
  */
 export function continuesTextBlock(
 	block: TextContent | ThinkingContent,
 	part: Pick<Part, "thought" | "thoughtSignature">,
+	partIndex: number,
 ): boolean {
 	if (block.type !== (isThinkingPart(part) ? "thinking" : "text")) return false;
 	const signature = block.type === "thinking" ? block.thinkingSignature : block.textSignature;
+	if (partIndex > 0) return !signature && !part.thoughtSignature;
 	return !signature || !part.thoughtSignature || part.thoughtSignature === signature;
 }
 
@@ -685,6 +691,21 @@ export function resolveGoogleFunctionCallingMode(
 	return toolChoice ? mapToolChoice(toolChoice) : undefined;
 }
 
+/** Google reports running totals. The prompt includes cached tokens, while results from server-side tools are extra input. */
+export function applyGoogleUsage(
+	model: Model<Api>,
+	usage: Usage,
+	metadata: GenerateContentResponseUsageMetadata,
+): void {
+	usage.cacheRead = metadata.cachedContentTokenCount ?? 0;
+	usage.input =
+		Math.max(0, (metadata.promptTokenCount ?? 0) - usage.cacheRead) + (metadata.toolUsePromptTokenCount ?? 0);
+	usage.reasoning = metadata.thoughtsTokenCount ?? 0;
+	usage.output = (metadata.candidatesTokenCount ?? 0) + usage.reasoning;
+	usage.totalTokens = metadata.totalTokenCount ?? usage.input + usage.cacheRead + usage.output;
+	calculateCost(model, usage);
+}
+
 /** Format prompt-block metadata returned instead of response candidates. */
 export function formatGooglePromptBlockError(
 	providerName: string,
@@ -741,6 +762,36 @@ export function mapStopReason(reason: FinishReason): StopReason {
 			throw new Error(`Unhandled stop reason: ${_exhaustive}`);
 		}
 	}
+}
+
+/**
+ * The SDK releases its reader on an early return without cancelling the response, and keeps its listener on the
+ * signal it was given. Give it a request-local signal we can abort on failure and unlink from the caller at the end.
+ */
+export function beginGoogleStream(
+	client: GoogleGenAI,
+	params: GenerateContentParameters,
+	model: Model<Api>,
+	options: StreamOptions | undefined,
+) {
+	const controller = new AbortController();
+	// A payload hook can replace the config or supply a signal of its own.
+	const configured = params.config?.abortSignal;
+	const { signal, cleanup } = combineAbortSignals([
+		controller.signal,
+		options?.signal,
+		configured === options?.signal ? undefined : configured,
+	]);
+	const request = { ...params, config: { ...params.config, abortSignal: signal } };
+	const stream = retryGoogleRequest(
+		(headerTimeout) => {
+			signal?.throwIfAborted();
+			return client.models.generateContentStream(withAbortSignal(request, headerTimeout));
+		},
+		model,
+		options,
+	);
+	return { stream, signal, abort: () => controller.abort(), cleanup };
 }
 
 /** The request `params` with `signal` ending it as well as the signal it has. */

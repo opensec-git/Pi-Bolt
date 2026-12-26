@@ -1,6 +1,6 @@
 interface StdoutTakeoverState {
 	rawStdoutWrite: (chunk: string, callback?: (error?: Error | null) => void) => boolean;
-	rawStderrWrite: (chunk: string, callback?: (error?: Error | null) => void) => boolean;
+	rawStderrWrite: typeof process.stderr.write;
 	originalStdoutWrite: typeof process.stdout.write;
 	/** Console methods replaced while stdout is taken over, to put back at the end. */
 	originalConsoleMethods: Map<string, unknown>;
@@ -97,7 +97,7 @@ export function takeOverStdout(): void {
 	}
 
 	const rawStdoutWrite = process.stdout.write.bind(process.stdout) as StdoutTakeoverState["rawStdoutWrite"];
-	const rawStderrWrite = process.stderr.write.bind(process.stderr) as StdoutTakeoverState["rawStderrWrite"];
+	const rawStderrWrite = process.stderr.write.bind(process.stderr) as typeof process.stderr.write;
 	const originalStdoutWrite = process.stdout.write;
 
 	process.stdout.write = ((
@@ -106,9 +106,9 @@ export function takeOverStdout(): void {
 		callback?: (error?: Error | null) => void,
 	): boolean => {
 		if (typeof encodingOrCallback === "function") {
-			return rawStderrWrite(String(chunk), encodingOrCallback);
+			return rawStderrWrite(chunk, encodingOrCallback);
 		}
-		return rawStderrWrite(String(chunk), callback);
+		return rawStderrWrite(chunk, encodingOrCallback, callback);
 	}) as typeof process.stdout.write;
 
 	stdoutTakeoverState = {

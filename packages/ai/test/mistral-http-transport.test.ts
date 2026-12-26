@@ -4,6 +4,7 @@ import { stream as streamMistral } from "../src/api/mistral-conversations.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 
 const PI_USER_AGENT = formatUserAgent({ client: "" });
 
@@ -450,6 +451,87 @@ describe("Mistral HTTP transport", () => {
 
 		expect(message.stopReason).toBe("stop");
 		expect(message.content).toEqual([{ type: "text", text: "héllo 🌍" }]);
+	});
+
+	it("retries a stream that ends inside an event like one that ends between two", async () => {
+		const run = (body: string) =>
+			streamMistral(
+				getModel("mistral", "mistral-large-latest"),
+				normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+				{ apiKey: "test", fetch: async () => new Response(body), maxRetries: 0 },
+			).result();
+		const start = 'data: {"id":"r","choices":[{"index":0,"delta":{"content":"hel"}}]}\n\n';
+		for (const rest of ["dat", "data: ", 'data: {"id"', 'data: {"id":"r","choices":[{"index":0']) {
+			const message = await run(start + rest);
+			expect(message.errorMessage, rest).toBe("Mistral stream ended without a finish reason");
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		// An event that did end is malformed, not cut off.
+		const malformed = await run(`${start}data: {"id"\n\n`);
+		expect(malformed.stopReason).toBe("error");
+		expect(isRetryableAssistantError(malformed)).toBe(false);
+	});
+
+	it("keeps parallel tool calls apart that a host sends with one index", async () => {
+		const run = async (deltas: { id?: string; name?: string; args: string }[]) => {
+			const events = deltas.map(({ id, name, args }) => ({
+				id: "response-1",
+				choices: [
+					{
+						index: 0,
+						delta: { tool_calls: [{ index: 0, id, function: { name: name ?? "", arguments: args } }] },
+					},
+				],
+			}));
+			const message = await streamMistral(
+				getModel("mistral", "mistral-large-latest"),
+				normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+				{ apiKey: "test", fetch: async () => createSseResponse([...events, createTerminalEvent("tool_calls")]) },
+			).result();
+			return message.content;
+		};
+		const call = (id: string, path: string) => ({ type: "toolCall", id, name: "read", arguments: { path } });
+		const [a, b] = ["aaaaaaaaa", "bbbbbbbbb"];
+
+		// Whole calls, then calls in pieces: a piece without an id continues the last call, one with an id its own.
+		expect(
+			await run([
+				{ id: a, name: "read", args: '{"path":"a.ts"}' },
+				{ id: b, name: "read", args: '{"path":"b.ts"}' },
+			]),
+		).toEqual([call(a, "a.ts"), call(b, "b.ts")]);
+		expect(
+			await run([
+				{ id: a, name: "read", args: '{"path":' },
+				{ id: b, name: "read", args: '{"path":' },
+				{ args: '"b.' },
+				{ id: a, args: '"a.ts"}' },
+				{ id: b, name: "read", args: 'ts"}' },
+			]),
+		).toEqual([call(a, "a.ts"), call(b, "b.ts")]);
+
+		// One call, whose later pieces repeat its id, leave it out, or are the first to have one.
+		for (const later of [
+			{ id: a, name: "read" },
+			{ id: a },
+			{ id: "null", name: "read" },
+			{ name: "read" },
+			{},
+			{ id: b },
+		]) {
+			expect(
+				await run([
+					{ id: a, name: "read", args: '{"path":' },
+					{ ...later, args: '"a.ts"}' },
+				]),
+			).toEqual([call(a, "a.ts")]);
+		}
+		expect(
+			await run([
+				{ name: "read", args: '{"path":' },
+				{ id: a, name: "read", args: '"a.ts"}' },
+			]),
+		).toEqual([call(expect.any(String) as unknown as string, "a.ts")]);
 	});
 
 	it("honors case-insensitive header overrides and explicit affinity suppression", async () => {

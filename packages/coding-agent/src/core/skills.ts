@@ -37,13 +37,15 @@ function prefixIgnorePattern(line: string, prefix: string): string | null {
 		pattern = pattern.slice(1);
 	}
 
-	// The slash keeps the pattern to its file's folder; below the root, the prefix does.
-	if (prefix && pattern.startsWith("/")) {
-		pattern = pattern.slice(1);
+	// A slash before the end keeps the pattern to its file's folder, which the prefix does below the root. A pattern
+	// without one also matches in every folder below its file's.
+	if (prefix) {
+		const anchored = pattern.trimEnd().slice(0, -1).includes("/");
+		if (pattern.startsWith("/")) pattern = pattern.slice(1);
+		pattern = `${prefix}${anchored ? "" : "**/"}${pattern}`;
 	}
 
-	const prefixed = prefix ? `${prefix}${pattern}` : pattern;
-	return negated ? `!${prefixed}` : prefixed;
+	return negated ? `!${pattern}` : pattern;
 }
 
 function addIgnoreRules(ig: IgnoreMatcher, dir: string, rootDir: string): void {

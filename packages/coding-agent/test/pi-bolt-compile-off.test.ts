@@ -143,6 +143,12 @@ describe.skipIf(process.platform === "win32")("pi-bolt compile's lists of names"
 		expect(await runPiBoltCompile(["--list", option, " , "], async () => true)).toBe(1);
 		expect(error.mock.calls.flat().join("\n")).toContain(`${option} needs a list of names`);
 	});
+
+	test.each(["--out", "--runtime", "--kit"])("%s never takes the next option as its path", async (option) => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		expect(await runPiBoltCompile(["--list", option, "--status"], async () => true)).toBe(1);
+		expect(error.mock.calls.flat().join("\n")).toContain(`${option} needs a path`);
+	});
 });
 
 // Updating does not compile extensions: compile.json stays, and `pi-bolt compile` without options compiles the same again.

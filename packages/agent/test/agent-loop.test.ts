@@ -83,7 +83,7 @@ async function runToolBatch(
 	tool: AgentTool,
 	config: Partial<AgentLoopConfig>,
 	signal: AbortSignal,
-): Promise<{ events: AgentEvent[]; messages: AgentMessage[] }> {
+): Promise<{ events: AgentEvent[]; messages: AgentMessage[]; providerCalls: number }> {
 	const context: AgentContext = { messages: [], tools: [tool] };
 	let callIndex = 0;
 	const stream = agentLoop(
@@ -116,7 +116,7 @@ async function runToolBatch(
 	);
 	const events: AgentEvent[] = [];
 	for await (const event of stream) events.push(event);
-	return { events, messages: await stream.result() };
+	return { events, messages: await stream.result(), providerCalls: callIndex };
 }
 
 function toolResultTexts(messages: AgentMessage[]): Array<[string, string]> {
@@ -212,6 +212,37 @@ describe("agentLoop with AgentMessage", () => {
 		expect(eventTypes).toContain("agent_end");
 	});
 
+	it("opens a new error turn if follow-up polling fails after the previous turn ended", async () => {
+		const stream = agentLoop(
+			[createUserMessage("Hello")],
+			{ messages: [] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				getFollowUpMessages: async () => {
+					throw new Error("queue unavailable");
+				},
+			},
+			undefined,
+			() => {
+				const response = createAssistantMessageEventStream();
+				response.push({ type: "done", reason: "stop", message: createAssistantMessage([]) });
+				return response;
+			},
+		);
+		const types = [];
+		for await (const event of stream) types.push(event.type);
+		expect(types.slice(-6)).toEqual([
+			"turn_end",
+			"turn_start",
+			"message_start",
+			"message_end",
+			"turn_end",
+			"agent_end",
+		]);
+		expect((await stream.result()).at(-1)).toMatchObject({ stopReason: "error", errorMessage: "queue unavailable" });
+	});
+
 	it("should build provider context exclusively from transcript messages", async () => {
 		const initialSystem: AgentMessage = {
 			role: "system",
@@ -275,7 +306,7 @@ describe("agentLoop with AgentMessage", () => {
 		}
 	});
 
-	it("declares the tools prepareRequest put in place of others", async () => {
+	it.each(["tools", "messages"] as const)("declares active tools when prepareRequest replaces %s", async (field) => {
 		const tool = (name: string): AgentTool => ({
 			name,
 			label: name,
@@ -283,14 +314,24 @@ describe("agentLoop with AgentMessage", () => {
 			parameters: obj({}),
 			execute: async () => ({ content: [{ type: "text", text: name }], details: {} }),
 		});
+		const old = tool("old");
+		const fresh = tool("fresh");
+		const prompt = createUserMessage("go");
 		const declared: string[][] = [];
 		const stream = agentLoop(
-			[createUserMessage("go")],
-			{ messages: [], tools: [tool("old")] },
+			[prompt],
+			{ messages: [], tools: [field === "tools" ? old : fresh] },
 			{
 				model: createModel(),
 				convertToLlm: identityConverter,
-				prepareRequest: async ({ context }) => ({ context: { ...context, tools: [tool("fresh")] } }),
+				prepareRequest: async ({ context }) => {
+					if (field === "tools") return { context: { ...context, tools: [fresh] } };
+					const messages: AgentMessage[] = [
+						{ role: "system", content: "stored", timestamp: 1, toolsAdded: [toToolDeclaration(old)] },
+						prompt,
+					];
+					return { context: { ...context, messages } };
+				},
 			},
 			undefined,
 			(_model, llmContext) => {
@@ -304,8 +345,17 @@ describe("agentLoop with AgentMessage", () => {
 				return reply;
 			},
 		);
-		await stream.result();
+		const messages = await stream.result();
 		expect(declared).toEqual([["fresh"]]);
+		if (field === "tools") {
+			expect(messages.at(-2)).toMatchObject({
+				role: "system",
+				toolsAdded: [toToolDeclaration(fresh)],
+				toolsRemoved: [{ name: old.name }],
+			});
+		} else {
+			expect(messages.map((entry) => entry.role)).toEqual(["system", "user", "assistant"]);
+		}
 	});
 
 	it("declares the tool that runs when two have the same name", async () => {
@@ -1195,9 +1245,31 @@ describe("agentLoop with AgentMessage", () => {
 			},
 		};
 
-		const { events, messages } = await runToolBatch(tool, {}, controller.signal);
+		let steeringPolls = 0;
+		const finished: string[] = [];
+		const { events, messages, providerCalls } = await runToolBatch(
+			tool,
+			{
+				getSteeringMessages: async () => (++steeringPolls === 2 ? [createUserMessage("next")] : []),
+				finishTurn: ({ message }) => {
+					finished.push(message.stopReason);
+				},
+			},
+			controller.signal,
+		);
 
 		expect(executed).toEqual(["first"]);
+		expect(providerCalls).toBe(1);
+		expect(steeringPolls).toBe(1);
+		expect(finished).toEqual(["toolUse", "aborted"]);
+		expect(messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		expect(events.slice(-5).map((event) => event.type)).toEqual([
+			"turn_start",
+			"message_start",
+			"message_end",
+			"turn_end",
+			"agent_end",
+		]);
 		expect(toolResultTexts(messages)).toEqual([
 			["tool-1", "interrupted"],
 			["tool-2", "Operation aborted"],
@@ -1846,6 +1918,61 @@ describe("agentLoop with AgentMessage", () => {
 
 		expect(prepareCalls).toBe(1);
 	});
+
+	it.each(["prepareNextTurn", "prepareRequest", "transformContext", "convertToLlm", "getApiKey"])(
+		"ends the next turn locally when cancelled during %s",
+		async (phase) => {
+			const controller = new AbortController();
+			const steps: string[] = [];
+			const step = (name: string) => {
+				steps.push(name);
+				if (name === phase) controller.abort();
+			};
+			let requests = 0;
+			const finished: string[] = [];
+			const config: AgentLoopConfig = {
+				model: createModel(),
+				prepareNextTurn: () => {
+					step("prepareNextTurn");
+					return undefined;
+				},
+				prepareRequest: () => {
+					if (requests) step("prepareRequest");
+				},
+				transformContext: async (messages) => {
+					if (requests) step("transformContext");
+					return messages;
+				},
+				convertToLlm: (messages) => {
+					if (requests) step("convertToLlm");
+					return identityConverter(messages);
+				},
+				getApiKey: async () => {
+					if (requests) step("getApiKey");
+					return undefined;
+				},
+				getSteeringMessages: async () => {
+					if (controller.signal.aborted) steps.push("poll after abort");
+					return [];
+				},
+				finishTurn: ({ message }) => {
+					finished.push(message.stopReason);
+					if (finished.length === 1) return { action: "continue" };
+				},
+			};
+			const stream = agentLoop([createUserMessage("go")], { messages: [] }, config, controller.signal, () => {
+				requests++;
+				const reply = createAssistantMessageEventStream();
+				reply.push({ type: "done", reason: "stop", message: createAssistantMessage([]) });
+				return reply;
+			});
+			const messages = await stream.result();
+			expect(requests).toBe(1);
+			expect(steps.at(-1)).toBe(phase);
+			expect(finished).toEqual(["stop", "aborted"]);
+			expect(messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
+		},
+	);
 
 	it("does not poll steering after prepareRequest", async () => {
 		const queued: AgentMessage[] = [];
@@ -2605,6 +2732,7 @@ describe("runToolCall", () => {
 
 	it("does not run a tool when the caller cancels while the call is prepared", async () => {
 		let ran = false;
+		let afterCalled = false;
 		const tool: AgentTool = {
 			name: "record",
 			label: "record",
@@ -2623,6 +2751,10 @@ describe("runToolCall", () => {
 				assistantMessage: createAssistantMessage([], "toolUse"),
 				context: { messages: [], tools: [tool] },
 				signal: controller.signal,
+				afterToolCall: async () => {
+					afterCalled = true;
+					return undefined;
+				},
 			},
 		);
 		controller.abort();
@@ -2631,6 +2763,8 @@ describe("runToolCall", () => {
 			result: { content: [{ type: "text", text: "Operation aborted" }] },
 		});
 		expect(ran).toBe(false);
+		expect(afterCalled).toBe(false);
+		expect(await outcome).not.toHaveProperty("durationMs");
 	});
 
 	it("answers a call of a tool it does not have with missingToolError's text, else not found", async () => {

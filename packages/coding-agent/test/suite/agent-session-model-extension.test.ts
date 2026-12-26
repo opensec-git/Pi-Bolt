@@ -575,6 +575,71 @@ describe("AgentSession model and extension characterization", () => {
 		expect(recorded.model?.modelId).toBe("faux-2");
 	});
 
+	it("keeps the selected model when a pending prepareRequest returns the previous model", async () => {
+		const preparing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const harness = await createHarness({
+			models: [{ id: "first" }, { id: "next" }],
+			prepareRequest: async ({ model }) => {
+				preparing.resolve();
+				await release.promise;
+				return { model };
+			},
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("answer")]);
+		const { session, sessionManager } = harness;
+		const prompt = session.prompt("test");
+		await preparing.promise;
+		await session.setModel(harness.getModel("next")!);
+		release.resolve();
+		await prompt;
+
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", model: "first" });
+		expect(sessionManager.getRecordedSelection((_, id) => harness.getModel(id)).model?.modelId).toBe("next");
+	});
+
+	it("keeps a virtual selection after navigating before the first recorded model", async () => {
+		const harness = await createHarness({ models: [{ id: "physical" }] });
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		const runtime = session.modelRuntime;
+		runtime.registerVirtualModel({
+			provider: "router",
+			id: "auto",
+			name: "Auto",
+			thinkingLevels: ["off"],
+			route: () => ({ model: harness.getModel(), thinkingLevel: "off" }),
+		});
+		const target = sessionManager.appendMessage({ role: "user", content: "old", timestamp: Date.now() });
+		await session.setModel(runtime.getModel("router", "auto")!);
+		await session.navigateTree(target);
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await session.prompt("again");
+
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", model: "physical" });
+		expect(sessionManager.getRecordedSelection((provider, id) => runtime.getModel(provider, id)).model).toEqual({
+			provider: "router",
+			modelId: "auto",
+		});
+	});
+
+	it.each(["high", "off"] as const)("records %s on returning to a branch with no thinking metadata", async (level) => {
+		const harness = await createHarness({ models: [{ id: "reasoning", reasoning: true }] });
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		// A branch from before the first thinking_level_change, as in older sessions.
+		sessionManager.appendMessage({ role: "user", content: "earlier", timestamp: Date.now() });
+		const target = sessionManager.appendMessage(fauxAssistantMessage("answer"));
+		session.setThinkingLevel("low");
+		session.setThinkingLevel(level);
+		await session.navigateTree(target);
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await session.prompt("continue");
+
+		expect(sessionManager.getRecordedSelection((_, id) => harness.getModel(id)).thinkingLevel).toBe(level);
+	});
+
 	it("records the thinking level of a new model when the branch implies another one", async () => {
 		const harness = await createHarness({
 			models: [

@@ -134,6 +134,9 @@ const SAFE_GIT_FLAGS = [
 	"core.quotePath=false",
 	"-c",
 	"color.ui=false",
+	// (`color.ui` does not apply where `color.diff` is set.)
+	"-c",
+	"color.diff=false",
 	"-c",
 	"core.fsmonitor=false",
 	"-c",
@@ -142,6 +145,15 @@ const SAFE_GIT_FLAGS = [
 	"diff.noprefix=false",
 	"-c",
 	"diff.mnemonicPrefix=false",
+	"-c",
+	"diff.srcPrefix=a/",
+	"-c",
+	"diff.dstPrefix=b/",
+	"-c",
+	"diff.suppressBlankEmpty=false",
+	// The first commit shows its files, as every other commit does.
+	"-c",
+	"log.showRoot=true",
 	// `diff.submodule=diff` would put a submodule's own file changes in a patch, past the secret checks.
 	"-c",
 	"diff.submodule=short",
@@ -151,6 +163,8 @@ const SAFE_GIT_FLAGS = [
 const LOG_FORMAT = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1f%b%x1e";
 const HASH = /^[0-9a-f]{4,64}$/;
 const STATUS_BYTES = 8 * 1024 * 1024;
+/** Characters of paths given to one git command. Windows takes 32,767 in all; elsewhere the smallest limit is 1 MiB. */
+const PATHS_CHARS = process.platform === "win32" ? 16_000 : 100_000;
 
 const SECRET_DIRS = new Set([".git", ".ssh", ".gnupg", ".aws"]);
 const SECRET_NAMES = new Set([
@@ -368,7 +382,7 @@ class Review {
 
 	private run(args: string[], maxBytes: number): Promise<GitRun> {
 		const timeoutMs = this.options.gitTimeoutMs ?? REVIEW_LIMITS.gitTimeoutMs;
-		return new Promise((resolve, reject) => {
+		return new Promise<GitRun>((resolve, reject) => {
 			const child = spawn("git", [...SAFE_GIT_FLAGS, ...args], {
 				cwd: this.cwd,
 				shell: false,
@@ -422,6 +436,10 @@ class Review {
 				}
 				resolve({ code: truncated ? 0 : (code ?? -1), stdout: Buffer.concat(chunks), stderr, truncated });
 			});
+		}).catch((error: NodeJS.ErrnoException) => {
+			// More paths than a command line takes (ENAMETOOLONG on Windows); spawn() throws it.
+			const tooLong = error.code === "E2BIG" || error.code === "ENAMETOOLONG";
+			throw tooLong ? new ReviewError("The commit changes too many files to show") : error;
 		});
 	}
 
@@ -733,7 +751,8 @@ class Review {
 		// old lines.
 		const withheld: string[] = [];
 		const allowed: string[] = [];
-		for (const paths of parseNameStatus(names.stdout.toString("utf8"))) {
+		const changes = parseNameStatus(names.stdout.toString("utf8"));
+		for (const paths of changes) {
 			const secret = !this.options.readSecretFiles && paths.some((file) => isSecretPath(file));
 			for (const file of paths) {
 				const into = secret ? withheld : allowed;
@@ -753,20 +772,31 @@ class Review {
 			}
 		}
 		if (allowed.length === 0) return { commit, diff: "", truncated: false, withheld };
-		const run = await this.gitOk(
-			[
-				"show",
-				"--format=",
-				"--patch",
-				...scope,
-				"--end-of-options",
-				oid,
-				...(withheld.length > 0 ? ["--", ...allowed] : prefix ? ["--", "."] : []),
-			],
-			REVIEW_LIMITS.diffBytes,
-		);
-		const cut = cutAt(run.stdout, REVIEW_LIMITS.diffBytes, 0x0a);
-		return { commit, diff: cut.data.toString("utf8"), truncated: cut.truncated || run.truncated, withheld };
+		// Beside a withheld file only the allowed ones are named, in as many commands as their paths need.
+		const groups = withheld.length > 0 ? groupPaths(changes, allowed) : [prefix ? ["."] : []];
+		const patches: Buffer[] = [];
+		let size = 0;
+		let truncated = false;
+		for (const paths of groups) {
+			const run = await this.gitOk(
+				[
+					"show",
+					"--format=",
+					"--patch",
+					...scope,
+					"--end-of-options",
+					oid,
+					...(paths.length > 0 ? ["--", ...paths] : []),
+				],
+				REVIEW_LIMITS.diffBytes - size,
+			);
+			patches.push(run.stdout);
+			size += run.stdout.length;
+			truncated = run.truncated;
+			if (truncated) break;
+		}
+		const cut = cutAt(Buffer.concat(patches), REVIEW_LIMITS.diffBytes, 0x0a);
+		return { commit, diff: cut.data.toString("utf8"), truncated: cut.truncated || truncated, withheld };
 	}
 
 	async listDir(path: unknown): Promise<object> {
@@ -870,6 +900,34 @@ function parseNameStatus(raw: string): string[][] {
 		if (paths.length > 0) changes.push(paths);
 	}
 	return changes;
+}
+
+/**
+ * The `allowed` paths of `changes` in groups one git command can take. A rename's two paths stay together. All stay
+ * together when a file became a folder: its path also matches the files below it, which would show twice.
+ */
+function groupPaths(changes: string[][], allowed: string[]): string[][] {
+	const left = new Set(allowed);
+	for (const path of allowed) {
+		for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
+			if (left.has(path.slice(0, end))) return [allowed];
+		}
+	}
+	const groups: string[][] = [];
+	let chars = PATHS_CHARS;
+	for (const change of changes) {
+		const paths = change.filter((path) => left.delete(path));
+		if (paths.length === 0) continue;
+		// (Quotes and a separator beside each path.)
+		const added = paths.reduce((sum, path) => sum + path.length + 3, 0);
+		if (chars + added > PATHS_CHARS) {
+			groups.push([]);
+			chars = 0;
+		}
+		groups[groups.length - 1].push(...paths);
+		chars += added;
+	}
+	return groups;
 }
 
 /** [record] split on its first [n] - 1 spaces: the last field is the path and may hold spaces. */

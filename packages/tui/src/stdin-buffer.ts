@@ -18,7 +18,7 @@
  */
 
 import { EventEmitter } from "events";
-import { matchesKey } from "./keys.ts";
+import { isKittyProtocolActive, matchesKey } from "./keys.ts";
 
 const ESC = "\x1b";
 const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
@@ -152,9 +152,11 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 			end++;
 		} else if (kind === "O") {
 			end++; // SS3
-		} else if (kind === ESC && end < buffer.length && "[]OP_".includes(buffer[end]!)) {
-			// WezTerm may send Escape followed by a separate Kitty key-release sequence.
-			end--;
+		} else if (kind === ESC) {
+			// WezTerm can split Escape and its Kitty release right after the second ESC. In legacy mode
+			// the same two bytes alone are Ctrl+Alt+[ and must still be delivered immediately.
+			if (end === buffer.length && isKittyProtocolActive()) break;
+			if (end < buffer.length && "[]OP_".includes(buffer[end]!)) end--;
 		}
 		if (end > buffer.length) break;
 		sequences.push(buffer.slice(pos, end));
@@ -294,6 +296,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				for (const sequence of result.sequences) {
 					this.emitDataSequence(sequence);
 				}
+				// The paste starts its own sequence, so a preceding Escape is a complete key.
+				if (result.remainder === ESC || result.remainder === ESC + ESC) this.emitDataSequence(result.remainder);
 			}
 
 			this.pendingKittyPrintableCodepoint = undefined;

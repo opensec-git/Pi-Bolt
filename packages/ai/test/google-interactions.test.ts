@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream, streamSimple } from "../src/api/google-interactions.ts";
 import { GOOGLE_AI_ULTRA_MODELS } from "../src/providers/google-ai-ultra.models.ts";
 import type { FetchFunction } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const model = GOOGLE_AI_ULTRA_MODELS["gemini-4-hydrogen"];
@@ -111,6 +112,26 @@ describe("google-interactions stream", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("Google stream ended before interaction.completed");
+	});
+
+	it("retries a stream that closes inside an event like one that closes between two", async () => {
+		const run = (body: string) =>
+			stream(model, context, { headers, fetch: async () => sseResponse([body]), maxRetries: 0 }).result();
+		const start = frame({ event_type: "step.start", index: 0, step: { type: "model_output" } });
+		for (const rest of [
+			"event: step.del",
+			"event: step.delta\ndata: ",
+			'data: {"event_type"',
+			'data: {"event_type":1',
+		]) {
+			const message = await run(start + rest);
+			expect(message.errorMessage, rest).toBe("Google stream ended before interaction.completed");
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		// An event that did end is malformed, not cut off.
+		const malformed = await run(`${start}data: {"event_type"\n\n`);
+		expect(malformed.stopReason).toBe("error");
+		expect(isRetryableAssistantError(malformed)).toBe(false);
 	});
 });
 

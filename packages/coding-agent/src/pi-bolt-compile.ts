@@ -285,7 +285,7 @@ export function piBoltCompileUsage(): string {
 }
 
 function parseList(value: string | undefined, flag: string): string[] {
-	if (!value || value.startsWith("--")) throw new CompileError(`${flag} needs a list of names`);
+	if (!value || value.startsWith("--") || value === "-h") throw new CompileError(`${flag} needs a list of names`);
 	const names = value
 		.split(",")
 		.map((name) => name.trim())
@@ -1164,8 +1164,7 @@ process.stdout.write(JSON.stringify(inputs));
  * bundler's graph (`inputs`, paths relative to `cwd`) that are in the generator's folder `src`, each mapped to the file it was
  * copied from (its own, or a dependency's), with the package.json nearest each, within the folder it was copied from: its
  * `imports`, `exports` and `main` choose the modules too. Pi's modules, which the build has from the kit, are not the
- * extension's. Each is a real path, but one of a package found through a link: that by way of the link, so that the extension
- * counts as changed once the link leads to another folder.
+ * extension's. Keep paths through links to packages and local helpers so a change of target counts as a change.
  */
 export function bundledFiles(
 	inputs: Record<string, string[]>,
@@ -1186,10 +1185,10 @@ export function bundledFiles(
 		const real = realpathSync(file);
 		const link = links.find(({ from }) => isInside(from, file));
 		if (link) return join(link.via!, relative(link.from, file));
-		// (Below a folder copied as a whole, such as an extension's own node_modules.)
-		const root = plan.roots.find((candidate) => isInside(candidate.root, file));
-		const linked = root && relative(root.root, file).includes(`node_modules${sep}`);
-		return linked && real !== join(realpathSync(root.root), relative(root.root, file)) ? file : real;
+		if (real === file) return real;
+		// Keep a link below a copied folder, but resolve the folder itself (/var is /private/var on macOS).
+		const root = bounds.find((candidate) => isInside(candidate, file));
+		return root && real !== join(realpathSync(root), relative(root, file)) ? file : real;
 	};
 	const files = new Map<string, string[]>();
 	for (const plugin of plan.plugins) {
@@ -1319,6 +1318,9 @@ export function importAtRunTime(source: string, at: Omit<UnresolvedImport, "file
 	if (text === undefined) return undefined;
 	// (The literal at the column the bundler gives, or the nearest: a line may hold the same string more than once.)
 	let found: { index: number; length: number } | undefined;
+	// Bun gives the decoded specifier. Prefer the escaped literal at its column over a matching label elsewhere.
+	const token = /^(["'`])(?:\\.|(?!\1)[^\\])*\1(?=\s*(?:[,)]|\/[/*]|$))/.exec(text.slice(at.column - 1))?.[0];
+	if (token?.includes("\\")) found = { index: at.column - 1, length: token.length };
 	for (const quote of ['"', "'", "`"]) {
 		const literal = `${quote}${at.specifier}${quote}`;
 		for (let index = text.indexOf(literal); index !== -1; index = text.indexOf(literal, index + 1)) {
@@ -1468,8 +1470,8 @@ export function bundleErrorReason(error: BundleError, original: string | undefin
 
 /**
  * The extensions of `plan` the bundler cannot build, each with the first error it reports in it (the installed file named);
- * none when it builds. An error in a module of one extension is that extension's; one elsewhere (a dependency the extensions
- * share) is found by building each extension on its own.
+ * none when it builds. For a shared dependency or a folder with several entries, build each entry separately to find
+ * which ones use the module with the error.
  */
 export function extensionsThatDoNotBundle(
 	bun: string,
@@ -1502,8 +1504,8 @@ export function extensionsThatDoNotBundle(
 	for (const error of errorsOf([plan.manifest])) {
 		const module = moduleOf(error.file);
 		const names = module ? extensionsOfModule(module, plan) : [];
-		if (names.length === 0) unplaced = true;
-		for (const name of names) if (!reasons.has(name)) reasons.set(name, reasonOf(error));
+		if (names.length !== 1) unplaced = true;
+		else if (!reasons.has(names[0])) reasons.set(names[0], reasonOf(error));
 	}
 	if (unplaced) {
 		const rest = plan.plugins.filter((plugin) => !reasons.has(plugin.name));
@@ -2412,7 +2414,7 @@ export async function runPiBoltCompile(args: string[], installAgain: () => Promi
 				case "--runtime":
 				case "--out": {
 					const value = args[++index];
-					if (!value) throw new CompileError(`${arg} needs a path`);
+					if (!value || value.startsWith("--") || value === "-h") throw new CompileError(`${arg} needs a path`);
 					// (Absolute: the build runs the runtime in the kit's folder.)
 					options[arg.slice(2) as "kit" | "runtime" | "out"] = resolve(value);
 					break;

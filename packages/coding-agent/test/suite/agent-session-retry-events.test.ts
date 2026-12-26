@@ -177,6 +177,36 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.session.getLastAssistantText()).toBe("answer");
 	});
 
+	it.each(["stop", "error"] as const)(
+		"finishes a retry only once if a listener fails while aborting its %s reply",
+		async (stopReason) => {
+			const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } } });
+			harnesses.push(harness);
+			const { session } = harness;
+			const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+			harness.setResponses([overloaded, stopReason === "error" ? overloaded : fauxAssistantMessage("answer")]);
+			let abort: Promise<void> | undefined;
+			session.subscribe((event) => {
+				if (event.type === "message_end" && event.message.role === "assistant" && session.retryAttempt && !abort) {
+					abort = session.abort();
+				}
+				if (event.type === "auto_retry_end") throw new Error("listener failed");
+			});
+
+			// The agent can report listener failures as an error response, or reject when
+			// the listener ran during session cleanup. Neither may leave abort() waiting.
+			const prompt = session.prompt("test");
+			if (stopReason === "error") await expect(prompt).rejects.toThrow("listener failed");
+			else await prompt;
+			expect(session.isIdle).toBe(true);
+			expect(abort).toBeDefined();
+			await abort;
+			expect(harness.eventsOfType("auto_retry_end")).toHaveLength(1);
+			expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+			expect(session.retryAttempt).toBe(0);
+		},
+	);
+
 	it("is idle again when a listener of compaction_start fails", async () => {
 		const harness = await createHarness({ settings: { compaction: { keepRecentTokens: 1 } } });
 		harnesses.push(harness);

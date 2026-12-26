@@ -205,4 +205,25 @@ describe("FileModelsStore", () => {
 		expect(stored.one).toBeDefined();
 		expect(stored.two).toBeUndefined();
 	});
+
+	it.each(['{"one":{"models":[{"id":"cu', "null", "[]", "5"])(
+		"counts a file that holds no JSON object (%s) as empty, and replaces it with the next write",
+		async (content) => {
+			writeFileSync(sharedModelsPath, content);
+			const store = new FileModelsStore(sharedModelsPath);
+			await expect(store.read("one")).resolves.toBeUndefined();
+
+			await store.write("one", { models: [model("one", "new")] });
+			await expect(store.read("one")).resolves.toMatchObject({ models: [{ id: "new" }] });
+			expect(JSON.parse(readFileSync(sharedModelsPath, "utf8"))).toMatchObject({ one: { models: [{ id: "new" }] } });
+		},
+	);
+
+	it("still reports a file that cannot be read", async () => {
+		const path = join(sharedTempDir, "folder.json");
+		mkdirSync(path);
+		const store = new FileModelsStore(path);
+		await expect(store.read("one")).rejects.toMatchObject({ code: "EISDIR" });
+		await expect(store.write("one", { models: [] })).rejects.toMatchObject({ code: "EISDIR" });
+	});
 });

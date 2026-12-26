@@ -55,47 +55,27 @@ function segmentWithMarkers(
 		return baseSegmenter.segment(text);
 	}
 
-	// Find all marker spans with valid IDs.
-	const markers: Array<{ start: number; end: number }> = [];
-	for (const m of text.matchAll(PASTE_MARKER_REGEX)) {
-		const id = Number.parseInt(m[1]!, 10);
-		if (!validIds.has(id)) continue;
-		markers.push({ start: m.index, end: m.index + m[0].length });
-	}
-	if (markers.length === 0) {
-		return baseSegmenter.segment(text);
-	}
-
-	// Build merged segment list.
-	const baseSegments = baseSegmenter.segment(text);
+	// Segment the text between markers independently. Otherwise an adjacent combining character can
+	// join a bracket, causing a segment to straddle the marker and part of the text to be lost.
 	const result: Intl.SegmentData[] = [];
-	let markerIdx = 0;
-
-	for (const seg of baseSegments) {
-		// Skip past markers that are entirely before this segment.
-		while (markerIdx < markers.length && markers[markerIdx]!.end <= seg.index) {
-			markerIdx++;
-		}
-
-		const marker = markerIdx < markers.length ? markers[markerIdx]! : null;
-
-		if (marker && seg.index >= marker.start && seg.index < marker.end) {
-			// This segment falls inside a marker.
-			// If this is the first segment of the marker, emit a merged segment.
-			if (seg.index === marker.start) {
-				const markerText = text.slice(marker.start, marker.end);
-				result.push({
-					segment: markerText,
-					index: marker.start,
-					input: text,
-				});
-			}
-			// Otherwise skip (already merged into the first segment).
-		} else {
+	let start = 0;
+	const appendText = (end: number) => {
+		if (end === start) return;
+		for (const seg of baseSegmenter.segment(text.slice(start, end))) {
+			// Rebase the segmenter's fresh records without allocating a second object per character.
+			seg.index += start;
+			seg.input = text;
 			result.push(seg);
 		}
+	};
+	for (const match of text.matchAll(PASTE_MARKER_REGEX)) {
+		if (!validIds.has(Number(match[1]))) continue;
+		appendText(match.index);
+		result.push({ segment: match[0], index: match.index, input: text });
+		start = match.index + match[0].length;
 	}
-
+	if (start === 0) return baseSegmenter.segment(text);
+	appendText(text.length);
 	return result;
 }
 
@@ -597,7 +577,7 @@ export class Editor implements Component, Focusable {
 	// Prompt history for up/down navigation
 	private history: string[] = [];
 	private historyIndex: number = -1; // -1 = not browsing, 0 = most recent, 1 = older, etc.
-	private historyDraft: EditorState | null = null;
+	private historyDraft: EditorSnapshot | null = null;
 
 	// Kill ring for Emacs-style kill/yank operations
 	private killRing = new KillRing();
@@ -863,7 +843,7 @@ export class Editor implements Component, Focusable {
 		// Capture state when first entering history browsing mode
 		if (this.historyIndex === -1 && newIndex >= 0) {
 			this.pushUndoSnapshot();
-			this.historyDraft = structuredClone(this.state);
+			this.historyDraft = cloneEditorSnapshot(this.snapshot());
 		}
 
 		this.historyIndex = newIndex;
@@ -872,7 +852,8 @@ export class Editor implements Component, Focusable {
 			const draft = this.historyDraft;
 			this.historyDraft = null;
 			if (draft) {
-				this.state = draft;
+				this.state = draft.state;
+				this.setPastes(draft.pastes, draft.pasteCounter);
 				this.preferredVisualCol = null;
 				this.snappedFromCursorCol = null;
 				this.columnsIntoCharacter = 0;
@@ -897,6 +878,7 @@ export class Editor implements Component, Focusable {
 		this.removedTrigger = undefined;
 		const lines = text.split("\n");
 		this.state.lines = lines.length === 0 ? [""] : lines;
+		this.setPastes(new Map(), 0);
 		this.state.cursorLine = cursorPlacement === "start" ? 0 : this.state.lines.length - 1;
 		this.setCursorCol(cursorPlacement === "start" ? 0 : this.state.lines[this.state.cursorLine]?.length || 0);
 		// Reset scroll - render() will adjust to show cursor
@@ -978,6 +960,11 @@ export class Editor implements Component, Focusable {
 		return this.renderShared(width).slice();
 	}
 
+	private paddingFor(width: number): number {
+		// A wide grapheme needs two columns. The end cursor can use the first column of the right padding.
+		return Math.min(this.paddingX, Math.max(0, Math.floor((width - 2) / 2)));
+	}
+
 	renderShared(width: number): readonly string[] {
 		const terminalRows = this.tui.terminal.rows;
 		const showAutocomplete = Boolean(this.autocompleteState && this.autocompleteList);
@@ -1005,8 +992,7 @@ export class Editor implements Component, Focusable {
 		}
 		this.renderedText = undefined;
 
-		const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
-		const paddingX = Math.min(this.paddingX, maxPadding);
+		const paddingX = this.paddingFor(width);
 		const contentWidth = Math.max(1, width - paddingX * 2);
 
 		// Layout width: with padding the cursor can overflow into it,
@@ -1160,8 +1146,7 @@ export class Editor implements Component, Focusable {
 			event.y >= autocompleteStartRow &&
 			event.y < autocompleteStartRow + this.renderedAutocompleteHeight
 		) {
-			const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
-			const paddingX = Math.min(this.paddingX, maxPadding);
+			const paddingX = this.paddingFor(event.width);
 			const contentWidth = Math.max(1, event.width - paddingX * 2);
 			const result = this.autocompleteList.handleMouse?.({
 				...event,
@@ -1187,8 +1172,7 @@ export class Editor implements Component, Focusable {
 		const logicalLine = this.state.lines[visualLine.logicalLine] ?? "";
 		const chunkEnd = visualLine.startCol + visualLine.length;
 		const chunk = logicalLine.slice(visualLine.startCol, chunkEnd);
-		const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
-		const paddingX = Math.min(this.paddingX, maxPadding);
+		const paddingX = this.paddingFor(event.width);
 		const targetColumn = Math.max(0, event.x - paddingX);
 		let visibleColumn = 0;
 		let targetIndex = chunk.length;
@@ -1218,6 +1202,26 @@ export class Editor implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
+		if (!this.autocompleteState) {
+			this.handleEditorInput(data);
+			return;
+		}
+
+		// Refresh an open menu after the whole edit, including undo, kill/yank, jumps and word movement.
+		// Some of those keys move the cursor several times while computing the edit.
+		const { cursorLine, cursorCol, lines } = this.state;
+		const line = lines[cursorLine];
+		this.handleEditorInput(data);
+		if (
+			this.state.cursorLine !== cursorLine ||
+			this.state.cursorCol !== cursorCol ||
+			this.state.lines[cursorLine] !== line
+		) {
+			this.updateAutocomplete();
+		}
+	}
+
+	private handleEditorInput(data: string): void {
 		const kb = getKeybindings();
 
 		// Handle character jump mode (awaiting next character to jump to)
@@ -1692,15 +1696,62 @@ export class Editor implements Component, Focusable {
 		return this.state.lines.join("\n");
 	}
 
+	/** Literal marker numbers in the incoming draft and the kill ring must never become new paste references. */
+	private literalPasteIds(pastes: Map<number, string>): Set<number> {
+		const ids = new Set<number>();
+		const collect = (text: string, registry: Map<number, string>) => {
+			if (!text.includes("[paste #")) return;
+			for (const match of text.matchAll(PASTE_MARKER_REGEX)) {
+				const id = Number(match[1]);
+				if (!registry.has(id)) ids.add(id);
+			}
+		};
+		for (const line of this.state.lines) collect(line, pastes);
+		for (const entry of this.killRing) collect(entry, this.pastes);
+		return ids;
+	}
+
+	private nextPasteId(reserved: Set<number>): number {
+		do this.pasteCounter++;
+		while (reserved.has(this.pasteCounter));
+		return this.pasteCounter;
+	}
+
+	/** Move pastes into free numbers in order. A number can gain or lose a digit before the cursor. */
+	private renumberDraftPastes(replacements: Map<number, number>): void {
+		if (replacements.size === 0) return;
+		for (const [id, replacement] of replacements) {
+			this.pastes.set(replacement, this.pastes.get(id)!);
+			this.pastes.delete(id);
+		}
+		const renumber = (text: string) =>
+			text.replace(PASTE_MARKER_REGEX, (marker, idGroup, suffixGroup) => {
+				const id = replacements.get(Number(idGroup));
+				return id === undefined ? marker : `[paste #${id}${suffixGroup ?? ""}]`;
+			});
+		const before = this.state.lines[this.state.cursorLine]!.slice(0, this.state.cursorCol);
+		this.state.lines = this.state.lines.map(renumber);
+		this.setCursorCol(renumber(before).length);
+	}
+
 	/**
 	 * Replaces the registry, but for the pastes the kill ring has markers of: yanked, those stand for what was killed. A
 	 * marker whose number is another paste's in `pastes` gets the number its own paste has there, or a new one.
 	 */
 	private setPastes(pastes: Map<number, string>, counter: number): void {
 		const previous = this.pastes;
+		const reserved =
+			this.killRing.length && (previous.size || pastes.size) ? this.literalPasteIds(pastes) : undefined;
 		this.pastes = pastes;
 		this.pasteCounter = counter;
 		this.pastesVersion++;
+		if (!reserved) return;
+		// Undo can restore a paste whose old number is now ordinary text on the kill ring.
+		const replacements = new Map<number, number>();
+		for (const id of reserved) {
+			if (pastes.has(id)) replacements.set(id, this.nextPasteId(reserved));
+		}
+		this.renumberDraftPastes(replacements);
 		if (previous.size === 0) return;
 		const newIds = new Map<number, number>();
 		this.killRing.update((entry) => {
@@ -1712,8 +1763,8 @@ export class Editor implements Component, Focusable {
 				let newId = newIds.get(id);
 				if (newId === undefined) {
 					newId = id;
-					if (pastes.has(id) && pastes.get(id) !== content) {
-						newId = [...pastes].find(([, text]) => text === content)?.[0] ?? this.pasteCounter + 1;
+					if (reserved.has(id) || (pastes.has(id) && pastes.get(id) !== content)) {
+						newId = [...pastes].find(([, text]) => text === content)?.[0] ?? this.nextPasteId(reserved);
 					}
 					pastes.set(newId, content);
 					this.pasteCounter = Math.max(this.pasteCounter, newId);
@@ -1762,11 +1813,17 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		const normalized = this.normalizeText(text);
-		// Push undo snapshot if content differs (makes programmatic changes undoable)
+		// Replacing a marker with its literal text also changes the prompt, even when it looks identical.
 		if (this.getText() !== normalized) {
 			this.pushUndoSnapshot();
+		} else if (!this.hasNoPasteMarkers(normalized)) {
+			for (const match of normalized.matchAll(PASTE_MARKER_REGEX)) {
+				if (this.pastes.has(Number(match[1]))) {
+					this.pushUndoSnapshot();
+					break;
+				}
+			}
 		}
-		this.setPastes(new Map(), 0);
 		this.setTextInternal(normalized);
 	}
 
@@ -1890,8 +1947,6 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
-		} else {
-			this.updateAutocomplete();
 		}
 	}
 
@@ -1947,8 +2002,7 @@ export class Editor implements Component, Focusable {
 		const totalChars = filteredText.length;
 		if (pastedLines.length > 10 || totalChars > 1000) {
 			// Store the paste and insert a marker
-			this.pasteCounter++;
-			const pasteId = this.pasteCounter;
+			const pasteId = this.nextPasteId(this.literalPasteIds(this.pastes));
 			this.pastes.set(pasteId, filteredText);
 			this.pastesVersion++;
 
@@ -2048,35 +2102,25 @@ export class Editor implements Component, Focusable {
 			// This contains the id part e.g 4 from [paste #4 +123 lines]
 			const targetId = isPastedSegmented ? Number(isPastedSegmented[1]) : 0;
 			const renumber = isPastedSegmented !== null && this.canDropPasteAndRenumber(targetId);
-			let before = line.slice(0, this.state.cursorCol - graphemeLength);
+			const before = line.slice(0, this.state.cursorCol - graphemeLength);
 			const after = line.slice(this.state.cursorCol);
 			this.state.lines[this.state.cursorLine] = before + after;
+			this.setCursorCol(before.length);
 			if (renumber) {
 				this.pastes.delete(targetId);
 				this.pastesVersion++;
-				this.pasteCounter--;
 
-				// Shift registry entries down in ascending id order, independent
-				// of marker order in the text ([paste #3] becomes [paste #2] when
-				// [paste #1] is removed).
+				// Shift each paste into the previous registered number. Gaps can belong to literal text.
 				const higherIds = [...this.pastes.keys()].filter((id) => id > targetId).sort((a, b) => a - b);
+				const replacements = new Map<number, number>();
+				let vacant = targetId;
 				for (const id of higherIds) {
-					this.pastes.set(id - 1, this.pastes.get(id)!);
-					this.pastes.delete(id);
+					replacements.set(id, vacant);
+					vacant = id;
 				}
-
-				// Renumber the markers of those pastes. (A lower number can be a character shorter.) Text that only looks like
-				// a marker stays as it is.
-				const renumbered = (text: string) =>
-					text.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
-						const x = Number(idGroup);
-						if (!higherIds.includes(x)) return fullMatch;
-						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
-					});
-				this.state.lines = this.state.lines.map(renumbered);
-				before = renumbered(before);
+				this.renumberDraftPastes(replacements);
+				this.pasteCounter = vacant - 1;
 			}
-			this.setCursorCol(before.length);
 		} else if (this.state.cursorLine > 0) {
 			this.pushUndoSnapshot();
 
@@ -2093,10 +2137,7 @@ export class Editor implements Component, Focusable {
 
 		this.notifyChange();
 
-		// Update or re-trigger autocomplete after backspace
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		} else {
+		if (!this.autocompleteState) {
 			// If autocomplete was cancelled (no matches), re-trigger if we're in a completable context
 			const currentLine = this.state.lines[this.state.cursorLine] || "";
 			const textBeforeCursor = currentLine.slice(0, this.state.cursorCol);
@@ -2483,10 +2524,7 @@ export class Editor implements Component, Focusable {
 
 		this.notifyChange();
 
-		// Update or re-trigger autocomplete after forward delete
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		} else {
+		if (!this.autocompleteState) {
 			const currentLine = this.state.lines[this.state.cursorLine] || "";
 			const textBeforeCursor = currentLine.slice(0, this.state.cursorCol);
 			// Slash command context
@@ -2713,18 +2751,6 @@ export class Editor implements Component, Focusable {
 				}
 			}
 		}
-
-		// Keep an open autocomplete picker in sync with the new cursor
-		// position: cursor movement changes the text before the cursor, so a
-		// picker computed for the old position is stale. Re-query so it
-		// refreshes — or closes when the new position yields no suggestions —
-		// mirroring insertCharacter()/handleBackspace(). Without this, arrowing
-		// left from `/cmd ` back into the command name leaves the argument
-		// picker showing against a `/cmd` prefix (and a Tab there would
-		// concatenate the stale suggestion onto the partial command name).
-		if (this.autocompleteState) {
-			this.updateAutocomplete();
-		}
 	}
 
 	/**
@@ -2761,6 +2787,7 @@ export class Editor implements Component, Focusable {
 			findWordBackward(currentLine, this.state.cursorCol, {
 				segment: (text) => this.segment(text, "word"),
 				isAtomicSegment: isPasteMarker,
+				graphemeContaining: (text, index) => this.graphemeContaining(text, index),
 			}),
 		);
 	}
@@ -2882,8 +2909,12 @@ export class Editor implements Component, Focusable {
 		this.notifyChange();
 	}
 
+	private snapshot(): EditorSnapshot {
+		return { state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter };
+	}
+
 	private pushUndoSnapshot(): void {
-		this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.undoStack.push(this.snapshot());
 	}
 
 	private undo(): void {
@@ -2926,10 +2957,18 @@ export class Editor implements Component, Focusable {
 				: undefined;
 
 			let idx = isForward ? line.indexOf(char, searchFrom) : line.lastIndexOf(char, searchFrom);
-			let marker = idx === -1 ? undefined : this.pasteMarkerAround(line, idx);
-			while (marker) {
-				idx = isForward ? line.indexOf(char, marker.end) : line.lastIndexOf(char, marker.start);
-				marker = idx === -1 ? undefined : this.pasteMarkerAround(line, idx);
+			// A match inside a joined character or a paste marker is unreachable. In that case look only at
+			// grapheme starts, segmenting once even if there are many more such matches.
+			if (idx !== -1 && this.graphemeContaining(line, idx)?.index !== idx) {
+				const inside = idx;
+				idx = -1;
+				for (const { index } of this.segment(line, "grapheme")) {
+					if (isForward && index <= inside) continue;
+					if (!isForward && index >= inside) break;
+					if (!line.startsWith(char, index)) continue;
+					idx = index;
+					if (isForward) break;
+				}
 			}
 
 			if (idx !== -1) {
@@ -2958,6 +2997,7 @@ export class Editor implements Component, Focusable {
 			findWordForward(currentLine, this.state.cursorCol, {
 				segment: (text) => this.segment(text, "word"),
 				isAtomicSegment: isPasteMarker,
+				graphemeContaining: (text, index) => this.graphemeContaining(text, index),
 			}),
 		);
 	}
@@ -3068,12 +3108,21 @@ export class Editor implements Component, Focusable {
 	private requestAutocomplete(options: { force: boolean; explicitTab: boolean }): void {
 		if (!this.autocompleteProvider) return;
 
-		if (options.force) {
+		if (options.force && this.autocompleteProvider.shouldTriggerFileCompletion) {
 			const view = this.completionView();
-			const shouldTrigger =
-				!this.autocompleteProvider.shouldTriggerFileCompletion ||
-				this.autocompleteProvider.shouldTriggerFileCompletion(view.lines, this.state.cursorLine, view.cursorCol);
+			let shouldTrigger: boolean;
+			try {
+				shouldTrigger = this.autocompleteProvider.shouldTriggerFileCompletion(
+					[...view.lines],
+					this.state.cursorLine,
+					view.cursorCol,
+				);
+			} catch {
+				// A failing trigger check means no suggestions, just like a failed request.
+				shouldTrigger = false;
+			}
 			if (!shouldTrigger) {
+				this.cancelAutocomplete();
 				return;
 			}
 		}
@@ -3099,6 +3148,11 @@ export class Editor implements Component, Focusable {
 	): Promise<void> {
 		const previousTask = this.autocompleteRequestTask;
 		this.autocompleteRequestTask = (async () => {
+			// A single Tab suggestion can replace text without opening the picker. Keep that Tab tied to
+			// the original draft and cursor even if more keys arrive while it waits for an earlier task.
+			const tab = options.explicitTab
+				? { text: this.getText(), line: this.state.cursorLine, col: this.state.cursorCol }
+				: undefined;
 			// upstream #12566: this task never rejects (see the catch below), so one failed request cannot stop
 			// the requests chained after it.
 			await previousTask;
@@ -3106,13 +3160,14 @@ export class Editor implements Component, Focusable {
 				return;
 			}
 
-			const controller = new AbortController();
-			this.autocompleteAbort = controller;
-			const requestId = ++this.autocompleteRequestId;
 			const snapshotText = this.getText();
 			const snapshotLine = this.state.cursorLine;
 			const snapshotCol = this.state.cursorCol;
+			if (tab && (tab.text !== snapshotText || tab.line !== snapshotLine || tab.col !== snapshotCol)) return;
 
+			const controller = new AbortController();
+			this.autocompleteAbort = controller;
+			const requestId = ++this.autocompleteRequestId;
 			try {
 				await this.runAutocompleteRequest(requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
 			} catch {
@@ -3272,7 +3327,8 @@ export class Editor implements Component, Focusable {
 			});
 		});
 		const suggestions = await Promise.race([
-			this.autocompleteProvider.getSuggestions(view.lines, this.state.cursorLine, view.cursorCol, {
+			// Providers may normalize their input in place. Give each request its own snapshot of the lines.
+			this.autocompleteProvider.getSuggestions([...view.lines], this.state.cursorLine, view.cursorCol, {
 				signal,
 				force: options.force,
 			}),
@@ -3373,6 +3429,11 @@ export class Editor implements Component, Focusable {
 		if (view.cursorCol < token.start || !line.startsWith(token.before)) return undefined;
 		if (line.length - view.cursorCol !== token.after.length || !line.endsWith(token.after)) return undefined;
 		const text = line.slice(token.start, view.cursorCol);
+		// Enter or Tab can arrive before the refresh after the user deleted the trigger.
+		const trigger = token.text[0];
+		if (trigger && (trigger === "/" || this.autocompleteTriggerCharacters.includes(trigger)) && text[0] !== trigger) {
+			return undefined;
+		}
 		return text === token.text ? token.prefix : text;
 	}
 

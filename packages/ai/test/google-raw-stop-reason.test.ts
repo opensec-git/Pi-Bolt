@@ -266,6 +266,39 @@ describe("Google provider stream events", () => {
 			expect(result.content).toEqual([{ type: "text", text: "hello" }]);
 		},
 	);
+
+	it.each(adapters)(
+		"counts the tool results $name sends back to the model as input",
+		async ({ model, createStream }) => {
+			googleGenAiMock.streamChunks = [
+				{ usageMetadata: { promptTokenCount: 40, cachedContentTokenCount: 10 } },
+				{
+					candidates: [{ finishReason: "STOP" }],
+					usageMetadata: {
+						promptTokenCount: 40,
+						cachedContentTokenCount: 10,
+						toolUsePromptTokenCount: 12,
+						candidatesTokenCount: 5,
+						thoughtsTokenCount: 3,
+						totalTokenCount: 60,
+					},
+				},
+			];
+
+			const result = await createStream(() => {}).result();
+			expect(result.usage).toMatchObject({ input: 42, cacheRead: 10, output: 8, reasoning: 3, totalTokens: 60 });
+			expect(result.usage.cost.input).toBeCloseTo((42 * model.cost.input) / 1_000_000, 12);
+		},
+	);
+
+	it.each(adapters)("keeps $name input nonnegative when only cached tokens are reported", async ({ createStream }) => {
+		googleGenAiMock.streamChunks = [
+			{ candidates: [{ finishReason: "STOP" }], usageMetadata: { cachedContentTokenCount: 7 } },
+		];
+
+		const result = await createStream(() => {}).result();
+		expect(result.usage).toMatchObject({ input: 0, cacheRead: 7, totalTokens: 7 });
+	});
 });
 
 describe("Google Generative AI user agent", () => {

@@ -378,6 +378,128 @@ describe("remote control review", () => {
 		expect(shown.diff).not.toContain("TOKEN");
 	});
 
+	/** Commits files by their content, on top of what is staged, without writing them to disk. Returns the commit. */
+	function commitFiles(repo: string, files: Record<string, string[]>): string {
+		for (const [content, paths] of Object.entries(files)) {
+			const options = { cwd: repo, encoding: "utf8" } as const;
+			const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { ...options, input: content }).trim();
+			const input = paths.map((path) => `100644 ${blob}\t${path}\0`).join("");
+			execFileSync("git", ["update-index", "-z", "--add", "--index-info"], { ...options, input });
+		}
+		git(repo, "commit", "-q", "-m", "files");
+		return git(repo, "rev-parse", "HEAD").trim();
+	}
+
+	/** Names of 226 characters: 12,000 of them are more than a command line takes by default on any system. */
+	const longNames = (extension = "") =>
+		Array.from({ length: 12_000 }, (_, i) => `${String(i).padStart(5, "0")}-${"n".repeat(220)}${extension}`);
+
+	it("shows a commit with more paths than one command line takes, without its secret files", async () => {
+		const repo = tempDir();
+		git(repo, "init", "-q", "-b", "main");
+		const rest = Array.from({ length: 20 }, (_, i) => `SETTING_${i}=${i}\n`).join("");
+		writeFileSync(join(repo, ".env"), `TOKEN=hunter2\n${rest}`);
+		git(repo, "add", "-f", ".env");
+		git(repo, "commit", "-q", "-m", "first");
+		git(repo, "mv", ".env", "00000-public.txt");
+		const paths = longNames();
+		const hash = commitFiles(repo, { "visible\n": paths, "hunter2\n": ["00001-dir/.npmrc"] });
+		const { phone } = await connect(repo);
+		const shown = await ok(phone, { type: "rc_git_show", hash });
+		expect([...(shown.withheld as string[])].sort()).toEqual([".env", "00000-public.txt", "00001-dir/.npmrc"]);
+		expect(shown.truncated).toBe(true);
+		const diff = String(shown.diff);
+		expect(diff).not.toContain("SETTING_");
+		expect(diff).not.toContain("hunter2");
+		// In order and none missing, across the groups of paths.
+		const files = [...diff.matchAll(/^diff --git a\/(\S+) b\//gm)].map((match) => match[1]);
+		expect(files.length).toBeGreaterThan(1000);
+		expect(files).toEqual(paths.slice(0, files.length));
+	});
+
+	it("shows the other files of a commit whose secret files alone are more than one command line takes", async () => {
+		const repo = tempDir();
+		git(repo, "init", "-q", "-b", "main");
+		const secrets = longNames(".pem");
+		const hash = commitFiles(repo, { "hunter2\n": secrets, "visible\n": ["visible.txt"] });
+		const { phone } = await connect(repo);
+		const shown = await ok(phone, { type: "rc_git_show", hash });
+		expect(shown.withheld).toHaveLength(secrets.length);
+		expect(shown.diff).toContain("+visible");
+		expect(shown.diff).not.toContain("hunter2");
+	});
+
+	// (Windows takes too few paths at once for the first commit.)
+	it.skipIf(process.platform === "win32")(
+		"shows each file once when a file became a folder in a commit with many paths",
+		async () => {
+			const repo = tempDir();
+			git(repo, "init", "-q", "-b", "main");
+			commitFiles(repo, { "old\n": ["zz"] });
+			git(repo, "rm", "-q", "--cached", "zz");
+			const paths = [...longNames().slice(0, 1000), "zz/a.txt", "zz/b.txt"];
+			const hash = commitFiles(repo, { "visible\n": paths, "hunter2\n": [".npmrc"] });
+			const { phone } = await connect(repo);
+			const shown = await ok(phone, { type: "rc_git_show", hash });
+			const files = [...String(shown.diff).matchAll(/^diff --git a\/(\S+) b\//gm)].map((match) => match[1]);
+			expect(files.sort()).toEqual([...paths, "zz"].sort());
+
+			git(repo, "rm", "-q", "--cached", "zz/a.txt", "zz/b.txt");
+			commitFiles(repo, { "old\n": ["zz"] });
+			git(repo, "rm", "-q", "--cached", "zz");
+			// 7.4 MB of paths: Linux takes up to 6 MiB, and the list of a commit is read up to 8 MiB.
+			const folder = `zz/${`${"d".repeat(199)}/`.repeat(8)}`;
+			const below = longNames()
+				.slice(0, 4000)
+				.map((name) => folder + name);
+			const large = commitFiles(repo, { "visible\n": below, "hunter3\n": [".npmrc"] });
+			const error = await refused(phone, { type: "rc_git_show", hash: large });
+			expect(error).toBe("The commit changes too many files to show");
+		},
+	);
+
+	// (Windows allows no such names.)
+	it.skipIf(process.platform === "win32")("takes the names in a commit literally", async () => {
+		const repo = tempDir();
+		git(repo, "init", "-q", "-b", "main");
+		const secrets = [":(top)x/.env", "*/.env", "a b/.env", "\u00fc/.env", "-x/.env", "[a]/id_rsa", ":!b/.env"];
+		const visible = [":(glob)**", ":!nothing", "-p", "[b]", "?", "a b.txt", "\u00fc.txt"];
+		const hash = commitFiles(repo, { "hunter2\n": secrets, "visible\n": visible });
+		const { phone } = await connect(repo);
+		const shown = await ok(phone, { type: "rc_git_show", hash });
+		expect([...(shown.withheld as string[])].sort()).toEqual([...secrets].sort());
+		expect(String(shown.diff).match(/^\+visible$/gm)).toHaveLength(visible.length);
+		expect(shown.diff).not.toContain("hunter2");
+	});
+
+	it("shows the same patch whatever the user's git config says", async () => {
+		const repo = makeRepo();
+		writeFileSync(join(repo, "a.txt"), "one\n\ntwo\n");
+		git(repo, "commit", "-q", "-m", "blank line", "a.txt");
+		writeFileSync(join(repo, "a.txt"), "one\n\n2\n");
+		const { phone } = await connect(repo);
+		const [second, first] = ["HEAD~1", "HEAD~2"].map((name) => git(repo, "rev-parse", name).trim());
+		const patches = async () => [
+			(await ok(phone, { type: "rc_git_diff", path: "a.txt" })).diff,
+			(await ok(phone, { type: "rc_git_diff", path: "notes.md" })).diff,
+			(await ok(phone, { type: "rc_git_show", hash: second })).diff,
+			(await ok(phone, { type: "rc_git_show", hash: first })).diff,
+		];
+		const expected = await patches();
+		for (const [name, value] of [
+			["color.diff", "always"],
+			["diff.srcPrefix", "old/"],
+			["diff.dstPrefix", "new/"],
+			["diff.suppressBlankEmpty", "true"],
+			["log.showRoot", "false"],
+		]) {
+			git(repo, "config", name, value);
+		}
+		expect(await patches()).toEqual(expected);
+		expect(expected[0]).toContain("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n \n-two\n+2\n");
+		expect(expected[3]).toContain("+++ b/old.txt");
+	});
+
 	it("withholds a file that becomes a folder holding a secret file", async () => {
 		const repo = makeRepo();
 		writeFileSync(join(repo, "cfg"), "plain\n");

@@ -8,6 +8,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import type { ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import type { RemoteControlSettings } from "../../src/core/settings-schema.ts";
 import { RemoteControlController, type RemoteControlDeps } from "../../src/remote-control/controller.ts";
@@ -38,9 +39,13 @@ describe("remote control", () => {
 			pairingTtlMs?: number;
 			firstFrameTimeoutMs?: number;
 			helloBudgetBytes?: number;
+			extensionFactories?: ExtensionFactory[];
 		} = {},
 	) {
-		const harness: Harness = await createHarness({ tools: options.tools });
+		const harness: Harness = await createHarness({
+			tools: options.tools,
+			extensionFactories: options.extensionFactories,
+		});
 		cleanups.push(() => harness.cleanup());
 		const store = new RemoteControlStore(tempDir());
 		const server = new RemoteControlServer({
@@ -356,6 +361,39 @@ describe("remote control", () => {
 		// The newest ones: the last message sent is the session's last.
 		expect(messages.at(-1)).toEqual(harness.session.messages.at(-1));
 		expect(Buffer.byteLength(JSON.stringify(hello))).toBeLessThanOrEqual(40_000);
+	});
+
+	it("answers a prompt that is refused after the agent_settled handlers it waited for", async () => {
+		const settling = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { harness, uri } = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("agent_settled", async () => {
+						settling.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		const phone = track(await connectTestClient(uri(), generateKeyPair()));
+		harness.setResponses([fauxAssistantMessage("first")]);
+		const { modelRuntime } = harness.session;
+		const run = harness.session.prompt("from the keyboard");
+		await settling.promise;
+		// The user signs out meanwhile.
+		vi.spyOn(modelRuntime, "hasConfiguredAuth").mockReturnValue(false);
+		vi.spyOn(modelRuntime, "checkAuth").mockResolvedValue(undefined);
+		const deferred = vi.spyOn(harness.session, "prompt");
+		const response = phone.request({ type: "prompt", message: "from the phone" });
+		await vi.waitFor(() => expect(deferred).toHaveBeenCalled());
+		release.resolve();
+		await expect(run).resolves.toBeUndefined();
+		expect(await response).toMatchObject({
+			command: "prompt",
+			success: false,
+			error: expect.stringContaining("No API key found"),
+		});
 	});
 
 	it("sends terminal-side prompts to the phone too", async () => {

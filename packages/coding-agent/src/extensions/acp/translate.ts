@@ -22,6 +22,8 @@ import type {
 export interface PiPrompt {
 	text: string;
 	images: ImageContent[];
+	/** The embedded files, which go before the text once its command is expanded. */
+	attachedText?: string;
 }
 
 /** The path of a `file:` URI, or undefined for other URIs. */
@@ -36,13 +38,14 @@ export function fileUriPath(uri: string): string | undefined {
 
 /**
  * Turns ACP prompt content into Pi's prompt text and images. Text and links stay where the user put them (a link reads
- * as its path, as an `@` mention does in Pi's editor); embedded resources follow as `<file>` blocks, the form Pi gives
- * `@file` arguments.
+ * as its path, as an `@` mention does in Pi's editor); embedded resources become `<file>` blocks, the form Pi gives
+ * `@file` arguments, apart from the text, so a slash command stays at its start.
  */
 export function promptToPi(blocks: readonly ContentBlock[]): PiPrompt {
 	let text = "";
 	const files: string[] = [];
 	const images: ImageContent[] = [];
+	let afterLink = false;
 	const append = (piece: string) => {
 		if (text.length > 0 && !/\s$/.test(text) && !/^\s/.test(piece)) text += " ";
 		text += piece;
@@ -50,13 +53,18 @@ export function promptToPi(blocks: readonly ContentBlock[]): PiPrompt {
 	for (const block of blocks) {
 		switch (block.type) {
 			case "text":
+				if (block.text.length === 0) break;
+				// (Punctuation may belong to the link: `main.ts, please`, `main.ts:12`.)
+				if (afterLink && !/^[\s\p{Pe}\p{Pf}\p{Po}\p{Pd}]/u.test(block.text)) text += " ";
 				text += block.text;
+				afterLink = false;
 				break;
 			case "image":
 				images.push({ type: "image", data: block.data, mimeType: block.mimeType });
 				break;
 			case "resource_link":
 				append(fileUriPath(block.uri) ?? block.uri);
+				afterLink = true;
 				break;
 			case "resource": {
 				const resource = block.resource;
@@ -75,8 +83,9 @@ export function promptToPi(blocks: readonly ContentBlock[]): PiPrompt {
 				break;
 		}
 	}
-	if (files.length > 0) text = text.length > 0 ? `${files.join("\n")}\n${text}` : files.join("\n");
-	return { text, images };
+	if (files.length === 0) return { text, images };
+	if (text.length === 0) return { text: files.join("\n"), images };
+	return { text, images, attachedText: `${files.join("\n")}\n` };
 }
 
 /** How a tool call is shown in the editor. */

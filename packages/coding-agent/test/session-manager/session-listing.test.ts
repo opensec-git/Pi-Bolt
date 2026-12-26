@@ -314,6 +314,18 @@ describe("session listing", () => {
 		writeFileSync(join(dir, "odd.jsonl"), entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
 		const [session] = await SessionManager.listAll(dir);
 		expect(session).toMatchObject({ id: "odd", firstMessage: "hello", name: undefined });
+		expect(SessionManager.open(session.path).getSessionName()).toBeUndefined();
+	});
+
+	it("skips a damaged message when listing and resuming the rest of a session", async () => {
+		const file = join(dir, "interrupted.jsonl");
+		const damaged = '{"type":"message","id":"lost","parentId":"first","message":null}';
+		const kept = '{"type":"message","id":"first","parentId":null,"message":{"role":"user","content":"kept"}}';
+		writeFileSync(file, [header("interrupted"), kept, damaged, ""].join("\n"));
+
+		const [session] = await SessionManager.listAll(dir);
+		expect.soft(session).toMatchObject({ id: "interrupted", firstMessage: "kept", messageCount: 1 });
+		expect(SessionManager.open(file).buildSessionMessages()).toEqual([{ role: "user", content: "kept" }]);
 	});
 
 	it("counts a tool result line damaged in its middle, which 0.9.5 skipped", async () => {

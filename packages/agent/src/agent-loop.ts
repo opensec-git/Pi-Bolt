@@ -155,12 +155,17 @@ function streamRun(
 ): EventStream<AgentEvent, AgentMessage[]> {
 	const stream = createAgentStream();
 	const messages: AgentMessage[] = [];
+	let inTurn = false;
 	// Hooks may send a request to another model than the configured one: a failure names the one it went to.
 	let model = config.model;
 	run(
 		(event) => {
 			if (event.type === "message_end") messages.push(event.message);
-			else if (event.type === "turn_end") model = config.model;
+			else if (event.type === "turn_start") inTurn = true;
+			else if (event.type === "turn_end") {
+				inTurn = false;
+				model = config.model;
+			}
 			stream.push(event);
 		},
 		(requestModel) => {
@@ -169,25 +174,13 @@ function streamRun(
 	).then(
 		(result) => stream.end(result),
 		(error: unknown) => {
-			const { api, provider, id } = model;
-			const message: AssistantMessage = {
-				role: "assistant",
-				content: [{ type: "text", text: "" }],
-				api,
-				provider,
-				model: id,
-				usage: {
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					totalTokens: 0,
-					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-				},
-				stopReason: signal?.aborted ? "aborted" : "error",
-				errorMessage: error instanceof Error ? error.message : String(error),
-				timestamp: Date.now(),
-			};
+			// Queue polling can fail between turns. Give the error a turn of its own.
+			if (!inTurn) stream.push({ type: "turn_start" });
+			const message = failureMessage(
+				model,
+				signal?.aborted ? "aborted" : "error",
+				error instanceof Error ? error.message : String(error),
+			);
 			stream.push({ type: "message_start", message });
 			stream.push({ type: "message_end", message });
 			stream.push({ type: "turn_end", message, toolResults: [] });
@@ -195,6 +188,31 @@ function streamRun(
 		},
 	);
 	return stream;
+}
+
+function failureMessage(
+	model: AgentLoopConfig["model"],
+	stopReason: "error" | "aborted",
+	errorMessage: string,
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [{ type: "text", text: "" }],
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason,
+		errorMessage,
+		timestamp: Date.now(),
+	};
 }
 
 function createAgentStream(): EventStream<AgentEvent, AgentMessage[]> {
@@ -221,7 +239,7 @@ async function runLoop(
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let explicitContinuation = false;
 	// Check for steering messages at start (user may have typed while waiting)
-	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
+	let pendingMessages: AgentMessage[] = signal?.aborted ? [] : (await config.getSteeringMessages?.()) || [];
 
 	// Outer loop: continues when queued follow-up messages arrive after agent would stop
 	while (true) {
@@ -233,7 +251,7 @@ async function runLoop(
 			if (lastCompletedTurn) {
 				let nextTurnSnapshot: AgentLoopTurnUpdate | undefined;
 				try {
-					nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+					if (!signal?.aborted) nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
 				} catch (error) {
 					// The run ends here, with the error as a turn of its own. The messages already taken from the queue
 					// stay in the transcript.
@@ -261,7 +279,7 @@ async function runLoop(
 				// Preparation can be long-running (for example, compaction). Pick up steering
 				// queued while it ran. Only poll again if the earlier poll returned nothing;
 				// otherwise one-at-a-time mode would deliver two messages in this turn.
-				if (pendingMessages.length === 0) {
+				if (pendingMessages.length === 0 && !signal?.aborted) {
 					pendingMessages = (await config.getSteeringMessages?.()) || [];
 				}
 				await emit({ type: "turn_start" });
@@ -276,24 +294,29 @@ async function runLoop(
 			}
 			pendingMessages = [];
 
-			const requestUpdate = await config.prepareRequest?.(
-				{
-					context: currentContext,
-					model: config.model,
-					thinkingLevel: config.reasoning ?? "off",
-				},
-				signal,
-			);
-			if (requestUpdate) {
-				const { tools } = currentContext;
-				currentContext = requestUpdate.context ?? currentContext;
-				if (!sameTools(tools, currentContext.tools)) {
-					// The hook changed what can run: tell the model, as for a change between turns.
+			const requestUpdate =
+				!signal?.aborted &&
+				(await config.prepareRequest?.(
+					{
+						context: currentContext,
+						model: config.model,
+						thinkingLevel: config.reasoning ?? "off",
+					},
+					signal,
+				));
+			if (requestUpdate && !signal?.aborted) {
+				if (requestUpdate.context) {
+					const { tools } = currentContext;
+					currentContext = requestUpdate.context;
 					for (const message of declareToolChanges(currentContext, [])) {
-						await emit({ type: "message_start", message });
-						await emit({ type: "message_end", message });
+						// A replacement transcript may omit tools the loop already announced. Repair its
+						// declarations, but emit a new change only if the hook changed the executable set.
+						if (!sameTools(tools, currentContext.tools)) {
+							await emit({ type: "message_start", message });
+							await emit({ type: "message_end", message });
+							newMessages.push(message);
+						}
 						currentContext.messages.push(message);
-						newMessages.push(message);
 					}
 				}
 				config = {
@@ -308,7 +331,7 @@ async function runLoop(
 				};
 			}
 
-			onRequest?.(config.model);
+			if (!signal?.aborted) onRequest?.(config.model);
 
 			// Stream assistant response
 			const earlyToolCalls =
@@ -394,14 +417,15 @@ async function runLoop(
 			}
 
 			explicitContinuation = decision?.action === "continue";
-			pendingMessages = (await config.getSteeringMessages?.()) || [];
+			// A cancelled tool batch still gets its terminal aborted turn. Leave new input for the next run.
+			if (!signal?.aborted) pendingMessages = (await config.getSteeringMessages?.()) || [];
 			if (hasMoreToolCalls || pendingMessages.length > 0) {
 				explicitContinuation = false;
 			}
 		}
 
 		// Agent would stop here. Check for follow-up messages.
-		const followUpMessages = (await config.getFollowUpMessages?.()) || [];
+		const followUpMessages = signal?.aborted ? [] : (await config.getFollowUpMessages?.()) || [];
 		if (followUpMessages.length > 0) {
 			// Set as pending so inner loop processes them
 			explicitContinuation = false;
@@ -657,6 +681,20 @@ function withToolChanges(message: SystemMessage, { toolsAdded, toolsRemoved }: T
 	};
 }
 
+/** Finish a turn cancelled during preparation without dispatching an already-cancelled request. */
+async function abortedResponse(
+	context: AgentContext,
+	config: AgentLoopConfig,
+	emit: AgentEventSink,
+): Promise<AssistantMessage> {
+	const message = failureMessage(config.model, "aborted", "Operation aborted");
+	message.thinkingLevel = config.reasoning ?? "off";
+	context.messages.push(message);
+	await emit({ type: "message_start", message: { ...message } });
+	await emit({ type: "message_end", message });
+	return message;
+}
+
 /**
  * Stream an assistant response from the LLM.
  * This is where AgentMessage[] gets transformed to Message[] for the LLM.
@@ -669,14 +707,17 @@ async function streamAssistantResponse(
 	streamFunction: StreamFn,
 	earlyToolCalls: EarlyToolCalls | undefined,
 ): Promise<AssistantMessage> {
+	if (signal?.aborted) return abortedResponse(context, config, emit);
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
 	if (config.transformContext) {
 		messages = await config.transformContext(messages, signal);
+		if (signal?.aborted) return abortedResponse(context, config, emit);
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
 	let llmMessages = await config.convertToLlm(messages);
+	if (signal?.aborted) return abortedResponse(context, config, emit);
 	if ((llmMessages as readonly unknown[]) === context.messages) {
 		// The reply is added to context.messages while it streams. The request gets a list of its own: a stream function
 		// may read its context at any time, also after its first event.
@@ -690,6 +731,7 @@ async function streamAssistantResponse(
 	// Resolve API key (important for expiring tokens)
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	if (signal?.aborted) return abortedResponse(context, config, emit);
 
 	const response = await streamFunction(config.model, llmContext, {
 		...config,
@@ -1118,11 +1160,14 @@ type ImmediateToolCallOutcome = {
 	isError: boolean;
 };
 
-type ExecutedToolCallOutcome = {
-	result: AgentToolResult<any>;
-	isError: boolean;
-	durationMs: number;
-};
+type ExecutedToolCallOutcome =
+	| ImmediateToolCallOutcome
+	| {
+			kind: "executed";
+			result: AgentToolResult<any>;
+			isError: boolean;
+			durationMs: number;
+	  };
 
 type FinalizedToolCallOutcome = AgentToolCallOutcome;
 
@@ -1296,7 +1341,7 @@ async function executePreparedToolCall(
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
 	// Cancelled since the call was prepared: a tool need not check the signal before it does its work.
-	if (signal?.aborted) return { result: createErrorToolResult("Operation aborted"), isError: true, durationMs: 0 };
+	if (signal?.aborted) return { kind: "immediate", result: createErrorToolResult("Operation aborted"), isError: true };
 	let inFlightUpdates: Set<Promise<void>> | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
@@ -1327,12 +1372,13 @@ async function executePreparedToolCall(
 		const durationMs = elapsed();
 		acceptingUpdates = false;
 		await drainUpdates();
-		return { result, isError: result.isError === true, durationMs };
+		return { kind: "executed", result, isError: result.isError === true, durationMs };
 	} catch (error) {
 		const durationMs = elapsed();
 		acceptingUpdates = false;
 		await drainUpdates();
 		return {
+			kind: "executed",
 			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
 			isError: true,
 			durationMs,
@@ -1350,6 +1396,9 @@ async function finalizeExecutedToolCall(
 	config: ToolCallHooks,
 	signal: AbortSignal | undefined,
 ): Promise<FinalizedToolCallOutcome> {
+	if (executed.kind === "immediate") {
+		return { toolCall: prepared.toolCall, result: executed.result, isError: executed.isError };
+	}
 	let result = executed.result;
 	let isError = executed.isError;
 

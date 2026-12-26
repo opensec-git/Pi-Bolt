@@ -1,3 +1,5 @@
+import { getEventListeners } from "node:events";
+import type { GenerateContentParameters } from "@google/genai";
 import { describe, expect, it } from "vitest";
 import { streamSimple as streamGoogleGenerativeAI } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamGoogleVertex } from "../src/api/google-vertex.ts";
@@ -138,5 +140,88 @@ describe("Google stream errors", () => {
 		const message = await createStream(fetch, { timeoutMs: 60_000, signal: caller.signal }).result();
 
 		expect(message.stopReason).toBe("aborted");
+	});
+
+	it.each(adapters)("stops the $name transport if a stream observer throws", async ({ createStream }) => {
+		const caller = new AbortController();
+		let stopped = false;
+		const fetch: FetchFunction = async (_url, init) => {
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					init?.signal?.addEventListener("abort", () => {
+						stopped = true;
+						controller.error(init.signal?.reason);
+					});
+					controller.enqueue(new TextEncoder().encode('data: {"responseId":"first"}\n\n'));
+				},
+				cancel() {
+					stopped = true;
+				},
+			});
+			return new Response(body, { headers: { "content-type": "text/event-stream" } });
+		};
+
+		const message = await createStream(fetch, {
+			signal: caller.signal,
+			onProviderStreamEvent() {
+				throw new Error("Observer failed");
+			},
+		}).result();
+
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("Observer failed");
+		expect(stopped).toBe(true);
+		expect(caller.signal.aborted).toBe(false);
+		expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+	});
+
+	it.each(adapters)("releases the caller's abort listener after a $name response", async ({ createStream }) => {
+		const caller = new AbortController();
+		const fetch = createFetch('data: {"candidates":[{"finishReason":"STOP"}]}\n\n');
+		const message = await createStream(fetch, { signal: caller.signal }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
+	});
+
+	it.each(adapters)("skips buffered $name calls when the observer aborts", async ({ createStream }) => {
+		const caller = new AbortController();
+		const frames = [{ text: "first" }, { functionCall: { name: "read", args: { path: "a" } } }];
+		const fetch = createFetch(
+			frames.map((part) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [part] } }] })}\n\n`).join(""),
+		);
+		let seen = 0;
+		const message = await createStream(fetch, {
+			signal: caller.signal,
+			async onProviderStreamEvent() {
+				seen++;
+				await Promise.resolve();
+				caller.abort();
+			},
+		}).result();
+
+		expect(message.stopReason).toBe("aborted");
+		expect(seen).toBe(1);
+		expect(message.content).toEqual([]);
+	});
+
+	it.each(adapters)("does not send a $name payload cancelled while the hook replaces it", async ({ createStream }) => {
+		const caller = new AbortController();
+		let sent = false;
+		const fetch: FetchFunction = async () => {
+			sent = true;
+			return new Response("");
+		};
+		const message = await createStream(fetch, {
+			signal: caller.signal,
+			onPayload(payload) {
+				const { model, contents } = payload as GenerateContentParameters;
+				caller.abort();
+				return { model, contents };
+			},
+		}).result();
+
+		expect(message.stopReason).toBe("aborted");
+		expect(sent).toBe(false);
 	});
 });

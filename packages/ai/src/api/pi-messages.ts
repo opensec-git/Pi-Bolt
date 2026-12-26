@@ -29,7 +29,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord, reportResponse } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { isWholeSseData, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { ownedSlice } from "../utils/text.ts";
 
@@ -313,7 +313,8 @@ async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncG
 		while (true) {
 			const { done, value } = await reader.read();
 			finished = done;
-			const events = done ? sse.end() : sse.push(value);
+			// An event the connection closed inside of is left out: the reply then ends without a terminal event.
+			const events = done ? sse.end().filter((event) => isWholeSseData(event.data)) : sse.push(value);
 
 			for (const { data } of events) {
 				const text = data.trim();

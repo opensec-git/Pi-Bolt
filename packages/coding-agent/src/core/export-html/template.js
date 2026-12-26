@@ -1486,9 +1486,11 @@
 
         if (entry.type === 'custom_message') {
           const hidden = entry.display === false;
+          const images = Array.isArray(entry.content) ? entry.content.filter(c => c.type === 'image') : [];
+          const imagesHtml = images.length === 0 ? '' : `<div class="message-images">${images.map(img => `<img src="data:${escapeHtml(img.mimeType || 'image/png')};base64,${escapeHtml(img.data || '')}" class="message-image" />`).join('')}</div>`;
           return `<div class="hook-message${hidden ? ' hook-message-hidden' : ''}" id="${entryDomId}">${tsHtml}
             <div class="hook-type">[${escapeHtml(entry.customType)}]${hidden ? ' · Hidden in terminal' : ''}</div>
-            <div class="markdown-content">${safeMarkedParse(typeof entry.content === 'string' ? entry.content : JSON.stringify(entry.content))}</div>
+            ${imagesHtml}<div class="markdown-content">${safeMarkedParse(systemContentText(entry.content))}</div>
           </div>`;
         }
 

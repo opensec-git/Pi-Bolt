@@ -113,6 +113,56 @@ describe("pi rules", () => {
 		assert.deepEqual(names(planPlugins({ agentDir })), ["tools-alpha", "tools-beta"]);
 	});
 
+	it("keeps the entries Pi enables from a manifest glob, without falling back to the index", () => {
+		const agentDir = agent();
+		const dir = join(agentDir, "extensions", "multi");
+		const desired = join(dir, "src", "desired.ts");
+		write(join(dir, "index.ts"));
+		write(desired);
+		write(join(dir, "src", "old.ts"));
+		write(join(dir, "src", ".hidden.ts"));
+		const declare = (...extensions) => write(join(dir, "package.json"), JSON.stringify({ pi: { extensions } }));
+		const entries = (enabled) => planPlugins({ agentDir, enabled }).plugins.map((plugin) => plugin.entry);
+
+		declare("./src/*.ts", "!./src/old.ts");
+		assert.deepEqual(entries([desired]), [desired]);
+		assert.deepEqual(entries(), [desired]);
+		declare("./src", "!*.ts", "+src/desired.ts", "+src/old.ts", "-src/old.ts");
+		assert.deepEqual(entries(), [desired]);
+		declare("./src/*.js");
+		assert.deepEqual(entries(), []);
+		declare();
+		assert.deepEqual(entries(), []);
+		declare(".", "./src/desired.ts");
+		assert.deepEqual(entries(), [desired]);
+		declare("./src/desired.ts", "./src/*.ts", "!old.ts");
+		assert.deepEqual(entries(), [desired]);
+
+		// A nested manifest can select nothing. The outer literal then falls back to its own index.
+		write(join(dir, "src", "package.json"), JSON.stringify({ pi: { extensions: ["*.ts", "!*.ts"] } }));
+		declare("./src");
+		const index = join(dir, "index.ts");
+		assert.deepEqual(entries([index]), [index]);
+	});
+
+	it("uses Pi's file order and enabled paths when the kit generates a manifest with Bun", (context) => {
+		if (spawnSync("bun", ["--version"]).status !== 0) return context.skip("no bun on PATH");
+		const agentDir = agent();
+		const pkg = join(agentDir, "extensions", "multi");
+		const enabled = ["a.ts", "b.ts", "demo.ts", "x.ts", ".hidden.ts"].map((name) => join(pkg, "src", name));
+		for (const path of enabled) write(path);
+		// Pi's minimatch leaves explicit dot files out of !?hidden.ts. Bun's path.matchesGlob includes them.
+		write(join(pkg, "package.json"), JSON.stringify({ pi: { extensions: ["src", "src/.hidden.ts", "!?hidden.ts"] } }));
+		const enabledFile = join(agentDir, "enabled.json");
+		write(enabledFile, JSON.stringify(enabled));
+		for (const options of [["--enabled", enabledFile], []]) {
+			const args = [fileURLToPath(GENERATOR_URL), "--agent-dir", agentDir, "--out", join(scratch(), "src"), ...options, "--json"];
+			const generated = spawnSync("bun", args, { encoding: "utf8" });
+			assert.equal(generated.status, 0, generated.stderr);
+			assert.deepEqual(JSON.parse(generated.stdout).plugins.map((plugin) => plugin.entry), enabled);
+		}
+	});
+
 	it("a declared entry that does not exist is ignored, and the folder falls back to its index", () => {
 		const agentDir = agent();
 		write(join(agentDir, "extensions", "half", "index.ts"));
@@ -138,6 +188,28 @@ describe("pi rules", () => {
 		symlinkSync(elsewhere, join(agentDir, "extensions", "linked"), "dir");
 
 		assert.deepEqual(names(planPlugins({ agentDir })), ["linked"]);
+	});
+
+	it("stages a linked file with its own relative imports and keeps the link's name for selection", () => {
+		for (const origin of ["global", "configured"]) {
+			const agentDir = agent();
+			const folder = join(agentDir, origin === "global" ? "extensions" : "specified");
+			const linked = join(folder, "tools.ts");
+			const workspace = scratch();
+			const entry = join(workspace, "real.ts");
+			write(entry, 'import value from "./helper.js";\nexport default () => value;\n');
+			write(join(workspace, "helper.js"), 'export default "workspace";\n');
+			write(join(folder, "helper.js"), 'export default "other";\n');
+			symlinkSync(entry, linked);
+			if (origin === "configured") write(join(agentDir, "settings.json"), JSON.stringify({ extensions: [linked] }));
+
+			const plan = planPlugins({ agentDir, only: [linked], enabled: [linked] });
+			assert.deepEqual(names(plan), ["tools"]);
+			const out = join(scratch(), "plugins");
+			writePluginFolder(plan, out);
+			const staged = join(out, plan.plugins[0].importPath);
+			assert.equal(readFileSync(join(dirname(staged), "helper.js"), "utf8"), 'export default "workspace";\n');
+		}
 	});
 });
 
@@ -565,6 +637,7 @@ describe("packages installed with pi install", () => {
 			["b.ts", false], ["x", true], ["a.ts", false], ["c.ts", false], ["cx.ts", false], ["dx.ts", false], ["z.ts", false],
 			["file.ts", false], ["esc aped ", false], ["#hash.ts", false], ["!bang.ts", false], ["axyb.ts", false],
 			["types.d.ts", false], ["q", true], ["q", false], ["other.md", false],
+			["Keep.js", false], ["One.JS", false], ["Dir", true], ["A.ts", false],
 		];
 		// Each rule alone, then all of them in order, against Pi's handling (package-manager.ts, addIgnoreRules).
 		for (const set of [...rules.map((rule) => [rule]), rules.filter((rule) => rule !== "**")]) {
@@ -971,6 +1044,37 @@ describe("the dependencies of a local package, as the staged copy finds them", (
 // Loader-parity review #7 (case b5): Pi finds a package from an extension's file as Node does, up through the folders above
 // it; the copy is elsewhere, and the build stopped at the import.
 describe("packages imported from above the extension's folder", () => {
+	it("resolves packages from a linked extension's real file, even when Pi has another version", (context) => {
+		const bun = spawnSync("bun", ["--version"], { encoding: "utf8" });
+		if (bun.status !== 0) return context.skip("no bun on PATH");
+		const agentDir = agent();
+		const workspace = scratch();
+		const out = join(scratch(), "build");
+		const install = (root, name, version) => {
+			write(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
+			write(join(root, "node_modules", name, "index.js"), `module.exports = ${JSON.stringify(version)};\n`);
+		};
+		install(workspace, "local-lib", "1.0.0");
+		install(workspace, "shared-lib", "2.0.0");
+		install(out, "shared-lib", "1.0.0");
+		const entry = join(workspace, "src", "extension.ts");
+		write(entry, 'import local from "local-lib";\nimport shared from "shared-lib";\nexport default () => [local, shared];\n');
+		write(join(agentDir, "extensions", "index.ts"), 'export { default } from "./linked.ts";\n');
+		symlinkSync(entry, join(agentDir, "extensions", "linked.ts"));
+
+		const generated = spawnSync(
+			"bun",
+			[fileURLToPath(GENERATOR_URL), "--agent-dir", agentDir, "--out", join(out, "src"), "--json"],
+			{ encoding: "utf8" },
+		);
+		assert.equal(generated.status, 0, generated.stderr);
+		const main = join(out, "main.ts");
+		write(main, 'import plugins from "./src/plugins.ts";\nconsole.log(JSON.stringify(await plugins[0].factory()));\n');
+		const ran = spawnSync("bun", [main], { encoding: "utf8" });
+		assert.equal(ran.status, 0, ran.stderr);
+		assert.deepEqual(JSON.parse(ran.stdout), ["1.0.0", "2.0.0"]);
+	});
+
 	it("copies a package the build finds only from the extension's own file, and what it depends on", (context) => {
 		const bun = spawnSync("bun", ["--version"], { encoding: "utf8" });
 		if (bun.status !== 0) return context.skip("no bun on PATH");
@@ -1677,6 +1781,19 @@ describe("import.meta in the copies", () => {
 		assert.ok(calls.endsWith(`(name), __filename: ${SELF} };`), calls);
 	});
 
+	it("preserves the property names when a comment follows __dirname or __filename", () => {
+		const source = [
+			"const paths = { __dirname /* installed directory */, __filename // entry",
+			"};",
+			"const custom = { __dirname /* key */: 2, __filename /* method */() {} };",
+			"class C { get __dirname() { return 2; } __filename() {} }",
+		];
+		assert.equal(
+			rewriteCopy(source.join("\n"), FILE),
+			['const paths = { __dirname: "/installed/ext/src" /* installed directory */, __filename: "/installed/ext/src/index.ts" // entry', ...source.slice(1)].join("\n"),
+		);
+	});
+
 	it("pins __dirname in an array, and leaves it alone where an array pattern declares it", () => {
 		const DIR = '"/installed/ext/src"';
 		for (const source of [
@@ -1721,6 +1838,21 @@ describe("import.meta in the copies", () => {
 				assert.equal(pinned.split(name).length, source.split(name).length, `${name} in ${source}`);
 			}
 			assert.doesNotMatch(pinned, /getBuiltinModule/);
+		}
+	});
+
+	it("keeps bindings in renamed properties, rest patterns, later declarators and arrow parameters", () => {
+		for (const source of [
+			"const { filename: __filename, dirname: __dirname } = paths; use(__filename, __dirname);",
+			"const f = ({ dir: __dirname }) => __dirname;",
+			"const { first, ...__filename } = values; use(__filename);",
+			"const marker = 1, [__dirname] = paths; use(__dirname);",
+			"const f = __dirname => __dirname;",
+			"const f = (__dirname: string) => __dirname;",
+			"function f(__filename?: string): string { return __filename ?? ''; }",
+			"const g = require => require(name);",
+		]) {
+			assert.equal(rewriteCopy(source, FILE), source);
 		}
 	});
 
@@ -1974,6 +2106,19 @@ describe("Pi's other names for its modules in the copies", () => {
 		);
 	});
 
+	it("resolves static import() and require() aliases with comments or a template literal", () => {
+		const tagged = "const data = from`@mariozechner/pi-tui`;";
+		assert.equal(rewriteCopy(tagged, FILE), tagged);
+		for (const source of [
+			'const m = import(/* chunk */ "@mariozechner/pi-tui");',
+			'const m = require("@mariozechner/pi-tui" /* alias */);',
+			'const m = import("@mariozechner/pi-tui" // alias\n);',
+			"const m = require(`@mariozechner/pi-tui`);",
+		]) {
+			assert.equal(rewriteCopy(source, FILE), source.replace("@mariozechner", "@earendil-works").replaceAll("`", '"'));
+		}
+	});
+
 	it("are replaced in the copies of extensions and of their dependencies, and not in the installed files", () => {
 		const agentDir = agent({ packages: ["npm:old-names"] });
 		const OLD = 'import { matchesKey } from "@mariozechner/pi-tui";\nexport default () => matchesKey;\n';
@@ -2019,6 +2164,20 @@ describe("source maps and type declarations", () => {
 });
 
 describe("the command", () => {
+	it("does not write a folder named --json when --out has no path", () => {
+		const agentDir = agent();
+		write(join(agentDir, "extensions", "hello.ts"));
+		const cwd = scratch();
+		const result = spawnSync(
+			process.execPath,
+			[fileURLToPath(GENERATOR_URL), "--agent-dir", agentDir, "--out", "--json"],
+			{ cwd, encoding: "utf8" },
+		);
+		assert.equal(result.status, 1);
+		assert.equal(result.stderr, "error: --out needs a value\n");
+		assert.deepEqual(readdirSync(cwd), []);
+	});
+
 	it("stops at an --exclude that names no extension, and lists the extensions (#174)", () => {
 		const agentDir = agent();
 		write(join(agentDir, "extensions", "hello.ts"));

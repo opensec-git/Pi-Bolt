@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	controller: new AbortController(),
+	checked: [] as string[],
 	spawn: vi.fn(),
 }));
 
@@ -21,6 +22,7 @@ vi.mock("../src/core/tools/path-utils.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof pathUtils>()),
 	pathExists: async (filePath: string) => {
 		if (!filePath.endsWith(".git")) return true;
+		mocks.checked.push(filePath);
 		mocks.controller.abort();
 		return false;
 	},
@@ -32,6 +34,7 @@ import type * as pathUtils from "../src/core/tools/path-utils.ts";
 describe("find abort before fd starts", () => {
 	beforeEach(() => {
 		mocks.controller = new AbortController();
+		mocks.checked.length = 0;
 		mocks.spawn.mockClear();
 	});
 
@@ -44,5 +47,6 @@ describe("find abort before fd starts", () => {
 		// Let the rest of execute() run after the rejection.
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(mocks.spawn).not.toHaveBeenCalled();
+		expect(mocks.checked).toHaveLength(1);
 	});
 });

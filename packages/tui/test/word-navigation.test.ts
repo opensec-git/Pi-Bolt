@@ -2,6 +2,12 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import { findWordBackward, findWordForward } from "../src/word-navigation.ts";
 
+it("keeps an Arabic number sign with the following character across word boundaries", () => {
+	const text = "\u0600#";
+	assert.strictEqual(findWordForward(text, 0), text.length);
+	assert.strictEqual(findWordBackward(text, text.length), 0);
+});
+
 describe("findWordBackward", () => {
 	it("basic words: hello world", () => {
 		const text = "hello world";
@@ -56,6 +62,23 @@ describe("findWordBackward", () => {
 
 	it("cursor at 0 returns 0", () => {
 		assert.strictEqual(findWordBackward("hello", 0), 0);
+	});
+
+	it("steps over a trailing apostrophe in a Hebrew word", () => {
+		const text = "אב'";
+		assert.strictEqual(findWordBackward(text, text.length), 2);
+		assert.strictEqual(findWordBackward(text, 2), 0);
+	});
+
+	it("keeps a combining mark with the punctuation it follows", () => {
+		const text = "foo.\u0301bar";
+		assert.strictEqual(findWordBackward(text, text.length), 5);
+		assert.strictEqual(findWordBackward(text, 5), 3);
+	});
+
+	it("stops at the start of a number grouped with a narrow no-break space", () => {
+		const text = "sum 1\u202f000";
+		assert.strictEqual(findWordBackward(text, text.length), 4);
 	});
 });
 
@@ -119,6 +142,10 @@ describe("findWordForward", () => {
 
 	it("cursor at end returns end", () => {
 		assert.strictEqual(findWordForward("hello", 5), 5);
+	});
+
+	it("stops at the end of a number grouped with a narrow no-break space", () => {
+		assert.strictEqual(findWordForward("1\u202f000 total", 0), 5);
 	});
 });
 

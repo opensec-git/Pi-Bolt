@@ -286,7 +286,9 @@ export function convertResolvedResponsesInput<TApi extends Api>(
 
 	const normalizeIdPart = (part: string): string => {
 		const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
-		return limitToolCallId(part, sanitized, 64).replace(/_+$/, "");
+		// Codex rejects trailing underscores. Remove them before hashing to keep ids distinct. Long ids already end in a hash.
+		const allowed = sanitized.length <= 64 ? sanitized.replace(/_+$/, "") : sanitized;
+		return limitToolCallId(part, allowed, 64);
 	};
 
 	const buildForeignResponsesItemId = (itemId: string): string => {

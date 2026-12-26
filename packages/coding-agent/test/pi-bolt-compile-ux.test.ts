@@ -10,6 +10,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
@@ -444,6 +445,22 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 		expect(extensionFingerprint(source)).toBeUndefined();
 	});
 
+	test("a same-size edit within one millisecond invalidates a verified module", (context) => {
+		const entry = at(join(dir, "index.js"), "export default 1;", 1_000_000.0001);
+		const before = statSync(entry).mtimeMs;
+		const source = { name: "ext", entry, root: dir, scope: "file" as const, files: [entry] };
+		const fingerprint = extensionFingerprint(source)!;
+		try {
+			setCompiledExtensions([{ ...source, fingerprint, factory: () => {} }]);
+			expect(compiledExtensionFor(entry)).toHaveProperty("factory");
+			at(entry, "export default 2;", 1_000_000.0009);
+			if (statSync(entry).mtimeMs === before) return context.skip();
+			expect(compiledExtensionFor(entry)).toHaveProperty("changed");
+		} finally {
+			setCompiledExtensions([]);
+		}
+	});
+
 	test("the files each extension reaches in the bundler's graph, as installed; Pi's modules are not its own", () => {
 		const src = "/kit/agent/.pibolt-plugins/src";
 		const plan = {
@@ -635,13 +652,19 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 		const agentDir = join(dir, "agent-dir");
 		const code = 'import { from } from "lib";\nexport default () => from;\n';
 		// One has the link in its own folder, which is copied with it; a package of a workspace has it above its folder.
-		at(join(agentDir, "extensions", "own", "index.ts"), code, 1);
+		at(
+			join(agentDir, "extensions", "own", "index.ts"),
+			`${code}export { from as local } from "./local/index.js";\n`,
+			1,
+		);
 		const own = join(agentDir, "extensions", "own", "node_modules", "lib");
+		const local = join(agentDir, "extensions", "own", "local");
 		const root = join(dir, "workspace", "packages", "shared");
 		const entry = at(join(root, "index.ts"), code, 1);
 		at(join(root, "package.json"), '{"name":"shared","dependencies":{"lib":"*"}}\n', 1);
 		const shared = join(dir, "workspace", "node_modules", "lib");
 		link(own, "1.0.0");
+		link(local, "1.0.0");
 		link(shared, "1.0.0");
 
 		const agent = join(dir, "kit-agent");
@@ -654,6 +677,9 @@ describe("an extension compiled in is fingerprinted by the files it was compiled
 			);
 		expect(plan.plugins.map((plugin) => plugin.name)).toEqual(["own", "shared"]);
 		const [ownBefore, sharedBefore] = fingerprints();
+		link(local, "2.0.0");
+		expect(fingerprints()[0]).not.toBe(ownBefore);
+		link(local, "1.0.0");
 		link(own, "2.0.0");
 		expect(fingerprints()[0]).not.toBe(ownBefore);
 		expect(fingerprints()[1]).toBe(sharedBefore);

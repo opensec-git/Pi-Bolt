@@ -111,6 +111,7 @@ export function createTestUiContext(overrides: Partial<ExtensionUIHost> = {}): E
 export interface HarnessOptions {
 	provider?: string;
 	models?: FauxModelDefinition[];
+	prepareRequest?: Agent["prepareRequest"];
 	settings?: Partial<Settings>;
 	tools?: AgentTool[];
 	initialActiveToolNames?: string[];
@@ -191,6 +192,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	}
 
 	const agent = new Agent({
+		prepareRequest: options.prepareRequest,
 		getApiKey: () => (withConfiguredAuth ? "faux-key" : undefined),
 		streamFn: streamSimple,
 		initialState: {

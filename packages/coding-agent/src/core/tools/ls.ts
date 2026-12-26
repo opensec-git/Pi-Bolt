@@ -203,6 +203,7 @@ export function createLsToolDefinition(
 
 							// Check if path is a directory.
 							const stat = await ops.stat(dirPath);
+							if (signal?.aborted) return;
 							if (!stat.isDirectory()) {
 								reject(new Error(`Not a directory: ${dirPath}`));
 								return;
@@ -219,25 +220,22 @@ export function createLsToolDefinition(
 						}
 
 						// Sort alphabetically, case-insensitive.
+						if (signal?.aborted) return;
 						const collator = getLsNameCollator();
 						entries.sort((a, b) => collator.compare(a.key, b.key));
 
 						// Format entries with directory indicators.
 						const results: string[] = [];
-						let entryLimitReached = false;
+						// One more listable entry proves truncation. A broken link after the limit does not.
+						const maxResults = effectiveLimit + 1;
 						// Whether a stat has confirmed that the entries' own types can be used. Until then every entry is
 						// stat-ed: in a folder that can be read but not searched, readdir works and every stat fails, and
 						// those entries are skipped.
 						const STAT_BATCH_SIZE = 32;
-						for (let i = 0; i < entries.length; i++) {
+						for (let i = 0; i < entries.length && results.length < maxResults; i++) {
 							// The abort listener rejected already; no more entries are asked about.
 							if (signal?.aborted) return;
 							const entry = entries[i]!;
-							if (results.length >= effectiveLimit) {
-								entryLimitReached = true;
-								break;
-							}
-
 							if (entry.unstatable) {
 								continue;
 							}
@@ -249,7 +247,7 @@ export function createLsToolDefinition(
 
 							// Batch consecutive unknown/symlink entries (e.g. node_modules/.bin) in parallel waves.
 							if (entry.isDirectory === undefined) {
-								const remaining = effectiveLimit - results.length;
+								const remaining = maxResults - results.length;
 								const batchEnd = Math.min(entries.length, i + Math.min(STAT_BATCH_SIZE, remaining));
 								let end = i + 1;
 								while (end < batchEnd && entries[end]!.isDirectory === undefined && !entries[end]!.unstatable)
@@ -257,6 +255,7 @@ export function createLsToolDefinition(
 								if (end - i > 1) {
 									const stats = await Promise.all(
 										entries.slice(i, end).map(async (item) => {
+											if (signal?.aborted) return undefined;
 											try {
 												const s = await ops.stat(nodePath.join(dirPath, item.name));
 												return s.isDirectory() ? `${item.name}/` : item.name;
@@ -290,6 +289,8 @@ export function createLsToolDefinition(
 							return;
 						}
 
+						const entryLimitReached = results.length > effectiveLimit;
+						if (entryLimitReached) results.length = effectiveLimit;
 						const rawOutput = results.join("\n");
 						// Fast path: max 3 UTF-8 bytes per UTF-16 code unit, so short listings can never exceed DEFAULT_MAX_BYTES.
 						let output: string;

@@ -349,6 +349,8 @@ const store = new RemoteControlStore(agentDir);
 const port = await freePort();
 
 const server: RemoteControlServer = new RemoteControlServer({
+	// A busy Mac can take more than the usual 10 minutes from this start to the test that pairs.
+	pairingTtlMs: 60 * 60_000,
 	store,
 	getSession: () => current.harness.session,
 	hostName: "fixture-host",

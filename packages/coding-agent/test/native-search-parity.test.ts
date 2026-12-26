@@ -70,6 +70,18 @@ describe("find", () => {
 });
 
 describe("grep", () => {
+	test("an abort during the read of a named file cancels the search", async () => {
+		write("ws/a.txt");
+		const controller = new AbortController();
+		const pending = grep("needle", {
+			root: join(root, "ws", "a.txt"),
+			isDirectory: false,
+			signal: controller.signal,
+		});
+		controller.abort();
+		await expect(pending).rejects.toThrow("Operation aborted");
+	});
+
 	// hunt-tools-2: ripgrep matches its --glob against folders too: `!vendor` leaves the folder out, and a glob that takes a
 	// folder's name walks it even when an ignore file leaves it out.
 	test("a glob is matched against folders as well as files", async () => {
@@ -278,6 +290,8 @@ describe("grep", () => {
 		expect(await grep("t\\w+t$", large)).toEqual(expected);
 		const named = await grep("target", { ...large, root: join(root, "ws", "large.txt"), isDirectory: false });
 		expect(named).toEqual(expected);
+		// The first read may return just the first byte of the mark.
+		expect(await grep("target", { ...large, pieceBytes: 1 })).toEqual(expected);
 	});
 
 	// hunt-tools-9: ripgrep and fd stop at their limit; the walk of the whole tree came first, and took minutes in a home
@@ -457,6 +471,34 @@ describe("globs", () => {
 });
 
 describe("expressions", () => {
+	test("a dot crosses a CR and Unicode separators within a line, never an LF", async () => {
+		write("ws/a.txt", "a\rb\na\u2028b\na\u2029b\na\nb\na.b\n");
+		const matches = ["a.txt:1:a\rb", "a.txt:2:a\u2028b", "a.txt:3:a\u2029b", "a.txt:6:a.b"];
+		expect(await grep("a.b")).toEqual(matches);
+		expect(await grep("^a.*b$", { wholeFileBytes: 0, pieceBytes: 3 })).toEqual(matches);
+		expect(await grep("a[.]b")).toEqual(["a.txt:6:a.b"]);
+		expect(await grep("a\\.b")).toEqual(["a.txt:6:a.b"]);
+	});
+
+	test("decimal digits include any script, also inside classes", async () => {
+		const numbers = ["zip:12", "zip:١٢", "zip:१२", "zip:４", "zip:𝟘"];
+		write("ws/a.txt", [...numbers, "zip:Ⅳ", "zip:X"].join("\n"));
+		const expected = numbers.map((line, i) => `a.txt:${i + 1}:${line}`);
+		for (const pattern of ["zip:\\d+$", "^zip:[\\d]+$", "zip:[^\\D]+$", "^zip:[\\W\\d]+$"]) {
+			expect(await grep(pattern), pattern).toEqual(expected);
+		}
+		expect(await grep("zip:\\D+$")).toEqual(["a.txt:6:zip:Ⅳ", "a.txt:7:zip:X"]);
+		expect(await grep("^zip:[0-9]+$")).toEqual(["a.txt:1:zip:12"]);
+	});
+
+	test("Unicode whitespace includes NEXT LINE and excludes a zero-width no-break space", async () => {
+		write("ws/a.txt", "a\u0085b\na\ufeffb\n");
+		expect(await grep("a\\sb")).toEqual(["a.txt:1:a\u0085b"]);
+		expect(await grep("a[\\s]b")).toEqual(["a.txt:1:a\u0085b"]);
+		expect(await grep("a\\Sb")).toEqual(["a.txt:2:a\ufeffb"]);
+		expect(await grep("a[^\\s]b")).toEqual(["a.txt:2:a\ufeffb"]);
+	});
+
 	test("one that ripgrep refuses is an error, not a search for another text", async () => {
 		write("ws/a.ts", "*.ts Z h x{,3}\n");
 		await expect(grep("*.ts")).rejects.toThrow("Nothing to repeat");
@@ -543,6 +585,11 @@ describe("expressions", () => {
 		expect(await found("\\{\\w\\}")).toEqual(["foo {ü}"]);
 		expect(await found("^\\w+ \\w+$")).toEqual(["foo é", "привет мир"]);
 		expect(await found("\\w\\W$")).toEqual(["foo {ü}"]);
+	});
+
+	test("a non-boundary never falls between the two halves of a character", async () => {
+		write("ws/a.txt", "𐐀\na💙b\n𐐀a\n💙\n\n");
+		expect(await grep("\\B")).toEqual(["a.txt:3:𐐀a", "a.txt:4:💙", "a.txt:5:"]);
 	});
 
 	test("an emoji is one character", async () => {

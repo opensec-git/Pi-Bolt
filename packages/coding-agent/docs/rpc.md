@@ -70,6 +70,8 @@ Continue consuming [events](json.md) after that response. `agent_end` marks the 
 
 Subscribe before sending a prompt to avoid missing a fast completion. `RpcClient.promptAndWait()` does this internally. If using separate `RpcClient` calls, install the event listener before `prompt()` and call `waitForIdle()` only while a run is active.
 
+`RpcClient` rejects a query that gets no response within 30 seconds. Commands that can wait for a process, a model, an extension, or the user (`prompt`, `steer`, `follow_up`, `abort`, `bash`, `compact`, and those that change the session or the model) have no time limit: they end with their response, or when the process exits.
+
 ## Errors
 
 A failed command returns one response with `success: false`:

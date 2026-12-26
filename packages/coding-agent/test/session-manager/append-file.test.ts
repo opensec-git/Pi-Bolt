@@ -132,6 +132,19 @@ describe("SessionManager appends", () => {
 		expect(readFileSync(file, "utf8")).toBe(jsonl([session.getHeader(), session.getEntries().at(-1)]));
 	});
 
+	it.each(["rewritten", "interrupted"])("starts a fresh line after a file was %s while open", (change) => {
+		const { session, file } = startSession();
+		session.appendMessage(assistantMsg("answer"));
+		const before = readFileSync(file, "utf8");
+		// A rewrite can even leave the file the same size, with whitespace moved to the start.
+		const edited = change === "rewritten" ? ` ${before.trimEnd()}` : `${before}{"type":"message"`;
+		writeFileSync(file, edited);
+		session.appendMessage(userMsg("continue"));
+		session.close();
+
+		expect(SessionManager.read(file).getEntries()).toEqual(session.getEntries());
+	});
+
 	it("keeps whole lines when two managers append to one file", () => {
 		const { session, file } = startSession();
 		session.appendMessage(assistantMsg("answer"));

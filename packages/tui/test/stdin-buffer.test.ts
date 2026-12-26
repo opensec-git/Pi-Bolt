@@ -7,7 +7,7 @@
 
 import assert from "node:assert";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { matchesKey, parseKey } from "../src/keys.ts";
+import { isKittyProtocolActive, matchesKey, parseKey, setKittyProtocolActive } from "../src/keys.ts";
 import { StdinBuffer } from "../src/stdin-buffer.ts";
 
 describe("StdinBuffer", () => {
@@ -484,6 +484,22 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, ["\x1b", "\x1b[27;1:3u"]);
 		});
 
+		it("keeps Escape separate from a fragmented Kitty release", () => {
+			const active = isKittyProtocolActive();
+			setKittyProtocolActive(true);
+			try {
+				const release = "\x1b[27;1:3u";
+				for (let split = 1; split < release.length; split++) {
+					emittedSequences = [];
+					processInput(`\x1b${release.slice(0, split)}`);
+					processInput(release.slice(split));
+					assert.deepStrictEqual(emittedSequences, ["\x1b", release]);
+				}
+			} finally {
+				setKittyProtocolActive(active);
+			}
+		});
+
 		it("should still emit ESC+ESC as a single sequence when not followed by a new escape", () => {
 			// \x1b\x1b alone (no following CSI) stays as-is — e.g. ctrl+alt+[
 			processInput("\x1b\x1b");
@@ -716,6 +732,12 @@ describe("StdinBuffer", () => {
 
 			assert.deepStrictEqual(emittedSequences, ["a", "b"]);
 			assert.deepStrictEqual(emittedPaste, ["pasted"]);
+		});
+
+		it("keeps Escape pressed immediately before a paste", () => {
+			processInput("a\x1b\x1b[200~one\rtwo\x1b[201~b");
+			assert.deepStrictEqual(emittedSequences, ["a", "\x1b", "b"]);
+			assert.deepStrictEqual(emittedPaste, ["one\rtwo"]);
 		});
 
 		it("should handle paste with newlines", () => {

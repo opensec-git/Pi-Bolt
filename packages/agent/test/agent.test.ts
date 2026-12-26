@@ -518,6 +518,37 @@ describe("Agent", () => {
 		expect(agent.state.errorMessage).toBe("provider exploded");
 	});
 
+	it.each(["sync", "async"])("keeps agent_end final when a listener fails (%s)", async (mode) => {
+		const agent = new Agent({
+			streamFn: () => {
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+				return stream;
+			},
+		});
+		const events: string[] = [];
+		const listeners: string[] = [];
+		agent.subscribe((event) => {
+			events.push(event.type);
+			if (event.type !== "agent_end") return;
+			listeners.push("first");
+			const error = new Error("final listener failed");
+			if (mode === "async") return Promise.reject(error);
+			throw error;
+		});
+		agent.subscribe(async (event) => {
+			if (event.type === "agent_end") listeners.push("second");
+		});
+
+		await expect(agent.prompt("hello")).rejects.toThrow("final listener failed");
+		await agent.waitForIdle();
+		expect(listeners).toEqual(["first", "second"]);
+		expect(events.indexOf("agent_end")).toBe(events.length - 1);
+		expect(agent.state.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+		expect(agent.state.messages.at(-1)).toMatchObject({ stopReason: "stop" });
+		expect(agent.state.isStreaming).toBe(false);
+	});
+
 	it("should await async subscribers before prompt resolves", async () => {
 		const barrier = createDeferred();
 		const agent = new Agent({
@@ -703,6 +734,48 @@ describe("Agent", () => {
 			expect(lastMessage.errorMessage).toBe("listener failed");
 			expect(events).toEqual(["agent_start", "turn_start", "message_start", "message_end", "turn_end", "agent_end"]);
 		}
+	});
+
+	it.each(["agent_start", "turn_start", "turn_end"] as const)(
+		"keeps turn boundaries paired for every listener when one fails on %s",
+		async (phase) => {
+			const agent = new Agent({
+				streamFn: () => {
+					const stream = createAssistantMessageEventStream();
+					stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+					return stream;
+				},
+			});
+			const events: string[] = [];
+			let failed = false;
+			agent.subscribe((event) => {
+				if (event.type === phase && !failed) {
+					failed = true;
+					throw new Error("boundary failed");
+				}
+			});
+			agent.subscribe((event) => {
+				if (event.type !== "message_start" && event.type !== "message_end") events.push(event.type);
+			});
+			await agent.prompt("hello");
+			const turn = ["turn_start", "turn_end"];
+			expect(events).toEqual(["agent_start", ...turn, ...(phase === "turn_end" ? turn : []), "agent_end"]);
+			expect(agent.state.errorMessage).toBe("boundary failed");
+		},
+	);
+
+	it("finishes the turn if a listener also fails on the error response", async () => {
+		const agent = new Agent({ streamFn: unusedStreamFunction });
+		const events: string[] = [];
+		agent.subscribe((event) => {
+			if (event.type === "message_end") throw new Error("cannot save");
+		});
+		agent.subscribe((event) => {
+			events.push(event.type);
+		});
+		await expect(agent.prompt("hello")).rejects.toThrow("cannot save");
+		expect(events.slice(-2)).toEqual(["turn_end", "agent_end"]);
+		expect(agent.state.isStreaming).toBe(false);
 	});
 
 	it("keeps the reply a provider gives to the cancel out of a run whose listener failed", async () => {
@@ -1366,12 +1439,17 @@ describe("Agent", () => {
 			},
 		});
 		const turns: string[] = [];
+		const completed: string[] = [];
+		const summaries: string[][] = [];
 		agent.subscribe((event) => {
 			if (event.type === "turn_start" || event.type === "turn_end") turns.push(event.type);
+			if (event.type === "message_end") completed.push(event.message.role);
+			if (event.type === "agent_end") summaries.push(event.messages.map((message) => message.role));
 		});
 		await agent.prompt("go");
 		expect(requests).toBe(1);
 		expect(turns).toEqual(["turn_start", "turn_end", "turn_start", "turn_end"]);
+		expect(summaries).toEqual([completed]);
 		expect(agent.state.errorMessage).toBe("no space left");
 		const texts = agent.state.messages.flatMap((message) => (message.role === "user" ? [message.content] : []));
 		expect(texts).toEqual([[{ type: "text", text: "go" }], "first"]);

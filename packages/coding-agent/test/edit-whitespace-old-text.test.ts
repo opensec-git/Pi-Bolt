@@ -24,6 +24,32 @@ describe("edit with an oldText of only whitespace (earendil-works/pi#13131)", ()
 	});
 });
 
+describe("edit with an oldText that ends in spaces the file does not have there", () => {
+	it("is not found inside a longer word or before other indentation", () => {
+		expect(() => edit("const userName = 1;\n", "const user ")).toThrow("Could not find the exact text");
+		expect(() => edit("a:\n\tone: 1\n", "a:\n  ")).toThrow("Could not find the exact text");
+		expect(() => edit("“a”bc\n", '"a" ')).toThrow("Could not find the exact text");
+		expect(fuzzyFindText("fooBar\n", "foo ").found).toBe(false);
+	});
+
+	it("is found where the line ends, and where only signs differ", () => {
+		expect(edit("fooBar\nfoo\nb\n", "foo  ")).toBe("fooBar\n<0>\nb\n");
+		expect(edit("fooBar\nfoo", "foo ")).toBe("fooBar\n<0>");
+		expect(edit("a\nb\n\nc\n", "b \n  ")).toBe("a\n<0>\nc\n");
+		expect(edit("“a” b\n", '"a" ')).toBe("<0>b\n");
+		expect(edit("“a”\u00a0b\n", '"a" ')).toBe("<0>b\n");
+	});
+
+	it("counts only the places where it matches", () => {
+		expect(edit("foo bar\nfooBar\n", "foo ")).toBe("<0>bar\nfooBar\n");
+		expect(() => edit("foo bar foo baz\n", "foo ")).toThrow("Found 2 occurrences");
+		expect(() => edit("foo bar\nfoo\n", "foo ")).toThrow("Found 2 occurrences");
+		expect(() => edit("foo\nx\nfoo\n", "foo ")).toThrow("Found 2 occurrences");
+		expect(() => edit("foo bar foo baz\n“q”\n", "foo ", '"q"')).toThrow("Found 2 occurrences");
+		expect(edit("foo bar\nfooBar “q”\n", "foo ", '"q"')).toBe("<0>bar\nfooBar <1>\n");
+	});
+});
+
 describe("edit with an oldText that overlaps itself in the file", () => {
 	const replace = (content: string, oldText: string, newText: string): string =>
 		applyEditsToNormalizedContent(content, [{ oldText, newText }], "file.txt").newContent;

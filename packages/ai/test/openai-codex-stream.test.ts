@@ -16,7 +16,7 @@ import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Api, AssistantMessage, Context, Message, Model, ToolResultMessage } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
 import { requestCacheStats } from "../src/utils/request-cache.ts";
-import { retryAssistantCall } from "../src/utils/retry.ts";
+import { isRetryableAssistantError, retryAssistantCall } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -1377,13 +1377,17 @@ describe("openai-codex streaming", () => {
 	});
 
 	it.each([
-		["gpt-5.1-codex", "flex", 0.5],
-		["gpt-5.1-codex", "priority", 2],
-		["gpt-5.5", "flex", 0.5],
-		["gpt-5.5", "priority", 2.5],
+		["gpt-5.1-codex", "flex", "default", 0.5],
+		["gpt-5.1-codex", "priority", "default", 2],
+		["gpt-5.1-codex", "fast", "default", 2],
+		["gpt-5.5", "flex", "default", 0.5],
+		["gpt-5.5", "priority", "default", 2.5],
+		// GPT-6 models report Fast mode as "fast" even when "priority" is requested (#10034)
+		["gpt-6-luna", "priority", "fast", 2],
+		["gpt-6-luna", "fast", "fast", 2],
 	] as const)(
-		"uses the client-sent %s service tier for %s when Codex echoes default",
-		async (modelId, serviceTier, multiplier) => {
+		"prices %s with the %s service tier when Codex reports %s",
+		async (modelId, serviceTier, reportedTier, multiplier) => {
 			const tempDir = mkdtempSync(join(tmpdir(), "pi-codex-stream-"));
 			process.env.PI_CODING_AGENT_DIR = tempDir;
 			const token = mockToken();
@@ -1408,7 +1412,7 @@ describe("openai-codex streaming", () => {
 					type: "response.completed",
 					response: {
 						status: "completed",
-						service_tier: "default",
+						service_tier: reportedTier,
 						usage: {
 							input_tokens: 1000000,
 							output_tokens: 1000000,
@@ -3379,6 +3383,67 @@ describe("openai-codex streaming", () => {
 		const result = await resultPromise;
 		expect(result.content.find((content) => content.type === "text")?.text).toBe("Hello");
 		expect(codexRequests).toBe(2);
+	});
+
+	it("retries a short rate limit and reports the limit of the plan", async () => {
+		const request = (status: number, error: Record<string, unknown>) => {
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response(JSON.stringify({ error }), { status, headers: { "retry-after": "3" } })),
+			);
+			return streamOpenAICodexResponses(
+				buildCodexModel("gpt-5.1-codex"),
+				normalizeContext({ messages: [{ role: "user", content: "Say hello", timestamp: 1 }] }),
+				{ apiKey: mockToken(), transport: "sse" },
+			).result();
+		};
+		for (const error of [
+			{ code: "rate_limit_exceeded", message: "Rate limit reached. Please try again in 3s." },
+			{ message: "Slow down." },
+		]) {
+			const message = await request(429, error);
+			expect(message.errorMessage).toBe(`429: ${error.message}`);
+			expect(message.retryAfterMs).toBe(3000);
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		const resets_at = Date.now() / 1000 + 7200;
+		for (const [status, error, text] of [
+			[429, { type: "usage_limit_reached", plan_type: "PLUS", resets_at }, " (plus plan). Try again in ~120 min."],
+			[403, { code: "usage_not_included", message: "Not in this plan." }, "."],
+			[429, { code: "rate_limit_exceeded", message: "Limit reached.", resets_at }, ". Try again in ~120 min."],
+			[429, { code: "insufficient_quota", message: "You exceeded your current quota." }, "."],
+		] as const) {
+			const message = await request(status, error);
+			expect(message.errorMessage).toBe(`You have hit your ChatGPT usage limit${text}`);
+			expect(isRetryableAssistantError(message)).toBe(false);
+		}
+	});
+
+	it("retries a reply cut inside an SSE event like one cut between two", async () => {
+		const reply = buildSSEPayload({ status: "completed" });
+		const request = (body: string) => {
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => new Response(body)),
+			);
+			return streamOpenAICodexResponses(
+				buildCodexModel("gpt-5.1-codex"),
+				normalizeContext({ messages: [{ role: "user", content: "Say hello", timestamp: 1 }] }),
+				{ apiKey: mockToken(), transport: "sse" },
+			).result();
+		};
+		const lastEvent = reply.indexOf('data: {"type":"response.completed"');
+		for (const end of [lastEvent, lastEvent + 3, lastEvent + 6, lastEvent + 7, lastEvent + 12, lastEvent + 34]) {
+			const message = await request(reply.slice(0, end));
+			expect(message.errorMessage, reply.slice(lastEvent, end)).toBe(
+				"OpenAI Responses stream ended before a terminal response event",
+			);
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		// An event that did end is malformed, not cut off.
+		const malformed = await request(`${reply.slice(0, lastEvent + 7)}\n\n`);
+		expect(malformed.errorMessage).toContain("Invalid Codex SSE JSON");
+		expect(isRetryableAssistantError(malformed)).toBe(false);
 	});
 
 	it.each([429, 503])("fails immediately when a %i retry delay exceeds the limit", async (status) => {

@@ -53,6 +53,28 @@ export type RpcEventListener = (event: JsonAgentSessionEvent) => void;
 // RPC Client
 // ============================================================================
 
+/** How long a command that Pi answers at once may take. */
+const RESPONSE_TIMEOUT_MS = 30_000;
+
+/**
+ * Commands answered once a process, a model, an extension or the user is done, which can take any time. Their requests
+ * end with the response or with the process.
+ */
+const OPEN_ENDED_COMMANDS: ReadonlySet<RpcCommand["type"]> = new Set<RpcCommand["type"]>([
+	"prompt",
+	"steer",
+	"follow_up",
+	"abort",
+	"new_session",
+	"switch_session",
+	"fork",
+	"clone",
+	"set_model",
+	"cycle_model",
+	"compact",
+	"bash",
+]);
+
 /** A wait for events ended because its time was up, not because the process did. */
 class EventTimeoutError extends Error {}
 
@@ -580,11 +602,11 @@ export class RpcClient {
 		try {
 			const data = JSON.parse(line);
 
-			// Check if it's a response to a pending request
-			if (data.type === "response" && data.id && this.pendingRequests.has(data.id)) {
-				const pending = this.pendingRequests.get(data.id)!;
+			// A response goes to its request; one whose request timed out is not an event either.
+			if (data.type === "response") {
+				const pending = this.pendingRequests.get(data.id);
 				this.pendingRequests.delete(data.id);
-				pending.resolve(data as RpcResponse);
+				pending?.resolve(data as RpcResponse);
 				return;
 			}
 
@@ -641,10 +663,12 @@ export class RpcClient {
 		const fullCommand = { ...command, id } as RpcCommand;
 
 		return new Promise((resolve, reject) => {
-			const timeout = setTimeout(() => {
-				this.pendingRequests.delete(id);
-				reject(new Error(`Timeout waiting for response to ${command.type}. Stderr: ${this.stderr}`));
-			}, 30000);
+			const timeout = OPEN_ENDED_COMMANDS.has(command.type)
+				? undefined
+				: setTimeout(() => {
+						this.pendingRequests.delete(id);
+						reject(new Error(`Timeout waiting for response to ${command.type}. Stderr: ${this.stderr}`));
+					}, RESPONSE_TIMEOUT_MS);
 
 			this.pendingRequests.set(id, {
 				resolve: (response) => {

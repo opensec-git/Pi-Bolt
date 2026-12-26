@@ -23,26 +23,26 @@ function makeModel<T extends "google-generative-ai" | "google-vertex">(api: T, i
 
 const user: Message = { role: "user", content: "Read a and b", timestamp: 1 };
 
-/** Streams a reply that sends each part in a chunk of its own. */
+/** Each array of parts is one chunk in the reply. */
 const adapters = {
-	"google-generative-ai": (parts: Part[]) =>
+	"google-generative-ai": (chunks: Part[][]) =>
 		streamGoogle(makeModel("google-generative-ai"), normalizeContext({ messages: [user] }), {
 			apiKey: "test",
-			fetch: async () => sse(parts),
+			fetch: async () => sse(chunks),
 		}).result(),
-	"google-vertex": (parts: Part[]) =>
+	"google-vertex": (chunks: Part[][]) =>
 		streamVertex(makeModel("google-vertex"), normalizeContext({ messages: [user] }), {
 			apiKey: "test",
-			fetch: async () => sse(parts),
+			fetch: async () => sse(chunks),
 		}).result(),
 };
 
-function sse(parts: Part[]): Response {
-	const chunks = parts.map((part, index) => ({
+function sse(partGroups: Part[][]): Response {
+	const chunks = partGroups.map((parts, index) => ({
 		candidates: [
 			{
-				content: { role: "model", parts: [part] },
-				...(index === parts.length - 1 && { finishReason: "STOP" }),
+				content: { role: "model", parts },
+				...(index === partGroups.length - 1 && { finishReason: "STOP" }),
 			},
 		],
 	}));
@@ -52,6 +52,16 @@ function sse(parts: Part[]): Response {
 }
 
 describe.each(Object.entries(adapters))("%s streamed parts", (api, send) => {
+	async function replay(chunks: Part[][]) {
+		const reply = await send(chunks);
+		expect(reply.errorMessage).toBeUndefined();
+		const contents = convertMessages(
+			makeModel(api as keyof typeof adapters),
+			normalizeContext({ messages: [user, reply] }),
+		);
+		return contents[1]?.parts;
+	}
+
 	it("keeps separately signed text and thinking parts apart and replays each signature", async () => {
 		const parts: Part[] = [
 			{ thought: true, text: "Plan ", thoughtSignature: "dGgx" },
@@ -59,38 +69,48 @@ describe.each(Object.entries(adapters))("%s streamed parts", (api, send) => {
 			{ text: "First", thoughtSignature: "c2lnMQ==" },
 			{ text: "Second", thoughtSignature: "c2lnMg==" },
 		];
-		const reply = await send(parts);
+		expect(await replay(parts.map((part) => [part]))).toEqual(parts);
+	});
 
-		expect(reply.errorMessage).toBeUndefined();
-		const contents = convertMessages(
-			makeModel(api as keyof typeof adapters),
-			normalizeContext({ messages: [user, reply] }),
-		);
-		expect(contents[1]?.parts).toEqual(parts);
+	it("keeps a signature on its own part when a chunk also contains unsigned text", async () => {
+		const parts: Part[] = [
+			{ thought: true, text: "Plan", thoughtSignature: "dGgx" },
+			{ thought: true, text: " more" },
+			{ text: "First" },
+			{ text: " second", thoughtSignature: "c2lnMg==" },
+		];
+		expect(await replay([parts])).toEqual(parts);
 	});
 
 	it("joins the deltas of one part, signed or not", async () => {
 		const reply = await send([
-			{ text: "a" },
-			{ text: "b", thoughtSignature: "c2lnMQ==" },
-			{ text: "c", thoughtSignature: "c2lnMQ==" },
-			{ text: "d" },
+			[{ text: "a" }],
+			[{ text: "b", thoughtSignature: "c2lnMQ==" }],
+			[{ text: "c", thoughtSignature: "c2lnMQ==" }],
+			[{ text: "d" }],
 		]);
 
 		expect(reply.content).toEqual([{ type: "text", text: "abcd", textSignature: "c2lnMQ==" }]);
 	});
 
+	it("preserves whitespace between adjacent unsigned fragments in the same chunk", async () => {
+		const parts = await replay([[{ text: "first" }, { text: " " }, { text: "second" }]]);
+		expect(parts).toEqual([{ text: "first second" }]);
+	});
+
 	it("fails a reply that streams function call arguments in pieces", async () => {
 		const reply = await send([
-			{
-				functionCall: {
-					id: "call-1",
-					name: "read",
-					partialArgs: [{ jsonPath: "$.path", stringValue: "al", willContinue: true }],
-					willContinue: true,
+			[
+				{
+					functionCall: {
+						id: "call-1",
+						name: "read",
+						partialArgs: [{ jsonPath: "$.path", stringValue: "al", willContinue: true }],
+						willContinue: true,
+					},
 				},
-			},
-			{ functionCall: { partialArgs: [{ jsonPath: "$.path", stringValue: "pha" }] } },
+			],
+			[{ functionCall: { partialArgs: [{ jsonPath: "$.path", stringValue: "pha" }] } }],
 		]);
 
 		expect(reply.stopReason).toBe("error");

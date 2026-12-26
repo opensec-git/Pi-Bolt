@@ -1,4 +1,4 @@
-import { getWordSegmenter, isWhitespaceChar, PUNCTUATION_REGEX } from "./utils.ts";
+import { getGraphemeSegmenter, getWordSegmenter, isWhitespaceChar, PUNCTUATION_REGEX } from "./utils.ts";
 
 /**
  * Options for word navigation functions.
@@ -9,6 +9,20 @@ export interface WordNavigationOptions {
 	segment?: (text: string) => Iterable<Intl.SegmentData>;
 	/** Predicate identifying atomic segments that should be treated as single units (e.g. paste markers). */
 	isAtomicSegment?: (segment: string) => boolean;
+	/** Grapheme lookup respecting the same atomic boundaries as the word segmenter. */
+	graphemeContaining?: (text: string, index: number) => Intl.SegmentData | undefined;
+}
+
+// A word boundary can lie inside a grapheme, e.g. between an Arabic number sign and punctuation.
+function alignBoundary(text: string, cursor: number, forward: boolean, options?: WordNavigationOptions): number {
+	if (cursor <= 0 || cursor >= text.length || text.charCodeAt(cursor - 1) < 0x80) return cursor;
+	const prev = options?.graphemeContaining
+		? options.graphemeContaining(text, cursor - 1)
+		: getGraphemeSegmenter()
+				.segment(text)
+				.containing(cursor - 1);
+	if (!prev || prev.index + prev.segment.length <= cursor) return cursor;
+	return forward ? prev.index + prev.segment.length : prev.index;
 }
 
 /**
@@ -26,9 +40,10 @@ export function findWordBackward(text: string, cursor: number, options?: WordNav
 	const segments = segmentFn ? [...segmentFn(textBeforeCursor)] : [...getWordSegmenter().segment(textBeforeCursor)];
 	let newCursor = cursor;
 
-	// Skip trailing whitespace
+	// A word can itself contain a space, e.g. a number grouped with narrow no-break spaces.
 	while (
 		segments.length > 0 &&
+		!segments[segments.length - 1]?.isWordLike &&
 		!isAtomic?.(segments[segments.length - 1]?.segment || "") &&
 		isWhitespaceChar(segments[segments.length - 1]?.segment || "")
 	) {
@@ -50,7 +65,10 @@ export function findWordBackward(text: string, cursor: number, options?: WordNav
 			newCursor -= segment.length;
 		} else {
 			const lastMatch = matches[matches.length - 1]!;
-			newCursor -= segment.length - (lastMatch.index + lastMatch[0].length);
+			const punctuation = getGraphemeSegmenter().segment(segment).containing(lastMatch.index)!;
+			const after = punctuation.index + punctuation.segment.length;
+			// A Hebrew word can include a final apostrophe. Move over it if we are already at its end.
+			newCursor -= after === segment.length ? punctuation.segment.length : segment.length - after;
 		}
 	} else {
 		// Skip non-word non-whitespace run (punctuation)
@@ -64,7 +82,7 @@ export function findWordBackward(text: string, cursor: number, options?: WordNav
 		}
 	}
 
-	return newCursor;
+	return alignBoundary(text, newCursor, false, options);
 }
 
 /**
@@ -85,7 +103,12 @@ export function findWordForward(text: string, cursor: number, options?: WordNavi
 	let newCursor = cursor;
 
 	// Skip leading whitespace
-	while (!next.done && !isAtomic?.(next.value.segment) && isWhitespaceChar(next.value.segment)) {
+	while (
+		!next.done &&
+		!next.value.isWordLike &&
+		!isAtomic?.(next.value.segment) &&
+		isWhitespaceChar(next.value.segment)
+	) {
 		newCursor += next.value.segment.length;
 		next = iterator.next();
 	}
@@ -111,5 +134,5 @@ export function findWordForward(text: string, cursor: number, options?: WordNavi
 		}
 	}
 
-	return newCursor;
+	return alignBoundary(text, newCursor, true, options);
 }

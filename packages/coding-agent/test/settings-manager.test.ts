@@ -906,6 +906,67 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("applyOverrides", () => {
+		const settingsPath = join(agentDir, "settings.json");
+		const written = () => JSON.parse(readFileSync(settingsPath, "utf-8"));
+
+		it("keeps overrides on top when settings are saved or reloaded, and never writes them", async () => {
+			writeFileSync(settingsPath, JSON.stringify({ compaction: { enabled: true }, retry: { maxRetries: 2 } }));
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.applyOverrides({ compaction: { enabled: false } });
+			manager.applyOverrides({ retry: { maxRetries: 5 } });
+			const expectOverrides = () => {
+				expect(manager.getCompactionEnabled()).toBe(false);
+				expect(manager.getRetrySettings().maxRetries).toBe(5);
+			};
+
+			manager.setDefaultModelAndProvider("test", "model");
+			expectOverrides();
+			// A sibling key of an overridden one, in both scopes.
+			manager.setRetryEnabled(false);
+			expectOverrides();
+			expect(manager.getRetryEnabled()).toBe(false);
+			manager.setProjectExtensionPaths(["./project.ts"]);
+			expectOverrides();
+			await manager.flush();
+			expect(written()).toMatchObject({ compaction: { enabled: true }, retry: { enabled: false, maxRetries: 2 } });
+
+			writeFileSync(settingsPath, JSON.stringify({ compaction: { enabled: true }, theme: "light" }));
+			await manager.reload();
+			expect(manager.getTheme()).toBe("light");
+			expectOverrides();
+			manager.setProjectTrusted(false);
+			expectOverrides();
+			await manager.flush();
+			expect(manager.drainErrors()).toEqual([]);
+		});
+
+		it("ends the override of a setting that is set", async () => {
+			const overrides = {
+				theme: "dark",
+				extensions: ["./a.ts"],
+				compaction: { enabled: false, reserveTokens: 1234 },
+			};
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.applyOverrides(overrides);
+
+			manager.setTheme("light");
+			manager.setCompactionEnabled(true);
+			manager.setProjectExtensionPaths(["./b.ts"]);
+			expect(manager.getTheme()).toBe("light");
+			expect(manager.getCompactionEnabled()).toBe(true);
+			expect(manager.getSettings().compaction?.reserveTokens).toBe(1234);
+			expect(manager.getExtensionPaths()).toEqual(["./b.ts"]);
+			await manager.flush();
+			expect(written()).toEqual({ theme: "light", compaction: { enabled: true } });
+			// The caller's object is left alone.
+			expect(overrides.compaction).toEqual({ enabled: false, reserveTokens: 1234 });
+
+			manager.applyOverrides({ theme: "dark" });
+			expect(manager.getTheme()).toBe("dark");
+		});
+	});
+
 	describe("getSessionDir", () => {
 		it("should return undefined when not set", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ theme: "dark" }));

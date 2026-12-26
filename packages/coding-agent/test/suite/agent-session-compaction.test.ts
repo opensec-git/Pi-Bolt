@@ -375,6 +375,49 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.session.isIdle).toBe(true);
 	});
 
+	it("waits for a run started while manual compaction was waiting for idle", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		useSummaryStreamFn(harness, "summary");
+		const { session } = harness;
+		const busy: boolean[] = [];
+		session.subscribe((event) => {
+			if (event.type === "compaction_start") busy.push(session.isStreaming);
+		});
+
+		const compaction = session.compact();
+		const run = session.sendCustomMessage(
+			{ customType: "ready", content: "next", display: true },
+			{ triggerTurn: true },
+		);
+		await Promise.all([compaction, run]);
+
+		expect(busy).toEqual([false]);
+		expect(session.isIdle).toBe(true);
+	});
+
+	it.each(["manual", "threshold"] as const)(
+		"does not report a saved %s checkpoint as failed if a compaction_end listener throws",
+		async (reason) => {
+			const harness = await createHarness();
+			harnesses.push(harness);
+			seedCompactableSession(harness);
+			useSummaryStreamFn(harness, "saved");
+			harness.session.subscribe((event) => {
+				if (event.type === "compaction_end" && event.result) throw new Error("listener failed");
+			});
+			const run =
+				reason === "manual"
+					? harness.session.compact()
+					: (harness.session as unknown as SessionWithCompactionInternals)._runAutoCompaction(reason, false);
+			await expect(run).rejects.toThrow("listener failed");
+			expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+			expect(harness.sessionManager.getBranch().at(-1)?.type).toBe("compaction");
+			expect(harness.session.isIdle).toBe(true);
+		},
+	);
+
 	it("does not put its summary of one branch on another that is being switched to", async () => {
 		let navigation: Promise<unknown> = Promise.resolve();
 		const harness = await createHarness({
@@ -408,6 +451,39 @@ describe("AgentSession compaction characterization", () => {
 		for (const entry of branch) {
 			if (entry.type === "compaction") expect(branch.map(({ id }) => id)).toContain(entry.firstKeptEntryId);
 		}
+		expect(session.isIdle).toBe(true);
+	});
+
+	it("does not summarize or change the branch of a disposed session", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		seedCompactableSession(harness);
+		const requests = useSummaryStreamFn(harness, "unused");
+		const { session, sessionManager } = harness;
+		const target = sessionManager.getBranch()[0]!.id;
+		const leaf = sessionManager.getLeafId();
+		session.dispose();
+
+		await expect(session.navigateTree(target, { summarize: true })).rejects.toThrow("Session has been disposed");
+		expect(requests()).toBe(0);
+		expect(sessionManager.getLeafId()).toBe(leaf);
+	});
+
+	it("reports cancellation when a branch summary is aborted while preparing its request", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("unused")]);
+		await session.prompt("first");
+		const target = sessionManager.getLeafId()!;
+		await session.prompt("second");
+		const leaf = sessionManager.getLeafId();
+
+		const navigation = session.navigateTree(target, { summarize: true });
+		session.abortBranchSummary();
+		await expect(navigation).resolves.toEqual({ cancelled: true, aborted: true });
+		expect(sessionManager.getLeafId()).toBe(leaf);
+		expect(harness.getPendingResponseCount()).toBe(1);
 		expect(session.isIdle).toBe(true);
 	});
 
@@ -992,22 +1068,45 @@ describe("AgentSession compaction characterization", () => {
 		await compactExpectation;
 	});
 
-	it.each(["abort", "dispose"] as const)("does not compact after %s() in the same instant", async (stop) => {
-		const harness = await createHarness();
+	it("skips extension handlers when compaction_start cancels a manual compaction", async () => {
+		const before = vi.fn(() => ({ cancel: true }));
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", before);
+				},
+			],
+		});
 		harnesses.push(harness);
 		seedCompactableSession(harness);
-		const requests = useSummaryStreamFn(harness, "summary");
-
-		const cancelled = expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
-		if (stop === "abort") await harness.session.abort();
-		else harness.session.dispose();
-		await cancelled;
-		expect(requests()).toBe(0);
-		expect(harness.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
-		if (stop === "dispose") return;
-
-		await expect(harness.session.compact()).resolves.toMatchObject({ summary: expect.stringContaining("summary") });
+		harness.session.subscribe((event) => {
+			if (event.type === "compaction_start") harness.session.abortCompaction();
+		});
+		await expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+		expect(before.mock.calls).toHaveLength(0);
+		expect(harness.eventsOfType("compaction_end")).toMatchObject([{ aborted: true }]);
 	});
+
+	it.each(["abort", "abortCompaction", "dispose"] as const)(
+		"does not compact after %s() in the same instant",
+		async (stop) => {
+			const harness = await createHarness();
+			harnesses.push(harness);
+			seedCompactableSession(harness);
+			const requests = useSummaryStreamFn(harness, "summary");
+
+			const cancelled = expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+			await harness.session[stop]();
+			await cancelled;
+			expect(requests()).toBe(0);
+			expect(harness.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+			if (stop === "dispose") return;
+
+			await expect(harness.session.compact()).resolves.toMatchObject({
+				summary: expect.stringContaining("summary"),
+			});
+		},
+	);
 
 	// Regression test for #8920.
 	it("aborts an in-progress manual compaction and waits until the session is idle", async () => {

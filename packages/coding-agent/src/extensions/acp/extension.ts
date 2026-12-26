@@ -6,10 +6,11 @@
 
 import type { InlineExtension } from "../../core/extensions/types.ts";
 import type { McpServerConfig } from "../../core/mcp-servers.ts";
+import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import type { McpServer } from "./types.ts";
 
-/** MCP servers by Pi session id, set by ACP mode before it creates or loads the session. */
-const sessionMcpServers = new Map<string, McpServer[]>();
+/** MCP servers by the session manager of their Pi session, set by ACP mode before the session starts. */
+const sessionMcpServers = new WeakMap<ReadonlySessionManager, readonly McpServer[]>();
 
 /** The tools read-only mode keeps: they only read. */
 export const READ_ONLY_TOOLS: readonly string[] = ["read", "grep", "find", "ls"];
@@ -23,9 +24,8 @@ export function setSessionReadOnly(sessionId: string, readOnly: boolean): void {
 	else readOnlySessions.delete(sessionId);
 }
 
-export function setSessionMcpServers(sessionId: string, servers: readonly McpServer[] | undefined): void {
-	if (servers && servers.length > 0) sessionMcpServers.set(sessionId, [...servers]);
-	else sessionMcpServers.delete(sessionId);
+export function setSessionMcpServers(sessionManager: ReadonlySessionManager, servers: readonly McpServer[]): void {
+	sessionMcpServers.set(sessionManager, servers);
 }
 
 /**
@@ -81,7 +81,7 @@ export const acpExtension: InlineExtension = {
 			for (const name of registered) pi.unregisterMcpServer(name);
 			registered = [];
 			const taken = new Set(pi.getMcpServers().map((server) => server.name));
-			for (const server of sessionMcpServers.get(ctx.sessionManager.getSessionId()) ?? []) {
+			for (const server of sessionMcpServers.get(ctx.sessionManager) ?? []) {
 				const config = toMcpServerConfig(server);
 				if (!config) {
 					ctx.ui.notify(`MCP server "${server.name}": legacy SSE servers are not supported`, "warning");

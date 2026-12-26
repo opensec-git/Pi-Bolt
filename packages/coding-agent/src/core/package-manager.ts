@@ -363,13 +363,15 @@ function prefixIgnorePattern(line: string, prefix: string): string | null {
 		pattern = pattern.slice(1);
 	}
 
-	// The slash keeps the pattern to its file's folder; below the root, the prefix does.
-	if (prefix && pattern.startsWith("/")) {
-		pattern = pattern.slice(1);
+	// A slash before the end keeps the pattern to its file's folder, which the prefix does below the root. A pattern
+	// without one also matches in every folder below its file's.
+	if (prefix) {
+		const anchored = pattern.trimEnd().slice(0, -1).includes("/");
+		if (pattern.startsWith("/")) pattern = pattern.slice(1);
+		pattern = `${prefix}${anchored ? "" : "**/"}${pattern}`;
 	}
 
-	const prefixed = prefix ? `${prefix}${pattern}` : pattern;
-	return negated ? `!${prefixed}` : prefixed;
+	return negated ? `!${pattern}` : pattern;
 }
 
 // Matchers that hold a rule: one that holds none ignores nothing, so it is not asked (isIgnored), which saves the path
@@ -714,22 +716,27 @@ function collectAutoThemeEntries(dir: string, pathKeys: ResourcePathKeys): strin
 	return entries;
 }
 
-function resolveExtensionEntries(dir: string): string[] | null {
+/** A manifest selects the entry points before the index convention, even when its patterns select nothing. */
+function resolveExtensionEntries(
+	dir: string,
+	ancestors?: readonly string[],
+	root: "collection" | "package" = "package",
+): string[] | null {
 	const packageJsonPath = join(dir, "package.json");
-	if (existsSync(packageJsonPath)) {
-		const manifest = readPiManifest(packageJsonPath);
-		if (manifest?.extensions?.length) {
-			const entries: string[] = [];
-			for (const extPath of manifest.extensions) {
-				const resolvedExtPath = resolve(dir, extPath);
-				if (existsSync(resolvedExtPath)) {
-					entries.push(resolvedExtPath);
-				}
-			}
-			if (entries.length > 0) {
-				return entries;
-			}
+	const entries = existsSync(packageJsonPath) ? readPiManifest(packageJsonPath)?.extensions : undefined;
+	if (entries) {
+		if (entries.length === 0) return [];
+		// A directory entry can point back to a manifest already being expanded, including via a symlink.
+		if (ancestors) {
+			const current = canonicalizePath(dir);
+			if (ancestors.some((ancestor) => canonicalizePath(ancestor) === current)) return [];
 		}
+		const files = collectManifestEntries(entries, dir, "extensions", ancestors);
+		// Keep the index fallback for a list of missing literal paths.
+		if (files.length > 0 || entries.some(isPattern)) return files;
+	} else if (root === "collection") {
+		// In the SDK's standard extension folders an index file is a sibling of other direct entries.
+		return null;
 	}
 
 	const indexTs = join(dir, "index.ts");
@@ -744,12 +751,21 @@ function resolveExtensionEntries(dir: string): string[] | null {
 	return null;
 }
 
-export function collectAutoExtensionEntries(dir: string): string[] {
+/** Collect a directory's entry points or discover its direct extension files and one level of extension packages. */
+export function collectAutoExtensionEntries(dir: string, root: "collection" | "package" = "package"): string[] {
+	return collectExtensionDirectory(dir, root);
+}
+
+function collectExtensionDirectory(
+	dir: string,
+	root: "collection" | "package",
+	ancestors?: readonly string[],
+): string[] {
 	const entries: string[] = [];
 	if (!existsSync(dir)) return entries;
 
 	// First check if this directory itself has explicit extension entries (package.json or index)
-	const rootEntries = resolveExtensionEntries(dir);
+	const rootEntries = resolveExtensionEntries(dir, ancestors, root);
 	if (rootEntries) {
 		return rootEntries;
 	}
@@ -783,7 +799,7 @@ export function collectAutoExtensionEntries(dir: string): string[] {
 			if (isFile && (entry.name.endsWith(".ts") || entry.name.endsWith(".js"))) {
 				entries.push(fullPath);
 			} else if (isDir) {
-				const resolvedEntries = resolveExtensionEntries(fullPath);
+				const resolvedEntries = resolveExtensionEntries(fullPath, ancestors);
 				if (resolvedEntries) {
 					entries.push(...resolvedEntries);
 				}
@@ -800,14 +816,52 @@ export function collectAutoExtensionEntries(dir: string): string[] {
  * Collect resource files from a directory based on resource type.
  * Extensions use smart discovery (index.ts in subdirs), others use recursive collection.
  */
-function collectResourceFiles(dir: string, resourceType: ResourceType): string[] {
+function collectResourceFiles(dir: string, resourceType: ResourceType, ancestors?: readonly string[]): string[] {
 	if (resourceType === "skills") {
 		return collectSkillEntries(dir, "pi");
 	}
 	if (resourceType === "extensions") {
-		return collectAutoExtensionEntries(dir);
+		return collectExtensionDirectory(dir, "package", ancestors);
 	}
 	return collectFiles(dir, FILE_PATTERNS[resourceType]);
+}
+
+function collectFilesFromPaths(paths: string[], resourceType: ResourceType, ancestors?: readonly string[]): string[] {
+	const files: string[] = [];
+	for (const p of paths) {
+		try {
+			const stats = statSync(p, { throwIfNoEntry: false });
+			if (!stats) continue;
+			if (stats.isFile()) {
+				files.push(p);
+			} else if (stats.isDirectory()) {
+				files.push(...collectResourceFiles(p, resourceType, ancestors));
+			}
+		} catch {
+			// Ignore errors
+		}
+	}
+	return files;
+}
+
+function collectManifestEntries(
+	entries: string[],
+	root: string,
+	resourceType: ResourceType,
+	ancestors?: readonly string[],
+): string[] {
+	const paths = entries
+		.filter((entry) => !isOverridePattern(entry))
+		.flatMap((entry) => (hasGlobPattern(entry) ? expandPackageGlob(entry, root) : [resolve(root, entry)]));
+	const roots = resourceType === "extensions" ? [...(ancestors ?? []), root] : undefined;
+	// Expand each directory once when globs and literals overlap. A file can still be selected
+	// through both its directory and a direct entry, so keep only its first position too.
+	const unique = (items: string[]) => (items.length > 1 ? [...new Set(items)] : items);
+	const files = unique(collectFilesFromPaths(unique(paths), resourceType, roots));
+	const patterns = entries.filter(isOverridePattern);
+	if (patterns.length === 0) return files;
+	const enabled = applyPatterns(files, patterns, root);
+	return files.filter((file) => enabled.has(file));
 }
 
 // A `pi` object counts as an explicit resource manifest only when it lists resources. Packages whose
@@ -1842,30 +1896,31 @@ export class DefaultPackageManager implements PackageManager {
 
 		try {
 			const stats = statSync(resolved);
-			if (stats.isFile()) {
-				metadata.baseDir = dirname(resolved);
-				const patterns = filter?.extensions;
-				if (filter?.autoload === false) {
-					const chosen = applyAutoloadDisabledPatterns([resolved], patterns ?? [], metadata.baseDir);
-					for (const [file, enabled] of chosen) {
-						this.addResource(accumulator.extensions, file, metadata, enabled);
-					}
-					return;
-				}
-				const enabled =
-					patterns === undefined ||
-					(patterns.length > 0 && applyPatterns([resolved], patterns, metadata.baseDir).has(resolved));
-				this.addResource(accumulator.extensions, resolved, metadata, enabled);
-				return;
-			}
 			if (stats.isDirectory()) {
 				metadata.baseDir = resolved;
 				metadata.packageRoot = resolved;
-				const resources = this.collectPackageResources(resolved, accumulator, filter, metadata, enabledTypes);
-				if (!resources) {
-					this.addResource(accumulator.extensions, resolved, metadata, true);
-				}
+				if (this.collectPackageResources(resolved, accumulator, filter, metadata, enabledTypes)) return;
+			} else if (!stats.isFile()) {
+				return;
 			}
+			if (enabledTypes && !enabledTypes.has("extensions")) return;
+
+			let file = resolved;
+			let patterns = filter?.extensions;
+			if (stats.isDirectory()) {
+				// A bare directory loads as a single module. Match the module loader's index order
+				// and use the actual file for filters and deduplication with explicit paths.
+				const index = ["index.js", "index.ts"].find((name) => existsSync(join(resolved, name)));
+				if (!index) {
+					if (!filter) this.addResource(accumulator.extensions, resolved, metadata, true);
+					return;
+				}
+				file = join(resolved, index);
+				// Older config selectors wrote +/- with an empty relative path for the directory itself.
+				patterns = patterns?.map((p) => (p === "-" || p === "+" ? p + index : p));
+			}
+			metadata.baseDir = dirname(file);
+			this.addPackageFiles(accumulator.extensions, [file], metadata, metadata.baseDir, patterns, filter?.autoload);
 		} catch {
 			return;
 		}
@@ -2976,176 +3031,50 @@ export class DefaultPackageManager implements PackageManager {
 			delete metadata.changelogPath;
 		}
 
-		if (filter) {
-			for (const resourceType of RESOURCE_TYPES) {
-				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
-				const patterns = filter[resourceType];
-				const target = this.getTargetMap(accumulator, resourceType);
-				if (filter.autoload === false) {
-					this.applyPackageDeltaFilter(packageRoot, patterns ?? [], resourceType, target, metadata);
-				} else if (patterns !== undefined) {
-					this.applyPackageFilter(packageRoot, patterns, resourceType, target, metadata);
-				} else {
-					this.collectDefaultResources(packageRoot, resourceType, target, metadata);
-				}
-			}
-			return true;
-		}
-
-		if (manifest && hasManifestResourceFields(manifest)) {
-			for (const resourceType of RESOURCE_TYPES) {
-				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
-				const entries = manifest[resourceType];
-				this.addManifestEntries(
-					entries,
-					packageRoot,
-					resourceType,
-					this.getTargetMap(accumulator, resourceType),
-					metadata,
-				);
-			}
-			return true;
-		}
-
-		let hasAnyDir = false;
+		const declared = manifest && hasManifestResourceFields(manifest);
+		let isPackage = Boolean(declared);
 		for (const resourceType of RESOURCE_TYPES) {
+			const entries = manifest?.[resourceType];
+			// Settings can narrow the manifest, never add a convention directory it left out.
+			if (declared && !entries?.length) continue;
 			const dir = join(packageRoot, resourceType);
-			if (existsSync(dir)) {
-				hasAnyDir = true;
-				if (enabledTypes && !enabledTypes.has(resourceType)) continue;
-				// Collect all files from the directory (all enabled by default)
-				const files = collectResourceFiles(dir, resourceType);
-				for (const f of files) {
-					this.addResource(this.getTargetMap(accumulator, resourceType), f, metadata, true);
-				}
+			if (!declared) {
+				if (!existsSync(dir)) continue;
+				isPackage = true;
 			}
+			if (enabledTypes && !enabledTypes.has(resourceType)) continue;
+			const patterns = filter?.[resourceType];
+			if (filter?.autoload === false && !patterns?.length) continue;
+
+			const files = entries
+				? collectManifestEntries(entries, packageRoot, resourceType)
+				: collectResourceFiles(dir, resourceType);
+			const target = this.getTargetMap(accumulator, resourceType);
+			this.addPackageFiles(target, files, metadata, packageRoot, patterns, filter?.autoload);
 		}
-		return hasAnyDir;
+		return isPackage;
 	}
 
-	private collectDefaultResources(
-		packageRoot: string,
-		resourceType: ResourceType,
-		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
+	private addPackageFiles(
+		target: ResourceAccumulator[ResourceType],
+		files: string[],
 		metadata: PathMetadata,
+		baseDir: string,
+		patterns: string[] | undefined,
+		autoload: boolean | undefined,
 	): void {
-		const manifest = readPiManifest(join(packageRoot, "package.json"));
-		const entries = manifest?.[resourceType];
-		if (entries) {
-			this.addManifestEntries(entries, packageRoot, resourceType, target, metadata);
-			return;
-		}
-		const dir = join(packageRoot, resourceType);
-		if (existsSync(dir)) {
-			// Collect all files from the directory (all enabled by default)
-			const files = collectResourceFiles(dir, resourceType);
-			for (const f of files) {
-				this.addResource(target, f, metadata, true);
-			}
-		}
-	}
-
-	private applyPackageFilter(
-		packageRoot: string,
-		userPatterns: string[],
-		resourceType: ResourceType,
-		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
-		metadata: PathMetadata,
-	): void {
-		const { allFiles } = this.collectManifestFiles(packageRoot, resourceType);
-
-		if (userPatterns.length === 0) {
-			// Empty array explicitly disables all resources of this type
-			for (const f of allFiles) {
-				this.addResource(target, f, metadata, false);
+		if (autoload === false) {
+			// A project delta changes only the paths it names, leaving the rest to the user settings.
+			for (const [file, enabled] of applyAutoloadDisabledPatterns(files, patterns ?? [], baseDir)) {
+				this.addResource(target, file, metadata, enabled);
 			}
 			return;
 		}
-
-		// Apply user patterns
-		const enabledByUser = applyPatterns(allFiles, userPatterns, packageRoot);
-
-		for (const f of allFiles) {
-			const enabled = enabledByUser.has(f);
-			this.addResource(target, f, metadata, enabled);
+		// An omitted filter enables everything the package declared. An empty list disables everything.
+		const selected = patterns?.length ? applyPatterns(files, patterns, baseDir) : undefined;
+		for (const file of files) {
+			this.addResource(target, file, metadata, patterns === undefined || selected?.has(file) === true);
 		}
-	}
-
-	private applyPackageDeltaFilter(
-		packageRoot: string,
-		userPatterns: string[],
-		resourceType: ResourceType,
-		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
-		metadata: PathMetadata,
-	): void {
-		if (userPatterns.length === 0) {
-			return;
-		}
-
-		const { allFiles } = this.collectManifestFiles(packageRoot, resourceType);
-		const enabledByUser = applyAutoloadDisabledPatterns(allFiles, userPatterns, packageRoot);
-		for (const [filePath, enabled] of enabledByUser) {
-			this.addResource(target, filePath, metadata, enabled);
-		}
-	}
-
-	/**
-	 * Collect all files from a package for a resource type, applying manifest patterns.
-	 * Returns { allFiles, enabledByManifest } where enabledByManifest is the set of files
-	 * that pass the manifest's own patterns.
-	 */
-	private collectManifestFiles(
-		packageRoot: string,
-		resourceType: ResourceType,
-	): { allFiles: string[]; enabledByManifest: Set<string> } {
-		const manifest = readPiManifest(join(packageRoot, "package.json"));
-		const entries = manifest?.[resourceType];
-		if (entries && entries.length > 0) {
-			const allFiles = this.collectFilesFromManifestEntries(entries, packageRoot, resourceType);
-			const manifestPatterns = entries.filter(isOverridePattern);
-			const enabledByManifest =
-				manifestPatterns.length > 0 ? applyPatterns(allFiles, manifestPatterns, packageRoot) : new Set(allFiles);
-			return { allFiles: Array.from(enabledByManifest), enabledByManifest };
-		}
-
-		const conventionDir = join(packageRoot, resourceType);
-		if (!existsSync(conventionDir)) {
-			return { allFiles: [], enabledByManifest: new Set() };
-		}
-		const allFiles = collectResourceFiles(conventionDir, resourceType);
-		return { allFiles, enabledByManifest: new Set(allFiles) };
-	}
-
-	private addManifestEntries(
-		entries: string[] | undefined,
-		root: string,
-		resourceType: ResourceType,
-		target: Map<string, { metadata: PathMetadata; enabled: boolean }>,
-		metadata: PathMetadata,
-	): void {
-		if (!entries) return;
-
-		const allFiles = this.collectFilesFromManifestEntries(entries, root, resourceType);
-		const patterns = entries.filter(isOverridePattern);
-		const enabledPaths = applyPatterns(allFiles, patterns, root);
-
-		for (const f of allFiles) {
-			if (enabledPaths.has(f)) {
-				this.addResource(target, f, metadata, true);
-			}
-		}
-	}
-
-	private collectFilesFromManifestEntries(entries: string[], root: string, resourceType: ResourceType): string[] {
-		const sourceEntries = entries.filter((entry) => !isOverridePattern(entry));
-		const resolved = sourceEntries.flatMap((entry) => {
-			if (!hasGlobPattern(entry)) {
-				return [resolve(root, entry)];
-			}
-
-			return expandPackageGlob(entry, root);
-		});
-		return this.collectFilesFromPaths(resolved, resourceType);
 	}
 
 	private resolveLocalEntries(
@@ -3160,7 +3089,7 @@ export class DefaultPackageManager implements PackageManager {
 		// Collect all files from plain entries (non-pattern entries)
 		const { plain, patterns } = splitPatterns(entries);
 		const resolvedPlain = plain.map((p) => this.resolvePathFromBase(p, baseDir));
-		const allFiles = this.collectFilesFromPaths(resolvedPlain, resourceType);
+		const allFiles = collectFilesFromPaths(resolvedPlain, resourceType);
 
 		// Determine which files are enabled based on patterns
 		const enabledPaths = applyPatterns(allFiles, patterns, baseDir);
@@ -3360,25 +3289,6 @@ export class DefaultPackageManager implements PackageManager {
 				globalBaseDir,
 			);
 		}
-	}
-
-	private collectFilesFromPaths(paths: string[], resourceType: ResourceType): string[] {
-		const files: string[] = [];
-		for (const p of paths) {
-			if (!existsSync(p)) continue;
-
-			try {
-				const stats = statSync(p);
-				if (stats.isFile()) {
-					files.push(p);
-				} else if (stats.isDirectory()) {
-					files.push(...collectResourceFiles(p, resourceType));
-				}
-			} catch {
-				// Ignore errors
-			}
-		}
-		return files;
 	}
 
 	private getTargetMap(

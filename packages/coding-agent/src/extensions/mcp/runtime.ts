@@ -13,6 +13,7 @@ import {
 	JSON_RPC_ERROR_CODES,
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
+	McpAbortError,
 	McpAuthRequiredError,
 	McpClient,
 	McpError,
@@ -69,6 +70,17 @@ function sleep(ms: number, _value: undefined, options?: { signal?: AbortSignal }
 			resolvePromise();
 		}, ms);
 		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+/** Settles as `promise` does, or rejects once `signal` aborts; what `promise` waits for goes on for its other callers. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	if (!signal) return promise;
+	return new Promise<T>((resolvePromise, reject) => {
+		const onAbort = () => reject(new McpAbortError());
+		if (signal.aborted) onAbort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(resolvePromise, reject).finally(() => signal.removeEventListener("abort", onAbort));
 	});
 }
 
@@ -288,46 +300,52 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 	}
 
 	callTool(name: string, args: Record<string, unknown>, options: McpRequestOptions): Promise<CallToolResult> {
-		return this.withClient((client) => client.callTool(name, args, options));
+		return this.withClient((client) => client.callTool(name, args, options), options.signal);
 	}
 
 	readResource(uri: string, options: McpRequestOptions): Promise<ReadResourceResult> {
-		return this.withClient((client) => client.readResource(uri, options), true);
+		return this.withClient((client) => client.readResource(uri, options), options.signal, true);
 	}
 
 	resourcesPage(cursor: string | undefined, options: McpRequestOptions): Promise<ListResourcesResult> {
-		return this.withClient((client) => client.listResourcesPage(cursor, options), true);
+		return this.withClient((client) => client.listResourcesPage(cursor, options), options.signal, true);
 	}
 
 	resourceTemplatesPage(cursor: string | undefined, options: McpRequestOptions): Promise<ListResourceTemplatesResult> {
 		return this.withClient(
 			(client) =>
 				withoutTemplates(() => client.listResourceTemplatesPage(cursor, options), { resourceTemplates: [] }),
+			options.signal,
 			true,
 		);
 	}
 
 	allResources(options: McpRequestOptions): Promise<Resource[]> {
-		return this.withClient((client) => client.listResources(options), true);
+		return this.withClient((client) => client.listResources(options), options.signal, true);
 	}
 
 	allResourceTemplates(options: McpRequestOptions): Promise<ResourceTemplate[]> {
-		return this.withClient((client) => listTemplates(client, options), true);
+		return this.withClient((client) => listTemplates(client, options), options.signal, true);
 	}
 
 	/**
 	 * Run a request, reconnecting when needed. `readOnly` requests are retried once after a transient
-	 * HTTP error; tool calls are not, since they may have run.
+	 * HTTP error; tool calls are not, since they may have run. An aborted request stops waiting for the connection,
+	 * which keeps opening.
 	 */
-	private async withClient<T>(run: (client: McpClient) => Promise<T>, readOnly = false): Promise<T> {
+	private async withClient<T>(
+		run: (client: McpClient) => Promise<T>,
+		signal: AbortSignal | undefined,
+		readOnly = false,
+	): Promise<T> {
 		for (let attempt = 1; ; attempt++) {
-			const client = await this.getClient();
+			const client = await untilAborted(this.getClient(), signal);
 			this.running.set(client, (this.running.get(client) ?? 0) + 1);
 			try {
 				return await run(client);
 			} catch (error) {
 				if (readOnly && attempt === 1 && error instanceof McpHttpError && isTransientError(error)) {
-					await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_DELAYS_MS[0]));
+					await sleep(CONNECT_RETRY_DELAYS_MS[0], undefined, { signal });
 					continue;
 				}
 				if (error instanceof McpSessionExpiredError && attempt === 1) {

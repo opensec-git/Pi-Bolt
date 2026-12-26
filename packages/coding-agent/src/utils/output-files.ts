@@ -5,7 +5,7 @@
  * directory of this process inside the OS temp directory.
  */
 
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,12 +29,13 @@ let outputDir: { base: string; dir: string } | undefined;
 /**
  * This process's output directory: `<tmp>/pi-output-<pid>-<random>`, readable only by the user. Output files are
  * not directly in the temp directory, so a command that reads `$TMPDIR/pi-bash-*` or `$TMPDIR/*` does not read the
- * file its own output is being written to, which grew without end (upstream #12516). Falls back to the temp
+ * file its own output is being written to, which grew without end (upstream #12516). Made again when it is gone (a
+ * cleaner of old temp files, a command that empties the temp directory). Falls back to the temp
  * directory itself when the directory cannot be created; creating the file then reports why.
  */
 function getOutputDir(): string {
 	const base = tmpdir();
-	if (outputDir?.base === base) return outputDir.dir;
+	if (outputDir?.base === base && existsSync(outputDir.dir)) return outputDir.dir;
 	let dir: string;
 	try {
 		dir = mkdtempSync(join(base, `${OUTPUT_DIR_PREFIX}${process.pid}-`));

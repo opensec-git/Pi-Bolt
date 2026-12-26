@@ -612,6 +612,19 @@ Content`,
 			expect(isEnabled("linked")).toBe(false);
 		});
 
+		it("applies a name in a nested .gitignore at every depth below it, and a path only in its folder", async () => {
+			const skillsDir = join(agentDir, "skills");
+			for (const path of ["group/draft", "group/sub/draft", "group/local", "group/sub/local"]) {
+				mkdirSync(join(skillsDir, path), { recursive: true });
+				writeFileSync(join(skillsDir, path, "SKILL.md"), "---\nname: test\ndescription: Test\n---\n");
+			}
+			writeFileSync(join(skillsDir, "group", ".gitignore"), "draft\n/local\n");
+
+			const result = await packageManager.resolve();
+			const enabled = result.skills.filter((r) => r.enabled).map((r) => relative(skillsDir, r.path));
+			expect(enabled).toEqual([join("group", "sub", "local", "SKILL.md")]);
+		});
+
 		it("should not apply parent .gitignore to .pi auto-discovery", async () => {
 			writeFileSync(join(tempDir, ".gitignore"), ".pi\n");
 

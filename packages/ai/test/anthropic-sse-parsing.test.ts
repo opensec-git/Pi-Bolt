@@ -5,6 +5,7 @@ import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
 import type { Api, Model, ToolCall } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 
 function createSseResponse(events: Array<{ event: string; data: string }>): Response {
 	const body = events.map(({ event, data }) => `event: ${event}\ndata: ${data}\n`).join("\n");
@@ -810,6 +811,29 @@ describe("Anthropic raw SSE parsing", () => {
 		).result();
 		expect(message.stopReason, message.errorMessage).toBe("stop");
 		expect(message.content).toEqual([{ type: "text", text: "Hello" }]);
+	});
+
+	it("retries a reply cut inside an event like one cut between two", async () => {
+		const text = `${await createSseResponse(minimalAnthropicEvents).text()}\n`;
+		const run = (body: string) =>
+			streamAnthropic(
+				getModel("anthropic", "claude-haiku-4-5"),
+				normalizeContext({ messages: [{ role: "user", content: "Say hello.", timestamp: 0 }] }),
+				{ client: createFakeAnthropicClient(new Response(body)) },
+			).result();
+		const lastEvent = text.indexOf("event: message_delta");
+		const data = text.indexOf("data: ", lastEvent) + 6;
+		for (const end of [lastEvent, data, data + 1, data + 8, data + 23]) {
+			const message = await run(text.slice(0, end));
+			expect(message.errorMessage, text.slice(lastEvent, end)).toBe("Anthropic stream ended before message_stop");
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		// An event that did end is malformed, not cut off.
+		const malformed = await run(`${text.slice(0, data + 1)}\n\n`);
+		expect(malformed.errorMessage).toContain("Could not parse Anthropic SSE event message_delta");
+		expect(isRetryableAssistantError(malformed)).toBe(false);
+		// The text of an error counts as far as it arrived.
+		expect((await run('event: error\ndata: {"type":"error","err')).errorMessage).toContain('{"type":"error","err');
 	});
 
 	it("ignores unknown SSE events after message_stop", async () => {

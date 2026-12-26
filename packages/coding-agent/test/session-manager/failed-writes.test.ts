@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fs from "fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadEntriesFromFile, SessionManager } from "../../src/core/session-manager.ts";
 import { assistantMsg, readSessionFileRoles, userMsg } from "../utilities.ts";
@@ -18,12 +19,14 @@ import { assistantMsg, readSessionFileRoles, userMsg } from "../utilities.ts";
 // A session's first write and a migrated file's go through writeFileSync() on an open file.
 const disk = vi.hoisted(() => ({ full: false }));
 vi.mock("fs", async (original) => {
-	const fs = await original<Record<string, unknown>>();
-	const write = fs.writeFileSync as (...args: unknown[]) => void;
+	const actual = await original<typeof fs>();
+	const write = actual.writeFileSync as (...args: unknown[]) => void;
 	return {
-		...fs,
+		...actual,
+		renameSync: vi.fn(actual.renameSync),
 		writeFileSync: (...args: unknown[]) => {
 			if (disk.full && typeof args[0] === "number") {
+				write(args[0], '{"type":"session"');
 				throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
 			}
 			write(...args);
@@ -92,6 +95,26 @@ describe("a session file that cannot be read or written", () => {
 		expect(loadEntriesFromFile(file)[0]).toMatchObject({ id: "old", version: 3 });
 		expect(readSessionFileRoles(file)).toEqual(["session", "user"]);
 		expect(readdirSync(dir)).toEqual(["old.jsonl"]);
+	});
+
+	it("restores the old file if an in-place migration fails after a partial write", () => {
+		const file = old();
+		const before = readFileSync(file, "utf8");
+		const busy = Object.assign(new Error("File busy"), { code: "EBUSY" });
+		vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+			disk.full = true;
+			throw busy;
+		});
+		expect(() => SessionManager.open(file, dir)).toThrow("ENOSPC");
+		expect(readFileSync(file, "utf8")).toBe(before);
+		expect(readdirSync(dir)).toEqual(["old.jsonl"]);
+
+		disk.full = false;
+		vi.mocked(fs.renameSync).mockImplementationOnce(() => {
+			throw busy;
+		});
+		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
+		expect(readSessionFileRoles(file)).toEqual(["session", "user"]);
 	});
 
 	it.skipIf(process.platform === "win32")(

@@ -595,6 +595,22 @@ export function* decodeSseText(state: SseDecoderState, text: string, final: bool
 }
 
 /**
+ * Whether the data of an event that the stream ended without a blank line after is whole: "[DONE]", or text that `parse`
+ * accepts. A connection that closes inside an event leaves only a part of it. A reader that leaves such an event out ends
+ * as it does when the connection closes between two events. For the events of the end of a stream only (`final`, `end()`,
+ * `endFields()`): data that does not parse in an event before that is malformed.
+ */
+export function isWholeSseData(data: string, parse: (data: string) => unknown = JSON.parse): boolean {
+	if (data.trim() === "[DONE]") return true;
+	try {
+		parse(data);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Decodes server-sent events from a UTF-8 byte stream, a push at a time. Lines end with LF, CRLF or CR, and a blank
  * line ends an event; see `decodeSseText`.
  */

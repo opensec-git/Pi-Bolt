@@ -88,6 +88,34 @@ describe("parseArgs", () => {
 	});
 
 	describe("flags with values", () => {
+		test.each([
+			"--provider",
+			"--model",
+			"--api-key",
+			"--system-prompt",
+			"--append-system-prompt",
+			"--session",
+			"--session-id",
+			"--fork",
+			"--session-dir",
+			"--models",
+			"--tools",
+			"-t",
+			"--exclude-tools",
+			"-xt",
+			"--thinking",
+			"--export",
+			"--extension",
+			"-e",
+			"--skill",
+			"--prompt-template",
+			"--theme",
+		])("reports a missing value for %s before considering extension flags", (arg) => {
+			const result = parseArgs(["--version", arg]);
+			expect(result.diagnostics).toEqual([{ type: "error", message: `${arg} requires a value` }]);
+			expect(result.unknownFlags.size).toBe(0);
+		});
+
 		test("parses --provider", () => {
 			const result = parseArgs(["--provider", "openai"]);
 			expect(result.provider).toBe("openai");

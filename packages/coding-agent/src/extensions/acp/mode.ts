@@ -37,6 +37,7 @@ import {
 	waitForRawStdoutBackpressure,
 	writeRawStdout,
 } from "../../core/output-guard.ts";
+import { splitSlashCommand } from "../../core/prompt-templates.ts";
 import { type SessionInfo as PiSessionInfo, readSessionId, SessionManager } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { writeDiagnosticsToStderr } from "../../modes/diagnostics-stderr.ts";
@@ -413,7 +414,6 @@ export class AcpAgent {
 	): Promise<AcpSession> {
 		const create = this.creating.then(async () => {
 			const id = sessionManager.getSessionId();
-			setSessionMcpServers(id, mcpServers);
 			const runtime = await createAgentSessionRuntime(this.options.createRuntime, {
 				cwd: sessionManager.getCwd(),
 				agentDir: this.options.agentDir,
@@ -427,11 +427,10 @@ export class AcpAgent {
 			const errors = diagnostics.filter((diagnostic) => diagnostic.type === "error");
 			if (errors.length > 0) {
 				writeDiagnosticsToStderr(diagnostics);
-				setSessionMcpServers(id, undefined);
 				await runtime.dispose();
 				throw new JsonRpcError(AcpErrorCode.InternalError, errors.map((error) => error.message).join("\n"));
 			}
-			const session = new AcpSession(this, id, runtime);
+			const session = new AcpSession(this, id, runtime, mcpServers);
 			this.sessions.set(id, session);
 			await session.bind();
 			if (!this.refreshedModels && !this.options.offline) {
@@ -455,6 +454,8 @@ class AcpSession {
 	readonly id: string;
 	private readonly agent: AcpAgent;
 	private readonly runtime: AgentSessionRuntime;
+	/** The MCP servers the editor passed, which every Pi session opened here connects to. */
+	private readonly mcpServers: readonly McpServer[];
 	private unsubscribe?: () => void;
 	private unsubscribeBackpressure?: () => void;
 	/** Prompts of this session, one after the other. */
@@ -499,10 +500,11 @@ class AcpSession {
 	private compactionId: string | undefined;
 	private disposed = false;
 
-	constructor(agent: AcpAgent, id: string, runtime: AgentSessionRuntime) {
+	constructor(agent: AcpAgent, id: string, runtime: AgentSessionRuntime, mcpServers: readonly McpServer[]) {
 		this.agent = agent;
 		this.id = id;
 		this.runtime = runtime;
+		this.mcpServers = mcpServers;
 	}
 
 	private get session(): AgentSession {
@@ -539,6 +541,7 @@ class AcpSession {
 
 	private async rebind(): Promise<void> {
 		const session = this.session;
+		setSessionMcpServers(session.sessionManager, this.mcpServers);
 		await session.bindExtensions({
 			uiContext: this.createUIContext(),
 			// Extensions see a headless host whose dialogs a client answers, as in RPC mode.
@@ -598,7 +601,6 @@ class AcpSession {
 		this.unsubscribe?.();
 		this.unsubscribeBackpressure?.();
 		await this.runtime.dispose();
-		setSessionMcpServers(this.id, undefined);
 	}
 
 	cancel(): void {
@@ -626,7 +628,7 @@ class AcpSession {
 	private async runPrompt(blocks: ContentBlock[], signal: AbortSignal): Promise<{ stopReason: StopReason }> {
 		// Tools registered since the mode was set (an MCP server that connected) are not offered in read-only mode.
 		this.applyMode();
-		const { text, images } = promptToPi(blocks);
+		const { text, images, attachedText } = promptToPi(blocks);
 		const command = /^\/([a-z-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
 		if (command && ACP_COMMAND_NAMES.has(command[1]) && images.length === 0) {
 			await this.runCommand(command[1], command[2]?.trim() ?? "", signal);
@@ -638,7 +640,14 @@ class AcpSession {
 		}
 		this.lastAnswer = undefined;
 		try {
-			await session.prompt(text, { images: images.length > 0 ? images : undefined, source: "rpc" });
+			// An extension command takes no attachments: it runs without the files, as without images.
+			const isExtensionCommand =
+				text.startsWith("/") && session.extensionRunner.getCommand(splitSlashCommand(text).name) !== undefined;
+			await session.prompt(text, {
+				images: images.length > 0 ? images : undefined,
+				attachedText: isExtensionCommand ? undefined : attachedText,
+				source: "rpc",
+			});
 			await session.waitForIdle();
 		} catch (error) {
 			if (signal.aborted) return { stopReason: "cancelled" };

@@ -4,7 +4,6 @@ import { Minimatch } from "minimatch";
 import path from "path";
 import type { Static } from "typebox";
 import { PIBOLT } from "../../pi-bolt.ts";
-import { createInterface } from "../../utils/readline.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { nativeFind } from "./native-search.ts";
@@ -286,7 +285,7 @@ export function createFindToolDefinition(
 							return;
 						}
 
-						const args: string[] = ["--color=never", "--hidden"];
+						const args: string[] = ["--color=never", "--hidden", "--print0"];
 
 						// fd normally ignores .gitignore outside git repos, so keep --no-require-git
 						// there. Inside repos, use fd's default git-aware behavior so parent
@@ -294,6 +293,7 @@ export function createFindToolDefinition(
 						// https://github.com/earendil-works/pi/issues/5960
 						let insideGitRepo = false;
 						for (let current = searchPath; ; ) {
+							if (signal?.aborted) return;
 							if (await pathExists(path.join(current, ".git"))) {
 								insideGitRepo = true;
 								break;
@@ -354,10 +354,8 @@ export function createFindToolDefinition(
 						// child to stop yet. Do not start fd.
 						if (signal?.aborted) return;
 						const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-						const rl = createInterface({ input: child.stdout });
 						// A child that did not start can also fail its pipes (on Windows, with ENOTCONN). Without a listener
 						// that ends Pi; the child's own events say what went wrong.
-						rl.on("error", () => {});
 						child.stdout.on("error", () => {});
 						child.stderr.on("error", () => {});
 						let stderr = "";
@@ -375,19 +373,14 @@ export function createFindToolDefinition(
 							}
 						};
 
-						const cleanup = () => {
-							rl.close();
-						};
-
 						child.stderr?.on("data", (chunk) => {
 							stderr += chunk.toString();
 						});
 
-						rl.on("line", (rawLine) => {
-							const line = rawLine.replace(/\r$/, "").trim();
-							if (!line) return;
-							const result = relativizeFindResultPath(line, searchPath);
-							if (windowsPathMatcher && !windowsPathMatcher.match(isRelativePathPattern ? result : line)) return;
+						const addResult = (filePath: string) => {
+							const result = relativizeFindResultPath(filePath, searchPath);
+							if (windowsPathMatcher && !windowsPathMatcher.match(isRelativePathPattern ? result : filePath))
+								return;
 							if (resultCount === effectiveLimit) {
 								resultLimitReached = true;
 								// Without --max-results, fd keeps listing after the limit.
@@ -397,15 +390,28 @@ export function createFindToolDefinition(
 							resultCount++;
 							if (outputBytes - 1 <= DEFAULT_MAX_BYTES) storedResults.push(result);
 							outputBytes += Buffer.byteLength(result, "utf-8") + 1;
+						};
+
+						// Whitespace and line breaks can be part of a name. Only fd's NUL ends a result.
+						let pending = "";
+						child.stdout.setEncoding("utf8");
+						child.stdout.on("data", (chunk: string) => {
+							if (settled || resultLimitReached) return;
+							const data = pending + chunk;
+							let start = 0;
+							for (let end = data.indexOf("\0"); end !== -1; end = data.indexOf("\0", start)) {
+								addResult(data.slice(start, end));
+								if (resultLimitReached) return;
+								start = end + 1;
+							}
+							pending = data.slice(start);
 						});
 
 						child.on("error", (error) => {
-							cleanup();
 							settle(() => reject(new Error(`Failed to run fd: ${error.message}`)));
 						});
 
 						child.on("close", (code) => {
-							cleanup();
 							if (signal?.aborted) {
 								settle(() => reject(new Error("Operation aborted")));
 								return;

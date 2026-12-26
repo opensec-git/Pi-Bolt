@@ -204,10 +204,23 @@ describe("Radius provider", () => {
 		}
 	});
 
-	it.each(["recommended", "unavailable", "failed", "offline", "saved", "explicit"] as const)(
-		"selects the public Radius model at startup: %s",
-		async (scenario) => {
-			if (scenario === "offline") vi.stubEnv("PI_OFFLINE", "1");
+	it.each([
+		{ scenario: "recommended" },
+		{ scenario: "recommended", offline: "0" },
+		{ scenario: "recommended", offline: "False" },
+		{ scenario: "recommended", offline: "NO" },
+		{ scenario: "recommended", offline: "" },
+		{ scenario: "unavailable" },
+		{ scenario: "failed" },
+		{ scenario: "offline", offline: "1" },
+		{ scenario: "offline", offline: "true" },
+		{ scenario: "offline", offline: "YES" },
+		{ scenario: "saved" },
+		{ scenario: "explicit" },
+	])(
+		"selects the public Radius model at SDK startup for $scenario with PI_OFFLINE=$offline",
+		async ({ scenario, offline }) => {
+			vi.stubEnv("PI_OFFLINE", offline);
 			const config = radiusConfig(`${DEFAULT_RADIUS_GATEWAY}/v1`);
 			const bundled = "deepseek-v4.1-flash";
 			const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {

@@ -457,6 +457,30 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResul
 	return findText(content, oldText, () => normalizeForFuzzyMatch(content));
 }
 
+/** The whitespace `oldText`'s last line ends in, which normalizing strips, with its spaces normalized. */
+function lineEndSpace(oldText: string): string {
+	const lastLine = oldText.slice(oldText.lastIndexOf("\n") + 1);
+	return lastLine.slice(lastLine.trimEnd().length).normalize("NFKC").replace(FUZZY_UNICODE_RE, replaceFuzzyUnicode);
+}
+
+interface Place {
+	index: number;
+	length: number;
+}
+
+/**
+ * The first place from `from` on where `fuzzyContent` has `text`, a normalized oldText that ended in `space`. The space is
+ * matched too, or else the line ends there: `foo ` is not the start of `fooBar`.
+ */
+function findNormalized(fuzzyContent: string, text: string, space: string, from: number): Place | undefined {
+	for (let index = fuzzyContent.indexOf(text, from); index !== -1; index = fuzzyContent.indexOf(text, index + 1)) {
+		const end = index + text.length;
+		if (fuzzyContent.startsWith(space, end)) return { index, length: text.length + space.length };
+		if (end === fuzzyContent.length || fuzzyContent[end] === "\n") return { index, length: text.length };
+	}
+	return undefined;
+}
+
 /** fuzzyFindText with `normalizeForFuzzyMatch(content)` supplied by the caller, so it can be shared. */
 function findText(content: string, oldText: string, getFuzzyContent: () => string): FuzzyMatchResult {
 	// Try exact match first
@@ -475,9 +499,10 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	const fuzzyContent = getFuzzyContent();
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
 	// Text of only trailing whitespace normalizes to nothing, which is "found" at the start of every file.
-	const fuzzyIndex = fuzzyOldText.length === 0 ? -1 : fuzzyContent.indexOf(fuzzyOldText);
+	const match =
+		fuzzyOldText.length === 0 ? undefined : findNormalized(fuzzyContent, fuzzyOldText, lineEndSpace(oldText), 0);
 
-	if (fuzzyIndex === -1) {
+	if (!match) {
 		return {
 			found: false,
 			index: -1,
@@ -492,25 +517,27 @@ function findText(content: string, oldText: string, getFuzzyContent: () => strin
 	// that normalized output should be written back.
 	return {
 		found: true,
-		index: fuzzyIndex,
-		matchLength: fuzzyOldText.length,
+		index: match.index,
+		matchLength: match.length,
 		usedFuzzyMatch: true,
 		contentForReplacement: fuzzyContent,
 	};
 }
 
 /**
- * Whether `content` has `oldText` again within its only occurrence at `index` (`to/to` in `to/to/to`), where the replacement
- * would give another text. (One of three equal lines can go: which one makes no difference.)
+ * Whether `content` has `oldText` (and `space`, see findNormalized) again within its only occurrence `only` (`to/to` in
+ * `to/to/to`), where the replacement would give another text. (One of three equal lines can go: which one makes no
+ * difference.)
  */
-function overlapsAnother(content: string, oldText: string, newText: string, index: number): boolean {
-	const end = index + oldText.length;
-	let at = index;
+function overlapsAnother(content: string, oldText: string, space: string, newText: string, only: Place): boolean {
+	const end = only.index + only.length;
+	let at: Place | undefined = only;
 	// (A few are enough: text that overlaps itself more often repeats one short piece.)
 	for (let tried = 0; tried < 8; tried++) {
-		at = content.indexOf(oldText, at + 1);
-		if (at === -1 || at >= end) return false;
-		if (newText + content.slice(end, at + oldText.length) !== content.slice(index, at) + newText) return true;
+		at = findNormalized(content, oldText, space, at.index + 1);
+		if (!at || at.index >= end) return false;
+		if (newText + content.slice(end, at.index + at.length) !== content.slice(only.index, at.index) + newText)
+			return true;
 	}
 	return false;
 }
@@ -533,9 +560,16 @@ function countOccurrences(
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
 	// Text of only trailing whitespace normalizes to nothing: its exact occurrences count.
 	const [text, searched] = fuzzyOldText.length === 0 ? [content, oldText] : [fuzzyContent, fuzzyOldText];
-	const first = exactIndex !== undefined && oldText === fuzzyOldText ? exactIndex : text.indexOf(searched);
-	const count = countFrom(text, searched, first);
-	return count === 1 && overlapsAnother(text, searched, newText, first) ? 2 : count;
+	const space = fuzzyOldText.length === 0 ? "" : lineEndSpace(oldText);
+	const first =
+		exactIndex !== undefined && oldText === fuzzyOldText
+			? { index: exactIndex, length: oldText.length }
+			: findNormalized(text, searched, space, 0);
+	if (!first) return 0;
+	let count = 0;
+	for (let at: Place | undefined = first; at; at = findNormalized(text, searched, space, at.index + at.length))
+		count++;
+	return count === 1 && overlapsAnother(text, searched, space, newText, first) ? 2 : count;
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {

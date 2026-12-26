@@ -29,6 +29,75 @@ function provider(id: string, filter: boolean): Provider {
 }
 
 describe("ModelRuntime availability", () => {
+	it("keeps another provider's selection when a provider is removed and refreshed on its own", async () => {
+		const runtime = await ModelRuntime.create({
+			credentials: AuthStorage.inMemory(),
+			modelsPath: null,
+			refreshOnCreate: false,
+		});
+		const kept = fauxProvider({ provider: "kept", models: MODELS });
+		const removed = fauxProvider({ provider: "removed", models: MODELS });
+		const current = () => runtime.getAvailableSnapshot().filter((model) => model.provider === "kept");
+		try {
+			runtime.registerWithoutRefresh(() => {
+				runtime.registerNativeProvider({ ...kept.provider, filterModels: (models) => models.slice(0, 1) });
+				runtime.registerNativeProvider(removed.provider);
+			});
+			await runtime.refresh({ allowNetwork: false });
+			expect(current()).toHaveLength(1);
+			runtime.registerWithoutRefresh(() => runtime.unregisterProvider("removed"));
+			await runtime.refresh({ providers: ["removed"], allowNetwork: false });
+			expect(current()).toHaveLength(1);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it.each(["full", "scoped", "virtual"])(
+		"keeps an empty %s filter result when a later check is cancelled",
+		async (check) => {
+			const runtime = await ModelRuntime.create({
+				credentials: AuthStorage.inMemory(),
+				modelsPath: null,
+				refreshOnCreate: false,
+			});
+			const id = "filtered";
+			const faux = fauxProvider({ provider: id, models: MODELS });
+			let empty = check !== "scoped";
+			const current = () => runtime.getAvailableSnapshot().filter((model) => model.provider === id);
+			try {
+				runtime.registerWithoutRefresh(() => {
+					runtime.registerNativeProvider({ ...faux.provider, filterModels: (models) => (empty ? [] : models) });
+					if (check === "virtual") {
+						runtime.registerVirtualModel({
+							provider: id,
+							id: "auto",
+							name: "Auto",
+							route: () => ({ model: faux.models[0], thinkingLevel: "off" }),
+						});
+					}
+				});
+				await runtime.refresh({ allowNetwork: false });
+				if (check === "scoped") {
+					expect(current()).toHaveLength(MODELS.length);
+					empty = true;
+					await runtime.refresh({ providers: [id], allowNetwork: false });
+				} else if (check === "virtual") {
+					expect(current().map((model) => model.id)).toEqual(["auto"]);
+					runtime.registerWithoutRefresh(() => runtime.unregisterVirtualModel(id, "auto"));
+				}
+				expect(current()).toEqual([]);
+				await runtime.refresh({ allowNetwork: false, signal: AbortSignal.abort() });
+				expect(current()).toEqual([]);
+				empty = false;
+				await runtime.refresh({ allowNetwork: false });
+				expect(current()).toHaveLength(MODELS.length);
+			} finally {
+				await runtime.dispose();
+			}
+		},
+	);
+
 	it("lists what getAvailable() of each provider lists, in provider order", async () => {
 		const runtime = await ModelRuntime.create({
 			credentials: AuthStorage.inMemory({

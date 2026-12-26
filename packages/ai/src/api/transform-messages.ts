@@ -67,11 +67,11 @@ function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], p
 }
 
 /**
- * `allowed` (the tool call id `id` with the characters an API accepts), cut to `maxLength` characters. A cut id ends in
- * a hash of the whole `id`: ids that differ only after the cut stay different, and an id is cut the same in every request.
+ * Keep a valid id unchanged. When replacing characters or cutting the id, append a stable hash of the original:
+ * parallel calls such as `read:1` and `read_1` must still be distinguishable when their results arrive.
  */
 export function limitToolCallId(id: string, allowed: string, maxLength: number): string {
-	if (allowed.length <= maxLength) return allowed;
+	if (allowed.length <= maxLength && allowed === id) return allowed;
 	const hash = shortHash(id);
 	return `${allowed.slice(0, maxLength - hash.length - 1)}_${hash}`;
 }
