@@ -1,7 +1,13 @@
 import type OpenAI from "openai";
 import { APIError } from "openai/core/error";
 import { Stream } from "openai/core/streaming";
-import { createSseDecoder, forEachSseEventFields, forEachSseText, type ServerSentEvent } from "../utils/sse.ts";
+import {
+	createSseDecoder,
+	forEachSseEventFields,
+	forEachSseText,
+	isWholeSseData,
+	type ServerSentEvent,
+} from "../utils/sse.ts";
 
 function isAbortError(error: unknown): boolean {
 	return (
@@ -171,7 +177,10 @@ export async function consumeOpenAIStream<T>(
 			if (receivedCompletionSentinel) break;
 		}
 		if (!receivedCompletionSentinel && !signal.aborted) {
-			forEachSseEventFields(state, decoder.decode(), true, handleFields);
+			// An event the connection closed inside of is left out: whether the reply had ended decides, as between two events.
+			forEachSseEventFields(state, decoder.decode(), true, (event, data) =>
+				isWholeSseData(data) ? handleFields(event, data) : undefined,
+			);
 			if (pendingPromise !== undefined) await drainDeferred();
 		}
 		done = true;
@@ -304,7 +313,10 @@ export async function* iterateOpenAIStream<T>(
 		}
 		if (!receivedCompletionSentinel && !signal.aborted) {
 			batch.length = 0;
-			forEachSseText(state, decoder.decode(), true, pushEvent);
+			// An event the connection closed inside of is left out, as in consumeOpenAIStream().
+			forEachSseText(state, decoder.decode(), true, (event) =>
+				isWholeSseData(event.data) ? pushEvent(event) : undefined,
+			);
 			for (let i = 0; i < batch.length; i++) {
 				if (signal.aborted) break;
 				const sse = batch[i]!;

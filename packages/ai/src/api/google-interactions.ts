@@ -28,7 +28,7 @@ import { getIdentityHeaders } from "../utils/identity.ts";
 import { parseToolCallArguments } from "../utils/json-parse.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { isWholeSseData, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import {
@@ -470,7 +470,9 @@ async function* readSseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<
 		while (true) {
 			const { done, value } = await reader.read();
 			finished = done;
-			for (const { data } of done ? sse.end() : sse.push(value)) {
+			// An event the connection closed inside of is left out: the reply then ends before interaction.completed.
+			const events = done ? sse.end().filter((event) => isWholeSseData(event.data)) : sse.push(value);
+			for (const { data } of events) {
 				// Google sends `[DONE]` after `interaction.completed`.
 				if (!data || data === "[DONE]") continue;
 				const event = JSON.parse(data) as SseEvent;

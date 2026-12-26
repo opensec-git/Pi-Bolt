@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -326,6 +327,24 @@ describe("pi-messages", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("stream ended without a terminal event");
+	});
+
+	it("retries a stream that ends inside an event like one that ends between two", async () => {
+		const run = (body: string) =>
+			stream(createModel("http://127.0.0.1/v1"), normalizeContext(context), {
+				apiKey: "test-key",
+				fetch: async () => new Response(body),
+			}).result();
+		const start = 'data: {"type":"start"}\n\n';
+		for (const rest of ["dat", "data: ", 'data: {"type"', 'data: {"type":"done","usage":{}']) {
+			const message = await run(start + rest);
+			expect(message.errorMessage, rest).toBe("radius stream ended without a terminal event");
+			expect(isRetryableAssistantError(message)).toBe(true);
+		}
+		// An event that did end is malformed, not cut off.
+		const malformed = await run(`${start}data: {"type"\n\n`);
+		expect(malformed.stopReason).toBe("error");
+		expect(isRetryableAssistantError(malformed)).toBe(false);
 	});
 
 	it("keeps the text that arrived when the reply breaks off or is cancelled", async () => {

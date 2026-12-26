@@ -22,7 +22,7 @@ import { getIdentityHeaders } from "../utils/identity.ts";
 import { cacheJsonSerialization } from "../utils/json-body.ts";
 import { parseRetryAfterMs } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { isWholeSseData, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, resolveTranscript } from "../utils/transcript.ts";
@@ -485,7 +485,8 @@ async function* readMistralEvents(
 			if (signal?.aborted) throw signal.reason;
 			const { done, value } = await reader.read();
 			if (signal?.aborted) throw signal.reason;
-			const events = done ? sse.end() : sse.push(value);
+			// An event the connection closed inside of is left out: the reply then ends without a finish reason.
+			const events = done ? sse.end().filter((event) => isWholeSseData(event.data)) : sse.push(value);
 
 			for (const { data } of events) {
 				if (signal?.aborted) throw signal.reason;
@@ -580,7 +581,10 @@ async function consumeChatStream(
 	const blocks = output.content;
 	const blockIndex = () => blocks.length - 1;
 	// Stream state per Mistral tool call, kept off the content blocks so it never reaches partials.
-	const toolCallsByKey = new Map<string | number, { contentIndex: number; arguments: ToolCallArgumentsStream }>();
+	// `id` is the id the host sent with the call's first delta, if any.
+	type OpenToolCall = { id: string | undefined; contentIndex: number; arguments: ToolCallArgumentsStream };
+	const openToolCalls: OpenToolCall[] = [];
+	const toolCallsByKey = new Map<string | number, OpenToolCall>();
 
 	const finishCurrentBlock = (block?: typeof currentBlock) => {
 		if (!block) return;
@@ -713,15 +717,25 @@ async function consumeChatStream(
 				finishCurrentBlock(currentBlock);
 				currentBlock = null;
 			}
-			const callId =
-				toolCall.id && toolCall.id !== "null"
-					? toolCall.id
-					: deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
+			const sentId = toolCall.id && toolCall.id !== "null" ? toolCall.id : undefined;
+			const callId = sentId ?? deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
 			const key = toolCall.index ?? callId;
 			let open = toolCallsByKey.get(key);
+			// Some hosts send every parallel call with index 0: the id of another call continues that one, and a name with
+			// a new id starts the next.
+			if (open?.id && sentId && sentId !== open.id) {
+				const other = openToolCalls.find((call) => call.id === sentId);
+				if (other) toolCallsByKey.set(key, other);
+				if (other || toolCall.function.name) open = other;
+			}
 			if (!open) {
 				output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name, arguments: {} });
-				open = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream(stream) };
+				open = {
+					id: sentId,
+					contentIndex: output.content.length - 1,
+					arguments: new ToolCallArgumentsStream(stream),
+				};
+				openToolCalls.push(open);
 				toolCallsByKey.set(key, open);
 				stream.push({ type: "toolcall_start", contentIndex: open.contentIndex, partial: output });
 			}
@@ -741,7 +755,7 @@ async function consumeChatStream(
 	}
 
 	finishCurrentBlock(currentBlock);
-	for (const open of toolCallsByKey.values()) {
+	for (const open of openToolCalls) {
 		const block = output.content[open.contentIndex] as ToolCall;
 		const finished = open.arguments.finish();
 		block.arguments = finished.arguments;

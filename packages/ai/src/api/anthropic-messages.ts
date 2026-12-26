@@ -61,7 +61,7 @@ import { cacheRequestBody } from "../utils/request-body.ts";
 import { beginRequestCache, type Checkpoint, type RequestCacheRun } from "../utils/request-cache.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { reusableClient } from "../utils/sdk-client.ts";
-import { createSseDecoder, forEachSseEventFields } from "../utils/sse.ts";
+import { createSseDecoder, forEachSseEventFields, isWholeSseData } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -1012,7 +1012,12 @@ async function consumeAnthropicEvents(
 			if (sawMessageEnd) endTimer ??= setTimeout(() => void cancel(), ANTHROPIC_END_TIMEOUT_MS);
 		}
 		if (!signal?.aborted) {
-			forEachSseEventFields(state, decoder.decode(), true, handleFields);
+			// An event the connection closed inside of is left out; the text of an error is reported as far as it arrived.
+			forEachSseEventFields(state, decoder.decode(), true, (sseEvent, sseData) =>
+				sseEvent === "error" || isWholeSseData(sseData, parseJsonWithRepair)
+					? handleFields(sseEvent, sseData)
+					: undefined,
+			);
 			if (pendingPromise !== undefined) await drainDeferred();
 		}
 	} finally {

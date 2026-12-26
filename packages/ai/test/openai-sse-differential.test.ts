@@ -254,11 +254,24 @@ describe("iterateOpenAIStream matches the OpenAI SDK's Stream", () => {
 
 	it("fuzzed streams split into random reads", async () => {
 		const random = rng(0x5eed);
+		let cutOff = 0;
 		for (let round = 0; round < 400; round++) {
-			const bytes = encoder.encode(fuzzBody(random));
+			const body = fuzzBody(random);
+			const bytes = encoder.encode(body);
 			const cuts = Array.from({ length: Math.floor(random() * 8) }, () => Math.floor(random() * (bytes.length + 1)));
-			await expectSame(splitAt(bytes, cuts));
+			const chunks = splitAt(bytes, cuts);
+			const expected = await run(chunks, false);
+			const actual = await run(chunks, true);
+			// The one difference: data that is not JSON in an event the body ends inside of is left out, not an error.
+			const endsInsideEvent = /[^\r\n](?:\r\n|\r|\n)?$/.test(body);
+			if (endsInsideEvent && expected.error?.message.includes("malformed server-sent event") && !actual.error) {
+				cutOff++;
+				expect(actual).toEqual({ events: expected.events, error: undefined, aborted: false, logged: [] });
+			} else {
+				expect(actual).toEqual(expected);
+			}
 		}
+		expect(cutOff).toBeGreaterThan(0);
 	});
 
 	it("a consumer that stops early aborts the request, as the SDK does", async () => {

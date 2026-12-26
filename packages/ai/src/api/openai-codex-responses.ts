@@ -34,7 +34,7 @@ import { cachedArrayToJSON, cacheJsonSerialization } from "../utils/json-body.ts
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { jsonBodyParts } from "../utils/request-body.ts";
 import { beginRequestCache, type RequestCacheRun } from "../utils/request-cache.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { isWholeSseData, SseDecoder } from "../utils/sse.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
@@ -818,6 +818,7 @@ function getServiceTierCostMultiplier(
 		case "flex":
 			return 0.5;
 		case "priority":
+		case "fast":
 			return model.id === "gpt-5.5" ? 2.5 : 2;
 		default:
 			return 1;
@@ -843,7 +844,10 @@ function resolveCodexServiceTier(
 	responseServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 	requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 ): ResponseCreateParamsStreaming["service_tier"] | undefined {
-	if (responseServiceTier === "default" && (requestServiceTier === "flex" || requestServiceTier === "priority")) {
+	if (
+		responseServiceTier === "default" &&
+		(requestServiceTier === "flex" || requestServiceTier === "priority" || requestServiceTier === "fast")
+	) {
 		return requestServiceTier;
 	}
 	return responseServiceTier ?? requestServiceTier;
@@ -1017,7 +1021,8 @@ async function processStream(
 				throw new Error("Request was aborted");
 			}
 			if (done) {
-				sse.endFields(handleFields);
+				// An event the connection closed inside of is left out: processor.finish() reports a reply without its end.
+				sse.endFields((eventName, data) => (isWholeSseData(data) ? handleFields(eventName, data) : undefined));
 				if (pendingPromise !== undefined) await drainDeferred();
 				break;
 			}
@@ -2133,7 +2138,11 @@ async function parseErrorResponse(response: Response): Promise<{ message: string
 		const err = parsed?.error;
 		if (err) {
 			const code = err.code || err.type || "";
-			if (/usage_limit_reached|usage_not_included|rate_limit_exceeded/i.test(code) || response.status === 429) {
+			// The plan's limit, or a quota: waiting a moment does not help. Any other 429 is a short rate limit.
+			if (
+				/usage_limit_reached|usage_not_included/i.test(code) ||
+				(response.status === 429 && (err.resets_at || isTerminalRateLimitError(raw)))
+			) {
 				const plan = err.plan_type ? ` (${err.plan_type.toLowerCase()} plan)` : "";
 				const mins = err.resets_at
 					? Math.max(0, Math.round((err.resets_at * 1000 - Date.now()) / 60000))
@@ -2142,6 +2151,8 @@ async function parseErrorResponse(response: Response): Promise<{ message: string
 				friendlyMessage = `You have hit your ChatGPT usage limit${plan}.${when}`.trim();
 			}
 			message = err.message || friendlyMessage || message;
+			// With the status, a rate limit is retried whatever its wording (isRetryableAssistantError).
+			if (response.status === 429) message = `429: ${message}`;
 		}
 	} catch {}
 

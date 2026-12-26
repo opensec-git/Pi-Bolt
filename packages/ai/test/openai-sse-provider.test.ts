@@ -3,6 +3,7 @@ import { stream as streamAzureResponses } from "../src/api/azure-openai-response
 import { stream as streamCompletions } from "../src/api/openai-completions.ts";
 import { stream as streamResponses } from "../src/api/openai-responses.ts";
 import type { AssistantMessageEvent, Model } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 // The OpenAI providers read their streams with iterateOpenAIStream(). Run each provider on the same response bytes twice,
@@ -283,6 +284,62 @@ describe("OpenAI providers read the same events from a stream as the SDK's Strea
 			}
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		[
+			"openai-completions",
+			`${chunk({ content: "a" })}${chunk({ content: "b" })}`,
+			"Stream ended without finish_reason",
+			(fetch: typeof globalThis.fetch) =>
+				streamCompletions(completionsModel, context, { apiKey: "k", fetch, maxRetries: 0 }),
+		],
+		[
+			"openai-responses",
+			RESPONSES.text,
+			"OpenAI Responses stream ended before a terminal response event",
+			(fetch: typeof globalThis.fetch) =>
+				streamResponses(responsesModel, context, { apiKey: "k", fetch, maxRetries: 0 }),
+		],
+		[
+			"azure-openai-responses",
+			RESPONSES.text,
+			"OpenAI Responses stream ended before a terminal response event",
+			(fetch: typeof globalThis.fetch) =>
+				streamAzureResponses(azureModel, context, { apiKey: "k", fetch, maxRetries: 0 }),
+		],
+	])("%s: a reply cut inside an event is retried like one cut between two", async (_name, body, error, start) => {
+		const run = async (text: string, iterate: boolean) => {
+			const reply = start(sseFetch(text, 100_000));
+			if (iterate) for await (const _event of reply);
+			else await reply.consume(() => undefined);
+			return reply.result();
+		};
+		const lastEvent = body.lastIndexOf("\n\n", body.length - 3) + 2;
+		for (const iterate of [false, true]) {
+			for (const end of [lastEvent, lastEvent + 3, body.indexOf("data: ", lastEvent) + 6, body.length - 12]) {
+				const message = await run(body.slice(0, end), iterate);
+				expect(message.errorMessage, `cut at ${end}`).toBe(error);
+				expect(isRetryableAssistantError(message)).toBe(true);
+			}
+			// An event that did end is malformed, not cut off.
+			const malformed = await run(`${body.slice(0, body.length - 12)}\n\n`, iterate);
+			expect(malformed.errorMessage).toBe("Error reading response: malformed server-sent event JSON.");
+			expect(isRetryableAssistantError(malformed)).toBe(false);
+		}
+	});
+
+	it("openai-completions: a reply cut after its finish reason is complete", async () => {
+		const reply = `${chunk({ content: "a" })}${chunk({}, "stop")}`;
+		for (const rest of ["", 'data: {"id":"chatcmpl-1","choices":[],"usage":{"prompt', "data: [DO"]) {
+			const message = await streamCompletions(completionsModel, context, {
+				apiKey: "k",
+				fetch: sseFetch(reply + rest, 100_000),
+				maxRetries: 0,
+			}).result();
+			expect(message.stopReason, message.errorMessage).toBe("stop");
+			expect(message.content).toEqual([{ type: "text", text: "a" }]);
 		}
 	});
 
