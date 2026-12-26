@@ -87,6 +87,56 @@ describe("event listeners", () => {
 	});
 });
 
+describe("responses", () => {
+	/** A client whose process takes commands and answers none. */
+	const connected = () => {
+		const client = new RpcClient();
+		const written: Array<{ id: string; type: string }> = [];
+		const stdin = { writable: true, write: (line: string) => written.push(JSON.parse(line)) };
+		Object.assign(client, { process: { stdin, exitCode: null } });
+		return { client, written };
+	};
+
+	it("may take any time for a command that waits for a process, a model or the user", async () => {
+		const { client, written } = connected();
+		const calls: Array<Promise<unknown>> = [
+			client.bash("npm test"),
+			client.compact(),
+			client.prompt("/ask"),
+			client.steer("hi"),
+			client.followUp("hi"),
+			client.abort(),
+			client.newSession(),
+			client.switchSession("a.jsonl"),
+			client.fork("1"),
+			client.clone(),
+			client.setModel("a", "b"),
+			client.cycleModel(),
+		];
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		for (const { id, type } of written) {
+			receive(client, { type: "response", id, command: type, success: true, data: { command: type } });
+		}
+		const results = await Promise.all(calls);
+		expect(results[0]).toEqual({ command: "bash" });
+		expect(results[1]).toEqual({ command: "compact" });
+	});
+
+	it("end a query after 30 seconds, and a late one is no event", async () => {
+		const { client, written } = connected();
+		const seen = vi.fn();
+		client.onEvent(seen);
+		const refused = expect(client.getState()).rejects.toThrow("Timeout waiting for response to get_state");
+		await vi.advanceTimersByTimeAsync(30_000);
+		await refused;
+		receive(client, { type: "response", id: written[0].id, command: "get_state", success: true, data: {} });
+		expect(seen).not.toHaveBeenCalled();
+		receive(client, { type: "agent_start" });
+		expect(seen).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe("commands without data", () => {
 	it("fail when Pi refuses them", async () => {
 		const client = new RpcClient();
