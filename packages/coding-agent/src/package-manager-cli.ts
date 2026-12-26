@@ -37,6 +37,7 @@ import {
 import type { InlineExtension } from "./core/extensions/types.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { DefaultPackageManager, isOfflineModeEnabled } from "./core/package-manager.ts";
+import { isRetiredPackage } from "./core/package-source.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
 import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension } from "./core/resource-loader.ts";
 import { SettingsManager, type SettingsScope } from "./core/settings-manager.ts";
@@ -1556,7 +1557,8 @@ export async function handlePackageCommand(
 				}
 
 				const formatPackage = (pkg: (typeof configuredPackages)[number]) => {
-					const display = pkg.filtered ? `${pkg.source} (filtered)` : pkg.source;
+					const note = isRetiredPackage(pkg.source) ? " (no longer used)" : pkg.filtered ? " (filtered)" : "";
+					const display = `${pkg.source}${note}`;
 					console.log(`  ${display}`);
 					if (pkg.installedPath) {
 						console.log(chalk.dim(`    ${pkg.installedPath}`));

@@ -59,7 +59,7 @@ import {
 } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { isStdoutTakenOver } from "./output-guard.ts";
-import { getPackageIdentity } from "./package-source.ts";
+import { getPackageIdentity, isRetiredPackage } from "./package-source.ts";
 import { type PiManifest, readPiManifest } from "./pi-manifest.ts";
 import { ResourcePathKeys } from "./resource-path-keys.ts";
 import type { PackageSource, Settings, SettingsManager } from "./settings-manager.ts";
@@ -1313,7 +1313,9 @@ export class DefaultPackageManager implements PackageManager {
 		}
 
 		// Dedupe: project scope wins over global for same package identity
-		const packageSources = this.dedupePackages(allPackages);
+		const packageSources = this.dedupePackages(allPackages).filter(
+			({ pkg }) => !isRetiredPackage(this.getPackageSourceString(pkg)),
+		);
 		const installFailures = await this.resolvePackageSources(packageSources, accumulator, onMissing, enabledTypes);
 
 		const globalBaseDir = this.agentDir;
@@ -1431,6 +1433,9 @@ export class DefaultPackageManager implements PackageManager {
 		const parsed = this.parseSource(source);
 		const scope: SourceScope = options?.local ? "project" : "user";
 		this.assertProjectTrustedForScope(scope);
+		if (isRetiredPackage(source)) {
+			throw new Error(`${source} is no longer used by Pi-Bolt: its grep and find are built in`);
+		}
 		await this.withProgress("install", source, `Installing ${source}...`, async () => {
 			if (parsed.type === "npm") {
 				await this.installNpm(parsed, scope, false);
@@ -1517,12 +1522,14 @@ export class DefaultPackageManager implements PackageManager {
 			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
 			if (identity && this.getPackageIdentity(sourceStr, "user") !== identity) continue;
 			matched = true;
+			if (isRetiredPackage(sourceStr)) continue;
 			updateSources.push({ source: sourceStr, scope: "user" });
 		}
 		for (const pkg of projectPackages) {
 			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
 			if (identity && this.getPackageIdentity(sourceStr, "project") !== identity) continue;
 			matched = true;
+			if (isRetiredPackage(sourceStr)) continue;
 			// A filtering delta over a user package loads from the user install, which is updated above.
 			if (this.findAutoloadDeltaBase(pkg, "project", userSources)) continue;
 			updateSources.push({ source: sourceStr, scope: "project" });
@@ -1723,7 +1730,9 @@ export class DefaultPackageManager implements PackageManager {
 			allPackages.push({ pkg, scope: "user" });
 		}
 
-		const packageSources = this.dedupePackages(allPackages);
+		const packageSources = this.dedupePackages(allPackages).filter(
+			({ pkg }) => !isRetiredPackage(this.getPackageSourceString(pkg)),
+		);
 		const checks = packageSources
 			.filter(
 				(entry): entry is { pkg: PackageSource; scope: Exclude<SourceScope, "temporary"> } =>
