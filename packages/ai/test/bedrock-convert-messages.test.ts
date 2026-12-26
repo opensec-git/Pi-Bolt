@@ -586,18 +586,9 @@ describe("Bedrock reasoning replay", () => {
 		return (payload as { messages: Array<{ content: unknown[] }> }).messages[1].content;
 	}
 
-	it("keeps Claude's signature before a tool call when thinking display was omitted", async () => {
-		const messages = toolTurn(baseModel, { type: "thinking", thinking: "", thinkingSignature: "signed" });
-		const payload = await capturePayload({ messages });
-
-		expect(assistantContent(payload)).toEqual([
-			{ reasoningContent: { reasoningText: { text: "", signature: "signed" } } },
-			{ toolUse: { toolUseId: "tool-1", name: "read", input: { path: "a.txt" } } },
-		]);
-	});
-
-	it("skips blank reasoning when the signature is blank or unsupported", async () => {
+	it("skips blank reasoning", async () => {
 		for (const [model, thinkingSignature] of [
+			[baseModel, "signed"],
 			[baseModel, " "],
 			[novaModel, "signed"],
 		] as const) {

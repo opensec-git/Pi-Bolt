@@ -1154,14 +1154,12 @@ function convertMessages(
 								continue;
 							}
 							const thinking = sanitizeSurrogates(c.thinking);
+							if (thinking.trim().length === 0) continue;
 							const supportsSignature = supportsThinkingSignature(model);
-							// With display omitted, Claude returns just the signature. Replay it with the original empty text.
 							if (supportsSignature && c.thinkingSignature?.trim()) {
 								contentBlocks.push({
 									reasoningContent: { reasoningText: { text: thinking, signature: c.thinkingSignature } },
 								});
-							} else if (thinking.trim().length === 0) {
-								continue;
 							} else if (supportsSignature) {
 								// Claude rejects unsigned reasoning from partial streams. Fall back to plain text.
 								contentBlocks.push({ text: thinking });
