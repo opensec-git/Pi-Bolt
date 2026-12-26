@@ -33,7 +33,7 @@ LICENSES_SRC = "/engine/licenses"
 EXTENSION_PINS = "/extensions.txt"  # the repo's extensions.txt (name, version, npm integrity), mounted by build-pack.sh
 
 # OpenSec's extensions bundled with the engine (Bun builds without runtime dependencies), at the versions extensions.txt
-# pins. Not opensec-pi-fff.
+# pins.
 BUNDLED_EXTENSIONS = ["opensec-pi-subagents", "opensec-pi-todo"]
 # Third-party extensions with their runtime dependencies (web search, ask_user_question): npm/extensions.txt and the
 # lockfiles beside it, assembled by npm_extensions.py.

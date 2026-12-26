@@ -119,7 +119,7 @@
 <pre data-label="Shell profile">export PI_SUBAGENT_PI_BINARY=pi-bolt</pre>
 
 <h2 id="opensec-extensions">OpenSec extensions<a class="anchor" href="#opensec-extensions" aria-label="Link to this section">#</a></h2>
-<p>The installer offers three extensions that OpenSec maintains for Pi-Bolt. They are prebuilt for Pi-Bolt's runtime, so they
+<p>The installer offers two extensions that OpenSec maintains for Pi-Bolt. They are prebuilt for Pi-Bolt's runtime, so they
   load without being transpiled. The installer uses <code>--pi-bolt</code> to keep them out of Pi's shared list, as Pi on Node
   cannot run them. It installs the versions each release pins.</p>
 <div class="table"><table>
@@ -127,12 +127,10 @@
   <tbody>
     <tr><td><a href="https://www.npmjs.com/package/opensec-pi-subagents"><code>opensec-pi-subagents</code></a></td><td>Specialized agents in separate sessions that inherit the parent's model and thinking level, with parallel workflows and scheduled jobs.</td></tr>
     <tr><td><a href="https://www.npmjs.com/package/opensec-pi-todo"><code>opensec-pi-todo</code></a></td><td>A todo list for the model, shown as a live panel above the editor. It survives <code>/reload</code> and compaction.</td></tr>
-    <tr><td><a href="https://www.npmjs.com/package/opensec-pi-fff"><code>opensec-pi-fff</code></a></td><td>Fast file and content search: find, grep and @-mentions, as fast on the default build as with the JIT. Not offered when <code>@ff-labs/pi-fff</code> is installed.</td></tr>
   </tbody>
 </table></div>
 <pre data-label="Terminal"><span class="p">$ </span>pi-bolt install --pi-bolt npm:opensec-pi-subagents
-<span class="p">$ </span>pi-bolt install --pi-bolt npm:opensec-pi-todo
-<span class="p">$ </span>pi-bolt install --pi-bolt npm:opensec-pi-fff</pre>
+<span class="p">$ </span>pi-bolt install --pi-bolt npm:opensec-pi-todo</pre>
 
 <h2 id="compile-extensions-in">Compile extensions in<a class="anchor" href="#compile-extensions-in" aria-label="Link to this section">#</a></h2>
 <p>An extension compiled into the executable runs as machine code like Pi itself, with no startup cost. On Linux and macOS,

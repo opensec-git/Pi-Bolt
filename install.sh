@@ -31,7 +31,7 @@
 #                    checksum is still checked, and a signature that does not verify always stops the install.
 #   PIBOLT_DOWNLOAD_BASE  a mirror of a release to download everything from (its signatures too); needs PIBOLT_VERSION when
 #                    which release is the latest cannot be found out
-#   PIBOLT_EXTENSIONS  yes or no: whether to install OpenSec's optional extensions (opensec-pi-subagents, opensec-pi-todo, opensec-pi-fff)
+#   PIBOLT_EXTENSIONS  yes or no: whether to install OpenSec's optional extensions (opensec-pi-subagents, opensec-pi-todo)
 #                    without asking. Without it the installer asks when it can; a run that cannot ask, or PIBOLT_YES=1,
 #                    installs none. They are installed at the versions the release pins (its extensions.txt, covered by the
 #                    signed checksums), and only if the registry's tarball has the pinned integrity.
@@ -1238,8 +1238,7 @@ path_hint() {
 # The last field matches other extensions of the same kind (an extended regular expression on `pi-bolt list`): one of those
 # registers the same tools, so Pi would refuse to load both. A local checkout counts too, by its folder's name.
 EXTENSIONS="opensec-pi-subagents:run specialized agents in separate sessions:subagents
-opensec-pi-todo:a todo list for the model, shown above the editor:rpiv-todo|pi-todo
-opensec-pi-fff:fast file and content search (find, grep, @-mentions):pi-fff"
+opensec-pi-todo:a todo list for the model, shown above the editor:rpiv-todo|pi-todo"
 
 # pin_of PACKAGE: the release's line for it in extensions.txt ("NAME VERSION sha512-..."); false if there is none.
 pin_of() { printf '%s\n' "${PINS:-}" | grep -m 1 "^$1 "; }
