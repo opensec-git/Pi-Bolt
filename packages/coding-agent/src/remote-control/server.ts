@@ -972,6 +972,9 @@ export class RemoteControlServer {
 							preflightSucceeded = true;
 							reply(ok({ disposition }));
 						},
+						onDeferredError: (error) => {
+							if (!preflightSucceeded) reply(fail(error.message));
+						},
 					})
 					.catch((error: unknown) => {
 						if (!preflightSucceeded) reply(fail(asError(error)));
