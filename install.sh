@@ -19,6 +19,7 @@
 #   PIBOLT_INSTALL   where to install (default: ~/.pi-bolt)
 #   PIBOLT_BIN_DIR   where to link the `pi-bolt` command (default: ~/.local/bin; in Termux $PREFIX/bin)
 #   PIBOLT_NO_PATH=1  install without changing the pi-bolt command on PATH
+#   PIBOLT_NO_LAUNCHER=1  on Linux, link pi-bolt directly to pi instead of through the .start launcher
 #   PIBOLT_YES=1     do not ask: take the default action and do not offer to start Pi-Bolt
 #   PIBOLT_LAUNCHER=1  used by the npm package's first run: download only, no menu, link or prompts
 #   PIBOLT_CONNECTIONS  connections to download over at once (default: 4; 1 for a single connection)
@@ -181,7 +182,7 @@ main() {
 	install_release
 	# PATH must keep working if compile or rollback swaps in a package without pi-start.
 	# (Not in Termux: pi-start is a static glibc program, and Android refuses a system call glibc makes as it starts.)
-	if { [ "$PLATFORM-$VARIANT" = linux-x64 ] || [ "$PLATFORM-$VARIANT" = linux-arm64 ]; } && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
+	if [ "${PIBOLT_NO_LAUNCHER:-0}" != 1 ] && { [ "$PLATFORM-$VARIANT" = linux-x64 ] || [ "$PLATFORM-$VARIANT" = linux-arm64 ]; } && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
 		write_linux_start_command
 		build_command="$INSTALL/$NAME.start"
 		if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then installed_command="$build_command"; fi
