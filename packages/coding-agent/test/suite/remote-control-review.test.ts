@@ -390,7 +390,7 @@ describe("remote control review", () => {
 		return git(repo, "rev-parse", "HEAD").trim();
 	}
 
-	/** Names of 226 characters: 12,000 of them are more than a command line takes on any system. */
+	/** Names of 226 characters: 12,000 of them are more than a command line takes by default on any system. */
 	const longNames = (extension = "") =>
 		Array.from({ length: 12_000 }, (_, i) => `${String(i).padStart(5, "0")}-${"n".repeat(220)}${extension}`);
 
@@ -447,7 +447,11 @@ describe("remote control review", () => {
 			git(repo, "rm", "-q", "--cached", "zz/a.txt", "zz/b.txt");
 			commitFiles(repo, { "old\n": ["zz"] });
 			git(repo, "rm", "-q", "--cached", "zz");
-			const below = longNames().map((name) => `zz/${name}`);
+			// 7.4 MB of paths: Linux takes up to 6 MiB, and the list of a commit is read up to 8 MiB.
+			const folder = `zz/${`${"d".repeat(199)}/`.repeat(8)}`;
+			const below = longNames()
+				.slice(0, 4000)
+				.map((name) => folder + name);
 			const large = commitFiles(repo, { "visible\n": below, "hunter3\n": [".npmrc"] });
 			const error = await refused(phone, { type: "rc_git_show", hash: large });
 			expect(error).toBe("The commit changes too many files to show");
