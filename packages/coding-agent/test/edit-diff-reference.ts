@@ -1,7 +1,8 @@
 /**
  * Verbatim copy of the diff and fuzzy-matching functions of src/core/tools/edit-diff.ts before the windowed
  * line diff and the ASCII normalization fast path. edit-diff-fast-path.test.ts checks the current
- * implementation against it. Changed since: an oldText that normalizes to nothing only matches exactly. Only the file-reading helpers (computeEditsDiff, computeEditDiff) are left out.
+ * implementation against it. Changed since: an oldText that normalizes to nothing only matches exactly, and
+ * whitespace at the end of an oldText is matched too unless the line ends there. Only the file-reading helpers (computeEditsDiff, computeEditDiff) are left out.
  */
 
 import * as Diff from "diff";
@@ -221,9 +222,9 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResul
 	// Try fuzzy match - work entirely in normalized space
 	const fuzzyContent = normalizeForFuzzyMatch(content);
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	const fuzzyIndex = fuzzyOldText.length === 0 ? -1 : fuzzyContent.indexOf(fuzzyOldText);
+	const match = fuzzyOldText.length === 0 ? undefined : looseMatches(fuzzyContent, oldText)[0];
 
-	if (fuzzyIndex === -1) {
+	if (!match) {
 		return {
 			found: false,
 			index: -1,
@@ -238,18 +239,35 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResul
 	// that normalized output should be written back.
 	return {
 		found: true,
-		index: fuzzyIndex,
-		matchLength: fuzzyOldText.length,
+		index: match.index,
+		matchLength: match.length,
 		usedFuzzyMatch: true,
 		contentForReplacement: fuzzyContent,
 	};
+}
+
+/** The places of `oldText` in `fuzzyContent`, one after the other. */
+function looseMatches(fuzzyContent: string, oldText: string): { index: number; length: number }[] {
+	const text = normalizeForFuzzyMatch(oldText);
+	// (An `x` after it keeps the whitespace at its end.)
+	const withSpace = normalizeForFuzzyMatch(`${oldText}x`).slice(0, -1);
+	const matches: { index: number; length: number }[] = [];
+	for (let index = 0; index < fuzzyContent.length; ) {
+		const rest = fuzzyContent.slice(index);
+		let length = 0;
+		if (rest.startsWith(withSpace)) length = withSpace.length;
+		else if (rest === text || rest.startsWith(`${text}\n`)) length = text.length;
+		if (length > 0) matches.push({ index, length });
+		index += length || 1;
+	}
+	return matches;
 }
 
 /** Occurrences of `oldText` in `fuzzyContent`, which is already fuzzy-normalized. */
 function countOccurrences(content: string, fuzzyContent: string, oldText: string): number {
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
 	if (fuzzyOldText.length === 0) return content.split(oldText).length - 1;
-	return fuzzyContent.split(fuzzyOldText).length - 1;
+	return looseMatches(fuzzyContent, oldText).length;
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
