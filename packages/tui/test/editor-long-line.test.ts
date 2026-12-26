@@ -198,6 +198,24 @@ describe("Editor long-line fast paths", () => {
 		}
 	});
 
+	it("jumps to a standalone character without splitting a joined grapheme that contains it", () => {
+		const editor = createEditor();
+		const before = "x".repeat(300);
+		const target = "\u{1f4bb}";
+		const joined = "\u{1f469}\u200d\u{1f4bb}";
+
+		editor.setText(before + joined + target);
+		editor.handleInput("\x01");
+		editor.handleInput("\x1d"); // Jump forward.
+		editor.handleInput(target);
+		assert.strictEqual(editor.getCursor().col, before.length + joined.length);
+
+		editor.setText(before + target + joined);
+		editor.handleInput("\x1b\x1d"); // Jump backward.
+		editor.handleInput(target);
+		assert.strictEqual(editor.getCursor().col, before.length);
+	});
+
 	it("edits and moves through a long line by graphemes", () => {
 		const random = createRandom(5);
 		for (let round = 0; round < 40; round++) {

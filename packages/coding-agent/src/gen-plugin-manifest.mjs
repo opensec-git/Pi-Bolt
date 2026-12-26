@@ -40,6 +40,7 @@ import {
 	chmodSync,
 	cpSync,
 	existsSync,
+	globSync,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -51,7 +52,7 @@ import {
 } from "node:fs";
 import { isBuiltin } from "node:module";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const CONFIG_DIR_NAME = ".pi";
@@ -76,12 +77,55 @@ function readJson(path) {
 const isExtensionFile = (name) => name.endsWith(".ts") || name.endsWith(".js");
 
 /** Rule 3 then rule 2: a package.json with a "pi.extensions" list, else an index. Returns absolute paths, or undefined. */
-export function resolveExtensionEntries(dir) {
+export function resolveExtensionEntries(dir, { ancestors = [], enabled } = {}) {
 	const manifest = readJson(join(dir, "package.json"));
 	const declared = manifest?.pi?.extensions;
-	if (Array.isArray(declared) && declared.length > 0) {
-		const entries = declared.map((entry) => resolve(dir, entry)).filter((entry) => existsSync(entry));
-		if (entries.length > 0) return entries;
+	if (Array.isArray(declared) && declared.every((entry) => typeof entry === "string")) {
+		if (declared.length === 0) return [];
+		const real = realpathSync(dir);
+		if (ancestors.includes(real)) return [];
+		const nested = { ancestors: [...ancestors, real], enabled };
+		const paths = new Set();
+		const overrides = { "!": [], "+": [], "-": [] };
+		for (const entry of declared) {
+			if (/^[!+-]/.test(entry)) {
+				overrides[entry[0]].push(entry.slice(1).replace(/^\.[/\\]/, "").split(sep).join("/"));
+				continue;
+			}
+			// As in package-manager.ts, a glob selects visible paths in order. A literal can name a dot file.
+			const matches = /[*?]/.test(entry)
+				? globSync(entry, { cwd: dir })
+						.map((path) => resolve(dir, path))
+						.filter((path) => relative(dir, path).split(sep).every((part) => part === ".." || !part.startsWith(".")))
+						.sort()
+				: [resolve(dir, entry)];
+			for (const path of matches) paths.add(path);
+		}
+		// Expand each directory once, even when both a glob and a literal select its nested manifest.
+		const entries = new Set();
+		for (const path of paths) {
+			if (!existsSync(path)) continue;
+			for (const file of expandPackageEntry(path, nested)) entries.add(file);
+		}
+		// Only missing literal entries can fall back to the index. A pattern may deliberately select nothing.
+		if (entries.size > 0 || declared.some((entry) => /^[!+-]|[*?]/.test(entry))) {
+			if (!overrides["-"].length && !overrides["+"].length && !overrides["!"].length) return [...entries];
+			// Apply Pi's own matches before the containing folder decides whether to use its index.
+			if (enabled) return [...entries].filter((file) => enabled.has(file));
+			return [...entries].filter((file) => {
+				const rel = relative(dir, file).split(sep).join("/");
+				const absolute = file.split(sep).join("/");
+				const exact = (pattern) => pattern === rel || pattern === absolute;
+				if (overrides["-"].some(exact)) return false;
+				if (overrides["+"].some(exact)) return true;
+				const name = basename(file);
+				return !overrides["!"].some((pattern) => {
+					// Bun lets a leading wildcard match a dot. Pi requires an explicit dot for such files.
+					if (name.startsWith(".") && /^[*?](?!\()/.test(posix.basename(pattern))) return false;
+					return [rel, name, absolute].some((path) => posix.matchesGlob(path, pattern));
+				});
+			});
+		}
 	}
 	for (const index of ["index.ts", "index.js"]) {
 		if (existsSync(join(dir, index))) return [join(dir, index)];
@@ -113,7 +157,8 @@ function segmentPattern(glob) {
 			source += char.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 		}
 	}
-	return new RegExp(`^${source}$`);
+	// Pi uses the ignore package's default case-insensitive matching, including for negated rules.
+	return new RegExp(`^${source}$`, "i");
 }
 
 /**
@@ -168,13 +213,14 @@ export function ignoreRulesOf(dir) {
  * a link that leads nowhere, and what the folder's .gitignore, .ignore and .fdignore leave out (#8 of the loader-parity
  * review: each was compiled in, or stopped the generator, where Pi passes it over).
  */
-export function collectAutoExtensionEntries(dir) {
+export function collectAutoExtensionEntries(dir, discovery) {
 	if (!existsSync(dir)) return [];
-	const own = resolveExtensionEntries(dir);
+	const own = resolveExtensionEntries(dir, discovery);
 	if (own) return own;
 	let entries;
 	try {
-		entries = readdirSync(dir, { withFileTypes: true });
+		// Pi's readDirentsByName order: a different order can give --only a different extension of the same name.
+		entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	} catch {
 		return [];
 	}
@@ -196,7 +242,7 @@ export function collectAutoExtensionEntries(dir) {
 		}
 		if (ignored(entry.name, folder)) continue;
 		if (file && isExtensionFile(entry.name)) found.push(path);
-		else if (folder) found.push(...(resolveExtensionEntries(path) ?? []));
+		else if (folder) found.push(...(resolveExtensionEntries(path, discovery) ?? []));
 	}
 	return found;
 }
@@ -206,8 +252,8 @@ export function collectAutoExtensionEntries(dir) {
  * openrouter-session.ts and no index. Pi loads what it finds in that folder (collectAutoExtensionEntries). Imported as it
  * is, the folder does not resolve and the build stops.
  */
-export function expandPackageEntry(entry) {
-	return statSync(entry).isDirectory() ? collectAutoExtensionEntries(entry) : [entry];
+export function expandPackageEntry(entry, discovery) {
+	return statSync(entry).isDirectory() ? collectAutoExtensionEntries(entry, discovery) : [entry];
 }
 
 // --- names ----------------------------------------------------------------------------------------------------------
@@ -434,13 +480,15 @@ export function planPlugins(options) {
 
 	const seen = new Set();
 	const entries = [];
+	const enabled = options.enabled && new Set(options.enabled.map((path) => resolve(path)));
+	const discovery = { enabled };
 	const addEntry = (path, origin, root, single = false) => {
 		if (seen.has(resolve(path))) return;
 		seen.add(resolve(path));
 		entries.push({ path, origin, root, single });
 	};
 	for (const source of sources) {
-		for (const path of collectAutoExtensionEntries(source.root)) addEntry(path, source.origin, source.root);
+		for (const path of collectAutoExtensionEntries(source.root, discovery)) addEntry(path, source.origin, source.root);
 	}
 	const passedOver = [];
 	for (const raw of configured) {
@@ -460,7 +508,7 @@ export function planPlugins(options) {
 			continue;
 		}
 		if (stats.isDirectory()) {
-			for (const entry of collectAutoExtensionEntries(path)) addEntry(entry, "configured", path);
+			for (const entry of collectAutoExtensionEntries(path, discovery)) addEntry(entry, "configured", path);
 			continue;
 		}
 		// (A file of its own: only it and what it imports are copied, not its whole folder, which may be the home folder.)
@@ -469,8 +517,7 @@ export function planPlugins(options) {
 	// The extensions Pi loads, when `pi-bolt compile` gives them (--enabled): those the `extensions` setting turns off are
 	// not loaded by Pi, so not compiled in, and one that would not build does not stop the build (#8 of the loader-parity
 	// review).
-	if (options.enabled) {
-		const enabled = new Set(options.enabled.map((path) => resolve(path)));
+	if (enabled) {
 		for (const entry of entries.filter((candidate) => !enabled.has(resolve(candidate.path)))) {
 			passedOver.push({ path: entry.path, reason: "turned off in the extensions setting" });
 			entries.splice(entries.indexOf(entry), 1);
@@ -514,9 +561,14 @@ export function planPlugins(options) {
 	};
 	const passedOverEntries = [];
 	for (const entry of entries) {
-		const root = resolve(entry.root);
+		// A file link gets its name from the link, but Pi imports its target. Stage the target beside its own
+		// helpers: a file with the same name beside the link may be an unrelated module.
+		const linked = lstatSync(entry.path).isSymbolicLink();
+		const file = linked ? realpathSync(entry.path) : entry.path;
+		const root = linked ? dirname(file) : resolve(entry.root);
+		const single = linked || entry.single;
 		const rel = relative(entry.root, entry.path).split(sep).join("/");
-		const imported = importOf(rel);
+		const imported = importOf(linked ? basename(file) : rel);
 		if (imported.why) {
 			passedOverEntries.push({ path: entry.path, reason: imported.why });
 			continue;
@@ -524,18 +576,18 @@ export function planPlugins(options) {
 		if (!stageDirs.has(root)) {
 			const stageDir = stageDirFor(entry.origin, root);
 			stageDirs.set(root, stageDir);
-			roots.push({ stageDir, root, origin: entry.origin, ...(entry.single ? { files: [] } : {}) });
+			roots.push({ stageDir, root, origin: entry.origin, ...(single ? { files: [] } : {}) });
 		}
 		// (A folder is copied whole once any extension in it is a folder's.)
 		const of = roots.find((candidate) => candidate.root === root);
-		if (of.files && entry.single) of.files.push(entry.path);
+		if (of.files && single) of.files.push(file);
 		else delete of.files;
-		const siblings = perFolder.get(`${root} ${rel.split("/")[0]}`) ?? 1;
-		const name = unique(safeName(baseName(rel, siblings, basename(root))), takenNames, entry.origin);
+		const siblings = perFolder.get(`${resolve(entry.root)} ${rel.split("/")[0]}`) ?? 1;
+		const name = unique(safeName(baseName(rel, siblings, basename(entry.root))), takenNames, entry.origin);
 		const segments = rel.split("/");
 		plugins.push({
 			name,
-			entry: entry.path,
+			entry: file,
 			origin: entry.origin,
 			stageDir: stageDirs.get(root),
 			importPath: `./${stageDirs.get(root)}/${imported.as}`,
@@ -543,13 +595,15 @@ export function planPlugins(options) {
 			// (Its file, its folder, and a configured path as the setting gives it.)
 			aliases: [
 				resolve(entry.path),
-				...(segments.length > 1 ? [join(root, segments[0])] : []),
-				...(entry.origin === "configured" ? [root] : []),
+				...(linked ? [file] : []),
+				...(segments.length > 1 ? [join(entry.root, segments[0])] : []),
+				...(entry.origin === "configured" ? [entry.root] : []),
 			],
 		});
 	}
 
-	const skipped = [...passedOver, ...passedOverEntries, ...roots.flatMap((root) => describeSkipped(root.root, seen))];
+	const discovered = new Set(entries.map((entry) => entry.root));
+	const skipped = [...passedOver, ...passedOverEntries, ...[...discovered].flatMap((root) => describeSkipped(root, seen))];
 
 	// Each package: its folder, the name it is known by, and its entries. `pi-bolt compile` gives the packages Pi-Bolt loads
 	// (`options.packages`: piBolt.packages applied, each with its entries as Pi resolves them); without it, the npm: packages
@@ -581,7 +635,7 @@ export function planPlugins(options) {
 				label: `${resolved.name}: `,
 				name: resolved.name,
 				dir: resolved.dir,
-				declared: resolveExtensionEntries(resolved.dir)?.flatMap(expandPackageEntry),
+				declared: resolveExtensionEntries(resolved.dir),
 			});
 		}
 	}
@@ -774,8 +828,7 @@ const ALIASES = new Map(Object.entries(PI_MODULE_ALIASES));
 function importsByName(previous, source, end) {
 	if (previous.kind === "word") return !previous.property && (previous.text === "from" || previous.text === "import");
 	if (!(previous.kind === "punctuator" && previous.text === "(" && previous.call)) return false;
-	let i = end;
-	while (i < source.length && /\s/.test(source[i])) i++;
+	const i = nextCode(source, end);
 	return source[i] === ")" || source[i] === ",";
 }
 
@@ -820,10 +873,15 @@ const IMPORT_META_RESOLVE_AT = /import\s*\.\s*meta\s*\.\s*resolve(?![\w$])/y;
 const REQUIRE_RESOLVE_AT = /\s*\.\s*resolve(?![\w$])/y;
 /** The `(` of a call. */
 const OPEN_AT = /\s*\(/y;
-/** White space, and after a string also comments, up to what follows them. */
-const SPACE_AT = /\s*/y;
+/** White space and comments between tokens. */
 const SPACE_OR_COMMENT_AT = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
 const QUOTES = new Set(['"', "'", "`"]);
+
+function nextCode(source, at) {
+	SPACE_OR_COMMENT_AT.lastIndex = at;
+	SPACE_OR_COMMENT_AT.exec(source);
+	return SPACE_OR_COMMENT_AT.lastIndex;
+}
 
 /**
  * Where the arguments begin (just after the `(`) of a call of `import` or `require` that ends at `at` in `source`, when the
@@ -840,12 +898,11 @@ function callOfExpression(source, at) {
 	OPEN_AT.lastIndex = at;
 	if (!OPEN_AT.exec(source)) return undefined;
 	const open = OPEN_AT.lastIndex;
-	SPACE_AT.lastIndex = open;
-	SPACE_AT.exec(source);
-	const quote = source[SPACE_AT.lastIndex];
+	const start = nextCode(source, open);
+	const quote = source[start];
 	if (quote === undefined || quote === ")") return undefined;
 	if (!QUOTES.has(quote)) return open;
-	let i = SPACE_AT.lastIndex + 1;
+	let i = start + 1;
 	for (; i < source.length && source[i] !== quote; i++) {
 		if (source[i] === "\\") i++;
 		else if (quote === "`" && source[i] === "$" && source[i + 1] === "{") return open;
@@ -853,9 +910,7 @@ function callOfExpression(source, at) {
 		else if (source[i] === "\n" && quote !== "`") return undefined;
 	}
 	if (i >= source.length) return undefined;
-	SPACE_OR_COMMENT_AT.lastIndex = i + 1;
-	SPACE_OR_COMMENT_AT.exec(source);
-	const after = source[SPACE_OR_COMMENT_AT.lastIndex];
+	const after = source[nextCode(source, i + 1)];
 	return after === ")" || after === "," ? undefined : open;
 }
 
@@ -903,12 +958,13 @@ const NO_PATTERN =
  * lengths are limited, here and below, so that text that only looks like a declaration takes no long search.)
  */
 const PATTERN_END = "[\\]}]\\s*(?:(?::[^=;]{0,200})?=(?![=>])|(?:of|in)\\b)";
-/** Whether an array pattern in `source` declares `name`: `const [a, name] = ...`, `for (const [name] of ...)`, `([a, name]) => ...`. */
-const declaresInArray = (source, name) =>
+/** A binding in a declaration, assignment or parameter pattern, including a renamed property or a rest binding. */
+const declaresInPattern = (source, name) =>
 	new RegExp(
 		[
-			`(?<![.\\w$])(?:const|let|var)\\s*[[{](?:(?!${PATTERN_END})[^;]){0,2000}?(?<=[[,]\\s*(?:\\.\\.\\.)?)${name}\\s*[,\\]]`,
-			`[(,]\\s*\\[(?:[^()[\\]]*,)?\\s*(?:\\.\\.\\.)?${name}\\s*(?:,[^()[\\]]*)?\\](?:\\s*[:=,][^()]*)?\\)\\s*(?::\\s*[\\w$][\\w$.<>[\\]| ]*)?(?:=>|\\{)`,
+			`(?<![.\\w$])(?:const|let|var)\\s*[[{](?:(?!${PATTERN_END})[^;]){0,2000}?(?<=[[{,:]\\s*(?:\\.\\.\\.)?)${name}\\s*[,\\]}]`,
+			`[(,]\\s*[[{](?:[^()[\\]{}]*,)?\\s*(?:\\.\\.\\.|[\\w$]+\\s*:\\s*)?${name}\\s*(?:,[^()[\\]{}]*)?[\\]}]` +
+				`(?:\\s*=(?![=>])|(?:\\s*[:=,][^()]*)?\\)\\s*(?::\\s*[\\w$][\\w$.<>[\\]| ]*)?(?:=>|\\{))`,
 		].join("|"),
 	).test(source);
 const isWordChar = (char) => /[\w$\u0080-￿]/.test(char);
@@ -963,7 +1019,7 @@ export function rewriteCopy(source, file) {
 			}
 		}
 		if (j >= length) return true;
-		const after = source.slice(j + 1).match(/^\s*(.)/s)?.[1];
+		const after = source[nextCode(source, j + 1)];
 		const member = previous.kind === "punctuator" && ["{", "}", ";", ","].includes(previous.text);
 		return after === "{" || (after === ":" && member);
 	};
@@ -977,17 +1033,17 @@ export function rewriteCopy(source, file) {
 					[
 						`\\b(?:const|let|var|function|class)\\s+${name}\\b`,
 						// (Not a property or a private name: `this.#require = ...` declares nothing the module calls.)
-						`(?<![.#\\w$])${name}\\s*=(?![=>])`,
+						`(?<![.#\\w$])${name}\\s*=(?!=)`,
 						`\\bimport\\s*(?:\\*\\s*as\\s+)?${name}\\b`,
 						`\\bimport\\s*\\{[^}]*\\b${name}\\b`,
-						`[(,]\\s*${name}\\s*(?:[,=][^()]*)?\\)\\s*(?::[^=;{]*)?(?:=>|\\{)`,
+						`[(,]\\s*${name}\\s*(?:\\??[:=,][^()]*)?\\)\\s*(?::[^=;{]*)?(?:=>|\\{)`,
 					].join("|"),
 				).test(source) ||
 					// (A shorthand property, which may be of a destructuring pattern that declares it.)
 					new RegExp(`(?:(?<!\\$)\\{|,)\\s*${name}\\s*[,}]`).test(
 						name === "require" ? source : source.replace(NO_PATTERN, ""),
 					) ||
-					declaresInArray(source, name),
+					declaresInPattern(source, name),
 			);
 		}
 		return declared.get(name);
@@ -1122,23 +1178,25 @@ export function rewriteCopy(source, file) {
 			i = end === -1 ? length : end + 2;
 		} else if (/\s/.test(char)) {
 			i++;
-		} else if (char === "'" || char === '"') {
+		} else if (char === "'" || char === '"' || char === "`") {
 			const start = i;
-			skipQuoted(char);
+			if (char === "`") {
+				i++;
+				if (skipTemplateText()) {
+					braces.push("template");
+					open.push("${");
+					previous = { kind: "punctuator", text: "{" };
+					continue;
+				}
+			} else {
+				skipQuoted(char);
+			}
 			const alias = source[i - 1] === char ? ALIASES.get(source.slice(start + 1, i - 1)) : undefined;
-			if (alias !== undefined && importsByName(previous, source, i)) {
+			// A template can name a module only inside a call. After a word like `from` it is a tagged template.
+			if (alias !== undefined && (char !== "`" || previous.call) && importsByName(previous, source, i)) {
 				edits.push({ start, end: i, code: JSON.stringify(alias), breaks: "" });
 			}
 			previous = { kind: "value" };
-		} else if (char === "`") {
-			i++;
-			if (skipTemplateText()) {
-				braces.push("template");
-				open.push("${");
-				previous = { kind: "punctuator", text: "{" };
-			} else {
-				previous = { kind: "value" };
-			}
 		} else if (char === "(") {
 			parens.push(previous.kind === "word" && BEFORE_CONDITION.has(previous.text));
 			const call =
@@ -1227,9 +1285,10 @@ export function rewriteCopy(source, file) {
 			}
 			if ((word === "__dirname" || word === "__filename") && !property && !declares(word)) {
 				// (Not a property's name, `{ __dirname: ... }` or a method's.)
-				const after = source.slice(i).match(/^\s*(.)/s)?.[1];
+				const next = nextCode(source, i);
+				const after = source[next];
 				const key = previous.kind === "punctuator" && (previous.text === "{" || previous.text === ",");
-				if (!(key && (after === ":" || after === "("))) {
+				if (!(key && after === ":") && !(after === "(" && (key || isMethod(next)))) {
 					// (A shorthand property, `{ __dirname }`, keeps its name.)
 					const shorthand = key && open[open.length - 1] === "{" && (after === "," || after === "}");
 					const value = JSON.stringify(word === "__dirname" ? dirname(file) : file);
@@ -1747,12 +1806,16 @@ export async function copyDependenciesFound(plan, out) {
 		return { errors, importers };
 	};
 	const realPathOf = (path) => (existsSync(path) ? realpathSync(path) : path);
+	// Files staged side by side can link to different workspaces. Pi resolves imports from each file's real path.
+	const installedPackage = (file, name) => {
+		const original = originalOf(file, realOut, plan);
+		return original && resolvePackageFrom(dirname(realPathOf(original)), name);
+	};
 	/** Why what imports `importers` is not compiled in: a package it finds elsewhere than the copy the build finds for it. */
 	const conflictIn = (importers) => {
 		for (const [name, files] of importers) {
 			for (const file of files) {
-				const original = originalOf(file, realOut, plan);
-				const own = original && resolvePackageFrom(dirname(realPathOf(original)), name);
+				const own = installedPackage(file, name);
 				const inBuild = own && resolvePackageFrom(dirname(file), name);
 				if (!inBuild) continue;
 				const other = originalOf(inBuild, realOut, plan);
@@ -1771,18 +1834,16 @@ export async function copyDependenciesFound(plan, out) {
 		for (const { specifier, file } of build.errors) {
 			const name = packageOf(specifier);
 			if (!name || isCopied(name)) continue;
-			const original = originalOf(file, realOut, plan);
-			const found = original && resolvePackageFrom(dirname(original), name);
+			const found = installedPackage(file, name);
 			if (found && copy(name, found)) more = true;
 		}
 		for (const [name, files] of importers) {
 			if (isCopied(name)) continue;
-			for (const folder of new Set([...files].map((file) => dirname(file)))) {
-				const original = originalOf(folder, realOut, plan);
-				const inBuild = original && resolvePackageFrom(folder, name);
+			for (const file of files) {
+				const found = installedPackage(file, name);
+				const inBuild = found && resolvePackageFrom(dirname(file), name);
 				if (!inBuild || !relative(realOut, inBuild).startsWith("..")) continue;
-				const found = resolvePackageFrom(original, name);
-				if (!found || versionOf(found) === versionOf(inBuild)) continue;
+				if (versionOf(found) === versionOf(inBuild)) continue;
 				if (copy(name, found)) more = true;
 				break;
 			}
@@ -1867,7 +1928,7 @@ function parseArgs(argv) {
 		const arg = argv[index];
 		const value = argv[index + 1];
 		const needsValue = () => {
-			if (value === undefined) die(`${arg} needs a value`);
+			if (!value || value.startsWith("--") || value === "-h") die(`${arg} needs a value`);
 			index += 1;
 			return value;
 		};

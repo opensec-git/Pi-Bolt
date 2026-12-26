@@ -628,6 +628,12 @@ export const VERSION: string = pkg.version || "0.0.0";
 export const ENV_AGENT_DIR = `${APP_NAME.toUpperCase()}_CODING_AGENT_DIR`;
 export const ENV_SESSION_DIR = `${APP_NAME.toUpperCase()}_CODING_AGENT_SESSION_DIR`;
 
+/** SDK callers skip the CLI's normalization of PI_OFFLINE. Keep unknown values offline. */
+export function allowsStartupNetwork(): boolean {
+	const value = process.env.PI_OFFLINE?.toLowerCase();
+	return !value || value === "0" || value === "false" || value === "no";
+}
+
 export function expandTildePath(path: string): string {
 	return normalizePath(path);
 }

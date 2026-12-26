@@ -68,7 +68,7 @@ import {
 	classifierErrorResult,
 	imageErrorResult,
 } from "@earendil-works/pi-ai/utils/model-operations";
-import { getAgentDir } from "../config.ts";
+import { allowsStartupNetwork, getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { getGoogleAiUltraClient } from "./client-identity.ts";
@@ -265,8 +265,8 @@ export class ModelRuntime implements Models {
 		storedProviders: new Set(),
 		auth: new Map(),
 	};
-	/** `snapshot.available` as the last completed availability check left it: with the models its account may use. */
-	private checkedModels: readonly Model<Api>[] = [];
+	/** A completed check may allow no models. Keep that result distinct from a provider with no check yet. */
+	private readonly checkedFilters = new Map<string, ReadonlySet<string>>();
 	/** Set while registerWithoutRefresh() runs its registrations. */
 	private registeringWithoutRefresh = false;
 	private availabilityRefreshSeq = 0;
@@ -324,14 +324,7 @@ export class ModelRuntime implements Models {
 			}
 			return withRemoteCatalog(provider, options.catalogBaseUrl, builtinModelDataGeneratedAt);
 		});
-		const runtime = new ModelRuntime(
-			credentials,
-			config,
-			modelsPath,
-			modelsStore,
-			providers,
-			process.env.PI_OFFLINE === undefined,
-		);
+		const runtime = new ModelRuntime(credentials, config, modelsPath, modelsStore, providers, allowsStartupNetwork());
 		// refresh() configures and composes the providers itself, first thing.
 		if (options.refreshOnCreate === false) {
 			runtime.configureRadiusProviders();
@@ -446,26 +439,36 @@ export class ModelRuntime implements Models {
 		this.snapshot = {
 			...this.snapshot,
 			all,
-			available: all.ofProviders(this.snapshot.configuredProviders),
+			available: this.applyCheckedFilters(all.ofProviders(this.snapshot.configuredProviders)),
 		};
 	}
 
+	private recordFilter(providerId: string, available: readonly Model<Api>[] | undefined): void {
+		if (available && this.compositions.get(providerId)?.provider?.filterModels) {
+			// Virtual models bypass the filter. Removing the last one must not undo an empty result.
+			const ids = new Set<string>();
+			for (const model of available) {
+				if (!isVirtualModel(model)) ids.add(model.id);
+			}
+			this.checkedFilters.set(providerId, ids);
+		} else {
+			this.checkedFilters.delete(providerId);
+		}
+	}
+
 	/**
-	 * After an availability check that failed: refreshed models are listed as updateModelSnapshot() lists them, but a
-	 * provider that filters its models by credential keeps to those its last check allowed, if it still has any.
+	 * Rebuilding the catalog for one provider must preserve the others' filters. Match the last check by ID so a
+	 * cancelled refresh still lists current model definitions. A wholly replaced list keeps its provisional entries.
 	 */
-	private keepCheckedFilters(): void {
-		const checked = Map.groupBy(this.checkedModels, (model) => model.provider);
-		const available = Map.groupBy(this.snapshot.available, (model) => model.provider);
-		this.snapshot = {
-			...this.snapshot,
-			available: [...available].flatMap(([providerId, models]) => {
-				if (!this.compositions.get(providerId)?.provider?.filterModels) return models;
-				const ids = new Set(checked.get(providerId)?.map((model) => model.id));
-				if (!models.some((model) => ids.has(model.id))) return models;
-				return models.filter((model) => ids.has(model.id) || isVirtualModel(model));
-			}),
-		};
+	private applyCheckedFilters(available: Model<Api>[]): Model<Api>[] {
+		if (this.checkedFilters.size === 0) return available;
+		const byProvider = Map.groupBy(available, (model) => model.provider);
+		return [...byProvider].flatMap(([providerId, models]) => {
+			const ids = this.checkedFilters.get(providerId);
+			if (!ids || !this.compositions.get(providerId)?.provider?.filterModels) return models;
+			if (ids.size > 0 && !models.some((model) => ids.has(model.id))) return models;
+			return models.filter((model) => ids.has(model.id) || isVirtualModel(model));
+		});
 	}
 
 	/** `callerSignal`: the caller's own signal, if any (`signal` is made from it). */
@@ -491,17 +494,15 @@ export class ModelRuntime implements Models {
 		]);
 		// What getAvailable() returns, without checking every provider's auth a second time: the models of each provider
 		// whose check found auth, in order. Only a provider that filters its models by credential is asked for them.
-		const available = (
-			await Promise.all(
-				providers.map((provider, index) =>
-					checks[index][1] === undefined
-						? []
-						: provider.filterModels
-							? this.models.getAvailable(provider.id, { signal })
-							: provider.getModels(),
-				),
-			)
-		).flat();
+		const available = await Promise.all(
+			providers.map((provider, index) =>
+				checks[index][1] === undefined
+					? []
+					: provider.filterModels
+						? this.models.getAvailable(provider.id, { signal })
+						: provider.getModels(),
+			),
+		);
 		if (seq !== this.availabilityRefreshSeq) return;
 		const auth = new Map(checks);
 		const configuredProviders = new Set(
@@ -511,12 +512,15 @@ export class ModelRuntime implements Models {
 		);
 		this.snapshot = {
 			all: new ChatModelsSnapshot(this.models.getProviders()),
-			available: [...available],
+			available: available.flat(),
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
 		};
-		this.checkedModels = this.snapshot.available;
+		this.checkedFilters.clear();
+		for (const [index, provider] of providers.entries()) {
+			if (configuredProviders.has(provider.id)) this.recordFilter(provider.id, available[index]);
+		}
 		if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 	}
 
@@ -589,7 +593,7 @@ export class ModelRuntime implements Models {
 				storedProviders,
 				auth: authByProvider,
 			};
-			this.checkedModels = [...this.checkedModels.filter((model) => model.provider !== providerId), ...available];
+			this.recordFilter(providerId, auth ? available : undefined);
 			if (errorSeq === this.availabilityErrorSeq) this.availabilityError = undefined;
 		} catch (error) {
 			if (
@@ -1187,7 +1191,6 @@ export class ModelRuntime implements Models {
 			} catch {
 				// Availability errors are recorded by the latest pass; ensure refreshed models remain visible.
 				this.updateModelSnapshot();
-				this.keepCheckedFilters();
 			}
 		}
 		return { aborted: result.aborted || signal.aborted, errors };
@@ -1248,7 +1251,7 @@ export class ModelRuntime implements Models {
 			...this.snapshot,
 			auth,
 			configuredProviders,
-			available: this.snapshot.all.ofProviders(configuredProviders),
+			available: this.applyCheckedFilters(this.snapshot.all.ofProviders(configuredProviders)),
 		};
 	}
 

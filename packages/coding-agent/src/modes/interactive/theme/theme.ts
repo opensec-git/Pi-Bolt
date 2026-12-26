@@ -814,11 +814,11 @@ function startThemeWatcher(): void {
 	const replacesBuiltin = getBuiltinThemeNames().includes(watchedThemeName);
 	const inUse =
 		registeredSource === undefined ? !replacesBuiltin : path.resolve(registeredSource) === path.resolve(themeFile);
-	if (!fs.existsSync(themeFile) || !inUse) {
-		return;
-	}
+	if (!inUse) return;
+	const initial = fs.statSync(themeFile, { throwIfNoEntry: false });
+	if (!initial) return;
 
-	const scheduleReload = () => {
+	const scheduleReload = (beforeWatch?: fs.Stats) => {
 		if (themeReloadTimer) {
 			clearTimeout(themeReloadTimer);
 		}
@@ -830,12 +830,19 @@ function startThemeWatcher(): void {
 				return;
 			}
 
-			// Keep the last successfully loaded theme active if the file is temporarily missing
-			if (!fs.existsSync(themeFile)) {
-				return;
-			}
-
 			try {
+				// A directory watch can miss the first edit while it starts. Recheck once without
+				// invalidating the UI when the file stayed the same. Later notifications always reload.
+				const file = fs.statSync(themeFile, { throwIfNoEntry: false });
+				if (!file) return;
+				if (
+					beforeWatch &&
+					file.ino === beforeWatch.ino &&
+					file.mtimeMs === beforeWatch.mtimeMs &&
+					file.size === beforeWatch.size
+				)
+					return;
+
 				// Reload the theme from disk and refresh the registry cache. A file edited to name another theme no
 				// longer replaces the built-in of its file name: that comes back (and the file is watched still).
 				const builtinTheme =
@@ -843,6 +850,10 @@ function startThemeWatcher(): void {
 						? getBuiltinTheme(watchedThemeName)
 						: undefined;
 				const reloadedTheme = builtinTheme ? createTheme(builtinTheme) : loadThemeFromPath(themeFile);
+				// A file renamed in place can change its declared name more than once.
+				for (const [name, registered] of registeredThemes) {
+					if (name !== watchedThemeName && registered.sourcePath === themeFile) registeredThemes.delete(name);
+				}
 				if (reloadedTheme.sourcePath) {
 					registeredThemes.set(watchedThemeName, reloadedTheme);
 				} else {
@@ -889,6 +900,7 @@ function startThemeWatcher(): void {
 				themeWatcher = undefined;
 			},
 		) ?? undefined;
+	if (themeWatcher) scheduleReload(initial);
 }
 
 export function stopThemeWatcher(): void {

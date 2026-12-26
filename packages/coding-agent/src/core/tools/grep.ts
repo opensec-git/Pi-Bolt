@@ -166,20 +166,6 @@ function notSearchedNotice(found: NativeGrepResult, formatPath: (filePath: strin
 	);
 }
 
-/** `promise`, or a rejection as soon as `signal` aborts (`promise` itself goes on). */
-function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-	if (!signal) return promise;
-	return new Promise((resolve, reject) => {
-		const onAbort = () => reject(new Error("Operation aborted"));
-		if (signal.aborted) {
-			onAbort();
-			return;
-		}
-		signal.addEventListener("abort", onAbort, { once: true });
-		promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-	});
-}
-
 /** Bytes read at a time for context lines. */
 const CONTEXT_READ_BYTES = 64 * 1024;
 
@@ -233,8 +219,12 @@ async function readLineRanges(
 		lines.set(lineNumber, clean.length > keepChars ? clean.slice(0, keepChars) : clean);
 	};
 	try {
+		// Context reads run ahead of the caller. Let the caller report an abort once, without leaving rejected
+		// promises for the reads it will no longer await.
+		if (signal?.aborted) return undefined;
 		// Read the first full chunk at offset 0 once (saves an extra 3-byte BOM syscall).
 		let firstRead = await handle.read(buffer, 0, buffer.length, 0);
+		if (signal?.aborted) return undefined;
 		let bytesRead = firstRead.bytesRead;
 		if (bytesRead === 0) return lines;
 		if (
@@ -291,7 +281,7 @@ async function readLineRanges(
 				if (isWanted) keep(piece.subarray(start));
 			}
 			if (lineNumber > lastLine) break;
-			if (signal?.aborted) throw new Error("Operation aborted");
+			if (signal?.aborted) return undefined;
 			firstRead = await handle.read(buffer, 0, buffer.length, position);
 			bytesRead = firstRead.bytesRead;
 			if (bytesRead === 0) {
@@ -302,8 +292,7 @@ async function readLineRanges(
 			}
 			position += bytesRead;
 		}
-	} catch (error) {
-		if (signal?.aborted) throw error;
+	} catch {
 		return undefined;
 	} finally {
 		await handle.close().catch(() => {});
@@ -396,6 +385,7 @@ async function formatNativeMatches(
 				let lines = contextLines?.get(filePath);
 				if (lines === undefined) {
 					lines = await pending[g];
+					if (signal?.aborted) throw new Error("Operation aborted");
 					pending[g] = undefined;
 					startNextFallback(fallbackDone % concurrency);
 					fallbackDone++;
@@ -488,18 +478,20 @@ export function createGrepToolDefinition(
 					return;
 				}
 				let settled = false;
+				let stopChild: (() => void) | undefined;
 				const settle = (fn: () => void) => {
-					if (!settled) {
-						settled = true;
-						fn();
-					}
+					if (settled) return;
+					settled = true;
+					signal?.removeEventListener("abort", onAbort);
+					stopChild = undefined;
+					fn();
 				};
-				// Before each step that asks the file system: an abort since the last one rejects and ends the search.
-				const stoppedByAbort = (): boolean => {
-					if (!signal?.aborted) return false;
+				// Neither looking up ripgrep nor checking a path through custom operations has to finish for an abort.
+				const onAbort = () => {
+					stopChild?.();
 					settle(() => reject(new Error("Operation aborted")));
-					return true;
 				};
+				signal?.addEventListener("abort", onAbort, { once: true });
 
 				(async () => {
 					try {
@@ -509,7 +501,7 @@ export function createGrepToolDefinition(
 							return;
 						}
 
-						if (stoppedByAbort()) return;
+						if (signal?.aborted) return;
 
 						const ops = customOps ?? defaultGrepOperations;
 						// Custom `isDirectory` rejects with ENOENT for a path that names nothing; the lookup keeps its
@@ -519,7 +511,7 @@ export function createGrepToolDefinition(
 							customOps ? (candidate) => ops.isDirectory(candidate) : localEntry,
 							signal,
 						);
-						if (stoppedByAbort()) return;
+						if (signal?.aborted) return;
 						const searchPath = lookup.candidate.absolutePath;
 						if (lookup.kind === "missing") {
 							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
@@ -545,7 +537,7 @@ export function createGrepToolDefinition(
 								);
 								return;
 							}
-							if (stoppedByAbort()) return;
+							if (signal?.aborted) return;
 						}
 
 						// Clamp so String() never yields exponent notation, which rg rejects.
@@ -567,7 +559,12 @@ export function createGrepToolDefinition(
 									return lastFormattedPath;
 								}
 								const relative = path.relative(searchPath, path.resolve(searchPath, filePath));
-								if (relative && !relative.startsWith("..")) {
+								if (
+									relative &&
+									relative !== ".." &&
+									!relative.startsWith(`..${path.sep}`) &&
+									!path.isAbsolute(relative)
+								) {
 									lastFormattedPath = path.sep === "\\" ? relative.replace(/\\/g, "/") : relative;
 									return lastFormattedPath;
 								}
@@ -579,7 +576,8 @@ export function createGrepToolDefinition(
 						// A pattern in a form of ripgrep's own that the in-process search does not have (`\p{L}`, `(?s)`) is searched
 						// with ripgrep, found or downloaded as Pi does; without it, the in-process search says what it lacks.
 						if (native && !literal && ripgrepOnlySyntax(pattern) !== undefined) {
-							rgPath = (await unlessAborted(ensureTool("rg"), signal)) ?? "";
+							rgPath = (await ensureTool("rg")) ?? "";
+							if (signal?.aborted) return;
 						}
 						if (native && !rgPath) {
 							// One match past the limit tells "exactly N matches" apart from "more than N".
@@ -599,11 +597,14 @@ export function createGrepToolDefinition(
 									workers: () => searchPool(DEFAULT_SEARCH_WORKERS),
 								});
 							let found = await search("stop");
+							if (signal?.aborted) return;
 							if (found.slowLineCount > 0) {
 								// The pattern could backtrack too long on a line in-process (#342): ripgrep, which Pi runs, searches
 								// in linear time. It is found or downloaded as Pi does; without it, the other lines are searched.
-								rgPath = (await unlessAborted(ensureTool("rg"), signal)) ?? "";
+								rgPath = (await ensureTool("rg")) ?? "";
+								if (signal?.aborted) return;
 								if (!rgPath) found = await search("skip");
+								if (signal?.aborted) return;
 							}
 							if (!rgPath) {
 								const notSearched = notSearchedNotice(found, formatPath);
@@ -653,24 +654,12 @@ export function createGrepToolDefinition(
 						let matchCount = 0;
 						let matchLimitReached = false;
 						let linesTruncated = false;
-						let aborted = false;
 						let killedDueToLimit = false;
 						const outputLines: string[] = [];
 
-						const cleanup = () => {
-							signal?.removeEventListener("abort", onAbort);
+						stopChild = () => {
+							if (!child.killed) child.kill();
 						};
-						const stopChild = (dueToLimit = false) => {
-							if (!child.killed) {
-								killedDueToLimit = dueToLimit;
-								child.kill();
-							}
-						};
-						const onAbort = () => {
-							aborted = true;
-							stopChild();
-						};
-						signal?.addEventListener("abort", onAbort, { once: true });
 						child.stderr?.on("data", (chunk) => {
 							// rg prints an error per unreadable file and keeps going; the message only needs the first ones.
 							if (stderr.length < MAX_STDERR_CHARS) stderr += chunk.toString();
@@ -687,7 +676,8 @@ export function createGrepToolDefinition(
 						let done = false;
 						const finish = () => {
 							done = true;
-							stopChild(true);
+							killedDueToLimit = true;
+							stopChild?.();
 						};
 						const pushLine = (filePath: string, lineNumber: number, lineText: string, isMatch: boolean) => {
 							lastFile = filePath;
@@ -710,6 +700,7 @@ export function createGrepToolDefinition(
 						let openLine: string[] = [];
 						child.stdout.setEncoding("utf8");
 						child.stdout.on("data", (chunk: string) => {
+							if (settled || done) return;
 							let start = 0;
 							for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
 								openLine.push(chunk.slice(start, end));
@@ -754,15 +745,10 @@ export function createGrepToolDefinition(
 						};
 
 						child.on("error", (error) => {
-							cleanup();
 							settle(() => reject(new Error(`Failed to run ripgrep: ${error.message}`)));
 						});
 						child.on("close", (code) => {
-							cleanup();
-							if (aborted) {
-								settle(() => reject(new Error("Operation aborted")));
-								return;
-							}
+							if (settled) return;
 							// (With matches, an error is of files it could not read: as the in-process search, which passes over them.)
 							if (!killedDueToLimit && code !== 0 && code !== 1 && !(code === 2 && matchCount > 0)) {
 								const errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;

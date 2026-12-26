@@ -97,7 +97,7 @@ export function compiledExtensionList(): CompiledExtension[] {
 
 function statPart(path: string): string {
 	const stats = statSync(path);
-	return `${stats.size}:${Math.trunc(stats.mtimeMs)}`;
+	return `${stats.size}:${stats.mtimeMs}`;
 }
 
 function createSha256Hasher(): { update(data: string): void; digestHex(): string } {
@@ -139,7 +139,7 @@ export function extensionFingerprint(
 			const hash = createSha256Hasher();
 			for (let i = 0; i < source.files.length; i++) {
 				const stats = statSync(source.files[i]!);
-				hash.update(`${stats.size}:${Math.trunc(stats.mtimeMs)}\n`);
+				hash.update(`${stats.size}:${stats.mtimeMs}\n`);
 				if (snapshotOut) {
 					snapshotOut.sizes[i] = stats.size;
 					snapshotOut.mtimes[i] = Number(stats.mtimeMs);
@@ -176,7 +176,7 @@ export function extensionFingerprint(
 							const stats = statSync(path);
 							count++;
 							size += stats.size;
-							newest = Math.max(newest, Math.trunc(stats.mtimeMs));
+							newest = Math.max(newest, stats.mtimeMs);
 						}
 					}
 				};

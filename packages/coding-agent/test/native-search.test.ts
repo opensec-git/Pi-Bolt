@@ -398,6 +398,37 @@ describe.skipIf(!has("rg") || !has("fd"))("the same results as ripgrep and fd", 
 	const text = (result: { content: Array<{ type: string; text?: string }> }) =>
 		(result.content[0] as { text: string }).text.split("\n").sort();
 
+	test("grep keeps a directory name starting with two dots", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pibolt-grep-path-"));
+		try {
+			mkdirSync(join(dir, "..cache"));
+			writeFileSync(join(dir, "..cache", "item.txt"), "needle\n");
+			for (const native of [true, false]) {
+				const result = await createGrepTool(dir, { native }).execute("t", { pattern: "needle" });
+				expect(text(result)).toEqual(["..cache/item.txt:1: needle"]);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test.skipIf(process.platform === "win32").each(["name ", "two\nlines", "a\u2028b"])(
+		"find counts %j as one result and keeps its exact name",
+		async (name) => {
+			const dir = mkdtempSync(join(tmpdir(), "pibolt-find-path-"));
+			try {
+				writeFileSync(join(dir, name), "needle\n");
+				for (const native of [true, false]) {
+					const result = await createFindTool(dir, { native }).execute("t", { pattern: "*", limit: 1 });
+					expect(result.content).toEqual([{ type: "text", text: name }]);
+					expect(result.details).toBeUndefined();
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+
 	test.each([
 		{ pattern: "needle" },
 		{ pattern: "needle", ignoreCase: true, glob: "*.ts" },

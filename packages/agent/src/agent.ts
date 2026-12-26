@@ -187,6 +187,11 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	phase: "between" | "turn" | "closing";
+	/** Messages committed in this run, even if a hook fails before the loop can emit agent_end. */
+	messages: AgentMessage[];
+	/** The first listener error while closing. No more events can report it. */
+	endFailure?: { error: unknown };
 	/** The first failure of a listener, and whether the run had been cancelled before it. */
 	listenerFailure?: { error: unknown; aborted: boolean };
 	/** The model of the current turn's request, which hooks may have changed from the selected one. */
@@ -597,7 +602,7 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		const run: ActiveRun = { promise, resolve: resolvePromise, abortController };
+		const run: ActiveRun = { promise, resolve: resolvePromise, abortController, phase: "between", messages: [] };
 		this.activeRun = run;
 
 		this._state.isStreaming = true;
@@ -609,7 +614,10 @@ export class Agent {
 		} catch (error) {
 			const failure = run.listenerFailure ?? { error, aborted: abortController.signal.aborted };
 			try {
-				await this.handleRunFailure(failure.error, failure.aborted);
+				const needsTurn = run.phase === "between";
+				run.phase = "closing";
+				if (needsTurn) await this.processEvents({ type: "turn_start" });
+				await this.handleRunFailure(run, failure.error, failure.aborted);
 			} finally {
 				// A reply that was still arriving has nobody left to read it.
 				abortController.abort();
@@ -617,10 +625,11 @@ export class Agent {
 		} finally {
 			this.finishRun();
 		}
+		if (run.endFailure) throw run.endFailure.error;
 	}
 
-	private async handleRunFailure(error: unknown, aborted: boolean): Promise<void> {
-		const model = this.activeRun?.requestModel ?? this._state.model;
+	private async handleRunFailure(run: ActiveRun, error: unknown, aborted: boolean): Promise<void> {
+		const model = run.requestModel ?? this._state.model;
 		const failureMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "" }],
@@ -635,7 +644,7 @@ export class Agent {
 		await this.processEvents({ type: "message_start", message: failureMessage });
 		await this.processEvents({ type: "message_end", message: failureMessage });
 		await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
-		await this.processEvents({ type: "agent_end", messages: [failureMessage] });
+		await this.processEvents({ type: "agent_end", messages: run.messages });
 	}
 
 	private finishRun(): void {
@@ -678,6 +687,8 @@ export class Agent {
 	}
 
 	private processEventsSync(event: AgentEvent): Promise<void> | undefined {
+		const run = this.activeRun;
+		if (!run) throw new Error("Agent listener invoked outside active run");
 		switch (event.type) {
 			case "message_start":
 				this._state.streamingMessage = event.message;
@@ -690,12 +701,13 @@ export class Agent {
 			case "message_end":
 				this._state.streamingMessage = undefined;
 				this._state.messages.push(event.message);
+				run.messages.push(event.message);
 				break;
 
 			case "tool_execution_start": {
-				if (this.activeRun && this._state.pendingToolCalls.has(event.toolCallId)) {
-					this.activeRun.repeatedToolCalls ??= new Map();
-					const repeated = this.activeRun.repeatedToolCalls;
+				if (this._state.pendingToolCalls.has(event.toolCallId)) {
+					run.repeatedToolCalls ??= new Map();
+					const repeated = run.repeatedToolCalls;
 					repeated.set(event.toolCallId, (repeated.get(event.toolCallId) ?? 0) + 1);
 					break;
 				}
@@ -706,7 +718,7 @@ export class Agent {
 			}
 
 			case "tool_execution_end": {
-				const repeated = this.activeRun?.repeatedToolCalls;
+				const repeated = run.repeatedToolCalls;
 				const others = repeated?.get(event.toolCallId);
 				if (repeated && others) {
 					repeated.set(event.toolCallId, others - 1);
@@ -719,7 +731,7 @@ export class Agent {
 			}
 
 			case "turn_end":
-				if (this.activeRun) this.activeRun.requestModel = undefined;
+				run.requestModel = undefined;
 				if (event.message.role === "assistant" && event.message.errorMessage) {
 					this._state.errorMessage = event.message.errorMessage;
 				}
@@ -730,10 +742,15 @@ export class Agent {
 				break;
 		}
 
-		const signal = this.activeRun?.abortController.signal;
-		if (!signal) {
-			throw new Error("Agent listener invoked outside active run");
+		if (run.phase === "closing" || event.type === "agent_end") {
+			run.phase = "closing";
+			return this.notifyBoundary(run, event);
 		}
+		if (event.type === "agent_start" || event.type === "turn_start" || event.type === "turn_end") {
+			run.phase = event.type === "turn_start" ? "turn" : "between";
+			return this.notifyBoundary(run, event);
+		}
+		const signal = run.abortController.signal;
 		const single = this.singleListener;
 		if (single !== null) {
 			const second = this.secondListener;
@@ -778,6 +795,20 @@ export class Agent {
 			if (isPromiseLike(result)) return this.awaitListeners(result, listeners, event, signal);
 		}
 		return undefined;
+	}
+
+	/** Deliver each boundary to all subscribers. A failure while closing cannot start another turn. */
+	private async notifyBoundary(run: ActiveRun, event: AgentEvent): Promise<void> {
+		for (const listener of this.listeners) {
+			try {
+				const pending = listener(event, run.abortController.signal);
+				if (pending) await pending;
+			} catch (error) {
+				if (run.phase === "closing") run.endFailure ??= { error };
+				else this.failRun(event, error);
+			}
+		}
+		if (run.phase !== "closing" && run.listenerFailure) throw run.listenerFailure.error;
 	}
 
 	private async awaitTwoListeners(

@@ -45,6 +45,11 @@ export class KillRing {
 		return this.ring.some(predicate);
 	}
 
+	/** Visit the entries without rotating the ring. */
+	[Symbol.iterator](): IterableIterator<string> {
+		return this.ring[Symbol.iterator]();
+	}
+
 	/** Replace every entry with what `change` makes of it. */
 	update(change: (entry: string) => string): void {
 		this.ring = this.ring.map(change);

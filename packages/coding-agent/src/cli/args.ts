@@ -80,6 +80,33 @@ export interface Args {
 
 const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
+/** These startup options take the next word literally, even when it is another option or `--`. */
+export const LITERAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+	"--provider",
+	"--model",
+	"--api-key",
+	"--system-prompt",
+	"--append-system-prompt",
+	"--name",
+	"-n",
+	"--session",
+	"--session-id",
+	"--fork",
+	"--session-dir",
+	"--models",
+	"--tools",
+	"-t",
+	"--exclude-tools",
+	"-xt",
+	"--thinking",
+	"--export",
+	"--extension",
+	"-e",
+	"--skill",
+	"--prompt-template",
+	"--theme",
+]);
+
 export function isValidThinkingLevel(level: string): level is ThinkingLevel {
 	return VALID_THINKING_LEVELS.includes(level as ThinkingLevel);
 }
@@ -315,6 +342,8 @@ export function parseArgs(args: string[]): Args {
 			result.offline = true;
 		} else if (arg === "--herdr-pi") {
 			result.herdrPi = true;
+		} else if (i + 1 === args.length && LITERAL_VALUE_OPTIONS.has(arg)) {
+			result.diagnostics.push({ type: "error", message: `${arg} requires a value` });
 		} else if (arg.startsWith("@")) {
 			result.fileArgs.push(arg.slice(1)); // Remove @ prefix
 		} else if (arg.startsWith("--")) {

@@ -892,6 +892,16 @@ describe("pi-bolt compile leaves an import() it cannot resolve to run time (#160
 		expect(importAtRunTime("x", { specifier: "sdk", line: 4, column: 1 }, "/x")).toBeUndefined();
 	});
 
+	test("the bundler reports a decoded specifier for an escaped literal", () => {
+		const prefix = 'const label = "pi-sdk", load = () => import(';
+		const at = { specifier: "pi-sdk", line: 1, column: prefix.length + 1 };
+		for (const literal of ['"pi\\u002dsdk"', "'pi\\x2dsdk'"]) {
+			expect(importAtRunTime(`${prefix}${literal} /* optional */);`, at, "/x")).toBe(
+				`${prefix}${resolvedFrom("pi-sdk", "/x")} /* optional */);`,
+			);
+		}
+	});
+
 	test("a copy's module is the file of the extension or dependency it was copied from", () => {
 		const plan = {
 			roots: [
@@ -1047,6 +1057,8 @@ describe("pi-bolt compile leaves out an extension the bundler cannot build", () 
 			"global/shared/two.ts": "export const two = 2;\n",
 			"global/broken.ts": 'import leftPad from "pibolt-left-pad-missing";\nexport default () => leftPad;\n',
 			"global/needs/index.ts": 'const x = require("./gone.js");\nexport default () => x;\n',
+			// Two entries of one extension folder can be compiled independently.
+			"global/needs/sibling.ts": "export default () => 1;\n",
 			// (A package whose dependency, copied beside the manifest, imports what is not there: found by building each alone.)
 			"package-uses-dep/index.ts": 'import { dep } from "pibolt-dep";\nexport default () => dep;\n',
 			"node_modules/pibolt-dep/package.json": JSON.stringify({
@@ -1064,6 +1076,7 @@ describe("pi-bolt compile leaves out an extension the bundler cannot build", () 
 			{ name: "good", origin: "global", stageDir: "global", importPath: "./global/good.ts" },
 			{ name: "broken", origin: "global", stageDir: "global", importPath: "./global/broken.ts" },
 			{ name: "needs", origin: "global", stageDir: "global", importPath: "./global/needs/index.ts" },
+			{ name: "sibling", origin: "global", stageDir: "global", importPath: "./global/needs/sibling.ts" },
 			{
 				name: "uses-dep",
 				origin: "package",

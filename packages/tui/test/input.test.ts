@@ -99,6 +99,21 @@ describe("Input component", () => {
 	});
 
 	describe("render", () => {
+		it("draws a blank cursor when a wide placeholder cannot fit", () => {
+			const input = new Input({ prompt: "Ask ", placeholder: "漢字" });
+			input.focused = true;
+			const [row] = input.render(5);
+			assert.strictEqual(visibleWidth(row!), 5);
+			assert.strictEqual(stripTerminalSequences(row!), "Ask  ");
+		});
+
+		it("keeps the placeholder's leading style intact under the cursor", () => {
+			const input = new Input({ prompt: "", placeholder: "\x1b[2m漢字\x1b[0m" });
+			const [row] = input.render(4);
+			assert.strictEqual(visibleWidth(row!), 4);
+			assert.strictEqual(stripTerminalSequences(row!), "漢字");
+		});
+
 		it("supports a custom prompt and styled placeholder", () => {
 			const input = new Input({
 				prompt: "",
@@ -147,6 +162,20 @@ describe("Input component", () => {
 					assert.ok(visibleWidth(line) <= width, `rendered line overflowed for ${text} at ${label}`);
 				}
 			}
+		});
+
+		it("shows the last character beside the end cursor when only two columns fit", () => {
+			const input = new Input();
+			input.setValue("abc");
+			assert.strictEqual(stripTerminalSequences(input.render(4)[0]), "> c ");
+		});
+
+		it("shows a wide character under the cursor when exactly two columns fit", () => {
+			const input = new Input();
+			input.setValue("ab漢c");
+			input.handleInput("\x1b[D");
+			input.handleInput("\x1b[D");
+			assert.strictEqual(stripTerminalSequences(input.render(4)[0]), "> 漢");
 		});
 
 		it("keeps the cursor visible when horizontally scrolling wide text", () => {

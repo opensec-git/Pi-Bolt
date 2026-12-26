@@ -6,7 +6,7 @@ import {
 	ResourceScope,
 	type ThinkingConfig,
 } from "@google/genai";
-import { calculateCost, clampThinkingLevel } from "../models.ts";
+import { clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -34,7 +34,9 @@ import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel } from "./google-shared.ts";
 import {
+	applyGoogleUsage,
 	assertWholeFunctionCall,
+	beginGoogleStream,
 	continuesTextBlock,
 	convertMessages,
 	convertTools,
@@ -47,12 +49,10 @@ import {
 	resolveGoogleFunctionCallingMode,
 	resolveGoogleThinkingLevel,
 	retainThoughtSignature,
-	retryGoogleRequest,
 	supportsGoogleStrictToolSampling,
 	toGoogleSdkThinkingLevel,
 	toGoogleThinkingLevel,
 	usesGoogleThinkingLevel,
-	withAbortSignal,
 } from "./google-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
@@ -102,6 +102,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 		};
 
 		let cache: RequestCacheRun | undefined;
+		let request: ReturnType<typeof beginGoogleStream> | undefined;
 		let adcClient: GoogleGenAI | undefined;
 		try {
 			const apiKey = resolveApiKey(options);
@@ -130,11 +131,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			if (nextParams !== undefined) {
 				params = nextParams as GenerateContentParameters;
 			}
-			const googleStream = await retryGoogleRequest(
-				(headerTimeout) => client.models.generateContentStream(withAbortSignal(params, headerTimeout)),
-				model,
-				options,
-			);
+			request = beginGoogleStream(client, params, model, options);
+			const googleStream = await request.stream;
 			cache?.end();
 
 			stream.push({ type: "start", partial: output });
@@ -145,10 +143,12 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			const blockIndex = () => blocks.length - 1;
 			const onProviderStreamEvent = options?.onProviderStreamEvent;
 			for await (const chunk of googleStream) {
-				if (onProviderStreamEvent) {
+				// The SDK can still yield events buffered before an abort.
+				if (onProviderStreamEvent && !request.signal?.aborted) {
 					const pending = onProviderStreamEvent(chunk, model);
 					if (pending) await pending;
 				}
+				request.signal?.throwIfAborted();
 				receivedChunkCount++;
 				if (chunk.promptFeedback?.blockReason) {
 					promptBlockError ??= formatGooglePromptBlockError("Google Vertex", chunk.promptFeedback);
@@ -157,10 +157,12 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				// responseId is documented there as an output-only identifier for each response.
 				output.responseId ||= chunk.responseId;
 				const candidate = chunk.candidates?.[0];
-				if (candidate?.content?.parts) {
-					for (const part of candidate.content.parts) {
+				const parts = candidate?.content?.parts;
+				if (parts) {
+					for (let index = 0; index < parts.length; index++) {
+						const part = parts[index];
 						if (part.text !== undefined) {
-							if (!currentBlock || !continuesTextBlock(currentBlock, part)) {
+							if (!currentBlock || !continuesTextBlock(currentBlock, part, index)) {
 								if (currentBlock) {
 									if (currentBlock.type === "text") {
 										stream.push({
@@ -272,17 +274,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 					}
 				}
 
-				if (chunk.usageMetadata) {
-					output.usage.input =
-						(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0);
-					output.usage.output =
-						(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0);
-					output.usage.cacheRead = chunk.usageMetadata.cachedContentTokenCount || 0;
-					output.usage.cacheWrite = 0;
-					output.usage.reasoning = chunk.usageMetadata.thoughtsTokenCount || 0;
-					output.usage.totalTokens = chunk.usageMetadata.totalTokenCount || 0;
-					calculateCost(model, output.usage);
-				}
+				if (chunk.usageMetadata) applyGoogleUsage(model, output.usage, chunk.usageMetadata);
 			}
 
 			if (currentBlock) {
@@ -324,6 +316,7 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
+			request?.abort();
 			cache?.end();
 			// The client keeps the credentials it read from the ADC file. After a failure the next request reads them again:
 			// the user may have logged in anew (`gcloud auth application-default login`).
@@ -332,6 +325,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
+		} finally {
+			request?.cleanup();
 		}
 	})();
 

@@ -25,25 +25,28 @@ export function onUnhandledRejection(crash: (error: Error) => void): () => void 
  * For the modes without a terminal UI (print, JSON, RPC, ACP, MCP): an uncaught exception or unhandled rejection kills
  * the tool processes Pi started, prints the error and exits with status 1, as Node does without a listener. An
  * extension's own `uncaughtException` listener takes the error instead, as on Node. Returns a function that removes the
- * listeners.
+ * listeners installed by this call.
  */
 export function exitOnUncaughtErrors(): () => void {
-	const onException = (error: Error) => {
-		if (process.listenerCount("uncaughtException") > 1) return;
-		try {
-			killTrackedDetachedChildren();
-		} catch {}
-		console.error(error);
-		process.exit(1);
-	};
-	process.on("uncaughtException", onException);
+	// These handlers stay until exit. If installed twice they mistake each other for an extension and both return.
+	if (process.listeners("uncaughtException").includes(exitOnException)) return () => {};
+	process.on("uncaughtException", exitOnException);
 	const offRejection = onUnhandledRejection((error) => {
 		process.emit("uncaughtException", error);
 	});
 	return () => {
-		process.off("uncaughtException", onException);
+		process.off("uncaughtException", exitOnException);
 		offRejection();
 	};
+}
+
+function exitOnException(error: Error): void {
+	if (process.listenerCount("uncaughtException") > 1) return;
+	try {
+		killTrackedDetachedChildren();
+	} catch {}
+	console.error(error);
+	process.exit(1);
 }
 
 /** The reason when it is an Error, else the error Node raises for such a rejection. */

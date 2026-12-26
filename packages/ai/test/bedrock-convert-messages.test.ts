@@ -57,7 +57,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 
 import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import { getModel } from "../src/compat.ts";
-import type { Context, Message, Model } from "../src/types.ts";
+import type { Context, Message, Model, ThinkingContent } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const baseModel: Model<"bedrock-converse-stream"> = {
@@ -548,15 +548,15 @@ describe("bedrock convertMessages skips unknown content types", () => {
 });
 
 describe("Bedrock reasoning replay", () => {
-	function toolTurn(model: Model<"bedrock-converse-stream">): Message[] {
+	function toolTurn(
+		model: Model<"bedrock-converse-stream">,
+		thinking: ThinkingContent = { type: "thinking", thinking: "I should read it." },
+	): Message[] {
 		return [
 			{ role: "user", content: "Read the file", timestamp: Date.now() },
 			{
 				role: "assistant",
-				content: [
-					{ type: "thinking", thinking: "I should read it." },
-					{ type: "toolCall", id: "tool-1", name: "read", arguments: { path: "a.txt" } },
-				],
+				content: [thinking, { type: "toolCall", id: "tool-1", name: "read", arguments: { path: "a.txt" } }],
 				api: "bedrock-converse-stream",
 				provider: "amazon-bedrock",
 				model: model.id,
@@ -585,6 +585,30 @@ describe("Bedrock reasoning replay", () => {
 	function assistantContent(payload: unknown): unknown[] {
 		return (payload as { messages: Array<{ content: unknown[] }> }).messages[1].content;
 	}
+
+	it("keeps Claude's signature before a tool call when thinking display was omitted", async () => {
+		const messages = toolTurn(baseModel, { type: "thinking", thinking: "", thinkingSignature: "signed" });
+		const payload = await capturePayload({ messages });
+
+		expect(assistantContent(payload)).toEqual([
+			{ reasoningContent: { reasoningText: { text: "", signature: "signed" } } },
+			{ toolUse: { toolUseId: "tool-1", name: "read", input: { path: "a.txt" } } },
+		]);
+	});
+
+	it("skips blank reasoning when the signature is blank or unsupported", async () => {
+		for (const [model, thinkingSignature] of [
+			[baseModel, " "],
+			[novaModel, "signed"],
+		] as const) {
+			const messages = toolTurn(model, { type: "thinking", thinking: "", thinkingSignature });
+			const payload = await capturePayload({ messages }, model);
+
+			expect(assistantContent(payload)).toEqual([
+				{ toolUse: { toolUseId: "tool-1", name: "read", input: { path: "a.txt" } } },
+			]);
+		}
+	});
 
 	it("sends earlier reasoning back by default", async () => {
 		const model: Model<"bedrock-converse-stream"> = { ...novaModel, reasoning: true };

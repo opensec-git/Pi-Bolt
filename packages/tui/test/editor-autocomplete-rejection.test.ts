@@ -32,6 +32,47 @@ function createEditor(): Editor {
 }
 
 describe("Editor autocomplete after a provider rejection (upstream #12566)", () => {
+	it("leaves the draft intact when a Tab trigger check fails and tries again on the next Tab", async () => {
+		const editor = createEditor();
+		let calls = 0;
+		editor.setAutocompleteProvider({
+			shouldTriggerFileCompletion(lines, cursorLine) {
+				calls++;
+				if (calls === 1) {
+					lines[cursorLine] = lines[cursorLine].trimStart();
+					throw new Error("trigger check failed");
+				}
+				return true;
+			},
+			getSuggestions: async () => ({ items: [{ value: "index", label: "index" }], prefix: "in" }),
+			applyCompletion: () => ({ lines: ["  index"], cursorLine: 0, cursorCol: 7 }),
+		});
+		editor.setText("  in");
+		editor.handleInput("\t");
+		await flushAutocomplete();
+		assert.strictEqual(editor.getText(), "  in");
+		assert.strictEqual(editor.isShowingAutocomplete(), false);
+		editor.handleInput("\t");
+		await flushAutocomplete();
+		assert.strictEqual(editor.getText(), "  index");
+	});
+
+	it("keeps the original prompt when a provider normalizes its input before rejecting", async () => {
+		const editor = createEditor();
+		editor.setAutocompleteProvider({
+			getSuggestions: async (lines, cursorLine) => {
+				lines[cursorLine] = lines[cursorLine].trimStart();
+				throw new Error("no suggestions");
+			},
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+		editor.setText("  in");
+		editor.handleInput("\t");
+		await flushAutocomplete();
+		assert.strictEqual(editor.getText(), "  in");
+		assert.deepStrictEqual(editor.getCursor(), { line: 0, col: 4 });
+	});
+
 	it("asks the provider again and shows its suggestions", async () => {
 		await withUnhandledRejections(async () => {
 			const editor = createEditor();

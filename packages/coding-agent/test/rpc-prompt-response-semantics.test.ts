@@ -182,12 +182,32 @@ async function startRpcMode(options: Parameters<typeof createRuntimeHost>[0]): P
 	return { lineHandler: rpcIo.lineHandler!, runtimeHost, cleanup };
 }
 
-describe("RPC prompt response semantics", () => {
-	afterEach(() => {
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
-	});
+// RPC listeners normally live until process exit. Each test runs a fresh instance in the same worker.
+const signals: NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
+let savedSignalListeners: Array<[NodeJS.Signals, NodeJS.SignalsListener[]]> = [];
+let savedEndListeners: Array<() => void> = [];
 
+beforeEach(() => {
+	// Keep the wrappers of once-only listeners when restoring the worker.
+	savedSignalListeners = signals.map((signal) => [signal, process.rawListeners(signal) as NodeJS.SignalsListener[]]);
+	savedEndListeners = process.stdin.rawListeners("end") as Array<() => void>;
+	for (const signal of signals) process.removeAllListeners(signal);
+	process.stdin.removeAllListeners("end");
+});
+
+afterEach(() => {
+	for (const [signal, listeners] of savedSignalListeners) {
+		process.removeAllListeners(signal);
+		for (const listener of listeners) process.on(signal, listener);
+	}
+	process.stdin.removeAllListeners("end");
+	for (const listener of savedEndListeners) process.stdin.on("end", listener);
+	rpcIo.outputLines = [];
+	rpcIo.lineHandler = undefined;
+	vi.restoreAllMocks();
+});
+
+describe("RPC prompt response semantics", () => {
 	it("emits one failure response when prompt preflight rejects", async () => {
 		const { lineHandler, cleanup } = await startRpcMode({
 			withAuth: false,
@@ -460,12 +480,6 @@ describe("RPC prompt response semantics", () => {
 });
 
 describe("RPC extension shutdown requests", () => {
-	afterEach(() => {
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
-		vi.restoreAllMocks();
-	});
-
 	// #11599: an async ctx.shutdown() while idle must not wait for another stdin command.
 	it("shuts down an idle session when an extension requests shutdown asynchronously", async () => {
 		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
@@ -560,31 +574,6 @@ describe("RPC extension shutdown requests", () => {
 });
 
 describe("RPC shutdown triggers", () => {
-	// Earlier tests leave RPC instances listening (process.exit never runs). Detach every signal and
-	// stdin "end" listener so emitted triggers reach only this test's instance, then restore them.
-	const signals: NodeJS.Signals[] = ["SIGTERM", "SIGHUP"];
-	let savedSignalListeners: Array<[NodeJS.Signals, NodeJS.SignalsListener[]]> = [];
-	let savedEndListeners: Array<() => void> = [];
-
-	beforeEach(() => {
-		savedSignalListeners = signals.map((signal) => [signal, process.listeners(signal)]);
-		savedEndListeners = process.stdin.listeners("end") as Array<() => void>;
-		for (const signal of signals) process.removeAllListeners(signal);
-		process.stdin.removeAllListeners("end");
-	});
-
-	afterEach(() => {
-		for (const signal of signals) process.removeAllListeners(signal);
-		process.stdin.removeAllListeners("end");
-		for (const [signal, listeners] of savedSignalListeners) {
-			for (const listener of listeners) process.on(signal, listener);
-		}
-		for (const listener of savedEndListeners) process.stdin.on("end", listener);
-		rpcIo.outputLines = [];
-		rpcIo.lineHandler = undefined;
-		vi.restoreAllMocks();
-	});
-
 	async function startWithSlowDispose() {
 		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 		vi.spyOn(process.stdin, "pause").mockImplementation(() => process.stdin);

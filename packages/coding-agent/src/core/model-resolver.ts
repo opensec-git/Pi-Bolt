@@ -6,6 +6,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, AuthOperationOptions, KnownProvider, Model } from "@earendil-works/pi-ai";
 import { Minimatch } from "minimatch";
 import { isValidThinkingLevel } from "../cli/args.ts";
+import { allowsStartupNetwork } from "../config.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
@@ -127,21 +128,28 @@ function namesNoModel(base: string): boolean {
 function splitProviderPrefix(
 	text: string,
 	models: readonly Model<Api>[],
-): { provider: string; modelText: string } | undefined {
+): { providers: string[]; modelText: string } | undefined {
 	// Provider ids may contain "/" themselves (e.g. URL-derived ids), so match known ids, longest first
 	if (!text.includes("/")) return undefined;
-	const lowerText = text.toLowerCase();
 	const seen = new Set<string>();
-	let best: { provider: string; modelText: string } | undefined;
+	let best: { providers: string[]; modelText: string } | undefined;
 	for (const { provider } of models) {
 		if (seen.has(provider)) continue;
 		seen.add(provider);
-		const prefix = provider.trim().toLowerCase();
-		if (!prefix || (best && best.provider.length >= provider.length)) continue;
-		const slashIndex = lowerText.indexOf("/", prefix.length);
-		if (slashIndex === -1 || lowerText.substring(0, slashIndex).trim() !== prefix) continue;
+		const prefix = provider.trim();
+		if (!prefix || (best && best.providers[0].length > provider.length)) continue;
+		const slashIndex = text.indexOf("/", prefix.length);
+		if (slashIndex === -1) continue;
+		const typed = text.substring(0, slashIndex).trim();
+		if (typed !== prefix && typed.toLowerCase() !== prefix.toLowerCase()) continue;
 		const modelText = text.substring(slashIndex + 1).trim();
-		if (modelText) best = { provider, modelText };
+		if (!modelText) continue;
+		// URL paths can differ only in case. Prefer the spelling that was typed, otherwise keep all ties.
+		if (!best || best.providers[0].length < provider.length || typed === prefix) {
+			best = { providers: [provider], modelText };
+		} else if (best.providers[0].trim() !== typed) {
+			best.providers.push(provider);
+		}
 	}
 	return best;
 }
@@ -157,14 +165,24 @@ export function resolveModelReference(
 ): ModelReferenceResult {
 	const text = request.text.trim();
 	if (!text) return { status: "not-found" };
-	const constraint = request.provider?.toLowerCase();
-	const pool = constraint ? models.filter((model) => model.provider.toLowerCase() === constraint) : models;
+	const constraint = request.provider;
+	let pool = models;
+	if (constraint) {
+		pool = models.filter((model) => model.provider === constraint);
+		if (pool.length === 0) {
+			const lower = constraint.toLowerCase();
+			pool = models.filter((model) => model.provider.toLowerCase() === lower);
+		}
+	}
 	const result = resolveText(text, request, pool, usable);
 	if (result.status !== "not-found") return result;
 
 	const split = splitProviderPrefix(text, pool);
 	if (!constraint && !split) return result;
-	const anchor = constraint ? pool[0] : pool.find((model) => model.provider === split?.provider);
+	// A custom model has no catalog entry to decide between providers with the same case-insensitive name.
+	const providers = split?.providers ?? [...new Set(pool.map((model) => model.provider))];
+	if (providers.length !== 1) return result;
+	const anchor = pool.find((model) => model.provider === providers[0]);
 	if (!anchor) return result;
 	const modelText = split?.modelText ?? text;
 	const suffix = request.thinkingSuffix === "none" ? undefined : splitThinkingSuffix(modelText);
@@ -232,6 +250,18 @@ function resolveText(
 	};
 }
 
+/** Keep at most one match per provider, preferring the ID spelling the caller used. */
+function exactMatches(text: string, pool: readonly Model<Api>[]): Model<Api>[] {
+	const lowerText = text.toLowerCase();
+	const matches = new Map<string, Model<Api>>();
+	for (const model of pool) {
+		if (model.id === text || (model.id.toLowerCase() === lowerText && !matches.has(model.provider))) {
+			matches.set(model.provider, model);
+		}
+	}
+	return [...matches.values()].sort((a, b) => Number(b.id === text) - Number(a.id === text));
+}
+
 /**
  * `provider/rest` is only a hint: the whole text may also be a model id on another provider, such as
  * gateway id `zai/glm-5` or commandcode id `xiaomi/mimo-v2.6-pro`. The named provider wins when usable,
@@ -245,41 +275,30 @@ function selectReference(
 	fuzzy: boolean,
 	usable: (provider: string) => boolean,
 ): ResolvedOrAmbiguous | undefined {
-	const lowerText = text.toLowerCase();
-	// IDs that differ only in case: the one written as asked comes first.
-	const raw = pool
-		.filter((model) => model.id.toLowerCase() === lowerText)
-		.sort((a, b) => Number(b.id === text) - Number(a.id === text));
+	const raw = exactMatches(text, pool);
 	const split = splitProviderPrefix(text, pool);
 	if (!split && raw.length === 0) return undefined;
-	let named: Model<Api> | undefined;
+	let named: Model<Api>[] = [];
 	if (split) {
-		const lowerModelText = split.modelText.toLowerCase();
+		const providerModels = pool.filter((model) => split.providers.includes(model.provider));
+		named = exactMatches(split.modelText, providerModels);
 		// The provider's own literal id (OpenRouter's `openrouter/free`) beats its fuzzy matches
-		named =
-			pool.find((model) => model.provider === split.provider && model.id === split.modelText) ??
-			pool.find((model) => model.provider === split.provider && model.id.toLowerCase() === lowerModelText) ??
-			raw.find((model) => model.provider === split.provider);
-		if (!named && fuzzy) {
-			named = bestFuzzyMatch(
-				fuzzyMatches(
-					split.modelText,
-					pool.filter((model) => model.provider === split.provider),
-				),
-			);
+		if (named.length === 0) named = raw.filter((model) => split.providers.includes(model.provider));
+		if (named.length === 0 && fuzzy) {
+			const best = selectFuzzy(fuzzyMatches(split.modelText, providerModels), usable);
+			if (best) named = best.status === "resolved" ? [best.model] : best.candidates;
 		}
 	}
 
-	const others = raw.filter((model) => model !== named);
-	const candidates = named ? [named, ...others] : others;
+	const others = raw.filter((model) => !named.some((match) => model.provider === match.provider));
+	const candidates = [...named, ...others];
 	if (candidates.length === 0) return undefined;
-	if (new Set(candidates.map((model) => model.provider)).size === 1)
-		return { status: "resolved", model: candidates[0] };
-	if (named && usable(named.provider)) return { status: "resolved", model: named };
-	const usableOthers = others.filter((model) => usable(model.provider));
-	if (usableOthers.length === 1) return { status: "resolved", model: usableOthers[0] };
-	if (usableOthers.length === 0 && named) return { status: "resolved", model: named };
-	return { status: "ambiguous", candidates, usableCount: usableOthers.length };
+	if (candidates.length === 1) return { status: "resolved", model: candidates[0] };
+	const usableNamed = named.filter((model) => usable(model.provider));
+	const preferred = usableNamed.length > 0 ? usableNamed : others.filter((model) => usable(model.provider));
+	if (preferred.length === 1) return { status: "resolved", model: preferred[0] };
+	if (preferred.length === 0 && named.length === 1) return { status: "resolved", model: named[0] };
+	return { status: "ambiguous", candidates, usableCount: preferred.length };
 }
 
 function fuzzyMatches(text: string, models: readonly Model<Api>[]): Model<Api>[] {
@@ -299,7 +318,7 @@ function selectFuzzy(matches: Model<Api>[], usable: (provider: string) => boolea
 	if (!best) return undefined;
 	if (!multipleProviders) return { status: "resolved", model: best };
 	// The same id on several providers would otherwise be decided by catalog order
-	const tied = pool.filter((model) => model.id === best.id);
+	const tied = pool.filter((model) => model.id === best.id && (model.rank ?? 0) === (best.rank ?? 0));
 	if (new Set(tied.map((model) => model.provider)).size === 1) return { status: "resolved", model: best };
 	return {
 		status: "ambiguous",
@@ -504,10 +523,8 @@ export function resolveCliModel(options: {
 		};
 	}
 
-	const provider = cliProvider
-		? models.find((m) => m.provider.toLowerCase() === cliProvider.toLowerCase())?.provider
-		: undefined;
-	if (cliProvider && !provider) {
+	const lowerProvider = cliProvider?.toLowerCase();
+	if (cliProvider && !models.some((model) => model.provider.toLowerCase() === lowerProvider)) {
 		return {
 			model: undefined,
 			warning: undefined,
@@ -516,7 +533,7 @@ export function resolveCliModel(options: {
 	}
 
 	const result = resolveModelReference(
-		{ text: cliModel, provider, thinkingSuffix: "strict", fuzzy: true },
+		{ text: cliModel, provider: cliProvider, thinkingSuffix: "strict", fuzzy: true },
 		models,
 		// An inline key goes to whichever provider is selected, so stored credentials must not choose it
 		inlineApiKey ? () => false : (providerId) => modelRuntime.hasConfiguredAuth(providerId),
@@ -637,7 +654,7 @@ export async function findInitialModel(options: {
 	// provider has any cached models. Share one deadline and one attempt per provider
 	// across restoration, saved preferences and automatic selection.
 	const pending = new Map<string, string>();
-	if (process.env.PI_OFFLINE === undefined) {
+	if (allowsStartupNetwork()) {
 		for (const provider of modelRuntime.getProviders()) {
 			if (provider.getDefaultModelId && provider.refreshModels && modelRuntime.hasConfiguredAuth(provider.id)) {
 				pending.set(provider.id, provider.name);
@@ -658,10 +675,13 @@ export async function findInitialModel(options: {
 
 	async function restore(provider: string, id: string) {
 		if (!modelRuntime.hasConfiguredAuth(provider)) return undefined;
-		const cached = modelRuntime.getModel(provider, id);
+		// getModel() includes models this account cannot use. Check the same snapshot before and after discovery.
+		const available = () =>
+			modelRuntime.getAvailableSnapshot().find((entry) => entry.provider === provider && entry.id === id);
+		const cached = available();
 		if (cached || !pending.has(provider)) return cached;
 		await discover(provider);
-		return modelRuntime.getAvailableSnapshot().find((entry) => entry.provider === provider && entry.id === id);
+		return available();
 	}
 
 	const previous = options.sessionModel;

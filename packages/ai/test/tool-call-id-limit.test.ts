@@ -61,13 +61,50 @@ function responsesIds(ids: string[], answered = ids.length) {
 	};
 }
 
-describe("tool call ids over an API's length limit", () => {
+describe("tool call ids normalized for another API", () => {
 	const long = [`${TOOL}_1798100970183_1`, `${TOOL}_1798100970183_2`];
 
 	it("keeps ids within the limit as they are", () => {
 		const id = "a".repeat(64);
 		expect(limitToolCallId(id, id, 64)).toBe(id);
 		expect(responsesIds(["read_1798100970183_1", id]).calls).toEqual(["read_1798100970183_1", id]);
+	});
+
+	// Codex rejects trailing underscores (#1022).
+	it.each([
+		["read_1", "read:1", "read/1"],
+		["read", "read_", "read__"],
+	])("keeps %s distinct from %s and %s after normalization", (first, second, third) => {
+		const ids = [first, second, third];
+		const { calls, results } = responsesIds(ids, 2);
+		expect(calls[0]).toBe(first);
+		expect(new Set(calls).size).toBe(ids.length);
+		for (const id of calls) expect(id).toMatch(/^[a-zA-Z0-9_-]{0,63}[a-zA-Z0-9-]$/);
+		expect(responsesIds([second]).calls).toEqual([calls[1]]);
+		expect(results).toEqual([
+			{ id: calls[0], output: `result of ${first}` },
+			{ id: calls[1], output: `result of ${second}` },
+			{ id: calls[2], output: "No result provided" },
+		]);
+	});
+
+	it("replays reordered results against the right Gemini calls after replacing punctuation", () => {
+		const ids = ["read_1", "read:1", "read/1"];
+		const [user, reply, first, second] = history(ids, 2);
+		const google = convertGoogleMessages(
+			{
+				id: "gemini-3-pro",
+				api: "google-vertex",
+				provider: "google-vertex",
+				input: ["text"],
+			} as Model<"google-vertex">,
+			normalizeContext({ messages: [user, reply, second, first] }),
+		);
+		const calls = google[1].parts?.map((part) => part.functionCall?.id) ?? [];
+		expect(calls[0]).toBe(ids[0]);
+		expect(new Set(calls).size).toBe(ids.length);
+		expect(google[2].parts?.map((part) => part.functionResponse?.id)).toEqual([calls[1], calls[0], calls[2]]);
+		expect(google[2].parts?.[2]?.functionResponse?.response).toEqual({ error: "No result provided" });
 	});
 
 	it("keeps cut ids different, within the limit and the same in every request", () => {

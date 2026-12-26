@@ -6,6 +6,8 @@
 
 import { resolve } from "node:path";
 import { ENV_AGENT_DIR, expandTildePath } from "../config.ts";
+import { LITERAL_VALUE_OPTIONS } from "./args.ts";
+import { isPackageManagementCommand } from "./package-commands.ts";
 
 /** The arguments without `--agent-dir <dir>`, and the directory it named (the last one wins). */
 export type AgentDirArg =
@@ -25,6 +27,7 @@ export function applyAgentDirArg(args: string[]): AgentDirArg {
 }
 
 function takeAgentDirArg(args: string[]): AgentDirArg {
+	if (!args.includes("--agent-dir")) return { kind: "ok", args, agentDir: undefined };
 	const rest: string[] = [];
 	let agentDir: string | undefined;
 	for (let i = 0; i < args.length; i++) {
@@ -35,6 +38,15 @@ function takeAgentDirArg(args: string[]): AgentDirArg {
 		}
 		if (arg !== "--agent-dir") {
 			rest.push(arg);
+			// Subcommands have their own switches, such as `update --models` and `auth login --api-key`.
+			if (
+				i + 1 < args.length &&
+				LITERAL_VALUE_OPTIONS.has(arg) &&
+				rest[0] !== "auth" &&
+				!isPackageManagementCommand(rest[0])
+			) {
+				rest.push(args[++i]);
+			}
 			continue;
 		}
 		agentDir = args[++i];

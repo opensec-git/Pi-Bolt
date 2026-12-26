@@ -137,9 +137,13 @@ function collectExtensionPackageWarnings(
 			if (cached.warning !== null) warnings.push({ path: packageJsonPath, warning: cached.warning });
 			continue;
 		}
-		let manifest: { dependencies?: unknown };
+		let dependencies: unknown;
 		try {
-			manifest = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8"))) as { dependencies?: unknown };
+			const manifest: unknown = JSON.parse(stripBom(readFileSync(packageJsonPath, "utf-8")));
+			if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
+				throw new SyntaxError("Expected package.json to contain an object");
+			}
+			dependencies = "dependencies" in manifest ? manifest.dependencies : undefined;
 		} catch (error) {
 			if (!running) throw error;
 			const message = error instanceof Error ? error.message : String(error);
@@ -147,12 +151,8 @@ function collectExtensionPackageWarnings(
 			continue;
 		}
 		let warning: string | null = null;
-		if (
-			typeof manifest.dependencies === "object" &&
-			manifest.dependencies !== null &&
-			!Array.isArray(manifest.dependencies)
-		) {
-			const hostDependencies = Object.keys(manifest.dependencies)
+		if (typeof dependencies === "object" && dependencies !== null && !Array.isArray(dependencies)) {
+			const hostDependencies = Object.keys(dependencies)
 				.filter((name) => HOST_PROVIDED_EXTENSION_PACKAGES.has(name))
 				.sort();
 			if (hostDependencies.length > 0) {
@@ -198,9 +198,9 @@ function mergeExtensionWarnings(
 	result: LoadExtensionsResult,
 	warnings: Array<{ path: string; warning: string }>,
 ): void {
-	result.warnings = [
-		...new Map([...(result.warnings ?? []), ...warnings].map((warning) => [warning.path, warning])).values(),
-	];
+	// The two passes can repeat a diagnostic. One extension can also report several distinct issues.
+	const all = [...(result.warnings ?? []), ...warnings];
+	result.warnings = [...new Map(all.map((item) => [JSON.stringify([item.path, item.warning]), item])).values()];
 }
 
 type BuiltinExtension = Exclude<InlineExtension, ExtensionFactory>;
@@ -210,6 +210,29 @@ export function isBuiltinExtension(input: InlineExtension): input is BuiltinExte
 	return typeof input !== "function" && input.builtin === true;
 }
 
+/** Undo the discarded factories' registrations before binding the runner. The first remaining default wins. */
+function retainExtensions(
+	extensions: Extension[],
+	runtime: ExtensionRuntime,
+	keep: (extension: Extension) => boolean,
+): Extension[] {
+	const retained = extensions.filter((extension) => {
+		if (keep(extension)) return true;
+		withdrawExtension(extension);
+		return false;
+	});
+	if (retained.length !== extensions.length) {
+		for (const extension of retained) {
+			for (const flag of extension.flags.values()) {
+				if (flag.default !== undefined && !runtime.flagValues.has(flag.name)) {
+					runtime.flagValues.set(flag.name, flag.default);
+				}
+			}
+		}
+	}
+	return retained;
+}
+
 /**
  * Leave out replaceable extensions (see `InlineExtension`) that share a tool, command, or flag name
  * with another extension. For example, a third-party MCP extension that registers `/mcp` replaces
@@ -217,6 +240,7 @@ export function isBuiltinExtension(input: InlineExtension): input is BuiltinExte
  */
 function omitReplacedExtensions(
 	extensions: Extension[],
+	runtime: ExtensionRuntime,
 	warnings?: Array<{ path: string; warning: string }>,
 ): Extension[] {
 	const names = (extension: Extension) => [
@@ -229,7 +253,7 @@ function omitReplacedExtensions(
 			.filter((extension) => !extension.replaceable)
 			.flatMap((extension) => names(extension).map((name) => [name, extension] as const)),
 	);
-	return extensions.filter((extension) => {
+	return retainExtensions(extensions, runtime, (extension) => {
 		if (!extension.replaceable) return true;
 		const replacement = names(extension)
 			.map((name) => ({ name, extension: taken.get(name) }))
@@ -721,9 +745,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	extendResources(paths: ResourceExtensionPaths): void {
-		const skillPaths = this.normalizeExtensionPaths(paths.skillPaths ?? []);
-		const promptPaths = this.normalizeExtensionPaths(paths.promptPaths ?? []);
-		const themePaths = this.normalizeExtensionPaths(paths.themePaths ?? []);
+		const skillPaths = this.noSkills ? [] : this.normalizeExtensionPaths(paths.skillPaths ?? []);
+		const promptPaths = this.noPromptTemplates ? [] : this.normalizeExtensionPaths(paths.promptPaths ?? []);
+		const themePaths = this.noThemes ? [] : this.normalizeExtensionPaths(paths.themePaths ?? []);
 
 		for (const entry of skillPaths) {
 			this.extensionSkillSourceInfos.set(entry.path, createSourceInfo(entry.path, entry.metadata));
@@ -778,13 +802,29 @@ export class DefaultResourceLoader implements ResourceLoader {
 			clearResourceCaches();
 		}
 
-		let preTrustExtensions: LoadExtensionsResult | undefined;
-		if (options?.resolveProjectTrust) {
-			preTrustExtensions = await this.loadProjectTrustExtensions();
-			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
-			this.settingsManager.setProjectTrusted(projectTrusted);
+		const preTrustExtensions = options?.resolveProjectTrust ? await this.loadProjectTrustExtensions() : undefined;
+		const runtime = preTrustExtensions?.runtime ?? createExtensionRuntime();
+		try {
+			if (preTrustExtensions && options?.resolveProjectTrust) {
+				const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
+				this.settingsManager.setProjectTrusted(projectTrusted);
+			}
+			const next = await this.reloadResources(runtime, preTrustExtensions);
+			// Standalone SDK reloads have no AgentSession to retire the previous runtime.
+			if (this.loaded && this.extensionsResult.runtime !== next.runtime) this.extensionsResult.runtime.invalidate();
+			this.extensionsResult = next;
+			this.loaded = true;
+		} catch (error) {
+			// An aborted pass must not leave its listeners on the caller's event bus.
+			runtime.invalidate();
+			throw error;
 		}
+	}
 
+	private async reloadResources(
+		runtime: ExtensionRuntime,
+		preTrustExtensions: LoadExtensionsResult | undefined,
+	): Promise<LoadExtensionsResult> {
 		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
 		await this.settingsManager.reload();
 		// One realpath per resource at most for this pass (resource-path-keys.ts).
@@ -864,7 +904,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		);
 
 		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath, this.loaded);
-		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions);
+		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, runtime, preTrustExtensions);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
 			if (isLocalPath(p)) {
@@ -874,8 +914,8 @@ export class DefaultResourceLoader implements ResourceLoader {
 				}
 			}
 		}
-		this.extensionsResult = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
-		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
+		const next = this.extensionsOverride ? this.extensionsOverride(extensionsResult) : extensionsResult;
+		this.applyExtensionSourceInfo(next.extensions, metadataByPath);
 
 		const skillPaths = this.noSkills
 			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths, pathKeys)
@@ -944,7 +984,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.appendSystemPromptSourcePaths = appendSources
 			.filter((source) => existsSync(source))
 			.map((source) => resolvePath(source));
-		this.loaded = true;
+		return next;
 	}
 
 	private async loadCurrentExtensionSet(options: { includeInlineFactories: boolean }): Promise<LoadExtensionsResult> {
@@ -986,7 +1026,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 		extensionsResult.extensions.push(...inlineExtensions.extensions);
 		extensionsResult.errors.push(...inlineExtensions.errors);
 		const replacementWarnings: Array<{ path: string; warning: string }> = [];
-		extensionsResult.extensions = omitReplacedExtensions(extensionsResult.extensions, replacementWarnings);
+		extensionsResult.extensions = omitReplacedExtensions(
+			extensionsResult.extensions,
+			extensionsResult.runtime,
+			replacementWarnings,
+		);
 		mergeExtensionWarnings(extensionsResult, replacementWarnings);
 		return extensionsResult;
 	}
@@ -1035,10 +1079,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	private async loadFinalExtensionSet(
 		extensionPaths: string[],
+		runtime: ExtensionRuntime,
 		preTrustExtensions: LoadExtensionsResult | undefined,
 	): Promise<LoadExtensionsResult> {
 		if (extensionPaths.length === 0 && this.extensionFactories.length === 0 && !preTrustExtensions) {
-			return { extensions: [], errors: [], runtime: createExtensionRuntime() };
+			return { extensions: [], errors: [], runtime };
 		}
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
 		const preloaded = preTrustExtensions?.extensions ?? [];
@@ -1055,18 +1100,17 @@ export class DefaultResourceLoader implements ResourceLoader {
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
 		// Those that the project's settings turn off leave nothing behind for the others to meet.
-		const wantedPaths = new Set(extensionPaths.map((path) => this.getExtensionPathKey(path)));
-		const unwanted = [...preloadedByPath].filter(([pathKey]) => !wantedPaths.has(pathKey));
-		if (preTrustExtensions && unwanted.length > 0) {
-			for (const [, extension] of unwanted) withdrawExtension(extension);
-			// (A flag has the default of the first extension that registers it: now that of one that stays.)
-			const { flagValues } = preTrustExtensions.runtime;
-			const staying = preloaded.filter((extension) => !unwanted.some(([, other]) => other === extension));
-			for (const flag of staying.flatMap((extension) => [...extension.flags.values()])) {
-				if (flag.default !== undefined && !flagValues.has(flag.name)) flagValues.set(flag.name, flag.default);
+		if (preTrustExtensions && preloadedByPath.size > 0) {
+			const wantedPaths = new Set(extensionPaths.map((path) => this.getExtensionPathKey(path)));
+			const unwanted = new Set<Extension>();
+			for (const [key, extension] of preloadedByPath) {
+				if (!wantedPaths.has(key)) unwanted.add(extension);
+			}
+			if (unwanted.size > 0) {
+				retainExtensions(preloaded, preTrustExtensions.runtime, (extension) => !unwanted.has(extension));
 			}
 		}
-		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
+		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, runtime);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
 			loadedByPath.set(getResourcePathKey(extension.resolvedPath), extension);
@@ -1082,7 +1126,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const replacementWarnings: Array<{ path: string; warning: string }> = [];
 		const extensionsResult: LoadExtensionsResult = {
-			extensions: omitReplacedExtensions(orderedExtensions, replacementWarnings),
+			extensions: omitReplacedExtensions(orderedExtensions, remainingExtensions.runtime, replacementWarnings),
 			errors: [...(preTrustExtensions?.errors ?? []), ...remainingExtensions.errors, ...inlineExtensions.errors],
 			warnings: [...(preTrustExtensions?.warnings ?? []), ...(remainingExtensions.warnings ?? [])],
 			runtime: remainingExtensions.runtime,

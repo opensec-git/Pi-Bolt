@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discoverAndLoadExtensions } from "../src/core/extensions/loader.ts";
+import { collectAutoExtensionEntries, DefaultPackageManager } from "../src/core/package-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -192,6 +194,108 @@ describe("extensions discovery", () => {
 		expect(result.extensions).toHaveLength(1);
 		expect(result.extensions[0].path).toContain("src");
 		expect(result.extensions[0].path).toContain("main.ts");
+	});
+
+	it("applies the same manifest globs and exclusions to discovered and explicit extensions", async () => {
+		const pkg = path.join(extensionsDir, "multi");
+		const src = path.join(pkg, "src");
+		fs.mkdirSync(src, { recursive: true });
+		fs.writeFileSync(path.join(pkg, "index.ts"), extensionCode);
+		fs.writeFileSync(path.join(src, "desired.ts"), extensionCode);
+		fs.writeFileSync(path.join(src, "old.ts"), extensionCode);
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({ pi: { extensions: ["./src/*.ts", "./src/desired.ts", "!./src/old.ts"] } }),
+		);
+
+		const manager = new DefaultPackageManager({
+			cwd: tempDir,
+			agentDir: tempDir,
+			settingsManager: SettingsManager.inMemory(),
+		});
+		const expected = [path.join(src, "desired.ts")];
+		const explicit = await manager.resolveExtensionSources([pkg]);
+		const discovered = await manager.resolve(undefined, undefined, new Set(["extensions"]));
+		const loaded = await discoverAndLoadExtensions([], tempDir, tempDir);
+		expect(explicit.extensions.map((e) => e.path)).toEqual(expected);
+		expect(discovered.extensions.map((e) => e.path)).toEqual(expected);
+		expect(collectAutoExtensionEntries(extensionsDir)).toEqual(expected);
+		expect(loaded.errors).toEqual([]);
+		expect(loaded.extensions.map((e) => e.path)).toEqual(expected);
+	});
+
+	it("applies a manifest on the extensions directory itself in the SDK", async () => {
+		const desired = path.join(extensionsDir, "desired.ts");
+		fs.writeFileSync(desired, extensionCode);
+		fs.writeFileSync(path.join(extensionsDir, "helper.ts"), "export const value = 1;");
+		fs.writeFileSync(
+			path.join(extensionsDir, "package.json"),
+			JSON.stringify({ pi: { extensions: ["*.ts", "!helper.ts"] } }),
+		);
+
+		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+		expect(result.errors).toEqual([]);
+		expect(result.extensions.map((e) => e.path)).toEqual([desired]);
+	});
+
+	it("shares directory ignore rules with the SDK and keeps explicitly requested files", async () => {
+		const desired = path.join(extensionsDir, "desired.ts");
+		const explicit = path.join(extensionsDir, "manual.ts");
+		fs.writeFileSync(desired, extensionCode);
+		fs.writeFileSync(explicit, extensionCode);
+		fs.writeFileSync(path.join(extensionsDir, ".hidden.ts"), extensionCode);
+		fs.writeFileSync(path.join(extensionsDir, "helper.ts"), extensionCode);
+		fs.writeFileSync(path.join(extensionsDir, ".gitignore"), "manual.ts\nhelper.ts\n");
+
+		const result = await discoverAndLoadExtensions([explicit], tempDir, tempDir);
+		expect(result.errors).toEqual([]);
+		expect(result.extensions.map((e) => e.path)).toEqual([desired, explicit]);
+	});
+
+	it("keeps sibling files beside an SDK root index while treating a configured directory as one package", async () => {
+		const direct = path.join(extensionsDir, "index.ts");
+		const sibling = path.join(extensionsDir, "sibling.ts");
+		const configured = path.join(tempDir, "configured");
+		const entry = path.join(configured, "index.ts");
+		fs.mkdirSync(configured);
+		for (const file of [direct, sibling, entry, path.join(configured, "helper.ts")]) {
+			fs.writeFileSync(file, extensionCode);
+		}
+
+		const result = await discoverAndLoadExtensions([configured], tempDir, tempDir);
+		expect(result.errors).toEqual([]);
+		expect(result.extensions.map((e) => e.path)).toEqual([direct, sibling, entry]);
+	});
+
+	it.each([{ extensions: ["*.ts", "!index.ts"] }, { extensions: ["src/*.ts"] }, { extensions: [] }])(
+		"does not load the index for an empty manifest selection $extensions",
+		async ({ extensions }) => {
+			const pkg = path.join(extensionsDir, "empty");
+			fs.mkdirSync(pkg);
+			fs.writeFileSync(path.join(pkg, "index.ts"), extensionCode);
+			fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ pi: { extensions } }));
+
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			expect(result.errors).toEqual([]);
+			expect(result.extensions).toEqual([]);
+		},
+	);
+
+	it("expands directory matches once even when a manifest names its own directory", async () => {
+		const pkg = path.join(extensionsDir, "multi");
+		const group = path.join(pkg, "groups", "one");
+		fs.mkdirSync(group, { recursive: true });
+		fs.writeFileSync(path.join(group, "index.ts"), extensionCode);
+		fs.writeFileSync(path.join(pkg, "index.ts"), extensionCode);
+		fs.writeFileSync(
+			path.join(pkg, "package.json"),
+			JSON.stringify({ pi: { extensions: [".", "groups/*/", "groups/one", "groups/one/index.ts"] } }),
+		);
+
+		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+		expect(collectAutoExtensionEntries(extensionsDir)).toEqual([path.join(group, "index.ts")]);
+		expect(result.errors).toEqual([]);
+		expect(result.extensions.map((e) => e.path)).toEqual([path.join(group, "index.ts")]);
 	});
 
 	it("keeps package.json pi extension entries with leading tilde package-relative", async () => {

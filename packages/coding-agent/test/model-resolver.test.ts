@@ -350,6 +350,50 @@ function modelRef(m: Model<Api>): string {
 }
 
 describe("resolveModelReference", () => {
+	test("chooses the requested spelling once per provider before comparing providers", () => {
+		const text = "Case:high";
+		const models = [referenceModel("a", "case"), referenceModel("a", "Case"), referenceModel("b", "case")];
+		for (const catalog of [models, [...models].reverse()]) {
+			const result = resolveModelReference(
+				{ text, thinkingSuffix: "strict", fuzzy: true },
+				catalog,
+				(provider) => provider === "a",
+			);
+			expect(result).toMatchObject({ status: "resolved", model: models[1], thinkingLevel: "high" });
+			const both = resolveModelReference({ text, thinkingSuffix: "strict", fuzzy: true }, catalog, () => true);
+			expect(both).toMatchObject({ status: "ambiguous", usableCount: 2 });
+			if (both.status === "ambiguous") expect(both.candidates.map(modelRef).sort()).toEqual(["a/Case", "b/case"]);
+		}
+	});
+
+	test("breaks fuzzy ties by rank across providers but preserves exact ID ambiguity", () => {
+		const models = [referenceModel("preferred", "model-name"), referenceModel("other", "model-name", 2)];
+		const resolve = (text: string) =>
+			resolveModelReference({ text, thinkingSuffix: "strict", fuzzy: true }, models, () => true);
+		expect(resolve("model")).toMatchObject({ status: "resolved", model: models[0] });
+		expect(resolve("model-name")).toMatchObject({ status: "ambiguous", usableCount: 2 });
+	});
+
+	test("does not let catalog order break ties between case-insensitive provider prefixes", () => {
+		const models = [referenceModel("Local/v1", "text"), referenceModel("local/v1", "text")];
+		for (const catalog of [models, [...models].reverse()]) {
+			const resolve = (text: string, provider?: string, usable = (_id: string) => true) =>
+				resolveModelReference({ text, provider, thinkingSuffix: "strict", fuzzy: true }, catalog, usable);
+			expect(resolve("LOCAL/v1/text:high")).toMatchObject({
+				status: "ambiguous",
+				usableCount: 2,
+				thinkingLevel: "high",
+			});
+			expect(resolve("LOCAL/v1/tex", undefined, (id) => id === "local/v1")).toMatchObject({
+				status: "resolved",
+				model: models[1],
+			});
+			expect(resolve("LOCAL/v1/custom")).toEqual({ status: "not-found" });
+			expect(resolve("custom", "LOCAL/v1")).toEqual({ status: "not-found" });
+			expect(resolve("local/v1/custom", "LOCAL/v1")).toMatchObject({ target: { provider: "local/v1" } });
+		}
+	});
+
 	test.each(referenceCases)("$name", (testCase) => {
 		const usable = new Set(testCase.usable);
 		const request: ModelReferenceRequest = {
@@ -510,6 +554,23 @@ describe("resolveModelScopeWithDiagnostics", () => {
 });
 
 describe("resolveCliModel", () => {
+	test("preserves the case of a provider path for registered and custom models", () => {
+		const provider = "llama=http://host/chat";
+		const models = [referenceModel("llama=http://host/Chat", "text"), referenceModel(provider, "text")];
+		for (const catalog of [models, [...models].reverse()]) {
+			const modelRuntime = {
+				getModels: () => catalog,
+				hasConfiguredAuth: () => true,
+			} as unknown as Parameters<typeof resolveCliModel>[0]["modelRuntime"];
+			for (const id of ["text", "custom"]) {
+				const qualified = resolveCliModel({ cliModel: `${provider}/${id}`, modelRuntime });
+				const constrained = resolveCliModel({ cliModel: id, cliProvider: provider, modelRuntime });
+				expect(qualified.model).toMatchObject({ provider, id });
+				expect(constrained.model).toMatchObject({ provider, id });
+			}
+		}
+	});
+
 	test("materializes only the provider default for a custom model id", () => {
 		const first = mockModels[0];
 		const preferred = { ...first, id: defaultModelPerProvider.anthropic ?? first.id, contextWindow: 9000 };
@@ -886,6 +947,28 @@ describe("default model selection", () => {
 			await runtime.dispose();
 		},
 	);
+
+	test.each(["saved", "resumed"])("ignores a %s model outside the available snapshot", async (source) => {
+		const excluded = referenceModel("gateway", "excluded");
+		const available = referenceModel("gateway", "available");
+		const modelRuntime = {
+			getProviders: () => [],
+			getProvider: () => undefined,
+			getAvailableSnapshot: () => [available],
+			getModel: () => excluded,
+			hasConfiguredAuth: () => true,
+		} as unknown as Parameters<typeof findInitialModel>[0]["modelRuntime"];
+		const result = await findInitialModel({
+			modelRuntime,
+			scopedModels: [],
+			isContinuing: source === "resumed",
+			...(source === "resumed"
+				? { sessionModel: { provider: "gateway", modelId: "excluded" } }
+				: { defaultProvider: "gateway", defaultModelId: "excluded" }),
+		});
+		expect(result.model).toBe(available);
+		expect(result.fallbackMessage).toContain("gateway/excluded");
+	});
 
 	test.each([
 		{ recommended: "account", expected: "account" },

@@ -132,6 +132,8 @@ describe("theme picker", () => {
 		await vi.waitFor(() => expect(theme.fg("accent", "x")).toBe(loadThemeFromPath(customPath).fg("accent", "x")), {
 			timeout: 3000,
 		});
+		expect(getAvailableThemes()).not.toContain("my-nord");
+		expect(getThemeByName("my-nord")).toBeUndefined();
 	});
 
 	it("does not watch a custom file of a built-in's name that declares another name", async () => {

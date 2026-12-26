@@ -1,6 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FileEntry, SessionEntry, SessionMessageEntry } from "../../src/core/session-manager.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import { parseSessionEntries, SessionManager } from "../../src/core/session-manager.ts";
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -122,6 +125,28 @@ describe("SessionManager.inMemory with preloaded entries", () => {
 		expect(session.isPersisted()).toBe(false);
 	});
 
+	it("reads a session into memory without completing its last line on disk", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-session-memory-"));
+		try {
+			const file = join(dir, "source.jsonl");
+			const legacy = '{"type":"session","id":"old","timestamp":"2026-01-01T00:00:00Z","cwd":"/project"}';
+			writeFileSync(file, legacy);
+			const session = SessionManager.inMemory(dir);
+			session.setSessionFile(file);
+			expect(session.getHeader()).toMatchObject({ id: "old", version: 3 });
+			const leaf = session.appendMessage(userMessage("continued"));
+			expect(readFileSync(file, "utf8")).toBe(legacy);
+			session.createBranchedSession(leaf);
+			expect(session.getSessionFile()).toBeUndefined();
+
+			session.setSessionFile(file);
+			expect(session.newSession()).toBeUndefined();
+			expect(session.getSessionFile()).toBeUndefined();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("starts an empty session when the entries are empty", () => {
 		const session = SessionManager.inMemory("/project", { id: "empty-session" }, []);
 
@@ -155,12 +180,35 @@ describe("SessionManager.inMemory with preloaded entries", () => {
 			} as unknown as SessionMessageEntry,
 		];
 
+		const original = structuredClone(entries);
 		const session = SessionManager.inMemory("/project", undefined, entries);
 		const restored = session.getEntries()[0] as SessionMessageEntry;
 
 		expect(session.getHeader()!.version).toBe(3);
 		expect(restored.message.role).toBe("custom");
 		expect(restored.id).toBe("abc12345");
+		expect(entries).toEqual(original);
+	});
+
+	it.each([0, 1, 2, 3])("retains messages from legacy compaction index %i, counting the header", (index) => {
+		const entries = parseSessionEntries(`
+{"type":"session","id":"legacy","timestamp":"2026-01-01T00:00:00Z","cwd":"/project"}
+{"type":"message","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":"one","timestamp":1}}
+{"type":"message","timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":"two","timestamp":2}}
+{"type":"compaction","timestamp":"2026-01-01T00:00:03Z","summary":"summary","firstKeptEntryIndex":${index},"tokensBefore":10}
+`);
+		const original = structuredClone(entries);
+		const session = SessionManager.inMemory("/project", undefined, entries);
+		const [first, second] = session.getBranch();
+		expect(first.id).toBeDefined();
+		expect(second.parentId).toBe(first.id);
+		expect(entries).toEqual(original);
+
+		const messages = session.buildSessionMessages();
+		expect(messages[0].role).toBe("compactionSummary");
+		expect(messages.slice(1)).toEqual(
+			entries.slice(index).flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+		);
 	});
 
 	it("adopts headerless entries as current-version without migrating them", () => {

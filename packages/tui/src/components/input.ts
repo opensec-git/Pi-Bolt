@@ -10,7 +10,14 @@ import {
 	type TuiMouseEventResult,
 } from "../tui.ts";
 import { UndoStack } from "../undo-stack.ts";
-import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, truncateToWidth, visibleWidth } from "../utils.ts";
+import {
+	getGraphemeCellRange,
+	getGraphemeSegmenter,
+	isWhitespaceChar,
+	sliceByColumn,
+	truncateToWidth,
+	visibleWidth,
+} from "../utils.ts";
 import { findWordBackward, findWordForward } from "../word-navigation.ts";
 
 interface InputState {
@@ -432,9 +439,11 @@ export class Input implements Component, Focusable {
 
 		if (this.value.length === 0 && this.placeholder) {
 			const placeholder = truncateToWidth(this.placeholder, availableWidth, "");
-			const graphemes = [...getGraphemeSegmenter().segment(placeholder)];
-			const atCursor = graphemes[0]?.segment ?? " ";
-			const afterCursor = placeholder.slice(atCursor.length);
+			// A clipped placeholder may contain only an ANSI reset. Keep escape sequences intact
+			// and draw a blank cursor when no visible character fits.
+			const first = getGraphemeCellRange(placeholder, 0);
+			const atCursor = first ? sliceByColumn(placeholder, 0, first.end, true) : " ";
+			const afterCursor = first ? placeholder.slice(atCursor.length) : "";
 			const marker = this.focused ? CURSOR_MARKER : "";
 			const cursorChar = renderFakeCursor(this.placeholderStyle(atCursor));
 			const textWithCursor = marker + cursorChar + this.placeholderStyle(afterCursor);
@@ -456,29 +465,13 @@ export class Input implements Component, Focusable {
 			const scrollWidth = this.cursor === this.value.length ? availableWidth - 1 : availableWidth;
 			const cursorCol = visibleWidth(this.value.slice(0, this.cursor));
 
-			if (scrollWidth > 0) {
-				const halfWidth = Math.floor(scrollWidth / 2);
-				let startCol = 0;
-
-				if (cursorCol < halfWidth) {
-					// Cursor near start
-					startCol = 0;
-				} else if (cursorCol > totalWidth - halfWidth) {
-					// Cursor near end
-					startCol = Math.max(0, totalWidth - scrollWidth);
-				} else {
-					// Cursor in middle
-					startCol = Math.max(0, cursorCol - halfWidth);
-				}
-
-				this.renderedStartColumn = startCol;
-				visibleText = sliceByColumn(this.value, startCol, scrollWidth, true);
-				const beforeCursor = sliceByColumn(this.value, startCol, Math.max(0, cursorCol - startCol), true);
-				cursorDisplay = beforeCursor.length;
-			} else {
-				visibleText = "";
-				cursorDisplay = 0;
-			}
+			// Center the cursor where possible, leaving room for a two-column character under it.
+			const offset = scrollWidth > 2 ? Math.floor(scrollWidth / 2) : 0;
+			const startCol = Math.max(0, Math.min(cursorCol - offset, totalWidth - scrollWidth));
+			// Even a window showing only the end cursor needs its column for mouse presses.
+			this.renderedStartColumn = startCol;
+			visibleText = sliceByColumn(this.value, startCol, scrollWidth, true);
+			cursorDisplay = sliceByColumn(this.value, startCol, cursorCol - startCol, true).length;
 		}
 
 		// Build line with fake cursor

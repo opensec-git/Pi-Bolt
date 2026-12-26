@@ -100,6 +100,19 @@ beforeEach(() => {
 });
 
 describe("bedrock failure diagnostics", () => {
+	it("ends the stream with a setup error when the proxy protocol is unsupported", async () => {
+		const stream = streamBedrock(getModelFixture(), context, {
+			env: { HTTPS_PROXY: "socks5://proxy.invalid:1080", NO_PROXY: "other.invalid" },
+		});
+
+		const events = [];
+		for await (const event of stream) events.push(event.type);
+		const message = await stream.result();
+		expect(events).toEqual(["error"]);
+		expect(message.stopReason).toBe("error");
+		expect(message.errorMessage).toContain("Unsupported proxy protocol");
+	});
+
 	it("records status, error code and request id for a non-2xx from client.send()", async () => {
 		bedrockMock.send = {
 			kind: "reject",

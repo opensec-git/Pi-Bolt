@@ -3,8 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type NativeGrepOptions, nativeGrep } from "../src/core/tools/native-search.ts";
 import { releaseSearchMemory, searchPool } from "../src/core/tools/search-pool.ts";
@@ -89,8 +88,8 @@ describe("search workers", () => {
 
 	test("a process waiting on a search is kept alive by its workers", () => {
 		// (Between searches the workers are unreferenced; while one runs, nothing else may be waiting in the process.)
-		const module = pathToFileURL(resolve("src/core/tools/native-search.ts")).href;
-		const pool = pathToFileURL(resolve("src/core/tools/search-pool.ts")).href;
+		const module = new URL("../src/core/tools/native-search.ts", import.meta.url).href;
+		const pool = new URL("../src/core/tools/search-pool.ts", import.meta.url).href;
 		const script = `const { nativeGrep } = await import(${JSON.stringify(module)});
 const { searchPool } = await import(${JSON.stringify(pool)});
 const found = await nativeGrep({ root: ${JSON.stringify(root)}, isDirectory: true, pattern: "TODO", limit: 1000, keepChars: 100,
@@ -100,6 +99,7 @@ console.log("found", found.matches.length);`;
 			encoding: "utf8",
 			timeout: 60_000,
 		});
+		expect(run.status, run.stderr).toBe(0);
 		expect(run.stdout.trim()).toBe("found 64");
 	});
 

@@ -99,6 +99,40 @@ describe("SessionManager with damaged lines", () => {
 		expect(warn).not.toHaveBeenCalled();
 	});
 
+	it.each([undefined, {}, { content: null }])(
+		"keeps an earlier context edit when a later one has an invalid replacement %j",
+		(replacement) => {
+			const { file, ids } = writeSession();
+			const session = SessionManager.open(file, dir);
+			const parentId = session.appendContextEdit(ids[0], { content: "kept" });
+			session.close();
+			const edit = { type: "context_edit", id: "lost", parentId, targetId: ids[0], replacement };
+			fs.appendFileSync(file, `${JSON.stringify(edit)}\n`);
+
+			const restored = SessionManager.read(file);
+			expect(restored.buildSessionMessages()[0]).toMatchObject({ role: "user", content: "kept" });
+			expect(restored.getLeafId()).toBe(parentId);
+		},
+	);
+
+	it("keeps the intact blocks around a null block when resuming and counting messages", () => {
+		const { file } = writeSession();
+		const blocks = [
+			{ type: "text", text: "reply" },
+			{ type: "toolCall", id: "c", name: "read", arguments: {} },
+		];
+		const before = rewrite(file, (content) => {
+			const entry = JSON.parse(content[2]);
+			entry.message.content = [blocks[0], null, blocks[1]];
+			content[2] = JSON.stringify(entry);
+		});
+
+		const restored = SessionManager.open(file, dir);
+		expect(restored.getEntryStats()).toMatchObject({ toolCalls: 1, assistantMessages: 4 });
+		expect(restored.buildSessionMessages()[1]).toMatchObject({ role: "assistant", content: blocks });
+		expect(readFileSync(file, "utf8")).toBe(before);
+	});
+
 	it("keeps forks on their own parents", () => {
 		const session = SessionManager.create(dir, dir);
 		const root = session.appendMessage(userMsg("root"));

@@ -2406,7 +2406,7 @@ export function translatePattern(pattern: string): { source: string; ignoreCase:
 			return `${slashes}${units.length > 1 ? `(?:${escaped})` : escaped}`;
 		},
 	);
-	if (!/[[\\({\n\ud800-\udbff]/.test(source)) return { source, ignoreCase };
+	if (!/[.[\\({\n\ud800-\udbff]/.test(source)) return { source, ignoreCase };
 	return { ...translateForms(source), ignoreCase };
 }
 
@@ -2540,7 +2540,8 @@ function translateForms(source: string): { source: string; ripgrepOnly?: string 
 		if (c === "(" && next === "?" && !/^\(\?(?:[:=!]|<[=!]|<[A-Za-z_])/.test(source.slice(i))) {
 			ripgrepOnly ??= "an inline flag group";
 		}
-		out += c;
+		// Only LF ends a line in ripgrep. JavaScript's dot also excludes CR, U+2028 and U+2029.
+		out += c === "." ? "[^\\n]" : c;
 	}
 	return ripgrepOnly ? { source, ripgrepOnly } : { source: out };
 }
@@ -2710,11 +2711,16 @@ function firstOfAny(
 
 /** A word's characters in ripgrep's `\w` and `\b`, as the inside of a class of an expression with the u flag. */
 const WORD_CHARS = "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\u200c\\u200d";
-const WORD_FORMS: Record<string, string> = {
+const UNICODE_FORMS: Record<string, string> = {
+	d: "\\p{Nd}",
+	D: "\\P{Nd}",
+	s: "\\p{White_Space}",
+	S: "\\P{White_Space}",
 	w: `[${WORD_CHARS}]`,
 	W: `[^${WORD_CHARS}]`,
 	b: `(?:(?<=[${WORD_CHARS}])(?![${WORD_CHARS}])|(?<![${WORD_CHARS}])(?=[${WORD_CHARS}]))`,
-	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?![${WORD_CHARS}]))`,
+	// Between surrogate halves, neither side matches a word. Require a whole non-word character or the end.
+	B: `(?:(?<=[${WORD_CHARS}])(?=[${WORD_CHARS}])|(?<![${WORD_CHARS}])(?=[^${WORD_CHARS}]|$))`,
 };
 
 /** An expression for the flag `flag`, and whether it differs only for a line with an emoji. */
@@ -2743,7 +2749,8 @@ function unicodeSet(source: string, start: number): { out: string; end: number }
 		const char = c === "\\" ? (source[++i] ?? "") : c;
 		const escaped = c === "\\" && /[0-9A-Za-z]/.test(char);
 		plainDash = escaped && "wWdDsS".includes(char);
-		if (escaped) out += char === "w" ? WORD_CHARS : char === "W" ? WORD_FORMS.W : `\\${char}`;
+		if (plainDash) out += char === "w" ? WORD_CHARS : UNICODE_FORMS[char];
+		else if (escaped) out += `\\${char}`;
 		// (Signs have a meaning of their own in the v flag's classes.)
 		else out += /[!-/:-@[-`{-~]/.test(char) ? `\\x${char.charCodeAt(0).toString(16)}` : char;
 	}
@@ -2754,24 +2761,24 @@ function unicodeSet(source: string, start: number): { out: string; end: number }
 const LONG_CHAR = /[\ud800-\udfff]/;
 
 /**
- * `source` for the u flag, with `\w`, `\W`, `\b` and `\B` of words in any script, as ripgrep has them (JavaScript's know ASCII
- * words only: `name: \w+` would not find "name: Über"). An expression without them but with a form that takes any one
- * character (`.`, `\S`, `[^x]`), or with an emoji of its own, differs only for a line with an emoji (`onlyLongChars`).
+ * `source` for the u flag, with ripgrep's Unicode word boundaries, words, decimal digits and whitespace. JavaScript's
+ * `\w` and `\d` know only ASCII, and `\s` includes U+FEFF but omits U+0085. An expression without these forms but with
+ * a class such as `[^x]` or an emoji of its own differs only for a line with a character past U+FFFF (`onlyLongChars`).
  * Undefined for other expressions. With a `\W` in a class it is for the v flag (`sets`), which has classes within classes.
  */
 function unicodeWords(source: string, sets = false): UnicodeForm | undefined {
 	let anyChar = LONG_CHAR.test(source);
-	if (!anyChar && !/\\[wWbBSD]|\.|\[\^/.test(source)) return undefined;
+	if (!anyChar && !/\\[wWbBdDsS]|\.|\[\^/.test(source)) return undefined;
 	let out = "";
 	let inClass = false;
-	let words = false;
+	let unicodeClasses = false;
 	for (let i = 0; i < source.length; i++) {
 		const c = source[i];
 		if (c === "\\") {
 			const next = source[++i] ?? "";
-			if (inClass ? next === "w" : next in WORD_FORMS) {
-				words = true;
-				out += inClass ? WORD_CHARS : WORD_FORMS[next];
+			if (inClass ? /[wdDsS]/.test(next) : next in UNICODE_FORMS) {
+				unicodeClasses = true;
+				out += inClass && next === "w" ? WORD_CHARS : UNICODE_FORMS[next];
 				// (`[\w-.]`: with the u flag the `-` has to be escaped.)
 				if (inClass && source[i + 1] === "-" && source[i + 2] !== "]") {
 					out += "\\-";
@@ -2780,7 +2787,6 @@ function unicodeWords(source: string, sets = false): UnicodeForm | undefined {
 			} else if (inClass && next === "W") {
 				return unicodeWords(source, true);
 			} else {
-				if (next === "S" || next === "D") anyChar = true;
 				// (With the u flag only signs of the syntax may be escaped: `\"` is refused.)
 				out += /[0-9A-Za-z^$\\.*+?()[\]{}|/]/.test(next) || (inClass && next === "-") ? c + next : next;
 			}
@@ -2805,7 +2811,7 @@ function unicodeWords(source: string, sets = false): UnicodeForm | undefined {
 		}
 	}
 	if (sets) return { source: out, flag: "v", onlyLongChars: false };
-	return words || anyChar ? { source: out, flag: "u", onlyLongChars: !words } : undefined;
+	return unicodeClasses || anyChar ? { source: out, flag: "u", onlyLongChars: !unicodeClasses } : undefined;
 }
 
 /** A regular expression's test of one line, and its bound (regex-work.ts). */
@@ -3420,12 +3426,15 @@ async function searchInPieces(
 					return undefined;
 				}
 			}
-			if (readAt === 0 && bytesRead >= 2) {
+			// An abort during a read must stop the next read, even when this one finishes the search.
+			if (turns.due()) await turns.check();
+			const filled = kept + bytesRead;
+			// A short first read can split the two bytes of the mark.
+			if (bufferAt === 0 && kept < 2 && filled >= 2) {
 				const mark = buffer.readUInt16BE(0);
 				if (mark === 0xfffe || mark === 0xfeff) return "utf16";
 			}
 			readAt += bytesRead;
-			const filled = kept + bytesRead;
 			if (binary === "skip" && buffer.subarray(kept, filled).indexOf(0) !== -1) return undefined; // (Binary.)
 			if (binary === "nulIsLineBreak") nulsToLineBreaks(buffer.subarray(kept, filled));
 			const end = bytesRead === 0;
@@ -4444,6 +4453,7 @@ async function searchFiles(
 					}
 				}
 				contents = await reads[index];
+				if (settings.signal?.aborted) throw new Error("Operation aborted");
 				reads[index] = undefined; // (Done with it: let it go.)
 				trackedBytes = reservedSizes[index] ?? 0;
 				reservedSizes[index] = 0;
@@ -4463,9 +4473,11 @@ async function searchFiles(
 						slow,
 						binary,
 					);
-					if (found === "utf16")
+					if (turns.due()) await turns.check();
+					if (found === "utf16") {
 						contents = contents <= UTF16_FILE_BYTES ? await readFile(file).catch(skip) : undefined;
-					else if (found) for (const match of found) matches.push(match);
+						if (turns.due()) await turns.check();
+					} else if (found) for (const match of found) matches.push(match);
 				}
 				if (typeof contents !== "number") {
 					if (!contents || contents.length === 0) continue;

@@ -180,10 +180,11 @@ describe("AgentSession concurrent prompt guard", () => {
 
 	it("should queue extension-origin steering messages while streaming", async () => {
 		const model = getModel("anthropic", "claude-sonnet-4-6")!;
-		let abortSignal: AbortSignal | undefined;
+		const firstResponse = Promise.withResolvers<void>();
+		const steeringQueued = Promise.withResolvers<void>();
 		let sawSteeringMessage = false;
 		let lastInputSource: string | undefined;
-		const queueEvents: Array<{ steering: readonly string[]; followUp: readonly string[] }> = [];
+		let requests = 0;
 
 		const agent = new Agent({
 			getApiKey: () => "test-key",
@@ -192,8 +193,8 @@ describe("AgentSession concurrent prompt guard", () => {
 				systemPrompt: "Test",
 				tools: [],
 			},
-			streamFn: (_model, context, options) => {
-				abortSignal = options?.signal;
+			streamFn: (_model, context) => {
+				requests++;
 				const stream = createAssistantMessageEventStream();
 				queueMicrotask(() => {
 					const userTexts = context.messages
@@ -217,14 +218,10 @@ describe("AgentSession concurrent prompt guard", () => {
 					}
 
 					stream.push({ type: "start", partial: createAssistantMessage("") });
-					const checkAbort = () => {
-						if (abortSignal?.aborted) {
-							stream.push({ type: "error", reason: "aborted", error: createAssistantMessage("Aborted") });
-						} else {
-							setTimeout(checkAbort, 5);
-						}
-					};
-					checkAbort();
+					// A normal response lets the next turn take steering. Aborting cancels that turn.
+					void firstResponse.promise.then(() => {
+						stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Done") });
+					});
 				});
 				return stream;
 			},
@@ -256,8 +253,8 @@ describe("AgentSession concurrent prompt guard", () => {
 			resourceLoader: createTestResourceLoader({ extensionsResult }),
 		});
 		session.subscribe((event) => {
-			if (event.type === "queue_update") {
-				queueEvents.push({ steering: event.steering, followUp: event.followUp });
+			if (event.type === "queue_update" && event.steering.includes("Steer from extension")) {
+				steeringQueued.resolve();
 			}
 		});
 
@@ -275,16 +272,15 @@ describe("AgentSession concurrent prompt guard", () => {
 		expect(pi).toBeDefined();
 
 		pi!.sendUserMessage("Steer from extension", { deliverAs: "steer" });
-		await new Promise((resolve) => setTimeout(resolve, 25));
+		await steeringQueued.promise;
 
 		expect(session.pendingMessageCount).toBe(1);
 		expect(session.getSteeringMessages()).toContain("Steer from extension");
 		expect(lastInputSource).toBe("extension");
-		expect(queueEvents.some((event) => event.steering.includes("Steer from extension"))).toBe(true);
 
-		await session.abort();
-		await firstPrompt.catch(() => {});
-
+		firstResponse.resolve();
+		await firstPrompt;
+		expect(requests).toBe(2);
 		expect(sawSteeringMessage).toBe(true);
 	});
 

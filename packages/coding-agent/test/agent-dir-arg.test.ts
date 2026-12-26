@@ -106,6 +106,33 @@ describe("applyAgentDirArg", () => {
 		expect(process.env[ENV_AGENT_DIR]).toBeUndefined();
 	});
 
+	it("leaves --agent-dir alone when it is an option's value", () => {
+		const args = ["--system-prompt", "--agent-dir", "hello", "-n", "--agent-dir"];
+		expect(applyAgentDirArg(args)).toEqual({ kind: "ok", args, agentDir: undefined });
+		expect(process.env[ENV_AGENT_DIR]).toBeUndefined();
+	});
+
+	it("recognizes the directory after a literal -- and ignores it after the end of options", () => {
+		const args = ["--append-system-prompt", "--", "--agent-dir", "profile", "--", "--agent-dir", "message"];
+		expect(applyAgentDirArg(args)).toEqual({
+			kind: "ok",
+			args: ["--append-system-prompt", "--", "--", "--agent-dir", "message"],
+			agentDir: "profile",
+		});
+		expect(process.env[ENV_AGENT_DIR]).toBe(resolve("profile"));
+	});
+
+	it.each([
+		["update", "--models"],
+		["auth", "login", "fixture", "--api-key"],
+	])("still accepts the directory after switches of %s", (...command) => {
+		expect(applyAgentDirArg(["--agent-dir", "first", ...command, "--agent-dir", "second"])).toEqual({
+			kind: "ok",
+			args: command,
+			agentDir: "second",
+		});
+	});
+
 	it("reports a missing directory", () => {
 		expect(applyAgentDirArg(["--agent-dir"])).toEqual({
 			kind: "error",

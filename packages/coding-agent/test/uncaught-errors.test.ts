@@ -99,6 +99,26 @@ describe("unhandled rejections", () => {
 			}
 		});
 	});
+
+	it("still handles a rejection after a second non-interactive run registers its handlers", () => {
+		const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		withOwnListeners(() => {
+			const first = exitOnUncaughtErrors();
+			const second = exitOnUncaughtErrors();
+			try {
+				process.emit("unhandledRejection", new Error("second run"), Promise.resolve());
+				expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+				expect(process.listenerCount("uncaughtException")).toBe(1);
+				expect(process.listenerCount("unhandledRejection")).toBe(1);
+			} finally {
+				second();
+				first();
+			}
+			expect(process.listenerCount("uncaughtException")).toBe(0);
+			expect(process.listenerCount("unhandledRejection")).toBe(0);
+		});
+	});
 });
 
 describe("unhandled rejections in each mode", () => {
