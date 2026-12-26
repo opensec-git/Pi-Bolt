@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createEventBus } from "../src/core/event-bus.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
+import { createAgentSession } from "../src/core/sdk.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 
 describe("replacing an extension during discovery", () => {
@@ -61,6 +63,50 @@ describe("replacing an extension during discovery", () => {
 		await loader.reload();
 		eventBus.emit("ready", undefined);
 		expect(seen).toEqual(["host", "2", "host", "5"]);
+	});
+
+	it("leaves the extensions of an open session working when its loader is reloaded for another session", async () => {
+		const agentDir = join(cwd, "agent");
+		const settingsManager = SettingsManager.inMemory();
+		const eventBus = createEventBus();
+		const seen: string[] = [];
+		let generation = 0;
+		const loader = new DefaultResourceLoader({
+			cwd,
+			agentDir,
+			settingsManager,
+			noContextFiles: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+			eventBus,
+			extensionFactories: [
+				(pi) => {
+					const current = String(++generation);
+					pi.events.on("ready", () => seen.push(current));
+					pi.registerCommand("mark", { handler: async () => pi.appendEntry("mark", current) });
+				},
+			],
+		});
+		const open = async () => {
+			const options = { cwd, agentDir, settingsManager, resourceLoader: loader };
+			return (await createAgentSession({ ...options, sessionManager: SessionManager.inMemory(cwd) })).session;
+		};
+		const marks = (session: Awaited<ReturnType<typeof open>>) =>
+			session.sessionManager.getEntries().flatMap((entry) => (entry.type === "custom" ? [entry.data] : []));
+
+		await loader.reload();
+		const first = await open();
+		await loader.reload();
+		const second = await open();
+		await first.prompt("/mark");
+		await second.prompt("/mark");
+		expect([marks(first), marks(second)]).toEqual([["1"], ["2"]]);
+
+		first.dispose();
+		eventBus.emit("ready", undefined);
+		expect(seen).toEqual(["2"]);
+		second.dispose();
 	});
 
 	it.each([

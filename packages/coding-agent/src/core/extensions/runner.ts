@@ -480,6 +480,7 @@ export class ExtensionRunner {
 	) {
 		this.extensions = extensions;
 		this.runtime = runtime;
+		this.runtime.hasRunner = true;
 		// A handler still running when its session is replaced must not report into the replacement's UI.
 		this.runtime.reportError = (error) => {
 			if (!this.staleMessage) this.emitError(error);

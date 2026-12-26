@@ -810,8 +810,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 				this.settingsManager.setProjectTrusted(projectTrusted);
 			}
 			const next = await this.reloadResources(runtime, preTrustExtensions);
-			// Standalone SDK reloads have no AgentSession to retire the previous runtime.
-			if (this.loaded && this.extensionsResult.runtime !== next.runtime) this.extensionsResult.runtime.invalidate();
+			// A runtime no session took would keep its listeners. The others end with their session, which can stay open:
+			// several sessions may share this loader.
+			const previous = this.extensionsResult.runtime;
+			if (this.loaded && previous !== next.runtime && !previous.hasRunner) previous.invalidate();
 			this.extensionsResult = next;
 			this.loaded = true;
 		} catch (error) {
