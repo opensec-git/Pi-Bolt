@@ -67,8 +67,15 @@ export class FileModelsStore implements ModelsStore {
 		}
 	}
 
+	/** The file is a cache: content that is no JSON object (a write cut short) counts as empty, and the next write replaces it. */
 	private parse(content: string | undefined): StoredModels {
-		return content ? (JSON.parse(stripBom(content)) as StoredModels) : {};
+		if (!content) return {};
+		try {
+			const data: unknown = JSON.parse(stripBom(content));
+			return typeof data === "object" && data !== null && !Array.isArray(data) ? (data as StoredModels) : {};
+		} catch {
+			return {};
+		}
 	}
 
 	private updateReadState(readState: ModelsFileReadState, data: StoredModels, revision?: string): void {

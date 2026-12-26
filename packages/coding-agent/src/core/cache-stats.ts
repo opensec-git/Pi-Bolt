@@ -83,12 +83,12 @@ function detectMiss(
 	// Extra cost = missed tokens billed at the actual paid rate (input/cacheWrite,
 	// incl. write premium) instead of the cache-read rate. Missed tokens can only
 	// land in the input or cacheWrite buckets, so the paid rate comes straight
-	// from this message's own cost breakdown.
+	// from this message's own cost breakdown (0 without one: imported sessions can lack it).
 	const paidTokens = usage.input + usage.cacheWrite;
-	const paidPerToken = paidTokens > 0 ? (usage.cost.input + usage.cost.cacheWrite) / paidTokens : 0;
+	const paidPerToken = paidTokens > 0 ? ((usage.cost?.input ?? 0) + (usage.cost?.cacheWrite ?? 0)) / paidTokens : 0;
 	let readPerToken: number;
 	if (usage.cacheRead > 0) {
-		readPerToken = usage.cost.cacheRead / usage.cacheRead;
+		readPerToken = (usage.cost?.cacheRead ?? 0) / usage.cacheRead;
 	} else {
 		const cost = models.getModel(message.provider, message.model)?.cost;
 		readPerToken = cost ? getCostRates<CacheReadRate>(cost, promptTokens).cacheRead / 1_000_000 : 0;
