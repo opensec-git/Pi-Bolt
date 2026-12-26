@@ -55,6 +55,8 @@ import { jsonRpcErrorIn, McpHttpError } from "./transports/streamable-http.ts";
 import type { McpTransport } from "./transports/transport.ts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Largest delay `setTimeout` supports (about 24.8 days); it runs a longer one at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 const MAX_LIST_PAGES = 1_000;
 /**
  * Bounds `server/discover` after a rejected `initialize`. The server already answered once, so a
@@ -930,9 +932,12 @@ export class McpClient {
 	private armTimeout(id: JsonRpcId, entry: PendingRequest): void {
 		if (entry.timer) clearTimeout(entry.timer);
 		if (!Number.isFinite(entry.timeoutMs) || entry.timeoutMs <= 0) return;
-		entry.timer = setTimeout(() => {
-			this.cancelPending(id, new McpTimeoutError(entry.timeoutMs), entry.cancellable, "Request timed out");
-		}, entry.timeoutMs);
+		entry.timer = setTimeout(
+			() => {
+				this.cancelPending(id, new McpTimeoutError(entry.timeoutMs), entry.cancellable, "Request timed out");
+			},
+			Math.min(entry.timeoutMs, MAX_TIMER_MS),
+		);
 	}
 
 	private cancelPending(id: JsonRpcId, error: unknown, notifyServer: boolean, reason?: string): void {

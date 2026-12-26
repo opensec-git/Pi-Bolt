@@ -184,6 +184,18 @@ describe("McpClient", () => {
 		await client.close();
 	});
 
+	it("waits for a request whose timeout is longer than a timer can be", async () => {
+		const { clientTransport, server } = await createServer();
+		server.setHandler("tools/call", async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return { content: [{ type: "text", text: "done" }] };
+		});
+		const client = new McpClient({ name: "test-client", version: "1.0.0", requestTimeoutMs: 3_600_000_000 });
+		await client.connect(clientTransport);
+		await expect(client.callTool("slow", {})).resolves.toMatchObject({ content: [{ text: "done" }] });
+		await client.close();
+	});
+
 	it("renews the timeout on progress", async () => {
 		vi.useFakeTimers();
 		const { client, server } = await connect();

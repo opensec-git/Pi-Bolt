@@ -9,6 +9,7 @@ import {
 	createMcpToolName,
 	type JsonRpcMessage,
 	LATEST_PROTOCOL_VERSION,
+	McpAbortError,
 	McpAuthRequiredError,
 	McpHttpError,
 	McpSessionExpiredError,
@@ -526,6 +527,78 @@ describe("MCP connections", () => {
 			{ content: [{ type: "text", text: "ok" }] },
 		]);
 		expect(opened()).toBe(2);
+		await connection.close();
+	});
+
+	/** Whether `promise` is settled once everything that needs no timer has run. */
+	const settlesAtOnce = (promise: Promise<unknown>) =>
+		Promise.race([
+			promise.then(
+				() => true,
+				() => true,
+			),
+			new Promise<boolean>((resolve) => setImmediate(() => setImmediate(() => resolve(false)))),
+		]);
+
+	it("stops an aborted call that waits for the connection, which opens for the other calls", async () => {
+		const answer = Promise.withResolvers<void>();
+		const { connection, opened } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport();
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					await answer.promise;
+					return send(message);
+				};
+				return transport;
+			},
+		]);
+		const abort = new AbortController();
+		const removed = vi.spyOn(abort.signal, "removeEventListener");
+		const aborted = connection.callTool("echo", {}, { signal: abort.signal });
+		const kept = new AbortController();
+		const added = vi.spyOn(kept.signal, "addEventListener");
+		const cleaned = vi.spyOn(kept.signal, "removeEventListener");
+		const other = connection.callTool("echo", {}, { signal: kept.signal });
+		abort.abort();
+		expect(await settlesAtOnce(aborted)).toBe(true);
+		await expect(aborted).rejects.toBeInstanceOf(McpAbortError);
+		answer.resolve();
+		expect(await other).toEqual({ content: [{ type: "text", text: "ok" }] });
+		expect(opened()).toBe(1);
+		expect(removed).toHaveBeenCalled();
+		expect(cleaned.mock.calls.length).toBeGreaterThanOrEqual(added.mock.calls.length);
+		await connection.close();
+	});
+
+	it("stops an aborted request that waits to be sent again", async () => {
+		const failed = Promise.withResolvers<void>();
+		const { connection } = connect({ name: "fake", config: { command: "unused" }, source: "test" }, [
+			() => {
+				const transport = createTransport();
+				const send = transport.send.bind(transport);
+				transport.send = async (message: JsonRpcMessage) => {
+					if (!("method" in message) || message.method !== "resources/read") return send(message);
+					failed.resolve();
+					throw new McpHttpError(503, "busy");
+				};
+				return transport;
+			},
+		]);
+		await connection.getClient();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const abort = new AbortController();
+			const request = connection.readResource("fake://a", { signal: abort.signal });
+			await failed.promise;
+			await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+			abort.abort();
+			expect(await settlesAtOnce(request)).toBe(true);
+			await expect(request).rejects.toThrow("aborted");
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 		await connection.close();
 	});
 
