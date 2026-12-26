@@ -391,6 +391,24 @@ if [ ! -e "$svc/calls" ] && [ ! -e "$svc/inst/$NAME" ]; then pass "uninstall: an
 	fail "uninstall: another Pi-Bolt's remote control service is left alone"; cat "$svc/calls" 2>/dev/null; fi
 
 inst="$WORK/home/inst"
+# (On Linux, the default keeps the .start wrapper, while PIBOLT_NO_LAUNCHER links directly to pi.)
+if [ "$(uname -s)" != Darwin ]; then
+	out=$(install good)
+	if [ -x "$WORK/home/inst/$NAME/pi-start" ] && [ "$(readlink "$WORK/home/bin/pi-bolt")" = "$WORK/home/inst/$NAME.start" ] && [ -x "$WORK/home/inst/$NAME.start" ]; then
+		pass "a Linux install keeps the .start launcher by default"
+	elif [ ! -x "$WORK/home/inst/$NAME/pi-start" ]; then
+		pass "a Linux package without pi-start needs no .start launcher"
+	else
+		fail "a Linux install keeps the .start launcher by default"; printf '%s\n' "$out"; readlink "$WORK/home/bin/pi-bolt" 2>/dev/null || true
+	fi
+	out=$(install good PIBOLT_NO_LAUNCHER=1)
+	if [ "$(readlink "$WORK/home/bin/pi-bolt")" = "$WORK/home/inst/$NAME/pi" ] && [ ! -e "$WORK/home/inst/$NAME.start" ]; then
+		pass "PIBOLT_NO_LAUNCHER links directly to pi"
+	else
+		fail "PIBOLT_NO_LAUNCHER links directly to pi"; printf '%s\n' "$out"; readlink "$WORK/home/bin/pi-bolt" 2>/dev/null || true
+	fi
+fi
+
 out=$(install good)
 if [ ! -e "$inst/$NAME.previous" ]; then pass "a first install keeps no previous build"; else fail "a first install keeps no previous build"; fi
 printf 'an older build\n' >>"$inst/$NAME/pi-bolt.txt"
