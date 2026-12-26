@@ -107,6 +107,33 @@ describe("skills", () => {
 			}
 		});
 
+		it("applies a name in a nested ignore file at every depth below it, and a path only in its folder", () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-skills-ignore-"));
+			try {
+				for (const path of ["draft", "group/draft", "group/sub/draft", "group/sub/kept", "group/sub/!odd"]) {
+					mkdirSync(join(dir, path), { recursive: true });
+					writeFileSync(join(dir, path, "SKILL.md"), `---\nname: ${path}\ndescription: Test.\n---\n`);
+				}
+				const all = ["draft", "group/draft", "group/sub/!odd", "group/sub/draft", "group/sub/kept"];
+				const ignored = (rules: string) => {
+					writeFileSync(join(dir, "group", ".gitignore"), rules);
+					const names = loadSkillsFromDir({ dir, source: "test" }).skills.map((skill) => skill.name);
+					return all.filter((name) => !names.includes(name));
+				};
+
+				expect(ignored("draft\n")).toEqual(["group/draft", "group/sub/draft"]);
+				expect(ignored("draft/  \n")).toEqual(["group/draft", "group/sub/draft"]);
+				expect(ignored("/draft\n")).toEqual(["group/draft"]);
+				expect(ignored("sub/draft\n")).toEqual(["group/sub/draft"]);
+				expect(ignored("other/draft\n")).toEqual([]);
+				expect(ignored("dra*\n!draft\n")).toEqual([]);
+				expect(ignored("draft\n!/draft\n")).toEqual(["group/sub/draft"]);
+				expect(ignored("\\!odd\n")).toEqual(["group/sub/!odd"]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
 		it("should ignore unknown frontmatter fields", () => {
 			const { skills, diagnostics } = loadSkillsFromDir({
 				dir: join(fixturesDir, "unknown-field"),
