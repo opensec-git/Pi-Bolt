@@ -87,6 +87,8 @@ function sse(delta: Record<string, unknown>, finish: string | null = null): stri
 
 /** The tools the model was offered in its latest request. */
 let offeredTools: string[] = [];
+/** The text of the last user message in the model's latest request. */
+let lastPrompt: string | undefined;
 
 function startFakeModel(): Promise<Server> {
 	const server = createServer((req, res) => {
@@ -115,6 +117,11 @@ function startFakeModel(): Promise<Server> {
 					turn++;
 				}
 			}
+			const lastUser = request.messages?.findLast((message) => message.role === "user")?.content;
+			lastPrompt =
+				typeof lastUser === "string"
+					? lastUser
+					: (lastUser as Array<{ text?: string }> | undefined)?.map((block) => block.text ?? "").join("");
 			const script = SCRIPTS[Object.keys(SCRIPTS).find((name) => prompt.includes(`[${name}]`)) ?? "hello"];
 			const step = script[Math.min(turn, script.length - 1)];
 			if (step.status) {
@@ -795,6 +802,100 @@ process.stdin.on("data", (chunk) => {
 				return false;
 			}
 		});
+	});
+
+	it("keeps the editor's MCP servers when an extension opens another session in place", async () => {
+		const extensionPath = join(root, "replace-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	const command = (name, handler) => pi.registerCommand(name, { description: name, handler });
+	command("open-new", async (_args, ctx) => void (await ctx.newSession()));
+	command("open-file", async (path, ctx) => void (await ctx.switchSession(path)));
+	command("open-fork", async (_args, ctx) => {
+		const entry = ctx.sessionManager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "user");
+		await ctx.fork(entry.id);
+	});
+	command("list-servers", async (_args, ctx) => {
+		ctx.ui.notify("servers: " + pi.getMcpServers().map((server) => server.name).join(), "info");
+	});
+}
+`,
+		);
+		const sessionDir = join(root, "replaced-sessions");
+		const { client } = await startClient(["-e", extensionPath, "--session-dir", sessionDir]);
+		const start = async (name: string) => {
+			const server = { name, type: "http", url: "http://127.0.0.1:1/mcp", headers: [] };
+			const params = { cwd: projectDir, mcpServers: [server] };
+			return (await client.request<SessionResponse>("session/new", params)).sessionId;
+		};
+		const send = (sessionId: string, text: string) =>
+			client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+		const serversOf = async (sessionId: string) => {
+			const { length } = client.updates;
+			await send(sessionId, "/list-servers");
+			const notices = client.updates.slice(length).map(({ update }) => (update as { title?: string }).title);
+			return notices.find((title) => title?.startsWith("servers: "));
+		};
+		const [first, second] = [await start("one"), await start("two")];
+		expect(await serversOf(first)).toBe("servers: one");
+		await send(first, "/open-new");
+		expect(await serversOf(first)).toBe("servers: one");
+		await send(first, "[hello] hi");
+		await send(first, "/open-fork");
+		expect(await serversOf(first)).toBe("servers: one");
+		// A session that is open in the editor too, whose own servers stay.
+		await send(second, "[hello] hi");
+		const file = readdirSync(sessionDir).find((name) => name.includes(second)) as string;
+		await send(first, `/open-file ${join(sessionDir, file)}`);
+		expect(await serversOf(first)).toBe("servers: one");
+		await client.request("session/close", { sessionId: first });
+		await send(second, "/reload");
+		expect(await serversOf(second)).toBe("servers: two");
+	});
+
+	it("runs slash commands of prompts with an embedded file", async () => {
+		mkdirSync(join(projectDir, "templates"), { recursive: true });
+		const template = join(projectDir, "templates", "review.md");
+		writeFileSync(template, "Look for regressions: $ARGUMENTS");
+		const skill = join(projectDir, "demo-skill", "SKILL.md");
+		mkdirSync(dirname(skill), { recursive: true });
+		writeFileSync(skill, "---\nname: demo\ndescription: Demo\n---\nApply procedure X");
+		const extensionPath = join(root, "note-extension.ts");
+		writeFileSync(
+			extensionPath,
+			`export default function (pi) {
+	pi.registerCommand("note", { description: "note", handler: async (args, ctx) => ctx.ui.notify("note: " + args, "info") });
+}
+`,
+		);
+		const args = ["-e", extensionPath, "--prompt-template", template, "--skill", skill];
+		const { client } = await startClient(args);
+		const { sessionId } = await client.request<SessionResponse>("session/new", { cwd: projectDir, mcpServers: [] });
+		const file = `<file name="a.ts">\nexport {}\n</file>\n`;
+		/** What the model is sent for a prompt of `text` with a file, or undefined when it is not asked. */
+		const sent = async (text: string): Promise<string | undefined> => {
+			lastPrompt = undefined;
+			await client.request("session/prompt", {
+				sessionId,
+				prompt: [
+					{ type: "text", text },
+					{ type: "resource", resource: { uri: "a.ts", text: "export {}" } },
+				],
+			});
+			return lastPrompt;
+		};
+		expect(await sent("explain it")).toBe(`${file}explain it`);
+		expect(await sent("/no-such-command x")).toBe(`${file}/no-such-command x`);
+		expect(await sent("/review now")).toBe(`${file}Look for regressions: now`);
+		const expanded = await sent("/skill:demo now");
+		expect(expanded).toMatch(/^<skill name="demo"/);
+		expect(expanded?.endsWith(`</skill>\n\n${file}now`)).toBe(true);
+		expect(await sent("/note now")).toBeUndefined();
+		expect(client.updatesOf("notice").map((notice) => notice.title)).toContain("note: now");
+		await sent("/compact");
+		const replies = client.updatesOf("agent_message_chunk").map((chunk) => blockText(chunk.content));
+		expect(replies.join("")).toContain("Compacted the conversation");
 	});
 
 	it("changes the thinking level and model through config options", async () => {

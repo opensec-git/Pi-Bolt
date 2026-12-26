@@ -60,9 +60,11 @@ Other flags work as on the command line, for example `["--acp", "--model", "anth
   (`session/delete`: to the trash when the `trash` command is installed, as `/resume` in the terminal deletes). Sessions
   started in the editor open in the terminal with `pi-bolt --session <id>`, and the other way round.
 - **The editor's MCP servers**, passed when a session starts, connect next to those of `mcp.json` (stdio and HTTP; legacy SSE is not
-  supported). `/mcp` lists them. A server of the same name in `mcp.json` takes precedence.
+  supported). `/mcp` lists them. A server of the same name in `mcp.json` takes precedence. They stay when an extension opens
+  another Pi session in the same editor session.
 - **Images and files** in prompts: images are attached, `@` mentions read as the file's path, and embedded file contents are added to
-  the prompt as `<file>` blocks.
+  the prompt as `<file>` blocks. Prompt templates and skills run with them; extension commands and the built-in commands above
+  take no files and run without them.
 - **Cancel** stops the model and any running tool.
 
 Pi runs its own tools on the files and runs commands in its own shell. Extensions that ask the user something reach the editor:

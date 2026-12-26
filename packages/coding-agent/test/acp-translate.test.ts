@@ -19,13 +19,14 @@ import {
 	toolCallInfo,
 	toolResultContent,
 } from "../src/extensions/acp/translate.ts";
+import type { ContentBlock } from "../src/extensions/acp/types.ts";
 import { JsonRpcConnection } from "../src/extensions/json-rpc.ts";
 
 const cwd = join("/", "work", "project");
 const file = join(cwd, "src", "main.ts");
 
 describe("promptToPi", () => {
-	it("keeps text and links in place and puts embedded files first", () => {
+	it("keeps text and links in place and embedded files apart", () => {
 		const prompt = promptToPi([
 			{ type: "text", text: "Explain" },
 			{ type: "resource_link", uri: pathToFileURL(file).href, name: "main.ts" },
@@ -33,12 +34,40 @@ describe("promptToPi", () => {
 			{ type: "resource", resource: { uri: pathToFileURL(file).href, text: "export {}" } },
 			{ type: "image", data: "aGk=", mimeType: "image/png" },
 		]);
-		expect(prompt.text).toBe(`<file name="${file}">\nexport {}\n</file>\nExplain ${file} please`);
+		expect(prompt.text).toBe(`Explain ${file} please`);
+		expect(prompt.attachedText).toBe(`<file name="${file}">\nexport {}\n</file>\n`);
 		expect(prompt.images).toEqual([{ type: "image", data: "aGk=", mimeType: "image/png" }]);
 	});
 
 	it("passes slash commands through unchanged", () => {
 		expect(promptToPi([{ type: "text", text: "/skill:review now" }]).text).toBe("/skill:review now");
+	});
+
+	it("keeps a slash command at the start of a prompt with a file, and a file alone as the text", () => {
+		const resource: ContentBlock = {
+			type: "resource",
+			resource: { uri: pathToFileURL(file).href, text: "export {}" },
+		};
+		expect(promptToPi([resource, { type: "text", text: "/review now" }])).toEqual({
+			text: "/review now",
+			images: [],
+			attachedText: `<file name="${file}">\nexport {}\n</file>\n`,
+		});
+		expect(promptToPi([resource])).toEqual({ text: `<file name="${file}">\nexport {}\n</file>`, images: [] });
+	});
+
+	it("separates a link from the words around it", () => {
+		const link: ContentBlock = { type: "resource_link", uri: pathToFileURL(file).href, name: "main.ts" };
+		const around = (after: string) =>
+			promptToPi([{ type: "text", text: "See" }, link, { type: "text", text: after }]).text;
+		expect(around("Explain it")).toBe(`See ${file} Explain it`);
+		expect(around("(all of it)")).toBe(`See ${file} (all of it)`);
+		for (const after of [" please", "\nplease", ", please", ":12", ")", "'s types", ""]) {
+			expect(around(after)).toBe(`See ${file}${after}`);
+		}
+		expect(promptToPi([link, link, { type: "text", text: "" }, { type: "text", text: "differ" }]).text).toBe(
+			`${file} ${file} differ`,
+		);
 	});
 });
 
