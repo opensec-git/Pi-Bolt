@@ -128,8 +128,8 @@ export async function execCommand(
 
 	let code: number | null;
 	try {
-		// Do not hang on inherited stdio handles held open by detached descendants.
-		code = await waitForChildProcess(proc);
+		// Do not hang on inherited stdio handles held open by detached descendants, nor, once killed, on their output.
+		code = await waitForChildProcess(proc, () => killed);
 	} catch (error) {
 		if (!(error instanceof Error)) throw error;
 		// Child-process errors (e.g. ENOENT) are failed executions, not host failures.

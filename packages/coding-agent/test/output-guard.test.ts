@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../src/core/output-guard.ts";
+import {
+	flushRawStdout,
+	restoreStdout,
+	takeOverStdout,
+	waitForRawStdoutBackpressure,
+	writeRawStdout,
+} from "../src/core/output-guard.ts";
 
 type WriteCallback = (error?: Error | null) => void;
 
@@ -140,5 +146,30 @@ describe("flushRawStdout", () => {
 		writeRawStdout("b\n");
 		await flushRawStdout();
 		expect(writes).toEqual(["a\nb\n", ""]);
+	});
+});
+
+describe("takeOverStdout", () => {
+	it("passes what is written to stdout on to stderr as it was given", () => {
+		const originalStderrWrite = process.stderr.write;
+		const calls: unknown[][] = [];
+		process.stderr.write = ((...args: unknown[]) => {
+			calls.push(args.filter((arg) => arg !== undefined));
+			return true;
+		}) as typeof process.stderr.write;
+		const bytes = new TextEncoder().encode("é\n");
+		const callback = () => {};
+		takeOverStdout();
+		try {
+			process.stdout.write("text");
+			process.stdout.write(bytes);
+			process.stdout.write(bytes, callback);
+			process.stdout.write("aGk=", "base64", callback);
+		} finally {
+			restoreStdout();
+			process.stderr.write = originalStderrWrite;
+		}
+		expect(calls).toEqual([["text"], [bytes], [bytes, callback], ["aGk=", "base64", callback]]);
+		expect(writes).toEqual([]);
 	});
 });

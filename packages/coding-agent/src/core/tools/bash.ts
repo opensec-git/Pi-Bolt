@@ -19,7 +19,7 @@ import {
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
-import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
+import { incompleteUtf8Bytes, OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { bashOutputSchema, bashSchema } from "./tool-schemas.generated.ts";
@@ -109,6 +109,40 @@ class ShellTimeoutError extends Error {
 
 const EXIT_STDIO_GRACE_MS = 100;
 
+/**
+ * Passes the chunks of one stream on, each ending with a whole UTF-8 character: the start of a character cut by the end
+ * of a chunk waits for the stream's next one. stdout and stderr are read into one output, where a chunk of the other
+ * stream would otherwise land inside the character.
+ */
+class WholeCharacterChunks {
+	private rest: Buffer | undefined;
+	private readonly onData: (data: Buffer) => void;
+
+	constructor(onData: (data: Buffer) => void) {
+		this.onData = onData;
+	}
+
+	write(chunk: Buffer): void {
+		const data = this.rest ? Buffer.concat([this.rest, chunk]) : chunk;
+		this.rest = undefined;
+		const incomplete = incompleteUtf8Bytes(data);
+		if (incomplete === 0) {
+			this.onData(data);
+			return;
+		}
+		const end = data.length - incomplete;
+		this.rest = Buffer.from(data.subarray(end));
+		if (end > 0) this.onData(data.subarray(0, end));
+	}
+
+	/** Pass on what is left of a stream that ended inside a character. */
+	end(): void {
+		const rest = this.rest;
+		this.rest = undefined;
+		if (rest) this.onData(rest);
+	}
+}
+
 interface BunSubprocessLike {
 	pid: number;
 	stdout: ReadableStream<Uint8Array>;
@@ -186,6 +220,8 @@ async function execUnixWithBunSpawn(
 	const onAbort = () => {
 		if (proc.pid) killProcessTree(proc.pid, exited);
 	};
+	const stdoutChunks = new WholeCharacterChunks(onData);
+	const stderrChunks = new WholeCharacterChunks(onData);
 
 	try {
 		if (timeoutMs !== undefined) {
@@ -232,13 +268,13 @@ async function execUnixWithBunSpawn(
 				postExitTimer = setTimeout(() => finalize(exitCode), EXIT_STDIO_GRACE_MS);
 			};
 
-			const pump = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+			const pump = async (reader: ReadableStreamDefaultReader<Uint8Array>, chunks: WholeCharacterChunks) => {
 				try {
 					while (!settled) {
 						const { done: streamDone, value } = await reader.read();
 						if (streamDone) break;
 						if (value && value.byteLength > 0) {
-							onData(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+							chunks.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
 							if (exited && !settled && !timedOut && !signal?.aborted) {
 								armIdleTimer();
 							}
@@ -258,8 +294,8 @@ async function execUnixWithBunSpawn(
 				}
 			};
 
-			void pump(stdoutReader);
-			void pump(stderrReader);
+			void pump(stdoutReader, stdoutChunks);
+			void pump(stderrReader, stderrChunks);
 
 			proc.exited.then(
 				(code) => {
@@ -293,6 +329,8 @@ async function execUnixWithBunSpawn(
 			await ensureCwdExists(cwd, shellName);
 			throw err;
 		}
+		stdoutChunks.end();
+		stderrChunks.end();
 		if (signal?.aborted) {
 			throw new Error("aborted");
 		}
@@ -423,8 +461,10 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 							void drain.then(resumeOutput, resumeOutput);
 						}
 					: onData;
-				child.stdout?.on("data", handleData);
-				child.stderr?.on("data", handleData);
+				const stdoutChunks = new WholeCharacterChunks(handleData);
+				const stderrChunks = new WholeCharacterChunks(handleData);
+				child.stdout?.on("data", (data: Buffer) => stdoutChunks.write(data));
+				child.stderr?.on("data", (data: Buffer) => stderrChunks.write(data));
 				// Handle abort signal by killing the entire process tree.
 				if (signal) {
 					if (signal.aborted) onAbort();
@@ -434,11 +474,13 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				// on inherited stdio handles held by detached descendants.
 				let exitCode: number | null;
 				try {
-					exitCode = await waitForChildProcess(child);
+					exitCode = await waitForChildProcess(child, () => timedOut || signal?.aborted === true);
 				} catch (err) {
 					await ensureCwdExists(cwd, shellName);
 					throw err;
 				}
+				stdoutChunks.end();
+				stderrChunks.end();
 				if (signal?.aborted) {
 					throw new Error("aborted");
 				}

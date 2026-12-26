@@ -106,8 +106,11 @@ export function findExecutableOnPath(command: string, env: NodeJS.ProcessEnv = p
  * the grace timer is re-armed on every chunk, so an actively writing descendant keeps
  * us reading, while a quiet inherited handle (e.g. a Windows daemonized descendant
  * that never lets `close` fire) still releases us after the grace elapses.
+ *
+ * Once `isStopped` says the caller stopped the command (timeout, abort), output no longer extends the wait: a
+ * descendant the stop did not reach could go on writing for as long as it runs.
  */
-export function waitForChildProcess(child: ChildProcess): Promise<number | null> {
+export function waitForChildProcess(child: ChildProcess, isStopped?: () => boolean): Promise<number | null> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		let exited = false;
@@ -154,7 +157,7 @@ export function waitForChildProcess(child: ChildProcess): Promise<number | null>
 		const onData = () => {
 			// Output is still arriving after exit; defer finalizing so we don't
 			// destroy the stream mid-write and truncate the tail.
-			if (exited && !settled) armIdleTimer();
+			if (exited && !settled && !isStopped?.()) armIdleTimer();
 		};
 
 		const onStdoutEnd = () => {

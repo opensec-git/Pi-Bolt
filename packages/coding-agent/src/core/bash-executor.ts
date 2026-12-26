@@ -11,7 +11,7 @@ import { createOutputFile, type OutputFile } from "../utils/output-files.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
 import { isStdoutTakenOver, waitForRawStdoutBackpressure } from "./output-guard.ts";
 import type { BashOperations } from "./tools/bash.ts";
-import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
+import { DEFAULT_MAX_BYTES, sliceTail, truncateTail } from "./tools/truncate.ts";
 
 // ============================================================================
 // Types
@@ -57,7 +57,6 @@ export async function executeBashWithOperations(
 	let outputChunks: string[] = [];
 	let outputStart = 0;
 	let outputBytes = 0;
-	let discardedOutput = false;
 	const maxOutputBytes = DEFAULT_MAX_BYTES * 2;
 
 	let tempFile: OutputFile | undefined;
@@ -96,13 +95,15 @@ export async function executeBashWithOperations(
 
 		// Keep rolling buffer. Dropped chunks are skipped by index and compacted away now and then: shifting them off one
 		// at a time moves the whole array each time, and a command printing many small chunks keeps many of them.
-		outputChunks.push(text);
-		outputBytes += text.length;
-		while (outputBytes > maxOutputBytes && outputChunks.length - outputStart > 1) {
+		// A chunk is dropped only when the ones after it hold `maxOutputBytes`, more than is shown. Of a chunk longer than
+		// that (Bun reads up to 256 KB at once) only the end is kept.
+		const kept = sliceTail(text, maxOutputBytes);
+		outputChunks.push(kept);
+		outputBytes += kept.length;
+		while (outputBytes - outputChunks[outputStart].length >= maxOutputBytes) {
 			outputBytes -= outputChunks[outputStart].length;
 			// Release the text immediately. The array may hold another 1,024 slots before compaction.
 			outputChunks[outputStart++] = "";
-			discardedOutput = true;
 		}
 		if (outputStart > 1024 && outputStart * 2 > outputChunks.length) {
 			outputChunks = outputChunks.slice(outputStart);
@@ -158,7 +159,7 @@ export async function executeBashWithOperations(
 	}
 	// A failed file is dropped: the result keeps the in-memory tail without a path.
 	const saved = tempFile?.close();
-	const truncated = discardedOutput || truncationResult.truncated;
+	const truncated = truncationResult.truncated;
 
 	return {
 		output: truncationResult.truncated ? truncationResult.content : fullOutput,

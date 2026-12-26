@@ -113,6 +113,31 @@ describe("execCommand", () => {
 		10_000,
 	);
 
+	describe.skipIf(process.platform === "win32")("with a child that goes on writing", () => {
+		const writes = (ms: number) =>
+			`${JSON.stringify(process.execPath)} -e 'setInterval(() => console.log("tick"), 20); setTimeout(() => { console.log("end"); process.exit(); }, ${ms})'`;
+
+		it.each(["timeout", "abort"])("returns soon after the %s", async (stop) => {
+			const controller = new AbortController();
+			const timer = stop === "abort" ? setTimeout(() => controller.abort(), 300) : undefined;
+			// SIGTERM ends only `sh`.
+			const result = await execCommand("sh", ["-c", `${writes(3000)}; echo done`], process.cwd(), {
+				...(stop === "abort" ? { signal: controller.signal } : { timeout: 300 }),
+			});
+			clearTimeout(timer);
+
+			expect(result).toMatchObject({ code: 143, killed: true, truncated: false });
+			expect(result.stdout).not.toContain("end");
+		});
+
+		it("still reads all of it when the command ended by itself", async () => {
+			const result = await execCommand("sh", ["-c", `${writes(600)} & sleep 0.3`], process.cwd());
+
+			expect(result).toMatchObject({ code: 0, killed: false });
+			expect(result.stdout).toMatch(/end\n$/);
+		});
+	});
+
 	// Regression tests for https://github.com/earendil-works/pi/issues/12088
 	describe.skipIf(process.platform === "win32")("signal-terminated commands", () => {
 		const idle = ["-e", "setInterval(() => {}, 1000)"];

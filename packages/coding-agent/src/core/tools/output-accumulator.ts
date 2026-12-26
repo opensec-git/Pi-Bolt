@@ -577,7 +577,7 @@ export class OutputAccumulator {
 }
 
 /** How many bytes at the end of `buf` start a UTF-8 sequence that goes on behind it. */
-function incompleteUtf8Bytes(buf: Buffer): number {
+export function incompleteUtf8Bytes(buf: Buffer): number {
 	for (let count = 1; count <= 3 && count <= buf.length; count++) {
 		const byte = buf[buf.length - count]!;
 		if ((byte & 0xc0) === 0x80) continue;

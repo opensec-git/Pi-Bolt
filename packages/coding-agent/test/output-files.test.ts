@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
-import { afterEach, describe, expect, it } from "vitest";
-import { OutputFile } from "../src/utils/output-files.ts";
+import { dirname, join } from "path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createOutputFile, OutputFile, writeOutputFile } from "../src/utils/output-files.ts";
 
 describe("OutputFile", () => {
 	const dirs: string[] = [];
@@ -12,7 +12,22 @@ describe("OutputFile", () => {
 		return dir;
 	};
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("goes to a new directory when the process's own was removed", async () => {
+		const temp = scratch();
+		for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temp);
+		const first = await writeOutputFile("a", ".txt", "one");
+		expect(dirname(await writeOutputFile("a", ".txt", "two"))).toBe(dirname(first));
+		rmSync(dirname(first), { recursive: true });
+		const file = createOutputFile("b", ".log");
+		file.write("three");
+		expect(file.close()).toEqual({ kind: "saved", path: file.path });
+		expect(readFileSync(file.path, "utf-8")).toBe("three");
+		expect(dirname(await writeOutputFile("a", ".txt", "four"))).toBe(dirname(file.path));
+		expect(dirname(dirname(file.path))).toBe(temp);
 	});
 
 	it("writes what it is given, in order, readable only by the user", () => {
