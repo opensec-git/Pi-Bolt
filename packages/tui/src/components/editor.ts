@@ -1211,7 +1211,10 @@ export class Editor implements Component, Focusable {
 		// Some of those keys move the cursor several times while computing the edit.
 		const { cursorLine, cursorCol, lines } = this.state;
 		const line = lines[cursorLine];
+		const requests = this.autocompleteStartToken;
 		this.handleEditorInput(data);
+		// insertCharacter() has already refreshed or closed the menu.
+		if (this.autocompleteStartToken !== requests) return;
 		if (
 			this.state.cursorLine !== cursorLine ||
 			this.state.cursorCol !== cursorCol ||
@@ -1947,6 +1950,9 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
+		} else {
+			// Here and not only in handleInput(): editors of extensions insert typed characters with this method directly.
+			this.updateAutocomplete();
 		}
 	}
 
