@@ -225,6 +225,7 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
     <tr><td><code>PIBOLT_INSTALL</code></td><td>Where to install. Default: <code>~/.pi-bolt</code> (Windows: <code>%USERPROFILE%\.pi-bolt</code>).</td></tr>
     <tr><td><code>PIBOLT_BIN_DIR</code></td><td>macOS and Linux: where to link <code>pi-bolt</code>. Default: <code>~/.local/bin</code>.</td></tr>
     <tr><td><code>PIBOLT_NO_PATH=1</code></td><td>Windows: do not add Pi-Bolt to your PATH.</td></tr>
+    <tr><td><code>PIBOLT_NO_LAUNCHER=1</code></td><td>Linux: link <code>pi-bolt</code> directly to <code>pi</code> instead of through the <code>.start</code> launcher (for terminals that require a direct executable).</td></tr>
     <tr><td><code>PIBOLT_YES=1</code></td><td>Do not ask: take the default action, install no extensions and add nothing to Paseo (unless <code>PIBOLT_EXTENSIONS</code> or <code>PIBOLT_PASEO</code> is <code>yes</code>), and do not offer to start Pi-Bolt.</td></tr>
     <tr><td><code>PIBOLT_EXTENSIONS</code></td><td><code>yes</code> or <code>no</code>: whether to install OpenSec's optional extensions without asking.</td></tr>
     <tr><td><code>PIBOLT_PASEO</code></td><td>macOS and Linux: <code>yes</code> or <code>no</code>: whether to add Pi-Bolt as a <a href="integrations.html#paseo">Paseo</a> provider without asking, where Paseo is installed.</td></tr>

@@ -370,13 +370,14 @@ export function piBoltInstalledByInstaller(installDir: string, folder: string): 
 /**
  * The installers' variables an update passes on from the user's environment: which releases updates take, where the npm
  * registry is (what comes from it is checked against the signed checksums), how many connections, where `pi-bolt` is linked,
- * the extensions, and Termux's LD_PRELOAD, which Pi-Bolt gives back to the programs it starts.
+ * whether the Linux launcher is disabled, the extensions, and Termux's LD_PRELOAD, which Pi-Bolt gives back to the programs it starts.
  */
 const PIBOLT_UPDATE_PASSED_ON = new Set([
 	"PIBOLT_CHANNEL",
 	"PIBOLT_NPM_REGISTRY",
 	"PIBOLT_CONNECTIONS",
 	"PIBOLT_BIN_DIR",
+	"PIBOLT_NO_LAUNCHER",
 	"PIBOLT_EXTENSIONS",
 	"PIBOLT_TERMUX_LD_PRELOAD",
 ]);
