@@ -102,10 +102,7 @@ function todoItems(details: unknown): { open: string[]; completed: string[] } | 
  * only: no arguments, output or prompt text.
  */
 export function policyRefusalSummary(branch: readonly SessionEntry[], refusal?: AssistantMessage): string | undefined {
-	const messages = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-	if (refusal) {
-		messages.push(refusal);
-	} else {
+	if (!refusal) {
 		const last = branch.findLast(
 			(entry) =>
 				entry.type === "message" ||
@@ -116,6 +113,8 @@ export function policyRefusalSummary(branch: readonly SessionEntry[], refusal?: 
 		if (last?.type !== "message" || last.message.role !== "assistant" || !isPolicyRefusal(last.message))
 			return undefined;
 	}
+	const messages = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+	if (refusal) messages.push(refusal);
 
 	let lastSuccessfulTool: string | undefined;
 	let todos: ReturnType<typeof todoItems>;
