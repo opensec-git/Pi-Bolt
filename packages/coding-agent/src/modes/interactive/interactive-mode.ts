@@ -157,6 +157,7 @@ import { BranchSelection } from "../../core/virtual-models.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
 import { PIBOLT, PIBOLT_RELEASES_URL, piBoltUpdateCommand } from "../../pi-bolt.ts";
 import { planAutoUpdate, startAutoUpdate } from "../../pi-bolt-auto-update.ts";
+import { isPolicyRefusal, policyRefusalSummary } from "../../pi-bolt-refusal.ts";
 import type { RemoteControlController } from "../../remote-control/controller.ts";
 import { loadRemoteControl } from "../../remote-control/remote-control.lazy.ts";
 import {
@@ -2836,8 +2837,21 @@ export class InteractiveMode {
 	private maybeSuggestBugReport(message: AssistantMessage): void {
 		if (message.stopReason !== "error" || isRetryableAssistantError(message)) return;
 		if (/\b(?:abort(?:ed)?|cancel(?:l?ed)?)\b/i.test(message.errorMessage ?? "")) return;
+		if (PIBOLT && isPolicyRefusal(message)) {
+			this.showPolicyRefusalSummary(message);
+			return;
+		}
 		if (this.maybeShowInstallChangeWarning()) return;
 		this.suggestBugReport();
+	}
+
+	/** Pi-Bolt: where the session stands after a provider's policy refusal, `refusal` or the branch's last message. */
+	private showPolicyRefusalSummary(refusal?: AssistantMessage): void {
+		const summary = policyRefusalSummary(this.sessionManager.getBranch(), refusal);
+		if (!summary) return;
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("muted", summary), this.outputPad, 0));
+		this.ui.requestRender();
 	}
 
 	/**
@@ -5420,6 +5434,7 @@ export class InteractiveMode {
 			updateFooter: true,
 			populateHistory: true,
 		});
+		if (PIBOLT) this.showPolicyRefusalSummary();
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5478,6 +5493,7 @@ export class InteractiveMode {
 	private rebuildChatFromMessages(): void {
 		clearTranscriptForRebuild(this.renderer, this.chatContainer);
 		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		if (PIBOLT) this.showPolicyRefusalSummary();
 		if (this.bashComponent) this.addRunningBashRow(this.bashComponent);
 	}
 

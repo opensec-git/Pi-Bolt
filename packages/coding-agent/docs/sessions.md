@@ -80,3 +80,5 @@ Review exported or shared sessions first. They can contain prompts, model respon
 Run `/bug [description]` to prepare a private report for the Pi developers. You can include the session transcript, omit it, or ask the current model to summarize the problem. Review any transcript or generated summary because it can contain sensitive conversation data.
 
 The report includes environment and provider configuration without credential values, plus recorded error diagnostics. Upload it through `radius.pi.dev` or export the same report as a zip to inspect and share yourself. Uploads do not require a login; Radius authentication attributes the report to your account so the developers can follow up. If an upload fails, Pi offers to export the zip.
+
+When a provider ends a turn with a policy refusal, Pi-Bolt shows a summary of the session below the error: the last successful tool, tool calls without a result, and the open and completed items of the `todo` tool. It is made locally, without a model call, and appears again when you resume a session that ends with the refusal.
