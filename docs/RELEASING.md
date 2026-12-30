@@ -25,6 +25,7 @@ release key is a secret of the `release` environment, used only by `publish` run
 - [Homebrew](#homebrew)
 - [Scoop](#scoop)
 - [mise](#mise)
+- [Nix](#nix)
 - [A new Pi version](#a-new-pi-version)
 - [The macOS builds](#the-macos-builds)
 - [The Windows builds](#the-windows-builds)
@@ -42,6 +43,8 @@ release key is a secret of the `release` environment, used only by `publish` run
    installed), and on Windows `irm https://pi-bolt.opensec.in/install.ps1 | iex` (PowerShell) and `powershell -c "irm https://pi-bolt.opensec.in/install.ps1 | iex"` (Command Prompt).
    The Scoop bucket takes the release by itself within four hours, and mise once the release is older than mise's
    `minimum_release_age` ([Scoop](#scoop), [mise](#mise)).
+5. Point the Nix flake at the release: `scripts/update-nix.sh X.Y.Z`, commit `nix/release.json`, and push to `pi-bolt` (or merge a
+   pull request) ([Nix](#nix)).
 
 By hand (with `AUTO_RELEASE` unset, or to redo a step): push the tag yourself
 (`git tag -a pi-bolt-vX.Y.Z -m "Pi-Bolt X.Y.Z" && git push origin pi-bolt-vX.Y.Z`), then, once the draft is there, run `publish` from
@@ -299,6 +302,26 @@ PATH. mise takes a release once it is older than its `minimum_release_age` setti
 `$MISE_DATA_DIR/installs`) knows it: `pi-bolt update` says to run `mise upgrade --bump github:opensec-git/Pi-Bolt`
 (`mise upgrade --bump pi-bolt` once mise's registry has the shorthand), and `pi-bolt update --rollback` to run
 `mise use -g github:opensec-git/Pi-Bolt@<version>`. If a release renames its archives, update the options in the docs.
+
+## Nix
+
+`nix profile install github:opensec-git/Pi-Bolt` installs from the repository's `flake.nix`, as `pi-bolt` has it: the archive of
+the release that `nix/release.json` names, unpacked by `nix/package.nix` into `libexec/pi-bolt` of its store path, with `pi-bolt`
+linked to `pi-start` on Linux (the default build) and to `pi` otherwise. The packages are `default` and `jit` for macOS on Apple
+silicon, Linux x86-64 and Linux ARM64, and `baseline` for Linux x86-64.
+
+`scripts/update-nix.sh X.Y.Z` writes `nix/release.json` once the release is published: it checks the release's `SHA256SUMS`
+against `keys/release.pub` and takes each archive's hash from it. A release's own tag has the release before it there, as the
+hashes are only known once the archives are built. `flake.lock` pins nixpkgs, which gives glibc and libxcb: `nix flake update`
+moves it. `nix flake check` builds the system's packages and starts each executable.
+
+The Linux executables look for glibc's loader in `/lib64` or `/lib`, which NixOS does not have. `scripts/lib/elf_interp_room.py`
+writes the store's loader over that path without moving anything else in the file, as the installer does in Termux. `patchelf`
+and `strip` are not used on them: `patchelf` makes the file longer, and the compiled code then loads at another address than it
+was linked for.
+
+A Pi-Bolt whose executable is in `/nix/store` knows it: `pi-bolt update` says to run `nix profile upgrade Pi-Bolt` or to update the
+flake input, `pi-bolt update --rollback` to run `nix profile rollback`, and `pi-bolt compile` refuses.
 
 ## A new Pi version
 

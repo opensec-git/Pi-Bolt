@@ -21,25 +21,6 @@ if [ "$TAG" = latest ]; then BASE="$REPO/releases/latest/download"; else BASE="$
 BASE="${PIBOLT_DOWNLOAD_BASE:-$BASE}"
 NAME=pi-bolt-runtime-$PIBOLT_RELEASE_PLATFORM.tar.gz
 
-# verify_signature FILE SIG KEY: dies unless SIG is KEY's signature of FILE.
-verify_signature() {
-	local openssl candidate
-	for candidate in openssl openssl3 /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
-		command -v "$candidate" >/dev/null 2>&1 || continue
-		case "$("$candidate" version 2>/dev/null)" in "OpenSSL "[3-9]* | "OpenSSL "[1-9][0-9]*) openssl=$candidate; break ;; esac
-	done
-	if [ -n "${openssl:-}" ]; then
-		"$openssl" pkeyutl -verify -pubin -inkey "$3" -rawin -in "$1" -sigfile "$2" >/dev/null 2>&1 || die "the signature of $1 does not verify"
-	elif command -v bun >/dev/null 2>&1; then
-		bun -e 'const c = require("node:crypto"), f = require("node:fs"); const [file, sig, key] = process.argv.slice(-3);
-process.exit(c.verify(null, f.readFileSync(file), f.readFileSync(key, "utf8"), f.readFileSync(sig)) ? 0 : 1);' "$1" "$2" "$3" ||
-			die "the signature of $1 does not verify"
-	else
-		die "OpenSSL 3 or Bun is needed to check the release's signature"
-	fi
-	log "signature verified"
-}
-
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 log "downloading $BASE/$NAME"
 curl -fL --progress-bar -o "$TMP/$NAME" "$BASE/$NAME"

@@ -47,6 +47,7 @@ Then run `pi-bolt` in any project. New to Pi? `/login` connects a provider; your
 | Windows x64 | `irm https://pi-bolt.opensec.in/install.ps1 \| iex` |
 | Android | the [Pi-Bolt app](https://pi-bolt.opensec.in/android), or the install script in Termux |
 | Homebrew | `brew install opensec-git/tap/pi-bolt` |
+| Nix (flakes) | `nix profile install github:opensec-git/Pi-Bolt` |
 | npm | `npm install -g --allow-scripts=pi-bolt pi-bolt` |
 | Scoop | `scoop bucket add opensec-git https://github.com/opensec-git/scoop-bucket` then `scoop install opensec-git/pi-bolt` |
 

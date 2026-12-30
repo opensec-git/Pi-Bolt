@@ -2,12 +2,13 @@
 """Gives a 64-bit ELF executable's loader path (PT_INTERP) room for a longer one, which install.sh writes over it in Termux
 (set_interpreter: $PREFIX/glibc/lib/ld-linux-aarch64.so.1), without moving anything else in the file.
 
-  elf_interp_room.py EXECUTABLE
+  elf_interp_room.py EXECUTABLE [LOADER]
 
 The path is written again with 200 more slashes, which name the same file, in the padding after a loaded read-only segment (the
 first that has some: --trim splits the read-only part into several). That segment is made that much longer (glibc's loader reads
-its own path from memory), and PT_INTERP and the .interp section point there. Nothing is done when the path has the room already. Any other layout is an error: exit status 1, and
-the file stays as it was.
+its own path from memory), and PT_INTERP and the .interp section point there. Nothing is done when the path has the room already.
+With LOADER, that path is then written over it (nix/package.nix: glibc's loader in the Nix store, on x86-64 too). Any other layout
+is an error: exit status 1, and the file stays as it was.
 """
 
 import struct
@@ -66,8 +67,20 @@ def widen(data: bytearray) -> str:
     return f"the loader path has room for another ({len(wide)} bytes at {end:#x})"
 
 
+def set_loader(data: bytearray, loader: bytes) -> str:
+    phoff, phentsize, phnum = *struct.unpack_from("<Q", data, 32), *struct.unpack_from("<HH", data, 54)
+    for i in range(phnum):
+        kind, _, offset, _, _, size = struct.unpack_from("<IIQQQQ", data, phoff + i * phentsize)
+        if kind == PT_INTERP:
+            break
+    if len(loader) >= size:
+        raise ValueError(f"no room for the loader path {loader.decode()} ({size} bytes)")
+    data[offset : offset + size] = loader.ljust(size, b"\0")
+    return f"the loader is {loader.decode()}"
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print(__doc__, file=sys.stderr)
         return 2
     with open(sys.argv[1], "rb") as file:
@@ -75,6 +88,8 @@ def main() -> int:
     before = bytes(data)
     try:
         said = widen(data)
+        if len(sys.argv) == 3:
+            said = set_loader(data, sys.argv[2].encode())
     except (ValueError, struct.error) as error:
         print(f"{sys.argv[1]}: {error}", file=sys.stderr)
         return 1

@@ -10,7 +10,7 @@
  * nothing when there is nothing to install.
  *
  * Off by default. PIBOLT_NO_AUTO_UPDATE=1 turns it off whatever the setting says, and it never runs where the version check
- * does not (PI_SKIP_VERSION_CHECK, PI_OFFLINE), nor for an installation npm, Homebrew, Scoop or mise manage, nor for a build
+ * does not (PI_SKIP_VERSION_CHECK, PI_OFFLINE), nor for an installation npm, Homebrew, Scoop, mise or Nix manage, nor for a build
  * run from anywhere else.
  */
 import { spawn } from "node:child_process";
