@@ -1,8 +1,8 @@
 {
-  "version": "0.7.4",
-  "apk": "https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.4/pi-bolt-android-0.7.4.apk",
-  "page": "https://github.com/opensec-git/Pi-Bolt/releases/tag/android-v0.7.4",
-  "size": 189963159,
-  "sha256": "66e884c25075d66593543f7bb6673bf83f0493a614b37b0a5275ea4e433f8669",
+  "version": "0.7.5",
+  "apk": "https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.5/pi-bolt-android-0.7.5.apk",
+  "page": "https://github.com/opensec-git/Pi-Bolt/releases/tag/android-v0.7.5",
+  "size": 168687941,
+  "sha256": "cbe0f58aa144bc39a9274cffd7b2cf6eb338958344737f9e849fe223ef6b2da1",
   "certSha256": "f752464c8b6d5906d7fd467346b89316518e3ddfe77843f66b1fa673818a2c90"
 }
