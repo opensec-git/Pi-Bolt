@@ -51,7 +51,7 @@ function resolveAgentDir(): string {
  * Locale JSONs are required lazily only on the cold-cache write so warm startups parse zero locale JSONs.
  */
 function todoLocalesUrl(agentDir: string): string {
-	const root = join(agentDir, "cache", "opensec-pi-todo-2.13.2");
+	const root = join(agentDir, "cache", "opensec-pi-todo-2.13.3");
 	const locales = join(root, "locales");
 	if (!existsSync(join(locales, "zh.json"))) {
 		mkdirSync(locales, { recursive: true });
@@ -97,7 +97,7 @@ const todo: InlineExtension = {
 	builtin: true,
 	replaceable: true,
 	factory: (pi) => {
-		provideHostModules("opensec-pi-todo@2.13.2", {
+		provideHostModules("opensec-pi-todo@2.13.3", {
 			"@earendil-works/pi-ai": () => require("@earendil-works/pi-ai"),
 			"@earendil-works/pi-tui": () => require("@earendil-works/pi-tui"),
 			typebox: () => require("typebox"),
