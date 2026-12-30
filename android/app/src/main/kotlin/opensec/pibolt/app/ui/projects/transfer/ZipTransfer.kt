@@ -192,6 +192,8 @@ object ZipTransfer {
         val only = children.singleOrNull() ?: return null
         if (!Files.isDirectory(only.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
         val name = only.name
+        // A repository's own folder is the project's history, not the project.
+        if (name.equals(".git", ignoreCase = true)) return null
         // Move through a temporary name, in case the folder holds an entry named like itself.
         val tmp = File(dir, ".pibolt-hoist-${System.nanoTime()}")
         if (!only.renameTo(tmp)) return null
@@ -212,6 +214,9 @@ object ZipTransfer {
         val n = name.orEmpty().trim().filterNot { it == '\u0000' || it.isISOControl() }.replace('/', '_').replace('\\', '_').take(255)
         return n.takeIf { it.isNotEmpty() && it != "." && it != ".." }
     }
+
+    /** [name] for a single file imported into a project: `.git` there would link the folder to a repository. */
+    fun fileName(name: String?): String = safeName(name)?.let { if (it.equals(".git", ignoreCase = true)) "git" else it } ?: "file"
 
     /** [name], or `name (2).ext`, `name (3).ext`, … — the first that [exists] says is free. */
     fun uniqueName(name: String, exists: (String) -> Boolean): String {

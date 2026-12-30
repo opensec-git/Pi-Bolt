@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import opensec.pibolt.app.data.SafeFiles
+import opensec.pibolt.app.git.ImportedRepo
 import opensec.pibolt.app.ui.session.features.ShareFiles
 import java.io.File
 import java.io.IOException
@@ -48,7 +49,7 @@ object SafTransfer {
         var done = 0L
         val written = ArrayList<String>()
         for (uri in uris) {
-            val name = ZipTransfer.uniqueName(ZipTransfer.safeName(displayName(context, uri)) ?: "file") { File(folder, it).exists() }
+            val name = ZipTransfer.uniqueName(ZipTransfer.fileName(displayName(context, uri))) { File(folder, it).exists() }
             val base = done
             copyInto(context, uri, File(folder, name)) { n -> onProgress(TransferProgress(base + n, total, written.size, name)) }.also { done += it }
             written += name
@@ -57,7 +58,10 @@ object SafTransfer {
         written
     }
 
-    /** Copies the folder tree picked as [treeUri] into [folder] as a new folder (its name made unique). Returns its name. */
+    /**
+     * Copies the folder tree picked as [treeUri] into [folder] as a new folder (its name made unique). Repositories in
+     * it get a fresh configuration ([ImportedRepo]). Returns its name.
+     */
     suspend fun importTree(context: Context, treeUri: Uri, folder: File, onProgress: (TransferProgress) -> Unit): String = withContext(Dispatchers.IO) {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
@@ -83,6 +87,7 @@ object SafTransfer {
                 files++
                 onProgress(TransferProgress(done, total, files, e.rel))
             }
+            ImportedRepo.refresh(target)
         } catch (e: Throwable) {
             SafeFiles.deleteTree(target)
             throw e
@@ -140,7 +145,8 @@ object SafTransfer {
 
     /**
      * Unpacks the zip at [uri] into a new folder under [projectsDir] (named after the archive, made unique; a single
-     * top folder in the zip moves up). Returns the project's folder name. The folder is removed if anything fails.
+     * top folder in the zip moves up). Repositories in it get a fresh configuration ([ImportedRepo]). Returns the
+     * project's folder name. The folder is removed if anything fails.
      */
     suspend fun importZipAsProject(context: Context, uri: Uri, projectsDir: File, onProgress: (TransferProgress) -> Unit): String = withContext(Dispatchers.IO) {
         val name = ZipTransfer.uniqueName(ZipTransfer.projectName(displayName(context, uri))) { File(projectsDir, it).exists() || it.startsWith(".") }
@@ -151,6 +157,7 @@ object SafTransfer {
             val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Could not open the archive")
             input.use { ZipTransfer.unzip(it, dir, size(context, uri), onProgress) }
             ZipTransfer.hoistSingleFolder(dir)
+            ImportedRepo.refresh(dir)
         } catch (e: Throwable) {
             SafeFiles.deleteTree(dir)
             throw e
